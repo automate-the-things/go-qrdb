@@ -112,8 +112,7 @@ func (f *fakeReclaimResolver) resolveCalls() int {
 
 // tenantCtx returns a context carrying tenantID, the way the SQL layer binds
 // a session's tenant before calling a reclaim-publishing TableService
-// operation. It lives in this unconstrained file because callers in every
-// build use it, the tagged coverage_extended_test.go among them.
+// operation. It has no build constraint because unconstrained tests call it.
 func tenantCtx(tenantID string) context.Context {
 	return tenant.WithTenantID(context.Background(), tenantID)
 }

@@ -1059,8 +1059,8 @@ func TestWithBarrierManager_FuncCoverage(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps3_test.go covers vector service operations that require a
-// pre-populated namespace. It does NOT require the qrdb_vector build tag.
+// The tests below cover vector service operations that require a
+// pre-populated namespace. They do NOT require the qrdb_vector build tag.
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1549,7 +1549,8 @@ func TestNewVectorService_LoadNamespaces_Success(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps21_test.go covers the final 6 statements for 91%+.
+// The tests below cover authfactor_service, mvcc_service and
+// collection_service error paths.
 
 // ---------------------------------------------------------------------------
 // authfactor_service.go – ListFactors: kv.Get error for enrollment key (line 189)
@@ -1815,8 +1816,8 @@ func TestCollectionService_CreateCollection_InvalidCodec_v2(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps4_test.go covers ceremony methods, RAG errors, and other
-// remaining zero-coverage items.
+// The tests below cover RAG errors, batch file extensions, and
+// user_auth_factor_service paths.
 
 // ---------------------------------------------------------------------------
 // rag_errors.go – RAGServiceClosedError.Error() (0%)
@@ -1969,7 +1970,8 @@ func TestUserAuthFactorService_LookupByCredentialKey_Miss(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps22_test.go covers the final 3 statements for ≥91%.
+// The tests below cover collection_service CreateCollection failures and an
+// empty stored enrollment.
 
 // ---------------------------------------------------------------------------
 // A KVServicer that fails on Put
