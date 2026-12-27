@@ -459,16 +459,21 @@ func TestRecoveryKeyring_ReplaceRefusals(t *testing.T) {
 }
 
 // A namespace over a store without a guarded batch has the method but not the
-// capability: the replacement is refused before it reads or writes anything.
+// capability: the replacement is refused before the batch, so the barrier
+// still remembers the record it keeps.
 func TestRecoveryKeyring_ReplaceRefusesANamespaceWithoutGuardedBatch(t *testing.T) {
 	dst := newKeyringDestination(t)
 	dst.base = NewNamespacedBackend("t1/", noBatchBackend{NewMemoryBackend()})
+	dst.activeStrategy.Store(StrategyShamir)
 	err := dst.ReplaceRecoveryKeyring(context.Background(), exportedRecoveryKeyring(t))
 	var unsupported *kvstore.GuardedBatchUnsupportedError
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("replace = %v, want a GuardedBatchUnsupportedError", err)
 	}
 	assertNothingImported(t, "namespace without a batch", dst)
+	if got := dst.strategyOrPersisted(); got != StrategyShamir {
+		t.Fatalf("a refused replacement forgot the strategy: %q", got)
+	}
 }
 
 // racingBackend lets another writer in between the read of the guarded

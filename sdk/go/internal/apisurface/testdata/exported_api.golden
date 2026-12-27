@@ -5364,6 +5364,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Encrypt	method (*T)(plaintex
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Encryptor	method (*T)() (github.com/jeremyhahn/go-qrdb/pkg/seal.SymmetricEncrypter, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.EpochBarrier	method (*T)() *github.com/jeremyhahn/go-quicraft/pkg/seal.Barrier
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Exists	method (*T)(ctx context.Context, key string) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ExportRecoveryKeyring	method (*T)(ctx context.Context) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ExportSealedBlob	method (*T)(ctx context.Context) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.FinishMigration	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.GenerateRecoveryKeys	method (*T)(ctx context.Context, threshold int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/seal.RecoveryKeyResult, error)
@@ -5372,6 +5373,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.GetMasterKey	method (*T)(ctx
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HasGuardedBatch	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HasRecoveryKeys	method (*T)(ctx context.Context) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HolderRoster	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain) (*github.com/jeremyhahn/go-qrdb/pkg/seal.HolderRoster, []byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ImportRecoveryKeyring	method (*T)(ctx context.Context, blob []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ImportSealedBlob	method (*T)(ctx context.Context, blob []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Initialize	method (*T)(ctx context.Context, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.InitializeShamir	method (*T)(ctx context.Context, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/seal.ShamirInitParams, error)
@@ -5400,6 +5402,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAbsent	method (*T)(ctx 
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAllAbsent	method (*T)(ctx context.Context, key string, value []byte, fences ...string) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Quiesce	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce.Gate
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReopenKeyed	method (*T)(ctx context.Context, strategy github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) (*github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReplaceRecoveryKeyring	method (*T)(ctx context.Context, blob []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RollbackStagedRecords	method (*T)(ctx context.Context, recs []github.com/jeremyhahn/go-qrdb/pkg/seal.StagedRecords) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RootKeyPath	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Scan	method (*T)(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
