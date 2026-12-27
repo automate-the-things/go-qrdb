@@ -59,11 +59,19 @@ const (
 	// (HPKE-sealed on top). No plaintext root key ever transits; the receiver
 	// persists the blob and the tenant must unseal that replica itself.
 	ModeSelfManaged Mode = "self-managed"
+
+	// ModeCredentialKeyRequest carries the random challenge of a member that
+	// asks the receiver for a credential store's data key. It carries no key.
+	ModeCredentialKeyRequest Mode = "credential-key-request"
+
+	// ModeCredentialKey carries the answer to such a request: the challenge,
+	// then the data key. It is never accepted unasked.
+	ModeCredentialKey Mode = "credential-key"
 )
 
 // valid reports whether m is a recognized mode.
 func (m Mode) valid() bool {
-	return m == ModeSelfManaged
+	return m == ModeSelfManaged || m == ModeCredentialKeyRequest || m == ModeCredentialKey
 }
 
 // Meta is the delivery context. Every field binds into the HPKE `info`, so the

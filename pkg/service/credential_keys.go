@@ -74,6 +74,18 @@ func (s *CredentialService) CredentialKeyStatus(ctx context.Context) ([]credenti
 	return out, nil
 }
 
+// DataKeyForMember returns the data key of tenantID's store for its delivery
+// to the member at node, which the caller has already authenticated and
+// admitted. It is not part of CredentialServicer: no transport serves it.
+func (s *CredentialService) DataKeyForMember(ctx context.Context, tenantID, node string) ([]byte, error) {
+	ctx = tenant.WithTenantID(ctx, tenantID)
+	c, err := s.boundedStore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.DataKeyForMember(ctx, node)
+}
+
 // eachKeyring runs fn on every store that keeps a data key: the system
 // store, then each tenant's under that tenant's context. A tenant with no
 // dedicated barrier keeps no store and is passed over. A sealed tenant is an

@@ -293,8 +293,87 @@ func (s *CredentialService) sealStore(st Store) Store {
 	}
 	return &sealedStore{
 		inner: st, wrapper: s.keyWrapper, previous: s.previousWrapper,
-		replica: s.replicaID, active: s.sealedFormatActive,
+		replica: s.replicaID, active: s.sealedFormatActive, deliver: s.askDataKey,
 	}
+}
+
+// dataKeyDeliverer holds how this member asks another for a data key. A
+// service and every service ForTenant derives from it share one holder.
+type dataKeyDeliverer struct {
+	ask atomic.Pointer[func(ctx context.Context, tenantID string) ([]byte, error)]
+}
+
+// SetDataKeyDeliverer sets how this member gets a store's data key from
+// another member, named by the store's tenant, when it holds no wrapping it
+// can open. ask returns the key itself, which the service then owns, wraps
+// with its own KeyWrapper and wipes. A nil ask, the default, suits a node with
+// no other member: ErrDataKeyUnavailable is then the answer.
+func (s *CredentialService) SetDataKeyDeliverer(ask func(ctx context.Context, tenantID string) ([]byte, error)) {
+	if ask == nil {
+		s.deliverer.ask.Store(nil)
+		return
+	}
+	s.deliverer.ask.Store(&ask)
+}
+
+// errNoDeliverer reports a node that can ask no other member.
+var errNoDeliverer = errors.New("no other member can be asked for it")
+
+// askDataKey asks another member for the store's data key.
+func (s *CredentialService) askDataKey(ctx context.Context) ([]byte, error) {
+	ask := s.deliverer.ask.Load()
+	if ask == nil {
+		return nil, errNoDeliverer
+	}
+	return (*ask)(ctx, s.tenantID())
+}
+
+// DataKeyForMember returns the store's data key for its delivery to the
+// member named member, which the caller has already admitted. The key is
+// opened from the store's wrappings by this node's own wrapper: a node that
+// cannot open one asks nobody else and returns ErrDataKeyUnavailable. The
+// caller owns the key and wipes it. No data key is ever created here.
+func (s *CredentialService) DataKeyForMember(ctx context.Context, member string) ([]byte, error) {
+	if s.strategy != StrategyBarrier {
+		return nil, ErrStrategyNotSupported
+	}
+	// The layout migration is not awaited: it may itself be waiting for a key
+	// from the member asking.
+	if err := s.admitMu.RLockContext(ctx); err != nil {
+		return nil, err
+	}
+	defer s.admitMu.RUnlock()
+	ss, err := s.boundKeyring()
+	if err != nil {
+		return nil, err
+	}
+	key, err := ss.ownDataKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.emitAudit(ctx, "deliver_key", "", map[string]any{"member": member, "store_tenant": s.tenantID()})
+	return key, nil
+}
+
+// ownDataKey returns a copy of the data key opened from the store's
+// wrappings alone. It does not take mu, which a member that is itself asking
+// for the key holds: two members asking each other must not wait in a circle.
+func (ss *sealedStore) ownDataKey(ctx context.Context) ([]byte, error) {
+	wrapper, err := ss.keyWrapper(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	raw, rec, err := ss.readKeyring(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(raw)
+	defer rec.wipe()
+	key, _, err := ss.openWrappings(ctx, wrapper, rec)
+	if err != nil {
+		return nil, fmt.Errorf("%w: replica %d: %w", ErrDataKeyUnavailable, ss.replica, err)
+	}
+	return key, nil
 }
 
 // sealedFormatGate holds the check that says whether the sealed value format
@@ -409,7 +488,7 @@ func (ss *sealedStore) tryLoadDataKey(ctx context.Context, wrapper KeyWrapper, c
 	if err != nil {
 		return false, err
 	}
-	if !force && (src == fromOwn || (!create && src != fromPrevious)) {
+	if !force && (src == fromOwn || (!create && src == fromMember)) {
 		ss.keep(key, src == fromOwn)
 		return true, nil
 	}
@@ -550,15 +629,37 @@ const (
 	fromOwn keySource = iota
 	// fromPrevious is this replica's wrapping, opened by the previous one.
 	fromPrevious
-	// fromMember is another member's wrapping, or its delivery.
+	// fromMember is another member's wrapping, made with a key both hold.
 	fromMember
+	// fromDelivery is the key as another member delivered it.
+	fromDelivery
 )
 
-// openKeyring returns the data key rec holds and where it came from. This
-// replica's own wrapping comes first. Another member's opens only when both
-// were given one key, as with the default strategy, whose key-wrap key is in
-// the store. With neither, the key is asked of another member.
+// openKeyring returns the data key rec holds and where it came from: opened
+// from a wrapping, or, when none opens here, delivered by another member.
 func (ss *sealedStore) openKeyring(ctx context.Context, wrapper KeyWrapper, rec *keyringRecord) ([]byte, keySource, error) {
+	key, src, cause := ss.openWrappings(ctx, wrapper, rec)
+	if cause == nil {
+		return key, src, nil
+	}
+	if ss.deliver != nil {
+		key, err := ss.deliver(ctx)
+		if err == nil && len(key) == dataKeySize {
+			return key, fromDelivery, nil
+		}
+		if err == nil {
+			err = fmt.Errorf("the delivered key is %d bytes, want %d", len(key), dataKeySize)
+			secure.Wipe(key)
+		}
+		cause = errors.Join(cause, err)
+	}
+	return nil, fromDelivery, fmt.Errorf("%w: replica %d: %w", ErrDataKeyUnavailable, ss.replica, cause)
+}
+
+// openWrappings returns the data key from the wrappings in rec. This
+// replica's own comes first. Another member's opens only when both were given
+// one key, as with the default strategy, whose key-wrap key is in the store.
+func (ss *sealedStore) openWrappings(ctx context.Context, wrapper KeyWrapper, rec *keyringRecord) ([]byte, keySource, error) {
 	cause := errNoWrapping
 	if own := rec.find(ss.replica); own != nil {
 		key, err := unwrapDataKey(ctx, wrapper, own)
@@ -583,14 +684,7 @@ func (ss *sealedStore) openKeyring(ctx context.Context, wrapper KeyWrapper, rec 
 			return key, fromMember, nil
 		}
 	}
-	if ss.deliver != nil {
-		key, err := ss.deliver(ctx)
-		if err == nil {
-			return key, fromMember, nil
-		}
-		cause = errors.Join(cause, err)
-	}
-	return nil, fromMember, fmt.Errorf("%w: replica %d: %w", ErrDataKeyUnavailable, ss.replica, cause)
+	return nil, fromMember, cause
 }
 
 // errNoWrapping reports a member the keyring record holds no wrapping for.

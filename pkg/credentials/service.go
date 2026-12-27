@@ -139,6 +139,10 @@ type CredentialService struct {
 	// (SetSealedFormatGate). Never nil; shared with derived services.
 	sealGate *sealedFormatGate
 
+	// deliverer asks another member for a data key this one cannot open
+	// (SetDataKeyDeliverer). Never nil; shared with derived services.
+	deliverer *dataKeyDeliverer
+
 	// testHooks are interleaving seams for this package's tests; every
 	// field is nil in production.
 	testHooks serviceTestHooks
@@ -227,6 +231,7 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 		waiters:     make(map[string][]chan waiterDelivery),
 		now:         time.Now,
 		sealGate:    &sealedFormatGate{},
+		deliverer:   &dataKeyDeliverer{},
 
 		rotationAttemptTimeout: rotationAttemptTimeout,
 	}
@@ -344,6 +349,7 @@ func (s *CredentialService) deriveTenant(tenantID string, home Store, legacy *se
 	out.now = s.now
 	out.rotationAttemptTimeout = s.rotationAttemptTimeout
 	out.sealGate = s.sealGate
+	out.deliverer = s.deliverer
 	if _, done := s.migratedBarriers.Load(legacy); done {
 		out.migrated = true
 		return out, nil
