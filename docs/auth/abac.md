@@ -192,6 +192,10 @@ the record in that tenant to bring the allow back: no policy changes. For the
 principal of `node.WithServicePrincipal`, that tenant is the system tenant.
 Until then the call falls through to RBAC, as any call that no rule matches.
 
+In a tenant other than the service's own, no `allow` of a system-tenant policy
+applies to it, however the policy selects its subjects: only a policy of the
+target tenant can admit it. A system-tenant `deny` applies in every tenant.
+
 A later record of a deleted one's name is another principal: an entry that is
 `id:` and the deleted identifier no longer matches the service, in an `allow` or in a
 `deny`. An entry that is the name does.
