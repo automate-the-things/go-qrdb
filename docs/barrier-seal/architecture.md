@@ -2356,7 +2356,7 @@ restructures the boot sequence as follows:
 
    When the daemon manages its own TLS material (auto-generated or
    config-provided CA cert **and** key), `cmd/qrdbd` constructs a
-   `ceremony.LocalCA` from the cluster CA bundle
+   `ceremony.CeremonyCA` from the cluster CA bundle
    (`ceremonyCAFromBundle`) and wires it into the ceremony core via
    `lifecycle.Infra.CeremonyCA` → `CeremonyService.SetCA`. Officer
    CSRs signed during the sealed window therefore chain to the same
