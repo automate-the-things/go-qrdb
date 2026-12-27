@@ -553,11 +553,18 @@ Invariants:
 - **A policy's `allow` needs an active record in the policy's tenant; its
   `deny` needs none.** A record that cannot be read refuses the call
   (`pkg/auth/abac/service_subject.go`).
+- **A service is refused in a tenant that is not its own** unless a policy of
+  that tenant names it by its SPIFFE ID. The evaluator decides
+  (`serviceSubject.admittedBy`); `tenant.Confine` refuses it every call that
+  works on the caller's own tenant, and the authorizer adds `target_tenant` to
+  the audit record (`pkg/auth/middleware`).
 - **A create waits for the whole cluster**: it is refused until every member
   advertises `featuregate.ServicePrincipalRecords`.
 
 `sdk/go/conformance/service_principal_test.go` holds the six transports to one
 contract: the verbs, the policy, the second tenant's refusal and the audit.
+`service_principal_cross_tenant_test.go` beside it holds a service of one
+tenant in another to the target's policy.
 
 ## Stored ABAC policies
 
