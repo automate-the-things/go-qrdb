@@ -4,19 +4,18 @@
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 A cluster upgrades one node at a time between adjacent releases. This document
@@ -270,7 +269,27 @@ or is refused as not yet active.
 `ordered-unique-check`, `index-rescope`, `index-catalog`,
 `verifiable-log-audit-once`, `etcd-txn`, `credential-sealed-values`,
 `index-key-order`, `index-key-order-record`, `index-key-order-unique`,
-`index-name-ranges`, `etcd-txn-read-options`, `index-unique-strict`.
+`index-name-ranges`, `etcd-txn-read-options`, `index-unique-strict`,
+`index-name-ranges-rebuild`.
+
+A build with a data tag also lists that tag's data feature
+(`pkg/cluster/featuregate/data_features.go`, row `feature-data-manifest`,
+[plans/2781.md](../plans/2781.md)):
+
+| Data feature | Build tag |
+|---|---|
+| `timeseries-data` | `qrdb_ts` |
+| `vector-data` | `qrdb_vector` |
+| `vlog-data` | `qrdb_vlog` |
+| `sql-data` | `qrdb_sql` |
+
+A data feature says that a data directory holds, or its cluster may write, the
+data of the tag. Only a build with the tag supports it. A cluster's gate
+activates it like any other feature, once every system-shard member's build
+supports it, and each member commits it to its ledger then, before any data of
+the tag is written. After that activation a build without the tag refuses the
+directory, whether or not it holds such data, with an `UnsupportedFeatureError`
+that names the feature and the tag.
 
 ### Activation
 
@@ -323,8 +342,9 @@ After the decision, the N binary refuses with
 
 The ledger check runs before log replay, so a binary that lacks an activated
 feature is never handed a command of that feature. The row
-`cluster-feature-agreement` in [SPEC.md](../SPEC.md) (#2782) extends the rule to
-features chosen at build time.
+`cluster-feature-agreement` in [SPEC.md](../SPEC.md) (#2782) adds agreement on the
+data-path features a binary is built with: a node whose set differs from the
+cluster's is refused at join and at start.
 
 A state machine that receives a command it does not know refuses that entry and
 continues with the next one. It does not stop the shard. **Open:** whether a
@@ -333,8 +353,11 @@ an owner decision.
 
 **A standalone node** has no cluster to decide and uses every feature of its
 build from its first start. `qrdbd` and the Go SDK's `node.NewStandaloneNode`
-both check the ledger and then commit every supported feature to it before the
-store opens. A downgrade to a binary that lacks one of them is refused.
+both check the ledger and then commit every supported feature to it, except the
+data features (`featuregate.StartupFeatures`), before the store opens. A
+downgrade to a binary that lacks one of them is refused. The data features are
+left out because a standalone directory that never held such data must still
+start on a build without the tag.
 
 ### A round that cannot finish
 

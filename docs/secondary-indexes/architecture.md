@@ -327,7 +327,7 @@ significant: the first field is the leading field used for prefix scans.
 | Query pattern | Usable | Plan |
 |---|---|---|
 | `A = ?` | **no** — a compound plan needs 2+ matched fields | falls back to a single-field index |
-| `A = ? AND B = ?` | yes (2-field prefix) | CompoundIndexLookup |
+| `A = ? AND B = ?` | yes (2-field prefix) | CompoundIndexScan |
 | `A = ? AND B = ? AND C = ?` | yes (full match) | CompoundIndexLookup |
 | `A = ? AND B > ?` | yes (prefix + range) | CompoundIndexScan |
 | `B = ?` alone | **no** — no leading prefix | falls back to a single-field index |

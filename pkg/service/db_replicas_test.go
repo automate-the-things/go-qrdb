@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -18,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"testing"
 
@@ -118,6 +118,45 @@ func newReplicaDatabaseService(t *testing.T, info *tenant.TenantInfo, f *fakeRep
 
 func raftTenant(t *testing.T) *tenant.TenantInfo {
 	return &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationRaft}
+}
+
+// checkedResources records the resources a create passes to its quota checker.
+type checkedResources struct {
+	quota.Checker
+	seen map[quota.Resource]bool
+}
+
+func (c *checkedResources) Check(ctx context.Context, tenantID string, res quota.Resource) error {
+	c.seen[res] = true
+	return c.Checker.Check(ctx, tenantID, res)
+}
+
+func (c *checkedResources) CheckN(ctx context.Context, tenantID string, res quota.Resource, n int64) error {
+	c.seen[res] = true
+	return c.Checker.CheckN(ctx, tenantID, res, n)
+}
+
+// TestDatabaseQuotaResources_NamesEveryResourceACreateChecks: the composer
+// requires a counter for exactly these, so one missing here would fail on a
+// request instead of at startup.
+func TestDatabaseQuotaResources_NamesEveryResourceACreateChecks(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{}}
+	svc := newReplicaDatabaseService(t, raftTenant(t), f).(*DatabaseService)
+	checker := &checkedResources{Checker: svc.quotaChecker, seen: map[quota.Resource]bool{}}
+	svc.quotaChecker = checker
+
+	cfg := testDBConfig("app")
+	cfg.DedicatedWAL = true
+	if _, err := svc.CreateForTenant(tenant.WithTenantID(context.Background(), "rt"), cfg); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	want := map[quota.Resource]bool{}
+	for _, res := range DatabaseQuotaResources() {
+		want[res] = true
+	}
+	if !maps.Equal(checker.seen, want) {
+		t.Fatalf("a create checked %v, DatabaseQuotaResources names %v", checker.seen, want)
+	}
 }
 
 // TestCreateForTenant_Replicas_UnderPerGroupCap accepts a replica count within
@@ -295,19 +334,18 @@ func TestCreateForTenant_Replicas_NonRaftIgnored(t *testing.T) {
 	}
 }
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // otherScaleTenantID holds a database of the same name as scaleTenantID's.
 const otherScaleTenantID = "scale-other-tenant"

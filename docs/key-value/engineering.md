@@ -224,13 +224,27 @@ the leader may answer that read from its lease is the shard's lease setting
 (`cmd/qrdbd/start.go`). So the three levels give the same guarantee at the same
 cost, and asking for `LeaseRead` does not turn a lease on.
 
-**Which shards have a lease:** the setting reaches the system shard and the shards
-started through the admin service (`buildShardConfig`, `cmd/qrdbd/start.go`). It
-does not reach a database that runs on its own Raft shard: the shard configuration
-built in `pkg/server/raft_backend_factory.go` leaves go-quicraft's `LeaseRead`
-unset. On such a database every `Strong`, `Linearizable` and `LeaseRead` read takes
-the heartbeat quorum round. The rest of this section applies to shards that have a
-lease.
+**Which shards have a lease:** the node's per-shard `raft` settings
+(`snapshot_entries`, `compaction_overhead`, `max_in_mem_log_size`, `lease_read`,
+`check_quorum`) apply to every shard the node starts: its system shard and each
+database's own shard, on the daemon and on an embedded node (`sdk/go/node`). One
+function turns the `raft` section into the per-shard part of the go-quicraft
+shard configuration, and the daemon, the embedded node and `RaftBackendFactory`
+all take it from there; the factory adds the shard's identity, directory and
+members. The Go names that carry the value inside go-qrdb are no public surface
+(row `public-surface-stability`) and need no row text.
+
+**Not built yet:** today each of the three builds its own shard configuration.
+
+| Shard | Settings it takes today |
+|---|---|
+| system shard of `qrdbd`, and shards started through the admin service (`buildShardConfig`, `cmd/qrdbd/start.go`) | all five |
+| system shard of an embedded node (`sdk/go/node/node.go`) | `snapshot_entries`, `compaction_overhead`, `max_in_mem_log_size`; no lease |
+| a database's own shard (`pkg/server/raft_backend_factory.go`) | `snapshot_entries`, `compaction_overhead`; no lease |
+
+On a shard without a lease every `Strong`, `Linearizable` and `LeaseRead` read
+takes the heartbeat quorum round. The rest of this section applies to shards that
+have a lease.
 
 The lease is measured on the leader's **monotonic** clock and anchored at the
 time the leader **sent** a heartbeat round, not the time the acknowledgments
@@ -276,7 +290,7 @@ a clock that stops or runs backward, which Go's monotonic clock does not do.
 
 **Requirements:**
 
-1. **Lease reads on:** `raft.lease_read: true` (the default), which sets go-quicraft's `LeaseRead` on the shards named above.
+1. **Lease reads on:** `raft.lease_read: true` (the default), which sets go-quicraft's `LeaseRead` on the shards that take the setting (table above).
 2. **Leader commitment:** `raft.check_quorum: true` (the default; the leader steps down if it can't reach a quorum). go-quicraft refuses `LeaseRead` without `CheckQuorum`.
 3. **Timing:** go-quicraft `ElectionRTT >= 5` (lease duration must be meaningful).
    go-quicraft's own message on that check recommends 10, and the lease is

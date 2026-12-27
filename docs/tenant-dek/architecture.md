@@ -108,8 +108,9 @@ each version (never the key itself), so an operator can audit which KEK
 protects which version. Changing the active provider or key reference
 (`WithProviderID`, `WithKeyRef`) affects only NEW versions; an existing
 version keeps the provider and reference it was wrapped under. `Rewrap`
-re-seals a ciphertext under the current version and never re-wraps a key; to
-move data to a new KEK, rotate, then rewrap.
+re-seals a ciphertext under the current version and never re-wraps a key. To
+move data to a new KEK, rotate, then rewrap; to wrap the same data key under a
+new KEK, use [`RewrapKey`](#replacing-a-wrapped-key).
 
 While a new version is being minted, its key exists only in protected memory:
 generated into a locked, guard-paged buffer and wrapped from it, never held
@@ -124,7 +125,9 @@ falling back to an unwrapped key or an implicit location. An unregistered
 provider ID, a bad key reference, or a KEK authentication failure
 (wrong KEK, or a tampered wrapped key) collapse into one answer,
 `*dek.KeyWrapFailedError` — deliberately not distinguished further, the
-same discipline `*AuthenticationFailedError` holds one layer up.
+same discipline `*AuthenticationFailedError` holds one layer up. Its text
+never includes the provider's own error text, which could quote the key; the
+cause stays reachable in process through `errors.Is` and `errors.As`.
 
 **A record that stores a version's key in plaintext is refused** with a
 typed error, `*dek.LegacyKeyringFormatError`, on every verb that reads it:
@@ -184,6 +187,25 @@ destroying one leaves the other untouched.
   its status still lists the versions, and every use is
   `*dek.KeyDestroyedError`. Destroying again keeps the first timestamp. A
   disabled key can be destroyed; a destroyed key cannot be disabled.
+  - Not built (#2905). The record is kept in a store with revisions, so its
+    earlier revisions hold the wrapped keys until the next node compaction.
+    Destroy removes them itself:
+    - The write of the cleared record and the removal of every earlier
+      revision of that one record, with the record's change-log entries,
+      commit in one apply batch, as a compaction commits with its apply. No
+      state exists in which the key is marked destroyed and its history
+      remains.
+    - A read of the record at an earlier revision is refused as compacted,
+      never answered as absent.
+    - The step is a replicated command of the store for one exact key, behind
+      a cluster feature. Until the feature is active on every member, destroy
+      is refused with the feature error and nothing is cleared.
+    - No transport reaches the removal by itself: only the destroy path calls
+      it, and the audit record of the destroy says the history was removed.
+    - The records and history of the tenant's other keys and of its default
+      keyring are not touched.
+    - Not reached: snapshots and backups taken before the destroy. They hold
+      the record as it was.
 - **KeyStatus** and **ListKeys** (sorted by name, never the default keyring)
   return names, versions, timestamps, provider IDs and key references, never
   a raw or wrapped key. ListKeys takes the names from the store's key
@@ -193,11 +215,54 @@ destroying one leaves the other untouched.
 
 `service.DEKService` serves every one of these verbs, on REST, gRPC, Unix,
 QUIC and MCP and in process ([api.md](api.md)). **CreateKey**, **ListKeys**,
-**DisableKey** and **DestroyKey** are operations of their own; status, rotate,
+**DisableKey**, **DestroyKey** and **RewrapKey** are operations of their own; status, rotate,
 encrypt and decrypt act on a named key when the request carries `key_name`.
 The service answers `*dek.UnsupportedError` when the configured DEK provider
-does not implement named keys. `DEKClient` has the same operations; the
-`qrdb dek` CLI has none for named keys.
+does not implement named keys. `DEKClient` has the same operations except
+**RewrapKey**, which only the embedded transport has; the `qrdb dek` CLI has none
+for named keys.
+
+### Replacing a wrapped key
+
+`RewrapKey` (`dek.KeyRewrapper`, implemented by `dek.Keyring`) moves one key
+version from the wrapping key its record names to the one configured now, so a
+wrapping key can be withdrawn without touching the data. It works on the
+default keyring (empty name) and on named keys:
+
+1. Read the record once.
+2. Unwrap the version's key under the provider ID and key reference the
+   record names for it.
+3. Wrap the same key under the configured provider ID and key reference.
+4. Write the record with one compare-and-swap against the bytes read.
+
+The data key does not change, so every ciphertext under the version still
+decrypts, and it never leaves the keyring: the result is the key's status.
+
+- **One write, no retry.** If the record changed after the read, nothing is
+  written and the call returns `*dek.ConcurrentUpdateError`. Of two concurrent
+  replacements one wins. The loser reads the status and calls again if needed.
+  Only the rewrap makes this promise: a rotation it races may retry and
+  succeed.
+- **Every replacement changes the record.** It raises the record's `revision`,
+  so the guard also holds for a provider that returns the same wrapping for
+  the same key. The field is absent until the first replacement. A record
+  without it is read as before, and a reader that does not know it ignores
+  it; if such a reader then writes the record, the field is dropped and the
+  count starts again.
+- **A failure changes nothing.** If unwrap or wrap fails, or the provider
+  returns an empty wrapped key, the record stays as it was. A configured key
+  reference that is empty, or a key reference or provider ID that is not valid
+  UTF-8, is refused as `*dek.KeyWrapFailedError` before any provider is
+  called: the JSON record could not store it unchanged.
+- **It always wraps again.** The keyring cannot tell whether the key behind a
+  reference has moved on, so it does not skip a version that already names the
+  configured reference. The caller chooses versions from the provider ID and
+  key reference in the status.
+- A disabled key can be rewrapped. A destroyed key is
+  `*dek.KeyDestroyedError`, a retired version `*dek.VersionRetiredError`, an
+  unknown version `*dek.UnknownVersionError` and an unknown name
+  `*dek.UnknownKeyError`.
+- A provider without `dek.KeyRewrapper` answers `*dek.UnsupportedError`.
 
 ### Tenant scoping
 

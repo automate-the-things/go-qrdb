@@ -21,16 +21,20 @@ the same protobuf messages.
 | List named keys | `GET /v1/dek/keys` | `TenantDEKListKeys` | `dek.ListKeys` | `qrdb_dek_list_keys` | `TenantDEKListKeys` | `dek:list` |
 | Disable named key | `POST /v1/dek/keys/disable` | `TenantDEKDisableKey` | `dek.DisableKey` | `qrdb_dek_disable_key` | `TenantDEKDisableKey` | `dek:disable` |
 | Destroy named key | `POST /v1/dek/keys/destroy` | `TenantDEKDestroyKey` | `dek.DestroyKey` | `qrdb_dek_destroy_key` | `TenantDEKDestroyKey` | `dek:destroy` |
+| Replace a wrapped key | `POST /v1/dek/rewrap-key` | `TenantDEKRewrapKey` | `dek.RewrapKey` | `qrdb_dek_rewrap_key` | — (embedded `Transport.TenantDEKRewrapKey`) | `dek:rewrap-key` |
 
-Every capability is on all six transports. Every handler routes through the
-same `service.DEKServicer`, so tenant scoping and behaviour cannot diverge.
+The server serves every capability on every transport, and every handler routes
+through the same `service.DEKServicer`, so tenant scoping and behaviour cannot
+diverge. All of them are on `DEKClient`, so on all six SDK transports, except
+Replace a wrapped key: in the Go SDK only the embedded transport has it, and the
+remote ones do not have it yet.
 
 The TypeScript SDK's `dek` client has `status`, `rotate`, `retire` and
 `rewrap`, over REST and over the desktop's `TenantBinding` (`DEKStatus`,
 `DEKRotate`, `DEKRetire`, `DEKRewrap`).
 
-`dek:create`, `dek:disable` and `dek:destroy` are held by Admin only, like
-`dek:rotate`. `dek:list` is held by Admin and Operator, like `dek:status`.
+`dek:create`, `dek:disable`, `dek:destroy` and `dek:rewrap-key` are held by
+Admin only, like `dek:rotate`. `dek:list` is held by Admin and Operator, like `dek:status`.
 None of them uses a key, so none is a duty of the Security Officer role.
 
 ## Tenant
@@ -50,7 +54,8 @@ exactly as before. Any other name acts on that named key of the caller's
 tenant, created with Create named key. Permissions do not change with the
 name. A named key's ciphertext does not decrypt under the default keyring or
 another name, and the reverse (400 / `INVALID_ARGUMENT`). Retire and Rewrap act
-on the default keyring only.
+on the default keyring only. Replace a wrapped key takes the same optional
+`key_name`.
 
 The Go SDK request types carry `KeyName`, and every SDK transport passes it.
 
@@ -126,7 +131,9 @@ key and answer the status shape. Neither can be undone:
 - **Destroy** works on an enabled or a disabled key. It removes every
   version's wrapped key, provider ID and key reference from the key's record
   and sets `destroyed_at`. Data sealed under the key cannot be decrypted
-  through the API again. The name stays taken: status and list still show the
+  through the API again. Earlier revisions of the key's record still hold the
+  wrapped keys until the store's next node compaction (#2905). The name stays
+  taken: status and list still show the
   key, and creating it again is refused (409 / `ALREADY_EXISTS`). Destroying a
   destroyed key succeeds.
 
@@ -139,6 +146,30 @@ key and answer the status shape. Neither can be undone:
  "key_name": "payments", "disabled_at": "2026-12-23T09:00:00Z",
  "destroyed_at": "2026-12-23T09:05:00Z"}
 ```
+
+Replace a wrapped key unwraps one version's key and wraps the same key again
+under the key-wrap provider and key reference the node is configured with now,
+then answers the status shape. An empty `key_name` is the default keyring;
+`version` is required, and the MCP tool refuses one that is not a positive whole
+number below 2^53. It differs from Rewrap, which re-encrypts a caller's
+ciphertext: here no ciphertext changes, and data sealed under the version still
+decrypts. The key itself is never returned.
+
+```json
+// request
+{"tenant_id": "acme", "key_name": "payments", "version": 1}
+// response
+{"tenant_id": "acme", "algorithm": "AES-256-GCM", "current_version": 1,
+ "versions": [{"version": 1, "created_at": "2026-12-22T12:00:00Z",
+               "provider_id": "software", "key_ref": "acme-2027"}],
+ "key_name": "payments"}
+```
+
+The record is written once, and only if it has not changed since it was read.
+If it has, nothing is written and the call is refused (409 / `ABORTED`): read
+the status again and repeat the call if it is still needed. A disabled key can
+be rewrapped; a destroyed key or a retired version is refused (409 /
+`FAILED_PRECONDITION`).
 
 `current_version` 0 with an empty `versions` list means the tenant has no
 keyring yet. In protobuf, times are `created_at_unix` / `retired_at_unix`
@@ -162,7 +193,7 @@ See [key-wrapping](../key-wrapping/architecture.md).
 | Retire the current version | 409 | `FAILED_PRECONDITION` |
 | Tenant sealed or keyring store unavailable | 503 | `UNAVAILABLE` |
 | Stored keyring corrupt | 500 | `DATA_LOSS` |
-| Lost to concurrent updates | 409 | `ABORTED` |
+| Lost to concurrent updates, or the record changed during Replace a wrapped key | 409 | `ABORTED` |
 | Stored keyring holds an unwrapped key per version (refused, never migrated) | 500 | `DATA_LOSS` |
 | No key directory configured for the built-in "software" key-wrap provider | 501 | `UNIMPLEMENTED` |
 | An unregistered key-wrap provider ID, a bad key reference, or a KEK authentication failure | 400 | `INVALID_ARGUMENT` |
@@ -170,6 +201,6 @@ See [key-wrapping](../key-wrapping/architecture.md).
 | Named key already exists (create) | 409 | `ALREADY_EXISTS` |
 | Named key disabled or destroyed | 409 | `FAILED_PRECONDITION` |
 | Invalid key name | 400 | `INVALID_ARGUMENT` |
-| The node's DEK provider has no named keys | 501 | `UNIMPLEMENTED` |
+| The node's DEK provider has no named keys, or cannot replace a wrapped key | 501 | `UNIMPLEMENTED` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | Service not configured | 404 (route absent) | `UNIMPLEMENTED`; on MCP the tools are absent |

@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package provider
 
@@ -788,7 +787,11 @@ func (d *Database) GetTableInsensitive(ctx *sqle.Context, name string) (sqle.Tab
 		if err != nil {
 			return nil, false, err
 		}
-		tbl := NewEntityTable(kv, prefix, reg, d.indexSvc)
+		idx, err := d.entityIndexService(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		tbl := NewEntityTable(kv, prefix, reg, idx)
 		return d.maybeReadOnly(tbl), true, nil
 	}
 
@@ -897,6 +900,39 @@ func (d *Database) kvService(ctx *sqle.Context) (service.KVServicer, string, err
 		return nil, "", err
 	}
 	return kv, "", nil
+}
+
+// entityIndexService returns the index servicer the entity tables of this
+// session look their indexes up in, or a nil servicer with a nil error when
+// there is none and the tables are scanned.
+//
+// It covers the same scope as the servicer and prefix kvService returns. With
+// a registry it is resolved per (session tenant, database), so index names and
+// keys need no prefix; a database served without an index subsystem has none,
+// and any other refused resolution is returned. Without a registry the
+// provider-level servicer holds full names and keys, which the composed prefix
+// matches; a prescoped KV servicer has no such prefix to match them with, so
+// its entity tables have no index.
+func (d *Database) entityIndexService(ctx *sqle.Context) (index.IndexServicer, error) {
+	if d.indexSvc == nil {
+		return nil, nil
+	}
+	if d.registry == nil {
+		if d.prescopedKV {
+			return nil, nil
+		}
+		return d.indexSvc, nil
+	}
+	idx, err := d.registryFor(ctx).IndexService(d.sessionTenantID(ctx), d.name)
+	if err != nil {
+		var unsupported *service.CapabilityUnsupportedError
+		var notConfigured *service.SubsystemNotConfiguredError
+		if errors.As(err, &unsupported) || errors.As(err, &notConfigured) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return idx, nil
 }
 
 // namespacePrefix returns the composite key prefix used to scope KV and

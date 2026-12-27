@@ -918,8 +918,13 @@ by entity type name, with `Get`, `List` and `ListForDatabase`. Each
 
 Pointer types map as the type they point to (`entity.GoTypeToSQLType`, `pkg/entity/type_mapping.go`). The `_id` column is always `BIGINT UNSIGNED PRIMARY KEY NOT NULL`, mapped to `EntityID()`; the Go field that holds the ID is not repeated as a column. The remaining fields follow `_id` as nullable columns named by their JSON names, in alphabetical order (`buildEntitySchema`). A field that holds a `dao.SecretBytes` is never a column, and the DAO refuses an index on one.
 
-`EntityTable.GetIndexes` reports the DAO's tag indexes to the SQL planner from
-the fields' `Indexed` and `Unique` flags, over the same index entries.
+`EntityTable.GetIndexes` offers the SQL planner an indexed field when the index
+service holds its index under the name the DAO registered. Without an index
+subsystem it offers none and the query scans the table. Offered are JSON-stored
+`string`, `*string`, integer and `float64` fields, not the primary key and not a
+type with its own JSON or text form. A range that includes `NULL` or the zero
+value, and any range but a single value on a case-insensitive index, is answered
+by a full scan.
 
 ### Codecs
 

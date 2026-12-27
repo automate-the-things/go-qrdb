@@ -81,12 +81,30 @@ replicated.
 - **With the seal enabled**, the local files and every object are encrypted
   under the barrier. A store does not open while its barrier is sealed.
 - **Dropping the database** deletes its objects, then its local files. If the
-  provider is unreachable the drop fails; run it again when it is back.
+  provider is unreachable or refuses a delete, the drop fails and the database
+  stays fenced, also after a restart, until you run the drop again.
+- **In a bucket that keeps versions**, a drop deletes the current objects and the
+  provider keeps the earlier versions. qrdb never removes an earlier version. Set
+  a lifecycle rule on the bucket that expires noncurrent versions after the time
+  you want to keep them. The same holds for a database with its own `objstore`
+  block.
 - **A volume- or raft-isolated tenant** is refused one with
   `BackendIsolationConflictError`: its databases are served from the tenant's
   own store, so the bucket would hold none of its data.
+- **Any other isolated tenant**, the system tenant included, may create one: a
+  barrier-isolated tenant's database keeps its objects in the same node bucket,
+  under a prefix of its own. A node has one object-storage provider, the one its
+  `storage.objstore` section names; a tenant cannot name another.
 - **If a database's data directory is lost**, the database opens empty under a
-  new prefix. The old objects stay in the bucket until you delete them.
+  new prefix. The old objects stay in the bucket, unreadable without the lost
+  manifest, until you delete them.
+- **A store in the earlier one-object-per-key layout is refused at open.** Backup
+  and restore does not apply: it is Raft mode only
+  ([../backup-restore/user.md](../backup-restore/user.md)). Move the data by a
+  logical export: run the previous release over the old bucket and read the data
+  out with `qrdb kv range` (SQL data with SQL), then start this release on an
+  empty bucket and data directory and write the data back with `qrdb kv put` (SQL
+  data with SQL). See [../key-value/user.md](../key-value/user.md).
 - **`glacier` and `azurearchive` are refused.** They are backup destinations
   only; retrieving an object takes hours.
 

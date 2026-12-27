@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package formatgolden
 
@@ -93,10 +92,10 @@ func inTempDir(t *testing.T) string {
 
 func writeFixture(t *testing.T, name string, data []byte) {
 	t.Helper()
-	if err := os.MkdirAll("testdata", 0o755); err != nil {
+	if err := os.MkdirAll("testdata", 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join("testdata", name), data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join("testdata", name), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -155,6 +154,31 @@ func TestCurrent_UpdateWritesMissingFixture(t *testing.T) {
 	}
 }
 
+// TestCurrent_UpdateWritesFixturePrivately checks a fixture Current writes
+// reaches no other user: the file is not group or world accessible and its
+// directory is not group writable or world accessible. Git records only the
+// exec bit, so committed fixtures are unchanged by the narrower modes.
+func TestCurrent_UpdateWritesFixturePrivately(t *testing.T) {
+	inTempDir(t)
+	t.Setenv(UpdateEnv, "1")
+	wantPass(t, run(t, func(tb testing.TB) { Current(tb, "demo", "demo.version", 3, "d/bin", []byte("new")) }))
+	path := Path("demo", 3, "d/bin")
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := fi.Mode().Perm(); mode&0o077 != 0 {
+		t.Errorf("fixture %s mode = %#o; want no group or world bits", path, mode)
+	}
+	di, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := di.Mode().Perm(); mode&0o027 != 0 {
+		t.Errorf("fixture directory %s mode = %#o; want no group write or world bits", filepath.Dir(path), mode)
+	}
+}
+
 func TestCurrent_UpdateNeverOverwrites(t *testing.T) {
 	inTempDir(t)
 	t.Setenv(UpdateEnv, "1")
@@ -169,7 +193,7 @@ func TestCurrent_UpdateNeverOverwrites(t *testing.T) {
 
 func TestCurrent_UnreadableFixtureFails(t *testing.T) {
 	inTempDir(t)
-	if err := os.MkdirAll(Path("demo", 1, "bin"), 0o755); err != nil {
+	if err := os.MkdirAll(Path("demo", 1, "bin"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	wantFatal(t, run(t, func(tb testing.TB) { Current(tb, "demo", "demo.version", 1, "bin", nil) }), "read testdata/demo.v1.bin")
@@ -178,7 +202,7 @@ func TestCurrent_UnreadableFixtureFails(t *testing.T) {
 func TestCurrent_UpdateWriteErrors(t *testing.T) {
 	inTempDir(t)
 	t.Setenv(UpdateEnv, "1")
-	if err := os.MkdirAll("testdata", 0o755); err != nil {
+	if err := os.MkdirAll("testdata", 0o750); err != nil {
 		t.Fatal(err)
 	}
 	// A dangling link reads as missing, and writing through it fails.
@@ -220,7 +244,7 @@ func TestValue(t *testing.T) {
 	wantFatal(t, run(t, func(tb testing.TB) { Value(tb, "demo", 2, "bin", decode, generate) }),
 		"current code cannot read golden fixture testdata/demo.v2.bin: bad input", `format "demo" changed`)
 
-	if err := os.MkdirAll(Path("demo", 3, "bin"), 0o755); err != nil {
+	if err := os.MkdirAll(Path("demo", 3, "bin"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	wantFatal(t, run(t, func(tb testing.TB) { Value(tb, "demo", 3, "bin", decode, generate) }), "read testdata/demo.v3.bin")
@@ -250,7 +274,7 @@ func TestFixtures_Errors(t *testing.T) {
 	writeFixture(t, "big.v99999999999999999999.bin", []byte("x"))
 	wantFatal(t, run(t, func(tb testing.TB) { Fixtures(tb, "big") }), "fixture testdata/big.v99999999999999999999.bin: version")
 
-	if err := os.MkdirAll(Path("dir", 1, "bin"), 0o755); err != nil {
+	if err := os.MkdirAll(Path("dir", 1, "bin"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	wantFatal(t, run(t, func(tb testing.TB) { Fixtures(tb, "dir") }), "read testdata/dir.v1.bin")

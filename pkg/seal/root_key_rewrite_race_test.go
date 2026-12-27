@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package seal
 
 import (
@@ -113,6 +126,7 @@ func requireAdoptedAndReopens(t *testing.T, src *StorageBarrier) {
 }
 
 func TestAdoptMigratedRootKey_LaterSourceRotateIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib := newAdoptingPassphraseMigration(t)
 
@@ -123,6 +137,7 @@ func TestAdoptMigratedRootKey_LaterSourceRotateIsRefused(t *testing.T) {
 }
 
 func TestAdoptMigratedRootKey_SourceRotateInsideTheWindowIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib := newAdoptingPassphraseMigration(t)
 
@@ -141,6 +156,7 @@ func TestAdoptMigratedRootKey_SourceRotateInsideTheWindowIsRefused(t *testing.T)
 // runs the whole adoption inline at that point. The persister must see the
 // adoption it waited behind and leave the migrated key on disk.
 func TestAdoptMigratedRootKey_PersisterCrossingTheAdoptionIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib := newAdoptingPassphraseMigration(t)
 

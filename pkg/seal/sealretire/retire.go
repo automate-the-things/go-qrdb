@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package sealretire opens the seal store's Pebble and retires the plaintext
 // history an enable-encryption migration leaves in its files once the seal
@@ -70,6 +69,11 @@ func JournalNamesSealStore(j *seal.MigrationJournal) bool {
 	return false
 }
 
+// sstablesHook, when set by a test, runs right before each store.SSTables
+// call in Compactor and retireFiles, after the flushes and writes before it
+// have succeeded. Nil in production.
+var sstablesHook func()
+
 // Compactor returns the step that retires the seal store's plaintext history
 // once enable-encryption has replaced its records: a whole-store compaction,
 // which flushes the memtable (rotating the WAL that holds the old writes) and
@@ -85,6 +89,9 @@ func Compactor(store *pebblestore.PebbleStorage) func() error {
 		// flushed (deleted keys included: their tombstones are in a table).
 		if err := store.Flush(); err != nil {
 			return err
+		}
+		if sstablesHook != nil {
+			sstablesHook()
 		}
 		levels, err := store.SSTables()
 		if err != nil {
@@ -256,6 +263,9 @@ func (r *Retirer) retireFiles(ctx context.Context) error {
 	}
 	if err := r.store.Delete(rotationKey); err != nil {
 		return fmt.Errorf("rotate write-ahead log: %w", err)
+	}
+	if sstablesHook != nil {
+		sstablesHook()
 	}
 	levels, err := r.store.SSTables()
 	if err != nil {
