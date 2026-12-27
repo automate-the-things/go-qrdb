@@ -108,6 +108,45 @@ func (t *Transport) DeleteServicePrincipal(ctx context.Context, id string) error
 	return t.deleteNoContent(ctx, method, servicePrincipalPath(id))
 }
 
+// BindServicePrincipalCertificate implements transport.ServicePrincipalClient
+// via POST /service-principals/{id}/certificates.
+func (t *Transport) BindServicePrincipalCertificate(ctx context.Context, req *transport.BindServicePrincipalCertificateRequest) (*transport.ServicePrincipal, error) {
+	const method = "BindServicePrincipalCertificate"
+	if err := t.policyReady(method, req == nil); err != nil {
+		return nil, err
+	}
+	var p transport.ServicePrincipal
+	if err := t.postJSONDecode(ctx, method, servicePrincipalPath(req.ID)+"/certificates", req, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// CreateServicePrincipalClientCredential implements
+// transport.ServicePrincipalClient via
+// POST /service-principals/{id}/client-credentials.
+func (t *Transport) CreateServicePrincipalClientCredential(ctx context.Context, id string) (*transport.ServicePrincipalClientCredential, error) {
+	const method = "CreateServicePrincipalClientCredential"
+	if err := t.policyReady(method, false); err != nil {
+		return nil, err
+	}
+	var made transport.ServicePrincipalClientCredential
+	if err := t.postJSONDecode(ctx, method, servicePrincipalPath(id)+"/client-credentials", struct{}{}, &made); err != nil {
+		return nil, err
+	}
+	return &made, nil
+}
+
+// UnbindServicePrincipalCredential implements transport.ServicePrincipalClient
+// via DELETE /service-principals/{id}/credentials/{credentialId}.
+func (t *Transport) UnbindServicePrincipalCredential(ctx context.Context, id, credentialID string) error {
+	const method = "UnbindServicePrincipalCredential"
+	if err := t.policyReady(method, false); err != nil {
+		return err
+	}
+	return t.deleteNoContent(ctx, method, servicePrincipalPath(id)+"/credentials/"+url.PathEscape(credentialID))
+}
+
 // servicePrincipalPath is the route of one service principal.
 func servicePrincipalPath(id string) string {
 	return servicePrincipalBasePath + "/" + url.PathEscape(id)

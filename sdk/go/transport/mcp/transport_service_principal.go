@@ -74,6 +74,36 @@ func (t *Transport) DeleteServicePrincipal(ctx context.Context, id string) error
 	return t.jsonTool(ctx, "DeleteServicePrincipal", "qrdb_service_principal_delete", map[string]any{"id": id}, &deleted)
 }
 
+// BindServicePrincipalCertificate implements transport.ServicePrincipalClient.
+func (t *Transport) BindServicePrincipalCertificate(ctx context.Context, req *transport.BindServicePrincipalCertificateRequest) (*transport.ServicePrincipal, error) {
+	const method = "BindServicePrincipalCertificate"
+	if req == nil {
+		return nil, &transport.RequestError{Method: method, Err: &transport.NilRequestError{}}
+	}
+	return t.servicePrincipal(ctx, method, "qrdb_service_principal_bind_certificate",
+		map[string]any{"id": req.ID, "name": req.Name, "issuer": req.Issuer})
+}
+
+// CreateServicePrincipalClientCredential implements
+// transport.ServicePrincipalClient.
+func (t *Transport) CreateServicePrincipalClientCredential(ctx context.Context, id string) (*transport.ServicePrincipalClientCredential, error) {
+	var made transport.ServicePrincipalClientCredential
+	if err := t.jsonTool(ctx, "CreateServicePrincipalClientCredential", "qrdb_service_principal_create_client_credential",
+		map[string]any{"id": id}, &made); err != nil {
+		return nil, err
+	}
+	return &made, nil
+}
+
+// UnbindServicePrincipalCredential implements transport.ServicePrincipalClient.
+func (t *Transport) UnbindServicePrincipalCredential(ctx context.Context, id, credentialID string) error {
+	var unbound struct {
+		Unbound bool `json:"unbound"`
+	}
+	return t.jsonTool(ctx, "UnbindServicePrincipalCredential", "qrdb_service_principal_unbind_credential",
+		map[string]any{"id": id, "credential_id": credentialID}, &unbound)
+}
+
 // servicePrincipal runs a tool that answers with one record.
 func (t *Transport) servicePrincipal(ctx context.Context, method, tool string, args map[string]any) (*transport.ServicePrincipal, error) {
 	var p transport.ServicePrincipal
