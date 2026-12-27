@@ -16,6 +16,7 @@ package lease
 import (
 	"bytes"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -126,9 +127,10 @@ func keepsRecord(k []byte, ids map[int64]struct{}, selects func(key []byte) bool
 // checkpoints of the lease (see Lessor.ApplyCheckpoints). It has nothing to
 // guard there, as no checkpoint sampled before the restore names the new id.
 //
-// A record that is no selected lease-table record, is malformed, or names a
-// lease the selection does not hold is a *CorruptTableError, before anything
-// is staged. A failed write is a *TableWriteError; w then holds part of the
+// A record that is no selected lease-table record, is malformed, repeats
+// another's key, or names a lease the selection does not hold is a
+// *CorruptTableError, before anything is staged. So is a sequence in r that is
+// negative or leaves too few ids for the selection's leases. A failed write is a *TableWriteError; w then holds part of the
 // selection and must be discarded.
 //
 // The ids are free only as long as r's sequence stands: the caller keeps
@@ -144,6 +146,16 @@ func StageSelectedIDs(r storage.Reader, w Writer, records []Record) (map[int64]i
 	sel, err := parseSelection(records)
 	if err != nil {
 		return nil, err
+	}
+
+	// Every id the selection takes must lie in 1..MaxInt64: past either end the
+	// leases would be issued NoLease or a negative id. The table's own reload
+	// does not check this, so it is checked here, before the first write.
+	if t.seq < 0 {
+		return nil, &CorruptTableError{Key: sequenceKey, Reason: "sequence is negative"}
+	}
+	if int64(len(sel.ttls)) > math.MaxInt64-t.seq {
+		return nil, &CorruptTableError{Key: sequenceKey, Reason: "sequence leaves too few lease ids for the selection"}
 	}
 
 	remap := make(map[int64]int64, len(sel.ttls))
@@ -181,7 +193,8 @@ type selection struct {
 }
 
 // parseSelection decodes records and checks them against each other as
-// readTable checks a stored table.
+// readTable checks a stored table. A table holds one record per key, so a
+// repeated key is refused, even with an equal value.
 func parseSelection(records []Record) (*selection, error) {
 	sel := &selection{
 		ttls:        make(map[int64]int64),
@@ -189,8 +202,13 @@ func parseSelection(records []Record) (*selection, error) {
 		bindings:    make(map[string]int64),
 	}
 	renewals := make(map[int64]struct{})
+	seen := make(map[string]struct{}, len(records))
 	for _, rec := range records {
 		k := rec.Key
+		if _, repeated := seen[string(k)]; repeated {
+			return nil, &CorruptTableError{Key: string(k), Reason: "selection repeats the record"}
+		}
+		seen[string(k)] = struct{}{}
 		if bound, ok := BoundKey(k); ok {
 			id, ok := decodeInt64(rec.Value)
 			if !ok {

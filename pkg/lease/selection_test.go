@@ -16,6 +16,7 @@ package lease
 import (
 	"bytes"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -182,6 +183,102 @@ func TestStageSelected_RefusesMalformedSelections(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A table key a selection repeats is refused, whichever record it carries and
+// whether or not the values agree: neither copy can be told to be the right
+// one.
+func TestStageSelected_RefusesRepeatedKeys(t *testing.T) {
+	base := []Record{
+		{Key: leaseRecordKey(1), Value: encodeInt64(30)},
+		{Key: leaseRecordKey(2), Value: encodeInt64(40)},
+		{Key: checkpointRecordKey(1), Value: encodeInt64(20)},
+		{Key: renewalRecordKey(1), Value: encodeIndex(7)},
+		BindingRecord([]byte("k"), 1),
+	}
+	if _, err := StageSelectedIDs(memory.NewStorage(), nopWriter{}, base); err != nil {
+		t.Fatalf("StageSelectedIDs without a repeated key = %v", err)
+	}
+	for name, repeat := range map[string]Record{
+		"binding, equal":        BindingRecord([]byte("k"), 1),
+		"binding, different":    BindingRecord([]byte("k"), 2),
+		"lease, equal":          {Key: leaseRecordKey(1), Value: encodeInt64(30)},
+		"lease, different":      {Key: leaseRecordKey(1), Value: encodeInt64(50)},
+		"checkpoint, equal":     {Key: checkpointRecordKey(1), Value: encodeInt64(20)},
+		"checkpoint, different": {Key: checkpointRecordKey(1), Value: encodeInt64(10)},
+		"renewal, equal":        {Key: renewalRecordKey(1), Value: encodeIndex(7)},
+		"renewal, different":    {Key: renewalRecordKey(1), Value: encodeIndex(8)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := &countingWriter{}
+			recs := append(base[:len(base):len(base)], repeat)
+			remap, err := StageSelectedIDs(memory.NewStorage(), w, recs)
+			var ce *CorruptTableError
+			if !errors.As(err, &ce) || ce.Key != string(repeat.Key) {
+				t.Fatalf("StageSelectedIDs = %v, want a CorruptTableError at %q", err, repeat.Key)
+			}
+			if remap != nil || w.writes != 0 {
+				t.Fatalf("StageSelectedIDs returned %v and staged %d records of a selection it refused", remap, w.writes)
+			}
+		})
+	}
+}
+
+// A stored sequence the selection's ids cannot follow is refused before
+// anything is staged: a negative one would issue NoLease or a negative id, and
+// one too near the largest int64 would wrap.
+func TestStageSelected_RefusesSequenceWithoutRoom(t *testing.T) {
+	sel := []Record{
+		{Key: leaseRecordKey(1), Value: encodeInt64(30)},
+		{Key: leaseRecordKey(2), Value: encodeInt64(40)},
+		BindingRecord([]byte("k"), 2),
+	}
+	for name, seq := range map[string]int64{
+		"negative":          -1,
+		"most negative":     math.MinInt64,
+		"largest":           math.MaxInt64,
+		"room for one only": math.MaxInt64 - 1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := memory.NewStorage()
+			if err := st.Set([]byte(sequenceKey), encodeInt64(seq)); err != nil {
+				t.Fatal(err)
+			}
+			w := &countingWriter{}
+			remap, err := StageSelectedIDs(st, w, sel)
+			var ce *CorruptTableError
+			if !errors.As(err, &ce) || ce.Key != sequenceKey {
+				t.Fatalf("StageSelectedIDs = %v, want a CorruptTableError at the sequence", err)
+			}
+			if remap != nil || w.writes != 0 {
+				t.Fatalf("StageSelectedIDs returned %v and staged %d records of a selection it refused", remap, w.writes)
+			}
+			wantTableInts(t, st, map[string]int64{sequenceKey: seq})
+		})
+	}
+}
+
+// A selection that takes exactly the ids left is staged up to the largest one.
+func TestStageSelected_FillsTheIDsLeft(t *testing.T) {
+	st := memory.NewStorage()
+	if err := st.Set([]byte(sequenceKey), encodeInt64(math.MaxInt64-2)); err != nil {
+		t.Fatal(err)
+	}
+	remap, err := StageSelectedIDs(st, st, []Record{
+		{Key: leaseRecordKey(1), Value: encodeInt64(30)},
+		{Key: leaseRecordKey(2), Value: encodeInt64(40)},
+	})
+	if err != nil {
+		t.Fatalf("StageSelectedIDs: %v", err)
+	}
+	if len(remap) != 2 || remap[1] != math.MaxInt64-1 || remap[2] != math.MaxInt64 {
+		t.Fatalf("remap = %v, want the last two ids", remap)
+	}
+	wantTableInts(t, st, map[string]int64{
+		string(leaseRecordKey(math.MaxInt64 - 1)): 30,
+		string(leaseRecordKey(math.MaxInt64)):     40,
+		sequenceKey:                               math.MaxInt64,
+	})
 }
 
 // A staged lease's id maps to its new id; any other id maps to NoLease, never
