@@ -1311,9 +1311,9 @@ func (s *KeyspaceReclaimService) namespacedTarget(ctx context.Context, tenantID 
 // reclaim deletes every key under keyPrefixes, drops every secondary index
 // named under indexPrefixes, and -- when vectorNS is non-empty -- deletes
 // every vector namespace under it, all from one store. held, when set, is the
-// fence of the drop or of the cleanup: it is compared with every batch of keys a local engine
-// deletes, and checked under the vector namespace's reclamation lock before
-// any vector namespace is deleted.
+// fence of the drop or of the cleanup: it is compared with every batch of
+// keys a local engine deletes, and checked under the vector namespace's
+// reclamation lock before any vector namespace is deleted.
 func (s *KeyspaceReclaimService) reclaim(ctx context.Context, t ReclaimTarget, keyPrefixes, indexPrefixes []string, vectorNS string, held reclaimFence) error {
 	var fenced func(context.Context) error
 	if held != nil {
