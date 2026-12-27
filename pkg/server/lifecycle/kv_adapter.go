@@ -267,14 +267,17 @@ type kvStoreAdapter struct {
 var _ kvstore.AtomicKVStore = (*kvStoreAdapter)(nil)
 
 // fencedKVStoreAdapter is kvStoreAdapter plus the transaction plane, which is
-// what lets it offer kvstore.FencedCreator. It is a DISTINCT type rather than
-// a field on kvStoreAdapter so a store built without a transaction servicer
-// does not satisfy the capability at all: a capability present in the method
-// set and absent in fact is the failure capability assertions exist to catch.
+// what lets it offer kvstore.FencedCreator and the guarded batch. It is a
+// DISTINCT type rather than a field on kvStoreAdapter so a store built without
+// a transaction servicer does not satisfy the capability at all: a capability
+// present in the method set and absent in fact is the failure capability
+// assertions exist to catch.
 //
 // The seal-disabled tenant service is built over it, so creating a tenant
 // commits its metadata only while the tenant's tombstone is also absent,
-// exactly as the seal-enabled service does through kvSealBackend.
+// exactly as the seal-enabled service does through kvSealBackend. The
+// database catalog is built over it too, so a create under
+// database.WithCatalogGuard compares its guard in the write.
 type fencedKVStoreAdapter struct {
 	*kvStoreAdapter
 	tx service.TransactionServicer
@@ -285,7 +288,30 @@ var (
 	_ kvstore.AtomicKVStore = (*fencedKVStoreAdapter)(nil)
 	_ kvstore.FencedCreator = (*fencedKVStoreAdapter)(nil)
 	_ kvstore.FencedCreator = kvSealBackend{}
+
+	_ kvstore.MultiGuardedBatchKVStore = (*fencedKVStoreAdapter)(nil)
+	_ kvstore.GuardedBatchReporter     = (*fencedKVStoreAdapter)(nil)
 )
+
+// PutAllIfUnchanged applies every write atomically, and only while guardKey
+// still holds guardValue: PutAllIfAllUnchanged with a single guard.
+func (a *fencedKVStoreAdapter) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return a.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+// PutAllIfAllUnchanged applies every write in one transaction, and only while
+// every guard's key still holds its expected value. The transaction is
+// proposed with the context's write guard, as every other write of the
+// adapter is; see ExecuteGuardedBatch.
+func (a *fencedKVStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return ExecuteGuardedBatch(ctx, a.tx, guards, writes)
+}
+
+// HasGuardedBatch reports true when a transaction service is attached
+// (kvstore.GuardedBatchReporter).
+func (a *fencedKVStoreAdapter) HasGuardedBatch() bool {
+	return a.tx != nil
+}
 
 // PutIfAllAbsent stores value under key only while key and every fence key
 // are absent, as one transaction; see putIfAllAbsent.
