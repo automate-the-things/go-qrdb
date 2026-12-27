@@ -413,7 +413,7 @@ RELEASE_ASSETS_SH := ./scripts/release-assets.sh
 # built in a job of its own.
 IMAGE_SBOM_DIR ?= bin
 
-.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image
+.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image sbom-image-standin
 release-assets:
 	@$(MAKE) --no-print-directory release-artifacts
 	@$(MAKE) --no-print-directory release-server-tarballs
@@ -436,13 +436,20 @@ release-sdk-pack:
 sbom:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	GO='$(GO)' $(RELEASE_ASSETS_SH) sbom $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) $(IMAGE_SBOM_DIR) $(RELEASE_PLATFORMS)
+	GO='$(GO)' $(RELEASE_ASSETS_SH) sbom $(RELEASE_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(IMAGE_SBOM_DIR) $(RELEASE_PLATFORMS)
 
 # sbom-image writes the SBOM of the image docker-build-release built into IMAGE_SBOM_DIR.
 sbom-image:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
-	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) qrdbd:$(BUILD_VERSION)
+	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' qrdbd:$(BUILD_VERSION)
+
+# sbom-image-standin writes that file from the first platform's server tarball in RELEASE_DIR, for a job that compares
+# builds, publishes nothing and has no image (ci.yml's reproducible-a and reproducible-b).
+sbom-image-standin:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom-standin $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(RELEASE_DIR) $(firstword $(RELEASE_PLATFORMS))
 
 # release-sums writes a sha256sum-format .sha256 beside each binary, tarball and SBOM.
 release-sums:
