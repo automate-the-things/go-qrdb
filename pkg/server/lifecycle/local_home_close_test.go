@@ -26,19 +26,11 @@ import (
 // waitClosing waits until h's close has begun.
 func waitClosing(t *testing.T, h *LocalTenantHome) {
 	t.Helper()
-	stop := time.Now().Add(10 * time.Second)
-	for {
+	waitFor(t, "the home's close to begin", func() bool {
 		h.gateMu.Lock()
-		closing := h.closing
-		h.gateMu.Unlock()
-		if closing {
-			return
-		}
-		if time.Now().After(stop) {
-			t.Fatal("the home's close never began")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		defer h.gateMu.Unlock()
+		return h.closing
+	})
 }
 
 // endLease ends the one operation leased on h, as its release does.
@@ -67,19 +59,7 @@ func TestLocalHome_SealWaitsForLeasedOperation(t *testing.T) {
 
 	sealed := make(chan error, 1)
 	go func() { sealed <- f.reg.SealTenant("acme") }()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		h.gateMu.Lock()
-		closing := h.closing
-		h.gateMu.Unlock()
-		if closing {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the seal never began closing the home")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitClosing(t, h)
 	if _, err := h.lease(); !errors.Is(err, ErrLocalHomeClosing) {
 		t.Fatalf("lease on a closing home = %v; want ErrLocalHomeClosing", err)
 	}
@@ -122,19 +102,7 @@ func TestLocalHome_SealDoesNotHoldOtherTenants(t *testing.T) {
 	h := f.homes.homes["acme"]
 	sealed := make(chan error, 1)
 	go func() { sealed <- f.reg.SealTenant("acme") }()
-	stop := time.Now().Add(10 * time.Second)
-	for {
-		h.gateMu.Lock()
-		closing := h.closing
-		h.gateMu.Unlock()
-		if closing {
-			break
-		}
-		if time.Now().After(stop) {
-			t.Fatal("the seal never began closing the home")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitClosing(t, h)
 	got := make(chan error, 1)
 	go func() {
 		_, rel, err := f.homes.OpenHome(ctx, other)
@@ -267,15 +235,13 @@ func TestLocalHome_CloseIsBoundedByDeadline(t *testing.T) {
 		t.Fatalf("lease after the timed-out close = %v; want ErrLocalHomeClosing", err)
 	}
 	release()
-	stop := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := h.services.KV.Get(ctx, "k"); err != nil {
-			return
-		}
-		if time.Now().After(stop) {
-			t.Fatal("the engine was not released when the operation ended")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-h.released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the engine was not released when the operation ended")
+	}
+	if _, err := h.services.KV.Get(ctx, "k"); err == nil {
+		t.Fatal("the released engine still serves reads")
 	}
 }
 

@@ -85,18 +85,10 @@ func TestLocalHome_HoldReleaseOpensUnsealedHome(t *testing.T) {
 		t.Fatalf("HoldHome: %v", err)
 	}
 	release()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		f.homes.mu.Lock()
-		_, open := f.homes.homes["acme"]
-		f.homes.mu.Unlock()
-		if open {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("home not opened after its hold was released")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The release queues the open before it returns, so this waits for it.
+	f.homes.opens.Wait()
+	if !f.homeIsOpen("acme") {
+		t.Fatal("home not opened after its hold was released")
 	}
 }
 
