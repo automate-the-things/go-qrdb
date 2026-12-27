@@ -202,7 +202,15 @@ A later record of a deleted one's name is another principal: an entry that is
 
 The record is read on each call, so a create, disable or delete applies from
 the service's next call. A policy that selects its subjects another way
-(`any`, `authenticated`, `match`, `roles`) reads no record.
+(`any`, `authenticated`, `match`, `roles`) reads no record in the service's own
+tenant.
+
+During a rolling upgrade, until every member of the cluster has the feature
+`service-principal-markers`, no member matches by records: an entry matches only
+the subject identifier it equals, and a system-tenant `allow` applies in every
+tenant, as before the upgrade. All members change to the rules above together
+when the feature becomes active. Before that, give each service the record and
+the policy of the target tenant that it needs.
 
 ### Enabled
 

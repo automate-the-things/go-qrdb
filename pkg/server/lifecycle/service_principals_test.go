@@ -44,8 +44,9 @@ func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create after activation: %v", err)
 	}
-	if got, err := after.Resolver.ResolveService(ctx, "acme", "billing"); err != nil || got.ID != p.ID || !got.Active {
-		t.Fatalf("Resolver = %+v, %v, want the created record", got, err)
+	// A member without the markers does not match by records, so none does.
+	if _, err := after.Resolver.ResolveService(ctx, "acme", "billing"); !errors.As(err, &notActive) || notActive.Feature != featuregate.ServicePrincipalMarkers {
+		t.Fatalf("Resolver before activation = %v, want NotActiveError(%s)", err, featuregate.ServicePrincipalMarkers)
 	}
 	// Records are active and markers are not: the delete changes nothing.
 	if _, err := after.Store.Delete(ctx, p.ID); !errors.As(err, &notActive) || notActive.Feature != featuregate.ServicePrincipalMarkers {
@@ -55,6 +56,9 @@ func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 		t.Fatalf("after a refused delete = %+v, %v, want it untouched", got, err)
 	}
 	enabled.enabled[featuregate.ServicePrincipalMarkers] = true
+	if got, err := after.Resolver.ResolveService(ctx, "acme", "billing"); err != nil || got.ID != p.ID || !got.Active {
+		t.Fatalf("Resolver = %+v, %v, want the created record", got, err)
+	}
 	if _, err := after.Store.Delete(ctx, p.ID); err != nil {
 		t.Fatalf("Delete after activation: %v", err)
 	}
