@@ -206,7 +206,7 @@ describe('RestClient.rag — REST wire', () => {
     });
 
     it('deleteDocument POSTs /v1/rag/documents/delete with the JSON body docs/rag/api.md specifies', async () => {
-        // Ruling 1888, QR-12a (a): the body carries document_id and namespace;
+        // The body carries document_id and namespace;
         // nothing travels in the path or the query.
         const client = await connectedClient();
         const calls = stubFetch(200, { document_id: 'doc 1/a', chunks_removed: 37 });
