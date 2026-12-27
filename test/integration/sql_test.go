@@ -236,7 +236,9 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 	nodeTLS, memberIDs := ca.clusterNodeTLS(t, len(raftPorts))
 
 	c := &sqlCluster{ca: ca}
+	logs := make([]*nodeLog, 3)
 	for i := range 3 {
+		logs[i] = &nodeLog{}
 		dataDir := t.TempDir()
 		args := []string{
 			"start",
@@ -259,7 +261,7 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 		}
 		args = append(args, nodeTLS[i]...)
 
-		cmd := startNode(t, bin, args, fmt.Sprintf("[sqlcluster-node%d] ", i+1))
+		cmd := startNode(t, bin, args, fmt.Sprintf("[sqlcluster-node%d] ", i+1), logs[i])
 		c.nodes = append(c.nodes, &sqlClusterNode{
 			replicaID: i + 1,
 			adminPort: adminPorts[i],
@@ -278,10 +280,10 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 	leaderPort := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
 	warmupWrite(t, ca, leaderPort, 15*time.Second)
 	// A raft database claims a cluster-wide shard ID, which a node refuses
-	// (503) until it sees cluster-shard-ids active. The gate activates the
-	// feature only once every member has recorded it, and each node observes
-	// that on its own schedule, which can be after the warmup write.
-	waitForFeaturesOnPorts(t, mtlsHTTPClient(t, ca, 10*time.Second), adminPorts, 90*time.Second, featuregate.ClusterShardIDs)
+	// (503) until its gate has cluster-shard-ids active. Every member has to
+	// commit the feature first, and each node learns of the activation on its
+	// own schedule, which can be after the warmup write.
+	waitForFeatureActive(t, logs, featuregate.ClusterShardIDs, 90*time.Second)
 
 	c.clientCert, c.clientKey = ca.boundAdminCert(t, t.TempDir())
 	return c
