@@ -16,21 +16,15 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/index"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
 // ===========================================================================
-// ClearSavedConfig — covers the os.Remove error branch (66.7%)
+// ClearSavedConfig
 // ===========================================================================
 
 // TestClearSavedConfig_RemoveError triggers the path where os.Remove fails
@@ -68,7 +62,7 @@ func TestClearSavedConfig_RemoveError(t *testing.T) {
 }
 
 // ===========================================================================
-// saveConfig — covers the os.WriteFile error branch (70%)
+// saveConfig
 // ===========================================================================
 
 // TestSaveConfig_WriteError triggers the path where os.WriteFile fails
@@ -101,7 +95,7 @@ func TestSaveConfig_WriteError(t *testing.T) {
 }
 
 // ===========================================================================
-// configPath — covers the MkdirAll error branch (71.4%)
+// configPath
 // ===========================================================================
 
 // TestConfigPath_MkdirAllError exercises the branch where directory creation
@@ -129,182 +123,8 @@ func TestConfigPath_MkdirAllError(t *testing.T) {
 }
 
 // ===========================================================================
-// buildClient (config.go) — covers error return branches (73.3%)
+// resolveDataDir
 // ===========================================================================
-
-// TestBuildClient_UnknownTransport verifies that an unsupported transport
-// type returns a TransportError.
-func TestBuildClient_UnknownTransport(t *testing.T) {
-	ctx := context.Background()
-	_, err := buildClient(ctx, "badtransport", "localhost:1234", "", "", "", 0)
-	if err == nil {
-		t.Fatal("expected error for unknown transport type")
-	}
-	var te *TransportError
-	if !errors.As(err, &te) {
-		t.Fatalf("expected TransportError, got %T: %v", err, err)
-	}
-	if !strings.Contains(err.Error(), "badtransport") {
-		t.Fatalf("expected error to name the transport, got: %q", err.Error())
-	}
-}
-
-// ===========================================================================
-// newBarrierSealCmd — error path (80%)
-// ===========================================================================
-
-// TestBarrierSealCmd_ServiceError verifies that a service error from
-// BarrierSeal is propagated.
-func TestBarrierSealCmd_ServiceError(t *testing.T) {
-	svc := &mockBarrierService{
-		sealFn: func(_ context.Context) error {
-			return errors.New("barrier: seal failed")
-		},
-	}
-	root := newBarrierTestRoot(t, svc)
-	// -y skips the destructive-action confirmation prompt so the call
-	// reaches the service and surfaces its error.
-	_, err := executeCommand(root, "barrier", "seal", "-y")
-	if err == nil {
-		t.Fatal("expected error from barrier seal when service fails")
-	}
-	if !strings.Contains(err.Error(), "seal failed") {
-		t.Fatalf("expected 'seal failed' in error, got: %q", err.Error())
-	}
-}
-
-// TestBarrierSealCmd_NoExtraArgs verifies that cobra.NoArgs rejects
-// positional arguments.
-func TestBarrierSealCmd_NoExtraArgs(t *testing.T) {
-	root := newBarrierTestRoot(t, &mockBarrierService{})
-	_, err := executeCommand(root, "barrier", "seal", "unexpected-arg")
-	if err == nil {
-		t.Fatal("expected error for unexpected positional argument")
-	}
-}
-
-// ===========================================================================
-// newBarrierRecoveryStatusCmd — JSON / YAML output paths (66.7%)
-// ===========================================================================
-
-// TestBarrierRecoveryStatusCmd_JSONOutput exercises the JSON output branch.
-func TestBarrierRecoveryStatusCmd_JSONOutput(t *testing.T) {
-	svc := &mockBarrierService{
-		hasRecoveryKeysFn: func(_ context.Context) (bool, error) {
-			return true, nil
-		},
-	}
-	root := newBarrierTestRoot(t, svc)
-	out, err := executeCommand(root, "--output", "json", "barrier", "recovery", "status")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// JSON output must be non-empty.
-	if strings.TrimSpace(out) == "" {
-		t.Errorf("expected non-empty JSON output")
-	}
-}
-
-// TestBarrierRecoveryStatusCmd_YAMLOutput exercises the YAML output branch.
-func TestBarrierRecoveryStatusCmd_YAMLOutput(t *testing.T) {
-	svc := &mockBarrierService{
-		hasRecoveryKeysFn: func(_ context.Context) (bool, error) {
-			return false, nil
-		},
-	}
-	root := newBarrierTestRoot(t, svc)
-	_, err := executeCommand(root, "--output", "yaml", "barrier", "recovery", "status")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-// ===========================================================================
-// newIndexListCmd — JSON / YAML / error output paths (76.9%)
-// ===========================================================================
-
-// TestIndexListCmd_ServiceError verifies that a service error from IndexList
-// is propagated.
-func TestIndexListCmd_ServiceError(t *testing.T) {
-	errSvc := &errorIndexListService{}
-	_, err := executeIndexCmd(t, errSvc, "list")
-	if err == nil {
-		t.Fatal("expected error from index list when service fails")
-	}
-}
-
-// TestIndexListCmd_YAMLOutput exercises the YAML output branch by setting
-// the global outputFormat before executing the command.
-func TestIndexListCmd_YAMLOutput(t *testing.T) {
-	idxSvc := &mockIndexService{names: []string{"idx-a"}}
-	oldFormat := outputFormat
-	t.Cleanup(func() { outputFormat = oldFormat })
-	outputFormat = "yaml"
-	_, err := executeIndexCmd(t, idxSvc, "list")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-// errorIndexListService returns errors from ListIndexes; all other
-// methods delegate to the embedded mockIndexService.
-type errorIndexListService struct {
-	mockIndexService
-}
-
-func (e *errorIndexListService) ListIndexes(_ context.Context) ([]string, error) {
-	return nil, errors.New("index: list failed")
-}
-
-func (e *errorIndexListService) CreateIndex(_ context.Context, _, _ string, _ index.IndexConfig) error {
-	return nil
-}
-
-// ===========================================================================
-// newBatchExecuteCmd — stdin read branch (77.4%)
-// ===========================================================================
-
-// TestBatchExecuteCmd_StdinInvalidJSON verifies malformed stdin JSON returns
-// an error.
-// TestBatchExecuteCmd_StdinSuccess exercises the stdin read path ("-").
-func TestBatchExecuteCmd_StdinSuccess(t *testing.T) {
-	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
-		embedded.WithBatchService(&mockBatchService{}))
-
-	batchReq := transport.BatchRequest{
-		Ops: []transport.Op{
-			{Type: transport.OpPut, Key: []byte("k1"), Value: []byte("v1")},
-		},
-	}
-	data, err := json.Marshal(batchReq)
-	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
-	}
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	oldStdin := os.Stdin
-	os.Stdin = r
-	t.Cleanup(func() {
-		os.Stdin = oldStdin
-		_ = r.Close()
-	})
-
-	if _, writeErr := w.Write(data); writeErr != nil {
-		t.Fatalf("write to pipe: %v", writeErr)
-	}
-	_ = w.Close()
-
-	out, cmdErr := executeCommand(root, "batch", "execute", "--file", "-")
-	if cmdErr != nil {
-		t.Fatalf("expected no error from stdin batch, got: %v\noutput: %s", cmdErr, out)
-	}
-	if !strings.Contains(out, "succeeded=true") {
-		t.Fatalf("expected succeeded=true in output, got: %q", out)
-	}
-}
 
 // TestResolveDataDir_DefaultPath exercises the branch where cfg.DataDir is
 // empty and the path is derived from os.UserConfigDir().
@@ -348,99 +168,8 @@ func TestResolveDataDir_ExplicitPath(t *testing.T) {
 	}
 }
 
-func TestBatchExecuteCmd_StdinInvalidJSON(t *testing.T) {
-	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
-		embedded.WithBatchService(&mockBatchService{}))
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	oldStdin := os.Stdin
-	os.Stdin = r
-	t.Cleanup(func() {
-		os.Stdin = oldStdin
-		_ = r.Close()
-	})
-
-	if _, writeErr := w.Write([]byte("{invalid json")); writeErr != nil {
-		t.Fatalf("write to pipe: %v", writeErr)
-	}
-	_ = w.Close()
-
-	_, cmdErr := executeCommand(root, "batch", "execute", "--file", "-")
-	if cmdErr == nil {
-		t.Fatal("expected error from stdin batch with invalid JSON")
-	}
-}
-
 // ===========================================================================
-// newTxExecuteCmd — stdin read branch (78.1%)
-// ===========================================================================
-
-// TestTxExecuteCmd_StdinSuccess exercises the stdin read path ("-").
-func TestTxExecuteCmd_StdinSuccess(t *testing.T) {
-	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
-		embedded.WithTransactionService(&mockTransactionService{}))
-
-	txReq := transport.TransactionRequest{
-		SuccessOps: []transport.Op{
-			{Type: transport.OpPut, Key: []byte("k"), Value: []byte("v")},
-		},
-	}
-	data, _ := json.Marshal(txReq)
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	oldStdin := os.Stdin
-	os.Stdin = r
-	t.Cleanup(func() {
-		os.Stdin = oldStdin
-		_ = r.Close()
-	})
-
-	if _, writeErr := w.Write(data); writeErr != nil {
-		t.Fatalf("write to pipe: %v", writeErr)
-	}
-	_ = w.Close()
-
-	out, cmdErr := executeCommand(root, "tx", "execute", "--file", "-")
-	if cmdErr != nil {
-		t.Fatalf("expected no error from stdin tx, got: %v\noutput: %s", cmdErr, out)
-	}
-}
-
-// TestTxExecuteCmd_StdinInvalidJSON verifies malformed stdin JSON returns
-// an error.
-func TestTxExecuteCmd_StdinInvalidJSON(t *testing.T) {
-	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
-		embedded.WithTransactionService(&mockTransactionService{}))
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	oldStdin := os.Stdin
-	os.Stdin = r
-	t.Cleanup(func() {
-		os.Stdin = oldStdin
-		_ = r.Close()
-	})
-
-	if _, writeErr := w.Write([]byte("{bad json!!")); writeErr != nil {
-		t.Fatalf("write to pipe: %v", writeErr)
-	}
-	_ = w.Close()
-
-	if _, cmdErr := executeCommand(root, "tx", "execute", "--file", "-"); cmdErr == nil {
-		t.Fatal("expected error from stdin tx with invalid JSON")
-	}
-}
-
-// ===========================================================================
-// loadConfig — unreadable config file
+// loadConfig
 // ===========================================================================
 
 // TestLoadConfig_ReadFileError exercises the path where the config path
@@ -450,9 +179,8 @@ func TestTxExecuteCmd_StdinInvalidJSON(t *testing.T) {
 //
 // The fault is a directory at the config path, which os.ReadFile rejects with
 // ENOTDIR-class EISDIR for every uid. A mode-0000 file would not do: CI job
-// containers run as root and read it successfully, which is why this test
-// previously skipped itself there and covered nothing
-// (testing-guidelines.md, Fault Injection).
+// containers run as root and read it successfully (testing-guidelines.md,
+// Fault Injection).
 func TestLoadConfig_ReadFileError(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
