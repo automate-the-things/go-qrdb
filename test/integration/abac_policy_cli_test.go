@@ -57,7 +57,7 @@ type abacPolicyCLIJSON struct {
 // abacPolicyCLIDocument is a policy document with no metadata.tenant: the
 // daemon stores it in the caller's tenant.
 func abacPolicyCLIDocument(name, enabled string) string {
-	return `apiVersion: abac.qrdb.io/v1
+	return `apiVersion: abac.qrdb.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + name + `
@@ -200,7 +200,7 @@ func testABACPolicyLifecycleOverProtocol(t *testing.T, node *multiProtoNode, pro
 // condition subject.owns_resource: an allow rule limited to the owner and a
 // deny rule for everyone else (#1651 item 5).
 func abacObjectOwnerCLIDocument(name string) string {
-	return `apiVersion: abac.qrdb.io/v1
+	return `apiVersion: abac.qrdb.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + name + `

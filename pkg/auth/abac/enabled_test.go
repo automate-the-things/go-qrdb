@@ -114,7 +114,7 @@ func TestPolicySpec_EnabledYAMLRoundTrip(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			doc := "apiVersion: abac.qrdb.io/v1\nkind: Policy\nmetadata:\n  name: p\n  tenant: tenant-a\nspec:\n" + tt.line +
+			doc := "apiVersion: abac.qrdb.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: p\n  tenant: tenant-a\nspec:\n" + tt.line +
 				"  rules:\n    - name: r\n      effect: deny\n      actions: [\"read\"]\n      resources: [\"/kv/**\"]\n"
 			writePolicy(t, dir, "p.yaml", doc)
 			policies, err := LoadFile(filepath.Join(dir, "p.yaml"))
@@ -210,7 +210,7 @@ func TestDecorate_OnlyDisabledPoliciesPassThrough(t *testing.T) {
 
 func TestDecorate_PolicyDirDisabledPolicySkipped(t *testing.T) {
 	dir := t.TempDir()
-	doc := "apiVersion: abac.qrdb.io/v1\nkind: Policy\nmetadata:\n  name: dir-guardrail\n  tenant: tenant-a\nspec:\n" +
+	doc := "apiVersion: abac.qrdb.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: dir-guardrail\n  tenant: tenant-a\nspec:\n" +
 		"  enabled: false\n  subjects:\n    any: true\n  rules:\n    - name: no-purge\n      effect: deny\n" +
 		"      actions: [\"purge\"]\n      resources: [\"/kv/**\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "guardrail.yaml"), []byte(doc), 0o600); err != nil {

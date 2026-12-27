@@ -17,6 +17,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -29,8 +31,8 @@ func writePolicy(t *testing.T, dir, file, content string) {
 
 func TestLoadDir(t *testing.T) {
 	dir := t.TempDir()
-	writePolicy(t, dir, "b.yaml", "apiVersion: abac.qrdb.io/v1\nkind: Policy\nmetadata:\n  name: policy-b\n  tenant: t1\nspec:\n  rules:\n    - name: r1\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"/b/**\"]\n")
-	writePolicy(t, dir, "a.yml", "apiVersion: abac.qrdb.io/v1\nkind: Policy\nmetadata:\n  name: policy-a\n  tenant: t1\nspec:\n  rules:\n    - name: r1\n      effect: deny\n      actions: [\"write\"]\n      resources: [\"/a/**\"]\n")
+	writePolicy(t, dir, "b.yaml", "apiVersion: abac.qrdb.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: policy-b\n  tenant: t1\nspec:\n  rules:\n    - name: r1\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"/b/**\"]\n")
+	writePolicy(t, dir, "a.yml", "apiVersion: abac.qrdb.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: policy-a\n  tenant: t1\nspec:\n  rules:\n    - name: r1\n      effect: deny\n      actions: [\"write\"]\n      resources: [\"/a/**\"]\n")
 	writePolicy(t, dir, "ignored.txt", "not a policy")
 	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o750); err != nil {
 		t.Fatal(err)
@@ -52,9 +54,9 @@ func TestLoadDir(t *testing.T) {
 
 func TestLoadFile_MultiDocument(t *testing.T) {
 	dir := t.TempDir()
-	multi := "apiVersion: abac.qrdb.io/v1\nkind: Policy\nmetadata:\n  name: first\n  tenant: t1\nspec:\n  rules:\n    - name: r1\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"/x/**\"]\n" +
+	multi := "apiVersion: abac.qrdb.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: first\n  tenant: t1\nspec:\n  rules:\n    - name: r1\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"/x/**\"]\n" +
 		"---\n" +
-		"apiVersion: abac.qrdb.io/v1\nkind: Policy\nmetadata:\n  name: second\n  tenant: t2\nspec:\n  rules:\n    - name: r1\n      effect: deny\n      actions: [\"write\"]\n      resources: [\"/y/**\"]\n"
+		"apiVersion: abac.qrdb.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: second\n  tenant: t2\nspec:\n  rules:\n    - name: r1\n      effect: deny\n      actions: [\"write\"]\n      resources: [\"/y/**\"]\n"
 	writePolicy(t, dir, "multi.yaml", multi)
 
 	policies, err := LoadFile(filepath.Join(dir, "multi.yaml"))
@@ -75,7 +77,7 @@ func TestLoadFile_MultiDocument(t *testing.T) {
 func TestLoadFile_InvalidPolicy(t *testing.T) {
 	dir := t.TempDir()
 	// Parses fine but fails validation: no rules.
-	writePolicy(t, dir, "invalid.yaml", "apiVersion: abac.qrdb.io/v1\nkind: Policy\nmetadata:\n  name: no-rules\n  tenant: t1\nspec: {}\n")
+	writePolicy(t, dir, "invalid.yaml", "apiVersion: abac.qrdb.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: no-rules\n  tenant: t1\nspec: {}\n")
 
 	_, err := LoadFile(filepath.Join(dir, "invalid.yaml"))
 	if err == nil {
@@ -105,7 +107,7 @@ func TestLoadFile_Missing(t *testing.T) {
 func TestLoadFile_SkipsEmptyDocuments(t *testing.T) {
 	dir := t.TempDir()
 	writePolicy(t, dir, "trailing.yaml",
-		"apiVersion: abac.qrdb.io/v1\nkind: Policy\nmetadata:\n  name: only\n  tenant: t1\nspec:\n  rules:\n    - name: r1\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"/x/**\"]\n---\n")
+		"apiVersion: abac.qrdb.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: only\n  tenant: t1\nspec:\n  rules:\n    - name: r1\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"/x/**\"]\n---\n")
 
 	policies, err := LoadFile(filepath.Join(dir, "trailing.yaml"))
 	if err != nil {
@@ -119,7 +121,7 @@ func TestLoadFile_SkipsEmptyDocuments(t *testing.T) {
 func TestPolicyValidate(t *testing.T) {
 	valid := func() *Policy {
 		return &Policy{
-			APIVersion: "abac.qrdb.io/v1",
+			APIVersion: "abac.qrdb.automatethethings.com/v1",
 			Kind:       PolicyKind,
 			Metadata:   PolicyMetadata{Name: "p", Tenant: "t"},
 			Spec: PolicySpec{
@@ -161,4 +163,64 @@ func TestPolicyValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// refusedVersionLines are version lines no policy document may carry: the
+// earlier one (spelled in two parts, so a search for it finds no use), none,
+// a later version, another domain, and near misses of the needed line.
+var refusedVersionLines = map[string]string{
+	"earlier domain": "abac." + "qrdb.io/v1",
+	"empty":          "",
+	"later version":  "abac.qrdb.automatethethings.com/v2",
+	"other domain":   "abac.example.com/v1",
+	"upper case":     "ABAC.qrdb.automatethethings.com/v1",
+	"trailing space": "abac.qrdb.automatethethings.com/v1 ",
+}
+
+// assertVersionRefused checks that err is the package's typed refusal and
+// names the version line a document needs.
+func assertVersionRefused(t *testing.T, err error) {
+	t.Helper()
+	var invalid *InvalidPolicyError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("error = %v, want *InvalidPolicyError", err)
+	}
+	if !strings.Contains(err.Error(), `"abac.qrdb.automatethethings.com/v1"`) {
+		t.Errorf("error %q does not name the needed version line", err)
+	}
+}
+
+// TestPolicyVersionLine_Refused pins that validation, the compiler and the
+// file loader each refuse every version line but the one this package reads.
+func TestPolicyVersionLine_Refused(t *testing.T) {
+	for name, version := range refusedVersionLines {
+		t.Run(name, func(t *testing.T) {
+			p := &Policy{
+				APIVersion: version,
+				Kind:       PolicyKind,
+				Metadata:   PolicyMetadata{Name: "p", Tenant: "t"},
+				Spec: PolicySpec{
+					Rules: []Rule{{Name: "r", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"/x"}}},
+				},
+			}
+			assertVersionRefused(t, p.Validate())
+
+			_, err := NewPolicyCompiler().Compile(p)
+			assertVersionRefused(t, err)
+
+			dir := t.TempDir()
+			writePolicy(t, dir, "p.yaml", "apiVersion: "+strconv.Quote(version)+"\nkind: Policy\nmetadata:\n  name: p\n  tenant: t\nspec:\n  rules:\n    - name: r\n      effect: deny\n      actions: [\"read\"]\n      resources: [\"/x\"]\n")
+			_, err = LoadDir(dir)
+			assertVersionRefused(t, err)
+		})
+	}
+}
+
+// TestLoadFile_RefusesRulesWithoutHeader pins that only an empty document is
+// skipped: one that holds rules needs its version line.
+func TestLoadFile_RefusesRulesWithoutHeader(t *testing.T) {
+	dir := t.TempDir()
+	writePolicy(t, dir, "p.yaml", "metadata:\n  tenant: t\nspec:\n  rules:\n    - name: r\n      effect: deny\n      actions: [\"read\"]\n      resources: [\"/x\"]\n")
+	_, err := LoadFile(filepath.Join(dir, "p.yaml"))
+	assertVersionRefused(t, err)
 }

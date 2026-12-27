@@ -80,7 +80,8 @@ func (e *PolicyCrossTenantError) Error() string {
 	return fmt.Sprintf("service: abac policies of tenant %q are not reachable from tenant %q", e.RequestedTenant, e.CallerTenant)
 }
 
-// PolicyCorruptError reports a stored ABAC policy record that does not decode.
+// PolicyCorruptError reports a stored ABAC policy record that does not decode
+// or is not a valid document, such as one that carries another version line.
 // The record is persisted state the service cannot trust, so it is refused
 // rather than read as some other document.
 type PolicyCorruptError struct {

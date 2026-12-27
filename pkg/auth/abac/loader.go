@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -74,7 +75,7 @@ func LoadFile(path string) ([]*Policy, error) {
 			return nil, &PolicyFileError{Path: path, Err: err}
 		}
 		// Skip empty documents (e.g. a trailing "---").
-		if policy.APIVersion == "" && policy.Kind == "" && policy.Metadata.Name == "" {
+		if reflect.ValueOf(policy).IsZero() {
 			continue
 		}
 		if err := policy.Validate(); err != nil {
