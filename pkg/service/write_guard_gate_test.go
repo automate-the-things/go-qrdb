@@ -266,8 +266,10 @@ func TestPropose_FeatureOffRefusesAConditionBesideACheck(t *testing.T) {
 // Once the feature is on, the command carries the guard a check returned.
 func TestPropose_FeatureOnCarriesACheckedGuard(t *testing.T) {
 	inner, cmds := recordingHost(sm.Result{})
+	epoch := mustConditionGuard(t, "epoch", "1")
+	inner.syncReadFn = guardsHold(t, epoch)
 	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}
-	check, _ := guardedCheck(mustConditionGuard(t, "epoch", "1"), nil)
+	check, _ := guardedCheck(epoch, nil)
 	if err := NewKVService(host, 1).Put(WithGuardedWriteCheck(context.Background(), check), "k", []byte("v")); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
