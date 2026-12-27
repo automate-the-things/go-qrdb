@@ -1511,6 +1511,37 @@ func TestLocalUnitProvider_CaptureReadsTheSourcesAtTheCut(t *testing.T) {
 	}
 }
 
+// A capture holds the mutex it shares with a restore from its first listing
+// until its snapshots are open, and holds it no longer once it returns.
+func TestLocalUnitProvider_CaptureHoldsSerialForTheWholeCut(t *testing.T) {
+	var serial sync.Mutex
+	var steps []string
+	held := func(step string) {
+		steps = append(steps, step)
+		if serial.TryLock() {
+			serial.Unlock()
+			t.Errorf("%s: a restore could run during the cut", step)
+		}
+	}
+	src := tenantSource("acme", memory.NewStorage())
+	p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) {
+		held("acquire the fence")
+		return func() { held("release the fence") }, nil
+	}), func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		held("list")
+		return []StandaloneUnitSource{src}, nil
+	}, "").WithSerial(&serial)
+	if _, err := p.Capture(context.Background(), nil); err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if want := []string{"list", "acquire the fence", "list", "release the fence"}; !slices.Equal(steps, want) {
+		t.Errorf("steps = %q, want %q", steps, want)
+	}
+	if !serial.TryLock() {
+		t.Error("the capture still holds the mutex after it returned")
+	}
+}
+
 // TestLocalUnitProvider_CaptureTakenAgainWhenTheUnitsChange checks the
 // whole-node capture's membership: a tenant or database that appears before
 // the fence has the capture taken again, a bounded number of times, and an
