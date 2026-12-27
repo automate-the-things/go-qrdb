@@ -3,9 +3,12 @@ package database
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
 // TestNewDatabaseID_IsOpaqueAndNeverReused: a database id is 128 random
@@ -80,5 +83,117 @@ func TestManager_Create_RecordsTheDatabaseIDInTheCatalog(t *testing.T) {
 	}
 	if again.ID() == "" || again.ID() == meta.ID {
 		t.Fatalf("re-created database id %q, first id %q: an id must never be reused", again.ID(), meta.ID)
+	}
+}
+
+// storedIDField returns the id field of the stored bytes of tenantID's
+// database name, and whether the record has the field at all.
+func storedIDField(t *testing.T, system *kvstore.MemoryKVStore, tenantID, name string) (string, bool) {
+	t.Helper()
+	data, err := system.Get(context.Background(), CatalogKey(tenantID, name))
+	if err != nil || data == nil {
+		t.Fatalf("stored record of %s/%s: %q, %v", tenantID, name, data, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("decode stored record: %v", err)
+	}
+	raw, ok := fields["id"]
+	if !ok {
+		return "", false
+	}
+	var id string
+	if err := json.Unmarshal(raw, &id); err != nil {
+		t.Fatalf("decode stored id: %v", err)
+	}
+	return id, true
+}
+
+// TestManager_Provision_NodesAgreeOnTheNameAsID: a database every node
+// provisions takes its name as its id, so nodes that provision it with no
+// record to read from each other agree on the id, and through it on the
+// placement key. The stored record has no id field, also after an update,
+// and reads back with the name as the id. Dropped and provisioned again it
+// has the same id.
+func TestManager_Provision_NodesAgreeOnTheNameAsID(t *testing.T) {
+	ctx := context.Background()
+	cfg := DatabaseConfig{TenantID: "system", Name: "system", Backend: BackendMemory}
+	provision := func(cat *KVCatalog) (*Manager, *Database) {
+		t.Helper()
+		mgr := NewManager(nil, t.TempDir())
+		mgr.SetCatalog(cat)
+		t.Cleanup(func() { _ = mgr.Close() })
+		db, err := mgr.Provision(ctx, cfg)
+		if err != nil {
+			t.Fatalf("Provision: %v", err)
+		}
+		return mgr, db
+	}
+	catA, systemA := newTestCatalog(t, nil)
+	catB, _ := newTestCatalog(t, nil)
+	mgr, creator := provision(catA)
+	_, reader := provision(catA)      // reads the record the first node wrote
+	_, independent := provision(catB) // has no record of another node to read
+	for _, db := range []*Database{creator, reader, independent} {
+		if db.ID() != "system" || db.Info().ID != "system" {
+			t.Fatalf("provisioned id %q, info id %q: want the name", db.ID(), db.Info().ID)
+		}
+	}
+
+	checkStored := func(when string) {
+		t.Helper()
+		if id, ok := storedIDField(t, systemA, "system", "system"); ok {
+			t.Fatalf("%s: the stored record has the id field %q, want none", when, id)
+		}
+		id, incarnation, ok, err := mgr.RecordedIdentity(ctx, "system", "system")
+		if err != nil || !ok || id != "system" || incarnation != "" {
+			t.Fatalf("%s: RecordedIdentity = %q, %q, %v, %v; want the name as the id", when, id, incarnation, ok, err)
+		}
+	}
+	checkStored("provisioned")
+	if err := catA.Update(ctx, "system", "system", "", func(rec *DatabaseMeta) error {
+		rec.Dropping = true
+		return nil
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	checkStored("updated")
+
+	if err := catA.Delete(ctx, "system", "system", "", ""); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, again := provision(catA); again.ID() != "system" {
+		t.Fatalf("provisioned again: id %q, want the name", again.ID())
+	}
+	checkStored("provisioned again")
+}
+
+// TestManager_Create_AfterAProvisionedNameStoresAFreshID: a caller's create
+// under a name a node provisioned and dropped gets a fresh id, stored in its
+// record, so it never resolves to the provisioned database's placement key.
+func TestManager_Create_AfterAProvisionedNameStoresAFreshID(t *testing.T) {
+	ctx := context.Background()
+	cat, system := newTestCatalog(t, nil)
+	mgr := NewManager(nil, t.TempDir())
+	mgr.SetCatalog(cat)
+	t.Cleanup(func() { _ = mgr.Close() })
+	cfg := DatabaseConfig{Name: "orders", Backend: BackendMemory}
+	if _, err := mgr.Provision(ctx, cfg); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	seen := map[string]bool{"orders": true}
+	for range 2 {
+		if err := mgr.Drop(ctx, "orders"); err != nil {
+			t.Fatalf("Drop: %v", err)
+		}
+		db, err := mgr.Create(cfg)
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		id, ok := storedIDField(t, system, "", "orders")
+		if !ok || id != db.ID() || seen[id] {
+			t.Fatalf("stored id %q (present %v), database id %q: want one fresh id", id, ok, db.ID())
+		}
+		seen[id] = true
 	}
 }

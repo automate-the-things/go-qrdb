@@ -560,7 +560,11 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// dropping. The record is created only where none exists, so of two
 	// nodes creating one name, one is refused here.
 	meta := metaFromConfig(cfg, false, incarnation)
-	if meta.ID, err = NewDatabaseID(); err != nil {
+	if shared {
+		// Every node provisions this database for itself, so its id is the
+		// one value they all know without reading it from another: its name.
+		meta.ID = meta.Name
+	} else if meta.ID, err = NewDatabaseID(); err != nil {
 		return nil, err
 	}
 	meta.OwnerNode = m.ownerFor(cfg, shared)
