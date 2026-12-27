@@ -205,15 +205,6 @@ func (e *InvalidLogLevelError) Error() string {
 	return "qrdb: unknown log level: " + e.Level
 }
 
-// TenantUnsealInputError is returned when --key is not provided to the
-// tenant barrier-unseal command.
-type TenantUnsealInputError struct{}
-
-// Error returns a human-readable description.
-func (e *TenantUnsealInputError) Error() string {
-	return "qrdb: tenant barrier-unseal: provide --key (a shamir tenant barrier is unsealed by its holders with 'tenant barrier-quorum submit')"
-}
-
 // Base64DecodeError is returned when a base64-encoded flag value cannot
 // be decoded.
 type Base64DecodeError struct {
