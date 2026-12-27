@@ -130,6 +130,10 @@ type CredentialService struct {
 	// keyWrapper wraps the data key every credential value is sealed
 	// under (keywrap.go); nil is the default software strategy.
 	keyWrapper KeyWrapper
+	// previousWrapper is the strategy this node used before keyWrapper, or
+	// nil; replicaID is the member whose wrappings the service keeps.
+	previousWrapper KeyWrapper
+	replicaID       uint64
 
 	// sealGate says whether the sealed value format may be written
 	// (SetSealedFormatGate). Never nil; shared with derived services.
@@ -332,7 +336,8 @@ func (s *CredentialService) deriveTenant(tenantID string, home Store, legacy *se
 	}
 	out, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, home, s.logger,
 		WithAuditLogger(s.auditLogger()), WithRotationValueSource(s.rotationSource),
-		WithLegacyStore(legacy), withBackend(s.backend), WithKeyWrapper(s.keyWrapper), WithTenant(tenantID))
+		WithLegacyStore(legacy), withBackend(s.backend), WithKeyWrapper(s.keyWrapper),
+		WithPreviousKeyWrapper(s.previousWrapper), WithReplicaID(s.replicaID), WithTenant(tenantID))
 	if err != nil {
 		return nil, err
 	}
