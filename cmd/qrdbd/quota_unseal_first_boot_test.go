@@ -37,15 +37,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
-// ---------------------------------------------------------------------------
-// quotaErrTenantSvc: mock satisfying TenantServicer, QuotaProvider, and the
-// package-private quotaUsageSetter with a configurable ListTenants error.
-// ---------------------------------------------------------------------------
-
 // quotaErrTenantSvc wraps mockTenantServicer and layers on Quotas and
 // SetQuotaUsage so that buildQuotaAccountant and buildQuotaReconciler both
-// return non-nil. ListTenants is overridden to return a fixed error, which
-// exercises the early-return path inside the Tenants closure.
+// return non-nil. ListTenants is overridden to return a configurable error,
+// which exercises the early-return path inside the Tenants closure.
 type quotaErrTenantSvc struct {
 	*mockTenantServicer
 	listErr error
@@ -66,17 +61,9 @@ func (m *quotaErrTenantSvc) SetQuotaUsage(_ context.Context, tenantID string, _ 
 	return &tenant.TenantInfo{ID: tenantID}, nil
 }
 
-// ---------------------------------------------------------------------------
-// buildQuotaReconciler: system tenant skipped in Tenants closure (line 1725)
-//
-// When ListTenants returns a result that includes the system tenant, the
-// Tenants closure in buildQuotaReconciler must skip it via continue.
-// ---------------------------------------------------------------------------
-
 // TestBuildQuotaReconciler_SystemTenantSkipped verifies that the Tenants
-// closure wired by buildQuotaReconciler filters out the system tenant
-// (ti.ID == tenantid.System → continue, line 1725) so it is never
-// included in the reconciler's volume-tenant list.
+// closure wired by buildQuotaReconciler filters out the system tenant, so it
+// is never included in the reconciler's volume-tenant list.
 func TestBuildQuotaReconciler_SystemTenantSkipped(t *testing.T) {
 	svc, _ := newReattachFixture(t)
 	ctx := context.Background()
@@ -95,21 +82,14 @@ func TestBuildQuotaReconciler_SystemTenantSkipped(t *testing.T) {
 	require.NotNil(t, rec, "buildQuotaReconciler must return non-nil reconciler")
 
 	// RunOnce calls the Tenants closure, which lists tenants and skips the
-	// system tenant at line 1725. Must not panic.
+	// system tenant. Must not panic.
 	rec.RunOnce(ctx)
 }
 
-// ---------------------------------------------------------------------------
-// awaitUnseal: success path — barrier unsealed during poll loop (lines 295-299)
-//
-// awaitUnseal blocks in a ticker loop checking IsSealed(). When the barrier
-// transitions to unsealed (Initialize called from another goroutine), the
-// loop exits on the next tick and returns (sealNode, nil).
-// ---------------------------------------------------------------------------
-
 // TestAwaitUnseal_SuccessPath verifies that awaitUnseal returns a non-nil
-// sealNode and nil error (lines 295-299) when the seal barrier is initialized
-// (and therefore unsealed) while the loop is running.
+// sealNode and nil error when the seal barrier is initialized (and therefore
+// unsealed) while the loop is running. awaitUnseal polls IsSealed() on a
+// ticker, so it returns on the first tick after Initialize.
 func TestAwaitUnseal_SuccessPath(t *testing.T) {
 	dir := t.TempDir()
 	adminPort, err := netport.FreePortOn(testBindHost, netport.NetworkTCP, netport.NetworkUDP)
@@ -175,20 +155,11 @@ func TestAwaitUnseal_SuccessPath(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// runFirstBoot: FirstBootError assigned at line 2489
-//
-// When barriers != nil, runFirstBoot routes through bootstrap.BootstrapSystem.
-// If the system barrier is already unsealed, BootstrapSystem skips Initialize
-// and calls firstboot.Initialize directly. A role-create failure causes
-// firstboot.Initialize to return an error that BootstrapSystem wraps as
-// *FirstBootError. The barriers path then assigns firstBootErr = fbErr at
-// line 2489, after which waitForAdminReplication is called.
-// ---------------------------------------------------------------------------
-
 // TestRunFirstBoot_WithBarriers_UnsealedBarrier_FirstBootError verifies that
-// line 2489 (firstBootErr = fbErr) is executed when the system barrier is
-// already unsealed and firstboot.Initialize fails with a wrapped FirstBootError.
+// runFirstBoot returns the first-boot failure when the system barrier is
+// already unsealed. BootstrapSystem then skips the barrier's Initialize and
+// calls firstboot.Initialize directly, and wraps the role-create failure as
+// *FirstBootError.
 func TestRunFirstBoot_WithBarriers_UnsealedBarrier_FirstBootError(t *testing.T) {
 	dir := t.TempDir()
 
@@ -219,7 +190,7 @@ func TestRunFirstBoot_WithBarriers_UnsealedBarrier_FirstBootError(t *testing.T) 
 
 	// createRoleFn returns a sentinel that is not *role.RoleNameExistsError,
 	// so registerBuiltInRoles returns *firstboot.RolesRegistrationError, which
-	// BootstrapSystem wraps as *bootstrap.FirstBootError (line 2489).
+	// BootstrapSystem wraps as *bootstrap.FirstBootError.
 	roleSvc := &mockRoleServicer{
 		createRoleFn: func(_ context.Context, _ *role.CreateRoleRequest) (*role.Role, error) {
 			return nil, errors.New("test: role create intentionally failed")
@@ -227,8 +198,8 @@ func TestRunFirstBoot_WithBarriers_UnsealedBarrier_FirstBootError(t *testing.T) 
 	}
 	node := &mockRaftNode{}
 
-	// Short timeout so waitForAdminReplication returns quickly after line 2489
-	// is hit and the function proceeds to wait for admin replication.
+	// Short timeout so waitForAdminReplication returns quickly if
+	// the function proceeds to wait for admin replication.
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 
@@ -250,17 +221,9 @@ func TestRunFirstBoot_WithBarriers_UnsealedBarrier_FirstBootError(t *testing.T) 
 		"the cause an operator needs was replaced by a generic wrapper")
 }
 
-// ---------------------------------------------------------------------------
-// NewCertReloader: tls.LoadX509KeyPair error (cert_reload.go:69.16,71.3)
-//
-// When the cert and key files exist but do not contain valid PEM/DER data,
-// tls.LoadX509KeyPair returns an error and NewCertReloader wraps it in a
-// *CertReloadError and returns it at cert_reload.go:69-71.
-// ---------------------------------------------------------------------------
-
-// TestNewCertReloader_InvalidCertKeyFiles verifies that NewCertReloader returns
-// *CertReloadError (cert_reload.go:69.16,71.3) when the certificate and key
-// files contain invalid PEM content that tls.LoadX509KeyPair cannot parse.
+// TestNewCertReloader_InvalidCertKeyFiles verifies that NewCertReloader
+// returns *CertReloadError when the certificate and key files contain
+// invalid PEM content that tls.LoadX509KeyPair cannot parse.
 func TestNewCertReloader_InvalidCertKeyFiles(t *testing.T) {
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "bad-cert.pem")
@@ -276,16 +239,9 @@ func TestNewCertReloader_InvalidCertKeyFiles(t *testing.T) {
 		"expected *CertReloadError from invalid PEM files, got %T: %v", err, err)
 }
 
-// ---------------------------------------------------------------------------
-// buildQuotaReconciler: Tenants closure ListTenants error (start.go:1719-1721)
-//
-// When the tenant service's ListTenants returns an error, the Tenants closure
-// returns nil, lerr at line 1719-1721. RunOnce logs a warning and returns.
-// ---------------------------------------------------------------------------
-
 // TestBuildQuotaReconciler_TenantsClosureListTenantsError verifies that the
 // Tenants closure inside buildQuotaReconciler propagates a ListTenants error
-// (return nil, lerr at start.go:1719.19,1721.5) when RunOnce is called.
+// when RunOnce is called. RunOnce logs a warning and returns.
 func TestBuildQuotaReconciler_TenantsClosureListTenantsError(t *testing.T) {
 	svc := &quotaErrTenantSvc{
 		mockTenantServicer: &mockTenantServicer{},
