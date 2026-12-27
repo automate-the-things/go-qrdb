@@ -1,6 +1,6 @@
 # Time Series — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Test reference: `make integration-test-time-series`; coverage row: `test/integration/COVERAGE.md` `[time-series](../../docs/time-series/)`.
@@ -93,7 +93,7 @@ HOUR_AGO=$(( NOW - 3600000000000 ))
 qrdb ts query --metric cpu.usage --start "$HOUR_AGO" --end "$NOW"
 ```
 
-## Things the CLI cannot do yet
+## Things the CLI cannot do
 
 Six capabilities exist on every API transport but have **no `qrdb ts` verb**:
 grouping a query by tag (`TSRichQuery`), deleting a series
@@ -145,9 +145,9 @@ timestamp) creates a new series per point. Nothing stops you from doing this,
 so it has to be a discipline. Keep tags to bounded dimensions.
 
 **You want data older than N days deleted.** Set a retention policy's
-`duration_ns`; there is no CLI verb yet, use the REST call above. A
+`duration_ns`; there is no CLI verb, use the REST call above. A
 leader-driven sweep runs once a minute and deletes points older than
-`duration_ns`. **Downsampling is not applied yet**: a policy's
+`duration_ns`. **Downsampling is not applied**: a policy's
 `resolution_ns`/`aggregation` are saved and returned but nothing replaces
 an expired point with a downsampled one, so a policy that wanted to keep a
 year at hourly resolution instead loses that year outright once
