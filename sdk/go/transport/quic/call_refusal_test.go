@@ -109,6 +109,7 @@ func TestEveryCall_RefusalKept(t *testing.T) {
 		"Request":         unserved,
 	}
 	policy := &transport.SetTenantPlacementPolicyRequest{TenantID: "acme", Policy: []byte(`{"tenant":"acme"}`)}
+	generate := &transport.TenantRecoveryGenerateRequest{TenantID: "acme", Threshold: 2}
 
 	reached := 0
 	typ := reflect.TypeFor[*Transport]()
@@ -125,6 +126,8 @@ func TestEveryCall_RefusalKept(t *testing.T) {
 				switch in := sig.In(n); {
 				case in == reflect.TypeOf(policy):
 					args = append(args, reflect.ValueOf(policy))
+				case in == reflect.TypeOf(generate):
+					args = append(args, reflect.ValueOf(generate))
 				case in.Kind() == reflect.Pointer:
 					req := reflect.New(in.Elem())
 					if in.Elem().Kind() == reflect.Struct {
