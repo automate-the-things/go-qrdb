@@ -26,6 +26,12 @@ func (n *Node) Close()       error   // tears down in reverse order
 func WithServicePrincipal(name string) NodeOption
 func (n *Node) ServiceContext(ctx context.Context) (context.Context, error)
 var ErrNoServicePrincipal error
+
+// The same principal inside one tenant, for a sign-in ceremony only.
+func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error)
+type TenantServiceContextError struct { TenantID, Reason string; Err error }
+var ErrTenantServiceContextExpired error
+var ErrTenantServiceContextStrictTenant error
 ```
 
 `sdk/go/types_auth.go` re-exports the principal's wire-side names:
@@ -68,6 +74,12 @@ secret, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-sta
   registered under `<name>` — see
   [../identity-rbac/architecture.md](../identity-rbac/architecture.md#tenant-issued-delegations).
   A node built without `WithServicePrincipal` accepts no delegation.
+- **Inside a tenant it can only run a sign-in ceremony.**
+  `TenantServiceContext` acts in one active tenant for two minutes and allows
+  reading a user, activating a pending user and recording a login. It is
+  refused with `*node.TenantServiceContextError` for the system tenant, a tenant
+  that is not active and a tenant under strict isolation. See
+  [../identity-rbac/architecture.md](../identity-rbac/architecture.md#tenant-service-ceremony).
 - **It is audited by name.** Each authorization decision is recorded with
   actor `qrdb-service:<name>`, action `auth.authorize` and the permission as
   the resource.
@@ -75,7 +87,7 @@ secret, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-sta
 `sdk/go/server/server.go` (package `server`, imported as
 `github.com/jeremyhahn/go-qrdb/sdk/go/server`) — the Tier 2 alias file. It
 lives outside the `sdk/go` root so that importing the root's config, entity,
-seal and error types links no server (#627):
+seal and error types links no server:
 
 ```go
 type ServerOption = qrdbserver.ServerOption
@@ -242,8 +254,8 @@ table; a module that still implements `MCPToolPermissions()` has it
 ignored, except that a tool it maps to a data permission is refused as
 public.
 
-For a module whose `RegisterHTTP` registers no route of its own, the REST
-server reads the same registration too and derives each unary method's routes
+For every module, the REST server reads the same registration too, after the
+module's `RegisterHTTP`, and derives each unary method's routes
 (`pkg/api/rest/module_rpc_routes.go`): the routes its `google.api.http` rule
 names (the rule and its `additional_bindings`), or, without a rule,
 `POST /<package.Service>/<Method>` with the whole request as its body. The
@@ -252,8 +264,8 @@ body with protojson; the response is the message, or its `response_body`
 field, as protojson. Each route is registered under the method's
 `(qrdb.v1.permission)` option, through the same registration helper (and
 `ModuleAuthFallback`) as a `Handle` route, or as public for a method in
-`PublicGRPCMethods()`. A request that does not fit its rule answers 400 and
-never reaches the handler; a gRPC status the handler returns answers the
+`PublicGRPCMethods()`. A request that does not fit its rule answers 400, or 413
+when its body is over the server's size limit, and never reaches the handler; a gRPC status the handler returns answers the
 HTTP status of its class, with its `ErrorInfo` and `RetryInfo` details.
 Each binding is derived on its own: a route the module registers itself
 (`Handle`, `HandlePublic`, `HandleOptional` or a direct route) on the same
@@ -437,7 +449,7 @@ request.
 
 ## Public and authenticated-only routes
 
-The no-login client verbs (Health and invitation redemption) are one table,
+The no-login client verbs (Health, invitation redemption and self-registration) are one table,
 `pkg/api/publicverbs.Table`, with each verb's name on every transport and its
 pre-authentication rate-limit dimension. REST, gRPC, Unix, QUIC and MCP read
 their public set from it, so a verb's login requirement is the same on every
@@ -446,15 +458,18 @@ transport.
 | Route | Marker |
 |---|---|
 | `GET /health`, gRPC / Unix `/qrdb.v1.QRDBService/Health`, QUIC `admin.Health`, MCP `qrdb_health` | **public** on every transport (registered when admin is on); each draws the `admin:health` rate-limit bucket by caller address before serving |
-| `POST /v1/invitations/redeem`, gRPC `RedeemInvitation`, QUIC `invitation.Redeem`, MCP `qrdb_invitation_redeem` | **public** (registered when invitations are on) |
+| `POST /invitations/redeem`, gRPC `RedeemInvitation`, QUIC `invitation.Redeem`, MCP `qrdb_invitation_redeem` on the separate `/mcp/enroll` endpoint | **public** (REST registers it when invitations are on) |
+| `POST /v1/registrations`, gRPC `Register`, QUIC `user.Register`, MCP `qrdb_register` | **public**; refused unless the tenant's registration mode is open; each draws the `users:create` rate-limit bucket by caller address before serving |
 | `GET /v1/config/initialized` | **public** |
 | `GET /v1/ca/bootstrap` | **public**, only when exactly one bundle source is configured (cluster CA or host bundle); unconfigured it is not even claimed, so a host never collides with it |
 | `GET /v1/cluster/nodekey`, `POST /v1/cluster/keydelivery` | **public**, only when a cluster key receiver is wired |
+| `POST /v1/enroll/join`, `GET /v1/enroll/join/release` | **public**, only when member-side joining is configured (`server.WithClusterJoin`) |
+| `GET` and `HEAD` of `/`, `/index.html`, `/favicon.ico`, `/assets/*` | **public**, only for the bundled web UI (`server.WithBundledWebUI`) and only where no module registered the route |
 | `GET /metrics` | **authenticated**, no specific permission; served by default, absent only under `server.WithGatherer(nil)` |
 | gRPC / Unix `/grpc.health.v1.Health/*` | **public**: liveness only |
 | gRPC / Unix server reflection (`/grpc.reflection.*`) | **not public**. qrdb registers none. One a composer registers is authenticated and default-denied like any other unmapped method, unless the composer declares it public through `GRPCPublicMethodLister` |
 | MCP `GET /.well-known/oauth-protected-resource` | **public**, only when `mcp.WithProtectedResourceMetadata` is configured |
-| MCP `/mcp` public tools: the built-in `qrdb_health` (from `publicverbs.Table`, when admin is on) and any tool a module declares through `MCPPublicToolLister` | **public**, only those tools; while any exist, an anonymous `initialize`, `notifications/initialized` and `tools/list` are answered too (the listing shows the public set). See [MCP public tools](#mcp-public-tools) |
+| MCP `/mcp` public tools: the built-ins `qrdb_health` (when admin is on) and `qrdb_register`, both from `publicverbs.Table`, and any tool a module declares through `MCPPublicToolLister` | **public**, only those tools; while any exist, an anonymous `initialize`, `notifications/initialized` and `tools/list` are answered too (the listing shows the public set). See [MCP public tools](#mcp-public-tools) |
 | MCP `/mcp`, every other JSON-RPC method (`ping` included) and every other tool | **authenticated at the HTTP layer** before the MCP layer reads the request; each tool call then carries a permission |
 
 Everything else carries a permission.
@@ -610,7 +625,7 @@ The contract is the SPEC row `webtransport-session` ([SPEC.md](../SPEC.md)).
 `docs/reference/draft-ietf-webtrans-http3-16.txt`) on the HTTP/3 listener
 through `internal/webtransport`, a patched copy of
 `github.com/quic-go/webtransport-go` v0.13.0 that is a package of the go-qrdb
-module and the shipped library for alpha (ruling 1957); its README.md lists the
+module and the shipped library for alpha; its README.md lists the
 patches, and its "Upstream watch" section records the upstream release last
 read against them:
 
@@ -792,7 +807,8 @@ which drives every row through the real REST, gRPC, QUIC and MCP mappings.
 
 ## Configuration
 
-Transport enablement is per protocol in the daemon config; see
+Transport enablement is per protocol in the daemon config, under `protocols`:
+`rest`, `grpc` and `http3` are on by default, every other listener is off. See
 [../configuration/](../configuration/). Which transports are composed at all
 follows the run mode ([../run-modes/](../run-modes/)).
 
@@ -889,7 +905,8 @@ replaces it for an embedded node. See [gRPC-Web](#grpc-web) above.
   `syncwatch.SlowThreshold()` per sync unless `syncwatch.WithThreshold` pins
   it. It is an observation threshold for the stall signal only, NOT a
   durability knob: quicraft keeps per-entry fsync with no tunable.
-- `GET /health` public, `GET /status` and `GET /capabilities` authenticated —
+- `GET /health` is public. `GET /status` needs the permission `admin:status`,
+  and `GET /capabilities` needs `admin:capabilities` —
   see [../clustering/](../clustering/api.md) and [../run-modes/](../run-modes/).
 
 ## Integration Target
