@@ -651,6 +651,23 @@ ISSUE_TITLE = "ci: affected-package selection missed a failing test"
 UNIT_JOB = "Devcontainer image ["
 
 
+# Jobs asked for per page: the API answers 502 to a page of 100 on a large run.
+JOBS_PER_PAGE = 30
+
+
+def run_jobs(api, repo, run_id):
+    """Every job of one run, read page by page; a partial list is an error."""
+    jobs, page = [], 1
+    while True:
+        r = api.get(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page={JOBS_PER_PAGE}&page={page}")
+        jobs += r["jobs"]
+        if len(jobs) >= r["total_count"]:
+            return jobs
+        if len(r["jobs"]) < JOBS_PER_PAGE:
+            raise RuntimeError(f"run {run_id}: page {page} ends at {len(jobs)} of {r['total_count']} jobs")
+        page += 1
+
+
 def pr_selection(api, repo, pr, before):
     """The newest green pull_request run of a PR before `before`: its scope."""
     p = api.get(f"/repos/{repo}/pulls/{pr}")
@@ -659,7 +676,7 @@ def pr_selection(api, repo, pr, before):
     for run in sorted(runs.get("workflow_runs", []), key=lambda r: r["created_at"], reverse=True):
         if run["created_at"] > before:
             continue
-        jobs = api.get(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+        jobs = run_jobs(api, repo, run["id"])
         img = [j for j in jobs if j["name"].startswith(UNIT_JOB)]
         if not img:
             continue
@@ -675,8 +692,7 @@ def pr_selection(api, repo, pr, before):
 def run_failures(api, repo, run_id):
     """Packages the Devcontainer image job of one run reported failed."""
     failed = set()
-    jobs = api.get(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")["jobs"]
-    for j in jobs:
+    for j in run_jobs(api, repo, run_id):
         if j["name"].startswith(UNIT_JOB) and j.get("conclusion") == "failure":
             failed |= failed_packages(api.get(f"/repos/{repo}/actions/jobs/{j['id']}/logs", raw=True))
     return failed

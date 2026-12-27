@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -67,6 +66,24 @@ type moduleToolNameCollisionError struct {
 
 func (e *moduleToolNameCollisionError) Error() string {
 	return fmt.Sprintf("mcp: module %q method %s: tool name %q is already registered", e.Module, e.FullMethod, e.Tool)
+}
+
+// maxDerivedToolName is the longest derived tool name, in characters: MCP
+// clients refuse or truncate a longer one.
+const maxDerivedToolName = 64
+
+// moduleToolNameTooLongError is the construction-time refusal of a derived
+// tool whose name is over maxDerivedToolName characters. NewServer panics
+// with it rather than list a tool a client cannot call.
+type moduleToolNameTooLongError struct {
+	Module     string
+	FullMethod string
+	Tool       string
+}
+
+func (e *moduleToolNameTooLongError) Error() string {
+	return fmt.Sprintf("mcp: module %q method %s: tool name %q is %d characters, over the limit of %d",
+		e.Module, e.FullMethod, e.Tool, len(e.Tool), maxDerivedToolName)
 }
 
 // moduleMethodRequestTypeError reports a module method handler that asked
@@ -152,7 +169,7 @@ func (r *moduleToolRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) 
 }
 
 // deriveTool builds the tool of one unary method, panicking with a typed
-// error when the method cannot be derived or its name is taken.
+// error when the method cannot be derived or its name is too long or taken.
 func (r *moduleToolRegistrar) deriveTool(fullMethod string, impl any, md grpc.MethodDesc) serverTool {
 	method, err := lookupMethodDescriptor(fullMethod)
 	if err != nil {
@@ -169,6 +186,9 @@ func (r *moduleToolRegistrar) deriveTool(fullMethod string, impl any, md grpc.Me
 		})
 	}
 	name := derivedToolName(fullMethod)
+	if len(name) > maxDerivedToolName {
+		panic(&moduleToolNameTooLongError{Module: r.module.Name(), FullMethod: fullMethod, Tool: name})
+	}
 	if r.s.mcpSrv.GetTool(name) != nil {
 		panic(&moduleToolNameCollisionError{Module: r.module.Name(), FullMethod: fullMethod, Tool: name})
 	}

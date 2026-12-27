@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package middleware provides authentication and authorization middleware
 // for gRPC interceptors and REST HTTP handlers. It chains pluggable
@@ -28,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
@@ -87,6 +87,12 @@ type AuthMiddleware struct {
 	// (go-qrdb#278): for its gated permissions, a request RBAC granted is
 	// admitted only when the peer's measured state is currently acceptable.
 	peerAttestation *PeerAttestationGate
+
+	// peerStanding, when non-nil, holds which peers are without standing. Such
+	// a peer may call only what openVerbs names, each up to its limit
+	// (WithPeerStanding).
+	peerStanding *peerstanding.Registry
+	openVerbs    *ratelimit.Registry
 
 	// bindingPolicy is the fleet-wide mTLS enrolment posture
 	// (auth.mtls_binding_policy, go-qrdb#517). Its zero value is
@@ -1141,7 +1147,14 @@ func (m *AuthMiddleware) authorize(ctx context.Context, identity *auth.Identity,
 		// has side effects on a refusal (its own log line and audit record),
 		// and it is a property of the caller's connection, not of the tenant a
 		// request names, so AuthorizeTenantTarget's re-check does not repeat it.
-		err = m.checkPeerAttestation(ctx, identity, perm)
+		//
+		// The open-verbs check comes before it for the same reasons, and
+		// first because it asks no verifier. An open verb the gate also
+		// guards still needs the gate's own verdict.
+		err = m.checkPeerStanding(ctx, identity, perm)
+		if err == nil {
+			err = m.checkPeerAttestation(ctx, identity, perm)
+		}
 	}
 	if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
 		return auditErr
@@ -1266,7 +1279,14 @@ func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID str
 	// tenant at all, so probing them against the system tenant is enough.
 	if cross, ok := tenantAdminCrossFallback[perm]; ok && ClassifyAuthError(err) == AuthFailureUnauthorized {
 		if cerr := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, cross); cerr == nil {
-			return nil
+			if !tenantIAMRecordCross[cross] {
+				return nil
+			}
+			// Only a :cross holder gets here, so the refusal discloses the
+			// target's policy to nobody else.
+			if err = m.checkCrossReadIsolation(ctx, identity, tenantid.Normalize(tenantID), cross); err == nil {
+				return nil
+			}
 		}
 	}
 	if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
@@ -1287,6 +1307,15 @@ var tenantAdminCrossFallback = map[permission.Permission]permission.Permission{
 	permission.TenantsUpdate:          permission.TenantsUpdateCross,
 	permission.TenantsSetRegistration: permission.TenantsSetRegistrationCross,
 	permission.TenantsSetEnrollment:   permission.TenantsSetEnrollmentCross,
+}
+
+// tenantIAMRecordCross is the :cross permissions of tenantAdminCrossFallback
+// that reach a record the tenant's own IAM store holds, not its registry
+// entry in the system tenant. Such a record is reachable from outside the
+// tenant only under an effective operator-access policy, as its users and
+// roles are (checkCrossReadIsolation).
+var tenantIAMRecordCross = map[permission.Permission]bool{
+	permission.TenantsSetEnrollmentCross: true,
 }
 
 // auditDecision records an authorization decision in the audit log when a
