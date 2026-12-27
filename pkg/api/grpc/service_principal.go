@@ -83,3 +83,37 @@ func (s *qrdbServiceServer) DeleteServicePrincipal(ctx context.Context, req *pb.
 	}
 	return &emptypb.Empty{}, nil
 }
+
+// BindServicePrincipalCertificate binds a workload certificate to a service
+// principal.
+func (s *qrdbServiceServer) BindServicePrincipalCertificate(ctx context.Context, req *pb.BindServicePrincipalCertificateRequest) (*pb.ServicePrincipal, error) {
+	if s.servicePrincipals == nil {
+		return nil, servicePrincipalsUnconfigured()
+	}
+	return servicePrincipalResponse(s.servicePrincipals.BindCertificate(ctx, principalwire.BindFromProto(req)))
+}
+
+// CreateServicePrincipalClientCredential creates a client credential and
+// answers with its secret, which no other answer carries.
+func (s *qrdbServiceServer) CreateServicePrincipalClientCredential(ctx context.Context, req *pb.ServicePrincipalRequest) (*pb.ServicePrincipalClientCredential, error) {
+	if s.servicePrincipals == nil {
+		return nil, servicePrincipalsUnconfigured()
+	}
+	made, err := s.servicePrincipals.CreateClientCredential(ctx, req.GetId())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return principalwire.ClientCredentialToProto(made), nil
+}
+
+// UnbindServicePrincipalCredential removes one credential of a service
+// principal.
+func (s *qrdbServiceServer) UnbindServicePrincipalCredential(ctx context.Context, req *pb.UnbindServicePrincipalCredentialRequest) (*emptypb.Empty, error) {
+	if s.servicePrincipals == nil {
+		return nil, servicePrincipalsUnconfigured()
+	}
+	if _, err := s.servicePrincipals.Unbind(ctx, req.GetId(), req.GetCredentialId()); err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &emptypb.Empty{}, nil
+}
