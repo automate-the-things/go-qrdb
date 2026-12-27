@@ -175,7 +175,8 @@ func (d *Decorator) Reload(policies []*Policy) error {
 // platform-wide policies, then applies the hybrid decision:
 //
 //   - explicit deny  → *PolicyDeniedError (wraps auth.ErrUnauthorized)
-//   - explicit allow → nil
+//   - explicit allow → nil, within the scope of a delegated identity's
+//     delegation; outside it the inner authorizer decides
 //   - no match       → delegate to the inner authorizer
 //
 // The check subject is built from the identity: Subject/TenantID/Roles map
@@ -251,8 +252,12 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 	}
 
 	switch {
-	case resp.Allowed:
+	case resp.Allowed && withinDelegation(identity, resource, action):
 		return nil
+	case resp.Allowed:
+		// The scope of the delegation leaves the operation out. No policy
+		// widens it: the inner authorizer answers from the scope alone.
+		return d.inner.Authorize(ctx, identity, resource, action)
 	case resp.MatchedPolicy != "":
 		return &PolicyDeniedError{
 			Policy:   resp.MatchedPolicy,
@@ -320,4 +325,19 @@ func stringMapToAttributes(m map[string]string) map[string]interface{} {
 		out[k] = v
 	}
 	return out
+}
+
+// withinDelegation reports whether a policy's allow may answer for identity:
+// always for one that holds no delegation, and only for an operation the
+// delegation's scope names for one that does.
+func withinDelegation(identity *auth.Identity, resource, action string) bool {
+	d, delegated := auth.DelegationOf(identity)
+	if !delegated {
+		return true
+	}
+	scope := make(map[permission.Permission]struct{}, len(d.Scope))
+	for _, p := range d.Scope {
+		scope[permission.Permission(p)] = struct{}{}
+	}
+	return permission.Granted(scope, permission.Permission(resource+":"+action))
 }
