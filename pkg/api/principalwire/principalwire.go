@@ -44,7 +44,7 @@ func ToProto(p *serviceprincipal.ServicePrincipal) *pb.ServicePrincipal {
 	if p == nil {
 		return nil
 	}
-	return &pb.ServicePrincipal{
+	m := &pb.ServicePrincipal{
 		Id:        p.ID,
 		TenantId:  p.TenantID,
 		Kind:      p.Kind,
@@ -53,6 +53,17 @@ func ToProto(p *serviceprincipal.ServicePrincipal) *pb.ServicePrincipal {
 		CreatedAt: p.CreatedAt.UTC().Format(time.RFC3339Nano),
 		UpdatedAt: p.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	}
+	for _, c := range p.Credentials {
+		m.Credentials = append(m.Credentials, &pb.ServicePrincipalCredential{
+			Id:        c.ID,
+			Kind:      string(c.Kind),
+			Name:      c.Name,
+			Issuer:    c.Issuer,
+			SecretRef: c.SecretRef,
+			CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339Nano),
+		})
+	}
+	return m
 }
 
 // FromProto converts a protobuf record. A nil message converts to nil.
@@ -68,7 +79,7 @@ func FromProto(m *pb.ServicePrincipal) (*serviceprincipal.ServicePrincipal, erro
 	if err != nil {
 		return nil, err
 	}
-	return &serviceprincipal.ServicePrincipal{
+	p := &serviceprincipal.ServicePrincipal{
 		ID:        m.GetId(),
 		TenantID:  m.GetTenantId(),
 		Kind:      m.GetKind(),
@@ -76,6 +87,56 @@ func FromProto(m *pb.ServicePrincipal) (*serviceprincipal.ServicePrincipal, erro
 		State:     serviceprincipal.State(m.GetState()),
 		CreatedAt: created,
 		UpdatedAt: updated,
+	}
+	for _, c := range m.GetCredentials() {
+		bound, err := parseTime("credentials.created_at", c.GetCreatedAt())
+		if err != nil {
+			return nil, err
+		}
+		p.Credentials = append(p.Credentials, serviceprincipal.Credential{
+			ID:        c.GetId(),
+			Kind:      serviceprincipal.CredentialKind(c.GetKind()),
+			Name:      c.GetName(),
+			Issuer:    c.GetIssuer(),
+			SecretRef: c.GetSecretRef(),
+			CreatedAt: bound,
+		})
+	}
+	return p, nil
+}
+
+// BindToProto converts a bind request.
+func BindToProto(req *serviceprincipal.BindCertificateRequest) *pb.BindServicePrincipalCertificateRequest {
+	return &pb.BindServicePrincipalCertificateRequest{Id: req.ID, Name: req.Name, Issuer: req.Issuer}
+}
+
+// BindFromProto converts a protobuf bind request.
+func BindFromProto(m *pb.BindServicePrincipalCertificateRequest) *serviceprincipal.BindCertificateRequest {
+	return &serviceprincipal.BindCertificateRequest{ID: m.GetId(), Name: m.GetName(), Issuer: m.GetIssuer()}
+}
+
+// ClientCredentialToProto converts a client credential just created, its
+// secret included.
+func ClientCredentialToProto(c *serviceprincipal.ClientCredential) *pb.ServicePrincipalClientCredential {
+	return &pb.ServicePrincipalClientCredential{
+		ServicePrincipal: ToProto(c.ServicePrincipal),
+		CredentialId:     c.CredentialID,
+		ClientId:         c.ClientID,
+		Secret:           c.Secret,
+	}
+}
+
+// ClientCredentialFromProto converts a protobuf client credential.
+func ClientCredentialFromProto(m *pb.ServicePrincipalClientCredential) (*serviceprincipal.ClientCredential, error) {
+	p, err := FromProto(m.GetServicePrincipal())
+	if err != nil {
+		return nil, err
+	}
+	return &serviceprincipal.ClientCredential{
+		ServicePrincipal: p,
+		CredentialID:     m.GetCredentialId(),
+		ClientID:         m.GetClientId(),
+		Secret:           m.GetSecret(),
 	}, nil
 }
 
