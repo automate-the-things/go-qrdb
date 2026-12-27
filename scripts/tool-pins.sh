@@ -21,6 +21,11 @@ XNET_VERSION=v0.65.0
 GOVULNCHECK_VERSION=v1.8.0
 # buf runs make check-proto-breaking; installed by go install, never a module dependency.
 BUF_VERSION=v1.75.0
+# oras and cosign run make fetch-console: oras pulls the console bundle by
+# digest, cosign checks its signature. Installed by go install, never a module
+# dependency; make stage-console and the build need neither.
+ORAS_VERSION=v1.3.0
+COSIGN_VERSION=v3.0.2
 
 # trivy: the images build it from source at TRIVY_VERSION, in a throwaway
 # module with GO_IMAGE's Go and XNET_VERSION, and check the binary reports
