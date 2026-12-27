@@ -292,6 +292,11 @@ type startFlags struct {
 	// backupDestination. See restore.go.
 	restoreBackupID string
 
+	// carriedKeyrings holds, by tenant, the recovery keyrings the offline
+	// restore of this boot took from its backup, until the tenant barrier
+	// registry has them. It is not a flag.
+	carriedKeyrings map[string][]byte
+
 	// backupDestination, from the config file's backup.destination block,
 	// names the go-objstore provider the backup repository lives on. It and
 	// backupDir are exclusive (BackupDestinationConflictError). See
@@ -2092,6 +2097,9 @@ func runStart(f *startFlags) (err error) {
 				credCoreSvc = sealSub.CredCoreSvc
 				barrierRegistry = sealSub.BarrierRegistry
 				pinBackend = sealSub.PINBackend
+				// Before BuildServices, which restores the volume tenants'
+				// barriers and installs the keyrings.
+				f.handOverCarriedKeyrings(barrierRegistry.SetCarriedRecoveryKeyrings)
 			}
 			// nodeSeal is the node barrier as the background proposers see it
 			// (go-qrdb#662): while it is sealed the node's log cannot take an
@@ -2215,6 +2223,12 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
+			// A standalone backup carries each tenant's keyring with its unit.
+			var raftKeyrings service.RaftTenantKeyringSource
+			if !standalone && barrierRegistry != nil {
+				raftKeyrings = server.RaftTenantKeyrings{Barriers: barrierRegistry}
+			}
+
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := buildNodeServices(sigCtx, lifecycle.Infra{
 				// The replica id seeds BuildServices' user stores' id
@@ -2235,6 +2249,7 @@ func runStart(f *startFlags) (err error) {
 				Profile:                   &profile,
 				WatchHub:                  watchHub,
 				BackupSink:                backupSink,
+				RaftTenantKeyrings:        raftKeyrings,
 				DataDir:                   f.dataDir,
 				Backend:                   localBackend,
 				DatabaseManager:           dbManager,

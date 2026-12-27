@@ -14,16 +14,26 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/backupsink"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -546,5 +556,218 @@ func TestRestoreShardFromBackup_UsesInjectedKeyWrapRegistry(t *testing.T) {
 	}
 	if restoreErr.Phase == "decrypt" {
 		t.Fatalf("restoreShardFromBackup failed at the decrypt phase (%v): the injected registry was not used", restoreErr.Err)
+	}
+}
+
+// fixedRaftTenantKeyrings is a service.RaftTenantKeyringSource that returns
+// the same keyrings on every backup.
+type fixedRaftTenantKeyrings []service.RaftTenantKeyring
+
+func (k fixedRaftTenantKeyrings) RaftTenantKeyrings(context.Context) ([]service.RaftTenantKeyring, error) {
+	return k, nil
+}
+
+// singleNodeRaftFlags is a transport-less single-replica raft node in a
+// fresh data directory, the smallest node initializeNode starts for real.
+func singleNodeRaftFlags(t *testing.T) *startFlags {
+	t.Helper()
+	port, err := netport.FreePortOn(testBindHost, netport.NetworkUDP)
+	require.NoError(t, err)
+	addr := "127.0.0.1:" + strconv.Itoa(port)
+	return &startFlags{
+		smType:          "memory",
+		discoveryMethod: "static",
+		peers:           []string{"1=" + addr},
+		dataDir:         t.TempDir(),
+		listen:          addr,
+		raftAddress:     addr,
+		shardID:         1,
+		replicaID:       1,
+		deploymentID:    1,
+		logFormat:       "text",
+		logLevel:        "error",
+		host:            testBindHost,
+	}
+}
+
+// raftBootBackupID is the id seedRaftShardBackup gives its backup.
+const raftBootBackupID = "raft-boot"
+
+// seedRaftShardBackup snapshots a live single-node raft shard into an
+// encrypted backup in a fresh backup directory and returns that directory
+// and the key directory holding the backup's key. A non-nil keyrings makes
+// the backup carry them in its sealed manifest, as a raft node's backup
+// carries those of its system-managed tenants.
+func seedRaftShardBackup(t *testing.T, keyrings []service.RaftTenantKeyring) (backupDir, keyDir string) {
+	t.Helper()
+	ctx := context.Background()
+	backupDir, keyDir = t.TempDir(), t.TempDir()
+	const keyName = "backup.key"
+	require.NoError(t, os.WriteFile(filepath.Join(keyDir, keyName), bytes.Repeat([]byte{0x5a}, 32), 0o600))
+
+	src := singleNodeRaftFlags(t)
+	host, err := initializeNode(ctx, src, nil, nil, audit.FailClosed)
+	require.NoError(t, err)
+	defer func() { _ = host.Close() }()
+
+	store, err := file.New(backupDir)
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	opts := []service.BackupServiceOption{
+		service.WithBackupSink(backupsink.New(store)),
+		service.WithKeyDir(keyDir),
+		service.WithIDGenerator(func() string { return raftBootBackupID }),
+	}
+	if keyrings != nil {
+		opts = append(opts, service.WithRaftTenantKeyrings(fixedRaftTenantKeyrings(keyrings)))
+	}
+	// A shard that has applied nothing yet has no snapshot to export: wait
+	// until it elected itself and a snapshot of it can be taken.
+	provider := service.NewHostShardSnapshotProvider(newHostAdapter(host))
+	require.Eventually(t, func() bool {
+		_, err := provider.SnapshotShard(ctx, src.shardID)
+		return err == nil
+	}, 30*time.Second, 20*time.Millisecond, "the seeded shard never produced a snapshot")
+	svc, err := service.NewBackupService(provider, opts...)
+	require.NoError(t, err)
+	if bs, ok := svc.(*service.BackupService); ok {
+		defer func() { _ = bs.Close() }()
+	}
+	info, err := svc.CreateBackup(ctx, service.BackupOptions{
+		Destination: raftBootBackupID,
+		KeyRef:      keyName,
+		ShardIDs:    []uint64{src.shardID},
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, service.EncryptionNone, info.Encryption, "the seeded backup must be encrypted to carry a manifest")
+	return backupDir, keyDir
+}
+
+// restoreRaftBoot restores backupDir's raft backup into dataDir (a fresh
+// directory when empty) as a single-node raft node through initializeNode,
+// the raft boot restore path, and returns the flags the restore filled in.
+func restoreRaftBoot(t *testing.T, backupDir, keyDir, dataDir string) *startFlags {
+	t.Helper()
+	f := singleNodeRaftFlags(t)
+	if dataDir != "" {
+		f.dataDir = dataDir
+	}
+	f.sealConfig.Enabled = true // a node with tenant barriers
+	f.backupDir, f.backupKeyDir, f.restoreBackupID = backupDir, keyDir, raftBootBackupID
+	host, err := initializeNode(context.Background(), f, nil, nil, audit.FailClosed)
+	require.NoError(t, err, "the raft boot restore of a valid encrypted backup must complete")
+	require.NoError(t, host.Close())
+	return f
+}
+
+// carriedRecoveryKeyring returns a keyring of the form a backup carries,
+// distinct for each tenant.
+func carriedRecoveryKeyring(id string) service.RaftTenantKeyring {
+	return service.RaftTenantKeyring{TenantID: id, Keyring: []byte(`{"version":1,"sealed":{"strategy":"passphrase"},"recovery":{"for":"` + id + `"}}`)}
+}
+
+// Booting the same restore again onto the data directory it already restored
+// is not an error: the shard keeps its state. That state may be newer than
+// the backup, so the backup's keyrings are not handed over again.
+func TestRestoreShardFromBackup_RerunOnRestoredDataDir(t *testing.T) {
+	auto := carriedRecoveryKeyring("auto")
+	backupDir, keyDir := seedRaftShardBackup(t, []service.RaftTenantKeyring{auto})
+	first := restoreRaftBoot(t, backupDir, keyDir, "")
+	require.Equal(t, map[string][]byte{auto.TenantID: auto.Keyring}, first.carriedKeyrings)
+	again := restoreRaftBoot(t, backupDir, keyDir, first.dataDir)
+	require.Nil(t, again.carriedKeyrings, "a stale import offered the backup's keyrings")
+}
+
+// A raft boot restore keeps the keyring of every tenant the backup carries
+// for the rest of the boot, and hands them over once.
+func TestRestoreShardFromBackup_CarriedKeyringsHandedToBoot(t *testing.T) {
+	auto, other := carriedRecoveryKeyring("auto"), carriedRecoveryKeyring("other")
+	want := map[string][]byte{auto.TenantID: auto.Keyring, other.TenantID: other.Keyring}
+	backupDir, keyDir := seedRaftShardBackup(t, []service.RaftTenantKeyring{auto, other})
+
+	f := restoreRaftBoot(t, backupDir, keyDir, "")
+	require.Equal(t, want, f.carriedKeyrings)
+
+	var installed []map[string][]byte
+	install := func(k map[string][]byte) { installed = append(installed, k) }
+	f.handOverCarriedKeyrings(install)
+	f.handOverCarriedKeyrings(install)
+	require.Equal(t, []map[string][]byte{want}, installed)
+}
+
+// A raft backup that carries no keyrings hands nothing to the tenant barrier
+// registry, on a node with a seal and on one without.
+func TestRestoreShardFromBackup_NoCarriedKeyringsInstallsNothing(t *testing.T) {
+	backupDir, keyDir := seedRaftShardBackup(t, nil)
+	f := restoreRaftBoot(t, backupDir, keyDir, "")
+	require.Nil(t, f.carriedKeyrings)
+	f.handOverCarriedKeyrings(func(map[string][]byte) { t.Error("a boot without carried keyrings installed some") })
+}
+
+// A node without a seal has no tenant barriers, so it cannot keep the
+// keyrings a backup carries. The restore is refused before the shard is
+// written: with the seal enabled the same data directory takes the backup.
+func TestRestoreShardFromBackup_CarriedKeyringsNeedASeal(t *testing.T) {
+	auto := carriedRecoveryKeyring("auto")
+	backupDir, keyDir := seedRaftShardBackup(t, []service.RaftTenantKeyring{auto})
+	f := singleNodeRaftFlags(t)
+	f.backupDir, f.backupKeyDir, f.restoreBackupID = backupDir, keyDir, raftBootBackupID
+	host, err := initializeNode(context.Background(), f, nil, nil, audit.FailClosed)
+	if host != nil {
+		_ = host.Close()
+	}
+	var refused *RestoreBackupError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "read-tenant-keyrings", refused.Phase)
+	require.ErrorIs(t, err, errCarriedKeyringsNeedSeal)
+	require.Nil(t, f.carriedKeyrings)
+
+	again := restoreRaftBoot(t, backupDir, keyDir, f.dataDir)
+	require.Equal(t, map[string][]byte{auto.TenantID: auto.Keyring}, again.carriedKeyrings)
+}
+
+// A raft node with a seal takes the restored keyrings into its tenant barrier
+// registry before the services are built, and gives its backups the source of
+// new ones. A standalone node has no such source: its units carry their own.
+func TestRunStart_WiresTenantKeyrings(t *testing.T) {
+	for _, mode := range []string{capabilities.ModeStandalone, ""} {
+		t.Run("mode "+mode, func(t *testing.T) {
+			f := new(startFlags)
+			var infra *lifecycle.Infra
+			var left map[string][]byte
+			orig := buildNodeServices
+			buildNodeServices = func(_ context.Context, in lifecycle.Infra) (*lifecycle.Node, error) {
+				infra, left = &in, f.carriedKeyrings
+				return nil, errStopAtBuildServices
+			}
+			t.Cleanup(func() { buildNodeServices = orig })
+
+			ports, err := drawDaemonPorts()
+			require.NoError(t, err)
+			if mode == capabilities.ModeStandalone {
+				f = standaloneStartFlags(t.TempDir(), ports, "memory")
+			} else {
+				f = fullStartFlags(t.TempDir(), ports)
+				f.smType = "memory"
+			}
+			f.sealConfig = qrdbconfig.SealConfig{Enabled: true, Strategy: string(seal.StrategyNone), RootKeyPath: "__sys:seal/root_key"}
+			auto := carriedRecoveryKeyring("auto")
+			f.carriedKeyrings = map[string][]byte{auto.TenantID: auto.Keyring}
+			// Initialized before the start, the barrier opens at boot without
+			// an operator.
+			sub, err := initSealSubsystem(f, context.Background(), nil)
+			require.NoError(t, err)
+			err = sub.SealBarrier.Initialize(context.Background(), seal.Credentials{})
+			require.NoError(t, errors.Join(err, sub.Close()))
+
+			require.ErrorIs(t, runStartUntilExit(t, f), errStopAtBuildServices)
+			require.NotNil(t, infra.BarrierRegistry)
+			require.Nil(t, left, "the carried keyrings were not handed over before the services are built")
+			if mode == capabilities.ModeStandalone {
+				require.Nil(t, infra.RaftTenantKeyrings)
+				return
+			}
+			require.Equal(t, server.RaftTenantKeyrings{Barriers: infra.BarrierRegistry}, infra.RaftTenantKeyrings)
+		})
 	}
 }
