@@ -1805,8 +1805,8 @@ feature judged cluster-wide. It adds no Raft command.
   refusals, and the isolation-policy verbs, also hold while strict-isolation
   is active but `guarded-writes` (`featuregate.GuardedWrites`) is not, with
   `*feature.NotActiveError{Feature: guarded-writes}` (503, retryable after
-  rollout): until guarded-writes is active a group proposes every write guard
-  unguarded, so a tightening committed then would leave an in-flight
+  rollout): until guarded-writes is active a group proposes these writes
+  without their isolation guard, so a tightening committed then would leave an in-flight
   shared-store write or audit append with only the propose-time recheck.
   The configured floor (`tenant.isolation_policy`) waits for the same check:
   a node does not write it until both are active and retries in the
