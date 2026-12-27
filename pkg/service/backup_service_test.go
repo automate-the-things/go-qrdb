@@ -2225,6 +2225,37 @@ func TestUndoBatch_PutsBackWhatItChanged(t *testing.T) {
 	}
 }
 
+// TestStandaloneBackup_FullRestoreNeedsAWholeNodeBackup: a full restore of a
+// backup of one tenant would pass for one of the whole node.
+func TestStandaloneBackup_FullRestoreNeedsAWholeNodeBackup(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/x", "1", src.system, src.tenants["acme"])
+	sink := newMapSink()
+	opts := standaloneOpts(t)
+	opts.Tenants = []string{"acme"}
+	info, err := src.restorer(t, sink).CreateBackup(ctx, opts)
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	dst := newStandaloneNode(t)
+	svc := dst.restorer(t, sink)
+	var scope *BackupNotWholeNodeError
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); !errors.As(err, &scope) {
+		t.Fatalf("full RestoreBackup of a tenant backup = %v, want *BackupNotWholeNodeError", err)
+	}
+	if len(dumpStore(t, dst.system)) != 0 || len(dst.tenants) != 0 {
+		t.Fatal("the refused full restore wrote to the target")
+	}
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}}); err != nil {
+		t.Fatalf("RestoreBackup of the selected tenant: %v", err)
+	}
+	if got := dumpStore(t, dst.tenants["acme"]); !maps.Equal(got, map[string]string{"default/x": "1"}) || len(dumpStore(t, dst.system)) != 0 {
+		t.Errorf("the restored tenant holds %v, want its record and nothing in the system unit", got)
+	}
+}
+
 // listsOnly is a batch that lists the keys of r and does nothing else.
 type listsOnly struct {
 	storage.Batch
