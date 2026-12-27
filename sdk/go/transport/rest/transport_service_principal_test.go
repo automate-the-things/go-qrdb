@@ -16,7 +16,9 @@ package rest
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	restserver "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
@@ -82,10 +84,36 @@ func TestServicePrincipals_FiveVerbs(t *testing.T) {
 	if err != nil || !gone.Deleted || gone.Active() || gone.ID != created.ID || gone.Name != created.Name {
 		t.Errorf("get of a deleted record = %+v, %v, want its name in state deleted", gone, err)
 	}
+	if got, err := tr.GetServicePrincipal(ctx, "list"); err == nil {
+		t.Errorf("get of the identifier list = %+v, want an error", got)
+	}
 	_, disableErr := tr.DisableServicePrincipal(ctx, created.ID)
 	for op, err := range map[string]error{"disable": disableErr, "delete": tr.DeleteServicePrincipal(ctx, created.ID)} {
 		if err == nil {
 			t.Errorf("%s of a deleted record succeeded", op)
+		}
+	}
+}
+
+// TestServicePrincipals_IdentifierOfAnotherRoute: an identifier that the path
+// would give to another route is not found, as an unknown one, for every verb.
+func TestServicePrincipals_IdentifierOfAnotherRoute(t *testing.T) {
+	tr := connectPrincipalTransport(t)
+	ctx := context.Background()
+	_, unknown := tr.GetServicePrincipal(ctx, "nobody")
+	var want *transport.RequestError
+	if !errors.As(unknown, &want) || want.StatusCode != http.StatusNotFound {
+		t.Fatalf("get of an unknown identifier = %v, want 404", unknown)
+	}
+	for _, id := range []string{"", ".", "..", "list"} {
+		errs := map[string]error{"delete": tr.DeleteServicePrincipal(ctx, id)}
+		_, errs["get"] = tr.GetServicePrincipal(ctx, id)
+		_, errs["disable"] = tr.DisableServicePrincipal(ctx, id)
+		for op, err := range errs {
+			var got *transport.RequestError
+			if !errors.As(err, &got) || got.StatusCode != want.StatusCode || reflect.TypeOf(got.Err) != reflect.TypeOf(want.Err) {
+				t.Errorf("%s of %q = %v, want an error as for an unknown identifier", op, id, err)
+			}
 		}
 	}
 }

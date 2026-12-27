@@ -87,6 +87,9 @@ func TestServicePrincipals_FiveVerbs(t *testing.T) {
 	if err != nil || !gone.Deleted || gone.Active() || gone.ID != created.ID || gone.Name != created.Name {
 		t.Errorf("get of a deleted record = %+v, %v, want its name in state deleted", gone, err)
 	}
+	if got, err := tr.GetServicePrincipal(ctx, "list"); err == nil {
+		t.Errorf("get of the identifier list = %+v, want an error", got)
+	}
 	_, disableErr := tr.DisableServicePrincipal(ctx, created.ID)
 	for op, err := range map[string]error{"disable": disableErr, "delete": tr.DeleteServicePrincipal(ctx, created.ID)} {
 		if err == nil {
