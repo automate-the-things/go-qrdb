@@ -20,6 +20,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 )
 
 // revocations is an Admission that revokes the tenants it was told to and
@@ -42,6 +45,12 @@ func (r *revocations) Revoked(_ context.Context, tenantID string) bool {
 	r.asked[tenantID]++
 	return r.revoked[tenantID]
 }
+
+func (r *revocations) CallerRevoked(ctx context.Context, caller *auth.Identity) bool {
+	return r.Revoked(ctx, caller.Subject)
+}
+
+func (r *revocations) revokeCaller(subject string) { r.revoke(subject) }
 
 func (r *revocations) revoke(tenantID string) {
 	r.mu.Lock()
@@ -86,6 +95,41 @@ func TestEndRevoked_ClosesOnlyTheRevokedTenantsSessions(t *testing.T) {
 	}
 	if got := adm.askedAbout("acme"); got != 2 {
 		t.Fatalf("admission asked about acme %d times over two rounds, want 2", got)
+	}
+}
+
+// TestEndRevoked_ServiceCallerLosesOnlyItsOwnConnection: a revoked service
+// principal's connection is closed; a user's and another service's in the
+// same tenant stay open, and the user is never asked about.
+func TestEndRevoked_ServiceCallerLosesOnlyItsOwnConnection(t *testing.T) {
+	login := auth.ServiceLogin{TenantID: "acme", PrincipalID: "sp-1", CredentialID: "cred-1", Name: "billing"}
+	other := auth.ServiceLogin{TenantID: "acme", PrincipalID: "sp-2", CredentialID: "cred-2", Name: "reports"}
+	billing := authtest.ServiceIdentity(t, login)
+	adm := newRevocations()
+	g := New(nil, nil, time.Hour, WithAdmission(adm))
+	conns := map[string]*closeCounter{}
+	for name, caller := range map[string]*auth.Identity{
+		"billing": billing, "reports": authtest.ServiceIdentity(t, other), "user": {Subject: "alice", TenantID: "acme"}, "none": nil,
+	} {
+		conns[name] = &closeCounter{}
+		if _, err := g.OpenFor(caller, conns[name].close); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.endRevoked(t.Context())
+	adm.revokeCaller(billing.Subject)
+	g.endRevoked(t.Context())
+	for name, c := range conns {
+		want := int32(0)
+		if name == "billing" {
+			want = 1
+		}
+		if got := c.n.Load(); int32(got) != want {
+			t.Errorf("%s's connection closed %d times, want %d", name, got, want)
+		}
+	}
+	if adm.askedAbout("alice") != 0 {
+		t.Error("the admission was asked about a user by itself")
 	}
 }
 
@@ -186,6 +230,8 @@ func (b *blockingAdmission) Revoked(ctx context.Context, _ string) bool {
 	}
 	return false
 }
+
+func (b *blockingAdmission) CallerRevoked(context.Context, *auth.Identity) bool { return false }
 
 // chanCloser returns a session closer and the channel it closes.
 func chanCloser() (func(), <-chan struct{}) {

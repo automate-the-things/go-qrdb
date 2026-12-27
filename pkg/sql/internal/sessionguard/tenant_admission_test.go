@@ -17,12 +17,14 @@ package sessionguard
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -74,4 +76,26 @@ func TestTenantAdmission_RevokedFollowsStatus(t *testing.T) {
 
 	setStatus(t, tenants, tenant.StatusActive)
 	require.False(t, adm.Revoked(context.Background(), "acme"), "a reactivated tenant")
+}
+
+// TestTenantAdmission_CallerRevoked: a service principal is revoked once its
+// record no longer admits it or cannot be read, and not by the guard's stop.
+func TestTenantAdmission_CallerRevoked(t *testing.T) {
+	login := auth.ServiceLogin{TenantID: "acme", PrincipalID: "sp-1", CredentialID: "cred-1", Name: "billing"}
+	caller := authtest.ServiceIdentity(t, login)
+	for name, change := range map[string]func(*authtest.Services){
+		"disabled":   func(s *authtest.Services) { s.Disable(login.CredentialID) },
+		"unreadable": func(s *authtest.Services) { s.Fail(errors.New("store down")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			services := &authtest.Services{Logins: map[string]auth.ServiceLogin{login.CredentialID: login}}
+			adm := TenantAdmission(authmw.New(allowAll{}, authmw.WithServiceCredentials(services)))
+			require.False(t, adm.CallerRevoked(t.Context(), caller), "an admitted service")
+			change(services)
+			require.True(t, adm.CallerRevoked(t.Context(), caller), "after the change")
+			stopped, stop := context.WithCancel(t.Context())
+			stop()
+			require.False(t, adm.CallerRevoked(stopped, caller), "a stopped guard")
+		})
+	}
 }
