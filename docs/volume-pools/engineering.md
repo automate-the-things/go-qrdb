@@ -242,8 +242,9 @@ The catalog half of a move's admit step, called by `MoveTenant`
 - `Catalog.GrantRetireStep` / `CompleteRetireStep` / `FailRetireStep`: the
   retire step on each copied node; the last retire releases the
   source reservation and deletes the journal;
-- `Catalog.CancelMove`: sends a move not yet cut over to `aborting`;
-  refused past cut over;
+- `Catalog.CancelMove`: sends a move not yet cut over to `aborting`, at once
+  or, while a node holds a copy step, when that step ends; refused past cut
+  over;
 - `Catalog.GrantAbortStep` / `CompleteAbortStep` / `FailAbortStep`: the
   abort step, copied nodes first, then pending nodes; the last abort
   releases the destination reservation and deletes the journal;
@@ -254,7 +255,8 @@ The catalog half of a move's admit step, called by `MoveTenant`
   (`seal.MoveStepRunner`);
 - `MoveReconciler` / `NewMoveReconciler(cat, runner, opts...)` /
   `WithMoveStepAttempts` / `WithMoveReconcilerLogger` /
-  `WithMoveTransitionRecorder` / `ReconcileOnce(ctx)` /
+  `WithMoveTransitionRecorder` / `WithMoveSettleTransient` /
+  `DefaultMoveSettleTransientBudget` / `ReconcileOnce(ctx)` /
   `RunLocalSteps(ctx, node)`: the leader pass (grants and cuts over) and
   the node pass (runs and settles this node's own step), scheduled by
   `server.TenantMoveWorker`: `RunLocalSteps` every tick on every node,
@@ -324,9 +326,9 @@ tenant stays pending (logged at Debug by the retry, one per tick), its
 closed stores still recorded; the move step's settle does not finish, so
 `MoveReconciler` keeps the step settling on that node through
 `Catalog.WaitSettleStep` instead of granting the next replica its step, and
-the first retry after the administrator's unseal attaches the stores and
-awaits their catch-up, after which the next settle releases the step. Steps
-that settle nothing (a failed copy's reopen, a failed copy-back, an
+the first retry or settle after the administrator's unseal attaches the
+stores and awaits their catch-up, after which the settle releases the step.
+Steps that settle nothing (a failed copy's reopen, a failed copy-back, an
 uncopied abort) treat the sealed reopen as done. A fresh close of the tenant
 supersedes its pending reopen.
 
@@ -343,21 +345,42 @@ the tenant pending, for `RetryReopen`. A copy step closes the started shards
 and also records a placed replica the shard reconciler has not started yet,
 so the reopen starts it and waits for its catch-up. An `Attach` that fails
 because the shard reconciler started the shard meanwhile counts as started.
-An IsolationVolume tenant has one replica and no placement, so it has no
-quorum to lose: its Host path is unchanged.
+An IsolationVolume tenant has one replica and no placement. A step resumed by
+a fresh process learns from the tenant's metadata that it has a Host. A Host
+already started at boot is closed with its barrier, and both are reopened from
+the directory the move settles on.
+
+Reopening is not the whole settle. The stores record absolute paths, so
+`MoveStepRunner.SettleMoveStep` makes them follow the files, from the source
+to the destination after a copy and back after a copied abort:
+
+- each shard the reopen starts has the data directory in its bootstrap record
+  moved to the new root (`TenantRootMover`);
+- each of the tenant's database records under the old root is rewritten to the
+  same path under the new one (`TenantDataDirRelocator`), when
+  `TenantMoveConfig.DataDirs` is set;
+- each started shard whose newest snapshot record names a file outside the new
+  root takes a fresh snapshot (`TenantSnapshotRelocator`).
+
+A copied abort removes the destination only after these succeed. A failure in
+any of them is a settle failure.
 
 A step whose settle fails is not retried for ever. `settleAndRelease`
 records each failure with `Catalog.FailSettleStep` (the sanitized error
-class and an attempt count) and the step stays settling. For a copy step
-the `WithMoveStepAttempts`-th failure (3 by default), or a cancel recorded
-while it settled, sends the move to `aborting` with the node copied, and the
+class and an attempt count) and the step stays settling. Two failures wait
+through `Catalog.WaitSettleStep` instead: a tenant that reopened sealed,
+until its unseal, and an error `service.LeadershipTransient` accepts (the
+shard is electing a leader), for `DefaultMoveSettleTransientBudget` (30 s)
+before one is counted. For a copy step the `WithMoveStepAttempts`-th failure
+(3 by default), or a cancel recorded while it settled, sends the move to `aborting` with the node copied, and the
 abort steps restore the source on it. The node stays copied because a shard
 may have attached from the destination and acknowledged raft entries before
 the settle failed. Its copy-back (`MoveStepRunner.copyBack`) never removes
 the source first: it copies the destination's tree into a staging directory
-beside the tenant's directory in the source pool (`.qrdb-copyback.<path>`)
-and verifies it there, and only then removes the source and renames the staging
-directory into its place. A destination that cannot be read back fails the
+beside the tenant's directory in the source pool (`.qrdb-copyback.<hash>`,
+the first 32 hex digits of the SHA-256 of the assignment path) and verifies it
+there, and only then removes the source and renames the staging directory into
+its place. A destination that cannot be read back fails the
 copy or the verify; that removes only the staging directory, so the source
 stays byte for byte intact and the stores reopen from the destination, which
 the journal still names. A rerun after a crash first removes a leftover
@@ -367,7 +390,8 @@ onto (EBUSY, EXDEV across the mount): the removal empties it and leaves it,
 and the copy-back keeps the directory and swaps its contents in place. It
 copies the verified staging tree into `.qrdb-copyback` inside the mounted
 directory, verifies it there, moves each child up with a durable rename,
-syncs the directory and removes both staging directories; a rerun after a
+removes the inner staging directory, syncs the mounted directory and removes
+the outer staging directory; a rerun after a
 crash part way through empties the directory again and redoes the swap. An
 abort or retire step cannot back out further: its failures are counted and it is
 retried.
@@ -653,7 +677,7 @@ refusal, and deleted and re-created.
 
 ## Test strategy
 
-A raft-tenant move is covered by the three-node E2E (`TestVolumePool_CLI_MoveTenant_ThreeNode_ReplicaRestart`, `TestVolumePool_CLI_MoveTenant_ThreeNode_CancelAfterAckedWrite`, `TestVolumePool_CLI_MoveTenant_ThreeNode_RestartWhileSettling` in `test/integration/volume_move_cli_test.go`): a replica restart during the move, a cancel after an acknowledged write, and a restart of the replica whose copy step is settling (get-move shows state `copying` with `stepNode` already in `nodesCopied`; a settle missed by the poll is retried on a fresh tenant), on every transport. After a completed move each test checks, on every node, that `<default pool>/<tenant>` is gone and `<second pool>/<tenant>` exists; after a cancel the reverse; and in both cases that no copy-back staging directory (`.qrdb-copyback.<tenant>` in the source pool, `.qrdb-copyback` inside a tenant directory) is left. The `.qrdb-` pool-root prefix (`volume.ReservedPathPrefix`) belongs to the node: `ValidateAssignmentPath` refuses an assignment path and `tenant.ValidateTenantIDShape` a tenant id that begins with it, so the staging directory a copy-back removes before it stages can only be that tenant's own earlier attempt, never another tenant's directory (an old `<path>.copyback` staging name could be tenant `<path>.copyback`'s). The move shutdown E2E (`volume_move_shutdown_cli_test.go`) runs in the `volume_pools` integration target.
+A raft-tenant move is covered by the three-node E2E (`TestVolumePool_CLI_MoveTenant_ThreeNode_ReplicaRestart`, `TestVolumePool_CLI_MoveTenant_ThreeNode_CancelAfterAckedWrite`, `TestVolumePool_CLI_MoveTenant_ThreeNode_RestartWhileSettling` in `test/integration/volume_move_cli_test.go`): a replica restart during the move, a cancel after an acknowledged write, and a restart of the replica whose copy step is settling (get-move shows state `copying` with `stepNode` already in `nodesCopied`; a settle missed by the poll is retried on a fresh tenant), on every transport. After a completed move each test checks, on every node, that `<default pool>/<tenant>` is gone and `<second pool>/<tenant>` exists; after a cancel the reverse; and in both cases that no `.qrdb-copyback` staging directory is left inside a tenant directory. The `.qrdb-` pool-root prefix (`volume.ReservedPathPrefix`) belongs to the node: `ValidateAssignmentPath` refuses an assignment path and `tenant.ValidateTenantIDShape` a tenant id that begins with it, so the staging directory a copy-back removes before it stages can only be that tenant's own earlier attempt, never another tenant's directory. The move shutdown E2E (`volume_move_shutdown_cli_test.go`) runs in the `volume_pools` integration target.
 
 **Unit, per package, in memory:**
 
