@@ -144,9 +144,12 @@ secret is not authentication.
 
 Kubernetes needs no special method — point `dns` at a headless Service.
 
-Bootstrap runs: discover peers → validate addresses → add self → check quorum →
-start the shard. If discovery finds too few peers, bootstrap fails at the quorum
-check rather than starting a cluster that cannot commit.
+With `static`, the shard starts from the list as given. With `dns`, `multicast`
+and `token`, bootstrap runs: discover peers → validate addresses → add self →
+check quorum → start the shard. The quorum is a majority of
+`--cluster-min-peers` (default 3, so 2 nodes with this one counted). If
+discovery finds fewer, bootstrap fails at the quorum check rather than starting
+a cluster that cannot commit.
 
 ### Every node needs the other nodes' identities
 
@@ -162,6 +165,7 @@ certificate, so it is collected from the certificates, not from the network:
 
 A founding node must list every member of the initial cluster; a node started
 with `raft.join: true` (`--join`) must list at least one existing member.
+`--join` takes effect only with `static` discovery.
 Renewing a certificate on the same key keeps the identity; a new key changes
 it.
 
@@ -233,10 +237,14 @@ node is gone for good. See
 **Minting a token for the joining node:**
 
 ```bash
-qrdb admin join-token mint node-7 --ttl 1h
+qrdb admin join-token mint node7.db.example.com:63001 --ttl 1h
 # Token:      <opaque single-use token>
 # ExpiresAt:  2026-10-03T18:00:00Z
 ```
+
+The argument is the joining node's `--raft-address`, spelled the same way. The
+leaf carries it as the node's identity, and `admin member add` looks the node up
+by it: a token minted for another name gives a node that cannot be added.
 
 Copy the printed token into the joining node's `--bootstrap-join-token-file`
 (it is shown exactly once — there is no way to retrieve it again, only to
@@ -292,14 +300,15 @@ qrdb admin join-request list
 # SubmittedAt:  2026-10-05T12:00:00Z
 # ExpiresAt:    2026-10-08T12:00:00Z
 
-qrdb admin join-request approve 3fae8d0b... --node-id node-9
+qrdb admin join-request approve 3fae8d0b... --node-id node9.db.example.com:63001
 # OK
 ```
 
 `NodeURI` is the joiner's own claim, shown for information only — `approve`
 chooses the identity the leaf actually carries (`--node-id`, bound under
 the cluster's trust domain), exactly as a minted token's bound identity
-already is never the joiner's to choose. The waiting node picks up the
+already is never the joiner's to choose. Give the node's `--raft-address`, as
+for a token. The waiting node picks up the
 decision on its next retry (every `--bootstrap-join-approval-poll-interval`,
 default 15s) and finishes starting with a signed leaf.
 
@@ -329,11 +338,11 @@ never be (re-)admitted, even once its old certificate's lapse would
 otherwise have let it renew:
 
 ```bash
-qrdb admin join-token retire node-7 --reason "decommissioned"
+qrdb admin join-token retire node7.db.example.com:63001 --reason "decommissioned"
 # OK
 ```
 
-A later `admin join-token mint node-7` is refused permanently. Retiring
+A later `admin join-token mint` for the same node ID is refused permanently. Retiring
 requires permission `cluster:join_identity_retire`, held only by `Owner` by
 default.
 
