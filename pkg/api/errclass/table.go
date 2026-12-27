@@ -948,6 +948,7 @@ var backupRules = []rule{
 	as(&service.OnlineRestoreReplicatedShardError{}, FailedPrecondition),
 	// A standalone restore onto a unit that already holds records (#1777).
 	as(&service.RestoreTargetNotEmptyError{}, FailedPrecondition),
+	as(&service.BackupNotWholeNodeError{}, FailedPrecondition),
 	as(&service.BackupUnsupportedError{}, Unimplemented),
 	as(&service.OnlineRestoreUnsupportedError{}, Unimplemented),
 	// The built-in "software" provider was resolved with no key directory
