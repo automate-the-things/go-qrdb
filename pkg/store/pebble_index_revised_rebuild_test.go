@@ -48,7 +48,7 @@ func byMKeys(t *testing.T, s *PebbleStateMachine, v string) []string {
 // A put ahead of a revised rebuild of by_n in the same Update also
 // maintains by_m, an index the rebuild does not touch: when the rebuild
 // fails, the put's by_m entry is abandoned with the put, and a retry
-// indexes it as a healthy replica does (Codex P1, PR #2711).
+// indexes it as a healthy replica does.
 func TestPebbleStateMachine_FailedRebuildDropsOtherIndexWrites(t *testing.T) {
 	earlier := keyOrderCreate(10, "n", protocol.IndexCreateOptions{KeyOrder: true})
 	other := sm.Entry{Index: 11, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("by_m", "m", protocol.IndexCreateOptions{KeyOrder: true}))}
@@ -94,7 +94,7 @@ func TestPebbleStateMachine_FailedRebuildDropsOtherIndexWrites(t *testing.T) {
 // A leased put, or a put detaching a key from its lease, ahead of a revised
 // rebuild that fails changes the lessor's binding in memory only: the failed
 // Update restores the lessor, so the retry persists the binding, which a
-// reopen then reads back (Codex P1, PR #2711).
+// reopen then reads back.
 func TestPebbleStateMachine_FailedRebuildRestoresLeaseBindings(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -104,7 +104,7 @@ func TestPebbleStateMachine_FailedRebuildRestoresLeaseBindings(t *testing.T) {
 		{name: "lease-detaching put", leasedFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newStrictReviewStore(t)
+			r := newStrictLessorStore(t)
 			grant, err := protocol.EncodeLeaseGrant(60)
 			leaseID := int64(r.apply(mvccEntry(t, 1, grant, err))[0].Value)
 			before, want := lease.NoLease, leaseID
