@@ -188,6 +188,30 @@ func TestDaemonLocalRecycler_AtTarget(t *testing.T) {
 	}
 }
 
+// TestDaemonLocalRecycler_AtTarget_UnreadableStatus: a barrier whose status
+// cannot be read is not known to be at target, so the recycle runs.
+func TestDaemonLocalRecycler_AtTarget_UnreadableStatus(t *testing.T) {
+	ctx := context.Background()
+	logger := slog.New(slog.DiscardHandler)
+	store := seal.NewMemoryBackend()
+	open := func() *seal.StorageBarrier {
+		b, err := seal.NewStorageBarrier(logger, store, seal.BarrierConfig{RootKeyPath: "system/root-key"}, seal.NewNoneStrategy())
+		require.NoError(t, err)
+		return b
+	}
+	atTarget := func() bool {
+		reg, err := seal.NewBarrierRegistry(logger, open())
+		require.NoError(t, err)
+		r := &daemonLocalRecycler{migrator: &recordingMigrator{}, barrierReg: reg}
+		return r.AtTarget(&clustermig.ClusterMigration{Target: seal.StrategyNone})
+	}
+	require.NoError(t, open().Initialize(ctx, seal.Credentials{}))
+	require.True(t, atTarget(), "a restarted barrier sealed by the target strategy")
+
+	require.NoError(t, store.Put(ctx, "system/root-key.meta", []byte("not-json")))
+	require.False(t, atTarget(), "a barrier whose status cannot be read")
+}
+
 // fixedResolver satisfies the clustermig owner seam for the coordinator
 // migrator test.
 type fixedResolver struct {
