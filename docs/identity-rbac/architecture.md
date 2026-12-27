@@ -1219,7 +1219,7 @@ the policy is that grant written down.
 |---|---|---|
 | User model, lifecycle state, cert bindings, role bindings, attributes | `pkg/user` | go-qrdb |
 | Roles | `pkg/role` | go-qrdb |
-| Service principals (tenant records at `__sys:service_principals/`, their names at `__sys:service_principal_idx/`; the ABAC evaluator resolves service subjects to them) | `pkg/serviceprincipal` | go-qrdb |
+| Service principals (tenant records at `__sys:service_principals/`, their names and bound certificates at `__sys:service_principal_idx/`, their client credentials' secrets in `pkg/credentials`; the ABAC evaluator resolves service subjects to them, and a login proves one) | `pkg/serviceprincipal` | go-qrdb |
 | Permission vocabulary and registry | `pkg/permission` | go-qrdb |
 | The RBAC PDP, ABAC, middleware, authenticators | `pkg/auth` | go-qrdb |
 | Stored ABAC policies (tenant records at `__sys:abac_policy/<name>`; not yet read by the evaluator) | `pkg/service` (`PolicyServicer`) | go-qrdb |
