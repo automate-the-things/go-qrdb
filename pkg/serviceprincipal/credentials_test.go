@@ -333,14 +333,16 @@ func TestInterruptedBind(t *testing.T) {
 	}
 	_, err := bind(s, ctx, q.ID, issuerA, "w")
 	wantAs[*CertificateBoundError](t, "bind of a claimed certificate", err)
-	mustBind(t, s, ctx, p.ID, issuerA, "w")
 
-	// A bind that fails after the binding exists keeps its claim.
-	kv.put = func(string) (bool, error) { return true, errDown }
+	// A bind that fails after a concurrent one made the binding keeps its claim.
+	kv.put = func(string) (bool, error) {
+		kv.put = nil
+		mustBind(t, s, ctx, p.ID, issuerA, "w")
+		return true, errDown
+	}
 	if _, err := bind(s, ctx, p.ID, issuerA, "w"); !errors.Is(err, errDown) {
 		t.Fatalf("bind = %v", err)
 	}
-	kv.put = nil
 	if held, err := kv.Get(ctx, certificateKey("acme", issuerA, "w")); err != nil || string(held) != p.ID {
 		t.Fatalf("claim = %q, %v, want it kept", held, err)
 	}
@@ -406,6 +408,26 @@ func TestInterruptedUnbind(t *testing.T) {
 			t.Fatalf("retried Unbind: %v", err)
 		}
 	}
+}
+
+// A bind that meets an unbind after it released the claim leaves no claim
+// behind: one without a binding would keep the certificate from every other
+// record.
+func TestBindDuringUnbindLeavesNoClaim(t *testing.T) {
+	kv, _, s := newBinding(t)
+	ctx := in("acme")
+	p, q := mustCreate(t, s, ctx, "a"), mustCreate(t, s, ctx, "b")
+	cert := mustBind(t, s, ctx, p.ID, issuerA, "w").Credentials[0]
+	kv.swap = func(string) (bool, error) {
+		kv.swap = nil
+		_, err := bind(s, ctx, p.ID, issuerA, "w")
+		wantAs[*CertificateBoundError](t, "bind during the unbind", err)
+		return false, nil
+	}
+	if _, err := s.Unbind(ctx, p.ID, cert.ID); err != nil {
+		t.Fatal(err)
+	}
+	mustBind(t, s, ctx, q.ID, issuerA, "w")
 }
 
 func TestRevokeRefusesWhatItCannotRevoke(t *testing.T) {

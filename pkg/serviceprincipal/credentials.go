@@ -103,6 +103,11 @@ func (s *kvStore) BindCertificate(ctx context.Context, req *BindCertificateReque
 	}
 	key, holder := certificateKey(tenantID, issuer, req.Name), []byte(p.ID)
 	taken := &CertificateBoundError{Name: req.Name, Issuer: issuer}
+	// A binding the record holds is not claimed again: an unbind under way has
+	// released its claim, and one taken here would outlive the binding.
+	if p.certificate(issuer, req.Name) != nil {
+		return nil, taken
+	}
 	claimed, err := kv.PutIfAbsent(ctx, key, holder)
 	if err != nil {
 		s.releaseUnbound(ctx, kv, p, issuer, req.Name)
