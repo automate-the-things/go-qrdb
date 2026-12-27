@@ -193,7 +193,9 @@ func (m Message) CompoundIndexes() []index.CompoundIndexDef {
 }
 ```
 
-Registered automatically when the DAO is constructed. **Field order is
+Registered automatically when the DAO is constructed, on a store that builds
+compound indexes: only `sdk.NewEmbeddedKVStore` does
+([store table](architecture.md#which-stores-maintain-indexes)). **Field order is
 significant** — the first field is the leading prefix field.
 
 A definition with `Unique: true` admits one key per value tuple. A KV-engine
@@ -505,11 +507,12 @@ and leaves nothing behind.
   no recorded owner. It travels as a trailing extension of the
   index-create command, and every state machine that applies index commands
   keeps it beside the index. Re-creating a name under the SAME owner succeeds
-  without reconciling the definition — the existing definition wins — with one
-  exception: a re-create asking for a different value type rebuilds the index
+  without reconciling the definition — the existing definition wins — with two
+  exceptions. A re-create asking for a different value type rebuilds the index
   at that type (`engine.IndexCreateValueType`; see
   [architecture.md](architecture.md#numeric-order)), so a field declared
-  numeric after it was indexed as text gets numeric terms. Creating
+  numeric after it was indexed as text gets numeric terms. A re-create carrying
+  the rescope flag rebuilds it at the new key scope, as above. Creating
   a name another owner holds is **refused** (`index.OwnershipError`, reported
   as an application error so the apply advances; 409 / `FAILED_PRECONDITION` on
   the wire) instead of silently adopting an index somebody else made. Any other
@@ -742,8 +745,8 @@ The fluent query API takes caller text and is hardened accordingly:
 - **Zero-allocation expression parser** — no intermediate strings are built from
   caller input.
 
-A change that relaxes any of these is a security change and needs review under
-`conventions/security-review.md`.
+A change that relaxes any of these is a security change and needs a security
+review.
 
 ## DAO aggregations
 

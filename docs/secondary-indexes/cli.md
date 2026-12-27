@@ -1,6 +1,6 @@
 # Secondary Indexes — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb index` — create, drop, query, scan and list secondary
@@ -125,7 +125,7 @@ qrdb --database billing index list
   unique `--numeric` index is created anyway: the second record of a shared
   value is left out of it.
 - Compound indexes are declared in Go (`CompoundIndexRegisterer`) and have no
-  CLI creation verb; `index list` shows them.
+  CLI creation verb. A node builds none, so `index list` never shows one.
 
 ## Parity
 
