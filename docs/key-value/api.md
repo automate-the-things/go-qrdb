@@ -1,6 +1,6 @@
 # Key-Value Store — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Six transports, one capability set. The gRPC service is `qrdb.v1.QRDBService`;
@@ -12,9 +12,9 @@ Go call on the SDK client.
 
 | Capability | REST | gRPC / Unix (`qrdb.v1.QRDBService/`) | QUIC | MCP tool | Embedded | `scp` permission |
 |---|---|---|---|---|---|---|
-| Put | `PUT /kv/{key}` (also `PUT /kv`) | `Put` | `kv.Put` | `qrdb_put` | `Client.KV().Put` | `kv:put` |
+| Put | `PUT /kv/{key}` | `Put` | `kv.Put` | `qrdb_put` | `Client.KV().Put` | `kv:put` |
 | Get | `GET /kv/{key}` | `Get` | `kv.Get` | `qrdb_get` | `Client.KV().Get` | `kv:get` |
-| Delete | `DELETE /kv/{key}` (also `DELETE /kv`) | `Delete` | `kv.Delete` | `qrdb_delete` | `Client.KV().Delete` | `kv:delete` |
+| Delete | `DELETE /kv/{key}` | `Delete` | `kv.Delete` | `qrdb_delete` | `Client.KV().Delete` | `kv:delete` |
 | List keys | `GET /kv?prefix=` | `List` | `kv.List` | `qrdb_list` | `Client.KV().List` | `kv:list` |
 | Scan (keys + values) | `GET /kv/scan?prefix=` | `Scan` | `kv.Scan` | `qrdb_scan` | `Client.KV().Scan` | `kv:range` |
 | Exists | derived — client-side `Get` | derived | derived | derived | `Client.KV().Exists` | `kv:exists` |
@@ -28,6 +28,7 @@ Go call on the SDK client.
 | Current revision | `GET /kv/revision` | `CurrentRevision` | `mvcc.CurrentRevision` | `qrdb_mvcc_current_revision` | `Client.MVCC().CurrentRevision` | `mvcc:current_revision` |
 | Compact (this database's history) | `POST /kv/compact` | `Compact` | `mvcc.Compact` | `qrdb_mvcc_compact` | `Client.MVCC().Compact` | `mvcc:compact` (`ScopeSelfStrict`) |
 | Restore to revision | `POST /kv/restore` | `RestoreToRevision` | `mvcc.RestoreToRevision` | `qrdb_mvcc_restore_to_revision` | `Client.MVCC().RestoreToRevision` | `mvcc:restore` |
+| Move prefix | `POST /kv/move-prefix` | `MovePrefix` | `mvcc.MovePrefix` | `qrdb_mvcc_move_prefix` | `Client.MVCC().MovePrefix` | `mvcc:move_prefix` |
 | Node-keyspace compaction policy (platform) | `GET` / `PUT /admin/node-compaction` | `GetNodeCompaction` / `SetNodeCompaction` | `admin.GetNodeCompaction` / `admin.SetNodeCompaction` | `qrdb_node_compaction` / `qrdb_update_node_compaction` | `Client.Admin().NodeCompaction` / `SetNodeCompaction` | `admin:node_compaction` (`ScopeCross`) |
 
 **Each transport decides the permission, before the service.** The `scp`
@@ -55,6 +56,65 @@ answers with the policy now in force.
 no revision to report: every transport answers with `create_revision`,
 `mod_revision` and `version` all `0`. See
 [../leases/api.md](../leases/api.md).
+
+### Compaction policy types in the Go SDK
+
+An embedder that calls the admin service in its own process builds the policy
+from names in `github.com/jeremyhahn/go-qrdb/sdk/go`:
+
+| Name | What it is |
+|---|---|
+| `sdk.CompactionPolicy` | The policy: `Mode`, `RetainRevisions` (`int64`) and `RetainPeriod` (a Go duration as a string) |
+| `sdk.CompactionMode` | The type of `Mode` |
+| `sdk.CompactionOff` | `"off"`. No scheduled compaction. An empty mode means the same. Takes no retention field |
+| `sdk.CompactionRevision` | `"revision"`. Keeps the last `RetainRevisions` revisions, at least 1. Takes no `RetainPeriod` |
+| `sdk.CompactionPeriod` | `"period"`. Keeps the history of the last `RetainPeriod`. Takes no `RetainRevisions` |
+| `sdk.CompactionMinRetainPeriod` | The shortest `RetainPeriod` accepted: one second |
+| `sdk.CompactionInvalidPolicyError` | The error for a policy that breaks these rules. `Reason` says which one |
+
+`AdminServicer.SetNodeCompaction` takes a `*sdk.CompactionPolicy` and
+`AdminServicer.NodeCompaction` returns one. With a running `node.Node` from
+`sdk/go/node`:
+
+```go
+admin := n.AdminService() // nil until the node has admitted its services
+if admin == nil {
+	return errors.New("node is not ready")
+}
+
+policy := &sdk.CompactionPolicy{
+	Mode:         sdk.CompactionPeriod,
+	RetainPeriod: "72h",
+}
+err := admin.SetNodeCompaction(ctx, policy)
+var invalid *sdk.CompactionInvalidPolicyError
+if errors.As(err, &invalid) {
+	return fmt.Errorf("fix the policy: %s", invalid.Reason)
+}
+return err
+```
+
+- A nil policy, or one whose mode is `CompactionOff`, removes the policy.
+  `NodeCompaction` then returns nil.
+- `SetNodeCompaction` checks the policy before it proposes anything. Call
+  `policy.Validate()` to make the same check yourself.
+- `policy.Enabled()` reports whether a policy is valid and compacts anything.
+  `policy.RetainDuration()` gives the parsed `RetainPeriod`.
+  `policy.Normalized()` returns nil for an off policy and a copy for any other.
+- These two methods check the tenant on the context, not the permission. A
+  context bound to a tenant other than the system tenant is refused; a context
+  with no tenant counts as the system tenant. The permission is checked by a
+  transport, so an embedder that exposes these calls to its own users must
+  authorize them first.
+- A node whose shared store keeps no revision history, or that runs no compaction
+  scheduler, answers
+  `service: node-keyspace compaction is not available on this node`.
+
+`Client.Admin()` uses a different type for the same policy:
+`transport.DatabaseCompactionConfig`, from
+`github.com/jeremyhahn/go-qrdb/sdk/go/transport`. Its fields have the same
+names, and `Mode` is a plain string. Its `SetNodeCompaction` also returns the
+policy now in force.
 
 ## The guarded write verbs
 
@@ -132,9 +192,9 @@ enough to bound memory, so neither number is asked to be both.
 Both refusals are a 413 that names its limit.
 
 Both derive from the only limit the system actually enforces on one of these
-requests: a guarded verb becomes exactly **one Raft log entry**, which
-go-quicraft caps at 8 MiB. A request larger than that cannot be proposed no
-matter what a transport accepts, so admitting it buys nothing.
+requests: a guarded verb becomes exactly **one Raft log entry**, which is
+capped at the Raft entry size limit. A request larger than that cannot be
+proposed no matter what a transport accepts, so admitting it buys nothing.
 
 The decoded ceiling is **per verb**, computed from that verb's own command
 framing — `PutIfAbsent` and `CompareAndDelete` frame their command in 3 bytes,
@@ -173,6 +233,31 @@ QUIC and MCP transports each derive it from `Get` client side. This is
 deliberate — a boolean is exactly the information `Get` already carries — and
 the `kv:exists` permission is still checked.
 
+## Move prefix
+
+`MovePrefix` moves every key under a source prefix to a destination prefix as
+one atomic transaction. It needs the `mvcc:move_prefix` permission and an MVCC
+state machine.
+
+The request carries `src` and `dst` (the two prefixes), `expected_keys` (the
+number of keys the caller expects under `src`), and the transaction `ops` and
+`compares` that perform the move. On REST the body is JSON and every byte field
+is base64:
+
+- `src`, `dst`, `expected_keys`
+- `ops[]`: `type`, `key`, `value`, `range_end`, `lease_id`
+- `compares[]`: `key`, `target`, `result`, `value`, `version`,
+  `create_revision`, `mod_revision`
+
+The response is `{"revision": N}`, the revision of the move.
+
+| Condition | REST | gRPC / Unix | Error |
+|---|---|---|---|
+| Malformed request | 400 | `INVALID_ARGUMENT` | `PrefixMoveInvalidError` |
+| Key count differs from `expected_keys` | 409 | `ALREADY_EXISTS` | `service.CommandConflictError` |
+| A compare did not hold | 409 | `ABORTED` | `service.WriteGuardRefusedError` |
+| State machine cannot move a prefix | 501 | `UNIMPLEMENTED` | `PrefixMoveUnsupportedError` |
+
 ## Authentication and scoping
 
 - **Authentication is mTLS.** The tenant is derived from the authenticated
@@ -180,11 +265,58 @@ the `kv:exists` permission is still checked.
 - **Database scope** travels in `X-QRDB-Database` on REST, the
   `x-qrdb-database` metadata value on gRPC and Unix, and the equivalent frame
   field on QUIC/MCP. Absent, the server's default database (`system`) is used.
-- **Consistency** travels as the `consistency` query parameter on REST and as a
-  request field elsewhere: `strong`, `linearizable`, `lease_read`, `eventual`,
-  `follower_read`.
-- **Write mode** travels as the `write_mode` query parameter on REST and as a
-  request field elsewhere: `sync`, `wal_durable`, `batched`.
+- **Consistency** and **write mode** are selected per request, as below. An
+  unknown value on REST is a 400.
+
+## Consistency and write mode per transport
+
+Read consistency and write durability are selectable on every transport for
+the KV, MVCC, and time-series read/write operations. The wire contract uses an
+**unspecified** default: when a client omits the field the server applies its
+default (linearizable reads / sync writes).
+
+| Transport | Consistency (reads) | Write mode (writes) |
+|-----------|--------------------|---------------------|
+| **gRPC / Unix** | `ConsistencyLevel` enum on the request (`CONSISTENCY_LEVEL_STRONG/LINEARIZABLE/EVENTUAL`; `UNSPECIFIED`=default) | `WriteMode` enum (`WRITE_MODE_SYNC/WAL_DURABLE/BATCHED`) |
+| **QUIC** | Same protobuf request enums as gRPC | Same |
+| **REST** | `?consistency=` query param, any wire name in [engineering.md](engineering.md#consistency-levels--pkgconsistency) | `?write_mode=sync\|wal_durable\|batched` query param |
+| **MCP** | optional `consistency` tool argument, any wire name in [engineering.md](engineering.md#consistency-levels--pkgconsistency) | optional `write_mode` tool argument |
+| **Embedded / SDK** | `transport.WithConsistency(level)` (`ConsistencyStrong/Linearizable/Eventual/Follower`) / `WithAllowStale()` read option | `transport.WithWriteMode(mode)` write option |
+| **Time-series** | `Consistency` field on the TS request structs (SDK) / `consistency` arg/param/enum on each transport | n/a (writes go through Raft proposal) |
+
+Every write mode is accepted and all three have the same effect. On a cluster the
+write is proposed through Raft and acknowledged after it is committed and
+applied; a standalone node acknowledges it after its own storage commit. See
+[engineering.md](engineering.md#write-durability--pkgwritemode).
+
+The gRPC, Unix and QUIC `ConsistencyLevel` enum has no value for `lease_read` or
+`follower_read`. For KV and MVCC reads, only REST and MCP accept `lease_read`.
+
+### Follower reads per transport
+
+What the Go SDK does when you pass
+`transport.WithConsistency(transport.ConsistencyFollower)`:
+
+| Transport | How the level travels | Read you get |
+|---|---|---|
+| Embedded | a Go value | follower read |
+| REST | `?consistency=follower_read` | follower read |
+| MCP | `consistency` argument `follower_read` | follower read |
+| gRPC, Unix | `EVENTUAL` in the request and `x-qrdb-consistency: follower_read` in the metadata | follower read |
+| QUIC | `EVENTUAL` in the request | **eventual read**, with no error |
+
+A gRPC or Unix client written without the SDK sets the same metadata key. A
+request whose own level is `STRONG` or `LINEARIZABLE` keeps that level whatever
+the metadata says.
+
+The table covers KV and MVCC reads. Two groups differ:
+
+- **Time-series over QUIC.** With `Consistency: "follower_read"`, `TSQuery` and
+  `TSAggregate` send no level, so the server answers with its default
+  linearizable read. `TSRichQuery` and `TSListMetrics` get a follower read. On
+  gRPC and Unix all four get a follower read.
+- **Vector reads.** The gRPC, Unix and QUIC clients send `ConsistencyFollower`
+  as `EVENTUAL`, and the server does an eventual read.
 
 ## Request and response schemas
 
@@ -206,22 +338,28 @@ the `kv:exists` permission is still checked.
 `keys_only`, `count_only`, `sort_target`
 (`key|value|version|create_revision|mod_revision`), `sort_order`
 (`ascend|descend`). On REST they are the query parameters `start`, `end`,
-`limit`, `revision`, `keys-only`, `count-only`, `sort-target` and
-`sort-order`. Range is the only unbounded result set in this
-feature and `limit` is how it is paginated; a range without a limit returns
-everything in `[start, end)`.
+`limit`, `revision`, `keys-only`, `count-only`, `sort-target`, `sort-order`
+and `consistency`. `start` is required; a missing `start` is a 400. With `end`
+absent, REST returns the single key `start`. Range is the only unbounded
+result set in this feature and `limit` is how it is paginated; a range
+without a limit returns everything in `[start, end)`. The REST response is
+`{"kvs": [...], "count": N, "revision": N}`.
 
 `RestoreRevisionRequest`: `revision`, and exactly one of `prefix` or `keys`,
-plus `dry_run` and `force`. The response carries the plan entries in
-`changes` (`action`, `key`, `from_revision`, `to_revision`, `value_bytes`), the
-same entries for conflicts in `conflicts`, and the counts `applied`, `skipped`
-and `conflicted`.
+plus `dry_run` and `force`. On REST `prefix` and `keys` are base64. The
+response carries the plan entries in `changes` (`action`, `key`,
+`from_revision`, `to_revision`, `value_bytes`), the same entries for conflicts
+in `conflicts`, and the counts `applied`, `skipped` and `conflicted`. An
+`action` is `revert`, `recreate` or `delete`.
+
+`POST /kv/compact` takes `{"revision": N}` and answers `{"status": "ok"}`.
+`GET /kv/revision` answers `{"revision": N}`.
 
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix | Notes |
 |---|---|---|---|
-| Success | 200 | `OK` | |
+| Success | 200; 204 for `DELETE` of a key and for `PUT` without `lease-id` | `OK` | |
 | Key not found | 404 | `NOT_FOUND` | distinct from an empty value. QUIC answers `StatusNotFound`; the SDK reconstitutes `transport.KeyNotFoundError` from the status, never from the message |
 | Bad parameter (`at-revision` unparseable) | 400 | `INVALID_ARGUMENT` | REST does not reject an unknown sort value: an unknown `sort-target` falls back to `key` and an unknown `sort-order` to no ordering |
 | Revision above current | 400 | `INVALID_ARGUMENT` | fails closed, never approximated |

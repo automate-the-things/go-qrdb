@@ -112,6 +112,30 @@ value `retrieve` was showing you.
 qrdb credential delete smtp-password
 ```
 
+**Remove it but keep a way back.** A soft-deleted credential keeps every
+version; reads and rotations are refused until you undelete it:
+
+```bash
+qrdb credential soft-delete smtp-password
+qrdb credential undelete smtp-password
+```
+
+**Destroy a leaked version.** This wipes that version's data for good and
+keeps its number. Without `--version` it destroys every retained version, the
+current one included:
+
+```bash
+qrdb credential destroy smtp-password --version 2
+```
+
+**Label a credential, and see its state.** Metadata is stored in the clear, so
+keep secrets out of it. `metadata set` replaces what was there:
+
+```bash
+qrdb credential metadata set smtp-password owner=mail
+qrdb credential describe smtp-password
+```
+
 **Supply a secret that lives nowhere.** Under `manual`, a read blocks until
 somebody provides the value — that is how an officer hands a boot secret to a
 starting system:

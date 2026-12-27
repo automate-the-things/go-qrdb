@@ -178,8 +178,9 @@ leases. A standalone node composes the MVCC engine for every local backend
 and attaches its lessor when one is configured (`NewLocalEngine` in
 `pkg/server/lifecycle/local.go`). An engine built without a lessor — the MVCC
 engine, the `pebble` state machine, or the plain KV engine
-(`pkg/engine/kv_import_stage.go`) — refuses a staging command with a "lease
-service not configured" refusal and writes nothing. A record staged without a
+(`pkg/engine/kv_import_stage.go`) — refuses a staging command with
+`*statemachine.ServiceNotConfiguredError` naming `lease` ("statemachine: lease
+not configured") and writes nothing. A record staged without a
 lease could never be reclaimed.
 
 ### Why not the ordinary MVCC keyspace
