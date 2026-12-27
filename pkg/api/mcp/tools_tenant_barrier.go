@@ -311,7 +311,7 @@ func toolTenantBarrierUnseal() mcp.Tool {
 			mcp.Description("The tenant whose barrier should be unsealed."),
 		),
 		mcp.WithString("key",
-			mcp.Description("Base64-encoded key material. Optional; when omitted the deterministic default credential is used."),
+			mcp.Description("Base64-encoded barrier credential. Leave it out for a barrier whose owner named a key reference: the key provider releases that key, and a supplied one is refused."),
 		),
 	)
 }

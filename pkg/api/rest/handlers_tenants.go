@@ -1033,13 +1033,12 @@ func tenantBarrierInitBody(result *tenant.TenantBarrierInitResult) map[string]an
 }
 
 // handleTenantBarrierUnseal handles POST /v1/tenants/{id}/barrier/unseal --
-// unseals the per-tenant barrier using the supplied key material. The key
-// material is required: the service rejects empty key material with
-// ErrEmptyPassphrase (there is no derived fallback). Returns 204 No Content
-// on success.
+// unseals the per-tenant barrier with the credential in the body. Whether one is
+// needed is the service's decision: a barrier with a key reference takes none
+// and refuses one, any other barrier refuses an empty one. Returns 204 No
+// Content on success.
 func (s *Server) handleTenantBarrierUnseal(w http.ResponseWriter, r *http.Request, id string) {
-	// Decode the body when present. The unseal key is supplied in the body;
-	// an empty key is rejected by the service (no derived fallback).
+	// The body is optional: a barrier with a key reference takes no key.
 	var req tenantBarrierUnsealRequest
 	if r.ContentLength != 0 {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
