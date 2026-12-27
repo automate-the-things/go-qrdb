@@ -797,8 +797,8 @@ Configures the real-time watch notification system for key change events.
 | Field          | Type | Default | Description                                         |
 |----------------|------|---------|-----------------------------------------------------|
 | `enabled`      | *bool | omitted (enabled) | Toggles the watch service in either mode; omitted means enabled |
-| `buffer_size`  | int  | `1024`  | Per-watcher event channel buffer size               |
-| `max_watchers` | int  | `0`     | Maximum number of concurrent watchers allowed       |
+| `buffer_size`  | int  | `1024`  | Responses a watcher may fall behind before it is ended; `0` means `4096` |
+| `max_watchers` | int  | `0`     | Most watchers callers may hold open at once on the node; `0` is unlimited |
 
 **Validation rules:**
 
@@ -807,8 +807,8 @@ Configures the real-time watch notification system for key change events.
 
 **Notes:**
 
-- Larger `buffer_size` values reduce back-pressure on publishers at the cost of increased memory usage per watcher.
-- Setting `max_watchers` to `0` allows unlimited concurrent watchers. In production, consider setting a limit to bound memory usage.
+- A slow watcher does not hold writers back. One that falls `buffer_size` responses behind is ended with `ErrWatcherOverflow`. A larger value tolerates slower watchers and uses more memory per watcher.
+- A watch past `max_watchers` is refused with `WatcherLimitError` (gRPC `RESOURCE_EXHAUSTED`). In production, consider setting a limit to bound memory usage.
 
 ---
 
@@ -879,9 +879,9 @@ Configures the time-series storage engine.
 
 **Notes:**
 
-- Setting `default_retention` to `0` disables automatic data retention. Data points are retained indefinitely.
+- `default_retention` applies to a metric that has no retention policy of its own, or one with a zero duration. At `0` such a metric keeps its data points indefinitely.
 - Setting `max_metrics` to `0` allows unlimited distinct metric names. Above zero it caps each shard: a write that would create a metric past it is refused with `MetricLimitError` (HTTP 429, gRPC `RESOURCE_EXHAUSTED`), and a write to an existing metric never is. The cap is decided in the apply path, so it holds across nodes. In a cluster the cap is carried only once every replica runs a release with the `command-caps` cluster feature and the feature is activated; until then a write is proposed uncapped, as an older node would propose it. See [time series](time-series/engineering.md).
-- Data points older than `default_retention` seconds are eligible for automatic deletion.
+- Data points of such a metric older than `default_retention` seconds are eligible for automatic deletion.
 
 ---
 
@@ -1281,7 +1281,7 @@ and semantic retrieval.
 |-------|------|---------|-------------|
 | `default_chunk_strategy` | string | `"fixed"` | Chunking strategy: `"fixed"`, `"sentence"`, or `"paragraph"` |
 | `default_chunk_size` | int | `512` | Target chunk size in characters |
-| `default_overlap` | int | `50` | Overlapping characters/sentences between adjacent chunks |
+| `default_overlap` | int | `50` | Overlapping characters between adjacent chunks; `sentence` and `paragraph` use it only where they split an over-long sentence or paragraph |
 | `max_document_size` | int64 | `0` | Max document size in bytes; 0 = unlimited |
 | `default_top_k` | int | `5` | Default number of retrieval results when caller does not specify |
 
@@ -1381,7 +1381,7 @@ larger-message opt-in.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_message_bytes` | int | `4194304` (4 MiB) | Caps a single request or response message any transport accepts or produces: the REST request body, the gRPC and Unix `MaxRecvMsgSize`, the QUIC wire frame payload (checked against this bound before a buffer is allocated for it), and the MCP JSON-RPC request body |
+| `max_message_bytes` | int | `4194304` (4 MiB) | Caps a single request message any transport accepts; responses are not capped by it: the REST request body, the gRPC and Unix `MaxRecvMsgSize`, the QUIC wire frame payload (checked against this bound before a buffer is allocated for it), and the MCP JSON-RPC request body |
 | `max_conns_per_peer` | int | `256` | Caps the number of concurrent connections a single remote IP may hold open against REST's HTTP/2 listener, gRPC, MCP, native QUIC, and REST's own HTTP/3 (QUIC) listener. A negative value means unlimited |
 | `max_streams_per_conn` | int | `128` | Caps the number of concurrent streams a single QUIC connection may have open against the native QUIC transport. A negative value means unlimited |
 | `client_rate_limit.rate_per_second` | float | `0` (off) | Sustained requests per second one client address may make, counted before authentication on REST, gRPC (gRPC-Web included), native QUIC, MCP, the Unix socket, MySQL, PostgreSQL and the etcd v3 listener, against one bucket per address the node's listeners share. Must be positive and finite when the limit is set |
@@ -1519,7 +1519,7 @@ on by `protocols.mcp` (`--enable-mcp`).
 
 | Field | Type | Default | CLI Flag | Description |
 |---|---|---|---|---|
-| `port` | int | `63005` | `--mcp-port` | TCP port of the MCP HTTP server; 0 to 65535 |
+| `port` | int | `63005` | `--mcp-port` | TCP port of the MCP HTTP server; 0 to 65535, where `0` keeps the default |
 | `endpoint` | string | `"/mcp"` | `--mcp-endpoint` | HTTP path of MCP requests; must start with `/` |
 
 ---
@@ -1577,6 +1577,8 @@ request names: see
 
 ### codec
 
+These settings are checked at start but have no effect today.
+
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `storage_codec` | string | `"msgpack"` | Encoding for stored values: `json`, `msgpack`, `yaml` or `protobuf` |
@@ -1595,7 +1597,7 @@ fields).
 |---|---|---|---|---|
 | `default_database` | string | `"qrdb"` | `--sql-database` | Database name reported to SQL clients |
 | `max_connections` | int | `100` | N/A | Concurrent SQL connections across all SQL servers; `0` is unlimited, negative is refused |
-| `query_timeout` | string | `"30s"` | N/A | Longest a single MySQL statement may run before it is cancelled; `"0"` disables |
+| `query_timeout` | string | `"30s"` | N/A | Longest a single MySQL or PostgreSQL statement may run before it is cancelled; `"0"` disables |
 | `wait_timeout` | string | `"8h"` | N/A | Idle time before a MySQL connection is closed; `"0"` disables |
 | `write_timeout` | string | `"60s"` | N/A | Longest wait for a write to a stalled MySQL client; `"0"` disables |
 
