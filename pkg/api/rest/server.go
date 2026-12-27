@@ -3076,6 +3076,9 @@ func (s *Server) registerRoutes() {
 	s.routeIf(principalsOn, http.MethodGet, "/service-principals/{id}", permission.ServicePrincipalsRead, s.handleGetServicePrincipal)
 	s.routeIf(principalsOn, http.MethodPost, "/service-principals/{id}/disable", permission.ServicePrincipalsDisable, s.handleDisableServicePrincipal)
 	s.routeIf(principalsOn, http.MethodDelete, "/service-principals/{id}", permission.ServicePrincipalsDelete, s.handleDeleteServicePrincipal)
+	s.routeIf(principalsOn, http.MethodPost, "/service-principals/{id}/certificates", permission.ServicePrincipalsBindCredential, s.handleBindServicePrincipalCertificate)
+	s.routeIf(principalsOn, http.MethodPost, "/service-principals/{id}/client-credentials", permission.ServicePrincipalsBindCredential, s.handleCreateServicePrincipalClientCredential)
+	s.routeIf(principalsOn, http.MethodDelete, "/service-principals/{id}/credentials/{credentialId}", permission.ServicePrincipalsUnbindCredential, s.handleUnbindServicePrincipalCredential)
 
 	// Audit event retrieval route.
 	s.routeIf(s.auditLogger != nil, http.MethodGet, "/v1/audit/events", permission.AuditQuery, s.handleAuditQuery)
