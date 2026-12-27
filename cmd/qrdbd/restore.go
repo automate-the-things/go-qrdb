@@ -123,7 +123,9 @@ func restoreShardFromBackup(ctx context.Context, f *startFlags, host *quicraft.H
 	defer func() { _ = bs.Close() }()
 
 	slog.Info("offline restore: verifying backup", "backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID)
-	verifyResult, err := backupSvc.VerifyBackup(ctx, f.restoreBackupID)
+	// Verifying opens the backup's manifest, so it takes the same key
+	// reference the decryption below does.
+	verifyResult, err := bs.VerifyBackupWithKeyRef(ctx, f.restoreBackupID, f.restoreDecryptionKeyRef)
 	if err != nil {
 		return &RestoreBackupError{Phase: "verify", BackupID: f.restoreBackupID, ShardID: shardCfg.ShardID, Err: err}
 	}
