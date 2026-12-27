@@ -4289,3 +4289,321 @@ func TestStandaloneBackup_TenantCatalogRecordReadUnderTheFence(t *testing.T) {
 		t.Errorf("Capture of a system unit with a catalog = %v, want it refused", err)
 	}
 }
+
+// steppingVectors is a vector store a write reaches between any two of its
+// exports: each export call returns its tenants at the store's current
+// version and a vector write then moves the version on. A vector write
+// does not wait on any unit's write fence, so only one export call is one
+// point of the store.
+type steppingVectors struct {
+	mu      sync.Mutex
+	version int
+}
+
+func (v *steppingVectors) ExportTenantVectors(_ context.Context, tenantID string) ([]byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := fmt.Sprintf("%s@%d", tenantID, v.version)
+	v.version++
+	return []byte(out), nil
+}
+
+func (v *steppingVectors) ExportTenantsVectors(_ context.Context, tenantIDs []string) ([][]byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := make([][]byte, len(tenantIDs))
+	for i, id := range tenantIDs {
+		out[i] = []byte(fmt.Sprintf("%s@%d", id, v.version))
+	}
+	v.version++
+	return out, nil
+}
+
+func (v *steppingVectors) ImportTenantVectors(context.Context, string, []byte) (func(context.Context) error, error) {
+	return func(context.Context) error { return nil }, nil
+}
+
+// porterVectorPart binds a TenantVectorPorter to one tenant, as a node's
+// units do.
+type porterVectorPart struct {
+	porter   TenantVectorPorter
+	tenantID string
+}
+
+func (p porterVectorPart) Export(ctx context.Context) ([]byte, error) {
+	return p.porter.ExportTenantVectors(ctx, p.tenantID)
+}
+
+func (p porterVectorPart) Import(ctx context.Context, data []byte) (func(context.Context) error, error) {
+	return p.porter.ImportTenantVectors(ctx, p.tenantID, data)
+}
+
+func (p porterVectorPart) TenantVectors() (TenantVectorPorter, string) { return p.porter, p.tenantID }
+
+// A capture of several units takes their vector parts at one point of the
+// vector store, so a vector write between two units' exports cannot show
+// in one unit's part without the writes before it in another's.
+func TestStandaloneBackup_VectorPartsAreOnePointOfTheVectorStore(t *testing.T) {
+	ctx := context.Background()
+	vectors := &steppingVectors{}
+	stores := map[string]storage.Storage{"": memory.NewStorage(), "acme": memory.NewStorage()}
+	sources := func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		return []StandaloneUnitSource{
+			{Unit: BackupUnit{Kind: BackupUnitSystem}, Store: stores[""], VectorPart: porterVectorPart{vectors, "system"}},
+			{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}, Store: stores["acme"], VectorPart: porterVectorPart{vectors, "acme"}},
+		}, nil
+	}
+	fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+	p := NewLocalUnitProvider(fence, sources, filepath.Join(t.TempDir(), "audit.trail"))
+
+	capture, err := p.Capture(ctx, []BackupUnit{{Kind: BackupUnitSystem}, {Kind: BackupUnitTenant, TenantID: "acme"}})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	got := map[string]string{}
+	for _, u := range capture.Units {
+		_, _, _, vectorPart, err := decodeUnitParts(u.Data)
+		if err != nil {
+			t.Fatalf("decode unit %s: %v", u.Unit.Name(), err)
+		}
+		got[u.Unit.Name()] = string(vectorPart)
+	}
+	want := map[string]string{BackupUnit{Kind: BackupUnitSystem}.Name(): "system@0", BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}.Name(): "acme@0"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("vector parts = %v; want %v (one point of the vector store)", got, want)
+	}
+}
+
+// memVectors is a tenant's vector part held in memory.
+type memVectors struct {
+	data                            string
+	exportErr, importErr, revertErr error
+	// noRevert gives no way to take an import back.
+	noRevert bool
+	// onImport runs before an import.
+	onImport         func()
+	exports, reverts int
+}
+
+func (m *memVectors) Export(context.Context) ([]byte, error) {
+	m.exports++
+	return []byte(m.data), m.exportErr
+}
+
+func (m *memVectors) Import(ctx context.Context, data []byte) (func(context.Context) error, error) {
+	if m.onImport != nil {
+		m.onImport()
+	}
+	if m.importErr != nil {
+		return nil, m.importErr
+	}
+	m.data = string(data)
+	if m.noRevert {
+		return nil, nil
+	}
+	return func(ctx context.Context) error {
+		m.reverts++
+		if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil {
+			return fmt.Errorf("vectors are taken back under a context that is done or has no deadline: %w", ctx.Err())
+		}
+		if m.revertErr != nil {
+			return m.revertErr
+		}
+		m.data = ""
+		return nil
+	}, nil
+}
+
+// shortVectors is an exporter that loses a tenant's part, or fails.
+type shortVectors struct {
+	steppingVectors
+	err error
+}
+
+func (s *shortVectors) ExportTenantsVectors(context.Context, []string) ([][]byte, error) {
+	return [][]byte{nil}, s.err
+}
+
+// blindPorter is a porter that exports one tenant at a time.
+type blindPorter struct{ TenantVectorPorter }
+
+// uncomparableVectors is an exporter that cannot be told from another.
+type uncomparableVectors struct {
+	*steppingVectors
+	_ []int
+}
+
+// A capture that would lack a tenant's vectors, hold another tenant's, or hold
+// more than one point of the vector store is refused.
+func TestStandaloneBackup_VectorCaptureRefusals(t *testing.T) {
+	stepping := func(tenantID string) porterVectorPart { return porterVectorPart{&steppingVectors{}, tenantID} }
+	short := &shortVectors{}
+	failing := &shortVectors{err: errCaptureFault}
+	uncomparable := uncomparableVectors{steppingVectors: &steppingVectors{}}
+	blind := blindPorter{&steppingVectors{}}
+	for name, tc := range map[string]struct {
+		acme, beta StandaloneVectorPart
+		vectors    []string
+		want       error
+		text       string
+		// fenced is a refusal that only the cut can give.
+		fenced bool
+	}{
+		"nothing carries them":  {vectors: []string{"zeta", "alpha"}, want: &BackupVectorStoreError{}, text: `unit tenant/acme holds vector namespace "alpha"`},
+		"another tenant's part": {acme: stepping("beta"), text: `unit tenant/acme: its vector part is bound to tenant "beta"`, fenced: true},
+		"two stores":            {acme: stepping("acme"), beta: stepping("beta"), text: "unit tenant/beta: its vectors cannot be exported at one point", fenced: true},
+		"parts of no porter":    {acme: &memVectors{}, beta: &memVectors{}, text: "cannot be exported at one point", fenced: true},
+		"porter of one tenant":  {acme: porterVectorPart{blind, "acme"}, beta: porterVectorPart{blind, "beta"}, text: "cannot be exported at one point", fenced: true},
+		"uncomparable porter":   {acme: porterVectorPart{uncomparable, "acme"}, beta: porterVectorPart{uncomparable, "beta"}, text: "cannot be exported at one point", fenced: true},
+		"part lost":             {acme: porterVectorPart{short, "acme"}, beta: porterVectorPart{short, "beta"}, text: "gave 1 parts for 2 units", fenced: true},
+		"exporter fails":        {acme: porterVectorPart{failing, "acme"}, beta: porterVectorPart{failing, "beta"}, want: errCaptureFault, text: "export the units' vectors", fenced: true},
+		"part fails":            {acme: &memVectors{exportErr: errCaptureFault}, want: errCaptureFault, text: "unit tenant/acme: export its vectors", fenced: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			acme, beta := tenantSource("acme", memory.NewStorage()), tenantSource("beta", memory.NewStorage())
+			acme.Vectors, acme.VectorPart, beta.VectorPart = tc.vectors, tc.acme, tc.beta
+			acquired, held := false, false
+			p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) {
+				acquired, held = true, true
+				return func() { held = false }, nil
+			}), fixedSources(acme, beta), "")
+			out, err := p.Capture(context.Background(), nil)
+			if out != nil || err == nil || !strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("Capture = %v, %v, want an error with %q", out, err, tc.text)
+			}
+			if _, vectorErr := tc.want.(*BackupVectorStoreError); vectorErr {
+				if !hasError[*BackupVectorStoreError](err) || !hasError[*BackupCreateError](err) {
+					t.Errorf("Capture error is a %T", err)
+				}
+			} else if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Errorf("Capture error %v does not wrap its cause", err)
+			}
+			if acquired != tc.fenced || held {
+				t.Errorf("the fence was acquired: %t, and is held: %t", acquired, held)
+			}
+		})
+	}
+}
+
+// A namespace created before the cut is seen there, and vectors go with a
+// tenant's whole unit only, not with selected databases of it.
+func TestStandaloneBackup_VectorsFollowTheWholeUnit(t *testing.T) {
+	ctx := context.Background()
+	before, atCut := tenantSource("acme", storeWith(t, "default/a")), tenantSource("acme", storeWith(t, "default/a"))
+	atCut.Vectors = []string{"docs"}
+	p := NewLocalUnitProvider(openFence(), listedInTurn(new(int), []StandaloneUnitSource{before}, []StandaloneUnitSource{atCut}), "")
+	if _, err := p.Capture(ctx, nil); !hasError[*BackupVectorStoreError](err) {
+		t.Errorf("Capture of a tenant with a new namespace = %v, want a BackupVectorStoreError", err)
+	}
+
+	selected := []BackupUnit{{Kind: BackupUnitTenant, TenantID: "acme", Databases: []string{"default"}}}
+	part := &memVectors{data: "vectors"}
+	for name, src := range map[string]StandaloneUnitSource{"nothing carries them": atCut, "a part does": {
+		Unit: atCut.Unit, Store: atCut.Store, DatabasePrefix: dbPrefix, Vectors: atCut.Vectors, VectorPart: part,
+	}} {
+		out, err := NewLocalUnitProvider(openFence(), fixedSources(src), "").Capture(ctx, selected)
+		if err != nil {
+			t.Fatalf("%s: Capture of a database = %v", name, err)
+		}
+		if _, _, _, vectors, err := decodeUnitParts(out.Units[0].Data); err != nil || len(vectors) != 0 || part.exports != 0 {
+			t.Errorf("%s: a selected database carries %q after %d exports, %v", name, vectors, part.exports, err)
+		}
+	}
+}
+
+// A unit's vectors are captured inside the fence and restored inside it, after
+// the store's records and before the shard's.
+func TestStandaloneBackup_VectorPartRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	src := tenantSource("acme", storeWith(t, "home/a"))
+	src.Vectors, src.VectorPart = []string{"docs"}, &memVectors{data: "vectors"}
+	src.Shard = &memShard{snapshot: "snap"}
+	out, err := NewLocalUnitProvider(openFence(), fixedSources(src), "").Capture(ctx, nil)
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	store, vectors, shard := memory.NewStorage(), &memVectors{}, &targetShard{}
+	var fenced bool
+	vectors.onImport = func() {
+		if got := dumpStore(t, store); !fenced || len(got) != 1 || shard.imports != 0 {
+			t.Errorf("the vectors go in with the fence held: %t, records %v, %d shard imports", fenced, got, shard.imports)
+		}
+	}
+	target := tenantSource("acme", store)
+	target.VectorPart, target.Shard = vectors, shard
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		fenced = true
+		return func() { fenced = false }, nil
+	})
+	if err := NewLocalUnitProvider(fence, fixedSources(target), "").RestoreUnit(ctx, acmeUnit, out.Units[0].Data); err != nil {
+		t.Fatalf("RestoreUnit: %v", err)
+	}
+	if vectors.data != "vectors" || vectors.reverts != 0 || shard.snapshot != "snap" {
+		t.Errorf("the target holds vectors %q after %d reverts, and shard %q", vectors.data, vectors.reverts, shard.snapshot)
+	}
+}
+
+// A restore whose vectors, or whose later parts, do not go in leaves nothing,
+// and one that would mix with vectors of the target is refused.
+func TestStandaloneBackup_FailedVectorRestoreLeavesNothing(t *testing.T) {
+	refused := errors.New("refused to undo")
+	type faults struct {
+		src     *StandaloneUnitSource
+		vectors *memVectors
+		shard   *targetShard
+		catalog *recordCatalog
+		cancel  func()
+	}
+	for name, tc := range map[string]struct {
+		set      func(f faults)
+		want     error
+		text     string
+		notEmpty bool
+		left     string
+		reverts  int
+	}{
+		"nothing takes them":     {set: func(f faults) { f.src.VectorPart = nil }, text: "part the target unit does not have"},
+		"target lists vectors":   {set: func(f faults) { f.src.Vectors = []string{"docs"} }, text: "is not empty", notEmpty: true},
+		"target holds namespace": {set: func(f faults) { f.vectors.importErr = &NamespaceExistsError{Namespace: "docs"} }, text: "docs", notEmpty: true},
+		"another tenant's part":  {set: func(f faults) { f.src.VectorPart = porterVectorPart{&steppingVectors{}, "beta"} }, text: `bound to tenant "beta"`},
+		"import":                 {set: func(f faults) { f.vectors.importErr = errCaptureFault }, want: errCaptureFault, text: "import its vectors"},
+		"no way back":            {set: func(f faults) { f.vectors.noRevert = true }, text: "cannot be taken back", left: "vectors"},
+		"shard":                  {set: func(f faults) { f.shard.importErr = errCaptureFault }, want: errCaptureFault, text: "import its shard", reverts: 1},
+		"cancelled in the shard": {set: func(f faults) { f.shard.onImport = f.cancel }, want: context.Canceled, text: "import its shard", reverts: 1},
+		"shard, vectors not taken back": {
+			set:  func(f faults) { f.shard.importErr, f.vectors.revertErr = errCaptureFault, refused },
+			want: refused, text: "take its restored vectors back", left: "vectors", reverts: 1,
+		},
+		"record":                  {set: func(f faults) { f.catalog.writeErr = errCaptureFault }, want: errCaptureFault, text: "restore its catalog record", reverts: 1},
+		"cancelled at the record": {set: func(f faults) { f.catalog.onWrite = f.cancel }, want: context.Canceled, text: "restore its catalog record", reverts: 1},
+		"record, vectors not taken back": {
+			set:  func(f faults) { f.catalog.writeErr, f.vectors.revertErr = errCaptureFault, refused },
+			want: refused, text: "take its restored data back: its vectors", left: "vectors", reverts: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := faults{vectors: &memVectors{}, shard: &targetShard{}, catalog: &recordCatalog{}, cancel: cancel}
+			src := tenantSource("acme", memory.NewStorage())
+			src.VectorPart, src.Shard, src.Catalog = f.vectors, f.shard, f.catalog
+			f.src = &src
+			tc.set(f)
+			data := encodeUnitParts(storeRecords("home/a", "v"), []byte(wholeShardPart("snap")), []byte("acme-record"), []byte("vectors"))
+			err := NewLocalUnitProvider(openFence(), fixedSources(src), "").RestoreUnit(ctx, acmeUnit, data)
+			if err == nil || !strings.Contains(err.Error(), tc.text) || tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("RestoreUnit = %v, want %v with %q", err, tc.want, tc.text)
+			}
+			if hasError[*RestoreTargetNotEmptyError](err) != tc.notEmpty || hasError[*BackupRestoreError](err) == tc.notEmpty {
+				t.Errorf("RestoreUnit error %v is a refusal of the target: want %t", err, tc.notEmpty)
+			}
+			if f.vectors.data != tc.left || f.vectors.reverts != tc.reverts {
+				t.Errorf("the vector store is left with %q after %d reverts, want %q after %d", f.vectors.data, f.vectors.reverts, tc.left, tc.reverts)
+			}
+			if got := dumpStore(t, src.Store); len(got) != 0 || f.shard.snapshot != "" || f.catalog.held() != "" {
+				t.Errorf("the target is left with records %v, shard %q and catalog record %q", got, f.shard.snapshot, f.catalog.held())
+			}
+		})
+	}
+}
