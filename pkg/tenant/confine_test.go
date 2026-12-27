@@ -88,6 +88,26 @@ func TestConfine(t *testing.T) {
 	}
 }
 
+// A service principal acting in another tenant was authorized there, not at
+// home, so an operation confined to the caller's own tenant is not its to
+// make: neither on its own tenant nor on the one it acts in.
+func TestConfine_ServicePrincipalInAnotherTenant(t *testing.T) {
+	service := auth.WithIdentity(context.Background(), auth.NewServicePrincipal("billing", "globex", nil))
+	for _, requested := range []string{"", "globex", "acme"} {
+		_, err := Confine(WithTenantID(service, "acme"), requested, "test op")
+		var denied *CrossTenantDeniedError
+		if !errors.As(err, &denied) || denied.IdentityTenantID != "globex" || denied.RequestedTenantID != "acme" {
+			t.Errorf("Confine(%q) = %v, want *CrossTenantDeniedError naming globex and acme", requested, err)
+		}
+	}
+	if _, err := ConfineAuditFilter(WithTenantID(service, "acme"), audit.Filter{}); err == nil {
+		t.Error("ConfineAuditFilter admitted a service principal of another tenant")
+	}
+	if got, err := Confine(WithTenantID(service, "globex"), "", "test op"); err != nil || got != "globex" {
+		t.Errorf("Confine at home = %q, %v, want globex", got, err)
+	}
+}
+
 func TestConfineAuditFilter(t *testing.T) {
 	from := time.Unix(100, 0).UTC()
 	in := audit.Filter{From: from, Actor: "a", Resource: "r", Action: "x", Outcome: "success", Limit: 5, Cursor: "c"}

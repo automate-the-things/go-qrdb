@@ -1197,7 +1197,9 @@ func (m *AuthMiddleware) decide(ctx context.Context, identity *auth.Identity, pe
 		// A delegation confers its scope and nothing else: the ceremony and
 		// bootstrap verbs behind the sentinel are a holder's or an
 		// administrator's, never a delegated service's.
-		if _, delegated := auth.DelegationOf(identity); delegated {
+		// Nor are they a service principal's of another tenant: only a policy
+		// of the target tenant admits that one, and no policy names these verbs.
+		if _, delegated := auth.DelegationOf(identity); delegated || foreignService(ctx, identity) {
 			return auth.ErrUnauthorized
 		}
 		return nil
@@ -1221,7 +1223,25 @@ func (m *AuthMiddleware) decide(ctx context.Context, identity *auth.Identity, pe
 		return &StoreUnavailableError{Err: tenant.ErrTenantSealed}
 	}
 
-	return m.authorizer.Authorize(ctx, identity, permission.Resource(perm), permission.Action(perm))
+	if err := m.authorizer.Authorize(ctx, identity, permission.Resource(perm), permission.Action(perm)); err != nil {
+		return err
+	}
+	// The gate above asked about the caller's own tenant. A service principal
+	// admitted into another is held to that tenant's status as well, and
+	// learns it only once admitted. The system tenant's principals are not
+	// gated, as its administrators are not.
+	if foreignService(ctx, identity) && !tenantid.IsSystem(identity.TenantID) {
+		return m.checkTenantActive(ctx, tenant.FromContext(ctx))
+	}
+	return nil
+}
+
+// foreignService reports whether identity is a service principal acting in a
+// tenant that is not its own: the one bound to ctx, which authorization
+// decides against.
+func foreignService(ctx context.Context, identity *auth.Identity) bool {
+	return auth.IsServicePrincipal(identity) &&
+		tenantid.Normalize(identity.TenantID) != tenant.FromContext(ctx)
 }
 
 // AuthorizeTenantTarget is the handler-level check for an operation whose
@@ -1242,7 +1262,8 @@ func (m *AuthMiddleware) decide(ctx context.Context, identity *auth.Identity, pe
 // charges no token and records no grant -- doing either again would bill one
 // request twice and write two records for it. A REFUSAL is recorded, because
 // it is new information the entry check's grant did not carry, under the same
-// audit-failure policy authorize() applies.
+// audit-failure policy authorize() applies. So is the grant of a service
+// principal of another tenant, whose entry record does not name this tenant.
 //
 // Returns auth.ErrUnauthenticated when no identity is present in ctx.
 func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID string, perm permission.Permission) error {
@@ -1268,6 +1289,9 @@ func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID str
 	}
 	err := m.decide(ctx, identity, perm)
 	if err == nil {
+		if foreignService(ctx, identity) {
+			return m.auditDecision(ctx, identity, perm, nil)
+		}
 		return nil
 	}
 	// ScopeSelf has no system-tenant lift (owner ruling, 2026-10-01): a
@@ -1317,6 +1341,10 @@ var tenantAdminCrossFallback = map[permission.Permission]permission.Permission{
 var tenantIAMRecordCross = map[permission.Permission]bool{
 	permission.TenantsSetEnrollmentCross: true,
 }
+
+// targetTenantAuditKey is the metadata key under which the record of a call by
+// a service principal of another tenant names the tenant it acted in.
+const targetTenantAuditKey = "target_tenant"
 
 // auditDecision records an authorization decision in the audit log when a
 // logger is configured. A nil err is recorded as success, non-nil as denied.
@@ -1407,6 +1435,15 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 	// called on, so the trail says which operation was refused, not only
 	// which permission it is served under.
 	delegationMeta = withAdmittedCallMetadata(ctx, delegationMeta)
+
+	// The entry's tenant is the caller's own. A service principal acting in
+	// another tenant has that one named beside it.
+	if foreignService(ctx, identity) {
+		if delegationMeta == nil {
+			delegationMeta = make(map[string]string, 1)
+		}
+		delegationMeta[targetTenantAuditKey] = tenant.FromContext(ctx)
+	}
 
 	entry := &audit.Entry{
 		Timestamp: time.Now().UTC(),
