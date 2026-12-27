@@ -32,6 +32,15 @@ socket `/var/run/qrdbd/qrdbd.sock`, whether or not it exists. With
 `https://` and `http://` (REST), `grpcs://` and `grpc://` (gRPC), `quics://`
 and `quic://` (QUIC), `unix://` and `mcp://`.
 
+## Verbs that need revision history
+
+`kv range`, `kv revision`, `kv compact`, `kv restore`, `kv get --revision` and
+`kv get --at-revision` need a store that keeps revisions. A standalone node
+always keeps them, and so does a database with its own Raft shard or on its
+tenant's own volume. The shared store of a cluster keeps them only with
+`raft.sm_type: mvcc`; the default is `pebble`, which refuses these verbs. The
+other verbs work on every store.
+
 ## `qrdb kv put <key> <value>`
 
 Store a key-value pair. Prints `OK`.
@@ -68,8 +77,6 @@ qrdb kv get app/config/timeout --consistency strong
 qrdb kv get app/config/timeout --revision
 qrdb kv get app/config/timeout --at-revision 42
 ```
-
-`--at-revision` requires `raft.sm_type: mvcc` on the daemon.
 
 ## `qrdb kv del <key>`
 
@@ -168,8 +175,8 @@ revision, by proposing **new** writes. A logical undo, never a Raft rewind.
 | `--dry-run` | bool | false | print the plan, write nothing |
 | `--force` | bool | false | overwrite keys modified since the plan was computed |
 
-Requires `raft.sm_type: mvcc`. Exactly one of `--prefix` or `--keys` must be
-given; neither or both is refused.
+Exactly one of `--prefix` or `--keys` must be given; neither or both is
+refused. One restore covers at most 10,000 keys; a larger scope is refused.
 
 ```bash
 # Preview
