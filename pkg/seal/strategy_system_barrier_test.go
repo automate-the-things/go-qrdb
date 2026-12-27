@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -45,6 +50,7 @@ func newUnsealedSystemBarrier(t *testing.T) *StorageBarrier {
 // wrapped under the system barrier round-trips back to the identical bytes,
 // composing only the system barrier's existing AEAD (no new crypto).
 func TestSystemBarrierStrategy_SealUnsealRoundTrip(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newUnsealedSystemBarrier(t)
 	strategy := NewSystemBarrierStrategy(system)
 	ctx := context.Background()
@@ -88,6 +94,7 @@ func TestSystemBarrierStrategy_SealUnsealRoundTrip(t *testing.T) {
 // the system barrier is nil or sealed: it is unavailable and seal/unseal return
 // ErrSystemBarrierUnavailable.
 func TestSystemBarrierStrategy_Unavailable(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	nilStrat := NewSystemBarrierStrategy(nil)
@@ -125,6 +132,7 @@ func TestSystemBarrierStrategy_Close(t *testing.T) {
 // TestSystemBarrierStrategy_UnsealRootKey_NilSealed verifies that
 // UnsealRootKey returns ErrCorruptRootKey when passed a nil SealedRootKey.
 func TestSystemBarrierStrategy_UnsealRootKey_NilSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newUnsealedSystemBarrier(t)
 	strategy := NewSystemBarrierStrategy(system)
 
@@ -141,6 +149,7 @@ func TestSystemBarrierStrategy_UnsealRootKey_NilSealed(t *testing.T) {
 // UnsealRootKey returns ErrStrategyMismatch when the SealedRootKey was
 // sealed by a different strategy.
 func TestSystemBarrierStrategy_UnsealRootKey_WrongStrategy(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newUnsealedSystemBarrier(t)
 	strategy := NewSystemBarrierStrategy(system)
 
@@ -169,6 +178,7 @@ func TestSystemBarrierStrategy_UnsealRootKey_WrongStrategy(t *testing.T) {
 }
 
 func TestSystemBarrierStrategy_AutoUnsealTenantBarrier(t *testing.T) {
+	parallelUnderFIPS(t)
 	system := newUnsealedSystemBarrier(t)
 	ctx := context.Background()
 	backend := NewMemoryBackend()

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -21,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,9 +48,10 @@ import (
 )
 
 // WithReplicaForwarding makes this listener forward a unary request it
-// refuses because the node holds no replica of the database to a node that
-// does, on the caller's behalf (docs/replica-forwarding). Without it the
-// listener answers the refusal. Streaming methods are never forwarded.
+// refuses, on the caller's behalf (docs/replica-forwarding): to a node that
+// holds a replica when this node holds none of the database, and to the leader
+// the refusal names when this node is not the leader. Without it the listener
+// answers the refusal. Streaming methods are never forwarded.
 func WithReplicaForwarding(cfg replicaforward.Config) ServerOption {
 	return func(s *Server) {
 		c := cfg
@@ -59,8 +60,9 @@ func WithReplicaForwarding(cfg replicaforward.Config) ServerOption {
 }
 
 // ReplicaForwarder forwards a gRPC request this node refused with
-// NotAReplica to a replica, carrying a signed assertion of the caller, and
-// relays the replica's answer. The TCP listener installs it through
+// NotAReplica to a replica, and one it refused with NotLeader to the leader
+// that refusal names, carrying a signed assertion of the caller, and relays
+// the answer. The TCP listener installs it through
 // WithReplicaForwarding; the Unix socket listener, which serves the same
 // services, installs it directly and forwards over gRPC.
 type ReplicaForwarder struct {
@@ -316,14 +318,7 @@ func (f *ReplicaForwarder) conn(ctx context.Context, endpoint string) (*grpc.Cli
 	cc, ok := f.conns[endpoint]
 	if !ok {
 		var err error
-		cc, err = grpc.NewClient(endpoint,
-			grpc.WithTransportCredentials(credentials.NewTLS(f.clientTLS)),
-			grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{
-				BaseDelay: replicaforward.ReconnectBaseDelay, Multiplier: replicaforward.ReconnectMultiplier,
-				Jitter: replicaforward.ReconnectJitter, MaxDelay: replicaforward.ReconnectMaxDelay,
-			}}),
-			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(service.MaxReplyBytes), grpc.MaxCallSendMsgSize(DefaultMaxMessageBytes)),
-		)
+		cc, err = grpc.NewClient(endpoint, f.dialOptions(credentials.NewTLS(f.clientTLS))...)
 		if err != nil {
 			f.mu.Unlock()
 			return nil, false
@@ -332,6 +327,83 @@ func (f *ReplicaForwarder) conn(ctx context.Context, endpoint string) (*grpc.Cli
 	}
 	f.mu.Unlock()
 	return cc, awaitReady(ctx, cc, f.cfg.ConnectTimeout())
+}
+
+// dialOptions are the options of a connection to a target, secured by creds.
+//
+// gRPC closes a connection attempt that outlasts its bound, and does not look
+// at the bound again before it reports the connection ready
+// (internal/transport.NewHTTP2Client): an attempt that completes just as the
+// bound passes is reported ready and is closed already, and the request sent
+// on it is lost. An attempt outlives the forward that started it, so its
+// bound can pass while a later forward waits on the same connection, whatever
+// the bound is. attemptCreds therefore ends an attempt at half its bound,
+// and then never reports it ready. MinConnectTimeout is the whole forward's
+// budget, so half of it is the connection budget (Config.ConnectTimeout); left
+// at zero, gRPC would bound an attempt by the reconnect delay alone and close
+// every handshake slower than that.
+func (f *ReplicaForwarder) dialOptions(creds credentials.TransportCredentials) []grpc.DialOption {
+	return []grpc.DialOption{
+		grpc.WithTransportCredentials(attemptCreds{creds}),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: backoff.Config{
+				BaseDelay: replicaforward.ReconnectBaseDelay, Multiplier: replicaforward.ReconnectMultiplier,
+				Jitter: replicaforward.ReconnectJitter, MaxDelay: replicaforward.ReconnectMaxDelay,
+			},
+			MinConnectTimeout: f.cfg.ForwardTimeout(),
+		}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(service.MaxReplyBytes), grpc.MaxCallSendMsgSize(DefaultMaxMessageBytes)),
+	}
+}
+
+// errAttemptExpired fails a connection attempt that attemptCreds ended.
+var errAttemptExpired = errors.New("replicaforward: the connection attempt ran out of time")
+
+// attemptCreds ends a connection attempt whose handshake, or whose target's
+// first bytes after it, are not there by half the time gRPC gives the
+// attempt. An attempt it ended fails; one it did not end is ready with the
+// other half still to go before gRPC would close it.
+type attemptCreds struct {
+	credentials.TransportCredentials
+}
+
+func (c attemptCreds) Clone() credentials.TransportCredentials {
+	return attemptCreds{c.TransportCredentials.Clone()}
+}
+
+func (c attemptCreds) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return c.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	}
+	expire := time.AfterFunc(time.Until(deadline)/2, func() { _ = raw.Close() })
+	conn, info, err := c.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	if err != nil {
+		expire.Stop()
+		return nil, nil, err
+	}
+	return &attemptConn{Conn: conn, expire: expire}, info, nil
+}
+
+// attemptConn is the connection of an attempt that expire ends. The attempt
+// is over at the first bytes read, the target's HTTP/2 preface. gRPC reads a
+// connection from one goroutine.
+type attemptConn struct {
+	net.Conn
+	expire *time.Timer
+	open   bool
+}
+
+func (c *attemptConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.open || (n == 0 && err == nil) {
+		return n, err
+	}
+	c.open = true
+	if !c.expire.Stop() {
+		return 0, errAttemptExpired
+	}
+	return n, err
 }
 
 // awaitReady waits until cc is ready, for at most wait. A connection in

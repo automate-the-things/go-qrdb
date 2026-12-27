@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -338,11 +337,13 @@ type VectorSearchResult struct {
 
 // SearchSimilarRequest contains the parameters for a k-NN similarity search.
 type SearchSimilarRequest struct {
-	Namespace       string                 `json:"namespace"`
-	QueryVector     []float32              `json:"query_vector"`
-	K               int                    `json:"k"`
-	EfSearch        int                    `json:"ef_search,omitempty"`
-	MinScore        float32                `json:"min_score,omitempty"`
+	Namespace   string    `json:"namespace"`
+	QueryVector []float32 `json:"query_vector"`
+	K           int       `json:"k"`
+	EfSearch    int       `json:"ef_search,omitempty"`
+	// MinScore is the lowest Score a result may have. Nil is no bound; 0 and
+	// negative values are bounds.
+	MinScore        *float32               `json:"min_score,omitempty"`
 	IncludeVectors  bool                   `json:"include_vectors,omitempty"`
 	IncludeMetadata bool                   `json:"include_metadata,omitempty"`
 	MetadataFilter  map[string]interface{} `json:"metadata_filter,omitempty"`
@@ -380,11 +381,13 @@ type SearchByMetadataResponse struct {
 
 // HybridSearchRequest contains the parameters for combined vector+metadata search.
 type HybridSearchRequest struct {
-	Namespace          string                 `json:"namespace"`
-	QueryVector        []float32              `json:"query_vector"`
-	K                  int                    `json:"k"`
-	EfSearch           int                    `json:"ef_search,omitempty"`
-	MinScore           float32                `json:"min_score,omitempty"`
+	Namespace   string    `json:"namespace"`
+	QueryVector []float32 `json:"query_vector"`
+	K           int       `json:"k"`
+	EfSearch    int       `json:"ef_search,omitempty"`
+	// MinScore is the lowest Score a result may have. Nil is no bound; 0 and
+	// negative values are bounds.
+	MinScore           *float32               `json:"min_score,omitempty"`
 	MetadataFilter     map[string]interface{} `json:"metadata_filter,omitempty"`
 	FilterOperator     string                 `json:"filter_operator,omitempty"`
 	RerankingAlgorithm string                 `json:"reranking_algorithm,omitempty"`
@@ -405,11 +408,13 @@ type HybridSearchResponse struct {
 
 // SearchByIDRequest contains the parameters for searching by existing vector ID.
 type SearchByIDRequest struct {
-	Namespace       string                 `json:"namespace"`
-	ID              uint64                 `json:"id"`
-	K               int                    `json:"k"`
-	EfSearch        int                    `json:"ef_search,omitempty"`
-	MinScore        float32                `json:"min_score,omitempty"`
+	Namespace string `json:"namespace"`
+	ID        uint64 `json:"id"`
+	K         int    `json:"k"`
+	EfSearch  int    `json:"ef_search,omitempty"`
+	// MinScore is the lowest Score a result may have. Nil is no bound; 0 and
+	// negative values are bounds.
+	MinScore        *float32               `json:"min_score,omitempty"`
 	IncludeVectors  bool                   `json:"include_vectors,omitempty"`
 	IncludeMetadata bool                   `json:"include_metadata,omitempty"`
 	MetadataFilter  map[string]interface{} `json:"metadata_filter,omitempty"`
