@@ -174,8 +174,9 @@ paths through the ceremony instead of through `firstboot.Dependencies.CA` /
    with `*service.AdminCredentialNotLeaderError`, and the serving transport
    forwards it to the leader — on REST through the same
    `tryForwardWrite`/`forwardToLeader` path every other system-shard write
-   uses. Re-running `qrdb init` against ANY node reaches the leader in one
-   hop. THIS step's own first write (the pending-admin-cert record above,
+   uses. Re-running `qrdb init` over REST against ANY node reaches the leader
+   in one hop; gRPC, the Unix socket, QUIC and MCP forward the retry only for
+   an authenticated caller. THIS step's own first write (the pending-admin-cert record above,
    reached before any Raft host or REST server exists for this node's own
    boot) is an in-process proposal from `cmd/qrdbd`'s boot sequence, not an
    incoming request, so it has no forwarding primitive to reuse.
@@ -415,7 +416,7 @@ contract for it:
 | Step | Owner |
 |------|-------|
 | Configuration, listeners and flags | [../12-configuration.md](../12-configuration.md), [../api-server/cli.md](../api-server/cli.md) |
-| Barrier initialization and unsealing | [../barrier-seal/architecture.md](../barrier-seal/architecture.md), [../barrier-seal/architecture.md](../barrier-seal/architecture.md#strategies) |
+| Barrier initialization and unsealing | [../barrier-seal/architecture.md](../barrier-seal/architecture.md#strategies) |
 | M-of-N share enrollment and claim | [../ceremony/architecture.md](../ceremony/architecture.md), [../shamir-custody/architecture.md](../shamir-custody/architecture.md) |
 | First admin, built-in roles, idempotency | this document |
 | Joining an existing cluster | [../clustering/architecture.md](../clustering/architecture.md), [../clustering/cli.md](../clustering/cli.md) |

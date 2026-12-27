@@ -51,7 +51,8 @@ default:
 Refusals: `ConflictingAdminCredentialInputsError` (more than one of the three
 set), `NoAdminCredentialSelectedError` (none set), `AdminCredentialRejectedError`
 (the presented certificate or pool is unparseable, expired, or does not
-chain), `AdminCredentialRequiresCAError` (CSR-sign or generate selected on a
+chain, or the certificate is not an admin client certificate of the system
+tenant: `CN=admin`, first `OU=system`, the client-auth profile), `AdminCredentialRequiresCAError` (CSR-sign or generate selected on a
 BYO-TLS node with no configured `CeremonyCA` — use BYOC instead).
 
 ## Ceremony initialize request
@@ -80,11 +81,15 @@ persisted.
 | Condition | REST | gRPC / Unix |
 |---|---|---|
 | Success | 200 | `OK` |
-| Already initialized | 409 | `FAILED_PRECONDITION` — idempotent, creates nothing |
+| Already initialized, the admin holds an unexpired certificate binding | 409 | `FAILED_PRECONDITION` — `AdminAlreadyBoundError`; nothing is issued |
+| Already initialized, the admin holds no unexpired binding | 200 | `OK` — the admin-credential retry: a certificate is issued or adopted, and bound |
+| Admin-credential retry with a wrong SO PIN | 401 | `UNAUTHENTICATED` |
+| Admin-credential retry on a node that is not the leader and does not forward it | 503 | `UNAVAILABLE` — `AdminCredentialNotLeaderError` |
 | `threshold >= 2` with no officers | 400 | `INVALID_ARGUMENT` — `ErrNoOfficers` |
 | Conflicting admin-credential inputs | 400 | `INVALID_ARGUMENT` |
 | No admin-credential path selected | 400 | `INVALID_ARGUMENT` |
 | Admin credential rejected | 400 | `INVALID_ARGUMENT` |
+| System SO inputs rejected | 400 | `INVALID_ARGUMENT` — `SystemSORejectedError` |
 | CSR-sign/generate on a BYO-TLS node (no CA) | 409 | `FAILED_PRECONDITION` |
 | Leader election or move during creation | — | waited out and retried; a record another node created first is re-read after replication |
 | Any other first-boot failure | the underlying cause | returned, not retried — it is this node's own failure |
