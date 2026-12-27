@@ -81,7 +81,7 @@ func (f *liveRecordFixture) assertNoClaim(t *testing.T, ctx context.Context, kin
 // assertNoClaimOrEntry fails when the index holds a claim on id, or when the
 // per-tenant entry of tenantID's claim on it is still stored: a refused Record
 // must take back both, since a teardown that listed the tenant's entries
-// before the entry was written cannot remove it (go-qrdb#1787).
+// before the entry was written cannot remove it.
 func assertNoClaimOrEntry(t *testing.T, ctx context.Context, index *kvIdentityIndex, kind IdentityKind, id, tenantID string) {
 	t.Helper()
 	claim, held, err := index.Lookup(ctx, kind, id)
@@ -116,7 +116,7 @@ func assertTenantDeleted(t *testing.T, err error) {
 
 // Record racing DeleteTenant leaves no claim for the tenant in any order:
 // either the create is refused with TenantDeletedError or the teardown removes
-// its claim (go-qrdb#1786). Standalone and raft (ruling 1350).
+// its claim. Standalone and raft, since each runs its own tenant service.
 func TestRecord_RacingDeleteTenantLeavesNoClaim(t *testing.T) {
 	kinds := map[string]IdentityKind{"user": IdentityUser, "role": IdentityRole}
 	for mode, build := range identityTeardownModes(t) {
@@ -251,7 +251,7 @@ func (l *tombstoneAfterClaim) deletedAt(context.Context, string) (time.Time, boo
 // A refused Record takes its claim and its per-tenant entry back together, on
 // a context its caller cannot cancel: the caller cancels after the claim
 // committed and before the cleanup runs, and the cleanup still deletes both
-// keys in one guarded batch, with no single-key delete (go-qrdb#1787).
+// keys in one guarded batch, with no single-key delete.
 func TestRecord_RefusalCleanupSurvivesCancel(t *testing.T) {
 	reqCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -308,10 +308,10 @@ func (s *ambiguousCommitStore) PutAllIfAllUnchanged(ctx context.Context, guards 
 
 // A claim batch that committed but reported an error is read back, not
 // assumed lost: a live tenant's create succeeds with the claim it wrote, and
-// a deleted tenant's claim and entry are taken back like any refused claim
-// (go-qrdb#1787). A batch that reported an error and wrote nothing is
-// proposed again until its outcome is known (Codex round 2 on #2075); one
-// that never lands returns the error once the read-back's bound runs out.
+// a deleted tenant's claim and entry are taken back like any refused claim.
+// A batch that reported an error and wrote nothing is proposed again until
+// its outcome is known; one that never lands returns the error once the
+// read-back's bound runs out.
 func TestRecord_AmbiguousCommitIsReadBack(t *testing.T) {
 	ctx := context.Background()
 	newIndex := func(t *testing.T, store *ambiguousCommitStore) (*kvIdentityIndex, *tombstoneAfterClaim) {
@@ -404,7 +404,7 @@ func (s *lateLandingStore) PutAllIfAllUnchanged(ctx context.Context, guards []kv
 // the claim back held by another tenant's create, and so reports a conflict.
 // The other holder then releases the id and the pending proposal lands: it
 // must be refused, or the id stays claimed with no caller holding the token
-// and no role record behind it (Codex round 5 on #2075).
+// and no role record behind it.
 func TestRecord_PendingProposalCannotLandAfterAConflict(t *testing.T) {
 	ctx := context.Background()
 	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
@@ -444,7 +444,7 @@ func TestRecord_PendingProposalCannotLandAfterAConflict(t *testing.T) {
 // A claim batch whose proposal errored and then applied AFTER Record's first
 // read-back found nothing is still settled to the claim it wrote: Record
 // keeps reconciling until the outcome is known rather than returning the
-// error over a claim and entry it wrote (Codex round 2 on #2075).
+// error over a claim and entry it wrote.
 func TestRecord_AmbiguousProposalLandingAfterTheReadBackIsSettled(t *testing.T) {
 	ctx := context.Background()
 	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
@@ -480,7 +480,7 @@ func TestRecord_AmbiguousProposalLandingAfterTheReadBackIsSettled(t *testing.T) 
 
 // A claim settled by its re-proposal while the first proposal is still
 // pending: a normal Forget then deletes the claim and entry, and the first
-// proposal landing after it must not restore them (Codex round 4 on #2075).
+// proposal landing after it must not restore them.
 func TestRecord_PendingFirstProposalCannotRestoreAForgottenClaim(t *testing.T) {
 	ctx := context.Background()
 	store := &lateLandingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
@@ -532,8 +532,7 @@ func (s *claimBatchCounter) PutAllIfAllUnchanged(ctx context.Context, guards []k
 // before anything is written, and Record reports the tenant retiring rather
 // than retrying under a fresh fence. Without the fence the batch committed
 // after the sweep, and a writer that stopped before its post-claim liveness
-// check left the claim and its entry for good (go-qrdb#1786, Codex rounds 4
-// and 2 on #2075).
+// check left the claim and its entry for good.
 func TestRecord_TeardownFenceRefusesAClaimReadBeforeIt(t *testing.T) {
 	for _, kind := range []IdentityKind{IdentityUser, IdentityRole} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -585,7 +584,7 @@ func TestRecord_TeardownFenceRefusesAClaimReadBeforeIt(t *testing.T) {
 // A claim batch refused because the fence moved is not retried under a
 // fresh read of the fence, even while the tenant still looks live: the
 // moved fence means a teardown has begun, and a retry would commit a claim
-// and an entry after its sweep listed them (Codex round 2 on #2075).
+// and an entry after its sweep listed them.
 func TestRecord_MovedFenceRefusesWithoutAFreshFence(t *testing.T) {
 	ctx := context.Background()
 	store := &claimBatchCounter{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
@@ -676,7 +675,7 @@ func (s *cancelAfterCommitStore) PutAllIfAllUnchanged(ctx context.Context, guard
 // A claim batch that committed while its request was canceled is taken back:
 // the caller gets the cancel and no token, so a claim left stored would hold
 // the id with nobody able to release it, and a retry of a caller-chosen id
-// would report it taken (Codex round 4 on #2075).
+// would report it taken.
 func TestRecord_CanceledCommitIsTakenBack(t *testing.T) {
 	reqCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
