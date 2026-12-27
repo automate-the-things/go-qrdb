@@ -1,6 +1,6 @@
 # Replica Forwarding — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A database with its own Raft group lives on a few nodes of the cluster: its
