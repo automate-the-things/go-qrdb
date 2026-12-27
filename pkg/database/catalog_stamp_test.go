@@ -16,6 +16,7 @@ package database
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -212,6 +213,75 @@ func TestKVCatalog_LateFencedCreate(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// catalogStamper stamps a catalog for the cleanup of a tenant's create.
+type catalogStamper struct{ cat *KVCatalog }
+
+func (s catalogStamper) Stamp(ctx context.Context, tenantID string, fence []byte, held func(context.Context) error) error {
+	if err := held(ctx); err != nil {
+		return err
+	}
+	return s.cat.StampProvision(ctx, tenantID, kvstore.Guard{Key: olderStamp.Key, Value: fence})
+}
+
+// An import creates a database, gives up on the answer and loses its tenant
+// to a cleanup. The create reaches the catalog after the claim and is
+// refused there, and the import can neither create another database nor
+// activate its tenant.
+func TestProvisionStamp_LateCatalogCreateOfSupersededImportIsRefused(t *testing.T) {
+	ctx := context.Background()
+	engine, err := pebblestore.New(pebblestore.DefaultConfig(t.TempDir()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = engine.Close() })
+	inner, ok := seal.NewStorageAdapter(engine).(*seal.StorageAdapter)
+	require.True(t, ok)
+	late := kvstoretest.NewLateStore(inner)
+	importer := stampedCatalog(t, lateCatalogStore{LateStore: late}, nil)
+	cleaner := stampedCatalog(t, lateCatalogStore{LateStore: kvstoretest.NewLateStore(inner)}, nil)
+
+	svc, err := tenant.NewKVTenantService(kvstoretest.NewGuardedMemoryStore(), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	fences, ok := svc.(interface {
+		ProvisionCleanupRefused(ctx context.Context, tenantID string) error
+	})
+	require.True(t, ok)
+
+	var claimed map[string]string
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenant.WithProvisionFence(),
+		tenant.WithFirstAdmin(tenant.FirstAdminBinderFunc(func(context.Context, *tenant.TenantInfo) error {
+			require.NoError(t, importer.StampProvision(ctx, "acme", olderStamp))
+			require.NoError(t, importer.Create(WithCatalogGuard(ctx, olderStamp), DatabaseMeta{Name: "orders", TenantID: "acme"}))
+
+			ended, cancel := context.WithCancel(WithCatalogGuard(ctx, olderStamp))
+			defer cancel()
+			held := late.Hold()
+			go func() {
+				<-held
+				cancel()
+			}()
+			require.ErrorIs(t, importer.Create(ended, DatabaseMeta{Name: "late", TenantID: "acme"}), context.Canceled)
+
+			claim := context.WithValue(ctx, (*tenant.ProvisionStamper)(nil), catalogStamper{cleaner})
+			var refused *tenant.ProvisionCleanupRefusedError
+			require.ErrorAs(t, fences.ProvisionCleanupRefused(claim, "acme"), &refused)
+			claimed = storeSnapshot(t, inner)
+			assert.NotEqual(t, string(olderStamp.Value), claimed[olderStamp.Key])
+
+			assert.Equal(t, []kvstoretest.LateOutcome{{Applied: false}}, late.Release())
+			requireSuperseded(t, importer.Create(WithCatalogGuard(ctx, olderStamp), DatabaseMeta{Name: "stock", TenantID: "acme"}))
+			return nil
+		})))
+	var superseded *tenant.ProvisionSupersededError
+	require.ErrorAs(t, err, &superseded)
+	assert.Equal(t, claimed, storeSnapshot(t, inner), "a superseded import changed the catalog")
+	metas, err := cleaner.ListTenant(ctx, "acme")
+	require.NoError(t, err)
+	require.Len(t, metas, 1)
+	assert.Equal(t, "orders", metas[0].Name)
+	info, err := svc.GetTenant(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, tenant.StatusProvisioning, info.Status)
 }
 
 func TestKVCatalog_FencedCreateRefusedWithoutGuardedBatch(t *testing.T) {
