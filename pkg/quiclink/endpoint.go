@@ -34,6 +34,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"time"
 
 	quicgo "github.com/quic-go/quic-go"
 
@@ -60,13 +61,23 @@ type Config struct {
 	// first. It is required. An error refuses the peer: the connection is
 	// closed and both ends get a *PeerRefusedError; the other end is not told
 	// the reason. ctx ends with the connection, with the endpoint and, on the
-	// end that dialled, with the context of Dial. It is called concurrently.
+	// end that dialled, when no call of Dial waits for the connection any
+	// more; it carries no value of theirs. It is called concurrently.
 	Authorize func(ctx context.Context, peer *Peer, chain []*x509.Certificate) error
 	// MaxIncomingStreams bounds the streams one peer holds open to this
 	// endpoint, and with them the handlers that run for it. A peer that wants
 	// one more waits until one ends. Zero means the MaxIncomingStreams of
 	// TLS.Transport, or 100 when that is zero too.
 	MaxIncomingStreams int
+	// KeepAlive is how long a connection may be silent before this end sends
+	// something to hold it, and an address translator's mapping, open. It is
+	// at most half of the idle timeout. Zero means what TLS.Transport sets
+	// and, without that, a third of the idle timeout and at most 10 seconds.
+	KeepAlive time.Duration
+	// IdleTimeout is how long a peer may leave this end without an answer
+	// before the connection is dropped. The lower value of the two ends
+	// counts. Zero means what TLS.Transport sets and, without that, 30 seconds.
+	IdleTimeout time.Duration
 	// Logger receives the refusals of inbound peers. Nil means slog.Default.
 	Logger *slog.Logger
 }
@@ -92,6 +103,9 @@ type Endpoint struct {
 	// once Close began.
 	mu    sync.Mutex
 	peers map[*Peer]struct{}
+
+	// keep holds the connection to each dialled address.
+	keep keeper
 }
 
 // New returns an endpoint on cfg.PacketConn. With cfg.Accept it answers
@@ -112,6 +126,9 @@ func New(cfg Config) (*Endpoint, error) {
 	}
 	if cfg.TLS.Transport != nil {
 		e.quic = cfg.TLS.Transport.Clone()
+	}
+	if err := cfg.keepOpen(e.quic); err != nil {
+		return nil, err
 	}
 	// The link has no unidirectional stream, so a peer may open none.
 	e.quic.MaxIncomingUniStreams = -1
@@ -180,13 +197,21 @@ func (c *Config) check() error {
 // Addr returns the local address of the endpoint's socket.
 func (e *Endpoint) Addr() net.Addr { return e.cfg.PacketConn.LocalAddr() }
 
-// Dial connects to the endpoint at addr, a host and port, and asks
-// Config.Authorize about it. It returns a *PeerRefusedError when either end
-// refused the other, a *PeerUnreachableError when no connection was made, and
-// an *EndpointClosedError once the endpoint is closed.
+// Dial returns the connection to the endpoint at addr, a host and port. The
+// endpoint keeps one for each addr, as it is written: while it lives, Dial
+// returns it. When there is none Dial makes one, asks Config.Authorize about
+// the peer, and tries again after a growing wait until a peer answers or ctx
+// ends. Calls that wait for the same addr share one dial, which goes on until
+// the last of them has left.
+//
+// It returns a *PeerRefusedError when either end refused the other, which is
+// final, a *PeerUnreachableError when no connection was made, and an
+// *EndpointClosedError once the endpoint is closed. An address that is none, or
+// a peer with no protocol in common, is unreachable at once.
 //
 // The far end decides on this one after its own side of the handshake, so its
-// refusal may come after Dial returned: it then ends Peer.Context.
+// refusal may come after Dial returned: it then ends Peer.Context, and the next
+// Dial makes a new connection.
 func (e *Endpoint) Dial(ctx context.Context, addr string) (*Peer, error) {
 	if e.cfg.TLS.Client == nil {
 		return nil, &ConfigError{Field: "TLS.Client", Reason: "required to dial"}
@@ -194,6 +219,11 @@ func (e *Endpoint) Dial(ctx context.Context, addr string) (*Peer, error) {
 	if e.ctx.Err() != nil {
 		return nil, &EndpointClosedError{}
 	}
+	return e.dialKept(ctx, addr)
+}
+
+// dialOnce makes one attempt to connect to addr.
+func (e *Endpoint) dialOnce(ctx context.Context, addr string) (*Peer, error) {
 	raddr, err := resolve(ctx, addr)
 	if err != nil {
 		return nil, &PeerUnreachableError{Addr: addr, Err: err}
@@ -214,7 +244,7 @@ func (e *Endpoint) Dial(ctx context.Context, addr string) (*Peer, error) {
 	if !e.track(peer) {
 		return nil, &EndpointClosedError{}
 	}
-	if err := peer.authorize(ctx, e.cfg.Authorize); err != nil {
+	if err := peer.decide(ctx, e.cfg.Authorize); err != nil {
 		return nil, err
 	}
 	go e.serveStreams(peer)
@@ -305,7 +335,8 @@ func resolve(ctx context.Context, addr string) (*net.UDPAddr, error) {
 	}
 	port, err := net.DefaultResolver.LookupPort(ctx, "udp", service)
 	if err != nil {
-		return nil, err
+		// Unlike a host, a port that is not known now will not be later.
+		return nil, &net.AddrError{Err: err.Error(), Addr: addr}
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
