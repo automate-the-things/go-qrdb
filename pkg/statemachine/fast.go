@@ -267,7 +267,7 @@ func (f *FastStateMachine) Update(ctx context.Context, entries []sm.Entry, resul
 //   - timeseries.TSListMetricsRequest: list metrics by prefix
 func (f *FastStateMachine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
 	// Try index lookups.
-	if result, handled, err := f.lookupIndex(query); handled {
+	if result, handled, err := queryIndex(f.indexManager, query); handled {
 		return result, err
 	}
 
@@ -277,12 +277,12 @@ func (f *FastStateMachine) Lookup(_ context.Context, query interface{}) (interfa
 	}
 
 	// Try MVCC lookups.
-	if result, handled, err := f.lookupMVCC(query); handled {
+	if result, handled, err := queryMVCC(f.mvccStore, query); handled {
 		return result, err
 	}
 
 	// Try time-series lookups.
-	if result, handled, err := f.lookupTimeSeries(query); handled {
+	if result, handled, err := queryTimeSeries(f.tsStore, query); handled {
 		return result, err
 	}
 

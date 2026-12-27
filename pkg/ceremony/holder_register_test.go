@@ -15,6 +15,7 @@ package ceremony
 
 import (
 	"context"
+	"encoding/pem"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -100,6 +101,16 @@ func TestRegisterOfficer_Refusals(t *testing.T) {
 		},
 		"malformed CSR": {
 			req:  RegisterOfficerRequest{Username: "bob", CSRPEM: []byte("not a csr"), Enroller: "admin"},
+			want: func(err error) bool { return assert.True(t, errorAs[*CSRParseError](err), err) },
+		},
+		"CSR whose self-signature does not verify": {
+			req: func() RegisterOfficerRequest {
+				r := newHolder(t, "bob", seal.RoleSecurityOfficer).request("admin")
+				block, _ := pem.Decode(r.CSRPEM)
+				block.Bytes[len(block.Bytes)-3] ^= 0xff
+				r.CSRPEM = pem.EncodeToMemory(block)
+				return r
+			}(),
 			want: func(err error) bool { return assert.True(t, errorAs[*CSRParseError](err), err) },
 		},
 		"duplicate username": {

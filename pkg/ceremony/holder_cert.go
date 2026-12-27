@@ -57,10 +57,9 @@ func signHolderCSR(ctx context.Context, ca CeremonyCA, csrPEM []byte, opts *Sign
 
 // parseAndVerifyCSR decodes csrPEM's CERTIFICATE REQUEST block, parses it,
 // and checks its self-signature -- the proof the requester actually holds
-// the private key it names. It is the one place signHolderCSR and
-// validateAdminCredentialInputs both reach for this check, so a CSR can
-// never be accepted by one and rejected by the other for the same malformed
-// input.
+// the private key it names. It is the one place this package makes that
+// check, so one path can never accept a CSR that another refuses as
+// malformed.
 func parseAndVerifyCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
 	block, _ := pem.Decode(csrPEM)
 	if block == nil {
