@@ -86,7 +86,7 @@ remains; a remaining gap is listed under [Open gaps](#open-gaps).
 | Audit sink | `audit.AuditLogger` | `WithAuditLogger` | Y | none |
 | Replicated audit chain | `service.OptInAuditLogger` | `WithReplicatedAuditLogger`; the node's own is forwarded to every network transport | Y | none |
 | Clock | `clock.Clock` | `WithClock` | Y | see [The clock](#the-clock) |
-| Rate limiter, auth middleware | `ratelimit.Limiter` | `WithRateLimiter`, with `WithRateLimitPolicies` | Y | none. Without policies the limiter is ignored. |
+| Rate limiter, auth middleware | `ratelimit.Limiter` | `WithRateLimiter` | Y | none |
 | Rate limiter, invitation redeem | `ratelimit.Limiter` | `WithInvitationRedeemLimiter` | Y | none |
 | Rate limiter, holder act | `ratelimit.Limiter` | `WithHolderActLimiter` | Y | none |
 | Login CA (client certificates) | `cert.CertProvider` (`sdk.ClientCertProvider`); `clienttrust.CertSource` (`sdk.ClientCertSource`) for the client-trust pool | `WithCertProvider` on `pkg/server` and `sdk/go/node`, forwarded into `Infra.CertProvider` in both boot paths | Y | none. It replaces the built-in login CA for every transport. A provider that is not also a `ClientCertSource` issues certificates no node trusts. |
