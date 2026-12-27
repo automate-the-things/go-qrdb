@@ -233,8 +233,9 @@ func TestUpdateTenant_ContentionBeyondTheBoundIsConcurrentUpdate(t *testing.T) {
 
 // seedAcmeSeal creates tenant "acme" in mem through a service whose store
 // commits atomically. A create's activation is a compare-and-swap of the
-// record (ruling 1876, item 436), so a service over a store that loses,
-// faults or cannot honour every swap refuses the create itself
+// record, so that it cannot overwrite a concurrent change, and a service
+// over a store that loses, faults or cannot honour every swap refuses the
+// create itself
 // (TestCreateTenant_ActivationNeedsAtomicSwap). The tests of such stores
 // seed the record this way and exercise their write against it.
 func seedAcmeSeal(t *testing.T, mem *seal.MemoryBackend) {
