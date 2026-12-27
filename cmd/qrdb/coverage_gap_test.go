@@ -135,7 +135,7 @@ func TestPrintEnrolledCert_YAMLFormat(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	output := buf.String()
-	if !strings.Contains(output, "YAML-SERIAL") {
+	if !strings.Contains(output, "serial: YAML-SERIAL\n") {
 		t.Fatalf("expected serial in YAML output, got: %q", output)
 	}
 }

@@ -16,22 +16,37 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // ===========================================================================
-// newTSWriteBatchCmd — stdin read and invalid JSON branches (76.2%)
+// newTSWriteBatchCmd — stdin read and invalid JSON
 // ===========================================================================
 
-// TestTSWriteBatchCmd_StdinSuccess exercises the stdin read path ("-").
+// capturingTSService keeps the points of the last batch written to it.
+type capturingTSService struct {
+	mockTimeSeriesService
+	got []timeseries.DataPoint
+}
+
+func (s *capturingTSService) WriteBatch(_ context.Context, points []timeseries.DataPoint) error {
+	s.got = points
+	return nil
+}
+
+// TestTSWriteBatchCmd_StdinSuccess verifies that --file - reads the points
+// from stdin and writes them.
 func TestTSWriteBatchCmd_StdinSuccess(t *testing.T) {
 	mvccSvc := newMockMVCCService()
-	tsSvc := &mockTimeSeriesService{}
+	tsSvc := &capturingTSService{}
 	opts := newAllServiceOpts(mvccSvc, &mockTransactionService{}, &mockBatchService{}, newMockWatchService(), &mockLeaseService{}, tsSvc)
 	root := newTestRootCmdWithOpts(mvccSvc, newMockAdminService(), opts...)
 
@@ -60,6 +75,9 @@ func TestTSWriteBatchCmd_StdinSuccess(t *testing.T) {
 	if cmdErr != nil {
 		t.Fatalf("expected no error from stdin ts write-batch, got: %v\noutput: %s", cmdErr, out)
 	}
+	if len(tsSvc.got) != 1 || tsSvc.got[0].Metric != "cpu" || tsSvc.got[0].Value != 1.5 || tsSvc.got[0].Timestamp.UnixNano() != 1000 {
+		t.Fatalf("written points = %+v, want the point read from stdin", tsSvc.got)
+	}
 }
 
 // TestTSWriteBatchCmd_InvalidJSON verifies that malformed JSON in a file
@@ -76,7 +94,8 @@ func TestTSWriteBatchCmd_InvalidJSON(t *testing.T) {
 	}
 
 	_, cmdErr := executeCommand(root, "ts", "write-batch", "--file", tmpFile)
-	if cmdErr == nil {
-		t.Fatal("expected error for invalid JSON")
+	var syntaxErr *json.SyntaxError
+	if !errors.As(cmdErr, &syntaxErr) {
+		t.Fatalf("expected a JSON syntax error, got %T: %v", cmdErr, cmdErr)
 	}
 }
