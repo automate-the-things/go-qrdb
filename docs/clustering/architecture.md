@@ -679,10 +679,13 @@ command is one entry in the same list.
   dynamic-membership join, a scale-up, a rebalance move, and the placement
   scheduler's candidate list for a new group. A node that is not yet a member
   is judged by its own lease-backed record, feature advertisement or member
-  registration. The clearest case for why this is decide, not Enabled, is the
+  registration. An add to the system shard has further refusals, on the
+  candidate's release among others: see
+  [../rolling-upgrades/engineering.md](../rolling-upgrades/engineering.md#raft-membership).
+  The clearest case for why this is decide, not Enabled, is the
   SYSTEM shard before activation: decide(systemShard, f, true) -- every
-  current member advertising f, witnesses included -- is the EXACT condition
-  activation waits for. Admitting a non-advertising node onto the system
+  current member advertising f, witnesses included -- is the condition
+  activation starts from. Admitting a non-advertising node onto the system
   shard right then would immediately make that condition false again,
   blocking activation on a node this check could have refused instead. The
   same decide call protects every other shard identically, activated or not:
@@ -693,18 +696,24 @@ command is one entry in the same list.
   cannot apply an entry already in the group's log.
 - **Activation.** Once every system-shard member -- every node, witnesses
   included, since activation enables the feature everywhere -- advertises a
-  feature, it is **activated**: recorded permanently under
+  feature, the members activate it in rounds. Each prepares it in its own
+  ledger, one member writes the decision, and each commits the decision to its
+  ledger. The feature is then **activated**: recorded permanently under
   `__sys:cluster/features/activated/{feature}`, and enabled for every group from
-  then on with one atomic load. A node whose binary lacks an activated feature
+  then on with one atomic load. The rounds, their keys, rollback and withdrawal
+  are in
+  [../rolling-upgrades/engineering.md](../rolling-upgrades/engineering.md#activation).
+  From the decision on, a node whose binary lacks the feature
   **refuses to start** (`featuregate.UnsupportedFeatureError`), which makes a
   downgrade impossible for every binary that has the gate. A node embedded
-  through the Go SDK is built before it can read the activations, so it
-  cannot refuse; it never advertises, logs the error, and reports its health
-  as `degraded`. A binary from before the gate cannot refuse, so **after
+  through the Go SDK is built before it can read the activations, so it is
+  quarantined instead: it withdraws its member record and feature
+  advertisement, closes its Raft host, and refuses every data-plane call.
+  `Node.Refusal` returns the error. A binary from before the gate cannot refuse, so **after
   activation, no node may be started or added on an older release**, and after
   a crash, wait out the lease TTL before starting a node on an older release.
   An activation record is trusted as replicated system state: it is written
-  only by a gate, with `PutIfAbsent`, once every member advertises the feature;
+  only by a gate, with `PutIfAbsent`, once every member has committed the feature;
   anyone able to forge one can already rewrite any system record. Its
   `activated_by` field is kept for audit, not re-verified.
 - **Learning of an activation.** Every other node enables the feature as soon
@@ -783,8 +792,7 @@ REST, gRPC, Unix, QUIC and MCP — and returns `*transport.NotImplementedError`
 on one that does not. Each server binding authorizes it as
 `admin:remove_member` and, like every membership change, a follower that
 receives it forwards it to the shard's leader, so any node serves it. Server-side it is
-`AdminService.TransferLeadership`, which reuses the leadership move
-`RemoveMember` makes before removing a leader: it asks the Raft host
+`AdminService.TransferLeadership`: it asks the Raft host
 to start the transfer, then polls the shard's leader until the named replica
 holds it, within a five-second bound. Raft only *starts* a transfer when asked
 — the target must catch up and win an election — so a target that is stopped
@@ -798,9 +806,10 @@ with `errors.As` whichever transport carried it ([api.md](api.md)). The
 server's bound is the only deadline on the call: a transport binding adds
 none of its own, since one as long as the bound would race it and answer a
 bare context error in place of the typed refusal. The
-same wait loop, `awaitLeaderTransfer`, serves both callers; `RemoveMember`
-settles when anyone other than the removed replica leads, `TransferLeadership`
-when the named replica does.
+same wait loop, `awaitLeaderTransfer`, serves a rebalance move whose source
+replica leads the shard. The move settles when anyone other than the source
+replica leads, `TransferLeadership` when the named replica does. `RemoveMember`
+moves no leadership: it proposes the removal as it is.
 
 ### Alternatives rejected
 
@@ -1018,8 +1027,9 @@ the WAL directory (see `storage-latency-observability` in
   The hold is bounded by 10 seconds and by the caller's deadline; at the
   bound the request fails with `*raft.LeaderWaitError`, which wraps the
   last refusal and so still reaches the client as a not-leader 503. It sits
-  below the service layer, so every transport gets it. A refusal that names
-  a leader is not held; the transport forwards it as above. Stale reads
+  below the service layer, so every transport gets it. A proposal refused
+  with a leader named is not held; the transport forwards it as above. A read
+  refused that way is run again, and go-quicraft sends it to that leader. Stale reads
   never consult a leader and are not affected.
 - **A write its leader stepped down under is not refused.** When a leader
   loses its term with a proposal or membership change already in its log,
