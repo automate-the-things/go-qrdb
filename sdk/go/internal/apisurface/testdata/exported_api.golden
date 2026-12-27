@@ -7172,6 +7172,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.PINBackend	field gith
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Profile	field *github.com/jeremyhahn/go-qrdb/pkg/capabilities.Capabilities
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RAGConfig	field github.com/jeremyhahn/go-qrdb/pkg/config.RAGConfig
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RaftAddrToNodeID	field map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RaftTenantKeyrings	field github.com/jeremyhahn/go-qrdb/pkg/service.RaftTenantKeyringSource
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RegistrationGate	field github.com/jeremyhahn/go-qrdb/pkg/service.RegistrationGate
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RegistrationMode	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ReplicaID	field uint64
