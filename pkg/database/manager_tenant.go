@@ -18,7 +18,9 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -251,13 +253,16 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 	if db.BarrierEnabled() && m.barrierMgr != nil {
 		_ = m.barrierMgr.RemoveBarrier(key.name, key.tenant)
 	}
+	// The database's directory names its prefix in the node's bucket, so it
+	// is read before the directory goes.
+	prefix, prefixErr := nodeBucketPrefix(db)
 	if err := os.RemoveAll(m.dbDir(key.tenant, key.name)); err != nil {
 		m.logger.Warn("released database directory was not removed",
 			slog.String("name", key.name), slog.String("error", err.Error()))
 	}
 	m.logger.Info("database released: its catalog record is gone",
 		slog.String("tenant", key.tenant), slog.String("name", key.name))
-	m.logObjectsKeptOnRelease(key, db)
+	m.logObjectsKeptOnRelease(key, db, prefix, prefixErr)
 	return nil
 }
 
@@ -268,16 +273,72 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 // earlier state, and a wrongly deleted database cannot be recovered while an
 // orphan can be cleaned up later. The line names the namespace -- provider,
 // tenant, database and incarnation -- and never a setting, credential or
-// key.
-func (m *Manager) logObjectsKeptOnRelease(key dbKey, db *Database) {
+// key. A database in the node's own bucket has the provider "node", the one
+// the node's storage.objstore section names, and the line adds prefix, what
+// nodeBucketPrefix read before the directory went; prefixErr, when set, is
+// logged in its place. A database that keeps nothing in object storage gets
+// no line.
+func (m *Manager) logObjectsKeptOnRelease(key dbKey, db *Database, prefix string, prefixErr error) {
 	cfg := db.Config()
-	if !ownsObjectStorage(cfg) {
+	if cfg.Backend != BackendObjstore {
 		return
 	}
-	m.logger.Warn("released database's provider objects kept: release deletes no object",
-		slog.String("provider", cfg.Objstore.Provider),
+	provider := nodeBucketProvider
+	if ownsObjectStorage(cfg) {
+		provider = cfg.Objstore.Provider
+	}
+	attrs := []any{
+		slog.String("provider", provider),
 		slog.String("tenant", key.tenant), slog.String("name", key.name),
-		slog.String("incarnation", db.Incarnation()))
+		slog.String("incarnation", db.Incarnation()),
+	}
+	if prefixErr != nil {
+		m.logger.Warn("released database's bucket prefix could not be read: release deletes no object, and any it left are not named",
+			append(attrs, slog.String("error", prefixErr.Error()))...)
+		return
+	}
+	if prefix != "" {
+		attrs = append(attrs, slog.String("prefix", prefix))
+	}
+	m.logger.Warn("released database's provider objects kept: release deletes no object", attrs...)
+}
+
+// nodeBucketProvider is the provider a release line names for a database in
+// the node's own bucket. The ObjstoreOpener holds the node's provider
+// settings; the Manager does not.
+const nodeBucketProvider = "node"
+
+// nodeBucketInstanceFile and nodeBucketPrefixStart are where the node's
+// ObjstoreOpener (lifecycle.DatabaseObjstoreOpener, which imports this
+// package) keeps a store: the file in the database's data directory holding
+// its instance id, nodeBucketInstanceLen lowercase hex characters, and the
+// start of the bucket prefix the id completes.
+const (
+	nodeBucketInstanceFile = "QRDB-OBJSTORE-INSTANCE"
+	nodeBucketPrefixStart  = "db-"
+	nodeBucketInstanceLen  = 32
+)
+
+// errNodeBucketInstanceMalformed is returned for an instance file that does
+// not hold one instance id. The content is not repeated.
+var errNodeBucketInstanceMalformed = errors.New("the " + nodeBucketInstanceFile + " file does not hold an instance id")
+
+// nodeBucketPrefix returns the prefix db's objects sit under in the node's
+// bucket, and "" for a database that keeps none there.
+func nodeBucketPrefix(db *Database) (string, error) {
+	cfg := db.Config()
+	if cfg.Backend != BackendObjstore || cfg.Objstore != nil {
+		return "", nil
+	}
+	raw, err := os.ReadFile(filepath.Join(db.DataDir(), nodeBucketInstanceFile))
+	if err != nil {
+		return "", err
+	}
+	instance := string(raw)
+	if len(instance) != nodeBucketInstanceLen || strings.Trim(instance, "0123456789abcdef") != "" {
+		return "", errNodeBucketInstanceMalformed
+	}
+	return nodeBucketPrefixStart + instance, nil
 }
 
 // clearDropFence clears the drop fence of a local entry whose listed record

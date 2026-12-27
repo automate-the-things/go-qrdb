@@ -27,11 +27,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	memorystorage "github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -1019,5 +1021,160 @@ func TestManager_ReleaseOfAnOwnedObjstoreDatabaseOfAnotherIncarnation(t *testing
 				t.Fatal("release wrote a namespace release entry")
 			}
 		})
+	}
+}
+
+// releaseUnrecorded deletes the catalog record of "blobs" behind mgr's back
+// and has mgr release the entry it still holds.
+func releaseUnrecorded(t *testing.T, mgr *database.Manager, dataDir, incarnation string) {
+	t.Helper()
+	if err := databasetest.Catalog(dataDir).Delete(context.Background(), "", "blobs", incarnation, ""); err != nil {
+		t.Fatalf("catalog Delete: %v", err)
+	}
+	var notFound *database.NotFoundError
+	if _, err := mgr.GetOwnedIgnoringFence("blobs", ""); !errors.As(err, &notFound) {
+		t.Fatalf("lookup after the record went = %v, want *database.NotFoundError", err)
+	}
+	if _, ok := mgr.Local("blobs", ""); ok {
+		t.Fatal("the entry was kept although its record is gone")
+	}
+}
+
+// nodeBucketManager returns a manager over dataDir as a node with a bucket
+// composes it: the real opener over the local provider, whose objects sit
+// under the returned directory.
+func nodeBucketManager(t *testing.T, dataDir string, logs *logBuffer) (*database.Manager, string) {
+	t.Helper()
+	bucket := filepath.Join(dataDir, "objstore")
+	mgr := databasetest.NewManager(slog.New(slog.NewTextHandler(logs, nil)), dataDir,
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, qrdbconfig.StorageConfig{}, nil)))
+	t.Cleanup(func() { _ = mgr.Close() })
+	return mgr, bucket
+}
+
+// logLine returns the one line of logs that contains text, "" for none.
+func logLine(t *testing.T, logs *logBuffer, text string) string {
+	t.Helper()
+	line := ""
+	for _, l := range strings.Split(logs.String(), "\n") {
+		if !strings.Contains(l, text) {
+			continue
+		}
+		if line != "" {
+			t.Fatalf("more than one log line contains %q", text)
+		}
+		line = l
+	}
+	return line
+}
+
+// A node that releases a database kept in its own bucket, with no Objstore
+// block, deletes no object and names the prefix the objects stay under. The
+// opener and the manager agree on the prefix: it is compared with the
+// objects the real opener wrote (go-qrdb#3232).
+func TestManager_ReleaseOfANodeBucketDatabaseWhoseRecordIsGone(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	first, bucket := nodeBucketManager(t, dataDir, &logBuffer{})
+	db, err := first.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := db.Backend().Put(ctx, []byte("key"), []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// The next start replays the WAL into a segment in the bucket.
+	logs := &logBuffer{}
+	mgr, _ := nodeBucketManager(t, dataDir, logs)
+	if err := mgr.OpenAll(ctx); err != nil {
+		t.Fatalf("OpenAll: %v", err)
+	}
+	db, err = mgr.Get("blobs")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	dirs, err := filepath.Glob(filepath.Join(bucket, "db-*"))
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("database prefixes in the bucket = %v, %v; want one", dirs, err)
+	}
+	before := providerSnapshot(t, bucket)
+	if len(providerSnapshot(t, dirs[0])) == 0 {
+		t.Fatal("no objects written under the database's prefix")
+	}
+
+	releaseUnrecorded(t, mgr, dataDir, db.Incarnation())
+	requireProviderUnchanged(t, bucket, before)
+	line := logLine(t, logs, "provider objects kept")
+	for _, want := range []string{"level=WARN", "provider=node", "tenant=", "name=blobs", "incarnation=" + db.Incarnation(), "prefix=" + filepath.Base(dirs[0])} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("log line %q lacks %q; log:\n%s", line, want, logs)
+		}
+	}
+	if strings.Contains(line, dataDir) {
+		t.Fatalf("log line %q carries a provider setting", line)
+	}
+}
+
+// A bucket prefix that cannot be read is logged as such and does not stop
+// the release (go-qrdb#3232).
+func TestManager_ReleaseOfANodeBucketDatabaseWithNoReadablePrefix(t *testing.T) {
+	for name, spoil := range map[string]func(marker string) error{
+		"missing":      os.Remove,
+		"wrong length": func(marker string) error { return os.WriteFile(marker, []byte("SENTINEL"), 0o600) },
+		"not hex": func(marker string) error {
+			return os.WriteFile(marker, []byte(strings.Repeat("SENTINEL", 4)), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			logs := &logBuffer{}
+			mgr, bucket := nodeBucketManager(t, dataDir, logs)
+			db, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if err := spoil(filepath.Join(db.DataDir(), "QRDB-OBJSTORE-INSTANCE")); err != nil {
+				t.Fatalf("spoil the instance file: %v", err)
+			}
+			before := providerSnapshot(t, bucket)
+
+			releaseUnrecorded(t, mgr, dataDir, db.Incarnation())
+			requireProviderUnchanged(t, bucket, before)
+			line := logLine(t, logs, "bucket prefix could not be read")
+			for _, want := range []string{"level=WARN", "provider=node", "name=blobs", "incarnation=" + db.Incarnation(), "error="} {
+				if !strings.Contains(line, want) {
+					t.Fatalf("log line %q lacks %q; log:\n%s", line, want, logs)
+				}
+			}
+			if strings.Contains(line, "SENTINEL") {
+				t.Fatalf("log line %q repeats the file's content", line)
+			}
+			if kept := logLine(t, logs, "provider objects kept"); kept != "" {
+				t.Fatalf("a release with no readable prefix also logged %q", kept)
+			}
+		})
+	}
+}
+
+// A released database that keeps nothing in object storage gets no line
+// about objects (go-qrdb#3232).
+func TestManager_ReleaseOfADatabaseWithoutObjectStorageNamesNoObjects(t *testing.T) {
+	dataDir := t.TempDir()
+	logs := &logBuffer{}
+	mgr, _ := nodeBucketManager(t, dataDir, logs)
+	db, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendMemory})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	releaseUnrecorded(t, mgr, dataDir, db.Incarnation())
+	if logLine(t, logs, "database released") == "" {
+		t.Fatalf("the release was not logged; log:\n%s", logs)
+	}
+	if strings.Contains(logs.String(), "release deletes no object") {
+		t.Fatalf("a database without object storage logged kept objects; log:\n%s", logs)
 	}
 }

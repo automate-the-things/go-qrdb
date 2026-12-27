@@ -689,7 +689,11 @@ Invariants:
     namespace and writes no ledger entry. It logs a WARN ("released
     database's provider objects kept: release deletes no object") naming the
     provider, tenant, database and incarnation, never a setting or
-    credential. A record can be missing because a drop finished, which
+    credential. A database with no `objstore` block of its own keeps its
+    objects in the node's bucket: its line has the provider `node` and adds
+    `prefix`, the bucket prefix, read from the database's data directory
+    before that directory is removed. A prefix that cannot be read is logged
+    as such and does not stop the release. A record can be missing because a drop finished, which
     released the namespace itself, and also because the catalog was restored
     to an earlier state; a wrongly deleted database cannot be recovered and
     an orphan can be cleaned up later, so the release fails closed (owner
