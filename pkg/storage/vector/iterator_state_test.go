@@ -14,318 +14,15 @@
 package vector
 
 import (
-	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
+
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema"
 )
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-// openVectorStorage creates a test storage in a temp directory and registers
-// cleanup via t.Cleanup.
-func openVectorStorage(t *testing.T) *PebbleVectorStorage {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "vector_cov_"+t.Name())
-	_ = os.RemoveAll(dir)
-	cfg := DefaultConfig(dir)
-	s, err := NewPebbleVectorStorage(cfg, &testLogger{})
-	if err != nil {
-		t.Fatalf("NewPebbleVectorStorage: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = s.Close()
-		_ = os.RemoveAll(dir)
-	})
-	return s
-}
-
-// seedNamespace creates a namespace and adds a vector, returning the vector ID.
-func seedNamespace(t *testing.T, s *PebbleVectorStorage, ns string) uint64 {
-	t.Helper()
-	ctx := context.Background()
-	err := s.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
-	if err != nil && !errors.Is(err, ErrNamespaceExists) {
-		t.Fatalf("CreateNamespace(%q): %v", ns, err)
-	}
-
-	id, err := s.NextID(ns)
-	if err != nil {
-		t.Fatalf("NextID: %v", err)
-	}
-
-	vec := &VectorValue{
-		ID:        id,
-		Version:   1,
-		Embedding: []float32{1.0, 2.0, 3.0, 4.0},
-		Metadata:  map[string]string{"color": "red"},
-	}
-	if err := s.UpsertVector(ctx, ns, vec); err != nil {
-		t.Fatalf("UpsertVector: %v", err)
-	}
-	return id
-}
-
-// ---------------------------------------------------------------------------
-// NewPebbleVectorStorage — nil config and nil logger error paths
-// ---------------------------------------------------------------------------
-
-// TestNewPebbleVectorStorage_NilConfig verifies ErrInvalidConfig is returned for nil config.
-func TestNewPebbleVectorStorage_NilConfig(t *testing.T) {
-	_, err := NewPebbleVectorStorage(nil, &testLogger{})
-	if !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("expected ErrInvalidConfig, got %v", err)
-	}
-}
-
-// TestNewPebbleVectorStorage_NilLogger verifies ErrInvalidConfig is returned for nil logger.
-func TestNewPebbleVectorStorage_NilLogger(t *testing.T) {
-	dir := t.TempDir()
-	cfg := DefaultConfig(dir)
-	_, err := NewPebbleVectorStorage(cfg, nil)
-	if !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("expected ErrInvalidConfig, got %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// UpsertVector — SyncWrites path
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// UpsertVector — context-cancelled path (writeSem via ctx.Done())
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// GetVector — context cancelled path
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// DeleteVector — SyncWrites path
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// BatchUpsertVectors / BatchDeleteVectors — SyncWrites path
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// ScanByMetadata — with offset and limit options
-// ---------------------------------------------------------------------------
-
-// TestScanByMetadata_WithOffsetAndLimit verifies offset and limit scan options.
-func TestScanByMetadata_WithOffsetAndLimit(t *testing.T) {
-	s := openVectorStorage(t)
-	ns := "scan_opts_ns"
-
-	ctx := context.Background()
-	if err := s.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 2}); err != nil {
-		t.Fatalf("CreateNamespace: %v", err)
-	}
-
-	for i := 0; i < 5; i++ {
-		id, _ := s.NextID(ns)
-		vec := &VectorValue{
-			ID:        id,
-			Version:   1,
-			Embedding: []float32{float32(i), float32(i)},
-			Metadata:  map[string]string{"tag": "blue"},
-		}
-		if err := s.UpsertVector(ctx, ns, vec); err != nil {
-			t.Fatalf("UpsertVector: %v", err)
-		}
-	}
-
-	// offset=1, limit=2 — should return 2 entries
-	results, err := s.ScanByMetadata(ctx, ns, "tag", "blue", &ScanOptions{Offset: 1, Limit: 2})
-	if err != nil {
-		t.Fatalf("ScanByMetadata: %v", err)
-	}
-	if len(results) != 2 {
-		t.Errorf("expected 2 results, got %d", len(results))
-	}
-}
-
-// ---------------------------------------------------------------------------
-// ScanNamespace — with scan options (offset and limit)
-// ---------------------------------------------------------------------------
-
-// TestScanNamespace_WithScanOptions verifies offset and limit in ScanNamespace.
-func TestScanNamespace_WithScanOptions(t *testing.T) {
-	s := openVectorStorage(t)
-	ns := "scan_ns_opts"
-
-	ctx := context.Background()
-	if err := s.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 2}); err != nil {
-		t.Fatalf("CreateNamespace: %v", err)
-	}
-
-	for i := 0; i < 5; i++ {
-		id, _ := s.NextID(ns)
-		vec := &VectorValue{
-			ID:        id,
-			Version:   1,
-			Embedding: []float32{float32(i), float32(i + 1)},
-		}
-		if err := s.UpsertVector(ctx, ns, vec); err != nil {
-			t.Fatalf("UpsertVector: %v", err)
-		}
-	}
-
-	results, err := s.ScanNamespace(ctx, ns, &ScanOptions{Offset: 1, Limit: 2})
-	if err != nil {
-		t.Fatalf("ScanNamespace: %v", err)
-	}
-	if len(results) != 2 {
-		t.Errorf("expected 2 results with limit, got %d", len(results))
-	}
-}
-
-// ---------------------------------------------------------------------------
-// CreateNamespace — SyncWrites path and seqKey error
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// DeleteNamespace — SyncWrites path
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// GetNamespaceInfo — happy path (stats success path)
-// ---------------------------------------------------------------------------
-
-// TestGetNamespaceInfo_WithStats verifies GetNamespaceInfo returns accurate stats-enriched info.
-func TestGetNamespaceInfo_WithStats(t *testing.T) {
-	s := openVectorStorage(t)
-	ns := "gni_stats_ns"
-	seedNamespace(t, s, ns)
-
-	ctx := context.Background()
-	info, err := s.GetNamespaceInfo(ctx, ns)
-	if err != nil {
-		t.Fatalf("GetNamespaceInfo: %v", err)
-	}
-	if info == nil {
-		t.Fatal("expected non-nil info")
-	}
-	if info.Name != ns {
-		t.Errorf("Name = %q, want %q", info.Name, ns)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// GetStats — closed storage
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Compact — happy path and closed path
-// ---------------------------------------------------------------------------
-
-// TestCompact_HappyPath verifies Compact succeeds on an open storage with data.
-func TestCompact_HappyPath(t *testing.T) {
-	s := openVectorStorage(t)
-	ns := "compact_ns"
-	seedNamespace(t, s, ns)
-
-	ctx := context.Background()
-	if err := s.Compact(ctx, ns); err != nil {
-		t.Fatalf("Compact: %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// CleanupTombstones — with old tombstones and SyncWrites
-// ---------------------------------------------------------------------------
-
-// TestCleanupTombstones_WithExpiredTombstones verifies old tombstones are removed.
-func TestCleanupTombstones_WithExpiredTombstones(t *testing.T) {
-	s := openVectorStorage(t)
-	s.config.SyncWrites = true
-
-	ns := "cleanup_ns"
-	id := seedNamespace(t, s, ns)
-
-	ctx := context.Background()
-	if err := s.DeleteVector(ctx, ns, id); err != nil {
-		t.Fatalf("DeleteVector: %v", err)
-	}
-
-	// Use a 0 duration so all tombstones are considered expired.
-	if err := s.CleanupTombstones(ctx, 0); err != nil {
-		t.Fatalf("CleanupTombstones: %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Close — double close (idempotent)
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// vectorBatch — nil vector and empty batch paths
-// ---------------------------------------------------------------------------
-
-// TestVectorBatch_UpsertNilVector verifies ErrInvalidVector for nil input.
-func TestVectorBatch_UpsertNilVector(t *testing.T) {
-	s := openVectorStorage(t)
-	b := newVectorBatch(s.db, s.metrics)
-	defer func() { _ = b.Close() }()
-
-	if err := b.UpsertVector("ns", nil); !errors.Is(err, ErrInvalidVector) {
-		t.Fatalf("expected ErrInvalidVector, got %v", err)
-	}
-}
-
-// TestVectorBatch_CommitEmptyBatch verifies ErrEmptyBatch when no ops are added.
-func TestVectorBatch_CommitEmptyBatch(t *testing.T) {
-	s := openVectorStorage(t)
-	b := newVectorBatch(s.db, s.metrics)
-	defer func() { _ = b.Close() }()
-
-	if err := b.Commit(); !errors.Is(err, ErrEmptyBatch) {
-		t.Fatalf("expected ErrEmptyBatch, got %v", err)
-	}
-}
-
-// TestVectorBatch_DeleteVector_ZeroID verifies ErrInvalidID for zero ID.
-func TestVectorBatch_DeleteVector_ZeroID(t *testing.T) {
-	s := openVectorStorage(t)
-	b := newVectorBatch(s.db, s.metrics)
-	defer func() { _ = b.Close() }()
-
-	if err := b.DeleteVector("ns", 0); !errors.Is(err, ErrInvalidID) {
-		t.Fatalf("expected ErrInvalidID, got %v", err)
-	}
-}
-
-// TestVectorBatch_ResetCovFinal verifies Reset clears the batch count.
-func TestVectorBatch_ResetCovFinal(t *testing.T) {
-	s := openVectorStorage(t)
-	ns := "batch_reset_ns"
-	if err := s.CreateNamespace(context.Background(), &NamespaceInfo{Name: ns, Dimension: 4}); err != nil {
-		t.Fatalf("CreateNamespace: %v", err)
-	}
-
-	b := newVectorBatch(s.db, s.metrics)
-	defer func() { _ = b.Close() }()
-
-	id, _ := s.NextID(ns)
-	vec := &VectorValue{ID: id, Version: 1, Embedding: []float32{1, 2, 3, 4}}
-	if err := b.UpsertVector(ns, vec); err != nil {
-		t.Fatalf("UpsertVector: %v", err)
-	}
-	if b.Count() != 1 {
-		t.Fatalf("Count before reset = %d, want 1", b.Count())
-	}
-	b.Reset()
-	if b.Count() != 0 {
-		t.Errorf("Count after reset = %d, want 0", b.Count())
-	}
-}
-
-// ---------------------------------------------------------------------------
-// newVectorIterator / newMetadataIterator — nil inner iterator (err stored)
-// ---------------------------------------------------------------------------
 
 // TestNewVectorIterator_NilInner verifies iterator with nil inner returns false on Next.
 func TestNewVectorIterator_NilInner(t *testing.T) {
@@ -450,59 +147,255 @@ func TestMetadataIterator_Value_NilCurrent(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// loadNamespaces — invalid namespace info decode is logged and skipped
-// ---------------------------------------------------------------------------
+// TestVectorIterator_CloseWithError tests iterator cleanup on error path
+func TestVectorIterator_CloseWithError(t *testing.T) {
+	tmpDir := t.TempDir()
 
-// TestLoadNamespaces_SkipsInvalidNamespaceInfo verifies that corrupt namespace
-// info entries are skipped (via the Warn log path) without returning an error.
-func TestLoadNamespaces_SkipsInvalidNamespaceInfo(t *testing.T) {
-	// This is tested indirectly: creating then corrupting a namespace key
-	// requires pebble internal manipulation which is fragile. Instead, we
-	// verify the behavior by creating valid namespaces and confirming
-	// loadNamespaces re-loads them correctly on a new storage instance.
-	dir := t.TempDir()
-	cfg := DefaultConfig(dir)
-	log := &testLogger{}
+	db, err := pebble.Open(tmpDir, &pebble.Options{})
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
 
-	s, err := NewPebbleVectorStorage(cfg, log)
-	if err != nil {
-		t.Fatalf("NewPebbleVectorStorage: %v", err)
+	// Create iterator with valid prefix
+	prefix := schema.EncodeNamespacePrefix("test_ns")
+	iter := newVectorIterator(db, prefix)
+
+	// Close should succeed even with no data
+	err = iter.Close()
+	assert.NoError(t, err)
+}
+
+// TestVectorIterator_ErrWithNoIterator tests Err() when iterator is nil
+func TestVectorIterator_ErrWithNoIterator(t *testing.T) {
+	iter := &vectorIterator{
+		iter: nil,
+		err:  nil,
 	}
 
-	ns := "reload_ns"
-	ctx := context.Background()
-	if err := s.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4}); err != nil {
-		t.Fatalf("CreateNamespace: %v", err)
-	}
-	id, _ := s.NextID(ns)
-	if err := s.UpsertVector(ctx, ns, &VectorValue{ID: id, Version: 1, Embedding: []float32{1, 2, 3, 4}}); err != nil {
-		t.Fatalf("UpsertVector: %v", err)
+	err := iter.Err()
+	assert.NoError(t, err)
+}
+
+// TestVectorIterator_NextAfterError tests Next() after an error has occurred
+func TestVectorIterator_NextAfterError(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	db, err := pebble.Open(tmpDir, &pebble.Options{})
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	namespace := "test_ns"
+	// Insert invalid data
+	key := schema.EncodeVectorKey(namespace, 1, 1)
+	err = db.Set(key, []byte{0xFF, 0xFF, 0xFF}, pebble.NoSync)
+	require.NoError(t, err)
+
+	prefix := schema.EncodeNamespacePrefix(namespace)
+	iter := newVectorIterator(db, prefix)
+	defer func() { _ = iter.Close() }()
+
+	// First Next should fail and set error
+	hasNext := iter.Next()
+	assert.False(t, hasNext)
+	assert.Error(t, iter.Err())
+
+	// Second Next should return false immediately due to error
+	hasNext = iter.Next()
+	assert.False(t, hasNext)
+}
+
+// TestVectorIterator_ValueWithError tests Value() when error is set
+func TestVectorIterator_ValueWithError(t *testing.T) {
+	iter := &vectorIterator{
+		iter: nil,
+		err:  ErrVectorNotFound,
 	}
 
-	if err := s.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
+	vec, err := iter.Value()
+	assert.Error(t, err)
+	assert.Nil(t, vec)
+	assert.Equal(t, ErrVectorNotFound, err)
+}
+
+// TestMetadataIterator_CloseWithNilIterator tests Close() with nil iterator
+func TestMetadataIterator_CloseWithNilIterator(t *testing.T) {
+	iter := &metadataIterator{
+		iter: nil,
 	}
 
-	// Reopen — loadNamespaces must reload the namespace correctly.
-	s2, err := NewPebbleVectorStorage(cfg, log)
-	if err != nil {
-		t.Fatalf("NewPebbleVectorStorage reopen: %v", err)
-	}
-	defer func() { _ = s2.Close() }()
+	err := iter.Close()
+	assert.NoError(t, err)
+}
 
-	namespaces, err := s2.ListNamespaces(ctx)
-	if err != nil {
-		t.Fatalf("ListNamespaces: %v", err)
+// TestMetadataIterator_ErrWithNoIterator tests Err() when iterator is nil
+func TestMetadataIterator_ErrWithNoIterator(t *testing.T) {
+	iter := &metadataIterator{
+		iter: nil,
+		err:  nil,
 	}
-	found := false
-	for _, ns2 := range namespaces {
-		if ns2.Name == ns {
-			found = true
-			break
+
+	err := iter.Err()
+	assert.NoError(t, err)
+}
+
+// TestMetadataIterator_NextAfterError tests Next() after an error
+func TestMetadataIterator_NextAfterError(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	db, err := pebble.Open(tmpDir, &pebble.Options{})
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// Insert metadata with no corresponding vector
+	namespace := "test_ns"
+	metaKey := schema.EncodeMetadataKey(namespace, "field", "value", 1, 1)
+	err = db.Set(metaKey, []byte{}, pebble.NoSync)
+	require.NoError(t, err)
+
+	prefix := schema.EncodeMetadataKeyPrefix(namespace, "field", "value")
+	iter := newMetadataIterator(db, prefix)
+	defer func() { _ = iter.Close() }()
+
+	// First Next should fail
+	hasNext := iter.Next()
+	assert.False(t, hasNext)
+	assert.Error(t, iter.Err())
+
+	// Second Next should return false immediately
+	hasNext = iter.Next()
+	assert.False(t, hasNext)
+}
+
+// TestMetadataIterator_ValueWithError tests Value() with error set
+func TestMetadataIterator_ValueWithError(t *testing.T) {
+	iter := &metadataIterator{
+		iter: nil,
+		err:  ErrVectorNotFound,
+	}
+
+	vec, err := iter.Value()
+	assert.Error(t, err)
+	assert.Nil(t, vec)
+	assert.Equal(t, ErrVectorNotFound, err)
+}
+
+// TestIterator_ErrorCreation tests iterator creation with errors
+func TestIterator_ErrorCreation(t *testing.T) {
+	t.Run("VectorIterator_WithEmptyDB", func(t *testing.T) {
+		tmpDir := t.TempDir()
+
+		db, err := pebble.Open(tmpDir, &pebble.Options{})
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		prefix := schema.EncodeNamespacePrefix("empty")
+		iter := newVectorIterator(db, prefix)
+		defer func() { _ = iter.Close() }()
+
+		// Should handle empty database
+		result := iter.Next()
+		assert.False(t, result)
+		assert.NoError(t, iter.Err())
+	})
+
+	t.Run("MetadataIterator_WithEmptyDB", func(t *testing.T) {
+		tmpDir := t.TempDir()
+
+		db, err := pebble.Open(tmpDir, &pebble.Options{})
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		prefix := schema.EncodeMetadataKeyPrefix("empty", "field", "value")
+		iter := newMetadataIterator(db, prefix)
+		defer func() { _ = iter.Close() }()
+
+		// Should handle empty database
+		result := iter.Next()
+		assert.False(t, result)
+		assert.NoError(t, iter.Err())
+	})
+}
+
+// TestIterator_NextPathCoverage tests different paths in Next()
+func TestIterator_NextPathCoverage(t *testing.T) {
+	t.Run("VectorIterator_SingleItem", func(t *testing.T) {
+		tmpDir := t.TempDir()
+
+		db, err := pebble.Open(tmpDir, &pebble.Options{})
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		// Insert single item
+		vec := &schema.VectorValue{
+			ID:        1,
+			Embedding: []float32{0.1},
+			Metadata:  map[string]string{},
+			Version:   1,
 		}
-	}
-	if !found {
-		t.Errorf("namespace %q not found after reload", ns)
-	}
+		key := schema.EncodeVectorKey("test", 1, 1)
+		value, err := schema.EncodeVectorValue(vec)
+		require.NoError(t, err)
+		require.NoError(t, db.Set(key, value, pebble.NoSync))
+
+		prefix := schema.EncodeNamespacePrefix("test")
+		iter := newVectorIterator(db, prefix)
+		defer func() { _ = iter.Close() }()
+
+		// First Next should succeed
+		result := iter.Next()
+		assert.True(t, result)
+
+		v, err := iter.Value()
+		assert.NoError(t, err)
+		assert.NotNil(t, v)
+
+		// Second Next should return false (no more items)
+		result = iter.Next()
+		assert.False(t, result)
+	})
+
+	t.Run("MetadataIterator_SingleItem", func(t *testing.T) {
+		tmpDir := t.TempDir()
+
+		db, err := pebble.Open(tmpDir, &pebble.Options{})
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		ns := "test"
+		field := "category"
+		value := "tech"
+
+		// Insert vector and metadata
+		vec := &schema.VectorValue{
+			ID:        1,
+			Embedding: []float32{0.1},
+			Metadata: map[string]string{
+				field: value,
+			},
+			Version: 1,
+		}
+
+		vectorKey := schema.EncodeVectorKey(ns, 1, 1)
+		vectorValue, err := schema.EncodeVectorValue(vec)
+		require.NoError(t, err)
+		require.NoError(t, db.Set(vectorKey, vectorValue, pebble.NoSync))
+
+		metaKey := schema.EncodeMetadataKey(ns, field, value, 1, 1)
+		require.NoError(t, db.Set(metaKey, []byte{}, pebble.NoSync))
+
+		prefix := schema.EncodeMetadataKeyPrefix(ns, field, value)
+		iter := newMetadataIterator(db, prefix)
+		defer func() { _ = iter.Close() }()
+
+		// First Next should succeed
+		result := iter.Next()
+		assert.True(t, result)
+
+		v, err := iter.Value()
+		assert.NoError(t, err)
+		assert.NotNil(t, v)
+
+		// Second Next should return false
+		result = iter.Next()
+		assert.False(t, result)
+	})
 }

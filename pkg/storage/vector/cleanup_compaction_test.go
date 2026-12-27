@@ -25,243 +25,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema"
 )
 
-// TestBatch_UpsertVector_WithLargeMetadata tests batch operations with large metadata sets
-func TestBatch_UpsertVector_WithLargeMetadata(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	db, err := pebble.Open(tmpDir, &pebble.Options{})
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-
-	metrics := newVectorMetrics()
-	batch := newVectorBatch(db, metrics)
-	defer func() { _ = batch.Close() }()
-
-	// Create vector with many metadata fields to exercise all code paths
-	metadata := make(map[string]string)
-	for i := 0; i < 50; i++ {
-		metadata[string(rune('a'+i%26))+string(rune(i))] = "value" + string(rune(i))
-	}
-
-	vec := &VectorValue{
-		ID:        1,
-		Embedding: []float32{0.1, 0.2, 0.3},
-		Metadata:  metadata,
-		Version:   1,
-	}
-
-	err = batch.UpsertVector("test", vec)
-	assert.NoError(t, err)
-	assert.Equal(t, 1, batch.Count())
-
-	err = batch.Commit()
-	assert.NoError(t, err)
-}
-
-// TestBatch_DeleteVector_WithMultipleVersions tests delete with multiple versions
-func TestBatch_DeleteVector_WithMultipleVersions(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	db, err := pebble.Open(tmpDir, &pebble.Options{})
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-
-	metrics := newVectorMetrics()
-
-	// Insert multiple versions with different metadata
-	for v := uint64(1); v <= 5; v++ {
-		batch := newVectorBatch(db, metrics)
-		vec := &VectorValue{
-			ID:        1,
-			Embedding: []float32{float32(v)},
-			Metadata: map[string]string{
-				"version": string(rune('0' + v)),
-				"field":   "value" + string(rune(v)),
-			},
-			Version: v,
-		}
-		require.NoError(t, batch.UpsertVector("test", vec))
-		require.NoError(t, batch.Commit())
-		_ = batch.Close()
-	}
-
-	// Delete should handle all versions and all their metadata/reverse indexes
-	batch := newVectorBatch(db, metrics)
-	defer func() { _ = batch.Close() }()
-
-	err = batch.DeleteVector("test", 1)
-	assert.NoError(t, err)
-
-	err = batch.Commit()
-	assert.NoError(t, err)
-}
-
-// TestBatch_DeleteVector_WithCorruptedKeys tests delete with corrupted keys
-func TestBatch_DeleteVector_WithCorruptedKeys(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	db, err := pebble.Open(tmpDir, &pebble.Options{})
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-
-	metrics := newVectorMetrics()
-
-	// Insert a valid vector first
-	batch1 := newVectorBatch(db, metrics)
-	vec := &VectorValue{
-		ID:        1,
-		Embedding: []float32{0.1},
-		Metadata: map[string]string{
-			"field": "value",
-		},
-		Version: 1,
-	}
-	require.NoError(t, batch1.UpsertVector("test", vec))
-	require.NoError(t, batch1.Commit())
-	_ = batch1.Close()
-
-	// Insert corrupted keys
-	prefix := schema.EncodeVectorKeyPrefix("test", 1)
-	corruptKey1 := append(prefix, []byte{0xFF}...)
-	require.NoError(t, db.Set(corruptKey1, []byte{}, pebble.NoSync))
-
-	reversePrefix := schema.EncodeReverseKeyPrefix("test", 1)
-	corruptKey2 := append(reversePrefix, []byte{0xFF}...)
-	require.NoError(t, db.Set(corruptKey2, []byte{}, pebble.NoSync))
-
-	// Delete should skip corrupted keys gracefully
-	batch2 := newVectorBatch(db, metrics)
-	defer func() { _ = batch2.Close() }()
-
-	err = batch2.DeleteVector("test", 1)
-	assert.NoError(t, err)
-
-	err = batch2.Commit()
-	assert.NoError(t, err)
-}
-
-// TestIterator_ErrorCreation tests iterator creation with errors
-func TestIterator_ErrorCreation(t *testing.T) {
-	t.Run("VectorIterator_WithEmptyDB", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		db, err := pebble.Open(tmpDir, &pebble.Options{})
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		prefix := schema.EncodeNamespacePrefix("empty")
-		iter := newVectorIterator(db, prefix)
-		defer func() { _ = iter.Close() }()
-
-		// Should handle empty database
-		result := iter.Next()
-		assert.False(t, result)
-		assert.NoError(t, iter.Err())
-	})
-
-	t.Run("MetadataIterator_WithEmptyDB", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		db, err := pebble.Open(tmpDir, &pebble.Options{})
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		prefix := schema.EncodeMetadataKeyPrefix("empty", "field", "value")
-		iter := newMetadataIterator(db, prefix)
-		defer func() { _ = iter.Close() }()
-
-		// Should handle empty database
-		result := iter.Next()
-		assert.False(t, result)
-		assert.NoError(t, iter.Err())
-	})
-}
-
-// TestIterator_NextPathCoverage tests different paths in Next()
-func TestIterator_NextPathCoverage(t *testing.T) {
-	t.Run("VectorIterator_SingleItem", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		db, err := pebble.Open(tmpDir, &pebble.Options{})
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		// Insert single item
-		vec := &schema.VectorValue{
-			ID:        1,
-			Embedding: []float32{0.1},
-			Metadata:  map[string]string{},
-			Version:   1,
-		}
-		key := schema.EncodeVectorKey("test", 1, 1)
-		value, err := schema.EncodeVectorValue(vec)
-		require.NoError(t, err)
-		require.NoError(t, db.Set(key, value, pebble.NoSync))
-
-		prefix := schema.EncodeNamespacePrefix("test")
-		iter := newVectorIterator(db, prefix)
-		defer func() { _ = iter.Close() }()
-
-		// First Next should succeed
-		result := iter.Next()
-		assert.True(t, result)
-
-		v, err := iter.Value()
-		assert.NoError(t, err)
-		assert.NotNil(t, v)
-
-		// Second Next should return false (no more items)
-		result = iter.Next()
-		assert.False(t, result)
-	})
-
-	t.Run("MetadataIterator_SingleItem", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		db, err := pebble.Open(tmpDir, &pebble.Options{})
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		ns := "test"
-		field := "category"
-		value := "tech"
-
-		// Insert vector and metadata
-		vec := &schema.VectorValue{
-			ID:        1,
-			Embedding: []float32{0.1},
-			Metadata: map[string]string{
-				field: value,
-			},
-			Version: 1,
-		}
-
-		vectorKey := schema.EncodeVectorKey(ns, 1, 1)
-		vectorValue, err := schema.EncodeVectorValue(vec)
-		require.NoError(t, err)
-		require.NoError(t, db.Set(vectorKey, vectorValue, pebble.NoSync))
-
-		metaKey := schema.EncodeMetadataKey(ns, field, value, 1, 1)
-		require.NoError(t, db.Set(metaKey, []byte{}, pebble.NoSync))
-
-		prefix := schema.EncodeMetadataKeyPrefix(ns, field, value)
-		iter := newMetadataIterator(db, prefix)
-		defer func() { _ = iter.Close() }()
-
-		// First Next should succeed
-		result := iter.Next()
-		assert.True(t, result)
-
-		v, err := iter.Value()
-		assert.NoError(t, err)
-		assert.NotNil(t, v)
-
-		// Second Next should return false
-		result = iter.Next()
-		assert.False(t, result)
-	})
-}
-
 // TestCleanupTombstones_AdditionalEdgeCases tests more edge cases
 func TestCleanupTombstones_AdditionalEdgeCases(t *testing.T) {
 	t.Run("WithValidTombstones", func(t *testing.T) {
@@ -413,4 +176,310 @@ func TestCompact_AdditionalCases(t *testing.T) {
 		err := storage.Compact(ctx, ns)
 		assert.NoError(t, err)
 	})
+}
+
+// TestCompact_HappyPath verifies Compact succeeds on an open storage with data.
+func TestCompact_HappyPath(t *testing.T) {
+	s := openVectorStorage(t)
+	ns := "compact_ns"
+	seedNamespace(t, s, ns)
+
+	ctx := context.Background()
+	if err := s.Compact(ctx, ns); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+}
+
+// TestCleanupTombstones_WithExpiredTombstones verifies old tombstones are removed.
+func TestCleanupTombstones_WithExpiredTombstones(t *testing.T) {
+	s := openVectorStorage(t)
+	s.config.SyncWrites = true
+
+	ns := "cleanup_ns"
+	id := seedNamespace(t, s, ns)
+
+	ctx := context.Background()
+	if err := s.DeleteVector(ctx, ns, id); err != nil {
+		t.Fatalf("DeleteVector: %v", err)
+	}
+
+	// Use a 0 duration so all tombstones are considered expired.
+	if err := s.CleanupTombstones(ctx, 0); err != nil {
+		t.Fatalf("CleanupTombstones: %v", err)
+	}
+}
+
+// TestAdapter_CleanupTombstones_EdgeCases tests cleanup with various edge cases
+func TestAdapter_CleanupTombstones_EdgeCases(t *testing.T) {
+	storage, cleanup := setupStorage(t)
+	defer cleanup()
+
+	ctx := context.Background()
+
+	// Create namespace
+	info := &NamespaceInfo{
+		Name:      "test_ns",
+		Dimension: 3,
+		CreatedAt: time.Now().Unix(),
+		UpdatedAt: time.Now().Unix(),
+	}
+	err := storage.CreateNamespace(ctx, info)
+	require.NoError(t, err)
+
+	// Insert and delete vectors to create tombstones
+	for i := 1; i <= 10; i++ {
+		vec := &VectorValue{
+			ID:        uint64(i),
+			Embedding: []float32{0.1, 0.2, 0.3},
+			Metadata: map[string]string{
+				"index": string(rune('0' + i)),
+			},
+			Version: 1,
+		}
+
+		err = storage.UpsertVector(ctx, "test_ns", vec)
+		require.NoError(t, err)
+
+		// Delete odd-numbered vectors
+		if i%2 == 1 {
+			err = storage.DeleteVector(ctx, "test_ns", uint64(i))
+			require.NoError(t, err)
+		}
+	}
+
+	// Run cleanup - cleanup tombstones older than 1 hour
+	err = storage.CleanupTombstones(ctx, time.Hour)
+	assert.NoError(t, err)
+}
+
+// TestAdapter_CleanupTombstones_RecentTombstones tests cleanup doesn't remove recent tombstones
+func TestAdapter_CleanupTombstones_RecentTombstones(t *testing.T) {
+	storage, cleanup := setupStorage(t)
+	defer cleanup()
+
+	ctx := context.Background()
+
+	// Cleanup with very short duration - should not remove recent tombstones
+	err := storage.CleanupTombstones(ctx, 1*time.Nanosecond)
+	assert.NoError(t, err)
+}
+
+// TestCleanupTombstones_WithShortKey tests tombstone cleanup with short keys
+func TestCleanupTombstones_WithShortKey(t *testing.T) {
+	storage, cleanup := setupStorage(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	ns := "vectors"
+	nsInfo := &NamespaceInfo{
+		Name:      ns,
+		Dimension: 128,
+		CreatedAt: time.Now().Unix(),
+	}
+	require.NoError(t, storage.CreateNamespace(ctx, nsInfo))
+
+	// Insert and delete a vector to create a tombstone
+	vec := &VectorValue{
+		ID:        1,
+		Embedding: make([]float32, 128),
+		Version:   1,
+	}
+	err := storage.UpsertVector(ctx, ns, vec)
+	require.NoError(t, err)
+
+	err = storage.DeleteVector(ctx, ns, 1)
+	require.NoError(t, err)
+
+	// Clean up tombstones
+	err = storage.CleanupTombstones(ctx, 0)
+	assert.NoError(t, err)
+}
+
+// TestCleanupTombstones_NoTombstones tests cleanup when no tombstones exist
+func TestCleanupTombstones_NoTombstones(t *testing.T) {
+	storage, cleanup := setupStorage(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	ns := "vectors"
+	nsInfo := &NamespaceInfo{
+		Name:      ns,
+		Dimension: 128,
+		CreatedAt: time.Now().Unix(),
+	}
+	require.NoError(t, storage.CreateNamespace(ctx, nsInfo))
+
+	// Insert vectors but don't delete them
+	for i := uint64(1); i <= 3; i++ {
+		vec := &VectorValue{
+			ID:        i,
+			Embedding: make([]float32, 128),
+			Version:   1,
+		}
+		err := storage.UpsertVector(ctx, ns, vec)
+		require.NoError(t, err)
+	}
+
+	// Clean up tombstones (should not find any)
+	err := storage.CleanupTombstones(ctx, 1*time.Hour)
+	assert.NoError(t, err)
+}
+
+// TestAdapter_Compact_WithSyncWrites tests compaction with sync writes
+func TestAdapter_Compact_WithSyncWrites(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := DefaultConfig(tmpDir)
+	config.SyncWrites = true
+	log := &testLogger{}
+
+	storage, err := NewPebbleVectorStorage(config, log)
+	require.NoError(t, err)
+	defer func() { _ = storage.Close() }()
+
+	ctx := context.Background()
+
+	// Create namespace
+	info := &NamespaceInfo{
+		Name:      "compact_ns",
+		Dimension: 3,
+		CreatedAt: time.Now().Unix(),
+		UpdatedAt: time.Now().Unix(),
+	}
+	err = storage.CreateNamespace(ctx, info)
+	require.NoError(t, err)
+
+	// Insert vectors
+	for i := 1; i <= 20; i++ {
+		vec := &VectorValue{
+			ID:        uint64(i),
+			Embedding: []float32{0.1, 0.2, 0.3},
+			Metadata:  map[string]string{"i": string(rune('0' + i%10))},
+			Version:   1,
+		}
+		err = storage.UpsertVector(ctx, "compact_ns", vec)
+		require.NoError(t, err)
+	}
+
+	// Compact
+	err = storage.Compact(ctx, "compact_ns")
+	assert.NoError(t, err)
+}
+
+// TestCleanupTombstones_ActualCleanup tests the full cleanup path with old tombstones
+func TestCleanupTombstones_ActualCleanup(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := DefaultConfig(tmpDir)
+	log := &testLogger{}
+
+	storage, err := NewPebbleVectorStorage(config, log)
+	require.NoError(t, err)
+	defer func() { _ = storage.Close() }()
+
+	ctx := context.Background()
+
+	// Create namespace
+	info := &NamespaceInfo{
+		Name:      "cleanup_ns",
+		Dimension: 3,
+		CreatedAt: time.Now().Unix(),
+		UpdatedAt: time.Now().Unix(),
+	}
+	err = storage.CreateNamespace(ctx, info)
+	require.NoError(t, err)
+
+	// Insert vectors and then delete them to create tombstones
+	for i := 1; i <= 10; i++ {
+		vec := &VectorValue{
+			ID:        uint64(i),
+			Embedding: []float32{0.1, 0.2, 0.3},
+			Metadata:  map[string]string{"id": string(rune('0' + i%10))},
+			Version:   1,
+		}
+		err = storage.UpsertVector(ctx, "cleanup_ns", vec)
+		require.NoError(t, err)
+
+		// Delete to create tombstone
+		err = storage.DeleteVector(ctx, "cleanup_ns", uint64(i))
+		require.NoError(t, err)
+	}
+
+	// Manually create old tombstones (older than cutoff)
+	oldTime := uint64(time.Now().Add(-2 * time.Hour).Unix())
+	for i := 1; i <= 5; i++ {
+		key := schema.EncodeTombstoneKey("cleanup_ns", uint64(i), oldTime)
+		err = storage.db.Set(key, []byte{}, pebble.NoSync)
+		require.NoError(t, err)
+	}
+
+	// Run cleanup with 1 hour cutoff
+	err = storage.CleanupTombstones(ctx, time.Hour)
+	assert.NoError(t, err)
+}
+
+// TestCleanupTombstones_NoCleanupNeeded tests when no tombstones need cleanup
+func TestCleanupTombstones_NoCleanupNeeded(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := DefaultConfig(tmpDir)
+	log := &testLogger{}
+
+	storage, err := NewPebbleVectorStorage(config, log)
+	require.NoError(t, err)
+	defer func() { _ = storage.Close() }()
+
+	ctx := context.Background()
+
+	// Create namespace
+	info := &NamespaceInfo{
+		Name:      "test_ns",
+		Dimension: 3,
+		CreatedAt: time.Now().Unix(),
+		UpdatedAt: time.Now().Unix(),
+	}
+	err = storage.CreateNamespace(ctx, info)
+	require.NoError(t, err)
+
+	// Run cleanup - should complete without error even with no tombstones
+	err = storage.CleanupTombstones(ctx, time.Hour)
+	assert.NoError(t, err)
+}
+
+// TestCleanupTombstones_MultipleNamespaces tests cleanup across multiple namespaces
+func TestCleanupTombstones_MultipleNamespaces(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := DefaultConfig(tmpDir)
+	log := &testLogger{}
+
+	storage, err := NewPebbleVectorStorage(config, log)
+	require.NoError(t, err)
+	defer func() { _ = storage.Close() }()
+
+	ctx := context.Background()
+
+	// Create multiple namespaces
+	for i := 0; i < 3; i++ {
+		info := &NamespaceInfo{
+			Name:      string(rune('a'+i)) + "_namespace",
+			Dimension: 3,
+			CreatedAt: time.Now().Unix(),
+			UpdatedAt: time.Now().Unix(),
+		}
+		err = storage.CreateNamespace(ctx, info)
+		require.NoError(t, err)
+
+		// Add old tombstones to each namespace
+		oldTime := uint64(time.Now().Add(-2 * time.Hour).Unix())
+		for j := 1; j <= 3; j++ {
+			key := schema.EncodeTombstoneKey(info.Name, uint64(j), oldTime)
+			err = storage.db.Set(key, []byte{}, pebble.NoSync)
+			require.NoError(t, err)
+		}
+	}
+
+	// Run cleanup
+	err = storage.CleanupTombstones(ctx, time.Hour)
+	assert.NoError(t, err)
 }
