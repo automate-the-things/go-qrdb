@@ -255,7 +255,13 @@ func seedCompactionIdentity(t *testing.T, n *node.Node, tenantID string) (roleID
 // all, CN/OU match or not.
 func dialAsTenant(t *testing.T, tk transportKind, n *node.Node, ca *qrdbdharness.CA, tenantID string, userID uint64) *sdk.Client {
 	t.Helper()
-	kp, err := ca.Issue(t.TempDir(), qrdbdharness.WithSubject("compactor", tenantID))
+	return dialAsUser(t, tk, n, ca, tenantID, "compactor", userID)
+}
+
+// dialAsUser is dialAsTenant for the user username of tenantID.
+func dialAsUser(t *testing.T, tk transportKind, n *node.Node, ca *qrdbdharness.CA, tenantID, username string, userID uint64) *sdk.Client {
+	t.Helper()
+	kp, err := ca.Issue(t.TempDir(), qrdbdharness.WithSubject(username, tenantID))
 	if err != nil {
 		t.Fatalf("issue client cert for %s: %v", tenantID, err)
 	}
