@@ -1684,9 +1684,9 @@ func TestStandaloneBackup_TwoPartTenantUnit(t *testing.T) {
 		"pinned":                {shard: &pinnedShard{memShard: content}, want: keyed},
 		"exported in the fence": {shard: &content, want: keyed},
 		"shard only":            {shard: &pinnedShard{memShard: content}, change: func(src *StandaloneUnitSource) { src.Store = nil }, noStore: true, want: keyed},
-		"snapshot only":         {shard: struct{ StandaloneShardUnit }{&content}, want: "acme-snapshot"},
-		"no database":           {shard: &content, change: func(src *StandaloneUnitSource) { src.Unit.Databases = nil }, want: "acme-snapshot"},
-		"databases not by key":  {shard: &content, change: func(src *StandaloneUnitSource) { src.DatabasePrefix = nil }, want: "acme-snapshot"},
+		"snapshot only":         {shard: struct{ StandaloneShardUnit }{&content}, want: wholeShardPart("acme-snapshot")},
+		"no database":           {shard: &content, change: func(src *StandaloneUnitSource) { src.Unit.Databases = nil }, want: wholeShardPart("acme-snapshot")},
+		"databases not by key":  {shard: &content, change: func(src *StandaloneUnitSource) { src.DatabasePrefix = nil }, want: wholeShardPart("acme-snapshot")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			src := tenantSource("acme", storeWith(t, "home/key"))
@@ -1776,8 +1776,13 @@ func TestStandaloneBackup_ShardPartRestoreRefused(t *testing.T) {
 	}
 	_, plain, plainID := backedUpNode(t)
 	unread := newMapSink()
-	shards["acme"].snapshot = shardWholeMarker + "\x05ab"
-	unreadInfo, err := newStandaloneService(t, onShards(src, shards), WithBackupSink(unread)).CreateBackup(ctx, standaloneOpts(t))
+	unreadable := captureFunc(func(context.Context, []BackupUnit) (*StandaloneCapture, error) {
+		return &StandaloneCapture{Units: []StandaloneUnitCapture{
+			{Unit: BackupUnit{Kind: BackupUnitSystem}, Data: encodeUnitParts(nil, nil, nil, nil)},
+			{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}, Data: encodeUnitParts(nil, []byte(shardWholeMarker+"\x05ab"), nil, nil)},
+		}}, nil
+	})
+	unreadInfo, err := newStandaloneService(t, unreadable, WithBackupSink(unread)).CreateBackup(ctx, standaloneOpts(t))
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
 	}
@@ -1851,7 +1856,7 @@ func TestStandaloneBackup_ShardUnitRoundTrip(t *testing.T) {
 func TestStandaloneBackup_ShardUnitEmptyIsExistence(t *testing.T) {
 	ctx := context.Background()
 	acme := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
-	data := encodeUnitParts(nil, []byte("snap"), nil, nil)
+	data := encodeUnitParts(nil, []byte(wholeShardPart("snap")), nil, nil)
 	for name, tc := range map[string]struct {
 		held      string
 		blind     bool
@@ -1903,7 +1908,7 @@ func TestImportShard_RefusesAndSelects(t *testing.T) {
 		want string
 		text string
 	}{
-		"snapshot alone":     {part: "snap", want: "snap"},
+		"unframed":           {part: "snap", text: "does not start as a whole shard part"},
 		"no database record": {part: wholeShardPart("snap"), want: "snap"},
 		"database records":   {part: wholeShardPart("snap", "default/k", "v"), want: "snap"},
 		"no part":            {text: "holds no part for the target unit's tenant shard"},
@@ -2808,14 +2813,17 @@ func TestLoadUnit_RefusalsAndFaults(t *testing.T) {
 		"tenant no ID":    {unit: BackupUnit{Kind: BackupUnitTenant}, text: "names no tenant"},
 		"databases":       {unit: BackupUnit{Kind: BackupUnitTenant, TenantID: "acme", Databases: []string{"default"}}, text: "restored whole"},
 		"malformed parts": {data: []byte{0x05}, want: io.ErrUnexpectedEOF, text: "unit tenant/acme"},
-		"shard part":      {data: encodeUnitParts(nil, []byte("s"), nil, nil), text: "part the target unit does not have"},
+		"shard part":      {data: encodeUnitParts(nil, []byte(wholeShardPart("s")), nil, nil), text: "part the target unit does not have"},
 		"catalog part":    {data: encodeUnitParts(nil, nil, []byte("c"), nil), text: "part the target unit does not have"},
-		"vector part":     {data: encodeUnitParts(nil, nil, nil, []byte("v")), text: "part the target unit does not have"},
+		"system's catalog part": {
+			unit: BackupUnit{Kind: BackupUnitSystem}, data: encodeUnitParts(nil, nil, []byte("c"), nil), text: "part the target unit does not have",
+		},
+		"vector part": {data: encodeUnitParts(nil, nil, nil, []byte("v")), text: "part the target unit does not have"},
 		"neither store nor shard": {
 			sources: list(func(src *StandaloneUnitSource) { src.Store = nil }), text: "has no store",
 		},
 		"shard only target for a store part": {
-			data:    encodeUnitParts(storeRecords("a", "v"), []byte("s"), nil, nil),
+			data:    encodeUnitParts(storeRecords("a", "v"), []byte(wholeShardPart("s")), nil, nil),
 			sources: list(func(src *StandaloneUnitSource) { src.Store, src.Shard = nil, &targetShard{} }), text: "part the target unit does not have",
 		},
 		"target on a shard": {
@@ -2880,7 +2888,7 @@ func TestLoadUnit_RefusalsAndFaults(t *testing.T) {
 			store: batchStore{commitErr: errCaptureFault, lateCommit: true}, want: errCaptureFault, text: "commit its records",
 		},
 		"shard scope check fails": {
-			data:    encodeUnitParts(nil, []byte("s"), nil, nil),
+			data:    encodeUnitParts(nil, []byte(wholeShardPart("s")), nil, nil),
 			sources: list(func(src *StandaloneUnitSource) { src.Shard = &targetShard{emptyErr: errCaptureFault} }),
 			want:    errCaptureFault, text: "check that it is empty: its shard",
 		},
@@ -3659,5 +3667,616 @@ func TestLocalUnitProvider_RestoreAuditRefusals(t *testing.T) {
 	both := &faultTrail{syncErr: errCaptureFault, truncateErr: os.ErrClosed}
 	if err := writeTrail(both, []byte("trail")); !errors.Is(err, errCaptureFault) || !errors.Is(err, os.ErrClosed) {
 		t.Errorf("writeTrail = %v, want both faults", err)
+	}
+}
+
+// creatingNode is a node whose sources create the tenants a restore asks for,
+// and that can remove one again. fenced tells whether its write fence is held.
+type creatingNode struct {
+	mu      sync.Mutex
+	tenants map[string]*StandaloneUnitSource
+	// make gives the parts of a tenant the node creates.
+	make func() StandaloneUnitSource
+	// discard, when set, replaces the removal of a created tenant.
+	discard  func(ctx context.Context) error
+	discards int
+	fenced   atomic.Bool
+	// onAcquire, when set, runs as the fence is acquired.
+	onAcquire func(ctx context.Context) error
+}
+
+func (n *creatingNode) provider(t *testing.T) *LocalUnitProvider {
+	return NewLocalUnitProvider(BackupFenceFunc(func(ctx context.Context) (func(), error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if n.onAcquire != nil {
+			if err := n.onAcquire(ctx); err != nil {
+				return nil, err
+			}
+		}
+		if n.fenced.Swap(true) {
+			return nil, errors.New("the fence is held already")
+		}
+		return func() { n.fenced.Store(false) }, nil
+	}), func(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		created := map[string]bool{}
+		for _, u := range create {
+			if n.tenants[u.TenantID] == nil {
+				src := n.make()
+				n.tenants[u.TenantID], created[u.TenantID] = &src, true
+			}
+		}
+		out := make([]StandaloneUnitSource, 0, len(n.tenants))
+		for id, src := range n.tenants {
+			listed := *src
+			listed.Unit = BackupUnit{Kind: BackupUnitTenant, TenantID: id}
+			listed.Created = created[id]
+			// Set for a tenant that was there before too: Created alone
+			// decides.
+			listed.Discard = func(ctx context.Context) error {
+				if n.fenced.Load() {
+					t.Error("a tenant is removed while the write fence is held")
+				}
+				if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil {
+					t.Errorf("a tenant is removed under a context that is done or has no deadline: %v", ctx.Err())
+				}
+				n.mu.Lock()
+				defer n.mu.Unlock()
+				n.discards++
+				if n.discard != nil {
+					return n.discard(ctx)
+				}
+				delete(n.tenants, id)
+				return nil
+			}
+			out = append(out, listed)
+		}
+		return out, nil
+	}, "")
+}
+
+// recordCatalog holds a tenant's catalog record.
+type recordCatalog struct {
+	mu     sync.Mutex
+	record string
+	// rival, when set, is the record another create writes first.
+	rival string
+	// writeErr fails a write of the record, which is in all the same when
+	// late is set.
+	readErr, writeErr, removeErr error
+	late                         bool
+	// onRead and onWrite run before the record is read or written.
+	onRead, onWrite func()
+}
+
+func (c *recordCatalog) ReadRecord(ctx context.Context) ([]byte, error) {
+	if c.onRead != nil {
+		c.onRead()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := errors.Join(c.readErr, ctx.Err()); err != nil || c.record == "" {
+		return nil, err
+	}
+	return []byte(c.record), nil
+}
+
+func (c *recordCatalog) RestoreRecord(ctx context.Context, record []byte) error {
+	if c.held() != "" {
+		return nil
+	}
+	return c.write(ctx, record)
+}
+
+func (c *recordCatalog) CreateRecord(ctx context.Context, record []byte) error {
+	c.mu.Lock()
+	if c.rival != "" {
+		c.record = c.rival
+	}
+	c.mu.Unlock()
+	if held := c.held(); held != "" && held != string(record) {
+		return fmt.Errorf("create the tenant: %w", ErrUnitRecordHeld)
+	}
+	return c.write(ctx, record)
+}
+
+func (c *recordCatalog) RemoveRecord(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := errors.Join(c.removeErr, ctx.Err()); err != nil {
+		return err
+	}
+	c.record = ""
+	return nil
+}
+
+func (c *recordCatalog) write(ctx context.Context, record []byte) error {
+	if c.onWrite != nil {
+		c.onWrite()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err := errors.Join(c.writeErr, ctx.Err())
+	if err == nil || c.late {
+		c.record = string(record)
+	}
+	return err
+}
+
+func (c *recordCatalog) held() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.record
+}
+
+// acmeUnit is a tenant's unit, and acmeData its data with every part a restore
+// writes.
+var (
+	acmeUnit = BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	acmeData = encodeUnitParts(storeRecords("home/a", "v"), []byte(wholeShardPart("snap")), []byte("acme-record"), nil)
+)
+
+func TestStandaloneBackup_TenantDEKIsolation(t *testing.T) {
+	ctx := context.Background()
+	_, sink, id := backedUpNode(t)
+	svc := newStandaloneNode(t).restorer(t, sink)
+	entry, err := svc.loadEntry(ctx, id)
+	if err != nil {
+		t.Fatalf("loadEntry: %v", err)
+	}
+	_, manifest, err := svc.resolveManifest(ctx, entry, "")
+	if err != nil {
+		t.Fatalf("resolveManifest: %v", err)
+	}
+	units := map[string]backupManifestUnit{}
+	for _, mu := range manifest.Units {
+		units[mu.TenantID] = mu
+	}
+	for _, owner := range []string{"acme", "globex"} {
+		envelope := *entry.envelope
+		envelope.WrappedDEK = units[owner].WrappedDEK
+		gcm, err := svc.resolveDEK(ctx, &backupEntry{info: entry.info, envelope: &envelope}, "")
+		if err != nil {
+			t.Fatalf("open %s's key: %v", owner, err)
+		}
+		for _, tenant := range []string{"acme", "globex"} {
+			artifact := units[tenant].Artifact
+			aad := buildShardAAD(id, entry.info.Destination, artifact, entry.envelope.FormatVersion)
+			if _, err := decryptShard(gcm, aad, entry.shards[artifact]); (err == nil) != (owner == tenant) {
+				t.Errorf("%s's unit under %s's key: %v", tenant, owner, err)
+			}
+		}
+	}
+}
+
+// TestStandaloneBackup_CreatedTenantDiscardedWhenFenceFails: a tenant the
+// restore created is removed when the restore fails before it imports, with a
+// cancelled context too, and a retry then finds an empty target. A tenant that
+// was there before stays, with its record.
+func TestStandaloneBackup_CreatedTenantDiscardedWhenFenceFails(t *testing.T) {
+	for name, cancelled := range map[string]bool{"fence refused": false, "context cancelled": true} {
+		for _, before := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, there before %t", name, before), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				want := errCaptureFault
+				catalog := &recordCatalog{}
+				n := &creatingNode{tenants: map[string]*StandaloneUnitSource{}, onAcquire: func(context.Context) error { return errCaptureFault }}
+				if cancelled {
+					cancel()
+					want, n.onAcquire = context.Canceled, nil
+				}
+				n.make = func() StandaloneUnitSource {
+					return StandaloneUnitSource{Store: memory.NewStorage(), Shard: &targetShard{}, Catalog: catalog}
+				}
+				if before {
+					src := n.make()
+					n.tenants["acme"], catalog.record = &src, "own-record"
+				}
+				p := n.provider(t)
+				if err := p.RestoreUnit(ctx, acmeUnit, acmeData); !errors.Is(err, want) {
+					t.Fatalf("RestoreUnit = %v, want %v", err, want)
+				}
+				if left := n.tenants["acme"] != nil; left != before || (n.discards == 0) != before {
+					t.Errorf("the tenant is there: %t, after %d removals", left, n.discards)
+				}
+				wantRecord := ""
+				if before {
+					wantRecord = "own-record"
+				}
+				if got := catalog.held(); got != wantRecord {
+					t.Errorf("the catalog holds %q, want %q", got, wantRecord)
+				}
+
+				n.onAcquire = nil
+				if err := p.RestoreUnit(context.Background(), acmeUnit, acmeData); err != nil {
+					t.Fatalf("a second RestoreUnit: %v", err)
+				}
+				if !before {
+					wantRecord = "acme-record"
+				}
+				if got := dumpStore(t, n.tenants["acme"].Store); got["home/a"] != "v" || catalog.held() != wantRecord {
+					t.Errorf("the restored tenant holds %v and record %q, want record %q", got, catalog.held(), wantRecord)
+				}
+			})
+		}
+	}
+}
+
+// TestStandaloneBackup_RefusedRestoreKeepsATenantWithData: a tenant that holds
+// data keeps it, and its record, when a restore onto it is refused.
+func TestStandaloneBackup_RefusedRestoreKeepsATenantWithData(t *testing.T) {
+	catalog := &recordCatalog{record: "own-record"}
+	n := &creatingNode{tenants: map[string]*StandaloneUnitSource{
+		"acme": {Store: storeWith(t, "home/own"), Shard: &targetShard{}, Catalog: catalog},
+	}}
+	if err := n.provider(t).RestoreUnit(context.Background(), acmeUnit, acmeData); !hasError[*RestoreTargetNotEmptyError](err) {
+		t.Fatalf("RestoreUnit = %v, want the tenant not empty", err)
+	}
+	if n.tenants["acme"] == nil || n.discards != 0 || catalog.held() != "own-record" {
+		t.Fatalf("the tenant was removed %d times and has record %q", n.discards, catalog.held())
+	}
+	if got := dumpStore(t, n.tenants["acme"].Store); !maps.Equal(got, map[string]string{"home/own": "v"}) {
+		t.Errorf("the tenant holds %v, want its own record alone", got)
+	}
+}
+
+// TestStandaloneBackup_FailedRestoreLeavesNothing: a restore that fails at its
+// import or at the catalog record takes back what it wrote, and the tenant
+// with it when it created it. What cannot be taken back is reported.
+func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
+	refused := errors.New("refused to undo")
+	type faults struct {
+		n       *creatingNode
+		src     *StandaloneUnitSource
+		shard   *targetShard
+		catalog *recordCatalog
+		cancel  func()
+	}
+	for name, tc := range map[string]struct {
+		before bool
+		set    func(f faults)
+		want   error
+		text   string
+		// notEmpty is a refusal of the target, not a fault.
+		notEmpty bool
+		// tenant is a tenant that stays, record its record and data what it
+		// is left with.
+		tenant bool
+		record string
+		data   bool
+	}{
+		"import": {set: func(f faults) { f.shard.importErr = errCaptureFault }, want: errCaptureFault, text: "import its shard"},
+		"import, there before": {
+			before: true, set: func(f faults) { f.shard.importErr = errCaptureFault }, want: errCaptureFault, text: "import its shard", tenant: true,
+		},
+		"cancelled in the import": {set: func(f faults) { f.shard.onImport = f.cancel }, want: context.Canceled, text: "import its shard"},
+		"record":                  {set: func(f faults) { f.catalog.writeErr = errCaptureFault }, want: errCaptureFault, text: "create its catalog record"},
+		"record, there before": {
+			before: true, set: func(f faults) { f.catalog.writeErr = errCaptureFault }, want: errCaptureFault, text: "restore its catalog record", tenant: true,
+		},
+		"cancelled at the record": {set: func(f faults) { f.catalog.onWrite = f.cancel }, want: context.Canceled, text: "create its catalog record"},
+		"record in all the same": {
+			set: func(f faults) { f.catalog.writeErr, f.catalog.late = errCaptureFault, true }, want: errCaptureFault, text: "create its catalog record",
+		},
+		"another create wins the ID": {
+			set: func(f faults) { f.catalog.rival = "rival-record" }, want: ErrUnitRecordHeld, text: "is not empty", notEmpty: true, record: "rival-record",
+		},
+		"record that cannot be read back": {
+			set:  func(f faults) { f.catalog.writeErr, f.catalog.late, f.catalog.readErr = errCaptureFault, true, refused },
+			want: refused, text: "take its catalog record back", record: "acme-record",
+		},
+		"record that is not removed": {
+			set: func(f faults) {
+				f.catalog.writeErr, f.catalog.late, f.catalog.removeErr = errCaptureFault, true, refused
+			},
+			want: refused, text: "take its catalog record back", record: "acme-record",
+		},
+		"catalog that cannot remove": {
+			set: func(f faults) {
+				f.catalog.writeErr, f.catalog.late = errCaptureFault, true
+				f.src.Catalog = struct {
+					StandaloneUnitCatalog
+					StandaloneUnitCatalogCreator
+				}{f.catalog, f.catalog}
+			},
+			want: errCaptureFault, text: "the catalog cannot remove a record", record: "acme-record",
+		},
+		"catalog that cannot create": {
+			set: func(f faults) {
+				f.src.Catalog = struct{ StandaloneUnitCatalog }{f.catalog}
+				f.n.onAcquire = func(context.Context) error { t.Error("a refused catalog reached the fence"); return nil }
+			},
+			want: errNoRecordCreator, text: "unit tenant/acme",
+		},
+		"no catalog": {set: func(f faults) { f.src.Catalog = nil }, text: "part the target unit does not have"},
+		"tenant that is not removed": {
+			set: func(f faults) {
+				f.catalog.writeErr, f.n.discard = errCaptureFault, func(context.Context) error { return refused }
+			},
+			want: refused, text: "remove the created tenant", tenant: true,
+		},
+		"shard not taken back": {
+			before: true, set: func(f faults) { f.catalog.writeErr, f.shard.revertErr = errCaptureFault, refused },
+			want: refused, text: "take its restored data back: its shard's import", tenant: true, data: true,
+		},
+		"shard that cannot take back": {
+			before: true,
+			set: func(f faults) {
+				f.catalog.writeErr = errCaptureFault
+				f.src.Shard = struct {
+					StandaloneShardUnit
+					StandaloneShardEmpty
+				}{f.shard, f.shard}
+			},
+			want: errCaptureFault, text: "its shard cannot take an import back", tenant: true, data: true,
+		},
+		"fence not held again": {
+			before: true,
+			set: func(f faults) {
+				f.catalog.writeErr = errCaptureFault
+				f.catalog.onWrite = func() { f.n.onAcquire = func(context.Context) error { return refused } }
+			},
+			want: refused, text: "acquire the write fence", tenant: true, data: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := faults{n: &creatingNode{tenants: map[string]*StandaloneUnitSource{}}, shard: &targetShard{}, catalog: &recordCatalog{}, cancel: cancel}
+			f.src = &StandaloneUnitSource{Store: memory.NewStorage(), Shard: f.shard, Catalog: f.catalog}
+			tc.set(f)
+			f.n.make = func() StandaloneUnitSource { return *f.src }
+			if tc.before {
+				f.n.tenants["acme"] = f.src
+			}
+			err := f.n.provider(t).RestoreUnit(ctx, acmeUnit, acmeData)
+			if err == nil || !strings.Contains(err.Error(), tc.text) || tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("RestoreUnit = %v, want %v with %q", err, tc.want, tc.text)
+			}
+			if hasError[*RestoreTargetNotEmptyError](err) != tc.notEmpty || hasError[*BackupRestoreError](err) == tc.notEmpty {
+				t.Errorf("RestoreUnit error %v is a refusal of the target: want %t", err, tc.notEmpty)
+			}
+			if left := f.n.tenants["acme"] != nil; left != tc.tenant || (f.n.discards == 0) != tc.before {
+				t.Errorf("the tenant is there: %t, after %d removals", left, f.n.discards)
+			}
+			if got := f.catalog.held(); got != tc.record {
+				t.Errorf("the catalog holds %q, want %q", got, tc.record)
+			}
+			if data := f.shard.snapshot != ""; data != tc.data {
+				t.Errorf("the shard is left with %q", f.shard.snapshot)
+			}
+			// The store is taken back beside a shard that is not.
+			if got := dumpStore(t, f.src.Store); len(got) != 0 && name != "fence not held again" {
+				t.Errorf("the store is left with %v", got)
+			}
+			if f.n.fenced.Load() {
+				t.Error("the failed restore left the fence held")
+			}
+		})
+	}
+}
+
+// TestStandaloneBackup_CreatedTenantTheNodeCannotRemove: a created tenant
+// without a Discard stays behind, and the restore says so.
+func TestStandaloneBackup_CreatedTenantTheNodeCannotRemove(t *testing.T) {
+	src := tenantSource("acme", memory.NewStorage())
+	src.Created = true
+	p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) { return nil, errCaptureFault }), fixedSources(src), "")
+	err := p.RestoreUnit(context.Background(), acmeUnit, encodeUnitParts(nil, nil, nil, nil))
+	if !errors.Is(err, errCaptureFault) || !strings.Contains(err.Error(), "the created tenant stays behind") {
+		t.Fatalf("RestoreUnit = %v, want the fence's error and the tenant left behind", err)
+	}
+}
+
+// TestStandaloneBackup_FailedRecordKeepsALaterWrite: a write that lands
+// between the import and a catalog record that fails is not taken back.
+func TestStandaloneBackup_FailedRecordKeepsALaterWrite(t *testing.T) {
+	store := memory.NewStorage()
+	catalog := &recordCatalog{writeErr: errCaptureFault, onWrite: func() {
+		if err := store.Set([]byte("home/a"), []byte("acknowledged")); err != nil {
+			t.Error(err)
+		}
+	}}
+	n := &creatingNode{tenants: map[string]*StandaloneUnitSource{"acme": {Store: store, Shard: &targetShard{}, Catalog: catalog}}}
+	if err := n.provider(t).RestoreUnit(context.Background(), acmeUnit, acmeData); !errors.Is(err, errCaptureFault) {
+		t.Fatalf("RestoreUnit = %v, want the catalog's error", err)
+	}
+	if got := dumpStore(t, store)["home/a"]; got != "acknowledged" {
+		t.Errorf("home/a = %q after the failed restore, want the later write", got)
+	}
+}
+
+// TestStandaloneBackup_CreatedTenantOnABlindShard: the shard of a tenant the
+// restore created takes the import when it cannot tell whether it is empty,
+// and is refused when it can tell and is not.
+func TestStandaloneBackup_CreatedTenantOnABlindShard(t *testing.T) {
+	shard, catalog := &targetShard{snapshot: "bootstrap"}, &recordCatalog{}
+	n := &creatingNode{tenants: map[string]*StandaloneUnitSource{}, make: func() StandaloneUnitSource {
+		return StandaloneUnitSource{Store: memory.NewStorage(), Shard: shard, Catalog: catalog}
+	}}
+	p := n.provider(t)
+	if err := p.RestoreUnit(context.Background(), acmeUnit, acmeData); !hasError[*RestoreTargetNotEmptyError](err) || shard.imports != 0 {
+		t.Fatalf("RestoreUnit onto a shard with records = %v after %d imports, want the tenant not empty", err, shard.imports)
+	}
+	n.make = func() StandaloneUnitSource {
+		return StandaloneUnitSource{Store: memory.NewStorage(), Shard: struct{ StandaloneShardUnit }{shard}, Catalog: catalog}
+	}
+	if err := p.RestoreUnit(context.Background(), acmeUnit, acmeData); err != nil {
+		t.Fatalf("RestoreUnit onto a new shard that cannot tell: %v", err)
+	}
+	if shard.snapshot != "snap" || catalog.held() != "acme-record" {
+		t.Errorf("the shard holds %q and the catalog %q, want the restored ones", shard.snapshot, catalog.held())
+	}
+}
+
+// TestStandaloneBackup_SnapshotThatStartsAsTheFrame: a shard's snapshot is
+// restored as it was whatever its bytes are.
+func TestStandaloneBackup_SnapshotThatStartsAsTheFrame(t *testing.T) {
+	ctx := context.Background()
+	snapshot := shardWholeMarker + "\x05ab"
+	sink := newMapSink()
+	src := newStandaloneNode(t, "acme")
+	info, err := newStandaloneService(t, onShards(src, map[string]*targetShard{"acme": {snapshot: snapshot}}), WithBackupSink(sink)).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	restored := map[string]*targetShard{}
+	if _, err := newStandaloneService(t, onShards(newStandaloneNode(t), restored), WithBackupSink(sink)).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	if got := restored["acme"].snapshot; got != snapshot {
+		t.Errorf("the restored shard holds %q, want %q", got, snapshot)
+	}
+}
+
+// TestStandaloneBackup_TenantUnitKeepsItsStoreAndRecord: the sources are asked
+// to create a tenant with the place of its databases and the record its backup
+// names, and a manifest that gives another unit such a place is refused.
+func TestStandaloneBackup_TenantUnitKeepsItsStoreAndRecord(t *testing.T) {
+	ctx := context.Background()
+	system := StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitSystem}, Store: memory.NewStorage()}
+	acme := tenantSource("acme", storeWith(t, "home/a"))
+	acme.Unit.SharedStore, acme.Catalog = true, &recordCatalog{record: "acme-record"}
+	sink := newMapSink()
+	info, err := newStandaloneService(t, NewLocalUnitProvider(openFence(), fixedSources(acme, system), ""), WithBackupSink(sink)).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	catalog := &recordCatalog{}
+	acme.Store, acme.Catalog = memory.NewStorage(), catalog
+	var asked []BackupUnit
+	p := NewLocalUnitProvider(openFence(), func(_ context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+		asked = append(asked, create...)
+		return []StandaloneUnitSource{system, acme}, nil
+	}, "")
+	svc := newStandaloneService(t, p, WithBackupSink(sink))
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Part: RestorePartTenants}); err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	if len(asked) != 1 || !asked[0].SharedStore || string(asked[0].Record) != "acme-record" {
+		t.Errorf("the sources were asked for %+v, want acme on the shared store with its record", asked)
+	}
+	if catalog.held() != "acme-record" || len(dumpStore(t, acme.Store)) != 1 {
+		t.Errorf("the restored tenant has record %q", catalog.held())
+	}
+
+	sink.editManifest(t, info.ID, func(m *backupManifest) {
+		for i := range m.Units {
+			m.Units[i].SharedStore = m.Units[i].Kind == BackupUnitSystem
+		}
+	})
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); !hasError[*BackupManifestInvalidError](err) {
+		t.Errorf("RestoreBackup of a system unit on the shared store = %v, want the manifest invalid", err)
+	}
+}
+
+// TestStandaloneBackup_CaptureWaitsForRestore: a capture that starts while a
+// restore is between the store's records and the shard's import lists nothing
+// before the restore is done, and then captures both parts.
+func TestStandaloneBackup_CaptureWaitsForRestore(t *testing.T) {
+	captured := captureDuringRestore(t, func(src StandaloneUnitSource, during func()) {
+		src.Shard.(*targetShard).onImport = during
+	})
+	if records, part := unitRecords(t, captured), string(captured); records["home/a"] != "v" || !strings.Contains(part, wholeShardPart("snap")) {
+		t.Errorf("the capture holds %v and %q, want both restored parts", records, part)
+	}
+}
+
+// TestStandaloneBackup_CaptureListsNoTenantBeforeItsRecord: a capture that
+// starts when the created tenant has its data and not yet its catalog record
+// waits for the record.
+func TestStandaloneBackup_CaptureListsNoTenantBeforeItsRecord(t *testing.T) {
+	captured := captureDuringRestore(t, func(src StandaloneUnitSource, during func()) {
+		src.Catalog.(*recordCatalog).onWrite = during
+	})
+	if _, _, record, _, err := decodeUnitParts(captured); err != nil || string(record) != "acme-record" {
+		t.Errorf("the captured record = %q, %v; want acme-record", record, err)
+	}
+}
+
+// captureDuringRestore restores tenant acme onto a node that lacks it, starts
+// a capture of it in the restore's step that hook sets, and returns what the
+// capture took. The capture must not list the node's units in that step.
+func captureDuringRestore(t *testing.T, hook func(src StandaloneUnitSource, during func())) []byte {
+	t.Helper()
+	ctx := context.Background()
+	type result struct {
+		out *StandaloneCapture
+		err error
+	}
+	done, listed := make(chan result, 1), make(chan struct{}, 8)
+	n := &creatingNode{tenants: map[string]*StandaloneUnitSource{}}
+	p := n.provider(t)
+	var capturing atomic.Bool
+	sources := p.sources
+	p.sources = func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+		if capturing.Load() {
+			listed <- struct{}{}
+		}
+		return sources(ctx, create)
+	}
+	n.make = func() StandaloneUnitSource {
+		src := StandaloneUnitSource{Store: memory.NewStorage(), Shard: &targetShard{}, Catalog: &recordCatalog{}}
+		hook(src, func() {
+			capturing.Store(true)
+			go func() {
+				out, err := p.Capture(ctx, []BackupUnit{acmeUnit})
+				done <- result{out, err}
+			}()
+			select {
+			case <-listed:
+				t.Error("the capture listed the node's units while the restore wrote one")
+			case <-time.After(100 * time.Millisecond):
+			}
+		})
+		return src
+	}
+	if err := p.RestoreUnit(ctx, acmeUnit, acmeData); err != nil {
+		t.Fatalf("RestoreUnit: %v", err)
+	}
+	res := <-done
+	if res.err != nil || len(res.out.Units) != 1 {
+		t.Fatalf("Capture = %+v, %v; want acme's unit", res.out, res.err)
+	}
+	return res.out.Units[0].Data
+}
+
+// TestStandaloneBackup_TenantCatalogRecordReadUnderTheFence: a change of the
+// record that lands before the fence holds writes is in the capture.
+func TestStandaloneBackup_TenantCatalogRecordReadUnderTheFence(t *testing.T) {
+	catalog := &recordCatalog{record: "settings-before"}
+	n := &creatingNode{tenants: map[string]*StandaloneUnitSource{"acme": {Store: storeWith(t, "k"), Catalog: catalog}}}
+	n.onAcquire = func(context.Context) error {
+		catalog.mu.Lock()
+		defer catalog.mu.Unlock()
+		catalog.record = "settings-at-cut"
+		return nil
+	}
+	reads := 0
+	catalog.onRead = func() {
+		if reads++; !n.fenced.Load() {
+			t.Error("the record was read outside the write fence")
+		}
+	}
+	out, err := n.provider(t).Capture(context.Background(), []BackupUnit{acmeUnit})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if _, _, record, _, err := decodeUnitParts(out.Units[0].Data); err != nil || string(record) != "settings-at-cut" || reads != 1 {
+		t.Errorf("the captured record = %q, %v after %d reads; want the one at the cut, read once", record, err, reads)
+	}
+
+	catalog.readErr = errCaptureFault
+	if _, err := n.provider(t).Capture(context.Background(), nil); !errors.Is(err, errCaptureFault) || !strings.Contains(err.Error(), "unit tenant/acme: read its catalog record") || n.fenced.Load() {
+		t.Errorf("Capture with a catalog that fails = %v, want its error and the fence released", err)
+	}
+	system := StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitSystem}, Store: memory.NewStorage(), Catalog: catalog}
+	if _, err := NewLocalUnitProvider(openFence(), fixedSources(system), "").Capture(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "only a tenant has a catalog record") {
+		t.Errorf("Capture of a system unit with a catalog = %v, want it refused", err)
 	}
 }
