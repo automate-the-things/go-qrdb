@@ -147,9 +147,9 @@ The storage flags of `qrdb database create`:
 |---|---|---|
 | `--backend` | `pebble`, `memory`, `file`, `raft`, `objstore` | the node's `database_defaults.backend`; else `raft` in raft mode and `pebble` standalone |
 | `--data-dir` | a path on the node | chosen by the node |
-| `--replicas` | a count; `raft` only | `1` |
-| `--cluster-mode` | `local`, `distributed`; `raft` only | `local` |
-| `--state-storage` | `pebble`, `file`, `memory`: the raft group's state storage | the node's `database_defaults.raft.state_storage`; else `pebble` |
+| `--replicas` | a count; `raft` only | the node's `database_defaults.replicas`; else `1` |
+| `--cluster-mode` | `local`, `distributed`; `raft` only | the node's `database_defaults.raft.clusterMode`; else `none`, or `local` for a tenant with `raft` isolation |
+| `--state-storage` | `pebble`, `file`, `memory`: the raft group's state storage; `raft` only | the node's `database_defaults.raft.state_storage`; else `pebble` |
 
 `--backend objstore` stores the database in the node's own provider, the one
 `storage.objstore` names; no flag names another provider.
