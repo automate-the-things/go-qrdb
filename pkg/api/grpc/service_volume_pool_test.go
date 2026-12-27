@@ -247,7 +247,8 @@ func TestVolumePoolListTenants_Paginates(t *testing.T) {
 
 // TestVolumePoolMoves_WireShapeAndRefusals drives the three move RPCs:
 // the move journal reaches the wire field for field, an encrypted-to-
-// unencrypted move is refused FailedPrecondition (owner Q9), and a
+// unencrypted move is refused FailedPrecondition because the
+// data would lose its encryption without the operator's consent, and a
 // tenant with no move answers NotFound.
 func TestVolumePoolMoves_WireShapeAndRefusals(t *testing.T) {
 	move := &volume.Move{
@@ -300,8 +301,8 @@ func TestVolumePoolMoves_WireShapeAndRefusals(t *testing.T) {
 	}
 	_, err = s.VolumePoolMoveTenant(ctx, &pb.VolumePoolMoveTenantRequest{Tenant: "t1", ToPool: "plain"})
 	requireCode(t, err, codes.FailedPrecondition)
-	// Ruling 1234: the operator's flag reaches the service and the drop is
-	// answered.
+	// The operator's flag is the consent to drop encryption: it reaches the
+	// service, and the answer says that encryption was dropped.
 	got, err = s.VolumePoolMoveTenant(ctx, &pb.VolumePoolMoveTenantRequest{Tenant: "t1", ToPool: "plain", AllowUnencryptedDestination: true})
 	if err != nil || !got.GetEncryptionDropped() {
 		t.Fatalf("flagged VolumePoolMoveTenant = %+v, %v, want EncryptionDropped", got, err)
