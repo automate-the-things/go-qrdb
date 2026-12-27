@@ -30,8 +30,9 @@ import (
 // ---------------------------------------------------------------------------
 
 // TestConnectionManager_Connect_Embedded_FeatureDisabled verifies that
-// connecting with an embedded profile (when qrdb_embedded is not built)
-// stores an error-status ConnectionState and returns it (not a Go error).
+// connecting an embedded profile without embedded support returns an error
+// state naming the disabled feature, not a Go error. A binary built with
+// embedded support connects the same profile.
 func TestConnectionManager_Connect_Embedded_FeatureDisabled(t *testing.T) {
 	m := newTestConnectionManager(t)
 	m.ctx = context.Background()
@@ -48,22 +49,19 @@ func TestConnectionManager_Connect_Embedded_FeatureDisabled(t *testing.T) {
 		t.Fatalf("SaveProfile: %v", err)
 	}
 
-	// Connect: embedded is unavailable without qrdb_embedded build tag.
+	t.Cleanup(func() { m.shutdown(context.Background()) })
+	want := ConnectionState{ProfileID: "emb-test", Status: connectionStatusConnected, IsEmbedded: true}
+	if !IsEmbeddedAvailable() {
+		want.Status, want.Error = connectionStatusError, "qrdb: feature disabled: embedded"
+	}
+
 	state, err := m.Connect("emb-test")
-	// Connect returns (state, nil) even on error — the error is embedded in state.Status.
 	if err != nil {
-		// Some implementations return Go error directly.
-		var fde *FeatureDisabledError
-		if !errors.As(err, &fde) {
-			t.Logf("Connect returned non-FeatureDisabledError: %T: %v", err, err)
-		}
-		return
+		t.Fatalf("Connect: %v", err)
 	}
-	if state == nil {
-		t.Fatal("expected non-nil state")
+	if state == nil || *state != want {
+		t.Fatalf("Connect state = %+v, want %+v", state, want)
 	}
-	// Status should be "error" because the embedded server is unavailable.
-	t.Logf("Connect state status: %s", state.Status)
 }
 
 // ---------------------------------------------------------------------------
@@ -71,7 +69,7 @@ func TestConnectionManager_Connect_Embedded_FeatureDisabled(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestConnectionManager_GetState_AfterConnect verifies GetState returns the
-// stored state for a known connection (conn != nil path).
+// stored state for a known connection.
 func TestConnectionManager_GetState_AfterConnect(t *testing.T) {
 	m := newTestConnectionManager(t)
 	m.ctx = context.Background()
@@ -93,17 +91,18 @@ func TestConnectionManager_GetState_AfterConnect(t *testing.T) {
 		t.Fatalf("GetState before Connect = %+v, want nil", s)
 	}
 
-	// Connect attempts to connect — even if it fails it stores the connection.
-	_, _ = m.Connect("ext-getstate")
-
-	// GetState should now return the stored state (conn != nil branch).
-	s := m.GetState("ext-getstate")
-	if s == nil {
-		// Some implementations clean up on error — acceptable.
-		t.Logf("GetState returned nil after failed connect (acceptable)")
-		return
+	// A failed connect is reported in the state, which GetState then returns.
+	state, err := m.Connect("ext-getstate")
+	if err != nil || state == nil {
+		t.Fatalf("Connect = %+v, %v, want an error state", state, err)
 	}
-	t.Logf("GetState status: %s", s.Status)
+	s := m.GetState("ext-getstate")
+	if s == nil || *s != *state {
+		t.Fatalf("GetState = %+v, want the state Connect returned: %+v", s, state)
+	}
+	if s.Status != connectionStatusError || s.Error == "" {
+		t.Fatalf("GetState = %+v, want status %q with its cause", s, connectionStatusError)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -111,7 +110,7 @@ func TestConnectionManager_GetState_AfterConnect(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestConnectionManager_Disconnect_WithClient verifies Disconnect closes a
-// non-nil SDK client (covers the conn.client != nil branch).
+// non-nil SDK client.
 func TestConnectionManager_Disconnect_WithClient(t *testing.T) {
 	m := newTestConnectionManager(t)
 
@@ -140,7 +139,7 @@ func TestConnectionManager_Disconnect_WithClient(t *testing.T) {
 }
 
 // TestConnectionManager_Disconnect_WithNilClient verifies Disconnect works
-// when the managed connection exists but has a nil client (covers nil-client branch).
+// when the managed connection exists but has a nil client.
 func TestConnectionManager_Disconnect_WithNilClient(t *testing.T) {
 	m := newTestConnectionManager(t)
 
@@ -161,7 +160,7 @@ func TestConnectionManager_Disconnect_WithNilClient(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// startup — exercises the startup function body
+// startup — loads the profiles and connects those marked auto-connect
 // ---------------------------------------------------------------------------
 
 // TestConnectionManager_Startup_EmptyProfiles verifies startup runs without
@@ -169,7 +168,14 @@ func TestConnectionManager_Disconnect_WithNilClient(t *testing.T) {
 func TestConnectionManager_Startup_EmptyProfiles(t *testing.T) {
 	m := newTestConnectionManager(t)
 	// startup tries to load profiles and auto-connect — empty dir is fine.
-	m.startup(context.Background())
+	ctx := context.Background()
+	m.startup(ctx)
+	if m.ctx != ctx {
+		t.Error("expected startup to keep the application context")
+	}
+	if got := m.ListProfiles(); len(got) != 0 {
+		t.Errorf("ListProfiles after startup = %+v, want none", got)
+	}
 }
 
 // TestConnectionManager_Startup_WithProfile verifies startup auto-connects
@@ -198,17 +204,35 @@ func TestConnectionManager_Startup_WithProfile(t *testing.T) {
 	if len(profiles) != 1 || profiles[0].ID != p.ID {
 		t.Fatalf("expected startup to load profile %q, got %+v", p.ID, profiles)
 	}
+	if s := m2.GetState(p.ID); s == nil || s.Status != connectionStatusError {
+		t.Fatalf("state after a failed auto-connect = %+v, want status %q", s, connectionStatusError)
+	}
 }
 
 // ---------------------------------------------------------------------------
-// shutdown — exercises the shutdown function body
+// shutdown — disconnects every connection
 // ---------------------------------------------------------------------------
 
 // TestConnectionManager_Shutdown_NoConnections verifies shutdown completes
-// without error when no connections are active.
+// when no connections are active, and keeps the saved profiles.
 func TestConnectionManager_Shutdown_NoConnections(t *testing.T) {
 	m := newTestConnectionManager(t)
+	p := ConnectionProfile{
+		ID:       "never-connected",
+		Name:     "Never Connected",
+		Type:     connectionTypeExternal,
+		External: &ConnectionConfig{Transport: "grpc", Address: "localhost:1"},
+	}
+	if err := m.SaveProfile(p); err != nil {
+		t.Fatalf("SaveProfile: %v", err)
+	}
 	m.shutdown(context.Background())
+	if got := m.ListProfiles(); len(got) != 1 || got[0].ID != p.ID {
+		t.Errorf("ListProfiles after shutdown = %+v, want the saved profile", got)
+	}
+	if s := m.GetState(p.ID); s != nil {
+		t.Errorf("GetState after shutdown = %+v, want nil", s)
+	}
 }
 
 // TestConnectionManager_Shutdown_WithConnection verifies shutdown disconnects
@@ -222,8 +246,10 @@ func TestConnectionManager_Shutdown_WithConnection(t *testing.T) {
 	conn.storeState(ConnectionState{ProfileID: "shutdown-conn", Status: connectionStatusConnected})
 	m.connections.Store("shutdown-conn", conn)
 
-	// shutdown should call Disconnect on each stored connection.
 	m.shutdown(context.Background())
+	if _, ok := m.connections.Load("shutdown-conn"); ok {
+		t.Fatal("expected shutdown to disconnect and remove the connection")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +257,7 @@ func TestConnectionManager_Shutdown_WithConnection(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// probeBarrierStatus — exercises barrier probe paths
+// probeBarrierStatus — maps the barrier state to a connection status
 // ---------------------------------------------------------------------------
 
 // TestConnectionManager_ProbeBarrierStatus_Error verifies that a failed
@@ -251,9 +277,9 @@ func TestConnectionManager_ProbeBarrierStatus_Error(t *testing.T) {
 
 	p := ConnectionProfile{ID: "probe-test", Name: "Probe Test", Type: connectionTypeExternal}
 	status := m.probeBarrierStatus(cl, p)
-	// The embedded mock barrier returns an error → should fall back to connected.
-	if status != connectionStatusConnected && status != connectionStatusNeedsInit && status != connectionStatusSealed {
-		t.Errorf("unexpected status: %q", status)
+	// The transport has no barrier service, so the probe itself fails.
+	if status != connectionStatusConnected {
+		t.Errorf("status = %q, want %q", status, connectionStatusConnected)
 	}
 }
 

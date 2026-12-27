@@ -42,8 +42,8 @@ func TestCollectionBinding_Constructor(t *testing.T) {
 	log := testLogger(t)
 	conn := NewConnectionBinding(log)
 	b := NewCollectionBinding(log, conn)
-	if b == nil {
-		t.Fatal("expected non-nil CollectionBinding")
+	if b.conn != conn || b.logger != log {
+		t.Fatal("expected the binding to hold the given connection and logger")
 	}
 }
 
@@ -71,10 +71,12 @@ func TestEmbeddedServerBinding_Startup_Noop(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSealBinding_SetConfigBinding_Noop(t *testing.T) {
-	log := testLogger(t)
-	b := NewSealBinding(log, nil, nil)
-	// SetConfigBinding is a no-op; must not panic.
+	b := NewSealBinding(testLogger(t), nil, nil)
+	before := *b
 	b.SetConfigBinding(nil)
+	if *b != before {
+		t.Fatal("expected SetConfigBinding(nil) to leave the binding unchanged")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +111,7 @@ func TestManagedConnection_LoadState_Stored(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Additional error type coverage (distinct from _Message tests in other files)
+// Messages of the connection profile errors
 // ---------------------------------------------------------------------------
 
 func TestProfileNotFoundError_Error(t *testing.T) {
@@ -122,7 +124,8 @@ func TestProfileNotFoundError_Error(t *testing.T) {
 
 func TestProfileValidationError_Error(t *testing.T) {
 	e := &ProfileValidationError{Field: "address", Reason: "must not be empty"}
-	if e.Error() == "" {
-		t.Error("expected non-empty error message")
+	want := "qrdb: invalid profile address: must not be empty"
+	if got := e.Error(); got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
