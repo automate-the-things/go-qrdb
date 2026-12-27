@@ -59,13 +59,19 @@ func (s *CredentialService) RewrapCredentialKey(ctx context.Context) error {
 		})
 }
 
-// CredentialKeyStatus implements CredentialKeyServicer.
+// CredentialKeyStatus implements CredentialKeyServicer. The wrappings of the
+// system store name no tenant.
 func (s *CredentialService) CredentialKeyStatus(ctx context.Context) ([]credentials.CredentialKeyWrapping, error) {
 	out := []credentials.CredentialKeyWrapping{}
 	err := s.eachKeyring(ctx, "read the credential key status",
 		func(ctx context.Context, c *credentials.CredentialService) error {
 			st, err := c.CredentialKeyStatus(ctx)
-			out = append(out, st...)
+			for _, w := range st {
+				if tenantid.IsSystem(w.TenantID) {
+					w.TenantID = ""
+				}
+				out = append(out, w)
+			}
 			return err
 		})
 	if err != nil {

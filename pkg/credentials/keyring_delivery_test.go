@@ -82,6 +82,25 @@ func TestKeyring_MemberWithNoWrappingAsksADeliverer(t *testing.T) {
 	require.True(t, ok)
 }
 
+// A member on the default strategy, in a store whose members so far have
+// wrappers of their own, keeps its wrapping from its first read on.
+func TestKeyring_DefaultWrapperKeepsADeliveredKey(t *testing.T) {
+	ctx := context.Background()
+	mem := seal.NewMemoryBackend()
+	one := keyringService(t, mem, 1, WithKeyWrapper(namedWrapper(t, "tpm-1", 1)))
+	require.NoError(t, one.StoreCredential(ctx, "db", []byte("v1")))
+
+	two := keyringService(t, mem, 2)
+	deliverFrom(two, one)
+	requireCredential(t, two, "db", "v1")
+	rec := readRecord(t, mem)
+	require.Len(t, rec.Wrappings, 2)
+	assert.Equal(t, strategyStoredKEK, rec.Wrappings[1].Wrapper)
+
+	// It opens with no other member to ask.
+	requireCredential(t, keyringService(t, mem, 2), "db", "v1")
+}
+
 // A member whose wrapper no longer opens its own wrapping asks as well, and
 // its wrapping is replaced.
 func TestKeyring_MemberWhoseWrappingDoesNotOpenAsksADeliverer(t *testing.T) {
