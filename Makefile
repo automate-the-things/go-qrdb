@@ -2485,8 +2485,8 @@ vet-tags:
 .PHONY: test-tags
 test-tags:
 	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
-	$(if $(TEST_TAGS_LEG_SETS),GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_LEG_SETS)" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS),@echo "test-tags: leg $(TEST_TAGS_LEG) runs no tag set: its sets are in the other legs")
-	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
+	$(if $(TEST_TAGS_LEG_SETS),GOTEST="$(GO) test -timeout=$(GOTEST_TIMEOUT)" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_LEG_SETS)" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS),@echo "test-tags: leg $(TEST_TAGS_LEG) runs no tag set: its sets are in the other legs")
+	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -timeout=$(GOTEST_TIMEOUT) -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
 	$(if $(filter-out $(TEST_TAGS_PROBE_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_PROBE_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
 
 # print-test-tags-legs prints the legs of test-tags, the names ci.yml's test-tags matrix runs.

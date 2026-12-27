@@ -289,6 +289,26 @@ func TestTestTagsFullRung(t *testing.T) {
 	}
 }
 
+// TestTestTags_UsesTheMakefileTimeout checks that every go test command of
+// test-tags names a -timeout: without one a slow runner fails at go's 10m default.
+func TestTestTags_UsesTheMakefileTimeout(t *testing.T) {
+	const timeout = "17m"
+	out := makeOutput(t, repoRoot(t), "-n", "test-tags", "GOTEST_TIMEOUT="+timeout)
+	commands := 0
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "GOTEST=") && !strings.HasPrefix(line, "go test ") {
+			continue
+		}
+		commands++
+		if !strings.Contains(line, " -timeout="+timeout) {
+			t.Errorf("a test-tags command does not use GOTEST_TIMEOUT: %s", line)
+		}
+	}
+	if commands != 3 {
+		t.Errorf("test-tags runs %d go test commands, want 3: the tag sets, codec_cbor and the upgrade probe\n%s", commands, out)
+	}
+}
+
 // TestTestTagsFullRungByPosition holds the position test-tags.sh narrows to the
 // full rung: the set at TEST_TAGS_FULL_AT, in every set and in leg
 // TEST_TAGS_FULL_LEG's sets, is the full rung (the coverage legs' tags), so the
