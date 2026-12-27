@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package replica
 
 import (
@@ -146,11 +159,6 @@ func (r *recordingSource) lastStart() int64 {
 
 const srcPrefix = "/db/t1/"
 
-// eventWait bounds each wait for an event that must happen. The wait ends as
-// soon as the event does, so the bound costs a passing run nothing; it is long
-// so that a loaded machine does not fail a correct run.
-const eventWait = 60 * time.Second
-
 func replicaSnapshot(t *testing.T, store kvstore.KVStore) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -192,12 +200,18 @@ func startShipper(t *testing.T, cfg Config) (*Shipper, func() error) {
 		select {
 		case err := <-done:
 			return err
-		case <-time.After(eventWait):
+		case <-time.After(progressWait):
 			t.Fatal("shipper did not stop")
 			return nil
 		}
 	}
 }
+
+// progressWait limits a wait for something that must happen. It is spent in
+// full only when the test fails, so it is long enough for a loaded machine. A
+// test that measures a bound passes the bound itself, and one that shows
+// something does not happen keeps a short limit of its own.
+const progressWait = 30 * time.Second
 
 func waitFor(t *testing.T, sh *Shipper, within time.Duration, what string, cond func() bool) {
 	t.Helper()
@@ -235,7 +249,7 @@ func TestWaitTimeoutReportsShipperStatus(t *testing.T) {
 	defer func() { _ = stop() }()
 	src.put(srcPrefix+"a", "1")
 	src.put(srcPrefix+"b", "2")
-	waitFor(t, sh, eventWait, "shipped", func() bool {
+	waitFor(t, sh, progressWait, "shipped", func() bool {
 		st := sh.Status()
 		return st.AppliedRevision == 2 && st.ResumeRevision >= 1 && st.Streaming
 	})
@@ -302,7 +316,7 @@ func TestShipperNeverShipsIntoStateKeys(t *testing.T) {
 			src.commit(op{epochKey, []byte("9")}, op{posKey, []byte("999")}, op{other, []byte("z")}, op{"/u/k", []byte("v")})
 			src.commit(op{posKey, nil}, op{"/u/k2", []byte("v")})
 			src.put("/u/k3", "v")
-			waitFor(t, sh, eventWait, "user keys applied", func() bool {
+			waitFor(t, sh, progressWait, "user keys applied", func() bool {
 				v, err := store.Get(ctx, tc.targetPrefix+"/u/k3")
 				return err == nil && string(v) == "v" && sh.Status().AppliedRevision == 3
 			})
@@ -392,7 +406,7 @@ func TestShipperRestartResumesWithoutLossOrDuplication(t *testing.T) {
 		src.put(fmt.Sprintf("%sa%d", srcPrefix, i), "1")
 	}
 	src.commit(op{srcPrefix + "t1", []byte("x")}, op{srcPrefix + "t2", []byte("y")})
-	waitFor(t, sh, eventWait, "first batch", func() bool {
+	waitFor(t, sh, progressWait, "first batch", func() bool {
 		return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store))
 	})
 	if err := stop(); !errors.Is(err, context.Canceled) {
@@ -418,7 +432,7 @@ func TestShipperRestartResumesWithoutLossOrDuplication(t *testing.T) {
 	}
 	sh2, stop2 := startShipper(t, cfg)
 	defer func() { _ = stop2() }()
-	waitFor(t, sh2, eventWait, "replica equals source after restart", func() bool {
+	waitFor(t, sh2, progressWait, "replica equals source after restart", func() bool {
 		return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store))
 	})
 	if got := rs.lastStart(); got != resume+1 {
@@ -469,7 +483,7 @@ func TestShipperReportsLagAndBound(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- sh.Run(ctx) }()
-	waitFor(t, sh, eventWait, "caught up", func() bool {
+	waitFor(t, sh, progressWait, "caught up", func() bool {
 		st := sh.Status()
 		return st.AppliedRevision == 3 && st.RevisionLag == 0 && st.OldestUnappliedAge == 0 && st.WithinBound
 	})
@@ -488,7 +502,7 @@ func TestReplicaRefusesClientWrites(t *testing.T) {
 	})
 	defer func() { _ = stop() }()
 	src.put(srcPrefix+"k", "v")
-	waitFor(t, sh, eventWait, "shipped", func() bool {
+	waitFor(t, sh, progressWait, "shipped", func() bool {
 		v, _ := store.Get(context.Background(), srcPrefix+"k")
 		return string(v) == "v"
 	})
@@ -520,7 +534,7 @@ func TestShipperCompactedPastPositionNeedsResync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), eventWait)
+	ctx, cancel := context.WithTimeout(context.Background(), progressWait)
 	defer cancel()
 	if err := sh.Run(ctx); !errors.Is(err, ErrResyncRequired) {
 		t.Fatalf("Run = %v, want ErrResyncRequired", err)
@@ -622,7 +636,7 @@ func TestShipperRetriesUnreachableSourceAndStopsOnCancel(t *testing.T) {
 	sh, stop := startShipper(t, Config{Source: fs, Store: store, SourcePrefix: srcPrefix, TargetPrefix: srcPrefix,
 		PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond})
 	src.put(srcPrefix+"k", "v")
-	waitFor(t, sh, eventWait, "retries and reported lag while the source is unreachable", func() bool {
+	waitFor(t, sh, progressWait, "retries and reported lag while the source is unreachable", func() bool {
 		n, _ := fs.state()
 		st := sh.Status()
 		return n >= 3 && st.LastError != "" && !st.Streaming && st.RevisionLag == 1
@@ -630,7 +644,7 @@ func TestShipperRetriesUnreachableSourceAndStopsOnCancel(t *testing.T) {
 	fs.mu.Lock()
 	fs.failing = false
 	fs.mu.Unlock()
-	waitFor(t, sh, eventWait, "shipped once the source is back", func() bool {
+	waitFor(t, sh, progressWait, "shipped once the source is back", func() bool {
 		v, _ := store.Get(context.Background(), srcPrefix+"k")
 		return string(v) == "v"
 	})
@@ -655,12 +669,12 @@ func TestShipperReplicaWriteFailureIsReportedAndRetried(t *testing.T) {
 			src.put(srcPrefix+"b", "2")
 			sh, stop := startShipper(t, Config{Source: HubSource{Hub: src.hub, History: src, Prefix: srcPrefix}, Store: store,
 				SourcePrefix: srcPrefix, TargetPrefix: srcPrefix, PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond})
-			waitFor(t, sh, eventWait, "write failure reported", func() bool {
+			waitFor(t, sh, progressWait, "write failure reported", func() bool {
 				st := sh.Status()
 				return len(st.LastError) > 0 && contains(st.LastError, tc.want) && st.ResumeRevision < 2
 			})
 			store.heal()
-			waitFor(t, sh, eventWait, "replica equals source after the store recovers", func() bool {
+			waitFor(t, sh, progressWait, "replica equals source after the store recovers", func() bool {
 				return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store)) && sh.Status().AppliedRevision == 2
 			})
 			if err := stop(); !errors.Is(err, context.Canceled) {
@@ -680,7 +694,7 @@ func TestShipperShipsOnlyTheSourcePrefixAndMapsKeys(t *testing.T) {
 	src.put("/db/t2/x", "other tenant")
 	src.commit(op{srcPrefix + "k", []byte("v")}, op{"/db/t2/y", []byte("other")})
 	src.commit(op{srcPrefix + "k", nil}, op{srcPrefix + "j", []byte("w")})
-	waitFor(t, sh, eventWait, "mapped key shipped", func() bool {
+	waitFor(t, sh, progressWait, "mapped key shipped", func() bool {
 		v, _ := store.Get(context.Background(), "/r/j")
 		return string(v) == "w"
 	})
