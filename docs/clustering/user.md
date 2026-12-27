@@ -215,7 +215,8 @@ Configuring only the first half (an anchor-fetch method with none of the
 join-transport flags) is refused at startup with `EnrollmentUnavailableError`,
 before any dial or write.
 
-**On the member doing the signing**, start it with `--cluster-join-enabled`.
+**On the member doing the signing**, start it with `--cluster-join-enabled`
+(refused at startup without a seal barrier, `--seal-enabled`).
 This runs the Noise_NK join listener (`--cluster-join-listen-host` /
 `--cluster-join-listen-port`, defaulting to `--host` and `63007`) and
 registers the SPKI/Direct route (`/v1/enroll/join`) on the member's existing
@@ -507,7 +508,9 @@ new one.
 **Automatically.** The membership manager reconciles the Raft group as nodes
 come and go, using leases and watches: each node holds a lease-backed member
 entry and refreshes it; when a node dies the lease expires, the entry
-disappears, and the leader reconfigures.
+disappears, and the leader reconfigures. A brand-new node still needs one
+`qrdb admin member add` with `--identity`: the manager supplies no identity, so
+it adds back only a node whose identity the cluster has committed.
 
 It is **off by default**:
 
@@ -515,8 +518,9 @@ It is **off by default**:
 qrdbd start --dynamic-membership --cluster-min-peers 3
 ```
 
-`--cluster-min-peers` is the quorum floor: the manager **refuses** to remove a
-replica if doing so would drop active membership below quorum. That guard is
+`--cluster-min-peers` sets the quorum floor, which is its majority (2 for the
+default 3): the manager **refuses** to remove a replica when fewer registered
+members than that remain. That guard is
 the reason automatic membership is usable at all — without it a transient
 network blip becomes a destroyed cluster.
 
@@ -526,7 +530,8 @@ network blip becomes a destroyed cluster.
 qrdb admin drain
 ```
 
-Then remove it from the shard if it is going away for good.
+A drained node refuses new reads and writes until it is restarted. If it is
+going away for good, remove it from the shard through another member.
 
 ## Rebalancing
 
