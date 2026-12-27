@@ -43,7 +43,7 @@ func (e *Endpoint) HandleDatagrams(h DatagramHandler) {
 func (e *Endpoint) receiveDatagrams(p *Peer) {
 	for {
 		data, err := p.conn.ReceiveDatagram(p.ctx)
-		// A datagram may still be queued when the peer was cut off.
+		// The peer may have been cut off as its datagram was taken.
 		if err != nil || p.ctx.Err() != nil {
 			return
 		}
