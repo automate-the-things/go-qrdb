@@ -59,3 +59,16 @@ const (
 	// credential's current version.
 	PermissionCredentialsRetrieve = permission.CredentialsRetrieve
 )
+
+// The credential data-key permissions are cross-scope: they act on the key of
+// every credential store of a node, so only an identity of the system tenant
+// may use them, whatever its role grants.
+const (
+	// PermissionCredentialsRewrapKey ("credentials:rewrap_key") wraps the
+	// credential data key again for the node that serves the call.
+	PermissionCredentialsRewrapKey = permission.CredentialsRewrapKey
+
+	// PermissionCredentialsKeyStatus ("credentials:key_status") reads the
+	// wrapper name and time of every wrapping of the credential data key.
+	PermissionCredentialsKeyStatus = permission.CredentialsKeyStatus
+)

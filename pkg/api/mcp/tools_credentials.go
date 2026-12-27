@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -33,7 +34,7 @@ import (
 // the versioned-rotation surface (list, rotate, retrieve-version,
 // list-versions, gc-expired).
 func credentialTools(svc service.CredentialServicer) []serverTool {
-	return append([]serverTool{
+	return slices.Concat([]serverTool{
 		{Tool: toolCredentialSubmit(), Perm: permission.CredentialsSubmit, Handler: handleCredentialSubmit(svc)},
 		{Tool: toolCredentialStrategy(), Perm: permission.CredentialsStrategy, Handler: handleCredentialStrategy(svc)},
 		{Tool: toolCredentialDelete(), Perm: permission.CredentialsDelete, Handler: handleCredentialDelete(svc)},
@@ -48,7 +49,7 @@ func credentialTools(svc service.CredentialServicer) []serverTool {
 		{Tool: toolCredentialGCExpired(), Perm: permission.CredentialsGCExpired, Handler: handleCredentialGCExpired(svc)},
 		{Tool: toolCredentialStore(), Perm: permission.CredentialsStore, Handler: handleCredentialStore(svc)},
 		{Tool: toolCredentialRetrieve(), Perm: permission.CredentialsRetrieve, Handler: handleCredentialRetrieve(svc)},
-	}, credentialLifecycleTools(svc)...)
+	}, credentialLifecycleTools(svc), credentialKeyTools(svc))
 }
 
 // toolCredentialStore defines the qrdb_credential_store tool schema.
