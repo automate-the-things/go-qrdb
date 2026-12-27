@@ -1,7 +1,10 @@
 # Plugin lock
 
-A distribution's in-process plugins are one lock file (SPEC row `plugin-lock`,
-#2780). It is named `plugins.lock` and sits beside the `go.mod` of the
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-24
+> Conflicts with this document are defects. Fix them here first.
+
+A distribution's in-process plugins are one lock file (SPEC row `plugin-lock`).
+It is named `plugins.lock` and sits beside the `go.mod` of the
 distribution's main module. Package `sdk/go/plugin/lock` reads it.
 
 ## The file
@@ -27,8 +30,8 @@ plugins:
 | `tag` | The build tag the plugin is compiled in under. |
 
 Every field is required. An unknown field, a second YAML document, and two
-entries with one `id` or one `repository` are refused; a refusal names the
-plugin.
+entries with one `id` or one `repository` are refused. The refusal of a
+duplicate or of an invalid value names the plugin.
 
 ## The build check
 
