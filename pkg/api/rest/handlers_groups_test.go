@@ -93,7 +93,7 @@ func TestGroupHandlers_LifecycleAndMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doGroupRequest(t, s.handleAddGroupMember, http.MethodPost, "/groups/members/add", groupMemberRequest{UserID: alice.ID, GroupID: g.ID}, http.StatusNoContent)
+	doGroupRequest(t, s.handleAddGroupMember, http.MethodPost, "/groups/members/add", groupMemberRequest{UserID: group.MemberID(alice.ID), GroupID: g.ID}, http.StatusNoContent)
 	var ms listGroupMembersResponse
 	rec = doGroupRequest(t, s.handleListGroupMembers, http.MethodGet, fmt.Sprintf("/groups/members?groupID=%s", g.ID), nil, http.StatusOK)
 	if err := json.Unmarshal(rec.Body.Bytes(), &ms); err != nil || len(ms.Members) != 1 || ms.Members[0].UserID != alice.ID {
@@ -107,6 +107,12 @@ func TestGroupHandlers_LifecycleAndMembership(t *testing.T) {
 	numeric := json.RawMessage(fmt.Sprintf(`{"userID":%d,"groupID":%q}`, alice.ID, g.ID))
 	doGroupRequest(t, s.handleAddGroupMember, http.MethodPost, "/groups/members/add", numeric, http.StatusBadRequest)
 	doGroupRequest(t, s.handleRemoveGroupMember, http.MethodPost, "/groups/members/remove", numeric, http.StatusBadRequest)
+	// A service principal's record id names no user: it joins no group.
+	principal := json.RawMessage(fmt.Sprintf(`{"userID":"7d9f2c5e-3a61-4b8e-9a51-0c6f2d1e8b47","groupID":%q}`, g.ID))
+	rec = doGroupRequest(t, s.handleAddGroupMember, http.MethodPost, "/groups/members/add", principal, http.StatusBadRequest)
+	if !bytes.Contains(rec.Body.Bytes(), []byte("only a user account joins a group")) {
+		t.Fatalf("a service principal as a member = %s, want the typed refusal", rec.Body.String())
+	}
 	bigReq := httptest.NewRequest(http.MethodPost, "/groups/members/add", bytes.NewBufferString(fmt.Sprintf(`{"userID":"18446744073709551557","groupID":%q}`, g.ID)))
 	bigReq.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
@@ -114,7 +120,7 @@ func TestGroupHandlers_LifecycleAndMembership(t *testing.T) {
 	if rec.Code == http.StatusBadRequest {
 		t.Fatalf("a decimal-string uint64 above 2^53-1 was refused as malformed: %s", rec.Body.String())
 	}
-	doGroupRequest(t, s.handleRemoveGroupMember, http.MethodPost, "/groups/members/remove", groupMemberRequest{UserID: alice.ID, GroupID: g.ID}, http.StatusNoContent)
+	doGroupRequest(t, s.handleRemoveGroupMember, http.MethodPost, "/groups/members/remove", groupMemberRequest{UserID: group.MemberID(alice.ID), GroupID: g.ID}, http.StatusNoContent)
 	doGroupRequest(t, s.handleGroup, http.MethodDelete, "/groups/"+g.ID, nil, http.StatusNoContent)
 	doGroupRequest(t, s.handleGroup, http.MethodGet, "/groups/"+g.ID, nil, http.StatusNotFound)
 }

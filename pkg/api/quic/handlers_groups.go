@@ -60,8 +60,8 @@ type listGroupsWireRequest struct {
 // groupMemberWireRequest is the payload for group.AddMember, group.RemoveMember
 // and (groupID only) group.ListMembers.
 type groupMemberWireRequest struct {
-	UserID  uint64 `json:"userID,omitempty,string"`
-	GroupID string `json:"groupID"`
+	UserID  group.MemberID `json:"userID,omitempty"`
+	GroupID string         `json:"groupID"`
 }
 
 type groupWireResponse struct {
@@ -234,7 +234,7 @@ func (s *Server) groupMember(ctx context.Context, payload []byte, op func(*group
 	if err != nil {
 		return nil, err
 	}
-	if err := op(svc, ctx, req.UserID, req.GroupID); err != nil {
+	if err := op(svc, ctx, uint64(req.UserID), req.GroupID); err != nil {
 		return nil, err
 	}
 	return marshalGroupWire(statusWireResponse{Status: "ok"})
