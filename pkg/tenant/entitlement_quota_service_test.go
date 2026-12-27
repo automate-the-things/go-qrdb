@@ -29,7 +29,7 @@ import (
 // ---------------------------------------------------------------------------
 
 // newKVChecker builds a kvTenantService and returns it as both a TenantServicer
-// and an EntitlementChecker so the entitlement methods can be exercised.
+// and an EntitlementChecker so a test can call the entitlement methods.
 func newKVChecker(t *testing.T) (TenantServicer, quota.EntitlementChecker) {
 	t.Helper()
 	svc, err := NewKVTenantService(newMemKVStore(), slog.Default())
@@ -43,8 +43,8 @@ func newKVChecker(t *testing.T) (TenantServicer, quota.EntitlementChecker) {
 	return svc, ec
 }
 
-// TestKVUpdateEntitlements covers validation, not-found, and the persisting
-// round-trip for the embedded KV service.
+// TestKVUpdateEntitlements checks validation, not-found, and that an update of
+// the embedded KV service is stored and read back.
 func TestKVUpdateEntitlements(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newKVChecker(t)
@@ -82,7 +82,7 @@ func TestKVUpdateEntitlements(t *testing.T) {
 	}
 }
 
-// TestKVCheckIsolation covers the system implicit grant, default-deny, explicit
+// TestKVCheckIsolation checks the system implicit grant, default-deny, explicit
 // grant, and the not-found error path.
 func TestKVCheckIsolation(t *testing.T) {
 	ctx := context.Background()
@@ -112,8 +112,8 @@ func TestKVCheckIsolation(t *testing.T) {
 		t.Errorf("EntitlementError.Mode = %q", entErr.Mode)
 	}
 
-	// After granting volume, it is allowed (exercises effectiveEntitlements
-	// returning the tenant's own entitlements).
+	// After granting volume, it is allowed (the tenant's own
+	// entitlements replace the defaults).
 	if _, err := svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{
 		AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
 	}); err != nil {
@@ -124,7 +124,7 @@ func TestKVCheckIsolation(t *testing.T) {
 	}
 }
 
-// TestKVCheckFeature covers the system implicit grant, explicit grant, denial,
+// TestKVCheckFeature checks the system implicit grant, explicit grant, denial,
 // and the not-found error path.
 func TestKVCheckFeature(t *testing.T) {
 	ctx := context.Background()
@@ -200,15 +200,15 @@ func TestWithDefaultQuotas(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Quota-usage invalid-resource and store-fault branches
+// Quota usage: unknown resources and store faults
 // ---------------------------------------------------------------------------
 
 // invalidResource is a Resource value that maps to no limit/usage accessor, so
 // every dispatch returns *quota.InvalidResourceError.
 const invalidResource = quota.Resource(999)
 
-// TestKVQuotaUsage_InvalidResource exercises the unknown-resource error branch
-// of each embedded KV quota-usage method.
+// TestKVQuotaUsage_InvalidResource: each embedded KV quota-usage method
+// refuses an unknown resource.
 func TestKVQuotaUsage_InvalidResource(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t).(*kvTenantService)
@@ -237,8 +237,8 @@ func TestKVQuotaUsage_InvalidResource(t *testing.T) {
 	assertInvalidResource("DecrementQuotaUsage", err)
 }
 
-// TestTenantServiceQuotaUsage_InvalidResource exercises the same unknown-resource
-// branch on the seal-backed TenantService.
+// TestTenantServiceQuotaUsage_InvalidResource: the seal-backed TenantService
+// refuses an unknown resource too.
 func TestTenantServiceQuotaUsage_InvalidResource(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
@@ -266,8 +266,8 @@ func TestTenantServiceQuotaUsage_InvalidResource(t *testing.T) {
 	assertInvalidResource("DecrementQuotaUsage", err)
 }
 
-// TestTenantServiceQuotaUsage_StorePutFaults covers the persistence-failure
-// branch of SetQuotaUsage and DecrementQuotaUsage.
+// TestTenantServiceQuotaUsage_StorePutFaults: SetQuotaUsage and
+// DecrementQuotaUsage report a write the store fails.
 func TestTenantServiceQuotaUsage_StorePutFaults(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -318,8 +318,8 @@ func TestCreateTenant_AutoUnsealFeatureDenied(t *testing.T) {
 	}
 }
 
-// TestCreateTenant_StorePutRollback covers the persistence-failure rollback path
-// of CreateTenant for a prefix tenant (no barrier registration to undo).
+// TestCreateTenant_StorePutRollback: CreateTenant of a prefix tenant (no
+// barrier registration to undo) reports a write the store fails.
 func TestCreateTenant_StorePutRollback(t *testing.T) {
 	store := seal.NewMemoryBackend()
 	reg := newTestBarrierRegistry(t)
@@ -361,9 +361,9 @@ func (p *putFaultKV) CompareAndSwap(ctx context.Context, key string, expected, n
 	return p.memKVStore.CompareAndSwap(ctx, key, expected, next)
 }
 
-// TestKVPutFaultBranches covers the persistence-failure branch of the embedded
-// KV service's mutating quota/entitlement methods.
-func TestKVPutFaultBranches(t *testing.T) {
+// TestKVQuotaAndEntitlements_StorePutFaults: the embedded KV service's mutating
+// quota and entitlement methods report a write the store fails.
+func TestKVQuotaAndEntitlements_StorePutFaults(t *testing.T) {
 	ctx := context.Background()
 	pf := &putFaultKV{memKVStore: newMemKVStore()}
 	base, err := NewKVTenantService(pf, slog.Default())
