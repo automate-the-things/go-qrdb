@@ -126,6 +126,19 @@ func (c *principalCell) authority(t *testing.T, tenantID string) (*qrdbdharness.
 // the certificate may come at connect or at the read.
 func (c *principalCell) readWithCertificate(t *testing.T, ca *qrdbdharness.CA, tenantID, name string) error {
 	t.Helper()
+	client, err := c.openWithCertificate(t, ca, tenantID, name)
+	if err != nil {
+		return err
+	}
+	_, err = client.KV().Get(boundedCtx(t), "k")
+	return err
+}
+
+// openWithCertificate connects a service with a certificate of ca for the
+// workload name of tenantID, and returns its client of principalVault's
+// database.
+func (c *principalCell) openWithCertificate(t *testing.T, ca *qrdbdharness.CA, tenantID, name string) (*sdk.Client, error) {
+	t.Helper()
 	kp, err := ca.Issue(t.TempDir(), qrdbdharness.WithSubject(name, tenantID), qrdbdharness.WithSPIFFEID(tenantID, "svc/"+name))
 	if err != nil {
 		t.Fatalf("issue a service certificate: %v", err)
@@ -144,16 +157,14 @@ func (c *principalCell) readWithCertificate(t *testing.T, ca *qrdbdharness.CA, t
 		t.Fatalf("new SDK client: %v", err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	ctx := boundedCtx(t)
-	if err := client.Connect(ctx); err != nil {
-		return err
+	if err := client.Connect(boundedCtx(t)); err != nil {
+		return nil, err
 	}
 	scoped, err := client.DatabaseScoped(compactionDatabase(principalVault))
 	if err != nil {
 		t.Fatalf("DatabaseScoped: %v", err)
 	}
-	_, err = scoped.KV().Get(ctx, "k")
-	return err
+	return scoped, nil
 }
 
 // readWithSecret reads the same key over REST with a client credential and no
