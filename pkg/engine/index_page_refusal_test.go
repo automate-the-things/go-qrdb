@@ -34,8 +34,7 @@ import (
 
 // TestIndexPage_RefusesUnboundedStorage: a backend whose iterators load their
 // range before the first step (the file backend) is refused with
-// *index.PageUnsupportedError before an iterator is opened, on both engines
-// (#2629).
+// *index.PageUnsupportedError before an iterator is opened, on both engines.
 func TestIndexPage_RefusesUnboundedStorage(t *testing.T) {
 	kvStg, err := file.New(t.TempDir())
 	if err != nil {
@@ -80,8 +79,7 @@ func TestIndexPage_RefusesUnboundedStorage(t *testing.T) {
 // TestIndexPage_LegacyTextRefusedFirst: a page of a text index whose
 // definition records the legacy encoding is refused naming the index and that
 // encoding, through Lookup on both engines, before the refusals of an
-// unbounded store (the file backend) or of an index sharing its key range
-// (#2625, Codex P1 kv_engine.go:2443).
+// unbounded store (the file backend) or of an index sharing its key range.
 func TestIndexPage_LegacyTextRefusedFirst(t *testing.T) {
 	engines := map[string]func(t *testing.T, stg storage.Storage) valueTypeEngineCase{
 		"KVEngine": func(_ *testing.T, stg storage.Storage) valueTypeEngineCase {
@@ -136,7 +134,7 @@ func TestIndexPage_LegacyTextRefusedFirst(t *testing.T) {
 
 // TestIteratesBounded_Backends: the lazy backends and their snapshots report
 // bounded iterators; a memory batch, which sorts its pending writes before
-// the first step, and a reader without the capability do not (#2629).
+// the first step, and a reader without the capability do not.
 func TestIteratesBounded_Backends(t *testing.T) {
 	mem := memory.NewStorage()
 	t.Cleanup(func() { _ = mem.Close() })
@@ -164,7 +162,7 @@ func TestIteratesBounded_Backends(t *testing.T) {
 // TestIndexPage_LegacyTextEncodingRefusedUntilRebuilt: a text index created
 // without the key-order flag stores the raw value, which does not sort by
 // value, so it is refused; re-created with the flag it is rebuilt and paged
-// in value order, "a" before "a0" (#2629).
+// in value order, "a" before "a0".
 func TestIndexPage_LegacyTextEncodingRefusedUntilRebuilt(t *testing.T) {
 	for name, c := range valueTypeEngines(t) {
 		t.Run(name, func(t *testing.T) {
@@ -196,7 +194,7 @@ func TestIndexPage_LegacyTextEncodingRefusedUntilRebuilt(t *testing.T) {
 
 // TestIndexPage_KVCompoundIndexUnsupported: a compound index registered by
 // RegisterEntityType is listed by IndexList, so a page of it is refused with
-// *index.PageUnsupportedError, not *index.NotFoundError (#2629).
+// *index.PageUnsupportedError, not *index.NotFoundError.
 func TestIndexPage_KVCompoundIndexUnsupported(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -289,9 +287,9 @@ func (r readerOnlyIndex) ScanFrom(rd storage.Reader, start, end []byte) (map[str
 }
 
 // TestIndexPage_MVCCIndexWithoutPage: paging is a capability apart from
-// reading through a snapshot (#2625 F4). An MVCC index that answers queries
-// and scans through a reader but cannot page still serves them, and a page of
-// it is refused with *index.PageUnsupportedError, not *InvalidQueryError.
+// reading through a snapshot. An MVCC index that answers queries and scans
+// through a reader but cannot page still serves them, and a page of it is
+// refused with *index.PageUnsupportedError, not *InvalidQueryError.
 func TestIndexPage_MVCCIndexWithoutPage(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -325,13 +323,12 @@ func TestIndexPage_MVCCIndexWithoutPage(t *testing.T) {
 	}
 }
 
-// TestIndexPage_KVDroppedIndexEntries: a KV drop left its entries in storage,
-// where a page of an index sharing their key range read them as its own
-// (#2625 F2). A drop now clears them with its catalog record, and rebuilds in
-// the same batch every live index whose entries lie in the range it clears,
-// so a page beside the drop returns the live index's entries, all of them,
-// and nothing else, also once the engine is opened again over the storage
-// (#2625, Codex P1 kv_engine.go:2172).
+// TestIndexPage_KVDroppedIndexEntries: a KV drop leaves the index's entries
+// in storage. Creating the same name again clears them first, so its page
+// holds each entry once. A page of another index whose key range holds them is
+// refused with *index.PageUnsupportedError rather than return them as its own,
+// also once the engine is opened again over the storage, until that index is
+// created again.
 func TestIndexPage_KVDroppedIndexEntries(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -381,8 +378,8 @@ func TestIndexPage_KVDroppedIndexEntries(t *testing.T) {
 	apply("put doc-3", kvPutEntry(0, "doc-3", `{"n":"b:z"}`).Cmd)
 
 	// A drop deletes no entry, since no entry can be told from a record at
-	// its key (#2625, Codex P0 kv_engine.go:2330): the next create of the
-	// name clears its range before it builds, so it holds each entry once.
+	// its key: the next create of the name clears its range before it builds,
+	// so it holds each entry once.
 	create("c:d", "m")
 	drop("c:d")
 	if n := stored("idx:c:d:"); n != 1 {
@@ -419,7 +416,7 @@ func TestIndexPage_KVDroppedIndexEntries(t *testing.T) {
 // TestIndexPage_KVSameNameAcrossKinds: a single-field and a compound index of
 // one name store their entries in one key range. A page of the single-field
 // one is refused while the compound one lives, and its drop leaves the
-// compound index every entry it holds (#2625, Codex P1 kv_engine.go:2163).
+// compound index every entry it holds.
 func TestIndexPage_KVSameNameAcrossKinds(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -468,7 +465,7 @@ func TestIndexPage_KVSameNameAcrossKinds(t *testing.T) {
 // TestIndexPage_KVPagesBesideCreateAndDrop: a page, an index list and a
 // query run beside the apply path, as LocalBackend.SyncRead runs them, while
 // indexes are created and dropped. Run under -race: every read of the index
-// maps is ordered with their changes (#2625, Codex P1 kv_engine.go:2203).
+// maps is ordered with their changes.
 func TestIndexPage_KVPagesBesideCreateAndDrop(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -530,8 +527,7 @@ func TestIndexPage_KVPagesBesideCreateAndDrop(t *testing.T) {
 // key range of its index, so a live index sharing it loses the entries it
 // holds there. A page of that index is refused with
 // *index.PageUnsupportedError naming the drop until the index is created
-// again, which rebuilds it from the records (#2625, Codex P1
-// mvcc_engine.go:1049).
+// again, which rebuilds it from the records.
 func TestIndexPage_MVCCSurvivorOfOverlappingDrop(t *testing.T) {
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -618,7 +614,7 @@ func (s boundedCommitFailingStorage) IteratesBounded() bool {
 // A catalog drop writes exactly what the release before writes: the clear of
 // the dropped index's key range takes the survivor's entries there with it
 // and nothing is restaged, so members of a mixed-version group keep the same
-// keys (#2625). The survivor's pages are refused instead -- after the drop
+// keys. The survivor's pages are refused instead -- after the drop
 // and after a failed Update resyncs the indexes from the catalog -- until a
 // create rebuilds it.
 func TestIndexPage_MVCCDropKeepsTheMergeBaseForm(t *testing.T) {
