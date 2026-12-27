@@ -84,6 +84,9 @@ func approverIdentity(ctx context.Context) string {
 
 // ListPendingJoinRequests implements JoinRequestReviewer.
 func (s *AdminService) ListPendingJoinRequests(ctx context.Context) ([]*PendingJoinRequest, error) {
+	if err := refuseStandalone(s.host, "ListPendingJoinRequests"); err != nil {
+		return nil, err
+	}
 	store, _ := s.clusterJoinStoreAndDomain()
 	if store == nil {
 		// Member-side join is off (or no cluster CA yet): this node holds no
@@ -101,6 +104,9 @@ func (s *AdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string
 	if s.joinAttestation != nil {
 		return &JoinAttestationRequiredError{Op: "approve-join-request"}
 	}
+	if err := refuseStandalone(s.host, "ApproveJoinRequest"); err != nil {
+		return err
+	}
 	store, trustDomain := s.clusterJoinStoreAndDomain()
 	if store == nil || trustDomain == "" {
 		return &ClusterJoinTokenNotConfiguredError{}
@@ -111,6 +117,9 @@ func (s *AdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string
 
 // RejectJoinRequest implements JoinRequestReviewer.
 func (s *AdminService) RejectJoinRequest(ctx context.Context, id, reason string) error {
+	if err := refuseStandalone(s.host, "RejectJoinRequest"); err != nil {
+		return err
+	}
 	store, _ := s.clusterJoinStoreAndDomain()
 	if store == nil {
 		return &ClusterJoinTokenNotConfiguredError{}
