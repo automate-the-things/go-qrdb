@@ -1,6 +1,6 @@
 # Release — Compatibility policy
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 
 <!--
 Copyright (c) 2026 Jeremy Hahn
@@ -71,13 +71,15 @@ fixture per version (`testdata/<format>.v<N>.<ext>`): its `_Current` test
 fails when the encoder's bytes differ from the current version's fixture, and
 its `_Fixtures` test fails when current code can no longer read a fixture of
 any version. A changed format bumps its version constant and adds a fixture
-with `make format-fixtures`; an existing fixture is never edited.
+with `make format-fixtures`; an existing fixture is never edited. That target
+does not write the seed document's fixture: run `TestSeedDocument_Current` with
+`QRDB_WRITE_FORMAT_FIXTURES=1` for it.
 
 | Surface | Version | Guard |
 |---|---|---|
 | `sdk/go` exported API | the module's semantic version | `TestExportedAPI_MatchesGolden` (`sdk/go/internal/apisurface`, golden `exported_api.golden`) |
 | Protobuf services | the package version, `qrdb.v1` | `scripts/check-proto-breaking.sh` |
-| REST routes | the release's semantic version (paths carry no version prefix) | `TestRouteTable_MatchesGolden` (`pkg/api/rest`, golden `route_table.golden`) |
+| REST routes | the release's semantic version (some paths start with `/v1/`, others carry no version prefix) | `TestRouteTable_MatchesGolden` (`pkg/api/rest`, golden `route_table.golden`) |
 | Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`) and `keydelivery.ProtocolV1` (`qrdb-keydelivery/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json`, `capabilities.v2.json` |
 | etcd-compatible surface | the etcd v3 API it serves, reported by `Maintenance.Status` as `etcd.ServerVersion` (`3.5.13`) | `TestMaintenanceServer_Status_ServingGroupFields` (`pkg/api/etcd`) pins the reported version; the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite ([what it covers](../etcd-compatibility/engineering.md#test-strategy)). No upstream etcd or Kubernetes test suite runs yet |
 | Seed document | `seed.DocumentVersion` (1) | `TestSeedDocument_Current` and `TestSeedDocument_Fixtures` (`pkg/firstboot/seed`, fixture `seed-document.v1.json`) |
@@ -108,8 +110,11 @@ its fixtures:
 | Vector and vector namespace records | `vector.recordFormatVersion` | `vector-record.v1.bin`, `vector-namespace-record.v1.bin` |
 | Verifiable-log checkpoint and signing key | `vlog.FirstKeyVersion` (the key version) | `vlog-checkpoint.v1.txt`, `vlog-signing-key.v1.bin` |
 
-The storage engine's own format (`pebble.FormatMajorVersion`) is upstream's
-and is guarded by upstream. `TestVersionedSurfaceListing_NamesEveryFixture`
+The storage engine's own format (`pebble.FormatMajorVersion`) is upstream's.
+go-qrdb pins the version it uses (`FormatMajorVersion` in
+`pkg/storage/pebble/config.go`): opening a store raises an older one to the
+pin and refuses a newer one with `FormatVersionError`.
+`TestVersionedSurfaceListing_NamesEveryFixture`
 (`pkg/testutil/formatgolden`) fails when a fixture is checked in without a
 line here.
 
