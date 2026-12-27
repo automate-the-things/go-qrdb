@@ -1,6 +1,6 @@
 # Serving-Set Placement — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A placement policy names the nodes that may hold a tenant's replicas. The
@@ -30,17 +30,17 @@ says which parts are active.
 
 - **A stored policy moves nothing.** No create, scale or rebalance reads it.
   Do not rely on it to keep data on chosen nodes.
-- **A cluster refuses to store one.** Setting a policy needs the cluster feature
-  `serving-set-placement`, which this release does not activate. On a clustered
-  node, `set`, and a tenant create that carries a policy, are refused and
-  nothing is written:
+- **No node stores one.** Setting a policy needs the cluster feature
+  `serving-set-placement`, which this release does not support. On a standalone
+  and on a clustered node, `set`, and a tenant create that carries a policy, are
+  refused and nothing is written:
 
   ```text
   featuregate: cluster feature "serving-set-placement" is not active yet: every node must run a release that supports it
   ```
 
-- **A standalone node stores a selector policy only.** It has no member
-  identities, so a policy with `nodes` is refused as admitting too few nodes.
+  Over REST, gRPC, QUIC, Unix and MCP the Go SDK refuses such a create itself,
+  with `*transport.CapabilityUnsupportedError`, before it sends the request.
 - **Reading works everywhere.**
 
 You can write, prepare and sign a policy without a cluster.
@@ -156,7 +156,7 @@ command to remove a policy.
 
 | Message contains | Do this |
 |---|---|
-| `is not active yet` | nothing; this release cannot store a policy on a cluster |
+| `is not active yet` | nothing; this release cannot store a policy |
 | `does not follow it` | use the current epoch plus 1 |
 | `admits N of the cluster's nodes` | check the identities in `nodes` with `qrdbd node-identity` |
 | `signer is not the barrier owner` | sign epoch 1 with the first admin's key, and a later epoch with the key `signer_certificate` is for |
