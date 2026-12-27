@@ -24,7 +24,6 @@ import (
 	psqlerr "github.com/jeroenrinzema/psql-wire/errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/internal/sessionguard"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // trackingListener remembers every accepted connection by its remote address,
@@ -81,12 +80,8 @@ type guardSessionKey struct{}
 // the session's tenant, and refuses a session while the node is sealed.
 func guardSessionHandler(guard *sessionguard.Guard, l *trackingListener) wire.SessionHandler {
 	return func(ctx context.Context) (context.Context, error) {
-		tenantID := tenantid.System
-		if id := IdentityFromContext(ctx); id != nil {
-			tenantID = tenantid.Normalize(id.TenantID)
-		}
 		addr := wire.RemoteAddress(ctx)
-		sess, err := guard.Open(tenantID, func() { l.closeConn(addr) })
+		sess, err := guard.OpenFor(IdentityFromContext(ctx), func() { l.closeConn(addr) })
 		if err != nil {
 			return ctx, wireRefusal(err, psqlerr.LevelFatal)
 		}

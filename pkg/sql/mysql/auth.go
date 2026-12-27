@@ -26,7 +26,6 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/provider"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // sessionBuilder creates a QRDBSession for each MySQL connection by
@@ -76,7 +75,7 @@ func (b *sessionBuilder) Build(ctx context.Context, conn *mysql.Conn, addr strin
 
 	// No auth middleware: return a default tenant session.
 	if b.authMW == nil {
-		if err := b.sessions.openConn(conn, tenantid.System); err != nil {
+		if err := b.sessions.openConn(conn, nil); err != nil {
 			return nil, err
 		}
 		return provider.NewSession(base, nil), nil
@@ -97,13 +96,13 @@ func (b *sessionBuilder) Build(ctx context.Context, conn *mysql.Conn, addr strin
 	if err != nil {
 		return nil, &AuthenticationError{Err: err}
 	}
-	if err := b.sessions.openConn(conn, tenantid.Normalize(identity.TenantID)); err != nil {
+	if err := b.sessions.openConn(conn, identity); err != nil {
 		return nil, err
 	}
 
 	// The chain authenticated the principal once, for the connection; the
 	// session re-admits it before each statement, so the connection is
-	// refused once its tenant is suspended, and the seal guard closes it
+	// refused once its tenant is suspended or the principal disabled, and the seal guard closes it
 	// (sessionguard.TenantAdmission), ending a cursor no statement gate sees.
 	return provider.NewSession(base, identity, provider.WithSessionAdmitter(b.authMW)), nil
 }
