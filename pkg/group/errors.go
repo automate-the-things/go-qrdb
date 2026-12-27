@@ -98,6 +98,17 @@ func (e *ValidationError) Error() string {
 	return fmt.Sprintf("group: invalid %s: %s", e.Field, e.Reason)
 }
 
+// MemberNotUserError is returned when what is named as a member of a group is
+// not a user account. A service principal's record id is one such name.
+type MemberNotUserError struct {
+	ID string
+}
+
+// Error returns a human-readable description of the error.
+func (e *MemberNotUserError) Error() string {
+	return fmt.Sprintf("group: %q is not a user account's id: only a user account joins a group", e.ID)
+}
+
 // StoreError wraps a failure of the backing kvstore.
 type StoreError struct {
 	Op     string

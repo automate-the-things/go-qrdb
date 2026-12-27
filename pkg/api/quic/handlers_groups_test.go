@@ -83,7 +83,7 @@ func TestGroupHandlers_LifecycleAndMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quicGroupCall(t, s.handleAddGroupMember, groupMemberWireRequest{UserID: alice.ID, GroupID: g.ID}, nil)
+	quicGroupCall(t, s.handleAddGroupMember, groupMemberWireRequest{UserID: group.MemberID(alice.ID), GroupID: g.ID}, nil)
 	var ms listGroupMembersWireResponse
 	quicGroupCall(t, s.handleListGroupMembers, groupMemberWireRequest{GroupID: g.ID}, &ms)
 	if len(ms.Members) != 1 || ms.Members[0].UserID != alice.ID {
@@ -105,7 +105,13 @@ func TestGroupHandlers_LifecycleAndMembership(t *testing.T) {
 	if _, err := s.handleRemoveGroupMember(tenant.WithTenantID(context.Background(), "acme"), numeric); err == nil {
 		t.Fatal("remove with a numeric userID succeeded, want a decode refusal")
 	}
-	quicGroupCall(t, s.handleRemoveGroupMember, groupMemberWireRequest{UserID: alice.ID, GroupID: g.ID}, nil)
+	// A service principal's record id names no user: it joins no group.
+	principal := []byte(fmt.Sprintf(`{"userID":"7d9f2c5e-3a61-4b8e-9a51-0c6f2d1e8b47","groupID":%q}`, g.ID))
+	var notUser *group.MemberNotUserError
+	if _, err := s.handleAddGroupMember(tenant.WithTenantID(context.Background(), "acme"), principal); !errors.As(err, &notUser) {
+		t.Fatalf("a service principal as a member = %v, want *group.MemberNotUserError", err)
+	}
+	quicGroupCall(t, s.handleRemoveGroupMember, groupMemberWireRequest{UserID: group.MemberID(alice.ID), GroupID: g.ID}, nil)
 	var st statusWireResponse
 	quicGroupCall(t, s.handleDeleteGroup, groupIDWireRequest{ID: g.ID}, &st)
 	if st.Status != "ok" {

@@ -118,6 +118,18 @@ func TestGroupTools_LifecycleAndMembership(t *testing.T) {
 	if err := json.Unmarshal([]byte(groupToolText(t, callGroupTool(t, tools, ctx, "qrdb_group_list_members", map[string]any{"group_id": g.ID}))), &ms); err != nil || len(ms.Members) != 1 || ms.Members[0].UserID != alice.ID {
 		t.Fatalf("members = %+v, %v", ms, err)
 	}
+	// A service principal's record id names no user: it joins no group.
+	for _, tl := range tools {
+		if tl.Tool.Name != "qrdb_group_add_member" {
+			continue
+		}
+		var req mcp.CallToolRequest
+		req.Params.Arguments = map[string]any{"user_id": "7d9f2c5e-3a61-4b8e-9a51-0c6f2d1e8b47", "group_id": g.ID}
+		var notUser *group.MemberNotUserError
+		if _, err := tl.Handler(ctx, req); !errors.As(err, &notUser) {
+			t.Fatalf("a service principal as a member = %v, want *group.MemberNotUserError", err)
+		}
+	}
 	callGroupTool(t, tools, ctx, "qrdb_group_remove_member", map[string]any{"user_id": uid, "group_id": g.ID})
 	callGroupTool(t, tools, ctx, "qrdb_group_delete", map[string]any{"id": g.ID})
 

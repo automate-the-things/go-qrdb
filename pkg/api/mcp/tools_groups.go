@@ -256,15 +256,15 @@ func handleGroupMember(svc *groupauthz.Service, tool string, op func(*groupauthz
 		if userIDStr == "" {
 			return mcp.NewToolResultError("user_id is required"), nil
 		}
-		userID, err := parseUint64(userIDStr)
+		userID, err := group.ParseMemberID(userIDStr)
 		if err != nil {
-			return mcp.NewToolResultError("user_id must be a uint64: " + err.Error()), nil
+			return nil, &ToolError{Tool: tool, Err: err}
 		}
 		groupID := mcp.ParseString(req, "group_id", "")
 		if groupID == "" {
 			return mcp.NewToolResultError("group_id is required"), nil
 		}
-		if err := op(svc, ctx, userID, groupID); err != nil {
+		if err := op(svc, ctx, uint64(userID), groupID); err != nil {
 			return nil, &ToolError{Tool: tool, Err: err}
 		}
 		return mcp.NewToolResultText("ok"), nil

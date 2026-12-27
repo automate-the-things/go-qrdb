@@ -41,8 +41,8 @@ type updateGroupRequest struct {
 }
 
 type groupMemberRequest struct {
-	UserID  uint64 `json:"userID,string"`
-	GroupID string `json:"groupID"`
+	UserID  group.MemberID `json:"userID"`
+	GroupID string         `json:"groupID"`
 }
 
 type groupResponse struct {
@@ -234,7 +234,7 @@ func (s *Server) handleGroupMember(w http.ResponseWriter, r *http.Request, op fu
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), apiRequestTimeout)
 	defer cancel()
-	if err := op(svc, ctx, req.UserID, req.GroupID); err != nil {
+	if err := op(svc, ctx, uint64(req.UserID), req.GroupID); err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
