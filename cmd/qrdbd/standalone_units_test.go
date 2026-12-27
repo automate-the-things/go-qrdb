@@ -28,9 +28,11 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
@@ -197,4 +199,45 @@ func TestRunStart_Standalone_LocksDataDir(t *testing.T) {
 		t.Fatalf("lockDataDir after a failed start: %v", err)
 	}
 	release()
+}
+
+// TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData: a data dir
+// holding a system store or a tenant data root refuses the boot restore with
+// RestoreTargetNotEmptyError naming the path before the audit phase imports
+// anything (the empty trail stays empty), and the restore runs once the dir
+// is clean.
+func TestStandaloneUnits_BootRestorePreflightRefusesNonEmptyData(t *testing.T) {
+	backupDir, keyDir, trail := seedBootRestoreBackup(t)
+	ctx := context.Background()
+	for _, name := range bootRestoreStoreDirs {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			held := filepath.Join(dataDir, name)
+			if err := os.MkdirAll(filepath.Join(held, "000001"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(complianceAuditPath(dataDir), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f := &startFlags{dataDir: dataDir, backupDir: backupDir, backupKeyDir: keyDir, restoreBackupID: "boot"}
+			err := bootRestoreAudit(ctx, f, audit.FailClosed)
+			var notEmpty *service.RestoreTargetNotEmptyError
+			if !errors.As(err, &notEmpty) || notEmpty.Unit != held {
+				t.Fatalf("boot restore into a data dir holding %s = %v, want *service.RestoreTargetNotEmptyError naming %s", name, err, held)
+			}
+			if got, err := os.ReadFile(complianceAuditPath(dataDir)); err != nil || len(got) != 0 {
+				t.Fatalf("trail after the refusal = %q, %v; want untouched and empty", got, err)
+			}
+
+			if err := os.RemoveAll(held); err != nil {
+				t.Fatal(err)
+			}
+			if err := bootRestoreAudit(ctx, f, audit.FailClosed); err != nil {
+				t.Fatalf("retry on the cleaned data dir: %v", err)
+			}
+			if got, err := os.ReadFile(complianceAuditPath(dataDir)); err != nil || !bytes.Equal(got, trail) {
+				t.Fatalf("trail after the retry = %q, %v; want %q", got, err, trail)
+			}
+		})
+	}
 }
