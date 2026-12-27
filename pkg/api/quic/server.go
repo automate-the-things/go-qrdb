@@ -53,6 +53,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -113,6 +114,7 @@ type Server struct {
 	credentialSvc     service.CredentialServicer
 	dekSvc            service.DEKServicer
 	policySvc         service.PolicyServicer
+	servicePrincipals serviceprincipal.Store
 	authFactorSvc     service.AuthFactorServicer
 	userAuthFactorSvc service.UserAuthFactorServicer
 	sqlSvc            service.SQLServicer
@@ -687,6 +689,12 @@ func WithDEKService(svc service.DEKServicer) ServerOption {
 // store, registering the abacpolicy.* methods.
 func WithPolicyService(svc service.PolicyServicer) ServerOption {
 	return func(s *Server) { s.policySvc = svc }
+}
+
+// WithServicePrincipals configures the QUIC server with the service principal
+// store, registering the serviceprincipal.* methods.
+func WithServicePrincipals(store serviceprincipal.Store) ServerOption {
+	return func(s *Server) { s.servicePrincipals = store }
 }
 
 // WithAuthFactorService configures the QUIC server with an auth factor service
