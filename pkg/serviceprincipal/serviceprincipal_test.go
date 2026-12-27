@@ -246,33 +246,45 @@ func TestCreateFailureLeavesNothing(t *testing.T) {
 		t.Fatalf("Create = %v, want the store's error wrapped", err)
 	}
 	kv.batch = nil
-	// The batch is applied and its answer lost: record and name are undone.
-	lost := 1
-	kv.after = func() error {
-		if lost--; lost == 0 {
-			return errDown
-		}
-		return nil
-	}
-	_, err = s.Create(ctx, &CreateRequest{Name: "a"})
-	wantAs[*StoreError](t, "Create whose answer was lost", err)
 	if l, err := s.List(ctx, &ListRequest{}); err != nil || l.Total != 0 {
 		t.Fatalf("a failed create left %+v, %v", l, err)
 	}
 	mustCreate(t, s, ctx, "a")
 }
 
-func TestCreateKeepsTheNameOfARecordItCouldNotRemove(t *testing.T) {
-	kv, s := newFault(t)
-	kv.after = func() error {
-		kv.batch = func([]kvstore.KV) (bool, error) { return true, errDown }
-		return errDown
+// TestCreateOfUnknownOutcomeKeepsItsIdentifier loses the answer of a create
+// that was applied, while a reader sees its identifier.
+func TestCreateOfUnknownOutcomeKeepsItsIdentifier(t *testing.T) {
+	for _, readable := range []bool{true, false} {
+		kv, s := newFault(t)
+		ctx, cancel := context.WithCancel(in("acme"))
+		var seen *ServicePrincipal
+		kv.after = func() error {
+			kv.after = nil
+			var err error
+			if seen, err = s.GetByName(in("acme"), "a"); err != nil {
+				t.Fatalf("a reader after the commit: %v", err)
+			}
+			if !readable {
+				kv.get = func(string) error { return errDown }
+			}
+			cancel()
+			return errDown
+		}
+		p, err := s.Create(ctx, &CreateRequest{Name: "a"})
+		kv.get = nil
+		if readable && (err != nil || p.ID != seen.ID) {
+			t.Fatalf("Create = %+v, %v, want the committed %+v", p, err, seen)
+		}
+		if !readable {
+			wantAs[*StoreError](t, "Create that cannot be settled", err)
+		}
+		if got, err := s.Get(in("acme"), seen.ID); err != nil || got.Name != "a" {
+			t.Fatalf("the identifier a reader saw = %+v, %v, want it to resolve", got, err)
+		}
+		_, err = s.Create(in("acme"), &CreateRequest{Name: "a"})
+		wantAs[*NameTakenError](t, "Create of the same name", err)
 	}
-	_, err := s.Create(in("acme"), &CreateRequest{Name: "a"})
-	wantAs[*StoreError](t, "Create", err)
-	kv.after, kv.batch = nil, nil
-	_, err = s.Create(in("acme"), &CreateRequest{Name: "a"})
-	wantAs[*NameTakenError](t, "Create after an unknown outcome", err)
 }
 
 func TestStoreFailures(t *testing.T) {
