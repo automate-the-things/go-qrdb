@@ -28,7 +28,7 @@ import (
 
 var errRPC = errors.New("unavailable")
 
-// fakeClient answers the five RPCs with one record, or with err.
+// fakeClient answers the RPCs with one record, or with err.
 type fakeClient struct {
 	pb.QRDBServiceClient
 	record *pb.ServicePrincipal
@@ -66,6 +66,20 @@ func (f *fakeClient) DeleteServicePrincipal(_ context.Context, in *pb.ServicePri
 	return &emptypb.Empty{}, err
 }
 
+func (f *fakeClient) BindServicePrincipalCertificate(_ context.Context, in *pb.BindServicePrincipalCertificateRequest, _ ...grpc.CallOption) (*pb.ServicePrincipal, error) {
+	return f.answer("bind " + in.GetId() + " " + in.GetIssuer() + "/" + in.GetName())
+}
+
+func (f *fakeClient) CreateServicePrincipalClientCredential(_ context.Context, in *pb.ServicePrincipalRequest, _ ...grpc.CallOption) (*pb.ServicePrincipalClientCredential, error) {
+	p, err := f.answer("client credential " + in.GetId())
+	return &pb.ServicePrincipalClientCredential{ServicePrincipal: p, Secret: "s"}, err
+}
+
+func (f *fakeClient) UnbindServicePrincipalCredential(_ context.Context, in *pb.UnbindServicePrincipalCredentialRequest, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	_, err := f.answer("unbind " + in.GetId() + " " + in.GetCredentialId())
+	return &emptypb.Empty{}, err
+}
+
 type mappedError struct {
 	method string
 	err    error
@@ -78,7 +92,7 @@ func newCaller(f *fakeClient) Caller {
 	return Caller{Client: f, MapError: func(method string, err error) error { return &mappedError{method: method, err: err} }}
 }
 
-// everyVerb runs the five verbs and returns their errors by method.
+// everyVerb runs every verb and returns their errors by method.
 func everyVerb(c Caller) map[string]error {
 	ctx := context.Background()
 	errs := map[string]error{"DeleteServicePrincipal": c.Delete(ctx, "id-1")}
@@ -86,6 +100,9 @@ func everyVerb(c Caller) map[string]error {
 	_, errs["GetServicePrincipal"] = c.Get(ctx, "id-1")
 	_, errs["ListServicePrincipals"] = c.List(ctx, &transport.ListServicePrincipalsRequest{TenantID: "acme"})
 	_, errs["DisableServicePrincipal"] = c.Disable(ctx, "id-1")
+	_, errs["BindServicePrincipalCertificate"] = c.Bind(ctx, &transport.BindServicePrincipalCertificateRequest{ID: "id-1", Name: "billing-1", Issuer: "a1"})
+	_, errs["CreateServicePrincipalClientCredential"] = c.CreateClientCredential(ctx, "id-1")
+	errs["UnbindServicePrincipalCredential"] = c.Unbind(ctx, "id-1", "c-1")
 	return errs
 }
 
@@ -96,7 +113,8 @@ func TestCaller_SendsWhatWasAsked(t *testing.T) {
 			t.Errorf("%s: %v", method, err)
 		}
 	}
-	want := []string{"delete id-1", "create acme/billing", "get id-1", "list acme", "disable id-1"}
+	want := []string{"delete id-1", "create acme/billing", "get id-1", "list acme", "disable id-1",
+		"bind id-1 a1/billing-1", "client credential id-1", "unbind id-1 c-1"}
 	if len(f.asked) != len(want) {
 		t.Fatalf("asked %q, want %q", f.asked, want)
 	}
@@ -119,6 +137,7 @@ func TestCaller_MapsEveryRPCError(t *testing.T) {
 func TestCaller_RefusesABadReply(t *testing.T) {
 	errs := everyVerb(newCaller(&fakeClient{record: &pb.ServicePrincipal{Id: "id-1", CreatedAt: "yesterday"}}))
 	delete(errs, "DeleteServicePrincipal")
+	delete(errs, "UnbindServicePrincipalCredential")
 	for method, err := range errs {
 		var re *transport.RequestError
 		var te *principalwire.TimestampError
@@ -132,7 +151,8 @@ func TestCaller_RefusesNilRequests(t *testing.T) {
 	c := newCaller(&fakeClient{})
 	_, createErr := c.Create(context.Background(), nil)
 	_, listErr := c.List(context.Background(), nil)
-	for op, err := range map[string]error{"create": createErr, "list": listErr} {
+	_, bindErr := c.Bind(context.Background(), nil)
+	for op, err := range map[string]error{"create": createErr, "list": listErr, "bind": bindErr} {
 		var nre *transport.NilRequestError
 		if !errors.As(err, &nre) {
 			t.Errorf("%s(nil) = %v, want *NilRequestError", op, err)

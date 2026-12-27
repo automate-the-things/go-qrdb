@@ -70,3 +70,28 @@ func (t *Transport) DeleteServicePrincipal(ctx context.Context, id string) error
 	}
 	return t.principals().Delete(ctx, id)
 }
+
+// BindServicePrincipalCertificate implements transport.ServicePrincipalClient.
+func (t *Transport) BindServicePrincipalCertificate(ctx context.Context, req *transport.BindServicePrincipalCertificateRequest) (*transport.ServicePrincipal, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.principals().Bind(ctx, req)
+}
+
+// CreateServicePrincipalClientCredential implements
+// transport.ServicePrincipalClient.
+func (t *Transport) CreateServicePrincipalClientCredential(ctx context.Context, id string) (*transport.ServicePrincipalClientCredential, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.principals().CreateClientCredential(ctx, id)
+}
+
+// UnbindServicePrincipalCredential implements transport.ServicePrincipalClient.
+func (t *Transport) UnbindServicePrincipalCredential(ctx context.Context, id, credentialID string) error {
+	if t.closed.Load() {
+		return &transport.ClosedError{}
+	}
+	return t.principals().Unbind(ctx, id, credentialID)
+}

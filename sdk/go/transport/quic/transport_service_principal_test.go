@@ -16,6 +16,8 @@ package quic
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -25,12 +27,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 func newPrincipalStore(t *testing.T) serviceprincipal.Store {
 	t.Helper()
-	store, err := serviceprincipal.NewStore(kvstore.NewMemoryKVStore())
+	store, err := serviceprincipal.NewStore(kvstore.NewMemoryKVStore(), serviceprincipal.WithSecretStore(principaltest.NewSecrets()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +95,26 @@ func connectPrincipalTransport(t *testing.T) *Transport {
 		_, err := store.Delete(ctx, in.GetId())
 		return &pb.ServicePrincipal{}, err
 	}))
+	srv.SetResponder("serviceprincipal.BindCertificate", answerPrincipal(
+		func() *pb.BindServicePrincipalCertificateRequest { return &pb.BindServicePrincipalCertificateRequest{} },
+		func(in *pb.BindServicePrincipalCertificateRequest) (proto.Message, error) {
+			return record(store.BindCertificate(ctx, principalwire.BindFromProto(in)))
+		}))
+	srv.SetResponder("serviceprincipal.CreateClientCredential", answerPrincipal(byID, func(in *pb.ServicePrincipalRequest) (proto.Message, error) {
+		made, err := store.CreateClientCredential(ctx, in.GetId())
+		if err != nil {
+			return nil, err
+		}
+		return principalwire.ClientCredentialToProto(made), nil
+	}))
+	srv.SetResponder("serviceprincipal.UnbindCredential", answerPrincipal(
+		func() *pb.UnbindServicePrincipalCredentialRequest {
+			return &pb.UnbindServicePrincipalCredentialRequest{}
+		},
+		func(in *pb.UnbindServicePrincipalCredentialRequest) (proto.Message, error) {
+			_, err := store.Unbind(ctx, in.GetId(), in.GetCredentialId())
+			return &pb.ServicePrincipal{}, err
+		}))
 	return tr
 }
 
@@ -138,12 +161,59 @@ func TestServicePrincipals_FiveVerbs(t *testing.T) {
 	}
 }
 
+// TestServicePrincipals_Credentials binds a certificate, creates a client
+// credential and removes both through the client. The record never carries the
+// secret, and each refusal reaches the caller.
+func TestServicePrincipals_Credentials(t *testing.T) {
+	tr := connectPrincipalTransport(t)
+	ctx := context.Background()
+	created, err := tr.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: "billing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := &transport.BindServicePrincipalCertificateRequest{ID: created.ID, Name: "billing-1", Issuer: principaltest.Issuer}
+	bound, err := tr.BindServicePrincipalCertificate(ctx, bind)
+	if err != nil || bound.ID != created.ID || len(bound.Credentials) != 1 ||
+		bound.Credentials[0].Name != bind.Name || bound.Credentials[0].Issuer != bind.Issuer || bound.Credentials[0].CreatedAt.IsZero() {
+		t.Fatalf("bind = %+v, %v", bound, err)
+	}
+	made, err := tr.CreateServicePrincipalClientCredential(ctx, created.ID)
+	if err != nil || made.Secret == "" || made.ClientID == "" || made.ServicePrincipal.ID != created.ID {
+		t.Fatalf("create client credential: %v, want a client id and a secret", err)
+	}
+	got, err := tr.GetServicePrincipal(ctx, created.ID)
+	if err != nil || len(got.Credentials) != 2 || strings.Contains(fmt.Sprintf("%+v", got), made.Secret) {
+		t.Fatalf("get: %v, want two credentials and no secret", err)
+	}
+
+	_, takenErr := tr.BindServicePrincipalCertificate(ctx, bind)
+	_, missingErr := tr.CreateServicePrincipalClientCredential(ctx, "missing")
+	for op, err := range map[string]error{
+		"bind again": takenErr, "client credential of no record": missingErr,
+		"unbind of no credential": tr.UnbindServicePrincipalCredential(ctx, created.ID, "missing"),
+	} {
+		if err == nil {
+			t.Errorf("%s succeeded", op)
+		}
+	}
+
+	for _, id := range []string{bound.Credentials[0].ID, made.CredentialID} {
+		if err := tr.UnbindServicePrincipalCredential(ctx, created.ID, id); err != nil {
+			t.Fatalf("unbind: %v", err)
+		}
+	}
+	if got, err := tr.GetServicePrincipal(ctx, created.ID); err != nil || len(got.Credentials) != 0 {
+		t.Fatalf("after the unbinds = %+v, %v", got, err)
+	}
+}
+
 func TestServicePrincipals_NilRequestAndClosed(t *testing.T) {
 	tr := connectPrincipalTransport(t)
 	ctx := context.Background()
 	_, createErr := tr.CreateServicePrincipal(ctx, nil)
 	_, listErr := tr.ListServicePrincipals(ctx, nil)
-	for op, err := range map[string]error{"create": createErr, "list": listErr} {
+	_, bindErr := tr.BindServicePrincipalCertificate(ctx, nil)
+	for op, err := range map[string]error{"create": createErr, "list": listErr, "bind": bindErr} {
 		var nre *transport.NilRequestError
 		if !errors.As(err, &nre) {
 			t.Errorf("%s(nil) = %v, want *NilRequestError", op, err)
@@ -156,6 +226,9 @@ func TestServicePrincipals_NilRequestAndClosed(t *testing.T) {
 	_, closed["get"] = tr.GetServicePrincipal(ctx, "x")
 	_, closed["list"] = tr.ListServicePrincipals(ctx, &transport.ListServicePrincipalsRequest{})
 	_, closed["disable"] = tr.DisableServicePrincipal(ctx, "x")
+	_, closed["bind"] = tr.BindServicePrincipalCertificate(ctx, &transport.BindServicePrincipalCertificateRequest{ID: "x"})
+	_, closed["client credential"] = tr.CreateServicePrincipalClientCredential(ctx, "x")
+	closed["unbind"] = tr.UnbindServicePrincipalCredential(ctx, "x", "y")
 	for op, err := range closed {
 		var ce *transport.ClosedError
 		if !errors.As(err, &ce) {

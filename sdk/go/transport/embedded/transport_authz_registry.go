@@ -260,11 +260,14 @@ var operationPermissions = map[string]permission.Permission{
 	"DeleteABACPolicy": permission.ABACPoliciesDelete,
 
 	// Service principals (ServicePrincipalClient).
-	"CreateServicePrincipal":  permission.ServicePrincipalsCreate,
-	"GetServicePrincipal":     permission.ServicePrincipalsRead,
-	"ListServicePrincipals":   permission.ServicePrincipalsList,
-	"DisableServicePrincipal": permission.ServicePrincipalsDisable,
-	"DeleteServicePrincipal":  permission.ServicePrincipalsDelete,
+	"CreateServicePrincipal":                 permission.ServicePrincipalsCreate,
+	"GetServicePrincipal":                    permission.ServicePrincipalsRead,
+	"ListServicePrincipals":                  permission.ServicePrincipalsList,
+	"DisableServicePrincipal":                permission.ServicePrincipalsDisable,
+	"DeleteServicePrincipal":                 permission.ServicePrincipalsDelete,
+	"BindServicePrincipalCertificate":        permission.ServicePrincipalsBindCredential,
+	"CreateServicePrincipalClientCredential": permission.ServicePrincipalsBindCredential,
+	"UnbindServicePrincipalCredential":       permission.ServicePrincipalsUnbindCredential,
 
 	// Backup (ScopeCross: a backup is of shards, holding every tenant's data).
 	"CreateBackup":  permission.BackupCreate,
