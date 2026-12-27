@@ -26,6 +26,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"sort"
 	"strconv"
 	"sync"
@@ -442,6 +443,12 @@ type BackupService struct {
 	// platformGuard refuses a strict tenant's groups; mu guards it (see
 	// SetPlatformBackupGuard).
 	platformGuard *platformBackupGuard
+
+	// bundleSigner signs a tenant export and bundleTrust holds the public
+	// keys a tenant import accepts (WithTenantBundleSigning). Neither
+	// changes after construction.
+	bundleSigner *TenantBundleSigner
+	bundleTrust  [][]byte
 }
 
 // Compile-time interface assertion.
@@ -836,6 +843,31 @@ func writeLenPrefixed(buf *bytes.Buffer, data []byte) {
 	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(data)))
 	buf.Write(lenBuf[:])
 	buf.Write(data)
+}
+
+// maxLenPrefixedField is the longest field writeLenPrefixed's 4-byte prefix
+// can frame. A variable, so a test can lower it.
+var maxLenPrefixedField uint64 = math.MaxUint32
+
+// LenPrefixedFieldTooLargeError refuses to frame a field whose length its
+// 4-byte prefix cannot hold.
+type LenPrefixedFieldTooLargeError struct {
+	Field string
+	Size  uint64
+}
+
+func (e *LenPrefixedFieldTooLargeError) Error() string {
+	return "service: " + e.Field + " is " + strconv.FormatUint(e.Size, 10) + " bytes, over the " +
+		strconv.FormatUint(maxLenPrefixedField, 10) + "-byte field limit"
+}
+
+// lenPrefixedFits refuses a field writeLenPrefixed would frame with a
+// truncated length.
+func lenPrefixedFits(field string, data []byte) error {
+	if size := uint64(len(data)); size > maxLenPrefixedField {
+		return &LenPrefixedFieldTooLargeError{Field: field, Size: size}
+	}
+	return nil
 }
 
 // newShardGCM constructs an AES-256-GCM cipher.AEAD over dek.
