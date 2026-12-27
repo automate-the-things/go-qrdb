@@ -258,6 +258,9 @@ func TestMarkerGate(t *testing.T) {
 	if got, err := s.GetByName(in("acme"), "a"); err != nil || !got.Active() {
 		t.Fatalf("after a refused delete = %+v, %v, want it untouched", got, err)
 	}
+	if _, err := NewSubjectResolver(s).ResolveService(in("acme"), "acme", "a"); !errors.Is(err, inactive) {
+		t.Fatalf("ResolveService before activation = %v, want the gate's error", err)
+	}
 	gate = nil
 	mustDelete(t, s, "acme", p.ID)
 }

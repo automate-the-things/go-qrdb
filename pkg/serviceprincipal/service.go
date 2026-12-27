@@ -269,8 +269,15 @@ func NewSubjectResolver(store Store) abac.ServiceResolver {
 	return subjectResolver{store: store}
 }
 
-// ResolveService implements abac.ServiceResolver.
+// ResolveService implements abac.ServiceResolver. While the store's marker gate
+// is closed it answers the gate's error and reads nothing: a member without the
+// markers does not match by records, and all members must decide alike.
 func (r subjectResolver) ResolveService(ctx context.Context, tenantID, name string) (abac.ServiceRecord, error) {
+	if s, ok := r.store.(*kvStore); ok && s.markerGate != nil {
+		if err := s.markerGate(); err != nil {
+			return abac.ServiceRecord{}, err
+		}
+	}
 	return recordOf(ctx, r.store, tenantID, name)
 }
 
