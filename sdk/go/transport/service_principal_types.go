@@ -48,6 +48,15 @@ type BindServicePrincipalCertificateRequest = serviceprincipal.BindCertificateRe
 // its secret.
 type ServicePrincipalClientCredential = serviceprincipal.ClientCredential
 
+// ServicePrincipalManagement is what a managed service principal's creator
+// decided: only the creator writes its roles, and only the transports named
+// admit it.
+type ServicePrincipalManagement = serviceprincipal.Management
+
+// ServicePrincipalCreator names the principal that created a managed one, by
+// its kind, tenant and identifier.
+type ServicePrincipalCreator = serviceprincipal.Creator
+
 // ServicePrincipalClient manages the caller's tenant service principals.
 //
 // A policy's service subject resolves to the active record of that name in
@@ -87,4 +96,14 @@ type ServicePrincipalClient interface {
 	// UnbindServicePrincipalCredential removes one credential of a service
 	// principal. It proves the principal no more.
 	UnbindServicePrincipalCredential(ctx context.Context, id, credentialID string) error
+
+	// BindServicePrincipalRole binds a role of the tenant to a service
+	// principal and returns the record. For a managed one, every caller but
+	// its creator is refused. A role already bound changes nothing.
+	BindServicePrincipalRole(ctx context.Context, id, roleID string) (*ServicePrincipal, error)
+
+	// UnbindServicePrincipalRole removes a role from a service principal and
+	// returns the record. For a managed one, every caller but its creator is
+	// refused. A role that is not bound is refused.
+	UnbindServicePrincipalRole(ctx context.Context, id, roleID string) (*ServicePrincipal, error)
 }

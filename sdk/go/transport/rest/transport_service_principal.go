@@ -151,3 +151,36 @@ func (t *Transport) UnbindServicePrincipalCredential(ctx context.Context, id, cr
 func servicePrincipalPath(id string) string {
 	return servicePrincipalBasePath + "/" + url.PathEscape(id)
 }
+
+// BindServicePrincipalRole implements transport.ServicePrincipalClient via
+// PUT /service-principals/{id}/roles/{roleId}.
+func (t *Transport) BindServicePrincipalRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	const method = "BindServicePrincipalRole"
+	if err := t.policyReady(method, false); err != nil {
+		return nil, err
+	}
+	var p transport.ServicePrincipal
+	if err := t.putJSONDecode(ctx, method, servicePrincipalRolePath(id, roleID), struct{}{}, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// UnbindServicePrincipalRole implements transport.ServicePrincipalClient via
+// DELETE /service-principals/{id}/roles/{roleId}.
+func (t *Transport) UnbindServicePrincipalRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	const method = "UnbindServicePrincipalRole"
+	if err := t.policyReady(method, false); err != nil {
+		return nil, err
+	}
+	var p transport.ServicePrincipal
+	if err := t.deleteJSONDecode(ctx, method, servicePrincipalRolePath(id, roleID), &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// servicePrincipalRolePath is the route of one role of a service principal.
+func servicePrincipalRolePath(id, roleID string) string {
+	return servicePrincipalPath(id) + "/roles/" + url.PathEscape(roleID)
+}

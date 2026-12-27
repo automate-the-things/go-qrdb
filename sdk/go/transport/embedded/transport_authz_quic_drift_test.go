@@ -210,6 +210,8 @@ var quicToEmbeddedMethod = map[string]string{
 	"serviceprincipal.BindCertificate":        "BindServicePrincipalCertificate",
 	"serviceprincipal.CreateClientCredential": "CreateServicePrincipalClientCredential",
 	"serviceprincipal.UnbindCredential":       "UnbindServicePrincipalCredential",
+	"serviceprincipal.BindRole":               "BindServicePrincipalRole",
+	"serviceprincipal.UnbindRole":             "UnbindServicePrincipalRole",
 	"embedding.BatchEmbed":                    "BatchEmbed",
 	"embedding.Embed":                         "Embed",
 	"embedding.ListModels":                    "ListEmbeddingModels",

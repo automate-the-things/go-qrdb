@@ -7063,6 +7063,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RateLimitPolicies	met
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RegisterPublicGRPCMethods	method (*T)(methods []string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RevocationChecker	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.RevocationChecker
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.SORoleGuard	method (*T)(ctx context.Context) github.com/jeremyhahn/go-qrdb/pkg/user.UpdateGuard
+github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.ServiceRoleBinding	method (*T)(roleSvc github.com/jeremyhahn/go-qrdb/pkg/role.RoleServicer, principalID string) func(ctx context.Context, tenantID string, roleID string, before []string, after []string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.ServiceRoleUnbinding	method (*T)() func(ctx context.Context, tenantID string, roleID string, before []string, after []string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.StreamInterceptor	method (*T)() google.golang.org/grpc.StreamServerInterceptor
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.StrictSeparation	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.UnaryInterceptor	method (*T)() google.golang.org/grpc.UnaryServerInterceptor
@@ -9362,8 +9364,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.Name	field stri
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.Permissions	field []string `json:"permissions"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateRoleRequest.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateServicePrincipalRequest	type = github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.CreateRequest
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateServicePrincipalRequest.Managed	field bool `json:"managed,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateServicePrincipalRequest.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateServicePrincipalRequest.TenantID	field string `json:"tenantId,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateServicePrincipalRequest.Transports	field []string `json:"transports,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.AdminCSRPEM	field string `json:"admin_csr_pem,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest.AdminCertPEM	field string `json:"admin_cert_pem,omitempty"`
@@ -11088,12 +11092,15 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.CreatedAt	field 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.Credentials	field []github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.Credential `json:"credentials,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.ID	field string `json:"id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.Kind	field string `json:"kind"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.Management	field *github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.Management `json:"management,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.RoleIDs	field []string `json:"roleIds,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.State	field github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.State `json:"state"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.TenantID	field string `json:"tenantId"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.UpdatedAt	field time.Time `json:"updatedAt"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.BindServicePrincipalCertificate	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BindServicePrincipalCertificateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.BindServicePrincipalRole	method(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.CreateServicePrincipal	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateServicePrincipalRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.CreateServicePrincipalClientCredential	method(ctx context.Context, id string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClientCredential, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.DeleteServicePrincipal	method(ctx context.Context, id string) error
@@ -11101,11 +11108,16 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.DisableSer
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.GetServicePrincipal	method(ctx context.Context, id string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.ListServicePrincipals	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ListServicePrincipalsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ListServicePrincipalsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.UnbindServicePrincipalCredential	method(ctx context.Context, id string, credentialID string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClient.UnbindServicePrincipalRole	method(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClientCredential	type = github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.ClientCredential
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClientCredential.ClientID	field string `json:"clientId"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClientCredential.CredentialID	field string `json:"credentialId"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClientCredential.Secret	field string `json:"secret"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalClientCredential.ServicePrincipal	field *github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.ServicePrincipal `json:"servicePrincipal"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCreator	type = github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.Creator
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCreator.ID	field string `json:"id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCreator.Kind	field github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.CreatorKind `json:"kind"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCreator.TenantID	field string `json:"tenantId"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCredential	type = github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.Credential
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCredential.CreatedAt	field time.Time `json:"createdAt"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCredential.ID	field string `json:"id"`
@@ -11113,6 +11125,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCredential.Issuer
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCredential.Kind	field github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.CredentialKind `json:"kind"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCredential.Name	field string `json:"name,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalCredential.SecretRef	field string `json:"secretRef,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalManagement	type = github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.Management
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalManagement.Creator	field github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.Creator `json:"creator"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipalManagement.Transports	field []string `json:"transports,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient.ResolveIdentity	method(ctx context.Context, bearer string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Identity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient.Revoke	method(ctx context.Context, bearer string) error
@@ -12185,6 +12200,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BatchDeleteVec
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BindServicePrincipalCertificate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BindServicePrincipalCertificateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -12466,6 +12482,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKStatu
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TransferLeadership	method (*T)(ctx context.Context, shardID uint64, targetReplicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.UnassignRole	method (*T)(ctx context.Context, userID uint64, roleID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.UnbindServicePrincipalCredential	method (*T)(ctx context.Context, id string, credentialID string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.UnbindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.UnsealDatabase	method (*T)(ctx context.Context, name string, secret string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.UnsuspendUser	method (*T)(ctx context.Context, id uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.UpdateABACPolicy	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
@@ -12598,6 +12615,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BatchDeleteVectors
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BindServicePrincipalCertificate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BindServicePrincipalCertificateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -12876,6 +12894,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantDEKStatus	me
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TransferLeadership	method (*T)(ctx context.Context, shardID uint64, replicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.UnassignRole	method (*T)(ctx context.Context, userID uint64, roleID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.UnbindServicePrincipalCredential	method (*T)(ctx context.Context, id string, credentialID string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.UnbindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.UnsealDatabase	method (*T)(ctx context.Context, name string, secret string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.UnsuspendUser	method (*T)(ctx context.Context, id uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.UpdateABACPolicy	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
@@ -12948,6 +12967,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BatchDeleteVectors	
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BindServicePrincipalCertificate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BindServicePrincipalCertificateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -13225,6 +13245,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantDEKStatus	met
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TransferLeadership	method (*T)(ctx context.Context, shardID uint64, replicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.UnassignRole	method (*T)(ctx context.Context, userID uint64, roleID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.UnbindServicePrincipalCredential	method (*T)(ctx context.Context, id string, credentialID string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.UnbindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.UnsealDatabase	method (*T)(ctx context.Context, name string, secret string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.UnsuspendUser	method (*T)(ctx context.Context, id uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.UpdateABACPolicy	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
@@ -13341,6 +13362,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BatchDeleteVectors
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BindServicePrincipalCertificate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BindServicePrincipalCertificateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -13618,6 +13640,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantDEKStatus	me
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TransferLeadership	method (*T)(ctx context.Context, shardID uint64, replicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.UnassignRole	method (*T)(ctx context.Context, userID uint64, roleID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.UnbindServicePrincipalCredential	method (*T)(ctx context.Context, id string, credentialID string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.UnbindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.UnsealDatabase	method (*T)(ctx context.Context, name string, secret string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.UnsuspendUser	method (*T)(ctx context.Context, id uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.UpdateABACPolicy	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
@@ -13696,6 +13719,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BatchDeleteVectors
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BindServicePrincipalCertificate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BindServicePrincipalCertificateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -13974,6 +13998,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantDEKStatus	me
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TransferLeadership	method (*T)(ctx context.Context, shardID uint64, replicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.UnassignRole	method (*T)(ctx context.Context, userID uint64, roleID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.UnbindServicePrincipalCredential	method (*T)(ctx context.Context, id string, credentialID string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.UnbindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.UnsealDatabase	method (*T)(ctx context.Context, name string, secret string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.UnsuspendUser	method (*T)(ctx context.Context, id uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.UpdateABACPolicy	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
@@ -14045,6 +14070,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BatchDeleteVectors
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BindServicePrincipalCertificate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BindServicePrincipalCertificateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -14323,6 +14349,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantDEKStatus	me
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TransferLeadership	method (*T)(ctx context.Context, shardID uint64, replicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.UnassignRole	method (*T)(ctx context.Context, userID uint64, roleID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.UnbindServicePrincipalCredential	method (*T)(ctx context.Context, id string, credentialID string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.UnbindServicePrincipalRole	method (*T)(ctx context.Context, id string, roleID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.UnsealDatabase	method (*T)(ctx context.Context, name string, secret string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.UnsuspendUser	method (*T)(ctx context.Context, id uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.UpdateABACPolicy	method (*T)(ctx context.Context, policy *github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)

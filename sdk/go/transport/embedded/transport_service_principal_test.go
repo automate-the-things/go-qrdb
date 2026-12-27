@@ -20,9 +20,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -37,7 +40,7 @@ func newPrincipalStore(t *testing.T) serviceprincipal.Store {
 
 func connectPrincipalTransport(t *testing.T) *Transport {
 	t.Helper()
-	return newExtTransport(t, WithServicePrincipals(newPrincipalStore(t)))
+	return newExtTransport(t, WithServicePrincipals(newPrincipalStore(t)), WithRoleService(authtest.BuiltInRoles(t, tenantid.System)))
 }
 
 // TestServicePrincipals_FiveVerbs drives each verb through the client, and
@@ -151,6 +154,8 @@ func TestServicePrincipals_NilRequestAndClosed(t *testing.T) {
 	_, closed["bind"] = tr.BindServicePrincipalCertificate(ctx, &transport.BindServicePrincipalCertificateRequest{ID: "x"})
 	_, closed["client credential"] = tr.CreateServicePrincipalClientCredential(ctx, "x")
 	closed["unbind"] = tr.UnbindServicePrincipalCredential(ctx, "x", "y")
+	_, closed["bind role"] = tr.BindServicePrincipalRole(ctx, "x", "y")
+	_, closed["unbind role"] = tr.UnbindServicePrincipalRole(ctx, "x", "y")
 	for op, err := range closed {
 		var ce *transport.ClosedError
 		if !errors.As(err, &ce) {
@@ -170,10 +175,46 @@ func TestServicePrincipals_Unwired(t *testing.T) {
 	_, unwired["bind"] = tr.BindServicePrincipalCertificate(ctx, &transport.BindServicePrincipalCertificateRequest{ID: "x"})
 	_, unwired["client credential"] = tr.CreateServicePrincipalClientCredential(ctx, "x")
 	unwired["unbind"] = tr.UnbindServicePrincipalCredential(ctx, "x", "y")
+	_, unwired["bind role"] = tr.BindServicePrincipalRole(ctx, "x", "y")
+	_, unwired["unbind role"] = tr.UnbindServicePrincipalRole(ctx, "x", "y")
 	for op, err := range unwired {
 		var nse *NilServiceError
 		if !errors.As(err, &nse) {
 			t.Errorf("%s without a store = %v, want *NilServiceError", op, err)
 		}
+	}
+}
+
+// TestServicePrincipals_Roles binds a role and removes it through the client,
+// and holds a managed create without an authenticated caller, and transports
+// named for a principal that is not managed, to a refusal: both prove that the
+// client sends what was asked.
+func TestServicePrincipals_Roles(t *testing.T) {
+	tr := connectPrincipalTransport(t)
+	ctx := context.Background()
+	if p, err := tr.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: "managed", Managed: true}); err == nil {
+		t.Errorf("managed create with no authenticated caller = %+v, want a refusal", p)
+	}
+	if p, err := tr.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: "plain", Transports: []string{"grpc"}}); err == nil {
+		t.Errorf("transports without managed = %+v, want a refusal", p)
+	}
+	created, err := tr.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: "billing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roleID := role.SystemRoleID(tenantid.System, role.RoleNameUser)
+	bound, err := tr.BindServicePrincipalRole(ctx, created.ID, roleID)
+	if err != nil || bound.ID != created.ID || len(bound.RoleIDs) != 1 || bound.RoleIDs[0] != roleID {
+		t.Fatalf("bind role = %+v, %v", bound, err)
+	}
+	unbound, err := tr.UnbindServicePrincipalRole(ctx, created.ID, roleID)
+	if err != nil || unbound.ID != created.ID || len(unbound.RoleIDs) != 0 {
+		t.Fatalf("unbind role = %+v, %v", unbound, err)
+	}
+	if _, err := tr.UnbindServicePrincipalRole(ctx, created.ID, roleID); err == nil {
+		t.Error("unbind of a role that is not bound succeeded")
+	}
+	if _, err := tr.BindServicePrincipalRole(ctx, created.ID, "no-role"); err == nil {
+		t.Error("bind of no role succeeded")
 	}
 }

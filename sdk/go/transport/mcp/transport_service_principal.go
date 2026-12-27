@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -33,6 +34,16 @@ func (t *Transport) CreateServicePrincipal(ctx context.Context, req *transport.C
 	}
 	args := tenantArgs(req.TenantID)
 	args["name"] = req.Name
+	if req.Managed {
+		args["managed"] = true
+	}
+	if len(req.Transports) > 0 {
+		transports, err := json.Marshal(req.Transports)
+		if err != nil {
+			return nil, &transport.RequestError{Method: method, Err: err}
+		}
+		args["transports"] = string(transports)
+	}
 	return t.servicePrincipal(ctx, method, "qrdb_service_principal_create", args)
 }
 
@@ -111,4 +122,14 @@ func (t *Transport) servicePrincipal(ctx context.Context, method, tool string, a
 		return nil, err
 	}
 	return &p, nil
+}
+
+// BindServicePrincipalRole implements transport.ServicePrincipalClient.
+func (t *Transport) BindServicePrincipalRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	return t.servicePrincipal(ctx, "BindServicePrincipalRole", "qrdb_service_principal_bind_role", map[string]any{"id": id, "role_id": roleID})
+}
+
+// UnbindServicePrincipalRole implements transport.ServicePrincipalClient.
+func (t *Transport) UnbindServicePrincipalRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	return t.servicePrincipal(ctx, "UnbindServicePrincipalRole", "qrdb_service_principal_unbind_role", map[string]any{"id": id, "role_id": roleID})
 }
