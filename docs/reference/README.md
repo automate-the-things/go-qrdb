@@ -38,6 +38,8 @@ has no copy in this directory, for the reason given under the table.
 | [rfc9180.txt](rfc9180.txt) | Hybrid Public Key Encryption | RFC 9180 | `pkg/keydelivery` | https://www.rfc-editor.org/rfc/rfc9180.txt |
 | [rfc9449.txt](rfc9449.txt) | OAuth 2.0 Demonstrating Proof of Possession (DPoP) | RFC 9449 | `pkg/auth`, `pkg/auth/middleware`, `sdk/go` | https://www.rfc-editor.org/rfc/rfc9449.txt |
 | [rfc9562.txt](rfc9562.txt) | Universally Unique IDentifiers (UUIDs) | RFC 9562 | `pkg/role` (UUIDv8 over SHA-256, section 5.8) | https://www.rfc-editor.org/rfc/rfc9562.txt |
+| [rfc9883.txt](rfc9883.txt) | An Attribute for Statement of Possession of a Private Key | RFC 9883 | none yet; row pq-key-delivery (the request for a delivery key's certificate) | https://www.rfc-editor.org/rfc/rfc9883.txt |
+| [rfc9935.txt](rfc9935.txt) | Internet X.509 PKI -- Algorithm Identifiers for ML-KEM | RFC 9935 | none yet; row pq-key-delivery (a node's ML-KEM delivery certificate) | https://www.rfc-editor.org/rfc/rfc9935.txt |
 | [rfc9728.txt](rfc9728.txt) | OAuth 2.0 Protected Resource Metadata | RFC 9728 | `pkg/api/mcp`, `pkg/server` | https://www.rfc-editor.org/rfc/rfc9728.txt |
 | [draft-ietf-hpke-pq-05.txt](draft-ietf-hpke-pq-05.txt) | Post-Quantum and Post-Quantum/Traditional Hybrid Algorithms for HPKE | draft -05 (see the note on the pin below) | `pkg/keydelivery` (MLKEM768-X25519, "X-Wing", through Go's `crypto/hpke`) | https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/05/ |
 | link only | Recommendation for Block Cipher Modes of Operation: Galois/Counter Mode (GCM) and GMAC | NIST SP 800-38D (2007) | `pkg/crypto/aesgcm`, `pkg/seal`, `pkg/seal/encfs`, `pkg/keywrap`, `pkg/service` | https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf |

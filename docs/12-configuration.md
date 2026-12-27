@@ -517,6 +517,11 @@ omitted. Ignored for a single-node cluster.
   saved and the entries the log store keeps in memory; a shard whose stored log
   reaches half of `max_in_mem_log_size` takes a snapshot so the log can be
   compacted. The gauge `quicraft_logdb_memory_bytes` reads the stored part.
+  Planned, with the go-quicraft release that has default limits (go-quicraft
+  plan #1464, slice 6): `0` uses go-quicraft's default, 256 MiB for
+  `max_in_mem_log_size` and 1 GiB for `max_total_in_mem_log_size`, and
+  `18446744073709551615` (go-quicraft's `NoLimit`) means no limit. The messages
+  queued for one peer are then limited to 64 MiB, go-quicraft's default.
 - go-quicraft's own `TransportConfig` (stream pool sizing, snapshot receive
   limits, and the inbound message-receive budget) has no field here:
   `buildHostConfig` sets only the mTLS material, so those knobs run at
