@@ -11,8 +11,9 @@ This is disaster recovery. For undoing a handful of keys, use
 
 ## Prerequisites
 
-- **Raft mode.** Backups are shard snapshots; a standalone server has no
-  shards to snapshot and runs without the backup service.
+- **On a standalone server** a backup holds the node's own store and its audit
+  trail instead of shard snapshots, is always encrypted, and is restored only
+  at boot (see [Troubleshooting](#troubleshooting)).
 - A reachable server, client certificates, and the relevant `backup:*`
   permissions. Note `backup:restore` is a separate grant from `backup:create` —
   restore overwrites shard state.
@@ -273,9 +274,12 @@ of the shards it names; there are no incremental or differential backups, and
 shard data is stored uncompressed (`--compression` is recorded, not applied).
 Prune old ones.
 
-**`qrdb backup` says the backup service is not configured or not
-implemented.** The server is standalone. Backups operate on shard snapshots
-and there are none.
+**`qrdb backup restore` is refused: "a full restore of a standalone node runs
+only at boot".** Start `qrdbd` on an empty data directory with
+`--mode standalone --restore-backup-id <id>`, the backup source and
+`--backup-key-dir`. Drop `--restore-backup-id` once the node serves: the next
+start with it is refused, because the directory now holds data. See
+[engineering.md](engineering.md#standalone-restore-at-boot).
 
 **Restore fails with a format-marker error (`FormatMarkerMissingError`).**
 `qrdbd start --restore-backup-id <id> --backup-dir <dir>` and any

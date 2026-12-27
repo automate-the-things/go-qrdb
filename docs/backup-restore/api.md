@@ -8,7 +8,8 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 
 **Run modes.** Both modes serve these calls under the same permissions. On a
 standalone server a backup is always encrypted, so Create must name a key,
-and Restore is refused while the server serves.
+and Restore is refused while the server serves: a standalone node is restored
+[at boot](engineering.md#standalone-restore-at-boot).
 
 ## Capability matrix
 
@@ -165,7 +166,7 @@ The checksum provides **integrity**; authenticated encryption provides
 | Checksum mismatch under `validate_first` | 409 | `FAILED_PRECONDITION` — restore aborts before touching shards |
 | Snapshot capture failed | 500 | `INTERNAL` — recorded as `status: failed` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
-| Standalone mode | 501 on the routes it registers (see above) | `UNIMPLEMENTED` — `backup service is not configured` |
+| Restore into a standalone node that is serving | 409 | `FAILED_PRECONDITION` — `BackupFullRestoreOnlineError`: a full restore runs only at boot |
 
 ## Pagination
 
