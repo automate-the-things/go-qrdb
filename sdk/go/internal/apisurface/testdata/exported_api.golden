@@ -6058,6 +6058,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.BackendUnsupportedOperationError.Op
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend	type = github.com/jeremyhahn/go-qrdb/pkg/backend.LocalBackend
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Drain	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Fence	method (*T)(ctx context.Context) (release func(), err error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.FollowerRead	method (*T)(ctx context.Context, shardID uint64, query interface{}) (interface{}, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.GetShardRaftState	method (*T)(_ uint64) (uint64, uint64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.HealthCheck	method (*T)() *github.com/jeremyhahn/go-quicraft/pkg.HealthStatus
