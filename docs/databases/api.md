@@ -311,8 +311,9 @@ request keys are pinned by a recorded request,
 through the REST handler refusing unknown keys, and the TypeScript test
 `database-raft-request-wire.test.ts` holds the TypeScript types to it.
 
-`DatabaseBarrierConfig` fields: `enabled`, `mode` (`passphrase|shamir`),
-`sharesRequired`, `sharesTotal`, `secret`. On a create with `enabled` and
+`DatabaseBarrierConfig` fields: `enabled`, `mode` (`passphrase|shamir`, or a
+strategy the node's key provider honors), `sharesRequired`, `sharesTotal`,
+`secret`, `keyRef`. On a create with `enabled` and
 `mode: "passphrase"`, the server initializes the barrier from `secret` in the
 same call; `secret` is request-only, never persisted and never returned. The
 TypeScript SDK types it only on the create request's `DatabaseBarrierRequest`,
@@ -324,6 +325,30 @@ barrier is on the database's data path: a non-raft database with its own
 `dataDir`, which only the system tenant can set (`BarrierOffDataPathError`,
 `SharedStoreBarrierUnsupportedError` otherwise). A non-system tenant therefore
 cannot create a barrier-backed database of either kind.
+
+`keyRef` is the owner's reference to the database's key, for a strategy whose
+key a key provider releases (`barrier_key_ref` in the MCP create tool,
+`key_ref` in its update tool). go-qrdb stores it in the catalog record, hands it
+to the provider and never parses it. Such a barrier takes no `secret`, neither
+at create nor at unseal. A `keyRef` with `passphrase`, `shamir` or `none` is
+refused, as is one the provider does not honor, and no barrier is made. A
+barrier update cannot change it.
+
+The barrier status of such a database carries `key_provider`, this node's last
+attempt to obtain the key:
+
+```json
+{ "sealed": true, "strategy": "tpm2", "hardware_backed": true,
+  "key_provider": { "outcome": "refused", "custody": "owner",
+                    "attempted_at": "2026-01-02T15:04:05Z" } }
+```
+
+`outcome` is `released`, `refused`, `unavailable`, or `owner-seal-unreadable`
+when the node cannot read whether the owner sealed the barrier, so keeps it
+sealed. `custody` is `owner` or `platform`, as the provider declared it. The
+provider's reason for a refusal is in the node's log alone.
+[../seal/multi-tenant.md](../seal/multi-tenant.md#unseal-after-a-restart) says
+when the node asks.
 
 `DatabaseConnectionConfig` fields: `transport` (`tcp|quic`), `address`,
 `caFile`, `certFile`, `keyFile`.
@@ -552,6 +577,10 @@ allow it `FailedPrecondition`.
 | Barrier enabled off the data path (raft backend, volume/raft-isolated tenant) | 422 | `FAILED_PRECONDITION` — `database.BarrierOffDataPathError` |
 | Barrier strategy other than `passphrase` or `shamir` (`UnsupportedBarrierStrategyError`) | 400 | `INVALID_ARGUMENT` |
 | A `secret` on a `shamir` create (`ShamirSecretNotAllowedError`) | 400 | `INVALID_ARGUMENT` |
+| A `keyRef` with a built-in strategy, or one the key provider does not honor (`seal.KeyRefNotHonoredError`) | 400 | `INVALID_ARGUMENT` |
+| A `secret` for a barrier with a `keyRef`, at create or unseal (`ProviderBarrierKeyRefusedError`) | 400 | `INVALID_ARGUMENT` |
+| The key provider refuses the key (`seal.BarrierKeyRefusedError`) | 403 | `PERMISSION_DENIED`: the database stays sealed |
+| The key provider cannot be reached (`seal.BarrierKeyUnavailableError`) | 503 | `UNAVAILABLE`: the database stays sealed, retry |
 | A `shamir` create whose M-of-N is outside 2 <= `sharesRequired` <= `sharesTotal` <= 255 (`InvalidShamirSchemeError`), refused before anything is created | 400 | `INVALID_ARGUMENT` |
 | A holder operation on a database with no Shamir barrier (`NotShamirBarrierError`) | 409 | `FAILED_PRECONDITION` |
 | A `shamir` create on a node with no holder CA (`ShamirCustodyNotConfiguredError`) | 409 | `FAILED_PRECONDITION` |
@@ -559,6 +588,7 @@ allow it `FailedPrecondition`.
 | A holder unenrolled once the custody is initialized (`ceremony.ErrUnenrolInitialized`) | 409 | `FAILED_PRECONDITION` — revoke instead |
 | A holder registered or unenrolled, or custody initialized, while an initialization is in flight (`ceremony.ErrInitializationInProgress`) | 409 | `ABORTED` — retry |
 | Changing a Shamir barrier's strategy or M-of-N by update (`BarrierMigrationNotSupportedError`) | 409 | `FAILED_PRECONDITION` — rekey instead |
+| Changing a barrier's `keyRef` by update (`BarrierMigrationNotSupportedError`) | 409 | `FAILED_PRECONDITION` |
 | Turning an existing database's barrier on or off (`BarrierMigrationNotSupportedError`) | 409 | `FAILED_PRECONDITION` |
 | `cluster_mode` / `replicas` on a non-raft backend | 400 | `INVALID_ARGUMENT` |
 | `target_replicas < 1` | 400 | `INVALID_ARGUMENT` |

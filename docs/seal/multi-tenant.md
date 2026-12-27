@@ -321,6 +321,14 @@ the key: while the key's holder refuses, the barrier stays sealed.
 - **An unseal by hand carries no key.** `barrier-unseal` of such a barrier asks
   the provider at once. A request that carries a key is refused.
 
+**A database's own barrier follows the same rules.** It is one a database with
+a store of its own was created with, naming a key reference
+(`--barrier-key-ref`). After a restart the node asks for the key of
+`database/<tenant>/<name>` and opens the database once the key is released and
+its owner has not sealed it. `qrdb database seal` records the owner's seal in
+the node's system store and `qrdb database unseal`, with no `--secret`, clears
+it. See [../databases/api.md](../databases/api.md).
+
 ### Wiring the provider into TenantService
 
 ```go
