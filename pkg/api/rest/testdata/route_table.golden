@@ -88,6 +88,7 @@ GET /v1/collections/{database}/{name}/documents
 GET /v1/collections/{database}/{name}/documents/{id}
 GET /v1/config/initialized
 GET /v1/credentials
+GET /v1/credentials/key-status
 GET /v1/credentials/migration-conflicts
 GET /v1/credentials/strategy
 GET /v1/credentials/{name}/describe
@@ -238,6 +239,7 @@ POST /v1/cluster/keydelivery
 POST /v1/collections
 POST /v1/collections/*
 POST /v1/collections/{database}/{name}/documents
+POST /v1/credentials/rewrap-key
 POST /v1/credentials/store
 POST /v1/credentials/submit
 POST /v1/credentials/{name}/destroy
