@@ -297,7 +297,7 @@ substitution without consulting the envelope still on disk. Restore
 therefore refuses with `*BackupMetadataMismatchError` whenever an
 envelope is present but the metadata claims `"none"`, or the metadata
 claims encryption but no envelope is stored — in EITHER direction, before
-decrypting or importing anything. This cannot detect a WHOLESALE substitution (an
+reading anything else. This cannot detect a WHOLESALE substitution (an
 attacker who also deletes the envelope and manifest entirely, since
 forging a new one requires the KEK, which this threat model assumes they do
 not have) — that residual gap is why `storage.Storage` write access to a
