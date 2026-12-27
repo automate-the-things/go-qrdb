@@ -22,7 +22,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/principalwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -236,6 +239,8 @@ func TestServicePrincipalRPCsUnconfigured(t *testing.T) {
 		"bind":    second(s.BindServicePrincipalCertificate(ctx, nil)),
 		"secret":  second(s.CreateServicePrincipalClientCredential(ctx, nil)),
 		"unbind":  second(s.UnbindServicePrincipalCredential(ctx, nil)),
+		"role":    second(s.BindServicePrincipalRole(ctx, nil)),
+		"unrole":  second(s.UnbindServicePrincipalRole(ctx, nil)),
 	} {
 		if status.Code(err) != codes.Unimplemented {
 			t.Errorf("%s: %v, want Unimplemented", name, err)
@@ -254,4 +259,32 @@ func TestServicePrincipalOptionsAttach(t *testing.T) {
 	if srv.servicePrincipals != store || reg.servicePrincipals != store {
 		t.Fatal("an option did not attach the store")
 	}
+}
+
+// TestManagedServicePrincipalRPCs runs the contract of a managed principal
+// over the handlers.
+func TestManagedServicePrincipalRPCs(t *testing.T) {
+	s, _ := newPrincipalServer(t)
+	s.roleSvc = authtest.BuiltInRoles(t, grpcPolicyTenant)
+	answer := func(m *pb.ServicePrincipal, err error) (*serviceprincipal.ServicePrincipal, error) {
+		if err != nil {
+			return nil, err
+		}
+		return principalwire.FromProto(m)
+	}
+	code := func(want codes.Code) func(error) bool {
+		return func(err error) bool { return status.Code(err) == want }
+	}
+	principaltest.CheckManaged(t, principaltest.ManagedVerbs{
+		Create: func(ctx context.Context, req *serviceprincipal.CreateRequest) (*serviceprincipal.ServicePrincipal, error) {
+			return answer(s.CreateServicePrincipal(ctx, principalwire.CreateToProto(req)))
+		},
+		Bind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return answer(s.BindServicePrincipalRole(ctx, &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID}))
+		},
+		Unbind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return answer(s.UnbindServicePrincipalRole(ctx, &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID}))
+		},
+		Denied: code(codes.PermissionDenied), NotFound: code(codes.NotFound), Invalid: code(codes.InvalidArgument),
+	}, grpcPolicyTenant, grpcOtherTenant, role.SystemRoleID(grpcPolicyTenant, role.RoleNameUser))
 }

@@ -63,6 +63,13 @@ func ToProto(p *serviceprincipal.ServicePrincipal) *pb.ServicePrincipal {
 			CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339Nano),
 		})
 	}
+	m.RoleIds = p.RoleIDs
+	if by := p.Management; by != nil {
+		m.Management = &pb.ServicePrincipalManagement{
+			Creator:    &pb.ServicePrincipalCreator{Kind: string(by.Creator.Kind), TenantId: by.Creator.TenantID, Id: by.Creator.ID},
+			Transports: by.Transports,
+		}
+	}
 	return m
 }
 
@@ -101,6 +108,17 @@ func FromProto(m *pb.ServicePrincipal) (*serviceprincipal.ServicePrincipal, erro
 			SecretRef: c.GetSecretRef(),
 			CreatedAt: bound,
 		})
+	}
+	p.RoleIDs = m.GetRoleIds()
+	if by := m.GetManagement(); by != nil {
+		p.Management = &serviceprincipal.Management{
+			Creator: serviceprincipal.Creator{
+				Kind:     serviceprincipal.CreatorKind(by.GetCreator().GetKind()),
+				TenantID: by.GetCreator().GetTenantId(),
+				ID:       by.GetCreator().GetId(),
+			},
+			Transports: by.GetTransports(),
+		}
 	}
 	return p, nil
 }
@@ -142,12 +160,12 @@ func ClientCredentialFromProto(m *pb.ServicePrincipalClientCredential) (*service
 
 // CreateToProto converts a create request.
 func CreateToProto(req *serviceprincipal.CreateRequest) *pb.CreateServicePrincipalRequest {
-	return &pb.CreateServicePrincipalRequest{TenantId: req.TenantID, Name: req.Name}
+	return &pb.CreateServicePrincipalRequest{TenantId: req.TenantID, Name: req.Name, Managed: req.Managed, Transports: req.Transports}
 }
 
 // CreateFromProto converts a protobuf create request.
 func CreateFromProto(m *pb.CreateServicePrincipalRequest) *serviceprincipal.CreateRequest {
-	return &serviceprincipal.CreateRequest{TenantID: m.GetTenantId(), Name: m.GetName()}
+	return &serviceprincipal.CreateRequest{TenantID: m.GetTenantId(), Name: m.GetName(), Managed: m.GetManaged(), Transports: m.GetTransports()}
 }
 
 // ListToProto converts a list request.

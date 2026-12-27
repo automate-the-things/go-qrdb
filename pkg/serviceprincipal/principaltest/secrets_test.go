@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -51,4 +53,53 @@ func TestSecretsAreHeldPerTenant(t *testing.T) {
 	if strategy, err := s.CredentialStrategy(acme); err != nil || strategy != credentials.StrategyBarrier {
 		t.Fatalf("strategy = %q, %v", strategy, err)
 	}
+}
+
+// TestCheckManagedOverTheStore runs the contract on the store itself, with a
+// check that knows one role.
+func TestCheckManagedOverTheStore(t *testing.T) {
+	store, err := serviceprincipal.NewRoutingStore(stores{"acme": kvstore.NewMemoryKVStore(), "globex": kvstore.NewMemoryKVStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const known = "11111111-1111-4111-8111-111111111111"
+	check := func(_ context.Context, _, roleID string, _, _ []string) error {
+		if roleID != known {
+			return &serviceprincipal.ValidationError{Field: "role_id", Reason: "unknown"}
+		}
+		return nil
+	}
+	CheckManaged(t, ManagedVerbs{
+		Create: store.Create,
+		Bind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return store.BindRole(ctx, id, roleID, check)
+		},
+		Unbind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return store.UnbindRole(ctx, id, roleID, check)
+		},
+		Denied: func(err error) bool {
+			var managed *serviceprincipal.ManagedError
+			var creator *serviceprincipal.CreatorRequiredError
+			return errors.As(err, &managed) || errors.As(err, &creator)
+		},
+		NotFound: func(err error) bool {
+			var none *serviceprincipal.NotFoundError
+			var unbound *serviceprincipal.RoleNotBoundError
+			return errors.As(err, &none) || errors.As(err, &unbound)
+		},
+		Invalid: func(err error) bool {
+			var bad *serviceprincipal.ValidationError
+			return errors.As(err, &bad)
+		},
+	}, "acme", "globex", known)
+}
+
+type stores map[string]kvstore.KVStore
+
+func (s stores) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
+	kv, ok := s[tenantID]
+	if !ok {
+		return nil, tenant.ErrTenantNotFound
+	}
+	return kv, nil
 }

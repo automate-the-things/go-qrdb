@@ -34,6 +34,11 @@ func record() *serviceprincipal.ServicePrincipal {
 			{ID: "c-1", Kind: serviceprincipal.CredentialCertificate, Name: "billing-1", Issuer: "a1", CreatedAt: time.Date(2026, 12, 26, 2, 0, 0, 1, time.UTC)},
 			{ID: "c-2", Kind: serviceprincipal.CredentialClient, SecretRef: "ref", CreatedAt: time.Date(2026, 12, 26, 3, 0, 0, 1, time.UTC)},
 		},
+		RoleIDs: []string{"r-1", "r-2"},
+		Management: &serviceprincipal.Management{
+			Creator:    serviceprincipal.Creator{Kind: serviceprincipal.CreatorUser, TenantID: "acme", ID: "7"},
+			Transports: []string{"grpc", "rest"},
+		},
 	}
 }
 
@@ -44,6 +49,11 @@ func TestRecordRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, record()) {
 		t.Fatalf("round trip = %+v, want %+v", got, record())
+	}
+	plain := record()
+	plain.RoleIDs, plain.Management = nil, nil
+	if got, err := FromProto(ToProto(plain)); err != nil || !reflect.DeepEqual(got, plain) {
+		t.Fatalf("round trip of a record that is not managed = %+v, %v", got, err)
 	}
 	if ToProto(nil) != nil {
 		t.Fatal("ToProto(nil) is not nil")
@@ -62,7 +72,7 @@ func TestClientCredentialRoundTrip(t *testing.T) {
 }
 
 func TestRequestsRoundTrip(t *testing.T) {
-	create := &serviceprincipal.CreateRequest{TenantID: "acme", Name: "billing"}
+	create := &serviceprincipal.CreateRequest{TenantID: "acme", Name: "billing", Managed: true, Transports: []string{"grpc"}}
 	if got := CreateFromProto(CreateToProto(create)); !reflect.DeepEqual(got, create) {
 		t.Fatalf("create = %+v", got)
 	}

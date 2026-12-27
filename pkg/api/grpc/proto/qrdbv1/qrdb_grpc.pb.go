@@ -303,6 +303,8 @@ const (
 	QRDBService_BindServicePrincipalCertificate_FullMethodName        = "/qrdb.v1.QRDBService/BindServicePrincipalCertificate"
 	QRDBService_CreateServicePrincipalClientCredential_FullMethodName = "/qrdb.v1.QRDBService/CreateServicePrincipalClientCredential"
 	QRDBService_UnbindServicePrincipalCredential_FullMethodName       = "/qrdb.v1.QRDBService/UnbindServicePrincipalCredential"
+	QRDBService_BindServicePrincipalRole_FullMethodName               = "/qrdb.v1.QRDBService/BindServicePrincipalRole"
+	QRDBService_UnbindServicePrincipalRole_FullMethodName             = "/qrdb.v1.QRDBService/UnbindServicePrincipalRole"
 	QRDBService_BackupCreate_FullMethodName                           = "/qrdb.v1.QRDBService/BackupCreate"
 	QRDBService_BackupList_FullMethodName                             = "/qrdb.v1.QRDBService/BackupList"
 	QRDBService_BackupGet_FullMethodName                              = "/qrdb.v1.QRDBService/BackupGet"
@@ -1103,6 +1105,13 @@ type QRDBServiceClient interface {
 	// UnbindServicePrincipalCredential removes one credential of a service
 	// principal, with the stored secret of a client credential.
 	UnbindServicePrincipalCredential(ctx context.Context, in *UnbindServicePrincipalCredentialRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// BindServicePrincipalRole gives a service principal one role of its
+	// tenant. Only its creator writes the roles of a managed service
+	// principal: another caller is refused.
+	BindServicePrincipalRole(ctx context.Context, in *ServicePrincipalRoleRequest, opts ...grpc.CallOption) (*ServicePrincipal, error)
+	// UnbindServicePrincipalRole takes one role from a service principal. A
+	// role the service principal does not hold is NotFound.
+	UnbindServicePrincipalRole(ctx context.Context, in *ServicePrincipalRoleRequest, opts ...grpc.CallOption) (*ServicePrincipal, error)
 	// BackupCreate captures a consistent snapshot of the selected shards (or
 	// all shards) and stores it as a named backup artifact.
 	BackupCreate(ctx context.Context, in *BackupCreateRequest, opts ...grpc.CallOption) (*BackupInfo, error)
@@ -3899,6 +3908,26 @@ func (c *qRDBServiceClient) UnbindServicePrincipalCredential(ctx context.Context
 	return out, nil
 }
 
+func (c *qRDBServiceClient) BindServicePrincipalRole(ctx context.Context, in *ServicePrincipalRoleRequest, opts ...grpc.CallOption) (*ServicePrincipal, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServicePrincipal)
+	err := c.cc.Invoke(ctx, QRDBService_BindServicePrincipalRole_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) UnbindServicePrincipalRole(ctx context.Context, in *ServicePrincipalRoleRequest, opts ...grpc.CallOption) (*ServicePrincipal, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServicePrincipal)
+	err := c.cc.Invoke(ctx, QRDBService_UnbindServicePrincipalRole_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) BackupCreate(ctx context.Context, in *BackupCreateRequest, opts ...grpc.CallOption) (*BackupInfo, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(BackupInfo)
@@ -4976,6 +5005,13 @@ type QRDBServiceServer interface {
 	// UnbindServicePrincipalCredential removes one credential of a service
 	// principal, with the stored secret of a client credential.
 	UnbindServicePrincipalCredential(context.Context, *UnbindServicePrincipalCredentialRequest) (*emptypb.Empty, error)
+	// BindServicePrincipalRole gives a service principal one role of its
+	// tenant. Only its creator writes the roles of a managed service
+	// principal: another caller is refused.
+	BindServicePrincipalRole(context.Context, *ServicePrincipalRoleRequest) (*ServicePrincipal, error)
+	// UnbindServicePrincipalRole takes one role from a service principal. A
+	// role the service principal does not hold is NotFound.
+	UnbindServicePrincipalRole(context.Context, *ServicePrincipalRoleRequest) (*ServicePrincipal, error)
 	// BackupCreate captures a consistent snapshot of the selected shards (or
 	// all shards) and stores it as a named backup artifact.
 	BackupCreate(context.Context, *BackupCreateRequest) (*BackupInfo, error)
@@ -5872,6 +5908,12 @@ func (UnimplementedQRDBServiceServer) CreateServicePrincipalClientCredential(con
 }
 func (UnimplementedQRDBServiceServer) UnbindServicePrincipalCredential(context.Context, *UnbindServicePrincipalCredentialRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method UnbindServicePrincipalCredential not implemented")
+}
+func (UnimplementedQRDBServiceServer) BindServicePrincipalRole(context.Context, *ServicePrincipalRoleRequest) (*ServicePrincipal, error) {
+	return nil, status.Error(codes.Unimplemented, "method BindServicePrincipalRole not implemented")
+}
+func (UnimplementedQRDBServiceServer) UnbindServicePrincipalRole(context.Context, *ServicePrincipalRoleRequest) (*ServicePrincipal, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnbindServicePrincipalRole not implemented")
 }
 func (UnimplementedQRDBServiceServer) BackupCreate(context.Context, *BackupCreateRequest) (*BackupInfo, error) {
 	return nil, status.Error(codes.Unimplemented, "method BackupCreate not implemented")
@@ -10840,6 +10882,42 @@ func _QRDBService_UnbindServicePrincipalCredential_Handler(srv interface{}, ctx 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_BindServicePrincipalRole_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ServicePrincipalRoleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).BindServicePrincipalRole(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_BindServicePrincipalRole_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).BindServicePrincipalRole(ctx, req.(*ServicePrincipalRoleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_UnbindServicePrincipalRole_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ServicePrincipalRoleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).UnbindServicePrincipalRole(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_UnbindServicePrincipalRole_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).UnbindServicePrincipalRole(ctx, req.(*ServicePrincipalRoleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_BackupCreate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BackupCreateRequest)
 	if err := dec(in); err != nil {
@@ -12480,6 +12558,14 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UnbindServicePrincipalCredential",
 			Handler:    _QRDBService_UnbindServicePrincipalCredential_Handler,
+		},
+		{
+			MethodName: "BindServicePrincipalRole",
+			Handler:    _QRDBService_BindServicePrincipalRole_Handler,
+		},
+		{
+			MethodName: "UnbindServicePrincipalRole",
+			Handler:    _QRDBService_UnbindServicePrincipalRole_Handler,
 		},
 		{
 			MethodName: "BackupCreate",

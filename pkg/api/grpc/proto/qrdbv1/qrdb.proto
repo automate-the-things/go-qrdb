@@ -1730,6 +1730,19 @@ service QRDBService {
         option (qrdb.v1.permission) = "service_principals:unbind_credential";
     }
 
+    // BindServicePrincipalRole gives a service principal one role of its
+    // tenant. Only its creator writes the roles of a managed service
+    // principal: another caller is refused.
+    rpc BindServicePrincipalRole(ServicePrincipalRoleRequest) returns (ServicePrincipal) {
+        option (qrdb.v1.permission) = "roles:assign";
+    }
+
+    // UnbindServicePrincipalRole takes one role from a service principal. A
+    // role the service principal does not hold is NotFound.
+    rpc UnbindServicePrincipalRole(ServicePrincipalRoleRequest) returns (ServicePrincipal) {
+        option (qrdb.v1.permission) = "roles:unassign";
+    }
+
     // -----------------------------------------------------------------------
     // Backup operations
     // -----------------------------------------------------------------------
@@ -5859,6 +5872,36 @@ message ServicePrincipal {
     string created_at = 6;
     string updated_at = 7;
     repeated ServicePrincipalCredential credentials = 8;
+    // role_ids are the roles bound to the service principal.
+    repeated string role_ids = 9;
+    // management is set on a service principal managed by its creator.
+    ServicePrincipalManagement management = 10;
+}
+
+// ServicePrincipalManagement is what the creator of a managed service
+// principal alone decides about it.
+message ServicePrincipalManagement {
+    ServicePrincipalCreator creator    = 1;
+    // transports are the transports the service principal may log in on: grpc,
+    // mcp, quic, rest or unix. Without one it logs in on none.
+    repeated string         transports = 2;
+}
+
+// ServicePrincipalCreator is the identity that created a managed service
+// principal, by its stable identifier.
+message ServicePrincipalCreator {
+    // kind is "user" or "svc".
+    string kind      = 1;
+    string tenant_id = 2;
+    // id is an account's number or a service principal's identifier.
+    string id        = 3;
+}
+
+// ServicePrincipalRoleRequest names a role of a service principal.
+message ServicePrincipalRoleRequest {
+    // id is the service principal's identifier.
+    string id      = 1;
+    string role_id = 2;
 }
 
 // ServicePrincipalCredential is one credential of a service principal. It
@@ -5910,6 +5953,12 @@ message CreateServicePrincipalRequest {
     // name is one SPIFFE ID path segment, unique among the tenant's service
     // principals.
     string name      = 2;
+    // managed makes the caller the only one that writes the service
+    // principal's roles, and a policy able only to narrow them.
+    bool   managed   = 3;
+    // transports are the transports a managed service principal may log in on.
+    // Refused without managed.
+    repeated string transports = 4;
 }
 
 // ServicePrincipalRequest names one service principal of the caller's tenant
