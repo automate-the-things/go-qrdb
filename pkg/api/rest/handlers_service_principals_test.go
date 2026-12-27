@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -35,7 +36,7 @@ func newPrincipalServer(t *testing.T) *Server {
 	store, err := serviceprincipal.NewRoutingStore(restPolicyStores{
 		"acme":   kvstore.NewMemoryKVStore(),
 		"globex": kvstore.NewMemoryKVStore(),
-	})
+	}, serviceprincipal.WithSecretStore(principaltest.NewSecrets()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +93,81 @@ func TestServicePrincipalRoutes_Lifecycle(t *testing.T) {
 	}
 }
 
+const principalCertificateBody = `{"name":"billing-1","issuer":"` + principaltest.Issuer + `"}`
+
+// TestServicePrincipalRoutes_Credentials binds a certificate, creates a client
+// credential, and removes both. The secret is in the answer that made it, which
+// no cache may keep, and in no other.
+func TestServicePrincipalRoutes_Credentials(t *testing.T) {
+	s := newPrincipalServer(t)
+	created := decodePrincipal(t, principalDo(t, s, "acme", http.MethodPost, "/service-principals", `{"name":"billing"}`), http.StatusCreated)
+	other := decodePrincipal(t, principalDo(t, s, "acme", http.MethodPost, "/service-principals", `{"name":"audit"}`), http.StatusCreated)
+	path := "/service-principals/" + created.ID
+	// The path names the record, whatever the body says.
+	body := strings.Replace(principalCertificateBody, "{", `{"id":"`+other.ID+`",`, 1)
+	bound := decodePrincipal(t, principalDo(t, s, "acme", http.MethodPost, path+"/certificates", body), http.StatusCreated)
+	if bound.ID != created.ID || len(bound.Credentials) != 1 || bound.Credentials[0].Name != "billing-1" || bound.Credentials[0].Issuer != principaltest.Issuer {
+		t.Fatalf("bound = %+v", bound)
+	}
+	rec := principalDo(t, s, "acme", http.MethodPost, path+"/client-credentials", "")
+	var made serviceprincipal.ClientCredential
+	if err := json.Unmarshal(rec.Body.Bytes(), &made); err != nil || rec.Code != http.StatusCreated || made.Secret == "" || made.ClientID == "" {
+		t.Fatalf("client credential: status %d, %v, want a client id and a secret", rec.Code, err)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	for _, p := range []string{path, "/service-principals/list"} {
+		if rec := principalDo(t, s, "acme", http.MethodGet, p, ""); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), made.Secret) {
+			t.Errorf("GET %s: %d, carries the secret: %t", p, rec.Code, strings.Contains(rec.Body.String(), made.Secret))
+		}
+	}
+	got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, path, ""), http.StatusOK)
+	if len(got.Credentials) != 2 {
+		t.Fatalf("record = %+v, want two credentials", got)
+	}
+	for _, c := range got.Credentials {
+		if rec := principalDo(t, s, "acme", http.MethodDelete, path+"/credentials/"+c.ID, ""); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+			t.Fatalf("unbind %s: %d %s", c.Kind, rec.Code, rec.Body)
+		}
+	}
+	if got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, path, ""), http.StatusOK); len(got.Credentials) != 0 {
+		t.Fatalf("after the unbinds = %+v", got)
+	}
+}
+
+// TestServicePrincipalRoutes_CredentialRefusals pins the status of each refused
+// credential route, another tenant's caller included.
+func TestServicePrincipalRoutes_CredentialRefusals(t *testing.T) {
+	s := newPrincipalServer(t)
+	created := decodePrincipal(t, principalDo(t, s, "acme", http.MethodPost, "/service-principals", `{"name":"billing"}`), http.StatusCreated)
+	second := decodePrincipal(t, principalDo(t, s, "acme", http.MethodPost, "/service-principals", `{"name":"audit"}`), http.StatusCreated)
+	mine := "/service-principals/" + created.ID
+	bound := decodePrincipal(t, principalDo(t, s, "acme", http.MethodPost, mine+"/certificates", principalCertificateBody), http.StatusCreated)
+	const missing = "00000000-0000-4000-8000-000000000000"
+	for _, tc := range []struct {
+		name, tenant, method, path, body string
+		want                             int
+	}{
+		{"bind taken", "acme", http.MethodPost, "/service-principals/" + second.ID + "/certificates", principalCertificateBody, http.StatusConflict},
+		{"bind undecodable", "acme", http.MethodPost, mine + "/certificates", `{`, http.StatusBadRequest},
+		{"bind unnamed", "acme", http.MethodPost, mine + "/certificates", `{}`, http.StatusBadRequest},
+		{"bind missing", "acme", http.MethodPost, "/service-principals/" + missing + "/certificates", principalCertificateBody, http.StatusNotFound},
+		{"client credential missing", "acme", http.MethodPost, "/service-principals/" + missing + "/client-credentials", "", http.StatusNotFound},
+		{"unbind missing", "acme", http.MethodDelete, mine + "/credentials/" + missing, "", http.StatusNotFound},
+		{"bind from another tenant", "globex", http.MethodPost, mine + "/certificates", principalCertificateBody, http.StatusNotFound},
+		{"client credential from another tenant", "globex", http.MethodPost, mine + "/client-credentials", "", http.StatusNotFound},
+		{"unbind from another tenant", "globex", http.MethodDelete, mine + "/credentials/" + bound.Credentials[0].ID, "", http.StatusNotFound},
+	} {
+		if rec := principalDo(t, s, tc.tenant, tc.method, tc.path, tc.body); rec.Code != tc.want {
+			t.Errorf("%s: %d %s, want %d", tc.name, rec.Code, rec.Body, tc.want)
+		}
+	}
+	if got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, mine, ""), http.StatusOK); !reflect.DeepEqual(got, bound) {
+		t.Fatalf("after the refusals = %+v, want %+v", got, bound)
+	}
+}
+
 // TestServicePrincipalRoutes_Refusals pins the status of every refusal,
 // another tenant's caller included, and that none of them changes the record.
 func TestServicePrincipalRoutes_Refusals(t *testing.T) {
@@ -133,7 +209,8 @@ func TestServicePrincipalRoutes_AbsentWithoutTheStore(t *testing.T) {
 	for _, r := range [][2]string{
 		{http.MethodPost, "/service-principals"}, {http.MethodGet, "/service-principals/list"},
 		{http.MethodGet, "/service-principals/x"}, {http.MethodPost, "/service-principals/x/disable"},
-		{http.MethodDelete, "/service-principals/x"},
+		{http.MethodDelete, "/service-principals/x"}, {http.MethodPost, "/service-principals/x/certificates"},
+		{http.MethodPost, "/service-principals/x/client-credentials"}, {http.MethodDelete, "/service-principals/x/credentials/y"},
 	} {
 		if rec := principalDo(t, s, "acme", r[0], r[1], "{}"); rec.Code != http.StatusNotFound {
 			t.Errorf("%s %s without a store: %d, want 404", r[0], r[1], rec.Code)

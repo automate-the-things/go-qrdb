@@ -103,3 +103,47 @@ func (s *Server) handleDeleteServicePrincipal(w http.ResponseWriter, r *http.Req
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// handleBindServicePrincipalCertificate handles
+// POST /service-principals/{id}/certificates. The path names the record; an id
+// in the body is not read.
+func (s *Server) handleBindServicePrincipalCertificate(w http.ResponseWriter, r *http.Request) {
+	var req serviceprincipal.BindCertificateRequest
+	if !decodeIAMRequest(w, r, &req) {
+		return
+	}
+	req.ID = r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), apiRequestTimeout)
+	defer cancel()
+	p, err := s.servicePrincipals.BindCertificate(ctx, &req)
+	writeServicePrincipal(w, http.StatusCreated, p, err)
+}
+
+// handleCreateServicePrincipalClientCredential handles
+// POST /service-principals/{id}/client-credentials. Its answer is the only one
+// that carries the secret, so no cache may keep it.
+func (s *Server) handleCreateServicePrincipalClientCredential(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), apiRequestTimeout)
+	defer cancel()
+	made, err := s.servicePrincipals.CreateClientCredential(ctx, r.PathValue("id"))
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusCreated)
+	writeJSON(w, made)
+}
+
+// handleUnbindServicePrincipalCredential handles
+// DELETE /service-principals/{id}/credentials/{credentialId}.
+func (s *Server) handleUnbindServicePrincipalCredential(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), apiRequestTimeout)
+	defer cancel()
+	if _, err := s.servicePrincipals.Unbind(ctx, r.PathValue("id"), r.PathValue("credentialId")); err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
