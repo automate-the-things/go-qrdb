@@ -1,11 +1,12 @@
 # SQL — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 SQL reaches callers two ways, and they are genuinely different surfaces:
 
-1. **The ad-hoc query capability** — one call, present on all six transports.
+1. **The ad-hoc query capability** — one read-only call, present on all six
+   transports.
 2. **The wire protocol servers** — MySQL and PostgreSQL listeners on their own
    ports, speaking their own protocols. These are not "a transport" in the
    six-transport sense; they are separate servers over the same engine.
@@ -22,11 +23,15 @@ gRPC wire over a UDS.
 Both REST paths are registered and behave identically; `/v1/sql/query` is the
 versioned spelling.
 
+The ad-hoc service is **read-only**. A statement that writes (`INSERT`,
+`UPDATE`, `DELETE`, DDL) fails during analysis, whatever the caller's
+permissions. Writes go through the wire protocols, the in-process driver or the
+resource verbs.
+
 **The permission is `kv:range`, not a SQL-specific grant.** There is no
 `sql:query` permission constant. An ad-hoc statement can reach relational
 tables and collections as well as the `kv` table, so this grant is weaker than
-the capability it guards. Recorded as a gap rather than presented as a design —
-the correct vocabulary is an owner decision. See
+the capability it guards. This is a known gap, not a design. See
 [engineering.md](engineering.md#known-authorization-gap).
 
 Without a `qrdb_sql` build no SQL service is wired: REST does not attach the
@@ -47,8 +52,13 @@ enabled or the daemon refuses to start.
 
 ## Request and response — ad-hoc query
 
-Request: the statement text plus the target database. Response: column
-metadata and rows, rendered by the client per `--output`.
+Request: `query` and `database`, both required. REST also accepts the database
+in the `X-QRDB-Database` header: a body without `database` uses the header, and
+a body and header that disagree are refused with 400.
+
+Response: `columns` (names in order), `rows` (one object per row, keyed by
+column name), `rowCount` and `duration`. Every cell is a string, and SQL `NULL`
+is the empty string.
 
 ## Status and error mapping
 
@@ -67,7 +77,7 @@ return the protocol's own codes directly.
 | `CREATE DATABASE` without `databases:create`, `DROP DATABASE` without `databases:delete` or of another tenant's database, or either with no tenant-scoped lifecycle configured | — | — | statement error; nothing is created or dropped |
 | Cached plan result-type change | — | — | SQLSTATE **0A000** (PostgreSQL only) |
 | Missing `kv:range` | 403 | `PERMISSION_DENIED` | connection refused at auth |
-| Barrier sealed | 503 | `UNAVAILABLE` | connection refused |
+| Barrier sealed | 503 | `UNAVAILABLE` | MySQL `sql/mysql: barrier sealed` / SQLSTATE **57P03** `sql/pgsql: barrier sealed`; new sessions and new statements are both refused |
 | Seal state unconfirmed (the node cannot read the cluster seal records; the barrier is not sealed — retry) | 503 `SEAL_STATE_UNCONFIRMED` | `UNAVAILABLE`, reason `SEAL_STATE_UNCONFIRMED` | MySQL **1105** `sql/mysql: seal state unconfirmed: …` / SQLSTATE **57P03** `sql/pgsql: seal state unconfirmed: …` |
 | Built without `qrdb_sql` | 404 | `UNIMPLEMENTED` | listener not started |
 
@@ -93,14 +103,13 @@ that document ID and is refused with **1062** if it is taken, while omitting it
 `INSERT … ON DUPLICATE KEY UPDATE` are guarded writes: `REPLACE` is one
 guarded upsert per row, and the update half of `ON DUPLICATE KEY UPDATE` is
 written only against the revision of the row it was computed from — a lost race
-is **1213** / `SQLSTATE 40001`, never a silent overwrite. The row it produces is the same document a REST, gRPC, QUIC or MCP insert
-of the same `_id` would produce. See
+is **1213** / `SQLSTATE 40001`, never a silent overwrite. An `INSERT` stores the
+same document a REST, gRPC, QUIC or MCP insert of the same `_id` would. See
 [engineering.md](engineering.md#collection-table-schema).
 
-**The `1062` in the status table above therefore means two different strengths**
-depending on which kind of table raised it: on a relational table it is a
-constraint that holds under concurrent writers, on a collection table it is a
-check that does not.
+The `1062` in the status table above holds under concurrent writers on both
+kinds of table: a relational table compares the key in the proposal that writes
+the row, and a collection table claims the document ID with a guarded write.
 
 ## Catalog surfaces
 
@@ -112,7 +121,12 @@ check that does not.
   `pkg/sql/infoschema`. Reports PRIMARY KEY and UNIQUE constraints only; a
   FOREIGN KEY's referenced columns cannot be named from an
   `sql.ForeignKeyConstraint` alone, and a plausible wrong answer would be worse
-  than a true partial one.
+  than a true partial one. PostgreSQL clients are served the same view by
+  `pkg/sql/pgcatalog`; the two implementations must change together.
+- **`information_schema.columns` and `information_schema.table_constraints`** —
+  for PostgreSQL clients, `pkg/sql/pgcatalog` adapts go-mysql-server's own views:
+  `columns` gains the PostgreSQL columns MySQL's view lacks, and
+  `table_constraints` leaves out a unique index made by `CREATE INDEX`.
 - **`mysql`** — served as an empty stand-in, purely because go-mysql-server's
   plan builder resolves it while building `GRANT`/`REVOKE`. QRDB does not
   implement MySQL's grant tables.

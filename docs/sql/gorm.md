@@ -1,6 +1,6 @@
 # GORM
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 QRDB runs under [GORM](https://gorm.io) through the **stock**
@@ -151,7 +151,7 @@ To reach a running `qrdbd` over its MySQL wire port, use
 `gorm.io/driver/mysql`'s own `mysql.Open` with a go-sql-driver DSN and mTLS,
 not `qrdbgorm.Open`, which serves only the in-process schemes. It is the same
 dialector either way. QRDB's MySQL listener
-speaks MySQL, and its authentication is mTLS-only (CN maps to the username, OU
+speaks MySQL, and it authenticates by client certificate (CN maps to the username, OU
 to the tenant); see [architecture.md](architecture.md#trust-boundaries). The same applies to
 `gorm.io/driver/postgres` against the PostgreSQL listener.
 
@@ -318,9 +318,9 @@ for which failures are classified.
 
 **3819 (check constraint violated) is not translated.** The stock dialector
 does not map it to `gorm.ErrCheckConstraintViolated`. It surfaces as a `*mysql.MySQLError` with `Number == 3819`, and you match
-on the number. It rarely matters in practice: QRDB's relational tables refuse
-`ADD CONSTRAINT ... CHECK`, so a relational table has no CHECK constraint to
-violate.
+on the number. A relational table stores its CHECK constraints and enforces them
+on every `INSERT` and `UPDATE`, so a model with a `check` tag can meet this
+error.
 
 **1146 (unknown table) is not translated either.** GORM produces
 `gorm.ErrRecordNotFound` from a zero-row `First`. Mapping a missing table onto
@@ -388,7 +388,6 @@ confirmed in code, not a list of "not tested yet".
 | `embedded://` cannot create tables | By design; use `node://`. See above. |
 | `rest://` / `grpc://` cannot back a GORM connection | Refused by `qrdbgorm.Open` with `*UnsupportedTransportError`. |
 | `UPDATE ... JOIN` on a table with no primary key | Rejected by go-mysql-server itself (`sql/analyzer/assign_update_join.go`, gated on `sql.IsKeyless`), not by QRDB. `DELETE ... JOIN` is unaffected. Give the model a primary key if you need it. |
-| CHECK constraints | QRDB's relational tables implement no `sql.CheckAlterableTable`, so the engine refuses `ADD CONSTRAINT ... CHECK`. A 3819 is therefore not expected from a relational table, and the stock dialector would not translate one. |
 | Caller-supplied savepoint names are not validated | The stock `SavePoint` and `RollbackTo` concatenate the name into the statement. GORM's own generated names are safe; never pass an untrusted name. See [Transactions](#transactions). |
 | Schema-qualified and cross-database foreign keys | Refused at store time with a typed error, never persisted. Every catalog, row and index key is scoped to one database, so there is no read path a parent-row check in another database could use. |
 | Cross-database transactions | A single CAS commit targets one Raft shard; a write to a second database inside an open transaction is refused (`CrossDatabaseTransactionError`). |
@@ -398,7 +397,7 @@ confirmed in code, not a list of "not tested yet".
 | `ALTER TABLE ... AUTO_INCREMENT = N` cannot lower the counter | The underlying sequence only advances. Unlike InnoDB, a lower value is a silent no-op rather than a validated change. |
 | `AUTO_INCREMENT` values can have gaps | Raft-committed block allocation, equivalent to `innodb_autoinc_lock_mode=2`. Duplicates are impossible; consecutive values within one multi-row `INSERT` are not guaranteed. |
 | The `kv`, entity, and collection tables are autocommit-only | A write to one of them inside an open transaction fails with `NonTransactionalTableError` rather than silently escaping the transaction. Ordinary GORM models are relational tables and are unaffected. |
-| A collection table's upsert is two statements, not one | Claiming a taken `_id` returns `gorm.ErrDuplicatedKey` like any other duplicate, and that claim **does** hold under concurrent writers — `CollectionService.InsertDocument` writes with a guarded write. What does not hold is `clause.OnConflict` and `Save` on a collection table: each is an insert, a refusal and a second write with no lock across the three, and a collection table is autocommit-only so neither can be wrapped in a transaction. Ordinary GORM models are relational tables and are unaffected. |
+| A collection table's upsert can lose a race | Claiming a taken `_id` returns `gorm.ErrDuplicatedKey` like any other duplicate, and the claim holds under concurrent writers. The update half of `clause.OnConflict` is written only while the document still has the revision the statement read, so a lost race fails with 1213 and nothing is overwritten: run it again. A collection table is autocommit-only, so several statements cannot be held together in a transaction. Ordinary GORM models are relational tables and are unaffected. |
 | Mixed-case `IlIkE` is not rewritten (PostgreSQL wire) | Only the exact-case `ILIKE`/`ilike` spellings are normalized. |
 | `UPDATE ... RETURNING`, `DELETE ... RETURNING` outside the PostgreSQL wire | The vitess grammar carries `RETURNING` on the `INSERT` production only. The PostgreSQL wire reattaches the clause to the parsed statement, so both forms work there; any other path that translates PostgreSQL syntax refuses them with `*engine.UnsupportedSyntaxError`. See [upstream-gaps.md](upstream-gaps.md). |
 
