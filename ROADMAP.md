@@ -206,6 +206,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **etcd-txn-requests** — the operations inside an etcd `Txn` answer as etcd's do: absent-key value compares fail, puts honour `ignore_value` and `ignore_lease` — [#2452](../../issues/2452) — open
 - **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
 - **sdk-dek-provider-reexport** — sdk/go names for the tenant DEK provider seam, its results and its typed errors; consumer go-xkms — [#3294](../../issues/3294), [docs/tenant-dek/](docs/tenant-dek/) — open
+- **sdk-key-wrap-reexport** — sdk/go names for the key-wrap provider, its option and errors, and for the errors and head check of the verifiable log; consumer go-xkms — [#3423](../../issues/3423), [docs/key-wrapping/](docs/key-wrapping/) — open
 - **sdk-volume-pool-error-reexport** — sdk/go aliases for the refusal of an isolated tenant on a node with no volume pool; consumer go-xkms — [#3322](../../issues/3322), [docs/volume-pools/](docs/volume-pools/) — open
 - **sdk-rag-stored-keys** — sdk/go exports the keys and vector IDs a RAG document is stored under; consumer go-quicbaas — [#2802](../../issues/2802), [docs/rag/](docs/rag/) — open
 - **dek-named-lifecycle** — a tenant keeps named data-encryption keys beside its default keyring, on every transport, with a guarded rewrap; consumer go-xkms — [#2560](../../issues/2560) — open
