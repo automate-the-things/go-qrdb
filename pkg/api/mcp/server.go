@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -97,6 +98,7 @@ type Server struct {
 	dekSvc            service.DEKServicer
 	logSvc            service.LogService
 	policySvc         service.PolicyServicer
+	servicePrincipals serviceprincipal.Store
 	tenantSvc         tenant.TenantServicer
 	volumeSvc         volume.Service
 	backupSvc         service.BackupServicer
@@ -649,6 +651,12 @@ func WithPolicyService(svc service.PolicyServicer) ServerOption {
 	}
 }
 
+// WithServicePrincipals configures the service principal store. Without it the
+// qrdb_service_principal_* tools are not registered.
+func WithServicePrincipals(store serviceprincipal.Store) ServerOption {
+	return func(s *Server) { s.servicePrincipals = store }
+}
+
 // WithCeremonyCA configures the ceremony CA used for ceremony initialization.
 func WithCeremonyCA(ca ceremony.CeremonyCA) ServerOption {
 	return func(s *Server) {
@@ -1064,6 +1072,9 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	if s.policySvc != nil {
 		s.addTools(policyTools(s.policySvc)...)
+	}
+	if s.servicePrincipals != nil {
+		s.addTools(servicePrincipalTools(s.servicePrincipals)...)
 	}
 	if s.credentialSvc != nil {
 		s.addTools(credentialTools(s.credentialSvc)...)
