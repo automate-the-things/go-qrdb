@@ -170,7 +170,9 @@ a node started with the seal on — see
 ## Tenant isolation
 
 You do not configure this at the storage layer. A tenant's isolation mode
-decides which barrier and which store its data uses. See [multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers).
+decides which barrier and which store its data uses. A volume- or raft-isolated
+tenant is refused a `file` or `objstore` database, and `file` as a database's
+raft state storage, with `BackendIsolationConflictError`. See [multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers).
 
 ## Volume pools
 
@@ -181,8 +183,8 @@ draw a dedicated store from. See [../volume-pools/user.md](../volume-pools/user.
 
 **The daemon refused `raft.sm_storage`.** `objstore` cannot hold a raft state
 machine. Use `pebble`, `file` or `memory`. Note
-also that `sm_storage` applies only to `sm_type: disk` and `fast`: every other
-state machine carries its own storage and rejects a non-pebble `sm_storage`.
+also that a non-pebble `sm_storage` needs `sm_type` or `sm_backend` set to
+`disk` or `fast`: every other state machine carries its own storage and rejects a non-pebble `sm_storage`.
 
 **Everything vanished after a restart.** The engine is `memory`. That is what it
 does.
