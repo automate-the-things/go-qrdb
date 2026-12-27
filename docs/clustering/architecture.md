@@ -239,13 +239,14 @@ from **any** admitted, unsealed member, not only the first node.
 **The leaf carries the bound identity's own address, never the signer's.**
 `IssueLeafForKey` builds the leaf from `clustertls.IdentityLeafTemplate`, not
 `clustertls.NodeLeafTemplate`'s `LocalSANs()` — the signing member's own
-DNS/IP SANs never leak onto a joiner's certificate. The template does carry
-one address SAN: the bound identity's own address, recovered from the SPIFFE
-URI SAN itself and classified as an IP or DNS SAN, alongside that URI SAN.
-This is not redundant with SPIFFE-identity verification — go-quicraft's Raft
-QUIC transport dials a peer by this exact address and runs the ordinary x509
-SAN check against it, with no SPIFFE-aware substitute, so a leaf without a
-matching SAN could never be dialed as a raft peer at all.
+DNS/IP SANs never leak onto a joiner's certificate. Alongside the URI SAN, the
+template carries the bound identity's own address, recovered from the SPIFFE
+URI SAN itself and classified as an IP or DNS SAN, and the fixed loopback names
+(`clustertls.LoopbackSANs`). The address SAN is not redundant with
+SPIFFE-identity verification — go-quicraft's Raft QUIC transport dials a peer
+by this exact address and runs the ordinary x509 SAN check against it, with no
+SPIFFE-aware substitute, so a leaf without a matching SAN could never be dialed
+as a raft peer at all.
 
 **Admission attempts are rate-limited and locked out per source address**,
 on both transports, through one package-level guard shared by Noise\_NK and
