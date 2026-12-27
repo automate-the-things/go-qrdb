@@ -63,9 +63,9 @@ func requireLayoutRefusal(t *testing.T, err error) {
 	assert.True(t, service.IsTableLayoutUnsupported(sqle.UnwrapError(err)), "err = %v", err)
 }
 
-// TestLegacyLayout_TableIsRefusedNotReadAsEmpty is the owner ruling
-// ("break it"): a table created by v0.20.0 through v0.21.0 is refused by
-// every read and write, typed, never answered with no rows.
+// TestLegacyLayout_TableIsRefusedNotReadAsEmpty: a table created by v0.20.0
+// through v0.21.0 is refused by every read and write, typed, never answered
+// with no rows, which would hide the data still stored under the old layout.
 func TestLegacyLayout_TableIsRefusedNotReadAsEmpty(t *testing.T) {
 	h := newDDLHarness()
 	prov := h.newDDLProvider("shop")
