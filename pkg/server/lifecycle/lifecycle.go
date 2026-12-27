@@ -1570,9 +1570,6 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				return nil, err
 			}
 		}
-		// Over the FINAL (routed) user and role services; see
-		// buildEnrollmentServices.
-		n.buildEnrollmentServices(infra, log)
 	} else {
 		// When the seal subsystem is disabled, wire a KV-backed tenant service
 		// so tenant CRUD operates through Raft consensus. Barrier operations
@@ -1653,6 +1650,16 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if uafErr := n.buildUserAuthFactorService(ctx, resolver, authStore, infra.AuditLogger, log); uafErr != nil {
 			return nil, uafErr
 		}
+	}
+
+	n.ServicePrincipals, err = BuildServicePrincipals(iamResolver, authStore, infra.Host, n.Credential, infra.AuditLogger)
+	if err != nil {
+		return nil, err
+	}
+	if infra.SealBarrier != nil {
+		// Over the FINAL (routed) user and role services and the service
+		// principal records; see buildEnrollmentServices.
+		n.buildEnrollmentServices(infra, log)
 	}
 
 	// DELETE TENANT teardown (go-qrdb#413). The tenant service is built above
@@ -1828,11 +1835,6 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		return nil, &GroupServiceError{Err: err}
 	}
 	n.Group = groupSvc
-	n.ServicePrincipals, err = BuildServicePrincipals(iamResolver, authStore, infra.Host, n.Credential, infra.AuditLogger)
-	if err != nil {
-		return nil, err
-	}
-
 	if !infra.SealEnabled && infra.SealBarrier == nil {
 		log.Warn("qrdb/seal: seal disabled; at-rest data is stored in plaintext",
 			"hint", "encryption cannot be added in place; provision a new node/tenant with seal.enabled: true and migrate data via backup/restore")
