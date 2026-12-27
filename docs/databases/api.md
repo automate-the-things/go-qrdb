@@ -4,7 +4,7 @@
 > Scope: go-qrdb · Last verified: 2026-10-23
 > Conflicts with this document are defects. Fix them here first.
 >
-> Rows marked "Target" describe the multi-model database program in
+> "Target" sections describe the multi-model database program in
 > [architecture.md](architecture.md); they are approved and not
 > implemented.
 
@@ -191,6 +191,35 @@ the node's bucket; only a node-config entry (`databases[].objstore`, see
 [../storage-engines/cli.md](../storage-engines/cli.md)) names a provider of
 its own — see
 [architecture.md](architecture.md) "Current state".
+
+### Target: create and info (remaining, unshipped)
+
+```json
+{ "name": "billing", "backend": "raft", "replicas": 3,
+  "raft": { "clusterMode": "distributed", "stateStorage": "pebble" },
+  "protocol": { "mysql": false, "postgresql": true },
+  "barrier": { "enabled": true, "mode": "shamir",
+               "sharesRequired": 3, "sharesTotal": 5 } }
+```
+
+`DatabaseInfo` gains a read-only `binding` block reporting what the resolver
+decided. The transports carry no `binding` field today.
+
+```json
+{ "name": "billing", "tenantId": "acme", "backend": "raft", "status": "open",
+  "shardId": 4107, "replicas": 3,
+  "binding": { "kind": "raft", "nodes": ["node-1", "node-2", "node-3"],
+               "encryption": "tenant+database", "generation": 1 } }
+```
+
+`kind` is `local` or `raft`; `nodes` is the owning node of a local binding or
+the replica nodes of a raft one; `encryption` is `node`, `tenant` or
+`tenant+database`; `generation` increments each time the name is created, so a
+dropped-and-recreated database is distinguishable from its predecessor.
+
+`DatabaseInfoResponse` gains a `DatabaseBindingInfo binding` message field.
+The target design removes the `connection` block and the update-connection
+capability on every transport. Both exist today.
 
 ### Updates, scale and unseal
 
@@ -554,7 +583,7 @@ allow it `FailedPrecondition`.
 | Backend conflicts with the tenant's isolation (`objstore` for a volume- or raft-isolated tenant) | 422 | `FAILED_PRECONDITION` — `database.BackendIsolationConflictError` |
 | A non-replicated database held by another node, forwarded there, and the owner did not serve the request | 503 | `UNAVAILABLE` — `database.BindingOwnerUnavailableError`, naming the owner. QUIC and MCP return their Unavailable code; the PostgreSQL and MySQL wire protocols do not forward and return the `placement.NotAReplicaError` refusal, also Unavailable |
 | The cluster feature gate for a command is not yet open on every member (`cluster-shard-ids` for a raft create) | 503 | `UNAVAILABLE` — `feature.NotActiveError` |
-| A Raft update of a non-raft database | 400 | `INVALID_ARGUMENT` — `database.RaftOptionsRequireRaftBackendError` |
+| Target: raft options on a non-raft backend | 400 | `INVALID_ARGUMENT` — `database.RaftOptionsRequireRaftBackendError` (mapped; the resolver and an update of the Raft configuration return it, a create does not) |
 | Target: `backend: raft` on a standalone node | not yet mapped | `database.RaftBackendUnavailableError` (returned only by the resolver) |
 | Target: barrier on `backend: memory` | not yet mapped | `database.BarrierRequiresPersistentBackendError` (returned only by the resolver) |
 | Target: `data_dir` outside a volume/raft tenant's root | not yet mapped | `database.DataDirOutsideTenantRootError` (returned only by the resolver) |
@@ -567,4 +596,6 @@ count is bounded by operator action.
 
 ## Versioning
 
-Database REST paths are under `/v1/`.
+Database REST paths are under `/v1/`. The target design's removal of
+`connection` is breaking and ships in a MINOR release; there is no
+deprecation period in the pre-1.0 series.

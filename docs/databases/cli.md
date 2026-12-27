@@ -66,6 +66,10 @@ its own. See [architecture.md](architecture.md) "Current state".
 `--etcd` is refused on any backend but `raft`
 (`EtcdRequiresRaftBackendError`).
 
+`qrdb database info <name> --output json` will report the resolved `binding` —
+local or raft, owning or replica nodes, whose key encrypts it, and the
+generation. It does not today.
+
 ## `qrdb database info <name>` / `list`
 
 Show details, or list every database. No flags beyond the persistent set.
