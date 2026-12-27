@@ -26,7 +26,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **coordination** — the SDK coordination surface — [docs/coordination/](docs/coordination/) — done
 - **secondary-indexes** — indexes, query planner, DAO aggregations — [docs/secondary-indexes/](docs/secondary-indexes/) — done
 - **webui-index-case-insensitive** — the index manager creates case-insensitive indexes — [#1882](../../issues/1882), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
-- **numeric-index-ranges** — numeric RANGE plans order numerically — [#35](../../issues/35), [docs/secondary-indexes/](docs/secondary-indexes/) — done
+- **numeric-index-ranges** — numeric RANGE plans order numerically — [#36](../../issues/36), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 - **full-text-search** — inverted index under `qrdb_fts` — [docs/full-text-search/](docs/full-text-search/) — done
 - **collections** — document collections and ID strategies — [docs/collections/](docs/collections/) — done
 - **sql** — MySQL and PostgreSQL wire protocols — [docs/sql/](docs/sql/) — done
@@ -41,7 +41,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **storage-engines** — file, memory, pebble, namespace and go-objstore backends, selected by configuration — [docs/storage-engines/](docs/storage-engines/) — done
 - **volume-pools** — named volume pools — [docs/volume-pools/](docs/volume-pools/) — done
-- **volume-pool-tenant-moves** — tenant moves between volume pools, in phase 2 — [docs/volume-pools/](docs/volume-pools/) — done
+- **volume-pool-tenant-moves** — tenant moves between volume pools, in phase 2 — [#1865](../../issues/1865), [docs/volume-pools/](docs/volume-pools/) — done
 - **backup-restore** — snapshots, verification, selective restore — [docs/backup-restore/](docs/backup-restore/) — done
 - **clustering** — discovery, formation, membership, rebalance — [docs/clustering/](docs/clustering/) — done
 - **bounded-startup-read** — each startup wait of a restarted node bounded, retried and reported — [#668](../../issues/668), PR [#714](../../pulls/714), [docs/clustering/](docs/clustering/) — done
@@ -70,13 +70,13 @@ The cluster engine and database system for every project in the stack: embedded,
 - **trust-anchors** — per-tenant registered CAs — [docs/trust-anchors/](docs/trust-anchors/) — done
 - **key-wrapping** — the KEK provider seam, backup envelopes — [docs/key-wrapping/](docs/key-wrapping/) — done
 - **tenant-dek** — the per-tenant DEK keyring — [docs/tenant-dek/](docs/tenant-dek/) — done
-- **hardware-crypto-seams** — every key, signing and encryption need is a composer-supplied seam with a software default — [#912](../../issues/912), [docs/barrier-seal/](docs/barrier-seal/), [docs/key-wrapping/](docs/key-wrapping/), [docs/tenant-dek/](docs/tenant-dek/), [docs/certificate-authority/](docs/certificate-authority/), [docs/clustering/](docs/clustering/), [docs/volume-pools/](docs/volume-pools/), [docs/auth-factors/](docs/auth-factors/), [docs/release/extension-seams.md](docs/release/extension-seams.md) — done
+- **hardware-crypto-seams** — every key, signing and encryption need is a composer-supplied seam with a software default — [#913](../../issues/913), [docs/barrier-seal/](docs/barrier-seal/), [docs/key-wrapping/](docs/key-wrapping/), [docs/tenant-dek/](docs/tenant-dek/), [docs/certificate-authority/](docs/certificate-authority/), [docs/clustering/](docs/clustering/), [docs/volume-pools/](docs/volume-pools/), [docs/auth-factors/](docs/auth-factors/), [docs/release/extension-seams.md](docs/release/extension-seams.md) — done
 - **identity-rbac** — users, roles, the RBAC PDP — [docs/identity-rbac/](docs/identity-rbac/) — done
 - **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — done
 - **webui-user-lifecycle** — the users page activates, suspends and looks up accounts — [#1892](../../issues/1892), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **webui-own-permissions** — a my-permissions page lists the caller's effective permissions — [#1894](../../issues/1894), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **webui-abac-policies** — the policies page manages ABAC policies — [#1895](../../issues/1895), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
-- **identity-hydrator** — `WithIdentityHydrator`; the login Subject is the immutable user id — [#670](../../issues/670), [docs/identity-rbac/](docs/identity-rbac/) — done
+- **identity-hydrator** — `WithIdentityHydrator`; the login Subject is the immutable user id — [#671](../../issues/671), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **embedded-explicit-identity** — `Node.ServiceContext` and `Node.DelegatedContext`: an embedded call carries an explicitly presented identity, a tenant delegation verified on every call — [#873](../../issues/873), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **user-password-self-scope** — the User role holds self-scoped `passwords:write` and `passwords:delete` — [docs/auth/](docs/auth/) — done
 - **role-delete-cascade** — deleting a role removes it from every holder — [#697](../../issues/697), [docs/identity-rbac/](docs/identity-rbac/) — done
@@ -95,7 +95,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **protected-memory** — `RetrieveCredential` and secret DTOs; key material across the `EncryptionBarrier`; unseal shares; zeroizable entity field — [#22](../../issues/22), [#145](../../issues/145), [#79](../../issues/79), [#633](../../issues/633), PR [#681](../../pulls/681), [docs/barrier-seal/](docs/barrier-seal/), [docs/credentials/](docs/credentials/) — done
 - **credentials** — named credentials, versioned rotation; scheduled rotation policies, their transport and CLI verbs, whole-store moves; consumer go-quicbaas — [#1201](../../issues/1201), [#1185](../../issues/1185), [docs/credentials/](docs/credentials/) — done
 - **credential-store-seam** — the credential store's data key kept wrapped by a pluggable key-wrap strategy; soft delete, version destroy keeping the tombstone, per-secret metadata — [#2238](../../issues/2238), [docs/credentials/](docs/credentials/) — done
-- **tenant-undo-id-reuse** — an undone tenant create leaves an undone tombstone; the ID is reusable once every serving node has acknowledged its cleanup — [#774](../../issues/774), [docs/multi-tenancy/](docs/multi-tenancy/) — done
+- **tenant-undo-id-reuse** — an undone tenant create leaves an undone tombstone; the ID is reusable once every serving node has acknowledged its cleanup — [#775](../../issues/775), [docs/multi-tenancy/](docs/multi-tenancy/) — done
 - **tenant-first-admin** — a tenant exists only with its first Admin bound: every path that creates a tenant binds its first Admin in the same atomic step or creates nothing, so no tenant is left with nobody who can grant a role in it (go-quicbaas #2963) — [#1876](../../issues/1876), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **identity-tenant-owner** — a typed TenantOwner on transport.Identity, set by the identity hydrator from the role store; the field consumers authorize on — [docs/identity-rbac/](docs/identity-rbac/) — done
 - **rbac-list-own-permissions** — RBACClient.ListOwnPermissions lists the authenticated caller's own effective permissions, authentication only, on every transport and the CLI — [docs/identity-rbac/](docs/identity-rbac/) — done
@@ -105,7 +105,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **dead-code-triage** — unreachable symbols triaged, wired or deleted — [#350](../../issues/350), [docs/release/](docs/release/) — done
 - **documentation** — ROADMAP names every milestone and folder; document banners; RC spec scrub; agent spec home — [#657](../../issues/657), [#658](../../issues/658), [#635](../../issues/635), [#634](../../issues/634), [docs/README.md](docs/README.md) — done
 - **default-roles** — shipped default roles every tenant starts with; they carry the OTA activate and confirm permissions — [#737](../../issues/737), [docs/identity-rbac/](docs/identity-rbac/), [docs/firstboot/](docs/firstboot/) — done
-- **device-onboarding-permission** — device onboarding is a tenant-scoped permission, not a role; each tenant onboards its own devices — [#737](../../issues/737), [docs/identity-rbac/](docs/identity-rbac/) — done
+- **device-onboarding-permission** — device onboarding is a tenant-scoped permission, not a role; each tenant onboards its own devices — [#738](../../issues/738), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **ota-activate-confirm-permissions** — OTA activate and confirm are tenant-scoped permissions, not roles — [#737](../../issues/737), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **spiffe-trust-domain-tenant** — the tenant is the SPIFFE trust domain — [docs/auth/](docs/auth/) — done
 - **embedder-seams** — `sdk/go` exposes the seams embedders need — [#626](../../issues/626), PR [#681](../../pulls/681), [docs/release/extension-seams.md](docs/release/extension-seams.md) — done
@@ -118,13 +118,13 @@ The cluster engine and database system for every project in the stack: embedded,
 - **file-backend-encryption** — file backend encrypted at rest under the node barrier — [#630](../../issues/630), PR [#681](../../pulls/681), [docs/storage-engines/](docs/storage-engines/) — done
 - **lease-keepalive-latency** — no heavy keepalive tail — [#275](../../issues/275), PR [#681](../../pulls/681), [docs/leases/](docs/leases/) — done
 - **tenant-metadata-description** — `UpdateTenantRequest` and `TenantInfo` carry `Metadata` and `Description`, persisted in the tenant record, on every transport and the Go SDK; consumer go-quicbaas #1518 — [docs/multi-tenancy/api.md](docs/multi-tenancy/api.md) — done
-- **batch-revision** — `transport.BatchResponse.Revision` is the one MVCC revision a batch committed at, on every transport — [#797](../../issues/797), [docs/transactions/](docs/transactions/) — done
+- **batch-revision** — `transport.BatchResponse.Revision` is the one MVCC revision a batch committed at, on every transport — [#798](../../issues/798), [docs/transactions/](docs/transactions/) — done
 - **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **sdk-embedded-index-service** — sdk/go type and constructor aliases for the index service — [#928](../../issues/928), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 - **sdk-compaction-policy-reexport** — sdk/go type, constant and value aliases for the compaction policy — [#927](../../issues/927), [docs/key-value/](docs/key-value/) — done
 - **sdk-user-error-reexport** — sdk/go aliases for the user lifecycle and activation errors — [#1822](../../issues/1822), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **sdk-rbac-authorization-reexport** — sdk/go aliases for the surfaces a layer above authorizes its own requests with — [docs/identity-rbac/](docs/identity-rbac/), [docs/audit/](docs/audit/) — done
-- **barrier-passphrase-change** — a supported system-barrier passphrase change on every transport, the CLI, the TypeScript SDK and `Node.ChangePassphrase` — [#631](../../issues/631), [docs/barrier-seal/](docs/barrier-seal/) — done
+- **barrier-passphrase-change** — a supported system-barrier passphrase change on every transport, the CLI, the TypeScript SDK and `Node.ChangePassphrase` — [#632](../../issues/632), [docs/barrier-seal/](docs/barrier-seal/) — done
 - **fsync-stall-leadership** — leadership survives a bounded follower WAL fsync stall; adopts go-quicraft's heartbeat-under-fsync seam — [docs/clustering/](docs/clustering/) — done
 - **lean-node-build** — opt-in `qrdb_*` tags for a lean embedded node — [#627](../../issues/627), [docs/run-modes/](docs/run-modes/) — done
 - **cluster-verification** — the qrdb-3-node-proven gate passes on the three-node cluster; cluster suites green on main — [#668](../../issues/668), [#671](../../issues/671), [#679](../../issues/679), [docs/cluster-verification/](docs/cluster-verification/) — done
@@ -272,5 +272,5 @@ The cluster engine and database system for every project in the stack: embedded,
 - Up: go-codec v1.4.0 — the codecs — secondary-indexes, collections.
 - standards-watch: draft-ietf-hpke-pq pinned at -05 — pkg/keydelivery (provisional: reached through Go's crypto/hpke, whose implemented revision is unconfirmed; docs/reference/README.md)
 - standards-watch: draft-ietf-webtrans-http3 pinned at -16 — pkg/api/rest (through the patched webtransport-go v0.13.0 copy in internal/webtransport, carried for alpha; upstream watched in its README; the legacy SETTINGS it sends are recorded as deviations in docs/reference/README.md)
-- Down: go-xkms — embeds go-qrdb and adds its services through `ServiceModule`; supplies hardware `Factor` and `SealStrategy` implementations.
+- Down: go-xkms — embeds go-qrdb and adds its services through `ServiceModule`; supplies hardware `Factor` and `SealingStrategy` implementations.
 - Down: go-quicbaas — exposes the database services via go-qrdb and composes go-xkms; delegates first boot through `sdk/go/node`.
