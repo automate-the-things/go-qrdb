@@ -53,7 +53,7 @@ import (
 	"sync"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
 const (
@@ -713,6 +713,14 @@ func testRuns(t *testing.T, root, job string, cmds []shellCommand) []testRun {
 	return out
 }
 
+// suiteCompose is the part of a compose file that decides what runs.
+type suiteCompose struct {
+	Services map[string]struct {
+		Command     any `yaml:"command"`
+		Environment any `yaml:"environment"`
+	} `yaml:"services"`
+}
+
 // composeCommands returns the commands `docker compose up` starts in the
 // services it names. A service's working directory is the repository: the
 // integration image is built from it.
@@ -741,24 +749,20 @@ func composeCommands(t *testing.T, root string, c shellCommand) []shellCommand {
 		if err != nil {
 			t.Fatalf("read the compose file of %q: %v", strings.Join(c.words, " "), err)
 		}
-		var doc struct {
-			Services map[string]struct {
-				Command     yaml.Node `yaml:"command"`
-				Environment yaml.Node `yaml:"environment"`
-			} `yaml:"services"`
-		}
-		if err := yaml.Unmarshal(b, &doc); err != nil {
+		var doc suiteCompose
+		if err := gocodecyaml.New[suiteCompose]().Unmarshal(b, &doc); err != nil {
 			t.Fatalf("parse %s: %v", path.Join(c.dir, f), err)
 		}
 		for name, s := range doc.Services {
 			if !slices.Contains(c.words[up:], name) {
 				continue
 			}
-			if s.Command.Kind == yaml.ScalarNode {
-				commands[name] = s.Command.Value
+			if command, ok := s.Command.(string); ok {
+				commands[name] = command
 			}
-			for _, kv := range s.Environment.Content {
-				if k, v, ok := strings.Cut(kv.Value, "="); ok {
+			environment, _ := s.Environment.([]any)
+			for _, kv := range environment {
+				if k, v, ok := strings.Cut(fmt.Sprint(kv), "="); ok {
 					env[k] = (&shellReader{env: c.env}).expand(v)
 				}
 			}
@@ -802,14 +806,13 @@ func (tr *testRun) names(dir string, any bool) bool {
 
 // suiteWorkflow is the part of a workflow that decides what runs.
 type suiteWorkflow struct {
-	On   yaml.Node         `yaml:"on"`
 	Env  map[string]string `yaml:"env"`
 	Jobs map[string]struct {
 		If       string            `yaml:"if"`
 		Uses     string            `yaml:"uses"`
 		Env      map[string]string `yaml:"env"`
 		Strategy struct {
-			Matrix yaml.Node `yaml:"matrix"`
+			Matrix any `yaml:"matrix"`
 		} `yaml:"strategy"`
 		Steps []struct {
 			If  string            `yaml:"if"`
@@ -830,33 +833,27 @@ type makeCall struct {
 // matrixEntries returns the jobs a matrix makes, as GitHub does: the product
 // of its lists, then each include added to the entries it fits, or an entry
 // of its own. An entry holds only the literal values.
-func matrixEntries(matrix *yaml.Node) []map[string]string {
+func matrixEntries(matrix any) []map[string]string {
 	entries := []map[string]string{{}}
-	if matrix.Kind != yaml.MappingNode {
-		return entries
-	}
-	var include, exclude []*yaml.Node
+	lists, _ := matrix.(map[string]any)
+	include, _ := lists["include"].([]any)
+	exclude, _ := lists["exclude"].([]any)
 	axes := map[string]bool{}
-	for i := 0; i+1 < len(matrix.Content); i += 2 {
-		key, val := matrix.Content[i].Value, matrix.Content[i+1]
-		switch {
-		case val.Kind != yaml.SequenceNode:
-		case key == "include":
-			include = val.Content
-		case key == "exclude":
-			exclude = val.Content
-		default:
-			axes[key] = true
-			var next []map[string]string
-			for _, e := range entries {
-				for _, v := range val.Content {
-					n := maps.Clone(e)
-					n[key] = v.Value
-					next = append(next, n)
-				}
-			}
-			entries = next
+	for _, key := range slices.Sorted(maps.Keys(lists)) {
+		values, ok := lists[key].([]any)
+		if !ok || key == "include" || key == "exclude" {
+			continue
 		}
+		axes[key] = true
+		var next []map[string]string
+		for _, e := range entries {
+			for _, v := range values {
+				n := maps.Clone(e)
+				maps.Copy(n, scalars(map[string]any{key: v}))
+				next = append(next, n)
+			}
+		}
+		entries = next
 	}
 	fits := func(e, with map[string]string) bool {
 		for k, v := range with {
@@ -889,11 +886,14 @@ func matrixEntries(matrix *yaml.Node) []map[string]string {
 }
 
 // scalars returns a mapping's scalar values.
-func scalars(n *yaml.Node) map[string]string {
+func scalars(mapping any) map[string]string {
 	out := map[string]string{}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		if n.Content[i+1].Kind == yaml.ScalarNode {
-			out[n.Content[i].Value] = n.Content[i+1].Value
+	values, _ := mapping.(map[string]any)
+	for k, v := range values {
+		switch v.(type) {
+		case nil, []any, map[string]any:
+		default:
+			out[k] = fmt.Sprint(v)
 		}
 	}
 	return out
@@ -1041,13 +1041,13 @@ func workflowCommands(t *testing.T, root, file, event string) map[string][]shell
 		t.Fatalf("read the workflow: %v", err)
 	}
 	var wf suiteWorkflow
-	if err := yaml.Unmarshal(b, &wf); err != nil {
+	if err := gocodecyaml.New[suiteWorkflow]().Unmarshal(b, &wf); err != nil {
 		t.Fatalf("parse %s: %v", file, err)
 	}
 	out := map[string][]shellCommand{}
 	for id, job := range wf.Jobs {
 		name := file + " job " + id
-		for _, entry := range matrixEntries(&job.Strategy.Matrix) {
+		for _, entry := range matrixEntries(job.Strategy.Matrix) {
 			known := map[string]string{"github.event_name": event}
 			for k, v := range entry {
 				if !strings.Contains(v, "${{") {
@@ -1182,8 +1182,8 @@ func placedRuns(t *testing.T, root string) []testRun {
 		if err != nil {
 			t.Fatalf("read the workflow: %v", err)
 		}
-		var wf suiteWorkflow
-		if err := yaml.Unmarshal(b, &wf); err != nil {
+		var wf workflowFile
+		if err := gocodecyaml.New[workflowFile]().Unmarshal(b, &wf); err != nil {
 			t.Fatalf("parse %s: %v", f.Name(), err)
 		}
 		for _, event := range onTriggers(wf.On) {
@@ -1332,10 +1332,8 @@ func readUnplacedSuites(t *testing.T, root string) []unplacedSuite {
 	if err != nil {
 		t.Fatalf("read the list: %v", err)
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(b))
-	dec.KnownFields(true)
 	var list []unplacedSuite
-	if err := dec.Decode(&list); err != nil {
+	if err := gocodecyaml.New[[]unplacedSuite]().Unmarshal(b, &list); err != nil {
 		t.Fatalf("parse %s: %v", unplacedSuitesFile, err)
 	}
 	return list
@@ -1740,13 +1738,11 @@ func TestMatrixEntries(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var doc struct {
-				Matrix yaml.Node `yaml:"matrix"`
-			}
-			if err := yaml.Unmarshal([]byte("matrix: "+tc.matrix), &doc); err != nil {
+			var matrix any
+			if err := gocodecyaml.New[any]().Unmarshal([]byte(tc.matrix), &matrix); err != nil {
 				t.Fatal(err)
 			}
-			if got := matrixEntries(&doc.Matrix); !slices.EqualFunc(got, tc.want, maps.Equal[map[string]string, map[string]string]) {
+			if got := matrixEntries(matrix); !slices.EqualFunc(got, tc.want, maps.Equal[map[string]string, map[string]string]) {
 				t.Errorf("got %v, want %v", got, tc.want)
 			}
 		})
