@@ -108,8 +108,8 @@ func TestReplicaForward_DisjointALPN_Alert120(t *testing.T) {
 
 	// The refusal reaches the forwarding send as the error, not as an
 	// unreachable target to try the next replica on.
-	if _, err := f.dial(context.Background(), addr); !errors.As(err, &refused) {
-		t.Fatalf("dial error = %v, want *clusterkeys.WireVersionError", err)
+	if _, err := f.stream(context.Background(), addr); !errors.As(err, &refused) {
+		t.Fatalf("second stream error = %v, want *clusterkeys.WireVersionError", err)
 	}
 }
 
@@ -122,12 +122,10 @@ func TestReplicaForward_SharedALPN_Forwards(t *testing.T) {
 	addr, _ := startALPNPeer(t, ca, peer)
 	f := newALPNForwarder(t, ca)
 
-	cc, err := f.dial(context.Background(), addr)
-	if err != nil {
-		t.Fatalf("dial to a peer sharing %q: %v", wire.Protocols()[0], err)
+	if _, err := f.stream(context.Background(), addr); err != nil {
+		t.Fatalf("stream to a peer sharing %q: %v", wire.Protocols()[0], err)
 	}
-	defer cc.close("test done")
-	if got := cc.conn.ConnectionState().TLS.NegotiatedProtocol; !wire.Accepts(got) || got != wire.Protocols()[0] {
+	if got := keptPeer(context.Background(), t, f, addr).TLS().NegotiatedProtocol; !wire.Accepts(got) || got != wire.Protocols()[0] {
 		t.Fatalf("negotiated %q, want %q", got, wire.Protocols()[0])
 	}
 }
