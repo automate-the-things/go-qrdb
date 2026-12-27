@@ -534,6 +534,66 @@ func TestAudit(t *testing.T) {
 	}
 }
 
+// TestAuditNamesTheActingPrincipal acts as a service, gives its name to another
+// principal, and acts again: the events tell the two apart.
+func TestAuditNamesTheActingPrincipal(t *testing.T) {
+	kv, plain := newFault(t)
+	log := &recorder{}
+	s := WithAudit(plain, log)
+	acting := func(tenantID string) context.Context {
+		return auth.WithIdentity(in("acme"), auth.NewServicePrincipal("billing", tenantID, nil))
+	}
+	last := func(what, tenantID, id string) {
+		t.Helper()
+		ev := log.events[len(log.events)-1]
+		got, _ := ev.Attributes["actor_id"].(string)
+		if ev.Actor != "qrdb-service:billing" || ev.Attributes["actor_tenant"] != tenantID || got != id {
+			t.Fatalf("%s: event = %+v, want actor %s of %s", what, ev, id, tenantID)
+		}
+	}
+	first := mustCreate(t, plain, in("acme"), "billing")
+	foreign := mustCreate(t, plain, in("other"), "billing")
+	mustCreate(t, s, acting("acme"), "a")
+	last("create", "acme", first.ID)
+	if _, err := s.List(acting("other"), &ListRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	last("a service of another tenant", "other", foreign.ID)
+	// A principal that deletes itself is still named.
+	mustDelete(t, s, "acme", mustCreate(t, s, in("acme"), "b").ID)
+	if _, err := s.Delete(acting("acme"), first.ID); err != nil {
+		t.Fatal(err)
+	}
+	last("delete of itself", "acme", first.ID)
+	next := mustCreate(t, plain, in("acme"), "billing")
+	if _, err := s.List(acting("acme"), &ListRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	last("the next principal of the name", "acme", next.ID)
+	if _, err := s.Disable(acting("ghost"), next.ID); err != nil {
+		t.Fatal(err)
+	}
+	last("a service with no record", "ghost", "")
+
+	// A verb whose caller cannot be told does nothing.
+	n := len(log.events)
+	kv.get = func(key string) error {
+		if key == nameKey("acme", "billing") {
+			return errDown
+		}
+		return nil
+	}
+	_, err := s.Create(acting("acme"), &CreateRequest{Name: "c"})
+	wantAs[*StoreError](t, "Create by an unreadable caller", err)
+	_, err = s.List(acting("acme"), &ListRequest{})
+	wantAs[*StoreError](t, "List by an unreadable caller", err)
+	_, err = plain.GetByName(in("acme"), "c")
+	wantAs[*NotFoundError](t, "the refused create", err)
+	if len(log.events) != n {
+		t.Fatalf("a refused verb was audited: %+v", log.events[n:])
+	}
+}
+
 func TestSubjectResolver(t *testing.T) {
 	if NewSubjectResolver(nil) != nil {
 		t.Fatal("NewSubjectResolver(nil) must be nil")

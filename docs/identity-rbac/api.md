@@ -313,7 +313,10 @@ asks for up to 1000.
   or delete of it is not found.
 - **Each verb is audited** with the caller, as `service_principal.create`,
   `.read`, `.list`, `.disable` or `.delete`, beside the `auth.authorize`
-  record every call leaves, a refused one included.
+  record every call leaves, a refused one included. Its attributes name the
+  caller's tenant (`actor_tenant`) and, for a service with a record, the
+  record's identifier (`actor_id`): a later service of the same name has
+  another. When that record cannot be read, the verb is refused.
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
