@@ -1704,7 +1704,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		dbManager.SetLocalNode(id)
 	}
 	homes, _ := n.StoreResolver.(database.CatalogHomes)
-	catalog, err := database.NewKVCatalog(newKVStoreAdapter(n.KV, n.Index), homes)
+	catalog, err := database.NewKVCatalog(&fencedKVStoreAdapter{kvStoreAdapter: &kvStoreAdapter{svc: n.KV, idx: n.Index}, tx: n.Transaction}, homes)
 	if err != nil {
 		return nil, &DatabaseCatalogError{Err: err}
 	}
