@@ -78,6 +78,10 @@ type MTLSAuthenticator struct {
 	// every verification. Nil refuses every delegation.
 	delegatedPrincipals DelegatedPrincipals
 
+	// services finds the service principal of a svc workload certificate
+	// (WithServiceCredentials). Nil refuses every such certificate.
+	services ServiceCredentials
+
 	// tenants, when non-nil, is consulted on EVERY authentication naming a
 	// tenant other than the system tenant: the tenant must exist
 	// (WithTenantDirectory). Nil means the check is not enforced.
@@ -107,10 +111,16 @@ func WithTenantDirectory(d TenantDirectory) MTLSOption {
 
 // checkTenantExists applies WithTenantDirectory's rule to tenantID.
 func (a *MTLSAuthenticator) checkTenantExists(ctx context.Context, tenantID string) error {
-	if a.tenants == nil || tenantid.IsSystem(tenantID) {
+	return checkTenant(ctx, a.tenants, tenantID)
+}
+
+// checkTenant refuses a tenant that tenants does not have. A nil tenants and
+// the system tenant pass.
+func checkTenant(ctx context.Context, tenants TenantDirectory, tenantID string) error {
+	if tenants == nil || tenantid.IsSystem(tenantID) {
 		return nil
 	}
-	exists, err := a.tenants.TenantExists(ctx, tenantID)
+	exists, err := tenants.TenantExists(ctx, tenantID)
 	if err != nil {
 		return &TenantLookupError{TenantID: tenantID, Err: err}
 	}
@@ -488,6 +498,11 @@ func (a *MTLSAuthenticator) Authenticate(ctx context.Context) (*Identity, error)
 	// The tenant they name must exist.
 	if err := a.checkTenantExists(ctx, tenantID); err != nil {
 		return nil, err
+	}
+	// A svc workload is a service principal, admitted by the record its
+	// certificate is bound to or refused; it is never read as a user login.
+	if workload, err := spiffe.WorkloadFromCert(cert); err == nil && workload.Kind == spiffe.KindService {
+		return a.authenticateService(ctx, workload, chains)
 	}
 	id.TenantID = tenantID
 
