@@ -230,14 +230,17 @@ qrdbd and the headless qrdb CLI twice:
   `release-cross`: each binary x platform x variant exists, its recorded
   `GOOS`/`GOARCH` (`go version -m`) and ELF machine match its name, it was
   built with `CGO_ENABLED=0`, `-trimpath` and every release tag and records no VCS state, the `-fips`
-  variant records `GOFIPS140=latest` and the plain one none, and (for
+  variant records `GOFIPS140=latest` and the plain one none or `off`, and (for
   `release-artifacts`) `SHA256SUMS` lists exactly the artifacts and verifies.
-  It reports every finding and refuses a goarch it has no ELF machine for, so
-  CI's full tier and `release.yml` fail on a mislabelled binary.
+  It reports every finding and refuses a goos other than `linux` and a goarch it
+  has no ELF machine for, so CI's `release-cross` step and `release.yml` fail on
+  a mislabelled binary.
 - **CI covers arm64 before the tag.** In the full tier the `image` job runs
   `make release-cross PLATFORM=linux/arm64`, so a change that breaks the arm64
   build, plain or FIPS, fails there, and `integration-standalone-arm64` runs the
-  standalone integration suites on a hosted arm64 runner.
+  standalone integration suites on a hosted arm64 runner. A run that skips
+  `image` because the same tree already passed ([CI tiers](#ci-tiers)) does not
+  repeat the cross-build; the nightly run always makes it.
 
 The workflow does not build a consumer program against the published tags:
 the integration suites already exercise every SDK and API surface.
@@ -255,30 +258,43 @@ which publishes, has no such group.
 
 ## CI tiers
 
-"CI green" above means `ci-gate` on the commit's push to `main`, which runs the
-full tier. A pull request runs the full tier only with the `ci:full` label. A
-draft pull request runs no CI.
+"CI green" above means `ci-gate` on the commit's push to `main`. That run is the
+full tier, unless `preflight` finds that a merge-queue run already passed the
+same commit, or that the push changes documentation only. A pull request runs
+the full tier only with the `ci:full` label. A draft pull request runs no CI.
 
 | Tier | When | Jobs |
 |---|---|---|
-| Every run | every event | `preflight`, `toolchain` (the toolchain image), `lint`, `lint-gates`, `code-review-tests`, `gitleaks`, `signatures`, `ci-gate`; `row` on a pull request |
-| Code | not a docs-only or web-only change | `integration-image`, `image` (the build and the linux/arm64 release cross-build), `lint-sweeps`, the unit suites `coverage`, `coverage-merge`, `coverage-fts`, `test-clusterproof` and `test-tags`, and `integration-cluster` |
+| Every run | every event | `preflight`, `lint`, `gitleaks`, `signatures`, `ci-gate`; `row` on a pull request; `toolchain` (the toolchain image), `lint-gates` and `code-review-tests`, except on a docs-only push to `main` |
+| Code | not a docs-only or web-only change | `integration-image`, `image` (the build; the linux/arm64 release cross-build on the full tier only), `lint-sweeps`, the unit suites `coverage`, `coverage-merge`, `coverage-fts`, `test-clusterproof` and `test-tags`, and `integration-cluster`; `template-harness`, which a web-only change runs too |
 | TypeScript | the change touches the TypeScript SDK component, or every component | `test-typescript` |
 | Full | a push to `main`, a merge-queue run, the schedule, a dispatch on `main`, or a pull request labelled `ci:full` | the code tier plus `integration-features`, `integration-standalone`, `integration-standalone-arm64` and `fips` |
 | Nightly | the 04:00 UTC schedule, or a dispatch | `soak` and `clusterproof-soak`; the latter also runs on a pull request that `preflight` marks as touching the cluster proof |
 
 `preflight` decides which jobs a change needs. It can narrow a run further when
-no changed path reaches the code or the integration suites, and it lets a run
-skip the jobs that the same tree already passed. A push to `main` also runs
-`publish`, which pushes the toolchain and integration images.
+no changed path reaches the code or the integration suites. It also lets a run
+skip what already passed:
+
+- A push to `main` whose commit has a green merge-queue run skips the image,
+  lint, test and integration jobs.
+- A merge-queue run whose tree the pull request's own run passed skips the lint,
+  code and TypeScript jobs, but still builds the images and runs
+  `integration-features`, `integration-standalone`,
+  `integration-standalone-arm64` and `fips`.
+
+The nightly run skips nothing on such a proof. A push to `main` that builds the
+toolchain image also runs `publish`, which pushes the toolchain and integration
+images.
 
 `ci-gate` is the one check that decides the run: it needs the jobs above and
 fails when one that should have run did not succeed. `integration-standalone-arm64`
 is the exception: `ci-gate` does not need it, so its failure does not fail `ci-gate`.
 
 `ci.yml` cancels a superseded pull-request run. It never cancels a push to
-`main`, a merge-queue run or a scheduled run, so every merge keeps a completed
-run for release on push to read.
+`main` or a scheduled run, so every merge keeps a completed run for release on
+push to read. In a merge-queue run, `queue-sweep` cancels the older merge-queue
+runs whose queue entry is gone or rebuilt, except one whose `ci-gate` has
+already passed.
 
 The unit suites are one coverage gate split into legs: each `coverage` leg runs
 `make coverage-leg` for one name in the Makefile's `COVER_LEGS`, and
