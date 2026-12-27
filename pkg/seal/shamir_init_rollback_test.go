@@ -86,7 +86,7 @@ func assertUninitialized(t *testing.T, b *StorageBarrier, backend StorageBackend
 	if got, known := b.InitializedCached(); got || !known {
 		t.Errorf("InitializedCached after the rollback = (%v, %v), want (false, true)", got, known)
 	}
-	status := b.Status()
+	status := mustStatus(t, b)
 	if status.Strategy != "" {
 		t.Errorf("status strategy = %q, want none", status.Strategy)
 	}

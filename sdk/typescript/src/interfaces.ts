@@ -1920,7 +1920,7 @@ export interface DatabaseClient {
     /**
      * Reports a database barrier's state: sealed or not, its strategy and
      * when it was first initialized. A Shamir database's custody is
-     * initialized exactly when `initializedAt` is present.
+     * initialized exactly when `strategy` is not empty.
      *
      * @param name - Database name.
      * @returns The barrier's status.

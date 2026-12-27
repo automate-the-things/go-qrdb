@@ -165,7 +165,7 @@ func firstBooted(ctx context.Context, api bootAPI) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return !st.Sealed && st.InitializedAt != "", nil
+	return !st.Sealed && st.Initialized, nil
 }
 
 // Observation is what one node answered over one protocol.

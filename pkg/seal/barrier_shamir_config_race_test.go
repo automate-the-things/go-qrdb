@@ -60,7 +60,9 @@ func TestStorageBarrier_ShamirConfig_ConcurrentReadWrite(t *testing.T) {
 				return
 			default:
 			}
-			_ = b.Status()
+			if _, err := b.Status(); err != nil {
+				t.Errorf("Status: %v", err)
+			}
 		}
 	}()
 	go func() {

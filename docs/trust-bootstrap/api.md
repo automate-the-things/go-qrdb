@@ -51,15 +51,16 @@ operator's out-of-band file copy for that verification.
 ## `GET /v1/config/initialized`
 
 Reports whether the system has completed bootstrap. Public, unconditional.
-Always 200 with a JSON body:
+Answers 200 with a JSON body:
 
 ```json
 {"initialized": true}
 ```
 
-`initialized` is `false` when the barrier has no initialization time, and also
-when the server has no barrier service or reading the barrier status fails:
-the route never answers an error.
+`initialized` is `true` when the barrier is initialized. It is `false` when it
+is not, when the server has no barrier service, and on a node started with
+`seal.enabled: false`. When the barrier status cannot be read the route answers
+that error, not `false`: whether the system is initialized is then unknown.
 
 ## Status and error mapping
 
@@ -69,6 +70,7 @@ the route never answers an error.
 | No bootstrap certificate configured | 404 — route unregistered |
 | Bundle provider fails or returns no certificate | 503 |
 | System not initialized | 200 with the negative answer, not an error |
+| Barrier status cannot be read | 500 |
 
 ## Versioning
 
