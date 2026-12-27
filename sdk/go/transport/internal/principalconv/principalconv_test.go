@@ -80,6 +80,14 @@ func (f *fakeClient) UnbindServicePrincipalCredential(_ context.Context, in *pb.
 	return &emptypb.Empty{}, err
 }
 
+func (f *fakeClient) BindServicePrincipalRole(_ context.Context, in *pb.ServicePrincipalRoleRequest, _ ...grpc.CallOption) (*pb.ServicePrincipal, error) {
+	return f.answer("bind_role " + in.GetId() + " " + in.GetRoleId())
+}
+
+func (f *fakeClient) UnbindServicePrincipalRole(_ context.Context, in *pb.ServicePrincipalRoleRequest, _ ...grpc.CallOption) (*pb.ServicePrincipal, error) {
+	return f.answer("unbind_role " + in.GetId() + " " + in.GetRoleId())
+}
+
 type mappedError struct {
 	method string
 	err    error
@@ -103,6 +111,8 @@ func everyVerb(c Caller) map[string]error {
 	_, errs["BindServicePrincipalCertificate"] = c.Bind(ctx, &transport.BindServicePrincipalCertificateRequest{ID: "id-1", Name: "billing-1", Issuer: "a1"})
 	_, errs["CreateServicePrincipalClientCredential"] = c.CreateClientCredential(ctx, "id-1")
 	errs["UnbindServicePrincipalCredential"] = c.Unbind(ctx, "id-1", "c-1")
+	_, errs["BindServicePrincipalRole"] = c.BindRole(ctx, "id-1", "r-1")
+	_, errs["UnbindServicePrincipalRole"] = c.UnbindRole(ctx, "id-1", "r-1")
 	return errs
 }
 
@@ -114,7 +124,7 @@ func TestCaller_SendsWhatWasAsked(t *testing.T) {
 		}
 	}
 	want := []string{"delete id-1", "create acme/billing", "get id-1", "list acme", "disable id-1",
-		"bind id-1 a1/billing-1", "client credential id-1", "unbind id-1 c-1"}
+		"bind id-1 a1/billing-1", "client credential id-1", "unbind id-1 c-1", "bind_role id-1 r-1", "unbind_role id-1 r-1"}
 	if len(f.asked) != len(want) {
 		t.Fatalf("asked %q, want %q", f.asked, want)
 	}

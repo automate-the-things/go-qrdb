@@ -268,6 +268,8 @@ var operationPermissions = map[string]permission.Permission{
 	"BindServicePrincipalCertificate":        permission.ServicePrincipalsBindCredential,
 	"CreateServicePrincipalClientCredential": permission.ServicePrincipalsBindCredential,
 	"UnbindServicePrincipalCredential":       permission.ServicePrincipalsUnbindCredential,
+	"BindServicePrincipalRole":               permission.RolesAssign,
+	"UnbindServicePrincipalRole":             permission.RolesUnassign,
 
 	// Backup (ScopeCross: a backup is of shards, holding every tenant's data).
 	"CreateBackup":  permission.BackupCreate,

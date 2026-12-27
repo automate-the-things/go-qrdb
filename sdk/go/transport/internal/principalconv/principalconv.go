@@ -102,6 +102,18 @@ func (c Caller) Unbind(ctx context.Context, id, credentialID string) error {
 	return nil
 }
 
+// BindRole binds a role.
+func (c Caller) BindRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	resp, err := c.Client.BindServicePrincipalRole(ctx, &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID})
+	return c.record("BindServicePrincipalRole", resp, err)
+}
+
+// UnbindRole unbinds a role.
+func (c Caller) UnbindRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	resp, err := c.Client.UnbindServicePrincipalRole(ctx, &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID})
+	return c.record("UnbindServicePrincipalRole", resp, err)
+}
+
 func (c Caller) record(method string, resp *pb.ServicePrincipal, err error) (*transport.ServicePrincipal, error) {
 	if err != nil {
 		return nil, c.MapError(method, err)

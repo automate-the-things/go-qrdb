@@ -109,3 +109,21 @@ func (t *Transport) servicePrincipal(ctx context.Context, method, quicMethod, id
 	}
 	return principalconv.Decode(method, &resp)
 }
+
+// BindServicePrincipalRole implements transport.ServicePrincipalClient.
+func (t *Transport) BindServicePrincipalRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	var resp pb.ServicePrincipal
+	if err := t.protoCall(ctx, "serviceprincipal.BindRole", &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID}, &resp); err != nil {
+		return nil, err
+	}
+	return principalconv.Decode("BindServicePrincipalRole", &resp)
+}
+
+// UnbindServicePrincipalRole implements transport.ServicePrincipalClient.
+func (t *Transport) UnbindServicePrincipalRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	var resp pb.ServicePrincipal
+	if err := t.protoCall(ctx, "serviceprincipal.UnbindRole", &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID}, &resp); err != nil {
+		return nil, err
+	}
+	return principalconv.Decode("UnbindServicePrincipalRole", &resp)
+}

@@ -129,3 +129,21 @@ func WithServicePrincipals(store serviceprincipal.Store) Option {
 		t.servicePrincipals = store
 	}
 }
+
+// BindServicePrincipalRole implements transport.ServicePrincipalClient.
+func (t *Transport) BindServicePrincipalRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	ctx, err := t.servicePrincipalsReady(ctx, "BindServicePrincipalRole", false)
+	if err != nil {
+		return nil, err
+	}
+	return t.servicePrincipals.BindRole(ctx, id, roleID, t.authMW.ServiceRoleBinding(t.roleSvc, id))
+}
+
+// UnbindServicePrincipalRole implements transport.ServicePrincipalClient.
+func (t *Transport) UnbindServicePrincipalRole(ctx context.Context, id, roleID string) (*transport.ServicePrincipal, error) {
+	ctx, err := t.servicePrincipalsReady(ctx, "UnbindServicePrincipalRole", false)
+	if err != nil {
+		return nil, err
+	}
+	return t.servicePrincipals.UnbindRole(ctx, id, roleID, t.authMW.ServiceRoleUnbinding())
+}
