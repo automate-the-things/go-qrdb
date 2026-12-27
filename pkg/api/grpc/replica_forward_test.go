@@ -496,6 +496,8 @@ func TestReplicaForwardGRPC_ASlowHandshakeIsNotCutOff(t *testing.T) {
 	slow := ca.TLS(t, "node-1").Clone()
 	slow.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
 		offered.Add(1)
+		// The delay is the slow handshake under test: it has to outlast the
+		// first reconnect delay.
 		time.Sleep(4 * replicaforward.ReconnectBaseDelay)
 		return nil, nil
 	}
@@ -561,14 +563,15 @@ func (c heldCreds) ClientHandshake(ctx context.Context, authority string, raw ne
 	if err != nil || c.attempts.Add(1) > 1 {
 		return conn, info, err
 	}
-	return &heldConn{Conn: conn, raw: raw, order: c.heldOrder}, info, nil
+	// connectWith dials every connection as a closeNotifyConn.
+	return &heldConn{Conn: conn, closed: raw.(*closeNotifyConn).closed, order: c.heldOrder}, info, nil
 }
 
 type heldConn struct {
 	net.Conn
-	raw   net.Conn
-	order *heldOrder
-	reads int // the reader's alone
+	closed <-chan struct{} // closed with the connection under Conn
+	order  *heldOrder
+	reads  int // the reader's alone
 }
 
 func (c *heldConn) Read(p []byte) (int, error) {
@@ -581,20 +584,42 @@ func (c *heldConn) Read(p []byte) (int, error) {
 	if c.reads > 1 || err != nil {
 		return n, err
 	}
-	for end := time.Now().Add(c.order.hold); time.Now().Before(end); time.Sleep(time.Millisecond) {
-		if c.raw.SetReadDeadline(time.Time{}) != nil {
-			c.order.closed.Store(true)
-			break
-		}
+	hold := time.NewTimer(c.order.hold)
+	defer hold.Stop()
+	select {
+	case <-c.closed:
+		c.order.closed.Store(true)
+	case <-hold.C:
 	}
 	return n, nil
 }
 
+// closeNotifyConn closes closed when the connection is closed.
+type closeNotifyConn struct {
+	net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *closeNotifyConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { close(c.closed) })
+	return err
+}
+
+func dialCloseNotify(ctx context.Context, addr string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return &closeNotifyConn{Conn: conn, closed: make(chan struct{})}, nil
+}
+
 // connectWith gives the forwarder a connection to target with opts in place
-// of the one it would open.
+// of the one it would open. The connection tells its holder when it is closed.
 func (c *fwdCluster) connectWith(t *testing.T, target *fakeTarget, opts ...grpc.DialOption) {
 	t.Helper()
-	cc, err := grpc.NewClient(target.addr, opts...)
+	cc, err := grpc.NewClient(target.addr, append(opts, grpc.WithContextDialer(dialCloseNotify))...)
 	if err != nil {
 		t.Fatal(err)
 	}

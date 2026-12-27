@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 )
 
@@ -44,11 +46,6 @@ func TestRequestSOFactor_DestroyedWhenTheRequestEnds(t *testing.T) {
 		t.Fatal("the SO PIN was destroyed before the request ended")
 	}
 	cancel()
-	deadline := time.Now().Add(5 * time.Second)
-	for soPINLive(factor) {
-		if time.Now().After(deadline) {
-			t.Fatal("the SO PIN is still live after the request ended")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	require.Eventually(t, func() bool { return !soPINLive(factor) }, 5*time.Second, time.Millisecond,
+		"the SO PIN is still live after the request ended")
 }
