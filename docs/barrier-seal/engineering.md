@@ -1433,13 +1433,13 @@ key.
 | Unknown strategy name | registry lookup error | **yes** |
 | an SO PIN source without a User PIN source (or vice versa) | refused — dual control | **yes** |
 | Any PIN with `--barrier-strategy=none` | `PINsNotAllowedError` | **yes** |
-| CA operation while sealed | `CAKeyNotAvailableError` | **yes** |
+| CA operation while sealed | `*cert.BarrierSealedError` | **yes** |
 | `enable-encryption` on a tenant using the shared system barrier | rejected | **yes** |
 | `enable-encryption` on a node that cannot migrate (see above) | refused before any teardown, `ErrMigrationProviderUnavailable` | **yes** |
 | tenant `enable-encryption` while a system migration is rebuilding the data plane | `DataPlaneRecyclingError`, `503` / `Unavailable`; retry | **yes** |
 | `enable-encryption` queued on an embedded node when `Close` begins | refused, not queued: `service.ErrNodeClosed`, `503` / `Unavailable` | **yes** |
 | Wrong passphrase on unseal | refused; barrier stays sealed (`seal.ErrDecryptionFailed`, inside `*node.UnsealError` for `Node.Unseal`) | **yes** |
-| Unseal of a barrier never initialized | `seal.ErrNotInitialized` (`BARRIER_NOT_INITIALIZED` on QUIC and MCP), never `ErrCorruptRootKey` | **yes** |
+| Unseal of a barrier never initialized | `seal.ErrNotInitialized` (`BARRIER_NOT_INITIALIZED`), never `ErrCorruptRootKey` | **yes** |
 | Passphrase change whose current passphrase does not open the persisted root key | `seal.ErrCredentialMismatch`; nothing written | **yes** |
 | Passphrase change or `VerifyCredentials` whose strategy fails to unseal for a reason other than a refused credential (enclave or hardware open failure) | `*seal.UnsealError` (errors.Is `seal.ErrUnsealFailed`, wraps the cause), never `ErrCredentialMismatch`; nothing written | **yes** |
 | Passphrase change whose blob was replaced between the check and the write | `seal.ErrPassphraseChangeConflict`; nothing written; retry | **yes** |
@@ -1520,6 +1520,7 @@ REST -- the tenant SO PIN's lockout from the SO gate included.
 | `seal:generate_recovery` | recovery key generation and deletion | cross |
 | `seal:officer_register` / `seal:officer_list` | share holder enrolment (unseal and recovery domains) and listing | cross |
 | `seal:officer_revoke` | share holder revocation (a quorum-gated rekey) | cross |
+| `seal:store_manage` | the seal store operations: put, get, list, delete, reseal and status | cross |
 
 **Cross** is `ScopeCross` (`pkg/permission/node_barrier_scope.go`): only a
 `system`-tenant identity may exercise it. These routes name no tenant, and
@@ -1619,12 +1620,13 @@ Per-database and per-tenant barrier configuration lives in
 ### Format-version sentinel
 
 The seal sub-store carries a one-key sentinel
-`__sys/barrier_format_version` written at first init. The daemon
-calls `seal.EnsureFormatSentinel(ctx, sealBackend, sealStoreEmpty)`
-before constructing the barrier; on a non-empty seal sub-store with
-no sentinel the daemon refuses to start.
+`__sys/barrier_format_version`, written at the first boot, while the
+sub-store is still empty. The daemon calls
+`seal.EnsureFormatSentinel(ctx, sealBackend, sealStoreEmpty)` right after
+constructing the barrier; on a non-empty seal sub-store with no sentinel, or
+with one newer than the build supports, the daemon refuses to start.
 
-The refusal is reported as `LegacyDataDirError`, which names the data
+A missing sentinel is reported as `LegacyDataDirError`, which names the data
 directory the operator has to act on and states what was detected:
 
 ```
