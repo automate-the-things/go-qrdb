@@ -781,17 +781,22 @@ migration has *started*. Poll `barrier status` until the strategy changes from
 
 The migration has no time budget: every transport runs it on a context with no
 deadline or cancellation, and it derives the new key once when it mints the
-target barrier and again when the reopened barrier unseals, so with a
+target barrier and again when the reopened barrier is unsealed, so with a
 passphrase its wall time follows the host's load. A poller bounds the wait by
-its own deadline, never by a fixed window. A migration that fails after it was
-accepted reopens the data plane under the source strategy and logs the error;
-`barrier status` then reports the strategy still `none`, the same answer it
-gave before the migration began, so a remote poller cannot tell a failed
-migration from an unfinished one and only its deadline ends that wait. An
-embedder holding the `Node` can: the recycle publishes a new `Node.Services()`
-graph whether the migration committed or fell back, so a graph other than the
-one read before the call means the migration is over, and the strategy it then
-reports is the outcome.
+its own deadline, never by a fixed window.
+
+A system-scope migration that fails after `qrdbd` stopped its data plane logs
+the error and the daemon exits; the next start reconciles the stores from the
+migration journal. An embedded node whose migration fails before its commit
+reopens the data plane under the source strategy; one that committed but cannot
+finish keeps the node down until a restart. After a failure before the commit
+`barrier status` reports the strategy still `none`, the same answer it gave
+before the migration began, so a remote poller cannot tell a failed migration
+from an unfinished one and only its deadline ends that wait. An embedder holding the `Node` can: a recycle
+that reopens the data plane publishes a new `Node.Services()` graph whether the
+migration committed or fell back, so a graph other than the one read before the
+call means the migration is over, and the strategy it then reports is the
+outcome.
 
 The recycle stops every background worker of the old data plane before it
 closes that plane's storage — the lease and reclaim sweepers and the
@@ -849,9 +854,11 @@ record (`database.ReencryptFileStore`, `database.VerifyReencryptedFileStore`).
 `nodeMigrationProvider.StoreDirs` name these. A snapshot data file under a
 swapped store rides that store's swap. Any other snapshot data file is
 re-encrypted with the WAL into a keyed sibling, recorded in the journal's
-`StagedSnapshots`, and renamed into place once the swaps commit. A
-verification mismatch rolls the migration back before any swap, leaving every
-store under the old key.
+`StagedSnapshots`, and renamed into place once the swaps commit. The secret
+records the barrier wrote to the seal store are staged and verified as records
+beside the live ones, listed in `StagedRecords`, and copied over them once the
+swaps commit. A verification mismatch rolls the migration back before any swap,
+leaving every store under the old key.
 
 A standalone node whose `pebble` store keeps its write-ahead log outside the
 store directory (`storage.wal_dir` naming another directory) is refused
@@ -961,7 +968,8 @@ recycling every owner at once takes the whole shard away. Once the
 advertises it -- the coordinator writes the request with
 `ClusterMigration.Steps`: one `NodeStep` per owner, the coordinating leader
 last, each `pending`, `recycling` or `serving`. The first step is
-`recycling` when the record is written.
+`recycling` when the record is written. When the request supersedes a rollout,
+the owner still in its turn there goes first, even if it is that leader.
 
 | Step state | Meaning |
 |---|---|
@@ -1082,9 +1090,10 @@ the same steps as before the stop. The restarted node, leading again, hands
 that turn on. Raft does not keep a leader in place: a leader that loses its
 quorum steps down, and the node elected then hands the turn on from the
 record instead. So the test looks for the hand-on in every node's log since
-the restart, and accepts another node's only when the restarted node's log
-shows it stepped down (`leader lost` on shard 1). Its own turn comes last and waits for its credential file,
-because the restart discarded the request credential. The rollout ends with
+the restart, and accepts another node's only when that node's log shows it
+became leader of shard 1, at a later term than the restarted node's, before it
+handed on. The restarted node's own turn comes last and waits for its credential
+file, because the restart discarded the request credential. The rollout ends with
 one hand-on per owner. A stale coordinator's conditional write, which
 loses and is decided again on the record it re-reads, and a shard with no
 leader, are unit-tested in `pkg/clustermig`. A write is retried only in the class the
@@ -1094,7 +1103,8 @@ not answer, retried on another node.
 ### Failure modes and recovery
 
 - **The request reaches the wrong node.** Only the system KV shard's leader
-  accepts it. Any other node refuses it and names the leader.
+  accepts it. Any other node forwards the unchanged request to that leader and
+  returns its answer. A node that cannot forward it refuses it.
 - **An owner is down.** The intent record `__sys:encmig/{tenant}/{db}` is
   replicated, so the node finds it on its next start, sees that it has not
   acknowledged the current generation, reads its credential file and converts
@@ -1103,14 +1113,17 @@ not answer, retried on another node.
   The request's passphrase was only in the old process, so a restarted leader
   reads its own credential file like every other owner.
 - **A node crashes while it converts.** `MigrationJournal` records the store
-  directories and the staged snapshot files. `RecoverInterruptedMigration` runs
+  directories, the staged snapshot files and the staged records. `RecoverInterruptedMigration` runs
   before the system barrier is built; each tenant barrier is recovered when the
   `BarrierRegistry` registers it, before the tenant's stores open. A crash
-  after the directories were swapped rolls forward from the staged root-key
-  blob. An earlier crash rolls back to the untouched source stores.
+  after the journal recorded the commit rolls forward: the pending swaps are
+  finished and the staged root key is adopted. An earlier crash rolls back to
+  the untouched source stores.
 - **A roll-forward cannot complete**, because the staged root key is unreadable
-  or a Shamir target's staged wrapped key is missing or empty. Startup stops
-  with nothing changed, the journal stays, and the next start tries again.
+  or a Shamir target's staged wrapped key is missing or empty. For the node
+  barrier startup stops; for a tenant barrier its registration fails with
+  `MigrationRecoveryError`. Nothing is changed, the journal stays, and the next
+  attempt tries again.
 
 ## Per-node barrier keys: init statement
 
