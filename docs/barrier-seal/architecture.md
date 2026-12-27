@@ -45,7 +45,7 @@ hardware code**; it calls a registered factory by name.
 
 | StrategyID | Constant | Source | When to use |
 |------------|----------|--------|-------------|
-| `passphrase` | `seal.StrategyPassphrase` | go-quicraft (re-exported) | Single passphrase, FIPS-aware KDF (Argon2id or PBKDF2-SHA256). The default. |
+| `passphrase` | `seal.StrategyPassphrase` | go-quicraft (re-exported) | Single passphrase, FIPS-aware KDF (Argon2id or PBKDF2-SHA256). The default of `qrdb init` and of a tenant barrier init; the configuration key `seal.strategy` defaults to `none`. |
 | `shamir`   | `seal.StrategyShamir`   | go-qrdb (`pkg/seal/strategy_shamir.go`) | M-of-N quorum unseal; the Shamir secret is a random unseal key that AEAD-wraps the root key (Vault-style indirection, see [shamir-custody](../shamir-custody/)). |
 | `none`     | `seal.StrategyNone`     | go-quicraft (re-exported) | Barrier disabled; data stored plaintext. Dev/test or OS-level FDE deployments. Valid enable-encryption source (plaintext→keyed migration). |
 | `system-barrier` | `seal.StrategySystemBarrier` | go-qrdb (tenant strategy only) | Auto-unseal with per-tenant root key wrapped under the system barrier; no per-tenant credential required. System-managed convenience mode for dedicated tenants. Valid enable-encryption source (credential-free→keyed migration). |
@@ -56,8 +56,8 @@ Hardware strategies (`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`,
 `qrdb init --barrier-strategy` accepts, together with `none`, `passphrase` and
 `shamir`.
 
-When several strategies are registered the caller must name one at
-initialization (`--barrier-strategy <name>`); qrdb returns
+When several strategies are registered on a barrier, the caller must name one or
+set an order (`seal.BarrierConfig.PreferenceOrder`, first available wins); `Initialize` returns
 `ErrNoStrategySpecified` if it cannot choose. With exactly one registered, that
 one is selected if it is available.
 
@@ -172,8 +172,8 @@ The same registry can be used to inject test/fake strategies in integration test
 
 ### Who consults the registry
 
-- **A tenant barrier** resolves its strategy through the registry (`TenantService` built with `WithStrategyRegistry`).
-- **A database barrier** resolves its mode through the same registry first (`database.WithBarrierStrategyRegistry`, fed from `Infra.StrategyRegistry` by `BuildServices`), then falls back to the built-in `passphrase`, empty and `shamir` modes. A mode neither holds is refused with `database.UnsupportedBarrierStrategyError`, never downgraded to a passphrase barrier. So a hardware strategy a composer registers once can seal a tenant barrier and a database barrier, and `database.DatabaseBarrierManager.SupportsMode` and `database.Manager.UpdateBarrier` follow the same answer.
+- **A tenant barrier** resolves its strategy through the `BarrierKeyProvider` seam below, whose default implementation looks it up in the registry. `shamir` and `system-barrier` are built by the tenant service itself.
+- **A database barrier** resolves its mode through the same registry first (`database.WithBarrierStrategyRegistry`, fed from `Infra.StrategyRegistry` by `BuildServices`), then falls back to the built-in `passphrase` mode, which an empty mode also means. The `shamir` mode does not use the registry: its custody is the database's share holders. Any other mode is refused with `database.UnsupportedBarrierStrategyError`, never downgraded to a passphrase barrier. So a hardware strategy a composer registers once can seal a tenant barrier and a database barrier, and `database.DatabaseBarrierManager.SupportsMode` and `database.Manager.UpdateBarrier` follow the same answer.
 - **The system barrier** resolves its strategies through it too: `seal.NewSystemStrategyRegistry` overlays a composer's registry on the software strategies, and an injected `WithSealStrategy` is registered under its ID. See [extension-seams](../release/extension-seams.md).
 - **The seal store** is node-local by design and is not a composition seam: per-node seal keys are the one node-local state the architecture allows.
 
@@ -243,7 +243,8 @@ runs, so the SDK node builders resolve the option through
 default provider runs over `WithStrategyRegistry`'s registry. The node names
 itself by its Raft address, or `local` on a standalone node.
 
-**Scope.** Tenant barrier initialization resolves through the seam. The
+**Scope.** Tenant barrier initialization resolves through the seam, and so does
+the unseal of a tenant barrier that has an init statement. The
 Shamir tenant path keeps its own constructor, because a parameterless factory
 cannot carry a threshold and share count. The node barrier and database
 barriers do not use the seam; they use `WithSealStrategy` and the registry.
@@ -259,8 +260,8 @@ barriers do not use the seam; they use `WithSealStrategy` and the registry.
   configured ones, which are validated when the strategy is built.
 - **A shared cluster-wide DEK.** Rejected in favour of the per-node key model
   below: each node's node barrier has its own key. A tenant barrier whose
-  strategy is not `none`, `passphrase` or `shamir` is the exception: its
-  replicas share the tenant root key (see *Per-node key architecture*).
+  strategy is not `none`, `passphrase`, `shamir` or `system-barrier` is the
+  exception: its replicas share the tenant root key (see *Per-node key architecture*).
 - **Making `none` invisible.** Rejected: with `none` selected the audit log
   marks every barrier operation `strategy: none`, so the absence of encryption
   is permanently visible in the trail.
@@ -271,8 +272,8 @@ qrdb uses a **per-node-independent key model** (not a shared cluster-wide DEK):
 
 - Each cluster node holds its own **system barrier** with its own **master key (KEK)**. The KEK is never
   shared across nodes and is managed per-node by the system barrier's configured strategy.
-- **Per-tenant barriers** in multi-node clusters: a tenant barrier sealed with `none`, `passphrase`
-  or `shamir` has its own key on every node that serves it
+- **Per-tenant barriers** in multi-node clusters: a tenant barrier sealed with `none`, `passphrase`,
+  `shamir` or `system-barrier` has its own key on every node that serves it
   ([Per-node barrier keys](#per-node-barrier-keys)). For any other strategy,
   `clusterkeys.Sender.DistributeTenantKey` ships the owner-sealed root-key blob verbatim to every
   follower replica (`pkg/clusterkeys/sender.go`), which imports it
@@ -538,7 +539,9 @@ working unchanged, because nothing here touches how a node holds its key.
 
 The receiving node writes the record **first** and seals itself second,
 because the node barrier's key also protects that node's own Raft log: a node
-that wiped it first could not take part in committing the record.
+that wiped it first could not take part in committing the record. A record
+that cannot be confirmed within 15 seconds does not stop the local seal: the
+node seals itself and returns `RecordNotConfirmedError`.
 
 ### The seal record
 
@@ -612,8 +615,9 @@ tenant, a database, and any tenant sealed for its own reasons come back
 sealed, as after a restart (see *Sealing the node barrier seals the whole
 node*).
 
-The monitor tracks, per barrier, the last epoch it acted on, so a missed poll
-converges on the next one and a record is never enforced twice.
+The monitor tracks, per barrier, the last epoch it applied, so a missed poll
+converges on the next one. An epoch that has been applied is not applied again;
+one whose enforcement failed is retried on the next poll.
 
 #### The node barrier waits for every node before wiping
 
@@ -955,8 +959,9 @@ it.
 **The statement** (`barrierinit.InitStatement`) names the barrier
 (`clusterseal.Barrier`: `node`, `tenant/<t>`, `database/<t>/<d>`), an epoch
 (1 at init, one more per re-key or strategy change), the sealing strategy, the
-strategy's opaque `KeyRef`, and the strategy's public parameters: a Shamir
-threshold, roster hash and unseal-key check value, or a passphrase KDF salt.
+strategy's opaque `KeyRef`, the time it was signed, and the strategy's public
+parameters: a Shamir threshold, the holders' roster with its hash and the
+unseal-key check value, or a passphrase KDF salt.
 It carries no key, no share and no passphrase check value, which would be an
 offline-guessing oracle.
 
@@ -969,7 +974,8 @@ offline-guessing oracle.
   big-endian: the `initproof.Message` pattern with its own context, so a
   signature over a statement can never be replayed as an init proof or an
   mTLS challenge, and no two statements share an encoding. Every
-  variable-length field is capped at 16 KiB.
+  variable-length field is capped at 16 KiB, except the Shamir roster, which is
+  capped at 128 KiB.
 
 **Who may sign.** The barrier's owner, and only the owner:
 
@@ -995,7 +1001,7 @@ so a joiner can verify the chain.
   one is stored; the other gets `*BarrierAlreadyInitializedError` before any
   key exists. A retry of the stored statement succeeds, signed again or not:
   the record is compared by what the statement says, its signer among it, not
-  by its signature bytes.
+  by its signature bytes or the time it was signed.
 - **Later epochs are a guarded compare-and-set** over the record read. A
   statement that skips, repeats or rewinds an epoch, or lost a race, gets
   `*EpochConflictError` naming the recorded epoch.
@@ -1035,14 +1041,18 @@ delivery that fails refuses the request.
    the barrier signs the epoch-1 statement — the tenant's barrier, the
    strategy (empty means `passphrase`), no key reference — with the same
    `crypto.Signer` that signs the init proof, and sends it with the init
-   request on every transport. A client without a signer sends none.
+   request on every transport. A client without a signer sends none. A Shamir
+   init is two requests: the first carries no statement and returns the
+   threshold, roster and check value of the split, and the client signs exactly
+   those and sends the statement with the second.
 3. **The node that takes the call claims it first.** Before it generates its
    own key, it checks that the statement names exactly the barrier, strategy
    and key reference the request initialises, verifies it against the pinned
-   anchor, and records it. Every strategy is admitted this way, Shamir
-   included: a Shamir init claims its statement before it registers a roster
-   officer or splits a share, so a statement naming another strategy refuses
-   it with nothing written. A raft-isolated tenant, whose barrier every node of
+   anchor, and records it. For Shamir, the first request registers the roster's
+   officers and prepares the split, and leaves the barrier sealed without a key.
+   The second claims the statement, which must sign exactly that split, and only
+   then keys the barrier. A statement for another strategy or another split is
+   refused, and the barrier stays sealed with its prepared split. A raft-isolated tenant, whose barrier every node of
    its groups serves, is refused without a statement
    (`*tenant.InitStatementRequiredError`): the other nodes could never
    initialise. A `barrier` or `volume` tenant, served by one node, may still
@@ -1053,7 +1063,8 @@ delivery that fails refuses the request.
    replica placed on the node, and the node initialises its own key through
    its own `BarrierKeyProvider` from the statement's strategy and key
    reference. Only a strategy whose key needs no caller credential (`none`,
-   or an injected strategy reading its `KeyRef`) is initialised this way. A
+   `system-barrier` for a tenant in platform custody, or an injected strategy
+   reading its `KeyRef`) is initialised this way. A
    passphrase key needs the owner's passphrase on each node, which the CLI
    sends to every serving node. For a Shamir key the statement only arms the
    node, which makes its key at its holders' first quorum on that node.
@@ -1069,8 +1080,9 @@ delivery that fails refuses the request.
    opened, and a system strategy that merely shares the stated ID is never
    used. A raft-isolated tenant with no statement is refused
    (`*tenant.InitStatementMissingError`): it could not have been initialised
-   without one. Three cases unseal through the shell's registrations: a
-   Shamir barrier, whose shares are the credential; a `barrier` or
+   without one. Four cases unseal through the shell's registrations: a
+   Shamir barrier, whose shares are the credential; a tenant in platform
+   custody, whose statement names `system-barrier`; a `barrier` or
    `volume` tenant initialised without a statement; and a tenant whose
    statement names `none` but whose root key `enable-encryption` has since
    re-sealed with a passphrase, because that migration records no later
@@ -1082,7 +1094,8 @@ certificate binding runs on the node that took the owner's init, as the owner,
 within bounds of its own (`bootstrap.AdminCompletionBounds`: a 2-minute
 budget, 10 seconds per attempt) rather than the request's deadline: the writes
 it makes are replicated, and a Raft election in a freshly created group can
-use most of a request's deadline. A node that initialised its key from the
+use most of a request's deadline. A Shamir init makes one such attempt and
+answers with the admin pending if it does not complete. A node that initialised its key from the
 statement does not run it — it has no caller to run it as; a later status read
 or unseal on any node runs it as that caller should anything remain.
 
