@@ -304,7 +304,7 @@ Each cell lists the actions the role holds on the resource.
 | `tenant_barrier` | — | `init`, `unseal`, `seal`, `status`, `enable_encryption`, `officer_register`, `officer_list`, `officer_revoke`, `rekey` | — | — | — |
 | `ceremony` | `initialize`†, `sign_csr`†, `status` | `status` | `status` | — | `status` |
 | `keys` | `create`, `delete`, `list`, `get`, `import`, `export` | `create`, `rotate`, `delete`, `list`, `get`, `wrap`, `unwrap`, `import`, `export` | `sign`, `verify`, `encrypt`, `decrypt`, `derive`, `rotate`, `list`, `get` | `sign`, `verify`, `encrypt`, `decrypt`, `derive`, `list`, `get` | `list`, `get` |
-| `dek` | — | `create`, `list`, `rotate`, `rewrap`, `retire`, `disable`, `destroy`, `status` | `encrypt`, `decrypt`, `rewrap`, `status`, `list` | `encrypt`, `decrypt` | — |
+| `dek` | — | `create`, `list`, `rotate`, `rewrap`, `rewrap-key`, `retire`, `disable`, `destroy`, `status` | `encrypt`, `decrypt`, `rewrap`, `status`, `list` | `encrypt`, `decrypt` | — |
 | `escrow` | `create`, `list`, `recover`, `revoke` | `create`, `list`, `recover`, `revoke` | — | — | `list` |
 | `certs` | `issue`, `enroll`, `delegate`, `revoke`, `list`, `read` | `issue`, `enroll`, `delegate`, `revoke`, `list`, `read`, `revoke:cross`† | — | — | `list`, `read` |
 | `trust_anchors` | `add`, `list`, `remove` | `add`, `list`, `remove` | — | — | — |
@@ -689,7 +689,9 @@ them authenticates as it** — the CN and OU select the account, the thumbprint
 proves the holder. A certificate naming an enrolled account that matches none
 of its bindings is refused with **401**, and the message carries the presented
 thumbprint so an operator can enrol it if the refusal was a missed enrolment.
-An account with NO bindings authenticates on the CN and OU alone. See [architecture.md](architecture.md#what-a-certificate-actually-claims).
+An account with NO bindings is refused under the default
+`auth.mtls_binding_policy: required`, and authenticates on the CN and OU alone
+under `enrolled`. See [architecture.md](architecture.md#what-a-certificate-actually-claims).
 
 `POST /users/{id}/cert-bindings` is therefore an authentication-affecting
 write, not bookkeeping. It is **additive** — enrol a new key alongside the old
@@ -1434,9 +1436,7 @@ resolution itself is `sdk.ResolveStrictSeparation(configured bool) bool`:
 FIPS 140-3 mode answers `true`, and otherwise `configured` decides. The
 setting `auth.separation_of_duties` is system-wide (every tenant shares the
 node's posture), read at first boot and at every start, and defaults to off
-(the standard posture) unless FIPS 140-3 mode forces it on. An embedder
-reads the posture through `node.Node.StrictSeparation()` and matches the refusals as
-`sdk.SORoleRequiredError` and `sdk.SORoleConflictError`. The
+(the standard posture) unless FIPS 140-3 mode forces it on. The
 posture last recorded is the cluster record `__sys:cluster/separation_of_duties`
 (`strict` or `standard`). When a start or first boot resolves a posture that
 differs from the record, or no posture is recorded, the record is written

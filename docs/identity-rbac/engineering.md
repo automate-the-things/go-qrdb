@@ -737,9 +737,8 @@ Unix socket, MCP and the embedded transport — carries the full surface.
   bypass-flag to be set by mistake.
 - **Reconciliation is idempotent and writes nothing when converged.** A built-in
   already in agreement is skipped entirely — no `Put`, no `UpdatedAt` bump, no
-  audit record. This runs on every boot of every node; a no-op write would
-  replicate a Raft entry each time. The test asserts on the store's write count,
-  not only on an empty report.
+  audit record. A no-op write would replicate a Raft entry on every run. The
+  test asserts on the store's write count, not only on an empty report.
 - **Reconciliation touches only `IsSystemRoleName` names.** Custom roles are
   never read and never written. Owner is converged when present but **never
   created**: it is posture-conditional, so seeding it would give a strict
@@ -1794,7 +1793,7 @@ part of the on-disk contract. Changing it invalidates every existing binding.
   The standing policy is unit-tested at each layer: `pkg/auth/delegation`
   (`policy_test.go`, `Policy.Bound` narrowing and refusing to widen),
   `pkg/cert` (`delegation_policy_test.go`), `pkg/service`
-  (`cert_delegation_policy_test.go`, and `cert_delegation_policy_delegated_test.go`
+  (`cert_enrollment_test.go`, and `cert_delegation_policy_delegated_test.go`
   for the mint, the renewal, and both refused after the delete or once the
   tenant is gone; `hard_confined_keys_test.go` for the confinement,
   `keyspace_reclaim_test.go` for the reclaim),
