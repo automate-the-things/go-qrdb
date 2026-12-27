@@ -84,10 +84,28 @@ it used before and the member; `node.WithCredentialKeyWrapper` and
 
 - One wrapping for each replica (`TestKeyring_OneWrappingPerReplica`), one
   data key for the store's whole life (`TestKeyring_SecondDataKeyIsNeverMade`).
-- A member with no wrapping it can open gets `ErrDataKeyUnavailable`
-  (`TestKeyring_NoDelivererIsATypedError`), and one whose wrapping names
-  another strategy than the configured and the previous one gets
-  `ErrKeyWrapStrategyMismatch`.
+- A member with no wrapping it can open asks the deliverer
+  `SetDataKeyDeliverer` set, wraps the key it gets with its own wrapper and
+  writes its wrapping
+  (`TestKeyring_MemberWithNoWrappingAsksADeliverer`). The lifecycle sets
+  `clusterkeys.Receiver.AskCredentialKey` on a clustered node; the other end is
+  `DataKeyForMember`, which `Receiver.ServeCredentialKeys` calls for a caller
+  that passed every check of a delivery. A caller those checks refuse, or that
+  is not in the store's placement, gets no key
+  (`TestKeyring_RefusedMemberGetsNoKey`).
+- With no deliverer, or none that has the key, the member gets
+  `ErrDataKeyUnavailable` (`TestKeyring_NoDelivererIsATypedError`).
+- `service.AdminService.RemoveMember` on the system shard removes the member's
+  wrapping from every store (`TestRemoveMember_RemovesItsWrappings`) through
+  `RemoveKeyWrapping`, which refuses a store's only one with
+  `ErrOnlyKeyWrapping` (`TestRemoveKeyWrapping_TheOnlyOneStays`). What could not
+  be removed is a `*service.MembershipError`, although the member is gone;
+  the same call again removes the rest
+  (`TestRemoveMember_RepeatedRemovesWhatWasLeft`).
+- Three members with three wrappers, and a member added and removed, run in
+  `test/integration/credential_key_wraps_cluster_test.go`
+  (`TestCredentialKeyWraps_ThreeMembersThreeWrappers`,
+  `TestCredentialKeyWraps_AddedAndRemovedMember`).
 - A rewrap changes the caller's member alone and leaves the store readable
   when it is cut short
   (`TestRewrapCredentialKey_InterruptedLeavesTheStoreReadable`). The start
@@ -397,7 +415,9 @@ than change the interface.
 | Retrieve a version past its grace period | not-found | **yes** |
 | Barrier sealed with the `barrier` strategy | refused | **yes** |
 | Credential store not bound yet (the system shard's KV not built, or a node still sealed at first boot) | `ErrStoreUnavailable`, unavailable on every transport | **yes** — nothing is read or written |
-| Member with no wrapping of the data key it can open | `credentials.ErrDataKeyUnavailable`, FailedPrecondition | **yes** — no second data key is made |
+| Member with no wrapping of the data key it can open, and no member that delivers the key | `credentials.ErrDataKeyUnavailable`, FailedPrecondition; the next call asks again | **yes** — no second data key is made |
+| Removing the leader while it holds the only wrapping of a store | the removal is refused with `credentials.ErrOnlyKeyWrapping` | **yes** — the member stays |
+| Removing a member while a tenant's store cannot be opened (its barrier is sealed) | the member is removed and the call returns `*service.MembershipError`; call it again once the tenant is unsealed | n/a |
 | Member's wrapping made by a wrapper that is neither the configured nor the previous one | `credentials.ErrKeyWrapStrategyMismatch`, FailedPrecondition | **yes** |
 | Rewrap or key status with a sealed tenant | an error naming the tenant; a rewrap still does the other stores | **yes** |
 | Protected config field with no secret reference | resolution fails | **yes** |

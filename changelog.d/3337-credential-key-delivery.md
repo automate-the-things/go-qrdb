@@ -1,0 +1,3 @@
+Added:
+
+- **A cluster member gets the credential data key from another member (#3337).** Members of one cluster can each use a `KeyWrapper` that shares no key with the others'. A member with no wrapping it can open, such as one added later, asks the other members over the cluster key delivery, which hands the key only to a caller that passes every check of a delivery and is in the store's placement, encrypted to that caller's own delivery key. The member then writes its own wrapping. While no member delivers, its credential calls fail with `ErrDataKeyUnavailable`; a second data key is never made. Removing a member from the system shard removes its wrappings from the system store and every tenant's, except a store's only one, which would take the data key with it.

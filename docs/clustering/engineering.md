@@ -1213,6 +1213,7 @@ database's owning tenant.
 | A join exchange whose first frame names no known suite, or a version other than the current one | connection closed without a reply | n/a |
 | `AddMember` for an existing replica | skipped (idempotent) | n/a |
 | `RemoveMember` for an absent replica | skipped (idempotent) | n/a |
+| `RemoveMember` on the system shard | also removes the member's wrappings of the credential data keys; see [credentials](../credentials/engineering.md#exported-surface) for the error when one stays | n/a |
 | Reconfiguration transient failure | retried with capped exponential backoff | — |
 | Unknown shard on state/snapshot | not-found | yes |
 | State hashes: one replica cannot produce a digest (unsupported state machine, witness, not loaded) | that entry's `error` is set and its index, count and hash are zero; every other entry is returned | n/a |
