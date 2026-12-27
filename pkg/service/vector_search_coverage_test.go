@@ -554,6 +554,7 @@ func newFilterStepService(t *testing.T, total int, match func(id int) bool) (*ve
 			}
 			return hits, nil
 		},
+		countFn: func() int64 { return int64(total) },
 	}
 	vs, storage := newSearchTestService(t, "steps", 3, idx)
 	storage.getVectorFn = func(_ context.Context, _ string, id uint64) (*vector.VectorValue, error) {
