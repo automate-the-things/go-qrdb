@@ -307,9 +307,10 @@ type sealedFormatGate struct {
 // SetSealedFormatGate sets the check that says whether every member of the
 // cluster reads the sealed value format. Until it reports true, credential
 // values are written in the plaintext format an older binary reads, or, on a
-// service with a KeyWrapper, refused with ErrLifecycleInactive; reads accept both formats at all times. A nil check, the default, writes the
-// sealed format at once, which suits a standalone node. The server sets it
-// on a clustered node to the activation of featuregate.CredentialSealedValues.
+// service with a KeyWrapper, refused with ErrLifecycleInactive; reads accept
+// both formats at all times. A nil check, the default, writes the sealed
+// format at once, which suits a standalone node. The server sets it on a
+// clustered node to the activation of featuregate.CredentialSealedValues.
 func (s *CredentialService) SetSealedFormatGate(active func() bool) {
 	if active == nil {
 		s.sealGate.active.Store(nil)
