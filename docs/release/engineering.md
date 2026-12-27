@@ -367,7 +367,9 @@ and `--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
 (default empty) places it under a shared host's slice; a hosted runner sets
 none. `IN_IMAGE_COPY_OUT`, a path inside the checkout, is copied out of the
 stage's container once it exits, which is how a coverage leg hands its
-profile to the upload. The jobs also need the `preflight` job: on a docs-only pull
+profile to the upload. A stage run as another user (`IN_IMAGE_UID`) owns the
+checkout's files but not `/src` itself, so its product goes below a directory
+the step makes in the checkout first. The jobs also need the `preflight` job: on a docs-only pull
 request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
 or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
 `image` is skipped with the unit-suite jobs and `test-typescript`, the code

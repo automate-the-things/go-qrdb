@@ -646,3 +646,63 @@ func TestCIsReproducibleBuildsWriteTheSBOMs(t *testing.T) {
 		}
 	}
 }
+
+// copyOutProblems names each step of ci.yml that runs its stage as another
+// user than the toolchain image's and copies a product out of a directory the
+// stage cannot write. in-toolchain-image.sh gives the checkout's files to that
+// user, but /src itself stays the image user's: the product has to sit below a
+// directory the runner made in the checkout before the stage (#2783).
+func copyOutProblems(body []byte) ([]string, error) {
+	wf, err := parseLegWorkflow(body)
+	if err != nil {
+		return nil, err
+	}
+	var problems []string
+	for name, job := range wf.Jobs {
+		for _, s := range job.Steps {
+			out := s.Env["IN_IMAGE_COPY_OUT"]
+			if s.Env["IN_IMAGE_UID"] == "" || out == "" {
+				continue
+			}
+			parent, _, below := strings.Cut(out, "/")
+			before, _, runs := strings.Cut(s.Run, "scripts/in-toolchain-image.sh")
+			if !below || !runs || !slices.Contains(strings.Split(before, "\n"), "mkdir -p "+parent) {
+				problems = append(problems, name+"'s step "+s.Name+" copies "+out+
+					" out as uid "+s.Env["IN_IMAGE_UID"]+", which cannot create it in /src")
+			}
+		}
+	}
+	return problems, nil
+}
+
+// TestAStageOfAnotherUserCanWriteItsProduct: leg b builds as nobody, and
+// failed on `mkdir /src/repro` after the whole build.
+func TestAStageOfAnotherUserCanWriteItsProduct(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems, err := copyOutProblems(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+	body := string(raw)
+	for name, edit := range map[string][2]string{
+		"the product in /src itself":   {"IN_IMAGE_COPY_OUT: repro/out\n", "IN_IMAGE_COPY_OUT: repro\n"},
+		"no directory made beforehand": {"          mkdir -p repro\n          scripts/in-toolchain-image.sh", "          scripts/in-toolchain-image.sh"},
+	} {
+		if strings.Count(body, edit[0]) != 1 {
+			t.Fatalf("%s: ci.yml holds %q %d times, want once", name, edit[0], strings.Count(body, edit[0]))
+		}
+		problems, err := copyOutProblems([]byte(strings.Replace(body, edit[0], edit[1], 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(problems) != 1 || !strings.Contains(problems[0], "reproducible-b") {
+			t.Errorf("%s: problems = %q, want one that names reproducible-b", name, problems)
+		}
+	}
+}

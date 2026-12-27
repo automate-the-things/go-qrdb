@@ -4735,7 +4735,7 @@ jobs:
       # written in the stage, as the user that built them.
       - name: Build the binaries and server tarballs (leg b)
         env:
-          IN_IMAGE_COPY_OUT: repro
+          IN_IMAGE_COPY_OUT: repro/out
           IN_IMAGE_UID: '65534'   # nobody: another user than leg a's dev
           CI_CACHE: 'off'   # a cold build: nothing leg a's cache holds
           # The stage's script, expanded in the stage: leg b builds in a copy
@@ -4745,14 +4745,18 @@ jobs:
             mkdir -p "$b/home" "$b/go-qrdb"; cp -a /src/. "$b/go-qrdb/"; cd "$b/go-qrdb";
             export HOME="$b/home" TZ=JST-9; umask 027;
             make release-artifacts release-server-tarballs; make repro-facts;
-            mkdir -p /src/repro; cp -a dist dist.facts /src/repro/
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$STAGE"
+            mkdir /src/repro/out; cp -a dist dist.facts /src/repro/out/
+        # /src is the image user's; only what the checkout brings is nobody's,
+        # so the runner makes the directory the stage leaves its build in.
+        run: |
+          mkdir -p repro
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$STAGE"
 
       - name: Take the build out of the stage
         run: |
           rm -rf dist dist.facts
-          mv repro/dist repro/dist.facts .
-          rmdir repro
+          mv repro/out/dist repro/out/dist.facts .
+          rmdir repro/out repro
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
