@@ -1,6 +1,6 @@
 # Row Locking — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Design and boundaries are in [architecture.md](architecture.md). This file is
@@ -160,7 +160,7 @@ type UpdateDatabaseSQLRequest struct {
 //	SQL *DatabaseSQLConfig `json:"sql,omitempty"`
 ```
 
-`sdk/typescript` (`@qrdb/sdk`) — the same names as the Go SDK:
+`sdk/typescript` (`@qrdb/sdk`):
 
 ```ts
 type SQLConcurrency = 'optimistic' | 'pessimistic';
@@ -429,7 +429,7 @@ parameter: each of their statements is an ad-hoc query in a session of its own.
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `qrdb_sql_row_lock_requests_total` | counter | `mode`, `outcome` | lock requests by outcome: `granted`, `waited`, `timeout`, `nowait`, `deadlock` (a cycle was found), `unsearched` (victim because the lock table exceeded `MaxDetectionRecords`), `lost`, `canceled` |
-| `qrdb_sql_row_lock_wait_seconds` | histogram | `mode` | time a request spent waiting, for requests that waited |
+| `qrdb_sql_row_lock_wait_seconds` | histogram | `mode` | time a request spent waiting, for requests granted after a wait and requests that timed out |
 | `qrdb_sql_row_lock_waiters` | gauge | — | requests currently waiting on this node |
 
 Lock records live under the internal `__sys:` prefix, so they are never
@@ -466,8 +466,9 @@ in both its branches: the locks end with the transaction whether its commit
 wins or loses (`rowlock.Owner.ReleaseWith`). It is folded only when the locks
 live in the store the transaction commits to and number at most 1,000; a
 transaction that wrote nothing, one with more locks, and one whose lease has
-ended release on their own. An infrastructure failure of the commit leaves
-the locks held, as invariant 5 says.
+ended release on their own. An infrastructure failure of an explicit
+`COMMIT` leaves the locks held, as invariant 5 says; an autocommit statement
+has no `COMMIT` to retry, so it releases them.
 
 A pessimistic autocommit `UPDATE` or `DELETE` of one row therefore costs two
 proposals: the enqueue, and the commit that also releases. The enqueue cannot be
