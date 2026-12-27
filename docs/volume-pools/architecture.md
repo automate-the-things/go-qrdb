@@ -293,9 +293,10 @@ and lets it serve writes, only after `RecordMoveStep` has recorded the
 node copied in the journal, so a crash or a failed journal write before that
 rolls back to a source that holds every acknowledged write. A self-managed
 tenant's barrier comes back sealed after its step, as after a restart: the
-step completes with the tenant's stores closed, and they attach on its
-administrator's unseal. A node that is sealed, or whose destination pool is
-locked or not open, cannot run its copy step: the step waits for the unseal
+step stays settling on that node, with the tenant's stores closed and no
+attempt counted, until its administrator's unseal lets them attach and catch
+up. No other node is granted a step meanwhile. A node that is sealed, or
+whose destination pool is locked or not open, cannot run its copy step: the step waits for the unseal
 without counting an attempt, the node stays pending, and the journal's error
 names the reason ("move copy step waiting: node sealed" or "... pool
 unavailable") until the same step runs.
@@ -347,9 +348,10 @@ journal goes `copying` while a node holds a copy step or between steps, then
 `copied` when no node is pending, or `aborting` after 3 failed attempts of
 one node's copy step. A copy step whose settle fails (its reopened replica
 does not catch up within `TenantMoveConfig.CatchUpTimeout`, or its shard is
-gone) stays settling and counts the failure (`Catalog.FailSettleStep`); the
-third failure, or a cancel recorded meanwhile, sends the move to `aborting`
-with that node copied. A `copied` move is cut over by `Catalog.CutOverMove`:
+gone) stays settling and counts the failure (`Catalog.FailSettleStep`). A
+settle that fails because the shard is electing a leader first waits
+uncounted for 30 s. The third counted failure, or a cancel recorded
+meanwhile, sends the move to `aborting` with that node copied. A `copied` move is cut over by `Catalog.CutOverMove`:
 one transaction points the assignment at the destination pool (same path,
 the move's reserved bytes) and sets the journal `cutover`, the commit point
 after which the move only goes forward. The wired `volume.MoveCutoverRecorder`
@@ -358,9 +360,10 @@ name the destination pool; with no recorder wired a copied move waits. Each
 copied node then retires its source copy, retried without bound,
 and the last retire releases the source reservation and deletes the journal in
 one transaction. `Catalog.CancelMove` sends a move not yet cut over
-to `aborting` and refuses one past it. An abort step on a copied node first
-copies the destination tree back over the source and verifies it, for single-
-and multi-replica tenants alike, so writes acknowledged on the destination are
+to `aborting`, once any running copy step ends, and refuses one past it. An abort step on a copied node first
+copies the destination tree back into a staging directory in the source pool,
+verifies it there and only then replaces the source with it, for single- and
+multi-replica tenants alike, so writes acknowledged on the destination are
 kept ([engineering.md](engineering.md)). Abort steps remove the destination
 copy on copied nodes first, then on pending nodes, retried without bound;
 the last releases the destination reservation and deletes the journal,
