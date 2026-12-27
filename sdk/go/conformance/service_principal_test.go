@@ -229,6 +229,11 @@ func TestServicePrincipals_OnEveryTransport(t *testing.T) {
 
 			c.requireOtherTenantRefused(t, created.ID)
 
+			for _, id := range []string{"list", ".", "..", ""} {
+				if got, err := client.GetServicePrincipal(ctx, id); err == nil {
+					t.Errorf("get of the identifier %q = %+v, want an error", id, got)
+				}
+			}
 			if got, err := client.GetServicePrincipal(ctx, created.ID); err != nil || got.ID != created.ID || !got.Active() || got.Deleted {
 				t.Fatalf("get = %+v, %v", got, err)
 			}
