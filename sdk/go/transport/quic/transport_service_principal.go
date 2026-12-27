@@ -72,6 +72,35 @@ func (t *Transport) DeleteServicePrincipal(ctx context.Context, id string) error
 	return t.protoCall(ctx, "serviceprincipal.Delete", &pb.ServicePrincipalRequest{Id: id}, &emptypb.Empty{})
 }
 
+// BindServicePrincipalCertificate implements transport.ServicePrincipalClient.
+func (t *Transport) BindServicePrincipalCertificate(ctx context.Context, req *transport.BindServicePrincipalCertificateRequest) (*transport.ServicePrincipal, error) {
+	const method = "BindServicePrincipalCertificate"
+	if req == nil {
+		return nil, principalconv.NilRequest(method)
+	}
+	var resp pb.ServicePrincipal
+	if err := t.protoCall(ctx, "serviceprincipal.BindCertificate", principalwire.BindToProto(req), &resp); err != nil {
+		return nil, err
+	}
+	return principalconv.Decode(method, &resp)
+}
+
+// CreateServicePrincipalClientCredential implements
+// transport.ServicePrincipalClient.
+func (t *Transport) CreateServicePrincipalClientCredential(ctx context.Context, id string) (*transport.ServicePrincipalClientCredential, error) {
+	var resp pb.ServicePrincipalClientCredential
+	if err := t.protoCall(ctx, "serviceprincipal.CreateClientCredential", &pb.ServicePrincipalRequest{Id: id}, &resp); err != nil {
+		return nil, err
+	}
+	return principalconv.DecodeClientCredential("CreateServicePrincipalClientCredential", &resp)
+}
+
+// UnbindServicePrincipalCredential implements transport.ServicePrincipalClient.
+func (t *Transport) UnbindServicePrincipalCredential(ctx context.Context, id, credentialID string) error {
+	req := &pb.UnbindServicePrincipalCredentialRequest{Id: id, CredentialId: credentialID}
+	return t.protoCall(ctx, "serviceprincipal.UnbindCredential", req, &emptypb.Empty{})
+}
+
 // servicePrincipal issues a verb that names one record and answers with it.
 func (t *Transport) servicePrincipal(ctx context.Context, method, quicMethod, id string) (*transport.ServicePrincipal, error) {
 	var resp pb.ServicePrincipal

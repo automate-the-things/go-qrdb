@@ -74,6 +74,35 @@ func (t *Transport) DeleteServicePrincipal(ctx context.Context, id string) error
 	return err
 }
 
+// BindServicePrincipalCertificate implements transport.ServicePrincipalClient.
+func (t *Transport) BindServicePrincipalCertificate(ctx context.Context, req *transport.BindServicePrincipalCertificateRequest) (*transport.ServicePrincipal, error) {
+	ctx, err := t.servicePrincipalsReady(ctx, "BindServicePrincipalCertificate", req == nil)
+	if err != nil {
+		return nil, err
+	}
+	return t.servicePrincipals.BindCertificate(ctx, req)
+}
+
+// CreateServicePrincipalClientCredential implements
+// transport.ServicePrincipalClient.
+func (t *Transport) CreateServicePrincipalClientCredential(ctx context.Context, id string) (*transport.ServicePrincipalClientCredential, error) {
+	ctx, err := t.servicePrincipalsReady(ctx, "CreateServicePrincipalClientCredential", false)
+	if err != nil {
+		return nil, err
+	}
+	return t.servicePrincipals.CreateClientCredential(ctx, id)
+}
+
+// UnbindServicePrincipalCredential implements transport.ServicePrincipalClient.
+func (t *Transport) UnbindServicePrincipalCredential(ctx context.Context, id, credentialID string) error {
+	ctx, err := t.servicePrincipalsReady(ctx, "UnbindServicePrincipalCredential", false)
+	if err != nil {
+		return err
+	}
+	_, err = t.servicePrincipals.Unbind(ctx, id, credentialID)
+	return err
+}
+
 // servicePrincipalsReady runs the checks every service principal method
 // shares, in the order policyReady runs them.
 func (t *Transport) servicePrincipalsReady(ctx context.Context, method string, nilRequest bool) (context.Context, error) {

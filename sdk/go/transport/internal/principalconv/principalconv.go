@@ -73,6 +73,35 @@ func (c Caller) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// Bind binds a workload certificate.
+func (c Caller) Bind(ctx context.Context, req *transport.BindServicePrincipalCertificateRequest) (*transport.ServicePrincipal, error) {
+	const method = "BindServicePrincipalCertificate"
+	if req == nil {
+		return nil, NilRequest(method)
+	}
+	resp, err := c.Client.BindServicePrincipalCertificate(ctx, principalwire.BindToProto(req))
+	return c.record(method, resp, err)
+}
+
+// CreateClientCredential creates a client credential.
+func (c Caller) CreateClientCredential(ctx context.Context, id string) (*transport.ServicePrincipalClientCredential, error) {
+	const method = "CreateServicePrincipalClientCredential"
+	resp, err := c.Client.CreateServicePrincipalClientCredential(ctx, &pb.ServicePrincipalRequest{Id: id})
+	if err != nil {
+		return nil, c.MapError(method, err)
+	}
+	return DecodeClientCredential(method, resp)
+}
+
+// Unbind removes one credential.
+func (c Caller) Unbind(ctx context.Context, id, credentialID string) error {
+	req := &pb.UnbindServicePrincipalCredentialRequest{Id: id, CredentialId: credentialID}
+	if _, err := c.Client.UnbindServicePrincipalCredential(ctx, req); err != nil {
+		return c.MapError("UnbindServicePrincipalCredential", err)
+	}
+	return nil
+}
+
 func (c Caller) record(method string, resp *pb.ServicePrincipal, err error) (*transport.ServicePrincipal, error) {
 	if err != nil {
 		return nil, c.MapError(method, err)
@@ -98,6 +127,16 @@ func DecodePage(method string, m *pb.ListServicePrincipalsResponse) (*transport.
 		return nil, &transport.RequestError{Method: method, Err: err}
 	}
 	return page, nil
+}
+
+// DecodeClientCredential converts a client credential reply. A reply that does
+// not decode is a RequestError for method.
+func DecodeClientCredential(method string, m *pb.ServicePrincipalClientCredential) (*transport.ServicePrincipalClientCredential, error) {
+	made, err := principalwire.ClientCredentialFromProto(m)
+	if err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	return made, nil
 }
 
 // NilRequest is the error a verb returns for a nil request.
