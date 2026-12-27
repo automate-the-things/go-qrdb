@@ -135,6 +135,9 @@ func registerGovernanceDuties() {
 		GroupsCreate, GroupsRead, GroupsUpdate,
 		GroupsDelete, GroupsList, GroupsAddMember,
 		GroupsRemoveMember,
+		// Service principals: granted exactly as their users:* counterparts.
+		ServicePrincipalsCreate, ServicePrincipalsRead, ServicePrincipalsList,
+		ServicePrincipalsDisable, ServicePrincipalsDelete,
 		// User administration.
 		UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin,
 		UsersDelete, UsersList, UsersEnable,
