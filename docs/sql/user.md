@@ -123,7 +123,7 @@ sessions from reusing ids they reserved before it.
 protocol, matching MySQL. On the PostgreSQL wire protocol, plain `TRUNCATE`
 leaves the sequence exactly where it was, matching PostgreSQL's own
 `CONTINUE IDENTITY` default; `TRUNCATE TABLE users RESTART IDENTITY` resets
-it, applying the same counter restart described above. Either way, no
+it, applying the same counter restart described above. After a reset, no
 session goes on inserting ids reserved before the `TRUNCATE`.
 
 **Use transactions.**
@@ -169,7 +169,10 @@ it while this one ran.
 **Wait instead of retrying.** If 1213s are frequent, lock the rows instead:
 `SELECT ... FOR UPDATE` serialises a read-modify-write in any mode, and
 `SET qrdb_concurrency = 'pessimistic'` makes every `UPDATE`/`DELETE`/`INSERT`
-wait for the row rather than fail at `COMMIT`. See
+wait for the row rather than fail at `COMMIT`. A wait is bounded: after
+`innodb_lock_wait_timeout` seconds (`lock_timeout` on the PostgreSQL wire; 50
+seconds by default) the statement fails with **1205** (SQLSTATE 55P03 on the
+PostgreSQL wire) and the transaction stays open. See
 [../row-locking/user.md](../row-locking/user.md).
 
 **Tighten conflict detection for one session.**

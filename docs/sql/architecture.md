@@ -142,10 +142,9 @@ package, the MySQL listener, and the MySQL-specific config wiring — a
 config that sets `protocols.mysql: true` on a binary built this way is
 refused at startup with a typed `ValidationError` (`pkg/config/mode.go`),
 the same pattern `protocols.postgresql` uses for `WITH_QRDB_PGSQL=0`. Only
-`WITH_QRDB_SQL=0` removes go-mysql-server and vitess themselves: the
-Makefile forces `WITH_QRDB_SQL=1` whenever either wire protocol is
-enabled, since both are engines over the shared `pkg/sql` core, so this is
-the only configuration where the SQL engine's own dependencies are absent.
+`WITH_QRDB_SQL=0` removes go-mysql-server and vitess themselves: both wire
+protocols run on the shared `pkg/sql` core, so this is the only
+configuration where the SQL engine's own dependencies are absent.
 With SQL on and PG off and MySQL off, `qrdb_sql` alone still compiles the
 ad-hoc `/sql/query` service and the in-process driver, both backed by the
 same go-mysql-server engine. Only with `qrdb_sql` off is the ad-hoc query
@@ -165,8 +164,8 @@ what its name says is a trap.
 listener package (`github.com/dolthub/go-mysql-server/server`, the one
 package that constructs a vitess MySQL listener) is unreachable under
 `WITH_QRDB_MYSQL=0`, that psql-wire is unreachable under `WITH_QRDB_PGSQL=0`,
-and that vitess, go-mysql-server and psql-wire are all unreachable entirely
-under `WITH_QRDB_SQL=0`. `make vet-tags` sweeps the matching rungs
+and that vitess, go-mysql-server and every package under `pkg/sql/` are
+unreachable under `WITH_QRDB_SQL=0`. `make vet-tags` sweeps the matching rungs
 (`NOMYSQL_TAGS`, `NOPGSQL_TAGS`, `NOSQLFAMILY_TAGS` in the Makefile) so the
 same claim is checked by compilation, not only by the dependency-graph gate.
 
