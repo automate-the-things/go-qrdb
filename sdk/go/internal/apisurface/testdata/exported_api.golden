@@ -6058,6 +6058,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.BackendUnsupportedOperationError.Op
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend	type = github.com/jeremyhahn/go-qrdb/pkg/backend.LocalBackend
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Drain	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Fence	method (*T)(ctx context.Context) (release func(), err error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.FollowerRead	method (*T)(ctx context.Context, shardID uint64, query interface{}) (interface{}, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.GetShardRaftState	method (*T)(_ uint64) (uint64, uint64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.HealthCheck	method (*T)() *github.com/jeremyhahn/go-quicraft/pkg.HealthStatus
@@ -7174,6 +7175,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.SeparationOfDuties	fi
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ServerCertPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ShardPauser	field github.com/jeremyhahn/go-qrdb/pkg/service.ShardPauser
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.SignedInitTTL	field time.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StandaloneUnits	field github.com/jeremyhahn/go-qrdb/pkg/service.StandaloneUnitProvider
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StateMachineFactory	field github.com/jeremyhahn/go-quicraft/pkg/sm.CreateFunc
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StoreBackendUnproven	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StrategyRegistry	field github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyRegistry
