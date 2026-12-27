@@ -216,7 +216,8 @@ join-transport flags) is refused at startup with `EnrollmentUnavailableError`,
 before any dial or write.
 
 **On the member doing the signing**, start it with `--cluster-join-enabled`
-(refused at startup without a seal barrier, `--seal-enabled`).
+(refused at startup when the seal barrier is off: `seal.enabled` in the
+configuration file, which has no flag).
 This runs the Noise_NK join listener (`--cluster-join-listen-host` /
 `--cluster-join-listen-port`, defaulting to `--host` and `63007`) and
 registers the SPKI/Direct route (`/v1/enroll/join`) on the member's existing
