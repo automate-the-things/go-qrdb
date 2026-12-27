@@ -36,8 +36,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Local mini versions of TS service variants needed here
-// (the full versions are in grpc_coverage_test.go behind qrdb_ts)
+// Time-series doubles for the build without qrdb_ts.
 // ---------------------------------------------------------------------------
 
 type richQueryTSSvcMini struct {
@@ -59,9 +58,7 @@ func (m *retentionTSSvcMini) GetRetentionPolicy(_ string) (*timeseries.Retention
 }
 
 // ---------------------------------------------------------------------------
-// TimeSeries and Index handler tests
-// (grpc_coverage_test.go covers these under full build tags;
-//  these run under codec_json && raft only)
+// TimeSeries and Index handlers in the build without qrdb_ts
 // ---------------------------------------------------------------------------
 
 func TestGRPC_IndexList_Mini_Success(t *testing.T) {
@@ -297,7 +294,7 @@ func TestGRPC_TSListMetrics_Mini_NilService(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// RegisterService 0% options: WithRegisterVector/UserService/RoleService/Embedding
+// RegisterService options given no service: WithRegisterVector/UserService/RoleService/Embedding
 // ---------------------------------------------------------------------------
 
 func TestWithRegisterVector_Mini(t *testing.T) {
@@ -412,7 +409,7 @@ func TestProtoProtocolConfigToDomain_WithEtcd(t *testing.T) {
 	}
 }
 
-func TestProtoRaftConfigToDomain_AllBranches(t *testing.T) {
+func TestProtoRaftConfigToDomain_EveryDiscoveryKind(t *testing.T) {
 	r := &pb.DatabaseRaftConfig{
 		ClusterMode: "multi",
 		ReplicaId:   3,
@@ -464,7 +461,7 @@ func TestProtoRaftConfigToDomain_Nil(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// service.go: Get/Put/Delete/Scan NilService path (increases coverage on 80% fns)
+// service.go: Get/Put/Delete/List/Scan on a server without a KV service
 // ---------------------------------------------------------------------------
 
 func TestGRPC_Put_NilService(t *testing.T) {
@@ -596,7 +593,7 @@ func newTLSGRPCConn(t *testing.T, addr string, serverCfg *tls.Config) (*gogrpc.C
 }
 
 // ---------------------------------------------------------------------------
-// tenant_barrier_server.go: unseal and error branch coverage.
+// tenant_barrier_server.go: requests and errors the handlers pass through.
 // ---------------------------------------------------------------------------
 
 func TestTenantBarrier_Unseal_KeyPreferred(t *testing.T) {
@@ -681,11 +678,10 @@ func TestTenantBarrier_Status_NotFoundError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// credentials_server.go: mapServiceError missing branches
+// mapServiceError: no error, and an error it does not know
 // ---------------------------------------------------------------------------
 
-func TestMapCredentialError_AllBranches(t *testing.T) {
-	// mapServiceError is already 81.8% covered; test remaining branches.
+func TestMapServiceError_NilAndUnknown(t *testing.T) {
 	// Check that nil returns nil.
 	if got := mapServiceError(nil); got != nil {
 		t.Fatalf("expected nil for nil input, got %v", got)
@@ -699,9 +695,8 @@ func TestMapCredentialError_AllBranches(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// service_tenant.go: TenantCreate/Get/List/Update/Delete under codec_json+raft
-// The service_tenant_test.go has these under full build tags;
-// here we run them under the minimal tag set.
+// service_tenant.go: TenantCreate/Get/List/Update/Delete in the build without
+// qrdb_ts; service_tenant_test.go tests them in the full build.
 // ---------------------------------------------------------------------------
 
 func TestTenant_Create_Mini_Success(t *testing.T) {
@@ -876,7 +871,7 @@ func TestTenant_UpdateQuotas_Mini_NilQuotas(t *testing.T) {
 	}
 }
 
-// tenantToProto helper tests (mini versions to avoid conflict with full-tag tests).
+// tenantToProto helper tests in the build without qrdb_ts.
 func TestTenantToProto_MiniNil(t *testing.T) {
 	if got := tenantToProto(nil); got != nil {
 		t.Fatalf("expected nil for nil input, got %v", got)
@@ -898,8 +893,7 @@ func TestMapTenantError_MiniUnknown(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// errorTSService - already defined in grpc_new_coverage_test.go under full tags.
-// Under !qrdb_ts we define a local version.
+// errorTSSvc is a time-series service that fails with the errors it is given.
 // ---------------------------------------------------------------------------
 
 type errorTSSvc struct {
