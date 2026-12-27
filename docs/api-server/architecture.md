@@ -319,6 +319,10 @@ the REST port, gRPC, the native QUIC transport, MCP, MySQL, PostgreSQL — joins
 decision, no per-transport literal; see
 [../configuration/architecture.md](../configuration/architecture.md#infrastructure-values-are-never-literals).
 
+The MySQL and PostgreSQL listeners are SQL wire-protocol front ends. They are
+not counted among the six transports, and a `ServiceModule` registers nothing
+on them.
+
 HTTP/3 is the case worth stating explicitly, because it is the one transport
 that does not get its own address from configuration: it shares the REST
 listener's port, and it takes the host that listener **actually bound**, read
@@ -330,8 +334,13 @@ QUIC socket's bind failure is likewise a `Start` error rather than a log line
 on a goroutine, so a REST server never reports success with no HTTP/3 listener
 behind it.
 
-HTTP/3 starts whenever TLS is configured; making it opt-in or independently
-addressable is an open architecture question, not a decided one.
+HTTP/3 starts whenever TLS is configured, and it is on by default. It can be
+switched off but not moved: `protocols.http3: false` in the configuration file
+(also `QRDB_PROTOCOLS_HTTP3` and `qrdbd start --enable-http3=false`), or
+`rest.WithHTTP3(false)` for an embedder, leaves the REST TCP listener alone,
+opens no UDP socket on the REST port and sends no `Alt-Svc` header. A
+WebTransport handler needs HTTP/3, so combining it with the switch off fails
+`Start` with `*rest.HTTP3DisabledError`. HTTP/3 still has no port of its own.
 
 When `qrdbd start` must auto-select a port for Raft, REST/admin, gRPC or native
 QUIC, it uses `internal/netport` to probe the same bind host and every protocol
@@ -589,7 +598,9 @@ for example [../key-value/architecture.md](../key-value/architecture.md#data-flo
   gRPC / Unix `Health`, QUIC `admin.Health`, MCP `qrdb_health`, one
   `pkg/api/publicverbs.Table` row, rate-limited before serving under the
   `admin:health` dimension by caller address), invitation redemption,
-  `GET /v1/config/initialized`, `GET /v1/ca/bootstrap` when configured, the
+  registration, `GET /v1/config/initialized`, `GET /v1/ca/bootstrap` when
+  configured, the cluster join routes when joining is configured, the bundled
+  web UI's static page when it is on, a module's own public routes, the
   two cluster key routes when a receiver is wired (they authorize the peer
   node themselves), and the MCP protected-resource metadata document when
   configured. `GET /metrics` requires authentication but no specific
