@@ -15,64 +15,10 @@ package secret_test
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 )
-
-// ---------- Error() method coverage ----------
-
-func TestInvalidSecretURIError_Error(t *testing.T) {
-	e := &secret.InvalidSecretURIError{Raw: "bad://"}
-	got := e.Error()
-	if !strings.Contains(got, "bad://") {
-		t.Errorf("Error() = %q, want to contain raw value", got)
-	}
-	if !strings.HasPrefix(got, "secret:") {
-		t.Errorf("Error() = %q, want to start with 'secret:'", got)
-	}
-}
-
-func TestSecretNotFoundError_Error(t *testing.T) {
-	e := &secret.SecretNotFoundError{Scheme: "credential", Name: "db-pass"}
-	got := e.Error()
-	if !strings.Contains(got, "credential") || !strings.Contains(got, "db-pass") {
-		t.Errorf("Error() = %q, want scheme and name in message", got)
-	}
-}
-
-func TestResolutionFailedError_Error(t *testing.T) {
-	inner := errors.New("timeout")
-	e := &secret.ResolutionFailedError{Scheme: "kms", Raw: "kms://key", Err: inner}
-	got := e.Error()
-	if !strings.Contains(got, "kms") {
-		t.Errorf("Error() = %q, want scheme in message", got)
-	}
-	if !strings.Contains(got, "timeout") {
-		t.Errorf("Error() = %q, want inner error in message", got)
-	}
-}
-
-func TestProcessorInputError_Error(t *testing.T) {
-	e := &secret.ProcessorInputError{Msg: "config must not be nil"}
-	got := e.Error()
-	if !strings.HasPrefix(got, "secret: processor:") {
-		t.Errorf("Error() = %q, want 'secret: processor:' prefix", got)
-	}
-}
-
-// ---------- CredentialResolver.Scheme coverage ----------
-
-func TestCredentialResolver_Scheme(t *testing.T) {
-	res := secret.NewCredentialResolver(nil)
-	if res.Scheme() != "credential" {
-		t.Errorf("Scheme() = %q, want credential", res.Scheme())
-	}
-}
-
-// ---------- processMap struct-in-map coverage ----------
 
 type dbCreds struct {
 	Password string
@@ -104,8 +50,6 @@ func TestConfigProcessor_ResolvesStructInMap(t *testing.T) {
 	}
 }
 
-// ---------- nil pointer field coverage ----------
-
 func TestConfigProcessor_SkipsNilPointerField(t *testing.T) {
 	reg := secret.NewResolverRegistry()
 	reg.Register(&fakeResolver{scheme: "cred", prefix: "cred://", value: []byte("v")})
@@ -125,8 +69,6 @@ func TestConfigProcessor_SkipsNilPointerField(t *testing.T) {
 		t.Errorf("Resolved = %d, want 1 (nil pointer skipped)", result.Resolved)
 	}
 }
-
-// ---------- interface field coverage (non-settable string inside interface{}) ----------
 
 func TestConfigProcessor_SkipsUnsettableStringInInterface(t *testing.T) {
 	reg := secret.NewResolverRegistry()

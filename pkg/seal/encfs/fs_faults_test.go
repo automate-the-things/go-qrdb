@@ -13,10 +13,9 @@
 
 package encfs
 
-// coverage_gaps_test.go covers the branches in block.go, encfile.go,
-// and fs.go that were below the 91% target. All tests use real
-// encrypt/decrypt round-trips, AEAD authentication failures, or
-// error-injecting FS wrappers — no coverage padding.
+// The tests in this file check how block.go, encfile.go, header.go and fs.go
+// report failures: a base file or file system that returns an error, a sealed
+// barrier, and ciphertext or headers damaged on disk.
 
 import (
 	"bytes"
@@ -947,8 +946,7 @@ func TestFS_StatPhysicalToLogicalError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// header.go — newHeader: wrappedDEK oversized/empty (already covered in
-// header_test.go); ensure readHeader rejects wrappedLen > maxWrappedDEKSize
+// header.go — readHeader rejects wrappedLen > maxWrappedDEKSize
 // ---------------------------------------------------------------------------
 
 // TestHeader_ReadHeaderOversizedWrappedLen crafts a raw header where the
@@ -1012,8 +1010,8 @@ func (fs *openStatErrFS) Open(name string) (filesys.File, error) {
 
 // TestFS_OpenPassthroughLargeNonEncfs confirms that Open returns the base
 // file directly (passthrough) when the file is >= fixedHeaderSize bytes
-// but does not carry the QENC magic. This covers the non-magic passthrough
-// in openEncryptedRO.
+// but does not carry the QENC magic, the non-magic passthrough in
+// openEncryptedRO.
 func TestFS_OpenPassthroughLargeNonEncfs(t *testing.T) {
 	mem := newBaseFS()
 	b := newFakeBarrier(t)
