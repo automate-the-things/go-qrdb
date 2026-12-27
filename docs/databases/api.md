@@ -35,6 +35,29 @@ Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
 
+**The Go SDK can bind a database client to one tenant.**
+`transport.WithTenantDatabase(client, tenantID)` wraps a
+`transport.DatabaseClient`, such as `Client.Database()` returns, in a
+`*transport.TenantDatabaseClient`. The wrapper is a `DatabaseClient` too, and
+`TenantID()` returns its tenant. An empty `tenantID`, or one that contains `/`,
+`\` or `..`, is refused with `transport.ConfigError`.
+
+- `ListDatabases` returns only the databases whose `tenantId` is the wrapper's
+  tenant.
+- `GetDatabase` returns `transport.TenantDatabaseAccessDeniedError` for a
+  database of another tenant. Every other method that names a database, the
+  share-holder methods below included, first reads the database with
+  `GetDatabase` and refuses in the same way, so its caller also needs
+  `databases:read`.
+- `CreateDatabase` sets the request's `tenantId` to the wrapper's tenant. That
+  does not choose the owner: the server creates the database in the caller's
+  own tenant. The REST server refuses `tenantId` as an unknown field, so over
+  REST create with the unwrapped client.
+
+The wrapper compares tenant IDs literally. A database that the system tenant
+created reports no `tenantId`, so a wrapper for `system` does not match it.
+These checks run in the client and do not replace the server's own.
+
 **Update protocol and Update etcd change separate settings.** Update protocol
 sets `mysql` and `postgresql`, both on every call, and leaves the etcd setting
 and its listener as they are. Update etcd sets the etcd setting alone, and
@@ -420,10 +443,12 @@ still reported complete, because it is: the old shares no longer open the
 barrier. The failure is logged.
 
 Every request body is the system holder request of
-[../shamir-custody/api.md](../shamir-custody/api.md); the SDK types embed it
-beside `database` (`DatabaseOfficerRegisterRequest`, ...), and the gRPC
-messages nest it (`DatabaseBarrierOfficerRegisterRequest{database, officer}`).
-Rekey takes `{"threshold", "policy"}` and revocation
+[../shamir-custody/api.md](../shamir-custody/api.md); for enrolment,
+claim and quorum the Go SDK types embed it beside `database`
+(`DatabaseOfficerRegisterRequest`, ...), and the gRPC messages nest it
+(`DatabaseBarrierOfficerRegisterRequest{database, officer}`). The
+initialization, rekey, revocation and unenrolment types list their own fields
+beside `database`. Rekey takes `{"threshold", "policy"}` and revocation
 `{"username", "threshold"}`. A client refuses a request that names no database
 with `DatabaseNameRequiredError` before it is sent.
 
