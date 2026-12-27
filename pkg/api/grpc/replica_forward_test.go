@@ -731,8 +731,8 @@ func TestForwardedMetadata_DropsCredentialsAndTransportKeys(t *testing.T) {
 	}
 }
 
-// TestForwardAdminWrite_ForwardsToLeaderAndRelaysTheAnswer is the node-parity
-// regression guard (owner ruling 2026-10-06): a handler refused with a
+// TestForwardAdminWrite_ForwardsToLeaderAndRelaysTheAnswer proves a
+// client gets the same answer whichever node it asks: a handler refused with a
 // leader-only error (service.AdminCredentialNotLeaderError) resolves the
 // named leader through the SAME member records the per-database
 // NotAReplicaError path (forward) reads, signs the identical on-behalf
@@ -838,8 +838,8 @@ func TestForwardAdminWrite_StalledLeaderLookupDoesNotForward(t *testing.T) {
 	}
 }
 
-// TestForwardAdminWrite_RelaysTheLeadersOwnError is the regression guard for
-// the bug this gate caught: a leader that actually answered -- with its own
+// TestForwardAdminWrite_RelaysTheLeadersOwnError proves a leader's
+// refusal reaches the caller: a leader that actually answered -- with its own
 // application error, here the SO-PIN refusal CeremonyInitialize's admin-
 // credential step gives -- must have that answer relayed to the original
 // caller, not be treated as "not forwarded" and fall back to the follower's
