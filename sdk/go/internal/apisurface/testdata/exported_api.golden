@@ -7055,7 +7055,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.EvaluateAuthorization
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.FilterTenantList	method (*T)(ctx context.Context, tenants []github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantInfo) ([]github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.IsAuthMethod	method (*T)(name string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.IssuerVerifier	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.IssuerVerifier
-github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.LimitPublicHTTP	method (*T)(w net/http.ResponseWriter, r *net/http.Request, perm github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.MCPToolVisible	method (*T)(ctx context.Context, tools *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.MCPToolRegistry, toolName string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.MTLSBindingPolicy	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.MTLSBindingPolicy
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RESTMiddleware	method (*T)(routes *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.RESTRouteRegistry, next net/http.Handler) net/http.Handler
@@ -10014,7 +10013,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.IncludeMetada
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.IncludeVectors	field bool `json:"include_vectors,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.K	field int `json:"k"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.MetadataFilter	field map[string]interface{} `json:"metadata_filter,omitempty"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.MinScore	field float32 `json:"min_score,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.MinScore	field *float32 `json:"min_score,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.Namespace	field string `json:"namespace"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.QueryVector	field []float32 `json:"query_vector"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.HybridSearchRequest.RerankingAlgorithm	field string `json:"reranking_algorithm,omitempty"`
@@ -11027,7 +11026,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.IncludeMetadata
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.IncludeVectors	field bool `json:"include_vectors,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.K	field int `json:"k"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.MetadataFilter	field map[string]interface{} `json:"metadata_filter,omitempty"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.MinScore	field float32 `json:"min_score,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.MinScore	field *float32 `json:"min_score,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.Namespace	field string `json:"namespace"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDRequest.ShardID	field uint64 `json:"shard_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchByIDResponse	type struct
@@ -11057,7 +11056,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.IncludeMetad
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.IncludeVectors	field bool `json:"include_vectors,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.K	field int `json:"k"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.MetadataFilter	field map[string]interface{} `json:"metadata_filter,omitempty"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.MinScore	field float32 `json:"min_score,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.MinScore	field *float32 `json:"min_score,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.Namespace	field string `json:"namespace"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.QueryVector	field []float32 `json:"query_vector"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarRequest.ShardID	field uint64 `json:"shard_id,omitempty"`
@@ -11426,6 +11425,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest.TenantID	field s
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest.Version	field uint64 `json:"version"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapKeyRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapKeyRequest.KeyName	field string `json:"key_name,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapKeyRequest.TenantID	field string `json:"tenant_id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapKeyRequest.Version	field uint64 `json:"version"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapRequest.AAD	field []byte `json:"aad,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapRequest.Ciphertext	field []byte `json:"ciphertext"`
@@ -12405,6 +12408,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKEncry
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKListKeys	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKListKeysResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRetire	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRetireRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRewrap	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRewrapKey	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRewrapKeyRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKRotate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantDEKStatus	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDEKStatusResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TransferLeadership	method (*T)(ctx context.Context, shardID uint64, targetReplicaID uint64) error

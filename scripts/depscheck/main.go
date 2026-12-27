@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 // Command depscheck is `make deps-check`, the CI standard's latest-version
 // stage (handbook ci-standard.md §1, devops.md §9), and `make deps-bump`,
 // the bump the daily deps-bump workflow lands (ruling 640).
@@ -73,13 +86,8 @@ func main() {
 	os.Exit(runWith(os.Args[1:], toolset{src: goCommand{}, base: gitBase{}, vuln: govulncheck{}, edit: goCommand{}}, time.Now(), os.Stdout, os.Stderr))
 }
 
-// run checks every module directory given with the real git and govulncheck.
-func run(args []string, src moduleSource, now time.Time, stdout, stderr io.Writer) int {
-	return runWith(args, toolset{src: src, base: gitBase{}, vuln: govulncheck{}, edit: goCommand{}}, now, stdout, stderr)
-}
-
-// runWith is run with every tool supplied. A goCommand, govulncheck or
-// gitBase with no path takes its path from the flags.
+// runWith checks every module directory given with the tools supplied. A
+// goCommand or govulncheck with no path takes its path from the flags.
 func runWith(args []string, tools toolset, now time.Time, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("depscheck", flag.ContinueOnError)
 	flags.SetOutput(stderr)
