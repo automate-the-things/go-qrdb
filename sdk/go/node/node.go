@@ -464,6 +464,24 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 	return func(o *nodeOptions) { o.holderActLimiter = l }
 }
 
+// WithBackendPinReceiver registers the program's receiver of the backend PIN
+// an unseal request can carry (transport.BarrierUnsealRequest.BackendPin): the
+// PIN of the program's own key backend, which the node hands over and never
+// reads, logs, stores or replicates.
+//
+// receive is called on the node the request was sent to, once its system
+// barrier is open and never before, in the sealed window as well as on a
+// running node: it must not wait for the node to finish starting, and may be
+// called by several requests at once. pin is zeroed when receive returns, so a
+// receiver that keeps the PIN copies it. An error refuses the PIN: the caller
+// gets *BackendPinRefusedError, which wraps that error in process, and the
+// barrier stays open for another try. Without a receiver, or with a nil one, a
+// request that carries a PIN is refused with *BackendPinUnsupportedError
+// before the barrier is touched.
+func WithBackendPinReceiver(receive func(ctx context.Context, pin []byte) error) NodeOption {
+	return func(o *nodeOptions) { o.backendPinReceiver = receive }
+}
+
 // WithNodeAttributeSource installs the composer's source of attested node
 // attributes (go-xkms), which a tenant's selector placement policy matches
 // and its spread keys name (row serving-set-placement). Equivalent to
@@ -674,6 +692,7 @@ type nodeOptions struct {
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
+	backendPinReceiver      func(ctx context.Context, pin []byte) error
 	nodeAttributeSource     placementpolicy.NodeAttributeSource
 	nodeAdmission           placementpolicy.NodeAdmission
 	certKeyProviderFactory  cakey.ProviderFactory
@@ -1160,6 +1179,7 @@ func (n *Node) withHolderInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, se
 	infra.PINBackend = n.pinBackend(serverOpts)
 	infra.FactorRegistry = crypto.FactorRegistry
 	infra.CeremonyCA = crypto.CeremonyCA
+	infra.BackendPinReceiver = n.backendPinReceiver
 	return infra, nil
 }
 
@@ -1570,6 +1590,10 @@ type Node struct {
 	// servicePrincipal is the name of the principal ServiceContext binds
 	// (WithServicePrincipal); "" configures none.
 	servicePrincipal string
+
+	// backendPinReceiver is handed the backend PIN of an unseal request
+	// (WithBackendPinReceiver); nil when the program registered none.
+	backendPinReceiver func(ctx context.Context, pin []byte) error
 
 	// clusterJoin is the node's member-side CSR join (startClusterJoin); nil
 	// on a standalone node.
@@ -3742,6 +3766,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		backupStore:               backupStore,
 		logger:                    log,
 		preboundSockets:           server.PreboundSockets(serverOpts...),
+		backendPinReceiver:        nOpts.backendPinReceiver,
 		sessionIssuer:             nOpts.sessionIssuer,
 		loginFactorVerifiers:      nOpts.loginFactorVerifiers,
 		identityHydrator:          nOpts.identityHydrator,
@@ -4011,6 +4036,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		backupStore:               backupStore,
 		logger:                    log,
 		preboundSockets:           server.PreboundSockets(serverOpts...),
+		backendPinReceiver:        nOpts.backendPinReceiver,
 		sessionIssuer:             nOpts.sessionIssuer,
 		loginFactorVerifiers:      nOpts.loginFactorVerifiers,
 		identityHydrator:          nOpts.identityHydrator,

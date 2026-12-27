@@ -274,6 +274,7 @@ const (
 	PINNameSO       PINName = "Security Officer PIN"
 	PINNameUser     PINName = "User PIN"
 	PINNameTenantSO PINName = "SO PIN (the second factor the SO gate asks for)"
+	PINNameBackend  PINName = "backend PIN"
 )
 
 // PINInputError reports a PIN source that was refused or unreadable:

@@ -44,6 +44,9 @@ const (
 	// SOPINRequiresTLSError, the SO PIN's error however the caller supplied
 	// the PIN.
 	soPINSecret BarrierSecretKind = "SO PIN"
+
+	// backendPINSecret is the backend PIN of an unseal request.
+	backendPINSecret BarrierSecretKind = consumedBackendPIN
 )
 
 // BarrierSecretCarrier is a request whose body can carry a barrier secret.
@@ -256,7 +259,10 @@ func (r *BarrierUnsealRequest) barrierSecret() BarrierSecretKind {
 	if r == nil {
 		return ""
 	}
-	return secretIf(len(r.Secret) > 0, BarrierSecretUnsealKey)
+	return cmp.Or(
+		secretIf(len(r.Secret) > 0, BarrierSecretUnsealKey),
+		secretIf(len(r.BackendPin) != 0, backendPINSecret),
+	)
 }
 
 func (r *BarrierChangePassphraseRequest) barrierSecret() BarrierSecretKind {
@@ -370,6 +376,7 @@ func (r *CreateTenantRequest) barrierSecret() BarrierSecretKind {
 // them through consumedPIN.
 var (
 	_ consumedPINCarrier = (*BarrierInitializeRequest)(nil)
+	_ consumedPINCarrier = (*BarrierUnsealRequest)(nil)
 	_ consumedPINCarrier = (*BarrierSealRequest)(nil)
 	_ consumedPINCarrier = (*BarrierInitializeShamirRequest)(nil)
 	_ consumedPINCarrier = (*BarrierGenerateRecoveryKeysRequest)(nil)
@@ -382,8 +389,9 @@ var (
 
 // Field names a ConsumedPINError reports.
 const (
-	consumedSOPIN   = "SO PIN"
-	consumedUserPIN = "user PIN"
+	consumedSOPIN      = "SO PIN"
+	consumedUserPIN    = "user PIN"
+	consumedBackendPIN = "backend PIN"
 )
 
 func consumedSO(so Secret) string {
@@ -408,6 +416,13 @@ func (r *BarrierInitializeRequest) consumedPIN() string {
 		return ""
 	}
 	return consumedSOUser(r.SOPin, r.UserPin)
+}
+
+func (r *BarrierUnsealRequest) consumedPIN() string {
+	if r != nil && r.BackendPin.consumed() {
+		return consumedBackendPIN
+	}
+	return ""
 }
 
 func (r *BarrierSealRequest) consumedPIN() string {

@@ -373,6 +373,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BackendKVService.ScanWithConsistency	method
 github.com/jeremyhahn/go-qrdb/sdk/go.BackendMemory	const github.com/jeremyhahn/go-qrdb/pkg/database.BackendType = "memory"
 github.com/jeremyhahn/go-qrdb/sdk/go.BackendObjstore	const github.com/jeremyhahn/go-qrdb/pkg/database.BackendType = "objstore"
 github.com/jeremyhahn/go-qrdb/sdk/go.BackendPebble	const github.com/jeremyhahn/go-qrdb/pkg/database.BackendType = "pebble"
+github.com/jeremyhahn/go-qrdb/sdk/go.BackendPinRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BackendPinRefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.BackendPinRefusedError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.BackendPinRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.BackendPinRefusedError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.BackendPinUnsupportedError	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BackendPinUnsupportedError
+github.com/jeremyhahn/go-qrdb/sdk/go.BackendPinUnsupportedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.BackendRaft	const github.com/jeremyhahn/go-qrdb/pkg/database.BackendType = "raft"
 github.com/jeremyhahn/go-qrdb/sdk/go.BackendStorageAdapter	type = github.com/jeremyhahn/go-qrdb/pkg/database.BackendStorageAdapter
 github.com/jeremyhahn/go-qrdb/sdk/go.BackendStorageAdapter.Close	method (*T)() error
@@ -6695,6 +6701,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithABACPolicies	func(policies []*gith
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithABACPolicyDir	func(dir string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithAuthenticators	func(position github.com/jeremyhahn/go-qrdb/pkg/auth.ChainPosition, authenticators ...github.com/jeremyhahn/go-qrdb/pkg/auth.Authenticator) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithAuthorizerWrapper	func(wrap func(inner github.com/jeremyhahn/go-qrdb/pkg/auth.Authorizer) github.com/jeremyhahn/go-qrdb/pkg/auth.Authorizer) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithBackendPinReceiver	func(receive func(ctx context.Context, pin []byte) error) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithBackupSink	func(sink github.com/jeremyhahn/go-qrdb/pkg/service.BackupSink) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCertKeyProviderFactory	func(f github.com/jeremyhahn/go-qrdb/pkg/cakey.ProviderFactory) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCertProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/cert.CertProvider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -7114,6 +7121,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.AuditFailurePolicy	fi
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.AuditLogger	field github.com/jeremyhahn/go-qrdb/pkg/audit.AuditLogger
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.AuthMethodVocabulary	field func(method string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Backend	field github.com/jeremyhahn/go-qrdb/pkg/database.BackendType
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.BackendPinReceiver	field func(ctx context.Context, pin []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.BackupSink	field github.com/jeremyhahn/go-qrdb/pkg/service.BackupSink
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.BarrierKeyProvider	field github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyProvider
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.BarrierRegistry	field *github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierRegistry
@@ -8703,7 +8711,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.ShamirThres
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.ShamirTotal	field int `json:"shamir_total,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.Strategy	field string `json:"strategy"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierUnsealRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierUnsealRequest.BackendPin	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret `json:"backend_pin,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierUnsealRequest.Secret	field []byte `json:"secret"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierUnsealRequest.WipePINs	method (*T)()
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchClient.ExecuteBatch	method(ctx context.Context, ops []github.com/jeremyhahn/go-qrdb/sdk/go/transport.Op, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.WriteOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchClient.ImportAbort	method(ctx context.Context, sessionID string) error

@@ -19,13 +19,16 @@ import (
 	"reflect"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // A wire leaf is an error whose cause never reaches a transport: a
 // *dek.KeyWrapFailedError keeps the key-wrap provider's error as its cause
 // for errors.Is and errors.As in process, and that error may quote the key it
 // was handed (docs/SPEC.md, the provider's diagnostic is never returned to a
-// caller). Every field a transport builds -- the class, the message, the
+// caller). A *seal.BackendPinRefusedError is one too: its cause is the error of
+// the program's receiver, which was handed the PIN and may quote it.
+// Every field a transport builds -- the class, the message, the
 // refusal reason and metadata, the retry delay -- is read from wireView(err),
 // the chain with each wire leaf's cause cut off, so no row of the table and
 // no refusal encoder can find a typed error the provider returned (a
@@ -33,7 +36,7 @@ import (
 
 // isWireLeaf reports whether err itself is a wire leaf.
 func isWireLeaf(err error) bool {
-	return isLeafOf[*dek.KeyWrapFailedError](err)
+	return isLeafOf[*dek.KeyWrapFailedError](err) || isLeafOf[*seal.BackendPinRefusedError](err)
 }
 
 // wireLeafIn reports whether err's chain holds a wire leaf.

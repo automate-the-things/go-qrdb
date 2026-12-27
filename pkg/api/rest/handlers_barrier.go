@@ -46,8 +46,10 @@ type barrierInitializeRequest struct {
 }
 
 // barrierUnsealRequest is the JSON payload for POST /v1/barrier/unseal.
+// BackendPin is a plain JSON string held as wipeable bytes.
 type barrierUnsealRequest struct {
-	Secret []byte `json:"secret"`
+	Secret     []byte           `json:"secret"`
+	BackendPin transport.Secret `json:"backend_pin,omitempty"`
 }
 
 // barrierSealRequest is the JSON payload for POST /v1/barrier/seal.
@@ -98,7 +100,8 @@ func (s *Server) handleBarrierInitialize(w http.ResponseWriter, r *http.Request)
 }
 
 // handleBarrierUnseal handles POST /v1/barrier/unseal -- unseals the barrier
-// with a secret credential.
+// with a secret credential, then hands the optional backend PIN to the
+// embedding program (service.UnsealWithBackendPin).
 // Required permission: seal:unseal (SO, Admin, Operator).
 func (s *Server) handleBarrierUnseal(w http.ResponseWriter, r *http.Request) {
 	if s.barrierSvc == nil {
@@ -107,13 +110,16 @@ func (s *Server) handleBarrierUnseal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req barrierUnsealRequest
+	defer func() {
+		secure.Wipe(req.Secret)
+		req.BackendPin.Wipe()
+	}()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
-	defer secure.Wipe(req.Secret)
 
-	if err := s.barrierSvc.BarrierUnseal(r.Context(), req.Secret); err != nil {
+	if err := service.UnsealWithBackendPin(r.Context(), s.barrierSvc, req.Secret, req.BackendPin); err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}

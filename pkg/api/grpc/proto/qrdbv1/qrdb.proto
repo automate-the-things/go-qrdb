@@ -4579,7 +4579,12 @@ message BarrierInitializeRequest {
 // BarrierUnsealRequest unseals the barrier with a master key. secret is
 // `bytes` so callers can zeroize it; see BarrierInitializeRequest.
 message BarrierUnsealRequest {
-    bytes secret = 1;
+  bytes secret = 1;
+
+  // Optional PIN of the embedding program's own key backend. The node hands it
+  // to the program's receiver once the barrier is open, and never logs or
+  // stores it.
+  bytes backend_pin = 2;
 }
 
 // BarrierChangePassphraseRequest carries the current and the next passphrase

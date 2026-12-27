@@ -291,24 +291,32 @@ func handleBarrierInitialize(svc service.BarrierServicer, pinBackend pin.PINBack
 func toolBarrierUnseal() mcp.Tool {
 	return mcp.NewTool("qrdb_barrier_unseal",
 		mcp.WithDescription("Unseal the cryptographic barrier with a secret."),
-		withSecretArg("secret", "Secret for barrier unsealing. Required, in exactly one of its two forms."),
+		withSecretArg("secret", "Secret for barrier unsealing. Required, in exactly one of its two forms, unless backend_pin is given to a barrier that is already open."),
+		withSecretArg("backend_pin", "Optional PIN of the embedding program's own key backend, handed to the program once the barrier is open."),
 	)
 }
 
 // handleBarrierUnseal returns a tool handler that delegates to
-// svc.BarrierUnseal.
+// service.UnsealWithBackendPin. A backend PIN alone is let through: on an open
+// barrier it is handed over with no secret, and a sealed barrier refuses the
+// empty secret itself.
 func handleBarrierUnseal(svc service.BarrierServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		secret, err := secretArg(req, "secret")
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_unseal", Err: err}
 		}
-		if len(secret) == 0 {
+		defer secure.Wipe(secret)
+		backendPIN, err := secretArg(req, "backend_pin")
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_barrier_unseal", Err: err}
+		}
+		defer secure.Wipe(backendPIN)
+		if len(secret) == 0 && len(backendPIN) == 0 {
 			return mcp.NewToolResultError("secret is required"), nil
 		}
-		defer secure.Wipe(secret)
 
-		if err := svc.BarrierUnseal(ctx, secret); err != nil {
+		if err := service.UnsealWithBackendPin(ctx, svc, secret, backendPIN); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_unseal", Err: err}
 		}
 

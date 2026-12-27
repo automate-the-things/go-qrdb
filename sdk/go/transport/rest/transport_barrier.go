@@ -51,8 +51,12 @@ func (t *Transport) BarrierInitialize(ctx context.Context, req *transport.Barrie
 // BarrierUnseal unseals the barrier using the master key.
 // Maps to POST /v1/barrier/unseal (204 No Content).
 func (t *Transport) BarrierUnseal(ctx context.Context, req *transport.BarrierUnsealRequest) error {
+	defer req.WipePINs()
 	if t.closed.Load() {
 		return &transport.ClosedError{}
+	}
+	if err := transport.RefuseConsumedPINs("BarrierUnseal", req); err != nil {
+		return err
 	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
