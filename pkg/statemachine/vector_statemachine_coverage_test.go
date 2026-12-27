@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -28,13 +30,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api"
+	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw"
 )
 
 // =============================================================================
-// Simple Getter Tests (0% coverage)
+// Simple Getter Tests
 // =============================================================================
 
 func TestVectorStateMachine_GetShardID(t *testing.T) {
@@ -100,7 +103,7 @@ func TestVectorStateMachine_GetStorageAdapter(t *testing.T) {
 }
 
 // =============================================================================
-// HealthCheck Tests (0% coverage)
+// HealthCheck Tests
 // =============================================================================
 
 func TestVectorStateMachine_HealthCheck(t *testing.T) {
@@ -144,7 +147,7 @@ func TestVectorStateMachine_HealthCheck(t *testing.T) {
 }
 
 // =============================================================================
-// handleGetIndexProgress Tests (0% coverage)
+// handleGetIndexProgress Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleGetIndexProgress(t *testing.T) {
@@ -261,7 +264,7 @@ func TestVectorStateMachine_HandleGetIndexProgress(t *testing.T) {
 }
 
 // =============================================================================
-// handleHealthCheck (Lookup handler, 0% coverage)
+// handleHealthCheck
 // =============================================================================
 
 func TestVectorStateMachine_HandleHealthCheckLookup(t *testing.T) {
@@ -313,7 +316,7 @@ func TestVectorStateMachine_HandleHealthCheckLookup(t *testing.T) {
 }
 
 // =============================================================================
-// Sync Tests (0% coverage)
+// Sync Tests
 // =============================================================================
 
 func TestVectorStateMachine_Sync(t *testing.T) {
@@ -329,7 +332,7 @@ func TestVectorStateMachine_Sync(t *testing.T) {
 }
 
 // =============================================================================
-// Close Tests (0% coverage)
+// Close Tests
 // =============================================================================
 
 func TestVectorStateMachine_Close(t *testing.T) {
@@ -375,7 +378,7 @@ func TestVectorStateMachine_Close(t *testing.T) {
 }
 
 // =============================================================================
-// GetMetrics Tests (0% coverage)
+// GetMetrics Tests
 // =============================================================================
 
 func TestVectorStateMachine_GetMetrics(t *testing.T) {
@@ -445,7 +448,7 @@ func TestVectorStateMachine_GetMetrics(t *testing.T) {
 }
 
 // =============================================================================
-// convertToStringMap Tests (33.3% coverage)
+// convertToStringMap Tests
 // =============================================================================
 
 func TestConvertToStringMap(t *testing.T) {
@@ -524,7 +527,7 @@ func TestVectorStateMachine_UpsertReportsCreated(t *testing.T) {
 }
 
 // =============================================================================
-// buildIndexConfig Tests (15% coverage)
+// buildIndexConfig Tests
 // =============================================================================
 
 func TestVectorStateMachine_BuildIndexConfig(t *testing.T) {
@@ -795,7 +798,7 @@ func TestVectorStateMachine_BuildIndexConfig(t *testing.T) {
 }
 
 // =============================================================================
-// handleDelete Tests (21.6% coverage - need more paths)
+// handleDelete Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleDelete(t *testing.T) {
@@ -955,7 +958,7 @@ func TestVectorStateMachine_HandleDelete(t *testing.T) {
 }
 
 // =============================================================================
-// handleBatchUpsert Tests (17.8% coverage)
+// handleBatchUpsert Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleBatchUpsert(t *testing.T) {
@@ -1022,6 +1025,15 @@ func TestVectorStateMachine_HandleBatchUpsert(t *testing.T) {
 		err = vsm.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: data}}, results)
 		require.NoError(t, err)
 		assert.Equal(t, uint64(2), results[0].Value)
+
+		for id, want := range map[uint64]map[string]string{
+			1: {"color": "red", "size": "10"},
+			2: {"color": "blue", "size": "20"},
+		} {
+			stored, err := adapter.VectorStorage().GetVector(context.Background(), "test_ns", id)
+			require.NoError(t, err)
+			assert.Equal(t, want, stored.Metadata)
+		}
 	})
 
 	t.Run("batch upsert with dimension mismatch", func(t *testing.T) {
@@ -1085,7 +1097,7 @@ func TestVectorStateMachine_HandleBatchUpsert(t *testing.T) {
 }
 
 // =============================================================================
-// handleUpdateNamespace Tests (10% coverage)
+// handleUpdateNamespace Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleUpdateNamespace(t *testing.T) {
@@ -1243,7 +1255,7 @@ func TestVectorStateMachine_HandleUpdateNamespace(t *testing.T) {
 }
 
 // =============================================================================
-// handleUpdateMetadata Tests (6.1% coverage)
+// handleUpdateMetadata Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleUpdateMetadata(t *testing.T) {
@@ -1418,7 +1430,7 @@ func TestVectorStateMachine_HandleUpdateMetadata(t *testing.T) {
 }
 
 // =============================================================================
-// handleRebuildIndex Tests (28.6% coverage)
+// handleRebuildIndex Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleRebuildIndex(t *testing.T) {
@@ -1494,7 +1506,7 @@ func TestVectorStateMachine_HandleRebuildIndex(t *testing.T) {
 }
 
 // =============================================================================
-// handleGetStats Tests (15.4% coverage)
+// handleGetStats Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleGetStats(t *testing.T) {
@@ -1573,7 +1585,7 @@ func TestVectorStateMachine_HandleGetStats(t *testing.T) {
 }
 
 // =============================================================================
-// SaveSnapshot Tests (0% coverage)
+// SaveSnapshot Tests
 // =============================================================================
 
 func TestVectorStateMachine_SaveSnapshot(t *testing.T) {
@@ -1610,7 +1622,18 @@ func TestVectorStateMachine_SaveSnapshot(t *testing.T) {
 
 		err = vsm.SaveSnapshot(context.Background(), nil, &buf, stopper)
 		require.NoError(t, err)
-		assert.Greater(t, buf.Len(), 16) // At least size headers
+
+		// The snapshot is the size of the namespace block, that block, then the
+		// number of indexes.
+		saved := buf.Bytes()
+		size := DecodeUint64(saved[:8])
+		var snap VectorSnapshot
+		require.NoError(t, vectorSnapshotDecoder.Unmarshal(saved[8:8+size], &snap))
+		require.Len(t, snap.Namespaces, 2)
+		assert.Equal(t, "tenant-A", snap.Namespaces["ns1"].TenantID)
+		assert.Equal(t, uint64(50), snap.Namespaces["ns1"].VectorCount)
+		assert.Equal(t, uint32(256), snap.Namespaces["ns2"].Dimension)
+		assert.Equal(t, uint64(2), DecodeUint64(saved[8+size:16+size]))
 	})
 
 	t.Run("increments snapshot count metric", func(t *testing.T) {
@@ -1631,7 +1654,7 @@ func TestVectorStateMachine_SaveSnapshot(t *testing.T) {
 }
 
 // =============================================================================
-// RecoverFromSnapshot Tests (0% coverage)
+// RecoverFromSnapshot Tests
 // =============================================================================
 
 func TestVectorStateMachine_RecoverFromSnapshot(t *testing.T) {
@@ -1775,7 +1798,7 @@ func TestVectorStateMachine_RecoverFromSnapshot(t *testing.T) {
 }
 
 // =============================================================================
-// Open Tests (0% coverage)
+// Open Tests
 // =============================================================================
 
 func TestVectorStateMachine_Open(t *testing.T) {
@@ -1837,11 +1860,11 @@ func TestVectorStateMachine_Open(t *testing.T) {
 	})
 
 	t.Run("open without vector storage logs warning", func(t *testing.T) {
-		// Adapter without VectorStorage method
-		adapter := &MockStorageAdapter{
-			data: make(map[string][]byte),
-		}
-		log := newTestLogger()
+		// Only the StorageAdapter methods are visible, not VectorStorage.
+		adapter := struct{ StorageAdapter }{NewMockStorageAdapter()}
+		logFile := filepath.Join(t.TempDir(), "vector.log")
+		log, err := logger.New(logger.LogConfig{Level: "warn", Format: "json", Output: "file", File: logFile})
+		require.NoError(t, err)
 
 		vsm, err := NewVectorStateMachine(1, 1, "node1", adapter, nil, nil, nil, log)
 		require.NoError(t, err)
@@ -1850,11 +1873,15 @@ func TestVectorStateMachine_Open(t *testing.T) {
 		idx, err := vsm.Open(context.Background(), "/tmp/test", stopper)
 		require.NoError(t, err)
 		assert.Equal(t, uint64(0), idx)
+
+		logged, err := os.ReadFile(logFile)
+		require.NoError(t, err)
+		assert.Contains(t, string(logged), "adapter does not provide vector storage")
 	})
 }
 
 // =============================================================================
-// byteSliceWriter / byteSliceReader Tests (0% coverage)
+// byteSliceWriter / byteSliceReader Tests
 // =============================================================================
 
 func TestByteSliceWriter_Write(t *testing.T) {
@@ -1940,7 +1967,7 @@ func TestNewVectorStateMachine_Validation(t *testing.T) {
 		vsm, err := NewVectorStateMachine(1, 1, "node1", adapter, nil, nil, nil, log)
 		require.NoError(t, err)
 		require.NotNil(t, vsm)
-		assert.NotNil(t, vsm.defaultHNSWConfig)
+		assert.Equal(t, hnsw.DefaultConfig(), vsm.defaultHNSWConfig)
 	})
 
 	t.Run("custom hnsw config is used", func(t *testing.T) {
@@ -2009,7 +2036,11 @@ func TestVectorStateMachine_Lookup_ClosedStateMachine(t *testing.T) {
 		cmd := &VectorCommand{Op: OpHealthCheck}
 		result, err := vsm.Lookup(context.Background(), cmd)
 		require.NoError(t, err)
-		assert.NotNil(t, result)
+		vecResult, ok := result.(*VectorResult)
+		require.True(t, ok, "lookup returned %T", result)
+		assert.True(t, vecResult.Success)
+		require.NotNil(t, vecResult.HealthStatus)
+		assert.True(t, vecResult.HealthStatus.Healthy)
 	})
 }
 
@@ -2100,7 +2131,7 @@ func TestVectorStateMachine_Update_InvalidCommand(t *testing.T) {
 	// An operation this state machine does not implement is REFUSED in the
 	// result payload rather than returned to Raft. Returning it halted the
 	// apply loop, after which every linearizable read on the shard burned the
-	// caller's deadline (go-qrdb#520).
+	// caller's deadline.
 	t.Run("unknown operation is refused, not fatal", func(t *testing.T) {
 		adapter := NewMockStorageAdapter()
 		adapter.vecStor = NewMockVectorStorageWrapper()
