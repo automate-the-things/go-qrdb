@@ -741,7 +741,13 @@ Invariants:
     than looking live while the store refuses its writes. Only the drop
     that holds the record's drop claim rolls back: one whose claim a retry
     took over leaves both fences to that retry, and reports the drop as not
-    rolled back.
+    rolled back. A resumed drop of an object-storage database, one whose
+    record was already fenced, is never rolled back either: an earlier
+    attempt may have deleted part of its objects.
+  - **A fenced object-storage database whose store does not open is still
+    registered.** `Manager.registerUnopenedDrop` lists it closed and fenced,
+    with a WARN: every data call is refused, and a retried drop reopens the
+    store to reclaim it.
   - **The reclamation runs before the catalog record is removed**, so an
     interrupted drop leaves a fenced, empty database rather than an
     unreachable keyspace, and re-issuing the drop finishes it. The owning
