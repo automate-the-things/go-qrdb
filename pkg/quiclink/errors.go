@@ -13,6 +13,8 @@
 
 package quiclink
 
+import "fmt"
+
 // ConfigError reports a configuration New refuses, or a Dial on an endpoint
 // that was given no dialling role.
 type ConfigError struct {
@@ -80,3 +82,18 @@ func (e *PeerRefusedError) Error() string {
 
 // Unwrap returns the reason, or nil.
 func (e *PeerRefusedError) Unwrap() error { return e.Err }
+
+// DatagramTooLargeError reports a datagram larger than the connection carries.
+// Nothing of it was sent.
+type DatagramTooLargeError struct {
+	// Size is the size of the datagram in bytes.
+	Size int
+	// Max is the largest size the connection carried when it was refused. It
+	// follows the path to the peer and may change while the connection is open.
+	Max int
+}
+
+// Error implements error.
+func (e *DatagramTooLargeError) Error() string {
+	return fmt.Sprintf("quiclink: datagram of %d bytes, the connection carries %d", e.Size, e.Max)
+}

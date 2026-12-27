@@ -32,6 +32,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	quicgo "github.com/quic-go/quic-go"
 
@@ -60,7 +61,8 @@ type Config struct {
 	// the reason. ctx ends with the connection, with the endpoint and, on the
 	// end that dialled, with the context of Dial. It is called concurrently.
 	Authorize func(ctx context.Context, peer *Peer, chain []*x509.Certificate) error
-	// Logger receives the refusals of inbound peers. Nil means slog.Default.
+	// Logger receives the refusals of inbound peers and, at debug level, the
+	// datagrams dropped for want of a handler. Nil means slog.Default.
 	Logger *slog.Logger
 }
 
@@ -70,6 +72,8 @@ type Endpoint struct {
 	quic     *quicgo.Config
 	tr       *quicgo.Transport
 	listener *quicgo.Listener // nil when the endpoint only dials
+	// datagrams is the handler of HandleDatagrams.
+	datagrams atomic.Pointer[DatagramHandler]
 
 	// ctx ends when Close begins.
 	ctx    context.Context
@@ -106,6 +110,7 @@ func New(cfg Config) (*Endpoint, error) {
 	}
 	// The link has no unidirectional stream, so a peer may open none.
 	e.quic.MaxIncomingUniStreams = -1
+	e.quic.EnableDatagrams = true
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	if cfg.Accept {
 		ln, err := e.tr.Listen(cfg.TLS.Server, e.quic)
@@ -201,6 +206,7 @@ func (e *Endpoint) Dial(ctx context.Context, addr string) (*Peer, error) {
 	if err := peer.authorize(ctx, e.cfg.Authorize); err != nil {
 		return nil, err
 	}
+	go e.receiveDatagrams(peer)
 	return peer, nil
 }
 
@@ -246,9 +252,13 @@ func (e *Endpoint) accept() {
 		}
 		go func() {
 			// Close ends the hook through the peer, which carries the cause.
-			if err := peer.authorize(context.Background(), e.cfg.Authorize); err != nil && e.ctx.Err() == nil {
-				e.cfg.Logger.Warn("quiclink: inbound peer not admitted", "peer", peer.addr(), "error", err)
+			if err := peer.authorize(context.Background(), e.cfg.Authorize); err != nil {
+				if e.ctx.Err() == nil {
+					e.cfg.Logger.Warn("quiclink: inbound peer not admitted", "peer", peer.addr(), "error", err)
+				}
+				return
 			}
+			e.receiveDatagrams(peer)
 		}()
 	}
 }
