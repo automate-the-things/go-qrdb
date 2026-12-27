@@ -1,6 +1,6 @@
 # Backup and Restore — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Capture shard state, check it is intact, and rebuild a lost node from it. This is
@@ -59,8 +59,8 @@ qrdb backup list
 
 Record the `id`. You need it to verify or restore.
 
-A backup covers the shards loaded on the server you ask. On a multi-node cluster
-that may not be every shard.
+A backup covers the shards loaded on the server you ask, except those of tenants
+under strict isolation. On a multi-node cluster that may not be every shard.
 
 ## Common tasks
 
@@ -101,8 +101,8 @@ qrdbd start --backup-dir /var/lib/qrdb/backups --backup-key-dir /etc/qrdb/keys \
 
 With `backup.destination` in the configuration, leave `--backup-dir` off. The
 daemon verifies the backup, restores the system shard, and only then accepts
-connections. If anything fails it does not start. If the node uses a seal
-strategy, the new data directory has to be initialized and unsealed as for any
+connections. If anything fails it does not start. If the node enables the
+seal barrier, the new data directory has to be initialized and unsealed as for any
 new node before the restore runs.
 
 The system shard is the only one restored this way. Restore a database that has
@@ -237,8 +237,8 @@ backup:
   `STORAGE_EMULATOR_HOST` environment variable of the `qrdbd` process.
 - A credential is only ever referenced by file (`credentials.key_file`,
   `credentials.secret_file`, readable only by the `qrdbd` user). A credential
-  pasted under `settings` is refused at startup with an error naming the key,
-  not the value. Leave `credentials` out to use the provider's default chain.
+  pasted under `settings` is refused at startup with an error naming
+  `backup.destination.settings`, not the value. Leave `credentials` out to use the provider's default chain.
 - The `s3`, `azure` and `gcs` providers are compiled in only with their
   go-objstore build tags; a provider the binary does not carry is refused at
   startup.

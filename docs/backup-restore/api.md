@@ -1,6 +1,6 @@
 # Backup and Restore — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -62,7 +62,8 @@ A standalone server has no backup service:
   key-wrap provider resolves, never key bytes: for the built-in `software`
   provider, the bare name of a file in the server's key directory. See
   [../key-wrapping/api.md](../key-wrapping/api.md).
-- `shard_ids` empty means every shard loaded on the serving node. On a
+- `shard_ids` empty means every shard loaded on the serving node except a strict
+  tenant's (see [engineering.md](engineering.md#strict-tenants)). On a
   multi-node cluster that is not every shard of the cluster.
 
 Create is synchronous: it answers when the backup is complete or has failed.
