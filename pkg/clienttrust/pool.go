@@ -965,7 +965,21 @@ func (p *Pool) VerifyIssuer(ctx context.Context, tenantID string, chain []*x509.
 	if p.IsStaticallyTrusted(issuer) {
 		return nil
 	}
-	keyBErr := p.verifyKeyBIssuer(ctx, tenantID, issuer)
+	return p.VerifyTenantAuthority(ctx, tenantID, chain)
+}
+
+// VerifyTenantAuthority reports whether a verified chain (leaf first) is of
+// tenantID's own authority: its direct issuer is tenantID's registered Key B
+// CA, or the chain contains one of tenantID's registered trust anchors above
+// the leaf. Unlike VerifyIssuer it admits neither the cluster CA nor a static
+// ClientCAs entry on that ground alone. It is the check a service
+// certificate is held to (auth.TenantAuthorityVerifier). Returns
+// *IssuerNotTrustedError otherwise.
+func (p *Pool) VerifyTenantAuthority(ctx context.Context, tenantID string, chain []*x509.Certificate) error {
+	if len(chain) < 2 {
+		return &IssuerNotTrustedError{TenantID: tenantID}
+	}
+	keyBErr := p.verifyKeyBIssuer(ctx, tenantID, chain[1])
 	if keyBErr == nil {
 		return nil
 	}
