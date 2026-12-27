@@ -32,6 +32,7 @@ type planGateMVCC struct {
 	applyMu    sync.Mutex
 	dryRuns    int
 	applies    int
+	firstApply chan struct{} // closed when the first restore waits to apply
 	secondPlan chan struct{}
 }
 
@@ -46,6 +47,9 @@ func (g *planGateMVCC) RestoreToRevision(ctx context.Context, req *service.Resto
 	} else {
 		g.applies++
 		first = g.applies == 1
+		if first {
+			close(g.firstApply)
+		}
 	}
 	g.mu.Unlock()
 	if first {
@@ -85,7 +89,11 @@ func TestQuotaMVCCService_ConcurrentSQLiteRestoresCreditRemovedPagesOnce(t *test
 			if !ok {
 				t.Fatalf("MVCCService = %T, want *quotaMVCCService", resolved)
 			}
-			gate := &planGateMVCC{MVCCKVServicer: wrapped.mvcc, secondPlan: make(chan struct{})}
+			gate := &planGateMVCC{
+				MVCCKVServicer: wrapped.mvcc,
+				firstApply:     make(chan struct{}),
+				secondPlan:     make(chan struct{}),
+			}
 			metaKey, err := sqlitevfs.MetaKey(wiringDB)
 			if err != nil {
 				t.Fatalf("MetaKey: %v", err)
@@ -95,26 +103,26 @@ func TestQuotaMVCCService_ConcurrentSQLiteRestoresCreditRemovedPagesOnce(t *test
 
 			var wg sync.WaitGroup
 			errs := make([]error, 2)
+			firstDone := make(chan struct{})
 			for i := range errs {
 				svc := newQuotaMVCCService(gate, q.acct, lockTenantA, wrapped.limit)
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
+					if i == 0 {
+						defer close(firstDone)
+					}
 					req := &service.RestoreRevisionRequest{Revision: r, Keys: []string{string(metaKey)}, Force: true}
 					_, errs[i] = svc.RestoreToRevision(context.Background(), req)
 				}()
 				if i == 0 {
 					// The first restore is planned and waiting to apply
 					// before the second starts.
-					deadline := time.Now().Add(5 * time.Second)
-					for {
-						gate.mu.Lock()
-						waiting := gate.applies == 1
-						gate.mu.Unlock()
-						if waiting || time.Now().After(deadline) {
-							break
-						}
-						time.Sleep(time.Millisecond)
+					select {
+					case <-gate.firstApply:
+					case <-firstDone: // an error it ended on is reported below
+					case <-time.After(lockTestDeadline):
+						t.Fatal("the first restore never came to apply")
 					}
 				}
 			}
