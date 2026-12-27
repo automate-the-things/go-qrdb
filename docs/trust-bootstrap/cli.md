@@ -1,6 +1,6 @@
 # Trust Bootstrap — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb bootstrap` — trust bootstrap for a **fresh client**
@@ -55,7 +55,8 @@ curl -k https://db.example.com:63002/v1/ca/bootstrap -o ca-bootstrap.pem
 
 The connection is not verified, so check the file before you use it; see
 [user.md](user.md#getting-a-bundle). The route exists only when the server has a
-bootstrap source; otherwise it is a 404. A sealed server answers 503.
+bootstrap source; otherwise it is a 404. A server that is sealed or awaiting its
+admin credential answers 503.
 
 Use the verified bundle as `--ca-file` on ordinary commands:
 
@@ -64,8 +65,8 @@ qrdb --server https://db.example.com:63002 --ca-file ca-bootstrap.pem \
      --cert-file client.pem --key-file client-key.pem barrier status
 ```
 
-You can also ask an unsealed server whether it has been initialized before you
-have any credentials:
+You can also ask a server whether it has been initialized before you have any
+credentials. It answers 503 in the same two states:
 
 ```bash
 curl -k https://db.example.com:63002/v1/config/initialized

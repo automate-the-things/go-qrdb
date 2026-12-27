@@ -1,6 +1,6 @@
 # Trust Bootstrap — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Capability matrix
@@ -63,9 +63,14 @@ includes a server that runs without encryption, and also when the server has no
 barrier service or reading the barrier status fails. The handler itself always
 answers 200.
 
-A sealed server does not reach the handler; it answers 503. Ask a sealed server
-`GET /v1/barrier/status` instead; see
-[../barrier-seal/api.md](../barrier-seal/api.md).
+A sealed server does not reach the handler; it answers 503. While its own
+barrier is sealed, ask it `GET /v1/barrier/status` instead; see
+[../barrier-seal/api.md](../barrier-seal/api.md). A node held by a cluster seal
+refuses that route too.
+
+A server that is awaiting its admin credential also answers 503 on both routes,
+with the code `AWAITING_ADMIN_CREDENTIAL`; see
+[../firstboot/user.md](../firstboot/user.md).
 
 The TypeScript SDK exposes this route as `config.initialized()` on its REST
 client. The Go SDK has no method for either route.
@@ -79,6 +84,7 @@ client. The Go SDK has no method for either route.
 | Host bundle provider fails or returns no certificate | 503 | — |
 | Barrier not initialized, server not sealed | 200 | 200 with `false` |
 | Server sealed | 503 with `Retry-After: 5` | 503 with `Retry-After: 5` |
+| Server awaiting its admin credential | 503 with `Retry-After: 5` | 503 with `Retry-After: 5` |
 
 ## Versioning
 
