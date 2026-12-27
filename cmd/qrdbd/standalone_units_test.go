@@ -117,6 +117,7 @@ func TestRunStart_Standalone_ServesBackup(t *testing.T) {
 		if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
 			t.Errorf("runStart returned an error after a clean shutdown: %v", err)
 		}
+		daemonReturned(t, done)
 		resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
 	}
 	defer stop()
