@@ -33,6 +33,9 @@ import (
 
 // createDatabaseRequest is the JSON payload for POST /v1/databases.
 type createDatabaseRequest struct {
+	// TenantID is accepted and discarded: a database's owner is the caller's
+	// authenticated tenant, whatever tenant the request names.
+	TenantID     string `json:"tenantId,omitempty"`
 	Name         string `json:"name"`
 	Backend      string `json:"backend"`
 	DataDir      string `json:"dataDir,omitempty"`
