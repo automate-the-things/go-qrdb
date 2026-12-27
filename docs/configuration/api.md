@@ -29,10 +29,10 @@ handler, it answers `200` with:
 {"initialized": true}
 ```
 
-`initialized` is `true` once the barrier records an initialization time. It is
-`false` when the server has no barrier service, or when reading the barrier
-status fails: the handler reports no error, so `false` means "not known to be
-initialized".
+`initialized` is `true` once the barrier is initialized. It is `false` before
+that, when the server has no barrier service, and on a node started with
+`seal.enabled: false`. When the barrier status cannot be read, the handler
+answers `500` with an `error` field, so `false` never stands for "not known".
 
 The request does not always reach the handler. Two gates wrap the REST router,
 and the route is on neither allowlist, so a bootstrap client must handle a

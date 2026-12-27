@@ -366,8 +366,10 @@ by unenrolment (`{"username"}`, 204) with no quorum, and its place is free for
 another; once the custody is initialized unenrolment is refused with
 `ceremony.ErrUnenrolInitialized` (409, `FAILED_PRECONDITION`) and a holder is
 removed by revocation.
-`GET /v1/databases/{name}/barrier/status` reports `initialized_at` once the
-custody is initialized and omits it until then; the TypeScript SDK's
+`GET /v1/databases/{name}/barrier/status` reports `strategy` and
+`initialized_at` once the custody is initialized and omits the time until then.
+A custody whose stored metadata is missing has a `strategy` and no
+`initialized_at`; one whose status cannot be read is an error. The TypeScript SDK's
 `database.barrierStatus(name)` reports it as `initializedAt` on both of its
 transports. A create with `mode: "shamir"`
 carries no `secret`; one that does is refused. A completed rekey records its

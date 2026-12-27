@@ -81,7 +81,7 @@ func TestTenantBarrierInit_ColdBarrierWithRootKeyClaimsNothing(t *testing.T) {
 	svc, book, _ := newMarkerService(t)
 	// The tenant barrier namespaces its store under "acme/".
 	base := seal.NewMemoryBackend()
-	require.NoError(t, base.Put(context.Background(), "acme/tenant/acme/root-key", []byte(`{"sealed":"by another strategy"}`)))
+	require.NoError(t, base.Put(context.Background(), "acme/tenant/acme/root-key", []byte(`{"strategy":"another-strategy"}`)))
 	registerColdBarrier(t, svc, "acme", base)
 
 	err := initWithKeyRef(svc, providerUnsealKeyRef)
