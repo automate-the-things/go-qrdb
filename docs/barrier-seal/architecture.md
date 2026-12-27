@@ -254,8 +254,9 @@ barriers do not use the seam; they use `WithSealStrategy` and the registry.
   hardware coupling.** No TPM2 code, no PKCS#11 code, no `pkcs11` build tag in
   any qrdb Go file. qrdb defines the seam; hardware arrives by composition.
 - **Registering Shamir in the default registry.** Deliberately not done — the
-  Shamir strategy needs a threshold and share count only the daemon's init
-  command can supply, so the daemon constructs it inline at init time.
+  Shamir strategy needs a threshold and a share count, so
+  `NewSystemStrategyRegistry` adds it to the node's own registry with the
+  configured ones, which are validated when the strategy is built.
 - **A shared cluster-wide DEK.** Rejected in favour of the per-node key model
   below: each node's node barrier has its own key. A tenant barrier whose
   strategy is not `none`, `passphrase` or `shamir` is the exception: its
@@ -791,7 +792,7 @@ reason, whether or not the gate covers them: `seal:bootstrap`, `seal:unseal`,
 `seal:enable_encryption`, `seal:store_manage`, the holder registry (`seal:officer_register`,
 `seal:officer_list`, `seal:officer_revoke`) and the node key ceremony
 (`ceremony:initialize`, `ceremony:sign_csr`). See
-[../identity-rbac/api.md](../identity-rbac/architecture.md#platform-operator-permissions).
+[../identity-rbac/architecture.md](../identity-rbac/architecture.md#platform-operator-permissions).
 
 Sealing is not an SO-gated operation: Admin and Operator hold `seal:seal` by
 design, and the dual-factor gate does not cover it. When a barrier SO PIN is
@@ -1690,24 +1691,18 @@ What this design does not reach, stated plainly:
   records.
 
 
-## Protected key material across the barrier — parked
+## Protected key material across the barrier
 
-go-qrdb keeps go-enclave as its protected-memory library and does not change
-`seal.EncryptionBarrier`. The question below waits for go-enclave's rebuilt
-interface (v0.9.0); go-qrdb binds to that interface, never to a concrete
-go-enclave type, once it ships.
+go-qrdb uses go-enclave as its protected-memory library.
 
 `seal.EncryptionBarrier` (`pkg/seal/types.go`) takes and returns `[]byte`:
 `Encrypt(plaintext)` and `Decrypt(ciphertext)`. Key material that is wrapped
 under the barrier therefore leaves protected memory for the call, and the
-unwrapped result arrives on the Go heap. The parked question is whether the
-interface should carry protected material instead (a borrowed buffer in, a
-protected buffer out). It is not answered here, because the answer depends on
-the shape of the go-enclave interface it would carry.
+unwrapped result arrives on the Go heap.
 
 ### go-enclave bindings
 
-go-enclave v0.10.0-alpha exports the protected-memory types themselves as
+go-enclave exports the protected-memory types themselves as
 interfaces: `Sealed` (material encrypted at rest in memory), `ByteAccess` (a
 `Handle` whose bytes are readable inside a borrow) and `Allocator` (a budgeted
 `Backend`). go-qrdb binds to those interfaces at every site and still
@@ -1717,14 +1712,14 @@ are likewise unimplemented here:
 
 | Site | Interface binding | Operations used |
 |---|---|---|
-| `pkg/secure/buffer.go:55` | `Buffer.enc enclave.ByteAccess` | `WithBytes`, `Size`, `Destroy` |
-| `pkg/secure/buffer.go:142` | `processAllocator() (enclave.Allocator, error)` | `NewSized` |
-| `pkg/secure/secret.go:50` | `Secret.enclave atomic.Pointer[enclave.Sealed]` | `OpenIn`, `Destroy` |
-| `pkg/secure/secret.go:81` | `newSealed = enclave.NewSealed` (returns `enclave.Sealed`) | construction |
-| `pkg/secure/secret.go:151` | `var sealed enclave.Sealed` | construction |
-| `pkg/secure/secret.go:271` | `copyFrozenToWritable(frozen enclave.ByteAccess)` | `WithBytes`, `Destroy` |
-| `sdk/go/secure/secure.go:225` | `type Allocator = enclave.Allocator` | re-export |
-| `pkg/seal/shamir.go:161` | `combineProtected = shamir.CombineProtected` (returns `enclave.ByteAccess`, go-quicraft) | `WithBytes`, `Destroy` |
+| `pkg/secure/buffer.go` | `Buffer.enc enclave.ByteAccess` | `WithBytes`, `Size`, `Destroy` |
+| `pkg/secure/buffer.go` | `processAllocator() (enclave.Allocator, error)` | `NewSized` |
+| `pkg/secure/secret.go` | `Secret.enclave atomic.Pointer[enclave.Sealed]` | `OpenIn`, `Destroy` |
+| `pkg/secure/secret.go` | `newSealed = enclave.NewSealed` (returns `enclave.Sealed`) | construction |
+| `pkg/secure/secret.go` | `var sealed enclave.Sealed` | construction |
+| `pkg/secure/secret.go` | `copyFrozenToWritable(frozen enclave.ByteAccess)` | `WithBytes`, `Destroy` |
+| `sdk/go/secure/secure.go` | `type Allocator = enclave.Allocator` | re-export |
+| `pkg/seal/shamir.go` | `combineProtected = shamir.CombineProtected` (returns `enclave.ByteAccess`, go-quicraft) | `WithBytes`, `Destroy` |
 | `pkg/seal/strategy.go` | go-quicraft `Credentials.Secret enclave.Sealed` | `Destroy` |
 | `pkg/clustermig/credentials.go` | go-quicraft `Credentials.Secret enclave.Sealed` | `Open` |
 | `pkg/seal/sealtest/sealtest.go` | go-quicraft `Credentials.Secret enclave.Sealed` | `Open` |
@@ -1732,32 +1727,30 @@ are likewise unimplemented here:
 `Secret.Open` opens into the allocator's backend through `Sealed.OpenIn`, which
 returns a `Handle`; a backend whose handles do not expose their bytes fails the
 open with go-enclave's `*enclave.CapabilityError` for `CapabilityBytes` rather
-than returning a handle `secure.Buffer` cannot read. `pkg/clusterkeys`,
-`pkg/keydelivery` and `pkg/secure` also call the free function `enclave.Wipe`,
+than returning a handle `secure.Buffer` cannot read. `pkg/clusterenroll`,
+`pkg/clusterkeys`, `pkg/keydelivery` and `pkg/secure` also call the free function `enclave.Wipe`,
 which is not a type binding. The last four rows name types that go-quicraft's
-exported API returns; go-quicraft v0.24.2-alpha binds to the same interfaces.
+exported API returns.
 
-### Follow-on set
+### Where key material leaves protected memory
 
 `secure.Buffer` has no accessor that returns its bytes outside a borrow:
-`WithBytes` and `secure.CopyOut` are the only ways to read it. What remains is
-the set of places where key material leaves protected memory for ordinary
-memory. They convert after the interface ships, not before:
+`WithBytes` and `secure.CopyOut` are the only ways to read it. Key material
+leaves protected memory for ordinary memory in these places:
 
-- `pkg/seal/encfs/header.go:69` — the per-file DEK is a `[32]byte` heap field,
-  wrapped through `EncryptionBarrier.Encrypt` at `:87` and unwrapped through
-  `EncryptionBarrier.Decrypt` at `:167` (copied in at `:174`), then keyed into
-  the block cipher at `pkg/seal/encfs/encfile.go:58` and `:73`. This is the
-  barrier crossing the parked question is about.
-- `pkg/seal/recovery.go:186` — `secure.CopyOut` of the recovered key.
-- `pkg/ceremony/share_store.go:247` — `secure.CopyOut` of a share for delivery.
-- `pkg/secret/resolver.go:214` — `secure.CopyOut` of a resolved secret.
-- `pkg/service/credential_service.go:109` — `secure.CopyOut` of a retrieved
+- `pkg/seal/encfs/header.go` — the per-file DEK is a `[32]byte` heap field
+  (`header.DEK`), wrapped through the barrier's `Encrypt` and unwrapped through
+  its `Decrypt`, then keyed into the block cipher by `newBlockCrypto`
+  (`pkg/seal/encfs/encfile.go`).
+- `pkg/seal/recovery.go` — `secure.CopyOut` of the recovered key.
+- `pkg/ceremony/share_store.go` — `secure.CopyOut` of a share for delivery.
+- `pkg/secret/resolver.go` — `secure.CopyOut` of a resolved secret.
+- `CredentialWireValue` (`pkg/service/credential_service.go`) — `secure.CopyOut` of a retrieved
   credential.
-- `sdk/go/transport/sopin.go:117` — `secure.CopyOut` of the SO PIN for the
+- `sdk/go/transport/sopin.go` — `secure.CopyOut` of the SO PIN for the
   wire.
-- `pkg/api/grpc/service_credentials.go:126`, `:207` and
-  `cmd/qrdb/bindings_credential.go:34` — copies a framework encodes after the
+- `pkg/api/grpc/service_credentials.go` and
+  `cmd/qrdb/bindings_credential.go` — copies a framework encodes after the
   handler returns (`//secure:unwiped`).
 
 ## FIPS 140-3 mode
@@ -1807,8 +1800,9 @@ code that frames the output uses a named 12-byte constant, not
 The construction documents a limit of 2^32 Seal operations per key, to keep the
 probability of a 96-bit random-nonce collision negligible; this is the bound of
 any random 96-bit nonce. The tightest case is `pkg/seal/encfs`, whose AEAD is
-bound to one file's DEK and seals once per 4 KiB block write — 2^32 blocks is
-16 TiB of writes through a single DEK.
+bound to one file's DEK. The block layout seals once per 4 KiB block write —
+2^32 blocks is 16 TiB of writes through a single DEK — and the framed layout
+once per synced frame.
 
 ### X25519 — Noise NK enrollment replaced by the P-256 suite in FIPS mode
 
@@ -2476,7 +2470,7 @@ Cross-reference of go-qrdb cryptographic capabilities against FIPS 140-3, FedRAM
 
 #### FIPS 140-3 (ISO/IEC 19790)
 
-go-qrdb implements the core compliance posture for FIPS 140-3 Level 2:
+Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode. go-qrdb's own capabilities map to these requirements:
 
 - **Separation of Duties** (AS10.03): Five-role model with SO governance-only constraint
 - **Split Knowledge** (AS10.05): Shamir M-of-N unseal with quorum threshold
@@ -2484,8 +2478,6 @@ go-qrdb implements the core compliance posture for FIPS 140-3 Level 2:
 - **Key Zeroization** (AS10.09): go-enclave locked-memory buffers with secure wipe on barrier operations
 - **Audit Logging** (AS10.10): Append-only hash-chained audit trail with tamper-evidence
 - **Cryptographic Integrity** (AS10.11): SHA-256 hash-chain validation on audit entries
-
-FIPS 140-3 Level 3 requires additional hardware measures (physical tamper detection, secure facility) provided by downstream integrations (hardware seal strategies from go-xkms).
 
 #### FedRAMP Moderate/High
 
