@@ -170,10 +170,12 @@ barrier is sealed, and does two things:
    `bootstrap.CompletePendingTenantAdmin` there, which seeds the tenant's roles,
    creates the admin with the Admin role (or adopts an existing account of that
    name), binds the certificate, and deletes the record. The hook runs inside
-   the request that raised it, so the account exists when the barrier init
-   returns, and an init whose admin could not be created fails with the
-   completion's error. It is idempotent, so a failed attempt is finished by
-   the next trigger.
+   the request that raised it, so the account normally exists when the barrier
+   init returns, and an init whose admin could not be created fails with the
+   completion's error. A completion that outlasts the request's deadline
+   carries on as the node's own work. A Shamir init makes one attempt and
+   leaves an unfinished one to the next trigger. The hook is idempotent, so a
+   failed attempt is finished by the next trigger.
 
 A **system-managed** barrier is initialized and unsealed by the create itself,
 and nothing raises the hook for it. Its admin is completed by the create's
@@ -374,8 +376,8 @@ the store.
 ### Unregistering a barrier is not destroying it
 
 `BarrierRegistry.UnregisterTenant` seals and forgets the IN-MEMORY barrier.
-Two durable records outlive it — the `DataRoot` record and the volume-pool
-slot assignment — and the boot path reads the first, so unregistering alone
+Two durable records outlive it — the volume-pool assignment and the barrier
+posture record — and the boot path reads both, so unregistering alone
 would let a deleted volume or raft tenant's barrier be re-registered on the
 next restart at the same directory over the same store. `BarrierRegistry.DestroyTenant` is the
 operation a deletion needs: it removes both records, closes the per-tenant
@@ -386,9 +388,7 @@ store and removes the `DataRoot`.
 A delete destroys the `DataRoot` on the node that ran it, and the placement
 removal purges dedicated shards on the nodes hosting them at that moment. A
 node that was **down** during the delete, or that held the tenant's barrier
-without hosting a shard, keeps the tenant's directories — and, worse, its
-tenant-root record, from which the next boot would restore the retired
-barrier.
+without hosting a shard, keeps the tenant's directories.
 
 **The reclaim predicate is the tombstone, and nothing else.** A missing
 placement entry or a missing tenant record also describes a tenant that has
@@ -399,10 +399,10 @@ permanent.
 The same pass runs in two places:
 
 - **At boot**, before any tenant barrier is restored. For each retired id the
-  node releases the barrier, removes every local directory the registry
-  attributes to the id — its registered `DataRoot`, the one its local record
-  names, and `{poolBase}/{id}` under each local pool base — and then drops the
-  durable records that would have restored the barrier. A failure is logged and does
+  node releases the barrier, removes the id's local directory — the one its
+  volume-pool assignment names or, once another node has released the
+  assignment, the one the volume pool recorded in the tombstone gives — and
+  then drops the durable records that would have restored the barrier. A failure is logged and does
   not fail the boot: what is reclaimed is disk, never correctness, because a
   retired id resolves for nobody whether or not its bytes remain.
 - **On demand**, as the operator verb (`ReconcileDeletedTenants`, on every
@@ -472,10 +472,10 @@ consults the tombstone and refuses.
 - **Reclaiming a directory whose tenant has no placement entry.** Rejected: an
   unplaced live tenant looks the same, and the reclaim would destroy its data.
   The tombstone is the only predicate.
-- **Reclaiming by the `DataRoot` the tombstone records.** Rejected: it is the
-  deleting node's path, and an operator-supplied path may since belong to a
-  live tenant. The reclaim uses what this node's registry attributes to the id
-  and still checks every path against live tenants.
+- **Reclaiming by a directory path recorded in the tombstone.** Rejected: a
+  path is one node's state. The tombstone records the volume pool; each node
+  resolves its own directory from it and still checks the path against live
+  tenants.
 
 ## The three governance planes
 
@@ -798,7 +798,7 @@ After a daemon restart the barrier comes up sealed again and the tenant's data i
 
 #### System-managed auto-unseal (opt-in convenience)
 
-When `barrier_auto_unseal` is `true`, the tenant root key is AEAD-wrapped under the **system barrier's** master key using the `system-barrier` sealing strategy (the single KEK/DEK custody model; see [architecture.md](architecture.md)). The barrier is **auto-initialized at create** and **auto-unsealed credential-free at boot** whenever the system barrier is unsealed (which it always is after the daemon's own unseal). No per-tenant credential is held or required.
+When `barrier_auto_unseal` is `true`, the tenant root key is AEAD-wrapped under the **system barrier's** master key using the `system-barrier` sealing strategy (the single KEK/DEK custody model; see [../barrier-seal/architecture.md](../barrier-seal/architecture.md)). The barrier is **auto-initialized at create** and **auto-unsealed credential-free at boot** whenever the system barrier is unsealed (which it always is after the daemon's own unseal). No per-tenant credential is held or required.
 
 This trades separation for convenience: the system custodies the tenant key, so a system-tenant operator can reach the tenant's data, and the barrier survives an unattended restart. **It is not suitable for high-security tenants** — those should stay on the self-managed default.
 
@@ -1152,7 +1152,7 @@ they are:
 
 | Record | Where | Why |
 |---|---|---|
-| Tenant root record (`DataRoot`, barrier mode) | `__registry:tenant_root/{id}` in the node-local seal store | A node must find the tenant's sealed store on its own disk before anything is unsealed. |
+| Barrier posture record (self-managed or system-managed) of a `volume` or `raft` tenant | `__registry:tenant_posture/{id}` in the node's system barrier store | A node re-attaches the tenant's barrier at boot with it. The directory comes from the volume-pool assignment. |
 | **Tenant bootstrap record** (new): this node's sealed replica-key blob, its credential verifier, the unseal roster (officer usernames and SPKI thumbprints), and the SO PIN commitment | The tenant's node-local barrier store, outside the encrypted region, next to the sealed blob as today | Unsealing needs it while everything else is sealed. Its integrity is bound to the replica key and re-verified after every unseal. |
 | Rate-limit buckets | node memory | Platform self-protection. Never persisted. |
 | Platform audit trail | hash-chained, replicated in the system shard (today the node-local file the audit feature still writes) | It records platform actions: tenant create and delete, plan changes, seal and unseal requests, policy changes, operator access and passthrough relays. A tenant's own events are in the tenant's trail. |
@@ -1325,8 +1325,7 @@ by-id operations never cross tenants:
 - **Role-id capture becomes impossible by construction.** The index's claims
   exist to stop one tenant redirecting another tenant's by-id routing. With no
   shared routing table, there is nothing to redirect.
-- **Under `operator-access`, an operator names the tenant explicitly**
-  (`qrdb users get --tenant acme <id>`). The id is resolved in that tenant's
+- **Under `operator-access`, an operator names the tenant explicitly.** The id is resolved in that tenant's
   store, on that tenant's serving set.
 
 The design removes `tenant.IdentityIndex`, `tenant.OwningTenant` and the
@@ -1631,10 +1630,11 @@ replica.**
   the first admin user with the Admin role and its SPKI binding, then the
   deletion of the pending first-admin record. The admin certificate was
   already issued from the CSR at create. Built:
-  - **Off the init path.** Barrier init, unseal and a status read on an
-    unsealed barrier each start the completion in the background and return.
-    A node runs at most one per tenant at a time, under its own bounded
-    retry, and stops it with the node.
+  - **Within the request, then beyond it.** Barrier init, unseal and a status
+    read on an unsealed barrier each run the completion and wait for it until
+    the request's deadline. It then carries on as the node's own work, under
+    its own bounded retry, and stops with the node. A Shamir init makes one
+    attempt instead.
   - **On the leader only.** A node that does not lead the home group writes
     nothing. It keeps checking within the retry budget until the record is
     gone or the node has become the leader. A new leader therefore finishes
