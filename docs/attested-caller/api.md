@@ -1,6 +1,6 @@
 # Attested Caller — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The gate has **no wire capability of its own** — no endpoint, RPC or tool to
@@ -12,7 +12,7 @@ currently attested.
 
 | Transport | Refusal (any reason but `verifier-error`) | `verifier-error` |
 |---|---|---|
-| REST (HTTP/2, HTTP/3) | `403 Forbidden` | `503 Service Unavailable` |
+| REST (HTTP/1.1, HTTP/2, HTTP/3) | `403 Forbidden` | `503 Service Unavailable` |
 | gRPC | `codes.PermissionDenied` | `codes.Unavailable` |
 | gRPC over Unix socket | `codes.PermissionDenied` | `codes.Unavailable` |
 | QUIC | permission denied | unavailable |
@@ -54,7 +54,7 @@ Thumbprint})` once per gated request. The verifier:
 | `result` | `denied` |
 | `resource` | the gated permission |
 | `subject`, `tenantID` | the authenticated peer |
-| attributes | `reason`, `security_relevant` (`true`/`false`), `detail` |
+| attributes | `reason`, `security_relevant` (`true`/`false`), `detail`; `method` and `transport` as well when the call was admitted through `AuthMiddleware.Admit` |
 
 The ordinary `auth.authorize` decision record is written as well, with result
 `denied`.
