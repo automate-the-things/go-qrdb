@@ -18,9 +18,21 @@ import "github.com/jeremyhahn/go-qrdb/pkg/credentials"
 // WithCredentialKeyWrapper selects the key-wrap strategy that wraps the
 // credential data key (credentials.NewSoftwareKeyWrapper, or a KeyWrapper
 // backed by an HSM or KMS). Without it, the node uses the software strategy
-// with a key-encryption key kept in the credential store. A node that
-// restarts under a different strategy refuses credential reads with
-// credentials.ErrKeyWrapStrategyMismatch.
+// with a key-encryption key kept in the credential store. Each member of a
+// cluster keeps its own wrapping of the data key, so members may use
+// different strategies. A node that restarts under a different strategy
+// refuses credential reads with credentials.ErrKeyWrapStrategyMismatch unless
+// WithPreviousCredentialKeyWrapper names the strategy it used before.
 func WithCredentialKeyWrapper(w credentials.KeyWrapper) NodeOption {
 	return func(o *nodeOptions) { o.credentialKeyWrapper = w }
+}
+
+// WithPreviousCredentialKeyWrapper names the key-wrap strategy the node used
+// before the one WithCredentialKeyWrapper gives it. At start the node
+// replaces its wrapping of the system store's data key with one the current
+// strategy makes; a tenant's store follows at its first use or at a
+// RewrapCredentialKey call. Keep the previous strategy's key until
+// CredentialKeyStatus names the current one for every store.
+func WithPreviousCredentialKeyWrapper(w credentials.KeyWrapper) NodeOption {
+	return func(o *nodeOptions) { o.previousCredentialKeyWrapper = w }
 }
