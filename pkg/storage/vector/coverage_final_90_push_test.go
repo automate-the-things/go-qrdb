@@ -280,8 +280,9 @@ func TestDeleteVector_CorruptedVectorKeyInLoop(t *testing.T) {
 	prefix := schema.EncodeVectorKeyPrefix(ns, 1)
 	corruptKey := make([]byte, len(prefix))
 	copy(corruptKey, prefix)
-	// Add only 3 bytes instead of the required 8 for version
-	corruptKey = append(corruptKey, 0x01, 0x02, 0x03)
+	// Add only 3 bytes instead of the required 8 for version, sorting before
+	// the valid key so the loop meets it first
+	corruptKey = append(corruptKey, 0x00, 0x00, 0x00)
 
 	err = storage.db.Set(corruptKey, []byte("corrupt"), pebble.NoSync)
 	require.NoError(t, err)
@@ -327,8 +328,9 @@ func TestDeleteVector_CorruptedReverseKeyInLoop(t *testing.T) {
 	reversePrefix := schema.EncodeReverseKeyPrefix(ns, 1)
 	corruptRevKey := make([]byte, len(reversePrefix))
 	copy(corruptRevKey, reversePrefix)
-	// Add truncated field/version data so DecodeReverseKey fails
-	corruptRevKey = append(corruptRevKey, 0xAA, 0xBB)
+	// Add truncated field/version data so DecodeReverseKey fails, sorting
+	// before the valid key so the loop meets it first
+	corruptRevKey = append(corruptRevKey, 0x01, 0x02)
 
 	err = storage.db.Set(corruptRevKey, []byte("bad-reverse"), pebble.NoSync)
 	require.NoError(t, err)
