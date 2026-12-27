@@ -67,10 +67,18 @@ func (e *BackupEncryptionKeyRequiredError) Error() string {
 // keywrap provider, never a path, or a hardware/cloud-KMS reference a
 // go-xkms-registered provider resolves) to keep the default, or set
 // BackupOptions.Encryption to EncryptionNone outright to get plaintext.
-type BackupEncryptionRequiredError struct{}
+//
+// On a standalone node (Mode is BackupRunModeStandalone) there is no
+// plaintext choice, and asking for one is refused with this error too.
+type BackupEncryptionRequiredError struct {
+	Mode BackupRunMode
+}
 
 // Error returns a human-readable description.
 func (e *BackupEncryptionRequiredError) Error() string {
+	if e.Mode == BackupRunModeStandalone {
+		return "service: a standalone node's backups are always encrypted (aes256); supply a key reference"
+	}
 	return "service: backups are encrypted by default (aes256); supply a key reference, or explicitly request encryption \"none\""
 }
 
@@ -121,6 +129,33 @@ func (e *BackupCreateError) Error() string {
 // Unwrap returns the underlying error.
 func (e *BackupCreateError) Unwrap() error {
 	return e.Err
+}
+
+// BackupRunModeMismatchError is returned when a node is asked to restore or
+// read a backup taken in the other run mode. There is no conversion between
+// a raft backup and a standalone one.
+type BackupRunModeMismatchError struct {
+	BackupID   string
+	BackupMode BackupRunMode
+	NodeMode   BackupRunMode
+}
+
+// Error returns a human-readable description.
+func (e *BackupRunModeMismatchError) Error() string {
+	return "service: backup " + e.BackupID + " was taken in mode " + string(e.BackupMode) +
+		" and cannot be restored on a node in mode " + string(e.NodeMode)
+}
+
+// BackupAddressingModeError is returned when a request selects what to back
+// up in the terms of the other run mode: shard IDs on a standalone node.
+type BackupAddressingModeError struct {
+	Field string
+	Mode  BackupRunMode
+}
+
+// Error returns a human-readable description.
+func (e *BackupAddressingModeError) Error() string {
+	return "service: " + e.Field + " is not accepted in mode " + string(e.Mode)
 }
 
 // BackupRestoreError is returned when backup restoration fails.
