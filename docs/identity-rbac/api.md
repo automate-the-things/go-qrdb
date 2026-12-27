@@ -254,7 +254,9 @@ write is `{"userID", "groupID"}`. `userID` is the uint64 user ID as a decimal
 JSON string (`"userID":"18446744073709551557"`) on REST, QUIC, MCP and the
 desktop bindings, so a JavaScript client never rounds an ID above 2^53-1; a
 JSON number is refused as a malformed request (REST 400). gRPC `user_id` is
-a uint64 field, which protojson also renders as a string. An update sets only the fields it carries:
+a uint64 field, which protojson also renders as a string. Only a user account
+is a member: a service principal's identifier, or any other string that is not
+a user ID, is refused with `group.MemberNotUserError` (REST 400). An update sets only the fields it carries:
 REST and QUIC `roleIDs` replaces the role set when present (`[]` clears it),
 gRPC sets `role_ids` when `set_role_ids` is true, and the MCP `role_ids`
 argument is comma-separated (empty clears).
@@ -276,7 +278,8 @@ tenant: a name, a state and a generated identifier. The subjects of an ABAC
 policy resolve a service to it ([service
 subjects](../auth/abac.md#service-subjects)). A service logs in with a
 credential bound to its record ([below](#a-services-credentials)). The record
-grants nothing by itself.
+grants nothing by itself: a service may do what the roles bound to its record
+give, and what a policy that names it allows.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.ServicePrincipals()`) | `scp` permission |
 |---|---|---|---|---|---|---|
@@ -288,10 +291,14 @@ grants nothing by itself.
 | Bind a certificate | `POST /service-principals/{id}/certificates` (201) | `BindServicePrincipalCertificate` | `serviceprincipal.BindCertificate` | `qrdb_service_principal_bind_certificate` | `BindServicePrincipalCertificate` | `service_principals:bind_credential` |
 | Create a client credential | `POST /service-principals/{id}/client-credentials` (201) | `CreateServicePrincipalClientCredential` | `serviceprincipal.CreateClientCredential` | `qrdb_service_principal_create_client_credential` | `CreateServicePrincipalClientCredential` | `service_principals:bind_credential` |
 | Unbind a credential | `DELETE /service-principals/{id}/credentials/{credentialId}` (204) | `UnbindServicePrincipalCredential` | `serviceprincipal.UnbindCredential` | `qrdb_service_principal_unbind_credential` | `UnbindServicePrincipalCredential` | `service_principals:unbind_credential` |
+| Bind a role | `PUT /service-principals/{id}/roles/{roleId}` | `BindServicePrincipalRole` | `serviceprincipal.BindRole` | `qrdb_service_principal_bind_role` | `BindServicePrincipalRole` | `roles:assign` |
+| Unbind a role | `DELETE /service-principals/{id}/roles/{roleId}` | `UnbindServicePrincipalRole` | `serviceprincipal.UnbindRole` | `qrdb_service_principal_unbind_role` | `UnbindServicePrincipalRole` | `roles:unassign` |
 
 The JSON body of a service principal is `{"id", "tenantId", "kind", "name",
-"state", "createdAt", "updatedAt", "credentials"}`. `kind` is always `svc`;
-`state` is `active` or `disabled`. A create takes `{"name", "tenantId"}`; a list answers
+"state", "createdAt", "updatedAt", "credentials", "roleIds", "management"}`.
+`kind` is always `svc`; `state` is `active` or `disabled`; `management` is on a
+[managed](#a-managed-service-principal) one only. A create takes `{"name",
+"tenantId", "managed", "transports"}`; a list answers
 `{"servicePrincipals", "total", "hasMore"}`, 50 to a page unless `pageSize`
 asks for up to 1000.
 
@@ -305,23 +312,55 @@ asks for up to 1000.
   that names it still applies.
 - **Delete** removes the record and its credentials for good. A later record
   of the same name has a new identifier.
+- **A role** is one of the principal's tenant, at most 64 to a record. The guard
+  of `AssignRole` applies: the caller may bind only a role it could assign to an
+  account. A bind and an unbind answer the record; binding a role already bound
+  changes nothing. Deleting a role takes it off every record.
 - **Each verb is audited** with the caller, as `service_principal.create`,
   `.read`, `.list`, `.disable`, `.delete`, `.bind_certificate`,
-  `.create_client_credential` or `.unbind_credential`, beside the
+  `.create_client_credential`, `.unbind_credential`, `.bind_role` or
+  `.unbind_role`, beside the
   `auth.authorize` record every call leaves, a refused one included.
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Name, issuer or identifier not usable, or a 65th credential | 400 | `INVALID_ARGUMENT` |
+| Name, issuer, identifier or transport not usable, or a 65th credential or role | 400 | `INVALID_ARGUMENT` |
 | A tenant other than the caller's own | 403 | `PERMISSION_DENIED` |
-| The tenant holds no record of the identifier, or the record no such credential | 404 | `NOT_FOUND` |
+| A role of a managed principal changed by any but its creator, or a managed create by a caller with no account or record | 403 | `PERMISSION_DENIED` |
+| The tenant holds no record of the identifier, or the record no such credential or role | 404 | `NOT_FOUND` |
 | Create of a name the tenant already holds, or bind of a certificate already bound | 409 | `ALREADY_EXISTS` |
 | A change lost to concurrent writes (retry) | 409 | `ABORTED` |
 | Client credential in a tenant with no credential store of its own | 409 | `FAILED_PRECONDITION` |
 
 QUIC and MCP report the same error class as gRPC. On a cluster, create is
-refused until every member supports the record, and a new credential until every
-member supports credentials.
+refused until every member supports the record, a new credential until every
+member supports credentials, and a managed create and a role binding until every
+member supports managed principals.
+
+### A managed service principal
+
+A create with `"managed": true` makes a principal that its creator manages:
+
+- **The creator is the caller of the create**, read from its login and never
+  from the request: an account, or another service principal. It is kept by
+  identifier and tenant, in `management.creator`, so a later account of the same
+  name is not the creator.
+- **Only the creator binds and unbinds its roles.** Any other caller is refused,
+  an administrator included (`serviceprincipal.ManagedError`), and the refusal
+  is audited. The creator needs `roles:assign` or `roles:unassign`, and binds
+  only a role it could assign.
+- **It joins no group.** No service principal does.
+- **A policy only narrows it.** An `allow` that matches it, by name, by role or
+  by `any`, adds nothing to what its roles give; every `deny` applies
+  ([service subjects](../auth/abac.md#service-subjects)).
+- **It logs in only on the transports in `transports`**, from `grpc`, `mcp`,
+  `quic`, `rest` and `unix`. With none named it logs in on none. On any other
+  the login is refused after its credential is checked
+  (`auth.ServiceTransportError`, REST 403, gRPC `PERMISSION_DENIED`), and the
+  refusal is audited with the principal and the transport.
+
+`managed` and `transports` are set at create and never change. Disabling or
+deleting a managed principal takes the same permission as for any other.
 
 ### A service's credentials
 

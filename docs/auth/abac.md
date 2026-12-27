@@ -190,6 +190,11 @@ the record in that tenant to bring the allow back: no policy changes. For the
 principal of `node.WithServicePrincipal`, that tenant is the system tenant.
 Until then the call falls through to RBAC, as any call that no rule matches.
 
+A [managed](../identity-rbac/api.md#a-managed-service-principal) service
+principal is only narrowed by policy. An `allow` that matches it, however the
+policy selects its subjects, does not decide the call: RBAC does, from the roles
+its creator bound. A `deny` applies as to any other.
+
 The record is read on each call, so a create, disable or delete applies from
 the service's next call. A policy that selects its subjects another way
 (`any`, `authenticated`, `match`, `roles`) reads no record.

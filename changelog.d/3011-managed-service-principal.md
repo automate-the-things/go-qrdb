@@ -1,0 +1,3 @@
+Added:
+
+- **A service principal holds roles, and may be managed by its creator (#3011).** Bind and unbind of a role are on REST, gRPC, QUIC, MCP and the Unix socket and in `sdk/go` (`Client.ServicePrincipals`), under `roles:assign` and `roles:unassign`, and each is audited with the caller. A principal created as managed has its roles changed only by the caller that created it, gains nothing from a policy that allows it, and logs in only on the transports named at create. A string that is not a user ID, a service principal's identifier included, is refused as a group's member with a typed error.

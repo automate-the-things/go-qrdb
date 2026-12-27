@@ -426,8 +426,13 @@ logs in with a credential bound to it:
    `spiffe://<tenant>/svc/<name>`, or a client identifier and secret the server
    makes. **The secret is shown once**; store it in the service's own secret
    store at once.
-3. Write an ABAC policy that names the service. Without one it can log in and do
-   nothing.
+3. Bind a role to it, or write an ABAC policy that names it. Without either it
+   can log in and do nothing.
+
+To keep a service to one purpose, create it as **managed** and name the
+transports it may use. Then only you, who created it, can change its roles, no
+policy can give it more, and it is refused on any other transport
+([api.md](api.md#a-managed-service-principal)).
 
 Unbind a credential to replace it, and disable the record to stop the service.
 Both apply at its next login. The calls and the limits:
