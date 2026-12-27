@@ -53,7 +53,16 @@ type Store interface {
 	List(ctx context.Context, req *ListRequest) (*ListResponse, error)
 	// Disable sets StateDisabled; on a disabled record it changes nothing.
 	Disable(ctx context.Context, id string) (*ServicePrincipal, error)
-	// Delete removes the record for good and returns what it removed.
+	// BindCertificate binds a workload certificate to the record. A name and
+	// issuer prove at most one principal of the tenant.
+	BindCertificate(ctx context.Context, req *BindCertificateRequest) (*ServicePrincipal, error)
+	// CreateClientCredential creates a client credential of the record and
+	// returns its secret, once.
+	CreateClientCredential(ctx context.Context, id string) (*ClientCredential, error)
+	// Unbind removes a credential of the record for good.
+	Unbind(ctx context.Context, id, credentialID string) (*ServicePrincipal, error)
+	// Delete removes the record and its credentials for good and returns
+	// what it removed.
 	Delete(ctx context.Context, id string) (*ServicePrincipal, error)
 }
 
@@ -61,7 +70,9 @@ type Store interface {
 type Option func(*options)
 
 type options struct {
-	gate func() error
+	gate           func() error
+	credentialGate func() error
+	secrets        SecretStore
 }
 
 // WithFeatureGate refuses a create with active's error until it returns nil:
@@ -303,7 +314,10 @@ func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 		if err != nil {
 			return nil, err
 		}
-		// The name goes first: an interrupted delete leaves a record a retry
+		if err := s.revoke(ctx, kv, p, p.Credentials, op); err != nil {
+			return nil, err
+		}
+		// The name goes before the record: an interrupted delete leaves a record a retry
 		// finds, and never a name held by no record.
 		if _, err := kv.CompareAndDelete(ctx, nameKey(tenantID, p.Name), []byte(p.ID)); err != nil {
 			return nil, &StoreError{Op: op, Detail: "release name", Err: err}

@@ -49,6 +49,8 @@ type ServicePrincipal struct {
 	Name string `json:"name"`
 	// State is StateActive or StateDisabled.
 	State State `json:"state"`
+	// Credentials are what proves the principal at a login.
+	Credentials []Credential `json:"credentials,omitempty"`
 	// CreatedAt and UpdatedAt are in UTC.
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -57,6 +59,56 @@ type ServicePrincipal struct {
 // Active reports whether the principal may be used. Any state other than
 // StateActive, an unknown one included, is not active.
 func (p *ServicePrincipal) Active() bool { return p != nil && p.State == StateActive }
+
+// CredentialKind is how a credential proves its principal.
+type CredentialKind string
+
+const (
+	// CredentialCertificate is a workload certificate the tenant's own
+	// authority issued, named by its name and its issuer.
+	CredentialCertificate CredentialKind = "certificate"
+	// CredentialClient is an identifier and a secret the server generated.
+	CredentialClient CredentialKind = "client_credential"
+)
+
+// Credential is one credential of a service principal. It holds no secret.
+type Credential struct {
+	// ID is generated when the credential is bound.
+	ID   string         `json:"id"`
+	Kind CredentialKind `json:"kind"`
+	// Name and Issuer are a certificate's: the name its svc SPIFFE ID
+	// carries, and the hex SHA-256 of its issuing CA's
+	// SubjectPublicKeyInfo.
+	Name   string `json:"name,omitempty"`
+	Issuer string `json:"issuer,omitempty"`
+	// SecretRef is a client credential's: the name its secret has in the
+	// tenant's credential store.
+	SecretRef string `json:"secretRef,omitempty"`
+	// CreatedAt is in UTC.
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// BindCertificateRequest binds a workload certificate to a principal.
+type BindCertificateRequest struct {
+	// ID is the principal's identifier.
+	ID string `json:"id"`
+	// Name is the name in the certificate's SPIFFE ID,
+	// spiffe://<tenant>/svc/<name>.
+	Name string `json:"name"`
+	// Issuer is the hex SHA-256 of the SubjectPublicKeyInfo of the CA that
+	// issued the certificate.
+	Issuer string `json:"issuer"`
+}
+
+// ClientCredential is a client credential just created. The secret is in no
+// other answer and cannot be read again.
+type ClientCredential struct {
+	ServicePrincipal *ServicePrincipal `json:"servicePrincipal"`
+	CredentialID     string            `json:"credentialId"`
+	// ClientID and Secret are the user name and the password of the login.
+	ClientID string `json:"clientId"`
+	Secret   string `json:"secret"`
+}
 
 // CreateRequest creates a service principal.
 type CreateRequest struct {
