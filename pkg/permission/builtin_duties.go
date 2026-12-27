@@ -138,6 +138,7 @@ func registerGovernanceDuties() {
 		// Service principals: granted exactly as their users:* counterparts.
 		ServicePrincipalsCreate, ServicePrincipalsRead, ServicePrincipalsList,
 		ServicePrincipalsDisable, ServicePrincipalsDelete,
+		ServicePrincipalsBindCredential, ServicePrincipalsUnbindCredential,
 		// User administration.
 		UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin,
 		UsersDelete, UsersList, UsersEnable,

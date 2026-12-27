@@ -90,6 +90,7 @@ func registerSOGrants() {
 		// Service principals: granted exactly as their users:* counterparts.
 		ServicePrincipalsCreate, ServicePrincipalsRead, ServicePrincipalsList,
 		ServicePrincipalsDisable, ServicePrincipalsDelete,
+		ServicePrincipalsBindCredential, ServicePrincipalsUnbindCredential,
 		// User management
 		UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin,
 		UsersDelete, UsersList, UsersEnable,
@@ -225,6 +226,7 @@ func registerAdminGrants() {
 		// Service principals: granted exactly as their users:* counterparts.
 		ServicePrincipalsCreate, ServicePrincipalsRead, ServicePrincipalsList,
 		ServicePrincipalsDisable, ServicePrincipalsDelete,
+		ServicePrincipalsBindCredential, ServicePrincipalsUnbindCredential,
 		// User management. A tenant Admin does everything in its tenant
 		// except key custody, so it may bind a key to an account too; the
 		// certificate target guard still refuses Security Officer and (for
