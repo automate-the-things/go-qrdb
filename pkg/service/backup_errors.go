@@ -67,11 +67,57 @@ func (e *BackupEncryptionKeyRequiredError) Error() string {
 // keywrap provider, never a path, or a hardware/cloud-KMS reference a
 // go-xkms-registered provider resolves) to keep the default, or set
 // BackupOptions.Encryption to EncryptionNone outright to get plaintext.
-type BackupEncryptionRequiredError struct{}
+//
+// On a standalone node (Mode is BackupRunModeStandalone) there is no
+// plaintext choice, and asking for one is refused with this error too.
+type BackupEncryptionRequiredError struct {
+	Mode BackupRunMode
+}
 
 // Error returns a human-readable description.
 func (e *BackupEncryptionRequiredError) Error() string {
+	if e.Mode == BackupRunModeStandalone {
+		return "service: a standalone node's backups are always encrypted (aes256); supply a key reference"
+	}
 	return "service: backups are encrypted by default (aes256); supply a key reference, or explicitly request encryption \"none\""
+}
+
+// BackupStrictTenantPlaintextError is returned when a standalone backup or
+// restore request would take a strict-isolation tenant's unit to plaintext: a
+// backup with encryption "none" or no key reference, or a restore with the
+// plaintext opt-in (AllowPlaintext). A strict tenant's unit stays under the
+// tenant's own key.
+type BackupStrictTenantPlaintextError struct {
+	TenantID string
+}
+
+// Error returns a human-readable description.
+func (e *BackupStrictTenantPlaintextError) Error() string {
+	return "service: tenant " + e.TenantID + " is strict-isolation; its backup unit stays encrypted under the tenant's key and is never plaintext"
+}
+
+// BackupTenantKeyUnavailableError is returned when the unit of a tenant that
+// is held under the tenant's own key cannot be sealed or opened on this node:
+// the tenant's barrier is sealed or absent, or its key is not the one that
+// wrapped the unit's. The operator's key is never tried in its place: the
+// tenant unseals its barrier, and the request is made again.
+type BackupTenantKeyUnavailableError struct {
+	TenantID string
+	Err      error
+}
+
+// Error returns a human-readable description.
+func (e *BackupTenantKeyUnavailableError) Error() string {
+	msg := "service: tenant " + e.TenantID + "'s backup unit is held under the tenant's key, which this node cannot use"
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the underlying error.
+func (e *BackupTenantKeyUnavailableError) Unwrap() error {
+	return e.Err
 }
 
 // BackupDecryptionFailedError is returned when a backup's envelope cannot
@@ -121,6 +167,33 @@ func (e *BackupCreateError) Error() string {
 // Unwrap returns the underlying error.
 func (e *BackupCreateError) Unwrap() error {
 	return e.Err
+}
+
+// BackupRunModeMismatchError is returned when a node is asked to restore or
+// read a backup taken in the other run mode. There is no conversion between
+// a raft backup and a standalone one.
+type BackupRunModeMismatchError struct {
+	BackupID   string
+	BackupMode BackupRunMode
+	NodeMode   BackupRunMode
+}
+
+// Error returns a human-readable description.
+func (e *BackupRunModeMismatchError) Error() string {
+	return "service: backup " + e.BackupID + " was taken in mode " + string(e.BackupMode) +
+		" and cannot be restored on a node in mode " + string(e.NodeMode)
+}
+
+// BackupAddressingModeError is returned when a request selects what to back
+// up in the terms of the other run mode: shard IDs on a standalone node.
+type BackupAddressingModeError struct {
+	Field string
+	Mode  BackupRunMode
+}
+
+// Error returns a human-readable description.
+func (e *BackupAddressingModeError) Error() string {
+	return "service: " + e.Field + " is not accepted in mode " + string(e.Mode)
 }
 
 // BackupRestoreError is returned when backup restoration fails.
@@ -332,4 +405,27 @@ type BackupPlaintextRestoreNotAllowedError struct {
 // Error returns a human-readable description.
 func (e *BackupPlaintextRestoreNotAllowedError) Error() string {
 	return "service: backup " + e.BackupID + " is stored as plaintext; restoring it requires an explicit opt-in (AllowPlaintext)"
+}
+
+// BackupNotWholeNodeError is returned when a restore of a standalone node
+// names a backup that does not hold every unit of the node it was taken on.
+type BackupNotWholeNodeError struct {
+	BackupID string
+}
+
+// Error returns a human-readable description.
+func (e *BackupNotWholeNodeError) Error() string {
+	return "service: backup " + e.BackupID + " does not hold every unit of its node; a full restore needs a whole-node backup"
+}
+
+// RestoreTargetNotEmptyError is returned when a standalone restore's target
+// unit already holds a record, or is a tenant whose databases sit in the
+// other kind of store: a restore targets a fresh unit only.
+type RestoreTargetNotEmptyError struct {
+	Unit string
+}
+
+// Error returns a human-readable description naming the unit.
+func (e *RestoreTargetNotEmptyError) Error() string {
+	return "service: restore target " + e.Unit + " is not empty"
 }
