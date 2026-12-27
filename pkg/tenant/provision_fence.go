@@ -62,8 +62,13 @@ func provisionBeatKey(tenantID string) string { return provisionBeatPrefix + ten
 // provisionHolder names who holds a provision fence.
 type provisionHolder string
 
-// provisionHolderImport is the holder of a fence its create committed.
-const provisionHolderImport provisionHolder = "import"
+const (
+	// provisionHolderImport is the holder of a fence its create committed.
+	provisionHolderImport provisionHolder = "import"
+
+	// provisionHolderCleanup is the holder of a fence a cleanup took over.
+	provisionHolderCleanup provisionHolder = "cleanup"
+)
 
 // provisionFence is the value of a provision fence. What a write is compared
 // against is the record's exact stored bytes, never a re-encoding of it.
@@ -103,24 +108,27 @@ func (e *ProvisionFenceHeldError) Error() string {
 	return "tenant: tenant " + strconv.Quote(e.TenantID) + " is still being provisioned under a provision fence"
 }
 
-// ProvisionFenceUnavailableError refuses a create with WithProvisionFence on
-// a metadata store that cannot make the fence part of a write.
+// ProvisionFenceUnavailableError refuses a create with WithProvisionFence, or
+// a cleanup of such a create, on a store that cannot make the fence part of a
+// write. The refused call changed nothing in that store.
 type ProvisionFenceUnavailableError struct {
 	TenantID string
 }
 
 func (e *ProvisionFenceUnavailableError) Error() string {
-	return "tenant: tenant " + strconv.Quote(e.TenantID) + " cannot be created with a provision fence: the metadata store has no guarded batch"
+	return "tenant: tenant " + strconv.Quote(e.TenantID) + " cannot be created or cleaned up under a provision fence: the store has no guarded write"
 }
 
-// ProvisionSupersededError refuses a write of a create whose provision fence
-// no longer holds the bytes that create committed. The write changed nothing.
+// ProvisionSupersededError refuses a write made under a provision fence that
+// no longer holds the bytes the writer read or committed: the create's, once
+// a cleanup took its fence over, or a cleanup's, once the create finished or
+// another cleanup took over. The write changed nothing.
 type ProvisionSupersededError struct {
 	TenantID string
 }
 
 func (e *ProvisionSupersededError) Error() string {
-	return "tenant: the create of tenant " + strconv.Quote(e.TenantID) + " no longer holds its provision fence"
+	return "tenant: the provision fence of tenant " + strconv.Quote(e.TenantID) + " is no longer held by this caller"
 }
 
 // ProvisionCleanupRefusedError refuses an undo or a delete of a tenant that
@@ -165,6 +173,116 @@ func readProvisionFence(ctx context.Context, read tombstoneReader, tenantID stri
 	return data, nil
 }
 
+// requireProvisionFence returns *ProvisionSupersededError unless fence is
+// still the exact stored bytes of tenantID's provision fence.
+func requireProvisionFence(ctx context.Context, read tombstoneReader, tenantID string, fence []byte) error {
+	current, err := readProvisionFence(ctx, read, tenantID)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, fence) {
+		return &ProvisionSupersededError{TenantID: tenantID}
+	}
+	return nil
+}
+
+// provisionBatch returns the guarded batch of tenantID's metadata store. A
+// store without one is refused with *ProvisionFenceUnavailableError: a read
+// followed by a write is no substitute, since the write could land after
+// another holder took the fence.
+func provisionBatch(store any, tenantID string) (provisionBatcher, error) {
+	batch, ok := store.(provisionBatcher)
+	if !ok || !kvstore.HasGuardedBatch(store) {
+		return nil, &ProvisionFenceUnavailableError{TenantID: tenantID}
+	}
+	return batch, nil
+}
+
+// takeOverProvision makes a cleanup the holder of tenantID's provision fence
+// and returns the exact bytes of its claim. judged are the fence's bytes the
+// caller decided on: they are compared in the batch that writes the claim,
+// with the tenant's record as it is read here or its absence. An activation
+// compares the same bytes, so of the two only the one that commits first
+// does, and once a claim is committed nothing activates the tenant.
+//
+// A fence that holds other bytes by now is *ProvisionSupersededError. After a
+// *StoreError the claim may still have been written; the next cleanup then
+// finds it and takes it over like any other.
+func takeOverProvision(ctx context.Context, store any, read tombstoneReader, tenantID string, judged []byte) ([]byte, error) {
+	batch, err := provisionBatch(store, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var fence provisionFence
+	if err := json.Unmarshal(judged, &fence); err != nil {
+		return nil, &StoreError{Op: "provision-fence-unmarshal", Err: err}
+	}
+	fence.Holder, fence.Claim = provisionHolderCleanup, rand.Text()
+	claim, err := json.Marshal(fence)
+	if err != nil {
+		return nil, &StoreError{Op: "marshal", Err: err}
+	}
+	for range maxTenantUpdateAttempts {
+		record, err := read(ctx, metadataPrefix+tenantID)
+		if err != nil && !isAbsent(err) {
+			return nil, newStoreError("get", err)
+		}
+		taken, err := batch.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{
+				{Key: provisionFenceKey(tenantID), Value: judged},
+				{Key: metadataPrefix + tenantID, Value: record},
+			},
+			[]kvstore.KV{{Key: provisionFenceKey(tenantID), Value: claim}})
+		if err != nil {
+			return nil, &StoreError{Op: "put", Err: err}
+		}
+		if taken {
+			return claim, nil
+		}
+		// Only the record changed when the fence is still the one judged.
+		if err := requireProvisionFence(ctx, read, tenantID, judged); err != nil {
+			return nil, err
+		}
+	}
+	return nil, &ConcurrentUpdateError{TenantID: tenantID, Attempts: maxTenantUpdateAttempts}
+}
+
+// ProvisionStamper copies the claim of a cleanup into every store other than
+// the tenant metadata store that the tenant's create writes.
+type ProvisionStamper interface {
+	// Stamp stamps those stores with fence, the exact bytes of tenantID's
+	// provision fence. It calls held between its read of a stamp and the
+	// swap that replaces it: held returns *ProvisionSupersededError once the
+	// tenant's fence is not fence any more, and nothing is then replaced.
+	Stamp(ctx context.Context, tenantID string, fence []byte, held func(context.Context) error) error
+}
+
+// cleanUpProvision answers ProvisionCleanupRefused. A context that carries a
+// ProvisionStamper, under the key (*ProvisionStamper)(nil), is a cleanup's:
+// the fence that is read is then taken over and the claim stamped before the
+// refusal is returned.
+func cleanUpProvision(ctx context.Context, store any, read tombstoneReader, tenantID string) error {
+	stamper, cleanup := ctx.Value((*ProvisionStamper)(nil)).(ProvisionStamper)
+	if !cleanup {
+		return refuseFencedCleanup(ctx, read, tenantID)
+	}
+	judged, err := readProvisionFence(ctx, read, tenantID)
+	if err != nil || judged == nil {
+		return err
+	}
+	claim, err := takeOverProvision(ctx, store, read, tenantID, judged)
+	if err != nil {
+		return err
+	}
+	held := func(ctx context.Context) error {
+		return requireProvisionFence(ctx, read, tenantID, claim)
+	}
+	if err := stamper.Stamp(ctx, tenantID, claim, held); err != nil {
+		return err
+	}
+	return &ProvisionCleanupRefusedError{TenantID: tenantID}
+}
+
 // refuseFencedCleanup is the check every cleanup of a tenant makes after it
 // has read the tenant's record and before it writes: it returns
 // *ProvisionCleanupRefusedError when the tenant carries a provision fence.
@@ -185,14 +303,19 @@ func refuseFencedCleanup(ctx context.Context, read tombstoneReader, tenantID str
 // alone: *ProvisionCleanupRefusedError while the tenant carries a provision
 // fence, the store's error when that cannot be read, else nil. A caller that
 // undoes records of its own for a failed create asks it first.
+//
+// It only reads, unless ctx carries the ProvisionStamper of a cleanup, as
+// that of service.ProvisionCleanup does: the fence is then taken over from
+// its create and the claim stamped, after which every write the create still
+// makes is refused. The answer stays the same and nothing is removed.
 func (s *TenantService) ProvisionCleanupRefused(ctx context.Context, tenantID string) error {
-	return refuseFencedCleanup(ctx, s.store.Get, tenantID)
+	return cleanUpProvision(ctx, s.store, s.store.Get, tenantID)
 }
 
 // ProvisionCleanupRefused reports whether a cleanup of tenantID must leave it
 // alone. See TenantService.ProvisionCleanupRefused.
 func (s *kvTenantService) ProvisionCleanupRefused(ctx context.Context, tenantID string) error {
-	return refuseFencedCleanup(ctx, s.store.Get, tenantID)
+	return cleanUpProvision(ctx, s.store, s.store.Get, tenantID)
 }
 
 // existsOrFenced returns err, the refusal of a create of tenantID, as
@@ -226,15 +349,14 @@ type fencedCreate struct {
 
 // newFencedCreate prepares the fenced create of id in store, which read
 // reads. It is called before the create has any side effect and refuses a
-// store without a guarded batch: a read followed by a write is no substitute,
-// since the write could land after another holder took the fence.
+// store without a guarded batch.
 func newFencedCreate(store any, read tombstoneReader, id string, cfg createTenantConfig, logger *slog.Logger) (*fencedCreate, error) {
 	if cfg.firstAdmin == nil {
 		return nil, &FirstAdminRequiredError{TenantID: id}
 	}
-	batch, ok := store.(provisionBatcher)
-	if !ok || !kvstore.HasGuardedBatch(store) {
-		return nil, &ProvisionFenceUnavailableError{TenantID: id}
+	batch, err := provisionBatch(store, id)
+	if err != nil {
+		return nil, err
 	}
 	fence, err := json.Marshal(provisionFence{
 		Incarnation: rand.Text(),
@@ -338,14 +460,7 @@ func (a fencedActivation) CompareAndSwap(ctx context.Context, key string, expect
 	if err != nil || swapped {
 		return swapped, err
 	}
-	fence, err := readProvisionFence(ctx, a.read, a.id)
-	if err != nil {
-		return false, err
-	}
-	if !bytes.Equal(fence, a.fence) {
-		return false, &ProvisionSupersededError{TenantID: a.id}
-	}
-	return false, nil
+	return false, requireProvisionFence(ctx, a.read, a.id, a.fence)
 }
 
 // startBeat advances the create's beat every ProvisionBeatInterval until the
