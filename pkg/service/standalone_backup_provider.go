@@ -17,7 +17,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +28,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -583,4 +586,160 @@ func sortUnits(units []BackupUnit) {
 	slices.SortStableFunc(units, func(a, b BackupUnit) int {
 		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.TenantID, b.TenantID))
 	})
+}
+
+// createStandaloneBackup backs up every unit the node holds at one
+// consistent point. Each tenant's unit is sealed under a data key of its
+// own; the system unit, the audit trail and the manifest are sealed under
+// the backup's. Like Capture it checks no permission: the caller must have
+// authorised a backup of the whole node.
+func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupOptions, compression CompressionType) (*BackupInfo, error) {
+	if len(opts.ShardIDs) > 0 {
+		return nil, &BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}
+	}
+	if err := checkStandaloneEncryption(opts); err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	id := s.idGen()
+	// The backup's key is wrapped before anything is captured, so a bad key
+	// reference is refused without pausing the node's writes.
+	env, err := s.prepareEnvelope(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	info := BackupInfo{
+		ID:            id,
+		Timestamp:     start,
+		Status:        BackupStatusRunning,
+		Destination:   opts.Destination,
+		Compression:   compression,
+		Encryption:    EncryptionAES256,
+		KeyProviderID: env.providerID,
+		Metadata:      opts.Metadata,
+	}
+	fail := func(err error) (*BackupInfo, error) {
+		info.Status = BackupStatusFailed
+		info.ErrorMessage = err.Error()
+		info.Duration = time.Since(start)
+		s.storeBackup(id, &backupEntry{info: info})
+		var ce *BackupCreateError
+		if errors.As(err, &ce) {
+			return &info, err
+		}
+		return &info, &BackupCreateError{Err: err}
+	}
+
+	capture, err := s.units.Capture(ctx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	units, artifacts, err := s.sealUnits(ctx, id, opts, env, capture)
+	if err != nil {
+		return fail(err)
+	}
+
+	// The checksum covers the stored bytes in artifact order, as
+	// verifyEntry computes it.
+	ids := make([]uint64, len(units))
+	hasher := sha256.New()
+	for i := range units {
+		ids[i] = units[i].Artifact
+		stored := artifacts[units[i].Artifact]
+		info.Size += int64(len(stored))
+		// hasher.Write never returns an error per the hash.Hash contract.
+		_, _ = hasher.Write(stored)
+	}
+	sealedManifest, err := sealManifest(env.gcm, &backupManifest{
+		FormatVersion: envelopeFormatVersion,
+		Algorithm:     manifestAlgorithm,
+		ProviderID:    env.providerID,
+		KeyRef:        env.keyRef,
+		BackupID:      id,
+		Destination:   opts.Destination,
+		Shards:        buildManifestShards(ids, artifacts),
+		RunMode:       BackupRunModeStandalone,
+		Units:         units,
+		AuditOffset:   capture.AuditOffset,
+		WholeNode:     true,
+	}, buildManifestAAD(id, opts.Destination, envelopeFormatVersion))
+	if err != nil {
+		return fail(fmt.Errorf("seal the manifest: %w", err))
+	}
+	envelope := &BackupEnvelope{
+		FormatVersion:  envelopeFormatVersion,
+		ProviderID:     env.providerID,
+		KeyRef:         env.keyRef,
+		WrappedDEK:     env.wrappedDEK,
+		SealedManifest: sealedManifest,
+	}
+
+	info.ShardCount = len(artifacts)
+	info.Checksum = hex.EncodeToString(hasher.Sum(nil))
+	info.Status = BackupStatusComplete
+	info.Duration = time.Since(start)
+	if s.sink == nil {
+		s.storeBackup(id, &backupEntry{info: info, shards: artifacts, envelope: envelope})
+		return &info, nil
+	}
+	if err := s.sink.Write(ctx, info, artifacts, envelope); err != nil {
+		return fail(fmt.Errorf("write the backup: %w", err))
+	}
+	s.storeBackup(id, &backupEntry{info: info})
+	return &info, nil
+}
+
+// checkStandaloneEncryption refuses a standalone backup that would not be
+// encrypted under a key the caller names.
+func checkStandaloneEncryption(opts BackupOptions) error {
+	switch opts.Encryption {
+	case EncryptionAES256:
+		if opts.KeyRef == "" {
+			return &BackupEncryptionKeyRequiredError{}
+		}
+	case "":
+		if opts.KeyRef == "" {
+			return &BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}
+		}
+	case EncryptionNone:
+		return &BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}
+	default:
+		return &BackupInvalidEncryptionError{Encryption: string(opts.Encryption)}
+	}
+	return nil
+}
+
+// sealUnits encrypts each captured unit, and the audit trail behind them
+// when the node had one, as the artifacts of backup id. env is the backup's
+// own envelope. The units it returns are in artifact order.
+func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOptions, env *envelopeSetup, capture *StandaloneCapture) ([]backupManifestUnit, map[uint64][]byte, error) {
+	captured := slices.Clone(capture.Units)
+	if capture.AuditOffset > 0 {
+		captured = append(captured, StandaloneUnitCapture{Unit: BackupUnit{Kind: backupUnitAudit}, Data: capture.Audit})
+	}
+	units := make([]backupManifestUnit, 0, len(captured))
+	artifacts := make(map[uint64][]byte, len(captured))
+	for i, uc := range captured {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		unit := backupManifestUnit{Kind: uc.Unit.Kind, TenantID: uc.Unit.TenantID, Databases: uc.Listed, Artifact: uint64(i)}
+		key := env
+		if uc.Unit.Kind == BackupUnitTenant {
+			var err error
+			if key, err = s.prepareEnvelope(ctx, opts); err != nil {
+				return nil, nil, fmt.Errorf("unit %s: make its key: %w", uc.Unit.Name(), err)
+			}
+			unit.WrappedDEK = key.wrappedDEK
+		}
+		stored, err := encryptShard(key.gcm, buildShardAAD(id, opts.Destination, unit.Artifact, envelopeFormatVersion), uc.Data)
+		if err != nil {
+			return nil, nil, fmt.Errorf("unit %s: encrypt it: %w", uc.Unit.Name(), err)
+		}
+		unit.Digest = shardDigest(stored)
+		units = append(units, unit)
+		artifacts[unit.Artifact] = stored
+	}
+	return units, artifacts, nil
 }
