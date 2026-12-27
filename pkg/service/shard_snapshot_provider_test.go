@@ -3939,8 +3939,10 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		before bool
 		set    func(f faults)
-		want   error
-		text   string
+		// payload, when set, is restored in place of acmeData.
+		payload []byte
+		want    error
+		text    string
 		// notEmpty is a refusal of the target, not a fault.
 		notEmpty bool
 		// tenant is a tenant that stays, record its record and data what it
@@ -3992,6 +3994,9 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 			},
 			want: errNoRecordCreator, text: "unit tenant/acme",
 		},
+		"no record in the backup": {
+			payload: encodeUnitParts(nil, []byte(wholeShardPart("snap")), nil, nil), set: func(faults) {}, want: errNoRecord, text: "unit tenant/acme",
+		},
 		"no catalog": {set: func(f faults) { f.src.Catalog = nil }, text: "part the target unit does not have"},
 		"tenant that is not removed": {
 			set: func(f faults) {
@@ -4033,7 +4038,11 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 			if tc.before {
 				f.n.tenants["acme"] = f.src
 			}
-			err := f.n.provider(t).RestoreUnit(ctx, acmeUnit, acmeData)
+			payload := acmeData
+			if tc.payload != nil {
+				payload = tc.payload
+			}
+			err := f.n.provider(t).RestoreUnit(ctx, acmeUnit, payload)
 			if err == nil || !strings.Contains(err.Error(), tc.text) || tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("RestoreUnit = %v, want %v with %q", err, tc.want, tc.text)
 			}
@@ -4064,9 +4073,9 @@ func TestStandaloneBackup_FailedRestoreLeavesNothing(t *testing.T) {
 // without a Discard stays behind, and the restore says so.
 func TestStandaloneBackup_CreatedTenantTheNodeCannotRemove(t *testing.T) {
 	src := tenantSource("acme", memory.NewStorage())
-	src.Created = true
+	src.Created, src.Catalog = true, &recordCatalog{}
 	p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) { return nil, errCaptureFault }), fixedSources(src), "")
-	err := p.RestoreUnit(context.Background(), acmeUnit, encodeUnitParts(nil, nil, nil, nil))
+	err := p.RestoreUnit(context.Background(), acmeUnit, encodeUnitParts(nil, nil, []byte("acme-record"), nil))
 	if !errors.Is(err, errCaptureFault) || !strings.Contains(err.Error(), "the created tenant stays behind") {
 		t.Fatalf("RestoreUnit = %v, want the fence's error and the tenant left behind", err)
 	}
