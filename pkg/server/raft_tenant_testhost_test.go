@@ -383,9 +383,11 @@ func (s *raftSharedStore) restore(t *testing.T, data []byte) {
 }
 
 // snapshotShard captures shardID from replica 1 through the raft backup's
-// shard snapshot provider.
+// shard snapshot provider, once a linearizable read shows that replica 1 has
+// applied every write acknowledged so far, through whichever replica.
 func snapshotShard(t *testing.T, hosts *raftTrioHosts, shardID uint64) []byte {
 	t.Helper()
+	(&raftharness.Cluster{}).WaitReadable(t, shardID, hosts.hosts[0])
 	data, err := service.NewHostShardSnapshotProvider(raftbackend.New(hosts.hosts[0])).SnapshotShard(context.Background(), shardID)
 	if err != nil {
 		t.Fatalf("SnapshotShard(%d): %v", shardID, err)
