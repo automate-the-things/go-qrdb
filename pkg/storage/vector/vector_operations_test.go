@@ -87,7 +87,7 @@ func TestUpsertVector_VersionUpdatePath(t *testing.T) {
 	assert.Equal(t, uint64(3), retrieved.Version)
 }
 
-// TestGetVector_Metrics tests GetVector to ensure metrics paths are covered
+// TestGetVector_Metrics tests repeated GetVector calls on a storage that records metrics
 func TestGetVector_Metrics(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()

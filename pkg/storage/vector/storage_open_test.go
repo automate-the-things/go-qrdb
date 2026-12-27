@@ -31,7 +31,7 @@ import (
 // cleanup via t.Cleanup.
 func openVectorStorage(t *testing.T) *PebbleVectorStorage {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "vector_cov_"+t.Name())
+	dir := filepath.Join(t.TempDir(), "vector_"+t.Name())
 	_ = os.RemoveAll(dir)
 	cfg := DefaultConfig(dir)
 	s, err := NewPebbleVectorStorage(cfg, &testLogger{})

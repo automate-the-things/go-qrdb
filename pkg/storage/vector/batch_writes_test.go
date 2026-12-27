@@ -202,8 +202,8 @@ func TestVectorBatch_DeleteVector_ZeroID(t *testing.T) {
 	}
 }
 
-// TestVectorBatch_ResetCovFinal verifies Reset clears the batch count.
-func TestVectorBatch_ResetCovFinal(t *testing.T) {
+// TestVectorBatch_ResetClearsCount verifies Reset clears the batch count.
+func TestVectorBatch_ResetClearsCount(t *testing.T) {
 	s := openVectorStorage(t)
 	ns := "batch_reset_ns"
 	if err := s.CreateNamespace(context.Background(), &NamespaceInfo{Name: ns, Dimension: 4}); err != nil {
@@ -447,7 +447,7 @@ func TestBatch_UpsertVector_WithLargeMetadata(t *testing.T) {
 	batch := newVectorBatch(db, metrics)
 	defer func() { _ = batch.Close() }()
 
-	// Create vector with many metadata fields to exercise all code paths
+	// Create vector with many metadata fields
 	metadata := make(map[string]string)
 	for i := 0; i < 50; i++ {
 		metadata[string(rune('a'+i%26))+string(rune(i))] = "value" + string(rune(i))

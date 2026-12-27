@@ -25,8 +25,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema"
 )
 
-// TestCleanupTombstones_AdditionalEdgeCases tests more edge cases
-func TestCleanupTombstones_AdditionalEdgeCases(t *testing.T) {
+// TestCleanupTombstones_OldAndRecent tests that cleanup succeeds with old, recent and
+// mixed tombstones, and with sync writes
+func TestCleanupTombstones_OldAndRecent(t *testing.T) {
 	t.Run("WithValidTombstones", func(t *testing.T) {
 		storage, cleanup := setupStorage(t)
 		defer cleanup()
@@ -140,8 +141,8 @@ func TestCleanupTombstones_AdditionalEdgeCases(t *testing.T) {
 	})
 }
 
-// TestCompact_AdditionalCases tests more compact scenarios
-func TestCompact_AdditionalCases(t *testing.T) {
+// TestCompact_AfterUpsertsAndDeletes tests compaction of a namespace with deleted vectors
+func TestCompact_AfterUpsertsAndDeletes(t *testing.T) {
 	t.Run("CompactAfterMultipleOps", func(t *testing.T) {
 		storage, cleanup := setupStorage(t)
 		defer cleanup()
