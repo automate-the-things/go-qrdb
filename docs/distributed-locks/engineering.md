@@ -1,6 +1,6 @@
 # Distributed Locks — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -46,11 +46,73 @@ type LockExtendRequest  struct{ Key string; FencingToken int64 }
 type LockListResponse   struct{ Locks []*LockInfo }
 ```
 
-Internal storage constant, `pkg/lock`:
+`sdk/go` also re-exports from `pkg/lock`: `Lock`, `LockOptions`, `Locker`,
+`LockHeldError`, `NotLockHolderError`, `LockNotFoundError`, `ErrInvalidTTL`,
+`ErrEmptyKey` and `NewLocker`. The embedded transport takes its servicer from
+`embedded.WithLockService(service.LockServicer)`.
+
+`sdk/typescript`, reached as `client.lock` (`LockClient` in
+`sdk/typescript/src/interfaces.ts`):
+
+```typescript
+interface LockClient {
+    acquire(req: LockAcquireRequest): Promise<LockInfo>
+    tryLock(req: LockAcquireRequest): Promise<LockInfo>
+    release(req: LockReleaseRequest): Promise<void>
+    extend(req: LockExtendRequest): Promise<LockInfo>
+    status(key: string): Promise<LockInfo | null>
+    list(prefix?: string): Promise<LockListResponse>
+}
+```
+
+The Go SDK transports:
+
+| Transport | Mechanism | File |
+|-----------|-----------|------|
+| Embedded | Direct service call | `sdk/go/transport/embedded/lock.go` |
+| REST | HTTP JSON POST/GET | `sdk/go/transport/rest/transport_lock.go` |
+| gRPC | Protobuf unary RPC | `sdk/go/transport/grpc/transport_lock.go` |
+| QUIC | Protobuf over QUIC | `sdk/go/transport/quic/transport_lock.go` |
+| Unix | gRPC over UDS | `sdk/go/transport/unix/transport_lock.go` |
+| MCP | MCP tool call | `sdk/go/transport/mcp/transport_lock.go` |
+
+`pkg/lock`:
 
 ```go
-const lockKeyPrefix = "__sys:lock/"
+type Locker interface {
+	Lock(ctx context.Context, opts LockOptions) (*Lock, error)
+	TryLock(ctx context.Context, opts LockOptions) (*Lock, error)
+	Unlock(ctx context.Context, key string, fencingToken int64) error
+	Extend(ctx context.Context, key string, fencingToken int64) (*Lock, error)
+	Status(ctx context.Context, key string) (*Lock, error) // nil, nil when not locked
+	List(ctx context.Context, prefix string) ([]*Lock, error)
+}
+
+func NewLocker(txSvc TransactionServicer, leaseSvc LeaseServicer, watchSvc WatchServicer,
+	kvSvc MVCCKVServicer, logger *slog.Logger, opts ...Option) (*Service, error)
+
+func WithClock(c clock.Clock) Option
+func WithTokenFieldRetired(retired func() bool) Option
+func WithRetryable(retryable func(error) bool) Option
+
+func RecordKey(key string) string // the stored key, "__sys:lock/" + key
 ```
+
+| `pkg/lock` name | Kind |
+|---|---|
+| `Service` | the `Locker` implementation |
+| `LockOptions` | `Key`, `HolderID`, `TTL` (`time.Duration`; under one second is rounded up to one), `Reentrant` |
+| `Lock` | `Key`, `FencingToken`, `LeaseID`, `HolderID`, `Reentrant`, `AcquireCount`, `TTL`, `AcquiredAt` |
+| `LockHeldError` | `Key`, `HolderID` |
+| `NotLockHolderError` | `Key`, `ExpectedToken`, `ActualToken` |
+| `LockNotFoundError` | `Key` |
+| `ErrInvalidTTL`, `ErrEmptyKey`, `ErrUnlockContended` | sentinels of the verbs |
+| `ErrNilTxService`, `ErrNilLeaseService`, `ErrNilWatchService`, `ErrNilKVService` | sentinels of `NewLocker` |
+| `ReasonLockHeld`, `ReasonNotLockHolder`, `ReasonLockNotFound` | refusal reasons on the wire |
+| `LockHeldFromMetadata`, `NotLockHolderFromMetadata`, `LockNotFoundFromMetadata` | rebuild the typed error from refusal metadata |
+
+`pkg/service` wraps a `Locker` for the API handlers: `LockServicer` (interface),
+`LockService`, `NewLockService`, and `TransactionUnwrapper`.
 
 Per-(tenant, database) resolution, `pkg/service`:
 
@@ -84,18 +146,25 @@ configured, which is the registry-less composition.
   revision. A stale token is refused with `NotLockHolderError` — this is
   what stops a resumed zombie holder from releasing a lock somebody else now
   holds.
-- **Reentrancy is per holder and counted.** With `Reentrant: true`, the same
-  `HolderID` re-acquiring increments `AcquireCount` and **reuses the existing
-  lease** rather than granting a new one. The lock must be released the same
+- **Reentrancy is per holder and counted.** With `Reentrant: true` on both the
+  first acquisition and the re-entry, the same `HolderID` re-acquiring increments
+  `AcquireCount` and **reuses the existing lease** rather than granting a new one. The lock must be released the same
   number of times to be fully released. `AcquireCount` is always 1 for
   non-reentrant locks.
 - **`lock.Service.Lock` blocks, `TryLock` does not.** Blocking is implemented as a watch on
   the lock key plus a CAS retry once the watch is open and on each release, not a
-  poll loop.
+  poll loop. After the first retry, only a delete event triggers another. Every waiter on the key sees the same event and the CAS
+  lets one succeed. When the watch closes, `Lock` retries `TryLock` once and
+  returns its result.
+- **A read failure is not an answer.** `Status` and `Extend` report "no lock" only
+  for a missing key; any other read error is returned as it is.
+- **`Extend` is a keepalive of the lock's lease**, sent after the token check. It
+  restores the granted TTL and cannot change it.
 - **TTL expiry releases the lock.** A crashed holder's lock is released by lease
   expiry with no operator action.
-- **Lock records are invisible to user KV enumeration** — they live under
-  `__sys:lock/`, inside the internal-key guard.
+- **Lock records are left out of user KV enumeration** — they live under
+  `__sys:lock/`, inside the internal-key guard. A prefix that names `__sys:`
+  outright is served unfiltered.
 - **`HolderID` is not authenticated.** It is a reentrancy discriminator supplied
   by the caller; when empty, a UUID is generated. Never treat it as identity.
 - **A lock is confined by the ENGINES its servicer holds, never by its key.**
@@ -122,7 +191,8 @@ configured, which is the registry-less composition.
 | `TryLock` on a lock held by another holder | `LockHeldError` | n/a — this is the answer |
 | `Lock`'s context ends while it waits | `ctx.Err()` (`context.DeadlineExceeded` or `context.Canceled`) | **yes** — never returns a lock it did not acquire |
 | Release or extend with a stale/incorrect token | `NotLockHolderError` | **yes** |
-| Release of a lock that is not held | `LockNotFoundError` | yes |
+| Release or extend of a lock that is not held | `LockNotFoundError` | yes |
+| Status of a lock that is not held | none — returns `nil, nil` | n/a |
 | Reentrant release with `AcquireCount > 1` | decrements; lock stays held | n/a |
 | Release whose decrement or delete loses its CAS to a concurrent write | re-reads, re-checks the token and count, retries | n/a |
 | Release that loses all 16 of those rounds | `ErrUnlockContended`; lock stays held | **yes** |
@@ -194,9 +264,9 @@ both directions.
   acquisitions.
 - **Cross-tenant isolation**: `pkg/server/lock_tenancy_test.go` drives the REAL
   data plane — an MVCC engine over in-memory storage with a real lessor and
-  watch hub — through the registry accessor, under all three isolation types
-  (`prefix`, `volume`, `raft`), and asserts each of denial, disclosure (List,
-  Status and `LockHeldError.HolderID`) and fencing-token semantics. It also
+  watch hub — through the registry accessor, under the `prefix`, `volume` and
+  `raft` isolation types (not `barrier`), and asserts each of denial, disclosure
+  (List, Status and `LockHeldError.HolderID`) and fencing-token semantics. It also
   asserts the inverse — two holders INSIDE one tenant still contend — because
   isolation bought by making the lock stop locking would pass every other
   assertion.
@@ -221,9 +291,10 @@ both directions.
 - Each lock verb's authorization decision is audited as an `auth.authorize`
   event carrying its `locks:*` permission ([../audit/](../audit/)). There is
   no lock-specific audit event.
-- Lock acquisition and release appear as key events under `__sys:lock/` and are
-  therefore not visible on a user watch — use `qrdb lock list` for visibility.
-  `qrdb lock list` shows the caller's own `(tenant, database)` scope only.
+- Lock acquisition and release are key events under `__sys:lock/`. Watches have
+  no internal-key filter for them: a watch whose prefix covers `__sys:lock/`
+  receives them. `qrdb lock list` shows the caller's own `(tenant, database)`
+  scope only.
 
 ## Integration testing
 
