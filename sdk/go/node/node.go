@@ -657,27 +657,28 @@ type nodeOptions struct {
 	// composition seams; clock is another. Each is nil unless a composer set
 	// it, and nil keeps the software default. mergeSeamOptions folds them
 	// into the server options.
-	backupSink              service.BackupSink
-	backupSinkSet           bool // WithBackupSink was applied, nil sink included
-	storageFactory          server.StorageFactory
-	replicaStorageFactory   ReplicaStorageFactory
-	objectStorage           database.ObjectStorageOpener
-	objectStorageValidate   database.ObjectStorageSettingsValidator
-	objectStorageNamespace  database.ObjectStorageNamespacer
-	objectStorageCheck      database.ObjectStorageMarkerCheck
-	dekProvider             dek.Provider
-	dekProviderID           string
-	dekKeyRef               func(tenantID string) string
-	credentialRotation      credentials.RotationValueSource
-	credentialKeyWrapper    credentials.KeyWrapper
-	headSignerProvider      vlog.HeadSignerProvider
-	invitationRedeemLimiter ratelimit.Limiter
-	registrationGate        service.RegistrationGate
-	holderActLimiter        ratelimit.Limiter
-	nodeAttributeSource     placementpolicy.NodeAttributeSource
-	nodeAdmission           placementpolicy.NodeAdmission
-	certKeyProviderFactory  cakey.ProviderFactory
-	certProvider            cert.CertProvider
+	backupSink                   service.BackupSink
+	backupSinkSet                bool // WithBackupSink was applied, nil sink included
+	storageFactory               server.StorageFactory
+	replicaStorageFactory        ReplicaStorageFactory
+	objectStorage                database.ObjectStorageOpener
+	objectStorageValidate        database.ObjectStorageSettingsValidator
+	objectStorageNamespace       database.ObjectStorageNamespacer
+	objectStorageCheck           database.ObjectStorageMarkerCheck
+	dekProvider                  dek.Provider
+	dekProviderID                string
+	dekKeyRef                    func(tenantID string) string
+	credentialRotation           credentials.RotationValueSource
+	credentialKeyWrapper         credentials.KeyWrapper
+	previousCredentialKeyWrapper credentials.KeyWrapper
+	headSignerProvider           vlog.HeadSignerProvider
+	invitationRedeemLimiter      ratelimit.Limiter
+	registrationGate             service.RegistrationGate
+	holderActLimiter             ratelimit.Limiter
+	nodeAttributeSource          placementpolicy.NodeAttributeSource
+	nodeAdmission                placementpolicy.NodeAdmission
+	certKeyProviderFactory       cakey.ProviderFactory
+	certProvider                 cert.CertProvider
 
 	// logger overrides the default slog.Default() logger.
 	logger *slog.Logger
@@ -4397,7 +4398,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	// replicated KV once it exists, so every node keeps the same records
 	// (docs/credentials/architecture.md, "Storage"); until then it fails
 	// closed.
-	credOpts := []credentials.Option{credentials.WithLegacyStore(barrier)}
+	credOpts := []credentials.Option{credentials.WithLegacyStore(barrier), credentials.WithReplicaID(cfg.Raft.ReplicaID)}
 	// The core takes the logger at construction, before binding and the
 	// boot migration, so both record on the node's compliance trail.
 	if trail != nil {
@@ -4408,6 +4409,9 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	}
 	if nOpts != nil && nOpts.credentialKeyWrapper != nil {
 		credOpts = append(credOpts, credentials.WithKeyWrapper(nOpts.credentialKeyWrapper))
+	}
+	if nOpts != nil && nOpts.previousCredentialKeyWrapper != nil {
+		credOpts = append(credOpts, credentials.WithPreviousKeyWrapper(nOpts.previousCredentialKeyWrapper))
 	}
 	credCoreSvc, credErr := credentials.NewCredentialService(
 		&credentials.Config{Strategy: credStrategy}, nil, log, credOpts...)
