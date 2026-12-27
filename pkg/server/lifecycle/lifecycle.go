@@ -69,6 +69,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
@@ -1194,7 +1195,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &RoleServiceError{Err: err}
 	}
-	roleSvc, err := role.NewStore(authStore, role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
+	serviceHolders, err := serviceprincipal.NewRoleRevoker(authStore)
+	if err != nil {
+		return nil, &RoleServiceError{Err: err}
+	}
+	roleSvc, err := role.NewStore(authStore, role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders, serviceHolders)))
 	if err != nil {
 		return nil, &RoleServiceError{Err: err}
 	}
@@ -1559,7 +1564,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			if err != nil {
 				return nil, &RoleServiceError{Err: err}
 			}
-			routedRoles, err := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
+			routedServiceHolders, err := serviceprincipal.NewRoutingRoleRevoker(resolver)
+			if err != nil {
+				return nil, &RoleServiceError{Err: err}
+			}
+			routedRoles, err := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders, routedServiceHolders)))
 			if err != nil {
 				return nil, &RoleServiceError{Err: err}
 			}
@@ -1643,7 +1652,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if rgerr != nil {
 			return nil, &RoleServiceError{Err: rgerr}
 		}
-		routedRoles, roerr := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
+		routedServiceHolders, rserr := serviceprincipal.NewRoutingRoleRevoker(resolver)
+		if rserr != nil {
+			return nil, &RoleServiceError{Err: rserr}
+		}
+		routedRoles, roerr := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders, routedServiceHolders)))
 		if roerr != nil {
 			return nil, &RoleServiceError{Err: roerr}
 		}

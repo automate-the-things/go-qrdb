@@ -79,6 +79,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/backupsink"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -4804,9 +4805,13 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot group role holder revoker", Err: err}
 	}
+	bootServiceHolders, err := serviceprincipal.NewRoleRevoker(bootStore)
+	if err != nil {
+		return nil, &AuthBootstrapError{Step: "boot service principal role holder revoker", Err: err}
+	}
 	bootRoleSvc, err := role.NewStore(bootStore,
 		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(bootIdentityIndex), role.WithAtomicIdentity(),
-		role.WithHolderRevoker(role.HolderRevokers(bootHolders, bootGroupHolders)))
+		role.WithHolderRevoker(role.HolderRevokers(bootHolders, bootGroupHolders, bootServiceHolders)))
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot role store", Err: err}
 	}
@@ -4941,9 +4946,13 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "group role holder revoker", Err: err}
 	}
+	serviceHolders, err := serviceprincipal.NewRoleRevoker(systemStore)
+	if err != nil {
+		return nil, &AuthBootstrapError{Step: "service principal role holder revoker", Err: err}
+	}
 	roleSvc, err := role.NewStore(systemStore,
 		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(),
-		role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
+		role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders, serviceHolders)))
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "role store", Err: err}
 	}
@@ -4990,8 +4999,12 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		if rgErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed group role holder revoker", Err: rgErr}
 		}
+		routedServiceHolders, rsErr := serviceprincipal.NewRoutingRoleRevoker(resolver)
+		if rsErr != nil {
+			return nil, &AuthBootstrapError{Step: "routed service principal role holder revoker", Err: rsErr}
+		}
 		routedRoles, rrErr := role.NewRoutingService(resolver, role.WithAuditLogger(auditLogger),
-			role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
+			role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders, routedServiceHolders)))
 		if rrErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed role store", Err: rrErr}
 		}
