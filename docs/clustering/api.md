@@ -185,6 +185,11 @@ takes no identities: it resolves every other member's from the committed
 memberships, as a dedicated database's founders do, and answers the same typed
 refusals with the same codes.
 
+A Go program that embeds a node can check another node before it is given a
+replica. A Go program that runs its own Raft host can discard a replica's local
+state and join it again from the group. See
+[ephemeral-replica-join.md](ephemeral-replica-join.md).
+
 ## Replica state hashes
 
 A read of **this node's** replicas: for every shard the node replicates, the
@@ -336,7 +341,7 @@ shard. A leader, a follower and an observer all answer the same way.
 |---|---|
 | `GET /admin/replica-states` | `200` → every replica on this node |
 | `GET /admin/replica-states?shard_id=7` | `200` → this node's replica of shard 7 only |
-| `shard_id` not a positive integer | `400` — `*rest.InvalidParameterError` |
+| `shard_id` not an unsigned integer | `400` — `*rest.InvalidParameterError` |
 | `shard_id` names a shard this node holds no state-machine replica of | `404` — `*service.ReplicaNotHostedError` |
 | standalone mode | `501` — `*service.ReplicaStateUnsupportedError` (`requires mode: raft`) |
 | a hosted state machine that computes no hash | `501` — `*service.StateMachineHashUnsupportedError`, naming the shard |
@@ -425,22 +430,31 @@ per node: the plan stops once every node is within it, and `0` means as balanced
 as possible. A value outside 0-100 is refused with
 `*service.InvalidTargetBalanceError`: REST `400`, gRPC `INVALID_ARGUMENT`.
 
-`RebalancePlan`:
+`dry_run` is accepted on every transport and not read by the planner: creating a
+plan never executes it.
+
+`RebalancePlan` over REST. `from_node` and `to_node` are Raft addresses:
 
 ```json
-{ "moves": [ { "shard_id": 7, "from_node": "node1", "to_node": "node4",
+{ "moves": [ { "shard_id": 7, "from_node": "node1.example.com:63001",
+               "to_node": "node4.example.com:63001",
                "estimated_bytes": 2147483648 } ],
-  "estimated_duration": 300000000000, "current_imbalance": 22.4 }
+  "estimated_duration_ms": 20000, "current_imbalance": 0.42 }
 ```
 
-`RebalanceResult`:
+`RebalanceResult` over REST:
 
 ```json
 { "moves_completed": 9, "moves_failed": 1,
-  "duration": 284000000000, "final_imbalance": 3.1,
-  "failures": [ { "shard_id": 7, "from_node": "node1", "to_node": "node4",
+  "duration_ms": 284000, "final_imbalance": 0.05,
+  "failures": [ { "shard_id": 7, "from_node": "node1.example.com:63001",
+                  "to_node": "node4.example.com:63001",
                   "step": "add-observer", "error": "..." } ] }
 ```
+
+The SDK types, and so `qrdb rebalance ... --output json`, name the two durations
+`estimated_duration` and `duration` and carry them as Go `time.Duration`
+integers (1 ms is `1000000`).
 
 `failures` carries one entry per failed move, in plan order, so its length
 equals `moves_failed`; it is omitted when every move completed. `step` names
@@ -469,8 +483,12 @@ Nothing was changed; resubmit the plan.
 { "nodes": [ { "node_id": "node1", "address": "node1.example.com:63001",
                "shard_count": 12, "total_keys": 8000000,
                "total_bytes": 34359738368, "leader_count": 5 } ],
-  "imbalance_score": 22.4, "hotspots": ["node1"] }
+  "imbalance_score": 0.42, "hotspots": ["node1"] }
 ```
+
+The imbalance score is the coefficient of variation of the nodes' byte counts:
+`0` is perfectly balanced. A hotspot is a node whose byte count is more than 1.5
+standard deviations above the mean.
 
 ## Status and error mapping
 
@@ -513,7 +531,7 @@ the cluster CA it signs with is available only once the barrier is unsealed.
 Mints a single-use, identity-bound join token for an admin to hand to a
 joining node. Requires permission `cluster:join_token` (`ScopeCross`,
 platform-only — held by `Owner` and by the cluster `Admin` role; only the Admin grant survives strict separation of
-duties, see [../seal/fips140-mode.md](../seal/fips140-mode.md#strict-separation-of-duties-and-clusterjoin_token-under-fips)). Available whenever
+duties, see [barrier-seal/architecture.md](../barrier-seal/architecture.md#strict-separation-of-duties-and-clusterjoin_token-under-fips)). Available whenever
 an admin service is configured; reports `501` when member-side CSR join
 itself is not configured on this node (no join-token store bound).
 
@@ -553,7 +571,7 @@ names: a secret-bearing output -- `MintJoinToken`'s minted token, in
 particular -- must never be returned through a less-trusted local surface
 such as a desktop webview, even though ordinary admin verbs with no
 secret in their response may stay wired through one as the operator's own
-local UI — see [../embedding.md](../embedding.md).
+local UI — see [../run-modes/architecture.md](../run-modes/architecture.md#trust-model-of-an-embedded-node).
 
 ### `GET /v1/cluster/join-requests`, `POST .../approve`, `POST .../reject`
 
@@ -590,7 +608,7 @@ consumed by the `qrdb admin join-request` CLI — see [cli.md](cli.md)):
 | Embedded | direct in-process call, no serialization |
 
 Unlike `MintJoinToken`'s response, nothing these three verbs return is a
-secret, so none of the embedding.md local-surface exposure rules apply to
+secret, so the rule for local surfaces of an embedded node does not apply to
 them.
 
 ### `POST /v1/cluster/join-identities/retire`
@@ -639,7 +657,7 @@ for every other failure — there is exactly one implementation
 Unlike `MintJoinToken`, this response carries no secret, so — like
 `PromoteMember` — it is wired through the embedded transport the same way
 every other ordinary admin verb is, with no carve-out in
-[../embedding.md](../embedding.md).
+[../run-modes/architecture.md](../run-modes/architecture.md#trust-model-of-an-embedded-node).
 
 The Noise_NK join transport and the trust-anchor fetch have no HTTP surface of
 their own; their Go surface is in `pkg/clusterenroll`, re-exported from
