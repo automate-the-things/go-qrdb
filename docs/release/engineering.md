@@ -487,24 +487,29 @@ tests the tool.
 
 ### Per-run integration images
 
-A Docker integration run has its own compose project and builds and runs its
-own image tag, derived from `INT_PROJECT`, and removes it when the run ends.
-A shared tag would let two runs on one host rebuild it between each other's
-build and `up`, so a test container's CLI could drive a server baked from
-another tree. The compose files require
+A Docker integration run has its own compose project and runs the integration
+image under its own tag, `go-qrdb-int:$(INT_PROJECT)`. `make integration-image`
+builds the image, or takes the loaded one with `IT_PREBUILT=1`, and adds that
+tag. The stack's `qrdb-bin` service then compiles `qrdbd` and `qrdb` once per
+run into a volume of the project. The teardown removes the per-run tag and
+keeps the image under its own name.
+A shared tag would let two runs on one host move it between each other's
+tagging and `up`, so a run could test another tree. The compose files require
 the tag (`${QRDB_INT_IMAGE:?...}`) and refuse every command without it, `down`
 included, so a stack is always driven through `make`; to tear one down by hand,
 run `make integration-down INT_PROJECT=<project>`. The devcontainer keeps
 its own stable `go-qrdb-dev:latest`.
 
 `INT_PROJECT` defaults to `qrdb-int-<host>`, and in CI to
-`qrdb-int-<host>-<run id>-<attempt>-<feature>`, the feature being the
-`integration-test-<feature>` goal the job runs. The host alone is not an
-identity: a runner that runs jobs on the host gives them all its hostname, and
-the per-feature legs below run several at once there. Each leg, and each
-attempt of it, owns its project, image tags and teardown;
+`qrdb-int-<host>-<run id>-<attempt>-<feature>`, the feature being that of the
+`integration-test-<feature>` or `integration-down-<feature>` goal. The host
+alone is not an identity: a runner that runs jobs on the host gives them all
+its hostname. Each feature goal, and each attempt of it, owns its project,
+image tags and teardown;
 `test/buildgates/integration_job_names_test.go` derives the names for every
-leg on one host and fails when two match. Outside CI, two concurrent runs on
+feature on one host and fails when two match. The standalone jobs in `ci.yml`
+set `INT_PROJECT` themselves, and the per-feature legs below use `IT_PROJECT`.
+Outside CI, two concurrent runs on
 one machine still need distinct `INT_PROJECT` values.
 
 ### Per-feature integration jobs
@@ -529,9 +534,10 @@ The loop is the Makefile's, not the workflow's, because the integration image
 has no `make`; each feature is its own `compose run` in it.
 
 `make integration-test IT_FEATURE=<feature>` runs on the integration image
-(`build/docker/devcontainer/Dockerfile`, stage `integration`: base plus the
-source) that `integration-image` built and uploaded and the leg loaded from the
-`it-image` artifact, its ID checked ("The CI image", above). That target
+(`build/docker/devcontainer/Dockerfile`, stage `integration`: the run-time
+packages, the compiled dependencies and the source) that the
+`integration-image` job built and the leg pulled from the CI registry or loaded
+from the `it-image` artifact, its ID checked ("The CI image", above). That target
 runs the feature's selection, the
 same one `make integration-test-<feature>` runs on a host, inside the hardened
 `integration` service of `build/docker/devcontainer/compose.yaml`: read-only
@@ -548,10 +554,8 @@ each need a fresh daemon (an init, seal or drain is one-shot) runs those
 subtests in parallel, while a per-protocol test whose subtests are
 independent shares one daemon across every transport. The legs run in
 parallel, each under its own `timeout-minutes: 120`, and
-`feature_jobs_gate_test.go` refuses any other limit. The longest feature,
-`barrier-seal`, measures about 580 s on the self-hosted runners; planned at a
-4x slowdown on a 4-vCPU hosted runner that is under 40 minutes, inside the
-limit. `GOMAXPROCS` reaches `go test`, the harness's `go build` and every
+`feature_jobs_gate_test.go` refuses a higher limit or none. The longest legs
+measure about 10 minutes on the hosted runners. `GOMAXPROCS` reaches `go test`, the harness's `go build` and every
 spawned qrdbd through the compose `integration` service. The per-feature
 `go test` sets no `-p`. The selection's per-package budget is
 `GOTEST_TIMEOUT`, 30 minutes. A
@@ -574,8 +578,8 @@ project `$(IT_PROJECT)-<feature>-<leg>`, an unsplit feature under
 `integration-cluster`, a code-tier matrix of five legs in parallel
 (`clustering:roll-forward`, `clustering:upgrade`, `clustering:membership`,
 `clustering:rest` and `cluster-verification`), with the feature legs' steps,
-its own 120-minute limit and the `-cluster-<group>` compose project, so every
-pull request forms a Raft cluster before it merges.
+its own 120-minute limit and the `-cluster-<group>` compose project, so a pull
+request that changes code forms a Raft cluster before it merges.
 
 Each leg names its own compose project, `IT_PROJECT`, from the run, the
 attempt and the group, under the `qrdb-ci-` prefix. The image is the
@@ -589,21 +593,26 @@ when it is not there. So a leg never runs a tree it built itself.
 
 Each leg runs, after the checkout, "Mask the forge credentials", which
 registers every `GIT_CONFIG_*` value, and the token inside any URL among
-them, with `::add-mask::` before any step can print one; "Free the runner's
-disk"; the download of the `it-image` artifact to `$RUNNER_TEMP/it-image`;
+them, with `::add-mask::` before any step can print one; "Mask the LAN
+addresses" (`scripts/ci-mask-lan.sh`); "Free the runner's disk", on a hosted
+runner; on a self-hosted runner, a pull of the image from the CI registry; when
+nothing was pulled, the download of the `it-image` artifact to
+`$RUNNER_TEMP/it-image`, with one retry;
 `scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"` with
 `IMAGE` and `ID` bound to `integration-image`'s `it_image` and `it_id`, which
 hands the verified image ID (never the tag, which another job on a shared
 daemon can retag) on as `IT_IMAGE`;
 `make integration-test-features ... IT_PREBUILT=1`, the leg's features;
 and, under `if: always()`, `make docker-down-it`, which removes the
-leg's project and each of its features' projects and never the image. No workflow runs `docker compose`
+leg's project and each of its features' projects and never the image. A
+self-hosted runner then prunes old CI images (`make ci-image-prune`). No workflow runs `docker compose`
 itself (`integration_image_tag_test.go`); `feature_jobs_gate_test.go`
 requires those steps in that order, the mask and the disk cleanup running no
 `make`, the toolchain artifact or image never standing in for the
 integration one, no rebuild in place of the load, the project name, and the
-`always()`. The runner VM is the job's alone and ends with it, so nothing
-reaps or holds an image: there is no other job on the daemon to remove it.
+`always()`. A hosted runner VM is the job's alone and ends with it; a
+self-hosted runner's daemon is shared, which is why the leg runs the image by
+its verified ID.
 
 A feature that selects nothing says so and passes, before any image is built,
 as `integration-test-<feature>` does. On a host, `make integration-test-<feature>`
@@ -633,10 +642,12 @@ is not a feature's.
 aggregate over its legs, `failure` when any leg fails, so one failed leg turns
 the gate red; `ci_tiers_test.go` runs the gate's script with a failed, a
 cancelled and a skipped leg. The job is in the full tier (architecture.md, "CI
-tiers"): every leg shares its full-tier `if:`, so a docs-only pull request or a
-`workflow_dispatch` off `main` skips them together and `ci-gate` excuses that
-skip. A push to `main`, the merge queue, the nightly schedule and a dispatch on
-`main` run all of them. A pull request runs them only with the `ci:full` label
+tiers"): every leg shares its full-tier `if:`, so a docs-only or web-only pull
+request, a docs-only push to `main` or a `workflow_dispatch` off `main` skips
+them together and `ci-gate` excuses that skip. Any other push to `main` runs
+all of them unless a merge-queue run already passed on the same commit; the
+merge queue, the nightly schedule and a dispatch on `main` run all of them. A
+pull request runs them only with the `ci:full` label
 and a changed integration path.
 No leg starts before `integration-image` and `preflight` have passed: the job
 needs those two, as do `integration-standalone` and `integration-cluster`,
@@ -656,7 +667,8 @@ lands in SPEC through its own docs pull request first.
 cases.
 
 Each leg runs on its own GitHub-hosted `ubuntu-latest` runner, as the
-standalone job does.
+standalone job does. In a merge-queue run both take the runner `preflight`
+picks, which can be self-hosted.
 Load on a runner breaks a 3-node cluster's elections and a CLI call's
 10-second deadline first; a hosted runner VM runs one job, so the load there
 is the leg's own. The selection runs
@@ -679,8 +691,9 @@ test name with their unit legs' filters on shards of their own
 (`FIPS_SHARD_<shard>`), and every other package runs whole, dealt by measured
 time (`FIPS_WEIGHTS`) to the least loaded of the other shards. Every shard's `timeout-minutes` is its matrix entry's `minutes`,
 120, and go test's per-package budget is that less 5 minutes, so a runaway
-package is named before the shard is killed. docs/barrier-seal/engineering.md,
-"Scope", has the split.
+package is named before the shard is killed.
+[barrier-seal/engineering.md](../barrier-seal/engineering.md#the-fips-140-3-job)
+has the split.
 The unit legs still split `pkg/tenant`, `pkg/seal`, `pkg/server` and
 `sdk/go/node` by test name over two legs: the first selects tests with `go test -run` (the
 Makefile's `UNIT_RUN_<leg>`), the second skips what the first selects
@@ -728,15 +741,18 @@ or runs a shipped binary. Three steps close that gap:
   step that executes what ships. A foreign binary cannot run natively, so it
   refuses a `PLATFORM` that is not the host's. `make test-release-smoke` (a
   lint gate) pins it with stub artifacts.
-- The release's SBOMs come from `scripts/sbom`, run by
-  `scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
-  and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
-  (`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
-  of its own, which hands the file to the publish job. `make
-  release-assets-check` fails when an artifact has no SBOM, when an SBOM is
-  not CycloneDX, or when it names another build's SHA-256.
-  `test/buildgates/release_assets_test.go` pins those refusals, and that a new
-  `go.mod` gets an SBOM. They are not signed yet.
+
+### Release SBOMs
+
+The release's SBOMs come from `scripts/sbom`, run by
+`scripts/release-assets.sh`. `make sbom` writes one for each binary, tarball
+and Go module into `dist/`; `make sbom-image` writes the image's into `bin/`
+(`IMAGE_SBOM_DIR`), because the Release workflow builds the image in a job
+of its own, which hands the file to the publish job. `make
+release-assets-check` fails when an artifact has no SBOM, when an SBOM is
+not CycloneDX, or when it names another build's SHA-256.
+`test/buildgates/release_assets_test.go` pins those refusals, and that a new
+`go.mod` gets an SBOM. They are not signed yet.
 
 ### Cluster stage, locally
 
@@ -750,7 +766,7 @@ sets its budget:
 |---|---|---|
 | `CLUSTER_CPUS` | `8` | `cpus:` on the `integration-tests` compose service (docker `--cpus`), lowered to the docker host's CPU count when the host has fewer. A whole number; `0` is no cap |
 | `CLUSTER_MEM_RESERVATION` | `8g` | `mem_reservation:` on the same service (docker `--memory-reservation`): a soft floor under host memory pressure, never a limit that kills a test |
-| `CLUSTER_PARALLEL` | `1` | `go test -parallel`. The stage already runs `-p 1` over one package, so this bounds the one `t.Parallel` suite, which otherwise boots five 3-node clusters at once |
+| `CLUSTER_PARALLEL` | `1` | `go test -parallel`. The stage already runs `-p 1` over one package, so this bounds the tests that call `t.Parallel`, which would otherwise boot several daemons at once |
 | `INTEGRATION_RUN` | empty | a `-run` expression narrowing the stage; empty runs every test |
 | `INTEGRATION_GO_TIMEOUT` | `100m` | `go test -timeout` for the package, read by the `integration-tests` compose service, so a hung test still dumps its goroutines |
 
@@ -779,8 +795,8 @@ docker for the lowering, the pass-through and every refusal.
 ### Batch workflow
 
 `.github/workflows/batch.yml` is long-running CPU work that never gates a
-merge: it is `workflow_dispatch` only and, like every workflow but code
-review, runs on GitHub-hosted `ubuntu-latest`.
+merge: it is `workflow_dispatch` only and runs on GitHub-hosted
+`ubuntu-latest`.
 Dispatch it on `main` after a merge:
 
 ```
