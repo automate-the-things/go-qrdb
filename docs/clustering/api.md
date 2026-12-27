@@ -67,9 +67,9 @@ The call asks Raft to hand the shard's leadership to the named voter and
 returns once the shard's leader observes that voter leading, bounded by five
 seconds on the server. **Every node serves it**: a follower forwards the call
 to the shard's leader (`replica_forwarding`), and relays the leader's answer.
-It carries `admin:remove_member` because moving leadership is the step
-`RemoveMember` already takes on its own when the replica it removes leads the
-shard. A server whose admin service lacks the capability answers `501` /
+It carries `admin:remove_member`. `RemoveMember` does not move leadership: to
+remove the replica that leads the shard, transfer leadership to another voter
+first. A server whose admin service lacks the capability answers `501` /
 `UNIMPLEMENTED`, which the SDK reports as `*transport.CapabilityUnsupportedError`.
 
 **`LEADER_TRANSFER_TIMEOUT` is the one stable code for a transfer that did not
@@ -152,8 +152,11 @@ are separate calls, so a plan can be reviewed (or stored) before it runs.
 
 `Client.Cluster()` exposes `Members`, `Leader`, `LeaderEndpoint`, `AddReplica`,
 `RemoveReplica`, `PromoteReplica`, `TransferLeadership` and `WatchMembership`. **It adds no wire RPCs** — every
-method is a composition of the rows above. `WatchMembership` polls at `DefaultMembershipPollInterval`
-rather than streaming, so it works over unary-only REST.
+method is a composition of the rows above. `WatchMembership` polls rather than
+streaming, so it works over unary-only REST. It polls every
+`DefaultMembershipPollInterval` (one second);
+`Client.Cluster().WithPollInterval(d)` sets another interval on that
+`ClusterClient` and returns it. A `d` of zero or less is ignored.
 
 ## Forming a cluster from the SDK node
 
@@ -505,7 +508,8 @@ standard deviations above the mean.
 | Leadership transfer to an unknown replica | 404 | `NOT_FOUND` |
 | Leadership transfer to an observer, witness or removed replica | 409 | `FAILED_PRECONDITION` |
 | Consensus refused the request for now (busy, dropped, shard not ready, no leader yet) | 503 | `UNAVAILABLE` — retry |
-| A consensus proposal or read timed out | 504 | `DEADLINE_EXCEEDED` — retry |
+| A consensus proposal or read timed out in Raft | 503 | `UNAVAILABLE` — a write may still have committed; retry only an idempotent one |
+| The request's own deadline passed | 504 | `DEADLINE_EXCEEDED` |
 | Membership change submitted, then its leader stepped down or Raft timed out (`already submitted to raft; it may still commit`) | 503 | `UNAVAILABLE` — outcome unknown: read the membership, retry only if the change is not there |
 
 Cluster enrollment mostly runs at daemon startup, below every transport, so
@@ -540,7 +544,15 @@ itself is not configured on this node (no join-token store bound).
 | `{"node_id", "ttl_seconds"}` → `201` | `{"token", "expires_at"}` — the token is returned exactly once; there is no "list minted tokens" read path |
 | missing or malformed `node_id` | `400` — `*clusterenroll.InvalidJoinIdentityError` |
 | `ttl_seconds` outside `[MinJoinTokenTTL, MaxJoinTokenTTL]` | `400` — `*clusterenroll.JoinTokenTTLError` |
+| `node_id` already admitted or reserved | `409` — `*clusterenroll.ExistingMemberError` |
+| `node_id` retired | `410` — `*clusterenroll.RetiredJoinIdentityError` |
 | member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
+
+An embedder that builds its admin service with `service.WithJoinAttestation`
+gets `*service.JoinAttestationRequiredError` from `MintJoinToken` and
+`ApproveJoinRequest`: both would admit a node without attestation. The error
+matches `cluster.ErrJoinAttestationRefused` with `errors.Is`. `qrdbd` does not
+set this option.
 
 This verb is implemented on all six transports
 (`transport.ClusterJoinTokenMinter`, consumed by the `qrdb admin join-token mint` CLI —
@@ -632,7 +644,8 @@ bound -- the SAME store `MintJoinToken` uses).
 Retirement is unconditional: it succeeds regardless of the identity's
 current state (absent, reserved, active, lapsed, or already retired) and
 is never reclaimed by a later join attempt, lapsed or not. A subsequent
-`MintJoinToken` for the SAME identity reports `403` with the distinct
+`MintJoinToken` for the SAME identity reports `410` (gRPC and QUIC
+`FAILED_PRECONDITION`) with the distinct
 `*clusterenroll.RetiredJoinIdentityError`, never the generic
 `*ExistingMemberError` an active (non-retired) admission reports.
 

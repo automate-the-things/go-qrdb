@@ -215,8 +215,8 @@ not complete after 5s`; on the wire that is the code `LEADER_TRANSFER_TIMEOUT`
 an observer, a witness or a removed replica is refused; so is a replica the
 shard never had. Naming the current leader succeeds at once.
 
-Permission `admin:remove_member` — moving leadership is the step
-`member remove` already takes when the replica it removes leads the shard.
+Permission `admin:remove_member`. `member remove` does not move leadership: to
+remove the replica that leads the shard, run this command first.
 Like every `member` command it works on any node over every transport: a
 follower forwards it to the leader.
 
