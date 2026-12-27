@@ -52,7 +52,7 @@ func newPolicyServiceServer(t *testing.T) (*qrdbServiceServer, context.Context) 
 
 func grpcTestPolicy(name string, enabled *bool) *pb.ABACPolicy {
 	return &pb.ABACPolicy{
-		ApiVersion: "abac.qrdb.io/v1",
+		ApiVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata:   &pb.ABACPolicyMetadata{Name: name, Description: "test policy"},
 		Spec: &pb.ABACPolicySpec{

@@ -192,7 +192,7 @@ func TestBuildAuthorizer_RBACOnly(t *testing.T) {
 // composed via ABACPolicyDir overrides an RBAC-granted permission.
 func TestBuildAuthorizer_ABACDenyOverridesRBAC(t *testing.T) {
 	dir := t.TempDir()
-	policy := `apiVersion: abac.qrdb.io/v1
+	policy := `apiVersion: abac.qrdb.automatethethings.com/v1
 kind: Policy
 metadata:
   name: wiring-guardrail
@@ -256,7 +256,7 @@ func TestDecorateABAC_Unconfigured(t *testing.T) {
 func TestDecorateABAC_ProgrammaticPolicies(t *testing.T) {
 	inner := &auth.NoopAuthorizer{}
 	policies := []*abac.Policy{{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: "prog", Tenant: tenantid.System},
 		Spec: abac.PolicySpec{
@@ -286,7 +286,7 @@ func TestDecorateABAC_ProgrammaticPolicies(t *testing.T) {
 // not deny what RBAC allows.
 func TestBuildAuthorizer_ABACDisabledPolicySkipped(t *testing.T) {
 	dir := t.TempDir()
-	policy := `apiVersion: abac.qrdb.io/v1
+	policy := `apiVersion: abac.qrdb.automatethethings.com/v1
 kind: Policy
 metadata:
   name: wiring-guardrail
@@ -321,7 +321,7 @@ func TestDecorateABAC_ProgrammaticDisabledPolicy(t *testing.T) {
 	disabled := false
 	inner := &auth.NoopAuthorizer{}
 	policies := []*abac.Policy{{
-		APIVersion: "abac.qrdb.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       abac.PolicyKind,
 		Metadata:   abac.PolicyMetadata{Name: "prog", Tenant: tenantid.System},
 		Spec: abac.PolicySpec{

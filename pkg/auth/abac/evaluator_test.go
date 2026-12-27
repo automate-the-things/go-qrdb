@@ -22,7 +22,7 @@ func TestPolicyEvaluator_Evaluate(t *testing.T) {
 	evaluator := NewPolicyEvaluator()
 
 	policy := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:     "test-policy",
@@ -184,7 +184,7 @@ func TestPolicyEvaluator_SubjectMatchingEdgeCases(t *testing.T) {
 		{
 			name: "service matching",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "svc", Tenant: "test-tenant"},
 				Spec: PolicySpec{
@@ -200,7 +200,7 @@ func TestPolicyEvaluator_SubjectMatchingEdgeCases(t *testing.T) {
 		{
 			name: "empty matcher matches all",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "empty", Tenant: "test-tenant"},
 				Spec: PolicySpec{
@@ -216,7 +216,7 @@ func TestPolicyEvaluator_SubjectMatchingEdgeCases(t *testing.T) {
 		{
 			name: "group match",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "grp", Tenant: "test-tenant"},
 				Spec: PolicySpec{
@@ -232,7 +232,7 @@ func TestPolicyEvaluator_SubjectMatchingEdgeCases(t *testing.T) {
 		{
 			name: "role match",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "role", Tenant: "test-tenant"},
 				Spec: PolicySpec{
@@ -248,7 +248,7 @@ func TestPolicyEvaluator_SubjectMatchingEdgeCases(t *testing.T) {
 		{
 			name: "no match with constraints",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "nomatch", Tenant: "test-tenant"},
 				Spec: PolicySpec{
@@ -302,7 +302,7 @@ func TestPolicyEvaluator_ResourceTrieNoMatch(t *testing.T) {
 	evaluator := NewPolicyEvaluator()
 
 	policy := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "p1", Tenant: "test-tenant"},
 		Spec: PolicySpec{
@@ -381,7 +381,7 @@ func TestPolicyEvaluator_AttributeMatchers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			policy := &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "attr", Tenant: "test-tenant"},
 				Spec: PolicySpec{
@@ -416,7 +416,7 @@ func BenchmarkPolicyEvaluator_Evaluate(b *testing.B) {
 	evaluator := NewPolicyEvaluator()
 
 	policy := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "abac.qrdb.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "bench", Tenant: "test-tenant", Priority: 100},
 		Spec: PolicySpec{
@@ -456,7 +456,7 @@ func TestPolicyEvaluator_ConditionPaths(t *testing.T) {
 		{
 			name: "unless condition blocks rule",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "unless", Tenant: "test-tenant"},
 				Spec: PolicySpec{
@@ -475,7 +475,7 @@ func TestPolicyEvaluator_ConditionPaths(t *testing.T) {
 		{
 			name: "when condition passes",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "when", Tenant: "test-tenant"},
 				Spec: PolicySpec{
@@ -494,7 +494,7 @@ func TestPolicyEvaluator_ConditionPaths(t *testing.T) {
 		{
 			name: "when condition fails",
 			policy: &Policy{
-				APIVersion: "abac.quicbaas.io/v1",
+				APIVersion: "abac.qrdb.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "when-fail", Tenant: "test-tenant"},
 				Spec: PolicySpec{

@@ -79,7 +79,7 @@ function query(call: CapturedRequest): Record<string, string> {
 }
 
 const POLICY: ABACPolicy = {
-    apiVersion: 'abac.qrdb.io/v1',
+    apiVersion: 'abac.qrdb.automatethethings.com/v1',
     kind: 'Policy',
     metadata: {
         name: 'deny-secrets',

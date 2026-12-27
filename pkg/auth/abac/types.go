@@ -14,6 +14,7 @@
 package abac
 
 import (
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,10 +23,15 @@ import (
 // document.
 const PolicyKind = "Policy"
 
+// policyAPIVersion is the one version line a policy document may carry. A
+// document with any other line is refused: no other form is read.
+const policyAPIVersion = "abac.qrdb.automatethethings.com/v1"
+
 // Policy is a declarative ABAC policy document. The YAML schema mirrors
 // the Kubernetes resource shape: apiVersion / kind / metadata / spec.
 type Policy struct {
-	// APIVersion is the policy schema version (e.g. "abac.qrdb.io/v1").
+	// APIVersion is the policy schema version, always
+	// "abac.qrdb.automatethethings.com/v1".
 	APIVersion string `json:"apiVersion" yaml:"apiVersion"`
 
 	// Kind is the resource type (always "Policy").
@@ -282,8 +288,11 @@ type CheckResponse struct {
 
 // Validate validates a Policy for correctness.
 func (p *Policy) Validate() error {
-	if p.APIVersion == "" {
-		return &InvalidPolicyError{Name: p.Metadata.Name, Reason: "policy apiVersion is required"}
+	if p.APIVersion != policyAPIVersion {
+		return &InvalidPolicyError{
+			Name:   p.Metadata.Name,
+			Reason: "policy apiVersion must be " + strconv.Quote(policyAPIVersion) + ", not " + strconv.Quote(p.APIVersion),
+		}
 	}
 	if p.Kind != PolicyKind {
 		return &InvalidPolicyError{Name: p.Metadata.Name, Reason: "policy kind must be 'Policy'"}

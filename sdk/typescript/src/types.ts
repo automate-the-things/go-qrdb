@@ -4304,7 +4304,7 @@ export interface ABACPolicySpec {
  * variable and match maps carry user keys.
  */
 export interface ABACPolicy {
-    /** Schema version, e.g. `abac.qrdb.io/v1`. */
+    /** Schema version, always `abac.qrdb.automatethethings.com/v1`. */
     apiVersion: string;
     /** Always `Policy`. */
     kind: string;
