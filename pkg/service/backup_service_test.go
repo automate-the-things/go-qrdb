@@ -16,6 +16,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -2022,4 +2023,303 @@ func TestPlatformBackupGuard_FailsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// destinationSink is a BackupSink over encoded objects, laid out as
+// backupsink.Sink lays them out, so a test can alter what is stored.
+type destinationSink struct {
+	objects map[string][]byte
+}
+
+func newDestinationSink() *destinationSink {
+	return &destinationSink{objects: map[string][]byte{}}
+}
+
+func (d *destinationSink) put(key string, v any) error {
+	raw, err := json.Marshal(v)
+	if err == nil {
+		d.objects[key] = raw
+	}
+	return err
+}
+
+func (d *destinationSink) get(key, id string, v any) error {
+	raw, ok := d.objects[key]
+	if !ok {
+		return &BackupNotFoundError{ID: id}
+	}
+	return json.Unmarshal(raw, v)
+}
+
+func (d *destinationSink) Write(_ context.Context, info BackupInfo, shards map[uint64][]byte, envelope *BackupEnvelope) error {
+	if envelope != nil {
+		if err := d.put("envelope/"+info.ID, envelope); err != nil {
+			return err
+		}
+	}
+	return errors.Join(d.put("data/"+info.ID, shards), d.put("meta/"+info.ID, info))
+}
+
+func (d *destinationSink) ReadInfo(_ context.Context, id string) (*BackupInfo, error) {
+	var info BackupInfo
+	if err := d.get("meta/"+id, id, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+func (d *destinationSink) ReadShards(_ context.Context, id string) (map[uint64][]byte, error) {
+	var shards map[uint64][]byte
+	err := d.get("data/"+id, id, &shards)
+	return shards, err
+}
+
+func (d *destinationSink) ReadEnvelope(_ context.Context, id string) (*BackupEnvelope, error) {
+	if _, ok := d.objects["envelope/"+id]; !ok {
+		return nil, nil
+	}
+	var envelope BackupEnvelope
+	if err := d.get("envelope/"+id, id, &envelope); err != nil {
+		return nil, err
+	}
+	return &envelope, nil
+}
+
+func (d *destinationSink) List(context.Context) ([]BackupInfo, error) { return nil, nil }
+
+func (d *destinationSink) Delete(_ context.Context, id string) error {
+	for _, prefix := range []string{"meta/", "data/", "envelope/"} {
+		delete(d.objects, prefix+id)
+	}
+	return nil
+}
+
+// alterInfo rewrites the stored metadata of a backup.
+func (d *destinationSink) alterInfo(t *testing.T, id string, mutate func(*BackupInfo)) {
+	t.Helper()
+	info, err := d.ReadInfo(context.Background(), id)
+	if err != nil {
+		t.Fatalf("ReadInfo: %v", err)
+	}
+	mutate(info)
+	if err := d.put("meta/"+id, info); err != nil {
+		t.Fatalf("store metadata: %v", err)
+	}
+}
+
+// alterShards rewrites the stored shards of a backup.
+func (d *destinationSink) alterShards(t *testing.T, id string, mutate func(map[uint64][]byte)) {
+	t.Helper()
+	shards, err := d.ReadShards(context.Background(), id)
+	if err != nil {
+		t.Fatalf("ReadShards: %v", err)
+	}
+	mutate(shards)
+	if err := d.put("data/"+id, shards); err != nil {
+		t.Fatalf("store shards: %v", err)
+	}
+}
+
+// newStoredBackup writes an encrypted backup through a service that stays up,
+// so the service still holds the metadata it wrote.
+func newStoredBackup(t *testing.T) (*BackupService, *destinationSink, *BackupInfo) {
+	t.Helper()
+	sink := newDestinationSink()
+	svc := mustNewBackupService(t, newMockSnapshotProvider(), WithBackupSink(sink)).(*BackupService)
+	info, err := svc.CreateBackup(context.Background(), BackupOptions{
+		Destination: "stored", KeyRef: writeTestKeyFile(t, 0x31),
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	return svc, sink, info
+}
+
+func TestVerifyStoredBackup_AlteredAtDestination(t *testing.T) {
+	asMismatch := func(err error) bool { return errors.As(err, new(*BackupChecksumMismatchError)) }
+	asMetadata := func(err error) bool { return errors.As(err, new(*BackupMetadataMismatchError)) }
+	asNotFound := func(err error) bool { return errors.As(err, new(*BackupNotFoundError)) }
+	infoCase := func(mutate func(*BackupInfo)) func(*testing.T, *destinationSink, string) {
+		return func(t *testing.T, d *destinationSink, id string) { d.alterInfo(t, id, mutate) }
+	}
+	cases := []struct {
+		name   string
+		alter  func(*testing.T, *destinationSink, string)
+		typed  func(error) bool
+		result bool
+	}{
+		{"one shard byte", func(t *testing.T, d *destinationSink, id string) {
+			d.alterShards(t, id, func(shards map[uint64][]byte) { shards[2][0] ^= 0x01 })
+		}, asMismatch, true},
+		{"a shard removed", func(t *testing.T, d *destinationSink, id string) {
+			d.alterShards(t, id, func(shards map[uint64][]byte) { delete(shards, 3) })
+		}, asMismatch, true},
+		{"an empty shard added", func(t *testing.T, d *destinationSink, id string) {
+			d.alterShards(t, id, func(shards map[uint64][]byte) { shards[9] = nil })
+		}, asMetadata, true},
+		{"one checksum byte", infoCase(func(i *BackupInfo) {
+			sum := []byte(i.Checksum)
+			sum[0] ^= 0x01
+			i.Checksum = string(sum)
+		}), asMismatch, true},
+		{"status", infoCase(func(i *BackupInfo) { i.Status = BackupStatusFailed }), asMetadata, true},
+		{"shard count", infoCase(func(i *BackupInfo) { i.ShardCount-- }), asMetadata, true},
+		{"size", infoCase(func(i *BackupInfo) { i.Size-- }), asMetadata, true},
+		{"id", infoCase(func(i *BackupInfo) { i.ID = "other" }), asMetadata, false},
+		{"key provider", infoCase(func(i *BackupInfo) { i.KeyProviderID = "other" }), asMetadata, false},
+		{"encryption", infoCase(func(i *BackupInfo) { i.Encryption = EncryptionNone }), asMetadata, false},
+		{"envelope removed", func(_ *testing.T, d *destinationSink, id string) {
+			delete(d.objects, "envelope/"+id)
+		}, asMetadata, false},
+		{"metadata removed", func(_ *testing.T, d *destinationSink, id string) {
+			delete(d.objects, "meta/"+id)
+		}, asNotFound, false},
+		{"shards removed", func(_ *testing.T, d *destinationSink, id string) {
+			delete(d.objects, "data/"+id)
+		}, asNotFound, false},
+		{"envelope unreadable", func(_ *testing.T, d *destinationSink, id string) {
+			d.objects["envelope/"+id][0] ^= 0x01
+		}, func(err error) bool { return errors.As(err, new(*json.SyntaxError)) }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, sink, info := newStoredBackup(t)
+			result, err := svc.VerifyStoredBackup(context.Background(), info.ID, info.Checksum)
+			if err != nil || !result.Valid || !result.ChecksumMatch || len(result.Errors) != 0 {
+				t.Fatalf("VerifyStoredBackup before the alteration = %+v, %v, want a valid backup", result, err)
+			}
+
+			tc.alter(t, sink, info.ID)
+
+			result, err = svc.VerifyStoredBackup(context.Background(), info.ID, info.Checksum)
+			if !tc.typed(err) {
+				t.Fatalf("VerifyStoredBackup err = %T (%v), want the typed refusal", err, err)
+			}
+			if (result != nil) != tc.result {
+				t.Fatalf("VerifyStoredBackup result = %+v, want one: %v", result, tc.result)
+			}
+			if result != nil && (result.Valid || len(result.Errors) == 0) {
+				t.Fatalf("VerifyStoredBackup result = %+v, want an invalid one that says why", result)
+			}
+		})
+	}
+}
+
+// Data and stored checksum altered together agree with each other; only the
+// checksum the caller kept tells them from the backup that was written.
+func TestVerifyStoredBackup_WantChecksum(t *testing.T) {
+	svc, sink, info := newStoredBackup(t)
+
+	result, err := svc.VerifyStoredBackup(context.Background(), info.ID, "")
+	var mismatch *BackupChecksumMismatchError
+	if !errors.As(err, &mismatch) || result.Valid {
+		t.Fatalf("VerifyStoredBackup with no checksum = %+v, %v, want *BackupChecksumMismatchError", result, err)
+	}
+
+	sink.alterShards(t, info.ID, func(shards map[uint64][]byte) { shards[1][0] ^= 0x01 })
+	_, err = svc.VerifyStoredBackup(context.Background(), info.ID, info.Checksum)
+	if !errors.As(err, &mismatch) || mismatch.Expected != info.Checksum {
+		t.Fatalf("VerifyStoredBackup of altered shards err = %v, want *BackupChecksumMismatchError", err)
+	}
+	forged := mismatch.Actual
+	sink.alterInfo(t, info.ID, func(i *BackupInfo) { i.Checksum = forged })
+
+	result, err = svc.VerifyStoredBackup(context.Background(), info.ID, info.Checksum)
+	if !errors.As(err, &mismatch) || mismatch.Expected != info.Checksum || mismatch.Actual != forged {
+		t.Fatalf("VerifyStoredBackup err = %v, want *BackupChecksumMismatchError from %s to %s", err, info.Checksum, forged)
+	}
+	if result.Valid || result.ChecksumMatch || result.ExpectedChecksum != forged || result.ActualChecksum != forged || len(result.Errors) != 1 {
+		t.Fatalf("VerifyStoredBackup result = %+v, want an invalid one with the stored and the computed checksum", result)
+	}
+}
+
+func TestVerifyStoredBackup_NoSink(t *testing.T) {
+	svc := mustNewBackupService(t, newMockSnapshotProvider()).(*BackupService)
+	info, err := svc.CreateBackup(context.Background(), BackupOptions{Destination: "memory", Encryption: EncryptionNone})
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	result, err := svc.VerifyStoredBackup(context.Background(), info.ID, info.Checksum)
+	var required *BackupSinkRequiredError
+	if !errors.As(err, &required) || result != nil {
+		t.Fatalf("VerifyStoredBackup without a sink = %+v, %v, want *BackupSinkRequiredError", result, err)
+	}
+	if got, want := required.Error(), "service: verifying a stored backup requires a backup destination"; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	if _, err := svc.VerifyStoredBackup(context.Background(), "", info.Checksum); !errors.As(err, new(*BackupEmptyIDError)) {
+		t.Fatalf("VerifyStoredBackup with no ID err = %v, want *BackupEmptyIDError", err)
+	}
+}
+
+func TestPlatformShards_ExcludesStrictTenant(t *testing.T) {
+	svc, provider, owners, tenants := newGuardFixture(t)
+	SetPlatformBackupGuard(svc, owners, tenants)
+
+	platform, excluded, err := svc.(*BackupService).PlatformShards(context.Background())
+	if err != nil {
+		t.Fatalf("PlatformShards: %v", err)
+	}
+	slices.Sort(platform)
+	want := []uint64{shard.ShardKV, guardOperatorShard, guardSharedShard, guardSystemShard}
+	if !slices.Equal(platform, want) || !slices.Equal(excluded, []uint64{guardStrictShard}) {
+		t.Fatalf("PlatformShards = %v without %v, want %v without [%d]", platform, excluded, want, guardStrictShard)
+	}
+	if len(provider.captured) != 0 {
+		t.Fatalf("PlatformShards captured shards %v", provider.captured)
+	}
+	// What it lists is what a platform backup accepts.
+	if _, err := guardBackup(svc, platform...); err != nil {
+		t.Fatalf("CreateBackup of the listed shards: %v", err)
+	}
+}
+
+func TestPlatformShards_OwnerUnresolved(t *testing.T) {
+	errRead := errors.New("read failed")
+	cases := []struct {
+		name  string
+		setup func(BackupServicer, *recordingProvider, guardOwners, *guardTenants)
+		cause error
+	}{
+		{"unknown owner", func(svc BackupServicer, p *recordingProvider, o guardOwners, g *guardTenants) {
+			p.shards[guardUnknownShard] = []byte("data")
+			SetPlatformBackupGuard(svc, o, g)
+		}, errBackupOwnerUnknown},
+		{"tenant read fails", func(svc BackupServicer, _ *recordingProvider, o guardOwners, g *guardTenants) {
+			g.tenantErr = errRead
+			SetPlatformBackupGuard(svc, o, g)
+		}, errRead},
+		{"no guard", func(BackupServicer, *recordingProvider, guardOwners, *guardTenants) {}, errBackupOwnerUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, provider, owners, tenants := newGuardFixture(t)
+			tc.setup(svc, provider, owners, tenants)
+
+			platform, excluded, err := svc.(*BackupService).PlatformShards(context.Background())
+			var unresolved *BackupShardOwnerUnresolvedError
+			if !errors.As(err, &unresolved) || !errors.Is(err, tc.cause) {
+				t.Fatalf("PlatformShards err = %v, want *BackupShardOwnerUnresolvedError wrapping %v", err, tc.cause)
+			}
+			if platform != nil || excluded != nil {
+				t.Fatalf("PlatformShards = %v, %v with an error, want no list", platform, excluded)
+			}
+		})
+	}
+
+	t.Run("system shard needs no owner", func(t *testing.T) {
+		provider := &mockSnapshotProvider{shards: map[uint64][]byte{shard.ShardKV: []byte("system")}}
+		svc := mustNewBackupService(t, provider).(*BackupService)
+		platform, excluded, err := svc.PlatformShards(context.Background())
+		if err != nil || !slices.Equal(platform, []uint64{shard.ShardKV}) || excluded != nil {
+			t.Fatalf("PlatformShards = %v, %v, %v, want the system shard", platform, excluded, err)
+		}
+	})
+	t.Run("shards unreadable", func(t *testing.T) {
+		svc := mustNewBackupService(t, &mockSnapshotProvider{availableErr: errRead}).(*BackupService)
+		if _, _, err := svc.PlatformShards(context.Background()); !errors.Is(err, errRead) {
+			t.Fatalf("PlatformShards err = %v, want %v", err, errRead)
+		}
+	})
 }
