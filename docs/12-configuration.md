@@ -573,13 +573,13 @@ Configures the underlying storage backend.
 | Field            | Type  | Default  | Required | Description                                       |
 |------------------|-------|----------|----------|---------------------------------------------------|
 | `backend`        | string | `pebble` | no       | The standalone node store's engine; the only setting that selects it (no `databases[]` entry does) |
-| `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes                |
+| `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes (`0` is 512 MiB) |
 | `wal_dir`        | string | `""`     | no       | Separate directory for the PebbleDB WAL           |
-| `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |
-| `max_open_homes` | int    | `0`      | no       | Most tenant homes a standalone node keeps open    |
+| `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB (`0` is 2000) |
+| `max_open_homes` | int    | `0`      | no       | Most tenant homes a standalone node keeps open (`0` is 128) |
 | `volume_pools`   | []VolumePoolConfig | `[]` | no | Map of this node's local mounts to catalog pool names; see [volume-pools](volume-pools/user.md#2-map-it-on-each-node) |
 | `allow_degraded_volume_boot` | bool | `false` | no | Start even when a `volume_pools` entry fails to open, skipping only that pool's databases (`--allow-degraded-volume-boot`) |
-| `objstore`       | ObjstoreConfig | — | no | Object-storage backend settings, used when a backend is `objstore`; see [storage-engines](storage-engines/engineering.md#configuration) |
+| `objstore`       | ObjstoreConfig | — | no | The standalone node store's object storage, used when `storage.backend` is `objstore`; a `databases[]` entry with that backend carries its own `objstore` block; see [storage-engines](storage-engines/engineering.md#configuration) |
 
 **Validation rules:**
 
@@ -590,6 +590,9 @@ Configures the underlying storage backend.
 - `objstore.settings` must not carry a credential (`secret_key`, `access_key_id`, `account_key`, `sas_token`, `session_token` and their spellings): the provider credential is referenced by file under `objstore.credentials`.
 - `objstore.settings` and `volume_pools[].options` keys pass to the provider exactly as written (go-objstore's `forcePathStyle` stays camelCase); two keys in one map that differ only in case are refused.
 - `objstore.credentials.key_file` requires `objstore.credentials.secret_file`.
+- When the node store is `objstore`, a credential file its provider does not read is refused: `s3` reads both files, `azure` only `secret_file`, and `gcs`, `local` and `memory` neither.
+- Each `volume_pools` entry needs a unique `name` and an absolute `path`. Pool paths must not overlap each other or the node's data directory.
+- `wal_dir`, and the `local` provider's `objstore.settings.path`, must not lie inside the store directory of another backend under the data directory.
 
 **`storage.objstore.credentials`** (optional; omit both to use the provider's default credential chain):
 
@@ -609,8 +612,6 @@ Configures the underlying storage backend.
 
 **Notes:**
 
-- Setting `cache_size` to `0` uses the PebbleDB default cache size.
-- Setting `max_open_files` to `0` uses the PebbleDB default file limit.
 - On a standalone node each tenant has a home store of its own. All homes
   share one block cache of `cache_size` and one budget of `max_open_files`,
   apart from the node's own store, which has a cache and files of the same
@@ -621,9 +622,9 @@ Configures the underlying storage backend.
   is free, so set the limit above the number of tenants that hold leases or
   watches at the same time. Each open home holds about ten files outside the
   shared table cache. The limit does not apply to the `memory` backend.
-- When `wal_dir` is empty, the WAL is stored in the default data directory. Placing the WAL on a separate disk can improve write throughput by isolating sequential WAL writes from random SSTable I/O. A standalone node with a `wal_dir` outside its Pebble store cannot take an at-rest encryption migration: the migration is refused before it starts (see `docs/barrier-seal/engineering.md`, "What a system-scope migration re-encrypts").
-- **`backend` selects the standalone node store, and nothing else does.** The first `databases[]` entry's `backend` no longer selects it: a file that named its store only there now opens `pebble` (or the `backend` set here). A `databases[]` entry naming `raft` is refused in standalone mode.
-- **A node refuses another backend's store.** Before it creates or opens anything, a standalone node checks its data directory's node store roots (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`). When a non-empty root of another backend than `backend` holds a store, start fails with `StoreBackendMismatchError`, which names the directory, the backend found and the one configured; the store is left as it was. `memory` refuses over a persistent store too. The way out: set `storage.backend` to the backend the directory holds.
+- When `wal_dir` is empty, the WAL is stored in the node store's own directory (`pebble/` or `objstore-lsm/` under the data directory). Tenant homes do not use `wal_dir`: each keeps its WAL beside its data. Placing the WAL on a separate disk can improve write throughput by isolating sequential WAL writes from random SSTable I/O. A standalone node with a `wal_dir` outside its Pebble store cannot take an at-rest encryption migration: the migration is refused before it starts (see `docs/barrier-seal/engineering.md`, "What a system-scope migration re-encrypts").
+- **`backend` selects the standalone node store, and nothing else does.** A `databases[]` entry's `backend` applies to that database only. A `databases[]` entry naming `raft` is refused in standalone mode.
+- **A node refuses another backend's store.** Before it creates or opens its node store, a standalone node checks its data directory's node store roots (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`). When a non-empty root of another backend than `backend` holds a store, start fails with `StoreBackendMismatchError`, which names the directory, the backend found and the one configured; the store is left as it was. `memory` refuses over a persistent store too. The way out: set `storage.backend` to the backend the directory holds.
 
 ---
 
