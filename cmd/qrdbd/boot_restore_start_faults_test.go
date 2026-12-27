@@ -17,10 +17,12 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
@@ -43,6 +45,13 @@ func TestBootRestore_SystemPartFailureStopsTheBoot(t *testing.T) {
 	requirePhase(t, runStartUntilExit(t, f), "verify")
 	if _, err := os.Stat(complianceAuditPath(dataDir)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("trail after the failed restore: %v, want it removed", err)
+	}
+
+	// The system store was opened, so its directory is there: a retry is
+	// refused with its path instead of importing over what it may hold.
+	var notEmpty *service.RestoreTargetNotEmptyError
+	if err := runStartUntilExit(t, f); !errors.As(err, &notEmpty) || notEmpty.Unit != filepath.Join(dataDir, "pebble") {
+		t.Fatalf("retry over the opened store = %v, want *service.RestoreTargetNotEmptyError naming it", err)
 	}
 }
 
