@@ -92,11 +92,18 @@ seal and error types links no server:
 ```go
 type ServerOption = qrdbserver.ServerOption
 
-var WithStrategyRegistry = qrdbserver.WithStrategyRegistry
+func WithAuditLogger(l sdk.NodeAuditLogger) ServerOption
+
+var WithStrategyRegistry   = qrdbserver.WithStrategyRegistry
+var WithBarrierKeyProvider = qrdbserver.WithBarrierKeyProvider
+var WithHeadSignerProvider = qrdbserver.WithHeadSignerProvider
 var WithPINBackend       = qrdbserver.WithPINBackend
 var WithFactorRegistry   = qrdbserver.WithFactorRegistry
 var WithCeremonyCA       = qrdbserver.WithCeremonyCA
 var WithServerTLSKey     = qrdbserver.WithServerTLSKey
+var WithBootstrapCABundle = qrdbserver.WithBootstrapCABundle
+var WithGRPCMaxConcurrentStreams = qrdbserver.WithGRPCMaxConcurrentStreams
+var WithMCPMaxConnections = qrdbserver.WithMCPMaxConnections
 var WithModule           = qrdbserver.WithModule
 var WithServerTLS        = qrdbserver.WithTLS
 var WithRESTListener     = qrdbserver.WithRESTListener
@@ -105,6 +112,7 @@ var WithGRPCListener     = qrdbserver.WithGRPCListener
 var WithQUICPacketConn   = qrdbserver.WithQUICPacketConn
 var WithMCPListener      = qrdbserver.WithMCPListener
 var WithGRPCWeb          = qrdbserver.WithGRPCWeb
+var WithWebTransportHandler = qrdbserver.WithWebTransportHandler
 
 type ServiceModule                = apimodule.ServiceModule
 type BaseModule                   = apimodule.BaseModule
@@ -118,6 +126,7 @@ type TenantTargetAuthorizer       = apimodule.TenantTargetAuthorizer
 type ModuleTenantTargetAware      = apimodule.ModuleTenantTargetAware
 
 var NewModuleHTTPRegistrar = apimodule.NewHTTPRegistrar
+var RESTRouteKey           = authmw.RESTRouteKey
 ```
 
 `sdk/go/types_mcp_wire.go` — the MCP tool-error contract (`pkg/api/mcp/wire`):
@@ -339,17 +348,21 @@ request.
 ## Invariants
 
 - **`RegisterGRPC` is invoked once per gRPC-wire transport** — gRPC *and* unix
-  — and once more by each server that derives from it (MCP and QUIC). A module
-  registering side effects there will see them several times.
+  — and once more by each server that derives from it (REST, MCP and QUIC).
+  A node with method rate-limit rules invokes it once more, before any listener
+  opens, to check that each rule names a served method. A module registering
+  side effects there will see them several times.
 - **`RegisterGRPC` and then `RegisterQUIC` are invoked once each, at QUIC
-  server construction**, with one registrar that projects unary methods onto
-  the frame dispatch table — it is NOT the same `*grpc.Server` the gRPC
+  server construction**, with one registrar that projects unary and server-streaming
+  methods onto the frame dispatch table — it is NOT the same `*grpc.Server` the gRPC
   transport's `RegisterGRPC` call receives, so a module that keys state off
   the registrar identity will see different objects. A method `RegisterQUIC`
   registers that the same module's `RegisterGRPC` already registered is
   skipped; the same method from two modules fails construction.
-- **`Start` runs after all transports register and before any accepts
-  traffic**; `Stop` runs LIFO with the server's own stop.
+- **`Start` runs after every transport has registered the module and is already
+  serving**, so a request can reach a module's handlers before its `Start`
+  returns. An error from it stops the whole server. `Stop` runs after the
+  transports have stopped, in reverse module order.
 - **`BaseModule` does not implement `Name`**, forcing every module to supply its
   own identity. A module cannot be anonymous by omission.
 - **Permissions are not declared on `ServiceModule`.** An operation's permission
@@ -560,7 +573,7 @@ admin credential, the tools that gate admits are listed as well.
 | unix | **gRPC over a UDS** — same service definitions as gRPC |
 | REST | HTTP/JSON, chi router |
 | gRPC | HTTP/2 |
-| QUIC | method/frame dispatch — module unary RPCs are reached via the projection of `RegisterGRPC` (and `RegisterQUIC`) |
+| QUIC | method/frame dispatch — module unary and server-streaming RPCs are reached via the projection of `RegisterGRPC` (and `RegisterQUIC`) |
 | MCP | Model Context Protocol tools |
 
 ### gRPC-Web
@@ -757,7 +770,7 @@ over the same services, not a seventh transport.
 | A REST route under `/grpc-web/` | `*rest.GRPCWebRouteCollisionError` panics at construction | **yes** |
 | gRPC-Web request that is not `POST`, or not a gRPC-Web media type | 405 with `Allow: POST`, or 415; never reaches the gRPC server | **yes** |
 | gRPC-Web CORS preflight from an origin not listed, or for a method other than `POST` | 403, no CORS headers | **yes** |
-| Module gRPC method declared public with no permission option, projected onto QUIC | skipped (logged); unreachable over QUIC only | n/a |
+| Client-streaming or bidirectional module gRPC method, at the QUIC projection | skipped (logged); unreachable over QUIC only | n/a |
 | `ModuleAuthFallback` returning no identity | request unauthenticated | **yes** |
 | A presented identity claiming a service principal (subject `qrdb-service:*` or the principal marker), from any authenticator, an on-behalf assertion or a module fallback, on any network transport — other than a tenant-issued delegation the mTLS authenticator verified in full | `*ServicePrincipalPresentedError`, which unwraps to `auth.ErrUnauthenticated`: REST 401, gRPC/Unix `Unauthenticated`, and the same class on QUIC, MCP, SQL and etcd. No identity is bound | **yes** |
 | `ServiceContext` on a node built without `WithServicePrincipal` | `node.ErrNoServicePrincipal` | **yes** |
