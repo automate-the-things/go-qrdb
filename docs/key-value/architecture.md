@@ -22,17 +22,19 @@ transports that admit requests to it:
         service.KVServicer            request semantics,
               |                       consistency selection, scope resolution
               v
-        state machine                 any registered type  (raft.sm_type, --sm)
-              |                       replicated through Raft when clustered
+        state machine                 raft.sm_type (--sm) in raft mode,
+              |                       the MVCC engine on a standalone node
               v
-        storage backend               pebble | file | memory | objstore  (storage.backend)
+        storage backend               chosen as described below
 ```
 
 The state machine decides *what history is kept*; the storage backend decides
-*where bytes land*. They are configured separately because the useful
-combinations are not a single axis — an MVCC state machine over a memory
-backend is a legitimate test topology, and a Pebble state machine over a Pebble
-backend is the production default.
+*where bytes land*. A standalone node runs the MVCC engine over the engine named
+by `storage.backend` (`pebble`, `file`, `memory` or `objstore`). In raft mode
+`raft.sm_type` names the state machine: `pebble`, the default, and `mvcc` carry
+their own Pebble store, and `disk` and `fast` take theirs from
+`raft.sm_storage` (`pebble`, `file` or `memory`). See
+[engineering.md](engineering.md#configuration).
 
 ### Alternatives rejected
 
@@ -40,7 +42,7 @@ backend is the production default.
   and byte placement have genuinely different lifetimes. Compaction policy
   belongs to the state machine; fsync policy belongs to the backend. Fusing
   them would make every new backend re-implement MVCC.
-- **MVCC always on.** Rejected: revision history costs storage and compaction
+- **MVCC on every shared shard.** Rejected: revision history costs storage and compaction
   work that the majority of consumers (config keys, service registries, lock
   metadata) never read. `raft.sm_type: pebble` is the default precisely because
   most callers never ask for an as-of read.
@@ -57,7 +59,7 @@ backend is the production default.
 |---|---|---|
 | Permission decision (RBAC), per transport | `pkg/api/rest`, `pkg/api/grpc` (Unix too), `pkg/api/quic`, `pkg/api/mcp`, `sdk/go/transport/embedded` | go-qrdb |
 | Request semantics, scope | `pkg/service` | go-qrdb |
-| KV operations | `pkg/kv` | go-qrdb |
+| KV types | `pkg/kv` | go-qrdb |
 | MVCC engine, revision encoding, compaction | `pkg/mvcc` | go-qrdb |
 | Storage engines (file / memory / pebble / objstore) | `pkg/storage` | go-qrdb |
 | Consistency levels and read routing | `pkg/consistency`, `pkg/routing` | go-qrdb |
@@ -197,7 +199,7 @@ floor for the whole store:
 ```
 compact(prefix "acme/app/", revision 900)
   deletes every data entry under "acme/app/" older than 900,
-          except each key's newest entry (its current state)
+          except each key's newest entry at or below 900 (its state at 900)
   deletes the change-log entries of those keys at or below 900
   records floor["acme/app/"] = 900
 
