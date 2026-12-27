@@ -314,9 +314,9 @@ exchange therefore runs as qrdb's **own** protocol
 (`clusterenroll.JoinServer` / `clusterenroll.JoinCSR`), on its **own
 dedicated port** with its **own persisted static key**
 (`{dataDir}/join-key.hex`, independent of the anchor advertiser's
-`noise-key.hex` so the two listeners have independent lifecycles — a member
-that is not the first node still runs a join listener, but never an anchor
-advertiser). It is framed with `bootstrap.WriteFrame`/`ReadFrame` over a
+`noise-key.hex` so the two listeners have independent lifecycles — every
+admitted, unsealed member of a self-issued cluster CA serves the anchor, while
+the join listener runs only with `--cluster-join-enabled`). It is framed with `bootstrap.WriteFrame`/`ReadFrame` over a
 session built with go-truststrap's lower-level `noiseproto.Session`
 (handshake + `Encrypt`/`Decrypt` of arbitrary bytes) — a generic Noise\_NK
 primitive that is not specific to the bundle-fetch protocol. This package
