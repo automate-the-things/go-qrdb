@@ -149,6 +149,18 @@ func (s *namespacedIndexService) unscopeNotFound(err error, name string) error {
 	return &service.IndexNotFoundError{Name: name}
 }
 
+// unscopeReadError reports a failed index read under the name the caller
+// used. A malformed numeric bound keeps its operation, value and cause, and
+// is returned without the error that wrapped it, whose text holds the
+// prefixed name.
+func (s *namespacedIndexService) unscopeReadError(err error, name string) error {
+	var bound *index.InvalidNumericBoundError
+	if errors.As(err, &bound) {
+		return &index.InvalidNumericBoundError{IndexName: name, Op: bound.Op, Value: bound.Value, Err: bound.Err}
+	}
+	return s.unscopeNotFound(err, name)
+}
+
 // Query returns the entry keys matching value in the prefixed index, with the
 // namespace prefix stripped from the returned keys.
 func (s *namespacedIndexService) Query(ctx context.Context, indexName string, value []byte) ([][]byte, error) {
@@ -164,7 +176,7 @@ func (s *namespacedIndexService) Query(ctx context.Context, indexName string, va
 func (s *namespacedIndexService) Scan(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error) {
 	result, err := s.inner.Scan(ctx, s.prefix+indexName, start, end)
 	if err != nil {
-		return nil, s.unscopeNotFound(err, indexName)
+		return nil, s.unscopeReadError(err, indexName)
 	}
 	out := make(map[string][][]byte, len(result))
 	for value, keys := range result {
@@ -211,7 +223,7 @@ func (s *namespacedIndexService) unscopePageError(err error, name string) error 
 		quoted := strings.TrimSuffix(strconv.Quote(s.prefix), `"`)
 		return &index.PageUnsupportedError{IndexName: name, Reason: strings.ReplaceAll(uns.Reason, quoted, `"`)}
 	}
-	return s.unscopeNotFound(err, name)
+	return s.unscopeReadError(err, name)
 }
 
 // ListIndexes returns the names of all indexes within the namespace, with the
