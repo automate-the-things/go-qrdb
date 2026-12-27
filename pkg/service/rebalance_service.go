@@ -298,6 +298,9 @@ func (s *RebalanceService) SetRaftHost(h RaftHost) { s.raftHost = h }
 // state machine for key count and byte count, and retrieves leader and
 // membership information from the host.
 func (s *RebalanceService) GetShardStats(ctx context.Context, shardID uint64) (*ShardStats, error) {
+	if err := refuseStandalone(s.host, "GetShardStats"); err != nil {
+		return nil, err
+	}
 	leaderID, _, err := s.host.LeaderID(shardID)
 	if err != nil {
 		return nil, &ShardStatsError{ShardID: shardID, Err: err}
@@ -350,6 +353,9 @@ func (s *RebalanceService) GetShardStats(ctx context.Context, shardID uint64) (*
 // bound to refuse: none of the system shard, none of a shard with one voter,
 // and none to a node that holds a replica of the shard or was removed from it.
 func (s *RebalanceService) CreateRebalancePlan(ctx context.Context, opts *RebalancePlanOptions) (*RebalancePlanResult, error) {
+	if err := refuseStandalone(s.host, "CreateRebalancePlan"); err != nil {
+		return nil, err
+	}
 	if opts == nil {
 		opts = &RebalancePlanOptions{}
 	}
@@ -606,6 +612,9 @@ func (s *RebalanceService) cannotHost(ctx context.Context, shardID uint64, held 
 // as a failed move at step "leader-routing", so that what this call did do is
 // reported; executing the plan again continues with it.
 func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *RebalancePlanResult) (*RebalanceExecutionResult, error) {
+	if err := refuseStandalone(s.host, "ExecuteRebalance"); err != nil {
+		return nil, err
+	}
 	if plan == nil {
 		return nil, &RebalanceExecuteError{Err: &nilPlanError{}}
 	}
@@ -1381,6 +1390,9 @@ func clonePlacementWithReplica(p *placement.Placement, r placement.Replica) *pla
 // identification. The imbalance score is calculated as the coefficient
 // of variation (standard deviation / mean) of byte counts across nodes.
 func (s *RebalanceService) GetImbalanceReport(ctx context.Context) (*ImbalanceReportResult, error) {
+	if err := refuseStandalone(s.host, "GetImbalanceReport"); err != nil {
+		return nil, err
+	}
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
 
 	// Build per-node load information.

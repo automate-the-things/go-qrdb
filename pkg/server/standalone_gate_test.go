@@ -14,6 +14,7 @@
 package server
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -39,6 +40,33 @@ func coordinationServices(t *testing.T) *DatabaseServices {
 		Lease:       service.NewLeaseService(nil, 1),
 		Watch:       service.NewWatchService(hub),
 		Transaction: service.NewTransactionService(nil, 1),
+	}
+}
+
+// TestStandaloneMode_RefusesRebalance: a standalone server's transports get a
+// rebalance service that refuses with the remedy, whether or not the composer
+// passed one; a raft server keeps the composer's, and has none without it.
+func TestStandaloneMode_RefusesRebalance(t *testing.T) {
+	composed := service.NewRebalanceService(nil)
+	for name, opts := range map[string][]ServerOption{
+		"no service passed": {WithStandaloneMode()},
+		"service passed":    {WithStandaloneMode(), WithRebalanceService(composed)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := New(testConfig(t, false, false), nil, nil, opts...)
+			_, err := srv.opts.rebalanceSvc.GetImbalanceReport(t.Context())
+			var refusal *service.CapabilityUnsupportedError
+			if !errors.As(err, &refusal) || !strings.Contains(err.Error(), StandaloneModeHint) {
+				t.Fatalf("err = %T %v, want *service.CapabilityUnsupportedError naming %q", err, err, StandaloneModeHint)
+			}
+		})
+	}
+
+	if got := New(testConfig(t, false, false), nil, nil).opts.rebalanceSvc; got != nil {
+		t.Errorf("raft mode without a rebalance service holds %T, want none", got)
+	}
+	if got := New(testConfig(t, false, false), nil, nil, WithRebalanceService(composed)).opts.rebalanceSvc; got != composed {
+		t.Errorf("raft mode holds %T, want the composer's service", got)
 	}
 }
 
