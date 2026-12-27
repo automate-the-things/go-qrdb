@@ -184,12 +184,13 @@ given up.
 is the one that just failed; writing to it again would be a retry on a sink
 that has already said no, and is exactly the fallback this feature forbids.
 
-So the event is carried on two planes that do not depend on the audit plane:
+So the event is carried on planes that do not depend on the audit plane:
 
 - the counter `qrdb_auth_audit_write_failures_total{outcome="denied"|"permitted"}`
   for the authorization gate,
 - the counter `qrdb_audit_gate_failures_total{component,outcome}` for every
-  other gate — `component="so-auth"` and `component="so-dual-factor"`,
+  other gate, labelled with the gate's component (`so-auth`, `so-dual-factor`,
+  `tenant-status` and others),
 - an `ERROR`-level line on the operational log stream.
 
 **The refusal is written to the sink exactly once.** Neither gate re-emits the
