@@ -711,7 +711,7 @@ session — which no SQL surface creates — is refused
 
 ## PostgreSQL Syntax Translation
 
-`pkg/sql/engine.Translator` performs targeted, **literal-aware** string-level transformations — not full AST translation. Every transformation re-scans its input for string literals, dollar-quoted strings, and line/block comments (`scanRegions` in `pkg/sql/engine/lexer.go`) and skips them, so text that merely *looks* like a trigger (`ILIKE` inside a comment, `$1` inside a stored string, a reserved word inside a quoted value) passes through byte-for-byte.
+`pkg/sql/engine.Translator` performs targeted, **literal-aware** string-level transformations — not full AST translation. Every transformation re-scans its input for string literals, dollar-quoted strings, and line/block comments (`scanRegions` in `pkg/sql/engine/lexer.go`) and skips them, so text that merely *looks* like a trigger (`ILIKE` inside a comment, `$1` inside a stored string, a reserved word inside a quoted value) passes through byte-for-byte. The one exception is the `CURRENT_TIMESTAMP` precision rewrite, which matches the whole statement text.
 
 | PostgreSQL | GMS Equivalent |
 |------------|----------------|
@@ -731,11 +731,18 @@ session — which no SQL surface creates — is refused
 | `UPDATE t SET ... FROM others WHERE ...` | `UPDATE t, others SET t.col = ... WHERE ...` (assignments qualified with the target table) |
 | `public.name` | `name` (the public schema and the current database are the same level here) |
 | `text[]`, `integer[3][3]`, any array type | `LONGTEXT` (`VARCHAR(768)` when keyed) — array VALUES round-trip as their PostgreSQL text literal, which lib/pq/pgx array types write and parse; server-side array operators are not supported |
+| `text`, `bytea` columns | `LONGTEXT`, `LONGBLOB` (`VARCHAR(768)`, `VARBINARY(3072)` when the same statement makes the column part of a key) |
+| `uuid` column | `CHAR(36)` |
+| `timestamp`, `timestamptz` columns | `DATETIME(6)`; an explicit precision is kept |
 | `numeric` / `decimal` with no modifier | `DECIMAL(65,30)` (MySQL's bare DECIMAL is (10,0), which silently rounds fractions) |
+| `smallserial`, `serial`, `bigserial` column in a key | `SMALLINT`, `INT`, `BIGINT` + `AUTO_INCREMENT` |
 | serial column outside every key | integer + `DEFAULT (NEXTVAL('<table>_<col>_seq'))` (MySQL allows one AUTO_INCREMENT, and only on a key; the sequence is PostgreSQL's own implicit one) |
 | `CREATE TABLE t ()` | `CREATE TABLE t (qrdb_zero_column TINYINT NULL)` (MySQL's grammar refuses an empty column list) |
 | `DEFAULT current_timestamp` after a `DATETIME(6)` translation | `DEFAULT CURRENT_TIMESTAMP(6)` (MySQL requires matching precision) |
 | `DEFAULT nextval('s')` | `DEFAULT (nextval('s'))` (MySQL expression defaults must be parenthesized) |
+| `INSERT INTO t DEFAULT VALUES` | `INSERT INTO t () VALUES ()` |
+| `current_schema()`, `current_database()` | `DATABASE()` |
+| `FOR NO KEY UPDATE`, `FOR KEY SHARE` | `FOR UPDATE`, `FOR SHARE` |
 
 Two of those rows are about semantics rather than spelling, and both are
 load-bearing:
@@ -777,6 +784,8 @@ Rejected with a typed `*engine.UnsupportedSyntaxError` rather than mistranslated
 |---|---|
 | `ON CONFLICT ... WHERE ...` | A partial-index conflict target, or a conditional `DO UPDATE`; MySQL has neither. |
 
+A column type the translator maps but cannot express as written, such as `text(20)` or `timestamp(3) with time zone`, is rejected with a typed `*engine.UnsupportedColumnTypeError`.
+
 One deliberate, documented divergence: because MySQL keys an upsert off *any* violated unique index, a statement relying on PostgreSQL erroring when the conflict is against some *other* unique index will succeed against QRDB where PostgreSQL would have failed. Only the exact-case spellings `ILIKE`/`ilike` are normalized; a mixed-case `IlIkE` is not rewritten.
 
 ## PostgreSQL Wire Semantics
@@ -817,7 +826,9 @@ statement text alone cannot express:
   `pg_indexes` continues to list both. gorm's pg_index-based per-column index
   introspection is served through the `qrdb_index_columns` relation.
 - **Multi-statement simple queries.** Several `;`-separated statements in one
-  message execute in order; the last one's result is returned.
+  message execute in order; the last one's result is returned. An
+  extended-protocol Parse that carries more than one statement is refused with
+  SQLSTATE `42601`.
 - **`uuid_generate_v4()` / `gen_random_uuid()`** are built in;
   `CREATE EXTENSION` is a no-op.
 - **`SHOW`.** Session parameter `SHOW` statements drivers send
@@ -829,9 +840,8 @@ statement text alone cannot express:
   node's sealed-window probe is closed (its barrier sealed, or a cluster seal
   holding it, cutting it off or not yet confirmed), a new session is refused
   at startup and every Parse is refused, and so is every Bind/Execute of a
-  statement prepared while the node still served -- a parameterized statement
-  would run its query, a parameterless one would write rows it read before
-  the seal. Each is refused with SQLSTATE `57P03` and serves again once the
+  statement prepared while the node still served -- each Execute runs the
+  statement's query. Each is refused with SQLSTATE `57P03` and serves again once the
   probe reopens. A node cut off or not yet confirmed is refused as
   `seal state unconfirmed`, never `barrier sealed`: its barrier is unsealed,
   and the client retries. The MySQL wire matches: every query, prepare, execute and
@@ -929,9 +939,9 @@ Coverage floors are enforced by those targets, not by convention: every
 - SQL statements reach the existing audit system rather than a SQL-specific log
   — see [../audit/](../audit/).
 - Privilege enforcement resolves each identity's privilege set once per query
-  from a lock-free snapshot cache gated on the catalog generation. **An unarmed
-  database costs no reads at all**, which is the signal that the latch has not
-  been tripped.
+  from a lock-free snapshot cache gated on the catalog generation. An unarmed
+  database costs one read per query, of the catalog generation; no privilege
+  record is read.
 - `SELECT @@qrdb_isolation` reports the session's conflict-detection scope.
 - `SELECT @@qrdb_concurrency` reports the session's concurrency mode; row-lock
   metrics (`qrdb_sql_row_lock_*`) are listed in
@@ -939,4 +949,4 @@ Coverage floors are enforced by those targets, not by convention: every
 
 ## Integration testing
 
-`make integration-test-sql` runs this feature's self-spawned integration tests: the `sql_*_test.go` suites and `entity_bridge_test.go`. The per-transport accounting, including every gap, is the `sql` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
+`make integration-test-sql` runs this feature's self-spawned integration tests: the `sql_*_test.go` suites and `entity_bridge_test.go`. Two suites run under their own feature: `sql_row_lock_test.go` with `make integration-test-row-locking` and `sql_transaction_test.go` with `make integration-test-transactions`. The per-transport accounting, including every gap, is the `sql` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
