@@ -10,9 +10,11 @@
 - The barrier unsealed, if the server is running encrypted. A sealed server
   refuses reads and writes; see [../barrier-seal/user.md](../barrier-seal/user.md).
 - For `kv range`, `kv get --revision` and the history features (as-of reads,
-  restore), the server must run `raft.sm_type: mvcc`. The default state machine
-  is `pebble`, which keeps no revision history. Ask an operator, or check with
-  `qrdb kv revision` — a server with no revision history will tell you.
+  restore, compaction), a store that keeps revisions. A standalone node always
+  keeps them, and so does a database with its own Raft shard or on its
+  tenant's own volume. The shared store of a cluster keeps them only with
+  `raft.sm_type: mvcc`; the default is `pebble`. To check, run
+  `qrdb kv revision` — a store with no revision history will tell you.
 
 ## First run
 
@@ -24,7 +26,7 @@ qrdb kv put hello world      # prints OK
 qrdb kv get hello            # prints world
 qrdb kv exists hello         # prints true
 qrdb kv list                 # one key per line
-qrdb kv range hello          # table of key, value and revisions (needs mvcc)
+qrdb kv range hello          # table of key, value and revisions (needs revision history)
 qrdb kv del hello            # prints OK
 ```
 
@@ -74,8 +76,8 @@ qrdb kv put ledger/entry/9 '{"amount":100}'
 To write many keys quickly, send them together with `qrdb batch execute`. See
 [../transactions/user.md](../transactions/user.md).
 
-**List and scan a prefix.** `kv range` needs `raft.sm_type: mvcc`; `kv list`
-works on every server.
+**List and scan a prefix.** `kv range` needs revision history; `kv list` works
+on every store.
 
 ```bash
 qrdb kv list app/
@@ -171,12 +173,11 @@ the transaction itself leaves. It needs the `mvcc` state machine and the
 cluster feature `transaction-reads`; see
 [../transactions/api.md](../transactions/api.md).
 
-A plain `kv put` and `kv get` return no version. With `raft.sm_type: mvcc`
-every call also reports the key's create and modification revisions. A daemon
-that keeps no revision history counts no writes: its `version` compare reads
+A plain `kv put` and `kv get` return no version. On a store with revision
+history every call also reports the key's create and modification revisions. A
+store that keeps no revision history counts no writes: its `version` compare reads
 only whether the key exists (0 absent, 1 present), so `kv put --revision` there
-reports version 1 and no revisions. The three reads in the table fail there,
-because they need `raft.sm_type: mvcc`.
+reports version 1 and no revisions. The three reads in the table fail there.
 
 ## Claiming a key so exactly one caller wins
 
@@ -246,7 +247,7 @@ not yet committed the first entry of its term. Retry after a short wait. A
 write that timed out may still have committed, so retry it only when writing
 the same value again is harmless, or use one of the guarded write verbs above.
 
-**"requires an MVCC-backed shard (configure raft.sm_type: mvcc)"** — the server keeps no revision history.
+**"requires an MVCC-backed shard (configure raft.sm_type: mvcc)"** — the store keeps no revision history.
 `kv range`, `kv get --revision`, as-of reads, `kv restore` and watch replay all
 need it. This is a server configuration change, not something you can pass as a
 flag.
