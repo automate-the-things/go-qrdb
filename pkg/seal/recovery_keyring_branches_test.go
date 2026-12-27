@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ var (
 )
 
 // keyringFaultBackend fails the one backend step of a recovery keyring
-// export or import its fields name, and otherwise passes through to the
+// export, import or replacement its fields name, and otherwise passes through to the
 // barrier's real backend.
 type keyringFaultBackend struct {
 	StorageBackend
@@ -345,6 +346,294 @@ func TestRecoveryKeyring_ImportIsAudited(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != "deny" || got[1] != "allow" {
 		t.Fatalf("audited import outcomes = %v, want [deny allow]", got)
+	}
+}
+
+// staleSealedBarrier is a sealed barrier holding its own root-key record and
+// recovery wrap.
+func staleSealedBarrier(t *testing.T) *StorageBarrier {
+	t.Helper()
+	b := keyringSourceWithKeys(t)
+	if err := b.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// keyRecords returns what the barrier's storage holds under each path a
+// keyring replacement writes or deletes. An absent path has no entry.
+func keyRecords(t *testing.T, b *StorageBarrier) map[string]string {
+	t.Helper()
+	got := make(map[string]string)
+	for _, p := range []string{
+		b.config.RootKeyPath, b.wrappedKeyPath(DomainRecovery), b.metadataPath(),
+		b.wrappedKeyPath(DomainUnseal), b.recoveryDeletionPendingPath(),
+	} {
+		v, err := b.base.Get(context.Background(), p)
+		if isSecretNotFound(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		got[p] = string(v)
+	}
+	return got
+}
+
+func assertKeyRecords(t *testing.T, name string, b *StorageBarrier, want map[string]string) {
+	t.Helper()
+	if got := keyRecords(t, b); !maps.Equal(got, want) {
+		t.Fatalf("%s: key records = %v, want %v", name, got, want)
+	}
+}
+
+// Every refused replacement leaves the stale records as they were and the
+// barrier sealed.
+func TestRecoveryKeyring_ReplaceRefusals(t *testing.T) {
+	blob := exportedRecoveryKeyring(t)
+	shamir := mutateKeyring(t, blob, func(s *SealedRootKey, _ *wrappedRootKey) { s.Strategy = StrategyShamir })
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	fault := func(k keyringFaultBackend) func(*StorageBarrier) {
+		return func(b *StorageBarrier) {
+			k.StorageBackend = b.base
+			b.base = k
+		}
+	}
+	recoveryPath := newKeyringDestination(t).wrappedKeyPath(DomainRecovery)
+	cases := []struct {
+		name string
+		ctx  context.Context
+		blob []byte
+		edit func(b *StorageBarrier)
+		want error
+	}{
+		{name: "no guarded batch", want: ErrGuardedBatchUnsupported,
+			edit: func(b *StorageBarrier) { b.base = noBatchBackend{b.base} }},
+		{name: "root-key read fails", want: errKeyringGet, edit: fault(keyringFaultBackend{getErrKey: "tenant/root-key"})},
+		{name: "recovery-wrap read fails", want: errKeyringGet, edit: fault(keyringFaultBackend{getErrKey: recoveryPath})},
+		{name: "batch fails", want: errKeyringBatch, edit: fault(keyringFaultBackend{batchErr: errKeyringBatch})},
+		{name: "guards changed", want: ErrRecoveryKeyringReplaceConflict, edit: fault(keyringFaultBackend{notSwapped: true})},
+		{name: "shamir keyring", want: ErrImportSealedBlobShamir, blob: shamir},
+		{name: "adopted root key", want: ErrRootKeyAdopted, edit: func(b *StorageBarrier) { b.rootKeyAdopted.Store(true) }},
+		{name: "recovery domain busy", want: context.Canceled, ctx: canceled, edit: func(b *StorageBarrier) {
+			release, err := b.lockRedistribution(context.Background(), DomainRecovery)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := staleSealedBarrier(t)
+			real, before := dst.base, keyRecords(t, dst)
+			if tc.edit != nil {
+				tc.edit(dst)
+			}
+			ctx, in := context.Background(), blob
+			if tc.ctx != nil {
+				ctx = tc.ctx
+			}
+			if tc.blob != nil {
+				in = tc.blob
+			}
+			err := dst.ReplaceRecoveryKeyring(ctx, in)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("replace = %v, want %v", err, tc.want)
+			}
+			if errors.Is(tc.want, ErrGuardedBatchUnsupported) {
+				var unsupported *kvstore.GuardedBatchUnsupportedError
+				if !errors.As(err, &unsupported) {
+					t.Fatalf("replace = %v, want a GuardedBatchUnsupportedError", err)
+				}
+			}
+			dst.base = real
+			assertKeyRecords(t, tc.name, dst, before)
+			if !dst.IsSealed() {
+				t.Fatal("a refused replacement unsealed the barrier")
+			}
+		})
+	}
+}
+
+// A namespace over a store without a guarded batch has the method but not the
+// capability: the replacement is refused before it reads or writes anything.
+func TestRecoveryKeyring_ReplaceRefusesANamespaceWithoutGuardedBatch(t *testing.T) {
+	dst := newKeyringDestination(t)
+	dst.base = NewNamespacedBackend("t1/", noBatchBackend{NewMemoryBackend()})
+	err := dst.ReplaceRecoveryKeyring(context.Background(), exportedRecoveryKeyring(t))
+	var unsupported *kvstore.GuardedBatchUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("replace = %v, want a GuardedBatchUnsupportedError", err)
+	}
+	assertNothingImported(t, "namespace without a batch", dst)
+}
+
+// racingBackend lets another writer in between the read of the guarded
+// records and the batch.
+type racingBackend struct {
+	*MemoryBackend
+	race func()
+}
+
+func (r racingBackend) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	r.race()
+	return r.MemoryBackend.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// A record another writer changes after it was read is not overwritten,
+// whichever of the two it is, and also when it was absent.
+func TestRecoveryKeyring_ReplaceKeepsAConcurrentChange(t *testing.T) {
+	ctx := context.Background()
+	blob := exportedRecoveryKeyring(t)
+	for _, absent := range []bool{false, true} {
+		for _, domain := range []string{"root", "recovery"} {
+			dst := staleSealedBarrier(t)
+			mem, ok := dst.base.(*MemoryBackend)
+			if !ok {
+				t.Fatal("test precondition: the fixture uses the memory backend")
+			}
+			path := dst.config.RootKeyPath
+			if domain == "recovery" {
+				path = dst.wrappedKeyPath(DomainRecovery)
+			}
+			if absent {
+				if err := mem.Delete(ctx, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := keyRecords(t, dst)
+			want[path] = "another writer's record"
+			dst.base = racingBackend{mem, func() {
+				if err := mem.Put(ctx, path, []byte(want[path])); err != nil {
+					t.Error(err)
+				}
+			}}
+			if err := dst.ReplaceRecoveryKeyring(ctx, blob); !errors.Is(err, ErrRecoveryKeyringReplaceConflict) {
+				t.Fatalf("%s absent=%v: replace = %v, want ErrRecoveryKeyringReplaceConflict", domain, absent, err)
+			}
+			assertKeyRecords(t, domain, dst, want)
+		}
+	}
+}
+
+// An unseal opens the epoch barrier before the storage barrier reports itself
+// unsealed. A replacement in between would leave a barrier serving one root
+// key over the record of another, so it is refused.
+func TestRecoveryKeyring_ReplaceRefusesAnUnsealNotYetReported(t *testing.T) {
+	dst := keyringSourceWithKeys(t)
+	before := keyRecords(t, dst)
+	dst.state.Store(stateSealed)
+	defer dst.state.Store(stateUnsealed)
+	if err := dst.ReplaceRecoveryKeyring(context.Background(), exportedRecoveryKeyring(t)); !errors.Is(err, ErrRecoveryKeyringReplaceUnsealed) {
+		t.Fatalf("replace = %v, want ErrRecoveryKeyringReplaceUnsealed", err)
+	}
+	assertKeyRecords(t, "opening", dst, before)
+}
+
+// A replacement waits for a root-key rewrite or unseal in progress.
+func TestRecoveryKeyring_ReplaceWaitsForTheRewriteLock(t *testing.T) {
+	blob := exportedRecoveryKeyring(t)
+	dst := staleSealedBarrier(t)
+	before := keyRecords(t, dst)
+	dst.rootKeyRewrap.Lock()
+	done := make(chan error, 1)
+	go func() { done <- dst.ReplaceRecoveryKeyring(context.Background(), blob) }()
+	select {
+	case err := <-done:
+		dst.rootKeyRewrap.Unlock()
+		t.Fatalf("replace returned %v while the rewrite lock was held", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	assertKeyRecords(t, "locked", dst, before)
+	dst.rootKeyRewrap.Unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("replace after the lock was released: %v", err)
+	}
+}
+
+// What belongs to the replaced root key goes with it: the marker of an
+// unfinished recovery-key deletion, which would delete the new wrap, the old
+// unseal wrap, the remembered strategy, and the shares of open rounds.
+func TestRecoveryKeyring_ReplaceLeavesNothingOfTheOldKey(t *testing.T) {
+	ctx := context.Background()
+	src := newRecoveryKeyringSource(t)
+	if _, err := src.b.GenerateRecoveryKeys(ctx, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := src.b.ExportRecoveryKeyring(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, carried, _ := decodeKeyring(t, blob)
+	dst := staleSealedBarrier(t)
+	if err := dst.markRecoveryDeletionPending(ctx, StrategyShamir, carried.Strategy); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.base.Put(ctx, dst.wrappedKeyPath(DomainUnseal), []byte("old unseal wrap")); err != nil {
+		t.Fatal(err)
+	}
+	dst.activeStrategy.Store(StrategyShamir)
+	dst.persistedStrategyCache.Store(StrategyShamir)
+	round := quorumRoundKey{domain: DomainRecovery, op: OpRecover}
+	dst.quorumMu.Lock()
+	if dst.rounds == nil {
+		dst.rounds = make(map[quorumRoundKey]*quorumRound)
+	}
+	dst.rounds[round] = &quorumRound{domain: DomainRecovery, op: OpRecover}
+	dst.quorumMu.Unlock()
+
+	if err := dst.ReplaceRecoveryKeyring(ctx, blob); err != nil {
+		t.Fatal(err)
+	}
+	got := keyRecords(t, dst)
+	for _, p := range []string{dst.wrappedKeyPath(DomainUnseal), dst.recoveryDeletionPendingPath()} {
+		if v, ok := got[p]; ok {
+			t.Fatalf("%s survived the replacement: %q", p, v)
+		}
+	}
+	if s := dst.Status().Strategy; s != carried.Strategy {
+		t.Fatalf("status strategy = %q, want the keyring's %q", s, carried.Strategy)
+	}
+	dst.quorumMu.Lock()
+	open := len(dst.rounds)
+	dst.quorumMu.Unlock()
+	if open != 0 {
+		t.Fatalf("%d rounds with shares of the old key are still open", open)
+	}
+	rf := &holderFixture{t: t, b: dst, dist: src.dist, verifier: src.verifier}
+	dst.SetHolderVerifier(src.verifier)
+	if o := rf.quorum(DomainRecovery, OpRecover, "r1", "r2"); !o.Complete || dst.IsSealed() {
+		t.Fatalf("the carried holders cannot open the replaced barrier: %+v", o)
+	}
+}
+
+// Both outcomes of a replacement are on the barrier's audit log.
+func TestRecoveryKeyring_ReplaceIsAudited(t *testing.T) {
+	ctx := context.Background()
+	blob := exportedRecoveryKeyring(t)
+	dst := keyringSourceWithKeys(t)
+	audit := &mockAuditLogger{}
+	dst.config.AuditLogger = audit
+	if err := dst.ReplaceRecoveryKeyring(ctx, blob); err == nil {
+		t.Fatal("an unsealed barrier's record was replaced")
+	}
+	if err := dst.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.ReplaceRecoveryKeyring(ctx, blob); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range audit.Events() {
+		if e.Action == "replace-recovery-keyring" {
+			got = append(got, e.Outcome)
+		}
+	}
+	if len(got) != 2 || got[0] != "deny" || got[1] != "allow" {
+		t.Fatalf("audited replace outcomes = %v, want [deny allow]", got)
 	}
 }
 
