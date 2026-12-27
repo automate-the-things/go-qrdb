@@ -16,6 +16,9 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -4287,5 +4290,376 @@ func TestStandaloneBackup_TenantCatalogRecordReadUnderTheFence(t *testing.T) {
 	system := StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitSystem}, Store: memory.NewStorage(), Catalog: catalog}
 	if _, err := NewLocalUnitProvider(openFence(), fixedSources(system), "").Capture(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "only a tenant has a catalog record") {
 		t.Errorf("Capture of a system unit with a catalog = %v, want it refused", err)
+	}
+}
+
+// strictTenantKeys holds the key of each strict tenant of a node.
+type strictTenantKeys map[string]*TenantUnitKey
+
+func (k strictTenantKeys) key(_ context.Context, id string) (*TenantUnitKey, error) {
+	return k[id], nil
+}
+
+// newTestTenantKey returns a key of its own for the tenant id, in place of the
+// tenant's barrier.
+func newTestTenantKey(t *testing.T, id string) *TenantUnitKey {
+	t.Helper()
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	block, err := aes.NewCipher(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &TenantUnitKey{
+		KeyID:  id + "/shamir",
+		Wrap:   func(dek []byte) ([]byte, error) { return gcm.Seal(nil, nil, dek, nil), nil },
+		Unwrap: func(wrapped []byte) ([]byte, error) { return gcm.Open(nil, nil, wrapped, nil) },
+	}
+}
+
+// newStrictService returns a service over n whose strict tenants hold keys.
+func newStrictService(t *testing.T, n *standaloneNode, sink *mapSink, keys strictTenantKeys) *BackupService {
+	t.Helper()
+	return newStandaloneService(t, n.provider().WithTenantKeys(keys.key), WithBackupSink(sink))
+}
+
+// strictBackup backs up a node on which acme is strict and globex is not.
+func strictBackup(t *testing.T) (*standaloneNode, *mapSink, string, strictTenantKeys) {
+	t.Helper()
+	src := newStandaloneNode(t, "acme", "globex")
+	src.put(t, "default/s1", "sys", src.system)
+	src.put(t, "default/a1", "acme-marker", src.tenants["acme"])
+	src.put(t, "default/g1", "globex", src.tenants["globex"])
+	src.writeTrailFile(t, backedUpTrail)
+	sink, keys := newMapSink(), strictTenantKeys{"acme": newTestTenantKey(t, "acme")}
+	info, err := newStrictService(t, src, sink, keys).CreateBackup(context.Background(), standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	return src, sink, info.ID, keys
+}
+
+// manifestUnits returns the tenants' units of the backup id by tenant, and the
+// system unit under "".
+func manifestUnits(t *testing.T, svc *BackupService, id string) (*backupEntry, map[string]backupManifestUnit) {
+	t.Helper()
+	entry, err := svc.loadEntry(context.Background(), id)
+	if err != nil {
+		t.Fatalf("loadEntry: %v", err)
+	}
+	_, manifest, err := svc.resolveManifest(context.Background(), entry, "")
+	if err != nil {
+		t.Fatalf("resolveManifest: %v", err)
+	}
+	units := map[string]backupManifestUnit{}
+	for _, mu := range manifest.Units {
+		if mu.Kind != backupUnitAudit {
+			units[mu.TenantID] = mu
+		}
+	}
+	return entry, units
+}
+
+// tenantKeyUnavailable reports whether err says that acme's key is out of
+// reach.
+func tenantKeyUnavailable(err error) bool {
+	var unavailable *BackupTenantKeyUnavailableError
+	return errors.As(err, &unavailable) && unavailable.TenantID == "acme"
+}
+
+// The operator's key alone never opens a strict tenant's unit: the unit's key
+// is wrapped by the tenant's own, and only a node with that key restores it.
+func TestStandaloneTenantBackup_StrictTenantStaysUnderTenantKey(t *testing.T) {
+	ctx := context.Background()
+	src, sink, id, keys := strictBackup(t)
+	for artifact, data := range sink.shards[id] {
+		if bytes.Contains(data, []byte("acme-marker")) {
+			t.Errorf("artifact %d holds acme's data in the clear", artifact)
+		}
+	}
+	svc := newStrictService(t, src, sink, keys)
+	entry, units := manifestUnits(t, svc, id)
+	if acme := units["acme"]; acme.KeyHolder != unitKeyHolderTenant || acme.KeyID != "acme/shamir" || len(acme.WrappedDEK) == 0 {
+		t.Errorf("acme's unit is held by %q under key %q (%d bytes), want its tenant's", acme.KeyHolder, acme.KeyID, len(acme.WrappedDEK))
+	}
+	for _, name := range []string{"", "globex"} {
+		if u := units[name]; u.KeyHolder != "" || u.KeyID != "" {
+			t.Errorf("unit %q is held by %q under key %q, want the backup's", name, u.KeyHolder, u.KeyID)
+		}
+	}
+	envelope := *entry.envelope
+	envelope.WrappedDEK = units["acme"].WrappedDEK
+	if _, err := svc.resolveDEK(ctx, &backupEntry{info: entry.info, envelope: &envelope}, ""); err == nil {
+		t.Error("the operator's key opens the key of acme's unit")
+	}
+
+	for name, on := range map[string]strictTenantKeys{
+		"no key":    nil,
+		"other key": {"acme": newTestTenantKey(t, "acme")},
+	} {
+		dst := newStandaloneNode(t)
+		before := dst.state(t)
+		if _, err := newStrictService(t, dst, sink, on).RestoreBackup(ctx, RestoreOptions{BackupID: id}); !tenantKeyUnavailable(err) {
+			t.Errorf("%s: RestoreBackup = %v (%T), want acme's key unavailable", name, err, err)
+		}
+		if after := dst.state(t); !maps.Equal(after, before) {
+			t.Errorf("%s: the refused restore left %v", name, after)
+		}
+	}
+	// A node with no tenant keys at all refuses too.
+	if _, err := newStandaloneNode(t).restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: id}); !tenantKeyUnavailable(err) {
+		t.Errorf("RestoreBackup without tenant keys = %v (%T), want acme's key unavailable", err, err)
+	}
+
+	dst := newStandaloneNode(t)
+	if _, err := newStrictService(t, dst, sink, keys).RestoreBackup(ctx, RestoreOptions{BackupID: id}); err != nil {
+		t.Fatalf("RestoreBackup with acme's key: %v", err)
+	}
+	if got, want := dst.state(t), src.state(t); !maps.Equal(got, want) {
+		t.Errorf("the restored node holds %v, want %v", got, want)
+	}
+}
+
+// The trail and the system unit are restored before a tenant can unseal its
+// barrier, so they need no tenant key; the tenants' part does. The bytes of
+// the unit nobody opens are still checked.
+func TestStandaloneTenantBackup_PartsWithoutTheTenantKey(t *testing.T) {
+	ctx := context.Background()
+	src, sink, id, keys := strictBackup(t)
+	dst := newStandaloneNode(t)
+	sealed, unsealed := newStrictService(t, dst, sink, nil), newStrictService(t, dst, sink, keys)
+
+	_, units := manifestUnits(t, sealed, id)
+	tampered := sink.clone()
+	tampered.shards[id][units["acme"].Artifact][0] ^= 0xff
+	for _, part := range []RestorePart{RestorePartAudit, RestorePartSystem} {
+		if _, err := newStrictService(t, dst, tampered, nil).RestoreBackup(ctx, RestoreOptions{BackupID: id, Part: part}); !hasError[*BackupChecksumMismatchError](err) {
+			t.Errorf("part %d with acme's unit changed = %v, want its digest refused", part, err)
+		}
+		if _, err := sealed.RestoreBackup(ctx, RestoreOptions{BackupID: id, Part: part}); err != nil {
+			t.Errorf("part %d without acme's key: %v", part, err)
+		}
+	}
+	if _, err := sealed.RestoreBackup(ctx, RestoreOptions{BackupID: id, Part: RestorePartTenants}); !tenantKeyUnavailable(err) {
+		t.Errorf("the tenants' part without acme's key = %v, want the key unavailable", err)
+	}
+	if _, err := unsealed.RestoreBackup(ctx, RestoreOptions{BackupID: id, Part: RestorePartTenants}); err != nil {
+		t.Fatalf("the tenants' part with acme's key: %v", err)
+	}
+	if got, want := dst.state(t), src.state(t); !maps.Equal(got, want) {
+		t.Errorf("the restored node holds %v, want %v", got, want)
+	}
+}
+
+// A tenant made strict after the backup was asked for, and before its cut, is
+// strict in the backup.
+func TestStandaloneTenantBackup_PolicyTightenedBeforeTheCut(t *testing.T) {
+	src := newStandaloneNode(t, "acme")
+	var strict atomic.Bool
+	key := newTestTenantKey(t, "acme")
+	provider := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) {
+		strict.Store(true)
+		return func() {}, nil
+	}), src.sources, src.audit).WithTenantKeys(func(context.Context, string) (*TenantUnitKey, error) {
+		if strict.Load() {
+			return key, nil
+		}
+		return nil, nil
+	})
+	svc := newStandaloneService(t, provider)
+	info, err := svc.CreateBackup(context.Background(), standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	if _, units := manifestUnits(t, svc, info.ID); units["acme"].KeyHolder != unitKeyHolderTenant || units["acme"].KeyID != key.KeyID {
+		t.Errorf("acme's unit is held by %q under key %q, want its tenant's", units["acme"].KeyHolder, units["acme"].KeyID)
+	}
+}
+
+// A strict tenant whose key the node cannot use refuses the backup: before the
+// fence when it is known by then, and at the cut when it is not.
+func TestStandaloneTenantBackup_UnusableKeyRefusesTheBackup(t *testing.T) {
+	for name, failFrom := range map[string]int32{"before the fence": 1, "at the cut": 2} {
+		t.Run(name, func(t *testing.T) {
+			src := newStandaloneNode(t, "acme")
+			var lookups, fenced atomic.Int32
+			provider := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) {
+				fenced.Add(1)
+				return func() { fenced.Add(-10) }, nil
+			}), src.sources, src.audit).WithTenantKeys(func(context.Context, string) (*TenantUnitKey, error) {
+				if lookups.Add(1) >= failFrom {
+					return nil, errCaptureFault
+				}
+				return nil, nil
+			})
+			sink := newMapSink()
+			_, err := newStandaloneService(t, provider, WithBackupSink(sink)).CreateBackup(context.Background(), standaloneOpts(t))
+			if !tenantKeyUnavailable(err) || !errors.Is(err, errCaptureFault) {
+				t.Errorf("CreateBackup = %v (%T), want acme's key unavailable and why", err, err)
+			}
+			if len(sink.shards) != 0 {
+				t.Errorf("the refused backup wrote %d backups", len(sink.shards))
+			}
+			// Taken and released once, or never taken.
+			if want := map[int32]int32{1: 0, 2: -9}[failFrom]; fenced.Load() != want {
+				t.Errorf("fence count = %d, want %d", fenced.Load(), want)
+			}
+		})
+	}
+}
+
+// No request takes a strict tenant's unit to plaintext.
+func TestStandaloneTenantBackup_StrictTenantPlaintextRefused(t *testing.T) {
+	ctx := context.Background()
+	src, sink, id, keys := strictBackup(t)
+	isStrict := func(err error) bool {
+		var strict *BackupStrictTenantPlaintextError
+		return errors.As(err, &strict) && strict.TenantID == "acme"
+	}
+	for name, opts := range map[string]BackupOptions{
+		"encryption none": {Destination: "local", Encryption: EncryptionNone},
+		"no key":          {Destination: "local"},
+	} {
+		if _, err := newStrictService(t, src, sink, keys).CreateBackup(ctx, opts); !isStrict(err) {
+			t.Errorf("%s: CreateBackup = %v (%T), want acme never plaintext", name, err, err)
+		}
+		_, err := newStrictService(t, src, sink, nil).CreateBackup(ctx, opts)
+		if !hasError[*BackupEncryptionRequiredError](err) || isStrict(err) {
+			t.Errorf("%s without a strict tenant: CreateBackup = %v (%T), want encryption required", name, err, err)
+		}
+	}
+
+	dst := newStandaloneNode(t)
+	before := dst.state(t)
+	if _, err := newStrictService(t, dst, sink, keys).RestoreBackup(ctx, RestoreOptions{BackupID: id, AllowPlaintext: true}); !isStrict(err) {
+		t.Errorf("RestoreBackup with the plaintext opt-in = %v (%T), want acme never plaintext", err, err)
+	}
+	if after := dst.state(t); !maps.Equal(after, before) {
+		t.Errorf("the refused restore left %v", after)
+	}
+	_, plainSink, plainID := backedUpNode(t)
+	if _, err := newStandaloneNode(t).restorer(t, plainSink).RestoreBackup(ctx, RestoreOptions{BackupID: plainID, AllowPlaintext: true}); err != nil {
+		t.Errorf("RestoreBackup of a backup without a strict tenant: %v", err)
+	}
+}
+
+// A manifest whose key holder this node does not know, or that names one where
+// none can be, is refused: its unit is not tried under the operator's key.
+func TestStandaloneTenantBackup_KeyHolderRefused(t *testing.T) {
+	_, sink, id, keys := strictBackup(t)
+	for name, tc := range map[string]struct {
+		kind BackupUnitKind
+		edit func(*backupManifestUnit)
+	}{
+		"unknown holder":       {BackupUnitTenant, func(mu *backupManifestUnit) { mu.KeyHolder = "other" }},
+		"holder of the system": {BackupUnitSystem, func(mu *backupManifestUnit) { mu.KeyHolder, mu.WrappedDEK = unitKeyHolderTenant, []byte("k") }},
+		"holder of the trail":  {backupUnitAudit, func(mu *backupManifestUnit) { mu.KeyHolder, mu.WrappedDEK = unitKeyHolderTenant, []byte("k") }},
+		"no data key":          {BackupUnitTenant, func(mu *backupManifestUnit) { mu.KeyHolder, mu.WrappedDEK = unitKeyHolderTenant, nil }},
+	} {
+		edited := sink.clone()
+		edited.editManifest(t, id, func(m *backupManifest) {
+			i := slices.IndexFunc(m.Units, func(mu backupManifestUnit) bool { return mu.Kind == tc.kind })
+			tc.edit(&m.Units[i])
+		})
+		if _, err := newStrictService(t, newStandaloneNode(t), edited, keys).RestoreBackup(context.Background(), RestoreOptions{BackupID: id}); !hasError[*BackupManifestInvalidError](err) {
+			t.Errorf("%s: RestoreBackup = %v (%T), want the manifest invalid", name, err, err)
+		}
+	}
+}
+
+func TestBackupTenantKeyErrors(t *testing.T) {
+	if msg := (&BackupStrictTenantPlaintextError{TenantID: "acme"}).Error(); !strings.Contains(msg, "acme") || !strings.Contains(msg, "never plaintext") {
+		t.Errorf("message = %q, want the tenant and the refusal", msg)
+	}
+	err := &BackupTenantKeyUnavailableError{TenantID: "acme", Err: errCaptureFault}
+	if msg := err.Error(); !strings.Contains(msg, "acme") || !strings.Contains(msg, errCaptureFault.Error()) || !errors.Is(err, errCaptureFault) {
+		t.Errorf("message = %q, want the tenant and the cause, which it unwraps to", msg)
+	}
+	bare := &BackupTenantKeyUnavailableError{TenantID: "acme"}
+	if msg := bare.Error(); !strings.Contains(msg, "acme") || strings.HasSuffix(msg, ": ") || bare.Unwrap() != nil {
+		t.Errorf("message without a cause = %q, unwraps to %v", msg, bare.Unwrap())
+	}
+}
+
+func TestBackupService_TenantUnitKeyRefusals(t *testing.T) {
+	ctx := context.Background()
+	same := func(b []byte) ([]byte, error) { return bytes.Clone(b), nil }
+	fails := func([]byte) ([]byte, error) { return nil, errCaptureFault }
+	unavailable := &BackupTenantKeyUnavailableError{TenantID: "acme", Err: errCaptureFault}
+	dek := bytes.Repeat([]byte{7}, dekLength)
+	service := func(key *TenantUnitKey, err error) *BackupService {
+		return newStandaloneService(t, newStandaloneNode(t, "acme").provider().WithTenantKeys(
+			func(context.Context, string) (*TenantUnitKey, error) { return key, err }))
+	}
+	for name, tc := range map[string]struct {
+		key     *TenantUnitKey
+		err     error
+		wrapped []byte
+		cause   bool
+	}{
+		"lookup fails":     {nil, errCaptureFault, dek, true},
+		"unavailable":      {nil, unavailable, dek, true},
+		"not strict here":  {nil, nil, dek, false},
+		"no wrap":          {&TenantUnitKey{Unwrap: same}, nil, dek, false},
+		"no unwrap":        {&TenantUnitKey{Wrap: same}, nil, dek, false},
+		"unwrap fails":     {&TenantUnitKey{Wrap: same, Unwrap: fails}, nil, dek, true},
+		"no AES key":       {&TenantUnitKey{Wrap: same, Unwrap: same}, nil, []byte("short"), false},
+		"a weaker AES key": {&TenantUnitKey{Wrap: same, Unwrap: same}, nil, dek[:16], false},
+	} {
+		gcm, err := service(tc.key, tc.err).openTenantUnitKey(ctx, backupManifestUnit{TenantID: "acme", WrappedDEK: tc.wrapped})
+		if gcm != nil || !tenantKeyUnavailable(err) || errors.Is(err, errCaptureFault) != tc.cause {
+			t.Errorf("%s: openTenantUnitKey = %v, %v; want acme's key unavailable, with its cause %t", name, gcm, err, tc.cause)
+		}
+	}
+	if gcm, err := service(&TenantUnitKey{Wrap: same, Unwrap: same}, nil).openTenantUnitKey(ctx, backupManifestUnit{TenantID: "acme", WrappedDEK: dek}); err != nil || gcm == nil {
+		t.Errorf("openTenantUnitKey = %v, %v; want the unit's cipher", gcm, err)
+	}
+
+	for name, wrap := range map[string]func([]byte) ([]byte, error){
+		"wrap fails":      fails,
+		"nothing wrapped": func([]byte) ([]byte, error) { return nil, nil },
+	} {
+		if env, err := tenantEnvelope(&TenantUnitKey{Wrap: wrap, Unwrap: same}, "acme"); env != nil || !tenantKeyUnavailable(err) {
+			t.Errorf("%s: tenantEnvelope = %v, %v; want acme's key unavailable", name, env, err)
+		}
+	}
+
+	if err := service(nil, errCaptureFault).refuseStrictPlaintext(ctx); !tenantKeyUnavailable(err) {
+		t.Errorf("refuseStrictPlaintext with a failing lookup = %v, want acme's key unavailable", err)
+	}
+	blind := NewLocalUnitProvider(openFence(), func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		return nil, errCaptureFault
+	}, "")
+	if err := newStandaloneService(t, blind).refuseStrictPlaintext(ctx); !hasError[*BackupCreateError](err) || !errors.Is(err, errCaptureFault) {
+		t.Errorf("refuseStrictPlaintext of units it cannot list = %v, want the cause", err)
+	}
+	if key, err := newStandaloneService(t, captureFunc(nil)).tenantUnitKey(ctx, "acme"); key != nil || err != nil {
+		t.Errorf("tenantUnitKey of a provider without tenant keys = %v, %v", key, err)
+	}
+}
+
+func TestStandaloneBackupErrors_NameTheirSubject(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want []string
+	}{
+		{&BackupRunModeMismatchError{BackupID: "b1", BackupMode: BackupRunModeRaft, NodeMode: BackupRunModeStandalone}, []string{"b1", "raft", "standalone"}},
+		{&BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}, []string{"shard_ids", "standalone"}},
+		{&BackupNotWholeNodeError{BackupID: "b1"}, []string{"b1"}},
+		{&RestoreTargetNotEmptyError{Unit: "tenant/acme"}, []string{"tenant/acme"}},
+		{&BackupStrictTenantPlaintextError{TenantID: "acme"}, []string{"acme", "strict"}},
+		{&BackupTenantKeyUnavailableError{TenantID: "acme"}, []string{"acme", "key"}},
+	} {
+		for _, want := range tc.want {
+			if msg := tc.err.Error(); !strings.Contains(msg, want) {
+				t.Errorf("%T = %q, want it to name %q", tc.err, msg, want)
+			}
+		}
 	}
 }
