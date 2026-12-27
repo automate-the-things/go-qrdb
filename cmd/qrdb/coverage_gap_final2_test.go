@@ -26,6 +26,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -52,17 +54,27 @@ func TestRunInit_ViaRootCmd_MissingFlags(t *testing.T) {
 
 func TestRunInit_ViaRootCmd_Shamir(t *testing.T) {
 	svc := &capturingCeremonyService{}
-	root := newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
-		embedded.WithCeremonyService(svc), embedded.WithCeremonyCA(&mockCeremonyCA{}))
-	_, err := executeCommand(root, "init",
+	newRoot := func() *cobra.Command {
+		return newTestRootCmdWithOpts(newMockKVService(), newMockAdminService(),
+			embedded.WithCeremonyService(svc), embedded.WithCeremonyCA(&mockCeremonyCA{}))
+	}
+	args := []string{
+		"init",
 		"--so-pin-file", testPINFile(t, "sopin"),
 		"--user-pin-file", testPINFile(t, "userpin"),
 		"--barrier-strategy", "shamir",
 		"--shares", "3",
 		"--threshold", "2",
-		"--admin-generate",
-	)
-	if err != nil {
+	}
+
+	// Without an admin credential the command refuses before it sends anything.
+	_, err := executeCommand(newRoot(), args...)
+	var invalid *InvalidArgError
+	if !errors.As(err, &invalid) || svc.gotOpts != nil {
+		t.Fatalf("init without an admin credential: err = %v, options sent = %+v, want it refused", err, svc.gotOpts)
+	}
+
+	if _, err := executeCommand(newRoot(), append(args, "--admin-generate")...); err != nil {
 		t.Fatalf("init with shamir: %v", err)
 	}
 	if svc.gotOpts == nil || svc.gotOpts.Threshold != 2 {
