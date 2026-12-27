@@ -554,7 +554,9 @@ func (s *TenantService) platformSelfInit(ctx context.Context, info *TenantInfo, 
 // client supplies to each one, and a Shamir barrier is initialized by its
 // holders' ceremony; both are left alone and reported done. A barrier this
 // node has already initialized is done too, so a redelivered or later-epoch
-// statement changes nothing.
+// statement changes nothing -- except that a sealed one whose owner names a
+// key reference is unsealed through the provider, with no call from anyone,
+// unless its owner sealed it (unsealUnattended).
 //
 // The barrier-ready hook is not run: the owner's init already ran it, as the
 // owner, on the node that took the init, and what it completes is replicated.
@@ -588,6 +590,16 @@ func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID stri
 	}
 	if strategyID == seal.StrategySystemBarrier {
 		return s.platformSelfInit(ctx, info, barrierKeyConfig{strategy: strategyID, keyRef: keyRef, epoch: epoch})
+	}
+	// A barrier this node keyed before is not initialized again: with a key
+	// reference, its provider is asked to open it, should it be sealed.
+	if keyRef != "" {
+		switch keyed, err := s.holdsRootKey(ctx, tenantID); {
+		case err != nil:
+			return err
+		case keyed:
+			return s.unsealUnattended(ctx, tenantID, epoch)
+		}
 	}
 	resolved, attempt, err := s.resolveStrategy(ctx, tenantID, strategyID, keyRef, epoch)
 
@@ -716,7 +728,10 @@ func (s *TenantService) RegisterTenantShell(ctx context.Context, tenantID string
 	return nil
 }
 
-// unsealBarrier unseals info's registered barrier with creds.
+// unsealBarrier unseals info's registered barrier for req, with its creds or
+// with none for a barrier whose owner names a key reference
+// (unsealRequest.checkUnsealKey). Once it succeeds, req holds the tenant's
+// owner lock (applyUnseal), which the caller releases.
 //
 // With a book, the strategy is the one the barrier's verified init statement
 // names, resolved through this node's BarrierKeyProvider with the
@@ -738,7 +753,7 @@ func (s *TenantService) RegisterTenantShell(ctx context.Context, tenantID string
 // with its registered strategies only where an init without one is allowed
 // (see claimInit); a raft-isolated tenant's is refused with
 // *InitStatementMissingError.
-func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, creds seal.Credentials) error {
+func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, req *unsealRequest) error {
 	// A barrier keyed under a reference whose statement is lost or differs
 	// stays sealed on every branch below, never opens as a statementless one.
 	// The statement the marker is checked against is the one dispatched on:
@@ -756,7 +771,7 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 			return err
 		}
 	case s.initBook == nil:
-		return s.unsealRegistered(ctx, info.ID, creds)
+		return s.unsealRegistered(ctx, info.ID, req)
 	default:
 		terms, found, err = s.initBook.TenantInit(ctx, info.ID)
 	}
@@ -774,14 +789,26 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		// A marked barrier opens only through its provider, with the terms
 		// its marker validated: no registered-strategy fallback below.
 	case !found, terms.StrategyID == seal.StrategyShamir, s.migratedOffNone(info.ID, terms.StrategyID):
-		return s.unsealRegistered(ctx, info.ID, creds)
+		return s.unsealRegistered(ctx, info.ID, req)
 	case terms.StrategyID == seal.StrategySystemBarrier:
 		if !info.BarrierAutoUnseal {
 			return &BarrierError{TenantID: info.ID, Op: "unseal", Err: ErrNotPlatformCustody}
 		}
-		return s.unsealRegistered(ctx, info.ID, creds)
+		return s.unsealRegistered(ctx, info.ID, req)
+	}
+	if err := req.checkUnsealKey(terms.KeyRef != ""); err != nil {
+		return err
 	}
 	resolved, attempt, err := s.resolveStrategy(ctx, info.ID, terms.StrategyID, terms.KeyRef, terms.Epoch)
+	if err == nil {
+		// The provider was asked under no lock. What it released is applied
+		// under the owner lock, and not at all when the owner sealed the
+		// barrier meanwhile and nobody authorized this unseal.
+		if applyErr := s.applyUnseal(ctx, info.ID, req); applyErr != nil {
+			s.keyAttempts.abandon(attempt)
+			return applyErr
+		}
+	}
 	// The order that decides which answer is recorded also decides which is
 	// used. Every answer is committed under the barrier's init lock, and a
 	// release unseals under it too, so no newer answer is recorded between a
@@ -833,6 +860,7 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		return s.supersededAnswer(info.ID, attempt, stated,
 			&BarrierError{TenantID: info.ID, Op: "unseal", Err: seal.ErrAlreadyUnsealed})
 	}
+	creds := req.creds
 	if resolved.Credential == seal.CredentialNone {
 		// The provider binds this barrier to no credential: the root key was
 		// sealed without one, so the caller's bytes must not reach the
@@ -865,9 +893,16 @@ func (s *TenantService) migratedOffNone(tenantID string, stated seal.StrategyID)
 }
 
 // unsealRegistered unseals tenantID's barrier with the strategy registered
-// under its persisted root key's strategy ID.
-func (s *TenantService) unsealRegistered(ctx context.Context, tenantID string, creds seal.Credentials) error {
-	if err := s.registry.UnsealTenant(ctx, tenantID, creds); err != nil {
+// under its persisted root key's strategy ID and req's credential. No key
+// reference is named for it, so it needs the caller's key.
+func (s *TenantService) unsealRegistered(ctx context.Context, tenantID string, req *unsealRequest) error {
+	if err := req.checkUnsealKey(false); err != nil {
+		return err
+	}
+	if err := s.applyUnseal(ctx, tenantID, req); err != nil {
+		return err
+	}
+	if err := s.registry.UnsealTenant(ctx, tenantID, req.creds); err != nil {
 		// A registered strategy can be a provider's: its typed outcome is
 		// sanitized as on every other path, with no attempt to record.
 		return s.keyUseFailure(tenantID, "unseal", nil, err)

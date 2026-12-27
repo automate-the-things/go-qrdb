@@ -593,6 +593,12 @@ type TenantService struct {
 	// markers (barrier_key_ref_marker.go). store is replicated tenant
 	// metadata in a cluster and must never hold one.
 	keyRefMarkers seal.StorageBackend
+	// ownerIntents orders each tenant's owner seals and unseals, whose
+	// records keyRefMarkers holds too; see owner_seal.go.
+	ownerIntents *ownerIntents
+	// unattended paces the unseals nobody calls for; see
+	// barrier_provider_unseal.go.
+	unattended unattendedUnseals
 	// nodeID names this node to keyProvider; see WithNodeID.
 	nodeID string
 	// keyAttempts holds the outcome of the last provider request per tenant
@@ -972,6 +978,7 @@ func NewTenantService(
 		store:            store,
 		registry:         registry,
 		keyRefMarkers:    registry.SystemBarrier(),
+		ownerIntents:     intentsOf(registry),
 		tenantCeremonies: ceremony.NewScopedCeremonyRegistry(),
 		removeAll:        registry.RemoveDataRoot,
 		logger:           logger,
@@ -981,6 +988,15 @@ func NewTenantService(
 	}
 	if svc.keyProvider == nil {
 		svc.keyProvider = seal.NewBarrierKeyProvider(nil)
+	}
+	// A barrier its owner sealed is opened by its owner alone: not by the
+	// node unseal, nor by anything else that opens a tenant barrier here.
+	registry.Attach(seal.WithTenantUnsealGate(svc.staysSealed))
+	registry.OnTenantUnsealed(svc.keepOwnerSeal)
+	// The node's unseal is the moment its barriers are asked about again,
+	// however long they were waiting.
+	if system := registry.SystemBarrier(); system != nil {
+		system.OnUnsealed(func(context.Context) { svc.unattended.retryNow("") })
 	}
 	return svc, nil
 }
@@ -3475,7 +3491,11 @@ func (a *barrierKeyAttempts) status(tenantID string) *BarrierKeyProviderStatus {
 // TenantBarrierUnseal unseals the per-tenant barrier using the
 // caller-supplied key material. The tenant must exist and its barrier must
 // have been previously initialized. There is no derived credential
-// fallback: empty key material is rejected.
+// fallback: empty key material is rejected. A barrier whose owner names a key
+// reference is the exception: its key provider releases the key, so the
+// unseal takes none and one that is sent is refused (*TenantFieldError).
+//
+// It ends an owner's seal: the barrier's seal records are cleared with it.
 func (s *TenantService) TenantBarrierUnseal(ctx context.Context, tenantID string, key []byte) error {
 	if tenantID == "" {
 		return ErrEmptyTenantID
@@ -3484,32 +3504,36 @@ func (s *TenantService) TenantBarrierUnseal(ctx context.Context, tenantID string
 		return err
 	}
 
-	// Require caller-supplied key material. There is no derived fallback.
-	if len(key) == 0 {
-		return ErrEmptyPassphrase
-	}
-
 	// Verify the tenant exists in metadata.
 	info, err := s.GetTenant(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 
-	// key is BORROWED: it is copied into protected memory and left for the
-	// caller to wipe, and the credential is destroyed once the unseal has
-	// used it.
-	creds, err := seal.CredentialsFor(ctx, key)
-	if err != nil {
-		return &BarrierError{TenantID: tenantID, Op: "credentials", Err: err}
+	// Whether a key is needed or refused depends on the barrier's statement
+	// (unsealRequest.checkUnsealKey). key is BORROWED: it is copied into
+	// protected memory and left for the caller to wipe, and the credential is
+	// destroyed once the unseal has used it.
+	req := &unsealRequest{keySent: len(key) > 0}
+	if req.keySent {
+		creds, err := seal.CredentialsFor(ctx, key)
+		if err != nil {
+			return &BarrierError{TenantID: tenantID, Op: "credentials", Err: err}
+		}
+		defer seal.DestroyCredentials(creds)
+		req.creds = creds
 	}
-	defer seal.DestroyCredentials(creds)
 
-	if err := s.unsealBarrier(ctx, info, creds); err != nil {
+	// The owner lock is held from the unseal until its seal records are
+	// cleared, and given up before the barrier-ready hook, which may wait.
+	defer req.release()
+	if err := s.unsealBarrier(ctx, info, req); err != nil {
 		return err
 	}
 	if err := s.clearClusterSeal(ctx, tenantID); err != nil {
 		return err
 	}
+	req.release()
 
 	s.logger.Info("tenant barrier unsealed", slog.String("tenant_id", tenantID))
 	s.notifyBarrierReady(ctx, tenantID)
@@ -3548,6 +3572,7 @@ func (s *TenantService) TenantBarrierSeal(ctx context.Context, tenantID string) 
 		}
 	}
 
+	defer s.ownerIntents.lock(tenantID)()
 	if err := s.sealTenant(ctx, tenantID); err != nil {
 		return &BarrierError{TenantID: tenantID, Op: "seal", Err: err}
 	}
@@ -3820,17 +3845,9 @@ func (s *TenantService) TenantBarrierQuorumSubmit(ctx context.Context, tenantID 
 		return nil, err
 	}
 	sub.Domain = seal.DomainUnseal
-	out, err := s.registry.SubmitTenantHolderShare(ctx, tenantID, sub, func() error { return s.sealTenant(ctx, tenantID) })
+	out, err := s.submitHolderShare(ctx, tenantID, sub)
 	if err != nil {
-		return nil, &BarrierError{TenantID: tenantID, Op: "quorum-submit", Err: err}
-	}
-	// An unseal quorum clears the tenant's cluster seal record, as
-	// TenantBarrierUnseal does; if the clear cannot be written the barrier is
-	// sealed again here.
-	if out.Complete && out.Op == seal.OpUnseal {
-		if err := s.clearClusterSeal(ctx, tenantID); err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	if out.Complete {
 		s.logger.Info("tenant barrier holder quorum complete",
@@ -3847,6 +3864,25 @@ func (s *TenantService) TenantBarrierQuorumSubmit(ctx context.Context, tenantID 
 	// gain to complete.
 	if out.Complete && out.Op == seal.OpUnseal && s.barrierReady != nil {
 		_ = s.barrierReady(ctx, tenantID, AdminCompletionOnce)
+	}
+	return out, nil
+}
+
+// submitHolderShare counts sub on tenantID's barrier under the owner lock,
+// as a completed quorum is the holders' seal or unseal. A seal quorum seals
+// as the owner's seal does, recorded; an unseal quorum clears the tenant's
+// seal records, as TenantBarrierUnseal does, and if one cannot be cleared the
+// barrier is sealed again here.
+func (s *TenantService) submitHolderShare(ctx context.Context, tenantID string, sub *seal.HolderSubmission) (*seal.QuorumOutcome, error) {
+	defer s.ownerIntents.lock(tenantID)()
+	out, err := s.registry.SubmitTenantHolderShare(ctx, tenantID, sub, func() error { return s.sealTenant(ctx, tenantID) })
+	if err != nil {
+		return nil, &BarrierError{TenantID: tenantID, Op: "quorum-submit", Err: err}
+	}
+	if out.Complete && out.Op == seal.OpUnseal {
+		if err := s.clearClusterSeal(ctx, tenantID); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
