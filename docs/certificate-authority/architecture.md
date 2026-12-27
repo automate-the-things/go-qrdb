@@ -33,8 +33,8 @@ type CertProvider interface {
 }
 ```
 
-`DefaultCertProvider` issues ECDSA P-256 client certificates with the Go
-standard library, stores the CA key like every other replicated system
+`DefaultCertProvider` signs client certificates with an ECDSA P-256 CA key and
+the Go standard library, stores the CA key like every other replicated system
 record — no additional per-record encryption of its own; this node's own
 at-rest storage encryption, when configured, protects the on-disk copy,
 exactly as for the cluster CA (Key A) — never holds a client's private key, and
@@ -77,7 +77,7 @@ for an instant, and a response that carries one is a credential in transit.
   bootstrap its own mTLS.
 - **A revocation *list* rather than a blocklist.** The default provider records
   revocation as a key per serial (`__sys:certs_revoked/{serial}`) and does not
-  generate a CRL. That is a real limitation, and it is the main reason a
+  generate a CRL. An isolated tenant's markers are in its home store. That is a real limitation, and it is the main reason a
   deployment with external relying parties wants the go-xkms provider.
 - **Leaving the CA key outside the barrier.** Rejected: the CA key is the most
   valuable secret in the system. The barrier gates whether this process will
@@ -139,11 +139,11 @@ request -> AuthMiddleware -> MTLSAuthenticator
                                |
                                +-- RevocationChecker (bounded-TTL cache)
                                |     |
-                               |     +-- CertProvider.IsRevoked -> replicated KV
+                               |     +-- CertProvider -> replicated KV
                                |
                                +-- revoked?      -> 401, no identity produced
                                +-- lookup failed -> 503, retryable (fail CLOSED)
-                               +-- barrier sealed -> admitted (see below)
+                               +-- barrier sealed -> admitted; a delegation: 503 (see below)
 ```
 
 **There are three enforcement points, not one.** Two of them are not the
@@ -192,6 +192,9 @@ Three outcomes, and the two failure modes are deliberately different:
   What such a request can reach is separately confined to the sealed-window
   allowlist, which is not the certificate's data plane. This is a stated
   fail-open, bounded to a window in which the store is not serving data at all.
+  A [delegation](#delegations-to-a-service-principal) is the exception: it is
+  refused as unavailable (`*auth.RevocationCheckError`, 503) whenever its
+  revocation state cannot be read, a sealed barrier included.
 
 ### The cache TTL is a security window
 
@@ -202,6 +205,8 @@ default is not quite that: a NOT-REVOKED answer is cached for
 **That value is the maximum time a certificate that has just been revoked
 continues to authenticate on a node that had already seen it.** Set it to `0`
 to close the window entirely, at the cost of a key-value read per request.
+A delegation never uses a cached NOT-REVOKED answer: it is looked up on every
+request, whatever the setting.
 
 A REVOKED answer is cached without expiry and is unaffected by the setting,
 because revocation here is a one-way door (below) and therefore cannot become
@@ -228,7 +233,7 @@ prefix is exempt from tenant namespacing.
 
 ### Deny-by-serial, and what bounds the namespace
 
-Revoking a serial for which this node holds **no record** is a real CA
+Revoking a serial for which the provider finds **no record** is a real CA
 operation — the certificate may have been issued by a peer, or its record
 pruned — and it is retained. The marker is written either way, and the call
 succeeds either way.
@@ -244,7 +249,7 @@ local record has the signal to double-check the serial, without either case
 being reported as a failure.
 
 The cost is that such a marker has no knowable expiry and is permanent. Markers
-for certificates this node did issue carry the certificate's `notAfter` and are
+for certificates with a record carry the certificate's `notAfter` and are
 **reaped once it passes**: an expired certificate fails validation regardless,
 so dropping its marker cannot restore access. Every revocation reaps, which is
 what bounds a namespace that would otherwise only grow.
