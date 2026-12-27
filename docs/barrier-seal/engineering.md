@@ -1144,7 +1144,7 @@ func CheckSigner(sg Signed, a Anchors) error // *SignerError
 
 type Anchors struct {
 	FirstAdmin string         // user.PublicKeySPKIThumbprint of the pending first admin
-	CA         *x509.CertPool // the owner's CA; Pins.Anchors leaves it unset
+	CA         *x509.CertPool // the owner's CA, pinned in the system tenant
 	Platform   *x509.CertPool // the cluster CA; set only for platform custody (auto-unseal)
 	At         time.Time      // a statement issued after it is refused; zero is now
 }
@@ -1202,10 +1202,8 @@ The pins live under `__sys:cluster/barrier/anchor/<barrier>` through the same
 `KV`, pinned with a guarded create-if-absent: a retry naming the same admin
 succeeds, another admin gets `*AnchorConflictError` (`AlreadyExists`).
 `bootstrap.Dependencies.BarrierAnchors` (`bootstrap.FirstAdminPinner`) is where
-onboarding pins the first admin of every tenant created with a certificate
-admin. A tenant with no barrier of its own needs the pin only for its placement
-policy: on a cluster that has not enabled guarded writes it is created
-unpinned.
+onboarding pins the pending first admin of an isolated tenant whose identity
+records are behind its barrier.
 
 `pkg/tenant` cannot import `pkg/barrierinit` (`barrierinit` imports `user`,
 which imports `tenant`), so the tenant seam carries the encoded statement:
@@ -1352,11 +1350,8 @@ its own key.
 
 **Invariants.**
 
-- The anchor is pinned before the tenant create returns. An undone create and a
-  tenant delete release it, by writing an empty value that reads as no pin. A
-  deleted ID is retired. An undone create's ID can be used again once its
-  cleanup is acknowledged (`tenant-undo` active), and the new tenant pins its
-  own first admin.
+- The anchor is pinned before the tenant create returns, and has no undo: an
+  undone provisioning deletes the tenant, whose ID is retired.
 - A tenant barrier init with a statement claims it before this node generates
   a key. The statement must name exactly the barrier, epoch 1, the strategy
   and the key reference the request resolved (`ReasonMismatch` otherwise),
@@ -1387,9 +1382,8 @@ its own key.
   and loaded from it after; the CA key removed once Key A is replicated,
   through the shared `lifecycle.RemoveClusterCAKeyCache`). A node composed
   without a cluster identity -- an embedder that supplies the cluster CA but
-  no `WithRaftMTLS` -- has no signer. There, such a create of a `raft` tenant is
-  `*tenant.InitStatementRequiredError`; a `barrier` or `volume` tenant's claims
-  no statement.
+  no `WithRaftMTLS` -- has no signer, and such a create is
+  `*tenant.InitStatementRequiredError`. The statement is never optional.
 - A raft tenant whose owner initialises a `none` or `passphrase` barrier is
   keyed on every node of its groups by that node, and the key is never
   shipped: `clusterkeys.Sender.DistributeTenantKey` returns without contacting
