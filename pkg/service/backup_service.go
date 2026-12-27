@@ -1841,6 +1841,115 @@ func (s *BackupService) verifyEntry(entry *backupEntry) (*VerifyResult, error) {
 	}, nil
 }
 
+// VerifyStoredBackup checks a backup by reading it back from its destination:
+// metadata, shards and envelope come from the sink, never from the copy this
+// process keeps of a backup it wrote. The checksum the destination stores,
+// the one recomputed over the bytes there, and wantChecksum, the one
+// CreateBackup returned, must be the same, so altering a backup's data and
+// metadata together is found too. An empty wantChecksum matches no backup.
+//
+// The error is nil only for a valid backup. A checksum that differs is a
+// *BackupChecksumMismatchError, and metadata that does not describe the stored
+// artifact a *BackupMetadataMismatchError; the result comes with either once
+// the checksum was computed. Without a sink the error is a
+// *BackupSinkRequiredError. Like VerifyBackup it uses no key: what only the
+// sealed manifest covers is checked when the backup is decrypted.
+//
+// It does no access check: the caller authorises the access first.
+func (s *BackupService) VerifyStoredBackup(ctx context.Context, id, wantChecksum string) (*VerifyResult, error) {
+	if id == "" {
+		return nil, &BackupEmptyIDError{}
+	}
+	entry, err := s.loadStoredEntry(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.verifyEntry(entry)
+	if err != nil {
+		return nil, err
+	}
+	if !result.ChecksumMatch {
+		return result, &BackupChecksumMismatchError{Expected: result.ExpectedChecksum, Actual: result.ActualChecksum}
+	}
+	if result.ActualChecksum != wantChecksum {
+		result.Valid, result.ChecksumMatch = false, false
+		result.Errors = append(result.Errors, "checksum mismatch: the caller expects "+wantChecksum+", got "+result.ActualChecksum)
+		return result, &BackupChecksumMismatchError{Expected: wantChecksum, Actual: result.ActualChecksum}
+	}
+	var size int64
+	for _, data := range entry.shards {
+		size += int64(len(data))
+	}
+	if !result.Valid || entry.info.ShardCount != len(entry.shards) || entry.info.Size != size {
+		result.Valid = false
+		result.Errors = append(result.Errors, "the stored status, shard count or size does not describe the stored shards")
+		return result, &BackupMetadataMismatchError{BackupID: id}
+	}
+	return result, nil
+}
+
+// loadStoredEntry reads a backup's metadata, shards and envelope from the
+// sink only. Unlike loadEntry it never returns the metadata this process
+// holds. It refuses metadata that names another backup, or that disagrees
+// with the envelope about encryption or the key provider.
+func (s *BackupService) loadStoredEntry(ctx context.Context, id string) (*backupEntry, error) {
+	if s.sink == nil {
+		return nil, &BackupSinkRequiredError{}
+	}
+	info, err := s.sink.ReadInfo(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	shards, err := s.sink.ReadShards(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	envelope, err := s.sink.ReadEnvelope(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if info.ID != id || (envelope != nil && envelope.ProviderID != info.KeyProviderID) {
+		return nil, &BackupMetadataMismatchError{BackupID: id}
+	}
+	entry := &backupEntry{info: *info, shards: shards, envelope: envelope}
+	if err := checkEncryptionConsistency(entry); err != nil {
+		return nil, err
+	}
+	return entry, nil
+}
+
+// PlatformShards returns the shards on this node that a platform backup may
+// take, and in excluded those it may not because a strict tenant owns them. A
+// shard whose owner cannot be determined is in neither list: it fails the call
+// with a *BackupShardOwnerUnresolvedError. On a node without a platform backup
+// guard (SetPlatformBackupGuard) that is every shard but the system shard.
+//
+// It does no access check: the caller authorises the access first.
+func (s *BackupService) PlatformShards(ctx context.Context) (platform, excluded []uint64, err error) {
+	available, err := s.provider.AvailableShards(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.mu.RLock()
+	guard := s.platformGuard
+	s.mu.RUnlock()
+	for _, shardID := range available {
+		if guard == nil && shardID != shard.ShardKV {
+			return nil, nil, &BackupShardOwnerUnresolvedError{ShardID: shardID, Err: errBackupOwnerUnknown}
+		}
+		var strict *BackupStrictTenantError
+		switch err := s.checkPlatformShards(ctx, []uint64{shardID}); {
+		case err == nil:
+			platform = append(platform, shardID)
+		case errors.As(err, &strict):
+			excluded = append(excluded, shardID)
+		default:
+			return nil, nil, err
+		}
+	}
+	return platform, excluded, nil
+}
+
 // storeBackup safely stores a backup entry in the registry.
 func (s *BackupService) storeBackup(id string, entry *backupEntry) {
 	s.mu.Lock()
