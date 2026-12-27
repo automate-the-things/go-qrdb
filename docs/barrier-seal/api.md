@@ -1,6 +1,6 @@
 # Barrier and Seal — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -235,8 +235,8 @@ of them stub the call locally.
 | Tenant barrier unseal | `POST /v1/tenants/{id}/barrier/unseal` | identity-gated |
 
 Tenant barrier operations are served by the dedicated gRPC service
-`qrdb.v1.TenantBarrierService` (`InitBegin`, `InitComplete`, `Unseal`, `Seal`,
-`Status`, plus the
+`qrdb.v1.TenantBarrierService` (`InitBegin`, `InitComplete`,
+`SignedInitBegin`, `SignedInitComplete`, `Unseal`, `Seal`, `Status`, plus the
 share-holder methods). A Shamir tenant barrier is unsealed and sealed through
 its holder quorum. See
 [../multi-tenancy/api.md](../multi-tenancy/api.md).
@@ -479,9 +479,13 @@ and retryable.
 
 ### The barrier credential is bytes, and therefore base64 in REST JSON
 
-Every field that carries a caller-supplied barrier credential — `secret` on
-initialize, unseal and shamir-initialize; `passphrase` on enable-encryption and
-tenant barrier init — is a **byte string**, not a text string:
+Every field that carries a caller-supplied system or tenant barrier credential
+— `secret` on initialize and unseal; `current` and `next` on
+change-passphrase; `passphrase` on enable-encryption and tenant barrier init;
+`key` on tenant barrier unseal — is a **byte string**, not a text string. The `secret` of a database barrier is
+a text string and is sent as it is.
+
+For a byte string:
 
 - In REST JSON it is **base64**. `{"secret":"aHVudGVyMg=="}` is the passphrase
   `hunter2`. Sending the plaintext where base64 is expected is a `400`, not a
@@ -572,7 +576,7 @@ handler returns, the same as the text form's.
   "so_pin": "<so-pin>", "user_pin": "<user-pin>" }
 ```
 
-`secret` is required for `passphrase`/`shamir` and **rejected** for `none`.
+`secret` is required for `passphrase` and **rejected** for `none`.
 PINs come as a pair or not at all, have at least 6 characters each, and are
 rejected outright with `none`.
 
@@ -607,7 +611,8 @@ the typed sealed refusal when the migration leaves the barrier sealed.
 `BarrierStatus` reports the sealed/unsealed state, whether the barrier is
 initialized (`initialized`), the active strategy, the initialization
 timestamp, and — for Shamir barriers — the threshold and total of the share
-set in force.
+set in force. `seal_disabled` is true on a node started with
+`seal.enabled: false`.
 
 ## Sealed-window behaviour
 
@@ -706,7 +711,7 @@ retries, and the regular listener answers once the boot completes.
 | Any call but the unseal call and barrier status on a sealed node — health and node status included | 503 `{"code":"SEALED"}` | `UNAVAILABLE` — `ErrorInfo{Domain: "qrdb.v1", Reason: "SEALED"}` |
 | Wrong passphrase | 403 | `PERMISSION_DENIED` — stays sealed |
 | Credential unseal or single-caller seal of a Shamir barrier | 422 | `FAILED_PRECONDITION` — use the holder quorum |
-| Several strategies registered, none named | 400 | `INVALID_ARGUMENT` — `ErrNoStrategySpecified` |
+| Several strategies registered, none named | 500 | `INTERNAL` — `seal.ErrNoStrategySpecified` |
 | Unknown strategy name | 400 | `INVALID_ARGUMENT` |
 | One PIN supplied without the other | 400 | `INVALID_ARGUMENT` — dual control |
 | Any PIN with `strategy: none` | 400 | `INVALID_ARGUMENT` — `PINsNotAllowedError` |
