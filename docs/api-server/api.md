@@ -546,6 +546,38 @@ module's own prefix, and keep its first static segment clear of the embedded web
 UI's paths: an unmatched request under a module's route prefix gets 404 rather
 than the web UI, so an overlapping prefix hides those web-UI paths.
 
+## Calling a module in process
+
+A Go program that runs the node (`sdk/go/node`) calls its modules without a
+network connection: `Node.ModuleConn()` is a `grpc.ClientConnInterface`, so the
+module's generated gRPC client works on it, and the module writes no code for
+it. The caller is the identity on the context (`auth.WithIdentity`). The call
+passes the same authentication, permission and rate-limit check as on a
+listener, and a refusal has the gRPC status a gRPC listener answers.
+`ModuleConn()` is nil while the node is sealed and after it closes.
+
+The call's `x-qrdb-database` metadata selects the database, as on a gRPC
+listener. A call to a sealed tenant or database is refused.
+
+A method can be public, as on a listener: its handler sees no caller. The
+rate limit counts all public in-process calls under one source, so its callers
+share one bucket: one busy caller can use up the limit of the others in the
+same process.
+
+A seal ends the streams that are open. It does not cancel a unary call that was
+already admitted: that call runs until its handler returns, its caller's context
+ends, or the node closes. Closing the node cancels the calls in progress and
+waits at most five seconds for their handlers. A handler that ignores its
+context can run longer than that.
+
+A node refuses to start when a module registers a gRPC method that is already
+registered, declares a malformed public method name, or declares a method public
+that needs the Security Officer. This is also true for a node with no listener.
+
+A method that needs the Security Officer is refused in process when
+`auth.so_dual_factor` is on, because the call has no protected channel to carry
+the PIN. Per-RPC credentials are refused too.
+
 ## Versioning
 
 Path versioning is inconsistent across features and that is the current state,
