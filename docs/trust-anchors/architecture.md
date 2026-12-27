@@ -1,6 +1,6 @@
 # Trust Anchors — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Purpose
@@ -26,9 +26,10 @@ Two layers enforce this together, and they are one object
    tenant A's anchor that names tenant B is refused here, before any account
    lookup.
 
-Login additionally requires the certificate's key to be bound to the account
-(see [identity-rbac](../identity-rbac/architecture.md)); enrollment is how
-that binding is made for an anchor-issued certificate.
+Under the default `auth.mtls_binding_policy` (`required`), login additionally
+requires the certificate's key to be bound to the account (see
+[identity-rbac](../identity-rbac/architecture.md)); enrollment is how that
+binding is made for an anchor-issued certificate.
 
 ## Components
 
@@ -84,22 +85,32 @@ client trust pool that a background loop on each node rebuilds every
 2 seconds. Every successful `Add` or `Remove` is announced on the node's
 client-trust change feed (a `trustanchor.Changes`), as is a tenant's login CA
 coming into use for the first time on that node, and the announcement
-schedules an immediate rebuild: a tenant onboarded a moment ago can log in as
-soon as that rebuild lands on that node. Other nodes pick the change up at
-their own next periodic rebuild. A removed anchor stops vouching at once
-regardless, because the per-request issuer check (`VerifyIssuer`) reads the
-tenant's anchors fresh. A failure to read anchors omits the anchors from the
-snapshot and leaves the cluster CA, static CAs and tenant login CAs trusted.
+schedules an immediate rebuild. Other nodes pick the change up at their own
+next periodic rebuild.
+
+A successful `Add` also puts the committed anchors into that node's current
+snapshot before it returns (`Pool.AdmitAnchors`), so the next handshake there
+accepts a certificate they vouch for. When the pool cannot take them, the
+scheduled rebuild picks them up. `Remove` never edits a snapshot: a removed
+anchor leaves it at the next rebuild, and stops vouching at once regardless,
+because the issuer check (`VerifyIssuer`) reads the tenant's anchors fresh.
+
+A failure to list the tenants omits every anchor from the snapshot, and a
+failure to read one tenant's anchors omits that tenant's, until the next
+rebuild. The cluster CA, static CAs and tenant login CAs do not depend on
+either read.
 
 ## Enrollment of a bring-your-own certificate
 
 `EnrollCertificate` (and tenant create with an admin certificate) verifies the
 certificate before binding it:
 
-1. it parses and permits client authentication;
-2. its subject names the account (CN) and the tenant;
-3. it chains, through any supplied intermediates, to one of **that tenant's**
-   anchors at the current time;
+1. it parses;
+2. it chains for client authentication, through any supplied intermediates, to
+   one of **that tenant's** anchors at the current time;
+3. it names the account and the tenant by the rule login uses: the CN is the
+   username, and the first OU and the trust domain of its SPIFFE ID URI SAN
+   (`spiffe://<tenant>/user/<name>`) are both the tenant;
 4. its key's SPKI thumbprint is bound to the account, with the certificate's
    expiry.
 
@@ -110,6 +121,6 @@ The private key never reaches the node.
 - An anchor never vouches across tenants.
 - Anchor management is tenant-self only; an operator cannot add an anchor to a
   tenant it does not belong to.
-- Removing an anchor schedules an immediate rebuild of the local trust
-  snapshot, and the per-request issuer check refuses it at once.
+- A removed anchor is refused at once by the issuer check, whatever a node's
+  trust snapshot still holds.
 - No anchor record is kept on a node's local disk.
