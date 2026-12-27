@@ -22,7 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 )
 
-// TestBuildSealServicesOnly_DefaultQuotasAndEntitlements exercises the
+// TestBuildSealServicesOnly_DefaultQuotasAndEntitlements checks the
 // DefaultTenantQuotas and DefaultTenantEntitlements branches of
 // buildTenantServiceOpts: both options must be threaded into the TenantService
 // without error when supplied via Infra.
