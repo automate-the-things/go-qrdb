@@ -235,6 +235,8 @@ func TestWhileSystemShardSettling_OutlastsAFormingCluster(t *testing.T) {
 		s := &formingShard{}
 		formed := 4 * SystemShardSettleBudget
 		go func() {
+			// The sleeps, on the synctest clock, are how long the cluster
+			// takes to elect and to commit: the durations the test measures.
 			time.Sleep(formed / 2)
 			s.elected.Store(true)
 			time.Sleep(formed / 2)
@@ -287,6 +289,8 @@ func TestWhileSystemShardSettling_KnownLeaderWithoutProbeCounts(t *testing.T) {
 		l := &leaderOnly{}
 		elected := 2 * SystemShardSettleBudget
 		go func() {
+			// On the synctest clock, how long the election takes: the budget
+			// the test measures counts from its end.
 			time.Sleep(elected)
 			l.known.Store(true)
 		}()
