@@ -15,6 +15,7 @@ package unix
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -60,13 +62,13 @@ func principalClient(t *testing.T, tenantID string, store serviceprincipal.Store
 	return pb.NewQRDBServiceClient(conn)
 }
 
-// TestServicePrincipals_OverTheSocket drives the five verbs over the socket
+// TestServicePrincipals_OverTheSocket drives every verb over the socket
 // and holds another tenant's caller to a refusal of each.
 func TestServicePrincipals_OverTheSocket(t *testing.T) {
 	store, err := serviceprincipal.NewRoutingStore(unixPrincipalStores{
 		"acme":   kvstore.NewMemoryKVStore(),
 		"globex": kvstore.NewMemoryKVStore(),
-	})
+	}, serviceprincipal.WithSecretStore(principaltest.NewSecrets()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +87,19 @@ func TestServicePrincipals_OverTheSocket(t *testing.T) {
 	_, getErr := other.GetServicePrincipal(ctx, req)
 	_, disableErr := other.DisableServicePrincipal(ctx, req)
 	_, deleteErr := other.DeleteServicePrincipal(ctx, req)
+
+	bound, err := mine.BindServicePrincipalCertificate(ctx, &pb.BindServicePrincipalCertificateRequest{
+		Id: created.GetId(), Name: "billing-1", Issuer: principaltest.Issuer,
+	})
+	if err != nil || len(bound.GetCredentials()) != 1 {
+		t.Fatalf("bind = %v, %v", bound, err)
+	}
+	unbind := &pb.UnbindServicePrincipalCredentialRequest{Id: created.GetId(), CredentialId: bound.GetCredentials()[0].GetId()}
+	_, bindErr := other.BindServicePrincipalCertificate(ctx, &pb.BindServicePrincipalCertificateRequest{
+		Id: created.GetId(), Name: "x", Issuer: principaltest.Issuer,
+	})
+	_, secretErr := other.CreateServicePrincipalClientCredential(ctx, req)
+	_, unbindErr := other.UnbindServicePrincipalCredential(ctx, unbind)
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -95,14 +110,25 @@ func TestServicePrincipals_OverTheSocket(t *testing.T) {
 		{"get", getErr, codes.NotFound},
 		{"disable", disableErr, codes.NotFound},
 		{"delete", deleteErr, codes.NotFound},
+		{"bind", bindErr, codes.NotFound},
+		{"client credential", secretErr, codes.NotFound},
+		{"unbind", unbindErr, codes.NotFound},
 	} {
 		if status.Code(tc.err) != tc.want {
 			t.Errorf("%s from another tenant: %v, want %v", tc.name, tc.err, tc.want)
 		}
 	}
 
-	if got, err := mine.GetServicePrincipal(ctx, req); err != nil || got.GetState() != "active" {
-		t.Fatalf("get = %v, %v", got, err)
+	made, err := mine.CreateServicePrincipalClientCredential(ctx, req)
+	if err != nil || made.GetSecret() == "" || made.GetClientId() == "" {
+		t.Fatalf("client credential: %v, want a client id and a secret", err)
+	}
+	if _, err := mine.UnbindServicePrincipalCredential(ctx, unbind); err != nil {
+		t.Fatalf("unbind: %v", err)
+	}
+	if got, err := mine.GetServicePrincipal(ctx, req); err != nil || got.GetState() != "active" ||
+		len(got.GetCredentials()) != 1 || strings.Contains(got.String(), made.GetSecret()) {
+		t.Fatalf("get = %v, %v, want the client credential alone, without its secret", got, err)
 	}
 	if page, err := mine.ListServicePrincipals(ctx, &pb.ListServicePrincipalsRequest{}); err != nil || page.GetTotal() != 1 {
 		t.Fatalf("list = %v, %v", page, err)
