@@ -37,7 +37,7 @@ import (
 
 // ---------------------------------------------------------------------------
 // Local mini versions of TS service variants needed here
-// (the full versions are in grpc_coverage_test.go behind qrdb_ts)
+// (the full versions are in mock_services_test.go behind qrdb_ts)
 // ---------------------------------------------------------------------------
 
 type richQueryTSSvcMini struct {
@@ -60,7 +60,7 @@ func (m *retentionTSSvcMini) GetRetentionPolicy(_ string) (*timeseries.Retention
 
 // ---------------------------------------------------------------------------
 // TimeSeries and Index handler tests
-// (grpc_coverage_test.go covers these under full build tags;
+// (grpc_new_test.go covers these under full build tags;
 //  these run under codec_json && raft only)
 // ---------------------------------------------------------------------------
 

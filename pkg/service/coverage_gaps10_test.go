@@ -587,7 +587,7 @@ func TestNewVectorService_LoadNamespaces_WithIndex(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps11_test.go covers vector Raft-path code by using a
+// The tests below cover vector Raft-path code by using a
 // mockRaftNode. Most uncovered vector.go blocks are behind raftNode != nil.
 
 // ---------------------------------------------------------------------------
@@ -1006,9 +1006,8 @@ func TestVectorService_ListVectors_RaftPath(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps14_test.go covers the final ~42 statements needed for 91%.
-// Focus: user_auth_factor_service Rotate error paths, batch_service.go branches,
-// and authfactor_service branches.
+// The tests below cover user_auth_factor_service Rotate error paths,
+// batch_service.go branches, and authfactor_service branches.
 
 // ---------------------------------------------------------------------------
 // user_auth_factor_service.go – Rotate error branches (69% → higher)
@@ -1546,8 +1545,8 @@ func TestImportSessionHasPrefix_UndecodableIDReturnsFalse(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps12_test.go covers batch importRecords error paths, vector
-// compaction job tracking, and remaining branches.
+// The tests below cover batch importRecords error paths, namespace request
+// validation, a non-JSON collection codec, and a duplicate credential.
 
 // ---------------------------------------------------------------------------
 // batch_service.go – importRecords value-error in non-transactional mode
@@ -1731,8 +1730,8 @@ var _ = errors.New
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps13_test.go covers rebuild progress, SearchSimilar empty-index
-// path, and additional vector branches to push past 91%.
+// The tests below cover additional vector branches: metadata filters, merge
+// updates, a missing vector, and list cursors.
 
 // ---------------------------------------------------------------------------
 // GetRebuildProgress – job found path (lines 1863-1877)

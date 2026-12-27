@@ -26,8 +26,8 @@ import (
 // interface as nil so any method this test file does not implement
 // panics loudly if a hard-confined refusal fails to short-circuit before
 // delegating -- the same "unimplemented methods panic" shape the
-// project's existing stub*Service doubles use (see pkg/server's
-// server_test.go).
+// project's existing stub*Service doubles use (see
+// pkg/server/server_test.go).
 type fakeKV struct {
 	KVServicer
 	store map[string][]byte
