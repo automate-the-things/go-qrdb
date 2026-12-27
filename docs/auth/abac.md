@@ -168,6 +168,32 @@ spec:
         - expression: request.tenant == "system"
 ```
 
+### Service subjects
+
+`subjects.services` names service principals. An entry is the service's name,
+the identifier of its record, or its subject identifier
+(`qrdb-service:<name>`). The entry resolves to the service's record in the
+service's own tenant
+([service principals](../identity-rbac/api.md#capability-matrix--service-principals)):
+
+| The service's record | An `allow` that names it | A `deny` that names it |
+|---|---|---|
+| Active, in the policy's tenant | applies | applies |
+| Disabled | does not apply | applies |
+| None, or in another tenant than the policy's | does not apply | applies |
+| Cannot be read | the call is refused | the call is refused |
+
+So a policy written before service principals had records keeps every `deny`
+that names a service, and **each `allow` that names a service stops applying
+until an active record of that name exists in the policy's tenant**. Create
+the record in that tenant to bring the allow back: no policy changes. For the
+principal of `node.WithServicePrincipal`, that tenant is the system tenant.
+Until then the call falls through to RBAC, as any call that no rule matches.
+
+The record is read on each call, so a create, disable or delete applies from
+the service's next call. A policy that selects its subjects another way
+(`any`, `authenticated`, `match`, `roles`) reads no record.
+
 ### Enabled
 
 `spec.enabled` switches a policy off without deleting it. The field is
