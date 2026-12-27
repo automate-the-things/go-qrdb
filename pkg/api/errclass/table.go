@@ -901,6 +901,9 @@ var backupRules = []rule{
 	// A strict tenant's groups are not the platform's to back up or restore.
 	as(&service.BackupStrictTenantError{}, PermissionDenied),
 	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
+	// A raft backup and a standalone one do not convert into each other.
+	as(&service.BackupRunModeMismatchError{}, FailedPrecondition),
+	as(&service.BackupAddressingModeError{}, InvalidArgument),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),
