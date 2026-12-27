@@ -23,10 +23,10 @@ import "fmt"
 type DatabaseDefaults struct {
 	// Backend is the default storage backend of a new database. Empty
 	// selects the run mode's default.
-	Backend string `yaml:"backend,omitempty" json:"backend,omitempty"`
+	Backend string `yaml:"backend,omitempty" json:"backend,omitempty" scope:"cluster" apply:"restart"`
 	// Replicas is the default replication factor of a new raft database.
 	// Zero selects one.
-	Replicas int `yaml:"replicas,omitempty" json:"replicas,omitempty"`
+	Replicas int `yaml:"replicas,omitempty" json:"replicas,omitempty" default:"1" scope:"cluster" apply:"restart"`
 	// Raft holds the raft defaults of a new raft database.
 	Raft DatabaseRaftDefaults `yaml:"raft,omitempty" json:"raft,omitempty"`
 }
@@ -34,10 +34,11 @@ type DatabaseDefaults struct {
 // DatabaseRaftDefaults is the raft part of DatabaseDefaults.
 type DatabaseRaftDefaults struct {
 	// ClusterMode is the default cluster mode: none, local or distributed.
-	ClusterMode string `yaml:"clusterMode,omitempty" json:"clusterMode,omitempty"`
+	// Empty selects none.
+	ClusterMode string `yaml:"cluster_mode,omitempty" json:"clusterMode,omitempty" default:"none" scope:"cluster" apply:"restart"`
 	// StateStorage is the default state storage of the database's group:
 	// pebble, file or memory. Empty selects pebble.
-	StateStorage string `yaml:"state_storage,omitempty" json:"state_storage,omitempty"`
+	StateStorage string `yaml:"state_storage,omitempty" json:"state_storage,omitempty" default:"pebble" scope:"cluster" apply:"restart"`
 }
 
 // DatabaseDefaultsError reports an invalid database_defaults field.
@@ -55,7 +56,7 @@ func (e *DatabaseDefaultsError) Error() string {
 	return fmt.Sprintf("config: %s %q: %s", e.Field, e.Value, e.Message)
 }
 
-// validDefaultClusterModes are the accepted database_defaults.raft.clusterMode values.
+// validDefaultClusterModes are the accepted database_defaults.raft.cluster_mode values.
 var validDefaultClusterModes = map[string]struct{}{
 	"none":        {},
 	"local":       {},
@@ -85,7 +86,7 @@ func (d DatabaseDefaults) Validate() error {
 	}
 	if d.Raft.ClusterMode != "" {
 		if _, ok := validDefaultClusterModes[d.Raft.ClusterMode]; !ok {
-			return &DatabaseDefaultsError{Field: "database_defaults.raft.clusterMode", Value: d.Raft.ClusterMode,
+			return &DatabaseDefaultsError{Field: "database_defaults.raft.cluster_mode", Value: d.Raft.ClusterMode,
 				Message: "must be one of: none, local, distributed"}
 		}
 	}
