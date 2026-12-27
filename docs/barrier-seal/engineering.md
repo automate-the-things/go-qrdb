@@ -525,11 +525,11 @@ services and to the server, which wraps the node's sealed-window probe with
   (`featuregate.Gate.ActivationsLoaded`) refuses the same way: it cannot yet
   tell an inactive feature from one it has not learned of. Both composers
   read them before they serve: `cmd/qrdbd` before its listeners start,
-  `sdk/go/node` in `startClusterSeal` before it installs the monitor (both
-  through `server.WhileSystemShardSettling`, a startup read whose attempts
-  are each bounded by `server.StartupReadAttemptTimeout`, so a read stranded
-  on a gone leader is retried rather than held); a cluster that has activated a feature the
-  binary lacks fails the boot.
+  `sdk/go/node` in `startClusterSeal` before it installs the monitor (through
+  `server.WhileSystemShardSettlingWrites` and `server.WhileSystemShardSettling`;
+  each attempt is bounded by `server.StartupReadAttemptTimeout`, so a read
+  stranded on a gone leader is retried rather than held); a cluster that has
+  activated a feature the binary lacks fails the boot.
 - **Activation opens no window.** `Monitor.poll` reads and publishes the
   records, and renews the lease, before `cluster-seal` is activated too; it
   enforces nothing and cuts nothing off until it is. No record can exist
@@ -575,8 +575,8 @@ services and to the server, which wraps the node's sealed-window probe with
   A sealed node barrier means the node's encrypted log cannot take an entry,
   and an entry proposed into it halts the shard. The node's own background
   writers -- the feature-gate advertisement, the member record, the dynamic
-  membership manager, the volume-pool node report, and the lease-expiry
-  sweep -- run through ungated
+  membership manager (`cmd/qrdbd` only), the volume-pool node report, and the
+  lease-expiry sweep -- run through ungated
   in-process clients, so each consults the node barrier itself (both
   composers pass it in: `cmd/qrdbd` the `StorageBarrier`, `sdk/go/node` the
   `Node`). A `cluster.Advertiser` composed with `WithAdvertiseSealProbe`
@@ -595,20 +595,20 @@ services and to the server, which wraps the node's sealed-window probe with
   take. The probe is the node barrier alone, not `server.NodeSealProbe`: a
   node whose cluster-seal lease has lapsed still holds its keys and its log
   still takes entries, and its records must stay alive for it to be found
-  again. The check and the proposal are
-  not atomic, so a seal landing between them still sends one entry to the
-  sealed log. The consensus library does not refuse such an entry
-  harmlessly: the WAL write fails against the sealed barrier, the library
-  retries it for under a second and then trips the shard's failure latch,
-  which the unseal does not clear (see *The node barrier waits for every
-  node before wiping* in [architecture.md](architecture.md)). Gating every
-  writer narrows that window to the check-then-propose race; it does not
-  close it.
+  again. The check and the proposal are not atomic, so a writer can still
+  propose as a seal lands. A node seal drains the node's Raft proposals and
+  pauses its shards before it wipes the key (`server.ShardPauser`), so that
+  entry is refused with an error wrapping `quicraft.ErrShardPaused` (see *The
+  node barrier waits for every node before wiping* in
+  [architecture.md](architecture.md)). A pause that fails is reported, and the
+  key is wiped all the same.
 - **An encrypted Pebble store refuses work once its barrier seals, with a
   typed error.** A sealed barrier refuses every file `encfs` would create, and
   Pebble retries a refused flush at once and forever and panics when it cannot
-  create its next WAL file. Every Pebble database under a barrier opens
-  through `pebble.Open` in `pkg/storage/pebble`, which attaches a `SealWatch`:
+  create its next WAL file. Every Pebble store a node serves from under a
+  barrier opens through `Open` in `pkg/storage/pebble`, which attaches a
+  `SealWatch` (an encryption migration's copy, `database.ReencryptPebbleStore`,
+  opens Pebble directly):
   it logs the first sealed background error of an episode and counts the rest,
   and its `Flush` and `Check` return a `*SealedError` wrapping
   `ErrBarrierSealed` instead of waiting. `PebbleStorage` checks before every
@@ -620,11 +620,11 @@ services and to the server, which wraps the node's sealed-window probe with
   (seal-quiesce). The check alone would leave a window between it and
   Pebble's next file creation, so every flush, durable write and compaction
   the watch admits holds its store's quiesce lease (`SealWatch.Admit` ...
-  `Admission.Done`, one atomic add and one atomic load). The Raft state
+  `Admission.Done`). The Raft state
   machines' commits hold it too: every `PebbleStorage` that `pkg/store` wraps
   over a sealed store's db takes the store's watch (`NewFromDB(...,
-  WithSealWatch(w))`), and the Pebble state machine's own `Update` batch
-  commits take the lease around `Commit`, so a seal never reports a store
+  WithSealWatch(w))`), and each state machine's `Update` holds one lease from
+  before it stages anything until its commit has finished, so a seal never reports a store
   drained while a state-machine commit is in flight; a commit that meets the
   closed gate is refused with the typed sealed error. Snapshot recovery, on
   both state-machine families, takes one lease for the whole recovery, from
@@ -687,17 +687,18 @@ services and to the server, which wraps the node's sealed-window probe with
   `system` tenant is refused. Database barrier: the owning tenant only.
 - **The CA key is never a plain `[]byte` or `*ecdsa.PrivateKey`; it is reached
   only through an opaque, barrier-checked `crypto.Signer`.** Both Key A and
-  Key B are `cakey.SoftwareProvider` instances; neither `pkg/clusterca`
+  Key B are `cakey.SoftwareProvider` instances unless an embedder injects its
+  own (`WithClusterCAKeyProvider`, `WithCertKeyProviderFactory`); neither `pkg/clusterca`
   nor `pkg/cert` holds key material in a field of its own. `Signer` cannot be
   type-asserted back to the concrete key and re-checks the barrier's sealed
   state and the provider's own `Seal` generation on every `Sign` call, so a
   `Signer` obtained before a `Seal()` refuses afterward even though the
   caller is still holding it. The stored record itself carries no additional
   barrier encryption — the barrier only gates
-  whether this process will touch the key at all. The decrypted key is held
-  in memory only until the next `Seal()`, which zero-fills it with
-  `secure.Wipe` (a plain overwrite, not a go-enclave locked-memory enclave)
-  and drops the reference. After sealing, every `Signer`/`Certificate` call
+  whether this process will touch the key at all. Between
+  signatures the key stays sealed in a `secure.Secret`: each `Sign` opens it
+  into a locked buffer and destroys that buffer before it returns, and
+  `Seal()` destroys the `Secret`. After sealing, every `Signer`/`Certificate` call
   returns `BarrierSealedError`.
 - **Reads of protected key material hold the borrow across the read**, not just
   across the accessor. Where a contract needs the bytes to outlive the borrow
@@ -714,7 +715,8 @@ services and to the server, which wraps the node's sealed-window probe with
   callee may allocate, open, borrow and destroy protected memory of its own —
   every go-enclave object carries its own lock — and the one thing that would
   deadlock, reentering the buffer it was handed, it cannot do, because it never
-  holds that buffer. Each site has a test that compares the address the callee
+  holds that buffer. The unseal-key, tenant-DEK and SO-PIN sites each have a
+  test that compares the address the callee
   receives with the protected buffer's own and fails under a transient heap
   copy, and a double that uses protected memory inside the call and must
   complete under a bounded wait.
@@ -738,9 +740,9 @@ services and to the server, which wraps the node's sealed-window probe with
   epoch, so without a pin, after one restart and one snapshot such a value's
   epoch would fall below the floor and be dropped, and the value would stop
   decrypting: an auto-unsealed tenant would stay sealed after its node's next
-  restart. A `StorageBarrier` pins (`RegisterInFlightEpoch`) each epoch it encrypts
-  under, in the same step as the encrypt. Each unseal also pins every epoch the
-  persisted blob still knows, before the `EpochBarrier` unseals and so before
+  restart. A `StorageBarrier` pins each epoch it encrypts under, in the same
+  step as the encrypt (`EncryptWithEpochPinned`). Each unseal also pins
+  (`RegisterInFlightEpoch`) every epoch the persisted blob still knows, before the `EpochBarrier` unseals and so before
   any purge can run (`pkg/seal/epoch_pins.go`). The cost is that a barrier's
   `KnownEpochs` keeps one entry per rotation. Retiring an epoch safely would
   mean re-encrypting what was written under it, and nothing does that.
