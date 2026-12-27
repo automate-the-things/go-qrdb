@@ -193,11 +193,16 @@ func TestReservedCredentials_HandleStaysInItsPrefixAndStore(t *testing.T) {
 
 	acme := auth.WithIdentity(tenant.WithTenantID(ctx, "acme"), &auth.Identity{Subject: "host", TenantID: "acme"})
 	require.NoError(t, h.Store(acme, "app/key", []byte("v")))
+	buf, err := h.Retrieve(acme, "app/key")
+	require.NoError(t, err)
+	buf.Destroy()
 	got, err := readReserved(t, h, "app/key")
 	require.NoError(t, err)
 	require.Equal(t, "v", got)
-	stored := slices.ContainsFunc(trail.Snapshot(), func(ev audit.AuditEvent) bool {
-		return ev.Action == "store" && ev.Resource == "credential:app/key" && ev.Actor == "host" && ev.TenantID == tenantid.System
-	})
-	require.True(t, stored, "the store is on the system tenant's trail under its actor")
+	for _, action := range []string{"store", "retrieve"} {
+		recorded := slices.ContainsFunc(trail.Snapshot(), func(ev audit.AuditEvent) bool {
+			return ev.Action == action && ev.Resource == "credential:app/key" && ev.Actor == "host" && ev.TenantID == tenantid.System
+		})
+		require.True(t, recorded, "the %s is on the system tenant's trail under its actor", action)
+	}
 }
