@@ -296,8 +296,9 @@ func TestBatchDeleteVectors_ContextCancellation(t *testing.T) {
 	}
 }
 
-// TestCleanupTombstones_Comprehensive tests tombstone cleanup
-func TestCleanupTombstones_Comprehensive(t *testing.T) {
+// TestCleanupTombstones_AfterDeletes checks that cleanup succeeds on the
+// tombstones of deleted vectors, with no minimum age and with one of an hour.
+func TestCleanupTombstones_AfterDeletes(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 

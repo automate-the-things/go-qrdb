@@ -74,7 +74,7 @@ func TestBatch_DeleteVector_ReverseIndexPaths(t *testing.T) {
 	require.NoError(t, err)
 	_ = batch.Close()
 
-	// Now delete - exercises reverse index cleanup
+	// Now delete the vector with its reverse index entries
 	batch2 := newVectorBatch(db, metrics)
 	defer func() { _ = batch2.Close() }()
 
