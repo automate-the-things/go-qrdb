@@ -288,8 +288,9 @@ type startFlags struct {
 	// restoreBackupID, when non-empty, makes this boot perform an OFFLINE,
 	// one-shot restore of the named backup into the primary system shard
 	// (shard.ShardKV) BEFORE the shard is started for normal service and
-	// before any API listener opens. It requires backupDir or
-	// backupDestination. See restore.go.
+	// before any API listener opens. In standalone mode it restores the whole
+	// node, audit trail and system store, into a data directory that holds
+	// neither. It requires backupDir or backupDestination. See restore.go.
 	restoreBackupID string
 
 	// backupDestination, from the config file's backup.destination block,
@@ -766,7 +767,7 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().StringVar(&f.backupDir, "backup-dir", "",
 		"Directory for a durable, file-backed backup repository; exclusive with the config file's backup.destination (object storage). Neither = in-memory only, lost on restart")
 	cmd.Flags().StringVar(&f.restoreBackupID, "restore-backup-id", "",
-		"Perform a one-shot OFFLINE restore of this backup ID into the system shard before serving traffic (requires --backup-dir or backup.destination)")
+		"Perform a one-shot OFFLINE restore of this backup ID before serving traffic: into the system shard, or in standalone mode into a node whose data directory holds no data (requires --backup-dir or backup.destination)")
 	cmd.Flags().StringVar(&f.restoreDecryptionKeyRef, "restore-decryption-key-file", "",
 		"Name of the key file, inside --backup-key-dir, that overrides the key reference stored in the restored backup's own envelope (only needed if the backup's own key reference is not usable on this node)")
 	cmd.Flags().BoolVar(&f.allowPlaintextRestore, "allow-plaintext-restore", false,
@@ -1794,11 +1795,45 @@ func runStart(f *startFlags) (err error) {
 	if err := os.MkdirAll(f.dataDir, 0o700); err != nil {
 		return &DataDirError{Path: f.dataDir, Err: err}
 	}
-	complianceAudit, err := openComplianceAudit(sigCtx, f.dataDir, f.processHardening)
-	if err != nil {
-		return err
+	// A standalone node restores a backup only here, before anything of it
+	// serves: the audit trail first, while no trail is open on the file, then
+	// the system store before its engine is built. bootRestore stays set until
+	// both are in. Until then this boot's own audit records are held, so a
+	// restore that fails can take back the trail it imported. The deferred
+	// undo runs after the trail is closed.
+	bootRestore := f.mode == capabilities.ModeStandalone && f.restoreBackupID != ""
+	var restoredTrail *bootRestoreTrail
+	var held *heldTrail
+	var complianceAudit audit.AuditLogger
+	if bootRestore {
+		restoredTrail, err = beginBootRestoreTrail(complianceAuditPath(f.dataDir))
+		if err != nil {
+			return err
+		}
+		defer restoredTrail.undo()
+		if err := restoredTrail.importTrail(func() error { return bootRestoreAudit(sigCtx, f, auditPolicy) }); err != nil {
+			return err
+		}
+		held = newHeldTrail(func(ctx context.Context) (audit.AuditLogger, error) {
+			return openComplianceAudit(ctx, f.dataDir, f.processHardening)
+		})
+		complianceAudit = held
+	} else {
+		complianceAudit, err = openComplianceAudit(sigCtx, f.dataDir, f.processHardening)
+		if err != nil {
+			return err
+		}
 	}
-	defer func() { _ = complianceAudit.Close() }()
+	defer func() {
+		if cerr := complianceAudit.Close(); cerr != nil {
+			slog.Error("compliance audit trail did not close cleanly", "error", cerr)
+		}
+	}()
+	if bootRestore && bootRestoreFault != nil {
+		if err := bootRestoreFault(); err != nil {
+			return err
+		}
+	}
 
 	// System-scope enable-encryption recycles the data plane IN-PROCESS: the
 	// migration handler enqueues onto migrateCh and the boot loop below tears the
@@ -1976,6 +2011,11 @@ func runStart(f *startFlags) (err error) {
 			// survive into the post-unseal service graph.
 			var sealedWindowNode *lifecycle.Node
 			if sealSub != nil && sealSub.SealBarrier.IsSealed() {
+				// The sealed window is a listener, and none opens before a
+				// restore is complete.
+				if bootRestore {
+					return &RestoreBackupError{Phase: "unseal", BackupID: f.restoreBackupID, Err: errBootRestoreSealed}
+				}
 				sealedCfg, err := buildServerConfig(f)
 				if err != nil {
 					return err
@@ -2040,17 +2080,37 @@ func runStart(f *startFlags) (err error) {
 				if lerr != nil {
 					return lerr
 				}
-				eng, lerr := lifecycle.NewLocalEngine(localBackend, stg, watchHub, lr)
+				var restoreSystem func() error
+				if bootRestore {
+					restoreSystem = func() error {
+						return bootRestoreSystem(sigCtx, f, stg, complianceAudit, auditPolicy)
+					}
+				}
+				units = server.NewStandaloneUnits(nil)
+				local, lerr := composeStandaloneSystem(localBackend, stg, watchHub, lr, units, restoreSystem)
 				if lerr != nil {
 					_ = stg.Close()
 					return lerr
 				}
-				local := backend.NewLocalBackend(eng)
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
-				units = server.NewStandaloneUnits(nil)
-				units.AttachSystem(stg, local)
+				if bootRestore {
+					// Every part is in. The node's own records follow the
+					// backup's on the trail, and nothing has served yet.
+					if bootRestoreDone != nil {
+						bootRestoreDone()
+					}
+					if err := held.openLive(sigCtx); err != nil {
+						_ = shutdownNode(nodeCloser)
+						return err
+					}
+					if bootRestoreTrailOpened != nil {
+						bootRestoreTrailOpened()
+					}
+					restoredTrail.complete()
+					bootRestore = false
+				}
 				unitProvider = units.Provider(complianceAuditPath(f.dataDir))
 				slog.Info("standalone mode: raft-free data plane composed",
 					slog.String("backend", string(localBackend)))
@@ -2362,6 +2422,9 @@ func runStart(f *startFlags) (err error) {
 				_ = svcNode.Stop(context.Background())
 				_ = shutdownNode(nodeCloser)
 				return err
+			}
+			if clusterJoinStarted != nil {
+				clusterJoinStarted()
 			}
 			// Guarded so the system-migration path (which closes svcNode early to
 			// release its vector-store Pebble lock for re-encryption, then nils it)
@@ -4227,7 +4290,26 @@ func newEmbeddedClient(
 	return sdkgo.NewClient(tr)
 }
 
-// shutdownNode gracefully closes the node and logs the result.
+// composeStandaloneSystem builds a standalone node's system data plane over
+// stg and attaches it to units. A non-nil restoreSystem imports the backup's
+// system unit first: the engine reads its revision and its leases from the
+// store when it is built, so an import into a running engine's store would be
+// served at the wrong revision. The caller closes stg on an error.
+func composeStandaloneSystem(kind database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor, units *server.StandaloneUnits, restoreSystem func() error) (*backend.LocalBackend, error) {
+	if restoreSystem != nil {
+		if err := restoreSystem(); err != nil {
+			return nil, err
+		}
+	}
+	eng, err := lifecycle.NewLocalEngine(kind, stg, hub, lr)
+	if err != nil {
+		return nil, err
+	}
+	local := backend.NewLocalBackend(eng)
+	units.AttachSystem(stg, local)
+	return local, nil
+}
+
 // localDataPlaneCloser tears down the standalone (raft-free) data plane:
 // the LocalBackend first (stops accepting applies), then the storage it
 // wraps. It satisfies the io.Closer contract shutdownNode expects from the
@@ -4246,6 +4328,7 @@ func (c localDataPlaneCloser) Close() error {
 	return err
 }
 
+// shutdownNode gracefully closes the node and logs the result.
 func shutdownNode(node io.Closer) error {
 	if err := node.Close(); err != nil {
 		slog.Error("error during shutdown", "error", err)
@@ -5859,6 +5942,26 @@ var barrierUnsealed func()
 // still see runStart return cleanly, passing without exercising the wiring it
 // is named for (go-qrdb#83).
 var volumePoolAttached func()
+
+// bootRestoreFault is invoked once a standalone boot restore has imported the
+// audit trail, before anything else of the backup; its error fails the boot.
+// It is nil in production and set only by tests.
+var bootRestoreFault func() error
+
+// bootRestoreDone is invoked once a standalone boot restore has imported
+// every part, before the node opens its compliance trail. It is nil in
+// production and set only by tests.
+var bootRestoreDone func()
+
+// bootRestoreTrailOpened is invoked once a standalone boot restore has opened
+// the compliance trail on the restored records. It is nil in production and
+// set only by tests.
+var bootRestoreTrailOpened func()
+
+// clusterJoinStarted is invoked once the member join is composed and, when it
+// is enabled, its listener is open. It is nil in production and set only by
+// tests.
+var clusterJoinStarted func()
 
 // dynamicMembershipStarted is invoked once the dynamic membership manager has
 // registered this node and started. It is nil in production and set only by

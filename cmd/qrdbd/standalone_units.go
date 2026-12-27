@@ -14,14 +14,24 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
+
+// errBootRestoreSealed is the cause of a standalone boot restore refused
+// because the node is sealed at boot: the data plane it restores into opens
+// only after unseal, and no listener that could unseal the node opens before
+// the restore is complete.
+var errBootRestoreSealed = errors.New("the node is sealed at boot, and a standalone node restores only without a seal")
 
 // complianceAuditPath is the compliance audit trail file of a node whose data
 // directory is dataDir: the one openComplianceAudit writes and a standalone
@@ -67,3 +77,41 @@ func checkBootRestoreTarget(dataDir string) error {
 	}
 	return nil
 }
+
+// bootRestoreAudit is the first part of a standalone boot restore: it refuses
+// a data directory that holds data, then imports the backup's audit trail,
+// before the node opens its own on it. The stores are not open yet, so the
+// units have none attached. The restore's own events have no trail to go to;
+// the system part, which verifies the backup again, records them.
+func bootRestoreAudit(ctx context.Context, f *startFlags, auditPolicy audit.FailurePolicy) error {
+	if err := checkBootRestoreTarget(f.dataDir); err != nil {
+		return err
+	}
+	// No store is open yet, so there is only the fence to attach: a unit
+	// other than the trail finds no store and is refused.
+	units := server.NewStandaloneUnits(nil)
+	units.AttachSystem(nil, bootRestoreTarget{})
+	return restoreStandaloneFromBackup(ctx, f, units.Provider(complianceAuditPath(f.dataDir)), service.RestorePartAudit, nil, auditPolicy)
+}
+
+// bootRestoreSystem imports the backup's system unit into stg, the node's
+// empty system store, before an engine is built over it.
+func bootRestoreSystem(ctx context.Context, f *startFlags, stg storage.Storage, complianceAudit audit.AuditLogger, auditPolicy audit.FailurePolicy) error {
+	units := server.NewStandaloneUnits(nil)
+	units.AttachSystem(stg, bootRestoreTarget{})
+	units.AttachCatalog(bootRestoreTarget{})
+	return restoreStandaloneFromBackup(ctx, f, units.Provider(complianceAuditPath(f.dataDir)), service.RestorePartSystem, complianceAudit, auditPolicy)
+}
+
+// bootRestoreTarget is the fence and the tenant catalog of a node that is
+// being restored at boot. Nothing else writes its store yet, and the store is
+// proven empty before the import, so it records no tenant.
+type bootRestoreTarget struct{}
+
+// Fence holds nothing: the restore is the store's only writer.
+func (bootRestoreTarget) Fence(context.Context) (release func(), err error) {
+	return func() {}, nil
+}
+
+// RecordedTenantIDs is empty: the store holds no record.
+func (bootRestoreTarget) RecordedTenantIDs(context.Context) ([]string, error) { return nil, nil }
