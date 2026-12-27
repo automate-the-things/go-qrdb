@@ -318,9 +318,10 @@ required to reach either:
   without a credential.
 - `qrdb init` / `POST /v1/ceremony/initialize` — the SAME admin-credential
   retry described above. Run it with `--admin-csr`, `--admin-cert`, or
-  `--admin-generate` against ANY node; a follower forwards it to the
-  current Raft leader rather than refusing it, so there is no need to
-  target the leader directly. The SO/User PINs in the request are the only
+  `--admin-generate` against ANY node over REST; a follower forwards it to
+  the current Raft leader, so there is no need to target the leader
+  directly. The other transports forward it only for an authenticated
+  caller, so without a credential use REST or target the leader. The SO/User PINs in the request are the only
   credential this call needs.
 
 Every other endpoint answers `503` /
@@ -363,12 +364,14 @@ one credential can be bound to the admin. Pick one.
 **"bootstrap admin credential rejected".** The presented certificate (or the
 pool you supplied) does not parse, the certificate has expired, or it does not
 chain to the pool (or, with no `--admin-cert-pool`, to this deployment's own
-CA).
+CA). The certificate must also be an admin client certificate of the system
+tenant: `CN=admin`, `system` as its first OU, the digital signature key usage
+and the client authentication extended key usage.
 
-**Re-running `init` did nothing.** Correct — bootstrap is idempotent. Existing
-roles and the admin user cause an immediate return. If the admin already holds
-a certificate binding, a retried admin-credential flag is refused rather than
-silently replacing a working binding.
+**Re-running `init` was refused.** The system is already initialized, so the
+call is only the admin-credential retry. While the admin holds an unexpired
+certificate binding it is refused with "the bootstrap admin already holds a
+certificate binding" rather than silently replacing a working binding.
 
 **On a cluster, a node says "not leader".** Only the leader creates; followers
 wait for the writes to replicate. Nothing to do.
