@@ -97,8 +97,8 @@ func TestHandleRegister_AnInviteOnlyTenantIsRefusedAsAnUnknownOne(t *testing.T) 
 }
 
 // TestHandleRegister_TheSystemTenantIsRefusedAsAnUnknownOne: the system
-// tenant is always invite-only (ruling 1873 item 461), even with a record
-// that says open and a node default of open.
+// tenant is always invite-only, even with a record that says open and a
+// node default of open.
 func TestHandleRegister_TheSystemTenantIsRefusedAsAnUnknownOne(t *testing.T) {
 	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeOpen)
 	srv := newRegistrationQUICServer(reg.Service)
