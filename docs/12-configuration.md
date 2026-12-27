@@ -2008,6 +2008,10 @@ precedence. The following table maps CLI flags to their YAML equivalents.
 | `--restore-decryption-key-file` | N/A (key file name, inside `--backup-key-dir`, for the restore) |
 | `--allow-plaintext-restore`     | N/A (permits restoring a plaintext backup) |
 
+`--mysql-port` and `--enable-mysql` exist only in a binary built with the tag
+`qrdb_mysql`, `--pgsql-port` and `--enable-pgsql` only with `qrdb_pgsql`, and
+`--sql-database` only with `qrdb_sql`. All three are in the default build.
+
 There is no `--audit-enabled` flag or `audit.enabled` key -- audit logging is
 always on; see the [audit](#audit) section above.
 
@@ -2017,8 +2021,8 @@ always on; see the [audit](#audit) section above.
 
 The authoritative table — every listener, its protocol, whether it is on by
 default, and who must reach it — is
-[Network ports](clustering/user.md#network-ports) in the clustering feature
-folder. The configuration fields that move each one:
+the [pinned port set](cluster-verification/user.md#pinned-port-set) in the
+cluster verification feature folder. The configuration fields that move each one:
 
 | Service | Default Port | Configuration Field |
 |---------|-------------|---------------------|
@@ -2032,3 +2036,4 @@ folder. The configuration fields that move each one:
 | MySQL | 3306 | `server.mysql_port` |
 | PostgreSQL | 5432 | `server.pgsql_port` |
 | etcd | none; `qrdb database create --etcd` uses `localhost:2379` | `databases[].etcd.listen_addr` |
+| Multicast peer discovery | 63777 | `discovery.multicast_group` |
