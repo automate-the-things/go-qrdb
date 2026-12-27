@@ -1136,10 +1136,15 @@ type InitStatement struct {
 func (s InitStatement) Message() []byte
 func Sign(signer crypto.Signer, s InitStatement) (InitStatement, error)
 func Verify(s InitStatement, a Anchors) error
+// A signature made away from the process: sign ForSigner's Message, then Attach.
+func ForSigner(s InitStatement, pub crypto.PublicKey) (InitStatement, error)
+func Attach(s InitStatement, signature []byte) (InitStatement, error)
+// The signer check Verify makes, for any record signed by a barrier's owner.
+func CheckSigner(sg Signed, a Anchors) error // *SignerError
 
 type Anchors struct {
 	FirstAdmin string         // user.PublicKeySPKIThumbprint of the pending first admin
-	CA         *x509.CertPool // the owner's CA, pinned in the system tenant
+	CA         *x509.CertPool // the owner's CA; Pins.Anchors leaves it unset
 	Platform   *x509.CertPool // the cluster CA; set only for platform custody (auto-unseal)
 	At         time.Time      // a statement issued after it is refused; zero is now
 }
@@ -1159,6 +1164,8 @@ func (b *Book) Versions(ctx context.Context, barrier clusterseal.Barrier) ([]Ini
 func NewWatcher(cfg WatcherConfig) (*Watcher, error) // KV, Anchors, Serves, Handle required
 func (w *Watcher) Run(ctx context.Context) error
 func (w *Watcher) Poll(ctx context.Context) error
+func (w *Watcher) Deliver(ctx context.Context, b clusterseal.Barrier) error // b's latest statement now
+const DefaultPollInterval = time.Second // WatcherConfig.PollInterval overrides it
 
 // The wire form a client sends beside an init request.
 const MaxEncodedLength = 16*MaxFieldLength + 2*MaxRosterLength
@@ -1186,19 +1193,24 @@ type AnchorSource func(ctx context.Context, b clusterseal.Barrier) (Anchors, err
 func NewClaimer(book *Book, anchors AnchorSource) *Claimer
 func (c *Claimer) ClaimTenantInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, raw []byte) error
 func (c *Claimer) ClaimTenantShamirInit(ctx context.Context, tenantID string, prepared *seal.ShamirInitParams, raw []byte) error
+// The two halves of an init whose statement is signed away from the node.
+func (c *Claimer) PrepareTenantInit(tenantID string, strategyID seal.StrategyID, keyRef string, prepared *seal.ShamirInitParams, signerSPKI []byte, issuedAt time.Time) (statement, message []byte, err error)
+func (c *Claimer) AttachTenantInit(statement, signature []byte) ([]byte, error)
 ```
 
 The pins live under `__sys:cluster/barrier/anchor/<barrier>` through the same
 `KV`, pinned with a guarded create-if-absent: a retry naming the same admin
 succeeds, another admin gets `*AnchorConflictError` (`AlreadyExists`).
 `bootstrap.Dependencies.BarrierAnchors` (`bootstrap.FirstAdminPinner`) is where
-onboarding pins the pending first admin of an isolated tenant whose identity
-records are behind its barrier.
+onboarding pins the first admin of every tenant created with a certificate
+admin. A tenant with no barrier of its own needs the pin only for its placement
+policy: on a cluster that has not enabled guarded writes it is created
+unpinned.
 
 `pkg/tenant` cannot import `pkg/barrierinit` (`barrierinit` imports `user`,
 which imports `tenant`), so the tenant seam carries the encoded statement:
-`tenant.BarrierInitBook` is the `ClaimTenantInit` and `ClaimTenantShamirInit`
-methods,
+`tenant.BarrierInitBook` is the `ClaimTenantInit`, `ClaimTenantShamirInit`,
+`TenantInit`, `PrepareTenantInit` and `AttachTenantInit` methods,
 `tenant.WithBarrierInitBook` injects it and `tenant.WithInitStatement` passes
 a request's statement to `TenantBarrierInitWithStrategy`. With a book
 injected, an init claims the statement before this node registers or
@@ -1211,9 +1223,9 @@ already-initialized barrier as done, and leaves a Shamir barrier or one that
 needs a credential for its owner's own init or unseal.
 
 `pkg/server/lifecycle` composes `BarrierInit` (`newBarrierInit`): the system
-store adapter and the pins. Onboarding pins through it, and
-a `Watcher` runs on every node with `TenantBarrierSelfInit` as its `Handle`.
-On a clustered node `startBarrierInitWatcher` starts it with `Serves` "a
+store adapter and the pins. Onboarding pins through it, and a `Watcher`
+delivers the claimed statements. On a clustered node with dedicated Raft
+groups `startBarrierInitWatcher` starts it with `Serves` "a
 tenant barrier placed on this node" (an unreadable placement table is an
 error, retried); on a standalone node `BuildServices` starts it through
 `startLocalBarrierInitWatcher`, serving every tenant barrier, since the node
@@ -1222,7 +1234,9 @@ is the only one.
 `pkg/server.NewBarrierInitKV(service.KVServicer) barrierinit.KV` is the store
 adapter: `PutIf` is a `service.WriteGuard` comparing the key's value to
 `expected` (an absent key compares equal to the empty value), proposed as
-`protocol.OpGuarded`; a refused guard is `(false, nil)`.
+`protocol.OpGuarded`; a refused guard is `(false, nil)`. A cluster that has not
+enabled guarded writes is `*barrierinit.GuardedWritesUnavailableError`, with
+nothing proposed.
 
 The activation check `NewBook` and `tenant.WithPerNodeBarrierKeysGate` take
 returns the refusal itself: the composer builds the
@@ -1235,9 +1249,10 @@ the check once per node (`perNodeBarrierKeysRequired`): nil on a host that is
 not a `service.FeatureGatedHost` — a standalone node, which gates nothing —
 and otherwise a function that returns
 `*feature.NotActiveError{Feature: per-node-barrier-keys}` until
-`FeatureEnabled(0, PerNodeBarrierKeys)` holds cluster-wide. The same check is
-passed to `tenant.WithPerNodeBarrierKeysGate` and to the book, so neither an
-isolated tenant nor a statement is admitted before every member can
+`FeatureEnabled(0, PerNodeBarrierKeys)` holds cluster-wide. The book takes that
+check. `tenant.WithPerNodeBarrierKeysGate` takes `isolatedTenantRequired`,
+which on a gated host also waits for `featuregate.ClusterShardIDs`. So neither
+an isolated tenant nor a statement is admitted before every member can
 self-initialise. Pinned by
 `TestCheckActivated_AdoptsPerNodeBarrierKeysActivation`,
 `TestGate_PerNodeBarrierKeysInactiveWithoutRecord`,
@@ -1252,7 +1267,9 @@ self-initialise. Pinned by
 - `Message` is injective: a fixed context string, then every field but
   `Signature` length-prefixed (uint32 big-endian) or fixed-width (uint64
   big-endian). Changing any covered field invalidates the signature.
-- `Verify` checks, in order: every field present and within
+- `Verify` checks, in order: the barrier, epoch, issue time, strategy, SPKI and
+  signature present, for Shamir also the roster and unseal key check; a roster
+  hashes to `RosterHash`; every field within
   `MaxFieldLength` (16 KiB), `Roster` within `MaxRosterLength` (128 KiB); the
   statement was not issued after `Anchors.At`; the SPKI parses; the signer is
   the anchor's (epoch 1 without a certificate: its thumbprint equals
@@ -1264,8 +1281,8 @@ self-initialise. Pinned by
   verifies (`mtls.VerifyNonceSignature`: ECDSA and RSA over SHA-256, Ed25519).
 - `Claim` and `Advance` verify before they write, so an unverified statement
   is never stored. Both are idempotent for the stored statement, compared by
-  `Message` alone: an ECDSA signer signs the same statement differently on
-  every call, so a retry that re-signs it still matches, and both sides have
+  `Message` with `IssuedAt` left out: a retry signs again, at a later time and,
+  with ECDSA, to a different signature, and still matches. Both sides have
   already verified.
 - A record decodes only to the barrier's dense epochs from 1; anything else is
   `*CorruptRecordError` and is never delivered.
@@ -1294,7 +1311,7 @@ func SignTenantInit(signer crypto.Signer, tenantID, strategy string, issuedAt ti
 func SignTenantShamirInit(signer crypto.Signer, tenantID string, threshold int, roster, check []byte, issuedAt time.Time) ([]byte, error)
 
 // pkg/tenant
-func WithBarrierInitBook(book BarrierInitBook) TenantServiceOption // *barrierinit.Claimer
+func WithBarrierInitBook(book BarrierInitBook) TenantServiceOption // an adapter over *barrierinit.Claimer
 func WithInitStatement(raw []byte) TenantBarrierInitOption
 func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error
 // BarrierInitBook.TenantInit reports the strategy, key reference and epoch of
@@ -1317,33 +1334,38 @@ type FirstAdminPinner interface { // *barrierinit.Pins
 ```
 
 `pkg/server/lifecycle` builds one `BarrierInit` per node over the system store
-(`Node.BarrierInit`, nil exactly when `Node.Tenant` is): onboarding pins
+(`Node.BarrierInit`, nil on a node without a barrier registry): onboarding pins
 through its `Pins`, and `ComposeRaftTenantCluster` — on a
 node with dedicated Raft groups — starts a `Watcher` whose `Serves` asks the
 placement table whether a group of the barrier's tenant has a replica on this
-node (`placement.Placement.ReplicaForNode`, keyed by Raft address) and whose
-`Handle` dispatches on `clusterseal.Kind`; only `KindTenant` is handled, any
-other is `*lifecycle.UnsupportedBarrierKindError` and retried. On a
+node (`placement.Placement.ReplicaForNode`, keyed by Raft address). A barrier
+of any other `clusterseal.Kind` is not served. `Handle` refuses a key reference
+on a built-in strategy (`seal.CheckKeyRef`) and a node the tenant's placement
+policy does not admit, then arms a Shamir barrier (`TenantBarrierArmShamir`)
+and passes every other strategy to `TenantBarrierSelfInit`. On a
 standalone node (`*backend.LocalBackend` host) `BuildServices` starts the same
 `Watcher` with `Serves` true for every tenant barrier. The watcher is stopped
-with the node. The tenant service is composed with the book as its
-`Claimer` — `tenant.WithBarrierInitBook(barrierInit.claimer(required))` —
-beside `tenant.WithPerNodeBarrierKeysGate(required)`, both taking the same
-`perNodeBarrierKeysRequired(host)` check, so a statement a transport carries
-reaches `WithInitStatement` and is claimed before the node generates its own
-key.
+with the node. The tenant service is composed with the book
+(`tenant.WithBarrierInitBook`, over the `Claimer`), so a statement a transport
+carries reaches `WithInitStatement` and is claimed before the node generates
+its own key.
 
 **Invariants.**
 
-- The anchor is pinned before the tenant create returns, and has no undo: an
-  undone provisioning deletes the tenant, whose ID is retired.
+- The anchor is pinned before the tenant create returns. An undone create and a
+  tenant delete release it, by writing an empty value that reads as no pin. A
+  deleted ID is retired. An undone create's ID can be used again once its
+  cleanup is acknowledged (`tenant-undo` active), and the new tenant pins its
+  own first admin.
 - A tenant barrier init with a statement claims it before this node generates
   a key. The statement must name exactly the barrier, epoch 1, the strategy
   and the key reference the request resolved (`ReasonMismatch` otherwise),
   then verify against the pinned anchor; a refused claim leaves nothing
   initialised.
 - `IsolationRaft` without a statement is `*tenant.InitStatementRequiredError`
-  when a book is composed; other isolation types may init without one.
+  when a book is composed. Other isolation types may init without one while the
+  book holds none for the barrier; once it does, they get the same error. An
+  init naming a key reference always needs a statement.
 - An isolated tenant (`barrier`, `volume` or `raft`, each with a home group
   placed on every node) created with `BarrierAutoUnseal` (platform custody)
   claims
@@ -1365,16 +1387,17 @@ key.
   and loaded from it after; the CA key removed once Key A is replicated,
   through the shared `lifecycle.RemoveClusterCAKeyCache`). A node composed
   without a cluster identity -- an embedder that supplies the cluster CA but
-  no `WithRaftMTLS` -- has no signer, and such a create is
-  `*tenant.InitStatementRequiredError`. The statement is never optional.
+  no `WithRaftMTLS` -- has no signer. There, such a create of a `raft` tenant is
+  `*tenant.InitStatementRequiredError`; a `barrier` or `volume` tenant's claims
+  no statement.
 - A raft tenant whose owner initialises a `none` or `passphrase` barrier is
   keyed on every node of its groups by that node, and the key is never
   shipped: `clusterkeys.Sender.DistributeTenantKey` returns without contacting
   a follower for either strategy (`ownKeyOnEveryNode`), nor for a barrier not
   yet initialised. A `none` barrier's other nodes initialise from the owner's
   claimed statement. A `passphrase` barrier's nodes each need the passphrase,
-  which only the owner holds, so the client sends the init to every serving
-  node, concurrently, and returns one result per node; each call proves the
+  which only the owner holds, so the `qrdb` CLI sends the init to every serving
+  node, concurrently, and prints one result per node; each call proves the
   init on its own connection and re-signs the statement, which `Book.Claim`
   accepts as the same init (`sameStatement`). The serving nodes come from
   `TenantBarrierStatus.Nodes` (`tenant.BarrierNode`): every node holding a
@@ -1400,15 +1423,18 @@ key.
   (`ErrAlreadyInitialized`).
 - `TenantBarrierSelfInit` initialises only a strategy with
   `seal.CredentialNone`; Shamir and credential-bearing strategies return nil
-  untouched. An already-initialised barrier is nil, so redelivery is
-  harmless. It serialises with the owner's init on the same per-tenant lock,
-  and it runs no barrier-ready hook.
+  untouched. `seal.StrategySystemBarrier` initialises only a tenant that chose
+  platform custody (`ErrNotPlatformCustody` otherwise). An already-initialised
+  barrier is nil, so redelivery is harmless. It serialises with the owner's
+  init on the same per-tenant lock, and it runs no barrier-ready hook.
 - The pending-admin completion (the tenant service's barrier-ready hook,
   composed in `pkg/server/lifecycle`) runs
   `bootstrap.CompletePendingTenantAdminWithin` on `context.WithoutCancel` of
   the caller's context, cancelled only when the node stops, within
   `bootstrap.AdminCompletionBounds` (10 s per attempt, 2 min in all, by
   default), so its replicated writes are not cut short by the request's. A
+  request whose own deadline ends first is answered
+  `tenant.ErrTenantAdminPending` while the completion goes on. A
   request that must not wait for the tenant's home group -- a Shamir barrier
   init -- makes one attempt instead (`CompletePendingTenantAdminOnce`).
 - A tenant barrier's trust-on-first-init window admits the pending first
