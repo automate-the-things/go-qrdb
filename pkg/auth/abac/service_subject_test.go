@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 type stubServices struct {
@@ -52,11 +53,11 @@ var errInner = errors.New("inner refused")
 
 func TestServiceSubjects(t *testing.T) {
 	records := map[string]ServiceRecord{
-		"acme/billing":  {ID: "id-billing", Active: true},
-		"acme/retired":  {ID: "id-retired"},
+		"acme/billing": {ID: "id-billing", Active: true},
+		"acme/retired": {ID: "id-retired"},
 		// A service whose name is the identifier of another's record.
 		"acme/id-billing": {ID: "id-namesake", Active: true},
-		"other/billing": {ID: "id-other", Active: true},
+		"other/billing":   {ID: "id-other", Active: true},
 	}
 	service := func(name, tenantID string) *auth.Identity { return auth.NewServicePrincipal(name, tenantID, nil) }
 	tests := []struct {
@@ -132,6 +133,59 @@ func TestServiceSubjects_NoResolver(t *testing.T) {
 	var denied *PolicyDeniedError
 	if got := deny.Authorize(ctx, id, "kv", "read"); !errors.As(got, &denied) {
 		t.Fatalf("deny without a resolver = %v, want PolicyDeniedError", got)
+	}
+}
+
+// TestServiceSubjects_SystemPolicyCrossTenant: a policy of the system tenant
+// alone admits no service into a tenant other than its own, however it selects
+// its subjects; its deny applies there.
+func TestServiceSubjects_SystemPolicyCrossTenant(t *testing.T) {
+	records := map[string]ServiceRecord{
+		tenantid.System + "/ops": {ID: "id-ops", Active: true},
+		"acme/billing":           {ID: "id-billing", Active: true},
+	}
+	ops := auth.NewServicePrincipal("ops", tenantid.System, nil)
+	billing := auth.NewServicePrincipal("billing", "acme", nil)
+	user := &auth.Identity{Subject: "7", TenantID: "acme"}
+	everyone := func(tenantID string) *Policy {
+		p := servicePolicy(tenantID, EffectAllow)
+		p.Spec.Subjects = SubjectSelector{Authenticated: true}
+		return p
+	}
+	tests := []struct {
+		name    string
+		policy  *Policy
+		subject *auth.Identity
+		target  string
+		want    bool
+	}{
+		{"named, in its own tenant", servicePolicy(tenantid.System, EffectAllow, "ops"), ops, tenantid.System, true},
+		{"named, in another tenant", servicePolicy(tenantid.System, EffectAllow, "ops"), ops, "acme", false},
+		{"everyone, a service in its own tenant", everyone(tenantid.System), billing, "acme", true},
+		{"everyone, a service in another tenant", everyone(tenantid.System), billing, "other", false},
+		{"everyone, the system tenant's service in another tenant", everyone(tenantid.System), ops, "acme", false},
+		{"everyone, by the target tenant's own policy", everyone("other"), billing, "other", true},
+		{"everyone, a user in another tenant", everyone(tenantid.System), user, "other", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			authz, err := Decorate(answering{err: errInner}, WithPolicies([]*Policy{tt.policy}), WithServiceResolver(stubServices{records: records}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := authz.Authorize(tenant.WithTenantID(context.Background(), tt.target), tt.subject, "kv", "read")
+			if tt.want && got != nil || !tt.want && !errors.Is(got, errInner) {
+				t.Fatalf("Authorize = %v, want allowed %v", got, tt.want)
+			}
+		})
+	}
+	deny, err := Decorate(answering{}, WithPolicies([]*Policy{servicePolicy(tenantid.System, EffectDeny, "ops")}), WithServiceResolver(stubServices{records: records}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denied *PolicyDeniedError
+	if got := deny.Authorize(tenant.WithTenantID(context.Background(), "acme"), ops, "kv", "read"); !errors.As(got, &denied) {
+		t.Fatalf("a system deny in another tenant = %v, want PolicyDeniedError", got)
 	}
 }
 
