@@ -1833,7 +1833,10 @@ Strict isolation requires these additions:
   an opaque, never-reused id (128 random bits, hex; `database.NewDatabaseID`)
   allocated when the database is created and stored in its catalog record
   (`DatabaseMeta.ID`), so the name ↔ id mapping lives in the tenant's
-  catalog. The home group, which has no catalog record, is placed under the
+  catalog. A database that each node provisions at boot is the exception:
+  its id is its name, the same on every node, and its record leaves the
+  field out. It never has a raft shard of its own, so it has no placement
+  entry. The home group, which has no catalog record, is placed under the
   reserved `database.TenantHomeID`. A node that holds the catalog record
   addresses the entry by id (`placement.Store.Get`); one that does not (a
   follower, the leader serving a forwarded scale) finds it by the name the
