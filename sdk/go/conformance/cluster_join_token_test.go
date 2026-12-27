@@ -147,9 +147,9 @@ var clusterJoinTokenRefusals = crossTenantRefusals
 
 // TestMintJoinToken_SystemOwnerSucceeds_TenantAdminRefused proves
 // cluster:join_token mints identically for the system tenant's Owner, mints
-// identically for the system tenant's ADMIN (owner ruling, 2026-10-06 --
-// the grant that keeps this capability reachable under strict separation of
-// duties, which the "system-owner" subtest's FIPS branch below shows voids
+// identically for the system tenant's ADMIN (the grant that keeps this
+// capability reachable under strict separation of duties, which the
+// "system-owner" subtest's FIPS branch below shows voids
 // Owner), and is refused identically -- the ScopeCross denial, not a
 // missing-capability error -- for a tenant's Admin, on every remote
 // transport (REST, gRPC, QUIC, Unix, MCP).
@@ -200,14 +200,13 @@ func TestMintJoinToken_SystemOwnerSucceeds_TenantAdminRefused(t *testing.T) {
 		})
 
 		t.Run(string(tk)+"/system-admin-succeeds", func(t *testing.T) {
-			// The 2026-10-06 ruling: the cluster Admin built-in role holds
-			// cluster:join_token unconditionally, not only outside a FIPS
-			// build, so a system-tenant Admin mints a token whether or not
-			// strict separation of duties is active -- unlike the bare
-			// system Owner above, which strict SoD voids. This is the
-			// sanctioned-path proof docs/seal/fips140-mode.md's "Strict
-			// separation of duties and cluster:join_token under FIPS"
-			// section once recorded as unverified for the system tenant.
+			// The cluster Admin built-in role holds cluster:join_token
+			// unconditionally, not only outside a FIPS build, so a
+			// system-tenant Admin mints a token whether or not strict
+			// separation of duties is active -- unlike the bare system
+			// Owner above, which strict SoD voids. This proves the path
+			// docs/seal/fips140-mode.md gives in "Strict separation of
+			// duties and cluster:join_token under FIPS".
 			client := bootJoinTokenCell(t, tk, tenantid.System, role.RoleNameAdmin)
 			minter := requireMinter(t, tk, client)
 
@@ -334,19 +333,17 @@ func TestMintJoinToken_ExplicitTenantGrantStillRefused(t *testing.T) {
 // the verb is callable and configured -- on the embedded transport too, the
 // sixth of "every capability on all six transports".
 //
-// This no longer skips RBAC the way the other AdminServicer verbs (AddMember,
-// RemoveMember, Drain, ...) still do on this transport (see
-// clusterJoinTokenRefusals's doc comment, which remains accurate for THEM):
-// MintJoinToken is one of the operations the full-surface embedded
-// authorization widening routed through the same AuthorizeTarget/ScopeCross
+// Unlike the other AdminServicer verbs (AddMember, RemoveMember, Drain, ...;
+// see clusterJoinTokenRefusals's doc comment), MintJoinToken does not skip
+// RBAC on this transport: it goes through the same AuthorizeTarget/ScopeCross
 // decision the network transports make, so a caller must hold
 // cluster:join_token in the system tenant exactly as it must over REST/gRPC/
 // QUIC/unix/MCP. The identity bound below is the embedded equivalent of the
 // client certificate bootJoinTokenCell's remote cells authenticate as: the
 // system tenant's built-in Admin, which holds cluster:join_token
-// unconditionally as of the 2026-10-06 ruling (unlike Owner, which strict
-// separation of duties -- always on in a FIPS build -- voids outright), so
-// this succeeds the same way with or without fips140.Enabled().
+// unconditionally (unlike Owner, which strict separation of duties -- always
+// on in a FIPS build -- voids outright), so this succeeds the same way with or
+// without fips140.Enabled().
 func TestMintJoinToken_EmbeddedCapabilityExists(t *testing.T) {
 	client := bootJoinTokenCell(t, embeddedTransport, tenantid.System, role.RoleNameAdmin)
 	minter := requireMinter(t, embeddedTransport, client)

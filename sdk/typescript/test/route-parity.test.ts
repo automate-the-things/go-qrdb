@@ -1,6 +1,6 @@
 /**
  * Route parity: every REST call the SDK makes names a method and path the
- * server registers (#1478). The server is the contract: the routes come from
+ * server registers. The server is the contract: the routes come from
  * pkg/api/rest/server.go, the calls from src/rest.ts, both read as text.
  *
  * A call is a path literal passed straight to a call (`this.fetchJSON('/x')`,
@@ -148,7 +148,7 @@ describe('REST route parity with pkg/api/rest/server.go', () => {
         ['GET', '/vlog/head'],
         ['GET', '/health'],
         ['POST', '/invitations/redeem'],
-        // docs/rag/api.md; delete carries its ids in the body (ruling 1888).
+        // docs/rag/api.md; delete carries its ids in the body.
         ['POST', '/v1/rag/ingest'],
         ['POST', '/v1/rag/query'],
         ['GET', '/v1/rag/documents'],
