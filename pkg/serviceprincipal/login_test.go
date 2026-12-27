@@ -212,3 +212,58 @@ func TestLoginReadFailures(t *testing.T) {
 	_, err = look.ServiceByCredential(t.Context(), "sealed", p.ID, c.CredentialID)
 	want("sealed, forwarded", err, tenant.ErrTenantSealed)
 }
+
+// What a delegation rests on: the record of one tenant, by name or by
+// identifier, and whether it is active.
+func TestServiceRecord(t *testing.T) {
+	kv, _, s := newBinding(t)
+	ctx, look := in("acme"), LoginLookup(s)
+	p := mustCreate(t, s, ctx, "billing")
+	type lookup func(tenantID, id, name string) (auth.ServiceRecord, bool, error)
+	lookups := map[string]lookup{
+		"by name": func(tenantID, _, name string) (auth.ServiceRecord, bool, error) {
+			return look.ServiceRecordByName(t.Context(), tenantID, name)
+		},
+		"by identifier": func(tenantID, id, _ string) (auth.ServiceRecord, bool, error) {
+			return look.ServiceRecordByID(t.Context(), tenantID, id)
+		},
+	}
+	state := func(what string, want auth.ServiceRecord, wantFound bool) {
+		t.Helper()
+		for by, find := range lookups {
+			if got, found, err := find("acme", p.ID, "billing"); err != nil || found != wantFound || got != want {
+				t.Errorf("%s, %s: %+v, %v, %v; want %+v, %v", what, by, got, found, err, want, wantFound)
+			}
+		}
+	}
+	record := auth.ServiceRecord{TenantID: "acme", PrincipalID: p.ID, Active: true}
+	state("active", record, true)
+	for by, find := range lookups {
+		if got, found, err := find("globex", p.ID, "billing"); err != nil || found {
+			t.Errorf("another tenant, %s: %+v, %v, %v; want nothing", by, got, found, err)
+		}
+	}
+	boom := errors.New("boom")
+	for what, at := range map[string]string{"by name": nameKey("acme", "billing"), "by identifier": primaryKey("acme", p.ID)} {
+		kv.get = func(k string) error {
+			if k == at {
+				return boom
+			}
+			return nil
+		}
+		if got, found, err := lookups[what]("acme", p.ID, "billing"); !errors.Is(err, boom) || found {
+			t.Errorf("failed read, %s: %+v, %v, %v; want the failure", what, got, found, err)
+		}
+	}
+	kv.get = nil
+
+	if _, err := s.Disable(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	record.Active = false
+	state("disabled", record, true)
+	if _, err := s.Delete(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	state("deleted", auth.ServiceRecord{}, false)
+}

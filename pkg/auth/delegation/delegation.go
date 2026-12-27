@@ -28,10 +28,17 @@
 // The extension value is the DER encoding of
 //
 //	DelegationGrant ::= SEQUENCE {
-//	    version    INTEGER (1),
+//	    version    INTEGER (1 | 2),
 //	    tenant     UTF8String,
 //	    principal  UTF8String,
-//	    scope      SEQUENCE SIZE (1..64) OF UTF8String }
+//	    scope      SEQUENCE SIZE (1..64) OF UTF8String,
+//	    holders    SEQUENCE SIZE (0..2) OF Record,  -- version 2 only
+//	    maker      Record OPTIONAL }                -- version 2 only
+//
+//	Record ::= SEQUENCE { tenant UTF8String, id UTF8String }
+//
+// Version 2 names at least one record; a delegation that names none is
+// version 1, which every verifier reads.
 package delegation
 
 import (
@@ -57,9 +64,21 @@ import (
 // certificate carrying one.
 var OID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 29377, 101, 24}
 
-// Version is the only DelegationGrant version this package encodes or
-// accepts.
+// Version is the DelegationGrant version of a delegation that names no
+// service principal record.
 const Version = 1
+
+// RecordsVersion is the DelegationGrant version of a delegation that names
+// the record of its holder or of the service principal that made it. A
+// verifier that knows only Version refuses it.
+const RecordsVersion = 2
+
+// maxHolders bounds Grant.Holders: the principal's record in the system
+// tenant and the one in the delegating tenant.
+const maxHolders = 2
+
+// maxRecordIDLen bounds a record's identifier.
+const maxRecordIDLen = 128
 
 // DefaultLifetime is a delegation's validity when its issuer asks for none:
 // short, like a SPIFFE X.509-SVID, so revocation is the exception rather
@@ -84,6 +103,21 @@ const maxPermissionLen = 128
 // maxTenantLen bounds the tenant field.
 const maxTenantLen = 256
 
+// Record names one service principal record: its tenant and its identifier.
+type Record struct {
+	Tenant string `json:"tenant"`
+	ID     string `json:"id"`
+}
+
+// IsZero reports whether r names no record.
+func (r Record) IsZero() bool { return r == Record{} }
+
+// valid reports whether r is well formed.
+func (r Record) valid() bool {
+	return r.Tenant != "" && len(r.Tenant) <= maxTenantLen && isVisibleASCII(r.Tenant) &&
+		r.ID != "" && len(r.ID) <= maxRecordIDLen && isVisibleASCII(r.ID)
+}
+
 // Grant is the content of a delegation: Principal may act inside Tenant with
 // at most the permissions in Scope. The permissions a delegated request
 // actually holds are Scope intersected with the principal's own grants on
@@ -100,7 +134,22 @@ type Grant struct {
 	// Scope names the permissions ("resource:action") the delegation
 	// confers, at most MaxScope of them, without duplicates.
 	Scope []string `json:"scope"`
+
+	// Holders are the principal's service principal records when the
+	// delegation was issued. The delegation is void once one of them is
+	// disabled or gone, also when another record has taken its name. The
+	// issuer sets them; no request does.
+	Holders []Record `json:"holders,omitempty"`
+
+	// Maker is the record of the service principal that made the delegation,
+	// always one of Tenant, and zero when a user made it. The delegation is
+	// void once it is disabled or gone. The issuer sets it; no request does.
+	Maker Record `json:"maker,omitzero"`
 }
+
+// NamesRecords reports whether g names a service principal record, and so is
+// encoded as RecordsVersion.
+func (g Grant) NamesRecords() bool { return len(g.Holders) > 0 || !g.Maker.IsZero() }
 
 // Validate reports whether g is a well-formed grant, returning *GrantError
 // naming the first field that is not.
@@ -121,6 +170,17 @@ func (g Grant) Validate() error {
 		if slices.Contains(g.Scope[:i], p) {
 			return &GrantError{Field: "scope", Reason: strconv.Quote(p) + " is named twice"}
 		}
+	}
+	if len(g.Holders) > maxHolders {
+		return &GrantError{Field: "holders", Reason: "must name at most " + strconv.Itoa(maxHolders) + " records"}
+	}
+	for i, r := range g.Holders {
+		if !r.valid() || slices.ContainsFunc(g.Holders[:i], func(o Record) bool { return o.Tenant == r.Tenant }) {
+			return &GrantError{Field: "holders", Reason: "must name one record of each tenant"}
+		}
+	}
+	if !g.Maker.IsZero() && (!g.Maker.valid() || g.Maker.Tenant != g.Tenant) {
+		return &GrantError{Field: "maker", Reason: "must name a record of the delegating tenant"}
 	}
 	return nil
 }
@@ -192,7 +252,11 @@ func (g Grant) Extension() (pkix.Extension, error) {
 	}
 	var b cryptobyte.Builder
 	b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
-		b.AddASN1Int64(Version)
+		if g.NamesRecords() {
+			b.AddASN1Int64(RecordsVersion)
+		} else {
+			b.AddASN1Int64(Version)
+		}
 		addUTF8(b, g.Tenant)
 		addUTF8(b, g.Principal)
 		b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
@@ -200,12 +264,31 @@ func (g Grant) Extension() (pkix.Extension, error) {
 				addUTF8(b, p)
 			}
 		})
+		if !g.NamesRecords() {
+			return
+		}
+		b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
+			for _, r := range g.Holders {
+				addRecord(b, r)
+			}
+		})
+		if !g.Maker.IsZero() {
+			addRecord(b, g.Maker)
+		}
 	})
 	der, err := b.Bytes()
 	if err != nil {
 		return pkix.Extension{}, &ExtensionError{Reason: "encode", Err: err}
 	}
 	return pkix.Extension{Id: OID, Critical: true, Value: der}, nil
+}
+
+// addRecord appends r as a Record.
+func addRecord(b *cryptobyte.Builder, r Record) {
+	b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
+		addUTF8(b, r.Tenant)
+		addUTF8(b, r.ID)
+	})
 }
 
 // addUTF8 appends s as a UTF8String.
@@ -239,7 +322,8 @@ func FromCertificate(c *x509.Certificate) (g Grant, found bool, err error) {
 }
 
 // parse decodes a DelegationGrant, refusing trailing bytes, a version other
-// than Version, non-UTF8String strings and an invalid grant.
+// than Version and RecordsVersion, a RecordsVersion that names no record,
+// non-UTF8String strings and an invalid grant.
 func parse(der []byte) (Grant, error) {
 	in := cryptobyte.String(der)
 	var seq, scope cryptobyte.String
@@ -251,13 +335,13 @@ func parse(der []byte) (Grant, error) {
 	if !seq.ReadASN1Integer(&version) {
 		return Grant{}, &ExtensionError{Reason: "malformed version"}
 	}
-	if version != Version {
+	if version != Version && version != RecordsVersion {
 		return Grant{}, &ExtensionError{Reason: "unsupported version " + strconv.FormatInt(version, 10)}
 	}
 	if !readUTF8(&seq, &g.Tenant) || !readUTF8(&seq, &g.Principal) {
 		return Grant{}, &ExtensionError{Reason: "malformed tenant or principal"}
 	}
-	if !seq.ReadASN1(&scope, cbasn1.SEQUENCE) || !seq.Empty() {
+	if !seq.ReadASN1(&scope, cbasn1.SEQUENCE) {
 		return Grant{}, &ExtensionError{Reason: "malformed scope"}
 	}
 	for !scope.Empty() {
@@ -267,10 +351,42 @@ func parse(der []byte) (Grant, error) {
 		}
 		g.Scope = append(g.Scope, p)
 	}
+	if version == RecordsVersion && !readRecords(&seq, &g) {
+		return Grant{}, &ExtensionError{Reason: "malformed records"}
+	}
+	if !seq.Empty() {
+		return Grant{}, &ExtensionError{Reason: "trailing content"}
+	}
 	if err := g.Validate(); err != nil {
 		return Grant{}, &ExtensionError{Reason: "invalid grant", Err: err}
 	}
 	return g, nil
+}
+
+// readRecords reads the holders and the maker of a RecordsVersion grant,
+// which names at least one record.
+func readRecords(s *cryptobyte.String, g *Grant) bool {
+	var holders cryptobyte.String
+	if !s.ReadASN1(&holders, cbasn1.SEQUENCE) {
+		return false
+	}
+	for !holders.Empty() {
+		var r Record
+		if !readRecord(&holders, &r) {
+			return false
+		}
+		g.Holders = append(g.Holders, r)
+	}
+	if s.PeekASN1Tag(cbasn1.SEQUENCE) && !readRecord(s, &g.Maker) {
+		return false
+	}
+	return g.NamesRecords()
+}
+
+// readRecord reads one Record into out.
+func readRecord(s *cryptobyte.String, out *Record) bool {
+	var r cryptobyte.String
+	return s.ReadASN1(&r, cbasn1.SEQUENCE) && readUTF8(&r, &out.Tenant) && readUTF8(&r, &out.ID) && r.Empty()
 }
 
 // readUTF8 reads one UTF8String holding valid UTF-8 into out.

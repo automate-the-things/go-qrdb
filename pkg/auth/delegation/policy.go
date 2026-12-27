@@ -41,6 +41,12 @@ type Policy struct {
 	// TTL is the longest a minted certificate may live; zero is
 	// DefaultLifetime, and more than MaxLifetime is refused.
 	TTL time.Duration `json:"ttl"`
+
+	// Maker is the record of the service principal that wrote the policy,
+	// and zero when a user did. Every certificate minted under the policy
+	// carries it, so the policy and they are void once the maker is disabled
+	// or gone. The issuer sets it; no request does.
+	Maker Record `json:"maker,omitzero"`
 }
 
 // PolicyError reports a policy, or a mint under one, that is refused.
@@ -69,7 +75,7 @@ func (e *PolicyError) Unwrap() error { return e.Err }
 
 // Grant is the widest grant the policy permits.
 func (p Policy) Grant() Grant {
-	return Grant{Tenant: p.Tenant, Principal: p.Principal, Scope: slices.Clone(p.Scope)}
+	return Grant{Tenant: p.Tenant, Principal: p.Principal, Scope: slices.Clone(p.Scope), Maker: p.Maker}
 }
 
 // Lifetime is the policy's TTL with the default applied.

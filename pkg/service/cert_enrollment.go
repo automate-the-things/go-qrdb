@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/delegation"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/certenroll"
@@ -134,6 +135,10 @@ type CertEnrollmentService struct {
 	clientTrust ClientTrustRefresher
 	policies    cert.DelegationPolicyStore
 	tenants     TenantGetter
+
+	// services and recordsGate are WithDelegationServices'.
+	services    auth.ServiceRecords
+	recordsGate func() error
 }
 
 // Compile-time interface check.

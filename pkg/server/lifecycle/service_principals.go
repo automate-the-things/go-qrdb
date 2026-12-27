@@ -32,6 +32,11 @@ type ServicePrincipals struct {
 	Store    serviceprincipal.Store
 	Resolver abac.ServiceResolver
 	Logins   auth.ServiceCredentials
+
+	// DelegationGate refuses a delegation that names a record until every
+	// member reads one (featuregate.ServicePrincipalDelegations). It is nil
+	// on a host that gates nothing.
+	DelegationGate func() error
 }
 
 // BuildServicePrincipals builds the service principal store: routed to each
@@ -67,6 +72,8 @@ func BuildServicePrincipals(resolver tenant.StoreResolver, shared kvstore.KVStor
 		Store:    serviceprincipal.WithAudit(store, logger),
 		Resolver: serviceprincipal.NewSubjectResolver(store),
 		Logins:   serviceprincipal.LoginLookup(store),
+
+		DelegationGate: storedFormRequired(host, featuregate.ServicePrincipalDelegations),
 	}, nil
 }
 

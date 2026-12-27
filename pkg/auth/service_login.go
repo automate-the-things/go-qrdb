@@ -110,6 +110,32 @@ type ServiceCredentials interface {
 	// credential. A node asks it for a request a cluster peer authenticated
 	// and forwarded.
 	ServiceByCredential(ctx context.Context, tenantID, principalID, credentialID string) (ServiceLogin, error)
+
+	// A delegation depends on the records of the service principals it names.
+	ServiceRecords
+}
+
+// ServiceRecord is what a delegation depends on in a service principal's
+// record.
+type ServiceRecord struct {
+	// TenantID is the principal's tenant.
+	TenantID string
+	// PrincipalID is the record's identifier.
+	PrincipalID string
+	// Active reports whether the principal may act: it is not disabled.
+	Active bool
+}
+
+// ServiceRecords reads service principal records from the replicated store.
+// It is asked at every use of a delegation and its answer is not kept. An
+// error is a read that failed.
+type ServiceRecords interface {
+	// ServiceRecordByName finds tenantID's principal named name, and
+	// reports false when there is none.
+	ServiceRecordByName(ctx context.Context, tenantID, name string) (ServiceRecord, bool, error)
+	// ServiceRecordByID finds tenantID's principal of an identifier, and
+	// reports false when there is none.
+	ServiceRecordByID(ctx context.Context, tenantID, principalID string) (ServiceRecord, bool, error)
 }
 
 // ServiceLoginOf returns the service principal id logged in as, and whether
