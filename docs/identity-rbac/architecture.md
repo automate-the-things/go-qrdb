@@ -849,7 +849,7 @@ Admin holds its own tenant's database lifecycle (`databases:create`,
 `tenant_barrier:enable_encryption`, beside the tenant barrier's init, seal,
 unseal and rekey, for that reason; a database's key custody
 (`databases:rekey`, `databases:initialize_shamir`, `databases:officer_*`) is in
-none of the five built-in roles. It holds the `credentials:*` family
+none of the five built-in roles. It holds the tenant's `credentials:*` verbs
 (`credentials:submit`, `credentials:store`, `credentials:strategy`,
 `credentials:retrieve`, `credentials:delete`, `credentials:list`,
 `credentials:rotate`, `credentials:retrieve_version`,

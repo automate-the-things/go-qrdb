@@ -438,11 +438,13 @@ self-scoped permission individually.
 
 **Declare each member of a family by name, never the family through a helper**:
 a helper that later gains a member tags that member silently.
-The ten `credentials:*` permissions are `ScopeSelf`, each by name in
-`self_scope.go`: every credential call acts on the caller's own tenant's store
-and names no tenant, so a tenant administrator can grant them inside the
+Ten of the `credentials:*` permissions are `ScopeSelf`, each by name in
+`self_scope.go`: those calls act on the caller's own tenant's store and name
+no tenant, so a tenant administrator can grant them inside the
 tenant (`sdk/go/types_permission_credentials.go` names them for the SDK; see
 [../credentials/architecture.md](../credentials/architecture.md)).
+`credentials:rewrap_key` and `credentials:key_status` act on the data key of
+every tenant's store, so they are `ScopeCross`.
 `orchestrator:health` sits in the broker data-plane family
 (`brokerDataPlaneScopePermissions()`, `ScopeTenantOnly`) but reads the daemon's
 own state, so it is listed in `nodeStateScopePermissions()` and declared

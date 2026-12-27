@@ -9,7 +9,8 @@ accept the root persistent flags documented in
 
 These are the **engine's own operational secrets**, not an application secret
 store; application secrets belong to quicbaas's KMS, one layer up. Every verb
-acts on the caller's own store: the platform's for a system principal, the
+except `rewrap-key` and `key-status` acts on the caller's own store: the
+platform's for a system principal, the
 tenant's for a principal of a tenant with a dedicated barrier (`barrier`,
 `volume` or `raft` isolation). A tenant on `prefix` isolation is refused, and
 a tenant's store always reports the `barrier` strategy. See
@@ -210,6 +211,32 @@ Delete a credential and its non-current versions. No flags.
 
 ```bash
 qrdb credential delete smtp-password
+```
+
+## `qrdb credential rewrap-key`
+
+Wrap the data key that seals the stored credentials again, with the key
+wrapper of the node that serves the call: the system store's key and that of
+every tenant with a dedicated barrier. No flags and no argument: the wrapper
+is part of the node's own composition. Only a caller of the system tenant with
+`credentials:rewrap_key` is served. Run it once on each node.
+
+```bash
+qrdb credential rewrap-key
+# credential data key rewrapped
+```
+
+## `qrdb credential key-status`
+
+List every member's wrapping of each store's data key: replica, tenant (`-`
+for the system store), wrapper name and time. It never shows a key. `--output
+json` and `--output yaml` print the same fields. Only a caller of the system
+tenant with `credentials:key_status` is served.
+
+```bash
+qrdb credential key-status
+# REPLICA  TENANT  WRAPPER   WRAPPED AT
+# 1        -       software  2026-01-02T03:04:05Z
 ```
 
 ## Notes

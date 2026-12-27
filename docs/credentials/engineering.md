@@ -66,10 +66,37 @@ that format. `CredentialService.SetSealedFormatGate(check)` takes the check;
 the lifecycle passes `CredentialSealedFormatRequired(host)`, which waits for the
 `credential-sealed-values` feature gate (`featuregate.CredentialSealedValues`) on a
 clustered node and is nil, so sealed from the first write, on a standalone one.
-Until the check reports true, values are written in plaintext, the format an
-older binary reads, and no data key is created. Reads accept both formats at
+Until the check reports true, a node with no configured `KeyWrapper` writes
+values in plaintext, the format an older binary reads, and a node with one
+refuses the write with `ErrLifecycleInactive`, so no value it stores is ever
+outside its wrapper; neither creates a data key. Reads accept both formats at
 all times, so a version an earlier rotation kept in plaintext stays readable
 after activation. A service `ForTenant` derives shares its parent's gate.
+
+The data key's verbs are `RewrapCredentialKey(ctx) error` and
+`CredentialKeyStatus(ctx) ([]CredentialKeyWrapping, error)`, on
+`credentials.CredentialService` for one store and on
+`service.CredentialKeyServicer` for all of them; a transport reaches the second
+through `service.CredentialKeys(svc)`. The options `WithKeyWrapper`,
+`WithPreviousKeyWrapper` and `WithReplicaID` name the member's wrapper, the one
+it used before and the member; `node.WithCredentialKeyWrapper` and
+`node.WithPreviousCredentialKeyWrapper` set the first two. The rules:
+
+- One wrapping for each replica (`TestKeyring_OneWrappingPerReplica`), one
+  data key for the store's whole life (`TestKeyring_SecondDataKeyIsNeverMade`).
+- A member with no wrapping it can open gets `ErrDataKeyUnavailable`
+  (`TestKeyring_NoDelivererIsATypedError`), and one whose wrapping names
+  another strategy than the configured and the previous one gets
+  `ErrKeyWrapStrategyMismatch`.
+- A rewrap changes the caller's member alone and leaves the store readable
+  when it is cut short
+  (`TestRewrapCredentialKey_InterruptedLeavesTheStoreReadable`). The start
+  option does the same replacement
+  (`TestRewrapCredentialKey_PreviousWrapperAtStart`); on a tenant's store it
+  runs at the store's first use.
+- The status holds no key material (`TestCredentialKeyStatus_NoKeyMaterial`).
+- A store under the `manual` strategy keeps no data key: both verbs return
+  `ErrStrategyNotSupported`.
 
 The same gate activates the credential lifecycle (`pkg/credentials/softdelete.go`):
 until it reports true, `SoftDeleteCredential`, `UndeleteCredential`,
@@ -370,6 +397,9 @@ than change the interface.
 | Retrieve a version past its grace period | not-found | **yes** |
 | Barrier sealed with the `barrier` strategy | refused | **yes** |
 | Credential store not bound yet (the system shard's KV not built, or a node still sealed at first boot) | `ErrStoreUnavailable`, unavailable on every transport | **yes** — nothing is read or written |
+| Member with no wrapping of the data key it can open | `credentials.ErrDataKeyUnavailable`, FailedPrecondition | **yes** — no second data key is made |
+| Member's wrapping made by a wrapper that is neither the configured nor the previous one | `credentials.ErrKeyWrapStrategyMismatch`, FailedPrecondition | **yes** |
+| Rewrap or key status with a sealed tenant | an error naming the tenant; a rewrap still does the other stores | **yes** |
 | Protected config field with no secret reference | resolution fails | **yes** |
 | Unresolvable `credential://` reference at boot | boot fails | **yes** |
 | Resolved value cannot be sealed (`NewSecretValue`) | `*secret.SealFailedError`, resolution fails | **yes** |
@@ -399,7 +429,10 @@ One permission per verb, listed in the [API capability matrix](api.md#capability
 (`pkg/permission/constants.go`). **Write, rotate and delete custody secret
 material and are gated separately from reads.** Setting and reading a rotation
 policy both take `credentials:rotate`: a policy decides when secret material
-is replaced, so it is held to the same permission as the rotation itself. Every `credentials:*`
+is replaced, so it is held to the same permission as the rotation itself.
+`credentials:rewrap_key` and `credentials:key_status` are cross-tenant scope:
+they reach every tenant's store, so only an identity of the system tenant is
+served, and no built-in role below Owner holds them. Every other `credentials:*`
 permission is tenant self-scope, declared in `pkg/permission/self_scope.go`,
 so a tenant administrator can grant it inside the tenant. The grant reaches
 only that tenant's store because the store is resolved from the caller's
