@@ -14,10 +14,10 @@ func (c *Client) WithTenant(tenantID string) (transport.KVClient, error)
 ```
 
 `TenantBarrierService` is a **dedicated gRPC service**
-(`qrdb.v1.TenantBarrierService`) with `InitBegin`, `InitComplete`, `Unseal`,
-`Seal`, `Status`, `OfficerRegister`, `OfficerList`, `QuorumBegin`,
-`QuorumSubmit`, `RekeyStart`, `OfficerRevoke`, `ShareClaimBegin`,
-`ShareClaimComplete`.
+(`qrdb.v1.TenantBarrierService`) with `InitBegin`, `InitComplete`,
+`SignedInitBegin`, `SignedInitComplete`, `Unseal`, `Seal`, `Status`,
+`OfficerRegister`, `OfficerList`, `QuorumBegin`, `QuorumSubmit`, `RekeyStart`,
+`OfficerRevoke`, `ShareClaimBegin`, `ShareClaimComplete`.
 
 Server option: `server.WithTenantService(svc tenant.TenantServicer)`. gRPC
 registers `TenantBarrierService` when a tenant servicer is set; the Unix
@@ -134,25 +134,30 @@ func (s *AdminCSRSigner) SignAdminCSR(ctx context.Context, tenantID, subject str
 type TenantProvisionConfig struct {
 	TenantID, DisplayName string
 	Isolation             tenant.IsolationType // empty = IsolationBarrier
-	AdminUsername         string               // empty = "admin"
+	AdminUsername         string               // required; empty → *AdminUsernameRequiredError
 	AdminCSRPEM           []byte
 	AdminCertPEM          []byte
 	AdminChainPEM         []byte
 	TrustAnchorsPEM       []byte
 	CreateOptions         []tenant.CreateTenantOption
 	Exclusive             bool
-	AdminEnrollment       AdminEnrollmentMode
+	AdminEnrollment       AdminEnrollmentMode // empty = AdminEnrollCert
+	SO                    *firstboot.SOConfig // optional; needs AdminEnrollCert
+	// BeforeActivate runs after the admin is bound, while the tenant is still
+	// provisioning; its error undoes the create.
+	BeforeActivate func(ctx context.Context, info *tenant.TenantInfo) error
 }
 
 // TenantProvisionResult carries TenantID, Tenant (the record CreateTenant
 // committed; nil on a re-run), AdminUserID, AdminUsername, AdminCertPEM,
 // AdminCertSerial, AdminCertThumbprint, AdminAwaitsBarrierInit,
-// AdminCompletionDue, AdminRoleID and AdminPending. It never carries a
-// private key.
+// AdminCompletionDue, AdminRoleID and AdminPending, and for the SO SOUserID,
+// SOUsername, SOCertPEM, SOCertSerial, SOCertThumbprint and
+// SOAwaitsBarrierInit. It never carries a private key.
 func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Dependencies) (*TenantProvisionResult, error)
 
-// CompletePendingTenantAdmin creates a pending admin's account once the
-// tenant's identity records can be written; idempotent. With
+// CompletePendingTenantAdmin creates a pending admin's account, and a pending
+// SO's beside it, once the tenant's identity records can be written; idempotent. With
 // deps.HomeLeader set it writes only where LeadsHome(tenantID) holds, and
 // returns *AdminCompletionDeferredError elsewhere.
 type HomeLeader interface{ LeadsHome(tenantID string) bool }
@@ -182,9 +187,11 @@ from the request. It reads nothing back after the commit.
 
 `Dependencies` carries, for tenant provisioning,
 `TrustAnchors trustanchor.Registry`, `PendingAdmins tenantadmin.Store`,
-`PendingAdminSigner firstboot.CertSigner`, `BarrierAnchors FirstAdminPinner`,
-`TrustDomain string`, `Homes HomeEnsurer`, `HomeLeader HomeLeader` and
-`Now func() time.Time`.
+`PendingSOs tenantadmin.Store`, `SOPINs firstboot.SOPINSetter`,
+`SeparationOfDuties bool`, `PendingAdminSigner firstboot.CertSigner`,
+`BarrierAnchors FirstAdminPinner`, `TrustDomain string`, `Homes HomeEnsurer`,
+`HomeLeader HomeLeader`, `Now func() time.Time` and
+`HostClosed func(error) bool`.
 
 `pkg/tenantadmin` — the pending first admin of a tenant whose identity records
 are behind its barrier:
@@ -224,23 +231,38 @@ const (
 var ErrTenantAdminPending = errors.New("tenant: first admin pending: the tenant's home group cannot complete it yet")
 ```
 
-The service calls it inside the request, before answering.
-`TenantBarrierInitWithStrategy` calls it in `AdminCompletionWithin` mode and
-fails with the hook's error, the barrier staying initialized. The Shamir init
-calls it in `AdminCompletionOnce` mode: it unseals only its own node, so the
-tenant's home group may have no leader to complete the admin yet. The node's
-hook (`pkg/server/lifecycle`) makes one `CompletePendingTenantAdminOnce`
-attempt. It answers `ErrTenantAdminPending` when the barrier is sealed or this
-node does not lead the home group (`*bootstrap.AdminCompletionDeferredError`).
-On that error the init succeeds with `AdminPending` set and the holder
-certificates in hand, and the durable pending record stays for a later trigger;
-any other hook error fails the init. The service calls the hook in
-`AdminCompletionWithin` mode, ignoring its error, from `TenantBarrierUnseal`, from `TenantBarrierQuorumSubmit` when the submission
-completes an `OpUnseal` quorum and its cluster seal record is cleared, and from
-`TenantBarrierStatus` when the barrier is initialized and unsealed. It is never
-called below the threshold, for any other quorum op, or when the operation
-fails. A ready barrier can raise it more than once (the unseal, then each
-status read), so the hook must be idempotent; `CompletePendingTenantAdmin` is.
+The service runs it inside the request that raised it, before answering.
+`TenantBarrierInitWithStrategy` calls it in `AdminCompletionWithin` mode. The
+Shamir init calls it in `AdminCompletionOnce` mode: it unseals only its own
+node, so the tenant's home group may have no leader to complete the admin yet.
+On `ErrTenantAdminPending` either init succeeds with `AdminPending` set (a
+Shamir init with the holder certificates in hand), and the durable pending
+record stays for a later trigger. Any other hook error fails the init, the
+barrier staying initialized.
+
+The node's hook (`pkg/server/lifecycle/pending_admin.go`) runs an
+`AdminCompletionWithin` completion as the node's own work and waits for it
+until the request's deadline, then answers `ErrTenantAdminPending` while the
+completion carries on. In `AdminCompletionOnce` mode it makes one
+`CompletePendingTenantAdminOnce` attempt. It answers `ErrTenantAdminPending`
+when the barrier is sealed, when this node does not lead the home group
+(`*bootstrap.AdminCompletionDeferredError`), or when the request's deadline cut
+the attempt short.
+
+The service also calls the hook, ignoring its error:
+
+| Trigger | Mode |
+|---|---|
+| `TenantBarrierUnseal` | `AdminCompletionWithin` |
+| `TenantBarrierQuorumSubmit`, when the submission completes an `OpUnseal` quorum and the cluster seal record is cleared | `AdminCompletionOnce` |
+| `TenantBarrierStatus`, when the barrier is initialized and unsealed | `AdminCompletionWithin` |
+| `HomeLeadershipGained`, when this node can lead the tenant's home group and the barrier is initialized and unsealed here | `AdminCompletionWithin` |
+
+It is never called below the threshold, for any other quorum op, or when the
+operation fails. A ready barrier can raise it more than once (the unseal, then
+each status read), so the hook must be idempotent;
+`CompletePendingTenantAdmin` is.
+
 `pkg/auth/middleware`: `WithPendingTenantAdmins(p PendingTenantAdmins) Option`;
 `pkg/auth/wiring.AuthMiddlewareConfig.PendingTenantAdmins`.
 
@@ -273,7 +295,7 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 
 - **Validated before anything is written.** Both `UpdateTenant`
   implementations (`kvTenantService`, from `NewKVTenantService`, and the
-  seal-enabled `TenantService`) call `validateDescriptive` first. It checks
+  seal-enabled `TenantService`) call `validateDescriptive`. It checks
   the byte limits, holds every key to the Kubernetes label-name grammar
   without a prefix, `[a-z0-9]([a-z0-9._-]*[a-z0-9])?` (`checkMetadataKey`, a
   byte loop, no regular expression), and refuses a description or value that
@@ -313,9 +335,13 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 | Mode | Raft | Storage | At-rest crypto |
 |---|---|---|---|
 | `prefix` | shared system shard | shared Pebble | shared system barrier |
-| `barrier` | shared system shard | dedicated Pebble for IAM data, from the volume pool | per-tenant DEK over IAM data |
+| `barrier` | shared system shard for database data; the tenant's home store for IAM data | dedicated Pebble for IAM data, from the volume pool | per-tenant DEK over IAM data |
 | `volume` | per-tenant local single-node, transport-less Raft host | dedicated directory on the tenant's volume pool (`VolumePool`, `volume.Assignment.Path`) | per-tenant DEK over **everything, including the WAL** |
 | `raft` | dedicated Raft group per database | SM data under the tenant's volume directory; raft log in the shared host LogDB | per-tenant DEK over the SM data |
+
+The IAM records of every `barrier`, `volume` and `raft` tenant live in its home
+store: a Raft group of the tenant's own on a cluster, a store in its data root
+on a standalone node (`pkg/tenant/home_store.go`).
 
 ## Invariants
 
@@ -547,10 +573,12 @@ or from a `pkg/tenant` caller that passes a first admin.
 ```
 refuse a RESERVED id
   -> refuse if databases remain
+  -> refuse if a volume move is running            (seal-enabled only)
   ---- the fence: nothing below this line is reversible -------------
   -> write the tombstone
   -> delete the metadata record
   ---- past the fence: the tenant no longer resolves for anybody ----
+  -> revoke the tenant's cached credentials
   -> retire the home group, close the runtimes      (seal-enabled only)
   -> destroy the barrier and its durable records   (seal-enabled only)
   -> reclaim the keyspace, the tenant DEK keyring included
@@ -620,10 +648,9 @@ holding a random nonce that is never deleted. `Record`, and every caller of
 `tenant.ClaimFenceGuards`), reads the fence and the tombstone before its batch
 and guards the batch on the fence being unchanged. `RemoveTenantClaims` writes
 a fresh nonce before it lists the per-tenant entries, so a batch whose fence
-read came before the release is refused and writes nothing; a refused batch
-reads again, and finds the tombstone (`*TenantDeletedError`, or
-`tenant.ErrIdentityTenantRetiring` from the user and role stores). A batch
-whose fence read came after the release finds the tombstone before it writes.
+read came before the release is refused and writes nothing. It is not retried:
+the create fails with `tenant.ErrIdentityTenantRetiring`. A batch whose fence
+read came after the release finds the tombstone before it writes.
 A teardown re-issued after a failure moves the fence again.
 
 The built-in roles a prefix tenant is seeded with at create
@@ -665,7 +692,8 @@ its `Query` answers from the first child that holds anything. The deletion
 record keeps a per-trail ledger: a pass appends to a trail only under its
 claim on it, taken by a compare-and-swap of the tombstone, so passes on
 several nodes over one shared store append to each trail once, and a pass that
-finds a live claim leaves the mark to its holder. A failed trail's claim is
+finds a live claim leaves the mark to its holder and returns
+`*TenantDeletedAuditPendingError`, so the caller retries. A failed trail's claim is
 released, and the re-issued delete delivers to that trail alone; the record is
 marked audited only once every trail holds the event. A claim older than its
 lease (two minutes) is taken over by the re-issued delete, which first checks
@@ -805,7 +833,7 @@ the security half — and which the fence commits before any is called.
 |---|---|---|
 | `tenant.DatabaseLister` | `*database.Manager` (`TenantDatabases`) | `lifecycle.BuildServices` |
 | `tenant.KeyspaceReclaimer` | `*service.KeyspaceReclaimService` | `lifecycle.BuildServices` |
-| `tenant.HomeRetirer` | `*service.DatabaseService` (`RetireTenantHome`) | `lifecycle.BuildServices` |
+| `tenant.HomeRetirer` | `*service.DatabaseService` (`RetireTenantHome`); on a standalone node `localHomeRetirer`, which removes the local home first | `lifecycle.BuildServices`; `lifecycle.AttachLocalTenantHomes` |
 | `tenant.TenantRuntimeCloser` | `server.NewTenantRuntimeCloser` | `server.WireTenantRuntimeCloser`, through `tenant.ResidueWiring` |
 | `tenant.CredentialRevoker` | the auth wiring's credential revoker (`pkg/auth/wiring/credential_teardown.go`) | `wiring.BuildAuthMiddleware`, through `tenant.CredentialTeardownWiring` |
 
@@ -942,7 +970,7 @@ self-managed (sealed).
 
 **A `barrier` tenant is registered the way a `volume` tenant is.**
 `BarrierRegistry.RegisterBarrierTenant` reserves an Assignment on the first
-configured pool (`ensureGenericPoolAssignment`), opens the barrier store at
+of this node's pools by name (`ensureGenericPoolAssignment`), opens the barrier store at
 `{DataRoot}/barrier`, and writes its posture record, so `RestoreVolumeTenants`
 brings it back at boot by the same path: a system-managed tenant unsealed, a
 self-managed one sealed.
@@ -954,14 +982,18 @@ self-managed one sealed.
 | Reserved or malformed id | nothing changed — no read, no commit | the id is not deletable; there is no remedy and none is wanted |
 | Database enumeration | nothing changed | fix the catalog, retry |
 | Databases remain | nothing changed | drop them; the error names them |
+| Volume move running | tenant intact | retry when the move ends |
 | Tombstone write | nothing changed — tenant intact, id not retired, **keyring untouched** | retry |
 | Metadata delete | id retired, record still present, keyring untouched | retry; the delete resumes from the top |
+| Credential revocation | id retired, metadata gone, barrier kept | retry; the step is idempotent |
 | Home retirement or runtime close | id retired, metadata gone, barrier kept | retry; both steps are idempotent |
 | Barrier destroy | id retired, metadata gone, tenant and keyring unresolvable | retry; `DestroyTenant` is idempotent |
 | Keyspace reclaim | id retired, metadata gone, barrier destroyed, bytes remain | retry; the reclamation is idempotent and a tombstoned tenant is still deletable |
+| Identity release, completion mark or audit | id retired, bytes reclaimed | retry; each step is idempotent |
 
-The last three arrive wrapped in `*TeardownError`; the first five do not, and
-that is the distinction the message carries.
+The steps after the metadata delete fail with a `*TeardownError`; the metadata
+delete and every step before it do not. That is the distinction the message
+carries.
 
 Re-issuing `DeleteTenant` on a tenant whose metadata is already gone but whose
 id is tombstoned resumes past the fence rather than reporting not-found. An
