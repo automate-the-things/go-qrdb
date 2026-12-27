@@ -113,8 +113,6 @@ func TestCredentialKeys_ReportASealedTenant(t *testing.T) {
 	assert.True(t, st[0].CreatedAt.After(before[2].CreatedAt), "globex was not wrapped again")
 }
 
-// The manual strategy keeps no data key; a servicer without the verbs
-// answers the same.
 // The key delivered to another member is that of the store named, and a store
 // that cannot be opened delivers none.
 func TestDataKeyForMember_OfTheStoreNamed(t *testing.T) {
@@ -144,6 +142,8 @@ func TestDataKeyForMember_OfTheStoreNamed(t *testing.T) {
 	require.ErrorAs(t, err, &sealed)
 }
 
+// The manual strategy keeps no data key; a servicer without the verbs
+// answers the same.
 func TestCredentialKeys_ManualStrategy(t *testing.T) {
 	manual, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyManual}, nil, testLogger())
 	require.NoError(t, err)

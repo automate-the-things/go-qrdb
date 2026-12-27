@@ -85,6 +85,10 @@ var (
 	// data key it can open and could not get the key from another member.
 	// It never makes a second data key instead.
 	ErrDataKeyUnavailable = errors.New("credentials: this member cannot open the credential data key")
+	// ErrOnlyKeyWrapping reports a wrapping that was not removed because the
+	// store holds no other: without it the data key, and every credential
+	// sealed with it, would be lost.
+	ErrOnlyKeyWrapping = errors.New("credentials: the only wrapping of the credential data key is not removed")
 	// ErrDataKeyMissing reports a sealed value in a store with no data key.
 	ErrDataKeyMissing = errors.New("credentials: sealed credential value but no data key")
 	// ErrSealedValueCorrupt reports a sealed value that does not open.
@@ -1065,6 +1069,73 @@ func (s *CredentialService) RewrapCredentialKey(ctx context.Context) error {
 		s.emitAudit(ctx, "rewrap_key", "", map[string]any{"replica": s.replicaID, "store_tenant": s.tenantID()})
 	}
 	return nil
+}
+
+// RemoveKeyWrapping removes replica's wrapping of the store's data key, for a
+// member that leaves the cluster, and reports whether there was one. The
+// other wrappings are kept as they are. The store's only wrapping stays:
+// ErrOnlyKeyWrapping. The manual strategy keeps no data key:
+// ErrStrategyNotSupported.
+func (s *CredentialService) RemoveKeyWrapping(ctx context.Context, replica uint64) (bool, error) {
+	if s.strategy != StrategyBarrier {
+		return false, ErrStrategyNotSupported
+	}
+	release, err := s.ensureMigrated(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	ss, err := s.boundKeyring()
+	if err != nil {
+		return false, err
+	}
+	removed, err := ss.removeWrapping(ctx, replica)
+	if removed {
+		s.emitAudit(ctx, "remove_key_wrapping", "", map[string]any{"replica": replica, "store_tenant": s.tenantID()})
+	}
+	return removed, err
+}
+
+// removeWrapping removes replica's wrapping in one guarded write, reading the
+// record again when another member changed it meanwhile.
+func (ss *sealedStore) removeWrapping(ctx context.Context, replica uint64) (bool, error) {
+	for range rotationMetaRetries {
+		found, stored, err := ss.tryRemoveWrapping(ctx, replica)
+		if err != nil || !found || stored {
+			return stored, err
+		}
+	}
+	return false, &OperationError{Op: "remove key wrapping", Cause: ErrRotationMetaContended}
+}
+
+// tryRemoveWrapping is one attempt of removeWrapping.
+func (ss *sealedStore) tryRemoveWrapping(ctx context.Context, replica uint64) (found, stored bool, err error) {
+	raw, rec, err := ss.readKeyring(ctx)
+	if errors.Is(err, errNoDataKey) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	defer secure.Wipe(raw)
+	defer rec.wipe()
+	if rec.find(replica) == nil {
+		return false, false, nil
+	}
+	if len(rec.Wrappings) == 1 {
+		return true, false, ErrOnlyKeyWrapping
+	}
+	kept := keyringRecord{Wrappings: slices.DeleteFunc(slices.Clone(rec.Wrappings),
+		func(w keyWrapping) bool { return w.Replica == replica })}
+	next, err := json.Marshal(&kept)
+	if err != nil {
+		return true, false, &OperationError{Op: "encode data key", Cause: err}
+	}
+	stored, err = ss.inner.CompareAndSwap(ctx, keyringDataKey, raw, next)
+	if err != nil {
+		return true, false, &OperationError{Op: "remove key wrapping", Cause: err}
+	}
+	return true, stored, nil
 }
 
 // CredentialKeyStatus returns each member's wrapping of the store's data

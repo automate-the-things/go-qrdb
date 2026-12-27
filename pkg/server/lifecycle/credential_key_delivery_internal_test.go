@@ -138,3 +138,28 @@ func TestWireCredentialKeyDelivery(t *testing.T) {
 	}
 	wireCredentialKeyDelivery(&Node{}, plane, host)
 }
+
+// leaderHost is a node host that knows its leader.
+type leaderHost struct {
+	service.AdminHost
+	leader uint64
+}
+
+func (h leaderHost) LeaderID(uint64) (uint64, bool, error) { return h.leader, true, nil }
+
+// The node's admin service looks after the data-key wrappings of the
+// credential service it is bound to; a servicer of another kind binds none.
+func TestBindCredentialKeys(t *testing.T) {
+	ctx := context.Background()
+	core, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier}, seal.NewMemoryBackend(),
+		slog.New(slog.DiscardHandler), credentials.WithReplicaID(1))
+	require.NoError(t, err)
+	require.NoError(t, core.StoreCredential(ctx, "db", []byte("v1")))
+	creds := service.NewCredentialService(core)
+
+	admin := service.NewAdminService(leaderHost{leader: 1})
+	bindCredentialKeys(admin, struct{ service.CredentialServicer }{})
+	bindCredentialKeys(struct{ service.AdminServicer }{}, creds)
+	bindCredentialKeys(admin, creds)
+	require.ErrorIs(t, admin.RemoveMember(ctx, shard.ShardKV, 1), credentials.ErrOnlyKeyWrapping)
+}

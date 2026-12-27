@@ -2343,6 +2343,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		}
 		n.Credential = service.NewCredentialService(infra.CredentialCoreSvc, credentialServiceOptions(infra)...)
 		n.credentialCore = infra.CredentialCoreSvc
+		bindCredentialKeys(n.Admin, n.Credential)
 
 		ceremonyCoreSvc, err := ceremonyService(infra, log)
 		if err != nil {

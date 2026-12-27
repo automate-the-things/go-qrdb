@@ -41,6 +41,18 @@ type membershipReader interface {
 // credential store's data key it cannot open, and answer them, over the key
 // plane out carries. Without a key plane or a credential service it wires
 // nothing: the store then answers credentials.ErrDataKeyUnavailable.
+// bindCredentialKeys lets the removal of a member take its credential
+// data-key wrappings with it.
+func bindCredentialKeys(admin service.AdminServicer, creds service.CredentialServicer) {
+	a, ok := admin.(*service.AdminService)
+	if !ok {
+		return
+	}
+	if c, ok := creds.(*service.CredentialService); ok {
+		a.SetCredentialKeys(c)
+	}
+}
+
 func wireCredentialKeyDelivery(n *Node, out *RaftTenantCluster, host membershipReader) {
 	if out.KeyReceiver == nil || out.KeySender == nil || n.credentialCore == nil {
 		return
