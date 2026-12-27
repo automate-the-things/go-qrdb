@@ -161,4 +161,7 @@ records, [plans/](docs/plans/) the implementation plans, and
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+go-qrdb is dual-licensed: under the
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0), or under a
+[commercial license](LICENSE-COMMERCIAL.md). The notices of third-party
+components are in [NOTICE](NOTICE).
