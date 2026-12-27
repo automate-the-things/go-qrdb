@@ -45,6 +45,14 @@ func TestWipePINs_ZeroesEveryRequestPIN(t *testing.T) {
 			nilReq: (*BarrierInitializeRequest)(nil),
 		},
 		{
+			name: "BarrierUnsealRequest",
+			build: func() (interface{ WipePINs() }, [][]byte) {
+				pin := []byte("backend-pin")
+				return &BarrierUnsealRequest{Secret: []byte("caller's"), BackendPin: pin}, [][]byte{pin}
+			},
+			nilReq: (*BarrierUnsealRequest)(nil),
+		},
+		{
 			name: "BarrierSealRequest",
 			build: func() (interface{ WipePINs() }, [][]byte) {
 				so := []byte("so-pin-8")

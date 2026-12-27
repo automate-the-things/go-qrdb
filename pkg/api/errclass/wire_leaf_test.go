@@ -20,11 +20,46 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
+
+// A refused backend PIN is answered as that refusal alone: the receiver was
+// handed the PIN and its error may quote it, so the error's class, text and
+// retry delay stay in the process.
+func TestWire_BackendPinRefusedEndsTheChain(t *testing.T) {
+	const pin = "pin-4821"
+	causes := map[string]error{
+		"plain":            errors.New("wrong PIN " + pin),
+		"command conflict": &service.CommandConflictError{Message: "rejected " + pin},
+		"key outage":       &seal.BarrierKeyUnavailableError{Barrier: pin, Err: errors.New(pin)},
+	}
+	for name, cause := range causes {
+		leaf := &seal.BackendPinRefusedError{Err: cause}
+		for form, err := range map[string]error{"bare": leaf, "wrapped": fmt.Errorf("barrier unseal: %w", leaf)} {
+			t.Run(name+"/"+form, func(t *testing.T) {
+				if got := errclass.Classify(err); got != errclass.FailedPrecondition {
+					t.Errorf("Classify = %v, want FailedPrecondition", got)
+				}
+				if msg := errclass.Message(err); strings.Contains(msg, pin) {
+					t.Errorf("Message = %q carries the receiver's text", msg)
+				}
+				if reason, md, ok := errclass.Refusal(err); !ok || reason != barrierkeywire.ReasonBackendPinRefused || md != nil {
+					t.Errorf("Refusal = %q %v %v, want %q alone", reason, md, ok, barrierkeywire.ReasonBackendPinRefused)
+				}
+				if d, ok := errclass.RetryAfter(err); ok {
+					t.Errorf("RetryAfter = %v, want none", d)
+				}
+				if !errors.Is(err, cause) {
+					t.Error("in process the refusal no longer wraps the receiver's error")
+				}
+			})
+		}
+	}
+}
 
 // TestWire_KeyWrapFailedEndsTheChain: a key-wrap provider's error below a
 // *dek.KeyWrapFailedError gives no field a transport builds -- class,

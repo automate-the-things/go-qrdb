@@ -24,7 +24,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -82,8 +81,8 @@ func (t *Transport) BarrierUnseal(ctx context.Context, req *transport.BarrierUns
 	// It is gated by the unseal secret the barrier strategy verifies, not an RBAC permission.
 	// A backend PIN is not the unseal's own business, and an open barrier
 	// verifies no secret, so the caller of one is authorized.
-	if len(req.BackendPin) != 0 && t.authMW != nil {
-		if err := t.authMW.AuthorizeTenant(ctx, tenant.FromContext(ctx), permission.SealUnseal); err != nil {
+	if len(req.BackendPin) != 0 {
+		if err := t.authorizeTenantSelf(ctx, permission.SealUnseal); err != nil {
 			return err
 		}
 	}
