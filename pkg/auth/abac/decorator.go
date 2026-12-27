@@ -284,13 +284,18 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 // policy matched the requested permission itself, so an explicit denial of it
 // stays final. A delegated identity or one carrying pre-resolved token scope
 // earns nothing through it: its authority is the scope it was issued, which
-// the inner authorizer applies, never widened by an implication. A failed
-// evaluation fails closed.
+// the inner authorizer applies, never widened by an implication. Neither does
+// a service principal of another tenant: the target's policy admits it to what
+// it allows and to nothing that follows from it. A failed evaluation fails
+// closed.
 func (d *Decorator) allowsImplying(ctx context.Context, identity *auth.Identity, req *CheckRequest, tenants []string) (bool, error) {
 	if identity == nil || len(identity.ScopePermissions) > 0 {
 		return false, nil
 	}
 	if _, delegated := auth.DelegationOf(identity); delegated {
+		return false, nil
+	}
+	if isForeignService(&req.Subject, tenants[0]) {
 		return false, nil
 	}
 	for _, by := range impliedgrant.Implying(permission.Permission(req.Resource + ":" + req.Action)) {
