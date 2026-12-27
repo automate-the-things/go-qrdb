@@ -1,6 +1,6 @@
 # Trust Bootstrap — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 How a client that has never spoken to a server gets a CA bundle it can actually
@@ -55,7 +55,8 @@ curl -k https://db.example.com:63002/v1/config/initialized
 
 An unsealed server answers `{"initialized": true}` or `{"initialized": false}`.
 A server that runs without encryption answers `false`. A sealed server answers
-503; ask it `/v1/barrier/status` instead.
+503; ask it `/v1/barrier/status` instead. A server awaiting its admin credential
+also answers 503; see [../firstboot/user.md](../firstboot/user.md).
 
 ## Troubleshooting
 
@@ -67,9 +68,9 @@ not reach the server; reaching it only gets you the "pending backend" error.
 serve. A node started on explicit TLS files serves none. Get the CA certificate
 out of band instead.
 
-**`/v1/ca/bootstrap` returns 503.** The server is sealed, or it is embedded in a
-host application that could not supply the bundle. Unseal it, or get `ca.pem`
-out of band.
+**`/v1/ca/bootstrap` returns 503.** The server is sealed, it is awaiting its
+admin credential, or it is embedded in a host application that could not supply
+the bundle. Unseal it, finish the admin enrollment, or get `ca.pem` out of band.
 
 **You are not sure whether the bundle you downloaded is the right one.** Then
 you do not have trust yet. Compare its fingerprint with a value that reached you
