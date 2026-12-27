@@ -1,0 +1,3 @@
+Added:
+
+- **Backend PIN on the barrier unseal (#3296).** The system barrier's unseal request carries an optional `backend_pin` on every transport and in the Go SDK (`BarrierUnsealRequest.BackendPin`), and `qrdb barrier unseal` reads it from `--backend-pin-file` or `--backend-pin-stdin`. The called node hands it to the receiver a program registers with `node.WithBackendPinReceiver`, once the barrier is open. A node with no receiver refuses it with `BackendPinUnsupportedError` before the barrier is touched; a PIN the receiver refuses gives `BackendPinRefusedError` with the barrier open, and is given again without a seal. The audit record says whether the PIN was accepted, never its value.

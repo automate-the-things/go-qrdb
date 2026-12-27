@@ -149,6 +149,22 @@ constructor or `Node.Unseal` is the path; do not mix the two. A wrong passphrase
 later unseal returns an `*node.UnsealError` wrapping
 `seal.ErrDecryptionFailed`.
 
+### Embedding qrdb: a PIN for your own key backend
+
+To have the operator's unseal also carry the PIN of a key backend your program
+owns, register one receiver:
+
+```go
+n, err := node.NewStandaloneNode(ctx, cfg, nil,
+	node.WithBackendPinReceiver(func(ctx context.Context, pin []byte) error {
+		return backend.Login(ctx, pin) // copy nothing: pin is wiped on return
+	}))
+```
+
+The operator gives it with `qrdb barrier unseal --backend-pin-file <file>`.
+The receiver runs on the called node only, once its barrier is open. Rules and
+errors: [api.md](api.md#backend-pin).
+
 ## Common tasks
 
 **Check state before anything else.**

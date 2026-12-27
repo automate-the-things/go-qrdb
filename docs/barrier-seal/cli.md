@@ -119,11 +119,19 @@ one.
 | Flag | Type | Required |
 |---|---|---|
 | `--passphrase` | string | for a passphrase barrier; omitted for `none` |
+| `--backend-pin-file` | string | no; file holding the embedding program's backend PIN |
+| `--backend-pin-stdin` | bool | no; read that PIN from standard input instead |
 
 ```bash
 qrdb barrier unseal --passphrase '<passphrase>'   # passphrase barrier
 qrdb barrier unseal                               # none barrier
+qrdb barrier unseal --passphrase '<passphrase>' --backend-pin-file backend.pin
 ```
+
+The backend PIN has no flag that takes its value, and the two sources exclude
+each other. If the program refuses the PIN the command fails with the barrier
+open; run it again with the right PIN and no `--passphrase`. See
+[api.md](api.md#backend-pin).
 
 An uninitialized barrier refuses it with `barrier not initialized`.
 
