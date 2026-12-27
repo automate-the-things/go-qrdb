@@ -223,6 +223,9 @@ type backupManifest struct {
 	AuditOffset int64 `json:"audit_offset,omitempty"`
 	// WholeNode records that Units is every unit the node held at the cut.
 	WholeNode bool `json:"whole_node,omitempty"`
+	// Tenants are the keyrings a raft backup carries for its tenants, each
+	// sealed for the tenant's recovery holders only.
+	Tenants []RaftTenantKeyring `json:"tenants,omitempty"`
 }
 
 // backupManifestUnit names one unit of a standalone backup and the artifact
@@ -246,6 +249,9 @@ type backupManifestUnit struct {
 	KeyHolder string `json:"key_holder,omitempty"`
 	// KeyID names the tenant's key that wraps WrappedDEK, never its material.
 	KeyID string `json:"key_id,omitempty"`
+	// Keyring is TenantUnitKey.Keyring of the key that holds the unit, still
+	// sealed.
+	Keyring []byte `json:"keyring,omitempty"`
 }
 
 // manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever
@@ -432,11 +438,14 @@ type BackupService struct {
 	provider ShardSnapshotProvider
 	// units is set on a standalone node, which backs up named units and has
 	// no shards; provider is then unused.
-	units   StandaloneUnitProvider
-	sink    BackupSink
-	mu      sync.RWMutex
-	backups map[string]*backupEntry
-	idGen   func() string
+	units StandaloneUnitProvider
+	// raftKeyrings gives the tenant keyrings a raft backup carries; nil
+	// carries none.
+	raftKeyrings RaftTenantKeyringSource
+	sink         BackupSink
+	mu           sync.RWMutex
+	backups      map[string]*backupEntry
+	idGen        func() string
 
 	// keyWrap resolves the keywrap.Provider a backup's KeyProviderID names.
 	// Defaults to keywrap.NewDefaultRegistry() (pre-populated with
@@ -1248,6 +1257,17 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 		_, _ = hasher.Write(stored)
 	}
 
+	// Read after the shards, so that a tenant whose data is in a snapshot
+	// has its keyring here too.
+	tenants, err := s.tenantKeyrings(ctx, envSetup != nil)
+	if err != nil {
+		info.Status = BackupStatusFailed
+		info.ErrorMessage = err.Error()
+		info.Duration = time.Since(start)
+		s.storeBackup(id, &backupEntry{info: info})
+		return &info, &BackupCreateError{Err: err}
+	}
+
 	info.Size = totalSize
 	info.ShardCount = len(shardData)
 	info.Checksum = hex.EncodeToString(hasher.Sum(nil))
@@ -1265,6 +1285,7 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 			Destination:   opts.Destination,
 			Shards:        buildManifestShards(shardIDs, shardData),
 			RunMode:       BackupRunModeRaft,
+			Tenants:       tenants,
 		}
 		manifestAAD := buildManifestAAD(id, opts.Destination, envelopeFormatVersion)
 		sealedManifest, sealErr := sealManifest(envSetup.gcm, manifest, manifestAAD)
