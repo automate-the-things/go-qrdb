@@ -11081,6 +11081,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.Wipe	method (T)()
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal	type = github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal.ServicePrincipal
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.Active	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.CreatedAt	field time.Time `json:"createdAt"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.Deleted	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.ID	field string `json:"id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.Kind	field string `json:"kind"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ServicePrincipal.Name	field string `json:"name"`

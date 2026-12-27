@@ -20,14 +20,14 @@ import (
 	"testing"
 
 	restserver "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 func newPrincipalStore(t *testing.T) serviceprincipal.Store {
 	t.Helper()
-	store, err := serviceprincipal.NewStore(kvstore.NewMemoryKVStore())
+	store, err := serviceprincipal.NewStore(kvstoretest.NewGuardedMemoryStore())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,9 +78,12 @@ func TestServicePrincipals_FiveVerbs(t *testing.T) {
 	if err := tr.DeleteServicePrincipal(ctx, created.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	_, getErr := tr.GetServicePrincipal(ctx, created.ID)
+	gone, err := tr.GetServicePrincipal(ctx, created.ID)
+	if err != nil || !gone.Deleted() || gone.Active() || gone.ID != created.ID || gone.Name != created.Name {
+		t.Errorf("get of a deleted record = %+v, %v, want its name in state deleted", gone, err)
+	}
 	_, disableErr := tr.DisableServicePrincipal(ctx, created.ID)
-	for op, err := range map[string]error{"get": getErr, "disable": disableErr, "delete": tr.DeleteServicePrincipal(ctx, created.ID)} {
+	for op, err := range map[string]error{"disable": disableErr, "delete": tr.DeleteServicePrincipal(ctx, created.ID)} {
 		if err == nil {
 			t.Errorf("%s of a deleted record succeeded", op)
 		}
