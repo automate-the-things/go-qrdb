@@ -198,6 +198,13 @@ func TestLoginReadFailures(t *testing.T) {
 		}
 		want(what+" read", certificate(), boom)
 	}
+	// The loop runs in map order, so the failing key is set again here.
+	kv.get = func(k string) error {
+		if k == primaryKey("acme", p.ID) {
+			return boom
+		}
+		return nil
+	}
 	want("record read by client", client(), boom)
 	kv.get = nil
 
