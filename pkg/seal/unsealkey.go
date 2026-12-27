@@ -113,6 +113,10 @@ const (
 	// unsealKeySize is the size in bytes of a generated unseal or recovery
 	// key (AES-256-GCM key size).
 	unsealKeySize = 32
+
+	// wrappedRootKeyCiphertextSize is the size in bytes of a wrapped root
+	// key: the 32-byte root key go-quicraft generates and the 16-byte GCM tag.
+	wrappedRootKeyCiphertextSize = 32 + 16
 )
 
 // wrappedRootKey is the persisted JSON envelope holding the barrier root key
@@ -258,6 +262,22 @@ func sealWrapped(aead cipher.AEAD, wireLen int, plaintext, aad []byte) (nonce, c
 	return sealed[:wireLen:wireLen], sealed[wireLen:], nil
 }
 
+// checkFormat refuses, with ErrWrappedRootKeyCorrupt, an envelope that no key
+// could open: another version or algorithm, or a nonce or ciphertext of a
+// length the algorithm never produces for a root key. The nonce is held to
+// the WIRE width the algorithm declares, deliberately not to
+// cipher.AEAD.NonceSize, which is zero for the module-nonce construction and
+// would accept a nonce field of any length.
+func (w *wrappedRootKey) checkFormat() error {
+	if w.Version != wrappedRootKeyVersion ||
+		SymmetricAlgorithm(w.Algorithm) != AlgAES256GCM ||
+		len(w.Nonce) != AlgAES256GCM.NonceSize() ||
+		len(w.Ciphertext) != wrappedRootKeyCiphertextSize {
+		return ErrWrappedRootKeyCorrupt
+	}
+	return nil
+}
+
 // unwrapRootKey validates a decoded wrapped-root-key envelope and recovers the
 // root key from it under unsealKey, authenticating the roster digest and
 // domain through the associated data. The returned buffer is protected memory
@@ -273,7 +293,7 @@ func (b *StorageBarrier) unwrapRootKey(domain QuorumDomain, wrapped *wrappedRoot
 		return nil, ErrWrappedRootKeyCorrupt
 	}
 
-	// The AEAD is constructed BEFORE the nonce field is validated, which is
+	// The AEAD is constructed BEFORE the field lengths are validated, which is
 	// the order resolveDirectSecret used before this code was extracted. It
 	// looks redundant -- the nonce check needs nothing from the AEAD -- but it
 	// fixes which error an input that fails BOTH checks reports. A wrong-length
@@ -289,11 +309,8 @@ func (b *StorageBarrier) unwrapRootKey(domain QuorumDomain, wrapped *wrappedRoot
 		return nil, ErrUnsealKeyMismatch
 	}
 
-	// The WIRE nonce width the envelope's algorithm declares -- deliberately
-	// not aead.NonceSize(), which is zero for this construction and would
-	// accept a nonce field of any length.
-	if len(wrapped.Nonce) != SymmetricAlgorithm(wrapped.Algorithm).NonceSize() {
-		return nil, ErrWrappedRootKeyCorrupt
+	if err := wrapped.checkFormat(); err != nil {
+		return nil, err
 	}
 
 	rootKey, err := openWrapped(aead, wrapped.Nonce, wrapped.Ciphertext, b.wrappedKeyAAD(domain, rosterDigest))

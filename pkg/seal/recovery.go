@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
@@ -298,15 +299,52 @@ func (r *recoveryStrategy) BarrierEncryptor(ctx context.Context, rootKey []byte)
 // already distributed become useless: their key wraps nothing any more, and
 // any round open on them is destroyed with its shares. The barrier must be
 // unsealed.
+//
+// A barrier restored from a recovery keyring (ImportRecoveryKeyring) has no
+// other wrap of its root key, so its recovery keys are kept, with
+// ErrStrategyMismatch, until its root-key record holds a strategy's wrap.
 func (b *StorageBarrier) DeleteRecoveryKeys(ctx context.Context) error {
 	if b.IsSealed() {
 		return ErrSealed
+	}
+	// Held from the read of the root-key record through the delete, so the
+	// record cannot be replaced in between.
+	b.rootKeyRewrap.Lock()
+	defer b.rootKeyRewrap.Unlock()
+	if b.IsSealed() {
+		return ErrSealed
+	}
+	if err := b.refuseOnlyRecoveryWrap(ctx); err != nil {
+		return fmt.Errorf("delete recovery keys: %w", err)
 	}
 	if err := b.base.Delete(ctx, b.wrappedKeyPath(DomainRecovery)); err != nil && !isSecretNotFound(err) {
 		return err
 	}
 	b.destroyDomainRounds(DomainRecovery)
 	return nil
+}
+
+// refuseOnlyRecoveryWrap refuses when the recovery wrap is the only one that
+// opens the root key: the stored record names a strategy that keeps its wrap
+// there, and holds none. A Shamir barrier's wrap is the unseal domain's, and
+// a no-encryption barrier has no root key to lose. The caller holds
+// rootKeyRewrap.
+func (b *StorageBarrier) refuseOnlyRecoveryWrap(ctx context.Context) error {
+	raw, err := b.persistedRootKeyBlob(ctx)
+	if errors.Is(err, ErrNotInitialized) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load the root-key record: %w", err)
+	}
+	var sealed SealedRootKey
+	if err := json.Unmarshal(raw, &sealed); err != nil {
+		return ErrCorruptRootKey
+	}
+	if sealed.Strategy == StrategyShamir || sealed.Strategy == StrategyNone || hasStrategyWrap(&sealed) {
+		return nil
+	}
+	return fmt.Errorf("they hold the only wrap of the root key until strategy %q stores one: %w", sealed.Strategy, ErrStrategyMismatch)
 }
 
 // HasRecoveryKeys reports whether a recovery-key domain exists.

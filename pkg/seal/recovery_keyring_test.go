@@ -135,7 +135,7 @@ func TestRecoveryKeyring_ImportRefusesMalformedBlobs(t *testing.T) {
 	for name, blob := range map[string][]byte{
 		"garbage":     []byte("{"),
 		"sealed-blob": raw,
-		"no-recovery": []byte(`{"version":1,"sealed":` + string(raw) + `,"recovery":{"version":1}}`),
+		"no-recovery": []byte(`{"version":1,"root_key_path":"tenant/root-key","sealed":` + string(raw) + `,"recovery":{"version":1}}`),
 	} {
 		dst := newKeyringDestination(t)
 		if err := dst.ImportRecoveryKeyring(ctx, blob); !errors.Is(err, ErrRecoveryKeyringInvalid) {

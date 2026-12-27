@@ -32,7 +32,8 @@ import (
 const recoveryKeyringVersion = 1
 
 // ErrRecoveryKeyringInvalid is returned when a blob passed to
-// ImportRecoveryKeyring is not a well-formed recovery keyring.
+// ImportRecoveryKeyring is not a well-formed recovery keyring, or is one of a
+// barrier with another root key path or deployment id.
 var ErrRecoveryKeyringInvalid = errors.New("qrdb/seal: blob is not a valid recovery keyring")
 
 // recoveryKeyring is the portable keyring of a barrier whose root key is
@@ -40,10 +41,17 @@ var ErrRecoveryKeyringInvalid = errors.New("qrdb/seal: blob is not a valid recov
 // under the barrier's recovery domain, which the recovery-key holders' shares
 // open. Sealed is the barrier's sealed root-key record with the strategy's
 // wrap removed, so no wrap under the node's system barrier travels.
+//
+// RootKeyPath and DeploymentID are the exporting barrier's. The recovery
+// wrap is bound to the first and the record's MAC to the second, so only a
+// barrier configured with both can open the keyring. They let the import
+// refuse any other barrier; the wrap and the MAC are what authenticate them.
 type recoveryKeyring struct {
-	Version  int             `json:"version"`
-	Sealed   json.RawMessage `json:"sealed"`
-	Recovery json.RawMessage `json:"recovery"`
+	Version      int             `json:"version"`
+	RootKeyPath  string          `json:"root_key_path"`
+	DeploymentID uint64          `json:"deployment_id"`
+	Sealed       json.RawMessage `json:"sealed"`
+	Recovery     json.RawMessage `json:"recovery"`
 }
 
 // ExportRecoveryKeyring returns the barrier's keyring sealed under its
@@ -57,7 +65,8 @@ type recoveryKeyring struct {
 // go-quicraft's ErrNoRootKeyAvailable, one whose root key an encryption
 // migration replaced with ErrRootKeyAdopted, and a Shamir barrier with ErrImportSealedBlobShamir.
 // A stored record the root key does not authenticate is ErrCorruptRootKey: it
-// is never given a fresh MAC.
+// is never given a fresh MAC. A stored recovery wrap no key could open is
+// ErrWrappedRootKeyCorrupt.
 func (b *StorageBarrier) ExportRecoveryKeyring(ctx context.Context) ([]byte, error) {
 	if b.rootKeyAdopted.Load() {
 		return nil, ErrRootKeyAdopted
@@ -85,6 +94,9 @@ func (b *StorageBarrier) ExportRecoveryKeyring(ctx context.Context) ([]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("export recovery keyring: load the recovery wrap: %w", err)
 	}
+	if err := wrapped.checkFormat(); err != nil {
+		return nil, fmt.Errorf("export recovery keyring: check the recovery wrap: %w", err)
+	}
 	raw, err := b.persistedRootKeyBlob(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("export recovery keyring: load the root-key record: %w", err)
@@ -109,7 +121,13 @@ func (b *StorageBarrier) ExportRecoveryKeyring(ctx context.Context) ([]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("export recovery keyring: encode the recovery wrap: %w", err)
 	}
-	return json.Marshal(recoveryKeyring{Version: recoveryKeyringVersion, Sealed: stripped, Recovery: recovery})
+	return json.Marshal(recoveryKeyring{
+		Version:      recoveryKeyringVersion,
+		RootKeyPath:  b.config.RootKeyPath,
+		DeploymentID: b.config.DeploymentID,
+		Sealed:       stripped,
+		Recovery:     recovery,
+	})
 }
 
 // restampStripped removes the strategy's wrap from sealed and authenticates
@@ -135,6 +153,14 @@ func (b *StorageBarrier) restampStripped(rootKey []byte, sealed *SealedRootKey) 
 	return quicraftseal.StampSealedStateMACWithRootKey(rootKey, b.config.DeploymentID, sealed)
 }
 
+// hasStrategyWrap reports whether sealed holds anything a sealing strategy
+// stored to open the root key again. The record of a barrier restored from a
+// recovery keyring holds nothing (see restampStripped).
+func hasStrategyWrap(sealed *SealedRootKey) bool {
+	return len(sealed.Ciphertext) != 0 || len(sealed.Nonce) != 0 ||
+		len(sealed.HardwarePayload) != 0 || len(sealed.Metadata) != 0
+}
+
 // resetUnsealBackoff clears the failed-unseal backoff state. It belongs to
 // the node the record was written on, and the state MAC does not cover it.
 func resetUnsealBackoff(sealed *SealedRootKey) {
@@ -156,11 +182,15 @@ func IsRecoveryKeyring(blob []byte) bool {
 // recovery-domain wrap. The record's MAC can be verified only by the
 // recovered root key, so what is checked here is that there is one: a record
 // without a MAC, or of the no-encryption strategy, whose missing MAC the
-// recovery unseal would supply, is refused.
-func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRootKey, err error) {
+// recovery unseal would supply, is refused. So is a keyring exported under
+// another root key path or deployment id than b's: it would never open here.
+func (b *StorageBarrier) parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRootKey, err error) {
 	var k recoveryKeyring
 	if err := json.Unmarshal(blob, &k); err != nil || k.Version != recoveryKeyringVersion {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
+	}
+	if k.RootKeyPath != b.config.RootKeyPath || k.DeploymentID != b.config.DeploymentID {
+		return nil, nil, sealed, fmt.Errorf("the keyring's root key path or deployment id is not this barrier's: %w", ErrRecoveryKeyringInvalid)
 	}
 	if err := json.Unmarshal(k.Sealed, &sealed); err != nil {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
@@ -174,17 +204,14 @@ func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRo
 	if sealed.Strategy == "" || sealed.Strategy == StrategyNone || len(sealed.StateMAC) == 0 {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
 	}
-	if len(sealed.Ciphertext) != 0 || len(sealed.Nonce) != 0 ||
-		len(sealed.HardwarePayload) != 0 || len(sealed.Metadata) != 0 {
+	if hasStrategyWrap(&sealed) {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
 	}
 	resetUnsealBackoff(&sealed)
 
 	var wrapped wrappedRootKey
 	if err := json.Unmarshal(k.Recovery, &wrapped); err != nil ||
-		wrapped.Version != wrappedRootKeyVersion || len(wrapped.Roster) == 0 ||
-		wrapped.Algorithm != byte(AlgAES256GCM) ||
-		len(wrapped.Nonce) != AlgAES256GCM.NonceSize() || len(wrapped.Ciphertext) == 0 {
+		len(wrapped.Roster) == 0 || wrapped.checkFormat() != nil {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
 	}
 	roster, _, err := decodeRoster(wrapped.Roster)
@@ -208,11 +235,17 @@ func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRo
 // no strategy wrap, so only a recovery quorum of the holders' shares
 // (OpRecover in DomainRecovery) unseals it.
 //
+// The barrier must be sealed (ErrAlreadyUnsealed): one that still holds an
+// earlier root key in memory would go on serving it. The strategy the keyring
+// names must be registered (ErrStrategyNotFound), since the recovery unseal
+// needs it. The import runs alone against every other change of the root-key
+// record and of the recovery wrap.
+//
 // The record, the recovery wrap and the barrier's metadata are written in one
 // guarded batch, so a refusal or a failure leaves none of them. A storage
 // backend that cannot apply one is refused with
 // kvstore.GuardedBatchUnsupportedError. It returns ErrAlreadyInitialized when
-// the barrier already holds a root key, a recovery wrap, or the marker of an
+// the barrier already holds a root key, a wrap of either domain, or the marker of an
 // unfinished recovery-key deletion, which would delete the imported wrap.
 func (b *StorageBarrier) ImportRecoveryKeyring(ctx context.Context, blob []byte) error {
 	sealed, err := b.importRecoveryKeyring(ctx, blob)
@@ -231,13 +264,31 @@ func (b *StorageBarrier) importRecoveryKeyring(ctx context.Context, blob []byte)
 	if blob == nil {
 		return SealedRootKey{}, ErrImportSealedBlobNil
 	}
-	record, recovery, sealed, err := parseRecoveryKeyring(blob)
+	record, recovery, sealed, err := b.parseRecoveryKeyring(blob)
 	if err != nil {
 		return sealed, err
 	}
 	batch, ok := b.base.(guardedBatchBackend)
 	if !ok || !b.HasGuardedBatch() {
 		return sealed, &kvstore.GuardedBatchUnsupportedError{Err: ErrGuardedBatchUnsupported}
+	}
+	// The recovery domain's slot and then rootKeyRewrap, the order an
+	// adoption takes them in. Under them no rotation can still be persisting
+	// a key this barrier held, and none can start on a sealed epoch barrier.
+	// The epoch barrier is asked too: an initialization fills it before the
+	// barrier reads as unsealed.
+	release, err := b.lockRedistribution(ctx, DomainRecovery)
+	if err != nil {
+		return sealed, fmt.Errorf("import recovery keyring: wait for the recovery domain: %w", err)
+	}
+	defer release()
+	b.rootKeyRewrap.Lock()
+	defer b.rootKeyRewrap.Unlock()
+	if !b.IsSealed() || !b.barrier.IsSealed() {
+		return sealed, ErrAlreadyUnsealed
+	}
+	if _, ok := b.strategyByID(sealed.Strategy); !ok {
+		return sealed, ErrStrategyNotFound
 	}
 	initAt := time.Now().UTC()
 	meta, err := json.Marshal(barrierMetadata{InitializedAt: initAt})
@@ -248,6 +299,7 @@ func (b *StorageBarrier) importRecoveryKeyring(ctx context.Context, blob []byte)
 	stored, err := batch.PutAllIfAllUnchanged(ctx,
 		[]kvstore.Guard{
 			{Key: b.config.RootKeyPath},
+			{Key: b.wrappedKeyPath(DomainUnseal)},
 			{Key: b.wrappedKeyPath(DomainRecovery)},
 			{Key: b.recoveryDeletionPendingPath()},
 		},

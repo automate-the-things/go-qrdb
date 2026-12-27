@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -195,9 +196,9 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 		want error
 	}{
 		{"nil", nil, ErrImportSealedBlobNil},
-		{"wrong-version", []byte(`{"version":2,"sealed":` + string(k.Sealed) + `,"recovery":` + string(k.Recovery) + `}`), ErrRecoveryKeyringInvalid},
-		{"sealed-not-object", []byte(`{"version":1,"sealed":"x","recovery":` + string(k.Recovery) + `}`), ErrRecoveryKeyringInvalid},
-		{"recovery-not-object", []byte(`{"version":1,"sealed":` + string(k.Sealed) + `,"recovery":"x"}`), ErrRecoveryKeyringInvalid},
+		{"wrong-version", []byte(`{"version":2,"root_key_path":"tenant/root-key","sealed":` + string(k.Sealed) + `,"recovery":` + string(k.Recovery) + `}`), ErrRecoveryKeyringInvalid},
+		{"sealed-not-object", []byte(`{"version":1,"root_key_path":"tenant/root-key","sealed":"x","recovery":` + string(k.Recovery) + `}`), ErrRecoveryKeyringInvalid},
+		{"recovery-not-object", []byte(`{"version":1,"root_key_path":"tenant/root-key","sealed":` + string(k.Sealed) + `,"recovery":"x"}`), ErrRecoveryKeyringInvalid},
 		{"epoch-zero", sealedEdit(func(s *SealedRootKey) { s.Epoch = 0 }), ErrRecoveryKeyringInvalid},
 		{"epoch-unknown", sealedEdit(func(s *SealedRootKey) { s.KnownEpochs = nil }), ErrRecoveryKeyringInvalid},
 		{"short-salt", sealedEdit(func(s *SealedRootKey) { s.Salt = s.Salt[:8] }), ErrRecoveryKeyringInvalid},
@@ -213,6 +214,9 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 		{"wrap-algorithm", wrapEdit(func(w *wrappedRootKey) { w.Algorithm++ }), ErrRecoveryKeyringInvalid},
 		{"wrap-short-nonce", wrapEdit(func(w *wrappedRootKey) { w.Nonce = w.Nonce[1:] }), ErrRecoveryKeyringInvalid},
 		{"wrap-no-ciphertext", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = nil }), ErrRecoveryKeyringInvalid},
+		{"wrap-ciphertext-below-tag", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:15] }), ErrRecoveryKeyringInvalid},
+		{"wrap-short-ciphertext", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[1:] }), ErrRecoveryKeyringInvalid},
+		{"wrap-long-ciphertext", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = append(w.Ciphertext, 0) }), ErrRecoveryKeyringInvalid},
 		{"other-domain-roster", wrapEdit(func(w *wrappedRootKey) { w.Roster = unsealRoster }), ErrRecoveryKeyringInvalid},
 	}
 	for _, c := range cases {
@@ -231,6 +235,299 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 		t.Fatalf("junk roster: import = %v, want *InvalidRosterError", err)
 	}
 	assertNothingImported(t, "junk roster", dst)
+}
+
+// backendRecords returns every record b's backend holds.
+func backendRecords(t *testing.T, b *StorageBarrier) map[string]string {
+	t.Helper()
+	ctx := context.Background()
+	keys, err := b.base.List(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]string, len(keys))
+	for _, key := range keys {
+		v, err := b.base.Get(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[key] = string(v)
+	}
+	return out
+}
+
+// refuseImport imports blob into dst, which must refuse it with want and
+// leave dst's storage exactly as it was.
+func refuseImport(t *testing.T, name string, dst *StorageBarrier, blob []byte, want error) {
+	t.Helper()
+	before := backendRecords(t, dst)
+	if err := dst.ImportRecoveryKeyring(context.Background(), blob); !errors.Is(err, want) {
+		t.Fatalf("%s: import = %v, want %v", name, err, want)
+	}
+	if after := backendRecords(t, dst); !maps.Equal(before, after) {
+		t.Fatalf("%s: a refused import changed the storage from %d to %d records or altered one", name, len(before), len(after))
+	}
+}
+
+// A barrier whose earlier root key is still in memory is no destination,
+// though its records are gone: it would go on serving, and could persist, a
+// key the imported record does not name. Sealed, it is one.
+func TestRecoveryKeyring_ImportRequiresASealedDestination(t *testing.T) {
+	ctx := context.Background()
+	blob := exportedRecoveryKeyring(t)
+	dst := newKeyringDestination(t)
+	if err := dst.Initialize(ctx, MustCredentials(ctx, []byte("node-password"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.DeleteRootKey(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refuseImport(t, "unsealed", dst, blob, ErrAlreadyUnsealed)
+	if err := dst.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.ImportRecoveryKeyring(ctx, blob); err != nil {
+		t.Fatalf("import once sealed: %v", err)
+	}
+
+	// An initialization in progress already holds a key in the epoch barrier.
+	dst = newKeyringDestination(t)
+	if err := dst.barrier.Initialize(ctx, testSoftwareStrategy(t), MustCredentials(ctx, []byte("node-password"))); err != nil {
+		t.Fatal(err)
+	}
+	refuseImport(t, "initializing", dst, blob, ErrAlreadyUnsealed)
+}
+
+// The import runs alone against the other changes of the root-key record and
+// of the recovery wrap: it waits for both of their locks.
+func TestRecoveryKeyring_ImportWaitsForOtherLifecycleChanges(t *testing.T) {
+	ctx := context.Background()
+	blob := exportedRecoveryKeyring(t)
+	dst := newKeyringDestination(t)
+
+	release, err := dst.lockRedistribution(ctx, DomainRecovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := dst.ImportRecoveryKeyring(canceled, blob); !errors.Is(err, context.Canceled) {
+		t.Fatalf("import while the recovery domain is held = %v, want context.Canceled", err)
+	}
+	release()
+	assertNothingImported(t, "recovery domain held", dst)
+
+	dst.rootKeyRewrap.Lock()
+	done := make(chan error, 1)
+	go func() { done <- dst.ImportRecoveryKeyring(ctx, blob) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the import did not wait for a root-key rewrite: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	assertNothingImported(t, "root-key rewrite running", dst)
+	dst.rootKeyRewrap.Unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("import after the rewrite: %v", err)
+	}
+}
+
+// A keyring opens only on a barrier with the root key path and deployment id
+// it was exported under, so any other destination refuses it.
+func TestRecoveryKeyring_ImportRefusesAnotherBarriersKeyring(t *testing.T) {
+	blob := exportedRecoveryKeyring(t)
+	for name, cfg := range map[string]BarrierConfig{
+		"root key path": {RootKeyPath: "other/root-key"},
+		"deployment id": {RootKeyPath: "tenant/root-key", DeploymentID: 7},
+	} {
+		dst, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), cfg, testSoftwareStrategy(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		refuseImport(t, name, dst, blob, ErrRecoveryKeyringInvalid)
+		assertNothingImported(t, name, dst)
+	}
+}
+
+// A keyring whose strategy the destination has not registered could not be
+// recovered there. The refusal leaves the destination free, so the import
+// succeeds once the strategy is registered.
+func TestRecoveryKeyring_ImportRefusesAnUnregisteredStrategy(t *testing.T) {
+	ctx := context.Background()
+	blob := exportedRecoveryKeyring(t)
+	dst, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), BarrierConfig{RootKeyPath: "tenant/root-key"}, NewNoneStrategy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuseImport(t, "unregistered strategy", dst, blob, ErrStrategyNotFound)
+	assertNothingImported(t, "unregistered strategy", dst)
+
+	strategy := testSoftwareStrategy(t)
+	dst.setStrategy(strategy.ID(), strategy)
+	if err := dst.ImportRecoveryKeyring(ctx, blob); err != nil {
+		t.Fatalf("import with the strategy registered: %v", err)
+	}
+}
+
+// The export refuses a stored recovery wrap no key could open.
+func TestRecoveryKeyring_ExportRefusesAnUnopenableWrap(t *testing.T) {
+	ctx := context.Background()
+	for name, edit := range map[string]func(w *wrappedRootKey){
+		"algorithm":        func(w *wrappedRootKey) { w.Algorithm++ },
+		"short nonce":      func(w *wrappedRootKey) { w.Nonce = w.Nonce[1:] },
+		"long nonce":       func(w *wrappedRootKey) { w.Nonce = append(w.Nonce, 0) },
+		"below the tag":    func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:15] },
+		"short ciphertext": func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[1:] },
+		"long ciphertext":  func(w *wrappedRootKey) { w.Ciphertext = append(w.Ciphertext, 0) },
+	} {
+		src := keyringSourceWithKeys(t)
+		wrapped, _, _, err := src.loadWrapped(ctx, DomainRecovery)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(wrapped)
+		raw, err := json.Marshal(wrapped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := src.base.Put(ctx, src.wrappedKeyPath(DomainRecovery), raw); err != nil {
+			t.Fatal(err)
+		}
+		before := backendRecords(t, src)
+		if blob, err := src.ExportRecoveryKeyring(ctx); !errors.Is(err, ErrWrappedRootKeyCorrupt) || blob != nil {
+			t.Fatalf("%s: export = %d bytes, %v; want ErrWrappedRootKeyCorrupt", name, len(blob), err)
+		}
+		if !maps.Equal(before, backendRecords(t, src)) {
+			t.Fatalf("%s: a refused export changed the storage", name)
+		}
+	}
+}
+
+// After an import the recovery wrap is the only one that opens the root key,
+// so it cannot be deleted until the root-key record holds a strategy's wrap
+// again; deleting it would lose the barrier at the next seal.
+func TestRecoveryKeyring_RecoveryKeysStayUntilAStrategyWrapIsStored(t *testing.T) {
+	ctx := context.Background()
+	src := newRecoveryKeyringSource(t)
+	if _, err := src.b.GenerateRecoveryKeys(ctx, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := src.b.ExportRecoveryKeyring(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := newKeyringDestination(t)
+	base := dst.base
+	if err := dst.ImportRecoveryKeyring(ctx, blob); err != nil {
+		t.Fatal(err)
+	}
+	open := func(b *StorageBarrier) {
+		t.Helper()
+		b.SetHolderVerifier(src.verifier)
+		rf := &holderFixture{t: t, b: b, dist: src.dist, verifier: src.verifier}
+		if o := rf.quorum(DomainRecovery, OpRecover, "r1", "r3"); !o.Complete || b.IsSealed() {
+			t.Fatalf("the recovery quorum did not open the barrier: %+v", o)
+		}
+	}
+	open(dst)
+
+	before := backendRecords(t, dst)
+	if err := dst.DeleteRecoveryKeys(ctx); !errors.Is(err, ErrStrategyMismatch) {
+		t.Fatalf("delete of the only usable wrap = %v, want ErrStrategyMismatch", err)
+	}
+	if !maps.Equal(before, backendRecords(t, dst)) {
+		t.Fatal("a refused delete changed the storage")
+	}
+
+	// The barrier still reopens with the recovery shares.
+	reopened, err := NewStorageBarrier(testLogger(), base, dst.config, testSoftwareStrategy(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	open(reopened)
+
+	// With a strategy's wrap stored the recovery keys are deletable again.
+	key, err := reopened.GetMasterKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := MustCredentials(ctx, []byte(testMasterPassword))
+	resealed, err := testSoftwareStrategy(t).SealRootKey(ctx, key, creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editStoredRecord(t, reopened, true, func(s *SealedRootKey) {
+		s.Ciphertext, s.Nonce, s.Metadata, s.KDFVersion = resealed.Ciphertext, resealed.Nonce, resealed.Metadata, resealed.KDFVersion
+	})
+	if err := reopened.DeleteRecoveryKeys(ctx); err != nil {
+		t.Fatalf("delete with a strategy wrap stored: %v", err)
+	}
+	last, err := NewStorageBarrier(testLogger(), base, reopened.config, testSoftwareStrategy(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := last.Unseal(ctx, creds); err != nil {
+		t.Fatalf("unseal with the stored strategy wrap: %v", err)
+	}
+}
+
+// A barrier that was not restored deletes its recovery keys as ever, also
+// when its root-key record is gone. A record that cannot be read or decoded
+// may be a restored barrier's, so the delete is refused.
+func TestDeleteRecoveryKeys_ReadsTheRootKeyRecord(t *testing.T) {
+	ctx := context.Background()
+	put := func(b *StorageBarrier) {
+		if err := b.base.Put(ctx, b.config.RootKeyPath, []byte("{")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		edit func(b *StorageBarrier)
+		want error
+	}{
+		{"not restored", func(*StorageBarrier) {}, nil},
+		{"record missing", func(b *StorageBarrier) {
+			if err := b.DeleteRootKey(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}, nil},
+		{"record corrupt", put, ErrCorruptRootKey},
+		{"record read fails", func(b *StorageBarrier) {
+			b.base = keyringFaultBackend{StorageBackend: b.base, getErrKey: b.config.RootKeyPath}
+		}, errKeyringGet},
+	} {
+		b := keyringSourceWithKeys(t)
+		real := b.base
+		c.edit(b)
+		err := b.DeleteRecoveryKeys(ctx)
+		if !errors.Is(err, c.want) {
+			t.Fatalf("%s: delete = %v, want %v", c.name, err, c.want)
+		}
+		b.base = real
+		exists, err := real.Exists(ctx, b.wrappedKeyPath(DomainRecovery))
+		if err != nil || exists != (c.want != nil) {
+			t.Fatalf("%s: recovery wrap exists = %v, %v", c.name, exists, err)
+		}
+	}
+
+	// A seal that lands while the delete waits is honoured.
+	b := keyringSourceWithKeys(t)
+	b.rootKeyRewrap.Lock()
+	done := make(chan error, 1)
+	go func() { done <- b.DeleteRecoveryKeys(ctx) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the delete did not wait for a root-key rewrite: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := b.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	b.rootKeyRewrap.Unlock()
+	if err := <-done; !errors.Is(err, ErrSealed) {
+		t.Fatalf("delete on a barrier sealed meanwhile = %v, want ErrSealed", err)
+	}
 }
 
 // The failed-unseal backoff state is not authenticated, so a keyring cannot
@@ -254,22 +551,22 @@ func TestRecoveryKeyring_ImportDropsTheUnsealBackoff(t *testing.T) {
 
 // A barrier that already holds a recovery wrap, though no root key, is
 // initialized: the import refuses rather than pairing a new root key with a
-// wrap it did not write. The marker of an unfinished recovery-key deletion is
+// wrap it did not write, and so is one with only an unseal-domain wrap. The
+// marker of an unfinished recovery-key deletion is
 // refused too: it would delete the imported wrap.
 func TestRecoveryKeyring_ImportRefusesAnExistingRecoveryWrap(t *testing.T) {
 	ctx := context.Background()
 	blob := exportedRecoveryKeyring(t)
 	for name, path := range map[string]func(b *StorageBarrier) string{
 		"recovery wrap":   func(b *StorageBarrier) string { return b.wrappedKeyPath(DomainRecovery) },
+		"unseal wrap":     func(b *StorageBarrier) string { return b.wrappedKeyPath(DomainUnseal) },
 		"deletion marker": (*StorageBarrier).recoveryDeletionPendingPath,
 	} {
 		dst := newKeyringDestination(t)
 		if err := dst.base.Put(ctx, path(dst), []byte("existing")); err != nil {
 			t.Fatal(err)
 		}
-		if err := dst.ImportRecoveryKeyring(ctx, blob); !errors.Is(err, ErrAlreadyInitialized) {
-			t.Fatalf("%s: import = %v, want ErrAlreadyInitialized", name, err)
-		}
+		refuseImport(t, name, dst, blob, ErrAlreadyInitialized)
 		if v, err := dst.base.Get(ctx, path(dst)); err != nil || string(v) != "existing" {
 			t.Fatalf("%s = %q, %v; want it untouched", name, v, err)
 		}
