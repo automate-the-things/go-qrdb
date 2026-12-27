@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package index
 
@@ -236,6 +235,25 @@ type IndexScanRequest struct {
 
 // IndexListRequest lists all registered index names.
 type IndexListRequest struct{}
+
+// IndexDefinitionRequest reads the owner and value type of the index named
+// IndexName, answered with an IndexDefinition, or *NotFoundError when no index
+// holds the name. A proposer reads it to decide, before proposing a create the
+// apply path cannot be told to refuse, whether that create would be refused for
+// its owner (CheckCreateOwner) or would change the index's value type.
+type IndexDefinitionRequest struct {
+	IndexName string
+}
+
+// IndexDefinition answers an IndexDefinitionRequest.
+type IndexDefinition struct {
+	// Owner is the owner the index is recorded under (the empty string is the
+	// explicit index API).
+	Owner string
+
+	// ValueType is the value type the index is built with.
+	ValueType IndexValueType
+}
 
 // CompoundIndexQueryRequest queries a compound index for entity keys
 // matching an exact set of field values.
