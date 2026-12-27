@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -73,6 +74,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
@@ -519,6 +521,20 @@ type Infra struct {
 	// KeyDir at all.
 	KeyDir string
 
+	// TenantBundleSigningKey names the key file a tenant export is signed
+	// with, a bare file name inside KeyDir: one PKCS #8 PEM block with an
+	// Ed25519 private key. It is set together with TenantBundleTrust.
+	// BuildServices refuses the node when only one of the two is set, or
+	// when a file one of them names cannot be loaded. With both empty the
+	// node refuses every tenant export and import.
+	TenantBundleSigningKey string
+
+	// TenantBundleTrust names the public key files of the deployments whose
+	// tenant bundles this node imports, each a bare file name inside KeyDir
+	// with one PKIX PEM block. A node that imports its own bundles lists its
+	// own public key too.
+	TenantBundleTrust []string
+
 	// DEKKeyDir is KeyDir's counterpart for the tenant DEK keyring's own
 	// "software" provider instance (dek.WithKeyDir) -- a distinct
 	// directory from KeyDir because the keyring's key references default
@@ -643,6 +659,10 @@ type Node struct {
 	homeStorage qrdbconfig.StorageConfig
 	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
 	localHomes *LocalTenantHomes
+	// tenantTransfer is the node behind a tenant export and import; nil
+	// unless tenant bundle signing is configured. Read it through
+	// tenantTransferStore.
+	tenantTransfer *service.TenantTransferStore
 
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
@@ -1127,6 +1147,13 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		service.WithAuditLogger(infra.AuditLogger),
 		service.WithAuditFailurePolicy(infra.AuditFailurePolicy),
 	)
+	bundleSigner, bundleTrust, err := loadTenantBundleSigning(infra)
+	if err != nil {
+		return nil, &BackupServiceError{Err: err}
+	}
+	if bundleSigner != nil {
+		backupOpts = append(backupOpts, service.WithTenantBundleSigning(bundleSigner, bundleTrust))
+	}
 	backupSvc, err := service.NewBackupService(service.NewHostShardSnapshotProvider(infra.Host), backupOpts...)
 	if err != nil {
 		return nil, &BackupServiceError{Err: err}
@@ -1704,7 +1731,8 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		dbManager.SetLocalNode(id)
 	}
 	homes, _ := n.StoreResolver.(database.CatalogHomes)
-	catalog, err := database.NewKVCatalog(&fencedKVStoreAdapter{kvStoreAdapter: &kvStoreAdapter{svc: n.KV, idx: n.Index}, tx: n.Transaction}, homes)
+	catalogStore := &fencedKVStoreAdapter{kvStoreAdapter: &kvStoreAdapter{svc: n.KV, idx: n.Index}, tx: n.Transaction}
+	catalog, err := database.NewKVCatalog(catalogStore, homes)
 	if err != nil {
 		return nil, &DatabaseCatalogError{Err: err}
 	}
@@ -1832,6 +1860,12 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	}
 	n.Group = groupSvc
 
+	if bundleSigner != nil {
+		if n.tenantTransfer, err = n.buildTenantTransfer(infra, catalog, catalogStore); err != nil {
+			return nil, &BackupServiceError{Err: err}
+		}
+	}
+
 	if !infra.SealEnabled && infra.SealBarrier == nil {
 		log.Warn("qrdb/seal: seal disabled; at-rest data is stored in plaintext",
 			"hint", "encryption cannot be added in place; provision a new node/tenant with seal.enabled: true and migrate data via backup/restore")
@@ -1848,6 +1882,193 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	}
 
 	return n, nil
+}
+
+// The start flags tenant bundle signing is configured by.
+const (
+	tenantBundleSigningKeyFlag = "--tenant-bundle-signing-key"
+	tenantBundleTrustFlag      = "--tenant-bundle-trust"
+)
+
+// tenantBundleFlagError reports a tenant bundle key file that cannot be
+// loaded, by the flag that names it and its path. It carries no key bytes.
+type tenantBundleFlagError struct {
+	flag string
+	path string
+	err  error
+}
+
+func (e *tenantBundleFlagError) Error() string {
+	return "lifecycle: " + e.flag + " " + strconv.Quote(e.path) + ": " + e.err.Error()
+}
+
+func (e *tenantBundleFlagError) Unwrap() error { return e.err }
+
+// tenantBundleFlagMissingError refuses a node with one of the two tenant
+// bundle flags and not the other.
+type tenantBundleFlagMissingError struct {
+	set     string
+	missing string
+}
+
+func (e *tenantBundleFlagMissingError) Error() string {
+	return "lifecycle: " + e.set + " is set without " + e.missing + ": set both or neither"
+}
+
+// tenantTransferTenantsError refuses a node whose tenant service cannot
+// answer for a provision fence, which a tenant import is held by.
+type tenantTransferTenantsError struct{}
+
+func (e *tenantTransferTenantsError) Error() string {
+	return "lifecycle: a tenant export and import need a tenant service with provision fences, which this node does not have"
+}
+
+// loadTenantBundleSigning loads the tenant bundle signing key and the trust
+// set infra names. The signer is nil when neither is configured. Each file is
+// loaded on its own, so that the error can name its flag and its path.
+func loadTenantBundleSigning(infra Infra) (*service.TenantBundleSigner, [][]byte, error) {
+	switch {
+	case infra.TenantBundleSigningKey == "" && len(infra.TenantBundleTrust) == 0:
+		return nil, nil, nil
+	case len(infra.TenantBundleTrust) == 0:
+		return nil, nil, &tenantBundleFlagMissingError{set: tenantBundleSigningKeyFlag, missing: tenantBundleTrustFlag}
+	case infra.TenantBundleSigningKey == "":
+		return nil, nil, &tenantBundleFlagMissingError{set: tenantBundleTrustFlag, missing: tenantBundleSigningKeyFlag}
+	}
+	signer, _, err := service.LoadTenantBundleSigning(infra.KeyDir, infra.TenantBundleSigningKey, nil)
+	if err != nil {
+		return nil, nil, &tenantBundleFlagError{
+			flag: tenantBundleSigningKeyFlag,
+			path: filepath.Join(infra.KeyDir, infra.TenantBundleSigningKey),
+			err:  err,
+		}
+	}
+	var trust [][]byte
+	for _, name := range infra.TenantBundleTrust {
+		_, keys, err := service.LoadTenantBundleSigning(infra.KeyDir, "", []string{name})
+		if err != nil {
+			return nil, nil, &tenantBundleFlagError{flag: tenantBundleTrustFlag, path: filepath.Join(infra.KeyDir, name), err: err}
+		}
+		trust = append(trust, keys...)
+	}
+	return signer, trust, nil
+}
+
+// buildTenantTransfer returns the node behind a tenant export and import.
+// catalog is the node's database catalog and catalogStore the store it keeps
+// a tenant without a home in.
+//
+// Its views refuse a volume- or raft-isolated tenant with
+// *rest.IsolationBackendUnavailableError: the stores that hold such a
+// tenant's databases are composed after BuildServices. It has no key for a
+// strictly isolated tenant, whose export is refused with
+// *service.TenantExportStrictKeyError.
+//
+// The store checks no permission: the caller authorises the access to the
+// tenant first.
+func (n *Node) buildTenantTransfer(infra Infra, catalog *database.KVCatalog, catalogStore kvstore.AtomicKVStore) (*service.TenantTransferStore, error) {
+	tenants, ok := n.Tenant.(interface {
+		tenant.TenantServicer
+		ProvisionCleanupRefused(ctx context.Context, tenantID string) error
+	})
+	if !ok {
+		return nil, &tenantTransferTenantsError{}
+	}
+	shardID := uint64(shard.ShardKV)
+	if standaloneHost(infra.Host) {
+		shardID = 0
+	}
+	databases := server.NewDatabaseServiceRegistry(SystemDatabase)
+	databases.Register(SystemDatabase, n.DatabaseServices(SystemDatabase, shardID))
+	return &service.TenantTransferStore{
+		Tenants:      tenants,
+		Databases:    n.dbManager,
+		Catalog:      catalog,
+		CatalogStore: catalogStore,
+		Onboarding:   n.onboarding,
+		Views: server.NewRESTServiceRegistry(databases, infra.BarrierRegistry, tenantid.System,
+			server.WithTenantServicer(n.Tenant),
+			server.WithRegistryDatabaseManager(n.dbManager)),
+		System: n.KV,
+		Home:   n.tenantHomeKV,
+		Logs:   n.Log,
+	}, nil
+}
+
+// tenantTransferStore returns the node behind a tenant export and import, or
+// *service.TenantExportSigningKeyRequiredError on a node without tenant
+// bundle signing.
+//
+// The store checks no permission: the caller authorises the access to the
+// tenant first.
+func (n *Node) tenantTransferStore() (*service.TenantTransferStore, error) {
+	if n.tenantTransfer == nil {
+		return nil, &service.TenantExportSigningKeyRequiredError{}
+	}
+	return n.tenantTransfer, nil
+}
+
+// tenantHomeKV returns the raw KV of tenantID's home store, or nil for a
+// tenant without one. The homes are attached after BuildServices, so the
+// source is looked up on every call; an isolated tenant's missing home is an
+// error, never "no home".
+//
+// It checks no permission: the caller authorises the access first.
+func (n *Node) tenantHomeKV(ctx context.Context, tenantID string) (service.ReclaimKV, error) {
+	homes, ok := n.StoreResolver.(database.CatalogHomes)
+	if !ok {
+		return nil, nil
+	}
+	inHome, err := homes.InHome(ctx, tenantID)
+	if err != nil || !inHome {
+		return nil, err
+	}
+	// Resolve refuses a sealed tenant and a home that is not attached or not
+	// caught up here.
+	store, err := homes.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if groups, ok := n.TenantHomes().(*TenantHomes); ok {
+		svcs, err := groups.services.Services(ctx, tenantID, database.TenantHomeName)
+		if err != nil {
+			return nil, &tenant.TenantHomeUnavailableError{TenantID: tenantID, Err: err}
+		}
+		return svcs.KV, nil
+	}
+	atomicStore, ok := store.(kvstore.AtomicKVStore)
+	if !ok {
+		return nil, &database.CatalogStoreNotAtomicError{TenantID: tenantID}
+	}
+	return &localHomeKV{AtomicKVStore: atomicStore, tenantID: tenantID}, nil
+}
+
+// localHomeKV is the raw KV of a standalone node's tenant home. It goes
+// through the home store, which holds the home open during each operation and
+// admits none while the home is being re-encrypted.
+type localHomeKV struct {
+	kvstore.AtomicKVStore
+	tenantID string
+}
+
+// GuardsEnforced reports whether a write into the home carries its context's
+// write guard. A home's engine has no feature gate, so it does whenever the
+// home is open here with its transaction service.
+func (h *localHomeKV) GuardsEnforced() bool { return kvstore.HasGuardedBatch(h.AtomicKVStore) }
+
+// Get implements service.ReclaimKV: an absent key is *service.KeyNotFoundError.
+func (h *localHomeKV) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := h.AtomicKVStore.Get(ctx, key)
+	if err == nil && value == nil {
+		return nil, &service.KeyNotFoundError{Key: key}
+	}
+	return value, err
+}
+
+// ListAll refuses: a home store lists no internal keys, and a listing without
+// them would pass for a whole one.
+func (h *localHomeKV) ListAll(context.Context, string) ([]string, error) {
+	return nil, &service.CapabilityUnsupportedError{Message: "lifecycle: the home store of tenant " + h.tenantID + " does not list its internal keys"}
 }
 
 // infraClock returns the node's injected clock, or the real one when the

@@ -422,6 +422,12 @@ type serverOptions struct {
 	// when keyWrapRegistry is nil.
 	keyDir string
 
+	// tenantBundleSigningKey and tenantBundleTrust name the tenant bundle
+	// signing key and the trusted public keys, each a bare file name inside
+	// keyDir.
+	tenantBundleSigningKey string
+	tenantBundleTrust      []string
+
 	// dekKeyDir is keyDir's counterpart for the tenant DEK keyring's own
 	// "software" provider instance -- a distinct directory from keyDir
 	// because the keyring's key references default to tenant IDs, a
@@ -1464,6 +1470,22 @@ func WithKeyDir(dir string) ServerOption {
 	return func(o *serverOptions) { o.keyDir = dir }
 }
 
+// WithTenantBundleSigning configures the key files of tenant export and
+// import, each a bare file name inside the WithKeyDir directory: signingKey
+// signs the bundles this deployment exports, and trust names the public keys
+// of the deployments whose bundles it imports. Both are set or neither is; a
+// node with only one of them, or with a file that cannot be loaded, does not
+// start.
+//
+// Like WithKeyDir, this is forwarded through ResolveCryptoOptions into
+// lifecycle.Infra up front; passing it only to server.New would be too late.
+func WithTenantBundleSigning(signingKey string, trust []string) ServerOption {
+	return func(o *serverOptions) {
+		o.tenantBundleSigningKey = signingKey
+		o.tenantBundleTrust = slices.Clone(trust)
+	}
+}
+
 // WithDEKKeyDir configures the directory the built-in "software" key-wrap
 // provider's key files must live inside for the tenant DEK keyring --
 // WithKeyDir's counterpart for the Backup service. The two are distinct
@@ -1583,6 +1605,10 @@ type CryptoOptions struct {
 	KeyWrapRegistry keywrap.Registry
 	KeyWrapProvider keywrap.Provider
 	KeyDir          string
+	// TenantBundleSigningKey and TenantBundleTrust carry
+	// WithTenantBundleSigning into lifecycle.Infra.
+	TenantBundleSigningKey string
+	TenantBundleTrust      []string
 	// DEKKeyDir carries WithDEKKeyDir into lifecycle.Infra.DEKKeyDir --
 	// KeyDir's counterpart for the tenant DEK keyring's own "software"
 	// provider instance.
@@ -1648,6 +1674,8 @@ func ResolveCryptoOptions(opts ...ServerOption) CryptoOptions {
 		KeyWrapRegistry:        o.keyWrapRegistry,
 		KeyWrapProvider:        o.keyWrapProvider,
 		KeyDir:                 o.keyDir,
+		TenantBundleSigningKey: o.tenantBundleSigningKey,
+		TenantBundleTrust:      o.tenantBundleTrust,
 		DEKKeyDir:              o.dekKeyDir,
 		AuthFactorService:      o.authFactorSvc,
 		CeremonyCA:             o.ceremonyCA,
