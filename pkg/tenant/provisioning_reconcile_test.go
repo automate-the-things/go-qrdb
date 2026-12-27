@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -156,6 +157,134 @@ func TestCreateTenant_CrashBeforeBind_ReconcileUndoes(t *testing.T) {
 
 // The pass reports a tenant that carries a provision fence and goes on to
 // undo the others.
+// reconcileFenced runs one pass and requires that it undid nothing and that,
+// when it reported "acme", it reported the refusal.
+func (h *fenceHarness) reconcileFenced(t *testing.T) error {
+	t.Helper()
+	undone, err := h.svc.(provisioningReconciler).ReconcileProvisioning(context.Background())
+	assert.Empty(t, undone)
+	if err == nil {
+		return nil
+	}
+	var failed *ProvisioningReconcileError
+	require.ErrorAs(t, err, &failed)
+	require.Len(t, failed.Failed, 1)
+	requireCleanupRefused(t, failed.Failed["acme"])
+	return failed.Failed["acme"]
+}
+
+// A create that still beats keeps its fence however long it takes, and one
+// whose beat is late keeps it within ProvisioningReconcileAge.
+func TestReconcileProvisioning_LiveImportIsLeft(t *testing.T) {
+	eachBeatHarness(t, func(t *testing.T, h *fenceHarness) {
+		synctest.Test(t, func(t *testing.T) {
+			_, err := h.create(context.Background(), func(context.Context, *TenantInfo) error {
+				fence := h.get(t, provisionFenceKey("acme"))
+				pass := func(minutes int) {
+					for range minutes {
+						time.Sleep(time.Minute)
+						synctest.Wait()
+						_ = h.reconcileFenced(t)
+						require.Equal(t, fence, h.get(t, provisionFenceKey("acme")), "a live create lost its fence")
+					}
+				}
+				pass(60)
+
+				noBeat := func([]kvstore.KV) error { return errTestStore }
+				h.hooks.setBefore(noBeat)
+				pass(9)
+				h.hooks.setBefore(nil)
+				pass(3)
+
+				// Nobody can beat in a store that does not answer, so what was
+				// seen before the outage does not count after it.
+				for _, unread := range []string{provisionFenceKey("acme"), provisionBeatKey("acme"), MetadataKey("acme")} {
+					h.hooks.setBefore(noBeat)
+					pass(9)
+					h.hooks.read = func(key string) error {
+						if key == unread {
+							return errTestStore
+						}
+						return nil
+					}
+					_, err := h.svc.(provisioningReconciler).ReconcileProvisioning(context.Background())
+					if unread != MetadataKey("acme") {
+						require.ErrorIs(t, h.failure(t, err), errTestStore)
+					}
+					h.hooks.read = nil
+					pass(1)
+					h.hooks.setBefore(nil)
+					pass(3)
+				}
+				return nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, StatusActive, h.status(t))
+			require.NoError(t, h.reconcileFenced(t))
+			assert.Empty(t, h.get(t, provisionFenceKey("acme")))
+		})
+	})
+}
+
+// failure is what a pass reported for "acme".
+func (h *fenceHarness) failure(t *testing.T, err error) error {
+	t.Helper()
+	var failed *ProvisioningReconcileError
+	require.ErrorAs(t, err, &failed)
+	return failed.Failed["acme"]
+}
+
+// A create that stands still for ProvisioningReconcileAge loses its fence.
+// When it wakes up it neither beats nor activates.
+func TestReconcileProvisioning_SupersededImportWritesNothing(t *testing.T) {
+	eachBeatHarness(t, func(t *testing.T, h *fenceHarness) {
+		synctest.Test(t, func(t *testing.T) {
+			var after map[string]string
+			_, err := h.create(context.Background(), func(context.Context, *TenantInfo) error {
+				fence := h.get(t, provisionFenceKey("acme"))
+				h.hooks.setBefore(func(writes []kvstore.KV) error {
+					if writesKey(writes, provisionBeatKey("acme")) {
+						return errTestStore
+					}
+					return nil
+				})
+				before := h.snapshot(t)
+				time.Sleep(ProvisioningReconcileAge + time.Second)
+				_ = h.reconcileFenced(t) // the first pass that sees it
+				time.Sleep(ProvisioningReconcileAge - time.Second)
+				_ = h.reconcileFenced(t)
+				require.Equal(t, before, h.snapshot(t), "taken over too early")
+
+				// A takeover the store does not answer is tried again.
+				time.Sleep(time.Second)
+				h.hooks.setBefore(func([]kvstore.KV) error { return errTestStore })
+				require.ErrorIs(t, h.reconcileFenced(t), errTestStore)
+				require.Equal(t, before, h.snapshot(t))
+				h.hooks.setBefore(nil)
+				_ = h.reconcileFenced(t)
+				claim := h.get(t, provisionFenceKey("acme"))
+				h.requireClaim(t, claim, fence)
+				before[provisionFenceKey("acme")] = claim
+				after = h.snapshot(t)
+				require.Equal(t, before, after, "the takeover changed more than the fence")
+
+				// Later passes leave the claim.
+				for range 30 {
+					time.Sleep(ProvisionBeatInterval)
+					synctest.Wait()
+					_ = h.reconcileFenced(t)
+				}
+				require.Equal(t, after, h.snapshot(t), "a superseded create wrote a beat")
+				return nil
+			})
+			requireProvisionSuperseded(t, err)
+			requireCleanupRefused(t, err)
+			assert.Equal(t, after, h.snapshot(t), "a superseded create wrote")
+			assert.Equal(t, StatusProvisioning, h.status(t))
+		})
+	})
+}
+
 func TestReconcileProvisioning_RefusesFencedTenantAndReportsIt(t *testing.T) {
 	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
 		ctx := context.Background()
