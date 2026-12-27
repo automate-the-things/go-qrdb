@@ -268,6 +268,14 @@ directory, `<dataDir>/objstore`, when no provider is set):
 - If the database's data directory is lost, the database opens empty under a
   new prefix; the old objects stay in the bucket, unreadable without the lost
   manifest, until you delete them.
+- If a node finds that a database's catalog record is gone, for example after
+  the catalog was restored to an earlier state, it closes the database and
+  removes its data directory, but deletes no object. It logs the warning
+  "released database's provider objects kept: release deletes no object" with
+  `provider=node`, the tenant, database and incarnation, and `prefix`, the
+  bucket prefix the objects stay under. Delete that prefix yourself once you
+  are sure the data is not wanted. If the prefix cannot be read, the warning
+  says so instead.
 - `glacier` and `azurearchive` remain backup and archive destinations reached
   through `qrdb backup create`, never a live `objstore` provider: their
   retrieval delays are measured in hours.
