@@ -61,6 +61,7 @@ func buildValidSealedBlob(t *testing.T) []byte {
 // import path: the follower is registered with a sealed blob stored and the
 // barrier remains sealed for later tenant-driven unseal.
 func TestBarrierRegistry_ImportTenant_SelfManaged(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	reg, _, _ := newPooledRegistry(t)
@@ -93,6 +94,7 @@ func TestBarrierRegistry_ImportTenant_SelfManaged(t *testing.T) {
 // a sealed barrier left behind would keep the tenant sealed on this node for
 // good. The redelivery must instead install the sealed blob.
 func TestBarrierRegistry_ImportTenant_SelfManaged_FailedImportLeavesNoBarrier(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	reg, _, _ := newPooledRegistry(t)
@@ -127,6 +129,7 @@ func TestBarrierRegistry_ImportTenant_SelfManaged_FailedImportLeavesNoBarrier(t 
 // ErrAlreadyInitialized, and the cluster key plane acks that as delivered --
 // so the barrier stays registered, sealed, for the tenant to unseal.
 func TestBarrierRegistry_ImportTenant_SelfManaged_RedeliveryOverPersistedBlobRegisters(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	reg, _, _ := newPooledRegistry(t)
@@ -156,6 +159,7 @@ func TestBarrierRegistry_ImportTenant_SelfManaged_RedeliveryOverPersistedBlobReg
 // TestBarrierRegistry_ImportTenant_SelfManaged_NilBlob verifies that a nil
 // blob propagates ErrImportSealedBlobNil from ImportSealedBlob.
 func TestBarrierRegistry_ImportTenant_SelfManaged_NilBlob(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	reg, _, _ := newPooledRegistry(t)
@@ -172,6 +176,7 @@ func TestBarrierRegistry_ImportTenant_SelfManaged_NilBlob(t *testing.T) {
 // ImportTenant a second time with the same tenantID on the same registry is
 // refused: the barrier the first import initialized refuses a second blob.
 func TestBarrierRegistry_ImportTenant_Idempotency(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	reg, _, _ := newPooledRegistry(t)
@@ -200,6 +205,7 @@ func TestBarrierRegistry_ImportTenant_Idempotency(t *testing.T) {
 // uninitialized, sealed shell placement registers -- initializes that same
 // barrier rather than failing on the registration.
 func TestBarrierRegistry_ImportTenant_InitializesRegisteredShell(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	reg, _, _ := newPooledRegistry(t)
@@ -229,6 +235,7 @@ func TestBarrierRegistry_ImportTenant_InitializesRegisteredShell(t *testing.T) {
 // a second blob for a barrier already initialized is refused with
 // ErrAlreadyInitialized, leaving the first key in place.
 func TestBarrierRegistry_ImportTenant_InitializedBarrierRefusesBlob(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	reg, _, _ := newPooledRegistry(t)
