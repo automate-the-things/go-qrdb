@@ -39,14 +39,23 @@ const (
 	principalCaller = "compactor"
 )
 
-// billingPolicy names the service "billing" of tenant-a as its only subject:
+// principalPermissions is every permission of the service principal verbs.
+func principalPermissions() []permission.Permission {
+	return []permission.Permission{
+		permission.ServicePrincipalsCreate, permission.ServicePrincipalsRead, permission.ServicePrincipalsList,
+		permission.ServicePrincipalsDisable, permission.ServicePrincipalsDelete,
+		permission.ServicePrincipalsBindCredential, permission.ServicePrincipalsUnbindCredential,
+	}
+}
+
+// billingPolicy names the service "billing" of tenantID as its only subject:
 // it may read keys, which no role grants it, and may not delete them, which
 // its own grant would let it.
-func billingPolicy() *abac.Policy {
+func billingPolicy(tenantID string) *abac.Policy {
 	return &abac.Policy{
 		APIVersion: "abac.qrdb.io/v1",
 		Kind:       abac.PolicyKind,
-		Metadata:   abac.PolicyMetadata{Name: "billing", Tenant: principalOwner},
+		Metadata:   abac.PolicyMetadata{Name: "billing", Tenant: tenantID},
 		Spec: abac.PolicySpec{
 			Subjects: abac.SubjectSelector{Services: []string{principalName}},
 			Rules: []abac.Rule{
@@ -62,8 +71,8 @@ func billingPolicy() *abac.Policy {
 type principalCell struct {
 	*compactionCell
 	log *audit.RingBuffer
-	// granted is each tenant's role holding the five permissions, once
-	// grant gave it.
+	// granted is each tenant's role holding the permissions grant gave,
+	// once it did.
 	granted map[string]string
 }
 
@@ -71,7 +80,7 @@ func bootPrincipalCell(t *testing.T, tk transportKind) *principalCell {
 	t.Helper()
 	log := audit.NewRingBuffer(4096)
 	return &principalCell{
-		compactionCell: bootCompactionCellOn(t, tk, []node.NodeOption{node.WithABACPolicies([]*abac.Policy{billingPolicy()})}, nil, server.WithAuditLogger(log)),
+		compactionCell: bootCompactionCellOn(t, tk, []node.NodeOption{node.WithABACPolicies([]*abac.Policy{billingPolicy(principalOwner)})}, nil, server.WithAuditLogger(log)),
 		log:            log,
 		granted:        map[string]string{},
 	}
@@ -98,18 +107,15 @@ func (c *principalCell) actor(t *testing.T, tenantID string) string {
 	return strconv.FormatUint(c.caller(t, tenantID).ID, 10)
 }
 
-// grant gives tenantID's caller the five service principal permissions.
-func (c *principalCell) grant(t *testing.T, tenantID string) {
+// grant gives tenantID's caller perms.
+func (c *principalCell) grant(t *testing.T, tenantID string, perms ...permission.Permission) {
 	t.Helper()
 	svc := c.node.Services()
 	ctx := tenant.WithTenantID(boundedCtx(t), tenantID)
 	r, err := svc.Role.CreateRole(ctx, &role.CreateRoleRequest{
-		Name:     "service-principals",
-		TenantID: tenantID,
-		Permissions: []permission.Permission{
-			permission.ServicePrincipalsCreate, permission.ServicePrincipalsRead, permission.ServicePrincipalsList,
-			permission.ServicePrincipalsDisable, permission.ServicePrincipalsDelete,
-		},
+		Name:        "service-principals",
+		TenantID:    tenantID,
+		Permissions: perms,
 	})
 	if err != nil {
 		t.Fatalf("create role in %s: %v", tenantID, err)
@@ -212,8 +218,8 @@ func TestServicePrincipals_OnEveryTransport(t *testing.T) {
 			}
 			c.requireServiceCalls(t, "before the record", false)
 
-			c.grant(t, principalOwner)
-			c.grant(t, principalOther)
+			c.grant(t, principalOwner, principalPermissions()...)
+			c.grant(t, principalOther, principalPermissions()...)
 			client, ctx = c.principals(t, principalOwner)
 
 			created, err := client.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: principalName})

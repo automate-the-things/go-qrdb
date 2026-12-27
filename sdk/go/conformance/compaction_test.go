@@ -79,6 +79,8 @@ type compactionCell struct {
 	// grants, the in-process equivalent of what a remote cell's client
 	// certificate authenticates as.
 	roles map[string]string
+	// ca issued every certificate of a remote cell; nil in process.
+	ca *qrdbdharness.CA
 }
 
 // handle is a client acting as one tenant on one database.
@@ -171,7 +173,7 @@ func bootCompactionCellOn(t *testing.T, tk transportKind, nodeOpts []node.NodeOp
 		}
 	}
 
-	out := &compactionCell{node: n, tk: tk, base: map[string]*sdk.Client{}, roles: map[string]string{}}
+	out := &compactionCell{node: n, tk: tk, ca: ca, base: map[string]*sdk.Client{}, roles: map[string]string{}}
 	for _, id := range append([]string{tenantid.System}, compactionTenants...) {
 		db := compactionDatabase(id)
 		createCompactionDatabase(t, n, id, db)
