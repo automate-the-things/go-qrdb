@@ -30,13 +30,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-// restRefusal is a REST answer that is not a success.
-type restRefusal struct {
+// restRefusalError is a REST answer that is not a success.
+type restRefusalError struct {
 	status int
 	body   string
 }
 
-func (a *restRefusal) Error() string { return fmt.Sprintf("%d: %s", a.status, a.body) }
+func (a *restRefusalError) Error() string { return fmt.Sprintf("%d: %s", a.status, a.body) }
 
 // TestDatabaseKeyProvider_REST runs the key-provider suite over the
 // /v1/databases routes.
@@ -58,7 +58,7 @@ func TestDatabaseKeyProvider_REST(t *testing.T) {
 			rec := httptest.NewRecorder()
 			srv.dispatch(rec, httptest.NewRequestWithContext(ctx, method, path, &body))
 			if rec.Code >= http.StatusBadRequest {
-				return "", &restRefusal{status: rec.Code, body: rec.Body.String()}
+				return "", &restRefusalError{status: rec.Code, body: rec.Body.String()}
 			}
 			return rec.Body.String(), nil
 		}
@@ -101,7 +101,7 @@ func TestDatabaseKeyProvider_REST(t *testing.T) {
 				return servicetest.KeyedStatus{Sealed: body.Sealed, Outcome: kp.Outcome, Custody: kp.Custody, AttemptedAt: kp.AttemptedAt, Raw: raw}, err
 			},
 			Is: func(err error, code codes.Code) bool {
-				a, ok := err.(*restRefusal)
+				a, ok := err.(*restRefusalError)
 				return ok && a.status == statuses[code]
 			},
 		}
