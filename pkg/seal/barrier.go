@@ -211,21 +211,21 @@ type StorageBarrier struct {
 	// activeStrategy is the strategy ID that sealed the root key.
 	activeStrategy atomic.Value
 
-	// persistedStrategyCache caches the strategy ID recovered from the
-	// persisted sealed root-key blob for sealed-but-initialized barriers
-	// that have not yet unsealed (see strategyOrPersisted). atomic.Value
-	// stores StrategyID.
+	// persistedStrategyCache holds the strategy ID initializationRecord read
+	// together with the metadata, for sealed-but-initialized barriers that
+	// have not yet unsealed. atomic.Value stores StrategyID.
 	persistedStrategyCache atomic.Value
 
 	// initializedAt records when the barrier was first initialized. Used by
 	// callers (notably the GUI's connection manager) to distinguish a never-
 	// initialized barrier from a sealed-but-initialized one. atomic.Value
-	// stores time.Time. Zero value means "never initialized".
+	// stores time.Time. Zero value means this process holds no time: the
+	// barrier was never initialized, or its metadata is absent or unread.
 	initializedAt atomic.Value
 
-	// uninitializedRead is set when a read of the persisted metadata found
-	// the barrier never initialized, so InitializedCached can say "not
-	// initialized" from memory; a non-zero initializedAt overrides it.
+	// uninitializedRead is set when a read of the persisted root key and
+	// metadata found neither, so InitializedCached can say "not initialized"
+	// from memory; a non-zero initializedAt overrides it.
 	uninitializedRead atomic.Bool
 
 	// rolledBack is set once an initialization has failed and been rolled
@@ -573,6 +573,8 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 	}
 	stored, err := b.base.PutIfAbsent(ctx, b.config.RootKeyPath, blob)
 	if err != nil {
+		// The store may have kept the root key all the same.
+		b.uninitializedRead.Store(false)
 		b.discardEpochKey()
 		if strategy.ID() == StrategyShamir {
 			return b.undoShamirKey(ctx, blob, false, err)
@@ -741,10 +743,7 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 	b.notifyUnsealed(ctx)
 	// Recover the initialization timestamp. The original timestamp is
 	// persisted in the barrier metadata (not in the sealed root key blob),
-	// so a warm-booted barrier reports the real InitializedAt. If no
-	// metadata is present (a pre-metadata barrier) we fall back to the
-	// unseal time as a non-zero sentinel so callers can still distinguish
-	// initialized from never-initialized.
+	// so a warm-booted barrier reports the real InitializedAt.
 	b.restoreInitializedAt(ctx)
 
 	// Seed the invocation counter with the number of encrypted entries
@@ -800,25 +799,24 @@ func (b *StorageBarrier) unsealEpochBarrier(ctx context.Context, strategy Sealin
 // failed to write it or predates it, the time this process initialized the
 // barrier or else the current time stands in, and is persisted so that the
 // barrier reports the same time after a restart, before it is unsealed again.
-// The unseal succeeded, so a failure here is only logged: the next unseal
-// tries again.
+// Metadata that cannot be read may hold the real time, so nothing is recorded
+// or written over it, and Status reports the failed read. The unseal
+// succeeded, so a failure here is only logged: the next unseal tries again.
 func (b *StorageBarrier) restoreInitializedAt(ctx context.Context) {
 	persisted, err := b.loadInitializedAt(ctx)
 	if err != nil {
 		b.logger.Warn("failed to load persisted barrier metadata on unseal",
 			slog.String("error", err.Error()))
+		return
 	}
-	if err == nil && !persisted.IsZero() {
+	if !persisted.IsZero() {
 		b.initializedAt.Store(persisted)
 		return
 	}
-	initAt, ok := b.initializedAt.Load().(time.Time)
-	if !ok || initAt.IsZero() {
+	initAt := b.rememberedInitializedAt()
+	if initAt.IsZero() {
 		initAt = time.Now().UTC()
 		b.initializedAt.Store(initAt)
-	}
-	if err != nil {
-		return
 	}
 	if err := b.persistMissingMetadata(ctx, barrierMetadata{InitializedAt: initAt}); err != nil {
 		b.logger.Warn("failed to persist missing barrier metadata on unseal",
@@ -1055,7 +1053,11 @@ func (b *StorageBarrier) IsSealed() bool {
 	return b.state.Load() == stateSealed
 }
 
-// Status returns the current barrier status.
+// Status returns the current barrier status. It returns an error, and no
+// status, when this process does not hold the barrier's initialization record
+// in memory and the store's -- the sealed root key and the metadata beside it
+// -- cannot be read or parsed: an unreadable barrier is never reported as
+// uninitialized.
 //
 // InitializedAt is reported from the in-memory timestamp when available and
 // otherwise recovered from the persisted barrier metadata. This means a
@@ -1068,24 +1070,26 @@ func (b *StorageBarrier) IsSealed() bool {
 // in-process data-plane re-init after enable-encryption) reports the strategy
 // recorded in the persisted sealed root-key blob, so status consumers can
 // render mode-aware unseal flows before the first unseal. An uninitialized
-// barrier still reports an empty strategy.
+// barrier still reports an empty strategy, so a non-empty Strategy says the
+// barrier is initialized. One whose root key has no metadata beside it reports
+// its strategy and a zero InitializedAt until the next unseal records a time.
 //
 // When the active strategy is Shamir, ShamirThreshold and ShamirTotal reflect
 // the scheme that is actually in effect. The in-memory ShamirStrategy is
 // preferred (updated by initializeShamirDirect and Rekey); the config values
 // are used as the fallback for cold-booted barriers that have not yet unsealed.
-func (b *StorageBarrier) Status() *BarrierStatus {
+func (b *StorageBarrier) Status() (*BarrierStatus, error) {
+	id, initializedAt, err := b.initializationRecord(context.Background())
+	if err != nil {
+		return nil, err
+	}
 	status := &BarrierStatus{
-		Sealed: b.IsSealed(),
+		Sealed:        b.IsSealed(),
+		Strategy:      id,
+		InitializedAt: initializedAt,
 	}
-	if id := b.strategyOrPersisted(); id != "" {
-		status.Strategy = id
-		if s, exists := b.strategyByID(id); exists {
-			status.HardwareBacked = s.HardwareBacked()
-		}
-	}
-	if t := b.initializedAtOrPersisted(); !t.IsZero() {
-		status.InitializedAt = t
+	if s, exists := b.strategyByID(id); exists {
+		status.HardwareBacked = s.HardwareBacked()
 	}
 	// Populate Shamir scheme fields. The in-memory ShamirStrategy is the
 	// most accurate source (it is replaced by initializeShamirDirect and
@@ -1097,32 +1101,65 @@ func (b *StorageBarrier) Status() *BarrierStatus {
 		status.ShamirThreshold = cfg.Threshold
 		status.ShamirTotal = cfg.TotalShares
 	}
-	return status
+	return status, nil
+}
+
+// initializationRecord returns the strategy that seals the root key and the
+// time the barrier was initialized, each from memory when this process holds
+// it and otherwise from the store. No strategy and a zero time is a barrier
+// never initialized; a strategy with a zero time is an initialized one with no
+// metadata. A record that cannot be read or parsed is an error, and nothing of
+// it is remembered. What was read is, so later calls avoid the store; once the
+// barrier unseals, activeStrategy takes precedence over the remembered one.
+func (b *StorageBarrier) initializationRecord(ctx context.Context) (StrategyID, time.Time, error) {
+	id, err := b.strategyOrPersisted(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	initializedAt, err := b.initializedAtOrPersisted(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if id != "" {
+		b.persistedStrategyCache.Store(id)
+	}
+	if !initializedAt.IsZero() {
+		b.initializedAt.Store(initializedAt)
+	}
+	if id == "" && initializedAt.IsZero() {
+		b.uninitializedRead.Store(true)
+	}
+	if b.rolledBack.Load() {
+		// A rollback forgets the record after it sets rolledBack: what was
+		// read before it must not be remembered over that.
+		b.persistedStrategyCache.Store(StrategyID(""))
+		b.initializedAt.Store(time.Time{})
+	}
+	return id, initializedAt, nil
+}
+
+// rememberedInitializedAt returns the in-memory initialization time, zero when
+// this process holds none.
+func (b *StorageBarrier) rememberedInitializedAt() time.Time {
+	t, _ := b.initializedAt.Load().(time.Time)
+	return t
+}
+
+// rememberedStrategy returns the strategy initializationRecord last read, ""
+// when it has read none.
+func (b *StorageBarrier) rememberedStrategy() StrategyID {
+	id, _ := b.persistedStrategyCache.Load().(StrategyID)
+	return id
 }
 
 // initializedAtOrPersisted returns the in-memory initialization timestamp
-// when set, falling back to the persisted metadata on a warm boot. On the
-// fallback path it caches the recovered value in memory so subsequent calls
-// avoid the backend read. A backend read error or absent metadata yields the
-// zero time (the barrier is treated as never initialized).
-func (b *StorageBarrier) initializedAtOrPersisted() time.Time {
-	if v := b.initializedAt.Load(); v != nil {
-		if t, ok := v.(time.Time); ok && !t.IsZero() {
-			return t
-		}
+// when set, falling back to the persisted metadata on a warm boot. Absent
+// metadata yields the zero time.
+func (b *StorageBarrier) initializedAtOrPersisted(ctx context.Context) (time.Time, error) {
+	if t := b.rememberedInitializedAt(); !t.IsZero() {
+		return t, nil
 	}
-	persisted, err := b.loadInitializedAt(context.Background())
-	if err != nil {
-		b.logger.Warn("failed to load persisted barrier metadata",
-			slog.String("error", err.Error()))
-		return time.Time{}
-	}
-	if persisted.IsZero() {
-		b.uninitializedRead.Store(true)
-	} else {
-		b.initializedAt.Store(persisted)
-	}
-	return persisted
+	return b.loadInitializedAt(ctx)
 }
 
 // strategyOrPersisted returns the in-memory active strategy when set, falling
@@ -1130,26 +1167,30 @@ func (b *StorageBarrier) initializedAtOrPersisted() time.Time {
 // fallback makes a sealed-but-initialized barrier self-describing before its
 // first unseal (daemon restart, or the in-process data-plane re-init after an
 // enable-encryption migration), so every status transport reports the real
-// keyed strategy instead of an empty string. On the fallback path the
-// recovered value is cached so subsequent calls avoid the backend read; once
-// the barrier unseals, activeStrategy takes precedence over the cache. An
-// uninitialized barrier (no persisted root-key blob) yields "".
-func (b *StorageBarrier) strategyOrPersisted() StrategyID {
-	if raw := b.activeStrategy.Load(); raw != nil {
-		if id, ok := raw.(StrategyID); ok && id != "" {
-			return id
-		}
+// keyed strategy instead of an empty string. An uninitialized barrier (no
+// persisted root-key blob) yields "", and a blob that names no strategy is
+// corrupt.
+func (b *StorageBarrier) strategyOrPersisted(ctx context.Context) (StrategyID, error) {
+	if id := b.ActiveStrategy(); id != "" {
+		return id, nil
 	}
-	if raw := b.persistedStrategyCache.Load(); raw != nil {
-		if id, ok := raw.(StrategyID); ok && id != "" {
-			return id
-		}
+	if id := b.rememberedStrategy(); id != "" {
+		return id, nil
 	}
-	persisted := b.PersistedStrategy(context.Background())
-	if persisted != "" {
-		b.persistedStrategyCache.Store(persisted)
+	blob, err := b.persistedRootKeyBlob(ctx)
+	if errors.Is(err, ErrNotInitialized) {
+		return "", nil
 	}
-	return persisted
+	if err != nil {
+		return "", err
+	}
+	var sealed struct {
+		Strategy StrategyID `json:"strategy"`
+	}
+	if json.Unmarshal(blob, &sealed) != nil || sealed.Strategy == "" {
+		return "", ErrCorruptRootKey
+	}
+	return sealed.Strategy, nil
 }
 
 // SetShamirConfig sets or replaces the Shamir configuration on the barrier.

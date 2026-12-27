@@ -140,7 +140,7 @@ func TestTenantBarrier_Status(t *testing.T) {
 		t.Fatalf("NewTenantBarrier: %v", err)
 	}
 
-	status := tb.Status()
+	status := mustStatus(t, tb)
 	if !status.Sealed {
 		t.Error("expected status.Sealed=true before init")
 	}
@@ -149,7 +149,7 @@ func TestTenantBarrier_Status(t *testing.T) {
 		t.Fatalf("Initialize: %v", err)
 	}
 
-	status = tb.Status()
+	status = mustStatus(t, tb)
 	if status.Sealed {
 		t.Error("expected status.Sealed=false after init")
 	}
