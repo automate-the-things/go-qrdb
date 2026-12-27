@@ -1,6 +1,6 @@
 # Clustering — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Forming a cluster, watching it, changing its membership, and moving shards
@@ -797,7 +797,9 @@ not expire, and the member removes it once it runs. From the Go SDK, a node can 
 registered through dynamic membership over a client of the running cluster,
 with its features in the registration published before the add.
 
-Before activation, rolling a node back is safe. A node stopped gracefully
+Before activation, rolling a node back is safe. To stop an activation that is
+waiting for a node you will not upgrade, run `qrdb cluster features withdraw
+<feature>`; see [api.md](api.md#cluster-feature-withdrawal). A node stopped gracefully
 withdraws its advertisement at once. After a crash its advertisement lapses
 only when its lease expires, so **after a crash, wait out the lease TTL (10
 seconds by default) before starting the node on an older release**.
@@ -841,8 +843,8 @@ quorum of nodes has its entry on disk. The warning names the WAL directory, and
 took. There is nothing to configure: look at the disk under that directory.
 
 **Bootstrap fails at the quorum check.** Discovery did not find enough peers.
-Check the method's inputs: the `raft.peers` list, the DNS SRV record, the
-multicast secret matching on every node, or the token service.
+Check the method's inputs: the DNS SRV record, the multicast secret matching on
+every node, or the token service. `static` has no such check.
 
 **A node logs `still waiting for a Raft leader` with `server: shard 1: no raft
 leader after ...`.** The system shard has not elected a leader yet, and the
@@ -901,8 +903,8 @@ contents into one with an init container before qrdb starts. See
 
 **Automatic removal did not happen.** Either dynamic membership is off (it is by
 default), the local node is not the leader (reconfiguration is leader-only), or
-the quorum guard refused because removing that replica would drop you below
-`--cluster-min-peers`. The last one is the guard working.
+the quorum guard refused because fewer registered members than a majority of
+`--cluster-min-peers` remain. The last one is the guard working.
 
 **A node came back and got added twice.** It did not — joins and leaves are
 idempotent. The manager checks `IsMember` and skips both directions.
@@ -910,7 +912,7 @@ idempotent. The manager checks `IsMember` and skips both directions.
 **Membership looks stale after a network partition heals.** On startup and after
 a watch re-subscribe the manager reconciles against a full membership snapshot,
 so both joins and leaves that happened while it was not watching converge. Give
-it a poll interval.
+it a few seconds.
 
 **`WatchMembership` events lag.** It polls at a fixed interval by design, so it
 works over unary-only transports. It is not a streaming feed.
