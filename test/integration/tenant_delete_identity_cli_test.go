@@ -14,11 +14,11 @@
 //go:build integration
 
 // tenant_delete_identity_cli_test.go proves `qrdb tenant delete` removes the
-// tenant's own users and roles (go-qrdb#1783): no caller pre-cleans them.
+// tenant's own users and roles: no caller pre-cleans them.
 // After the delete each user and role is not found from the system admin by
 // id, by name and by email, and a new tenant of the same name sees none of
 // them. Driven through the CLI on every transport, on a raft node and a
-// standalone node, and through the embedded SDK (ruling 1350).
+// standalone node, and through the embedded SDK.
 package integration_test
 
 import (
@@ -128,8 +128,7 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 
 	// A second tenant with its own user and role, created BEFORE the delete:
 	// the teardown removes the deleted tenant's claims by its per-tenant
-	// entries only, so this tenant's identities still resolve by id after it
-	// (go-qrdb#1787).
+	// entries only, so this tenant's identities still resolve by id after it.
 	keep := base + "-keep"
 	keepCert, keepKey := createTenantWithAdminCert(t, n, proto, keep, "Identity Survivor "+base, "prefix", false, keep+"-admin")
 	keepConn := tenantCLIArgsForProto(n, proto, keepCert, keepKey)
@@ -262,7 +261,7 @@ func assertTenantIdentitiesGone(t *testing.T, n *multiProtoNode, proto multiProt
 
 // systemAdminSeesNone reports whether a refused system-admin lookup says the
 // identity is not there. A by-name read into another tenant is refused as
-// cross-tenant whether or not the identity exists (go-qrdb#1780), so that
+// cross-tenant whether or not the identity exists, so that
 // refusal counts too; assertTenantSees is the check from inside the tenant.
 func systemAdminSeesNone(out string) bool {
 	lower := strings.ToLower(out)
@@ -300,7 +299,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 		Permissions: []permission.Permission{
 			permission.TenantsDelete, permission.TenantsDeleteCross, permission.TenantsRead,
 			permission.UsersRead, permission.UsersList, permission.RolesRead,
-			// A read naming another tenant needs the :cross grant (#1870);
+			// A read naming another tenant needs the :cross grant;
 			// without it the read is refused before any lookup.
 			permission.UsersReadCross, permission.RolesReadCross,
 		},
@@ -386,7 +385,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 
 	// A second tenant with its own user and role, created BEFORE the delete:
 	// the teardown removes only the deleted tenant's claims, so these still
-	// resolve by id after it (go-qrdb#1787).
+	// resolve by id after it.
 	const keepID = "tdi-embedded-keep"
 	if _, err := svc.Tenant.CreateTenant(sysCtx, keepID, "Identity Survivor Embedded", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant keep: %v", err)
@@ -414,8 +413,8 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 			t.Fatalf("[embedded] kept user %d by id %s: %v", keptUser.ID, when, err)
 		}
 		// By name in the tenant's own view as well. The system admin is not
-		// asked: it reaches no other tenant's record by id (owner ruling
-		// 2026-10-01), before the delete or after it.
+		// asked: it reaches no other tenant's record by id,
+		// before the delete or after it.
 		if _, err := svc.Role.GetRoleByName(keepCtx, keepID, keptRole.Name); err != nil {
 			t.Fatalf("[embedded] kept role %s by name %s: %v", keptRole.Name, when, err)
 		}
@@ -432,7 +431,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	// The kept user's claim itself survived: its own by-id reads above pass
 	// without it (a missing claim falls back to the caller's tenant), but a
 	// factor enrollment for the id from another tenant is refused only while
-	// the claim names the owner (go-qrdb#1787).
+	// the claim names the owner.
 	var denied *tenant.CrossTenantDeniedError
 	if err := svc.UserAuthFactor.Add(sysCtx, keptUser.ID, &auth.AuthFactor{}); !errors.As(err, &denied) || denied.RequestedTenantID != keepID {
 		t.Fatalf("[embedded] system enrollment for kept user %d after the delete: %v, want refused as %s's", keptUser.ID, err, keepID)

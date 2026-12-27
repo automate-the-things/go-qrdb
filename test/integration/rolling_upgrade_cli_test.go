@@ -494,8 +494,8 @@ func TestRollingUpgrade_RollBackBeforeActivation_CLI(t *testing.T) {
 	requireNoProbeApplied(t, c, "after the rollback to N")
 }
 
-// TestRollingUpgrade_StandaloneBack is plan 1628's B4 test (ruling 1350,
-// Q6 (a)): a standalone node on the synthetic N+1 commits every feature it
+// TestRollingUpgrade_StandaloneBack proves a standalone node cannot go back
+// to N: a standalone node on the synthetic N+1 commits every feature it
 // supports to its data directory's ledger before its shard starts
 // (checkFeatureLedger), so the N build, which lacks upgradeProbeFeature,
 // refuses that data directory at start with an error naming the feature,
