@@ -1,6 +1,6 @@
 # Guarded Swap — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Entry point
@@ -106,7 +106,7 @@ read, [../transactions/api.md](../transactions/api.md) "Status and error
 mapping" for the write. A refused guard is not an error on the wire: the
 transaction answers success with `Succeeded: false`, and the loop re-reads.
 
-On the default `raft.sm_type: pebble` the read is refused with
+On a `qrdbd` raft node with the default `raft.sm_type: pebble` the read is refused with
 `*transport.CapabilityUnsupportedError` (REST `501`, gRPC `UNIMPLEMENTED`),
 whose message says to configure `raft.sm_type: mvcc`. `Decide` is not called
 and nothing is written. The read fails on every other type but `mvcc` too.
@@ -148,9 +148,8 @@ revision-carrying read. Its transactions must evaluate `CompareCreateRevision`,
 and `CompareModRevision` unless the caller sets `GuardOnValue` and accepts the
 ABA caveat in [architecture.md](architecture.md).
 
-The shard must run the MVCC state machine (`raft.sm_type: mvcc`): `GetRevision`
-is an MVCC read, and any other state machine refuses it with
-`service.MVCCBackendRequiredError`.
+The node must run the MVCC engine, because `GetRevision` is an MVCC read; see
+[architecture.md](architecture.md) "It needs an MVCC state machine".
 
 `GetRevision` must report a missing key as `*transport.KeyNotFoundError` or as
 a nil record. A transport that reports absence as some other error makes every

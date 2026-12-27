@@ -1,6 +1,6 @@
 # Guarded Swap — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 `sdk.GuardedSwap` is the optimistic compare-and-set loop over the transaction
@@ -37,10 +37,11 @@ the next decision.
 ### It needs an MVCC state machine
 
 Both halves of the loop use revisions: `GetRevision` reads them, and the guards
-compare them. Only `raft.sm_type: mvcc` keeps revisions, and it is not the
-default (`pebble` is). On any other `sm_type` the first `GetRevision` fails, so
-`GuardedSwap` returns that error before it calls `Decide` and writes nothing. A
-standalone node always runs the MVCC engine. The `sm_type` table in
+compare them. On a `qrdbd` raft node only `raft.sm_type: mvcc` keeps revisions,
+and it is not the default (`pebble` is). On any other `sm_type` the first
+`GetRevision` fails, so `GuardedSwap` returns that error before it calls
+`Decide` and writes nothing. A standalone node always runs the MVCC engine, and
+a raft node embedded with `sdk/go/node` runs it for `pebble` as well. The `sm_type` table in
 [../run-modes/architecture.md](../run-modes/architecture.md) lists what each
 type carries.
 
@@ -58,10 +59,7 @@ state machine and only once the cluster feature `transaction-reads` is active;
 before then the whole transaction is refused. GuardedSwap must work on a
 cluster that has not activated the feature, so its reads go through
 `GetRevision`, a linearizable point read that needs no cluster feature and
-returns the value and its `ModRevision` together, so it costs nothing the guard
-needs. `GetRevision` is itself an MVCC read: on a shard that does not run
-`raft.sm_type: mvcc` it is refused with `service.MVCCBackendRequiredError`, so
-GuardedSwap needs the MVCC state machine too.
+returns the value and its `ModRevision` together.
 
 `sdk/go/guardedswap_service_test.go` exercises the loop against the real
 `TransactionService` and `MVCCKVService`, and shows that the service answers a
