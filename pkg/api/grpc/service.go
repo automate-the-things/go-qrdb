@@ -1366,6 +1366,9 @@ func (s *qrdbServiceServer) Watch(req *pb.WatchRequest, stream grpc.ServerStream
 			if !ok {
 				// Channel closed. Check for watcher error.
 				if wErr := w.Err(); wErr != nil {
+					if sendErr := sendWatchCanceled(stream, w.WatchID(), wErr); sendErr != nil {
+						return sendErr
+					}
 					return mapServiceError(wErr)
 				}
 				return nil

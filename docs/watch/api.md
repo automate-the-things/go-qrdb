@@ -97,6 +97,7 @@ consumer should not compare it against a literal.
 | Start revision compacted away | 416 | `OUT_OF_RANGE` | refused at open; the SDK error classifies to `WatchCompactedError` |
 | Store cannot replay (`raft.sm_type` is not `mvcc`) | 501 | `UNIMPLEMENTED` | refused at open; the SDK error classifies to `WatchStartRevisionUnsupportedError` |
 | Compaction outruns an in-progress replay | — | — | in-band: `canceled: true`, reason classifies to `WatchCompactedError` |
+| Consumer fell behind | — | — | in-band: `canceled: true` with reason, classifies to `WatchCanceledError`; on gRPC and Unix the status `CANCELLED` follows that response |
 | Server shutting down | — | — | in-band: `canceled: true` with reason |
 
 A start revision the store cannot serve is validated **before** the stream

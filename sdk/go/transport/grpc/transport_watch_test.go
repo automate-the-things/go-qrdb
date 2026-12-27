@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,5 +248,66 @@ func TestTransport_Watch_MidStreamCompacted(t *testing.T) {
 	var wce *transport.WatchCompactedError
 	if !errors.As(resp.Err(), &wce) {
 		t.Fatalf("resp.Err() = %T (%v), want *transport.WatchCompactedError", resp.Err(), resp.Err())
+	}
+}
+
+// A watch the server ends because its consumer fell behind delivers a
+// terminal response carrying that reason, although the RPC's status is
+// CANCELLED, the status a caller's own cancellation also ends it with.
+func TestTransport_Watch_FellBehind(t *testing.T) {
+	ch := make(chan watch.WatchResponse)
+	close(ch)
+	const reason = "watch consumer fell behind"
+	svc := &fakeWatchServicer{watcher: &fakeWatcher{ch: ch, id: 5, err: &service.WatchCanceledError{Reason: reason}}}
+
+	addr, stop := startWatchTestServer(t, svc)
+	defer stop()
+	tr, cleanup := connectWatchTransport(t, addr)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	out, err := tr.Watch(ctx, "mykey", transport.WatchOptions{})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	resp, ok := <-out
+	if !ok {
+		t.Fatal("channel closed without a terminal response")
+	}
+	var canceled *transport.WatchCanceledError
+	if !errors.As(resp.Err(), &canceled) || !strings.Contains(canceled.Reason, reason) {
+		t.Fatalf("resp.Err() = %T (%v), want *transport.WatchCanceledError with %q", resp.Err(), resp.Err(), reason)
+	}
+	if resp, ok = <-out; ok {
+		t.Fatalf("a response followed the terminal one: %+v", resp)
+	}
+}
+
+// A watch the caller's own context ends closes without a terminal response.
+func TestTransport_Watch_CallerCancels(t *testing.T) {
+	ch := make(chan watch.WatchResponse, 1)
+	ch <- watch.WatchResponse{WatchID: 5, Revision: 1}
+	svc := &fakeWatchServicer{watcher: &fakeWatcher{ch: ch, id: 5}}
+
+	addr, stop := startWatchTestServer(t, svc)
+	defer stop()
+	tr, cleanup := connectWatchTransport(t, addr)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	out, err := tr.Watch(ctx, "mykey", transport.WatchOptions{})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	if resp, ok := <-out; !ok || resp.Canceled {
+		t.Fatalf("first response = %+v (open %v), want the live one", resp, ok)
+	}
+	cancel()
+	if resp, ok := <-out; ok {
+		t.Fatalf("a canceled watch delivered %+v, want only its channel closed", resp)
 	}
 }
