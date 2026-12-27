@@ -118,9 +118,11 @@ Package `pkg/clusterenroll`. The check runs on both sides.
    `JoinResponse.ReleaseVersion`. A join that waits for approval keeps the
    release that was checked.
 
-The joiner turns either refusal into the typed error, wrapped in
-`*clusterenroll.FetchError`. An accepted join also carries the features the cluster has activated,
-and the joiner commits them to its ledger before its first start.
+The joiner turns either refusal into the typed error. A release gap is the
+`*release.GapError` itself; a wire refusal is wrapped in
+`*clusterenroll.FetchError`. An accepted join also carries the features the
+cluster has activated, and the joiner commits them to its ledger before its
+first start.
 
 ### Raft membership
 
@@ -137,6 +139,7 @@ each add, and again immediately before the change is proposed. It refuses with:
 | `*featuregate.UnannouncedCandidateError` | the candidate has no announced release |
 | `*featuregate.UnsupportedReplicaError` | the candidate lacks a feature the group uses |
 | `*featuregate.UntoldCandidateError` | a feature was activated after the candidate enrolled; enrol it again |
+| `*featuregate.UnknownMemberReleaseError` | a committed member has neither a live advertisement nor a recorded release |
 | `*featuregate.StaleConfigurationError` | the membership or a release changed since admission |
 | `*joinattest.RefusedError` | join attestation is configured and refused the candidate |
 
@@ -157,12 +160,15 @@ not adjacent to each other, at least one sees the other and is refused. A
 restarting node records its release before it lists the intents, so a restart
 and an add cannot both pass. An intent is removed when:
 
-- its candidate is a committed member with a recorded release; or
+- its candidate is a committed member with a recorded release;
+- its candidate is not a member, and the node that wrote it is no longer a
+  committed member; or
 - its candidate is not a member, this node wrote it, and no add of this node is
   in flight. An intent kept for an add whose outcome is unknown stays until
   the process restarts.
 
-A node keeps another node's intent until the candidate records a release.
+Any node removes an intent in the first two cases. Only the node that wrote it
+does so in the third.
 
 **State machines without leases.** Such a node cannot advertise features. It
 starts the gate with `Gate.StartAdmission`: release admission and the restart
@@ -235,12 +241,6 @@ message reaches the shard. It accepts the versions in `Host.WireWindow`: its
 current version and the previous one. It drops messages from a peer outside the
 window with a `*quicraft.WireVersionMismatchError`, which matches
 `proto.ErrUnsupportedVersion`.
-
-Both versions are 1 in v1.0.0-rc.2, which `go.mod` requires. From v1.0.0-rc.1
-on, a go-quicraft release that changes the layout of a batch or a chunk raises
-`WireVersion` and sets `PreviousWireVersion` to the version it replaces. A
-release before v1.0.0-rc.1 also says 1, whatever its layout, so the number does
-not tell its wire apart.
 
 go-qrdb adds no negotiation of its own and reads neither `WireWindow` nor
 `PreviousWireVersion`. Whether it should use the window is still an open
@@ -395,6 +395,7 @@ then drops the feature's `prepared` entry and its `recorded/` key.
 |---|---|---|
 | `*featuregate.WithdrawActivatedError`: the decision is `activated` | `FEATURE_WITHDRAW_ACTIVATED` | `FailedPrecondition` |
 | `*featuregate.UnknownFeatureError`: the node's binary does not gate the feature | `FEATURE_UNKNOWN` | `InvalidArgument` |
+| `*service.FeatureWithdrawUnsupportedError`: the node has no feature gate, as on a standalone node | none | `Unimplemented` |
 
 There is no undo command. Once every replica that withdrew has left the system
 shard, a gate turns the decision to `open`, and the feature may activate again.
