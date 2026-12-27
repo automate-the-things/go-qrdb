@@ -422,7 +422,7 @@ release-assets:
 	@$(MAKE) --no-print-directory release-sums
 	@$(MAKE) --no-print-directory release-assets-check
 
-# release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and LICENSE.
+# release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and the licence files.
 # Every tarball entry's mtime is SOURCE_DATE_EPOCH, the commit's time.
 release-server-tarballs:
 	$(RELEASE_ASSETS_SH) server $(RELEASE_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(RELEASE_PLATFORMS)
@@ -2140,7 +2140,8 @@ LINT_GATES_LEGS       := gates buildgates analyzer
 LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace
 LINT_GATES_analyzer   := test-secure-analyzer
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
-	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
+	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking \
+	check-licence-headers test-licence-headers test-deps-check test-trivy-db \
 	test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
@@ -2226,9 +2227,11 @@ test-public-releasable:
 	@./scripts/check-public-releasable_test.sh
 
 # Every `uses:` in every workflow resolves to a 40-hex commit.
+# The whole package runs for over 30 minutes on a loaded runner. 50m, and the 30m of
+# test-it-prebuild-trace after it, fit in the 90 minutes of CI's lint-gates job.
 .PHONY: check-action-pins
 check-action-pins:
-	$(GOTEST) ./test/buildgates/...
+	$(GOTEST) -timeout=50m ./test/buildgates/...
 
 # Gate over the features.mk mapping of docs folders to integration tests.
 .PHONY: check-integration-feature-coverage
@@ -2327,6 +2330,17 @@ check-proto-breaking:
 .PHONY: test-proto-breaking
 test-proto-breaking:
 	@./scripts/check-proto-breaking_test.sh
+
+# A line added against LICENCE_HEADER_BASE must not bring back the Apache header (#3010).
+LICENCE_HEADER_BASE ?= HEAD^1
+
+.PHONY: check-licence-headers
+check-licence-headers:
+	@./scripts/check-licence-headers.sh '$(LICENCE_HEADER_BASE)'
+
+.PHONY: test-licence-headers
+test-licence-headers:
+	@./scripts/check-licence-headers_test.sh
 
 # The gosec bundled in golangci-lint is read from the binary and compared with GOLANGCI_GOSEC_VERSION.
 .PHONY: check-bundled-gosec

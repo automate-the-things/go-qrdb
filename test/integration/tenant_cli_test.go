@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -145,6 +143,36 @@ func TestTenant_CLI_DatabaseQuota_PerProtocol(t *testing.T) {
 			}
 			if out, err := runQRDB(t, node.cli, conn, "database", "create", "two", "--backend", "pebble"); err != nil {
 				t.Fatalf("database create after the drop: %v\noutput: %s", err, out)
+			}
+		})
+	}
+}
+
+// TestTenant_CLI_UserAndRoleQuota_PerProtocol sets a tenant's user and role
+// limits with `tenant update-quotas` and goes past both as the tenant's own
+// admin, whose account takes the one user slot.
+func TestTenant_CLI_UserAndRoleQuota_PerProtocol(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			tenantID := fmt.Sprintf("urq-%s-%d", proto.name, time.Now().UnixNano())
+			conn := tenantAdminConn(t, node, proto, tenantID)
+			if out, err := runCLIProto(t, node, proto, "tenant", "update-quotas", tenantID, "--max-users", "1", "--max-roles", "1"); err != nil {
+				t.Fatalf("tenant update-quotas: %v\noutput: %s", err, out)
+			}
+			refused := func(args ...string) {
+				t.Helper()
+				out, err := runQRDB(t, node.cli, conn, args...)
+				if err == nil || !strings.Contains(strings.ToLower(out+err.Error()), "quota") {
+					t.Fatalf("%v past the limit = %v, want a quota refusal\noutput: %s", args, err, out)
+				}
+			}
+			refused("users", "create", "--username", "over-"+tenantID, "--without-email-login-key")
+			runRoleCLI(t, node, proto, conn, "create", "--name", "one-"+tenantID, "--permissions", "users:read")
+			refused("roles", "create", "--name", "two-"+tenantID, "--permissions", "users:read")
+			if names := roleNamesIn(t, node, proto, conn, tenantID); stringSliceContains(names, "two-"+tenantID) {
+				t.Fatalf("[%s] the refused role exists: %v", proto.name, names)
 			}
 		})
 	}
