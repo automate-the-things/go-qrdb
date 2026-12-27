@@ -78,14 +78,14 @@ had not caught up, the run exits `2` rather than passing.
   heartbeat round
   ([engineering.md](engineering.md#the-rate-nemesis)).
 - **Rehearse each fault by hand first.** CI runs the default fault commands
-  against containers on one machine, except `clock-rate` and `slow-disk`,
-  which it does not run at all.
+  against containers on one machine, except `clock-rate`, `slow-disk` and
+  `kill-leader`, which it does not run at all.
 - The seal type the nodes run: `none`, `passphrase` or `shamir`
   ([architecture.md](architecture.md#seal-types)), given as `PROOF_SEAL`.
   Run the proof once per seal type you rely on; a run proves only its own.
 - Under `passphrase` or `shamir`, an `unseal` command in the targets file
-  that unseals one node with its own passphrase or shares. The `kill` fault
-  restarts a node sealed and runs it before the node serves again. Keep the
+  that unseals one node with its own passphrase or shares. The `kill`,
+  `kill-leader` and `disk-full` faults restart a node sealed and run it before the node serves again. Keep the
   passphrase or shares on the node side of that command: they must not be in
   the targets file, and the harness never sees them.
 - The nodes run the `qrdbd` container built from the release `Dockerfile`.
@@ -98,7 +98,7 @@ had not caught up, the run exits `2` rather than passing.
 - **Start from the checked examples.** [examples/](examples/) holds an
   `inventory.json`, a `targets.json` and a `workload.json` for that gate run:
   three nodes `node-1`..`node-3` at `db1.example.com`..`db3.example.com`, the
-  QUIC API on 63004 (`protocol: quic`), every fault with an `unseal` template
+  QUIC API on 63004 (`protocol: quic`), every fault's parameters with an `unseal` template
   for `passphrase`, and lease reads declared on. Replace each `<...>`
   placeholder and the documentation addresses with your own. The unit tests
   in `test/clusterproof/soak/examples_test.go` load each file through the
@@ -202,7 +202,7 @@ To rehearse on one machine:
 
 The harness reaches each container at that IP.
 
-`scripts/cluster-proof-ci.sh` does all of this for you. It runs every fault
+`scripts/cluster-proof-ci.sh` does all of this for you. It runs its faults
 through the local docker, with no ssh and no unseal step:
 
 ```sh
@@ -245,8 +245,8 @@ scripts/cluster-proof-ci.sh down build/clusterproof-ci
 
 `make cluster-proof-ci` runs `up`, then the soak under `PROOF_SEAL=none`,
 then `cluster-proof-check` on `build/clusterproof-ci/bundle`. Its default
-nemesis is every fault but `clock-rate` and `slow-disk`: on one machine the
-nodes share the harness's kernel, and a hosted runner has no known block
+nemesis is every fault but `kill-leader`, which runs only when named, and
+`clock-rate` and `slow-disk`: on one machine the nodes share the harness's kernel, and a hosted runner has no known block
 device to throttle. See [cli.md](cli.md#make-cluster-proof-ci).
 
 ### The nightly run
@@ -285,7 +285,12 @@ manifest digest.
 
 ## Common tasks
 
-**Run the full fault set.** Leave `PROOF_NEMESIS` unset.
+**Run the default fault set.** Leave `PROOF_NEMESIS` unset. It draws from
+every fault but `kill-leader`.
+
+**Kill the leader each time.** Name `kill-leader` in `PROOF_NEMESIS`, alone or
+with other faults. It kills the node that leads when the fault starts, and
+needs at least three nodes.
 
 **Measure a baseline.** `PROOF_NEMESIS=none` runs the same workload with no
 faults, for throughput and latency to compare against. It always exits `2`:
@@ -335,9 +340,9 @@ without needing a cluster.
 | exit `1`, E4 fails | a node did not come back within the recovery bound, a shard has no leader, or a node refused the probe write | check that node's own log; confirm it restarts by hand; keep the bundle |
 | exit `2`, "a fault did not heal" | the harness lost access to a node mid-fault | heal the fault by hand (the reason names it), restore access, rerun |
 | exit `2` before the run, `PROOF_SEAL` | no seal type given, or one the release does not ship | set `PROOF_SEAL` to `none`, `passphrase` or `shamir` |
-| exit `2` before the run, `PROOF_TARGETS unseal` | `kill` under a sealed type with no `unseal` command | add the `unseal` template to the targets file |
+| exit `2` before the run, `PROOF_TARGETS unseal` | `kill`, `kill-leader` or `disk-full` under a sealed type with no `unseal` command | add the `unseal` template to the targets file |
 | exit `2`, "a fault did not heal: kill" under a sealed type | the `unseal` command failed, so the node stayed sealed | run the command by hand on that node; check its credential |
-| exit `2`, "no nemesis configured" or "the nemesis never injected a fault" | `PROOF_NEMESIS=none`, or a run too short for its first window | expected for a baseline; otherwise lengthen the run |
+| exit `2`, "no nemesis configured" or "the nemesis never injected a fault" | `PROOF_NEMESIS=none`, or a run that stopped before its first fault took effect | expected for a baseline; otherwise read the other reasons in `verdict.json` |
 | exit `2`, E3 unavailable, "cannot read replica states" | a node was unreachable, or refused the read — most often the credential lacks `admin:replica_state` or is not a `system`-tenant identity | the reason names the node and its refusal; fix the credential's role and rerun ([api.md](api.md#permissions)) |
 | exit `2`, E3 unavailable, "did not quiesce" | a shard's replicas were at different applied indexes when read | check the lagging node's log; a node still catching up after the last fault needs a longer `recovery_timeout` |
 | exit `1`, E3 fails, "diverges at applied index" | two replicas of a shard hold different state at one index | keep the bundle; read `qrdb admin replica-states` on each node by hand on a quiet cluster to confirm, then report it |
