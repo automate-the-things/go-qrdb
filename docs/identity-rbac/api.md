@@ -447,15 +447,26 @@ roles of the group's tenant, and only users of that tenant, take part.
 
 The JSON body of a group on REST, QUIC and MCP is
 `{"id", "tenantID", "name", "description", "roleIDs", "createdAt",
-"updatedAt"}`; a member is `{"userID", "username", "tenantID"}`; a membership
-write is `{"userID", "groupID"}`. `userID` is the uint64 user ID as a decimal
-JSON string (`"userID":"18446744073709551557"`) on REST, QUIC and
-MCP, so a JavaScript client never rounds an ID above 2^53-1; a
-JSON number is refused as a malformed request (REST 400). gRPC `user_id` is
-a uint64 field, which protojson also renders as a string. An update sets only the fields it carries:
-REST and QUIC `roleIDs` replaces the role set when present (`[]` clears it),
-gRPC sets `role_ids` when `set_role_ids` is true, and the MCP `role_ids`
-argument is comma-separated (empty clears).
+"updatedAt"}`, `description` being absent when empty. A list answers
+`{"groups", "total", "hasMore"}`; a member list answers `{"members"}`, each
+member `{"userID", "username", "tenantID"}`. `userID` is the uint64 user ID as
+a decimal JSON string (`"userID":"18446744073709551557"`), so a JavaScript
+client never rounds an ID above 2^53-1. gRPC `user_id` is a uint64 field,
+which protojson also renders as a string.
+
+A create carries `{"tenantID", "name", "description", "roleIDs"}`; only `name`
+is required.
+
+A membership write is `{"userID", "groupID"}` on REST and QUIC, where a
+`userID` sent as a JSON number is refused as a malformed request (REST 400).
+MCP tool arguments are snake_case: a membership write takes `user_id` and
+`group_id`, both strings, and create and update take `name`, `description` and
+`role_ids`. An MCP delete or membership write answers the text `ok`.
+
+An update sets only the fields it carries: REST and QUIC `roleIDs` replaces
+the role set when present (`[]` clears it), gRPC sets `role_ids` when
+`set_role_ids` is true, and the MCP `role_ids` argument is comma-separated
+(empty clears). An empty `name` keeps the name.
 
 The guards are the role guards (`pkg/auth/middleware/role_assignment.go`):
 giving a group roles at create, or adding roles at update, requires the
@@ -1165,6 +1176,10 @@ authorizer matches wildcards at authorization time (`permission.Granted`,
 re-exported as `sdk.PermissionGranted`) and there is no registry entry for one
 to lose.
 
+(Field names in the role schemas are the REST, gRPC and SDK spelling; QUIC and
+MCP answer the same fields in camelCase — `tenantID`, `roleID`,
+`retiredPermissions`, `createdAt`, `updatedAt`.)
+
 `ReconcileRolesResponse` — the body of `POST /roles/reconcile`:
 
 ```json
@@ -1192,7 +1207,7 @@ tenant; naming another returns the cross-tenant refusal.
 
 ```json
 { "id": "…", "username": "alice", "email": "alice@acme.example",
-  "tenantID": "acme", "roleIDs": ["…"],
+  "name": "Alice", "tenantID": "acme", "roleIDs": ["…"],
   "lifecycle": "active", "system": false,
   "authMethods": ["webauthn", "piv"], "lastAuth": "…",
   "roleBindings": [ { "roleID": "…", "tenantID": "acme" } ],
@@ -1532,8 +1547,10 @@ of its own, and the listing never contains one.
 
 ## Pagination
 
-`ListUsers` and `ListRoles` are **page-based**: `page` and `page_size` on
-gRPC, the `page` and `pageSize` query parameters on REST.
+`ListUsers`, `ListRoles` and `ListGroups` are **page-based**: `page` and
+`page_size` on gRPC and MCP, `page` and `pageSize` on REST (query parameters)
+and QUIC. Pages count from 1, and a page holds 100 entries when no size is
+given.
 `ListPermissions` returns the whole registry and is not paginated.
 
 ## Versioning

@@ -1711,7 +1711,7 @@ part of the on-disk contract. Changing it invalidates every existing binding.
 
 ## Test strategy
 
-**Integration target:** `make integration-test-identity-rbac` (no Docker; selection in `test/integration/features.mk`). It runs the role, user and invitation CLI suites per protocol. Per-transport accounting is the `identity-rbac` row of `test/integration/COVERAGE.md`.
+**Integration target:** `make integration-test-identity-rbac` (no Docker; selection in `test/integration/features.mk`). It runs the role, permission, user, invitation, registration and ABAC policy CLI suites per protocol; the IAM group CLI test lives in `test/integration/api` and is not in that selection. Per-transport accounting is the `identity-rbac` row of `test/integration/COVERAGE.md`.
 
 - **IAM groups**: `pkg/group` (store, name claim, same-tenant roles,
   revoke-before-delete), `pkg/user` group membership, the middleware role
