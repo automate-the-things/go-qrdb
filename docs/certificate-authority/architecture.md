@@ -264,7 +264,7 @@ the target comes from differs per verb:
 | Verb | Where the target tenant comes from | Gate |
 |---|---|---|
 | `certs:issue`, `certs:enroll` | **the caller's own tenant** — no request names one | authorized against it |
-| `certs:delegate` | **the caller's own tenant**, never the system tenant | authorized against it; refused for a delegated caller |
+| `certs:delegate` | **the caller's own tenant**, never the system tenant | authorized against it; refused for a delegated caller, except a renewal under a standing policy |
 | `certs:list` | the request's `tenantID` | authorized against that tenant |
 | `certs:revoke` | **resolved from the serial** | authorized against the owning tenant |
 
@@ -298,11 +298,12 @@ issued for a different key does not authenticate as it, whatever this CA
 signed. That is what keeps the severity of a future unguarded issuance path at
 "a bad certificate exists" rather than "an identity was handed out".
 
-It holds only for enrolled accounts. The issue and enrol verbs write the
-binding themselves, in the same call. `IssueClientCert` — the provider
-primitive, which an embedder may call directly — writes none: a certificate
-issued that way authenticates on its CN and OU alone until
-`POST /users/{id}/cert-bindings` binds it.
+An account with no binding is refused under the default
+`auth.mtls_binding_policy: required`; under `enrolled` it is admitted on the
+certificate's names alone. The issue and enrol verbs write the binding
+themselves, in the same call. `IssueClientCert` — the provider primitive, which
+an embedder may call directly — writes none:
+`POST /users/{id}/cert-bindings` binds a certificate issued that way.
 
 **Revocation does not unenrol a key, and is not meant to.** A binding is over
 the `SubjectPublicKeyInfo`, so it outlives every certificate issued for that
@@ -354,7 +355,8 @@ revocation runs under.
 ### One rule, four transports
 
 The rule lives once, in the auth middleware, and REST, gRPC, QUIC and MCP all
-call it. They reach the *same* process-wide provider, so a rule enforced on
+call it. The Unix socket serves the gRPC services, so it takes the gRPC gate.
+They reach the *same* process-wide provider, so a rule enforced on
 three of four surfaces is a rule with a door beside it. In a deployment with no
 authentication configured the gates are no-ops, matching every other
 handler-level gate.
@@ -396,12 +398,13 @@ Decisions, and why:
   certifies its key and takes nothing else from it. The Subject is
   `CN=qrdb-service:<principal>`, `OU=<tenant>`, so a delegation can never be
   mistaken for, or resolve to, a user account.
-- **Audited before it is signed.** The `cert.delegate` event is written to the
-  tenant's trail first; a node that cannot write it signs nothing.
+- **Audited before it is signed.** The `cert.delegate` event
+  (`cert.delegation.mint` for a mint or renewal under a standing policy) is
+  written to the tenant's trail first; a node that cannot write it signs nothing.
 - **Withdrawn through ordinary revocation.** A delegation is an issued
   certificate with a record like any other, listed by `certs:list` and revoked
-  by serial through `certs:revoke`; the per-request revocation check above
-  applies to it as to any other certificate.
+  by serial through `certs:revoke`. The authenticator checks it on every
+  request, uncached (see [The cache TTL is a security window](#the-cache-ttl-is-a-security-window)).
 - **No new token format and no new crypto.** The extension is DER read and
   written with `golang.org/x/crypto/cryptobyte`; signing is `crypto/x509` through the same
   `cakey.Provider` every other issuance uses.
@@ -413,7 +416,7 @@ Decisions, and why:
 | CA key algorithm | ECDSA P-256 |
 | Client key | the requester's own: ECDSA P-256/384/521, RSA of at least 2048 bits, or Ed25519 (`cert.CheckClientKey`); the CLI generates ECDSA P-256 |
 | CA validity | 10 years |
-| Default client validity | 1 year |
+| Default client validity | 1 year, never past the CA's own expiry; a delegation 1 hour, at most 24 |
 | Client `ExtKeyUsage` | **ClientAuth only** |
 | Serial number | 128-bit random |
 | PKCS#12 encoding (client-side `ca export-bundle`) | `software.sslmate.com/src/go-pkcs12` |
@@ -430,7 +433,8 @@ here cannot be used to impersonate a server.
 ### `go-pkcs12` is used in ONE direction: encode
 
 Only `EncodePKCS12` (`pkg/cert/pkcs12.go`, through `pkcs12.Modern2023`) uses
-go-pkcs12, and only the `qrdb` client calls it, locally. Nothing in this
+go-pkcs12. The `qrdb` client calls it locally, and the Go SDK exports it to
+applications as `sdk.EncodePKCS12`; no server does. Nothing in this
 repository decodes PKCS#12, so no `.p12` bytes reach a parser through this
 code: the library's decode-side advisories are hygiene here, not exposure.
 Adding a decode changes how its advisories apply.
@@ -439,10 +443,11 @@ Adding a decode changes how its advisories apply.
 
 The certificate **is** the identity:
 
-- **CN** → the username.
+- **CN** → the username, or `qrdb-service:<principal>` for a delegation.
 - **OU** → the tenant ID.
 - **SPIFFE ID SAN** → the tenant ID again, as its trust domain:
-  `spiffe://<tenant>/user/<username>`. Every certificate carries it.
+  `spiffe://<tenant>/user/<username>`, or `spiffe://<tenant>/svc/<principal>`
+  for a delegation. Every certificate carries it.
 - The **SPKI thumbprint** is what a user record binds to.
 
 ### How an issued certificate names its tenant
@@ -458,7 +463,7 @@ cluster trust domain, or whose OU and trust domain name different tenants
 (which is how a foreign trust domain presents) is refused, fail-closed
 (`*auth.CertificateTenantError`, which matches `auth.ErrInvalidCertificate`).
 
-Every certificate either of qrdb's CAs issues therefore carries
+Every user certificate either of qrdb's CAs issues therefore carries
 `CN=<username>`, `OU=<tenant>` and `spiffe://<tenant>/user/<username>`. The
 issuer still needs the cluster trust domain, to refuse a tenant equal to it:
 an issuer handed an empty or invalid one refuses before the CA key is touched
@@ -466,9 +471,10 @@ an issuer handed an empty or invalid one refuses before the CA key is touched
 `spiffe.ErrTrustDomainInvalid`), and one asked to issue for a tenant equal to
 it refuses with `auth.ErrTenantIsClusterTrustDomain`.
 
-**The kind is `user` and the name is the CN.** Every certificate this CA issues
-authenticates as a user-store account named by its CN; node certificates are a
-separate shape (`spiffe://<trust-domain>/node/<id>`, no OU) minted by the
+**The kind is `user` and the name is the CN**, except in a delegation, whose
+kind is `svc` and whose name is the principal. Every other certificate this CA
+issues authenticates as a user-store account named by its CN; node certificates
+are a separate shape (`spiffe://<trust-domain>/node/<id>`, no OU) minted by the
 daemon's node-certificate path and never by this one.
 
 **Neither of qrdb's CAs mints a certificate whose SAN and OU disagree.** Both
@@ -487,8 +493,9 @@ nothing is recorded.
 the node's cluster CA — the CA the mTLS listener trusts for client logins — so
 whatever Subject an officer certificate carries is a login claim. It is
 therefore never taken from the CSR. Every signing path (system, tenant and
-recovery officer registration, `ceremony sign-csr`, and the initial M-of-N
-ceremony) names the registered holder and the registering scope's tenant in
+recovery officer registration, `ceremony sign-csr`, the initial M-of-N
+ceremony, and the first admin's login, whose profile is `administrator`) names
+the registered holder and the registering scope's tenant in
 `ceremony.SignCSROptions`, and the CA issues `CN=<username>`,
 `OU=[<scope tenant>, <profile>]` and exactly one Subject Alternative Name,
 `spiffe://<scope tenant>/user/<username>` — the CSR's own
@@ -497,9 +504,10 @@ tenant stays the first OU whatever its length. A trust domain or name that does
 not make a valid SPIFFE ID is refused before signing
 (`*ceremony.CertSubjectError`, field `SubjectAltName`). The ceremony then
 re-checks every certificate a `CeremonyCA` returns — Subject, that its SANs are
-exactly that one URI, and that it certifies the CSR's own key — and refuses one
-that differs
-(`*ceremony.CertSubjectError`), so a CA composed in from outside qrdb is held
+exactly that one URI, that it certifies the CSR's own key, and that it is no CA
+and has only the key usages asked for — and refuses one that differs
+(`*ceremony.CertSubjectError`, or `*ceremony.IssuedCertCapabilityError` for the
+usages), so a CA composed in from outside qrdb is held
 to the same contract.
 
 **A holder certificate is never a user login.** A certificate whose OU carries
@@ -540,8 +548,8 @@ tenant. See
 [Which tenant a certs call may act on](#which-tenant-a-certs-call-may-act-on).
 
 That is why issuance is a privileged operation and why revocation matters: there
-is no password to change. Revocation is the only way to withdraw an identity
-before its certificate expires, which is why it is enforced rather than merely
+is no password to change. Revocation is the only way to withdraw one certificate
+before it expires, which is why it is enforced rather than merely
 recorded — see "Where revocation is enforced".
 
 ## CA key lifecycle
