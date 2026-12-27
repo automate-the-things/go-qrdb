@@ -315,8 +315,8 @@ func TestIterator_ErrorCreation(t *testing.T) {
 	})
 }
 
-// TestIterator_NextPathCoverage tests different paths in Next()
-func TestIterator_NextPathCoverage(t *testing.T) {
+// TestIterator_NextStopsAfterLastItem tests that Next returns the only item, then false
+func TestIterator_NextStopsAfterLastItem(t *testing.T) {
 	t.Run("VectorIterator_SingleItem", func(t *testing.T) {
 		tmpDir := t.TempDir()
 
