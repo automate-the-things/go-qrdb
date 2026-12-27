@@ -284,6 +284,56 @@ func TestBootRestoreTrail_StatesAndUndo(t *testing.T) {
 				tr.undo()
 				wantTrail(t, path, "other")
 			})
+			t.Run("nothing imported and another writer's records", func(t *testing.T) {
+				path, tr := setup(t)
+				if err := tr.importTrail(func() error { return errPhase }); !errors.Is(err, errPhase) {
+					t.Fatalf("importTrail = %v; want the phase's error", err)
+				}
+				writeTrail(t, path, "other")
+				if err := tr.takeBack(); !errors.Is(err, errBootRestoreTrailNotOurs) {
+					t.Fatalf("takeBack = %v; want %v", err, errBootRestoreTrailNotOurs)
+				}
+				wantTrail(t, path, "other")
+			})
+			t.Run("appended by another writer after the import", func(t *testing.T) {
+				path, tr := setup(t)
+				if err := tr.importTrail(importing(t, path, "imported", nil)); err != nil {
+					t.Fatal(err)
+				}
+				writeTrail(t, path, "imported, other")
+				tr.undo()
+				wantTrail(t, path, "imported, other")
+			})
+			t.Run("locked against audit loggers", func(t *testing.T) {
+				path, tr := setup(t)
+				open := func() (*audit.ChainFileLogger, error) {
+					return audit.NewFileLoggerIn(filepath.Dir(path), filepath.Base(path))
+				}
+				if l, err := open(); !errors.Is(err, audit.ErrTrailInUse) {
+					t.Fatalf("open during the restore = %v, %v; want %v", l, err, audit.ErrTrailInUse)
+				}
+				if err := tr.importTrail(importing(t, path, "", nil)); err != nil {
+					t.Fatal(err)
+				}
+				tr.handOver()
+				l, err := open()
+				if err != nil {
+					t.Fatalf("open after the hand-over: %v", err)
+				}
+				// The trail is the size the import left, and still the
+				// logger's: removing it would lose what it appends next.
+				if err := tr.takeBack(); !errors.Is(err, audit.ErrTrailInUse) {
+					t.Fatalf("takeBack under an open logger = %v; want %v", err, audit.ErrTrailInUse)
+				}
+				if next, err := beginBootRestoreTrail(path); next != nil || !errors.Is(err, audit.ErrTrailInUse) {
+					t.Fatalf("begin under an open logger = %v, %v; want %v", next, err, audit.ErrTrailInUse)
+				}
+				if err := l.Close(); err != nil {
+					t.Fatal(err)
+				}
+				tr.undo()
+				restored(t, path)
+			})
 			t.Run("replaced", func(t *testing.T) {
 				path, tr := setup(t)
 				if err := tr.importTrail(importing(t, path, "imported", nil)); err != nil {

@@ -20,9 +20,15 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/filelock"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
+
+// bootRestoreTrailLockSuffix names the lock file beside a trail that every
+// audit logger holds while it has the trail open.
+const bootRestoreTrailLockSuffix = ".lock"
 
 var (
 	// errBootRestoreTrailNotRegular refuses a boot restore over a trail path
@@ -45,7 +51,10 @@ var (
 //
 // undo acts on the claimed file only, and only on records importTrail wrote:
 // a trail that held any record before the restore is never claimed, and one
-// that was replaced, or that another writer filled, is left as it is.
+// that was replaced, or that holds more or less than the import left, is left
+// as it is. The trail's lock is held from begin until handOver, and again
+// over undo, so no audit logger writes the trail, or puts another in its
+// place, while it is imported, compared or taken back.
 type bootRestoreTrail struct {
 	path string
 	// root and file are the trail's directory and the claimed trail, nil
@@ -53,26 +62,63 @@ type bootRestoreTrail struct {
 	// inode from being reused, so it identifies the claimed file.
 	root *os.Root
 	file *os.File
+	// lock is the trail's lock, nil while it is not held.
+	lock *filelock.File
 	// created is set when there was no trail before the audit phase.
 	created bool
-	// imported is set once the audit phase may have written the trail.
-	imported bool
+	// imported is the size the audit phase left the trail with, zero when it
+	// wrote nothing.
+	imported int64
 }
 
 // beginBootRestoreTrail claims the trail at path before a boot restore's
-// audit phase. A trail that is not a regular file, or that cannot be opened
-// for reading and writing, is *DataDirError. The caller defers undo.
+// audit phase. A trail that is not a regular file, that cannot be opened for
+// reading and writing, or that an audit logger has open
+// (audit.ErrTrailInUse) is *DataDirError. The caller defers undo.
 func beginBootRestoreTrail(path string) (*bootRestoreTrail, error) {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, &DataDirError{Path: path, Err: err}
 	}
 	t := &bootRestoreTrail{path: path, root: root}
+	if err := t.takeLock(); err != nil {
+		t.release()
+		return nil, &DataDirError{Path: path, Err: err}
+	}
 	if err := t.claim(); err != nil {
 		t.release()
 		return nil, &DataDirError{Path: path, Err: err}
 	}
 	return t, nil
+}
+
+// takeLock takes the trail's lock without waiting for it. The lock file
+// stays when the lock is released, as an audit logger leaves it.
+func (t *bootRestoreTrail) takeLock() error {
+	f, err := t.root.OpenFile(filepath.Base(t.path)+bootRestoreTrailLockSuffix, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	lock := filelock.FromFile(f)
+	ok, err := lock.TryLock()
+	if err == nil && !ok {
+		err = audit.ErrTrailInUse
+	}
+	if err != nil {
+		_ = lock.Close()
+		return err
+	}
+	t.lock = lock
+	return nil
+}
+
+// handOver releases the trail's lock to the node's own audit logger, which is
+// about to open the trail.
+func (t *bootRestoreTrail) handOver() {
+	if t.lock != nil {
+		_ = t.lock.Close()
+		t.lock = nil
+	}
 }
 
 // claim creates the trail, or opens the one that is there and keeps it when
@@ -122,7 +168,14 @@ func (t *bootRestoreTrail) importTrail(run func() error) error {
 	}
 	err := run()
 	var notEmpty *service.RestoreTargetNotEmptyError
-	t.imported = !errors.As(err, &notEmpty)
+	if t.file == nil || errors.As(err, &notEmpty) {
+		return err
+	}
+	fi, serr := t.file.Stat()
+	if serr != nil {
+		return errors.Join(err, &DataDirError{Path: t.path, Err: serr})
+	}
+	t.imported = fi.Size()
 	return err
 }
 
@@ -151,8 +204,14 @@ func (t *bootRestoreTrail) undo() {
 }
 
 // takeBack removes the trail begin created, or empties the one that was
-// empty, and makes that durable.
+// empty, and makes that durable. It holds the trail's lock: a trail an audit
+// logger has open is left as it is.
 func (t *bootRestoreTrail) takeBack() error {
+	if t.lock == nil {
+		if err := t.takeLock(); err != nil {
+			return err
+		}
+	}
 	name := filepath.Base(t.path)
 	claimed, err := t.file.Stat()
 	if err != nil {
@@ -165,7 +224,7 @@ func (t *bootRestoreTrail) takeBack() error {
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(claimed, current) || (claimed.Size() > 0 && !t.imported) {
+	if !os.SameFile(claimed, current) || claimed.Size() != t.imported {
 		return errBootRestoreTrailNotOurs
 	}
 	if !t.created {
@@ -180,9 +239,10 @@ func (t *bootRestoreTrail) takeBack() error {
 	return fsync.Dir(filepath.Dir(t.path))
 }
 
-// release closes the claimed trail and its directory. Nothing is written
-// through them that is not already synced.
+// release closes the claimed trail and its directory, and releases the
+// trail's lock. Nothing is written through them that is not already synced.
 func (t *bootRestoreTrail) release() {
+	t.handOver()
 	if t.file != nil {
 		_ = t.file.Close()
 	}
