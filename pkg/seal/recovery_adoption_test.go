@@ -124,8 +124,11 @@ func TestAdoptMigratedRootKey_PersisterAdoptionAlongsideRecoveryGeneration(t *te
 			_, err := src.GenerateRecoveryKeys(ctx, 2, FactorPolicyAnyEnrolled)
 			genErr <- err
 		}()
-		// Give the generation time to reach the root-key read (or, before
-		// the fix, the recovery slot) while this persister holds the lock.
+		// This sleep stays: it gives the generation time to reach the root-key
+		// read, where it waits for the lock this persister holds, and nothing
+		// signals that it is waiting there. A generation that took the recovery
+		// slot first would hold it by then, and the adoption below would
+		// deadlock.
 		time.Sleep(100 * time.Millisecond)
 		adoptErr = src.AdoptMigratedRootKey(ctx, sib)
 	}
