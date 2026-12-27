@@ -28,8 +28,9 @@ const (
 	serviceCredentialAuditKey = "service_credential_id"
 )
 
-// WithServiceCredentials sets where the record of a forwarded service login
-// is read. Without it every such request is refused.
+// WithServiceCredentials sets where a service principal's record is read: for
+// a forwarded login, and again at every call. Without it every such request is
+// refused.
 func WithServiceCredentials(creds auth.ServiceCredentials) Option {
 	return func(m *AuthMiddleware) { m.services = creds }
 }
@@ -51,6 +52,22 @@ func (m *AuthMiddleware) authenticateForwardedService(ctx context.Context, asser
 	identity.Metadata[authSourceMetadataKey] = authSourceOnBehalf
 	identity.Metadata["forwarder_nodeid"] = assertion.ForwarderNodeID
 	return m.finalizeIdentity(ctx, identity, unknownMethod())
+}
+
+// revalidate asks again for the record behind identity: a service principal's
+// own, or its delegation's certificate and records. It runs at every
+// authorization decision and at every admission of an open session or stream,
+// so a service disabled or deleted on any member is refused by this one at
+// the next call of a connection it already holds. The record is read from the
+// store with the strong read a login makes, never kept, and a read that fails
+// refuses the call. It is a no-op for every other identity.
+func (m *AuthMiddleware) revalidate(ctx context.Context, identity *auth.Identity) error {
+	login, ok := auth.ServiceLoginOf(identity)
+	if !ok {
+		return m.revalidateDelegation(ctx, identity)
+	}
+	_, err := auth.ForwardedServiceLogin(ctx, m.services, login.TenantID, login.PrincipalID, login.CredentialID)
+	return err
 }
 
 // finalizeWithoutAccount admits a service's identity to its active tenant. A

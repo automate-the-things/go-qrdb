@@ -15,6 +15,7 @@ package authtest
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -26,10 +27,27 @@ const ServiceSecret = "correct horse"
 // Services is an auth.ServiceCredentials over fixed logins, keyed by
 // credential identifier. A certificate name or a client identifier is the
 // credential identifier itself, and every secret is ServiceSecret. Err, when
-// set, fails every read.
+// set, fails every read. Once reads run concurrently, Disable and Fail change
+// them.
 type Services struct {
 	Logins map[string]auth.ServiceLogin
 	Err    error
+
+	mu sync.Mutex
+}
+
+// Disable refuses the login of credentialID from now on.
+func (s *Services) Disable(credentialID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.Logins, credentialID)
+}
+
+// Fail fails every read with err from now on.
+func (s *Services) Fail(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Err = err
 }
 
 // ServiceByCertificate returns the login of the credential name.
@@ -51,6 +69,8 @@ func (s *Services) ServiceByCredential(_ context.Context, tenantID, principalID,
 }
 
 func (s *Services) find(credentialID string, holds func(auth.ServiceLogin) bool) (auth.ServiceLogin, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.Err != nil {
 		return auth.ServiceLogin{}, s.Err
 	}

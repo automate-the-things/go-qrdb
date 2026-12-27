@@ -58,7 +58,7 @@ func TestServiceLogin_AdmittedWithoutAnAccount(t *testing.T) {
 	presented.Attributes = map[string]string{"clearance": "top"}
 	presented.TenantOwner = true
 	logger := &mockAuditLogger{}
-	m := dlgMiddleware(t, &mockAuthenticator{name: "mtls"}, WithAuditLogger(logger))
+	m := dlgMiddleware(t, &mockAuthenticator{name: "mtls"}, WithAuditLogger(logger), WithServiceCredentials(svcServices()))
 
 	ctx, id, err := m.finalizeIdentity(t.Context(), presented, knownMethod(auth.MethodMTLS))
 	if err != nil {

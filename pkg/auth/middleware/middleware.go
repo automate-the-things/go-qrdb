@@ -1121,12 +1121,12 @@ func (m *AuthMiddleware) authorize(ctx context.Context, identity *auth.Identity,
 	// every other permission behave exactly as before #201 until an owner
 	// declares one.
 	//
-	// A delegated identity's certificate is verified again first: the
-	// identity is not the caller it names once that certificate is revoked
-	// or past its lifetime (revalidateDelegation), and is refused, audited,
-	// before any quota is spent on it.
+	// What a service's identity rests on is checked again first: the identity
+	// is not the caller it names once its certificate is revoked or past its
+	// lifetime, or its record disabled or deleted (revalidate), and is
+	// refused, audited, before any quota is spent on it.
 	if identity != nil {
-		if err := m.revalidateDelegation(ctx, identity); err != nil {
+		if err := m.revalidate(ctx, identity); err != nil {
 			if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
 				return auditErr
 			}
@@ -1273,7 +1273,7 @@ func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID str
 		return auth.ErrUnauthenticated
 	}
 	ctx = tenant.WithTenantID(ctx, tenantID)
-	if err := m.revalidateDelegation(ctx, identity); err != nil {
+	if err := m.revalidate(ctx, identity); err != nil {
 		if auditErr := m.auditDecision(ctx, identity, perm, err); auditErr != nil {
 			return auditErr
 		}
