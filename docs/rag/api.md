@@ -1,6 +1,6 @@
 # RAG — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -17,7 +17,8 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 
 All four are present on all six transports. Routes are registered only when the
 RAG service is wired (`server.WithRAG`), which requires an embedding service
-and a vector service.
+and a vector service. In `sdk/go`, `Client.RAG()` returns the `RAGClient` of the
+client's transport; it exists only with the `qrdb_vector` build tag.
 
 Delete is a `POST` to `/v1/rag/documents/delete` rather than a `DELETE` on the
 document path, because the request carries both a document ID and a namespace.
@@ -54,17 +55,26 @@ chunk field takes the node's `rag` configuration default
 `filter` narrows the search by chunk metadata. **It has no CLI flag** — it is
 reachable through the SDK and this API only.
 
+The MCP tools take `metadata` and `filter` as a string that holds a JSON object.
+
 Response — `RAGQueryResponse`:
 
 ```json
 { "results": [
-    { "chunk_text": "...", "score": 0.87,
+    { "chunk_text": "...", "score": 0.13,
       "document_id": "manual-v2", "chunk_index": 12,
-      "metadata": { "source": "manual.pdf" } } ] }
+      "metadata": { "source": "manual.pdf", "doc_id": "manual-v2",
+                    "chunk_index": "12", "namespace": "docs" } } ] }
 ```
 
-Results are ordered by `score`, best first, bounded by `top_k`. The score's
-scale follows the vector namespace's distance metric.
+`score` is the distance the vector search reports. Results are ordered by it,
+lowest (nearest) first, bounded by `top_k`. Its scale follows the vector
+namespace's distance metric. A match whose chunk text cannot be read is left
+out, so a query can return fewer than `top_k` results.
+
+Ingest adds `doc_id`, `chunk_index` and `namespace` to each chunk's metadata.
+A query finds the chunk text by `doc_id` and `chunk_index`. Do not use these
+names in the request's `metadata`: the request's value replaces the added one.
 
 `GET /v1/rag/documents` — `namespace`, `limit`, `offset`. Response:
 
@@ -80,7 +90,9 @@ Response: `{"document_id": ..., "chunks_removed": 37}`.
 ## Pagination
 
 `RAGListDocuments` is **offset-based**: `limit` and `offset`, with `total`
-reporting the corpus size. `limit: 0` means no limit. Query results are bounded
+reporting the number of documents in the namespace. `limit: 0` means no limit.
+Documents come in no fixed order, so two pages can repeat or miss a document;
+use `limit: 0` for a complete list. Query results are bounded
 by `top_k` and are not paginated.
 
 ## Status and error mapping
@@ -92,7 +104,8 @@ by `top_k` and are not paginated.
 | Unknown document on delete | 404 | `NOT_FOUND` — `*RAGDocumentNotFoundError` |
 | Empty document text, or a chunk setting the chunker refuses | 400 | `INVALID_ARGUMENT` — `*RAGIngestError` wrapping `*rag.ChunkingError` |
 | Document over `max_document_size` | 413 | `RESOURCE_EXHAUSTED` — `*RAGIngestError` wrapping `*rag.DocumentTooLargeError`, refused before chunking |
-| Embedding or store failure during ingest | 500 | `INTERNAL` — `*RAGIngestError` |
+| Empty query text, or an empty namespace on ingest or query | 500 | `INTERNAL` — `*RAGQueryError` or `*RAGIngestError` wrapping `*rag.EmptyQueryError` or `*rag.InvalidNamespaceError` |
+| Embedding or store failure during ingest | 500, unless the cause has a status of its own, as a provider timeout does (504) | `INTERNAL`, with the same exception (`DEADLINE_EXCEEDED`) — `*RAGIngestError` |
 | Unknown embedding provider | 404 | `NOT_FOUND` — nothing is stored |
 | Service closed | 503 | `UNAVAILABLE` — `*RAGServiceClosedError` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
