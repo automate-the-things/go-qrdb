@@ -684,15 +684,17 @@ func TestCluster_MembershipAdd_ForwardsToLeader(t *testing.T) {
 func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID uint64, address, identity string, window time.Duration) int {
 	t.Helper()
 	deadline := time.Now().Add(window)
-	for attempt := 1; ; attempt++ {
+	attempt, leaderPort := 0, 0
+	if !pollUntil(window, 250*time.Millisecond, func() bool {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			t.Fatalf("POST /membership/add via a follower: still 503 after %v (%d attempts)", window, attempt-1)
+			return false
 		}
-		leaderPort := waitForShardLeader(t, ca, ports, shardID, remaining)
+		attempt++
+		leaderPort = waitForShardLeader(t, ca, ports, shardID, remaining)
 		if attempt > 1 && membershipPeersContainsReplica(httpPeers(t, ca, leaderPort), shardID, replicaID) {
 			// The previous attempt's change committed despite its 503.
-			return leaderPort
+			return true
 		}
 		followerPort := 0
 		for _, p := range ports {
@@ -717,16 +719,19 @@ func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID ui
 		code, body := httpMembershipAdd(t, ca, followerPort, shardID, replicaID, address, identity)
 		switch code {
 		case http.StatusOK:
-			return leaderPort
+			return true
 		case http.StatusServiceUnavailable:
 			t.Logf("POST /membership/add to follower (port %d), attempt %d: 503 while leadership settles, retrying: %s",
 				followerPort, attempt, body)
-			time.Sleep(250 * time.Millisecond)
 		default:
 			t.Fatalf("POST /membership/add to follower (port %d): status %d, body %s, want 200 (forwarded to leader)",
 				followerPort, code, body)
 		}
+		return false
+	}) {
+		t.Fatalf("POST /membership/add via a follower: still 503 after %v (%d attempts)", window, attempt)
 	}
+	return leaderPort
 }
 
 // TestCluster_MembershipRemove_ForwardsToLeader mirrors
