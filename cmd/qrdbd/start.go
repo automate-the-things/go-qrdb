@@ -2793,6 +2793,10 @@ func runStart(f *startFlags) (err error) {
 			// resolve through mgmtResult's resolver, so it gets the same home
 			// stores.
 			homesAttached := false
+			if units != nil {
+				// Before a home store is attached: a backup holds its writes.
+				units.AttachTenants(barrierRegistry, tenantHostReg)
+			}
 			switch {
 			case standalone && barrierRegistry != nil:
 				homestorage.Set(svcNode, f.storageConfig)

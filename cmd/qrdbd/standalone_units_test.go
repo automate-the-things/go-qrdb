@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -27,9 +28,11 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+	"time"
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -63,6 +66,53 @@ func TestStandaloneUnits_FenceFollowsAttach(t *testing.T) {
 	if fencer.fences != 1 || fencer.releases != 1 {
 		t.Fatalf("released: fences %d, releases %d; want 1, 1", fencer.fences, fencer.releases)
 	}
+}
+
+// TestStandaloneUnits_FenceHoldsTenantWriters: the node's fence waits for a
+// tenant write in flight before it takes the system store's, holds both, and
+// releases both.
+func TestStandaloneUnits_FenceHoldsTenantWriters(t *testing.T) {
+	ctx := context.Background()
+	logger := slog.New(slog.DiscardHandler)
+	reg, err := seal.NewBarrierRegistry(logger, newRecodeSourceBarrier(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := server.NewTenantHostRegistry(reg, nil, logger)
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	fencer := &countingFencer{}
+	units := server.NewStandaloneUnits(nil)
+	units.AttachSystem(stg, fencer)
+	units.AttachTenants(reg, hosts)
+
+	inflight, err := hosts.AdmitHome("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if _, err := units.Fence(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Fence with a tenant write in flight = %v, want %v", err, context.DeadlineExceeded)
+	}
+	if fencer.fences != 0 {
+		t.Fatal("the system store was fenced before the tenants' writes ended")
+	}
+	inflight()
+
+	release, err := units.Fence(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hosts.AdmitHome("acme"); !errors.Is(err, server.ErrTenantBackupInProgress) || fencer.fences != 1 {
+		t.Fatalf("held: AdmitHome = %v, system fences %d; want %v, 1", err, fencer.fences, server.ErrTenantBackupInProgress)
+	}
+	release()
+	done, err := hosts.AdmitHome("acme")
+	if err != nil || fencer.releases != 1 {
+		t.Fatalf("released: AdmitHome = %v, system releases %d; want nil, 1", err, fencer.releases)
+	}
+	done()
 }
 
 // TestRunStart_Standalone_ServesBackup: a standalone daemon backs up its

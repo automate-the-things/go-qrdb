@@ -73,8 +73,9 @@ func (r *TenantHostRegistry) homeOpGate(tenantID, op string) (*homeOpGate, error
 // AdmitHome implements tenant.HomeAdmission. It refuses an operation on
 // tenantID's home store while the tenant's encryption migration runs, with
 // the TenantHostError wrapping ErrTenantMigrationInProgress that Services
-// returns in the same window, and otherwise counts it in flight until its
-// release. It refuses with ErrHomeOpGateInvalid when the tenant's gate
+// returns in the same window, and while a backup holds the tenant write
+// fence, reads included, with the one wrapping ErrTenantBackupInProgress; it
+// otherwise counts the operation in flight until its release. It refuses with ErrHomeOpGateInvalid when the tenant's gate
 // cannot be read. A nil registry admits every operation.
 func (r *TenantHostRegistry) AdmitHome(tenantID string) (func(), error) {
 	if r == nil {
@@ -84,15 +85,22 @@ func (r *TenantHostRegistry) AdmitHome(tenantID string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	written, ok := r.writes.admit()
+	if !ok {
+		return nil, &TenantHostError{TenantID: tenantID, Op: "home", Err: ErrTenantBackupInProgress}
+	}
 	g.mu.Lock()
 	if _, fenced := r.migrating.Load(tenantID); fenced {
 		g.mu.Unlock()
+		written()
 		return nil, &TenantHostError{TenantID: tenantID, Op: "home", Err: ErrTenantMigrationInProgress}
 	}
 	g.inflight++
 	g.mu.Unlock()
-	var once sync.Once
-	return func() { once.Do(g.release) }, nil
+	return sync.OnceFunc(func() {
+		g.release()
+		written()
+	}), nil
 }
 
 // LocalHomeHolder closes a standalone tenant's home and keeps it closed
