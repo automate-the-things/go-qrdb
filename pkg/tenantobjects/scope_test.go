@@ -206,7 +206,7 @@ func TestPrefixEscapesSeparators(t *testing.T) {
 func TestObjectKeyDotSegmentsRefused(t *testing.T) {
 	for _, key := range []string{
 		"", ".", "..", "../other/k", "a/../../other/k", "a/..", "a/.", "./a", "a/./b", "/..", "a//../b",
-		"..\\other", "a\\..\\b", "a/..\\b",
+		"..\\b", "a\\..\\b", "a/..\\b",
 	} {
 		var refused *objectKeyError
 		require.ErrorAs(t, checkObjectKey(key), &refused, "checkObjectKey(%q)", key)
