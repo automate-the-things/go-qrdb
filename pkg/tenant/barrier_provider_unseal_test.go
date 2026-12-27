@@ -584,9 +584,75 @@ func TestOwnerSeal_RecordsOnlyAKeyedBarrier(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, sealed)
 	}
-	keyed, err := svc.holdsRootKey(ctx, "missing")
-	require.NoError(t, err)
-	require.False(t, keyed)
+	for _, id := range []string{"acme", "missing"} {
+		keyed, err := svc.holdsRootKey(ctx, id)
+		require.NoError(t, err)
+		require.False(t, keyed)
+	}
+}
+
+// One request per barrier is in flight at a time, a failure waits only for the
+// epoch it was made for, and the end of a request nobody began is nothing.
+func TestUnattendedUnseals_OneRequestPerBarrier(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	u := unattendedUnseals{now: func() time.Time { return now }}
+	u.end("acme", true)
+	require.True(t, u.begin("acme", 1))
+	require.False(t, u.begin("acme", 1), "a second request while one is in flight")
+	require.False(t, u.begin("acme", 2), "a second request, for another epoch, while one is in flight")
+	require.True(t, u.begin("bravo", 1))
+
+	u.end("acme", true)
+	require.False(t, u.begin("acme", 1), "asked again before the wait is over")
+	require.True(t, u.begin("acme", 2), "a new epoch waits for the old one's failure")
+}
+
+// A cluster seal another node recorded lands as the released key is applied:
+// the barrier is closed again and the poll reports no failure.
+func TestProviderUnseal_ClusterSealAsTheKeyIsApplied(t *testing.T) {
+	sealer := clustersealtest.New(true)
+	f := newUnattendedFixture(t, sealer, nil, "acme")
+	b := clusterseal.TenantBarrier("acme")
+	opened := false
+	f.reg.OnTenantUnsealed(func(context.Context, string) {
+		opened = true
+		sealer.Put(clusterseal.Record{Barrier: b, Epoch: 1, Sealed: true})
+	})
+	require.NoError(t, f.poll("acme"))
+	require.True(t, opened, "test precondition: the key was applied")
+	require.True(t, f.sealed(t, "acme"))
+}
+
+// A barrier or a tenant this node does not know is an error, not an unseal.
+func TestProviderUnseal_UnknownTenant(t *testing.T) {
+	ctx := context.Background()
+	f := newUnattendedFixture(t, nil, nil, "acme")
+	require.ErrorIs(t, f.svc.unsealUnattended(ctx, "missing", 1), seal.ErrTenantNotFound)
+	require.Error(t, f.svc.openUnattended(ctx, "missing", &unsealRequest{unattended: true}))
+	require.Empty(t, f.svc.unattended.barriers)
+}
+
+// The owner's record alone, read again under the owner lock, stops a released
+// key, and a barrier with no key reference is never opened unattended.
+func TestApplyUnseal_RecordReadAgainUnderTheLock(t *testing.T) {
+	ctx := context.Background()
+	f := newUnattendedFixture(t, nil, nil, "acme")
+	require.NoError(t, f.svc.recordOwnerSeal(ctx, "acme"))
+	req := &unsealRequest{unattended: true, seals: f.svc.ownerIntents.generation("acme")}
+	require.ErrorIs(t, f.svc.applyUnseal(ctx, "acme", req), errStaysSealed)
+	req.release()
+	require.ErrorIs(t, req.checkUnsealKey(false), errStaysSealed)
+}
+
+// An open barrier with no owner-seal record is left open by the check that
+// seals the others again, and a barrier that is gone is left alone.
+func TestOwnerSeal_CheckLeavesAnUnrecordedBarrierOpen(t *testing.T) {
+	ctx := context.Background()
+	f := newUnattendedFixture(t, nil, nil, "acme")
+	require.NoError(t, f.poll("acme"))
+	f.svc.sealOwnerSealed(ctx, "acme")
+	f.serves(t, "acme")
+	f.svc.sealOwnerSealed(ctx, "missing")
 }
 
 // A retired tenant's record goes with it.
