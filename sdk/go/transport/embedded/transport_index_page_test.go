@@ -55,6 +55,17 @@ func newIndexPageTransport(t *testing.T, opts ...Option) *Transport {
 }
 
 // putIndexed stores a record whose indexed field n holds value.
+// countingIndexService counts the pages read through it.
+type countingIndexService struct {
+	service.IndexServicer
+	pages int
+}
+
+func (c *countingIndexService) Page(ctx context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	c.pages++
+	return c.IndexServicer.Page(ctx, req)
+}
+
 func putIndexed(t *testing.T, tr *Transport, key, value string) {
 	t.Helper()
 	if err := tr.Put(context.Background(), key, []byte(`{"n":"`+value+`"}`)); err != nil {
@@ -147,6 +158,26 @@ func TestIndexPage_Embedded(t *testing.T) {
 		var le *index.PageLimitError
 		if err := tr.Request(ctx, "IndexPage", &index.IndexPageRequest{IndexName: "by_n"}, nil); !errors.As(err, &le) {
 			t.Errorf("err = %v (%T), want *index.PageLimitError", err, err)
+		}
+	})
+
+	t.Run("dispatch destination", func(t *testing.T) {
+		req := &index.IndexPageRequest{IndexName: "by_n", Limit: 1}
+		counted := &countingIndexService{IndexServicer: tr.indexSvc}
+		dst := newExtTransport(t)
+		dst.indexSvc = counted
+		var page index.Page
+		for _, bad := range []any{(**index.Page)(nil), &page, (*index.Page)(nil), page, new(string), new([]index.PageEntry)} {
+			var ire *InvalidRequestError
+			if err := dst.Request(ctx, "IndexPage", req, bad); !errors.As(err, &ire) || ire.Method != "IndexPage" {
+				t.Errorf("destination %T: err = %v (%T), want *InvalidRequestError", bad, err, err)
+			}
+		}
+		if counted.pages != 0 {
+			t.Errorf("refused destinations read %d pages, want 0", counted.pages)
+		}
+		if err := dst.Request(ctx, "IndexPage", req, nil); err != nil || counted.pages != 1 {
+			t.Errorf("a discarded page: err = %v after %d reads, want nil after 1", err, counted.pages)
 		}
 	})
 
