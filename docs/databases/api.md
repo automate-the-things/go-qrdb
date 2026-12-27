@@ -270,6 +270,13 @@ field 2 (`shard_id`) of `DatabaseRaftConfig`; on the JSON transports the key is
 not a field and is ignored. See
 [engineering.md](engineering.md#cluster-wide-shard-ids).
 
+On MCP, `qrdb_database_update_etcd` takes `enabled`, `listen_addr` and
+`etcd_advertise_urls` (array of strings, named as on `qrdb_database_create`).
+The update replaces the whole etcd configuration: an omitted `enabled` turns
+etcd off, an omitted `listen_addr` clears the listen address, and an omitted
+`etcd_advertise_urls` removes the advertised client URLs. With `enabled` true,
+`listen_addr` is required.
+
 On MCP the Raft configuration is flat tool arguments, reaching every field the
 other transports carry. `qrdb_database_create` names the top-level fields with
 a `raft_` prefix; `qrdb_database_update_raft` names them bare. The discovery
