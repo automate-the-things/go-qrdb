@@ -3,9 +3,10 @@
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
 > Conflicts with this document are defects. Fix them here first.
 
-> **Build-tag gated: `qrdb_ts`** (`WITH_QRDB_TS=1`, the default). Without it
-> the CLI verb group and `pkg/timeseries` are compiled out, `pkg/capabilities`
-> does not register `timeSeries`, and the transports, whose handlers are always
+> **Build-tag gated: `qrdb_ts`** (`WITH_QRDB_TS=1`, the default; `WITH_QRDB_TS=0`
+> turns it off). Without it the CLI verb group is absent, `pkg/timeseries` is
+> replaced by a stub (`stub.go`, `!qrdb_ts`), `pkg/capabilities` does not
+> register `timeSeries`, and the transports, whose handlers are always
 > compiled, answer unimplemented.
 
 ## Exported surface
@@ -137,8 +138,9 @@ it as a number. REST and MCP take names and gRPC has its own enum
 | `AggFirst` | 7 |
 | `AggLast` | 8 |
 
-`AggPercentile` reads `TSRichQueryRequest.Percentile`; it is meaningless on
-`TSAggregateRequest`, which carries no percentile field.
+`AggPercentile` reads `TSRichQueryRequest.Percentile`. On
+`TSAggregateRequest`, which carries no percentile field, it is fixed at the
+99th percentile.
 
 ## Invariants
 
@@ -184,8 +186,8 @@ it as a number. REST and MCP take names and gRPC has its own enum
   returns as `*service.MetricLimitError`; only a creating write counts the
   index, bounded at the cap. Because writes and `TSDeleteSeries` apply in log
   order over replicated state, writes through any number of nodes take the
-  last slot exactly once and no delete can interleave with a write's check
-  (#1088). A `TSDeleteSeries` with no tags and no range drops the metric's
+  last slot exactly once and no delete can interleave with a write's check.
+  A `TSDeleteSeries` with no tags and no range drops the metric's
   index entry and frees its slot; retention does not. Zero, the
   default, is unlimited. **The cap is carried only once the group activates
   `command-caps` (`featuregate.CommandCaps`):** a binary from before the cap
@@ -208,8 +210,8 @@ it as a number. REST and MCP take names and gRPC has its own enum
 | Unknown metric on query | empty result (a metric is created by writing to it) | n/a |
 | `end_ns < start_ns` | invalid-argument | **yes** |
 | Unknown aggregation function | invalid-argument | **yes** |
-| `AggPercentile` without `percentile` | invalid-argument | **yes** |
-| Retention policy with `duration_ns <= 0` | invalid-argument | **yes** |
+| Rich query `percentile` outside 0 to 100 | invalid-argument | **yes** |
+| Retention policy with `duration_ns <= 0` (REST) | invalid-argument | **yes** |
 | Missing `timeseries:*` permission | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
 | Write that would create a metric past `timeseries.max_metrics` | `*service.MetricLimitError` (429 / `RESOURCE_EXHAUSTED`) | **yes** — refused at apply, nothing written |
@@ -220,8 +222,9 @@ Retention is per metric through `TSSetRetention`. Two config keys apply to
 every shard's time-series store: `timeseries.default_retention` (seconds; the
 retention of a metric with no policy or a zero-duration one) and
 `timeseries.max_metrics` (the metric-name cap). Both default to zero, which
-keeps points for good and leaves metric names unlimited.
-Build flag: `WITH_QRDB_TS=1`.
+keeps points for good and leaves metric names unlimited. Both must be
+non-negative.
+Build flag: `WITH_QRDB_TS=1` (the default).
 
 ## Persistence
 
