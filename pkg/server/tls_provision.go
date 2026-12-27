@@ -52,8 +52,8 @@ func (e *TLSUnavailableError) Error() string {
 // AutoTLSClientCAError is returned by a transport start path when the
 // ceremony CA issued the auto-provisioned server certificate but its own
 // certificate, the listener's ClientCAs, could not be read. The listener
-// does not start without client-certificate requests: a key delivery
-// authenticates its sender by that certificate. The failure is not cached,
+// does not start without client-certificate requests: a cluster peer is
+// authenticated by that certificate. The failure is not cached,
 // so the next start attempt asks the ceremony CA again.
 type AutoTLSClientCAError struct {
 	// Transport names the protocol server that could not be started.
@@ -111,8 +111,8 @@ func (s *Server) resolveTransportTLS(transport string, extraSANs ...string) (*tl
 	}
 	// The auto-provisioned leaf is this node's own identity, so the
 	// listener takes the node posture of ListenerClientAuth: it requests a
-	// client certificate and verifies one if given, which a key delivery
-	// (POST /v1/cluster/keydelivery) needs whatever the user-auth posture.
+	// client certificate and verifies one if given, whatever the user-auth
+	// posture.
 	clientCAs, err := s.autoTLSClientCAs()
 	if err != nil {
 		return nil, &AutoTLSClientCAError{Transport: transport, Err: err}
@@ -131,13 +131,11 @@ func (s *Server) resolveTransportTLS(transport string, extraSANs ...string) (*tl
 // operator chose none, shared by cmd/qrdbd's TLS bundle and the embedded
 // server's auto-provisioned configuration.
 //
-// The listener also serves POST /v1/cluster/keydelivery, whose receiver
-// authenticates the sending node by its client certificate whatever the
-// user-auth posture. So whenever the node has a client CA pool and a node
-// certificate of its own (nodeIdentity), the listener requests a client
-// certificate and verifies one if given (VerifyClientCertIfGiven),
-// independent of authEnabled: certificate-less requests still work when
-// auth is off, and a key delivery still carries its sender's certificate.
+// Whenever the node has a client CA pool and a node certificate of its own
+// (nodeIdentity), the listener requests a client certificate and verifies
+// one if given (VerifyClientCertIfGiven), independent of authEnabled:
+// certificate-less requests still work when auth is off, and a peer node's
+// certificate is still verified when it presents one.
 // Only a node without that identity falls back to NoClientCert when auth
 // is off.
 func ListenerClientAuth(authEnabled, nodeIdentity bool) tls.ClientAuthType {
