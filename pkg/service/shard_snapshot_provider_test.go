@@ -3084,3 +3084,211 @@ func TestLocalUnitProvider_RestoreAuditRefusals(t *testing.T) {
 		t.Errorf("writeTrail = %v, want both faults", err)
 	}
 }
+
+// verifyReader is a service that never took the backups in sink, so that it
+// verifies what the repository holds.
+func verifyReader(t *testing.T, sink BackupSink) *BackupService {
+	t.Helper()
+	return newStandaloneService(t, newStandaloneNode(t).provider(), WithBackupSink(sink))
+}
+
+// verifyInvalid verifies backup id and checks that it is reported invalid
+// with one reason, which says each of says.
+func verifyInvalid(t *testing.T, svc *BackupService, id string, says ...string) *VerifyResult {
+	t.Helper()
+	vr, err := svc.VerifyBackup(context.Background(), id)
+	if err != nil {
+		t.Fatalf("VerifyBackup: %v", err)
+	}
+	if vr.Valid || len(vr.Errors) == 0 {
+		t.Fatalf("VerifyBackup = %+v, want it invalid with a reason", vr)
+	}
+	for _, reason := range vr.Errors {
+		found := true
+		for _, want := range says {
+			found = found && strings.Contains(reason, want)
+		}
+		if found {
+			return vr
+		}
+	}
+	t.Fatalf("Errors = %q, want one saying %q", vr.Errors, says)
+	return nil
+}
+
+// verifyValid verifies backup id and checks that it is reported intact.
+func verifyValid(t *testing.T, svc *BackupService, id string) {
+	t.Helper()
+	if vr, err := svc.VerifyBackup(context.Background(), id); err != nil || !vr.Valid || len(vr.Errors) != 0 {
+		t.Fatalf("VerifyBackup = %+v, %v; want valid", vr, err)
+	}
+}
+
+// matchChecksum rewrites the stored checksum of backup id to that of its
+// stored artifacts, as whoever can write to the repository can.
+func (m *mapSink) matchChecksum(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var all []byte
+	for _, artifact := range slices.Sorted(maps.Keys(m.shards[id])) {
+		all = append(all, m.shards[id][artifact]...)
+	}
+	info := m.infos[id]
+	info.Checksum = shardDigest(all)
+	m.infos[id] = info
+}
+
+// tamperEnvelope alters each authenticated part of backup id's envelope in
+// turn. The artifacts and their checksum are untouched, so only opening the
+// manifest shows it.
+func tamperEnvelope(t *testing.T, sink *mapSink, svc *BackupService, id string) {
+	t.Helper()
+	env := sink.envs[id]
+	for name, field := range map[string][]byte{"wrapped key": env.WrappedDEK, "sealed manifest": env.SealedManifest} {
+		i := len(field) / 2
+		field[i] ^= 0xFF
+		if vr := verifyInvalid(t, svc, id, "manifest: "); !vr.ChecksumMatch {
+			t.Errorf("%s altered: ChecksumMatch = false, want the artifacts' checksum to match", name)
+		}
+		field[i] ^= 0xFF
+		verifyValid(t, svc, id)
+	}
+}
+
+// TestStandaloneBackup_VerifyAuthenticatesManifest: a backup whose artifacts
+// match their checksum is still invalid when its manifest cannot be opened,
+// or names a run mode this build does not know.
+func TestStandaloneBackup_VerifyAuthenticatesManifest(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	node := newStandaloneNode(t, "acme")
+	node.put(t, "default/x", "1", node.system, node.tenants["acme"])
+	info, err := newStandaloneService(t, node.provider(), WithBackupSink(sink)).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	svc := verifyReader(t, sink)
+	verifyValid(t, svc, info.ID)
+	tamperEnvelope(t, sink, svc, info.ID)
+
+	entry, err := svc.loadEntry(ctx, info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, manifest, err := svc.resolveManifest(ctx, entry, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.RunMode = "mesh"
+	env := sink.envs[info.ID]
+	if env.SealedManifest, err = sealManifest(gcm, manifest, buildManifestAAD(info.ID, info.Destination, env.FormatVersion)); err != nil {
+		t.Fatal(err)
+	}
+	verifyInvalid(t, svc, info.ID, `unknown run mode "mesh"`)
+}
+
+// TestStandaloneBackup_RaftNodeVerifyAuthenticatesManifest: a raft node
+// verifies a standalone node's backup, and its own, as strictly as the node
+// that took it.
+func TestStandaloneBackup_RaftNodeVerifyAuthenticatesManifest(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	node := newStandaloneNode(t)
+	node.put(t, "default/x", "1", node.system)
+	sInfo, err := newStandaloneService(t, node.provider(), WithBackupSink(sink)).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("standalone CreateBackup: %v", err)
+	}
+	rInfo, err := mustNewBackupService(t, &oneShardProvider{data: []byte("shard")}, WithBackupSink(sink)).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("raft CreateBackup: %v", err)
+	}
+	raft := mustNewBackupService(t, &oneShardProvider{}, WithBackupSink(sink)).(*BackupService)
+	for name, id := range map[string]string{"standalone backup": sInfo.ID, "raft backup": rInfo.ID} {
+		t.Run(name, func(t *testing.T) {
+			verifyValid(t, raft, id)
+			tamperEnvelope(t, sink, raft, id)
+		})
+	}
+
+	// A raft backup's shard is checked against the manifest too.
+	shards := sink.shards[rInfo.ID]
+	intact := shards[1]
+	shards[1] = append(bytes.Clone(intact), 0)
+	sink.matchChecksum(rInfo.ID)
+	verifyInvalid(t, raft, rInfo.ID, "shard 1:", "digest mismatch")
+	delete(shards, 1)
+	sink.matchChecksum(rInfo.ID)
+	verifyInvalid(t, raft, rInfo.ID, "shard 1:", "not found")
+}
+
+// TestStandaloneBackup_VerifyNamesATamperedOrMissingUnit: an altered,
+// missing or added artifact is named, also when the checksum stored beside
+// the artifacts was rewritten to match them.
+func TestStandaloneBackup_VerifyNamesATamperedOrMissingUnit(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	node := newStandaloneNode(t, "acme")
+	node.put(t, "default/x", "1", node.system, node.tenants["acme"])
+	info, err := newStandaloneService(t, node.provider(), WithBackupSink(sink)).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	svc := verifyReader(t, sink)
+	manifest, _ := openStandaloneBackup(t, svc, info.ID)
+	artifacts := sink.shards[info.ID]
+	check := func(says ...string) {
+		t.Helper()
+		sink.infos[info.ID] = *info
+		if vr := verifyInvalid(t, svc, info.ID, says...); vr.ChecksumMatch {
+			t.Errorf("ChecksumMatch = true with %q", vr.Errors)
+		}
+		sink.matchChecksum(info.ID)
+		if vr := verifyInvalid(t, svc, info.ID, says...); !vr.ChecksumMatch {
+			t.Errorf("ChecksumMatch = false with the checksum rewritten: %q", vr.Errors)
+		}
+	}
+	for _, u := range manifest.Units {
+		unit := "unit " + BackupUnit{Kind: u.Kind, TenantID: u.TenantID}.Name() + ":"
+		intact := artifacts[u.Artifact]
+		artifacts[u.Artifact] = append(bytes.Clone(intact), 0)
+		check(unit, "digest mismatch")
+		delete(artifacts, u.Artifact)
+		check(unit, "not found")
+		artifacts[u.Artifact] = intact
+	}
+	artifacts[99] = []byte("added")
+	check("artifact 99:", "not listed in the manifest")
+	delete(artifacts, 99)
+	sink.infos[info.ID] = *info
+	verifyValid(t, svc, info.ID)
+}
+
+// TestVerifyBackupWithKeyRef: the caller's key reference stands in for the
+// recorded one, and a key that did not seal the backup verifies nothing.
+func TestVerifyBackupWithKeyRef(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	info, err := newStandaloneService(t, newStandaloneNode(t).provider(), WithBackupSink(sink)).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	// The recovery node holds the backup's key under another name.
+	keyDir := t.TempDir()
+	key, err := os.ReadFile(filepath.Join(sharedKeyDir, writeTestKeyFile(t, 41)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"moved.key": key, "wrong.key": bytes.Repeat([]byte{7}, len(key))} {
+		if err := os.WriteFile(filepath.Join(keyDir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := newStandaloneService(t, newStandaloneNode(t).provider(), WithBackupSink(sink), WithKeyDir(keyDir))
+	for keyRef, valid := range map[string]bool{"": false, "wrong.key": false, "absent.key": false, "moved.key": true} {
+		vr, err := svc.VerifyBackupWithKeyRef(ctx, info.ID, keyRef)
+		if err != nil || vr.Valid != valid || (len(vr.Errors) == 0) != valid {
+			t.Errorf("VerifyBackupWithKeyRef(%q) = %+v, %v; want valid %t", keyRef, vr, err, valid)
+		}
+	}
+}
