@@ -1,6 +1,6 @@
 # etcd status API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Endpoints
@@ -46,6 +46,7 @@ The header carries the answering node's replica ID as `member_id`; its revision,
 | `UNAVAILABLE`, `serving group not configured` | No Raft group serves the database: its store is on one node only, as a volume-isolated tenant's is |
 | `UNAVAILABLE`, `serving group <id> is not held by this node` | The node has no replica of the group |
 | `UNAVAILABLE`, `serving group <id>: <reason>` | The node could not read the group's state |
-| `INTERNAL`, `status: <reason>` | `Status` only: the revision or the size could not be read. Both reads are linearizable, so they fail while the group has no leader. |
+| `UNAVAILABLE`, `etcdserver: no leader` | `Status` only: the revision and the size are linearizable reads, and the group has no leader. A leader change, a timeout and a stopping node are `UNAVAILABLE` too, with etcd's own text. |
+| `INTERNAL`, `status: <reason>` | `Status` only: the revision or the size could not be read for another reason |
 
 Authentication, permission, sealed-database and dropped-database refusals are in [etcd-compatibility](../etcd-compatibility/api.md#errors).
