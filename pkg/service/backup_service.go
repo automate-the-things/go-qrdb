@@ -272,6 +272,13 @@ type RestoreOptions struct {
 	// raft node refuses any other value.
 	Part RestorePart
 
+	// Online marks a request that reached a serving node through a transport.
+	// The transport sets it, never its caller: no wire format has a field for
+	// it. A standalone node refuses such a restore with
+	// *BackupFullRestoreOnlineError, since it can be restored only at boot,
+	// before it serves. A raft node checks each shard instead.
+	Online bool
+
 	// DecryptionKeyRef overrides the key reference stored in the backup's
 	// own envelope (BackupEnvelope.KeyRef) -- useful when restoring on a
 	// different node, or after the key file has moved. Left empty, the

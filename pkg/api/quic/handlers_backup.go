@@ -160,6 +160,7 @@ func (s *Server) handleBackupRestore(ctx context.Context, payload []byte) ([]byt
 		ValidateFirst:    req.GetValidateFirst(),
 		DecryptionKeyRef: req.GetDecryptionKeyRef(),
 		AllowPlaintext:   req.GetAllowPlaintext(),
+		Online:           true,
 	})
 	if err != nil {
 		return nil, err

@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2047,5 +2048,40 @@ func TestOpenManifest_LegacyManifestWithoutRunModeIsRaft(t *testing.T) {
 	}
 	if err := requireRaftManifest(opened); err != nil {
 		t.Fatalf("a raft node refuses it: %v", err)
+	}
+}
+
+// A serving standalone node refuses every full restore, whatever part or
+// backup it names, and leaves its units and its audit trail as they were. The
+// same restore at boot succeeds.
+func TestStandaloneBackup_OnlineFullRestoreRefusedBeforeAnyWrite(t *testing.T) {
+	ctx := context.Background()
+	src, sink, id := backedUpNode(t)
+	dst := newStandaloneNode(t)
+	svc := dst.restorer(t, sink)
+	before := dst.state(t)
+	for name, opts := range map[string]RestoreOptions{
+		"everything":     {BackupID: id},
+		"validate first": {BackupID: id, ValidateFirst: true},
+		"audit":          {BackupID: id, Part: RestorePartAudit},
+		"system":         {BackupID: id, Part: RestorePartSystem},
+		"tenants":        {BackupID: id, Part: RestorePartTenants},
+		"unknown backup": {BackupID: "no-such-backup"},
+	} {
+		opts.Online = true
+		res, err := svc.RestoreBackup(ctx, opts)
+		var online *BackupFullRestoreOnlineError
+		if res != nil || !errors.As(err, &online) || online.BackupID != opts.BackupID {
+			t.Errorf("%s: RestoreBackup = %+v, %v; want *BackupFullRestoreOnlineError for %s", name, res, err, opts.BackupID)
+		}
+		if got := dst.state(t); !maps.Equal(got, before) {
+			t.Fatalf("%s: the refused restore left %v, want %v", name, got, before)
+		}
+	}
+	if _, err := svc.RestoreBackup(ctx, RestoreOptions{BackupID: id}); err != nil {
+		t.Fatalf("RestoreBackup at boot: %v", err)
+	}
+	if got, want := dst.state(t), src.state(t); !maps.Equal(got, want) {
+		t.Errorf("the node restored at boot holds %v, want %v", got, want)
 	}
 }
