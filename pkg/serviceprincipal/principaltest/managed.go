@@ -49,17 +49,21 @@ func CheckManaged(t *testing.T, v ManagedVerbs, tenantID, other, roleID string) 
 	t.Helper()
 	const missing = "00000000-0000-4000-8000-000000000000"
 	creator, admin, foreign := As(tenantID, 7), As(tenantID, 8), As(other, 7)
-	p, err := v.Create(creator, &serviceprincipal.CreateRequest{Name: "managed", Managed: true, Transports: []string{"rest", "grpc"}})
-	if err != nil {
-		t.Fatalf("create managed: %v", err)
+	accept := func(name string, got *serviceprincipal.ServicePrincipal, err error, is func(*serviceprincipal.ServicePrincipal) bool) {
+		t.Helper()
+		if err != nil || !is(got) {
+			t.Fatalf("%s = %+v, %v", name, got, err)
+		}
+	}
+	holds := func(roles ...string) func(*serviceprincipal.ServicePrincipal) bool {
+		return func(p *serviceprincipal.ServicePrincipal) bool { return slices.Equal(p.RoleIDs, roles) }
 	}
 	want := &serviceprincipal.Management{
 		Creator:    serviceprincipal.Creator{Kind: serviceprincipal.CreatorUser, TenantID: tenantID, ID: "7"},
 		Transports: []string{"grpc", "rest"},
 	}
-	if !reflect.DeepEqual(p.Management, want) {
-		t.Fatalf("management = %+v, want %+v", p.Management, want)
-	}
+	p, err := v.Create(creator, &serviceprincipal.CreateRequest{Name: "managed", Managed: true, Transports: []string{"rest", "grpc"}})
+	accept("create managed", p, err, func(p *serviceprincipal.ServicePrincipal) bool { return reflect.DeepEqual(p.Management, want) })
 	refuse := func(name string, is func(error) bool, err error) {
 		t.Helper()
 		if err == nil || !is(err) {
@@ -74,15 +78,11 @@ func CheckManaged(t *testing.T, v ManagedVerbs, tenantID, other, roleID string) 
 	refuse("bind of a role that is none", v.Invalid, bind(creator, missing))
 	refuse("bind of a malformed role", v.Invalid, bind(creator, "admin"))
 	bound, err := v.Bind(creator, p.ID, roleID)
-	if err != nil || !slices.Equal(bound.RoleIDs, []string{roleID}) {
-		t.Fatalf("bind by the creator = %+v, %v, want the role alone", bound, err)
-	}
+	accept("bind by the creator", bound, err, holds(roleID))
 	refuse("unbind by another account", v.Denied, unbind(admin, roleID))
 	refuse("unbind by the creator's number in another tenant", v.NotFound, unbind(foreign, roleID))
 	left, err := v.Unbind(creator, p.ID, roleID)
-	if err != nil || len(left.RoleIDs) != 0 {
-		t.Fatalf("unbind by the creator = %+v, %v, want no role", left, err)
-	}
+	accept("unbind by the creator", left, err, holds())
 	refuse("unbind of a role not held", v.NotFound, unbind(creator, roleID))
 
 	create := func(ctx context.Context, req *serviceprincipal.CreateRequest) error {
@@ -94,10 +94,7 @@ func CheckManaged(t *testing.T, v ManagedVerbs, tenantID, other, roleID string) 
 	refuse("create managed by nobody", v.Denied, create(tenant.WithTenantID(context.Background(), tenantID), &serviceprincipal.CreateRequest{Name: "x", Managed: true}))
 
 	plain, err := v.Create(creator, &serviceprincipal.CreateRequest{Name: "plain"})
-	if err != nil || plain.Management != nil {
-		t.Fatalf("create = %+v, %v, want a principal that is not managed", plain, err)
-	}
-	if got, err := v.Bind(admin, plain.ID, roleID); err != nil || !slices.Equal(got.RoleIDs, []string{roleID}) {
-		t.Errorf("bind on a principal that is not managed = %+v, %v, want the role", got, err)
-	}
+	accept("create not managed", plain, err, func(p *serviceprincipal.ServicePrincipal) bool { return p.Management == nil })
+	got, err := v.Bind(admin, plain.ID, roleID)
+	accept("bind by another account on a principal that is not managed", got, err, holds(roleID))
 }
