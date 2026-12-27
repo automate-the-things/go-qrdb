@@ -56,8 +56,8 @@ has no copy in this directory, for the reason given under the table.
 | [grpc-web-protocol.md](grpc-web-protocol.md) | gRPC Web | grpc/grpc commit `5563edae1431e2955c38b1f1ba1ccf7f2c4cebd2` | `pkg/api/grpcweb` (gRPC-Web framing over the gRPC server's own handler, served by `pkg/api/rest`) | https://github.com/grpc/grpc/blob/5563edae1431e2955c38b1f1ba1ccf7f2c4cebd2/doc/PROTOCOL-WEB.md |
 | link only | MySQL Client/Server Protocol | as implemented by go-mysql-server | `pkg/sql/mysql` (via dolthub go-mysql-server and vitess) | https://dev.mysql.com/doc/dev/mysql-server/latest/PAGE_PROTOCOL.html |
 | link only | PostgreSQL Frontend/Backend Protocol | protocol 3.0 | `pkg/sql/pgsql` (via jeroenrinzema/psql-wire v0.20.0; jackc/pgx `pgtype` for values) | https://www.postgresql.org/docs/current/protocol.html |
-| link only | etcd v3 API | etcd API v3.7 (`go.etcd.io/etcd/api/v3` v3.7.3) | `pkg/api/etcd` | https://etcd.io/docs/v3.7/learning/api/ |
-| link only | Model Context Protocol specification | as implemented by `mark3labs/mcp-go` v1.5.0 | `pkg/api/mcp`, `sdk/go/transport/mcp` | https://modelcontextprotocol.io/specification |
+| link only | etcd v3 API | etcd API v3.7 (`go.etcd.io/etcd/api/v3` v3.7.4) | `pkg/api/etcd` | https://etcd.io/docs/v3.7/learning/api/ |
+| link only | Model Context Protocol specification | as implemented by `mark3labs/mcp-go` v1.7.0 | `pkg/api/mcp`, `sdk/go/transport/mcp` | https://modelcontextprotocol.io/specification |
 | link only | In Search of an Understandable Consensus Algorithm (Raft) | extended version, 2014 | go-quicraft (consensus; consumed, not implemented, here) | https://raft.github.io/raft.pdf |
 
 ## Why some rows are link only
