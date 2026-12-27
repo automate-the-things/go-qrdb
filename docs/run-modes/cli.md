@@ -38,9 +38,10 @@ the binary was built is what tells them apart.
 
 ## Recognising a mode refusal
 
-`qrdb admin capabilities` reports `cluster`, `backup` and `rebalance` false on a
-standalone daemon. The raft-only families are the etcd protocol, `backup`,
-`rebalance` and the `admin` cluster verbs (`member`, `snapshot`). The etcd
+`qrdb admin capabilities` reports `cluster` and `rebalance` false on a
+standalone daemon. The raft-only families are the etcd protocol, `rebalance`
+and the `admin` cluster verbs (`member`, `snapshot`). `backup` works in both
+modes, but a standalone daemon refuses a restore while it serves. The etcd
 listener's refusal names the remedy:
 
 ```text

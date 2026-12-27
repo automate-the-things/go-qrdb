@@ -140,8 +140,8 @@ type VerifyResult struct {
   API offers.
 - **Backups are full, never incremental.** Each capture is complete for the
   shards it names.
-- **Shard backup and restore require raft mode.** In standalone they refuse with
-  `requires mode: raft`.
+- **A standalone node captures its own store, not shards.** Its backup is
+  always encrypted, and a node that is serving refuses a restore.
 
 ## Permission model
 
