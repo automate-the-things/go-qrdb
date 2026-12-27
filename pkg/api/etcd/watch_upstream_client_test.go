@@ -163,19 +163,18 @@ func TestEtcdClient_FragmentsReassembleBesideAnotherWatch(t *testing.T) {
 	}
 
 	a.events <- watch.WatchResponse{Revision: 5, Events: []*watch.Event{putEvent("a1", 5)}, Fragment: true}
-	// Let a's first fragment reach its forwarder before b's event is sent.
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, "a's forwarder reads its first fragment", func() bool { return len(a.events) == 0 })
 	b.events <- watch.WatchResponse{Revision: 6, Events: []*watch.Event{putEvent("b", 6)}}
-	time.Sleep(50 * time.Millisecond)
+	// b's event reaches the client while a's revision is still incomplete.
+	respB, ok := nextResponse(t, chB)
+	if !ok || len(respB.Events) != 1 || string(respB.Events[0].Kv.Key) != "b" {
+		t.Fatalf("watch b: response = %+v (open %v), want its event b", respB, ok)
+	}
 	a.events <- watch.WatchResponse{Revision: 5, Events: []*watch.Event{putEvent("a2", 5)}}
 
 	respA, ok := nextResponse(t, chA)
 	if !ok || len(respA.Events) != 2 || string(respA.Events[0].Kv.Key) != "a1" || string(respA.Events[1].Kv.Key) != "a2" {
 		t.Fatalf("watch a: response = %+v (open %v), want revision 5 reassembled as a1, a2", respA, ok)
-	}
-	respB, ok := nextResponse(t, chB)
-	if !ok || len(respB.Events) != 1 || string(respB.Events[0].Kv.Key) != "b" {
-		t.Fatalf("watch b: response = %+v (open %v), want its event b", respB, ok)
 	}
 }
 
