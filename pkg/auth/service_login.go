@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
@@ -92,7 +93,35 @@ type ServiceLogin struct {
 	CredentialID string
 	// Name is the principal's name.
 	Name string
+	// RoleIDs are the roles of the tenant bound to the principal.
+	RoleIDs []string
+	// Managed marks a principal managed by its creator: a policy only
+	// narrows what its roles give it, and it is accepted on Transports
+	// alone.
+	Managed    bool
+	Transports []string
 }
+
+// ServiceTransports returns the transports a managed service principal can be
+// accepted on: the listeners a service logs in to.
+func ServiceTransports() []string { return []string{"grpc", "mcp", "quic", "rest", "unix"} }
+
+// ServiceTransportError reports that a managed service principal logged in on
+// a transport its creator did not name. The credential is good; the login is
+// refused.
+type ServiceTransportError struct {
+	PrincipalID string
+	// Transport is empty when the login came in on none that is known.
+	Transport string
+}
+
+func (e *ServiceTransportError) Error() string {
+	return "qrdb/auth: service principal " + strconv.Quote(e.PrincipalID) + " is not accepted on transport " + strconv.Quote(e.Transport)
+}
+
+// Unwrap returns ErrUnauthorized: the refusal is of an identity that was
+// proven, never a reason to try another credential.
+func (e *ServiceTransportError) Unwrap() error { return ErrUnauthorized }
 
 // ServiceCredentials finds the service principal a credential proves. It is
 // asked at every authentication and its answer is not kept. A credential that

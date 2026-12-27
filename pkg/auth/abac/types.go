@@ -234,6 +234,15 @@ type Subject struct {
 	// Authenticated indicates whether the subject is authenticated.
 	Authenticated bool `json:"authenticated" yaml:"authenticated"`
 
+	// NarrowOnly marks a subject to which no allow applies, however it is
+	// matched: a managed service principal. A deny applies as to any other.
+	// It is read from the identity's login, never from a request.
+	NarrowOnly bool `json:"-" yaml:"-"`
+
+	// serviceLogin is set when NarrowOnly was read from a service login. For
+	// any other service the evaluator reads the record.
+	serviceLogin bool
+
 	// MFAVerified indicates whether MFA was verified.
 	MFAVerified bool `json:"mfa_verified,omitempty" yaml:"mfa_verified,omitempty"`
 

@@ -35,6 +35,8 @@ const (
 	AuditActionBindCertificate        = "service_principal.bind_certificate"
 	AuditActionCreateClientCredential = "service_principal.create_client_credential"
 	AuditActionUnbindCredential       = "service_principal.unbind_credential"
+	AuditActionBindRole               = "service_principal.bind_role"
+	AuditActionUnbindRole             = "service_principal.unbind_role"
 )
 
 // audited records each verb a caller completes, with the caller's identity.
@@ -53,7 +55,16 @@ func WithAudit(store Store, logger audit.AuditLogger) Store {
 }
 
 func (a *audited) Create(ctx context.Context, req *CreateRequest) (*ServicePrincipal, error) {
-	return a.one(ctx, AuditActionCreate)(a.Store.Create(ctx, req))
+	p, err := a.Store.Create(ctx, req)
+	if err != nil {
+		return p, err
+	}
+	attrs := map[string]any{"name": p.Name, "state": string(p.State)}
+	if p.Management != nil {
+		attrs["managed"], attrs["transports"] = true, p.Management.Transports
+	}
+	a.emit(ctx, AuditActionCreate, p.TenantID, "service_principal:"+p.ID, attrs)
+	return p, nil
 }
 
 func (a *audited) Get(ctx context.Context, id string) (*ServicePrincipal, error) {
@@ -97,6 +108,32 @@ func (a *audited) Unbind(ctx context.Context, id, credentialID string) (*Service
 	return p, err
 }
 
+func (a *audited) BindRole(ctx context.Context, id, roleID string, authorize RoleAuthorizer) (*ServicePrincipal, error) {
+	p, err := a.Store.BindRole(ctx, id, roleID, authorize)
+	return p, a.role(ctx, AuditActionBindRole, id, roleID, p, err)
+}
+
+func (a *audited) UnbindRole(ctx context.Context, id, roleID string, authorize RoleAuthorizer) (*ServicePrincipal, error) {
+	p, err := a.Store.UnbindRole(ctx, id, roleID, authorize)
+	return p, a.role(ctx, AuditActionUnbindRole, id, roleID, p, err)
+}
+
+// role records a verb on one role binding, and a refusal of anyone but the
+// creator of a managed principal. It returns err.
+func (a *audited) role(ctx context.Context, action, id, roleID string, p *ServicePrincipal, err error) error {
+	attrs := map[string]any{"role_id": roleID}
+	var managed *ManagedError
+	switch {
+	case err == nil:
+		attrs["name"] = p.Name
+		a.emit(ctx, action, p.TenantID, "service_principal:"+p.ID, attrs)
+	case errors.As(err, &managed):
+		attrs["reason"] = managed.Error()
+		a.emitOutcome(ctx, action, tenantid.Normalize(tenant.FromContext(ctx)), "service_principal:"+id, audit.OutcomeDenied, attrs)
+	}
+	return err
+}
+
 // credential records a verb on one credential of p.
 func (a *audited) credential(ctx context.Context, action string, p *ServicePrincipal, attrs map[string]any) {
 	attrs["name"] = p.Name
@@ -122,6 +159,10 @@ func (a *audited) one(ctx context.Context, action string) func(*ServicePrincipal
 }
 
 func (a *audited) emit(ctx context.Context, action, tenantID, resource string, attrs map[string]any) {
+	a.emitOutcome(ctx, action, tenantID, resource, audit.OutcomeSuccess, attrs)
+}
+
+func (a *audited) emitOutcome(ctx context.Context, action, tenantID, resource, outcome string, attrs map[string]any) {
 	var actor string
 	if id := auth.IdentityFromContext(ctx); id != nil {
 		actor = id.Subject
@@ -131,7 +172,7 @@ func (a *audited) emit(ctx context.Context, action, tenantID, resource string, a
 		TenantID:   tenantID,
 		Resource:   resource,
 		Action:     action,
-		Outcome:    audit.OutcomeSuccess,
+		Outcome:    outcome,
 		Attributes: attrs,
 	})
 }
@@ -161,5 +202,5 @@ func (r subjectResolver) ResolveService(ctx context.Context, tenantID, name stri
 		}
 		return abac.ServiceRecord{}, err
 	}
-	return abac.ServiceRecord{ID: p.ID, Active: p.Active()}, nil
+	return abac.ServiceRecord{ID: p.ID, Active: p.Active(), Managed: p.Management != nil}, nil
 }

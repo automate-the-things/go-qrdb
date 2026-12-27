@@ -51,6 +51,11 @@ type ServicePrincipal struct {
 	State State `json:"state"`
 	// Credentials are what proves the principal at a login.
 	Credentials []Credential `json:"credentials,omitempty"`
+	// RoleIDs are the roles of the tenant bound to the principal.
+	RoleIDs []string `json:"roleIds,omitempty"`
+	// Management is set on a principal managed by its creator. It is written
+	// at create and does not change.
+	Management *Management `json:"management,omitempty"`
 	// CreatedAt and UpdatedAt are in UTC.
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -116,6 +121,12 @@ type CreateRequest struct {
 	TenantID string `json:"tenantId,omitempty"`
 	// Name is the principal's name.
 	Name string `json:"name"`
+	// Managed makes the caller the principal's manager: see Management.
+	Managed bool `json:"managed,omitempty"`
+	// Transports are the transports a managed principal is accepted on, by
+	// the names in auth.ServiceTransports. None accepts it nowhere. They are refused
+	// on a principal that is not managed.
+	Transports []string `json:"transports,omitempty"`
 }
 
 // ListRequest lists a tenant's service principals.
