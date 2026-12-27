@@ -1409,6 +1409,16 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		return &DropError{Name: name, Err: err}
 	}
 
+	return m.finishDrop(ctx, cat, key, db, claim)
+}
+
+// finishDrop is the end of a drop whose shared data is reclaimed: what the
+// database keeps outside the shared store, then the catalog record, which
+// goes only while it carries claim. The caller holds key's claim
+// (awaitClaim) and checked under it that the record is still the drop's.
+func (m *Manager) finishDrop(ctx context.Context, cat Catalog, key dbKey, db *Database, claim string) error {
+	name := key.name
+
 	// 2. Close the database's own backend, so a dedicated store releases its
 	//    files before the directory holding them is removed. Status is
 	//    exactly what it was before step 0 -- the fence never touches it --
@@ -1511,6 +1521,203 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	m.logger.Info("database dropped", slog.String("name", name))
 	return nil
 }
+
+// DropClaimed drops incarnation of tenantID's database name under claim, a
+// token its caller holds: a cleanup that took an abandoned tenant import over
+// drops each database the import left with the claim of its cleanup. Unlike
+// Drop, it never puts a database back: what it began is finished by the next
+// DropClaimed, under the same claim or a later one.
+//
+// The database is found by name and incarnation. When the name holds another
+// incarnation, or none, it is *NotFoundError and nothing is touched. A
+// database this node does not have open is opened first.
+//
+// claim replaces the drop claim DropClaimed finds on the catalog record, so a
+// drop a stopped holder left half done is taken over and finished. From then
+// on no write of the holder replaced takes effect, however late it arrives:
+// each one compares the claim inside the write itself -- the catalog record's
+// on the record, the ones in the database's store on the fence marker, which
+// is stamped with the claim -- and what is removed on this node is removed
+// under the name's local claim, after the record is read again. The holder
+// replaced gets *DropSupersededError.
+//
+// A store that cannot compare inside a write, and a Manager with no
+// KeyspaceReclaimer, refuse the drop with
+// *tenant.ProvisionFenceUnavailableError before the first write. The database
+// then stays as it is.
+//
+// DropClaimed checks no permission: the caller authorises the access first.
+// Whether the caller still holds its cleanup is also the caller's to check
+// before each call, because a claim presented anew takes the drop over again.
+func (m *Manager) DropClaimed(ctx context.Context, tenantID, name, incarnation, claim string) error {
+	if err := CheckDroppable(name); err != nil {
+		return err
+	}
+	if claim == "" {
+		return &DropError{Name: name, Err: &emptyDropClaimError{}}
+	}
+	cat, err := m.catalog("drop database")
+	if err != nil {
+		return err
+	}
+	meta, err := cat.Get(ctx, tenantID, name)
+	if err != nil {
+		return err
+	}
+	if meta.Incarnation != incarnation {
+		return &NotFoundError{Name: name}
+	}
+	if err := m.claimedDropSupported(ctx, cat, tenantID); err != nil {
+		return err
+	}
+	db, err := m.Open(ctx, tenantID, name)
+	if err != nil {
+		return err
+	}
+	if db.Incarnation() != incarnation {
+		return &StaleDatabaseError{Name: name, TenantID: tenantID}
+	}
+	key := keyFor(tenantID, name)
+	if _, inFlight := m.dropping.LoadOrStore(key, struct{}{}); inFlight {
+		return &DropInProgressError{Name: name}
+	}
+	defer m.dropping.Delete(key)
+
+	hold := &dropHold{cat: cat, db: db, replaces: meta.DropClaim, claim: claim}
+	wasDropping := db.Dropping()
+	db.SetDropping(true)
+	if err := m.reclaimClaimed(ctx, key, hold); err != nil {
+		if !hold.asked {
+			db.SetDropping(wasDropping)
+		}
+		return err
+	}
+
+	// The rest acts on this node by name, as in drop (step 1b), and here the
+	// claim is read again as well: this node may have been paused since its
+	// last write, and a successor finished the drop meanwhile.
+	unclaim, err := m.awaitClaim(ctx, key)
+	if err != nil {
+		return &DropError{Name: name, Err: err}
+	}
+	defer unclaim()
+	superseded := &DropSupersededError{Name: name, TenantID: db.TenantID()}
+	if current, ok := m.databases.Load(key); !ok || current != db {
+		return superseded
+	}
+	if err := hold.require(ctx); err != nil {
+		return err
+	}
+	err = m.finishDrop(ctx, cat, key, db, claim)
+	if _, replaced := errors.AsType[*DropInProgressError](err); replaced {
+		return superseded
+	}
+	return err
+}
+
+// claimedDropSupported refuses a claimed drop this Manager cannot make under
+// a compare: one with no shared store to fence the database in, or with a
+// catalog store that has no guarded batch.
+func (m *Manager) claimedDropSupported(ctx context.Context, cat Catalog, tenantID string) error {
+	if m.reclaimer == nil {
+		return &tenant.ProvisionFenceUnavailableError{TenantID: tenantID}
+	}
+	kv, ok := cat.(*KVCatalog)
+	if !ok {
+		return nil // Catalog.Update and Delete compare by contract
+	}
+	store, err := kv.store(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	_, err = catalogBatch(store, tenantID)
+	return err
+}
+
+// reclaimClaimed fences and reclaims the shared data of hold's database: step
+// 1 of drop, under the caller's claim and with no way back. The reclaimer
+// takes the claim itself, once it knows that every store it writes to can
+// compare inside a write, and reclaims the logs while its fence is on them.
+func (m *Manager) reclaimClaimed(ctx context.Context, key dbKey, hold *dropHold) error {
+	db, name, tenantID := hold.db, key.name, hold.db.TenantID()
+	ctx = context.WithValue(ctx, (*KeyspaceReclaimer)(nil), hold.take)
+	if err := m.reclaimer.FenceDatabaseKeyspace(ctx, tenantID, name, db.Incarnation(), hold.claim); err != nil {
+		return &KeyspaceFenceError{Name: name, TenantID: tenantID, Err: err, RolledBack: !hold.asked}
+	}
+	if !hold.asked {
+		return &tenant.ProvisionFenceUnavailableError{TenantID: tenantID}
+	}
+	if err := m.recordDrop(key.tenant, name); err != nil {
+		return &KeyspaceFenceError{Name: name, TenantID: tenantID, Err: err}
+	}
+	m.runDropFenced(ctx, tenantID, name)
+	logsReclaimed := false
+	ctx = context.WithValue(ctx, (*DatabaseLogReclaimer)(nil), func(ctx context.Context) error {
+		logsReclaimed = true
+		return m.reclaimLogs(ctx, db)
+	})
+	if err := m.reclaimer.ReclaimDatabaseKeyspace(ctx, tenantID, name, db.Incarnation(), hold.claim); err != nil {
+		return &KeyspaceReclaimError{Name: name, TenantID: tenantID, Err: err}
+	}
+	if !logsReclaimed {
+		return &tenant.ProvisionFenceUnavailableError{TenantID: tenantID}
+	}
+	return nil
+}
+
+// dropHold is the claim of one DropClaimed on its database's catalog record.
+type dropHold struct {
+	cat      Catalog
+	db       *Database
+	replaces string // the drop claim on the record when the drop began
+	claim    string
+
+	asked bool // the record may carry claim
+	taken bool // the record was seen to carry claim
+}
+
+// take puts the claim on the record, in place of the one found when the drop
+// began and of no other, and from then on requires that it is still there.
+func (h *dropHold) take(ctx context.Context) error {
+	if h.taken {
+		return h.require(ctx)
+	}
+	h.asked = true
+	superseded := &DropSupersededError{Name: h.db.Name(), TenantID: h.db.TenantID()}
+	err := h.cat.Update(ctx, h.db.TenantID(), h.db.Name(), h.db.Incarnation(), func(meta *DatabaseMeta) error {
+		if meta.DropClaim != h.replaces && meta.DropClaim != h.claim {
+			return superseded
+		}
+		meta.Dropping = true
+		meta.DropClaim = h.claim
+		return nil
+	})
+	if _, gone := errors.AsType[*NotFoundError](err); gone {
+		return superseded
+	}
+	h.taken = err == nil
+	return err
+}
+
+// require returns *DropSupersededError unless the record is still of the
+// database's incarnation and carries the claim.
+func (h *dropHold) require(ctx context.Context) error {
+	meta, err := h.cat.Get(ctx, h.db.TenantID(), h.db.Name())
+	_, gone := errors.AsType[*NotFoundError](err)
+	if err != nil && !gone {
+		return &DropError{Name: h.db.Name(), Err: err}
+	}
+	if gone || meta.Incarnation != h.db.Incarnation() || meta.DropClaim != h.claim {
+		return &DropSupersededError{Name: h.db.Name(), TenantID: h.db.TenantID()}
+	}
+	return nil
+}
+
+// emptyDropClaimError refuses a claimed drop without a claim: the empty claim
+// is what a record carries when no drop holds it.
+type emptyDropClaimError struct{}
+
+func (e *emptyDropClaimError) Error() string { return "the drop claim is empty" }
 
 // ownsObjectStorage reports whether cfg is an object-storage database with
 // an Objstore block of its own (row #1566): its provider namespace is
