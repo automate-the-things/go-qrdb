@@ -16,6 +16,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -63,6 +64,52 @@ func ProvisionStampGuard(tenantID string, fence []byte) (WriteGuard, error) {
 	})
 }
 
+// cleanupStampHolder marks a provision stamp as a cleanup's.
+const cleanupStampHolder = "cleanup"
+
+// heldByCleanup reports whether stamp is the claim of a cleanup.
+func heldByCleanup(stamp []byte) bool {
+	var holder struct {
+		Holder string `json:"holder"`
+	}
+	return json.Unmarshal(stamp, &holder) == nil && holder.Holder == cleanupStampHolder
+}
+
+// takeOver replaces the store's stamp of tenantID with fence, the claim of a
+// cleanup, whoever stamped the store before. held is asked after each read
+// and before the swap of the bytes read, and answers with an error once
+// another cleanup has the fence. A swap of a holder that asked in time but
+// arrives after a successor's stamp finds other bytes and is refused; one
+// that arrives before it is replaced by the successor. A lost swap is
+// therefore read again for as long as fence is held.
+func (r stampRecord) takeOver(ctx context.Context, tenantID string, fence []byte, held func(context.Context) error) error {
+	key := ProvisionStampKey(tenantID)
+	for {
+		current, err := r.read(ctx)
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(current, fence) {
+			return nil
+		}
+		if err := held(ctx); err != nil {
+			return err
+		}
+		var stamped bool
+		if current == nil {
+			stamped, err = r.store.PutIfAbsent(ctx, key, fence)
+		} else {
+			stamped, err = r.store.CompareAndSwap(ctx, key, current, fence)
+		}
+		if err != nil || stamped {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+}
+
 // guardEnforcer is a key-value service that reports whether its writes carry
 // their context's WriteGuard. See KVService.GuardsEnforced.
 type guardEnforcer interface {
@@ -87,7 +134,9 @@ func NewProvisionStampService(kv ReclaimKV) *ProvisionStampService {
 // replaces the stamp it reads and no other: when another holder stamps the
 // group in between, that stamp stays and the call returns
 // *tenant.ProvisionSupersededError. Stamping the same bytes again succeeds,
-// so a call whose outcome is unknown can be repeated.
+// so a call whose outcome is unknown can be repeated. The stamp of a cleanup
+// is replaced only by another cleanup's: a create that lost its fence gets
+// *tenant.ProvisionSupersededError.
 //
 // It returns *tenant.ProvisionFenceUnavailableError, and writes nothing, when
 // the group does not enforce write guards or its service cannot report that
@@ -108,6 +157,9 @@ func (s *ProvisionStampService) Stamp(ctx context.Context, tenantID string, fenc
 	}
 	if present && bytes.Equal(current, fence) {
 		return nil
+	}
+	if heldByCleanup(current) && !heldByCleanup(fence) {
+		return &tenant.ProvisionSupersededError{TenantID: tenantID}
 	}
 	var stamped bool
 	if present {
