@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-// The tests below cover -base, -vuln and -bump (ruling 640): fake git,
+// The tests below cover -base, -vuln and -bump: fake git,
 // govulncheck and go get seams over the testdata fixtures.
 
 // fakeBase answers GoModAt from memory.

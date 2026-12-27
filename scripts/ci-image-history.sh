@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # scripts/ci-image-history.sh: fail when an image carries a private address,
-# a runner-provided address or a credential (Tenant Agent rulings 888, 901;
-# ci-image-history v2, ci-template v1.85.3). A build takes the runner's
+# a runner-provided address or a credential
+# (ci-image-history v2, ci-template v1.85.3). A build takes the runner's
 # caches and proxies as BuildKit secrets, which no layer and no history entry
 # keeps; a build argument's value, by contrast, is recorded in every RUN of
 # the history, and an ENV in the config. Any image may one day be pushed
-# beyond the LAN, and ruling 887 keeps internal addresses out of everything
-# public, metadata included. For each image it reads the history (every
+# beyond the LAN, and a published image must show no internal address, its
+# metadata included. For each image it reads the history (every
 # entry's command and comment) and the config (env, labels, command) and
 # fails on:
 #   - an RFC 1918 address;
@@ -22,11 +22,11 @@
 # every runner kind: on a GitHub-hosted runner the variables are unset and
 # the address and credential classes still apply.
 #
-# A dev cache named by hostname is no RFC 1918 literal (#2061), so the check
+# A dev cache named by hostname is no RFC 1918 literal, so the check
 # also fails on: the value of DEVCACHE_APT_PROXY or DEVCACHE_NPM_REGISTRY,
 # when set, and its host[:port]; each element of the Go proxy chain in
 # GO_BUILD_PROXY, GOPROXY or DEVCACHE_GOPROXY other than the public one
-# (proxy.golang.org, direct, off), and its host[:port] (DS-11899); and,
+# (proxy.golang.org, direct, off), and its host[:port]; and,
 # always, an apt proxy setting (Acquire::http::Proxy), a DEVCACHE_ name or
 # the name GO_BUILD_PROXY, which only a build argument or a baked setting
 # leaves there.
@@ -53,7 +53,7 @@ for v in "${DEVCACHE_APT_PROXY:-}" "${DEVCACHE_NPM_REGISTRY:-}"; do
 	cache+=(-e "$v")
 	if [ -n "$hp" ]; then cache+=(-e "$hp"); fi
 done
-# The Go proxy chains (DS-11899): each `|` or `,` separated element of
+# The Go proxy chains: each `|` or `,` separated element of
 # GO_BUILD_PROXY, GOPROXY or DEVCACHE_GOPROXY that is not the public chain
 # (proxy.golang.org, direct, off), and its host[:port].
 for v in "${GO_BUILD_PROXY:-}" "${GOPROXY:-}" "${DEVCACHE_GOPROXY:-}"; do

@@ -23,7 +23,8 @@ import (
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
-// draftSkipCIPath is the workflow whose draft skip ruling 214 requires.
+// draftSkipCIPath is the workflow that must skip its jobs on a draft pull request:
+// a draft is not ready to be judged, so it spends no runner time.
 var draftSkipCIPath = filepath.Join("..", "..", ".github", "workflows", "ci.yml")
 
 // draftSkipGateJob is the one job that runs on a draft, to fail it.
@@ -72,39 +73,39 @@ func TestCIDraftSkip_EveryJobButGateSkipsOnDraft(t *testing.T) {
 			continue
 		}
 		if name == templateHarnessJob {
-			// ci-template v1.78 (DS-11253): template-harness-tests.py H0 pins
+			// template-harness-tests.py check H0 pins
 			// this job's if: verbatim, so it cannot carry the clause. It needs
 			// preflight alone and its if: has no always() or other status
 			// function, so a draft's skipped preflight skips it too.
 			needs, _ := job.Needs.([]any)
 			if len(needs) != 1 || needs[0] != "preflight" || strings.Contains(job.If, "()") ||
 				!strings.Contains(wf.Jobs["preflight"].If, draftSkipCondition) {
-				t.Errorf("job %s: needs %v, if: %q; want needs [preflight] alone, no status function, and preflight's if: holding %q (ruling 214)",
+				t.Errorf("job %s: needs %v, if: %q; want needs [preflight] alone, no status function, and preflight's if: holding %q",
 					name, job.Needs, job.If, draftSkipCondition)
 			}
 			continue
 		}
 		if want, ok := outsideGate[name]; ok && (name == queueSweepJob || name == affectedAuditJob) {
-			// ci-template v1.86.0: the queue sweep runs on merge_group alone
+			// The queue sweep runs on merge_group alone
 			// and the audit on the schedule alone, so no pull_request run,
 			// draft or not, runs either. ci_tiers_test.go pins both if:s.
 			if job.If != want || strings.Contains(job.If, "pull_request") {
-				t.Errorf("job %s: if: %q; want %q, never a pull_request run (ruling 214)", name, job.If, want)
+				t.Errorf("job %s: if: %q; want %q, never a pull_request run", name, job.If, want)
 			}
 			continue
 		}
 		if name == failureIssueJob {
-			// ci-template v1.81: failure-issue runs only on a schedule run
-			// (the handbook template's if: carries no draft clause), so a
+			// failure-issue runs only on a schedule run
+			// (its if: carries no draft clause), so a
 			// pull_request run, draft or not, never runs it. Its if: is
 			// pinned verbatim, which holds the schedule-only term.
 			if job.If != failureIssueIf || !strings.Contains(job.If, "github.event_name == 'schedule'") {
-				t.Errorf("job %s: if: %q; want %q, schedule runs only (ci-template v1.81, ruling 214)", name, job.If, failureIssueIf)
+				t.Errorf("job %s: if: %q; want %q, schedule runs only", name, job.If, failureIssueIf)
 			}
 			continue
 		}
 		if !strings.Contains(job.If, draftSkipCondition) {
-			t.Errorf("job %s: if: %q lacks %q (ruling 214)", name, job.If, draftSkipCondition)
+			t.Errorf("job %s: if: %q lacks %q", name, job.If, draftSkipCondition)
 		}
 	}
 }
@@ -128,8 +129,8 @@ func TestCIDraftSkip_GateRunsAndFailsOnDraft(t *testing.T) {
 }
 
 // TestCIDraftSkip_DraftLiftTrigger: a draft runs no CI, so marking the PR
-// ready must start the run itself (ready_for_review, ci-template v1.35.3,
-// DS-8544); without it the lift waits for a push. edited stays out: a title or
+// ready must start the run itself (ready_for_review);
+// without it the lift waits for a push. edited stays out: a title or
 // body edit changes no code.
 func TestCIDraftSkip_DraftLiftTrigger(t *testing.T) {
 	types := loadDraftSkipWorkflow(t).On.PullRequest.Types
@@ -137,7 +138,7 @@ func TestCIDraftSkip_DraftLiftTrigger(t *testing.T) {
 		t.Fatalf("pull_request types %v lack synchronize; the floor under this check", types)
 	}
 	if !slices.Contains(types, "ready_for_review") {
-		t.Errorf("pull_request types %v lack ready_for_review; a draft lift would start no run until a push (DS-8544)", types)
+		t.Errorf("pull_request types %v lack ready_for_review; a draft lift would start no run until a push", types)
 	}
 	if slices.Contains(types, "edited") {
 		t.Errorf("pull_request types %v include edited; a title or body edit changes no code", types)
@@ -145,7 +146,7 @@ func TestCIDraftSkip_DraftLiftTrigger(t *testing.T) {
 }
 
 // withoutDraftSkip returns the condition a job's if: carries besides the
-// ruling 214 draft skip, unwrapped from ${{ }}, so the tier checks compare
+// draft skip, unwrapped from ${{ }}, so the tier checks compare
 // the tier condition alone.
 func withoutDraftSkip(cond string) string {
 	c := strings.TrimSpace(cond)

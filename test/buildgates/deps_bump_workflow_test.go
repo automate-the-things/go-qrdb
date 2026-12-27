@@ -22,12 +22,12 @@ import (
 	"testing"
 )
 
-// depsBumpWorkflowName is ruling 640's daily dependency bump.
+// depsBumpWorkflowName is the workflow of the daily dependency bump.
 const depsBumpWorkflowName = "deps-bump.yml"
 
 // bareMakeBuild matches `make build` as a target of its own, not the
 // build-server or build-cli-headless targets CI's build job runs in the
-// toolchain image (the plain build target is build-headless, #2351).
+// toolchain image (the plain build target is build-headless).
 var bareMakeBuild = regexp.MustCompile(`make build([^-\w]|$)`)
 
 // depsBumpProblems lists where deps-bump.yml departs from what CI accepts:
@@ -99,10 +99,10 @@ const depsBumpOpenedLine = `echo "opened #$PR"`
 var depsBumpBranchEnd = regexp.MustCompile(`(?m)^\s*(else|elif|fi)\b`)
 
 // depsBumpRouteProblems lists the ways deps-bump.yml leaves the maintenance
-// row (owner ruling 1234, #1708): dependency changes land from the row branch
-// row/1708-maintenance, no ci/* branch lives outside it, and the coordinator
-// owns the row PR's draft state and labels, so the workflow labels only a PR
-// it opened itself.
+// row: dependency changes land from the row branch row/1708-maintenance, no
+// ci/* branch lives outside it, and the row PR's draft state and labels belong
+// to whoever works on that PR, so the workflow labels only a PR it opened
+// itself.
 func depsBumpRouteProblems(src string) []string {
 	var p []string
 	if !strings.Contains(src, "\n  BRANCH: row/1708-maintenance\n") {
