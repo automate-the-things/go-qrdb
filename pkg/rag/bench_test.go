@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 )
 
@@ -259,7 +260,7 @@ func BenchmarkRetriever_Retrieve(b *testing.B) {
 	ctx := context.Background()
 	chunkText := []byte("A benchmark chunk of text content.")
 	for i := 0; i < chunkCount; i++ {
-		key := chunkKVKey(namespace, docID, i)
+		key := ragkey.Members.Chunk(namespace, docID, i)
 		if err := kvStore.Put(ctx, key, chunkText); err != nil {
 			b.Fatalf("KV Put: %v", err)
 		}
@@ -300,7 +301,7 @@ func BenchmarkRetriever_Retrieve_TopK20(b *testing.B) {
 	ctx := context.Background()
 	chunkText := []byte("A benchmark chunk of text content for top-k twenty retrieval.")
 	for i := 0; i < chunkCount; i++ {
-		key := chunkKVKey(namespace, docID, i)
+		key := ragkey.Members.Chunk(namespace, docID, i)
 		if err := kvStore.Put(ctx, key, chunkText); err != nil {
 			b.Fatalf("KV Put: %v", err)
 		}
