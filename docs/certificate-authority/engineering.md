@@ -154,8 +154,8 @@ type CertProvider interface {
 
 // RevokeOutcome distinguishes a revocation of a certificate this node holds
 // a CertRecord for from a deny-by-serial revocation of one it does not.
-// Both are successes: the marker is written whether or not a record was found.
-// A record lookup that fails is an error, and no marker is written.
+// Both are successes: the marker is written unconditionally, before the
+// outcome is even determined.
 type RevokeOutcome int
 
 const (
@@ -233,8 +233,8 @@ func WithNewCAHook(fn func()) ProviderOption
 // it, before anything is signed under it and before WithNewCAHook's fn. fn
 // must not block.
 func WithHeldCAObserver(fn func(*x509.Certificate)) ProviderOption
-// WithAuditLogger records each successful RevokeCert as cert.revoke, best
-// effort; nil records nothing. CertEnrollmentService audits issue and enrol.
+// WithAuditLogger sets the logger RevokeCert records cert.revoke with.
+// CertEnrollmentService audits issue and enrol.
 func WithAuditLogger(logger audit.AuditLogger) ProviderOption
 
 // EncodePKCS12 bundles a certificate, its private key and, when caCertPEM is
@@ -252,9 +252,8 @@ func EncodePKCS12(certPEM, keyPEM, caCertPEM []byte, passphrase string) ([]byte,
 func FormatSerial(serial *big.Int) string
 
 // ReapExpiredRevocations drops revocation markers whose certificate has
-// already expired from the system store, returning the count. RevokeCert does
-// the same in the store it writes its marker to, on every revocation, so the
-// namespace is bounded without a background sweeper.
+// already expired, returning the count. RevokeCert calls it on every
+// revocation, so the namespace is bounded without a background sweeper.
 func (p *DefaultCertProvider) ReapExpiredRevocations(ctx context.Context) (int, error)
 
 // RevocationCache answers the authentication layer's per-request question
@@ -301,7 +300,7 @@ func WithRevocationChecker(rc RevocationChecker) MTLSOption
 // (refuse / fail closed / admit when there is no state to read). Three planes
 // apply it: the mTLS authenticator, the middleware's on-behalf forwarding
 // path, and the cluster key plane (its receiver and its sender) — the latter
-// two bypass the authenticator chain entirely. A nil rc enforces nothing.
+// two bypass the authenticator chain entirely.
 func EnforceRevocation(ctx context.Context, rc RevocationChecker, peer *x509.Certificate) error
 func NewMTLSAuthenticator(opts ...MTLSOption) *MTLSAuthenticator
 func NewMTLSAuthenticatorWithTrustDomain(trustDomain string, opts ...MTLSOption) *MTLSAuthenticator
