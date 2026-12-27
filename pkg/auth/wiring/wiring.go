@@ -269,6 +269,12 @@ type AuthMiddlewareConfig struct {
 	// other checks must be wired.
 	DelegatedPrincipals auth.DelegatedPrincipals
 
+	// ServiceCredentials, when non-nil, is where the service principal of a
+	// svc workload certificate, of a client credential and of a forwarded
+	// service login is found. Nil refuses the certificates and accepts no
+	// client credential.
+	ServiceCredentials auth.ServiceCredentials
+
 	// PendingTenantAdmins, when non-nil, confines the trust-on-first-init
 	// window of a tenant barrier (middleware.WithPendingTenantAdmins): a
 	// dedicated-isolation tenant onboarded with a first admin may have its
@@ -581,6 +587,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	if cfg.DelegatedPrincipals != nil {
 		mtlsOpts = append(mtlsOpts, auth.WithDelegatedPrincipals(cfg.DelegatedPrincipals))
 	}
+	if cfg.ServiceCredentials != nil {
+		mtlsOpts = append(mtlsOpts, auth.WithServiceCredentials(cfg.ServiceCredentials))
+	}
 	mtlsAuthenticator := auth.NewMTLSAuthenticator(mtlsOpts...)
 	if cfg.ClusterTrustDomain != "" {
 		mtlsAuthenticator = auth.NewMTLSAuthenticatorWithTrustDomain(cfg.ClusterTrustDomain, mtlsOpts...)
@@ -590,6 +599,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	chain, err := auth.AuthenticatorChain(mtlsAuthenticator, cfg.ExtraAuthenticators)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.ServiceCredentials != nil {
+		chain = append(chain, auth.NewServiceCredentialAuthenticator(cfg.ServiceCredentials, tenantDirectory{tenants: cfg.Tenants}))
 	}
 	// The Unix socket's peer-credential identity goes LAST, after mTLS and
 	// every embedder placement: an explicit credential (a certificate or a
@@ -635,6 +647,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		// A forwarded delegated request is verified by the same
 		// authenticator a presented delegation is, on this node.
 		opts = append(opts, middleware.WithDelegationVerifier(mtlsAuthenticator))
+	}
+	if cfg.ServiceCredentials != nil {
+		opts = append(opts, middleware.WithServiceCredentials(cfg.ServiceCredentials))
 	}
 	if cfg.CertTargetGuard != nil {
 		opts = append(opts, middleware.WithCertTargetGuard(cfg.CertTargetGuard))

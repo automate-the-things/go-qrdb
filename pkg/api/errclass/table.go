@@ -1985,6 +1985,8 @@ var authSamples = []error{
 	&auth.RevocationCheckError{},
 	&auth.TenantLookupError{},
 	&auth.TrustStateUnavailableError{},
+	&auth.ServiceLoginUnavailableError{},
+	&auth.ServiceLoginRefusedError{},
 	&authmw.UserDisabledError{},
 	&authmw.TenantNotActiveError{},
 	&authmw.AuthMethodNotPermittedError{},

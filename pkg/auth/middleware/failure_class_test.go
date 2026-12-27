@@ -79,6 +79,16 @@ var classCases = []struct {
 		class: AuthFailureUnavailable, http: http.StatusServiceUnavailable, grpc: codes.Unavailable, retry: true,
 	},
 	{
+		name:  "ServiceLoginUnavailableError wrapping an AuthError -- the credential was not judged",
+		err:   &auth.ServiceLoginUnavailableError{Err: auth.ErrUnauthenticated},
+		class: AuthFailureUnavailable, http: http.StatusServiceUnavailable, grpc: codes.Unavailable, retry: true,
+	},
+	{
+		name:  "ServiceLoginRefusedError -- the credential proves no active service principal",
+		err:   &auth.ServiceLoginRefusedError{Reason: "disabled"},
+		class: AuthFailureUnauthenticated, http: http.StatusUnauthorized, grpc: codes.Unauthenticated,
+	},
+	{
 		name:  "UnknownTenantError -- the certificate names no created tenant",
 		err:   &auth.CertificateTenantError{Err: &auth.UnknownTenantError{TenantID: "ghost"}},
 		class: AuthFailureUnauthenticated, http: http.StatusUnauthorized, grpc: codes.Unauthenticated,

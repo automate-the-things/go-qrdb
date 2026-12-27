@@ -158,6 +158,10 @@ type AuthMiddleware struct {
 	// every such assertion.
 	delegations DelegationVerifier
 
+	// services reads the record of a forwarded service login (see
+	// WithServiceCredentials). Nil refuses every one.
+	services auth.ServiceCredentials
+
 	// limiter and limits together are go-qrdb#201's centralized rate-limit
 	// enforcement: limiter is the engine (see ratelimit.Limiter), limits is
 	// the single-source per-permission Policy declaration (see
@@ -577,12 +581,17 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 	// came from a request, so one that claims the principal is refused here,
 	// before anything else reads it, whatever credential produced the claim.
 	//
-	// The one exception is a tenant-issued delegation the mTLS authenticator
-	// verified in full (auth.DelegationOf): the tenant's own CA naming the
-	// principal and the scope it may act with inside that tenant. No other
-	// authenticator can produce one.
+	// Two exceptions, both marked by unexported fields only pkg/auth sets: a
+	// tenant-issued delegation the mTLS authenticator verified in full
+	// (auth.DelegationOf), the tenant's own CA naming the principal and the
+	// scope it may act with inside that tenant; and a service principal that
+	// proved a credential its record holds (auth.ServiceLoginOf). The second
+	// holds no scope and no role: only a policy naming it authorizes it.
 	if d, ok := auth.DelegationOf(identity); ok {
 		return m.finalizeDelegated(ctx, identity, d)
+	}
+	if _, ok := auth.ServiceLoginOf(identity); ok {
+		return m.finalizeWithoutAccount(ctx, identity)
 	}
 	if auth.IsServicePrincipal(identity) {
 		return ctx, nil, &ServicePrincipalPresentedError{Subject: identity.Subject}
@@ -1200,6 +1209,10 @@ func (m *AuthMiddleware) decide(ctx context.Context, identity *auth.Identity, pe
 		if _, delegated := auth.DelegationOf(identity); delegated {
 			return auth.ErrUnauthorized
 		}
+		// Nor are they a service principal's, which only a policy authorizes.
+		if _, service := auth.ServiceLoginOf(identity); service {
+			return auth.ErrUnauthorized
+		}
 		return nil
 	}
 
@@ -1354,6 +1367,9 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 	// inside a tenant on the tenant's users, so its decisions are never
 	// made unrecorded either.
 	delegationMeta, delegated := delegationAuditMetadata(identity)
+	if !delegated {
+		delegationMeta = serviceLoginAuditMetadata(identity)
+	}
 	ceremony := auth.IsTenantServiceCeremony(identity)
 	if m.audit == nil {
 		if delegated {
