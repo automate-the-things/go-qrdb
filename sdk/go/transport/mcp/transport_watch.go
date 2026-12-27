@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -339,8 +340,8 @@ func (t *Transport) bootstrapWatchCursor(ctx context.Context, explicit int64) in
 // than being retried as transient), and the reason text to surface on the
 // resulting Canceled WatchResponse. Recognizes the watch-history conditions
 // pkg/watch surfaces (compacted / unsupported start revision, via
-// transport.ClassifyWatchError) plus the legacy "watch canceled" text some
-// server-side paths still use.
+// transport.ClassifyWatchError), a caller the server refuses to authenticate,
+// plus the legacy "watch canceled" text some server-side paths still use.
 func classifyWatchPollError(err error) (reason string, terminal bool) {
 	if err == nil {
 		return "", false
@@ -362,6 +363,13 @@ func classifyWatchPollError(err error) (reason string, terminal bool) {
 	var unsupported *transport.CapabilityUnsupportedError
 	if errors.As(err, &unsupported) {
 		return unsupported.Error(), true
+	}
+	// A caller the server no longer accepts -- a disabled service, a revoked
+	// certificate -- has lost its watch, as it loses an open stream on the
+	// other transports. A server that could not decide answers unavailable
+	// instead, and that is retried.
+	if refused, ok := errors.AsType[*transport.RequestError](err); ok && refused.StatusCode == int(wire.CodeUnauthenticated) {
+		return err.Error(), true
 	}
 	return "", false
 }
