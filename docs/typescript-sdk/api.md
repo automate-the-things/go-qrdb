@@ -131,7 +131,8 @@ send its credentials across origins.
 `RestClient` refuses to send a secret unless its base URL is `https://`: the
 call fails with `ConfigError` and nothing is sent. It sends the request with
 `redirect: "error"`, so a redirect fails the call and the secret is never sent
-again.
+again. The Go SDK's `transport.GuardBarrierSecret` is less strict: it accepts a
+redirect to the same host.
 
 | Service | Always guarded | Guarded when the secret is given |
 |---|---|---|
