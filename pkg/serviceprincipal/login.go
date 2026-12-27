@@ -114,6 +114,40 @@ func (s *kvStore) ServiceByCredential(ctx context.Context, tenantID, principalID
 	return admit(p, p.credential(func(c *Credential) bool { return c.ID == credentialID }), refusedRemoved)
 }
 
+// ServiceRecordByName finds the record of tenantID's principal named name.
+func (s *kvStore) ServiceRecordByName(ctx context.Context, tenantID, name string) (auth.ServiceRecord, bool, error) {
+	const op = "check a delegation by name"
+	tenantID, kv, err := s.open(tenant.WithTenantID(ctx, tenantID), "", op)
+	if err != nil {
+		return auth.ServiceRecord{}, false, err
+	}
+	id, err := kv.Get(ctx, nameKey(tenantID, name))
+	if err != nil {
+		return auth.ServiceRecord{}, false, &StoreError{Op: op, Detail: "name lookup", Err: err}
+	}
+	if id == nil {
+		return auth.ServiceRecord{}, false, nil
+	}
+	p, err := s.loginRecord(ctx, tenantID, string(id), op)
+	if err == nil && p != nil && p.Name != name {
+		err = &StoreError{Op: op, Detail: "name index names a record of another name"}
+	}
+	return serviceRecord(p, err)
+}
+
+// ServiceRecordByID finds the record of tenantID's principal principalID.
+func (s *kvStore) ServiceRecordByID(ctx context.Context, tenantID, principalID string) (auth.ServiceRecord, bool, error) {
+	return serviceRecord(s.loginRecord(ctx, tenantID, principalID, "check a delegation"))
+}
+
+// serviceRecord is the part of p a delegation depends on.
+func serviceRecord(p *ServicePrincipal, err error) (auth.ServiceRecord, bool, error) {
+	if err != nil || p == nil {
+		return auth.ServiceRecord{}, false, err
+	}
+	return auth.ServiceRecord{TenantID: p.TenantID, PrincipalID: p.ID, Active: p.State == StateActive}, true, nil
+}
+
 // loginRecord reads a record of tenantID for a login. One that is not there
 // is nil: it holds no credential.
 func (s *kvStore) loginRecord(ctx context.Context, tenantID, id, op string) (*ServicePrincipal, error) {

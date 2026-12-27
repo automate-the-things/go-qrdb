@@ -24,6 +24,12 @@ import (
 // ServiceSecret is the secret of every client credential of Services.
 const ServiceSecret = "correct horse"
 
+// Record is one service principal record of Services.
+type Record struct {
+	auth.ServiceRecord
+	Name string
+}
+
 // Services is an auth.ServiceCredentials over fixed logins, keyed by
 // credential identifier. A certificate name or a client identifier is the
 // credential identifier itself, and every secret is ServiceSecret. Err, when
@@ -32,6 +38,8 @@ const ServiceSecret = "correct horse"
 type Services struct {
 	Logins map[string]auth.ServiceLogin
 	Err    error
+	// Records are the service principal records delegations rest on.
+	Records []Record
 
 	mu sync.Mutex
 }
@@ -48,6 +56,37 @@ func (s *Services) Fail(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Err = err
+}
+
+// SetRecords replaces Records from now on.
+func (s *Services) SetRecords(records ...Record) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Records = records
+}
+
+// ServiceRecordByName returns the record of tenantID named name.
+func (s *Services) ServiceRecordByName(_ context.Context, tenantID, name string) (auth.ServiceRecord, bool, error) {
+	return s.record(func(r Record) bool { return r.TenantID == tenantID && r.Name == name })
+}
+
+// ServiceRecordByID returns the record of tenantID with the identifier.
+func (s *Services) ServiceRecordByID(_ context.Context, tenantID, principalID string) (auth.ServiceRecord, bool, error) {
+	return s.record(func(r Record) bool { return r.TenantID == tenantID && r.PrincipalID == principalID })
+}
+
+func (s *Services) record(is func(Record) bool) (auth.ServiceRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Err != nil {
+		return auth.ServiceRecord{}, false, s.Err
+	}
+	for _, r := range s.Records {
+		if is(r) {
+			return r.ServiceRecord, true, nil
+		}
+	}
+	return auth.ServiceRecord{}, false, nil
 }
 
 // ServiceByCertificate returns the login of the credential name.

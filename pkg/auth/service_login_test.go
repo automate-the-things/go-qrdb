@@ -36,6 +36,19 @@ type scriptedServices struct {
 	asked []string
 	// only, when set, is the one issuer ServiceByCertificate knows.
 	only string
+	// records are what ServiceRecordByName and ServiceRecordByID know, keyed
+	// by tenant and name or identifier.
+	records map[string]ServiceRecord
+}
+
+func (s *scriptedServices) ServiceRecordByName(_ context.Context, tenantID, name string) (ServiceRecord, bool, error) {
+	r, ok := s.records[tenantID+"/"+name]
+	return r, ok, s.err
+}
+
+func (s *scriptedServices) ServiceRecordByID(_ context.Context, tenantID, principalID string) (ServiceRecord, bool, error) {
+	r, ok := s.records[tenantID+"/"+principalID]
+	return r, ok, s.err
 }
 
 func (s *scriptedServices) ServiceByCertificate(_ context.Context, tenantID, issuer, name string) (ServiceLogin, error) {

@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -97,6 +98,10 @@ func (s *CertEnrollmentService) IssueDelegation(ctx context.Context, req *IssueD
 	if err := validateDelegationRequest(g, req.TTL); err != nil {
 		return nil, err
 	}
+	g.Maker = delegationMaker(ctx)
+	if err := s.pinDelegation(ctx, &g); err != nil {
+		return nil, err
+	}
 	pub, err := cert.ParseCSR(req.CSRPEM)
 	if err != nil {
 		return nil, err
@@ -128,6 +133,52 @@ func (s *CertEnrollmentService) IssueDelegation(ctx context.Context, req *IssueD
 		Serial:    issued.Serial,
 		NotAfter:  issued.NotAfter,
 	}, nil
+}
+
+// WithDelegationServices installs the service principal records a delegation
+// rests on: one issued to or made by a service principal names its record, and
+// is void once that is disabled or deleted. gate, when not nil, refuses such a
+// delegation until every member of the cluster reads one. Without records no
+// service principal makes a delegation.
+func WithDelegationServices(records auth.ServiceRecords, gate func() error) CertEnrollmentOption {
+	return func(s *CertEnrollmentService) { s.services, s.recordsGate = records, gate }
+}
+
+// delegationMaker is the record of the service principal that calls, and zero
+// for any other caller.
+func delegationMaker(ctx context.Context) delegation.Record {
+	login, ok := auth.ServiceLoginOf(auth.IdentityFromContext(ctx))
+	if !ok {
+		return delegation.Record{}
+	}
+	return delegation.Record{Tenant: login.TenantID, ID: login.PrincipalID}
+}
+
+// pinDelegation names in g the records its principal has now, and refuses it
+// when one of them, or g's maker, is disabled or gone.
+func (s *CertEnrollmentService) pinDelegation(ctx context.Context, g *delegation.Grant) error {
+	if s.services == nil {
+		if g.Maker.IsZero() {
+			return nil
+		}
+		return &DelegationDeniedError{Reason: "this node reads no service principal records"}
+	}
+	holders, err := auth.DelegationHolders(ctx, s.services, g.Tenant, g.Principal)
+	if err == nil {
+		err = auth.CheckDelegationMaker(ctx, s.services, g.Maker)
+	}
+	var refused *auth.DelegationRefusedError
+	if errors.As(err, &refused) {
+		return &DelegationDeniedError{Reason: refused.Reason}
+	}
+	if err != nil {
+		return err
+	}
+	g.Holders = holders
+	if g.NamesRecords() && s.recordsGate != nil {
+		return s.recordsGate()
+	}
+	return nil
 }
 
 // validateDelegationRequest refuses a grant a tenant may not issue: a

@@ -81,6 +81,24 @@ func TestBuildServicePrincipals_CredentialsWaitForTheirFeature(t *testing.T) {
 	}
 }
 
+// TestBuildServicePrincipals_DelegationsWaitForTheirFeature: a member that
+// does not know the records a delegation names would refuse it.
+func TestBuildServicePrincipals_DelegationsWaitForTheirFeature(t *testing.T) {
+	host := gatedHost{enabled: map[feature.Feature]bool{}}
+	built, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), host, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notActive *feature.NotActiveError
+	if err := built.DelegationGate(); !errors.As(err, &notActive) || notActive.Feature != featuregate.ServicePrincipalDelegations {
+		t.Fatalf("before activation = %v, want NotActiveError(%s)", err, featuregate.ServicePrincipalDelegations)
+	}
+	host.enabled[featuregate.ServicePrincipalDelegations] = true
+	if err := built.DelegationGate(); err != nil {
+		t.Fatalf("after activation: %v", err)
+	}
+}
+
 func TestBuildServicePrincipals_NoStore(t *testing.T) {
 	_, err := BuildServicePrincipals(nil, nil, nil, nil, nil)
 	var want *ServicePrincipalError

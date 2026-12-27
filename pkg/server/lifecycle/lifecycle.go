@@ -2561,6 +2561,7 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 		service.WithEnrollmentAuditLogger(infra.AuditLogger),
 		service.WithEnrollmentAuditPolicy(infra.AuditFailurePolicy),
 		service.WithEnrollmentClientTrust(service.ClientTrustRefresherFunc(n.settleClientTrust)),
+		service.WithDelegationServices(n.ServicePrincipals.Logins, n.ServicePrincipals.DelegationGate),
 	}
 	// The tenants' standing delegation policies sit beside their
 	// certificates, in the CA that mints under them (#1186).
