@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -184,7 +184,7 @@ See [key-wrapping](../key-wrapping/architecture.md).
 
 | Condition | REST | gRPC / QUIC / MCP |
 |---|---|---|
-| Missing or malformed argument | 400 | `INVALID_ARGUMENT` |
+| Missing or malformed argument | 400 | `INVALID_ARGUMENT`; on MCP a missing or non-base64 `plaintext` or `ciphertext`, or a non-base64 `aad`, is a tool error with text and no code |
 | Another tenant named | 403 | `PERMISSION_DENIED` |
 | Not a keyring ciphertext | 400 | `INVALID_ARGUMENT` |
 | Ciphertext does not authenticate (tampered, different AAD, other tenant) | 400 | `INVALID_ARGUMENT` |
