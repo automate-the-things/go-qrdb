@@ -245,11 +245,39 @@ type backupManifestUnit struct {
 // shard-payload layers, matching envelopeFormatVersion's own doc comment.
 const manifestAlgorithm = "aes-256-gcm"
 
+// RestorePart names the part of a standalone backup a restore imports.
+type RestorePart int
+
+const (
+	// RestorePartAll is the audit trail and every unit.
+	RestorePartAll RestorePart = iota
+	// RestorePartAudit is the audit trail only.
+	RestorePartAudit
+	// RestorePartSystem is the system unit only.
+	RestorePartSystem
+	// RestorePartTenants is every tenant's unit, and nothing else.
+	RestorePartTenants
+)
+
 // RestoreOptions contains parameters for restoring a backup.
 type RestoreOptions struct {
 	BackupID      string
 	TargetShards  []uint64
 	ValidateFirst bool
+
+	// Part limits a standalone node's restore to one part of the backup, for
+	// a boot that can write each part only at its own point: the audit trail
+	// before it is opened, the system unit once the node is unsealed, the
+	// tenants once their stores exist. The zero value restores everything. A
+	// raft node refuses any other value.
+	Part RestorePart
+
+	// Online marks a request that reached a serving node through a transport.
+	// The transport sets it, never its caller: no wire format has a field for
+	// it. A standalone node refuses such a restore with
+	// *BackupFullRestoreOnlineError, since it can be restored only at boot,
+	// before it serves. A raft node checks each shard instead.
+	Online bool
 
 	// DecryptionKeyRef overrides the key reference stored in the backup's
 	// own envelope (BackupEnvelope.KeyRef) -- useful when restoring on a
@@ -1557,8 +1585,10 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 		return nil, &BackupEmptyIDError{}
 	}
 	if s.units != nil {
-		// What follows imports shards, which a standalone node has none of.
-		return nil, &BackupUnsupportedError{Op: "restore"}
+		return s.restoreStandaloneBackup(ctx, opts)
+	}
+	if opts.Part != RestorePartAll {
+		return nil, &BackupAddressingModeError{Field: "part", Mode: BackupRunModeRaft}
 	}
 
 	entry, err := s.loadEntry(ctx, opts.BackupID)
