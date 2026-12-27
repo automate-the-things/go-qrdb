@@ -21,7 +21,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// FastBackend.Scan (0% coverage)
+// FastBackend.Scan
 // ---------------------------------------------------------------------------
 
 func TestFastBackend_Scan_CacheOnly(t *testing.T) {
@@ -136,9 +136,9 @@ func TestFastBackend_Scan_EmptyPrefix(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// FastBackend.clearStorage is exercised indirectly via RecoverSnapshot.
-// The following test ensures the recovery path (which calls clearStorage)
-// is covered when the backend has pre-existing storage keys.
+// FastBackend.clearStorage runs as part of RecoverSnapshot. The
+// following test recovers into a backend whose storage already holds a key,
+// which the recovery must clear.
 // ---------------------------------------------------------------------------
 
 func TestFastBackend_RecoverSnapshot_ClearsStorage(t *testing.T) {

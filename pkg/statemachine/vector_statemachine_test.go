@@ -34,7 +34,7 @@ import (
 )
 
 // =============================================================================
-// Simple Getter Tests (0% coverage)
+// Simple Getter Tests
 // =============================================================================
 
 func TestVectorStateMachine_GetShardID(t *testing.T) {
@@ -100,7 +100,7 @@ func TestVectorStateMachine_GetStorageAdapter(t *testing.T) {
 }
 
 // =============================================================================
-// HealthCheck Tests (0% coverage)
+// HealthCheck Tests
 // =============================================================================
 
 func TestVectorStateMachine_HealthCheck(t *testing.T) {
@@ -144,7 +144,7 @@ func TestVectorStateMachine_HealthCheck(t *testing.T) {
 }
 
 // =============================================================================
-// handleGetIndexProgress Tests (0% coverage)
+// handleGetIndexProgress Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleGetIndexProgress(t *testing.T) {
@@ -261,7 +261,7 @@ func TestVectorStateMachine_HandleGetIndexProgress(t *testing.T) {
 }
 
 // =============================================================================
-// handleHealthCheck (Lookup handler, 0% coverage)
+// handleHealthCheck (Lookup handler)
 // =============================================================================
 
 func TestVectorStateMachine_HandleHealthCheckLookup(t *testing.T) {
@@ -313,7 +313,7 @@ func TestVectorStateMachine_HandleHealthCheckLookup(t *testing.T) {
 }
 
 // =============================================================================
-// Sync Tests (0% coverage)
+// Sync Tests
 // =============================================================================
 
 func TestVectorStateMachine_Sync(t *testing.T) {
@@ -329,7 +329,7 @@ func TestVectorStateMachine_Sync(t *testing.T) {
 }
 
 // =============================================================================
-// Close Tests (0% coverage)
+// Close Tests
 // =============================================================================
 
 func TestVectorStateMachine_Close(t *testing.T) {
@@ -375,7 +375,7 @@ func TestVectorStateMachine_Close(t *testing.T) {
 }
 
 // =============================================================================
-// GetMetrics Tests (0% coverage)
+// GetMetrics Tests
 // =============================================================================
 
 func TestVectorStateMachine_GetMetrics(t *testing.T) {
@@ -445,7 +445,7 @@ func TestVectorStateMachine_GetMetrics(t *testing.T) {
 }
 
 // =============================================================================
-// convertToStringMap Tests (33.3% coverage)
+// convertToStringMap Tests
 // =============================================================================
 
 func TestConvertToStringMap(t *testing.T) {
@@ -524,7 +524,7 @@ func TestVectorStateMachine_UpsertReportsCreated(t *testing.T) {
 }
 
 // =============================================================================
-// buildIndexConfig Tests (15% coverage)
+// buildIndexConfig Tests
 // =============================================================================
 
 func TestVectorStateMachine_BuildIndexConfig(t *testing.T) {
@@ -795,7 +795,7 @@ func TestVectorStateMachine_BuildIndexConfig(t *testing.T) {
 }
 
 // =============================================================================
-// handleDelete Tests (21.6% coverage - need more paths)
+// handleDelete Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleDelete(t *testing.T) {
@@ -955,7 +955,7 @@ func TestVectorStateMachine_HandleDelete(t *testing.T) {
 }
 
 // =============================================================================
-// handleBatchUpsert Tests (17.8% coverage)
+// handleBatchUpsert Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleBatchUpsert(t *testing.T) {
@@ -1085,7 +1085,7 @@ func TestVectorStateMachine_HandleBatchUpsert(t *testing.T) {
 }
 
 // =============================================================================
-// handleUpdateNamespace Tests (10% coverage)
+// handleUpdateNamespace Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleUpdateNamespace(t *testing.T) {
@@ -1243,7 +1243,7 @@ func TestVectorStateMachine_HandleUpdateNamespace(t *testing.T) {
 }
 
 // =============================================================================
-// handleUpdateMetadata Tests (6.1% coverage)
+// handleUpdateMetadata Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleUpdateMetadata(t *testing.T) {
@@ -1418,7 +1418,7 @@ func TestVectorStateMachine_HandleUpdateMetadata(t *testing.T) {
 }
 
 // =============================================================================
-// handleRebuildIndex Tests (28.6% coverage)
+// handleRebuildIndex Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleRebuildIndex(t *testing.T) {
@@ -1494,7 +1494,7 @@ func TestVectorStateMachine_HandleRebuildIndex(t *testing.T) {
 }
 
 // =============================================================================
-// handleGetStats Tests (15.4% coverage)
+// handleGetStats Tests
 // =============================================================================
 
 func TestVectorStateMachine_HandleGetStats(t *testing.T) {
@@ -1573,7 +1573,7 @@ func TestVectorStateMachine_HandleGetStats(t *testing.T) {
 }
 
 // =============================================================================
-// SaveSnapshot Tests (0% coverage)
+// SaveSnapshot Tests
 // =============================================================================
 
 func TestVectorStateMachine_SaveSnapshot(t *testing.T) {
@@ -1631,7 +1631,7 @@ func TestVectorStateMachine_SaveSnapshot(t *testing.T) {
 }
 
 // =============================================================================
-// RecoverFromSnapshot Tests (0% coverage)
+// RecoverFromSnapshot Tests
 // =============================================================================
 
 func TestVectorStateMachine_RecoverFromSnapshot(t *testing.T) {
@@ -1775,7 +1775,7 @@ func TestVectorStateMachine_RecoverFromSnapshot(t *testing.T) {
 }
 
 // =============================================================================
-// Open Tests (0% coverage)
+// Open Tests
 // =============================================================================
 
 func TestVectorStateMachine_Open(t *testing.T) {
@@ -1854,7 +1854,7 @@ func TestVectorStateMachine_Open(t *testing.T) {
 }
 
 // =============================================================================
-// byteSliceWriter / byteSliceReader Tests (0% coverage)
+// byteSliceWriter / byteSliceReader Tests
 // =============================================================================
 
 func TestByteSliceWriter_Write(t *testing.T) {
@@ -2100,7 +2100,7 @@ func TestVectorStateMachine_Update_InvalidCommand(t *testing.T) {
 	// An operation this state machine does not implement is REFUSED in the
 	// result payload rather than returned to Raft. Returning it halted the
 	// apply loop, after which every linearizable read on the shard burned the
-	// caller's deadline (go-qrdb#520).
+	// caller's deadline.
 	t.Run("unknown operation is refused, not fatal", func(t *testing.T) {
 		adapter := NewMockStorageAdapter()
 		adapter.vecStor = NewMockVectorStorageWrapper()
@@ -2158,7 +2158,7 @@ func TestVectorStateMachine_Update_InvalidCommand(t *testing.T) {
 }
 
 // Tests for defaultHNSWFactory and hnswIndexAdapter require the qrdb_vector
-// build tag and live in vector_hnsw_coverage_test.go.
+// build tag and live in vector_hnsw_adapter_test.go.
 
 // =============================================================================
 // Lookup unknown operation
@@ -2181,7 +2181,7 @@ func TestVectorStateMachine_Lookup_UnknownOp(t *testing.T) {
 	})
 }
 
-// suppress unused import warnings
+// Keeps the imports in use.
 var (
 	_ = api.NewRequiredFieldError
 	_ = fmt.Sprintf

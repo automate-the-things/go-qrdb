@@ -20,7 +20,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// WithKVDatabase — option function (0% coverage)
+// WithKVDatabase — option function
 // ---------------------------------------------------------------------------
 
 // TestWithKVDatabase_SetsDatabase verifies that the WithKVDatabase option
