@@ -184,9 +184,9 @@ Each release carries these files, `<v>` being `VERSION` (for example
 | File | What it is |
 |---|---|
 | `qrdbd-<v>-linux-amd64` | the server, x86-64 |
-| `qrdbd-<v>-linux-amd64-fips` | the server, x86-64, Go FIPS 140-3 module |
+| `qrdbd-<v>-linux-amd64-fips` | the server, x86-64, the FIPS artifact |
 | `qrdbd-<v>-linux-arm64` | the server, 64-bit Arm (for example a Raspberry Pi 4) |
-| `qrdbd-<v>-linux-arm64-fips` | the server, 64-bit Arm, Go FIPS 140-3 module |
+| `qrdbd-<v>-linux-arm64-fips` | the server, 64-bit Arm, the FIPS artifact |
 | `qrdb-<v>-linux-amd64`, `-linux-amd64-fips`, `-linux-arm64`, `-linux-arm64-fips` | the headless `qrdb` CLI, the same four ways |
 | `go-qrdb-server-<v>-linux-<arch>.tar.gz` | `qrdbd`, `qrdb` and a standalone memory configuration, with `LICENSE`, `LICENSE-COMMERCIAL.md` and `NOTICE` |
 | `SHA256SUMS` | the SHA-256 of every binary above |
@@ -196,6 +196,11 @@ Each release carries these files, `<v>` being `VERSION` (for example
 | `go-qrdb-module-<v>.cdx.json`, `go-qrdb-module-<directory>-<v>.cdx.json` | the SBOM of the root Go module and of each nested one, `/` in its directory written `-` |
 | `go-qrdb-image-<v>.cdx.json` | the SBOM of the container image |
 | `<file>.sha256` | the SHA-256 of each file above except `SHA256SUMS` |
+
+The FIPS artifact:
+Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+The certificate lists the configurations NIST tested. A platform outside them
+is not part of the validation.
 
 Every binary is statically linked (no cgo) and built with the default feature
 set (`make -s print-build-tags`) plus `gms_pure_go`. Because of that tag, the
@@ -218,7 +223,8 @@ In a checkout, `make release-smoke PLATFORM=<host platform>` runs the same
 `version` check over every artifact of that platform in `dist/`, the FIPS
 ones under `GODEBUG=fips140=only`.
 
-`go version -m` on a `-fips` binary also lists `GOFIPS140`. A FIPS binary
+`go version -m` on a `-fips` binary also lists
+`GOFIPS140=v1.26.0-cd900eea`; on a standard one it lists no `GOFIPS140`. A FIPS binary
 selects the module at build time; the enforcement level is still the
 operator's, `GODEBUG=fips140=only` at run time, as
 [seal/fips140-mode.md](../seal/fips140-mode.md) explains.
