@@ -56,11 +56,11 @@ func TestDeletedIdentifierStillResolvesInItsTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get of a deleted identifier: %v", err)
 	}
-	if !got.Deleted() || got.Active() || got.ID != p.ID || got.TenantID != "acme" || got.Kind != KindService ||
+	if !got.Deleted || got.Active() || got.ID != p.ID || got.TenantID != "acme" || got.Kind != KindService ||
 		got.Name != "billing" || got.UpdatedAt.Before(before) || !got.CreatedAt.IsZero() {
 		t.Fatalf("Get of a deleted identifier = %+v", got)
 	}
-	if p.Deleted() || (*ServicePrincipal)(nil).Deleted() {
+	if p.Deleted {
 		t.Fatal("a live or absent principal is reported deleted")
 	}
 	_, err = s.Get(in("other"), p.ID)
@@ -115,7 +115,7 @@ func TestDeletedIdentifierIsNeverGivenOutAgain(t *testing.T) {
 	wantAs[*ConflictError](t, "Create with only used identifiers", err)
 	_, err = s.GetByName(ctx, "c")
 	wantAs[*NotFoundError](t, "GetByName of a refused create", err)
-	if got, err := s.Get(ctx, "acme.one"); err != nil || got.Name != "a" || !got.Deleted() {
+	if got, err := s.Get(ctx, "acme.one"); err != nil || got.Name != "a" || !got.Deleted {
 		t.Fatalf("the marker after the creates = %+v, %v", got, err)
 	}
 	// Another tenant never gets it either, whatever its generator repeats and
@@ -208,7 +208,7 @@ func TestInterruptedDeleteLeavesRecordOrMarker(t *testing.T) {
 		}
 		kv.after, kv.batch = nil, nil
 		got, err := s.Get(ctx, p.ID)
-		if err != nil || got.Deleted() != applied || got.Name != "a" {
+		if err != nil || got.Deleted != applied || got.Name != "a" {
 			t.Fatalf("applied=%v: Get after an interrupted delete = %+v, %v", applied, got, err)
 		}
 		record, err := kv.Get(ctx, primaryKey("acme", p.ID))
@@ -327,7 +327,7 @@ func TestConcurrentDeletesAndCreates(t *testing.T) {
 		t.Fatal("nothing was deleted")
 	}
 	for id, n := range deleted {
-		if got, err := s.Get(ctx, id); n != 1 || err != nil || !got.Deleted() {
+		if got, err := s.Get(ctx, id); n != 1 || err != nil || !got.Deleted {
 			t.Fatalf("%s deleted %d times, Get = %+v, %v", id, n, got, err)
 		}
 	}

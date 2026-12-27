@@ -68,7 +68,7 @@ func TestServicePrincipalToolsLifecycle(t *testing.T) {
 	if err := dekCall(t, ctx, handleServicePrincipalDelete(store), id, &deleted); err != nil || !deleted["deleted"] {
 		t.Fatalf("delete = %v, %v", deleted, err)
 	}
-	if err := dekCall(t, ctx, handleServicePrincipalGet(store), id, &got); err != nil || !got.Deleted() || got.Name != "billing" {
+	if err := dekCall(t, ctx, handleServicePrincipalGet(store), id, &got); err != nil || !got.Deleted || got.Name != "billing" {
 		t.Fatalf("get after delete = %+v, %v, want the deleted one's name", got, err)
 	}
 	other := tenant.WithTenantID(context.Background(), "globex")

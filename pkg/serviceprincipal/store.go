@@ -273,7 +273,7 @@ func (s *kvStore) Get(ctx context.Context, id string) (*ServicePrincipal, error)
 	if m != nil {
 		return &ServicePrincipal{
 			ID: m.ID, TenantID: m.TenantID, Kind: KindService, Name: m.Name,
-			State: StateDeleted, UpdatedAt: m.DeletedAt,
+			State: StateDeleted, Deleted: true, UpdatedAt: m.DeletedAt,
 		}, nil
 	}
 	return p, nil

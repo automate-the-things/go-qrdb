@@ -86,7 +86,7 @@ func TestServicePrincipalRoutes_Lifecycle(t *testing.T) {
 	if rec := principalDo(t, s, "acme", http.MethodDelete, path, ""); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
-	if got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, path, ""), http.StatusOK); !got.Deleted() || got.Name != "billing" {
+	if got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, path, ""), http.StatusOK); !got.Deleted || got.Name != "billing" {
 		t.Fatalf("get after delete = %+v, want the deleted one's name", got)
 	}
 	if rec := principalDo(t, s, "globex", http.MethodGet, path, ""); rec.Code != http.StatusNotFound {
