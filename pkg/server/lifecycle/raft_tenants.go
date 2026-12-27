@@ -227,7 +227,12 @@ func (c *RaftTenantCluster) ServerOptions() []server.ServerOption {
 //   - with dedicated raft groups, the replica host both services add and
 //     remove replicas through, and the barrier init watcher: every tenant
 //     barrier a group placed here belongs to is initialized with this node's
-//     own key from its owner's claimed statement (startBarrierInitWatcher).
+//     own key from its owner's claimed statement (startBarrierInitWatcher);
+//   - the unattended unseal of the databases whose barrier names a key
+//     reference (startDatabaseUnsealer).
+//
+// Call it after the node's clusterseal.Deferred holds its monitor: until then
+// a database sealed cluster-wide is not known to be.
 //
 // A missing piece disables what needs it, with a warning, rather than
 // failing the boot: a single-node or passphrase-sealed deployment needs none
@@ -248,6 +253,7 @@ func ComposeRaftTenantCluster(c RaftTenantClusterConfig) *RaftTenantCluster {
 		return out
 	}
 	wireBarrierNodes(c.Services)
+	startDatabaseUnsealer(c.Services)
 	if c.Host != nil {
 		wirePlatformInit(c.Services, c.CACertPool, c.Identity)
 	}
