@@ -737,9 +737,9 @@ The MCP HTTP listener routes only the exact paths `/mcp` and the
 protected-resource metadata document and authorizes by tool name from the
 request body, never by path, so it has no route/authorization split to close.
 
-Additionally, **per-database protocol listeners** run beside these: MySQL and
-PostgreSQL ([../sql/](../sql/)) and etcd v3
-([../etcd-compatibility/](../etcd-compatibility/)). Those are separate servers
+Additionally, **database protocol listeners** run beside these: one MySQL and
+one PostgreSQL listener per node ([../sql/](../sql/)) and etcd v3 listeners per
+database ([../etcd-compatibility/](../etcd-compatibility/)). Those are separate servers
 over the same services, not a seventh transport.
 
 ## Error semantics
@@ -787,7 +787,7 @@ What kind of failure a typed error is, is decided once, by `pkg/api/errclass`:
   `is(tenant.ErrTenantNotFound, NotFound)` for a sentinel — grouped into one
   block per family, so adding a condition is a one-line change to one block.
 - The table is ordered in three bands. **Dominant** rows win however deeply
-  their condition is wrapped: a transport type's own declared class
+  their condition is wrapped, among them a transport type's own declared class
   (`errclass.Classed`), the authentication classifier, a closed store, a sealed
   tenant, a cross-tenant refusal, a failed index rollback, a database create
   that ran out of its own deadline. **Family** blocks hold the leaf
