@@ -248,8 +248,8 @@ Configures the QRDB server's network listeners.
 - With a non-static discovery method (multicast, dns, token) and no `--config` file, the server auto-selects free ports for `admin_port` and `grpc_port` (and for `quic_port` when QUIC is enabled), unless the matching flag is set.
 - `host` binds **every** API listener: REST, the HTTP/3 (QUIC) listener that
   shares the REST port, gRPC, the native QUIC transport, MCP, MySQL and
-  PostgreSQL. Settable by `server.host`, `QRDB_SERVER_HOST` or `--host` under
-  the documented precedence. The HTTP/3 listener takes the host the REST
+  PostgreSQL. Settable by `server.host`, `QRDB_SERVER_HOST` (read only when
+  `--config` is given) or `--host`; the flag wins. The HTTP/3 listener takes the host the REST
   listener actually bound; if the two ever land on different bind hosts the
   daemon returns `*rest.ListenerHostMismatchError` from start rather than
   serving the same handler on a wider surface than was asked for.
@@ -298,9 +298,9 @@ submitting a CSR to an admitted member for signing (`join_addr`..`join_token_env
   it holds any credential, so containing a node to an interface contains
   enrollment too; give it a different address only when enrollment should be
   reachable somewhere the APIs are not.
-- When neither `bootstrap.addr` nor `direct_url` is set, the bootstrap server
-  URL is derived from the first static peer (or `discovery.dns_domain`) plus
-  `server.admin_port`. If that port is unset the derivation **fails with
+- With `dane_dns` set and `addr` empty, the DANE server URL is derived from the
+  first peer (`discovery.method: static`), else from `discovery.dns_domain`, plus
+  `server.admin_port`. The other methods derive no URL. If that port is unset the derivation **fails with
   `*clusterenroll.MissingAdminPortError`** rather than completing the URL with a
   guessed port.
 - `join_token_file` and `join_token_env` are mutually exclusive (a typed
@@ -432,7 +432,7 @@ Configures the QuicRaft consensus layer.
 | `compaction_overhead`       | uint64 | `0` (5000)  | no       | `--compaction-overhead`         | Log entries to keep after a snapshot for follower catch-up    |
 | `max_in_mem_log_size`       | uint64 | `0` (none)  | no       | `--max-in-mem-log-size`         | Per-shard in-memory Raft log size limit in bytes; above it proposals are rate-limited |
 | `max_total_in_mem_log_size` | uint64 | `0` (none)  | no       | `--max-total-in-mem-log-size`   | Total in-memory Raft log size across all shards in bytes; above it proposals fail with `ErrSystemBusy` |
-| `sm_type`                   | string | `pebble`            | no       | `--sm`                          | Raft state machine wrapper type                              |
+| `sm_type`                   | string | `pebble`            | no       | `--sm`                          | Raft state machine type                                      |
 | `sm_backend`                | string | `""`                | no       | `--sm-backend`                  | Backend variant: `standard`, `concurrent`, `fast`, `disk`    |
 | `sm_storage`                | string | `""` (`pebble`)     | no       | `--sm-storage`                  | Storage under the storage-generic state machines             |
 | `lease_read`                | bool   | `true`              | no       | `--lease-read`                  | Serve linearizable reads from the leader lease; requires `check_quorum` |
@@ -471,12 +471,8 @@ per-key bounds and what lease reads guarantee are in
 | `mvcc`   | MVCC versioned key-value engine with revision history    |
 | `standard`, `concurrent`, `fast`, `disk`, `highperf` | Raft state machine variants; see [run-modes/architecture.md](run-modes/architecture.md#raft--single--or-multi-node) |
 
-The `sm_type` field selects which Raft state machine wrapper to use for
-distributed (Raft) mode. The state machine is a thin wrapper that delegates
-data operations to a store engine (`pkg/engine/`). For local/embedded mode,
-the `engine` and `backend` fields in the `databases` configuration select
-the store engine (`kv` or `mvcc`) and storage backend (`memory`, `file`,
-`pebble`) independently, without involving a Raft state machine.
+`sm_type` applies in raft mode only. A standalone node runs no Raft state
+machine; `storage.backend` selects its store.
 
 **Peers format:**
 
@@ -553,8 +549,8 @@ database_defaults:
 |----------------------|--------|---------|----------|-------------|
 | `backend`            | string | `""`    | no       | Backend of a database created without one; empty selects the run mode's default (raft in raft mode, pebble in standalone mode) |
 | `replicas`           | int    | `0`     | no       | Replication factor of a raft database created without one; zero selects one |
-| `raft.clusterMode`   | string | `""`    | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` in a block the request did not carry |
-| `raft.state_storage` | string | `""`    | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty selects `pebble` at binding |
+| `raft.clusterMode`   | string | `""`    | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` |
+| `raft.state_storage` | string | `""`    | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty records `pebble` |
 
 **Validation rules:**
 
@@ -633,17 +629,16 @@ Configures TLS for all network listeners (REST, gRPC, Raft).
 
 | Field            | Type     | Default   | Required | CLI Flag          | Description                                       |
 |------------------|----------|-----------|----------|-------------------|----------------------------------------------------|
-| `enabled`        | bool     | `true`    | no       | N/A               | Enable TLS for all listeners                       |
+| `enabled`        | bool     | `true`    | no       | N/A               | Must be `true` when `protocols.mysql` or `protocols.postgresql` is on; `false` does not turn TLS off |
 | `ca_file`        | string   | `""`      | no       | `--tls-ca-file`   | Path to CA certificate PEM file                     |
 | `cert_file`      | string   | `""`      | no       | `--tls-cert-file` | Path to TLS certificate PEM file                    |
 | `key_file`       | string   | `""`      | no       | `--tls-key-file`  | Path to TLS private key PEM file                    |
 | `client_auth`    | string   | `""`      | no       | `--tls-client-auth` | Client certificate requirement; see below        |
-| `additional_cas` | []string | `[]`      | no       | N/A               | Extra CA PEM files layered onto the client-CA pool  |
+| `additional_cas` | []string | `[]`      | no       | N/A               | Accepted, but `qrdbd` does not load these files    |
 
-Client CAs used only to verify client certificates go under the top-level
-`mtls.client_ca_files` key (a list of PEM file paths). They are merged into the
-server listeners' client-CA pool and do not change the trust chain that
-authenticates the server.
+The top-level `mtls.client_ca_files` key (a list of PEM file paths) is accepted
+too, but `qrdbd` does not load these files either. The CA in `ca_file` is the
+operator-supplied CA that verifies client certificates.
 
 TLS material comes from `resolveTLS` (`cmd/qrdbd/bootstrap.go`), an ordered
 fallback driven by what is set:
