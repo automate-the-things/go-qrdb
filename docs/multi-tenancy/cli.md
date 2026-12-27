@@ -405,7 +405,13 @@ holders unseal it with `qrdb tenant barrier-quorum submit --op unseal`.
 | Flag | Type | Meaning |
 |---|---|---|
 | `--id` | string | tenant ID |
-| `--key` | string | base64-encoded barrier credential |
+| `--key` | string | base64-encoded barrier credential; leave it out for a barrier with a key reference |
+
+A barrier whose owner named a key reference takes no credential: its key
+provider releases the key, and a command that carries `--key` is refused. Such a
+barrier unseals by itself after a restart
+([../seal/multi-tenant.md](../seal/multi-tenant.md#unseal-after-a-restart)). Run
+this command to unseal one its owner sealed.
 
 ## Tenant share holders
 

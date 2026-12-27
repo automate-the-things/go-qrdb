@@ -224,7 +224,10 @@ runs, so the SDK node builders resolve the option through
 default provider runs over `WithStrategyRegistry`'s registry. The node names
 itself by its Raft address, or `local` on a standalone node.
 
-**Scope.** Tenant barrier initialization resolves through the seam. The
+**Scope.** Tenant barrier initialization resolves through the seam, and so does
+every unseal of a barrier with a key reference: the owner's own, and the one the
+node makes after a restart with no call from anyone
+([Unseal after a restart](../seal/multi-tenant.md#unseal-after-a-restart)). The
 Shamir tenant path keeps its own constructor, because a parameterless factory
 cannot carry a threshold and share count. The node barrier and database
 barriers do not use the seam; they use `WithSealStrategy` and the registry.

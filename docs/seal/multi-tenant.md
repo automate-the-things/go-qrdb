@@ -295,6 +295,32 @@ declares `platform`. That is the tenant's choice to make. The default provider
 reports `platform` for every registered strategy it cannot see into; only a
 composer that knows the key is the tenant's declares `owner`.
 
+### Unseal after a restart
+
+A tenant barrier whose owner named a key reference is unsealed with no call
+from anyone. After a restart, once the node barrier is open, the node asks the
+key provider again for each such barrier it holds and unseals it with the key
+the provider releases. The owner decides whether that happens, by the policy on
+the key: while the key's holder refuses, the barrier stays sealed.
+
+| The barrier | What the node does |
+|---|---|
+| sealed by a restart | asks the provider and unseals it |
+| sealed by its owner (`barrier-seal`) | leaves it sealed, across every restart, until an authorized `barrier-unseal` |
+| sealed for the whole cluster | leaves it sealed until the cluster unseal |
+| `passphrase`, `shamir`, or no key reference | leaves it sealed; its credential or its holders unseal it |
+
+- **An owner's seal is recorded.** The node writes who sealed the barrier, and
+  when, to its own system store before it seals. An authorized unseal removes
+  the record. A record that cannot be read keeps the barrier sealed.
+- **An owner's seal wins over a release under way.** A key the provider releases
+  after the owner sealed the barrier is wiped, not applied.
+- **A failure keeps the barrier sealed.** When the provider refuses or cannot be
+  reached the node asks again after 1 second, then after twice as long each
+  time, up to 1 minute. One tenant's provider holds up no other tenant.
+- **An unseal by hand carries no key.** `barrier-unseal` of such a barrier asks
+  the provider at once. A request that carries a key is refused.
+
 ### Wiring the provider into TenantService
 
 ```go
