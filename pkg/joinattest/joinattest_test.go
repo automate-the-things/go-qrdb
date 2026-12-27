@@ -112,6 +112,23 @@ func TestGateRefusesOnVerifierTimeout(t *testing.T) {
 	}
 }
 
+// The evidence's age is read after the verifier answers, so evidence that is
+// fresh when the verifier is asked and too old when it answers is refused.
+func TestGateRefusesEvidenceThatAgesDuringVerification(t *testing.T) {
+	now := testNow
+	slow := verifierFunc(func(_ context.Context, c Candidate) (*Evidence, error) {
+		ev := &Evidence{RaftAddr: c.RaftAddr, CollectedAt: now, Passed: true}
+		now = now.Add(time.Minute + time.Second)
+		return ev, nil
+	})
+	g := newTestGate(t, slow, WithClock(func() time.Time { return now }))
+	var refused *RefusedError
+	err := g.Admit(context.Background(), Candidate{ShardID: 1, RaftAddr: "a:1"})
+	if !errors.Is(err, ErrRefused) || !errors.As(err, &refused) || !strings.Contains(refused.Reason, "more than the 1m0s allowed") {
+		t.Fatalf("Admit = %v, want a refusal of evidence that is too old", err)
+	}
+}
+
 func TestNilGateRefuses(t *testing.T) {
 	var g *Gate
 	if err := g.Admit(context.Background(), Candidate{ShardID: 1, RaftAddr: "a:1"}); !errors.Is(err, ErrRefused) {
