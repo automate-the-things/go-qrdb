@@ -19,7 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -27,7 +27,7 @@ import (
 func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	req := &serviceprincipal.CreateRequest{Name: "billing"}
-	before, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), gatedHost{}, nil)
+	before, err := BuildServicePrincipals(nil, kvstoretest.NewGuardedMemoryStore(), gatedHost{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 		t.Fatalf("Create before activation = %v, want NotActiveError(%s)", err, featuregate.ServicePrincipalRecords)
 	}
 	enabled := gatedHost{enabled: map[feature.Feature]bool{featuregate.ServicePrincipalRecords: true}}
-	after, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), enabled, nil)
+	after, err := BuildServicePrincipals(nil, kvstoretest.NewGuardedMemoryStore(), enabled, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +46,20 @@ func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 	}
 	if got, err := after.Resolver.ResolveService(ctx, "acme", "billing"); err != nil || got.ID != p.ID || !got.Active {
 		t.Fatalf("Resolver = %+v, %v, want the created record", got, err)
+	}
+	// Records are active and markers are not: the delete changes nothing.
+	if _, err := after.Store.Delete(ctx, p.ID); !errors.As(err, &notActive) || notActive.Feature != featuregate.ServicePrincipalMarkers {
+		t.Fatalf("Delete before activation = %v, want NotActiveError(%s)", err, featuregate.ServicePrincipalMarkers)
+	}
+	if got, err := after.Store.Get(ctx, p.ID); err != nil || !got.Active() {
+		t.Fatalf("after a refused delete = %+v, %v, want it untouched", got, err)
+	}
+	enabled.enabled[featuregate.ServicePrincipalMarkers] = true
+	if _, err := after.Store.Delete(ctx, p.ID); err != nil {
+		t.Fatalf("Delete after activation: %v", err)
+	}
+	if got, err := after.Store.Get(ctx, p.ID); err != nil || !got.Deleted() {
+		t.Fatalf("Get after delete = %+v, %v, want the marker", got, err)
 	}
 }
 
