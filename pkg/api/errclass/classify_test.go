@@ -411,6 +411,12 @@ func TestClassify_TenantLocationRefusals(t *testing.T) {
 		{"placement replica names a path", &placement.ReplicaDataRootError{TenantID: "t", Database: "d", NodeID: "n", DataRoot: "/d"}, FailedPrecondition},
 		{"undone tenant id not yet released", &tenant.TenantUndoPendingError{TenantID: "t", Pending: []string{"n"}}, Unavailable},
 		{"deleted tenant id is retired", &tenant.TenantDeletedError{TenantID: "t"}, AlreadyExists},
+		{"tenant id held by a provision fence", &tenant.ProvisionFenceHeldError{TenantID: "t"}, AlreadyExists},
+		{"store cannot hold a provision fence", &tenant.ProvisionFenceUnavailableError{TenantID: "t"}, FailedPrecondition},
+		{"provision fence taken by another", &tenant.ProvisionSupersededError{TenantID: "t"}, Aborted},
+		{"cleanup of a fenced tenant", &tenant.ProvisionCleanupRefusedError{TenantID: "t"}, FailedPrecondition},
+		{"fenced create that failed reports its cause", &tenant.FirstAdminBindError{TenantID: "t", Cause: context.DeadlineExceeded, UndoErr: &tenant.ProvisionCleanupRefusedError{TenantID: "t"}}, DeadlineExceeded},
+		{"import into a tenant with databases", &tenant.ImportTargetNotEmptyError{TenantID: "t", Databases: []string{"d"}}, FailedPrecondition},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for name, e := range map[string]error{"bare": tc.err, "wrapped": wrapped{tc.err}} {
