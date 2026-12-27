@@ -44,3 +44,26 @@ import "google/protobuf/descriptor.proto";
 extend google.protobuf.MethodOptions {
     string permission = 51000;
 }
+
+// Exclusion is the value of the exclude method option: the transports the
+// annotated RPC is left out of, and why.
+message Exclusion {
+    // The transports, by name: "grpc", "unix", "rest", "quic", "mcp" or
+    // "embedded". At least one is named.
+    repeated string transports = 1;
+
+    // Why the RPC is left out of them. It is never empty.
+    string reason = 2;
+}
+
+// The exclude method option declares that the annotated RPC is left out of
+// the named transports, and the reason. The auth middleware package reads it
+// from the registered descriptor (LookupExclusion) and refuses an option that
+// names no transport, names an unknown one or gives no reason.
+//
+// The option is a declaration only: no transport skips an RPC because of it,
+// and nothing checks it at start-up. It does not change the permission the
+// RPC needs, which the permission option alone declares.
+extend google.protobuf.MethodOptions {
+    Exclusion exclude = 51001;
+}
