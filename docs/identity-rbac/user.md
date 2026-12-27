@@ -429,8 +429,10 @@ logs in with a credential bound to it:
 3. Write an ABAC policy that names the service. Without one it can log in and do
    nothing.
 
-Unbind a credential to replace it, and disable the record to stop the service.
-Both apply at its next login. The calls and the limits:
+Unbind a credential to replace it: what logged in with it is refused at once.
+Disable or delete the record to stop the service at once, on every member: its
+open connections are refused at their next call, its watches end, and the
+delegations it holds or made are void. The calls and the limits:
 [api.md](api.md#a-services-credentials).
 
 ## Letting an application act inside your tenant
@@ -457,7 +459,9 @@ both are checked the same way. Then:
   later than 24 hours. Issue a fresh one before it lapses.
 - **You can end it sooner** with `qrdb ca revoke --serial <serial>`, using the
   serial `ca delegate` printed. It stops working within the node's revocation
-  cache window (`auth.revocation_cache_ttl`, 30 seconds by default).
+  cache window (`auth.revocation_cache_ttl`, 30 seconds by default). Where the
+  application has a service principal record, disabling it ends every delegation
+  it holds at once.
 - **Every request it makes is recorded in your tenant's audit trail**, with the
   principal, the certificate serial and the delegated scope. A node that cannot
   record it refuses the request instead.
