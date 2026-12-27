@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -244,6 +245,11 @@ func (r *Reporter) setPublishedNoPools(v bool) {
 // regardless of what the caller set, so a published report never already
 // reads as stale.
 //
+// A lease can also end between its KeepAlive and the write. The write is then
+// refused, and Report repeats it once on a new lease, so the node is not
+// without a report until the next refresh. Any other failure, and a second
+// lost lease, is returned.
+//
 // A report that names no pool is written without a lease, because a lease
 // nobody refreshes would expire and cost the store a delete.
 func (r *Reporter) Report(ctx context.Context, report NodeReport) error {
@@ -272,14 +278,54 @@ func (r *Reporter) Report(ctx context.Context, report NodeReport) error {
 
 	// Cleared before the write: one that fails may still have been applied.
 	r.setPublishedNoPools(false)
+	leaseID, err := r.putLeased(ctx, data)
+	if err == nil || !r.leaseGone(ctx, leaseID) {
+		return err
+	}
+	r.dropLease(leaseID)
+	if r.sealed() {
+		return &NodeSealedError{Op: "node report"}
+	}
+	_, err = r.putLeased(ctx, data)
+	return err
+}
+
+// putLeased writes data as this node's report on a live lease and returns the
+// lease id the write named, or 0 when no lease was to be had and nothing was
+// written.
+func (r *Reporter) putLeased(ctx context.Context, data []byte) (int64, error) {
 	leaseID, err := r.leaseIDFor(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := r.mvcc.PutWithLease(ctx, NodeReportKey(report.NodeID), data, leaseID); err != nil {
-		return err
+	_, err = r.mvcc.PutWithLease(ctx, NodeReportKey(r.nodeID), data, leaseID)
+	return leaseID, err
+}
+
+// leaseGone reports whether leaseID, which a failed write named, no longer
+// exists. It asks the lease service, whose list is a linearizable read,
+// because this package cannot name *service.LeaseNotFoundError (deps.go) to
+// recognise the write's error. A list that cannot be read proves nothing, so
+// it answers false.
+func (r *Reporter) leaseGone(ctx context.Context, leaseID int64) bool {
+	if leaseID == 0 {
+		return false
 	}
-	return nil
+	live, err := r.leases.Leases(ctx)
+	if err != nil {
+		return false
+	}
+	return !slices.ContainsFunc(live, func(l *lease.Lease) bool { return l.ID == leaseID })
+}
+
+// dropLease forgets leaseID, unless another call has already replaced it.
+func (r *Reporter) dropLease(leaseID int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.leaseID == leaseID {
+		r.granted = false
+		r.leaseID = 0
+	}
 }
 
 // leaseIDFor returns a live lease id for this Reporter's report: the
@@ -297,12 +343,7 @@ func (r *Reporter) leaseIDFor(ctx context.Context) (int64, error) {
 		if _, err := r.leases.KeepAlive(ctx, leaseID); err == nil {
 			return leaseID, nil
 		}
-		r.mu.Lock()
-		if r.leaseID == leaseID {
-			r.granted = false
-			r.leaseID = 0
-		}
-		r.mu.Unlock()
+		r.dropLease(leaseID)
 	}
 
 	ttlSeconds := int64(r.ttl.Seconds())
