@@ -711,7 +711,7 @@ session — which no SQL surface creates — is refused
 
 ## PostgreSQL Syntax Translation
 
-`pkg/sql/engine.Translator` performs targeted, **literal-aware** string-level transformations — not full AST translation. Every transformation re-scans its input for string literals, dollar-quoted strings, and line/block comments (`scanRegions` in `pkg/sql/engine/lexer.go`) and skips them, so text that merely *looks* like a trigger (`ILIKE` inside a comment, `$1` inside a stored string, a reserved word inside a quoted value) passes through byte-for-byte. The one exception is the `CURRENT_TIMESTAMP` precision rewrite, which matches the whole statement text.
+`pkg/sql/engine.Translator` performs targeted, **literal-aware** string-level transformations — not full AST translation. Every transformation re-scans its input for string literals, dollar-quoted strings, and line/block comments (`scanRegions` in `pkg/sql/engine/lexer.go`) and skips them, so text that merely *looks* like a trigger (`ILIKE` inside a comment, `$1` inside a stored string, a reserved word inside a quoted value) passes through byte-for-byte.
 
 | PostgreSQL | GMS Equivalent |
 |------------|----------------|
