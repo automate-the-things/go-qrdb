@@ -411,6 +411,7 @@ func TestTheSDKPackageDoesNotDependOnTheUmask(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("sh", "-c", `umask "$1"; shift; exec sh "$@"`, "sh", umask, script, "sdk", dir, "1.2.3-alpha", sdk)
+		cmd.Dir = repoRoot(t) // the script reads the licence texts from the root
 		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("sdk under umask %s: %v\n%s", umask, err, out)
