@@ -1,6 +1,6 @@
 # Rate Limiting — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This feature has three audiences: the **operator** who bounds how fast any
@@ -42,8 +42,9 @@ transport:
   Unix socket carries no client address to tell its callers apart.
 - The bucket belongs to the node, not the listener: a client that spends it
   over REST is refused over gRPC, QUIC, MCP, MySQL and PostgreSQL too.
-- A MySQL or PostgreSQL client is charged once when it connects and once for
-  every statement it sends.
+- A MySQL or PostgreSQL client is charged once when it connects and again for
+  every statement it sends. A prepared statement is charged when it is prepared
+  and each time it runs.
 - Behind a reverse proxy or load balancer, list it in `trusted_proxies`;
   otherwise every client it forwards shares the proxy's bucket. A client's
   own `Forwarded` or `X-Forwarded-For` header is never read from a peer
@@ -141,8 +142,8 @@ calls through the same authorization function this `Policy` is checked
 inside, so declaring it once throttles the permission everywhere it is
 reachable.
 
-`Register` panics on an empty permission, a policy whose rate or burst is
-not positive, and a second registration for the same permission. Fix these
+`Register` panics on an empty permission, a policy whose rate is not a
+finite positive number or whose burst is not positive, and a second registration for the same permission. Fix these
 at startup; they are never silently accepted.
 
 **Only declare permissions that actually need a bound.** A permission with
@@ -162,8 +163,8 @@ function. The table gives each one its own rate-limit dimension:
 - Registration (REST `POST /v1/registrations`, gRPC and unix-socket
   `Register`, QUIC `user.Register`, MCP `qrdb_register`) is charged against a
   `Policy` registered for `permission.UsersCreate` (`users:create`).
-- Invitation redemption (`POST /invitations/redeem`) has no entry. It
-  throttles itself with its own buckets; see
+- Invitation redemption (REST `POST /invitations/redeem`) is charged against no
+  `Policy`. It throttles itself with its own buckets; see
   [architecture.md](architecture.md#trust-boundaries).
 
 Both charges are keyed by the caller's client address, since no principal
@@ -205,8 +206,8 @@ PostgreSQL client gets SQLSTATE `08004` when it connects and `53400` for a
 statement, after which its session stays open.
 
 **What to do**: back off for at least the duration the refusal names (REST's
-`Retry-After` header, `RetryAfter` on the embedded error, or the wait
-mentioned in the error message on the other transports), then retry the same request. A refusal here never means
+`Retry-After` header, the RetryInfo detail on gRPC, the Unix socket and QUIC,
+`retry_after_seconds` on MCP, or `RetryAfter` on the embedded error), then retry the same request. A refusal here never means
 your request was malformed or your grant was insufficient — those are
 different error classes with different codes.
 
@@ -239,9 +240,9 @@ string matches exactly what the transport resolves for the route, gRPC
 method, or MCP tool you are calling — `Registry.Lookup` is an exact match on
 `permission.Permission`, not a prefix or pattern match.
 
-**The node refuses to start after you called `RegisterMethod`.** Only the gRPC
-and Unix-socket listeners enforce per-method rules. The node refuses to start
-on one while the REST, QUIC or MCP listener is enabled, or while authentication
+**The node refuses to start after you called `RegisterMethod`.** Only the REST,
+gRPC and Unix-socket listeners enforce per-method rules. The node refuses to
+start on one while the QUIC or MCP listener is enabled, or while authentication
 is disabled. It also refuses a rule on a built-in operation or on a method no
 module serves. Declare the rule on the method's permission with `Register`
 instead. See [engineering.md](engineering.md#known-gaps).

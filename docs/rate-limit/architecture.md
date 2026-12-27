@@ -1,6 +1,6 @@
 # Rate Limiting — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A single request-throttling engine, enforced at the one place every
@@ -84,8 +84,8 @@ after its last request, plus one sweep interval.
   again for the next transport" problem this package exists to remove. The
   `Registry` does carry an optional per-method rule (`RegisterMethod`),
   charged in a bucket of its own in addition to the permission's, but only the
-  gRPC and Unix-socket listeners enforce it. The node refuses to start on one
-  while the REST, QUIC or MCP listener is enabled
+  REST, gRPC and Unix-socket listeners enforce it. The node refuses to start on
+  one while the QUIC or MCP listener is enabled
   ([engineering.md](engineering.md#known-gaps)).
 - **Default-deny for an unregistered permission.** Rejected. Authorization
   denies an ungranted permission because an ungranted permission must never
@@ -244,8 +244,8 @@ bucket keyed by **client address**, configured once per node as
   way granting a permission to a role is a decision RBAC never makes for an
   embedder.
 - **No dynamic policy reload.** A `Registry` is built once, at process
-  wiring time, and is read-only afterward; changing a `Policy` requires a
-  restart. Unlike ABAC policies, rate-limit policies have no live-reload
+  wiring time. A declared `Policy` cannot be replaced or removed, so changing
+  one requires a restart. Unlike ABAC policies, rate-limit policies have no live-reload
   path.
 - **No per-tenant or per-role policy tiers.** A `Policy` is declared per
   permission, not per tenant or per role holding that permission. A caller
