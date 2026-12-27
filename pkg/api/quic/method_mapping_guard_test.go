@@ -315,6 +315,8 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"serviceprincipal.BindCertificate":        permission.ServicePrincipalsBindCredential,
 	"serviceprincipal.CreateClientCredential": permission.ServicePrincipalsBindCredential,
 	"serviceprincipal.UnbindCredential":       permission.ServicePrincipalsUnbindCredential,
+	"serviceprincipal.BindRole":               permission.RolesAssign,
+	"serviceprincipal.UnbindRole":             permission.RolesUnassign,
 	"db.Create":                               permission.DatabasesCreate,
 	"db.Get":                                  permission.DatabasesRead,
 	"db.List":                                 permission.DatabasesList,

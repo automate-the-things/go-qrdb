@@ -21,8 +21,11 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/principalwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -32,6 +35,7 @@ var principalMethods = []string{
 	"serviceprincipal.Create", "serviceprincipal.Get", "serviceprincipal.List",
 	"serviceprincipal.Disable", "serviceprincipal.Delete", "serviceprincipal.BindCertificate",
 	"serviceprincipal.CreateClientCredential", "serviceprincipal.UnbindCredential",
+	"serviceprincipal.BindRole", "serviceprincipal.UnbindRole",
 }
 
 // newPrincipalQUICServer serves two tenants, and returns the store so a test
@@ -191,4 +195,41 @@ func TestHandleServicePrincipal_AbsentWithoutTheStore(t *testing.T) {
 			t.Errorf("%s registered without a store", method)
 		}
 	}
+}
+
+// TestManagedServicePrincipalFrames runs the contract of a managed principal
+// over the frames.
+func TestManagedServicePrincipalFrames(t *testing.T) {
+	s, _ := newPrincipalQUICServer(t)
+	s.roleSvc = authtest.BuiltInRoles(t, "acme")
+	call := func(ctx context.Context, method string, in proto.Message) (*serviceprincipal.ServicePrincipal, error) {
+		payload, err := proto.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := s.handlers[method](ctx, payload)
+		if err != nil {
+			return nil, err
+		}
+		var out pb.ServicePrincipal
+		if err := proto.Unmarshal(reply, &out); err != nil {
+			t.Fatal(err)
+		}
+		return principalwire.FromProto(&out)
+	}
+	code := func(want uint16) func(error) bool {
+		return func(err error) bool { got, _ := mapServiceError(err); return got == want }
+	}
+	principaltest.CheckManaged(t, principaltest.ManagedVerbs{
+		Create: func(ctx context.Context, req *serviceprincipal.CreateRequest) (*serviceprincipal.ServicePrincipal, error) {
+			return call(ctx, "serviceprincipal.Create", principalwire.CreateToProto(req))
+		},
+		Bind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return call(ctx, "serviceprincipal.BindRole", &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID})
+		},
+		Unbind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return call(ctx, "serviceprincipal.UnbindRole", &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID})
+		},
+		Denied: code(wire.StatusPermissionDenied), NotFound: code(wire.StatusNotFound), Invalid: code(wire.StatusInvalidArgument),
+	}, "acme", "globex", role.SystemRoleID("acme", role.RoleNameUser))
 }
