@@ -1,6 +1,6 @@
 # Databases — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb database` (alias `qrdb db`) — create, inspect, list, drop
@@ -19,8 +19,8 @@ There is no `--engine` flag; passing one is an unknown-flag error. Every databas
 |---|---|---|---|
 | `--backend` | string | node default (`database_defaults.backend`, else the run mode's) | `pebble \| memory \| file \| raft \| objstore` — see below |
 | `--data-dir` | string | — | dedicated data directory; **required for a per-database barrier**. Honoured for the system tenant only |
-| `--cluster-mode` | string | unset (server applies `local`) | `local \| distributed` — **raft backend only** |
-| `--replicas` | int | unset (server applies `1`) | replication factor — **raft backend only** |
+| `--cluster-mode` | string | unset (node `database_defaults.raft.clusterMode`, else `none`; `local` for a raft-isolated tenant) | `local \| distributed` — **raft backend only** |
+| `--replicas` | int | unset (node `database_defaults.replicas`, else `1`) | replication factor — **raft backend only** |
 | `--state-storage` | string | unset (node `database_defaults`) | `pebble \| file \| memory` — the Raft group state's store; create records the resolved value |
 | `--barrier-enabled` | bool | false | enable a per-database encryption barrier (**non-raft `--data-dir` database, system tenant only**) |
 | `--barrier-strategy` | string | `passphrase` | `passphrase \| shamir`; `shamir` splits the root key to the database's enrolled share holders (see [Share-holder verbs](#share-holder-verbs-shamir-database-barrier)) instead of taking a passphrase |
@@ -47,6 +47,10 @@ store (`SharedStoreBarrierUnsupportedError`), on a `--backend raft` database and
 on any database of a volume- or raft-isolated tenant
 (`BarrierOffDataPathError`): each is served from a store the barrier would not
 wrap. Both refusals are `422` / `FAILED_PRECONDITION`.
+
+**Node defaults.** The configuration file's `databases` and `database_defaults`
+keys are in
+[../12-configuration.md](../12-configuration.md#database_defaults).
 
 **Reserved names.** `wal`, `nodehost` and `__home` (in any case) name node
 state and are refused for every database.
@@ -166,7 +170,7 @@ Enabling one where there is none, or disabling an active one, is refused with
 `BarrierMigrationNotSupportedError`; enabling one on a database whose store a
 barrier would not wrap is refused as at create.
 
-The two flags exclude each other.
+With neither flag the call asks for a disabled barrier.
 
 ## Configuration verbs
 
@@ -193,7 +197,6 @@ Needs a `qrdb_sql` build.
 |---|---|---|
 | `--concurrency` | string | required: `optimistic \| pessimistic` — the database's default SQL concurrency mode |
 
-The verb is in a client built with SQL (`qrdb_sql`).
 `qrdb database create` takes the same setting as `--sql-concurrency`. See
 [../row-locking/cli.md](../row-locking/cli.md).
 
@@ -233,6 +236,10 @@ Needs a `qrdb_etcd` build.
 qrdb database update-etcd k8s --enabled --listen-addr :2379
 ```
 
+Replaces the whole etcd setting: with neither `--enabled` nor `--disabled` etcd
+is turned off, and advertised URLs left out are cleared. `--enabled` needs
+`--listen-addr`.
+
 Sets the etcd setting alone; the MySQL and PostgreSQL settings stay as they
 were. Change those with
 [`update-protocol`](#qrdb-database-update-protocol-name).
@@ -241,12 +248,15 @@ were. Change those with
 
 | Flag | Type | Meaning |
 |---|---|---|
-| `--cluster-mode` | string | `none \| local \| distributed` |
+| `--cluster-mode` | string | `none \| local \| distributed`; needed on every call, an empty mode is refused |
 | `--replica-id` | uint64 | raft replica ID |
 | `--raft-address` | string | raft address, `host:port` |
 
 Only a `--backend raft` database takes a Raft configuration; any other is
-refused with `RaftOptionsRequireRaftBackendError`. The shard ID and the state
+refused with `RaftOptionsRequireRaftBackendError`. The call replaces the
+database's Raft settings: a flag left out clears its field, and peers and
+discovery settings made through an SDK or the API are removed, their secrets
+too. The shard ID and the state
 storage are fixed at create.
 
 ### `qrdb database update-connection <name>`
