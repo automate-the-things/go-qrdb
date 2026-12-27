@@ -97,7 +97,7 @@ func UnaryInterceptorOn(m *AuthMiddleware, transport Transport, publicPolicy Pub
 			// authenticator can extract peer certificate identity, and the
 			// caller's authorization metadata so an embedder's bearer
 			// authenticator sees it exactly as it does on REST and MCP.
-			ctx = InjectGRPCPeerTLS(ctx, m.IssuerVerifier())
+			ctx = InjectGRPCPeerTLS(WithTransport(ctx, transport), m.IssuerVerifier())
 			ctx = injectAuthorization(ctx)
 			ctx = injectDPoP(ctx, info.FullMethod)
 
@@ -231,7 +231,7 @@ func StreamInterceptorOn(m *AuthMiddleware, transport Transport, publicPolicy Pu
 		// authenticator can extract peer certificate identity, and the
 		// caller's authorization metadata so an embedder's bearer
 		// authenticator sees it exactly as it does on REST and MCP.
-		ctx = InjectGRPCPeerTLS(ctx, m.IssuerVerifier())
+		ctx = InjectGRPCPeerTLS(WithTransport(ctx, transport), m.IssuerVerifier())
 		ctx = injectAuthorization(ctx)
 		ctx = injectDPoP(ctx, info.FullMethod)
 

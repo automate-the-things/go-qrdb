@@ -92,7 +92,7 @@ func (s *Server) authHTTPContext(ctx context.Context, r *http.Request) context.C
 	if admitted, _ := ctx.Value(anonymousAdmittedKey{}).(bool); admitted {
 		return ctx
 	}
-	ctx = withHTTPRequestCredentials(ctx, r)
+	ctx = authmw.WithTransport(withHTTPRequestCredentials(ctx, r), authmw.TransportMCP)
 	authCtx, _, err := s.authMW.Authenticate(ctx)
 	if err != nil {
 		// Leave the identity unset so AuthorizeMCP denies; log at debug so a
@@ -184,7 +184,7 @@ func (s *Server) protectedResourceMetadataHandler(w http.ResponseWriter, r *http
 // flow, which an OAuth client reads as "go authorize".
 func (s *Server) authenticateHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := withHTTPRequestCredentials(r.Context(), r)
+		ctx := authmw.WithTransport(withHTTPRequestCredentials(r.Context(), r), authmw.TransportMCP)
 		// A request a cluster node forwarded on a caller's behalf
 		// authenticates as that caller (docs/replica-forwarding).
 		authCtx, _, err := s.authMW.AuthenticateHTTP(ctx, w, r)

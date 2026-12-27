@@ -176,6 +176,48 @@ func (m *AuthMiddleware) AuthorizeRoleUnassignment(ctx context.Context, userSvc 
 	return m.authorizeSORoleChange(ctx, target, heldRoleIDs(target, existing.RoleIDs, existing.RoleBindings), heldRoleIDs(target, afterIDs, existing.RoleBindings))
 }
 
+// ServiceRoleBinding returns the check a bind of a role to the service
+// principal principalID runs on the record it changes: what
+// AuthorizeRoleAssignment requires of an assignment to an account, in the
+// principal's tenant. A service principal that binds a role to itself is
+// judged by the self-assignment rule. A nil m authorizes nothing, and the role
+// is still validated.
+func (m *AuthMiddleware) ServiceRoleBinding(roleSvc role.RoleServicer, principalID string) func(ctx context.Context, tenantID, roleID string, before, after []string) error {
+	return func(ctx context.Context, tenantID, roleID string, before, after []string) error {
+		target := tenantid.Normalize(tenantID)
+		if err := m.authorizeRolesAssign(ctx, target); err != nil {
+			return err
+		}
+		if err := m.authorizeSORoleChange(ctx, target, before, after); err != nil {
+			return err
+		}
+		validate := assignValidator(role.ValidateAssignable)
+		if login, ok := auth.ServiceLoginOf(auth.IdentityFromContext(ctx)); ok && login.PrincipalID == principalID {
+			validate = role.ValidateSelfAssignable
+		}
+		return validateRoleAssignment(ctx, roleSvc, m.Authorizer(), validate, target, []string{roleID}, nil)
+	}
+}
+
+// ServiceRoleUnbinding returns the check an unbind of a role from a service
+// principal runs on the record it changes: what AuthorizeRoleUnassignment
+// requires of a removal from an account, in the principal's tenant.
+func (m *AuthMiddleware) ServiceRoleUnbinding() func(ctx context.Context, tenantID, roleID string, before, after []string) error {
+	return func(ctx context.Context, tenantID, roleID string, before, after []string) error {
+		if m == nil {
+			return nil
+		}
+		target := tenantid.Normalize(tenantID)
+		if err := m.AuthorizeTenant(ctx, target, permission.RolesUnassign); err != nil {
+			return err
+		}
+		if err := m.refuseTenantAgentBuiltInRemoval(ctx, target, roleID); err != nil {
+			return err
+		}
+		return m.authorizeSORoleChange(ctx, target, before, after)
+	}
+}
+
 // refuseTenantAgentBuiltInRemoval refuses, with
 // *role.TenantAgentBuiltInRoleError, the removal of a built-in role of target
 // (any role under its canonical id: Admin, SO, Operator, User, Auditor, Owner,

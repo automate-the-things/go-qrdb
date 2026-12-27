@@ -586,12 +586,13 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 	// (auth.DelegationOf), the tenant's own CA naming the principal and the
 	// scope it may act with inside that tenant; and a service principal that
 	// proved a credential its record holds (auth.ServiceLoginOf). The second
-	// holds no scope and no role: only a policy naming it authorizes it.
+	// holds no scope: the roles its record binds and a policy that names it
+	// authorize it.
 	if d, ok := auth.DelegationOf(identity); ok {
 		return m.finalizeDelegated(ctx, identity, d)
 	}
-	if _, ok := auth.ServiceLoginOf(identity); ok {
-		return m.finalizeWithoutAccount(ctx, identity)
+	if login, ok := auth.ServiceLoginOf(identity); ok {
+		return m.finalizeServiceLogin(ctx, identity, login)
 	}
 	if auth.IsServicePrincipal(identity) {
 		return ctx, nil, &ServicePrincipalPresentedError{Subject: identity.Subject}
@@ -1368,7 +1369,7 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 	// made unrecorded either.
 	delegationMeta, delegated := delegationAuditMetadata(identity)
 	if !delegated {
-		delegationMeta = serviceLoginAuditMetadata(identity)
+		delegationMeta = serviceLoginAuditMetadata(identity, err)
 	}
 	ceremony := auth.IsTenantServiceCeremony(identity)
 	if m.audit == nil {
