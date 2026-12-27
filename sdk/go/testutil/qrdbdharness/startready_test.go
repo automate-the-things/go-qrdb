@@ -62,7 +62,7 @@ func runCollideHelper() int {
 	if err := os.WriteFile(os.Getenv(collideReadyEnv), []byte("ready"), 0o600); err != nil {
 		return 2
 	}
-	time.Sleep(5 * time.Minute)
+	stayUp()
 	return 0
 }
 
