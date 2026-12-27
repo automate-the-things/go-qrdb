@@ -1677,7 +1677,7 @@ tag.
 
 ### Minimal Single-Node
 
-The simplest deployment. Uses an in-memory node store, static discovery and
+The simplest deployment. Uses an in-memory state machine, static discovery and
 auto-generated TLS, and leaves the native QUIC API off (the default).
 
 ```yaml
@@ -1692,9 +1692,6 @@ raft:
   replica_id: 1
   raft_address: "127.0.0.1:63001"
   sm_type: "memory"
-
-storage:
-  backend: "memory"
 
 tls:
   enabled: true  # ca_file/cert_file/key_file omitted: auto-generated
@@ -1742,12 +1739,6 @@ raft:
   # snapshot/backup tier and is refused as the hot apply path.
   # sm_storage: "pebble"
 
-storage:
-  backend: "pebble"
-  cache_size: 1073741824  # 1 GB
-  wal_dir: "/var/lib/qrdb/wal"
-  max_open_files: 4096
-
 tls:
   enabled: true
   ca_file: "/etc/qrdb/tls/ca.pem"
@@ -1788,12 +1779,6 @@ raft:
   # snapshot/backup tier and is refused as the hot apply path.
   # sm_storage: "pebble"
 
-storage:
-  backend: "pebble"
-  cache_size: 1073741824
-  wal_dir: "/var/lib/qrdb/wal"
-  max_open_files: 4096
-
 tls:
   enabled: true
   ca_file: "/etc/qrdb/tls/ca.pem"
@@ -1833,12 +1818,6 @@ raft:
   # (sm_type disk/fast): pebble (default), file, memory. Objstore is a
   # snapshot/backup tier and is refused as the hot apply path.
   # sm_storage: "pebble"
-
-storage:
-  backend: "pebble"
-  cache_size: 1073741824
-  wal_dir: "/var/lib/qrdb/wal"
-  max_open_files: 4096
 
 tls:
   enabled: true
@@ -1885,12 +1864,6 @@ raft:
   max_total_in_mem_log_size: 104857600 # 100 MB total
   sm_type: "mvcc"
 
-storage:
-  backend: "pebble"
-  cache_size: 4294967296   # 4 GB block cache
-  wal_dir: "/mnt/nvme/qrdb-wal"
-  max_open_files: 16384
-
 tls:
   enabled: true
   ca_file: "/etc/qrdb/tls/ca.pem"
@@ -1911,7 +1884,6 @@ watch:
 lease:
   min_ttl: 5
   max_ttl: 86400          # 24 hours
-  check_interval: 1
   checkpoint_interval: 5m
   failover_grace: 5s
 
@@ -1928,13 +1900,13 @@ timeseries:
 - **`raft.snapshot_entries: 50000`** -- Takes a snapshot every 50k entries to bound log replay time during recovery.
 - **`raft.compaction_overhead: 10000`** -- Retains 10k entries after snapshot for slow followers to catch up without requiring a full snapshot transfer.
 - **`raft.max_in_mem_log_size: 10485760`** -- Limits per-shard in-memory log to 10 MB, enabling rate limiting under sustained write pressure.
-- **`storage.cache_size: 4294967296`** -- Allocates 4 GB to the PebbleDB block cache to minimize disk reads for hot keys.
-- **`storage.wal_dir: "/mnt/nvme/qrdb-wal"`** -- Isolates WAL writes on a dedicated NVMe device to eliminate I/O contention with SSTable compaction.
-- **`storage.max_open_files: 16384`** -- Raises the file descriptor limit to handle large LSM trees without thrashing.
-- **`watch.buffer_size: 4096`** -- Large event buffers reduce back-pressure on the watch publisher under bursty write loads.
+- **`watch.buffer_size: 4096`** -- Lets a slow watcher fall 4096 responses behind under bursty write loads. A watcher that falls further behind is closed; it never blocks the publisher.
 - **`watch.max_watchers: 10000`** -- Caps concurrent watchers to bound memory allocation.
 - **`lease.max_ttl: 86400`** -- Prevents clients from acquiring leases longer than 24 hours.
-- **`timeseries.default_retention: 604800`** -- Automatically expires time-series data points older than 7 days.
+- **`timeseries.default_retention: 604800`** -- Automatically expires time-series data points older than 7 days in a metric whose retention policy sets no duration of its own.
+
+The raft-mode examples set no `storage.cache_size`, `storage.wal_dir` or
+`storage.max_open_files`: the Raft state machines do not read them.
 
 ---
 
