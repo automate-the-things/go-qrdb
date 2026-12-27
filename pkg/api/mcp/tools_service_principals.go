@@ -19,7 +19,9 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 )
 
@@ -29,7 +31,7 @@ const servicePrincipalTenantArg = "Tenant whose service principals are addressed
 
 // servicePrincipalTools returns the qrdb_service_principal_* tools over the
 // tenant service principal store.
-func servicePrincipalTools(store serviceprincipal.Store) []serverTool {
+func servicePrincipalTools(store serviceprincipal.Store, roles role.RoleServicer, authMW *middleware.AuthMiddleware) []serverTool {
 	return []serverTool{
 		{Tool: toolServicePrincipalCreate(), Perm: permission.ServicePrincipalsCreate, Handler: handleServicePrincipalCreate(store)},
 		{Tool: toolServicePrincipalGet(), Perm: permission.ServicePrincipalsRead, Handler: handleServicePrincipalGet(store)},
@@ -39,6 +41,8 @@ func servicePrincipalTools(store serviceprincipal.Store) []serverTool {
 		{Tool: toolServicePrincipalBindCertificate(), Perm: permission.ServicePrincipalsBindCredential, Handler: handleServicePrincipalBindCertificate(store)},
 		{Tool: toolServicePrincipalCreateClientCredential(), Perm: permission.ServicePrincipalsBindCredential, Handler: handleServicePrincipalCreateClientCredential(store)},
 		{Tool: toolServicePrincipalUnbindCredential(), Perm: permission.ServicePrincipalsUnbindCredential, Handler: handleServicePrincipalUnbindCredential(store)},
+		{Tool: toolServicePrincipalBindRole(), Perm: permission.RolesAssign, Handler: handleServicePrincipalBindRole(store, roles, authMW)},
+		{Tool: toolServicePrincipalUnbindRole(), Perm: permission.RolesUnassign, Handler: handleServicePrincipalUnbindRole(store, authMW)},
 	}
 }
 
@@ -55,6 +59,8 @@ func toolServicePrincipalCreate() mcp.Tool {
 		mcp.WithDescription("Create an active service principal. Refuses a name the tenant already holds. Returns the record."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Service principal name, unique in the tenant.")),
 		mcp.WithString("tenant_id", mcp.Description(servicePrincipalTenantArg)),
+		mcp.WithBoolean("managed", mcp.Description("Make the caller the manager: only the caller then binds the principal's roles, and only the named transports admit it.")),
+		mcp.WithString("transports", mcp.Description(`JSON array of the transports that admit a managed principal, e.g. ["grpc","quic"]. Empty admits it on none.`)),
 	)
 }
 
@@ -64,7 +70,14 @@ func handleServicePrincipalCreate(store serviceprincipal.Store) mcpserver.ToolHa
 		if name == "" {
 			return mcp.NewToolResultError((&RequiredParameterError{Parameter: "name"}).Error()), nil
 		}
-		p, err := store.Create(ctx, &serviceprincipal.CreateRequest{TenantID: mcp.ParseString(req, "tenant_id", ""), Name: name})
+		transports, err := parseOpaqueStringList(req, "transports")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		p, err := store.Create(ctx, &serviceprincipal.CreateRequest{
+			TenantID: mcp.ParseString(req, "tenant_id", ""), Name: name,
+			Managed: mcp.ParseBoolean(req, "managed", false), Transports: transports,
+		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_service_principal_create", Err: err}
 		}
@@ -198,6 +211,54 @@ func handleServicePrincipalUnbindCredential(store serviceprincipal.Store) mcpser
 		}
 		return toolJSONResult(tool, map[string]bool{"unbound": true})
 	}
+}
+
+// servicePrincipalRoleTool describes a tool that takes the identifier and a
+// role id.
+func servicePrincipalRoleTool(name, description string) mcp.Tool {
+	return mcp.NewTool(name,
+		mcp.WithDescription(description),
+		mcp.WithString("id", mcp.Required(), mcp.Description("Service principal identifier.")),
+		mcp.WithString("role_id", mcp.Required(), mcp.Description("Identifier of a role of the principal's tenant.")),
+	)
+}
+
+// servicePrincipalRole serves a verb that takes the identifier and a role id
+// and returns the record.
+func servicePrincipalRole(tool string, verb func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error)) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args, refusal := requiredStrings(req, "id", "role_id")
+		if refusal != nil {
+			return refusal, nil
+		}
+		p, err := verb(ctx, args[0], args[1])
+		if err != nil {
+			return nil, &ToolError{Tool: tool, Err: err}
+		}
+		return toolJSONResult(tool, p)
+	}
+}
+
+func toolServicePrincipalBindRole() mcp.Tool {
+	return servicePrincipalRoleTool("qrdb_service_principal_bind_role",
+		"Bind a role to a service principal. Only its creator binds a role to a managed one. Returns the record.")
+}
+
+func handleServicePrincipalBindRole(store serviceprincipal.Store, roles role.RoleServicer, authMW *middleware.AuthMiddleware) mcpserver.ToolHandlerFunc {
+	return servicePrincipalRole("qrdb_service_principal_bind_role", func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+		return store.BindRole(ctx, id, roleID, authMW.ServiceRoleBinding(roles, id))
+	})
+}
+
+func toolServicePrincipalUnbindRole() mcp.Tool {
+	return servicePrincipalRoleTool("qrdb_service_principal_unbind_role",
+		"Remove a role from a service principal. Only its creator removes one from a managed one. Returns the record.")
+}
+
+func handleServicePrincipalUnbindRole(store serviceprincipal.Store, authMW *middleware.AuthMiddleware) mcpserver.ToolHandlerFunc {
+	return servicePrincipalRole("qrdb_service_principal_unbind_role", func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+		return store.UnbindRole(ctx, id, roleID, authMW.ServiceRoleUnbinding())
+	})
 }
 
 // requiredStrings returns the named arguments in order, or the tool-result

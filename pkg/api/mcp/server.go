@@ -1074,7 +1074,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		s.addTools(policyTools(s.policySvc)...)
 	}
 	if s.servicePrincipals != nil {
-		s.addTools(servicePrincipalTools(s.servicePrincipals)...)
+		s.addTools(servicePrincipalTools(s.servicePrincipals, s.roleSvc, s.authMW)...)
 	}
 	if s.credentialSvc != nil {
 		s.addTools(credentialTools(s.credentialSvc)...)

@@ -329,6 +329,8 @@ var expectedToolPerms = map[string]permission.Permission{
 	"qrdb_service_principal_bind_certificate":         permission.ServicePrincipalsBindCredential,
 	"qrdb_service_principal_create_client_credential": permission.ServicePrincipalsBindCredential,
 	"qrdb_service_principal_unbind_credential":        permission.ServicePrincipalsUnbindCredential,
+	"qrdb_service_principal_bind_role":                permission.RolesAssign,
+	"qrdb_service_principal_unbind_role":              permission.RolesUnassign,
 	"qrdb_database_create":                            permission.DatabasesCreate,
 	"qrdb_database_get":                               permission.DatabasesRead,
 	"qrdb_database_list":                              permission.DatabasesList,
