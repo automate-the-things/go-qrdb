@@ -893,6 +893,45 @@ func TestVectorService_RevertKeepsLaterWrites(t *testing.T) {
 	assert.Len(t, st.namespaces, 1, "a closed service wrote its store")
 }
 
+// The two spellings of the system tenant are one owner, and an owner left out
+// is never another tenant's.
+func TestVectorService_TenantOwns(t *testing.T) {
+	assert.True(t, tenantOwns(tenantid.System, ""))
+	assert.True(t, tenantOwns("", tenantid.System))
+	assert.True(t, tenantOwns("tenant-a", "tenant-a"))
+	assert.False(t, tenantOwns("tenant-a", ""))
+	assert.False(t, tenantOwns("tenant-a", tenantid.System))
+	assert.False(t, tenantOwns("tenant-a", "tenant-b"))
+}
+
+// A revert takes a stored vector for the import's own only when every field is
+// the one imported.
+func TestVectorService_RevertKeepsVectorThatDiffersInOneField(t *testing.T) {
+	key := scopedNamespace("tenant-a", "docs")
+	for name, tc := range map[string]struct {
+		change func(vec *vector.VectorValue)
+		stays  bool
+	}{
+		"none":       {change: func(*vector.VectorValue) {}},
+		"embedding":  {change: func(vec *vector.VectorValue) { vec.Embedding = []float32{9} }, stays: true},
+		"metadata":   {change: func(vec *vector.VectorValue) { vec.Metadata = map[string]string{"k": "v"} }, stays: true},
+		"version":    {change: func(vec *vector.VectorValue) { vec.Version++ }, stays: true},
+		"created at": {change: func(vec *vector.VectorValue) { vec.CreatedAt++ }, stays: true},
+		"updated at": {change: func(vec *vector.VectorValue) { vec.UpdatedAt++ }, stays: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, porter, st := newPorterVectorService(t)
+			revert, err := porter.ImportTenantVectors(context.Background(), "tenant-a", vectorPartJSON(t, partNamespace("docs", 1)))
+			require.NoError(t, err)
+			written := *st.vectors[key][1]
+			tc.change(&written)
+			st.vectors[key][1] = &written
+			require.NoError(t, revert(context.Background()))
+			assert.Equal(t, tc.stays, st.vectors[key][1] != nil)
+		})
+	}
+}
+
 // undeletableVectors is a store that deletes no vector.
 type undeletableVectors struct {
 	*mockVectorStorage
