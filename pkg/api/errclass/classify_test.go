@@ -336,6 +336,8 @@ func TestClassify_ServiceConditionsTheTableOnceMissed(t *testing.T) {
 		{"standalone backup restored on a raft node", &service.BackupRunModeMismatchError{BackupID: "b", BackupMode: service.BackupRunModeStandalone, NodeMode: service.BackupRunModeRaft}, FailedPrecondition},
 		{"standalone restore of a backup of selected units", &service.BackupNotWholeNodeError{BackupID: "b"}, FailedPrecondition},
 		{"standalone restore onto a unit that holds a record", &service.RestoreTargetNotEmptyError{Unit: "system"}, FailedPrecondition},
+		{"plaintext backup of a strict tenant's unit", &service.BackupStrictTenantPlaintextError{TenantID: "acme"}, FailedPrecondition},
+		{"standalone backup of a tenant whose barrier is sealed", &service.BackupCreateError{Err: &service.BackupTenantKeyUnavailableError{TenantID: "acme"}}, FailedPrecondition},
 		{"shard ids on a standalone node", &service.BackupAddressingModeError{Field: "shard_ids", Mode: service.BackupRunModeStandalone}, InvalidArgument},
 		{"factor migration left records behind", &service.FactorMigrationRefusedError{}, FailedPrecondition},
 		{"barrier verb on a seal-disabled node", &service.SealDisabledError{Op: "barrier seal"}, FailedPrecondition},
