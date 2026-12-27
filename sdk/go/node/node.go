@@ -5486,6 +5486,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.Policy != nil {
 		opts = append(opts, embedded.WithPolicyService(svcNode.Policy))
 	}
+	if svcNode.ServicePrincipals.Store != nil {
+		opts = append(opts, embedded.WithServicePrincipals(svcNode.ServicePrincipals.Store))
+	}
 	if svcNode.User != nil {
 		opts = append(opts, embedded.WithUserService(svcNode.User))
 	}
