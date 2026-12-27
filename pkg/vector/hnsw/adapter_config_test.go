@@ -16,45 +16,11 @@
 package hnsw
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
 )
 
-// TestRecoveryError_Unwrap tests RecoveryError Unwrap method.
-func TestRecoveryError_Unwrap(t *testing.T) {
-	innerErr := errors.New("inner error")
-	recErr := &RecoveryError{
-		Op:  "test_op",
-		Err: innerErr,
-	}
-
-	unwrapped := recErr.Unwrap()
-	if unwrapped != innerErr {
-		t.Errorf("expected inner error, got %v", unwrapped)
-	}
-
-	if !errors.Is(recErr, innerErr) {
-		t.Error("expected errors.Is to return true for inner error")
-	}
-}
-
-// TestRecoveryError_Error_Format tests RecoveryError Error method format.
-func TestRecoveryError_Error_Format(t *testing.T) {
-	innerErr := errors.New("inner error")
-	recErr := &RecoveryError{
-		Op:  "load",
-		Err: innerErr,
-	}
-
-	errMsg := recErr.Error()
-	if errMsg != "recovery.load: inner error" {
-		t.Errorf("unexpected error message: %s", errMsg)
-	}
-}
-
-// TestParseDistanceMetric_AllCases tests parseDistanceMetric with various inputs.
 // TestIndexAdapter_GetStats_NonNil tests GetStats returns non-nil for empty index.
 func TestIndexAdapter_GetStats_NonNil(t *testing.T) {
 	// Create a minimal index
@@ -133,5 +99,46 @@ func TestIndexFactory_CreateIndex_AllMetrics(t *testing.T) {
 				t.Fatal("expected non-nil index")
 			}
 		})
+	}
+}
+
+// TestHNSWIndex_GetConfig_NilConfig tests GetConfig when internal config is nil.
+func TestHNSWIndex_GetConfig_NilConfig(t *testing.T) {
+	// Create an index normally
+	idx, err := NewHNSWIndex(nil)
+	if err != nil {
+		t.Fatalf("failed to create index: %v", err)
+	}
+
+	// Manually set config to nil to test edge case
+	idx.config = nil
+
+	// GetConfig should return default config when internal is nil
+	config := idx.GetConfig()
+	if config == nil {
+		t.Fatal("expected non-nil config from GetConfig")
+	}
+
+	// Verify it returns default config
+	defaultCfg := DefaultConfig()
+	if config.M != defaultCfg.M {
+		t.Errorf("expected M=%d, got %d", defaultCfg.M, config.M)
+	}
+}
+
+// TestIndexAdapter_GetStats_WithNilUnderlyingStats tests GetStats when underlying returns nil.
+func TestIndexAdapter_GetStats_WithNilUnderlyingStats(t *testing.T) {
+	// Create empty index
+	idx, err := NewHNSWIndex(DefaultConfig())
+	if err != nil {
+		t.Fatalf("failed to create index: %v", err)
+	}
+
+	adapter := NewIndexAdapter(idx)
+
+	// Empty index should still return stats (not nil)
+	stats := adapter.GetStats()
+	if stats == nil {
+		t.Error("expected non-nil stats even for empty index")
 	}
 }

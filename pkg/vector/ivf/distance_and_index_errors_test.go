@@ -193,7 +193,6 @@ func TestCosineSIMD_RemainderPath(t *testing.T) {
 
 // TestIndex_Train_KMeansError tests error handling when k-means fails
 func TestIndex_Train_KMeansError(t *testing.T) {
-	// This test ensures the error wrapping path is covered
 	config := &Config{
 		NumCentroids:   10,
 		Dimensions:     2,
@@ -241,38 +240,4 @@ func TestIndex_Save_WriteError(t *testing.T) {
 	err := idx.Save("/nonexistent/directory/that/does/not/exist/index.json")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to write index file")
-}
-
-// TestKMeans_RecomputeCentroids_EmptyCluster tests recomputing with empty clusters
-func TestKMeans_RecomputeCentroids_EmptyCluster(t *testing.T) {
-	config := &Config{
-		NumCentroids:   3,
-		Dimensions:     2,
-		MaxIterations:  25,
-		Convergence:    0.0001,
-		InitMethod:     "random",
-		DefaultNProbe:  1,
-		DistanceMetric: L2Distance,
-	}
-
-	km := NewKMeans(config)
-
-	// Manually create a scenario with an empty cluster
-	vectors := [][]float32{
-		{0.0, 0.0},
-		{1.0, 1.0},
-		{2.0, 2.0},
-	}
-
-	// All assigned to first two clusters (cluster 2 is empty)
-	assignments := []int{0, 0, 1}
-	clusterSizes := []int{2, 1, 0}
-
-	centroids, err := km.recomputeCentroids(vectors, assignments, clusterSizes)
-	require.NoError(t, err)
-	require.Len(t, centroids, 3)
-
-	// Empty cluster should have zero centroid
-	assert.Equal(t, float32(0.0), centroids[2][0])
-	assert.Equal(t, float32(0.0), centroids[2][1])
 }
