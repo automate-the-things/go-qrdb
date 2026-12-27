@@ -529,9 +529,9 @@ sweep becoming an enumeration of the internal keyspace.
   [Refusal and fault at the apply seam](#refusal-and-fault-at-the-apply-seam).
 - **`GetHash` never hashes a state between two halves of the same batch or
   recovery.** `KVStateMachine` and `DiskAdapter`
-  each hold one `sync.RWMutex` ("batch") shared by every `Update` and
-  `RecoverSnapshot`/`RecoverFromSnapshot` call and exclusive to `GetHash`.
-  `Update` and recovery hold it for their WHOLE span — one call for a
+  each hold one `sync.RWMutex` ("batch"). `Update` takes it shared;
+  `GetHash`, `RecoverSnapshot`/`RecoverFromSnapshot` and the snapshot capture
+  take it exclusively. `Update` and recovery hold it for their WHOLE span — one call for a
   multi-entry batch, not once per entry — so a replica comparison never sees
   a state no replica settles in. `DiskAdapter.Update` applies one entry per
   call for its own index-stamping reasons; it takes the lock itself, once,
@@ -581,12 +581,9 @@ sweep becoming an enumeration of the internal keyspace.
   lock under its `ctx` and, if `ctx` ends first, returns a `ReadError`
   wrapping `ctx`'s error rather than waiting for the commit. Sync semantics are
   unchanged: every apply batch is still fsynced before `Update` returns.
-- **A batch that changes in-memory read state is built exclusively.** Four
+- **A batch that changes in-memory read state is built exclusively.** Three
   components that `Lookup` consults beside the read view change in place while
-  a batch is built, before it is published: the index catalog
-  (`handleIndexCreate` and `handleIndexDrop` replace the index object, so a
-  query beside a same-name rebuild would run the new index over the old
-  snapshot), the lessor's lease and binding tables (`Lessor.Grant`, `Revoke`,
+  a batch is built, before it is published: the lessor's lease and binding tables (`Lessor.Grant`, `Revoke`,
   `KeepAlive`, `ApplyCheckpoints`, `Bind`; a TTL query beside a revoke would
   report the lease gone while a KV read still returned its keys), the
   compaction floors (`CompactPrefixInBatch` and `CompactNodeKeyspaceInBatch`
@@ -596,7 +593,10 @@ sweep becoming an enumeration of the internal keyspace.
   `Prune` advance it in memory, and `Chain.Verify` reads it from there rather
   than from the snapshot it is handed, so a verify beside an
   append would match the old events against the new head and report a healthy
-  chain broken with "missing sequence"). `MVCCEngine.RequiresExclusiveApply`
+  chain broken with "missing sequence"). The index catalog keeps a separate set
+  for readers, which takes a create or a drop only after its batch commits
+  (`publishReaderIndexes`); index creates and drops are still built
+  exclusively. `MVCCEngine.RequiresExclusiveApply`
   classifies the batch from its entries, under the read lock and before
   anything is built: an index create or drop, a lease grant, revoke,
   keep-alive or checkpoint, a prefix or node compaction, an audit append or
@@ -606,16 +606,17 @@ sweep becoming an enumeration of the internal keyspace.
   cannot decode, or any entry while the lessor
   holds a lease (every key write may then bind or release a binding) makes the
   batch exclusive, and `Update` then builds, commits and publishes it under the
-  write lock, as every batch was before; readers wait for it and see it whole.
+  write lock; readers wait for it and see it whole.
   Every other batch keeps the shared-lock path above. Staging each
   component's changes and publishing them with the view would keep those
   batches on the shared path too, but that is a redesign of the lessor, the
-  index catalog and the floor table, each of which is read and written in
+  floor table and the audit chain head, each of which is read and written in
   place by the handlers of later entries in the same batch.
-- **Every KV state machine records its applied index.** The reserved
+- **Every `KVStateMachine` records its applied index.** The reserved
   applied-index record (`diskMetaKeyLastApplied`) is stamped at the end of
-  every applied batch: by `DiskAdapter` directly on its storage, and by `KVStateMachine.Update` through the backend for every
-  other KV state machine. It is replicated state like any record, so it
+  every applied batch: by `DiskAdapter` directly on its storage, and by
+  `KVStateMachine.Update` through the backend for every other adapter. The
+  legacy `regular` type keeps no such record. It is replicated state like any record, so it
   travels in snapshots and is restored with them. A client can neither read
   nor write it (`isStateMachineKey`), and the state digest reports it as the
   applied index rather than hashing it.
@@ -681,9 +682,10 @@ with an empty value keeps reading back as present.
 The nil test has two arms, and the second is load-bearing rather than
 defensive. go-quicraft's `rsm.StateMachine.Lookup` has a fast path for `[]byte`
 queries that forwards to `sm.NALookup` and returns its result directly, which
-boxes a `[]byte(nil)` into a NON-NIL `interface{}`. The two state machines that
-implement `sm.NALookup` for their zero-allocation read path are `DiskAdapter`
-and `HighPerfAdapter`, so on `raft.sm_type: disk` and `highperf` a missing key
+boxes a `[]byte(nil)` into a NON-NIL `interface{}`. `DiskAdapter` and
+`HighPerfAdapter` implement `sm.NALookup` and answer a missing key that way
+(`PebbleStateMachine` implements it too, but answers with a typed
+`KeyNotFoundError`), so on `raft.sm_type: disk` and `highperf` a missing key
 reaches the service layer as a non-nil interface holding a nil slice; tested
 on the interface alone it would be served as a successful read of an empty
 value, and `Exists` would answer true for every key. The state machines without
@@ -931,9 +933,9 @@ must not drift into four.
 
 - **Every field that IS length-framed is bounded by the field that frames it.**
   Two-byte fields — MVCC and base-KV **keys**, index and metric names, tag keys
-  and values, tag and point counts, vector namespaces and ids — hold at most
-  65,535 bytes. Four-byte fields — transaction and batch elements, vector
-  dimensions and metadata — hold at most 4,294,967,295.
+  and values, tag and point counts, vector namespace names, id counts, and parameter keys
+  and values — hold at most 65,535. Four-byte fields — transaction and batch elements, vector
+  dimensions — hold at most 4,294,967,295.
 - **An MVCC Put VALUE is not length-framed and is not bounded by 65,535.**
   `EncodeMVCCPut` frames only the key; the value is the remainder of the
   payload, so it needs no length field and has none. Its practical limit is the
@@ -946,7 +948,10 @@ must not drift into four.
   write that stores under the wrong key; on a delete it removes a different
   record than the caller named — from input a caller can craft, inside a
   replicated state machine.
-- **Every encoder returns `([]byte, error)`.**
+- **Client keys have one maximum: 65,535 bytes** (`protocol.MaxClientKeyLength`).
+  `EncodeOp` and `EncodeCompare` frame the key in four bytes, so they check it
+  with `CheckKeyLen` and refuse a longer key with `*protocol.KeyTooLongError`.
+- **Every command encoder that frames caller input returns `([]byte, error)`.**
 - **Validation completes before allocation.** An encoder validates the whole
   request, including every nested field of a batch, before sizing its buffer,
   so an unencodable request costs no allocation proportional to itself.
@@ -964,8 +969,9 @@ summary: [../01-architecture.md](../01-architecture.md).
 
 ## Error semantics
 
-Errors are typed values in `pkg/errors` and the per-transport error packages
-(`pkg/api/errors*.go`); `fmt.Errorf` is not used. Every error crosses the SDK
+The service errors are typed values in `pkg/service` (`errors.go` and the
+`*_errors.go` files beside it). `pkg/api/errclass/table.go` gives each one the
+class every transport answers with. Every error crosses the SDK
 boundary as a typed value and is mapped per transport by
 [../api-server/engineering.md](../api-server/engineering.md).
 
@@ -973,7 +979,7 @@ boundary as a typed value and is mapped per transport by
 |---|---|---|
 | Key absent | not-found, distinct from an empty value | n/a |
 | Requested revision above current | invalid-argument | yes |
-| Requested revision below the compaction floor | error, never an approximate value | **yes** |
+| Requested revision at or below the compaction floor | error, never an approximate value | **yes** |
 | `Compact` through the raw, un-namespaced service | `service.CompactScopeRequiredError`; nothing compacted | **yes** |
 | `MVCCKVService.CompactPrefix` with a prefix that is not exactly one database's keyspace (a `<tenant>/<database>/` namespace, or `""` for a dedicated raft group) | `service.CompactPrefixInvalidError` (`INVALID_ARGUMENT`); nothing proposed | **yes** |
 | `Compact` to a revision below 1 | `service.CompactRevisionInvalidError` | **yes** |
@@ -984,7 +990,7 @@ boundary as a typed value and is mapped per transport by
 | Restore naming a reserved prefix or key | refused, HTTP 403 equivalent, **no override** | **yes** |
 | Restore with no scope or both scopes | refused | **yes** |
 | Restore matching more than `MaxRestoreKeys` | refused whole | **yes** |
-| Restore CAS conflict without `--force` | key left untouched, reported as `CONFLICT` | **yes** |
+| Restore CAS conflict without `--force` | key left untouched, reported in the result's `Conflicts` | **yes** |
 | Barrier sealed | request refused; no plaintext and no ciphertext served | **yes** |
 | Node is not the leader and consistency requires it | routed to the leader, or refused when no resolver is configured | yes |
 | Node closed its store under an in-flight operation | typed error matching `sdk.ErrStorageClosed`; never a panic | **yes** |
@@ -1279,13 +1285,15 @@ not by how often leadership moves.
   in the `integration-standalone` job.
 - **Integration, cluster stage**: `make integration-test-cluster` — the 3-node
   Raft suites (`isolation_raft_cluster_test.go`, `cluster_test.go`,
-  `drain_test.go`, `backup_restore_test.go` and siblings). CI runs those
-  suites in the `integration-cluster` job (`.github/workflows/ci.yml`). The
-  `integration-features` job runs one leg per feature
-  (`make integration-test-<feature>`).
+  `drain_test.go`, `backup_restore_test.go` and siblings). CI does not call this
+  target: it runs the same files by feature with `make
+  integration-test-features`. The `integration-cluster` job
+  (`.github/workflows/ci.yml`) takes the `clustering` and
+  `cluster-verification` features, and the `integration-features` job takes the
+  others, several features to a leg.
 - **Feature integration target**: `make integration-test-key-value` runs only
   this feature's self-spawned `qrdbd` suites (no Docker) — the `kv_*`,
-  `batch_*` CLI tests plus `kv_test.go`'s cluster-correctness suite, selected
+  `batch_*` and `dao_client_store` CLI tests plus `kv_test.go`'s cluster-correctness suite, selected
   by `test/integration/features.mk`. The per-transport accounting, including
   the REST-only cluster suite, is the `key-value` row of
   [`test/integration/COVERAGE.md`](../../test/integration/COVERAGE.md).
