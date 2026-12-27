@@ -15,7 +15,9 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -23,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -31,7 +34,7 @@ func newTestPrincipalStore(t *testing.T) serviceprincipal.Store {
 	store, err := serviceprincipal.NewRoutingStore(mcpPolicyStores{
 		"acme":   kvstore.NewMemoryKVStore(),
 		"globex": kvstore.NewMemoryKVStore(),
-	})
+	}, serviceprincipal.WithSecretStore(principaltest.NewSecrets()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +77,42 @@ func TestServicePrincipalToolsLifecycle(t *testing.T) {
 	}
 }
 
+// TestServicePrincipalCredentialTools binds a certificate, creates a client
+// credential, and removes both. The record never carries the secret.
+func TestServicePrincipalCredentialTools(t *testing.T) {
+	store := newTestPrincipalStore(t)
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	created, err := store.Create(ctx, &serviceprincipal.CreateRequest{Name: "billing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := map[string]any{"id": created.ID}
+	var bound serviceprincipal.ServicePrincipal
+	if err := dekCall(t, ctx, handleServicePrincipalBindCertificate(store),
+		map[string]any{"id": created.ID, "name": "billing-1", "issuer": principaltest.Issuer}, &bound); err != nil ||
+		len(bound.Credentials) != 1 || bound.Credentials[0].Name != "billing-1" || bound.Credentials[0].Issuer != principaltest.Issuer {
+		t.Fatalf("bind = %+v, %v", bound, err)
+	}
+	var made serviceprincipal.ClientCredential
+	if err := dekCall(t, ctx, handleServicePrincipalCreateClientCredential(store), id, &made); err != nil || made.Secret == "" || made.ClientID == "" {
+		t.Fatalf("create client credential: %v, want a client id and a secret", err)
+	}
+	var record json.RawMessage
+	if err := dekCall(t, ctx, handleServicePrincipalGet(store), id, &record); err != nil || strings.Contains(string(record), made.Secret) {
+		t.Fatalf("get: %v, carries the secret: %t", err, strings.Contains(string(record), made.Secret))
+	}
+	for _, credential := range []string{bound.Credentials[0].ID, made.CredentialID} {
+		var out map[string]bool
+		if err := dekCall(t, ctx, handleServicePrincipalUnbindCredential(store),
+			map[string]any{"id": created.ID, "credential_id": credential}, &out); err != nil || !out["unbound"] {
+			t.Fatalf("unbind = %v, %v", out, err)
+		}
+	}
+	if got, err := store.Get(ctx, created.ID); err != nil || len(got.Credentials) != 0 {
+		t.Fatalf("after the unbinds = %+v, %v", got, err)
+	}
+}
+
 // TestServicePrincipalToolErrorsCarryTheSharedClassification holds each
 // refusal, another tenant's caller included, to the wire code the other
 // transports give it.
@@ -85,7 +124,14 @@ func TestServicePrincipalToolErrorsCarryTheSharedClassification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bound, err := store.BindCertificate(ctx, &serviceprincipal.BindCertificateRequest{ID: created.ID, Name: "billing-1", Issuer: principaltest.Issuer})
+	if err != nil {
+		t.Fatal(err)
+	}
 	mine := map[string]any{"id": created.ID}
+	bindArgs := func(id, name string) map[string]any {
+		return map[string]any{"id": id, "name": name, "issuer": principaltest.Issuer}
+	}
 	missing := map[string]any{"id": "00000000-0000-4000-8000-000000000000"}
 	for _, tc := range []struct {
 		name string
@@ -103,6 +149,12 @@ func TestServicePrincipalToolErrorsCarryTheSharedClassification(t *testing.T) {
 		{"get from another tenant", other, handleServicePrincipalGet(store), mine, wire.CodeNotFound},
 		{"disable from another tenant", other, handleServicePrincipalDisable(store), mine, wire.CodeNotFound},
 		{"delete from another tenant", other, handleServicePrincipalDelete(store), mine, wire.CodeNotFound},
+		{"bind taken", ctx, handleServicePrincipalBindCertificate(store), bindArgs(created.ID, "billing-1"), wire.CodeAlreadyExists},
+		{"client credential missing", ctx, handleServicePrincipalCreateClientCredential(store), missing, wire.CodeNotFound},
+		{"unbind missing", ctx, handleServicePrincipalUnbindCredential(store), map[string]any{"id": created.ID, "credential_id": "none"}, wire.CodeNotFound},
+		{"bind from another tenant", other, handleServicePrincipalBindCertificate(store), bindArgs(created.ID, "x"), wire.CodeNotFound},
+		{"client credential from another tenant", other, handleServicePrincipalCreateClientCredential(store), mine, wire.CodeNotFound},
+		{"unbind from another tenant", other, handleServicePrincipalUnbindCredential(store), map[string]any{"id": created.ID, "credential_id": bound.Credentials[0].ID}, wire.CodeNotFound},
 	} {
 		var out any
 		err := dekCall(t, tc.ctx, tc.h, tc.args, &out)
@@ -110,8 +162,8 @@ func TestServicePrincipalToolErrorsCarryTheSharedClassification(t *testing.T) {
 			t.Errorf("%s: code %v (err %v), want %v", tc.name, code, err, tc.want)
 		}
 	}
-	if got, err := store.Get(ctx, created.ID); err != nil || !got.Active() {
-		t.Fatalf("after the refusals = %+v, %v, want it active", got, err)
+	if got, err := store.Get(ctx, created.ID); err != nil || !reflect.DeepEqual(got, bound) {
+		t.Fatalf("after the refusals = %+v, %v, want %+v", got, err, bound)
 	}
 }
 
@@ -124,6 +176,9 @@ func TestServicePrincipalToolsRequireTheirArguments(t *testing.T) {
 		"get":     handleServicePrincipalGet(store),
 		"disable": handleServicePrincipalDisable(store),
 		"delete":  handleServicePrincipalDelete(store),
+		"bind":    handleServicePrincipalBindCertificate(store),
+		"secret":  handleServicePrincipalCreateClientCredential(store),
+		"unbind":  handleServicePrincipalUnbindCredential(store),
 	} {
 		res, err := h(context.Background(), mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: map[string]any{}}})
 		if err != nil || !res.IsError {
@@ -133,11 +188,13 @@ func TestServicePrincipalToolsRequireTheirArguments(t *testing.T) {
 }
 
 // TestServicePrincipalToolsRegisteredOnlyWithTheStore holds
-// WithServicePrincipals to the five tools.
+// WithServicePrincipals to its tools.
 func TestServicePrincipalToolsRegisteredOnlyWithTheStore(t *testing.T) {
 	bare := NewServer(newMockKVService(), newMockAdminService(), ":0")
 	with := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServicePrincipals(newTestPrincipalStore(t)))
-	for _, verb := range []string{"create", "get", "list", "disable", "delete"} {
+	for _, verb := range []string{
+		"create", "get", "list", "disable", "delete", "bind_certificate", "create_client_credential", "unbind_credential",
+	} {
 		n := "qrdb_service_principal_" + verb
 		if bare.mcpSrv.GetTool(n) != nil {
 			t.Errorf("%s registered without WithServicePrincipals", n)
