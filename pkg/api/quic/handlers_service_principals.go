@@ -85,3 +85,41 @@ func (s *Server) handleServicePrincipalDelete(ctx context.Context, payload []byt
 	}
 	return []byte{}, nil
 }
+
+// handleServicePrincipalBindCertificate serves
+// "serviceprincipal.BindCertificate".
+func (s *Server) handleServicePrincipalBindCertificate(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.BindServicePrincipalCertificateRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	return marshalServicePrincipal(s.servicePrincipals.BindCertificate(ctx, principalwire.BindFromProto(&req)))
+}
+
+// handleServicePrincipalCreateClientCredential serves
+// "serviceprincipal.CreateClientCredential". Its answer is the only one that
+// carries the secret.
+func (s *Server) handleServicePrincipalCreateClientCredential(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.ServicePrincipalRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	made, err := s.servicePrincipals.CreateClientCredential(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	return marshalReply(principalwire.ClientCredentialToProto(made))
+}
+
+// handleServicePrincipalUnbindCredential serves
+// "serviceprincipal.UnbindCredential".
+func (s *Server) handleServicePrincipalUnbindCredential(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.UnbindServicePrincipalCredentialRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	if _, err := s.servicePrincipals.Unbind(ctx, req.GetId(), req.GetCredentialId()); err != nil {
+		return nil, err
+	}
+	return []byte{}, nil
+}
