@@ -298,3 +298,112 @@ func TestStandaloneUnits_RecycleWaitsForTheCut(t *testing.T) {
 		wantStore(after)
 	})
 }
+
+// failingFencer refuses every system fence.
+type failingFencer struct{ err error }
+
+func (f failingFencer) Fence(context.Context) (func(), error) { return nil, f.err }
+
+// tenantsWriting reports whether hosts admits a tenant write.
+func tenantsWriting(hosts *TenantHostRegistry) bool {
+	done, ok := hosts.writes.admit()
+	if ok {
+		done()
+	}
+	return ok
+}
+
+func TestStandaloneUnits_FenceWithoutASystemFencerHoldsOnlyTheTenants(t *testing.T) {
+	ctx := context.Background()
+	hosts := NewTenantHostRegistry(nil, nil, volTestLogger())
+	units := NewStandaloneUnits(nil)
+	units.AttachTenants(nil, hosts)
+	release, err := units.Fence(ctx)
+	if err != nil {
+		t.Fatalf("Fence: %v", err)
+	}
+	if tenantsWriting(hosts) {
+		t.Fatal("a tenant write was admitted under the fence")
+	}
+	release()
+	release()
+	if !tenantsWriting(hosts) {
+		t.Fatal("tenant writes are still held after release")
+	}
+
+	// A system store whose writes nothing can hold is another matter.
+	units.AttachSystem(memory.NewStorage(), nil)
+	if _, err := units.Fence(ctx); !errors.Is(err, errNoSystemStore) {
+		t.Fatalf("Fence of a system store without a fencer = %v; want %v", err, errNoSystemStore)
+	}
+	if !tenantsWriting(hosts) {
+		t.Fatal("the refused fence holds the tenants")
+	}
+}
+
+// TestStandaloneUnits_FailedSystemFenceReleasesTheTenants: a cut the system
+// store refuses leaves neither the tenants nor the cut held.
+func TestStandaloneUnits_FailedSystemFenceReleasesTheTenants(t *testing.T) {
+	boom := errors.New("system store closed")
+	hosts := NewTenantHostRegistry(nil, nil, volTestLogger())
+	units := NewStandaloneUnits(nil)
+	units.AttachSystem(memory.NewStorage(), failingFencer{err: boom})
+	units.AttachTenants(nil, hosts)
+	if release, err := units.Fence(context.Background()); !errors.Is(err, boom) || release != nil {
+		t.Fatalf("Fence = %v; want %v and no release", err, boom)
+	}
+	if !tenantsWriting(hosts) {
+		t.Fatal("the failed fence holds the tenants")
+	}
+	if len(units.cut) != 0 {
+		t.Fatal("the failed fence holds the cut")
+	}
+}
+
+func TestStandaloneUnits_FenceHonoursContextWhileTenantsAreHeld(t *testing.T) {
+	stg := memory.NewStorage()
+	hosts := NewTenantHostRegistry(nil, nil, volTestLogger())
+	units := unitsOver(stg, localOver(t, stg))
+	units.AttachTenants(nil, hosts)
+	holder, err := hosts.fenceWrites(context.Background())
+	if err != nil {
+		t.Fatalf("fenceWrites: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if release, err := units.Fence(ctx); !errors.Is(err, context.DeadlineExceeded) || release != nil {
+		t.Fatalf("Fence while the tenants are held = %v; want context.DeadlineExceeded", err)
+	}
+	holder()
+	release, err := units.Fence(context.Background())
+	if err != nil {
+		t.Fatalf("Fence once the tenants are free: %v", err)
+	}
+	release()
+}
+
+// TestStandaloneUnits_FenceRefusesTenantsItCannotHold: a node that holds an
+// isolated tenant but no registry to hold its writes has no cut, and the
+// refusal names no tenant.
+func TestStandaloneUnits_FenceRefusesTenantsItCannotHold(t *testing.T) {
+	ctx := context.Background()
+	reg := newVolumePooledRegistry(t)
+	stg := memory.NewStorage()
+	units := unitsOver(stg, localOver(t, stg))
+	units.AttachTenants(reg, nil)
+	release, err := units.Fence(ctx)
+	if err != nil {
+		t.Fatalf("Fence of a node with no tenant: %v", err)
+	}
+	release()
+
+	registerVolumeTenant(t, reg, "acme")
+	if _, err := units.Fence(ctx); !errors.Is(err, errTenantsUnfenced) || strings.Contains(err.Error(), "acme") {
+		t.Fatalf("Fence = %v; want %v, naming no tenant", err, errTenantsUnfenced)
+	}
+	units.AttachTenants(reg, NewTenantHostRegistry(reg, nil, volTestLogger()))
+	if release, err = units.Fence(ctx); err != nil {
+		t.Fatalf("Fence once the tenants' registry is attached: %v", err)
+	}
+	release()
+}

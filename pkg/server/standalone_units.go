@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -33,6 +34,9 @@ var (
 	// errNoTenantCatalog refuses a backup or restore of a node whose tenants
 	// are not known: it could leave one out.
 	errNoTenantCatalog = errors.New("the node's tenant catalog is not attached")
+	// errTenantsUnfenced refuses the cut of a node that holds an isolated
+	// tenant but no registry that could hold that tenant's writes.
+	errTenantsUnfenced = errors.New("the node holds an isolated tenant whose writes cannot be held")
 )
 
 // BackupFencer holds a store's writes for a backup cut: Fence waits for the
@@ -58,13 +62,15 @@ var _ TenantCatalogInventory = (*tenant.TenantService)(nil)
 // that has another tenant.
 type StandaloneUnits struct {
 	// cut is held for as long as Fence's release is not called, and while
-	// AttachSystem swaps the store: the store a cut reads is the one its
-	// fence holds.
+	// AttachSystem or AttachTenants swaps a store: the stores a cut reads are
+	// the ones its fence holds.
 	cut chan struct{}
 
 	mu        sync.RWMutex
 	system    storage.Storage
 	fencer    BackupFencer
+	barriers  *seal.BarrierRegistry
+	hosts     *TenantHostRegistry
 	inventory TenantCatalogInventory
 	// databases is the system unit's database list until listDatabases, the
 	// live one, is attached.
@@ -92,6 +98,18 @@ func (u *StandaloneUnits) AttachSystem(stg storage.Storage, fencer BackupFencer)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.system, u.fencer = stg, fencer
+}
+
+// AttachTenants attaches the registry of the node's isolated tenants and the
+// one that admits their writes, which Fence holds beside the system store's.
+// hosts is nil on a node that serves no volume tenant; Fence then refuses once
+// barriers holds a tenant. Like AttachSystem, it waits for a cut in progress.
+func (u *StandaloneUnits) AttachTenants(barriers *seal.BarrierRegistry, hosts *TenantHostRegistry) {
+	u.cut <- struct{}{}
+	defer func() { <-u.cut }()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.barriers, u.hosts = barriers, hosts
 }
 
 // AttachDatabases attaches the live database list (SystemDatabaseLister).
@@ -126,30 +144,53 @@ func SystemDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context
 	}
 }
 
-// Fence holds the system store's writes until release is called, which may be
-// more than once. No other store is attached meanwhile.
+// Fence holds every tenant's writes and the system store's until release is
+// called, which may be more than once. No other store is attached meanwhile.
+// It holds the tenants first, so a tenant write in flight that needs the
+// system store can finish. When it fails, or ctx ends first, it holds nothing.
+// Before any system store is attached it holds the tenants alone. It checks no
+// permission: the caller must be authorised for the whole node.
 func (u *StandaloneUnits) Fence(ctx context.Context) (release func(), err error) {
 	select {
 	case u.cut <- struct{}{}:
 	case <-ctx.Done():
 		return nil, fmt.Errorf("wait for the backup cut in progress: %w", ctx.Err())
 	}
+	held := []func(){func() { <-u.cut }}
+	releaseAll := sync.OnceFunc(func() {
+		for _, r := range slices.Backward(held) {
+			r()
+		}
+	})
+	defer func() {
+		if err != nil {
+			releaseAll()
+		}
+	}()
+
 	u.mu.RLock()
-	fencer := u.fencer
+	system, fencer, barriers, hosts := u.system, u.fencer, u.barriers, u.hosts
 	u.mu.RUnlock()
-	if fencer == nil {
-		<-u.cut
+	if fencer == nil && (system != nil || hosts == nil) {
 		return nil, errNoSystemStore
 	}
-	releaseSystem, err := fencer.Fence(ctx)
+	releaseTenants, err := hosts.fenceWrites(ctx)
 	if err != nil {
-		<-u.cut
-		return nil, fmt.Errorf("fence the system store: %w", err)
+		return nil, fmt.Errorf("fence the tenants: %w", err)
 	}
-	return sync.OnceFunc(func() {
-		releaseSystem()
-		<-u.cut
-	}), nil
+	held = append(held, releaseTenants)
+	if fencer != nil {
+		releaseSystem, err := fencer.Fence(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("fence the system store: %w", err)
+		}
+		held = append(held, releaseSystem)
+	}
+	// Last, under the system store's fence: no tenant is created after it.
+	if hosts == nil && barriers != nil && len(barriers.ListTenants()) > 0 {
+		return nil, errTenantsUnfenced
+	}
+	return releaseAll, nil
 }
 
 // Sources is the node's unit sources: the system unit. It refuses, so that no
