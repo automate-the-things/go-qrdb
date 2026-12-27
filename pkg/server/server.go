@@ -1723,6 +1723,9 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 	if s.opts.adminSvc != nil {
 		s.adminSvc = s.opts.adminSvc
 	}
+	if s.opts.standaloneMode {
+		s.opts.rebalanceSvc = standaloneRebalance{}
+	}
 
 	s.wireTenantHostShards()
 	s.wireStoreResolver()
