@@ -22,6 +22,7 @@ package buildgates
 import (
 	"bytes"
 	"errors"
+	"go/build/constraint"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -248,5 +249,161 @@ func TestWebUITag_HeadlessEmbedsNothing(t *testing.T) {
 	}
 	if !files["webui.go"] || files["webui_embed.go"] {
 		t.Errorf("qrdbd without %s must compile webui.go and not webui_embed.go", webUITag)
+	}
+}
+
+// headlessOnlyFiles and webUIOnlyFiles are the whole difference between the
+// two builds: the files only one of them compiles, and the pattern the webui
+// build embeds.
+var (
+	headlessOnlyFiles = []string{
+		"cmd/qrdbd/webui.go",
+		"pkg/api/rest/webui_headless.go",
+		"pkg/server/webui_headless.go",
+	}
+	webUIOnlyFiles = []string{
+		"cmd/qrdbd embeds webui_dist/*",
+		"cmd/qrdbd/webui_embed.go",
+		"pkg/api/rest/webui.go",
+		"pkg/server/webui.go",
+	}
+)
+
+// buildFiles returns every file go list says a build with tags compiles, in
+// every package of the module, and every pattern one of them embeds. Paths are
+// from the module's root. The list needs no staged console: -e reports a
+// pattern that matches no file and lists the package's files all the same.
+func buildFiles(t *testing.T, tags []string) []string {
+	t.Helper()
+	const module = "github.com/jeremyhahn/go-qrdb/"
+	const format = `{{$p := .ImportPath}}` +
+		`{{range .GoFiles}}{{$p}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$p}}/{{.}}{{"\n"}}{{end}}` +
+		`{{range .CFiles}}{{$p}}/{{.}}{{"\n"}}{{end}}{{range .HFiles}}{{$p}}/{{.}}{{"\n"}}{{end}}` +
+		`{{range .SFiles}}{{$p}}/{{.}}{{"\n"}}{{end}}{{range .EmbedPatterns}}{{$p}} embeds {{.}}{{"\n"}}{{end}}`
+	list := exec.Command("go", "list", "-e", "-f", format, "./...")
+	list.Dir = repoRoot(t)
+	list.Env = tagsEnv(tags)
+	var errOut bytes.Buffer
+	list.Stderr = &errOut
+	out, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list -e ./...: %v\n%s", err, errOut.String())
+	}
+	var files []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		files = append(files, strings.TrimPrefix(line, module))
+	}
+	// The floor keeps an empty or partial listing from passing as no
+	// difference.
+	if len(files) < 1000 {
+		t.Fatalf("go list names %d files; the module has thousands", len(files))
+	}
+	return files
+}
+
+// onlyIn returns the sorted entries of a that b does not have.
+func onlyIn(a, b []string) []string {
+	have := make(map[string]bool, len(b))
+	for _, entry := range b {
+		have[entry] = true
+	}
+	var only []string
+	for _, entry := range a {
+		if !have[entry] {
+			only = append(only, entry)
+		}
+	}
+	sort.Strings(only)
+	return only
+}
+
+// constraintNames reports whether the build constraint of a Go source file
+// names tag, negated or not.
+func constraintNames(src []byte, tag string) bool {
+	for _, line := range strings.Split(string(src), "\n") {
+		if strings.HasPrefix(line, "package ") {
+			return false
+		}
+		if !constraint.IsGoBuild(line) {
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			return false
+		}
+		named := false
+		// Eval may stop at the first operand that decides an expression, so
+		// each answer is tried for the other tags.
+		for _, others := range []bool{false, true} {
+			expr.Eval(func(name string) bool {
+				named = named || name == tag
+				return others
+			})
+		}
+		return named
+	}
+	return false
+}
+
+// TestWebUITag_SelectsOnlyTheConsoleFiles compares the files of every package
+// under both tag sets. The tag selects the console's files and nothing else,
+// so what the headless suites prove of any other package holds for the webui
+// build too. The second half reads the constraint of every tracked file, which
+// covers the repository's other modules and files for another platform.
+func TestWebUITag_SelectsOnlyTheConsoleFiles(t *testing.T) {
+	tags := featureTags(t)
+	headless := buildFiles(t, tags)
+	webui := buildFiles(t, append(slices.Clone(tags), webUITag))
+	if got := onlyIn(headless, webui); !slices.Equal(got, headlessOnlyFiles) {
+		t.Errorf("files only the headless build compiles:\n  %s\nwant:\n  %s",
+			strings.Join(got, "\n  "), strings.Join(headlessOnlyFiles, "\n  "))
+	}
+	if got := onlyIn(webui, headless); !slices.Equal(got, webUIOnlyFiles) {
+		t.Errorf("files only the webui build compiles:\n  %s\nwant:\n  %s",
+			strings.Join(got, "\n  "), strings.Join(webUIOnlyFiles, "\n  "))
+	}
+
+	repo := openRepo(t)
+	var named []string
+	for _, file := range trackedFiles(t, repo) {
+		if !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		src, err := repo.ReadFile(filepath.FromSlash(file))
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		if constraintNames(src, webUITag) {
+			named = append(named, file)
+		}
+	}
+	want := slices.Concat(headlessOnlyFiles, webUIOnlyFiles)
+	want = slices.DeleteFunc(want, func(entry string) bool { return strings.Contains(entry, " embeds ") })
+	sort.Strings(named)
+	sort.Strings(want)
+	if !slices.Equal(named, want) {
+		t.Errorf("files whose build constraint names %s:\n  %s\nwant:\n  %s",
+			webUITag, strings.Join(named, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// TestWebUITag_SelectsOnlyTheConsoleFiles_CanFail proves the comparison sees a
+// file on either side, and the reading of a constraint each way to name a tag.
+func TestWebUITag_SelectsOnlyTheConsoleFiles_CanFail(t *testing.T) {
+	if got := onlyIn([]string{"c", "a", "b"}, []string{"b"}); !slices.Equal(got, []string{"a", "c"}) {
+		t.Errorf("onlyIn = %q, want a and c", got)
+	}
+	for src, want := range map[string]bool{
+		"// x\n\n//go:build webui\n\npackage p\n":                   true,
+		"//go:build !webui\n\npackage p\n":                          true,
+		"//go:build linux && (raft || !webui)\n\npackage p\n":       true,
+		"//go:build raft || webui\n\npackage p\n":                   true,
+		"//go:build !webui_x\n\npackage p\n":                        false,
+		"package p\n\n// a comment\n//go:build webui\n":             false,
+		"// the tag webui is not in a constraint here\npackage p\n": false,
+	} {
+		if got := constraintNames([]byte(src), webUITag); got != want {
+			t.Errorf("constraintNames(%q) = %v, want %v", src, got, want)
+		}
 	}
 }

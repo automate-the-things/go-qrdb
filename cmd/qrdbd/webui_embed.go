@@ -21,6 +21,7 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 )
 
 // The web UI is built in automate-the-things/qrdb-console and its bundle is
@@ -29,6 +30,11 @@ import (
 
 //go:embed webui_dist/*
 var webUIFS embed.FS
+
+// consoleServerOptions returns the option that serves the embedded console.
+func consoleServerOptions() []server.ServerOption {
+	return []server.ServerOption{server.WithBundledWebUI(webUIHandler())}
+}
 
 // webUIHandler returns an http.Handler that serves the embedded Svelte web UI
 // with SPA fallback to index.html.
