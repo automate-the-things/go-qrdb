@@ -464,8 +464,9 @@ whenever they were built.
 
 Process-wide rather than threaded through each constructor for the same reason
 the collector is: a storage backend opened with its default observer — the
-CLI's embedded paths, restore and the partition factory among them — has no configuration in reach, and an observer that took
-the threshold at construction would miss one set later. The cost is the one
+CLI's embedded paths, restore and the state machine registry among them — has
+no configuration in reach, and an observer that took the threshold at
+construction would miss one set later. The cost is the one
 the collector already pays: several SDK nodes in one process share one
 threshold, the last constructor's.
 
