@@ -147,3 +147,22 @@ func (s *Server) handleUnbindServicePrincipalCredential(w http.ResponseWriter, r
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// handleBindServicePrincipalRole handles
+// PUT /service-principals/{id}/roles/{roleId}. It answers with the record.
+func (s *Server) handleBindServicePrincipalRole(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), apiRequestTimeout)
+	defer cancel()
+	id := r.PathValue("id")
+	p, err := s.servicePrincipals.BindRole(ctx, id, r.PathValue("roleId"), s.authMW.ServiceRoleBinding(s.roleSvc, id))
+	writeServicePrincipal(w, http.StatusOK, p, err)
+}
+
+// handleUnbindServicePrincipalRole handles
+// DELETE /service-principals/{id}/roles/{roleId}. It answers with the record.
+func (s *Server) handleUnbindServicePrincipalRole(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), apiRequestTimeout)
+	defer cancel()
+	p, err := s.servicePrincipals.UnbindRole(ctx, r.PathValue("id"), r.PathValue("roleId"), s.authMW.ServiceRoleUnbinding())
+	writeServicePrincipal(w, http.StatusOK, p, err)
+}
