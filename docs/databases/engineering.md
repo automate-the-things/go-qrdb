@@ -77,27 +77,6 @@ policy from the store: `Compaction` is then unknown, not off. `Name` is
 `json:"-"` on the update and scale requests: it travels in the path, not the
 body.
 
-### Types (target)
-
-`DatabaseInfo` gains `Binding *DatabaseBinding` (`json:"binding,omitempty"`),
-read-only: it reports what the resolver decided, so an operator can see where a
-database's data lives without reading the server's configuration.
-`DatabaseRaftConfig` gains `StateStorage string`
-(`json:"stateStorage,omitempty"`: `pebble | file | memory`) and carries no shard
-ID, which the cluster issues. `UpdateDatabaseConnection`,
-`UpdateDatabaseConnectionRequest`, `DatabaseConnectionConfig`, the `Connection`
-field and remote mode are removed.
-
-```go
-// DatabaseBinding is the resolved placement of the database's storage.
-type DatabaseBinding struct {
-	Kind       string   `json:"kind"`            // local | raft
-	Nodes      []string `json:"nodes,omitempty"` // owning node (local) or replica nodes (raft)
-	Encryption string   `json:"encryption"`      // node | tenant | tenant+database
-	Generation uint64   `json:"generation"`      // increments on every create of this name
-}
-```
-
 ### Server-side binding
 
 `pkg/database/binding.go`:
@@ -174,24 +153,15 @@ func (b *Binding) TenantBarrierBound() bool
 func ResolveBinding(cfg *DatabaseConfig, t BindingTenant, node BindingNode) (*Binding, error)
 ```
 
-**Target.** `pkg/server` materializes a `Binding` into an open store, a
-`service.Host` (`backend.LocalBackend` for `BindingLocal`, the Raft shard for
-`BindingRaft`), a watch hub and a lease driver, then calls the **one** bundle
-builder, `buildDataPlaneServices` extended with the vector service, over that
-host. The bundle is cached per `(tenant, database, generation)`.
-`buildDedicatedStoreServices`, `service.NewNamedBackendKVService`'s data-plane
-use, the in-memory placeholder in `openStorage` and the node-local vector store
-in `pkg/server/lifecycle` are deleted, not kept beside the new path.
-
 ### Drop fence surface
 
 `pkg/database` — the drop seam and its refusals:
 
 ```go
 type KeyspaceReclaimer interface {
-	ReclaimDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation string) error
-	FenceDatabaseKeyspace(ctx context.Context, tenantID, database string) error
-	UnfenceDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation string) error
+	ReclaimDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation, claim string) error
+	FenceDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation, claim string) error
+	UnfenceDatabaseKeyspace(ctx context.Context, tenantID, database, incarnation, claim string) error
 }
 
 func (d *Database) Incarnation() string // the value every write to d is guarded by
@@ -224,7 +194,8 @@ func WriteGuardFrom(ctx context.Context) WriteGuard
 
 type StoreResolver interface {
 	ReclaimTarget(ctx context.Context, tenantID string) (ReclaimTarget, bool, error)
-	FenceTarget(ctx context.Context, tenantID, db string) (FenceStore, bool, error)
+	FenceTarget(ctx context.Context, tenantID, db, incarnation string) (FenceStore, bool, error)
+	LogFenceTarget(ctx context.Context, tenantID, db, incarnation string) (FenceStore, bool, error)
 }
 
 type FenceStore struct {
@@ -523,7 +494,9 @@ Invariants:
   the database is not recreated.
 - **etcd requires a node in mode `raft`, and TLS and auth enabled.** A
   standalone node's listener refuses to start (the etcd listener is raft-only,
-  `server.WithStandaloneMode`). Any backend serves it.
+  `server.WithStandaloneMode`). The database must have `backend: raft`: a
+  create or an update that enables etcd on any other backend is refused with
+  `database.EtcdRequiresRaftBackendError`.
 - **`DatabaseScoped` returns a new client** with its own immutable scope, so
   scopes never leak between clients; scoping to `system` or `""` yields the
   receiver. A caller that names a database is never handed the default one: a transport
