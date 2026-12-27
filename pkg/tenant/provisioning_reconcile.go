@@ -166,11 +166,13 @@ var provisionWatches sync.Map
 // pass. It goes when svc does.
 func provisionWatchOf[S any](svc *S) *provisionWatch {
 	key := weak.Make(svc)
-	watch, known := provisionWatches.LoadOrStore(key, &provisionWatch{})
-	if !known {
-		runtime.AddCleanup(svc, func(key weak.Pointer[S]) { provisionWatches.Delete(key) }, key)
+	fresh := &provisionWatch{}
+	held, _ := provisionWatches.LoadOrStore(key, fresh)
+	if watch, ok := held.(*provisionWatch); ok && watch != fresh {
+		return watch
 	}
-	return watch.(*provisionWatch)
+	runtime.AddCleanup(svc, func(key weak.Pointer[S]) { provisionWatches.Delete(key) }, key)
+	return fresh
 }
 
 // tenants lists the tenants through list and forgets every create that is no
@@ -223,14 +225,12 @@ func (w *provisionWatch) abandoned(ctx context.Context, read tombstoneReader, te
 		return nil, newStoreError("provision-beat-get", err)
 	}
 	now := provisionSighting{fence: string(data), beat: string(beat), since: time.Now()}
-	if last, ok := w.seen.Load(tenantID); ok {
-		last := last.(provisionSighting)
-		if last.fence == now.fence && last.beat == now.beat {
-			if now.since.Sub(last.since) < ProvisioningReconcileAge {
-				return nil, nil
-			}
-			return data, nil
+	seen, _ := w.seen.Load(tenantID)
+	if last, ok := seen.(provisionSighting); ok && last.fence == now.fence && last.beat == now.beat {
+		if now.since.Sub(last.since) < ProvisioningReconcileAge {
+			return nil, nil
 		}
+		return data, nil
 	}
 	w.seen.Store(tenantID, now)
 	return nil, nil
