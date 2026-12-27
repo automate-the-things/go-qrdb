@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/certreload"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
@@ -325,7 +326,7 @@ func TestWireCertReloader_InvalidCertReturnsError(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	err = wireCertReloader(bundle, certPath, keyPath, logger)
 	require.Error(t, err)
-	var cre *CertReloadError
+	var cre *certreload.Error
 	require.True(t, errors.As(err, &cre))
 }
 

@@ -56,6 +56,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/certreload"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
@@ -1616,7 +1617,7 @@ func runStart(f *startFlags) (err error) {
 	defer func() { memberAnchorAdv.Stop() }()
 
 	// Enable TLS certificate hot-reload when certs are file-backed.
-	// The CertReloader watches the data directory for cert changes and
+	// The reloader watches the data directory for cert changes and
 	// atomically swaps the certificate on every TLS handshake.
 	certPath := filepath.Join(f.dataDir, "node-cert.pem")
 	keyPath := filepath.Join(f.dataDir, "node-key.pem")
@@ -5864,7 +5865,7 @@ var sighupHandled func()
 // handleSIGHUP processes a SIGHUP signal by reloading TLS certificates.
 // When the reloader is nil (e.g., when certificates were loaded from
 // explicit paths without file watching), the signal is silently ignored.
-func handleSIGHUP(reloader *CertReloader, logger *slog.Logger) {
+func handleSIGHUP(reloader *certreload.Reloader, logger *slog.Logger) {
 	if reloader == nil {
 		return
 	}
