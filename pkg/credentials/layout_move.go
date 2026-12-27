@@ -110,6 +110,7 @@ func (s *CredentialService) BindStoreFrom(ctx context.Context, st, from Store) e
 		s.logger.Error("credential migration from the node-local layout did not finish",
 			slog.String("error", err.Error()))
 	}
+	s.replacePreviousWrapping(ctx)
 	return nil
 }
 
