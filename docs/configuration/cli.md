@@ -23,9 +23,7 @@ Four layers, in order:
    overwrite what the layers below said.
 
 Layer 3 is applied by the config loader, so it needs `--config` to point at a
-file. Without one, only defaults and flags apply. The SPEC row
-stored-configuration reads the environment with or without a file and
-generates every flag from its key ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
+file. Without one, only defaults and flags apply.
 
 The file is decoded **strictly**: a key that names no field in the schema —
 misspelled, or left over from a renamed or removed setting — refuses the
@@ -74,6 +72,10 @@ config: unknown key "storage.cach_size" in /etc/qrdb/qrdb.yaml:14
 | `--bootstrap-noise-port` | `bootstrap.noise_port` |
 | `--multicast-secret` | `discovery.multicast_secret` |
 | `--dns-domain` | `discovery.dns_domain` |
+| `--discovery-endpoint` | `discovery.token_endpoint` |
+| `--discovery-token` | `discovery.token` |
+| `--discovery-cluster-size` | `discovery.token_cluster_size` |
+| `--discovery-insecure-http` | `discovery.allow_insecure_token_http` |
 | `--auth-enabled` | `auth.enabled` |
 | `--debug-raft` | *(forces `logging.level: debug`)* |
 | `--advertise-host` | `server.advertise_host` |
@@ -112,8 +114,15 @@ surface it.
 Feature-specific flags are documented in their own folders: `--mode`
 ([../run-modes/cli.md](../run-modes/cli.md)), `--enable-mysql` /
 `--enable-pgsql` / `--sql-database` ([../sql/cli.md](../sql/cli.md)),
-`--dynamic-membership` / `--cluster-min-peers`
-([../clustering/cli.md](../clustering/cli.md)),
+`--dynamic-membership` / `--cluster-min-peers`, the other `--bootstrap-*`
+flags and `--cluster-join-*` ([../clustering/cli.md](../clustering/cli.md)),
+`--backup-dir`, `--restore-backup-id`, `--restore-decryption-key-file` and
+`--allow-plaintext-restore`
+([../backup-restore/cli.md](../backup-restore/cli.md#qrdbd-start)),
+`--backup-key-dir` / `--dek-key-dir`
+([../key-wrapping/cli.md](../key-wrapping/cli.md)),
+`--allow-degraded-volume-boot`
+([../volume-pools/cli.md](../volume-pools/cli.md)),
 `--replica-forwarding` / `--replica-forwarding-timeout`
 ([../replica-forwarding/cli.md](../replica-forwarding/cli.md)). The Shamir
 `--shares` / `--threshold` are `qrdb init` flags, not `qrdbd` ones
@@ -131,6 +140,11 @@ Two defaults depend on whether `--config` is given. Without it, `--listen` is
 `0.0.0.0:63001` and `--peers` is empty. With it, an unset `raft.listen_address`
 binds `raft.raft_address`, and `raft.peers` defaults to `1=127.0.0.1:63001`.
 Both forms describe a single-node cluster.
+
+With `--discovery` other than `static` and no `--config`, `start` also picks a
+free port for each of these that is not set: `--listen` and `--raft-address`
+(one port for both, only when neither is set), `--admin-port`, `--grpc-port`
+and, with `--enable-quic`, `--quic-port`. It logs each port it picks.
 
 | Flag | YAML key / env var | Type | Default | Validation | Effect |
 |---|---|---|---|---|---|
