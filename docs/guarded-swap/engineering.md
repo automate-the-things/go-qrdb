@@ -1,6 +1,6 @@
 # Guarded Swap — Engineering
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Where it lives
@@ -48,9 +48,9 @@ whoever is debugging it to look for competing writers that do not exist.
 
 ## Configuration
 
-The helper reads no configuration file, flag or environment variable. The
-server it talks to must run `raft.sm_type: mvcc` (default `pebble`) or be a
-standalone node; see [architecture.md](architecture.md).
+The helper reads no configuration file, flag or environment variable. A
+`qrdbd` raft node must run `raft.sm_type: mvcc` (default `pebble`); a standalone
+node needs no setting. See [architecture.md](architecture.md).
 
 The one tunable is per call: `GuardedSwapRequest.MaxAttempts`, defaulting to
 the `DefaultSwapAttempts` constant (8).
