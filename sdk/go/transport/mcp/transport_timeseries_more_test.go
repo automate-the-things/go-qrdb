@@ -16,12 +16,33 @@ package mcp
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
+
+// capturingTSSvc is a mockTSSvc that keeps the last point written and the last
+// rich query, so a test can check that every option reached the service.
+type capturingTSSvc struct {
+	*mockTSSvc
+
+	point *timeseries.DataPoint
+	query *timeseries.QueryRequest
+}
+
+func (c *capturingTSSvc) WritePoint(ctx context.Context, p *timeseries.DataPoint) error {
+	c.point = p
+	return c.mockTSSvc.WritePoint(ctx, p)
+}
+
+func (c *capturingTSSvc) QueryRich(ctx context.Context, q *timeseries.QueryRequest) (*timeseries.QueryResult, error) {
+	c.query = q
+	return c.mockTSSvc.QueryRich(ctx, q)
+}
 
 // ---------------------------------------------------------------------------
 // TSWritePoint
@@ -262,15 +283,14 @@ func TestTSListMetrics_ServiceError(t *testing.T) {
 
 // TSRichQuery with all options exercised
 func TestTSRichQuery_AllOptions(t *testing.T) {
-	svc := newMockTSSvc()
+	svc := &capturingTSSvc{mockTSSvc: newMockTSSvc()}
 	tr, cleanup := connectTSInProcess(t, svc)
 	defer cleanup()
 
-	now := time.Now().UTC()
 	resp, err := tr.TSRichQuery(context.Background(), &transport.TSRichQueryRequest{
 		Metric:      "cpu",
-		StartNs:     now.Add(-time.Hour).UnixNano(),
-		EndNs:       now.UnixNano(),
+		StartNs:     1_000_000_000,
+		EndNs:       2_000_000_000,
 		Tags:        []transport.TSTag{{Key: "host", Value: "a"}},
 		Aggregation: transport.AggPercentile,
 		IntervalNs:  60_000_000_000,
@@ -281,7 +301,29 @@ func TestTSRichQuery_AllOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TSRichQuery: %v", err)
 	}
-	if resp == nil {
-		t.Fatal("expected non-nil response")
+	if resp.Metric != "cpu" || len(resp.Points) != 1 || resp.Points[0].Value != 0.5 {
+		t.Fatalf("response = %+v", *resp)
+	}
+	want := &timeseries.QueryRequest{
+		Metric:      "cpu",
+		Tags:        map[string]string{"host": "a"},
+		StartTime:   time.Unix(1, 0),
+		EndTime:     time.Unix(2, 0),
+		Aggregation: timeseries.AggPercentile,
+		Interval:    time.Minute,
+		GroupBy:     []string{"host", "region"},
+		Limit:       100,
+		Percentile:  95,
+	}
+	got := svc.query
+	if got == nil {
+		t.Fatal("the service received no query")
+	}
+	if !got.StartTime.Equal(want.StartTime) || !got.EndTime.Equal(want.EndTime) {
+		t.Fatalf("range = %v to %v, want %v to %v", got.StartTime, got.EndTime, want.StartTime, want.EndTime)
+	}
+	got.StartTime, got.EndTime = want.StartTime, want.EndTime
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the service received %+v, want %+v", *got, *want)
 	}
 }

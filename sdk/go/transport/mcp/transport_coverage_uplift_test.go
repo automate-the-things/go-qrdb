@@ -11,14 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Coverage-uplift tests for the MCP SDK transport. These tests target
-// previously-uncovered code paths:
-//   - buildTLSConfig branches (CA load, mTLS cert load, custom config)
-//   - HTTP/TLS Connect round trip via mcpapi.Server.Start (httptest pattern)
-//   - applyRaftArgs and applyReadArgs helpers
-//   - watchPoll happy path with a real WatchService backed by a watch.Hub
-//   - Capabilities live JSON-decode path
-//   - Ceremony JSON-decode paths via stub-registered MCP tools
+// Tests of the MCP SDK transport for the TLS configuration it builds, an HTTP
+// and TLS round trip, the raft and read arguments it sends, watch polling, and
+// the error each method returns for an answer that is not valid JSON.
 
 package mcp
 
@@ -515,6 +510,18 @@ func TestCreateDatabase_WithRaftAndProtocol(t *testing.T) {
 	if info == nil {
 		t.Fatal("expected non-nil info")
 	}
+
+	got := svc.lastCreate
+	if got.Name != "db-raft" || got.Backend != "pebble" || got.DataDir != "/tmp/db-raft" {
+		t.Fatalf("the service received %+v", got)
+	}
+	if !got.Protocol.MySQL || !got.Protocol.PostgreSQL {
+		t.Fatalf("protocol = %+v, want MySQL and PostgreSQL", got.Protocol)
+	}
+	if got.Raft == nil || got.Raft.ClusterMode != "multi-raft" || got.Raft.ReplicaID != 1 ||
+		got.Raft.RaftAddress != "127.0.0.1:63002" {
+		t.Fatalf("raft = %+v", got.Raft)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -779,7 +786,7 @@ func connectStubInProcess(t *testing.T, stubs map[string]string) (*Transport, fu
 }
 
 // ---------------------------------------------------------------------------
-// Stub-driven watchPoll branch coverage
+// watchPoll against scripted tool answers
 // ---------------------------------------------------------------------------
 
 // stubMCPServerWithDynamic creates a server where each tool handler returns
@@ -1025,7 +1032,7 @@ func TestWatchPoll_ServerCanceledWatch(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Additional JSON-decode error coverage for previously low-coverage methods
+// Capabilities, ceremony and database methods given an answer that is not JSON
 // ---------------------------------------------------------------------------
 
 // TestCapabilities_JSONDecodeError exercises the json.Unmarshal failure
@@ -1172,7 +1179,7 @@ func TestGetShardState_JSONDecodeError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Decode-error coverage for vector / transaction / credentials / timeseries /
+// Decode errors of the vector / transaction / credentials / timeseries /
 // database update methods. Each test routes through a stub MCP tool that
 // returns malformed JSON, hitting the json.Unmarshal error branch.
 // ---------------------------------------------------------------------------

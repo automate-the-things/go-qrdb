@@ -18,6 +18,8 @@ package mcp
 import (
 	"context"
 	"errors"
+	"maps"
+	"reflect"
 	"testing"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
@@ -38,6 +40,10 @@ type minimalRAGSvc struct {
 
 	// lastIngest is the request IngestDocument last received.
 	lastIngest *service.IngestDocumentRequest
+	// lastQuery is the request Query last received.
+	lastQuery *service.RAGQueryRequest
+	// lastList is the request ListDocuments last received.
+	lastList *service.ListRAGDocumentsRequest
 }
 
 var _ service.RAGServicer = (*minimalRAGSvc)(nil)
@@ -53,6 +59,7 @@ func (m *minimalRAGSvc) IngestDocument(_ context.Context, req *service.IngestDoc
 }
 
 func (m *minimalRAGSvc) Query(_ context.Context, req *service.RAGQueryRequest) (*service.RAGQueryResponse, error) {
+	m.lastQuery = req
 	if m.queryErr != nil {
 		return nil, m.queryErr
 	}
@@ -68,7 +75,8 @@ func (m *minimalRAGSvc) DeleteDocument(_ context.Context, req *service.DeleteRAG
 	return &service.DeleteRAGDocumentResponse{DocumentID: req.DocumentID, ChunksRemoved: 3}, nil
 }
 
-func (m *minimalRAGSvc) ListDocuments(_ context.Context, _ *service.ListRAGDocumentsRequest) (*service.ListRAGDocumentsResponse, error) {
+func (m *minimalRAGSvc) ListDocuments(_ context.Context, req *service.ListRAGDocumentsRequest) (*service.ListRAGDocumentsResponse, error) {
+	m.lastList = req
 	if m.listDocumentsErr != nil {
 		return nil, m.listDocumentsErr
 	}
@@ -100,7 +108,7 @@ func connectRAGInProcess(t *testing.T, svc service.RAGServicer) (*Transport, fun
 }
 
 // ---------------------------------------------------------------------------
-// RAG tests — from transport_coverage_uplift2_test.go
+// RAG — results and service errors
 // ---------------------------------------------------------------------------
 
 func TestMCP_RAG_IngestDocument_Success(t *testing.T) {
@@ -210,44 +218,52 @@ func TestMCP_RAG_ListDocuments_ServiceError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// RAG tests — from transport_coverage_uplift3_test.go
+// RAG — an answer that is not JSON, and a filtered query
 // ---------------------------------------------------------------------------
 
 func TestMCP_RAG_IngestDocument_JSONDecodeError(t *testing.T) {
-	svc := newMinimalRAGSvc()
-	tr, cleanup := connectRAGInProcess(t, svc)
+	tr, cleanup := connectStubInProcess(t, map[string]string{"qrdb_rag_ingest": "not json"})
 	defer cleanup()
 
-	// The response from service will be valid JSON but the mock returns
-	// a real IngestDocumentResponse which should parse correctly.
-	// To exercise the decode path, call with a valid request.
-	resp, err := tr.RAGIngestDocument(context.Background(), &transport.RAGIngestRequest{
+	_, err := tr.RAGIngestDocument(context.Background(), &transport.RAGIngestRequest{
 		DocumentID: "doc-test", Namespace: "ns1", Text: "test content",
 	})
-	// Either success or error is acceptable; just ensure no panic.
-	if err == nil && resp.DocumentID != "doc-test" {
-		t.Logf("unexpected DocumentID: %q", resp.DocumentID)
+	var re *transport.RequestError
+	if !errors.As(err, &re) || re.Method != "RAGIngestDocument" {
+		t.Fatalf("error = %T %v, want a RequestError of RAGIngestDocument", err, err)
+	}
+	var decode *jsonDecodeError
+	if !errors.As(err, &decode) {
+		t.Fatalf("error = %v, want a JSON decode error", err)
 	}
 }
 
 func TestMCP_RAG_Query_PathExercise(t *testing.T) {
-	tr, cleanup := connectRAGInProcess(t, newMinimalRAGSvc())
+	svc := newMinimalRAGSvc()
+	tr, cleanup := connectRAGInProcess(t, svc)
 	defer cleanup()
 
-	// Call with filter specified to hit the additional code path.
+	// The filter must reach the service, and the service's result the caller.
 	resp, err := tr.RAGQuery(context.Background(), &transport.RAGQueryRequest{
 		Query: "test query", Namespace: "ns1", TopK: 3,
 		Filter: map[string]string{"category": "test"},
 	})
 	if err != nil {
-		t.Logf("RAGQuery with filter: %v", err)
-	} else if len(resp.Results) == 0 {
-		t.Logf("RAGQuery returned empty results")
+		t.Fatalf("RAGQuery with filter: %v", err)
+	}
+	if !maps.Equal(svc.lastQuery.Filter, map[string]string{"category": "test"}) {
+		t.Fatalf("filter = %v, want category=test", svc.lastQuery.Filter)
+	}
+	if len(resp.Results) != 1 {
+		t.Fatalf("got %d results, want 1", len(resp.Results))
+	}
+	if r := resp.Results[0]; r.DocumentID != "doc-1" || r.ChunkText != "text" || r.Score != 0.9 {
+		t.Fatalf("result = %+v", *r)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// RAG tests — from transport_coverage_uplift4_test.go
+// RAG — every parameter reaches the service
 // ---------------------------------------------------------------------------
 
 func TestMCP_RAG_IngestDocument_AllParams(t *testing.T) {
@@ -309,7 +325,8 @@ func TestMCP_RAG_IngestDocument_ChunkMinSizeAlone(t *testing.T) {
 }
 
 func TestMCP_RAG_Query_AllParams(t *testing.T) {
-	tr, cleanup := connectRAGInProcess(t, newMinimalRAGSvc())
+	svc := newMinimalRAGSvc()
+	tr, cleanup := connectRAGInProcess(t, svc)
 	defer cleanup()
 
 	_, err := tr.RAGQuery(context.Background(), &transport.RAGQueryRequest{
@@ -321,16 +338,28 @@ func TestMCP_RAG_Query_AllParams(t *testing.T) {
 		Filter:    map[string]string{"type": "doc"},
 	})
 	if err != nil {
-		t.Logf("RAGQuery with all params: %v", err)
+		t.Fatalf("RAGQuery with all params: %v", err)
+	}
+	want := &service.RAGQueryRequest{
+		Query:     "what is QRDB",
+		Namespace: "ns1",
+		TopK:      5,
+		Model:     "ada-002",
+		Provider:  "openai",
+		Filter:    map[string]string{"type": "doc"},
+	}
+	if !reflect.DeepEqual(svc.lastQuery, want) {
+		t.Fatalf("the service received %+v, want %+v", *svc.lastQuery, *want)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// RAG tests — from transport_coverage_uplift7_test.go
+// RAG — pagination
 // ---------------------------------------------------------------------------
 
 func TestMCP_RAG_ListDocuments_WithPagination(t *testing.T) {
-	tr, cleanup := connectRAGInProcess(t, newMinimalRAGSvc())
+	svc := newMinimalRAGSvc()
+	tr, cleanup := connectRAGInProcess(t, svc)
 	defer cleanup()
 
 	resp, err := tr.RAGListDocuments(context.Background(), &transport.RAGListDocumentsRequest{
@@ -341,5 +370,10 @@ func TestMCP_RAG_ListDocuments_WithPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RAGListDocuments with pagination: %v", err)
 	}
-	_ = resp
+	if l := svc.lastList; l.Namespace != "ns1" || l.Limit != 10 || l.Offset != 5 {
+		t.Fatalf("the service received %+v, want ns1 limit 10 offset 5", *l)
+	}
+	if len(resp.Documents) != 1 || resp.Documents[0].ID != "doc-1" {
+		t.Fatalf("documents = %+v, want doc-1", resp.Documents)
+	}
 }

@@ -11,20 +11,25 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Sixth coverage-uplift file for the MCP SDK transport.
-// Targets vector methods at 80-88% coverage and timeseries/mvcc gaps.
+// Tests of the MCP SDK transport against a server without the vector,
+// time-series or revision service, where each call names the missing tool or
+// capability, and of the arguments a write and a user lookup send.
 
 package mcp
 
 import (
 	"context"
+	"errors"
+	"maps"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // ---------------------------------------------------------------------------
-// Vector — all optional parameter paths
+// Vector — a server that serves no vector tool
 // ---------------------------------------------------------------------------
 
 func TestMCP_Vector_AllMethods_PathExercise(t *testing.T) {
@@ -32,43 +37,125 @@ func TestMCP_Vector_AllMethods_PathExercise(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	// Exercise each vector method once (tools may not be registered on basic server)
-	_, _ = tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns1", Dimension: 128})
-	_, _ = tr.DeleteNamespace(ctx, &transport.DeleteNamespaceRequest{Namespace: "ns1"})
-	_, _ = tr.ListNamespaces(ctx, &transport.ListNamespacesRequest{})
-	_, _ = tr.GetNamespaceInfo(ctx, &transport.GetNamespaceInfoRequest{Namespace: "ns1"})
-	_, _ = tr.UpsertVector(ctx, &transport.UpsertVectorRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.GetVector(ctx, &transport.GetVectorRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.DeleteVector(ctx, &transport.DeleteVectorRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.BatchUpsert(ctx, &transport.BatchUpsertRequest{Namespace: "ns1"})
-	_, _ = tr.BatchDeleteVectors(ctx, &transport.BatchDeleteVectorsRequest{Namespace: "ns1"})
-	_, _ = tr.ListVectors(ctx, &transport.ListVectorsRequest{Namespace: "ns1"})
-	_, _ = tr.UpdateMetadata(ctx, &transport.UpdateVectorMetadataRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.SearchSimilar(ctx, &transport.SearchSimilarRequest{Namespace: "ns1"})
-	_, _ = tr.SearchByMetadata(ctx, &transport.SearchByMetadataRequest{Namespace: "ns1"})
-	_, _ = tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "ns1"})
-	_, _ = tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.RebuildIndex(ctx, &transport.RebuildIndexRequest{Namespace: "ns1"})
-	_, _ = tr.GetRebuildProgress(ctx, &transport.GetRebuildProgressRequest{Namespace: "ns1"})
-	_, _ = tr.GetIndexStats(ctx, &transport.GetIndexStatsRequest{Namespace: "ns1"})
-	_, _ = tr.CompactNamespace(ctx, &transport.CompactNamespaceRequest{Namespace: "ns1"})
-	_, _ = tr.GetCompactionProgress(ctx, &transport.GetCompactionProgressRequest{Namespace: "ns1"})
+	// The server has no vector service, so each method must report its own tool.
+	calls := []struct {
+		tool string
+		call func() error
+	}{
+		{"qrdb_vector_create_namespace", func() error {
+			_, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns1", Dimension: 128})
+			return err
+		}},
+		{"qrdb_vector_delete_namespace", func() error {
+			_, err := tr.DeleteNamespace(ctx, &transport.DeleteNamespaceRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_list_namespaces", func() error {
+			_, err := tr.ListNamespaces(ctx, &transport.ListNamespacesRequest{})
+			return err
+		}},
+		{"qrdb_vector_get_namespace_info", func() error {
+			_, err := tr.GetNamespaceInfo(ctx, &transport.GetNamespaceInfoRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_upsert", func() error {
+			_, err := tr.UpsertVector(ctx, &transport.UpsertVectorRequest{Namespace: "ns1", ID: 1})
+			return err
+		}},
+		{"qrdb_vector_get", func() error {
+			_, err := tr.GetVector(ctx, &transport.GetVectorRequest{Namespace: "ns1", ID: 1})
+			return err
+		}},
+		{"qrdb_vector_delete", func() error {
+			_, err := tr.DeleteVector(ctx, &transport.DeleteVectorRequest{Namespace: "ns1", ID: 1})
+			return err
+		}},
+		{"qrdb_vector_batch_upsert", func() error {
+			_, err := tr.BatchUpsert(ctx, &transport.BatchUpsertRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_batch_delete", func() error {
+			_, err := tr.BatchDeleteVectors(ctx, &transport.BatchDeleteVectorsRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_list", func() error {
+			_, err := tr.ListVectors(ctx, &transport.ListVectorsRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_update_metadata", func() error {
+			_, err := tr.UpdateMetadata(ctx, &transport.UpdateVectorMetadataRequest{Namespace: "ns1", ID: 1})
+			return err
+		}},
+		{"qrdb_vector_search_similar", func() error {
+			_, err := tr.SearchSimilar(ctx, &transport.SearchSimilarRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_search_by_metadata", func() error {
+			_, err := tr.SearchByMetadata(ctx, &transport.SearchByMetadataRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_hybrid_search", func() error {
+			_, err := tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_search_by_id", func() error {
+			_, err := tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "ns1", ID: 1})
+			return err
+		}},
+		{"qrdb_vector_rebuild_index", func() error {
+			_, err := tr.RebuildIndex(ctx, &transport.RebuildIndexRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_get_rebuild_progress", func() error {
+			_, err := tr.GetRebuildProgress(ctx, &transport.GetRebuildProgressRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_get_index_stats", func() error {
+			_, err := tr.GetIndexStats(ctx, &transport.GetIndexStatsRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_compact_namespace", func() error {
+			_, err := tr.CompactNamespace(ctx, &transport.CompactNamespaceRequest{Namespace: "ns1"})
+			return err
+		}},
+		{"qrdb_vector_get_compaction_progress", func() error {
+			_, err := tr.GetCompactionProgress(ctx, &transport.GetCompactionProgressRequest{Namespace: "ns1"})
+			return err
+		}},
+	}
+	for _, c := range calls {
+		t.Run(c.tool, func(t *testing.T) {
+			requireToolNotServed(t, c.call(), c.tool, c.tool)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
-// Timeseries additional paths
+// Timeseries — write arguments, and a server that serves no time-series tool
 // ---------------------------------------------------------------------------
 
 func TestMCP_TS_WritePoint_AllParams(t *testing.T) {
-	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
+	svc := &capturingTSSvc{mockTSSvc: newMockTSSvc()}
+	tr, cleanup := connectTSInProcess(t, svc)
 	defer cleanup()
 
 	err := tr.TSWritePoint(context.Background(), &transport.TSDataPoint{
-		Metric: "cpu",
-		Value:  0.85,
-		Tags:   []transport.TSTag{{Key: "host", Value: "server1"}},
+		Metric:      "cpu",
+		Value:       0.85,
+		TimestampNs: 1_000_000_000,
+		Tags:        []transport.TSTag{{Key: "host", Value: "server1"}},
 	})
-	_ = err
+	if err != nil {
+		t.Fatalf("TSWritePoint: %v", err)
+	}
+	got := svc.point
+	if got == nil {
+		t.Fatal("the service received no point")
+	}
+	if got.Metric != "cpu" || got.Value != 0.85 || !got.Timestamp.Equal(time.Unix(1, 0)) ||
+		!maps.Equal(got.Tags, map[string]string{"host": "server1"}) {
+		t.Fatalf("the service received %+v", *got)
+	}
 }
 
 func TestMCP_TS_Aggregate_PathExercise(t *testing.T) {
@@ -81,7 +168,7 @@ func TestMCP_TS_Aggregate_PathExercise(t *testing.T) {
 		EndNs:    1_700_000_000_000_000,
 		Function: transport.AggAvg,
 	})
-	_ = err
+	requireToolNotServed(t, err, "qrdb_ts_aggregate", "qrdb_ts_aggregate")
 }
 
 func TestMCP_TS_GetRetention_PathExercise(t *testing.T) {
@@ -91,7 +178,7 @@ func TestMCP_TS_GetRetention_PathExercise(t *testing.T) {
 	_, err := tr.TSGetRetention(context.Background(), &transport.TSGetRetentionRequest{
 		Metric: "cpu",
 	})
-	_ = err
+	requireToolNotServed(t, err, "qrdb_ts_get_retention_policy", "qrdb_ts_get_retention_policy")
 }
 
 func TestMCP_TS_ListMetrics_PathExercise(t *testing.T) {
@@ -101,7 +188,7 @@ func TestMCP_TS_ListMetrics_PathExercise(t *testing.T) {
 	_, err := tr.TSListMetrics(context.Background(), &transport.TSListMetricsRequest{
 		Prefix: "cpu",
 	})
-	_ = err
+	requireToolNotServed(t, err, "qrdb_ts_list_metrics", "qrdb_ts_list_metrics")
 }
 
 func TestMCP_TS_DeleteSeries_PathExercise(t *testing.T) {
@@ -111,11 +198,11 @@ func TestMCP_TS_DeleteSeries_PathExercise(t *testing.T) {
 	_, err := tr.TSDeleteSeries(context.Background(), &transport.TSDeleteRequest{
 		Metric: "cpu",
 	})
-	_ = err
+	requireToolNotServed(t, err, "qrdb_ts_delete_series", "qrdb_ts_delete_series")
 }
 
 // ---------------------------------------------------------------------------
-// mvcc GetRevision / GetAtRevision / Range additional paths
+// Revisions — a server without the revision service
 // ---------------------------------------------------------------------------
 
 func TestMCP_MVCC_GetRevision_PathExercise(t *testing.T) {
@@ -124,10 +211,15 @@ func TestMCP_MVCC_GetRevision_PathExercise(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	// Put a value first to ensure it exists
-	_ = tr.Put(ctx, "rev-key", []byte("val"))
-	_, err := tr.GetRevision(context.Background(), "rev-key")
-	_ = err
+	// The key exists, so only the missing revision service can fail the read.
+	if err := tr.Put(ctx, "rev-key", []byte("val")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	_, err := tr.GetRevision(ctx, "rev-key")
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("GetRevision error = %T %v, want a CapabilityUnsupportedError", err, err)
+	}
 }
 
 func TestMCP_MVCC_GetAtRevision_PathExercise(t *testing.T) {
@@ -135,18 +227,29 @@ func TestMCP_MVCC_GetAtRevision_PathExercise(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.GetAtRevision(context.Background(), "key", 1)
-	_ = err
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("GetAtRevision error = %T %v, want a CapabilityUnsupportedError", err, err)
+	}
 }
 
 // ---------------------------------------------------------------------------
-// Auth - GetUserByUsername path exercise
+// Auth — GetUserByUsername
 // ---------------------------------------------------------------------------
 
 func TestMCP_Auth_GetUserByUsername_AllParams(t *testing.T) {
-	tr, cleanup := connectAuthInProcess(t, newMockUserSvc(), nil, nil)
+	svc := newMockUserSvc()
+	tr, cleanup := connectAuthInProcess(t, svc, nil, nil)
 	defer cleanup()
 
-	// With populated username - exercises the success path
-	_, err := tr.GetUserByUsername(context.Background(), "", "alice")
-	_ = err
+	u, err := tr.GetUserByUsername(context.Background(), "t1", "alice")
+	if err != nil {
+		t.Fatalf("GetUserByUsername: %v", err)
+	}
+	if svc.lastGetByTen != "t1" || svc.lastGetByUser != "alice" {
+		t.Fatalf("the service looked up tenant %q user %q, want t1 alice", svc.lastGetByTen, svc.lastGetByUser)
+	}
+	if u.ID != 1 || u.Username != "alice" || u.TenantID != "t1" || !slices.Equal(u.RoleIDs, []string{"r1"}) {
+		t.Fatalf("user = %+v", *u)
+	}
 }
