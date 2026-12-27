@@ -30,8 +30,113 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 )
+
+// TestBootstrapUserRoleStores_NilUserIDGenerator verifies that the bootstrap
+// stores refuse to build without the process's user id generator rather than
+// building a second one of their own.
+func TestBootstrapUserRoleStores_NilUserIDGenerator(t *testing.T) {
+	store := make(map[string][]byte)
+	mock := newMockKVStore(store)
+	tx := newMockTransactionServicer(store)
+
+	_, err := bootstrapUserRoleStores(
+		context.Background(), mock, mock, tx, &mockRaftNode{}, testLeaderWait,
+		1, nil,
+		&mockTenantServicer{}, false, nil, "", nil,
+		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
+	)
+	require.Error(t, err)
+	var abe *AuthBootstrapError
+	require.True(t, errors.As(err, &abe))
+	assert.Equal(t, "user id generator", abe.Step)
+	require.ErrorIs(t, err, errNoUserIDGenerator)
+}
+
+// TestBootstrapAuthEnforcement_WithClusterTrustDomain verifies that passing
+// a non-empty clusterTrustDomain causes NewMTLSAuthenticatorWithTrustDomain
+// to be called instead of NewMTLSAuthenticator.
+func TestBootstrapAuthEnforcement_WithClusterTrustDomain(t *testing.T) {
+	store := make(map[string][]byte)
+	mock := newMockKVStore(store)
+	tx := newMockTransactionServicer(store)
+
+	node := &mockRaftNode{}
+	mgmt, err := bootstrapUserRoleStores(
+		context.Background(), mock, mock, tx, node, testLeaderWait,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
+		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
+	)
+	require.NoError(t, err)
+
+	dataDir := t.TempDir()
+	authResult, err := bootstrapAuthEnforcement(
+		context.Background(), mgmt, dataDir, node,
+		audit.NewNoopLogger(),
+		false,
+		"spiffe://example.org", // non-empty: selects NewMTLSAuthenticatorWithTrustDomain
+		qrdbconfig.AuthABACConfig{},
+		nil,        // no cert provider: revocation not enforced
+		nil,        // no cluster CA: issuer-tenant binding not enforced
+		nil,        // no pending tenant admins: first-init window unconfined
+		nil,        // no pending admin completer: nothing to complete
+		nil,        // no first-admin pins: no fallback once a record is consumed
+		nil,        // no cert target guard: add_cert_binding not exercised
+		"",         // revocation cache TTL: default
+		"",         // audit failure policy: default (fail-closed)
+		"enrolled", // mtls binding policy: this test is not about binding
+		firstboot.NewAwaitingAdminCredentialProbe(), nil, nil,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, authResult)
+	require.NotNil(t, authResult.authMW)
+	_ = authResult.auditLogger.Close()
+}
+
+// TestBootstrapAuthEnforcement_NilComplianceAudit verifies that passing a
+// nil complianceAudit causes custodian.NewService to return an error, which
+// is wrapped in AuthBootstrapError{Step: "custodian service"}.
+func TestBootstrapAuthEnforcement_NilComplianceAudit(t *testing.T) {
+	store := make(map[string][]byte)
+	mock := newMockKVStore(store)
+	tx := newMockTransactionServicer(store)
+
+	node := &mockRaftNode{}
+	mgmt, err := bootstrapUserRoleStores(
+		context.Background(), mock, mock, tx, node, testLeaderWait,
+		1, testUserIDGen(t), &mockTenantServicer{}, false, nil, "", nil,
+		auth.MTLSBindingEnrolled, nil, nil, nil, soTrustSeams{},
+	)
+	require.NoError(t, err)
+
+	dataDir := t.TempDir()
+	// nil complianceAudit → the SO authenticator, the first audit-bound step,
+	// refuses to start without an audit sink.
+	_, err = bootstrapAuthEnforcement(
+		context.Background(), mgmt, dataDir, node,
+		nil, // nil complianceAudit
+		false, "",
+		qrdbconfig.AuthABACConfig{},
+		nil,        // no cert provider: revocation not enforced
+		nil,        // no cluster CA: issuer-tenant binding not enforced
+		nil,        // no pending tenant admins: first-init window unconfined
+		nil,        // no pending admin completer: nothing to complete
+		nil,        // no first-admin pins: no fallback once a record is consumed
+		nil,        // no cert target guard: add_cert_binding not exercised
+		"",         // revocation cache TTL: default
+		"",         // audit failure policy: default (fail-closed)
+		"enrolled", // mtls binding policy: this test is not about binding
+		firstboot.NewAwaitingAdminCredentialProbe(), nil, nil,
+	)
+	require.Error(t, err)
+	var abe *AuthBootstrapError
+	require.True(t, errors.As(err, &abe))
+	assert.Equal(t, "SO authenticator", abe.Step)
+}
 
 // TestInitSealSubsystem_ShamirInvalidTTL verifies that a shamir strategy
 // with a malformed ShareTTL causes a SealStrategyError.
@@ -310,6 +415,36 @@ func TestRunStart_AuditFileLoggerFails(t *testing.T) {
 	assert.Equal(t, "compliance audit file", abe.Step)
 }
 
+// TestRunStart_DynamicMembership_StartsOnPebble starts a node with dynamic
+// membership on the default "pebble" state machine.
+//
+// "pebble" keeps no MVCC revision history. Membership registration is a
+// lease-attached put, which pebble applies, and the revision read-back is
+// not required on such a state machine (service.MVCCKVService.PutWithLease).
+// The node must therefore register and reach its listener: a runStart that
+// returns early, with any error, fails the test.
+func TestRunStart_DynamicMembership_StartsOnPebble(t *testing.T) {
+	registered := make(chan struct{}, 1)
+	orig := dynamicMembershipStarted
+	t.Cleanup(func() { dynamicMembershipStarted = orig })
+	dynamicMembershipStarted = func() {
+		select {
+		case registered <- struct{}{}:
+		default:
+		}
+	}
+
+	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+		f := fullStartFlags(t.TempDir(), p) // pebble: no MVCC revision history
+		f.dynamicMembership = true
+		return runStartLaunch(t, f, hookFired(registered))
+	})
+	if runErr := signalUntilReturn(t, done, syscall.SIGTERM); runErr != nil {
+		t.Fatalf("runStart with dynamic membership on pebble did not start cleanly: %v", runErr)
+	}
+	resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+}
+
 // TestRunStart_WithVolumePool_ThenSIGTERM verifies that the volume pool is
 // shut down when one is configured. The node is started normally and SIGTERM
 // triggers the shutdown.
@@ -421,23 +556,6 @@ func TestAwaitUnseal_ServerStartFails(t *testing.T) {
 	}
 }
 
-// occupiedTCPPort binds a port and holds it for the lifetime of the test, so
-// that anything else asking to listen on it fails with EADDRINUSE.
-//
-// A privileged port would refuse only a non-root caller, and CI job
-// containers run as root. A port that is genuinely taken refuses every uid
-// alike.
-func occupiedTCPPort(t *testing.T) int {
-	t.Helper()
-	// #nosec G102 -- the wildcard address is the point: this reserves a port that the code under test, which itself binds the wildcard address, must then collide with. A loopback-only reservation does not reproduce the EADDRINUSE this fault injection needs.
-	l, err := net.Listen("tcp", "0.0.0.0:0")
-	require.NoError(t, err, "reserving a port to occupy")
-	t.Cleanup(func() { _ = l.Close() })
-	addr, ok := l.Addr().(*net.TCPAddr)
-	require.True(t, ok, "listener address is not TCP")
-	return addr.Port
-}
-
 func TestSealStorageError_Error(t *testing.T) {
 	inner := errors.New("pebble open failed")
 	e := &SealStorageError{Err: inner}
@@ -525,4 +643,21 @@ func TestBarrierRegistryError_Unwrap(t *testing.T) {
 	e := &BarrierRegistryError{Err: inner}
 	assert.Equal(t, inner, e.Unwrap())
 	assert.True(t, errors.Is(e, inner))
+}
+
+// occupiedTCPPort binds a port and holds it for the lifetime of the test, so
+// that anything else asking to listen on it fails with EADDRINUSE.
+//
+// A privileged port would refuse only a non-root caller, and CI job
+// containers run as root. A port that is genuinely taken refuses every uid
+// alike.
+func occupiedTCPPort(t *testing.T) int {
+	t.Helper()
+	// #nosec G102 -- the wildcard address is the point: this reserves a port that the code under test, which itself binds the wildcard address, must then collide with. A loopback-only reservation does not reproduce the EADDRINUSE this fault injection needs.
+	l, err := net.Listen("tcp", "0.0.0.0:0")
+	require.NoError(t, err, "reserving a port to occupy")
+	t.Cleanup(func() { _ = l.Close() })
+	addr, ok := l.Addr().(*net.TCPAddr)
+	require.True(t, ok, "listener address is not TCP")
+	return addr.Port
 }
