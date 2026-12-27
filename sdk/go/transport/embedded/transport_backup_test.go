@@ -206,7 +206,10 @@ type restoreCounter struct {
 }
 
 func (*restoreCounter) Capture(context.Context, []service.BackupUnit) (*service.StandaloneCapture, error) {
-	return &service.StandaloneCapture{Units: []service.StandaloneUnitCapture{{Unit: service.BackupUnit{Kind: service.BackupUnitSystem}}}}, nil
+	return &service.StandaloneCapture{Units: []service.StandaloneUnitCapture{{
+		Unit: service.BackupUnit{Kind: service.BackupUnitSystem},
+		Data: make([]byte, 4), // the zero lengths of a unit's four parts
+	}}}, nil
 }
 
 func (c *restoreCounter) CheckRestoreTargets(context.Context, []service.BackupUnit, bool) error {
