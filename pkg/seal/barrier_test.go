@@ -16,6 +16,7 @@ package seal
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -705,7 +706,7 @@ func TestBarrier_Status_InitializedAtPopulatedAfterInitialize(t *testing.T) {
 	ctx := context.Background()
 
 	// Pre-init: status should report zero InitializedAt.
-	pre := b.Status()
+	pre := mustStatus(t, b)
 	if !pre.InitializedAt.IsZero() {
 		t.Errorf("pre-Initialize Status(): InitializedAt should be zero, got %v",
 			pre.InitializedAt)
@@ -715,7 +716,7 @@ func TestBarrier_Status_InitializedAtPopulatedAfterInitialize(t *testing.T) {
 		t.Fatalf("Initialize: %v", err)
 	}
 
-	post := b.Status()
+	post := mustStatus(t, b)
 	if post.InitializedAt.IsZero() {
 		t.Fatal("post-Initialize Status(): InitializedAt should be non-zero")
 	}
@@ -743,7 +744,7 @@ func TestBarrier_Status_InitializedAtPopulatedAfterUnseal(t *testing.T) {
 		t.Fatalf("Unseal: %v", err)
 	}
 
-	status := b.Status()
+	status := mustStatus(t, b)
 	if status.InitializedAt.IsZero() {
 		t.Error("post-Unseal Status(): InitializedAt should be non-zero")
 	}
@@ -776,7 +777,7 @@ func TestBarrier_Status_InitializedAtPersistsAcrossWarmBoot(t *testing.T) {
 	if err := first.Initialize(ctx, creds); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	original := first.Status().InitializedAt
+	original := mustStatus(t, first).InitializedAt
 	if original.IsZero() {
 		t.Fatal("first boot Status(): InitializedAt should be non-zero")
 	}
@@ -786,7 +787,7 @@ func TestBarrier_Status_InitializedAtPersistsAcrossWarmBoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStorageBarrier(second): %v", err)
 	}
-	warm := second.Status()
+	warm := mustStatus(t, second)
 	if !warm.Sealed {
 		t.Fatal("warm-boot barrier should start sealed")
 	}
@@ -802,7 +803,7 @@ func TestBarrier_Status_InitializedAtPersistsAcrossWarmBoot(t *testing.T) {
 	if err := second.Unseal(ctx, creds); err != nil {
 		t.Fatalf("Unseal: %v", err)
 	}
-	unsealed := second.Status()
+	unsealed := mustStatus(t, second)
 	if !unsealed.InitializedAt.Equal(original) {
 		t.Fatalf("post-unseal InitializedAt = %v, want persisted original %v",
 			unsealed.InitializedAt, original)
@@ -821,7 +822,7 @@ func TestBarrier_Status_InitializedAtZeroWhenNeverInitialized(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStorageBarrier: %v", err)
 	}
-	if got := b.Status().InitializedAt; !got.IsZero() {
+	if got := mustStatus(t, b).InitializedAt; !got.IsZero() {
 		t.Fatalf("never-initialized Status(): InitializedAt = %v, want zero", got)
 	}
 }
@@ -851,7 +852,7 @@ func TestBarrier_Status_StrategyPersistsAcrossWarmBoot(t *testing.T) {
 	if err := first.Initialize(ctx, creds); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	if got := first.Status().Strategy; got != StrategyPassphrase {
+	if got := mustStatus(t, first).Strategy; got != StrategyPassphrase {
 		t.Fatalf("first boot Status(): Strategy = %q, want %q", got, StrategyPassphrase)
 	}
 
@@ -861,7 +862,7 @@ func TestBarrier_Status_StrategyPersistsAcrossWarmBoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStorageBarrier(second): %v", err)
 	}
-	warm := second.Status()
+	warm := mustStatus(t, second)
 	if !warm.Sealed {
 		t.Fatal("warm-boot barrier should start sealed")
 	}
@@ -875,7 +876,7 @@ func TestBarrier_Status_StrategyPersistsAcrossWarmBoot(t *testing.T) {
 		t.Fatalf("warm-boot ActiveStrategy() = %q, want empty before unseal", got)
 	}
 	// A second Status call is served from the cache and must agree.
-	if got := second.Status().Strategy; got != StrategyPassphrase {
+	if got := mustStatus(t, second).Strategy; got != StrategyPassphrase {
 		t.Fatalf("cached warm-boot Status(): Strategy = %q, want %q", got, StrategyPassphrase)
 	}
 
@@ -883,7 +884,7 @@ func TestBarrier_Status_StrategyPersistsAcrossWarmBoot(t *testing.T) {
 	if err := second.Unseal(ctx, creds); err != nil {
 		t.Fatalf("Unseal: %v", err)
 	}
-	if got := second.Status().Strategy; got != StrategyPassphrase {
+	if got := mustStatus(t, second).Strategy; got != StrategyPassphrase {
 		t.Fatalf("post-unseal Status(): Strategy = %q, want %q", got, StrategyPassphrase)
 	}
 }
@@ -900,7 +901,7 @@ func TestBarrier_Status_StrategyEmptyWhenNeverInitialized(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStorageBarrier: %v", err)
 	}
-	status := b.Status()
+	status := mustStatus(t, b)
 	if !status.Sealed {
 		t.Fatal("never-initialized barrier should report sealed")
 	}
@@ -932,7 +933,7 @@ func TestBarrier_Status_StrategyNoneSelfDescribesAcrossWarmBoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStorageBarrier(second): %v", err)
 	}
-	if got := second.Status().Strategy; got != StrategyNone {
+	if got := mustStatus(t, second).Strategy; got != StrategyNone {
 		t.Fatalf("warm-boot none Status(): Strategy = %q, want %q", got, StrategyNone)
 	}
 }
@@ -1545,7 +1546,7 @@ func TestBarrier_GetMasterKey_HardwareEncryptor(t *testing.T) {
 
 func TestBarrier_Status_Sealed(t *testing.T) {
 	b, _ := newBarrierWithAudit(t)
-	status := b.Status()
+	status := mustStatus(t, b)
 	if !status.Sealed {
 		t.Error("expected sealed status")
 	}
@@ -1558,7 +1559,7 @@ func TestBarrier_Status_Unsealed(t *testing.T) {
 	b, _ := newBarrierWithAudit(t)
 	initBarrier(t, b)
 
-	status := b.Status()
+	status := mustStatus(t, b)
 	if status.Sealed {
 		t.Error("expected unsealed status")
 	}
@@ -1584,7 +1585,7 @@ func TestBarrier_Status_HardwareBacked(t *testing.T) {
 		t.Fatalf("Initialize: %v", err)
 	}
 
-	status := b.Status()
+	status := mustStatus(t, b)
 	if status.Sealed {
 		t.Error("expected unsealed")
 	}
@@ -2333,14 +2334,13 @@ func TestLoadInitializedAt_GetError(t *testing.T) {
 		t.Fatalf("Initialize: %v", err)
 	}
 
-	// Inject a Get error. The next Status() call will trigger initializedAtOrPersisted
-	// → loadInitializedAt with the get error, which is silently handled (returns zero time).
+	// The barrier was initialized by this process, so its status comes from
+	// memory and does not depend on the store.
 	fb.getErr = errStorageInject
 
-	status := b.Status()
-	// The barrier is unsealed (initialized just above), so InitializedAt should
-	// be the in-memory value, not from the failing backend read.
-	_ = status // just verify no panic
+	if status := mustStatus(t, b); status.InitializedAt.IsZero() {
+		t.Error("the in-memory InitializedAt was not reported")
+	}
 }
 
 // Test the cold-boot path: a fresh barrier over an existing store reads
@@ -2370,10 +2370,10 @@ func TestLoadInitializedAt_CorruptJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// initializedAtOrPersisted calls loadInitializedAt which returns jsonErr.
-	// Status() must not panic and must return a valid status.
-	status := b2.Status()
-	_ = status // zero InitializedAt is fine after corrupt metadata
+	var syntax *json.SyntaxError
+	if status, err := b2.Status(); !errors.As(err, &syntax) {
+		t.Fatalf("Status = (%+v, %v), want the metadata's parse error", status, err)
+	}
 }
 
 // --------------------------------------------------------------------------
@@ -2428,8 +2428,8 @@ func (m *metaFailBackend) Close() error { return m.inner.Close() }
 func TestRestoreInitializedAt_LoadError(t *testing.T) {
 	// Use a backend that fails GET only on the metadata path so Unseal
 	// (which reads the root key blob) succeeds but loadInitializedAt fails.
-	// restoreInitializedAt catches the error, logs a warning, and falls
-	// back to time.Now() so Unseal still succeeds.
+	// restoreInitializedAt catches the error and logs a warning, so Unseal
+	// still succeeds.
 	mfb := &metaFailBackend{
 		inner:   NewMemoryBackend(),
 		metaErr: errors.New("injected metadata read error"),
@@ -2452,8 +2452,7 @@ func TestRestoreInitializedAt_LoadError(t *testing.T) {
 
 	// Unseal calls restoreInitializedAt, which calls loadInitializedAt.
 	// loadInitializedAt tries to Get the metadata key and gets an error.
-	// restoreInitializedAt logs it and falls back to time.Now() —
-	// Unseal must still succeed.
+	// restoreInitializedAt logs it; Unseal must still succeed.
 	if err := b.Unseal(ctx, MustCredentials(context.Background(), []byte("pw"))); err != nil {
 		t.Fatalf("Unseal with metadata Get error: %v", err)
 	}
@@ -2512,7 +2511,7 @@ func TestInitializedAtOrPersisted_WarmBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status := b2.Status()
+	status := mustStatus(t, b2)
 	if status.InitializedAt.IsZero() {
 		t.Error("warm-boot barrier should report non-zero InitializedAt from persisted metadata")
 	}

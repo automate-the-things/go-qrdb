@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,7 @@ func TestConfigHandlers_Initialized_True(t *testing.T) {
 		statusFn: func(_ context.Context) (*service.BarrierStatusInfo, error) {
 			return &service.BarrierStatusInfo{
 				Sealed:        false,
+				Initialized:   true,
 				Strategy:      "passphrase",
 				InitializedAt: time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC),
 			}, nil
@@ -51,33 +53,43 @@ func TestConfigHandlers_Initialized_True(t *testing.T) {
 	decodeJSON(t, rec, &resp)
 
 	if !resp.Initialized {
-		t.Fatal("expected initialized=true when barrier has InitializedAt set")
+		t.Fatal("expected initialized=true for an initialized barrier")
 	}
 }
 
-func TestConfigHandlers_Initialized_False_ZeroTime(t *testing.T) {
-	svc := &mockBarrierService{
-		statusFn: func(_ context.Context) (*service.BarrierStatusInfo, error) {
-			return &service.BarrierStatusInfo{
-				Sealed:   true,
-				Strategy: "passphrase",
-			}, nil
-		},
-	}
-	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
-		WithBarrierService(svc))
+// The barrier's own flag decides, not its initialization time: a sealed
+// barrier discloses no time, and one that kept none is initialized too.
+func TestConfigHandlers_Initialized_FollowsTheBarrierFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		info service.BarrierStatusInfo
+		want bool
+	}{
+		{"sealed and not initialized", service.BarrierStatusInfo{Sealed: true}, false},
+		{"sealed and initialized", service.BarrierStatusInfo{Sealed: true, Initialized: true}, true},
+		{"unsealed with no time", service.BarrierStatusInfo{Initialized: true, Strategy: "passphrase"}, true},
+		{"sealing disabled", service.BarrierStatusInfo{Initialized: true, Strategy: "none", SealDisabled: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &mockBarrierService{
+				statusFn: func(_ context.Context) (*service.BarrierStatusInfo, error) { return &tc.info, nil },
+			}
+			srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+				WithBarrierService(svc))
 
-	req := httptest.NewRequest(http.MethodGet, "/v1/config/initialized", nil)
-	rec := httptest.NewRecorder()
-	srv.dispatch(rec, req)
+			req := httptest.NewRequest(http.MethodGet, "/v1/config/initialized", nil)
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
 
-	assertStatus(t, rec, http.StatusOK)
+			assertStatus(t, rec, http.StatusOK)
 
-	var resp configInitializedResponse
-	decodeJSON(t, rec, &resp)
+			var resp configInitializedResponse
+			decodeJSON(t, rec, &resp)
 
-	if resp.Initialized {
-		t.Fatal("expected initialized=false when InitializedAt is zero")
+			if resp.Initialized != tc.want {
+				t.Fatalf("initialized = %v, want %v", resp.Initialized, tc.want)
+			}
+		})
 	}
 }
 
@@ -98,6 +110,7 @@ func TestConfigHandlers_Initialized_NilBarrierService(t *testing.T) {
 	}
 }
 
+// A status that cannot be read is an error, never "not initialized".
 func TestConfigHandlers_Initialized_ServiceError(t *testing.T) {
 	svc := &mockBarrierService{
 		statusFn: func(_ context.Context) (*service.BarrierStatusInfo, error) {
@@ -111,12 +124,9 @@ func TestConfigHandlers_Initialized_ServiceError(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 
-	assertStatus(t, rec, http.StatusOK)
+	assertStatus(t, rec, http.StatusInternalServerError)
 
-	var resp configInitializedResponse
-	decodeJSON(t, rec, &resp)
-
-	if resp.Initialized {
-		t.Fatal("expected initialized=false when barrier status returns error")
+	if body := rec.Body.String(); strings.Contains(body, "initialized\":") {
+		t.Fatalf("body = %s, want an error and no initialized answer", body)
 	}
 }

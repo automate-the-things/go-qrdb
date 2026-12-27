@@ -100,7 +100,7 @@ func TestStorageBarrier_NoneStrategy_StrategyID(t *testing.T) {
 		t.Fatalf("Initialize: %v", err)
 	}
 
-	status := b.Status()
+	status := mustStatus(t, b)
 	if status.Sealed {
 		t.Fatal("barrier should be unsealed after Initialize")
 	}

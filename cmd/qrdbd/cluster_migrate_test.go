@@ -162,7 +162,11 @@ func TestDaemonLocalRecycler_AtTarget(t *testing.T) {
 	mig := &recordingMigrator{}
 	r := &daemonLocalRecycler{migrator: mig, barrierReg: reg}
 	// Target == the barrier's current strategy → at target.
-	target := sb.Status().Strategy
+	st, err := sb.Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	target := st.Strategy
 	if !r.AtTarget(&clustermig.ClusterMigration{Target: target}) {
 		t.Fatalf("AtTarget(%s) = false on a barrier sealed by %s", target, target)
 	}

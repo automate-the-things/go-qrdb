@@ -113,10 +113,10 @@ func TestOpenedToLiveKey(t *testing.T) {
 	}
 }
 
-// TestRestoreInitializedAt_UnreadableMetadataStillSignalsInitialized: an
-// unseal that cannot read the persisted initialization time records the
-// present instead, so the unsealed barrier still reports initialized.
-func TestRestoreInitializedAt_UnreadableMetadataStillSignalsInitialized(t *testing.T) {
+// TestRestoreInitializedAt_UnreadableMetadataRecordsNoTime: an unseal that
+// cannot read the persisted initialization time records none, so the status
+// reports the read failure and not a time that is not the barrier's.
+func TestRestoreInitializedAt_UnreadableMetadataRecordsNoTime(t *testing.T) {
 	fb := newFailingBackend()
 	b, err := NewStorageBarrier(testLogger(), fb, BarrierConfig{RootKeyPath: "test/root"}, testSoftwareStrategy(t))
 	if err != nil {
@@ -129,11 +129,12 @@ func TestRestoreInitializedAt_UnreadableMetadataStillSignalsInitialized(t *testi
 	b.initializedAt.Store(time.Time{})
 	fb.getErr = errStorageInject
 
-	before := time.Now().UTC()
 	b.restoreInitializedAt(ctx)
-	got, ok := b.initializedAt.Load().(time.Time)
-	if !ok || got.Before(before) {
-		t.Fatalf("initializedAt = %v; want a time no earlier than %v", got, before)
+	if got := b.rememberedInitializedAt(); !got.IsZero() {
+		t.Fatalf("initializedAt = %v; want none", got)
+	}
+	if status, err := b.Status(); !errors.Is(err, errStorageInject) {
+		t.Fatalf("Status = (%+v, %v); want the read failure", status, err)
 	}
 }
 

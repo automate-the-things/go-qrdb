@@ -207,7 +207,9 @@ func TestStrategiesMap_ConcurrentStatusAndChangePassword_NoRace(t *testing.T) {
 	// Status/strategyOrPersisted, Strategies (full-map snapshot), and
 	// ShamirStrategy (map lookup) — concurrently with the writer below.
 	wg := spinOpposite(stop, func() {
-		_ = b.Status()
+		if _, err := b.Status(); err != nil {
+			t.Errorf("Status: %v", err)
+		}
 		_ = b.Strategies()
 		_ = b.ShamirStrategy()
 	})
@@ -229,7 +231,7 @@ func TestStrategiesMap_ConcurrentStatusAndChangePassword_NoRace(t *testing.T) {
 	// The barrier must still be fully functional after the concurrent
 	// hammering: readable, unseal-able with the final password.
 	require.False(t, b.IsSealed())
-	status := b.Status()
+	status := mustStatus(t, b)
 	require.Equal(t, StrategyPassphrase, status.Strategy)
 }
 
@@ -272,7 +274,11 @@ func TestStrategiesMap_ConcurrentStatusAndUnseal_NoRace(t *testing.T) {
 	require.NoError(t, b.Seal())
 
 	stop := make(chan struct{})
-	wg := spinOpposite(stop, func() { _ = b.Status() })
+	wg := spinOpposite(stop, func() {
+		if _, err := b.Status(); err != nil {
+			t.Errorf("Status: %v", err)
+		}
+	})
 
 	for i := 0; i < 60; i++ {
 		require.NoError(t, b.Unseal(ctx, MustCredentials(context.Background(), []byte("password"))))
