@@ -18,9 +18,9 @@ import (
 	"strconv"
 )
 
-// ErrStoreNotAtomic is returned when the backing store cannot claim a name or
-// swap a record in one step.
-var ErrStoreNotAtomic = errors.New("serviceprincipal: store must implement kvstore.AtomicKVStore")
+// ErrStoreNotAtomic is returned when the backing store cannot swap a record,
+// or write a record or a marker together with its name, in one step.
+var ErrStoreNotAtomic = errors.New("serviceprincipal: store must implement kvstore.AtomicKVStore and kvstore.MultiGuardedBatchKVStore")
 
 // NotFoundError is returned when the caller's tenant holds no service
 // principal of the identifier or name. A principal of another tenant is
@@ -33,6 +33,23 @@ type NotFoundError struct {
 func (e *NotFoundError) Error() string {
 	return "serviceprincipal: not found: " + strconv.Quote(e.Ref)
 }
+
+// DeletedError is returned when a verb other than a read by identifier meets a
+// deleted service principal: a change of it, or a read by a name whose last
+// holder was deleted. It unwraps to a NotFoundError.
+type DeletedError struct {
+	// ID is the deleted principal's identifier.
+	ID string
+	// Name is the name it had.
+	Name string
+}
+
+func (e *DeletedError) Error() string {
+	return "serviceprincipal: " + strconv.Quote(e.ID) + " (" + strconv.Quote(e.Name) + ") is deleted"
+}
+
+// Unwrap reports a deleted principal as not found.
+func (e *DeletedError) Unwrap() error { return &NotFoundError{Ref: e.ID} }
 
 // NameTakenError is returned when a service principal of the tenant already
 // holds the name.

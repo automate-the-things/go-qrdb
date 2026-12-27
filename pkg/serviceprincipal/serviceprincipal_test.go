@@ -24,20 +24,27 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 var errDown = errors.New("store down")
 
-// faultKV fails or alters chosen calls of a memory store. A hook that returns
-// false leaves the call to the store.
+// faultKV fails or alters chosen calls of a memory store with guarded batches.
+// A hook that returns false leaves the call to the store.
 type faultKV struct {
-	*kvstore.MemoryKVStore
-	get  func(key string) error
-	put  func(key string) (bool, error)
-	del  func(key string) (bool, error)
-	swap func(key string) (bool, error)
-	scan error
+	guardedKV
+	get   func(key string) error
+	batch func(writes []kvstore.KV) (bool, error)
+	swap  func(key string) (bool, error)
+	scan  error
+	// after answers a batch that was applied.
+	after func() error
+}
+
+type guardedKV interface {
+	atomicStore
+	kvstore.KVStore
 }
 
 func (f *faultKV) Get(ctx context.Context, key string) ([]byte, error) {
@@ -46,25 +53,20 @@ func (f *faultKV) Get(ctx context.Context, key string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return f.MemoryKVStore.Get(ctx, key)
+	return f.guardedKV.Get(ctx, key)
 }
 
-func (f *faultKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if f.put != nil {
-		if hit, err := f.put(key); hit {
+func (f *faultKV) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if f.batch != nil {
+		if hit, err := f.batch(writes); hit {
 			return false, err
 		}
 	}
-	return f.MemoryKVStore.PutIfAbsent(ctx, key, value)
-}
-
-func (f *faultKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	if f.del != nil {
-		if hit, err := f.del(key); hit {
-			return false, err
-		}
+	ok, err := f.guardedKV.PutAllIfAllUnchanged(ctx, guards, writes)
+	if err == nil && f.after != nil {
+		err = f.after()
 	}
-	return f.MemoryKVStore.CompareAndDelete(ctx, key, expected)
+	return ok && err == nil, err
 }
 
 func (f *faultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
@@ -73,19 +75,19 @@ func (f *faultKV) CompareAndSwap(ctx context.Context, key string, expected, next
 			return false, err
 		}
 	}
-	return f.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+	return f.guardedKV.CompareAndSwap(ctx, key, expected, next)
 }
 
 func (f *faultKV) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
 	if f.scan != nil {
 		return f.scan
 	}
-	return f.MemoryKVStore.Scan(ctx, prefix, fn)
+	return f.guardedKV.Scan(ctx, prefix, fn)
 }
 
 func newFault(t *testing.T) (*faultKV, Store) {
 	t.Helper()
-	kv := &faultKV{MemoryKVStore: kvstore.NewMemoryKVStore()}
+	kv := &faultKV{guardedKV: kvstoretest.NewGuardedMemoryStore()}
 	s, err := NewStore(kv)
 	if err != nil {
 		t.Fatal(err)
@@ -142,8 +144,6 @@ func TestLifecycle(t *testing.T) {
 	if gone, err := s.Delete(ctx, p.ID); err != nil || gone.ID != p.ID {
 		t.Fatalf("Delete = %+v, %v", gone, err)
 	}
-	_, err = s.Get(ctx, p.ID)
-	wantAs[*NotFoundError](t, "Get after delete", err)
 	_, err = s.Delete(ctx, p.ID)
 	wantAs[*NotFoundError](t, "second Delete", err)
 	if next := mustCreate(t, s, ctx, "billing"); next.ID == p.ID || !next.Active() {
@@ -222,7 +222,7 @@ func TestValidation(t *testing.T) {
 func TestFeatureGate(t *testing.T) {
 	inactive := errors.New("not active")
 	var gate error = inactive
-	s, err := NewStore(kvstore.NewMemoryKVStore(), WithFeatureGate(func() error { return gate }))
+	s, err := NewStore(kvstoretest.NewGuardedMemoryStore(), WithFeatureGate(func() error { return gate }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,34 +236,41 @@ func TestFeatureGate(t *testing.T) {
 	mustCreate(t, s, in("acme"), "a")
 }
 
-func TestCreateFailureReleasesTheName(t *testing.T) {
-	for _, prefix := range []string{keyPrefixPrimary, keyPrefixName} {
-		kv, s := newFault(t)
-		kv.put = func(key string) (bool, error) { return strings.HasPrefix(key, prefix), errDown }
-		_, err := s.Create(in("acme"), &CreateRequest{Name: "a"})
-		wantAs[*StoreError](t, "Create", err)
-		if !errors.Is(err, errDown) {
-			t.Fatalf("Create = %v, want the store's error wrapped", err)
-		}
-		kv.put = nil
-		mustCreate(t, s, in("acme"), "a")
-	}
-	// An identifier already held refuses the create and frees the name.
+func TestCreateFailureLeavesNothing(t *testing.T) {
+	ctx := in("acme")
 	kv, s := newFault(t)
-	kv.put = func(key string) (bool, error) { return strings.HasPrefix(key, keyPrefixPrimary), nil }
-	_, err := s.Create(in("acme"), &CreateRequest{Name: "a"})
-	wantAs[*ConflictError](t, "Create on a held identifier", err)
-	kv.put = nil
-	mustCreate(t, s, in("acme"), "a")
+	kv.batch = func([]kvstore.KV) (bool, error) { return true, errDown }
+	_, err := s.Create(ctx, &CreateRequest{Name: "a"})
+	wantAs[*StoreError](t, "Create", err)
+	if !errors.Is(err, errDown) {
+		t.Fatalf("Create = %v, want the store's error wrapped", err)
+	}
+	kv.batch = nil
+	// The batch is applied and its answer lost: record and name are undone.
+	lost := 1
+	kv.after = func() error {
+		if lost--; lost == 0 {
+			return errDown
+		}
+		return nil
+	}
+	_, err = s.Create(ctx, &CreateRequest{Name: "a"})
+	wantAs[*StoreError](t, "Create whose answer was lost", err)
+	if l, err := s.List(ctx, &ListRequest{}); err != nil || l.Total != 0 {
+		t.Fatalf("a failed create left %+v, %v", l, err)
+	}
+	mustCreate(t, s, ctx, "a")
 }
 
 func TestCreateKeepsTheNameOfARecordItCouldNotRemove(t *testing.T) {
 	kv, s := newFault(t)
-	kv.put = func(key string) (bool, error) { return strings.HasPrefix(key, keyPrefixPrimary), errDown }
-	kv.del = func(string) (bool, error) { return true, errDown }
+	kv.after = func() error {
+		kv.batch = func([]kvstore.KV) (bool, error) { return true, errDown }
+		return errDown
+	}
 	_, err := s.Create(in("acme"), &CreateRequest{Name: "a"})
 	wantAs[*StoreError](t, "Create", err)
-	kv.put, kv.del = nil, nil
+	kv.after, kv.batch = nil, nil
 	_, err = s.Create(in("acme"), &CreateRequest{Name: "a"})
 	wantAs[*NameTakenError](t, "Create after an unknown outcome", err)
 }
@@ -299,13 +306,31 @@ func TestStoreFailures(t *testing.T) {
 	kv.swap = func(string) (bool, error) { return true, errDown }
 	_, err = s.Disable(ctx, p.ID)
 	check("Disable", err)
-	for _, prefix := range []string{keyPrefixName, keyPrefixPrimary} {
-		kv.del = func(key string) (bool, error) { return strings.HasPrefix(key, prefix), errDown }
-		_, err = s.Delete(ctx, p.ID)
-		check("Delete", err)
+	kv.batch = func([]kvstore.KV) (bool, error) { return true, errDown }
+	_, err = s.Delete(ctx, p.ID)
+	check("Delete", err)
+	kv.get = func(key string) error {
+		if strings.HasPrefix(key, keyPrefixName) {
+			return errDown
+		}
+		return nil
 	}
-	// Every interrupted delete is finished by a retry.
-	kv.del = nil
+	_, err = s.Delete(ctx, p.ID)
+	check("Delete name", err)
+	kv.batch = func([]kvstore.KV) (bool, error) { return true, nil }
+	_, err = s.Create(ctx, &CreateRequest{Name: "b"})
+	check("Create name", err)
+	kv.get = func(key string) error {
+		if strings.HasPrefix(key, keyPrefixMarker) || strings.HasPrefix(key, keyPrefixDeletedName) {
+			return errDown
+		}
+		return nil
+	}
+	_, err = s.Get(ctx, "ghost")
+	check("Get marker", err)
+	_, err = s.GetByName(ctx, "ghost")
+	check("GetByName of a deleted name", err)
+	kv.get, kv.batch = nil, nil
 	if _, err := s.Delete(ctx, p.ID); err != nil {
 		t.Fatalf("retried Delete: %v", err)
 	}
@@ -326,9 +351,16 @@ func TestLostRaces(t *testing.T) {
 	if got, err := s.Disable(ctx, p.ID); err != nil || got.Active() {
 		t.Fatalf("Disable that loses once = %+v, %v", got, err)
 	}
-	kv.del = func(key string) (bool, error) { return strings.HasPrefix(key, keyPrefixPrimary), nil }
+	loseBatch := func(n int) func([]kvstore.KV) (bool, error) {
+		return func([]kvstore.KV) (bool, error) { n--; return n >= 0, nil }
+	}
+	kv.batch = loseBatch(writeAttempts)
 	_, err = s.Delete(ctx, p.ID)
 	wantAs[*ConflictError](t, "Delete that always loses", err)
+	kv.batch = loseBatch(1)
+	if got, err := s.Delete(ctx, p.ID); err != nil || got.ID != p.ID {
+		t.Fatalf("Delete that loses once = %+v, %v", got, err)
+	}
 }
 
 func TestConcurrentCreatesOfOneName(t *testing.T) {
@@ -403,15 +435,18 @@ func TestConstructors(t *testing.T) {
 	if err.Error() != "serviceprincipal: new: kvstore must not be nil" {
 		t.Fatalf("message = %q", err)
 	}
-	if _, err := NewStore(plainKV{kvstore.NewMemoryKVStore()}); !errors.Is(err, ErrStoreNotAtomic) {
-		t.Fatalf("NewStore(not atomic) = %v", err)
+	// A memory store swaps one key and has no guarded batch.
+	for _, kv := range []kvstore.KVStore{plainKV{kvstore.NewMemoryKVStore()}, kvstore.NewMemoryKVStore()} {
+		if _, err := NewStore(kv); !errors.Is(err, ErrStoreNotAtomic) {
+			t.Fatalf("NewStore(%T) = %v, want ErrStoreNotAtomic", kv, err)
+		}
 	}
 	_, err = NewRoutingStore(nil)
 	wantAs[*StoreError](t, "NewRoutingStore(nil)", err)
 }
 
 func TestRouting(t *testing.T) {
-	own := kvstore.NewMemoryKVStore()
+	own := kvstoretest.NewGuardedMemoryStore()
 	s, err := NewRoutingStore(resolver{"acme": own, "plain": plainKV{own}})
 	if err != nil {
 		t.Fatal(err)
@@ -509,6 +544,14 @@ func TestSubjectResolver(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolve("acme", "a", abac.ServiceRecord{ID: p.ID})
+	// A deleted one keeps its identifier for a deny and is never active.
+	if _, err := s.Delete(in("acme"), p.ID); err != nil {
+		t.Fatal(err)
+	}
+	resolve("acme", "a", abac.ServiceRecord{ID: p.ID})
+	resolve("target", "a", abac.ServiceRecord{})
+	next := mustCreate(t, s, in("acme"), "a")
+	resolve("acme", "a", abac.ServiceRecord{ID: next.ID, Active: true})
 	kv.get = func(string) error { return errDown }
 	if _, err := r.ResolveService(in("acme"), "acme", "a"); !errors.Is(err, errDown) {
 		t.Fatalf("ResolveService with the store down = %v, want its error", err)
@@ -518,6 +561,7 @@ func TestSubjectResolver(t *testing.T) {
 func TestErrorTexts(t *testing.T) {
 	for want, err := range map[string]error{
 		`serviceprincipal: not found: "x"`:                  &NotFoundError{Ref: "x"},
+		`serviceprincipal: "x" ("n") is deleted`:            &DeletedError{ID: "x", Name: "n"},
 		`serviceprincipal: name "n" is taken in tenant "t"`: &NameTakenError{Name: "n", TenantID: "t"},
 		`serviceprincipal: concurrent change of "x"`:        &ConflictError{ID: "x"},
 		`serviceprincipal: invalid name: must not be empty`: &ValidationError{Field: "name", Reason: "must not be empty"},

@@ -34,11 +34,15 @@ const (
 	StateActive State = "active"
 	// StateDisabled refuses the principal as a policy's subject.
 	StateDisabled State = "disabled"
+	// StateDeleted is the answer to a read of a deleted principal's
+	// identifier. No record is stored in it.
+	StateDeleted State = "deleted"
 )
 
 // ServicePrincipal is a service of one tenant.
 type ServicePrincipal struct {
-	// ID is generated at create, unique, and never derived from the name.
+	// ID is generated at create, unique, never derived from the name and never
+	// given out again after a delete.
 	ID string `json:"id"`
 	// TenantID is the tenant that owns the principal.
 	TenantID string `json:"tenantId"`
@@ -47,9 +51,11 @@ type ServicePrincipal struct {
 	// Name is unique among the tenant's service principals and does not
 	// change. It is one SPIFFE ID path segment.
 	Name string `json:"name"`
-	// State is StateActive or StateDisabled.
+	// State is StateActive or StateDisabled, and StateDeleted only as the
+	// answer to a read of a deleted principal's identifier.
 	State State `json:"state"`
-	// CreatedAt and UpdatedAt are in UTC.
+	// CreatedAt and UpdatedAt are in UTC. Of a deleted principal, UpdatedAt is
+	// the time of the delete and CreatedAt is zero: it is not kept.
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -57,6 +63,10 @@ type ServicePrincipal struct {
 // Active reports whether the principal may be used. Any state other than
 // StateActive, an unknown one included, is not active.
 func (p *ServicePrincipal) Active() bool { return p != nil && p.State == StateActive }
+
+// Deleted reports whether p stands for a deleted principal: its identifier and
+// name are kept so that an audit record resolves, and it proves nothing.
+func (p *ServicePrincipal) Deleted() bool { return p != nil && p.State == StateDeleted }
 
 // CreateRequest creates a service principal.
 type CreateRequest struct {
