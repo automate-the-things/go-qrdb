@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -287,37 +288,38 @@ func aggResultToProto(r timeseries.AggResult) *pb.TSAggResult {
 // optional service is nil, its handlers return codes.Unimplemented.
 type qrdbServiceServer struct {
 	pb.UnimplementedQRDBServiceServer
-	kvSvc         service.KVServicer
-	adminSvc      service.AdminServicer
-	mvccSvc       service.MVCCKVServicer
-	txSvc         service.TransactionServicer
-	batchSvc      service.BatchServicer
-	watchSvc      service.WatchServicer
-	leaseSvc      lease.LeaseServicer
-	lockSvc       service.LockServicer
-	indexSvc      index.IndexServicer
-	tsSvc         timeseries.TimeSeriesServicer
-	vectorSvc     service.VectorServicer
-	logSvc        service.LogService
-	embeddingSvc  service.EmbeddingServicer
-	ragSvc        service.RAGServicer
-	databaseSvc   service.DatabaseServicer
-	barrierSvc    service.BarrierServicer
-	encMigrator   service.EncryptionMigrator
-	pinBackend    pin.PINBackend
-	ceremonySvc   service.CeremonyServicer
-	ceremonyCA    ceremony.CeremonyCA
-	credentialSvc service.CredentialServicer
-	dekSvc        service.DEKServicer
-	policySvc     service.PolicyServicer
-	tenantSvc     tenant.TenantServicer
-	volumeSvc     volume.Service
-	userSvc       user.UserServicer
-	roleSvc       role.RoleServicer
-	groupSvc      group.GroupServicer
-	certProv      cert.CertProvider
-	certEnroll    service.CertEnrollmentServicer
-	invitationSvc service.InvitationServicer
+	kvSvc             service.KVServicer
+	adminSvc          service.AdminServicer
+	mvccSvc           service.MVCCKVServicer
+	txSvc             service.TransactionServicer
+	batchSvc          service.BatchServicer
+	watchSvc          service.WatchServicer
+	leaseSvc          lease.LeaseServicer
+	lockSvc           service.LockServicer
+	indexSvc          index.IndexServicer
+	tsSvc             timeseries.TimeSeriesServicer
+	vectorSvc         service.VectorServicer
+	logSvc            service.LogService
+	embeddingSvc      service.EmbeddingServicer
+	ragSvc            service.RAGServicer
+	databaseSvc       service.DatabaseServicer
+	barrierSvc        service.BarrierServicer
+	encMigrator       service.EncryptionMigrator
+	pinBackend        pin.PINBackend
+	ceremonySvc       service.CeremonyServicer
+	ceremonyCA        ceremony.CeremonyCA
+	credentialSvc     service.CredentialServicer
+	dekSvc            service.DEKServicer
+	policySvc         service.PolicyServicer
+	servicePrincipals serviceprincipal.Store
+	tenantSvc         tenant.TenantServicer
+	volumeSvc         volume.Service
+	userSvc           user.UserServicer
+	roleSvc           role.RoleServicer
+	groupSvc          group.GroupServicer
+	certProv          cert.CertProvider
+	certEnroll        service.CertEnrollmentServicer
+	invitationSvc     service.InvitationServicer
 	// registrationSvc is the public Register verb and the node default
 	// registration mode; nil reports invite_only.
 	registrationSvc   service.RegistrationServicer
