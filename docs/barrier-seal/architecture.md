@@ -50,14 +50,33 @@ hardware code**; it calls a registered factory by name.
 | `none`     | `seal.StrategyNone`     | go-quicraft (re-exported) | Barrier disabled; data stored plaintext. Dev/test or OS-level FDE deployments. Valid enable-encryption source (plaintext→keyed migration). |
 | `system-barrier` | `seal.StrategySystemBarrier` | go-qrdb (tenant strategy only) | Auto-unseal with per-tenant root key wrapped under the system barrier; no per-tenant credential required. System-managed convenience mode for dedicated tenants. Valid enable-encryption source (credential-free→keyed migration). |
 
-Hardware strategies (`tpm2`, `pkcs11`, `aws-kms`, `gcp-kms`, `azure-kv`,
+Hardware strategies (`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`,
 `vault`) live in go-xkms and register themselves through
-`StrategyRegistry.Register` at composition time.
+`StrategyRegistry.Register` at composition time. These are the names
+`qrdb init --barrier-strategy` accepts, together with `none`, `passphrase` and
+`shamir`.
 
 When several strategies are registered the caller must name one at
 initialization (`--barrier-strategy <name>`); qrdb returns
 `ErrNoStrategySpecified` if it cannot choose. With exactly one registered, that
 one is selected unconditionally.
+
+## What can change after initialization
+
+`StorageBarrier.Initialize` runs once; a second call returns
+`ErrAlreadyInitialized`. After it, these operations change how the root key is
+protected:
+
+| Operation | Changes the unseal credential | Re-encrypts stored data | Changes the strategy |
+|---|---|---|---|
+| Passphrase change | yes | no | no |
+| Rekey (`StorageBarrier.StartRekey`, completed by a holder quorum) | yes, new shares | no | no |
+| Enable encryption | yes, the new credential | yes, all of it | `none` or `system-barrier` to `passphrase` or `shamir` |
+
+There is no operation that turns encryption off. Data is already readable
+through an unsealed node, so disabling would only remove a control that PCI DSS,
+HIPAA and FedRAMP require, and would do it silently. Rotating a credential,
+recovering a key and restoring a backup each have an operation of their own.
 
 ## Changing the passphrase
 
@@ -95,7 +114,7 @@ mechanism and has no meaning for a single passphrase.
 
 ## The strategy registry
 
-`StrategyRegistry` decouples the daemon from concrete strategy implementations. The daemon parses `--barrier-strategy <name>` and calls `LookupFactory` on the registry; the registry returns a `StrategyFactory` that constructs the strategy on demand. (`pkg/seal/strategy_registry.go:39-58`)
+`StrategyRegistry` decouples the daemon from concrete strategy implementations. The daemon reads `seal.strategy` from its configuration and `ResolveSystemStrategies` (`pkg/seal/system_strategy.go`) calls `LookupFactory` on the registry; the registry returns a `StrategyFactory` that constructs the strategy on demand. (`pkg/seal/strategy_registry.go:39-58`)
 
 ```go
 type StrategyRegistry interface {
@@ -108,7 +127,7 @@ type StrategyRegistry interface {
 type StrategyFactory func() (SealingStrategy, error)
 ```
 
-Every strategy a factory returns keeps one error contract (ruling 677): `UnsealRootKey` reports a refused credential as an error that `errors.Is` `ErrInvalidCredentials` or `ErrDecryptionFailed`; any other error is an operational failure. `VerifyCredentials` maps the first to `ErrCredentialMismatch` and the second to a typed `*UnsealError` (`errors.Is` `ErrUnsealFailed`) wrapping the cause.
+Every strategy a factory returns keeps one error contract: `UnsealRootKey` reports a refused credential as an error that `errors.Is` `ErrInvalidCredentials` or `ErrDecryptionFailed`; any other error is an operational failure. `VerifyCredentials` maps the first to `ErrCredentialMismatch` and the second to a typed `*UnsealError` (`errors.Is` `ErrUnsealFailed`) wrapping the cause.
 
 ### Defaults — `NewDefaultStrategyRegistry`
 
@@ -124,7 +143,7 @@ Every strategy a factory returns keeps one error contract (ruling 677): `UnsealR
 Higher layers add hardware strategies on top by handing qrdb's server constructor a registry through `WithStrategyRegistry`:
 
 ```go
-// pkg/server/server.go:1168-1170
+// pkg/server/server.go:1398-1400
 func WithStrategyRegistry(reg seal.StrategyRegistry) ServerOption {
     return func(o *serverOptions) { o.strategyRegistry = reg }
 }
@@ -357,7 +376,7 @@ All persistent data is encrypted transparently at rest via the `StorageBarrier`:
 - The barrier operates transparently: callers put/get plaintext, the barrier handles encryption/decryption
   automatically.
 
-See [multi-tenant.md](../seal/multi-tenant.md) for the full tenant-barrier lifecycle and key-management modes.
+See [multi-tenancy](../multi-tenancy/architecture.md#per-tenant-barriers) for the full tenant-barrier lifecycle and key-management modes.
 
 ## Sealing quiesces the encrypted stores
 
@@ -751,6 +770,102 @@ bound, and it falls on nodes that already cannot serve linearizable reads.
   refuses until it reads the replicated records, and a file an attacker with
   disk access can delete is no control.
 
+## Security Officer dual-factor gate
+
+Activation is in [user.md](user.md#security-officer-dual-factor-so-pin); gated operations, carriers and the request contract are in [api.md](api.md#so-dual-factor).
+
+### The node barrier is platform scope
+
+`seal:rekey`, `seal:rotate_root_key`, `seal:generate_recovery`,
+`seal:initialize_shamir` and `seal:seal` act on the **node** barrier, a
+singleton that protects every tenant's data. They are `ScopeCross`: only an
+identity of the system tenant may exercise them, on every transport, with the
+gate on or off. An SO of any other tenant -- holding that tenant's SO role and
+presenting that tenant's own valid PIN -- is refused with `403` /
+`PERMISSION_DENIED`, and so is another tenant's Admin or Operator sealing the
+node barrier. A tenant's own barrier is governed by the `tenant_barrier:*`
+permissions.
+
+The rest of the node barrier's permissions are `ScopeCross` for the same
+reason, whether or not the gate covers them: `seal:bootstrap`, `seal:unseal`,
+`seal:enable_encryption`, `seal:store_manage`, the holder registry (`seal:officer_register`,
+`seal:officer_list`, `seal:officer_revoke`) and the node key ceremony
+(`ceremony:initialize`, `ceremony:sign_csr`). See
+[../identity-rbac/api.md](../identity-rbac/architecture.md#platform-operator-permissions).
+
+Sealing is not an SO-gated operation: Admin and Operator hold `seal:seal` by
+design, and the dual-factor gate does not cover it. When a barrier SO PIN is
+configured (the `pin.PINBackend`), a seal must present it in the request's
+`so_pin` on **every** transport: on gRPC, the Unix socket and QUIC,
+`BarrierSeal` takes `BarrierSealRequest{so_pin}`. The Go SDK fills that `so_pin` from
+the PIN bound by `sdk.WithSOPIN`, since `BarrierSeal` takes no request of its
+own.
+
+### The server's copy of the PIN
+
+The server holds the PIN the same way. Each transport seals the PIN it reads
+into the request's factor (`middleware.NewSOFactor`), the gate opens it only
+for the verifier and wipes that copy when the verifier returns, and the sealed
+PIN is destroyed once the gate has decided, or when the request ends if the
+gate never ran. A PIN the node cannot hold in protected memory is refused as
+`SOPINUnavailableError` (503 / `Unavailable`, retryable) and is not audited as
+an invalid PIN.
+
+### The record is part of the decision
+
+**A gated request is refused when its SO-factor record cannot be written.** The
+gate is fail-closed by default, on the operator's `auth.audit_failure_policy` —
+the same single setting that governs the authorization decision one layer out.
+There is no separate SO setting.
+
+An SO operation is the most privileged action the system offers, and an
+unrecorded second factor is exactly the event the trail exists to capture. Both
+halves of the check propagate a failed audit write:
+
+- `middleware.SOMiddleware`, for the route-level dual-factor record, and
+- `auth.SOAuthenticator.VerifySOPIN`, for the PIN verification itself.
+
+What the caller sees when the audit sink is down:
+
+| Condition | Healthy sink | Sink cannot write, `fail-closed` (default) | Sink cannot write, `fail-open` |
+|---|---|---|---|
+| PIN missing | `401 SO PIN required` | `503`, body names the audit failure | `401` as usual |
+| PIN wrong | `401 SO PIN verification failed` | `503`, body names the audit failure | `401` as usual |
+| PIN correct | handler runs | `503`, handler does **not** run | handler runs, gap counted |
+
+`503` and not `401`, because the credential is good and what failed is the
+node: `retry` is the honest instruction, and telling an officer holding a valid
+PIN that the PIN is wrong would send them to re-enrol. The refusal rides
+`qrdb_audit_gate_failures_total{component="so-dual-factor"|"so-auth"}` and an
+`ERROR` log line; it is **not** written to the sink that just failed.
+
+**`SetSOPIN` and `RotateSOPIN` are not gated the same way.** Their own
+completion records are post-commit — the hash is already replicated through
+Raft — so a failed write there is logged and counted rather than propagated;
+refusing would report a completed operation as failed. The *rotation* still
+verifies the old PIN through the gate above before it commits anything.
+
+### Chain position
+
+On REST the middleware sits directly inside the auth middleware, so it runs
+after the caller's identity is resolved into the request context. Only replica
+forwarding, when configured, sits between it and the router:
+
+```
+canonical path → CORS → client-address limit → scope → sealed-window dispatch →
+awaiting-admin-credential gate → sealed-window gate → forward version gate →
+auth → SO dual-factor → replica forwarding → router
+```
+
+Interaction with the sealed window: while the node barrier is sealed, every
+request takes the boot-time listener's path over the raw router, with no
+authentication and no SO gate (see
+[Auth model during the sealed window](#auth-model-during-the-sealed-window)). The
+SO-gated verbs on the sealed-window allowlist (`shamir-initialize`,
+`ceremony-initialize`, `ceremony-sign-csr`) are first-boot verbs, served there
+only while enrollment is open; `CeremonySignCSR` still checks the request's own
+`so_pin`.
+
 ## CA key lifecycle
 
 The CA private key is one of the things the barrier GATES: while the barrier
@@ -762,7 +877,7 @@ Both CA keys — Key A (the cluster CA, `__sys:cluster_ca/`) and Key B (the
 per-tenant login CA, `__sys:cert_ca/{tenantID}/`, resolved lazily by
 `pkg/cert.DefaultCertProvider`) — are `cakey.SoftwareProvider` instances,
 not key material `pkg/cert` or `pkg/clusterca` holds directly. `cakey.SoftwareProvider`
-caches the live key as a `*secure.Secret` — a go-enclave `SealedEnclave`,
+caches the live key as a `*secure.Secret` — a go-enclave `Sealed`,
 AES-256-GCM under the process Sealer — never as a bare `*ecdsa.PrivateKey`
 on the ordinary Go heap. Signing opens it into a `secure.Buffer` (mlocked,
 guard-paged) for exactly the duration of one `Sign` call and destroys the
@@ -937,9 +1052,10 @@ delivery that fails refuses the request.
    replica placed on the node, and the node initialises its own key through
    its own `BarrierKeyProvider` from the statement's strategy and key
    reference. Only a strategy whose key needs no caller credential (`none`,
-   or an injected strategy reading its `KeyRef`) is initialised this way: a
-   passphrase key needs the owner's passphrase on each node and a Shamir key
-   the holders' ceremony, and both wait for the client fan-out.
+   or an injected strategy reading its `KeyRef`) is initialised this way. A
+   passphrase key needs the owner's passphrase on each node, which the CLI
+   sends to every serving node. For a Shamir key the statement only arms the
+   node, which makes its key at its holders' first quorum on that node.
 5. **A restarted node reattaches from the statement.** After a restart a
    tenant barrier comes back as a sealed shell carrying the node's system
    strategies, which need not include the tenant's — a passphrase-sealed
@@ -1644,6 +1760,655 @@ memory. They convert after the interface ships, not before:
   `cmd/qrdb/bindings_credential.go:34` — copies a framework encodes after the
   handler returns (`//secure:unwiped`).
 
+## FIPS 140-3 mode
+
+Go's FIPS 140-3 module has two run-time levels. `GODEBUG=fips140=on` loads the
+module and still permits other algorithms; `fips140=only` makes them fail or
+panic. No go-qrdb call site needs a non-approved primitive in either level.
+Where an approved replacement does not exist, the capability is refused with a
+typed error:
+
+| Capability | In FIPS mode | Use instead |
+|---|---|---|
+| Noise NK enrollment, and the anchor fetch over Noise | refused when the module is enabled | the P-256 suite, SPKI-pinned TLS, DANE or direct HTTPS |
+| X25519 and ML-KEM-768 + X25519 share-holder envelopes | refused when the module is enabled | a P-256 or P-384 envelope key |
+| PKCS#12 export | refused under `only` | export under `on` |
+
+The refusals are made at run time, not by a build tag: a tag would ship two
+binaries whose surfaces differ invisibly, and `GODEBUG` is a run-time switch
+over one binary. The CI job that enforces this, and the exemption register, are
+in [engineering.md](engineering.md#the-fips-140-3-job).
+
+### AES-GCM — `cipher.NewGCM` → `cipher.NewGCMWithRandomNonce`
+
+SP 800-38D requires the module to own IV generation, so `cipher.NewGCM`
+(arbitrary caller-supplied IVs) is rejected under `only`. Every construction
+uses `cipher.NewGCMWithRandomNonce`, which samples a 12-byte nonce itself and
+prepends it to the ciphertext.
+
+| Call site | Role |
+|---|---|
+| `pkg/crypto/aesgcm/aesgcm.go` | shared AES-256-GCM helper; the tenant DEK keyring (`pkg/dek`) encrypts through it |
+| `pkg/seal/encfs/block.go` | encrypted-filesystem block cipher |
+| `pkg/keywrap/software.go` (`SoftwareProvider.{Wrap,Unwrap}`) | the backup key-wrap provider |
+| `pkg/service/backup_service.go` (`encryptShard`/`decryptShard`) | the backup shard cipher |
+
+Share envelopes are HPKE (`crypto/hpke`, see below) and construct no GCM of
+their own.
+
+**Stored ciphertext needs no migration.** Each site frames its output as
+`nonce (12) || ciphertext || tag (16)` with a nonce drawn from `crypto/rand`,
+which is byte-for-byte what `NewGCMWithRandomNonce` produces.
+
+`NewGCMWithRandomNonce` reports `NonceSize() == 0` and `Overhead() == 28`, so
+code that frames the output uses a named 12-byte constant, not
+`gcm.NonceSize()`.
+
+The construction documents a limit of 2^32 Seal operations per key, to keep the
+probability of a 96-bit random-nonce collision negligible; this is the bound of
+any random 96-bit nonce. The tightest case is `pkg/seal/encfs`, whose AEAD is
+bound to one file's DEK and seals once per 4 KiB block write — 2^32 blocks is
+16 TiB of writes through a single DEK.
+
+### X25519 — Noise NK enrollment replaced by the P-256 suite in FIPS mode
+
+Noise_NK_25519_ChaChaPoly_SHA256 mandates X25519 key agreement, which
+`crypto/ecdh` rejects under `only`. The bootstrap handshake therefore has two
+suites, chosen per connection by the first frame's `version || suite` header:
+the Noise_NK suite, and a FIPS-approved P-256 suite (`TSBOOT1_P256_AESGCM_SHA256`:
+ECDH over P-256, SHA-256 key derivation, AES-GCM) with the same shape — an
+initiator that pins the responder's static public key before it dials. The
+P-256 suite is always available; the Noise suite is not.
+
+`pkg/clusterenroll` reads `crypto/fips140.Enabled()` through
+`clusterenroll.NoiseAvailable()` and, when it is false:
+
+- a **first node** serves the **P-256 suite alone** on its enrollment listener,
+  generating and publishing `p256-key.hex` and no `noise-key.hex`. SPKI-pinned
+  TLS, DANE and direct HTTPS fetch the same bundle from `/v1/ca/bootstrap`;
+- a **member's join listener** does the same, serving P-256 only
+  (`join-p256-key.hex`, no `join-key.hex`);
+- a **joining node** configured with the P-256 key (`--bootstrap-p256-key`,
+  `--bootstrap-join-p256-key`) enrolls over P-256 in the anchor fetch and in the
+  CSR exchange alike; a Noise key configured beside it is not used;
+- a **joining node with Noise as its only method** is refused with
+  `*NoiseFIPSUnavailableError`, before the first dial and before anything is
+  written to the data directory. The error names FIPS and the P-256 flag that
+  replaces the Noise one.
+
+Outside FIPS mode a node that holds both keys uses Noise where it can and falls
+back to P-256, and both suites stay available so a mixed fleet keeps joining.
+Every exclusion logs at WARN naming FIPS. `Enabled()` rather than `Enforced()`,
+for the reason given below for share-holder envelope suites.
+
+The mechanism is described in
+[../clustering/architecture.md](../clustering/architecture.md#bootstrap-handshake-suites)
+and the flags in [../clustering/cli.md](../clustering/cli.md).
+
+### X25519 — share-holder envelope suites refused in FIPS mode
+
+A share holder's envelope is HPKE-sealed to the holder's enrolled key under one
+of the `pkg/keydelivery` suites: `dhkem-p256`, `dhkem-p384`, `dhkem-x25519` or
+the hybrid `mlkem768-x25519`. X25519 is not an approved key agreement, so in
+FIPS mode `keydelivery.LookupSuite` refuses `dhkem-x25519` and
+`mlkem768-x25519` with `*keydelivery.SuiteNotApprovedError` — and so does
+`RecipientFromPublicKey` for an X25519 key. Enrolment of such a holder is
+therefore refused up front, before any share exists, rather than failing when
+a share is sealed. The NIST-curve suites are unaffected; a holder whose key is
+X25519-only must enrol a P-256 or P-384 envelope key instead. Ed25519
+certificate keys have no DHKEM mapping at all and need a separate envelope key
+in every mode.
+
+The guard keys off the stack's FIPS predicate (`seal.FIPSEnabled`, the
+`Enabled()`-first check) rather than `Enforced()` deliberately: under
+`fips140=on` the module permits X25519, but a deployment that has asked for
+FIPS mode should not be handed a non-approved envelope just because the
+runtime tolerates it.
+
+### HMAC key length — minimum multicast shared secret
+
+SP 800-107 §5.3.4 sets the floor for an HMAC key at 112 bits, and `crypto/hmac`
+**panics** on a shorter key under `only`.
+
+`discovery.MinSharedSecretLen` is 16 bytes, checked on
+`MulticastConfig.SharedSecret` in `EncodeMulticastMessage` and
+`DecodeMulticastMessage` ahead of the primitive, because a panic cannot be
+recovered into a config error. A short secret is reported as a
+`*discovery.ValidationError` wrapped in a `*discovery.Error`, and
+`NewMulticastDiscovery` fails at construction rather than in the announcement
+goroutine.
+
+A deployment's multicast secret (`--multicast-secret` on `qrdbd start`, or
+`discovery.multicast_secret` in the configuration file) must be at least 16
+bytes. The secret is the only thing authenticating membership announcements.
+
+### SHA-1 — PKCS#12 export refused under strict enforcement
+
+`cert.EncodePKCS12` (`pkg/cert/pkcs12.go`) produces a `.p12` archive via
+`software.sslmate.com/src/go-pkcs12`. The archive's own protection is approved
+— the `Modern2023` encoder is PBKDF2-HMAC-SHA256 with AES-256-CBC — but
+PKCS#12 also carries a `localKeyId` attribute holding the SHA-1 fingerprint of
+the certificate (`go-pkcs12/pkcs12.go`, `sha1.Sum(certificate.Raw)`). That is
+how every consumer of the format matches a key to its certificate.
+
+This is the exemption case: an external format mandates the primitive, and the
+primitive is an interoperability identifier rather than a protection mechanism,
+so it is not a compliance violation. It is nonetheless unavailable under strict
+enforcement, because `crypto/sha1` panics there. `EncodePKCS12` refuses up
+front with a `*PKCS12FIPSUnavailableError` wrapped in the `*CertExportError`
+callers already match on.
+
+The guard is on `fips140.Enforced()`, not `Enabled()`: a deployment running
+`GODEBUG=fips140=on` keeps the export, because nothing in FIPS 140-3, FedRAMP,
+PCI DSS or HIPAA prohibits a SHA-1 identifier that protects nothing. Contrast
+the X25519 cases above, which is guarded on `Enabled()` because that primitive
+really does protect a Shamir share.
+
+### UUIDv8 — role identifiers
+
+`crypto/sha1` **panics** under `only`, so a name-based RFC 4122 v5 UUID
+(`uuid.NewSHA1`) cannot be derived. `role.SystemRoleID` derives the built-in
+role identifiers through `deterministicUUID` (`pkg/role/store.go`) as an
+RFC 9562 §5.8 **UUIDv8 over SHA-256**. UUIDv8 is the version reserved for
+application-defined derivations, which is the only place a SHA-256 name-based
+UUID can live: RFC 4122 fixes v3 to MD5 and v5 to SHA-1. The inputs are
+length-prefixed before hashing so the encoding is injective — without framing,
+tenant `a/b` with role `c` and tenant `a` with role `b/c` would collide on one
+identifier.
+
+**These identifiers are persisted data** — role primary keys, both secondary
+indexes, and the contents of every user record's `RoleIDs`. There is no
+compatibility layer for a UUIDv5 (SHA-1) identifier: every cluster is
+provisioned under the v8 scheme, and the SO deny-list and the
+separation-of-duties Owner strip match a role id against its
+`role.SystemRoleID` derivation directly.
+
+### Strict separation of duties and `cluster:join_token` under FIPS
+
+`permission.ClusterJoinToken` is `ScopeCross`
+(`pkg/permission/cluster_join_token_scope.go`). A FIPS build is always strict
+separation of duties (`wiring.ResolveStrictSeparation` in
+`pkg/auth/wiring/wiring.go`, which `sdk/go/node/node.go` calls, returns
+`fips140.Enabled() || cfg.Auth.SeparationOfDuties`; `separation_of_duties` in
+[../12-configuration.md](../12-configuration.md)), and under strict separation
+`RBACAuthorizer.stripOwnerRole` (`pkg/auth/rbac`) voids the `owner` role, which
+otherwise holds every permission through `permission.All()`. The system Owner
+therefore cannot mint a join token in a FIPS build.
+
+The cluster **Admin** built-in role (`permission.RoleAdmin`) carries
+`permission.ClusterJoinToken` in every posture, registered in
+`registerAdminGrants` (`pkg/permission/builtin_role_grants.go`) and pinned by
+the golden-set drift guard in `pkg/role/builtin_grants_equivalence_test.go`.
+The strip never touches Admin, so a system-tenant Admin mints join tokens in
+both modes. `TestClusterJoinToken_IsPlatformOnly` pins the Admin grant
+(`HasRoleGrant(RoleAdmin, ClusterJoinToken)`) and proves that SO, Operator,
+User and Auditor carry nothing: Admin is never a Security Officer and never a
+custodian, so FIPS 140-3 AS10.03 separation of duties holds, and `ScopeCross`
+still refuses a tenant's own Admin. The capability is platform-only.
+
+`sdk/go/conformance` covers it on every remote transport:
+`TestMintJoinToken_SystemOwnerSucceeds_TenantAdminRefused`'s
+`system-admin-succeeds` subtest succeeds in both modes, and its `system-owner`
+subtest expects the permission-denied refusal when `fips140.Enabled()`.
+`TestMintJoinToken_ExplicitTenantGrantStillRefused` shows a tenant-scoped
+explicit grant refused by `ScopeCross`, and
+`TestMintJoinToken_EmbeddedCapabilityExists` mints as a system-tenant Admin on
+the embedded transport.
+
+### The system tenant under the strict isolation floor
+
+A FIPS node forces the cluster-wide isolation floor to `strict`, whatever
+`tenant.isolation_policy` says (a different configured value is logged as
+`tenant.isolation_policy overridden: FIPS 140-3 mode requires the strict
+cluster floor`). The floor step runs after the node's feature gate starts and
+before first boot and before the node serves (`preBootOrder.run` in
+`cmd/qrdbd/start_order.go`):
+
+1. A stored floor already `strict` ends the step without waiting. A restart,
+   and a node joining a cluster that set the floor, read it and go on.
+2. On a clustered node that advertises its features, the step waits for
+   `lifecycle.IsolationFloorFeatures()` (today `guarded-writes`) to activate
+   cluster-wide (`Gate.WaitActivated`). A standalone node has no gate and does
+   not wait.
+3. The step writes the floor through `lifecycle.EnsureIsolationFloor`, which
+   logs `cluster isolation-policy floor applied` with `isolation_policy=strict`.
+
+The wait and the write share one bound, `lifecycle.IsolationFloorWait` (30
+seconds, not configurable). A FIPS node that cannot confirm the floor within it
+does not start: `qrdbd start` exits non-zero with
+`*lifecycle.IsolationFloorUnconfirmedError`, `cluster isolation floor "strict"
+not confirmed (stored floor: operator-access): featuregate: features not
+activated: guarded-writes: context deadline exceeded` on a new cluster (an
+unset floor reads as `operator-access`), naming the features still inactive,
+and serves nothing.
+Every voter must advertise a feature before it activates, so a cluster started
+with a founder absent, or on a transport without the lease capability, refuses
+at the bound. The embedded node does the same in `FirstBoot` and
+`FirstBootWithCeremony` (`sdk/go/node/firstboot.go`), which return the error.
+
+The floor governs isolated tenants
+only; first boot creates the system tenant as a prefix tenant under it, and a
+second create returns `ErrTenantAlreadyExists`
+(`TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor`,
+`TestKVCreateTenant_S2_SystemTenantUnderStrictFloor`).
+
+## The sealed window
+
+While the storage barrier is sealed, a node serves the unseal call, the
+first-boot ceremony and barrier status, and refuses everything else with one
+typed refusal. What a client sees is in
+[api.md](api.md#sealed-window-behaviour); this section covers how the window is
+built.
+
+Barrier status needs no store read: the initialized flag is read once while the
+node starts and cached by the barrier
+(`seal.StorageBarrier.InitializedCached`), and initialization sets it.
+
+### Activation
+
+The sealed-window gate is installed whenever `seal.enabled: true`, the default,
+in the daemon's YAML config (`config.SealConfig.Enabled`). The probe is
+`*seal.StorageBarrier`, threaded through the orchestrator via
+`server.WithSealedWindowProbe(barrier)` and into every protocol server via
+its own `WithSealedWindowProbe` option: REST, gRPC, QUIC, MCP, Unix,
+PostgreSQL and MySQL.
+
+When `seal.enabled: false` the option is not threaded, the gate is not
+installed, and data is stored plaintext. `auth.enabled: true` requires
+`seal.enabled: true`.
+
+### Canonical allowlist (all transports)
+
+The allowlist is defined ONCE, transport-neutrally, in
+`pkg/api/sealedwindow` (`Table` keyed by canonical `Verb`). Each protocol
+transport derives its own list from that table, so the lists cannot drift
+apart:
+
+| Transport | Derived var | Derivation |
+|---|---|---|
+| REST | `pkg/api/rest.SealedWindowAllowlist` | `sealedwindow.RESTAllowlist()` |
+| gRPC | `pkg/api/grpc.SealedWindowAllowlist` | `sealedwindow.GRPCFullMethodAllowlist(serviceName)` |
+| QUIC | `pkg/api/quic.SealedWindowAllowlist` | `sealedwindow.QUICAllowlist()` |
+| MCP | `pkg/api/mcp.SealedWindowAllowlist` | `sealedwindow.MCPAllowlist()` |
+| Embedded | `sdk/go/transport/embedded` `embeddedAllowlist` | `sealedwindow.EmbeddedAllowlist()` |
+
+**Every verb on this list is anonymous on the boot-time sealed-window
+listener**, which has no authentication middleware (see
+[Auth model](#auth-model-during-the-sealed-window)). Each one is therefore
+justified as an anonymous verb, and belongs to one of these classes:
+
+- **The unseal call.** Credential possession, where holding
+  the unseal credential is the authorization: `barrier-unseal`. The holder
+  quorum, where the holder's factor proof against the roster the wrapped key
+  is sealed under is the credential: `quorum-begin`/`quorum-submit`. The
+  quorum service refuses every operation but unseal and recover while the
+  barrier is sealed, and a submission reports the unseal's progress in its own
+  response. The share claims that hand a holder the share it then submits:
+  `share-claim-begin`/`-complete` and `recovery-share-claim-begin`/`-complete`
+  (the holder's enrolled certificate). A barrier migrated to Shamir comes back
+  sealed, and its holders claim their envelopes from the sealed node.
+- **First boot**, trust on first use: `barrier-initialize`,
+  `shamir-initialize`, `ceremony-initialize`, `officer-register`,
+  `recovery-officer-register` and `ceremony-sign-csr` (SO PIN). These are
+  `PreOperationalOnly`: they are served only while enrollment is open, on the
+  regular listener as well as the boot-time one, and refused with the sealed
+  refusal like any other call once it closes. An initialized barrier refuses
+  the initialize verbs anyway, so a sealed node that holds a key never serves
+  them.
+- **The initialized flag**: `barrier-status`. It is `ListenerOnly`: served on
+  the sealed-window path, and so while the node's own barrier is sealed, before
+  the first boot and after it, and refused on the regular gate. A sealed
+  barrier's answer is `sealed: true` and `initialized` and nothing else -- no
+  strategy, share counts, timestamps or cluster seal state -- so it carries no
+  secret and needs no store read. The regular gate refuses it on a node held or
+  cut off by a cluster seal, whose barrier is unsealed; an unsealed, serving
+  node answers the full status through its authenticated routes.
+
+There is no liveness class. `health`, `status` and `ceremony-status` are
+refused while sealed. `ceremony-status` stays in `sealedwindow.Table` only for
+the awaiting-admin-credential gate, a state of an unsealed node, and is not on
+the sealed surface (`sealedwindow.Verbs`).
+
+**One verb is allowlisted on the regular listener only**:
+`barrier-cluster-unseal` (`POST /v1/barrier/cluster-unseal`), which clears a
+cluster-wide seal of the node barrier (see
+[Sealing in a cluster](#sealing-in-a-cluster)).
+A node held by a cluster seal refuses everything outside the allowlist, so the
+verb must pass the gate there; it is still authenticated and authorized by
+`seal:unseal`. It is marked `AuthenticatedOnly` in the table, and the boot-time
+listener's allowlist is derived without it, so it is never anonymous. The
+regular listener's gate also closes, beyond a sealed barrier, while the node
+is held by a cluster seal, has no fresh lease on the seal records, or has not
+read them since it started. The verb is served only while the node's own
+barrier is unsealed: with it sealed, the regular listener serves the boot-time
+listener's path and refuses the verb with the sealed `503` like every other
+`AuthenticatedOnly` verb (see
+[Auth model](#auth-model-during-the-sealed-window)).
+
+The full per-transport names are in `sealedwindow.Table`.
+
+REST entries are paths, or method-qualified `METHOD /path` entries where
+one path serves several verbs. `officer-register` is `POST
+/v1/barrier/officers`, because `GET` on the same path is the officer list, and
+`recovery-officer-register` is `POST /v1/barrier/recovery/officers`.
+A path ending in `/` matches by prefix; a path with a `{name}` segment
+matches one non-empty path segment in that place, which is how the claim
+routes (`POST /v1/barrier/officers/{username}/claim/begin` and
+`.../complete`, and their recovery forms) are listed, so that
+`/v1/barrier/officers/revoke` is not admitted; anything else matches exactly
+(`sealedwindow.RESTEntryMatches`, re-exported as
+`sdk/go/server.SealedWindowRESTEntryMatches` beside
+`SealedWindowRESTAllowlist`). REST additionally allowlists one
+transport-specific prefix with no transport-neutral verb
+(`sealedwindow.RESTExtra`): `/v1/cluster/`, the cluster peer key transport.
+Its receiver authorizes itself with the node certificate and a placement
+check, and the auth middleware also exempts its two routes,
+`/v1/cluster/keydelivery` and `/v1/cluster/nodekey`. gRPC entries are fully-qualified
+`/qrdb.v1.QRDBService/<Method>` paths, so a method of the same name on
+another service is not admitted.
+
+The share-holder registration and claim routes are allowlisted because
+first-boot Shamir initialization is reachable only through the
+sealed-window listener: holders must be enrolled (and able to claim their
+envelopes) before and immediately after `InitializeShamir` runs, while the
+barrier is still sealed. The quorum routes are allowlisted because they are
+the only way a sealed Shamir barrier opens. A holder authorizes itself on
+each of them — certificate, nonce signature and factor proof against the
+roster — so being reachable while sealed grants nothing by itself.
+
+#### No request runs across the unseal (`Transition`, `Admission`)
+
+The gate checks the barrier when a request arrives. Without more than that, a
+request admitted while sealed could still be running when another request
+unseals the barrier, and would finish anonymously against an unsealed
+barrier. The verbs that can take the barrier out of the sealed state are
+marked `Transition`: `barrier-initialize`, `barrier-unseal`,
+`shamir-initialize`, `quorum-submit` and `ceremony-initialize`. Every request on the boot-time listener
+holds the listener's `sealedwindow.Admission` for its whole duration. A
+`Transition` request holds it exclusively and every other request holds it
+shared, on all transports together. So an unsealing request waits for the
+requests already in flight, none starts while it runs, and every request
+admitted after it sees the barrier unsealed and is refused.
+
+#### Enrollment closes (`PreOperationalOnly`)
+
+The first-boot verbs are `PreOperationalOnly`: `barrier-initialize`,
+`shamir-initialize`, `ceremony-initialize`, `ceremony-sign-csr`,
+`officer-register` and `recovery-officer-register`. Registration CA-signs any
+CSR it is given and assigns a share index, so it is anonymous only while the
+enrollment ceremony can still use a new officer. The listener asks
+`ceremony.CeremonyService.EnrollmentOpen` on every request, and enrollment
+closes as soon as any of these is true:
+
+- the ceremony is operational in this process;
+- the barrier records an operational ceremony. The ceremony writes that record
+  (`seal.StorageBarrier.MarkCeremonyOperational`) to the barrier's plaintext
+  store when it reaches operational. The store is readable while sealed, so
+  the record survives a restart while sealed, when the ceremony's in-memory
+  state starts over;
+- the barrier is initialized (`seal.StorageBarrier.Initialized`). Shares are
+  distributed at initialization, and every later enrollment (rekey, recovery
+  officers) runs on the authenticated listener.
+
+A listener with no ceremony service reads enrollment from the barrier alone:
+it is open exactly while the barrier is uninitialized. It fails closed: an
+unreadable record or barrier counts as closed. The reads run under the
+request's context and a 2-second deadline (`enrollmentProbeTimeout`), so a
+seal store that stops answering costs a refusal, not a request that holds the
+listener's admission indefinitely. Once enrollment is closed a sealed node
+refuses the first-boot verbs with the same typed sealed refusal it sends every
+other call outside the unseal call (`sealedwindow.RefuseSealed`). A regular
+listener applies this rule while the node barrier is sealed, because it then
+serves through the boot-time listener's path (see
+[Auth model](#auth-model-during-the-sealed-window)); once the barrier is
+unsealed its authentication and the route's permission decide. The embedded
+transport exists only once the node has unsealed, so its barrier is
+initialized and enrollment closed: while sealed it refuses the first-boot
+verbs.
+
+The ceremony enforces the same rule itself. `RegisterOfficer`, which enrols
+unseal and recovery holders alike, refuses with `ceremony.ErrEnrollmentClosed`
+when the request is marked anonymous (`sealedwindow.Anonymous`) and enrollment is
+closed. It checks this under the ceremony's lock, in the same critical
+section as the registration. The gate samples enrollment before the request
+runs; this check holds even if enrollment closes in between, and covers any
+path that reaches the ceremony anonymously. The error classifies as
+permission denied on every transport.
+
+#### Deliberate exclusions
+
+Never allowlisted, on any transport:
+
+- **seal** (`/v1/barrier/seal`, `BarrierSeal`, `barrier.Seal`,
+  `qrdb_barrier_seal`) — sealing is only meaningful while the barrier is
+  unsealed, so it is served by the regular (post-unseal) listener. (A
+  Shamir barrier seals through `quorum-submit` with op `seal`.)
+- **rekey start and holder revocation** (`BarrierRekeyStart`,
+  `BarrierOfficerRevoke` and their QUIC and MCP forms) — governance
+  operations served post-unseal. On REST, `/v1/barrier/officers/revoke`
+  sits beside the claim routes but is not on the allowlist: the claims are
+  listed as one-segment patterns rather than an `/v1/barrier/officers/`
+  prefix, so a sealed node answers the revocation 503 like any other
+  excluded route.
+- **enable-encryption** — the migration requires an unsealed data
+  plane.
+- **holder list** (`GET /v1/barrier/officers`, `BarrierOfficerList`,
+  `barrier.OfficerList`, `qrdb_barrier_officer_list`). It is served
+  post-unseal to authenticated callers.
+- **recovery-key generate, delete and status**. Each one refuses while the
+  barrier is sealed (`seal.ErrSealed`), so allowlisting them would add only an
+  anonymous destructive surface.
+- **`/v1/bootstrap/`, `/v1/init/` and `shamir-verify`**. None has a route on
+  any transport. A prefix allowlisted over an empty subtree would silently
+  exempt whatever is registered there next.
+
+### MySQL / PostgreSQL wire protocols
+
+The SQL wire protocols carry no barrier/ceremony verbs, so nothing is
+allowlisted there; they are fail-closed for the whole sealed window.
+When `server.WithSealedWindowProbe` is threaded (the same option that
+drives the other transports):
+
+- **MySQL** refuses every new connection during the handshake with the
+  typed `sql/mysql: barrier sealed` error, and on a surviving session every
+  query, prepare, execute and `COM_INIT_DB` with the same error.
+- **PostgreSQL** refuses new sessions (FATAL) and rejects every Parse and
+  every Bind/Execute -- including of a statement prepared before the seal --
+  on surviving sessions (ERROR), both with SQLSTATE `57P03`
+  (`cannot_connect_now`) and message `sql/pgsql: barrier sealed`.
+
+Once the barrier is unsealed both gates are passthrough; on re-seal
+they engage again, for new connections and open sessions alike.
+
+The boot-time sealed-window listener does not start either protocol.
+
+### Auth model during the sealed window
+
+There are two listeners, and while the node barrier is sealed they serve the
+same thing: a node whose barrier was re-sealed behaves exactly like a node
+that booted sealed.
+
+**The regular listener** is the one the node serves once it has booted. It
+samples the node barrier on every request and picks one of two paths:
+
+- **Node barrier sealed** (a re-seal, `/v1/barrier/seal` with `seal:seal`, or
+  a quorum seal): the request takes the boot-time listener's path -- the same
+  gate over the same router, built by the same code, with no authentication,
+  no SO dual factor and no replica forwarding. The unseal call is served
+  anonymously, barrier status answers the initialized flag, the first-boot verbs
+  are served only while enrollment is open, and everything else -- `AuthenticatedOnly` verbs included -- is refused with the
+  typed sealed refusal. No request reaches the user store, which the sealed
+  barrier cannot read: go-quicraft refuses every read through a sealed barrier
+  by design. The listener's TLS configuration does not change, so a client
+  certificate is still required at the handshake wherever the listener
+  requires one; it authenticates the unseal caller and grants nothing past
+  the seal.
+- **Node barrier unsealed**: the regular chain. On REST it runs, from the
+  outside in, `canonical path → CORS → client-address limit → scope →
+  sealed-window dispatch → awaiting-admin-credential gate → sealed-window gate →
+  forward version gate → auth → SO dual factor → replica forwarding → router`; on gRPC and Unix the sealed-window interceptor runs after
+  the auth interceptor. The gate here closes only for the cluster-wide reasons
+  above -- a cluster seal holding the node, no fresh lease on the seal
+  records, or no read of them since start -- and **an allowlisted request is
+  still authenticated and authorized** by the route's permission. That is the
+  path `barrier-cluster-unseal` takes on a node the cluster holds.
+
+The dispatch keys on the node barrier alone, not on the cluster seal: a node
+held by a cluster seal whose own barrier is unsealed can still read its user
+store, so it stays on the authenticated path. A request admitted on the
+sealed path while an unseal completes is refused by the listener gate's own
+re-sample (`sealed-window listener closed: barrier unsealed`) and retried on
+the regular path. Every listener of one node shares one admission
+(`server.NewSealedWindowListenerProbe`), so an unseal waits for requests
+already admitted anonymously on any of them.
+
+Two surfaces stay on the regular path while sealed. MCP's enrollment endpoint
+(`EnrollPath`) is public by design and is served as on an unsealed node; the
+invitation it redeems lives behind the barrier, so it fails with the typed
+sealed error. The embedded transport has no listener; a call through it while
+the barrier is sealed returns the typed sealed error, never an internal error
+or a user-store failure.
+
+**The boot-time sealed-window listener** (`server.ServeSealedWindow`, see
+[below](#pre-host-listener-boot-time-sealed-window)) has **no
+authentication middleware**, because while the barrier is sealed there is
+no identity plane to authenticate against. Its allowlist is anonymous. That
+is the Vault model: possession of the unseal credential (passphrase, Shamir
+share, or a hardware-bound authentication context) is itself the
+authorization to drive unseal. Every action is recorded in the audit log.
+
+**No authentication does not mean no certificate verification.** On both
+listeners, and on every transport (REST, gRPC, QUIC, MCP, Unix), the peer's
+TLS state and the listener's chain verifier (the client trust pool, set by
+`server.WithPeerChainVerifier`) are bound to every request outermost, before
+the sealed-window gate and independent of authentication: REST
+`peerTLSMiddleware`, gRPC and Unix `middleware.PeerTLSUnaryInterceptor` /
+`PeerTLSStreamInterceptor`, QUIC `withConnectionState`, MCP
+`authHTTPContext`. A share claim in the sealed window therefore binds the
+caller's certificate only when that chain verifies, exactly as after unseal;
+a merely presented or absent certificate is refused with 401 /
+`Unauthenticated` (`service.ClientCertRequiredError`). See
+[Shamir custody](../shamir-custody/engineering.md).
+
+That is why the allowlist is kept to the verbs that are justified as
+anonymous, and why this listener's gate differs from the regular one: **once
+the barrier is unsealed it refuses every request, allowlisted or not.** It
+samples the barrier on every request, so it does not depend on the 250 ms
+poll (`sealedWindowPollInterval`) that stops the listener: no route
+registered on it, `DELETE /v1/barrier/recovery` and the credential routes
+included, runs anonymously against an unsealed barrier. The listener does not start the MySQL or PostgreSQL wire protocols, because
+they carry no sealed-window verb.
+
+#### Identity-gated claim routes after unseal
+
+The officer share-claim routes (system, recovery, ceremony
+custodian, and tenant barrier — on all four transports) keep the
+Vault posture **after** unseal: they map to the
+`permission.IdentityGated` sentinel instead of an RBAC permission.
+The middleware requires only an authenticated mTLS identity (no
+certificate → 401) and audits the decision; the binding
+authorization — officer-registry membership, certificate-thumbprint
+match against the enrollment record (mismatch → 403), and
+nonce-signature or factor verification — is enforced at the handler
+layer. This is necessary, not merely convenient: Security Officers
+are registered in the ceremony registry during the sealed window,
+before the Raft-backed RBAC user store exists, so they are never
+RBAC users and no role grant could authorize them. The sentinel is
+deliberately unregistered — it cannot be granted to any role and
+never appears in the permission catalog.
+
+### Pre-host listener (boot-time sealed window)
+
+With encfs enabled, the data-plane Pebble instance cannot be
+opened while the barrier is sealed: every file open in the
+encrypting `filesys.FS` returns `seal.ErrSealed`. The daemon therefore
+restructures the boot sequence as follows:
+
+1. `cmd/qrdbd/seal_subsystem.go:initSealSubsystem` builds the seal
+   sub-store, sealing strategy, `*seal.StorageBarrier`, credential
+   service, and barrier registry **before** the host. The seal
+   sub-store is a separate plaintext PebbleDB instance that holds
+   the wrapped barrier root key, strategy blobs, and the
+   format-version sentinel — it must be readable before unseal so
+   the unseal flow can find its key material.
+2. The state-machine factory (`store.NewMVCCCreateFuncWith` /
+   `store.NewPebbleCreateFuncWith`) is built with
+   `store.WithEncryptor(atrest.New(barrier))` as its first pebble option, so
+   when `initializeNode` later opens the data-plane Pebble it does
+   so on top of the encfs `filesys.FS`, presented to Pebble by
+   `pebblestore.WrapVFS`.
+3. While `barrier.IsSealed()` is true, `awaitUnseal` brings up the
+   sealed-window listener via the shared
+   `pkg/server.ServeSealedWindow(ctx, cfg, probe, opts...)`: an
+   API-only `server.New(...)` configured with TLS, the seal-only
+   service set produced by
+   `pkg/server/lifecycle.BuildSealServicesOnly`, and the
+   boot-time listener's gate on every transport (appended
+   automatically, over any `WithSealedWindowProbe` in the options). The
+   gate keeps the canonical allowlist active so only the unseal-related
+   endpoints accept requests while sealed, and refuses everything once
+   unsealed. SDK embedders
+   get the same listener for nodes returned in the sealed state via
+   `sdk/go/node.ServeSealedWindow(ctx, n, extraOpts...)`, which serves
+   the node's own seal-service instances and returns once the operator
+   drives the unseal (the caller then completes the boot with
+   `n.Unseal`).
+
+   When the daemon manages its own TLS material (auto-generated or
+   config-provided CA cert **and** key), `cmd/qrdbd` constructs a
+   `ceremony.LocalCA` from the cluster CA bundle
+   (`ceremonyCAFromBundle`) and wires it into the ceremony core via
+   `lifecycle.Infra.CeremonyCA` → `CeremonyService.SetCA`. Officer
+   CSRs signed during the sealed window therefore chain to the same
+   CA the server trusts for mTLS client auth, so a registered
+   security officer can immediately authenticate to claim their
+   share. A node that holds no CA key on disk (a joined member, or
+   any member once Key A is replicated) has no ceremony CA in the
+   sealed window. Once the barrier unseals, every node's ceremony
+   signs through a CA over the replicated Key A
+   (`__sys:cluster_ca/`), so every node serves every CA operation
+   from then on, with writes going through the Raft leader. With BYO
+   TLS certificates there is no Key A at all: no ceremony CA is ever
+   constructed, holder enrolment refuses (`ErrCANotInitialized`),
+   and every verify-only holder operation is
+   still served.
+   `SetCA` never overwrites a CA established by `Initialize`; the
+   ceremony-established CA stays authoritative.
+4. `ServeSealedWindow` polls the probe on a 250ms ticker
+   (channel-based; no `time.Sleep`) and either (a) tears the listener
+   down and returns nil when the operator drives unseal, or (b) tears
+   the listener down and returns `*server.SealedWindowCanceledError`
+   on `SIGINT`/`SIGTERM`, which the daemon treats as a clean exit.
+   The poll only stops the listener. Refusing requests after unseal is
+   done by the listener's gate on every request, so the window between
+   unseal and `Stop` serves nothing. `Stop` does not release the ports:
+   `cmd/qrdbd` binds the REST, HTTP/3, gRPC, QUIC transport and MCP
+   sockets before the sealed-window listener starts and hands the same sockets to the
+   production server in step 5, so nothing else on the host can take a
+   port while the node boots (see "Pre-bound sockets" in
+   [the API server architecture](../api-server/architecture.md)).
+5. After unseal, the regular boot resumes: `initializeNode` opens
+   the host on top of the encfs-wrapped Pebble,
+   `lifecycle.BuildServices` constructs the full service graph,
+   and the production multi-protocol server starts. The seal
+   barrier, credential service, and barrier registry instances
+   built in step 1 are threaded into `BuildServices` via `Infra`
+   so the post-unseal graph reuses the same underlying seal state.
+   `awaitUnseal` returns the sealed-window `*lifecycle.Node`, and
+   `start.go` extracts its ceremony core
+   (`service.CeremonyServiceCore`) and threads it into
+   `BuildServices` via `Infra.CeremonyCoreSvc`. The full boot
+   therefore reuses the **same** `ceremony.CeremonyService`
+   instance that served the sealed window, preserving its
+   in-memory state: enclave-held pending shares
+   (`sealedShareStore`), cache-only officer registrations made
+   while the registry was sealed, pending officer certificates,
+   and outstanding claim challenges. Without this reuse, shares
+   sealed to officers during first-boot Shamir initialization
+   would be unclaimable after the boot completes.
+
+When `seal.enabled: false` (no encfs), the boot skips steps 1-4.
+
 ## Trust boundaries
 
 - **Sealed means refused, not degraded.** Once sealed, the data path returns
@@ -1651,7 +2416,7 @@ memory. They convert after the interface ships, not before:
 - **Only an allowlisted set of endpoints is reachable while sealed**, and
   anonymously, on every listener: a re-sealed node serves exactly what a node
   that booted sealed serves, and never reads the user store behind its sealed
-  barrier — see [seal/sealed-window.md](../seal/sealed-window.md).
+  barrier — see [The sealed window](#the-sealed-window).
 - **The `none` strategy stores plaintext.** It is for development, test
   fixtures, and deployments where the device already provides authenticated
   full-disk encryption. The go-xkms `--require-encryption` compliance gate
@@ -1703,14 +2468,158 @@ memory. They convert after the interface ships, not before:
 - **No custody model.** Officers, shares, quorum, recovery and root tokens are
   [../shamir-custody/](../shamir-custody/).
 
+## Compliance mapping
+
+Cross-reference of go-qrdb cryptographic capabilities against FIPS 140-3, FedRAMP, PCI-DSS v4, and HIPAA requirements. This section maps each regulatory requirement to the qrdb feature that satisfies it.
+
+### Executive Summary
+
+#### FIPS 140-3 (ISO/IEC 19790)
+
+go-qrdb implements the core compliance posture for FIPS 140-3 Level 2:
+
+- **Separation of Duties** (AS10.03): Five-role model with SO governance-only constraint
+- **Split Knowledge** (AS10.05): Shamir M-of-N unseal with quorum threshold
+- **Dual Authorization** (AS10.06): mTLS + SO PIN for SO operations; challenge-response for Custodians
+- **Key Zeroization** (AS10.09): go-enclave locked-memory buffers with secure wipe on barrier operations
+- **Audit Logging** (AS10.10): Append-only hash-chained audit trail with tamper-evidence
+- **Cryptographic Integrity** (AS10.11): SHA-256 hash-chain validation on audit entries
+
+FIPS 140-3 Level 3 requires additional hardware measures (physical tamper detection, secure facility) provided by downstream integrations (hardware seal strategies from go-xkms).
+
+#### FedRAMP Moderate/High
+
+go-qrdb satisfies baseline access control, audit, and key lifecycle requirements:
+
+- **AC-6**: Least Privilege — Role-based access with explicit deny-lists
+- **AU-2**: Audit Events — All barrier, ceremony, RBAC, key operations logged
+- **AU-12**: Audit Generation — Structured audit events with actor, resource, action, outcome
+- **SI-12**: Information Handling — Key zeroization via go-enclave; recovery keys offline
+- **CA-6**: Security Planning — Architecture documentation (this document)
+
+FedRAMP High adds continuous monitoring, incident response, and SIEM integration (addressed via audit API export).
+
+#### PCI-DSS v4
+
+go-qrdb satisfies key management, access control, and logging requirements:
+
+- **3.2.x**: Key Management Program — Documented lifecycle (generate, store, rotate, retire, revoke)
+- **3.6.x**: Key Lifecycle — Rotation, secure deletion via secure wipe
+- **7.1**: Role-Based Access Control — Five-role model with denial enforcement
+- **10.2.x**: Audit Event Logging — Structured logs with actor, resource, action, outcome
+- **12.x**: Security Policies — Documented in code and compliance matrices
+
+#### HIPAA (45 CFR 164.308, 164.312, 164.412)
+
+go-qrdb addresses encryption, access control, and breach notification requirements:
+
+- **164.312(a)(2)(i)**: Encryption & Decryption — AES-256-GCM encryption at rest, TLS 1.3 in flight
+- **164.312(b)**: Audit Controls — Structured event logging with retention policies
+- **164.412**: Breach Notification — Audit trail integrity (tamper-evident hash-chain)
+- **164.308(a)(1)(ii)(B)**: Information Access Control — Role-based access, principle of least privilege
+
+### FIPS 140-3 Requirement Matrix
+
+| Requirement ID | Requirement | go-qrdb Capability | File |
+|---|---|---|---|
+| **AS10.03** | Roles, Services, and Authentication | Five-role model (SO, Admin, Operator, User, Auditor); SO governance-only; RBAC with explicit deny-lists | `docs/identity-rbac/api.md`, `pkg/role/`, `pkg/auth/rbac/` |
+| **AS10.05** | Split Knowledge Procedure | Shamir M-of-N custody of the unseal key by named share holders (Security Officers and custodians); no single holder, operator or administrator ever holds a key or sees a share | `docs/shamir-custody/`, `pkg/seal/quorum.go`, `pkg/seal/holders.go` |
+| **AS10.06** | Dual Authorization Procedure | SO governance: mTLS + PIN; every share-gated operation (unseal, seal, root token, rekey, revocation) needs M distinct holders, each authenticated by an enrolled factor against the roster bound to the key | `pkg/auth/so_auth.go`, `pkg/seal/quorum.go`, `pkg/ceremony/holder_scope.go` |
+| **AS10.09** | Key Zeroization | go-enclave locked pages for material in use and sealed enclaves for material at rest in memory; byte-by-byte wipe on barrier seal; `defer Destroy()` on secret buffers | `go-enclave`, `pkg/seal/`, `pkg/secure/` |
+| **AS10.10** | Integrity of Key Information | SHA-256 hash-chain on audit entries; every audit event includes hash of previous entry; tamper-evident verification | `pkg/audit/chain_file_logger.go`, `pkg/audit/chain.go` |
+| **AS10.11** | Secret Information Integrity | Integrity validation via hash-chain; audit read gated by the `audit:read` and `audit:query` permissions | `pkg/audit/`, `pkg/permission/` |
+| **AS10.14** | Cryptographic Parameters | Approved algorithms: AES-256-GCM (FIPS 197), HKDF-SHA256 (NIST SP 800-56C), Argon2id/PBKDF2-SHA256 (FIPS-aware KDF mode), ECDSA P-256 (FIPS 186-4), HMAC-SHA256 | `pkg/seal/strategy.go`, `pkg/seal/kdf/` |
+| **AS10.19** | Delivery of Key Information | Each share HPKE-sealed (RFC 9180; P-256/P-384 DHKEM in FIPS mode) to its holder's enrolled key; delivered once to the holder's own mTLS session; server copy wiped; the holder opens it locally | `docs/shamir-custody/`, `pkg/ceremony/envelope.go`, `pkg/keydelivery/` |
+| **AS10.23** | Access Control | RBAC with five roles; permission-based enforcement at middleware; explicit deny-lists for SO crypto ops | `docs/identity-rbac/api.md`, `pkg/auth/rbac/rbac.go` |
+| **AS10.27** | Identification and Authentication | mTLS certificates (X.509); SO PIN (via `pkg/pin.PINBackend`); challenge-response via auth factors (PIV, PKCS#11, FIDO2 implementations in go-xkms; software mTLS in qrdb) | `pkg/cert/`, `pkg/authfactors/` (Factor framework + registry), `pkg/pin/` |
+| **AS10.31** | User Zeroization | User PIN held in locked memory during verification; zeroed after use; sealing the barrier wipes the root key and DEKs | `pkg/seal/`, `pkg/secure/`, `go-enclave` |
+
+### FedRAMP Moderate/High Requirement Matrix
+
+| Control | Requirement | go-qrdb Capability | File |
+|---|---|---|---|
+| **AC-6** | Least Privilege | Role-based access with five roles; explicit deny-lists; share holders hold no RBAC access | `docs/identity-rbac/api.md`, `pkg/auth/rbac/` |
+| **AC-3** | Access Enforcement | RBAC middleware on all API endpoints; permission-based denial; audit-logged denials | `pkg/auth/middleware/`, `pkg/audit/` |
+| **IA-2** | Authentication (Enhanced) | mTLS certificates; SO dual-factor (PIN via `pkg/pin.PINBackend`); challenge-response for Custodian (FIDO2, PIV, PKCS#11 implementations injected from go-xkms via `WithFactorRegistry`) | `pkg/cert/`, `pkg/authfactors/`, `pkg/pin/` |
+| **IA-5** | Password Policy | SO PIN hash-committed (Argon2id, PBKDF2-SHA256 in FIPS mode), never stored in clear; a `pkg/pin` PIN shorter than 6 characters is refused (`pin.ErrPINTooShort`) | `pkg/auth/so_auth.go`, `pkg/pin/pin.go` |
+| **AU-2** | Audit Events | Structured audit events for barrier, ceremony, RBAC, keys, tenants, users, roles | `pkg/audit/`, `docs/audit/architecture.md` |
+| **AU-12** | Audit Generation | Slog integration; every event includes timestamp, actor, tenant, role, resource, action, outcome, attributes | `pkg/audit/slog_sink.go` |
+| **SI-12** | Information Management | An independent recovery key split to its own holders; shares sealed to their holders and never persisted server side | `pkg/seal/recovery.go`, `docs/shamir-custody/` |
+| **CA-6** | Security Planning | Documented architecture, role model, audit trail, key lifecycle, threat model | `docs/barrier-seal/`, `docs/identity-rbac/`, `docs/auth-factors/`, `docs/audit/` |
+
+### PCI-DSS v4 Requirement Matrix
+
+| Requirement | Sub-Requirement | go-qrdb Capability | File |
+|---|---|---|---|
+| **3.2** | Key Management Program | Documented key lifecycle (generate, store, rotate, retire, revoke, distribute, escrow) | `docs/barrier-seal/`, `pkg/dek/`, `pkg/cert/` |
+| **3.2.1** | Key Generation | Cryptographically secure random (crypto/rand); FIPS 140-3 approved algorithms (AES, ECDSA, HMAC) | `pkg/seal/barrier.go`, `pkg/cert/` |
+| **3.4.1** | Strong Cryptography | AES-256-GCM (at rest), TLS 1.3 (in flight), ECDSA P-256 (certificates) | `pkg/seal/`, `pkg/cert/` |
+| **3.6.1** | Key Rotation | Quorum-gated rekey of the unseal key (new shares, all earlier shares revoked); DEK rotation (configurable); certificate rotation | `pkg/seal/quorum.go`, `pkg/seal/redistribute.go`, `pkg/dek/` |
+| **3.6.2** | Cryptographic Key Destruction | Secure wipe via go-enclave (unmapped locked pages) and `pkg/secure`; byte-by-byte overwrite for operational keys; recovery shares are held only by their holders | `go-enclave`, `pkg/secure/` |
+| **7.1** | Limit User Access | Role-based access control; five-role model; explicit deny-lists; permission matrix documented | `docs/identity-rbac/api.md`, `pkg/auth/rbac/` |
+| **10.2.1** | User Access to Cardholder Data | Audit events for all access attempts (successful and failed) | `pkg/audit/` |
+| **10.2.2** | User Access to Audit Trail | Audit read gated by the `audit:read` and `audit:query` permissions; the Auditor role holds them with read-only access | `pkg/audit/`, `pkg/permission/`, `docs/identity-rbac/api.md` |
+| **10.2.3** | User Actions on Cardholder Data | Structured audit events capture actor, timestamp, resource, action, outcome | `pkg/audit/` |
+| **10.2.7** | Invalid Access Attempts | Audit logs both successful and failed authentication attempts | `pkg/audit/`, `pkg/auth/middleware/` |
+| **12.2** | Security Policies | Documented in code comments, architecture docs, and compliance matrices | All `docs/` files |
+
+### HIPAA Requirement Matrix
+
+| CFR § | Requirement | go-qrdb Capability | File |
+|---|---|---|---|
+| **164.308(a)(1)(ii)(B)** | Information Access Control (Administrative) | Role-based access control; principle of least privilege; SO governance only; Auditor read-only | `docs/identity-rbac/api.md`, `pkg/auth/rbac/` |
+| **164.312(a)(2)(i)** | Encryption and Decryption (Technical) | AES-256-GCM at rest; TLS 1.3 in flight; approved algorithms per FIPS 140-3 | `pkg/seal/`, `pkg/cert/` |
+| **164.312(b)** | Audit Controls (Technical) | Structured audit event logging with retention; query API; integrity validation via hash-chain | `pkg/audit/`, `docs/audit/architecture.md` |
+| **164.412** | Breach Notification (Administrative) | Audit trail integrity (tamper-evident hash-chain); event immutability; comprehensive logging for breach investigation | `pkg/audit/chain_file_logger.go`, `pkg/audit/chain.go` |
+
+### Features
+
+| Feature | Notes |
+|---------|-------|
+| **Separation of Duties (SO governance-only)** | Explicit deny-lists in RBAC; defense-in-depth enforcement. The built-in `owner` role, outside the five, is inert under strict separation of duties (FIPS mode or `auth.separation_of_duties: true`). |
+| **Shamir M-of-N Custody** | `pkg/seal` (roster, quorum) + `pkg/ceremony` (holder engine) |
+| **Share-Holder Enrolment & Authenticated Quorum** | Security Officers and custodians enrolled alike; public records only; shares HPKE-sealed to each holder |
+| **Auth Factor framework (Factor interface + FactorRegistry)** | qrdb owns the `Factor` framework and the software mTLS factor. FIDO2, PIV, PKCS#11 factor implementations live in go-xkms and register through `WithFactorRegistry`. |
+| **Hardware seal strategies (PKCS#11, TPM2, cloud KMS)** | Implemented in go-xkms and registered into qrdb's `seal.StrategyRegistry`. |
+| **FIPS-Aware KDF** | `seal.FIPSEnabled()` — the runtime FIPS module state, then `GOFIPS140` (with `off` honoured as disabled) — selects PBKDF2-SHA256 (NIST SP 800-132); Argon2id otherwise. The sealed blob records its KDF: a PBKDF2 blob unseals in either mode, an Argon2id blob is refused while FIPS is active. |
+| **PIN Management (canonical `pkg/pin`)** | `pin.PINBackend` + `SoftwareBackend` in qrdb; TPM2 / PKCS#11 hardware backends in go-xkms injected via `WithPINBackend`. |
+| **Versioned Credential Rotation** | `credentials.CredentialService.RotateCredential` with a grace period (`RotateOptions.GracePeriod`); see [../credentials/architecture.md](../credentials/architecture.md). |
+| **Audit Event Logging** | Hash-chained, tamper-evident, query API across all protocols |
+| **`StrategyNone` (no-encryption barrier)** | Dev / OS-level FDE deployments. |
+| **Recovery Key** | `pkg/seal/recovery.go`; independent Shamir split |
+| **Multi-Tenant Barriers** | `pkg/seal/barrier_registry.go`, `pkg/dek/` |
+| **Root Token Generation** | Derived from the root key a share quorum reconstructs, for emergency unlock (`pkg/seal/quorum.go`, `pkg/seal/root_token.go`) |
+
+### What go-qrdb Does NOT Claim
+
+The following are out of scope for go-qrdb and are handled by downstream consumers or deployment:
+
+- **Physical Security** (FIPS 140-3 PH*): Secure facility, tamper detection, physical access controls — handled by deployment environment
+- **Hardware-Specific Strategies** (TPM2, cloud KMS): Provided by go-xkms or consumer application
+- **Long-Term Key Archival**: External storage (e.g., AWS Secrets Manager, HashiCorp Vault); qrdb focuses on runtime key lifecycle
+- **SIEM Integration**: Audit events are exported via REST/gRPC/MCP API; consumer integrates with SIEM
+- **Multi-Node Key Replication**: qrdb uses Raft for state replication; hardware-specific key replication (e.g., HSM synchronization) is deployment-specific
+- **Forensics & Post-Incident Analysis**: qrdb provides audit logs; forensic analysis is consumer responsibility
+- **Regulatory Compliance Certification**: This section is a capability map, not a formal certification. Legal review is required before deployment.
+
+### Verification & Testing
+
+- **Unit tests**: Role matrix conformance, permission denial, algorithm selection
+- **Integration tests**: End-to-end ceremony with audit trail; custodian unseal with share envelope delivery
+- **Compliance tests**: Table-driven: for each (role, resource, action), assert allowed/denied; every FIPS/PCI/HIPAA event is emitted
+
 ## Companion documents
 
-- [seal/sealed-window.md](../seal/sealed-window.md) — the sealed-window endpoint
-  allowlist, the format-version sentinel, and the pre-host listener boot
-  sequence.
-- [seal/enabling-encryption.md](../seal/enabling-encryption.md) — the
-  encryption-at-rest lifecycle.
-- [seal/compliance.md](../seal/compliance.md) — FIPS, FedRAMP, PCI-DSS and
-  HIPAA mapping.
-- [seal/multi-tenant.md](../seal/multi-tenant.md) — per-tenant barrier
+- [engineering.md](engineering.md) — the enable-encryption migration, the
+  format-version sentinel and the FIPS 140-3 job.
+- [multi-tenancy/architecture.md](../multi-tenancy/architecture.md#per-tenant-barriers) — per-tenant barrier
   isolation; see also [../multi-tenancy/](../multi-tenancy/).
+- [roles.md](../identity-rbac/api.md#built-in-role-grants) — Canonical five-role definitions and SoD constraints
+- [shamir-custody](../shamir-custody/) — share holders, envelope delivery and the authenticated quorum
+- [auth-factors/engineering.md](../auth-factors/engineering.md#factor-interface-and-registry) — `Factor` framework + `FactorRegistry` (hardware factor implementations ship in go-xkms)
+- [audit/architecture.md](../audit/architecture.md) — Audit event schema and retrieval API
+- [FIPS 140-3 ISO/IEC 19790](https://csrc.nist.gov/publications/detail/fips/140/3) — Official standard
+- [NIST SP 800-57 Part 2 §5](https://csrc.nist.gov/publications/detail/sp/800-57-part-2/final) — Key management best practices
+- [PCI-DSS v4](https://www.pcisecuritystandards.org/documents/PCI-DSS-v4-0.pdf) — Payment Card Industry Security Standard
+- [FedRAMP Moderate/High Baseline](https://www.fedramp.gov/documents-documents/) — Federal security requirements
+- [HIPAA 45 CFR 164](https://www.ecfr.gov/current/title-45/section-164.312) — HIPAA Technical Safeguards
