@@ -331,6 +331,12 @@ type startFlags struct {
 	// be restorable after --data-dir is lost entirely.
 	backupKeyDir string
 
+	// tenantBundleSigningKey and tenantBundleTrust name the key a tenant
+	// export is signed with and the public keys a tenant import accepts,
+	// each a bare file name inside backupKeyDir.
+	tenantBundleSigningKey string
+	tenantBundleTrust      []string
+
 	// dekKeyDir is backupKeyDir's counterpart for the tenant DEK keyring's
 	// own "software" provider instance: every per-tenant key reference
 	// the keyring's default KeyRefFunc computes (the tenant ID itself) is
@@ -776,6 +782,10 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 		"Explicit opt-in to start qrdbd when a configured volume pool (storage.volume_pools) fails to open; starts every volume and database this node can and refuses only the ones on the failed pool, instead of the default: fail startup outright, naming every inaccessible volume and the reason")
 	cmd.Flags().StringVar(&f.backupKeyDir, "backup-key-dir", "",
 		"Directory the built-in \"software\" key-wrap provider's key files must live inside; every backup/restore key reference is a bare file name inside it, never a path (required to create or restore an encrypted backup with the built-in provider)")
+	cmd.Flags().StringVar(&f.tenantBundleSigningKey, "tenant-bundle-signing-key", "",
+		"Name of the key file, inside --backup-key-dir, that signs the tenant bundles this deployment exports: one PKCS #8 PEM block with an Ed25519 private key (requires --tenant-bundle-trust; without both, tenant export and import are refused)")
+	cmd.Flags().StringSliceVar(&f.tenantBundleTrust, "tenant-bundle-trust", nil,
+		"Names of the public key files, inside --backup-key-dir, of the deployments whose tenant bundles this node imports, comma-separated or repeated: one PKIX PEM block with an Ed25519 public key each (requires --tenant-bundle-signing-key)")
 	cmd.Flags().StringVar(&f.dekKeyDir, "dek-key-dir", "",
 		"Directory the built-in \"software\" key-wrap provider's key files must live inside for the tenant DEK keyring; every tenant's key reference (its tenant ID, by default) is a bare file name inside it, never a path (required for dek encrypt/rotate with the built-in provider)")
 
@@ -2253,6 +2263,8 @@ func runStart(f *startFlags) (err error) {
 				AuditLogger:               complianceAudit,
 				AuditFailurePolicy:        auditPolicy,
 				KeyDir:                    f.backupKeyDir,
+				TenantBundleSigningKey:    f.tenantBundleSigningKey,
+				TenantBundleTrust:         f.tenantBundleTrust,
 				DEKKeyDir:                 f.dekKeyDir,
 				KeyWrapRegistry:           keyWrapInjection.registry,
 				KeyWrapProvider:           keyWrapInjection.provider,
