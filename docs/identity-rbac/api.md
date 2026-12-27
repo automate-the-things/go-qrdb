@@ -287,7 +287,8 @@ grants nothing by itself.
 
 The JSON body of a service principal is `{"id", "tenantId", "kind", "name",
 "state", "createdAt", "updatedAt"}`. `kind` is always `svc`; `state` is
-`active` or `disabled`. A create takes `{"name", "tenantId"}`; a list answers
+`active` or `disabled`, and `deleted` in the answer to a read of a deleted
+one's identifier. A create takes `{"name", "tenantId"}`; a list answers
 `{"servicePrincipals", "total", "hasMore"}`, 50 to a page unless `pageSize`
 asks for up to 1000.
 
@@ -296,11 +297,19 @@ asks for up to 1000.
   identifier of another tenant's record is reported as not found.
 - **A name** is 1 to 253 letters, digits, `.`, `_` and `-`, and not `.` or
   `..`. It is unique in its tenant while the record exists.
+- **An identifier is never given out again**, after a delete either.
 - **Disable** is final and answers the record; on a disabled record it changes
   nothing. A disabled service matches no `allow` of a policy; every `deny`
   that names it still applies.
-- **Delete** removes the record for good. A later record of the same name has
-  a new identifier.
+- **Delete** removes the record for good and frees its name. A later record of
+  the same name has a new identifier, and a policy that names the old one does
+  not match it. Until then a `deny` that names the old identifier still
+  applies to a service of that name.
+- **A deleted identifier still resolves**, so an audit record that holds it can
+  be read: get by ID answers its `id`, `tenantId`, `kind` and `name`, with
+  `state` `deleted`, `updatedAt` the time of the delete and `createdAt` the
+  zero time. It answers the owning tenant only; no list holds it, and a disable
+  or delete of it is not found.
 - **Each verb is audited** with the caller, as `service_principal.create`,
   `.read`, `.list`, `.disable` or `.delete`, beside the `auth.authorize`
   record every call leaves, a refused one included.
@@ -309,12 +318,13 @@ asks for up to 1000.
 |---|---|---|
 | Name or identifier not usable | 400 | `INVALID_ARGUMENT` |
 | A tenant other than the caller's own | 403 | `PERMISSION_DENIED` |
-| The tenant holds no record of the identifier | 404 | `NOT_FOUND` |
+| The tenant holds no record of the identifier, or a disable or delete of a deleted one | 404 | `NOT_FOUND` |
 | Create of a name the tenant already holds | 409 | `ALREADY_EXISTS` |
 | Disable or delete lost to concurrent writes (retry) | 409 | `ABORTED` |
 
 QUIC and MCP report the same error class as gRPC. On a cluster, create is
-refused until every member supports the record.
+refused until every member supports the record, and delete until every member
+supports the marker it leaves.
 
 ## Capability matrix — stored ABAC policies
 

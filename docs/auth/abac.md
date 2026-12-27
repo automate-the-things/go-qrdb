@@ -180,6 +180,7 @@ service's own tenant
 |---|---|---|
 | Active, in the policy's tenant | applies | applies |
 | Disabled | does not apply | applies |
+| Deleted, and no later record has the name | does not apply | applies |
 | None, or in another tenant than the policy's | does not apply | applies |
 | Cannot be read | the call is refused | the call is refused |
 
@@ -189,6 +190,10 @@ until an active record of that name exists in the policy's tenant**. Create
 the record in that tenant to bring the allow back: no policy changes. For the
 principal of `node.WithServicePrincipal`, that tenant is the system tenant.
 Until then the call falls through to RBAC, as any call that no rule matches.
+
+A later record of a deleted one's name is another principal: an entry that is
+the deleted identifier no longer matches the service, in an `allow` or in a
+`deny`. An entry that is the name does.
 
 The record is read on each call, so a create, disable or delete applies from
 the service's next call. A policy that selects its subjects another way
