@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -207,7 +208,8 @@ type sqlCluster struct {
 
 // startThreeNodeClusterWithSQL boots a 3-node cluster whose replicas each
 // serve the MySQL wire protocol, and blocks until every node is healthy, a
-// leader has been elected, and the ReadIndex pipeline is warm.
+// leader has been elected, the ReadIndex pipeline is warm, and every node can
+// create a raft database.
 //
 // The state machine is "mvcc", and that is load-bearing rather than
 // incidental: the whole relational stack is built on MVCC revisions -- the
@@ -275,6 +277,11 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 	}
 	leaderPort := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
 	warmupWrite(t, ca, leaderPort, 15*time.Second)
+	// A raft database claims a cluster-wide shard ID, which a node refuses
+	// (503) until it sees cluster-shard-ids active. The gate activates the
+	// feature only once every member has recorded it, and each node observes
+	// that on its own schedule, which can be after the warmup write.
+	waitForFeaturesOnPorts(t, mtlsHTTPClient(t, ca, 10*time.Second), adminPorts, 90*time.Second, featuregate.ClusterShardIDs)
 
 	c.clientCert, c.clientKey = ca.boundAdminCert(t, t.TempDir())
 	return c

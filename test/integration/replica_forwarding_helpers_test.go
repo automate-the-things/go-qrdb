@@ -391,19 +391,33 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded, behi
 	return c
 }
 
-// waitForFeatures waits until every node reports each of features active. It
-// asks each node's own capability report, which answers from the feature gate
-// that refuses the create; waitForFeatureActive cannot serve here, because an
-// embedded node's gate logs to this process's default logger, not to a log of
-// its own.
+// waitForFeatures waits until every node of the cluster reports each of
+// features active (waitForFeaturesOnPorts).
 func (c *fwdCluster) waitForFeatures(t *testing.T, timeout time.Duration, features ...feature.Feature) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	ports := make([]int, len(c.nodes))
 	for i, n := range c.nodes {
+		ports[i] = n.admin
+	}
+	waitForFeaturesOnPorts(t, c.sys, ports, timeout, features...)
+}
+
+// waitForFeaturesOnPorts waits until the node behind each of adminPorts
+// reports each of features active, and fails the test naming the node and the
+// features it lacks when timeout passes first. It asks each node's own
+// capability report, which answers from the feature gate that refuses a call
+// needing the feature; waitForFeatureActive cannot serve where a node has no
+// captured log, as an embedded node, whose gate logs to this process's default
+// logger.
+func waitForFeaturesOnPorts(t *testing.T, client *http.Client, adminPorts []int, timeout time.Duration, features ...feature.Feature) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for i, port := range adminPorts {
 		var body []byte
 		var st int
+		missing := features
 		if !pollUntil(time.Until(deadline), 200*time.Millisecond, func() bool {
-			body, st = iraftAPIGetTolerant(t, c.sys, fmt.Sprintf("https://127.0.0.1:%d/capabilities", n.admin))
+			body, st = iraftAPIGetTolerant(t, client, fmt.Sprintf("https://127.0.0.1:%d/capabilities", port))
 			if st != http.StatusOK {
 				return false
 			}
@@ -413,11 +427,12 @@ func (c *fwdCluster) waitForFeatures(t *testing.T, timeout time.Duration, featur
 			if err := json.Unmarshal(body, &caps); err != nil {
 				t.Fatalf("decode capabilities of node %d: %v, body %s", i+1, err, body)
 			}
-			return !slices.ContainsFunc(features, func(f feature.Feature) bool {
-				return !slices.Contains(caps.ActiveFeatures, string(f))
+			missing = slices.DeleteFunc(slices.Clone(features), func(f feature.Feature) bool {
+				return slices.Contains(caps.ActiveFeatures, string(f))
 			})
+			return len(missing) == 0
 		}) {
-			t.Fatalf("node %d did not report %v active within %v: status %d, body %s", i+1, features, timeout, st, body)
+			t.Fatalf("node %d did not report %v active within %v: status %d, body %s", i+1, missing, timeout, st, body)
 		}
 	}
 }
