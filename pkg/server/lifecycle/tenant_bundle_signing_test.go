@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -307,6 +308,17 @@ func TestBuildServices_TenantBundleSigning_Unconfigured(t *testing.T) {
 		TenantID: "acme", KeyRef: bundleKEKFile,
 	}); !errors.As(err, &required) {
 		t.Fatalf("ExportTenant = %v, want *service.TenantExportSigningKeyRequiredError", err)
+	}
+}
+
+// TestResolveCryptoOptions_TenantBundleSigning: the server option reaches the
+// composers with its own copy of the trust list.
+func TestResolveCryptoOptions_TenantBundleSigning(t *testing.T) {
+	trust := []string{"a.pub", "b.pub"}
+	crypto := server.ResolveCryptoOptions(server.WithTenantBundleSigning(bundleKeyFile, trust))
+	trust[0] = "changed.pub"
+	if crypto.TenantBundleSigningKey != bundleKeyFile || !slices.Equal(crypto.TenantBundleTrust, []string{"a.pub", "b.pub"}) {
+		t.Fatalf("ResolveCryptoOptions = %q, %v; want the key and trust files of the option", crypto.TenantBundleSigningKey, crypto.TenantBundleTrust)
 	}
 }
 
