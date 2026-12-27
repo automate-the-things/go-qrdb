@@ -1537,12 +1537,18 @@ Each choice is kept with the alternatives not taken and the reason each lost.
    it). A non-Ed25519 owner key signs ECDSA P-256 with SHA-256, the other
    RFC 9162 type and signed-note type `0x02`
    ([Open questions](#open-questions), ruled (b)).
-   Cosignatures (#2231) follow C2SP `tlog-cosignature`, Ed25519 type `0x04`:
-   a log's descriptor names its cosigners (`Descriptor.Cosigners`) and a
-   threshold (`CosignThreshold`, 1 to 15, since the log's own signature takes
-   one of the note's 16 lines). `Descriptor.Cosigned` reports a checkpoint
-   co-signed when that many configured cosigners signed it, and a bad line from
-   a configured cosigner fails the note. A `vlog.Cosigner` signs only a
+   Cosignatures (#2231) follow C2SP `tlog-cosignature`: Ed25519, type `0x04`,
+   signs the note text, and ML-DSA-44, type `0x06`, signs the
+   `CosignedSubtree` structure, which holds no extension line. A log's
+   descriptor lists its cosigner keys (`Descriptor.Cosigners`), each with its
+   name, its type (`ed25519` or `ml-dsa-44`) and the party that holds it; a
+   key with no type or no party is refused. The threshold (`CosignThreshold`)
+   counts parties: a party with two keys, each under its own name, counts
+   once, when both signed. The parties that reach it must fit in 15 lines,
+   since the log's own signature takes one of the note's 16.
+   `Descriptor.Cosigned` reports a checkpoint co-signed when that many
+   parties signed it, and a bad line from a configured cosigner fails the
+   note. A `vlog.Cosigner` signs only a
    checkpoint the log signed that extends the last one it signed, checked with
    a consistency proof, and refuses any other with
    `CheckpointNotExtendingError`. These are library types: no transport or
