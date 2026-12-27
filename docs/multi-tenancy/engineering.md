@@ -1121,7 +1121,7 @@ it:
 | Operation | Decision |
 |---|---|
 | get / delete | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:delete)` |
-| update | `AuthorizeTenantUpdate(ctx, id, patch)` — `tenants:update` for a descriptive field, `tenants:set_isolation` when `patch.IsolationType` is set, `tenants:set_status` when `patch.Status` is set |
+| update | `AuthorizeTenantUpdate(ctx, id, patch)` — `tenants:update` for a descriptive field, `tenants:set_isolation` when `patch.IsolationType` is set, `tenants:set_status` when `patch.Status` is set, `tenants:set_registration` when `patch.RegistrationMode` is set; an empty patch needs `tenants:update` |
 | quotas / entitlements | route permission `tenants:set_quotas` / `tenants:set_entitlements` (cross-scope), re-checked against `id` |
 | create | route permission `tenants:create` (cross-scope) |
 | list | `FilterTenantList` — every tenant with `tenants:list:cross` against `system`, else the caller's own; any refusal other than an RBAC denial is returned, not narrowed |
@@ -1222,6 +1222,8 @@ tenant:
     allow_system_managed_barrier: false
     allowed_barrier_modes: []       # Empty = software defaults (none/passphrase/shamir); hardware fail-closed
   quota_reconcile_interval: 5m
+  signed_init_ttl: 5m               # Lifetime of a signed barrier-init reference; 5m is also the maximum
+  # isolation_policy: strict        # Cluster floor: strict or operator-access; unset applies nothing
 ```
 
 **The built-in defaults are deliberately conservative**: 5 databases, 1 GiB,
@@ -1501,7 +1503,9 @@ the tenant's opaque `KeyRef` (`tenant.WithBarrierKeyRef`).
    is: `"passphrase"` (default) and `"none"`.
 3. A name the provider does not know returns `InvalidStrategyError` with the
    list of available strategies. Any other provider failure returns
-   `BarrierError{Op: "strategy"}` carrying the cause.
+   `BarrierError{Op: "strategy"}`; a provider's refusal or outage inside it is
+   `*seal.BarrierKeyRefusedError` or `*seal.BarrierKeyUnavailableError`, and
+   the provider's own error is only logged.
 
 #### Passphrase requirement by strategy
 
@@ -1569,20 +1573,20 @@ Each transport serves the tenant-barrier operations only when it is given a non-
 - **Integration**: the `raft`-isolation suites —
   `isolation_raft_cluster_test.go`, `isolation_raft_dedicated_wal_test.go`,
   `isolation_raft_rebalance_test.go`, `isolation_raft_scale_test.go`,
-  `isolation_raft_shard_ids_test.go` — run with the feature's other suites. CI runs them in its **full tier** — every push to
-  `main`, every `workflow_dispatch` on `main`, and every non-draft pull
-  request that is not docs-only —
-  in one shard of the `integration-features` job
+  `isolation_raft_shard_ids_test.go` — run with the feature's other suites
   (`make integration-test-multi-tenancy`, the files `features.mk` maps to this
-  feature), each shard under its own 30-minute limit, so a change to tenant
-  isolation runs them before merge. `test/buildgates/feature_jobs_gate_test.go`
-  fails when the job's matrix drops a feature that maps a file, when the job's
-  `if:` is not exactly the full-tier condition, or when the workflow's
-  top-level `on:` stops naming `push` and `pull_request`, and
-  `ci_tiers_test.go` fails when the result gate stops tagging it `full` — any
-  narrower condition would be excused as a tier skip on exactly the pushes to
-  `main` this gate exists to cover. `feature_integration_coverage_test.go`
-  fails when an `isolation_raft_*` test, or any other non-Docker integration
+  feature). CI runs them in its **full tier**, in the `integration-features`
+  job: every merge-queue run, every push to `main`, every `workflow_dispatch`
+  on `main`, and a non-draft pull request labelled `ci:full` that changes a
+  file matching `INTEGRATION_PATTERN`. A documentation-only or web-only change
+  skips the job. The feature runs as two legs, `multi-tenancy:cluster` (the
+  `isolation_raft_*` tests, `IT_LEG_multi_tenancy_cluster` in the `Makefile`)
+  and `multi-tenancy:rest`, each in its own matrix entry with a 120-minute
+  limit. `test/buildgates/feature_jobs_gate_test.go` fails when the job's
+  matrix drops a feature that maps a file, when the job's `if:` is not the
+  full-tier condition, or when the workflow's top-level `on:` stops naming
+  `push` and `pull_request`, and `ci_tiers_test.go` fails when the result gate
+  stops tagging it `full`. `feature_integration_coverage_test.go` fails when an `isolation_raft_*` test, or any other non-Docker integration
   test, is named by no feature, and so by no leg.
 
 ## Observability
@@ -1592,7 +1596,9 @@ reconciler corrects `volume` tenants' storage drift on its interval. Tenant
 provisioning, quota and entitlement changes are audited through
 [../audit/](../audit/).
 
-Log events (`pkg/tenant`, each with a `tenant_id` attribute):
+Main log events (`pkg/tenant`). Each names its tenant in `tenant_id`, except
+`deleted-tenant reconcile`, which carries the pass's counts, and `skipping
+corrupt tenant metadata`, which carries the record's `key`:
 
 - **Lifecycle, `Info`**: `tenant created`, `tenant updated`, `tenant retired`,
   `tenant deleted`, `tenant quotas updated`, `tenant entitlements updated`,
@@ -1608,7 +1614,9 @@ Log events (`pkg/tenant`, each with a `tenant_id` attribute):
   a delete` and `tenant create undone` family, and `undone tenant ... left to
   the next reconcile`.
 
-There are no tenant-specific metrics.
+Two gauges carry a `tenant` label (`pkg/service/vector.go`):
+`qrdb_vector_index_size_bytes` and `qrdb_vector_vector_count`. No other metric
+names a tenant.
 
 ## Strict isolation — engineering contract
 
@@ -1650,7 +1658,7 @@ Store key:
 | User auth factors and lookup | `__sys:auth/{factors,users,lookup,factorsets}/…` (`pkg/service/user_auth_factor_service.go`, `user_auth_factor_set.go`) | home store, or `{t}/` for a shared tenant | routed factor service | `pkg/auth/login.go` | **No**: in the home store |
 | Custodian factors and challenges | `__sys:authfactor/…` (`sysEnrollmentPrefix`, `pkg/service/authfactor_service.go`) | home store, or `{t}/` for a shared tenant | routed | routed | **No**: in the home store |
 | Permission-scope overrides | `__sys:perm_scope/{perm}` (`pkg/permission/tenant_scope_store.go`) | resolver (`NewTenantScopeStore`; not wired in `qrdbd`) | — | — | **No**: home store |
-| Invitations | DAO entity types `invites`, `invite_redemptions` (`pkg/invite/store.go`) | resolver (wired by the SDK only, `sdk/go/types_invite.go`) | — | — | **No**: home store |
+| Invitations | DAO entity types `invites`, `invite_redemptions` (`pkg/invite/store.go`) | resolver (`invite.NewTenantStore`, wired in `pkg/server/lifecycle/lifecycle.go`) | `service.InvitationService` | `service.InvitationService` | **No**: home store |
 | DEK keyring | `__sys:dek/keyring` (`pkg/dek/keyring.go`) | home store, or `{t}/` for a shared tenant | `pkg/dek` | `pkg/dek` | **No**: in the home store |
 | Identity index | `system/__sys:identity_idx/tenant/{kind}/{id}` (`pkg/tenant/identity_index.go`) | SYS, plaintext; none for an isolated tenant | `pkg/tenant/identity_index.go` | `tenant.OwningTenant`, user/role/factor routing | **No: removed** |
 | Identity index, per-tenant entries | `system/__sys:identity_idx/by-tenant/{t}/{kind}/{id}` (`pkg/tenant/identity_index.go`), value = the claim's token | SYS, plaintext; none for an isolated tenant or the system tenant | `pkg/tenant/identity_index.go` (`Record`, `PrepareClaim`) | `RemoveTenantClaims` (tenant teardown) | **No: removed** |
@@ -1670,7 +1678,7 @@ Store key:
 | Encryption-migration records | `__sys:encmig/{t}/{db}[/nodes/{n}]` (`clustermig.Prefix`, `pkg/clustermig/store.go`) | SYS | `clustermig.Store` | the same | Tenant scope: **moves**. System scope: stays. |
 | Audit events | `{dataDir}/audit-events.ndjson` (`audit.DefaultTrailFile`) | node-local, every tenant in one file; the replicated chain for a tenant whose audit entitlement is on | `audit.ChainFileLogger`, `service.ReplicatedLogger` | `ChainFileLogger.Query`, `ReplicatedLogger.Query` | Tenant events: the tenant's replicated trail in its home group. Platform events: the replicated platform trail in the system shard. The node-local file is the destination of neither. |
 | Rate-limit buckets | key `tenant\0subject\0perm` (`pkg/auth/middleware/ratelimit.go`) | node memory | limiter | limiter | Node memory; stays |
-| Metrics | `qrdb_vector_*{tenant,namespace}` (`pkg/service/vector.go`) | scrape | — | `/metrics` (authentication only, `pkg/api/rest/server.go`) | Namespace label removed |
+| Metrics | `qrdb_vector_index_size_bytes{tenant}`, `qrdb_vector_vector_count{tenant}` (`pkg/service/vector.go`) | scrape | — | `/metrics` (authentication only, `pkg/api/rest/server.go`) | Namespace label removed |
 | Tenant key delivery | HPKE envelope with root key or sealed blob (`pkg/clusterkeys/sender.go`; import `StorageBarrier.ImportSealedBlob`, `pkg/seal/import_key.go`) | in transit; re-wrapped into TB | `clusterkeys.Sender.DistributeTenantKey` | `pkg/clusterkeys/receiver.go` | **Removed.** Verifier delivery replaces it. |
 
 ### Rules that hold under every policy
@@ -1800,8 +1808,10 @@ Store key:
     cross-tenant identity write under any floor.
   - `tenants:read:cross`, `tenants:delete:cross` and `tenants:update:cross`
     (`pkg/permission/cross_scope.go`) cover reading, deleting and updating
-    another tenant. `roles:read:cross`, `roles:list:cross`, `users:read:cross` and
-    `users:list:cross` cover reading and listing another tenant's roles and
+    another tenant. `tenants:set_registration:cross` covers its registration
+    mode, and `tenants:set_enrollment:cross` its enrolment setting, the latter
+    only under an effective operator-access policy. `roles:read:cross`,
+    `roles:list:cross`, `users:read:cross` and `users:list:cross` cover reading and listing another tenant's roles and
     users (`AuthMiddleware.AuthorizeCrossTenantRead`); no cross-tenant
     role or user write exists. `tenants:update` stays self-scoped (see its row in
     [Tenant-administration
@@ -1871,8 +1881,8 @@ Store key:
 system tenant. Its fields are `ID`, `Name`, `IsolationType`, `Quotas`
 (`*quota.Quotas`), `Entitlements` (`*quota.Entitlements`), `VolumePool`,
 `BarrierAutoUnseal`, `CreatedAt`, `UpdatedAt`, `IsolationPolicy`
-(`TenantIsolationPolicy`), `Description`, `Metadata` and `Status`. `Refusal`
-is set by `ListTenants` alone and never persisted.
+(`TenantIsolationPolicy`), `Description`, `Metadata`, `Status` and
+`RegistrationMode`. `Refusal` is set by `ListTenants` alone and never persisted.
 
 Strict isolation requires these additions:
 
