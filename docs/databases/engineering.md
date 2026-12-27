@@ -1020,7 +1020,7 @@ Deliberately finer than one grant per verb:
 | `databases:create_volume` | **in addition** for a volume-isolated database — any database of a volume-isolated tenant |
 | `databases:read` | reading one database's record |
 | `databases:list` | listing databases |
-| `databases:update` | all configuration updates: barrier, connection, etcd, protocol, raft |
+| `databases:update` | configuration updates: barrier, connection, etcd, protocol, raft, SQL settings. The scheduled-compaction policy takes `mvcc:compact` instead |
 | `databases:scale` | changing the replication factor — distinct from `update` because it consumes quota and mutates cluster placement and Raft membership |
 | `databases:delete` | dropping a database — including SQL `DROP DATABASE`, which may drop only a database the session's tenant owns |
 | `databases:seal` / `databases:unseal` | barrier custody, gated apart from configuration |
@@ -1117,16 +1117,16 @@ How a claim works:
   onto a fresh data directory issues no ID twice; a create writes nothing to
   the node's data directory but the database's own entry) and
   `TestIsolationRaft_ShardIDs_*` (three real nodes, in the full-tier
-  `multi-tenancy` leg of the `integration-features` job: distinct IDs for databases created through different nodes, and
-  no reuse of a dropped database's ID when its name is created again through
-  another node).
+  `multi-tenancy-cluster` leg of the `integration-features` job: distinct IDs
+  for databases created through different nodes, and no reuse of a dropped
+  database's ID when its name is created again through another node).
 
 ## Error semantics
 
 | Condition | Behavior | Fails closed? |
 |---|---|---|
 | Database name already exists | `database.AlreadyExistsError` | yes |
-| Database name reserved for node state (`wal`, `nodehost`, any case) | `database.ReservedNameError`, before any directory is made | **yes** |
+| Database name reserved for node state (`wal`, `nodehost`, `__home`, any case) | `database.ReservedNameError`, before any directory is made | **yes** |
 | Unknown database on any operation | not-found | **yes** — never implicitly created |
 | Another tenant's database on any tenant-scoped operation | the same `database.NotFoundError` as a missing one | **yes** — no access denial that would reveal the name is held |
 | Barrier enabled on a shared store (shipped) | `database.SharedStoreBarrierUnsupportedError` | **yes** |
@@ -1140,14 +1140,14 @@ How a claim works:
 | The local drop fence cannot be persisted | `database.LocalFenceError`; nothing else was touched, and a placement fence the call set is rolled back | **yes** |
 | A create names a database live on another node | `database.AlreadyExistsError` with `Elsewhere` set; the other node's marker is untouched | **yes** |
 | A create does not finish within the service's create deadline (`service.DefaultDatabaseCreateTimeout`, 10 s, bounding `CreateWithCredentials` and `CreateForTenantWithCredentials` and so every transport) because a consensus step has no leader or quorum | `service.DatabaseCreateTimeoutError` wrapping the step's error, 503 / `UNAVAILABLE`; the quota reservations, the half-created database and its placement are rolled back under a context detached from the expired one (`database.DropRollbackContext`), so the create is retryable. A caller's own deadline or cancellation that ends the create first is returned as it is. A dedicated shard started on the way waits for its leader under the same context, so the deadline bounds that wait too | **yes** |
-| A create fails after its catalog record committed, and its rollback cannot delete that record | `database.CatalogOrphanError` carrying the create's own failure (`Err`) and the delete's (`Cleanup`); the data directories are kept because the surviving record still names them, and the record is removed by an explicit drop | no, drop first |
+| A create fails and its catalog record stays or may stay: the rollback cannot delete it, an indeterminate catalog write cannot be settled, or an object-storage namespace claim can be neither given back nor recorded | `database.CatalogOrphanError` carrying the create's own failure (`Err`) and the cleanup's (`Cleanup`, nil when the record found cannot be told apart from another create's); the data directories are kept because the record may still name them, and the record is removed by an explicit drop | no, drop first |
 | A create fails clearing its predecessor's seal record | the seal failure; the create is rolled back by its tenant and name (`DropForTenant`), so another tenant's database of the same name is left alone | **yes** |
 | The database catalog is listed at boot while the system shard is still electing or warming up its ReadIndex | the open waits within `server.SystemShardSettleBudget` (15 s), counted only while the system shard has a leader that has committed in its term, so a cluster still forming holds the open for as long as the boot runs; any other failure, or the budget running out against such a leader, fails the boot with `lifecycle.DatabaseCatalogError` | n/a |
 | A create names a database this node dropped, with no keyspace reclaimer attached | `database.ReclaimerRequiredError`; nothing is created | **yes** |
 | A create names a database this node holds open but a drop through another node removed from the catalog | the obsolete entry is released and the database created; a catalog read that fails returns its error and creates nothing | **yes** |
 | The data directory holds a database record written before the catalog (a `meta.json` in a database's directory) | `database.UnmigratedDatabasesError` from `OpenAll`, naming every such file; the node does not start | **yes** — never started with those databases unlisted |
 | The placement table cannot be read while resolving a dedicated-raft fence | the read error surfaces; it is never reported as an unknown database | **yes** |
-| A key, index or vector namespace cannot be reclaimed | `database.KeyspaceReclaimError` wrapping the cause; the drop fails and both fences clear (Status was never touched) | **yes** |
+| A key, index or vector namespace cannot be reclaimed | `database.KeyspaceReclaimError` wrapping the cause; the drop fails. `RolledBack` reports whether both fences were cleared; when it is false the database stays fenced until the drop is retried, as after a failed rollback or a resumed drop of an object-storage database | **yes** |
 | An object-storage database is created onto a bucket or path another database (or the node's own store) owns | `database.StorageCreateError` wrapping `objstore.NamespaceOwnedError` or `objstore.NamespaceInUseError`; the create is rolled back and the other owner's objects and marker are untouched | **yes** |
 | An object-storage database's drop cannot release its provider namespace (step 6) | the drop succeeds; one WARN; the `<data-dir>/releasing/` entry stays and is retried at the end of `OpenAll` and before the next object-storage create; a re-created name whose namespace cannot be compared keeps the entry, never guesses | no — the namespace stays the dropped database's until the retry |
 | A drop names the default database | `database.DefaultDatabaseDropError` (REST 400 / gRPC and QUIC InvalidArgument), before anything is touched | **yes** |
