@@ -1,0 +1,3 @@
+Added:
+
+- **`sdk/go/quiclink`: an endpoint keeps one connection per dialled address (#2857).** `Endpoint.Dial` returns the kept connection while it lives. When there is none it dials, waits a little longer after each failed attempt, and goes on until a peer answers or its context ends: then it returns a `PeerUnreachableError` that also names what the last attempt met. A refusal is final and is not dialled again. Calls that wait for one address share one handshake, and a caller that gives up does not end it for the others. `Config.KeepAlive` holds a connection, and an address translator's mapping, open; a peer silent for `Config.IdleTimeout` is dropped.
