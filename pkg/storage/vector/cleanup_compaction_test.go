@@ -261,7 +261,7 @@ func TestAdapter_CleanupTombstones_RecentTombstones(t *testing.T) {
 	ctx := context.Background()
 
 	// Cleanup with very short duration - should not remove recent tombstones
-	err := storage.CleanupTombstones(ctx, 1*time.Nanosecond)
+	err := storage.CleanupTombstones(ctx, time.Duration(1))
 	assert.NoError(t, err)
 }
 
