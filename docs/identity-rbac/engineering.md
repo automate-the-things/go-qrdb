@@ -558,7 +558,7 @@ Invariants:
   it, and the create generates another when one does.
 - **The last deleted identifier of a free name is kept** at
   `__sys:service_principal_idx/deleted/<tenant>/<name>`. The resolver answers it
-  as not active, so a `deny` that names it applies and an `allow` does not.
+  as not active, so a `deny` that names it (`id:<identifier>`) applies and an `allow` does not.
 - **A policy's `allow` needs an active record in the policy's tenant; its
   `deny` needs none.** A record that cannot be read refuses the call
   (`pkg/auth/abac/service_subject.go`).

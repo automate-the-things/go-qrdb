@@ -54,6 +54,8 @@ func TestServiceSubjects(t *testing.T) {
 	records := map[string]ServiceRecord{
 		"acme/billing":  {ID: "id-billing", Active: true},
 		"acme/retired":  {ID: "id-retired"},
+		// A service whose name is the identifier of another's record.
+		"acme/id-billing": {ID: "id-namesake", Active: true},
 		"other/billing": {ID: "id-other", Active: true},
 	}
 	service := func(name, tenantID string) *auth.Identity { return auth.NewServicePrincipal(name, tenantID, nil) }
@@ -65,18 +67,22 @@ func TestServiceSubjects(t *testing.T) {
 		matches bool
 	}{
 		{"allow by name", EffectAllow, "billing", service("billing", "acme"), true},
-		{"allow by record id", EffectAllow, "id-billing", service("billing", "acme"), true},
+		{"allow by record id", EffectAllow, "id:id-billing", service("billing", "acme"), true},
+		{"allow by a bare record id", EffectAllow, "id-billing", service("billing", "acme"), false},
+		{"allow by id for a service of that name", EffectAllow, "id:id-billing", service("id-billing", "acme"), false},
+		{"allow by a name that is another's id", EffectAllow, "id-billing", service("id-billing", "acme"), true},
+		{"deny by id for a service of that name", EffectDeny, "id:id-billing", service("id-billing", "acme"), false},
 		{"allow by subject", EffectAllow, "qrdb-service:billing", service("billing", "acme"), true},
 		{"allow for another service", EffectAllow, "billing", service("retired", "acme"), false},
 		{"allow without a record", EffectAllow, "ghost", service("ghost", "acme"), false},
 		{"allow for a disabled record", EffectAllow, "retired", service("retired", "acme"), false},
 		{"allow for the same name of another tenant", EffectAllow, "billing", service("billing", "other"), false},
-		{"allow by id for another tenant", EffectAllow, "id-other", service("billing", "other"), false},
+		{"allow by id for another tenant", EffectAllow, "id:id-other", service("billing", "other"), false},
 		{"allow for a user of that name", EffectAllow, "billing", &auth.Identity{Subject: "billing", TenantID: "acme"}, false},
 		{"deny by name", EffectDeny, "billing", service("billing", "acme"), true},
 		{"deny without a record", EffectDeny, "ghost", service("ghost", "acme"), true},
 		{"deny for a disabled record", EffectDeny, "retired", service("retired", "acme"), true},
-		{"deny by a disabled record's id", EffectDeny, "id-retired", service("retired", "acme"), true},
+		{"deny by a disabled record's id", EffectDeny, "id:id-retired", service("retired", "acme"), true},
 		{"deny for another service", EffectDeny, "retired", service("billing", "acme"), false},
 	}
 	for _, tt := range tests {

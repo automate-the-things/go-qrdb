@@ -171,8 +171,9 @@ spec:
 ### Service subjects
 
 `subjects.services` names service principals. An entry is the service's name,
-the identifier of its record, or its subject identifier
-(`qrdb-service:<name>`). The entry resolves to the service's record in the
+`id:` and the identifier of its record (`id:<identifier>`), or its subject
+identifier (`qrdb-service:<name>`). A name cannot hold a `:`, so an entry
+without one is always a name, also when it reads like an identifier. The entry resolves to the service's record in the
 service's own tenant
 ([service principals](../identity-rbac/api.md#capability-matrix--service-principals)):
 
@@ -192,7 +193,7 @@ principal of `node.WithServicePrincipal`, that tenant is the system tenant.
 Until then the call falls through to RBAC, as any call that no rule matches.
 
 A later record of a deleted one's name is another principal: an entry that is
-the deleted identifier no longer matches the service, in an `allow` or in a
+`id:` and the deleted identifier no longer matches the service, in an `allow` or in a
 `deny`. An entry that is the name does.
 
 The record is read on each call, so a create, disable or delete applies from

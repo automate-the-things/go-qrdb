@@ -165,16 +165,17 @@ func TestNewPrincipalOfADeletedNameMatchesNoOldPolicy(t *testing.T) {
 			t.Fatalf("%s: %s that names %s applies = %v, want %v", when, effect, id, got, want)
 		}
 	}
-	check("before the delete", abac.EffectAllow, old.ID, true)
-	check("before the delete", abac.EffectDeny, old.ID, true)
+	check("before the delete", abac.EffectAllow, "id:"+old.ID, true)
+	check("before the delete", abac.EffectDeny, "id:"+old.ID, true)
 	mustDelete(t, s, "acme", old.ID)
-	check("deleted", abac.EffectAllow, old.ID, false)
+	check("deleted", abac.EffectAllow, "id:"+old.ID, false)
 	check("deleted", abac.EffectAllow, "billing", false)
-	check("deleted", abac.EffectDeny, old.ID, true)
+	check("deleted", abac.EffectDeny, "id:"+old.ID, true)
 	next := mustCreate(t, s, ctx, "billing")
-	check("after a new create", abac.EffectAllow, old.ID, false)
-	check("after a new create", abac.EffectDeny, old.ID, false)
-	check("after a new create", abac.EffectAllow, next.ID, true)
+	check("after a new create", abac.EffectAllow, "id:"+old.ID, false)
+	check("after a new create", abac.EffectDeny, "id:"+old.ID, false)
+	check("after a new create", abac.EffectAllow, "id:"+next.ID, true)
+	check("after a new create", abac.EffectAllow, next.ID, false)
 }
 
 // TestInterruptedDeleteLeavesRecordOrMarker fails a delete before and after its
