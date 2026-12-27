@@ -1696,6 +1696,10 @@ func (f captureFunc) Capture(ctx context.Context, units []BackupUnit) (*Standalo
 	return f(ctx, units)
 }
 
+func (captureFunc) RestoreUnit(context.Context, BackupUnit, []byte) error { return errCaptureFault }
+
+func (captureFunc) CheckRestoreTargets(context.Context, []BackupUnit) error { return errCaptureFault }
+
 // failingWrap is a keywrap provider that hands a key back as it is, and
 // fails from the wrap numbered failFrom on.
 type failingWrap struct{ calls, failFrom int }
@@ -2069,5 +2073,399 @@ func TestStandaloneBackup_CreateFaults(t *testing.T) {
 				t.Errorf("the record = %+v, want a failed backup without data", entry)
 			}
 		})
+	}
+}
+
+// batchStore is a store whose batches fail as set and are counted while
+// open.
+type batchStore struct {
+	storage.Storage
+	setErr, commitErr, closeErr error
+	open                        int
+}
+
+func (s *batchStore) Batch() storage.Batch {
+	s.open++
+	return &faultBatch{Batch: s.Storage.Batch(), s: s}
+}
+
+type faultBatch struct {
+	storage.Batch
+	s *batchStore
+}
+
+func (b *faultBatch) Set(key, val []byte) error {
+	if b.s.setErr != nil {
+		return b.s.setErr
+	}
+	return b.Batch.Set(key, val)
+}
+
+func (b *faultBatch) Commit() error {
+	if b.s.commitErr != nil {
+		return b.s.commitErr
+	}
+	return b.Batch.Commit()
+}
+
+func (b *faultBatch) Close() error {
+	b.s.open--
+	return errors.Join(b.Batch.Close(), b.s.closeErr)
+}
+
+// storeRecords encodes keys and values, in turn, as a unit's store part.
+func storeRecords(kv ...string) []byte {
+	var buf bytes.Buffer
+	for _, b := range kv {
+		writeUvarintBytes(&buf, []byte(b))
+	}
+	return buf.Bytes()
+}
+
+// storeWith is a memory store holding value "v" under each key.
+func storeWith(t *testing.T, keys ...string) storage.Storage {
+	t.Helper()
+	st := memory.NewStorage()
+	for _, k := range keys {
+		if err := st.Set([]byte(k), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return st
+}
+
+// TestLocalUnitProvider_RestoreUnit checks that a captured unit restores
+// onto a fresh node record for record, that a tenant the node lacks is
+// created, and that records of another unit in the same store neither count
+// as the target's nor change.
+func TestLocalUnitProvider_RestoreUnit(t *testing.T) {
+	ctx := context.Background()
+	from := newStandaloneNode(t, "acme")
+	from.put(t, "default/1", "one", from.system, from.tenants["acme"])
+	from.put(t, "idx/default/1", "", from.system, from.tenants["acme"])
+	c, err := from.provider().Capture(ctx, nil)
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	to := newStandaloneNode(t)
+	p := to.provider()
+	units := make([]BackupUnit, 0, len(c.Units))
+	for _, u := range c.Units {
+		units = append(units, u.Unit)
+	}
+	if err := p.CheckRestoreTargets(ctx, units); err != nil {
+		t.Fatalf("CheckRestoreTargets of a fresh node: %v", err)
+	}
+	if len(to.tenants) != 0 {
+		t.Fatal("CheckRestoreTargets created a tenant")
+	}
+	for _, u := range c.Units {
+		if err := p.RestoreUnit(ctx, u.Unit, u.Data); err != nil {
+			t.Fatalf("RestoreUnit(%s): %v", u.Unit.Name(), err)
+		}
+	}
+	want := map[string]string{"default/1": "one", "idx/default/1": ""}
+	for name, st := range map[string]storage.Storage{"system": to.system, "tenant/acme": to.tenants["acme"]} {
+		if st == nil {
+			t.Fatalf("%s: the restore created no store", name)
+		}
+		if got := dumpStore(t, st); !maps.Equal(got, want) {
+			t.Errorf("%s: restored %q, want %q", name, got, want)
+		}
+	}
+	// The restored units are not empty any more.
+	for _, u := range units {
+		var notEmpty *RestoreTargetNotEmptyError
+		if err := p.CheckRestoreTargets(ctx, []BackupUnit{u}); !errors.As(err, &notEmpty) || notEmpty.Unit != u.Name() {
+			t.Errorf("CheckRestoreTargets(%s) = %v, want it not empty", u.Name(), err)
+		}
+	}
+
+	shared := storeWith(t, "t/acme/secret")
+	sys := StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitSystem}, Store: shared, Exclude: [][]byte{[]byte("t/acme/")}}
+	p = NewLocalUnitProvider(from.provider().fence, fixedSources(sys), "")
+	if err := p.RestoreUnit(ctx, sys.Unit, encodeUnitParts(storeRecords("own", "v"), nil, nil, nil)); err != nil {
+		t.Fatalf("RestoreUnit beside another unit's records: %v", err)
+	}
+	if got, want := dumpStore(t, shared), map[string]string{"own": "v", "t/acme/secret": "v"}; !maps.Equal(got, want) {
+		t.Errorf("shared store = %q, want %q", got, want)
+	}
+}
+
+// TestLoadUnit_RefusalsAndFaults checks that a restore that is refused or
+// fails names its unit and cause, writes nothing, and leaves neither the
+// fence, the lock nor a batch held.
+func TestLoadUnit_RefusalsAndFaults(t *testing.T) {
+	acme := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	good := encodeUnitParts(storeRecords("default/k", "v", "default/l", "v"), nil, nil, nil)
+	list := func(change func(*StandaloneUnitSource)) func(StandaloneUnitSource) unitSources {
+		return func(src StandaloneUnitSource) unitSources {
+			change(&src)
+			return fixedSources(src)
+		}
+	}
+	for name, tc := range map[string]struct {
+		unit    BackupUnit
+		store   batchStore
+		sources func(StandaloneUnitSource) unitSources
+		// inFence runs once the fence is held.
+		inFence  func(st storage.Storage, cancel func())
+		fenceErr error
+		data     []byte
+		want     error
+		text     string
+		notEmpty bool
+		wantKeys []string
+	}{
+		"fence":           {fenceErr: errCaptureFault, want: errCaptureFault, text: "write fence"},
+		"unit kind":       {unit: BackupUnit{Kind: backupUnitAudit}, text: `kind "audit" cannot be restored`},
+		"tenant no ID":    {unit: BackupUnit{Kind: BackupUnitTenant}, text: "names no tenant"},
+		"databases":       {unit: BackupUnit{Kind: BackupUnitTenant, TenantID: "acme", Databases: []string{"default"}}, text: "restored whole"},
+		"malformed parts": {data: []byte{0x05}, want: io.ErrUnexpectedEOF, text: "unit tenant/acme"},
+		"shard part":      {data: encodeUnitParts(nil, []byte("s"), nil, nil), text: "part the target unit does not have"},
+		"catalog part":    {data: encodeUnitParts(nil, nil, []byte("c"), nil), text: "part the target unit does not have"},
+		"vector part":     {data: encodeUnitParts(nil, nil, nil, []byte("v")), text: "part the target unit does not have"},
+		"store part without a store": {
+			sources: list(func(src *StandaloneUnitSource) { src.Store = nil }), text: "has no store",
+		},
+		"empty excluded prefix": {
+			sources: list(func(src *StandaloneUnitSource) { src.Exclude = [][]byte{{}} }), text: "empty excluded key prefix",
+		},
+		"another unit's record": {
+			sources: list(func(src *StandaloneUnitSource) { src.Exclude = [][]byte{[]byte("default/l")} }), text: "belongs to another unit",
+		},
+		"sources fail under the fence": {
+			sources: func(src StandaloneUnitSource) unitSources {
+				calls := 0
+				return func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+					if calls++; calls > 1 {
+						return nil, errCaptureFault
+					}
+					return []StandaloneUnitSource{src}, nil
+				}
+			},
+			want: errCaptureFault, text: "under the fence",
+		},
+		"tenant removed before the fence": {
+			sources: func(src StandaloneUnitSource) unitSources {
+				return listedInTurn(new(int), []StandaloneUnitSource{src}, nil)
+			},
+			text: "holds no such unit",
+		},
+		"write before the fence": {
+			inFence: func(st storage.Storage, _ func()) { _ = st.Set([]byte("default/k"), []byte("acknowledged")) },
+			text:    "tenant/acme is not empty", notEmpty: true, wantKeys: []string{"default/k"},
+		},
+		"record of an unlisted database": {
+			inFence: func(st storage.Storage, _ func()) { _ = st.Set([]byte("other/1"), []byte("v")) },
+			text:    "is not empty", notEmpty: true, wantKeys: []string{"other/1"},
+		},
+		"scope check fails": {
+			sources: list(func(src *StandaloneUnitSource) {
+				src.Store = &faultReader{Storage: src.Store, iterErr: errCaptureFault}
+			}),
+			want: errCaptureFault, text: "check that it is empty",
+		},
+		"scope check does not close": {
+			sources: list(func(src *StandaloneUnitSource) {
+				src.Store = &faultReader{Storage: src.Store, closeErr: errCaptureFault}
+			}),
+			want: errCaptureFault, text: "check that it is empty",
+		},
+		"cancelled": {
+			inFence: func(_ storage.Storage, cancel func()) { cancel() },
+			want:    context.Canceled, text: "unit tenant/acme",
+		},
+		"truncated key":   {data: encodeUnitParts(append(storeRecords("a", "v"), 0x05), nil, nil, nil), want: io.ErrUnexpectedEOF, text: "record's key"},
+		"truncated value": {data: encodeUnitParts(append(storeRecords("a", "v", "b"), 0x05), nil, nil, nil), want: io.ErrUnexpectedEOF, text: "record's value"},
+		"stage":           {store: batchStore{setErr: errCaptureFault}, want: errCaptureFault, text: "stage a record"},
+		"commit":          {store: batchStore{commitErr: errCaptureFault}, want: errCaptureFault, text: "commit its records"},
+		"batch close": {
+			store: batchStore{closeErr: errCaptureFault}, want: errCaptureFault, text: "close its batch",
+			wantKeys: []string{"default/k", "default/l"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st := memory.NewStorage()
+			tc.store.Storage = st
+			src := tenantSource("acme", &tc.store)
+			sources := fixedSources(src)
+			if tc.sources != nil {
+				sources = tc.sources(src)
+			}
+			held := 0
+			p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) {
+				if tc.fenceErr != nil {
+					return nil, tc.fenceErr
+				}
+				held++
+				if tc.inFence != nil {
+					tc.inFence(st, cancel)
+				}
+				return func() { held-- }, nil
+			}), sources, "")
+			unit, data := acme, good
+			if tc.unit.Kind != "" {
+				unit = tc.unit
+			}
+			if tc.data != nil {
+				data = tc.data
+			}
+
+			err := p.RestoreUnit(ctx, unit, data)
+			if err == nil || !strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("RestoreUnit = %v, want an error with %q", err, tc.text)
+			}
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Errorf("RestoreUnit error %v does not wrap its cause", err)
+			}
+			var notEmpty *RestoreTargetNotEmptyError
+			var fault *BackupRestoreError
+			if errors.As(err, &notEmpty) != tc.notEmpty || errors.As(err, &fault) == tc.notEmpty {
+				t.Errorf("RestoreUnit error is a %T", err)
+			}
+			if got := slices.Sorted(maps.Keys(dumpStore(t, st))); !slices.Equal(got, tc.wantKeys) {
+				t.Errorf("the store holds %q, want %q", got, tc.wantKeys)
+			}
+			if held != 0 || tc.store.open != 0 {
+				t.Errorf("the failed restore left the fence held %d times and %d batches open", held, tc.store.open)
+			}
+			if !p.serial.TryLock() {
+				t.Error("the failed restore left the provider locked")
+			}
+		})
+	}
+}
+
+// TestLocalUnitProvider_RestoreUnitUsesTheSourcesUnderTheFence checks that a
+// restore goes to the store its unit has once writes are held, and that both
+// steps that must exclude others do: the lock from the first listing, the
+// fence until the records are in.
+func TestLocalUnitProvider_RestoreUnitUsesTheSourcesUnderTheFence(t *testing.T) {
+	stale, current := memory.NewStorage(), memory.NewStorage()
+	var serial sync.Mutex
+	var steps []string
+	step := func(name string) {
+		steps = append(steps, name)
+		if serial.TryLock() {
+			serial.Unlock()
+			t.Errorf("%s: a capture could run during the restore", name)
+		}
+	}
+	listed := listedInTurn(new(int), []StandaloneUnitSource{tenantSource("acme", stale)}, []StandaloneUnitSource{tenantSource("acme", current)})
+	p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) {
+		step("acquire the fence")
+		return func() {
+			step("release the fence")
+			if len(dumpStore(t, current)) != 1 {
+				t.Error("the fence was released before the records were in")
+			}
+		}, nil
+	}), func(ctx context.Context, create []BackupUnit) ([]StandaloneUnitSource, error) {
+		step(fmt.Sprintf("list, creating %d", len(create)))
+		return listed(ctx, create)
+	}, "").WithSerial(&serial)
+	unit := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	if err := p.RestoreUnit(context.Background(), unit, encodeUnitParts(storeRecords("k", "v"), nil, nil, nil)); err != nil {
+		t.Fatalf("RestoreUnit: %v", err)
+	}
+	if want := []string{"list, creating 1", "acquire the fence", "list, creating 0", "release the fence"}; !slices.Equal(steps, want) {
+		t.Errorf("steps = %q, want %q", steps, want)
+	}
+	if len(dumpStore(t, stale)) != 0 {
+		t.Error("the restore wrote to the store listed before the fence")
+	}
+	if !serial.TryLock() {
+		t.Error("the restore still holds the mutex after it returned")
+	}
+}
+
+func TestLocalUnitProvider_RestoreTargetFaults(t *testing.T) {
+	ctx := context.Background()
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		t.Error("a refused target reached the fence")
+		return func() {}, nil
+	})
+	system := BackupUnit{Kind: BackupUnitSystem}
+	acme := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	fresh := BackupUnit{Kind: BackupUnitTenant, TenantID: "fresh"}
+	empty := encodeUnitParts(nil, nil, nil, nil)
+	src := tenantSource("acme", memory.NewStorage())
+
+	failing := func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) { return nil, errCaptureFault }
+	shared := src
+	shared.Unit.SharedStore = true
+	for name, tc := range map[string]struct {
+		sources  unitSources
+		unit     BackupUnit
+		want     error
+		text     string
+		notEmpty bool
+	}{
+		"sources fail": {sources: failing, unit: acme, want: errCaptureFault, text: "list the node's backup units"},
+		// A tenant whose databases sit in the shared store does not take a
+		// unit captured from a tenant of its own host.
+		"other kind of store": {sources: fixedSources(shared), unit: acme, text: "tenant/acme", notEmpty: true},
+		"no system unit":      {sources: fixedSources(src), unit: system, text: "unit system: the node holds no such unit"},
+		"listed twice":        {sources: fixedSources(src, src), unit: acme, text: "lists it twice"},
+		"no store":            {sources: fixedSources(tenantSource("acme", nil)), unit: acme, text: "has no store"},
+	} {
+		p := NewLocalUnitProvider(fence, tc.sources, "")
+		for verb, err := range map[string]error{
+			"RestoreUnit":         p.RestoreUnit(ctx, tc.unit, empty),
+			"CheckRestoreTargets": p.CheckRestoreTargets(ctx, []BackupUnit{fresh, tc.unit}),
+		} {
+			var notEmpty *RestoreTargetNotEmptyError
+			if err == nil || !strings.Contains(err.Error(), tc.text) || errors.As(err, &notEmpty) != tc.notEmpty {
+				t.Errorf("%s: %s = %v (%T), want an error with %q", name, verb, err, err, tc.text)
+			}
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Errorf("%s: %s error %v does not wrap its cause", name, verb, err)
+			}
+		}
+	}
+
+	// Refused by the request alone, before the node's units are listed.
+	p := NewLocalUnitProvider(fence, func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		t.Error("a malformed request reached the sources")
+		return nil, nil
+	}, "")
+	if err := p.RestoreUnit(ctx, acme, []byte{0x05}); err == nil {
+		t.Error("RestoreUnit took malformed unit parts")
+	}
+	for text, units := range map[string][]BackupUnit{
+		"requested twice": {acme, system, acme},
+		"cannot be":       {acme, {Kind: "volume"}},
+		"names no tenant": {{Kind: BackupUnitTenant}},
+		"not by database": {{Kind: BackupUnitSystem, Databases: []string{"default"}}},
+	} {
+		if err := p.CheckRestoreTargets(ctx, units); err == nil || !strings.Contains(err.Error(), text) {
+			t.Errorf("CheckRestoreTargets(%v) = %v, want an error with %q", units, err, text)
+		}
+	}
+
+	// A target whose scope cannot be read is refused, and one non-empty
+	// target refuses the whole request.
+	broken := src
+	broken.Store = &faultReader{Storage: src.Store, iterErr: errCaptureFault}
+	p = NewLocalUnitProvider(fence, fixedSources(broken), "")
+	if err := p.CheckRestoreTargets(ctx, []BackupUnit{acme}); !errors.Is(err, errCaptureFault) {
+		t.Errorf("CheckRestoreTargets of an unreadable unit = %v, want the store's fault", err)
+	}
+	p = NewLocalUnitProvider(fence, fixedSources(tenantSource("acme", storeWith(t, "k"))), "")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := p.CheckRestoreTargets(cancelled, []BackupUnit{acme}); !errors.Is(err, context.Canceled) {
+		t.Errorf("CheckRestoreTargets with a cancelled context = %v, want its cancellation", err)
+	}
+	p = NewLocalUnitProvider(fence, fixedSources(src, tenantSource("held", storeWith(t, "k"))), "")
+	var notEmpty *RestoreTargetNotEmptyError
+	if err := p.CheckRestoreTargets(ctx, []BackupUnit{fresh, acme, {Kind: BackupUnitTenant, TenantID: "held"}}); !errors.As(err, &notEmpty) || notEmpty.Unit != "tenant/held" {
+		t.Errorf("CheckRestoreTargets = %v, want tenant/held not empty", err)
+	}
+	if !p.serial.TryLock() {
+		t.Error("CheckRestoreTargets left the provider locked")
 	}
 }
