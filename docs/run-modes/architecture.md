@@ -42,9 +42,8 @@ semantics as raft mode:
 Plus the **always-on security core** (below). What stays raft-only is
 cluster-shaped — membership, rebalance, shard backup/restore, IsolationRaft
 tenancy — and the etcd compatibility listener. The etcd listener is refused
-with a typed error whose text names the remedy, `requires mode: raft`; a
-membership or snapshot call fails in `LocalBackend` with
-`backend.ClusterOperationError`, naming the operation.
+with a typed error whose text names the remedy, `requires mode: raft`; so is
+every cluster and rebalance verb, on every transport.
 
 Every backend — memory, file, pebble and objstore — composes the MVCC engine
 (`lifecycle.NewLocalEngine`), so the backend does not narrow the data plane.
