@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // missingIndexService answers every query and scan the way IndexService does
@@ -266,6 +267,25 @@ func TestDedicatedIndex_PagePositionBelongsToItsDatabase(t *testing.T) {
 	var le *index.PageLimitError
 	if !errors.As(err, &le) {
 		t.Errorf("limit: got %T: %v", err, err)
+	}
+}
+
+// TestDedicatedIndex_DefaultDatabaseHasOnePosition pins that the default
+// database, reached by no name or by its own, hands out one kind of position.
+func TestDedicatedIndex_DefaultDatabaseHasOnePosition(t *testing.T) {
+	ctx := context.Background()
+	unnamed := dedicatedIndex(t, "acme", "", 7)
+	named := dedicatedIndex(t, "acme", tenant.DefaultDatabase, 7)
+	page, err := unnamed.Page(ctx, index.IndexPageRequest{IndexName: "by_n", Limit: 1})
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	next, err := named.Page(ctx, index.IndexPageRequest{IndexName: "by_n", After: page.Position, Limit: 1})
+	if err != nil {
+		t.Fatalf("next page under the default database's name: %v", err)
+	}
+	if len(next.Entries) != 1 || string(next.Entries[0].Key) != "k2" {
+		t.Errorf("next page = %+v, want k2", next.Entries)
 	}
 }
 
