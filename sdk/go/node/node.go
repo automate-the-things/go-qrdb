@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package node provides turnkey builders for embedding QRDB as either a
 // standalone (engine-direct, no Raft state machine) or a clustered (full
@@ -104,7 +103,9 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -470,10 +471,9 @@ func WithHolderActLimiter(l ratelimit.Limiter) NodeOption {
 // server.WithNodeAttributeSource. Without it every node is refused for a
 // tenant whose policy has a selector: go-qrdb appraises nothing.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy has a selector, as with no source, whether or not one is
+// set here, and no placement, scale or rebalance path asks it.
 func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption {
 	return func(o *nodeOptions) { o.nodeAttributeSource = src }
 }
@@ -483,10 +483,10 @@ func WithNodeAttributeSource(src placementpolicy.NodeAttributeSource) NodeOption
 // placement policy requires attestation is served by no node without it.
 // Equivalent to server.WithNodeAdmission.
 //
-// Not enforced yet: in this release the option only supplies the dependency
-// the placement slices of row serving-set-placement will ask. No placement,
-// scale, rebalance, key-delivery or init path consults it, so it has no
-// effect on where a tenant's replicas or keys go.
+// Not consulted yet: key delivery and barrier init refuse every node for a
+// tenant whose policy requires attestation, as with no appraisal, whether or
+// not one is set here, and admit a tenant with no policy without asking it. No
+// placement, scale or rebalance path asks it.
 func WithNodeAdmission(a placementpolicy.NodeAdmission) NodeOption {
 	return func(o *nodeOptions) { o.nodeAdmission = a }
 }
@@ -1600,7 +1600,7 @@ type Node struct {
 	peerAttestation *middleware.PeerAttestationGate
 
 	// joinAttestation carries WithJoinAttestation from the node constructor
-	// to the feature gate (raftbackend.NewFeatureGate).
+	// to the feature gate (newFeatureGate).
 	joinAttestation *joinattest.Gate
 
 	// trustPool is the dynamic client-auth trust pool (pkg/clienttrust)
@@ -2251,13 +2251,17 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// An isolated tenant's records live in its home store, on a standalone
 	// node its own barrier's backend at its data root; until it is attached
 	// they fail closed.
+	//
+	// The node store's storage section: a tenant's standalone home opens on
+	// the same objstore provider as the node store.
+	homestorage.Set(svcNode, pending.cfg.Storage)
 	if barrierRegistry != nil && !lifecycle.AttachLocalTenantHomes(svcNode, barrierRegistry, n.tenantHostsHolder) {
 		n.logger.Warn("isolated tenants' home stores are not available on this node; their requests fail closed")
 	}
 	// An engine that keeps no leases (file, objstore) has nothing to publish
 	// the lease-backed volume-pool health report on.
 	if lifecycle.LocalEngineKeepsLeases(pending.backendType) {
-		n.startVolumeReporter(ctx, svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
+		n.startVolumeReporter(svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
 	}
 
 	// Build the IsolationVolume tenant stack when the caller opted in via
@@ -2281,6 +2285,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 			WatchHub:             n.watchHubOpts,
 			Index:                pending.cfg.Index,
 			TimeSeries:           pending.cfg.TimeSeries,
+			Raft:                 pending.cfg.Raft,
 			VolumeNodeID:         strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 			// Phase 1: Host, Manager, ReplicaID, RaftAddr, SystemTenant,
 			// PlacementStore, MultiplexLogDB are all left zero — IsolationRaft
@@ -2913,7 +2918,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, pending.cfg)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -3033,7 +3038,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		return &ServicesCreateError{Err: err}
 	}
 	n.svcNode.Store(svcNode)
-	n.startVolumeReporter(ctx, svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
+	n.startVolumeReporter(svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
 
 	// reconciler is started only once the cluster seal monitor is installed;
 	// see below.
@@ -3078,10 +3083,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			PlacementStore: svcNode.PlacementStore,
 			FeatureGate:    n.featureGate,
 			ClusterSealer:  n.clusterSeal,
-			// Dedicated shards snapshot on the system shard's cadence.
-			SnapshotEntries:    pending.cfg.Raft.SnapshotEntries,
-			CompactionOverhead: pending.cfg.Raft.CompactionOverhead,
-			VolumeNodeID:       strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
+			// Tenant shards run with the system shard's raft settings.
+			Raft:         pending.cfg.Raft,
+			VolumeNodeID: strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 		})
 		if tiErr != nil {
 			n.stopTenantMoveWorker()
@@ -3114,6 +3118,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		// service.RestoreShardOnline). Mirrors cmd/qrdbd/start.go's wiring.
 		if n.raftBackend != nil && svcNode.Backup != nil {
 			service.SetShardRestarter(svcNode.Backup, n.raftBackend)
+			service.SetPlatformBackupGuard(svcNode.Backup, n.raftBackend, svcNode.Tenant)
 		}
 		reconciler = ti.Reconciler
 		// A node placement assigns to a tenant's group registers the
@@ -3298,6 +3303,24 @@ func (n *Node) attachVolumeCatalog(host service.Host) error {
 	return nil
 }
 
+// newFeatureGate returns the feature gate for the groups of host, logging to
+// the node's logger, or nil when host has no transport: its groups hold only
+// this process and need no gate. It is raftbackend.NewFeatureGate with the
+// node's logger, and both clustered start paths build their gate here.
+func (n *Node) newFeatureGate(host *quicraft.Host, cfg *qrdbconfig.Config) (*featuregate.Gate, error) {
+	if host.NodeIdentity() == "" {
+		return nil, nil
+	}
+	return featuregate.New(featuregate.Config{
+		Self:            featuregate.Self{ReplicaID: cfg.Raft.ReplicaID},
+		SystemShardID:   shard.ShardKV,
+		Members:         featuregate.HostMembership(host),
+		LedgerDir:       cfg.Raft.DataDir,
+		JoinAttestation: n.joinAttestation,
+		Logger:          n.logger,
+	})
+}
+
 // startTenantMoves wires tenant moves between volume pools over the catalog
 // attachVolumeCatalog built and ti's runtimes, and starts the move worker on
 // the node-lifetime context, as cmd/qrdbd/start.go does. host is the
@@ -3397,7 +3420,11 @@ func (n *Node) stopVolumeReporter() {
 // genuinely needs the data-plane services (MVCC writes, lease grants), so it
 // runs once svcNode exists. A no-op when the node has no volume pool
 // configured, or MVCC/Lease are unavailable.
-func (n *Node) startVolumeReporter(ctx context.Context, svcNode *lifecycle.Node, nodeID string) {
+//
+// The Reporter runs on the node's own lifetime, not on the boot request's
+// ctx: bound to that, it would stop refreshing once the caller's boot ctx
+// ended, and the node's pools would read as unreported a lease later.
+func (n *Node) startVolumeReporter(svcNode *lifecycle.Node, nodeID string) {
 	if n.volumeRegistry == nil || svcNode == nil || svcNode.MVCC == nil || svcNode.Lease == nil {
 		return
 	}
@@ -3407,6 +3434,7 @@ func (n *Node) startVolumeReporter(ctx context.Context, svcNode *lifecycle.Node,
 		return
 	}
 	rows := n.volumePoolRows
+	ctx := n.background()
 	if serr := reporter.Start(ctx, func() volume.NodeReport {
 		return buildNodeReport(ctx, nodeID, rows)
 	}); serr != nil {
@@ -3818,12 +3846,13 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		}
 		// A standalone node has no cluster to activate a feature and uses
 		// every feature of its build from its first start (it runs no
-		// feature gate), so it commits each one to the activation ledger
+		// feature gate), so it commits each one but the data features
+		// (featuregate.StartupFeatures) to the activation ledger
 		// before its store opens, as a standalone qrdbd does
 		// (checkFeatureLedger): an older binary that lacks one of them then
 		// refuses this data directory above instead of reading what it
 		// cannot.
-		if err := featuregate.RecordCommitted(dataDir, featuregate.Supported()...); err != nil {
+		if err := featuregate.RecordCommitted(dataDir, featuregate.StartupFeatures()...); err != nil {
 			return nil, err
 		}
 	}
@@ -4196,7 +4225,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir, n.joinAttestation)
+	gate, err := n.newFeatureGate(host, cfg)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}
@@ -4554,6 +4583,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	perTenantReg := pebbleStorage.NewPerTenantRegistry()
 	barrierRegistry.Attach(
 		seal.WithVolumeResolver(openVolumes),
+		seal.WithConfiguredVolumePools(len(cfg.Storage.VolumePools)),
 		seal.WithPerTenantRegistry(perTenantReg),
 	)
 
@@ -5640,6 +5670,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, embedded.WithPlacementPolicies(svcNode.PlacementPolicy))
+	}
 	if n.auditLogger != nil {
 		opts = append(opts, embedded.WithAuditLogger(n.auditLogger))
 	}
@@ -5934,6 +5967,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 			svcNode.TenantOnboarding = soPINOptionOnboarding{inner: svcNode.TenantOnboarding}
 		}
 		opts = append(opts, server.WithTenantOnboarding(svcNode.TenantOnboarding))
+	}
+	if svcNode.PlacementPolicy != nil {
+		opts = append(opts, server.WithPlacementPolicies(svcNode.PlacementPolicy))
 	}
 	if svcNode.Embedding != nil {
 		opts = append(opts, server.WithEmbedding(svcNode.Embedding))
@@ -6318,13 +6354,9 @@ func buildClusteredRaftConfigs(
 		hostCfg.TransportConfig.MTLSConfig = mtls
 	}
 
-	shardCfg := quicraftconfig.Config{
-		ShardID:            cfg.Raft.ShardID,
-		ReplicaID:          cfg.Raft.ReplicaID,
-		MaxInMemLogSize:    cfg.Raft.MaxInMemLogSize,
-		SnapshotEntries:    cfg.Raft.SnapshotEntries,
-		CompactionOverhead: cfg.Raft.CompactionOverhead,
-	}
+	shardCfg := shardconfig.FromRaft(cfg.Raft)
+	shardCfg.ShardID = cfg.Raft.ShardID
+	shardCfg.ReplicaID = cfg.Raft.ReplicaID
 	if shardCfg.ShardID == 0 {
 		shardCfg.ShardID = shard.ShardKV
 	}

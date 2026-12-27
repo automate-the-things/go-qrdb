@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package middleware
 
@@ -18,6 +17,7 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
 // AuthorizeMCP checks whether the authenticated caller in ctx may invoke the
@@ -40,7 +40,9 @@ import (
 // arguments name re-checks there itself (AuthorizeTenantTarget).
 //
 // A tool declared public (MCPToolRegistry.RegisterPublic) is admitted with no
-// identity and no authorization, as REST admits a public route.
+// identity and no authorization, as REST admits a public route. A tool
+// carrying identity:public that was not declared public admits any
+// authenticated identity (authenticatedOnly).
 func (m *AuthMiddleware) AuthorizeMCP(ctx context.Context, tools *MCPToolRegistry, toolName string) error {
 	if tools.IsPublic(toolName) {
 		return nil
@@ -58,7 +60,7 @@ func (m *AuthMiddleware) AuthorizeMCP(ctx context.Context, tools *MCPToolRegistr
 		}
 	}
 
-	return m.authorize(ctx, identity, perm)
+	return m.authorize(ctx, identity, authenticatedOnly(perm))
 }
 
 // MCPToolVisible reports whether the caller in ctx may call the named tool,
@@ -82,5 +84,19 @@ func (m *AuthMiddleware) MCPToolVisible(ctx context.Context, tools *MCPToolRegis
 	if !ok {
 		return false
 	}
-	return m.decide(ctx, identity, perm) == nil
+	return m.decide(ctx, identity, authenticatedOnly(perm)) == nil
+}
+
+// authenticatedOnly is the permission an identified caller is authorized
+// against for a tool carrying perm. A tool carrying permission.Public that
+// was not declared public (RegisterPublic) is a no-login verb this endpoint
+// does not open anonymously: it still needs an authenticated identity, and
+// then any identity may call it, as permission.IdentityGated admits. The
+// identity:public sentinel itself can never be granted to a role, so RBAC
+// would refuse it to every caller.
+func authenticatedOnly(perm permission.Permission) permission.Permission {
+	if perm == permission.Public {
+		return permission.IdentityGated
+	}
+	return perm
 }

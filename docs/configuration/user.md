@@ -10,7 +10,8 @@ Configuring `qrdbd`, and confirming that what you wrote is what is running.
 ## Prerequisites
 
 Access to the daemon's config file and the ability to restart it. Configuration
-is read at boot — there is no runtime reconfiguration.
+is read at boot. Nothing changes it at run time until the SPEC row
+stored-configuration ships ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
 
 ## How settings are resolved
 
@@ -30,7 +31,8 @@ qrdbd start --config /etc/qrdb/qrdb.yaml
 
 Layer 3 is read while the config file is loaded, so it needs `--config`. If you
 start the daemon with no config file, only the defaults and your flags apply —
-an otherwise empty file is enough to turn the environment layer on.
+an otherwise empty file is enough to turn the environment layer on. The SPEC
+row stored-configuration removes the need for a file.
 
 ## A minimal file
 
@@ -246,7 +248,7 @@ whether you meant to set it inside a different section than it landed in.
 "seal.strategy": must be one of: passphrase, shamir, none`.** The value names no seal strategy; set one of the three.
 
 **You want to change something without a restart.** Not possible for
-configuration. Some runtime objects are mutable through their own APIs — per
+configuration until the SPEC row stored-configuration ships. Some runtime objects are mutable through their own APIs — per
 database ([../databases/user.md](../databases/user.md)), per tenant
 ([../multi-tenancy/user.md](../multi-tenancy/user.md)), time-series retention
 ([../time-series/user.md](../time-series/user.md)).

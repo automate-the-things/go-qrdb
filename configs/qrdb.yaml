@@ -35,7 +35,6 @@ tls:
   cert_file: ""
   key_file: ""
   client_auth: "require_and_verify"
-  min_version: "TLS1.3"
 
 logging:
   level: "info"

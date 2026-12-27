@@ -1,0 +1,3 @@
+Fixed:
+
+- **Updating a database's MySQL or PostgreSQL setting no longer clears its etcd setting (#2917).** `qrdb database update-protocol`, and the same update over REST, gRPC, the Unix socket, QUIC, MCP and the embedded transport, replaced the whole protocol record, so a database serving etcd clients lost its stored etcd setting and its etcd listener stopped, with a success answer. The update now sets MySQL and PostgreSQL alone. Go callers: `database.Manager.UpdateProtocol`, `UpdateProtocolForTenant` and `Database.UpdateProtocol` ignore `ProtocolConfig.Etcd`; use `UpdateEtcd` or `UpdateEtcdForTenant` to change it.

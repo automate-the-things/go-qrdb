@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -563,7 +562,9 @@ func (e *ReclaimerRequiredError) Error() string {
 // databases: a meta.json in a database's directory. This version reads no
 // such record, so opening the node would leave those databases' data on disk
 // with nothing that lists or resolves them. The node refuses to start
-// instead; the databases are recreated, and their old directories removed.
+// instead. No data is migrated before v1, and the node changed nothing in the
+// data directory: the way on is to export the data with the build that wrote
+// it, or to start this build on an empty data directory.
 type UnmigratedDatabasesError struct {
 	// Records are the paths of the meta.json files found, sorted.
 	Records []string
@@ -573,7 +574,8 @@ type UnmigratedDatabasesError struct {
 func (e *UnmigratedDatabasesError) Error() string {
 	return "database: " + strconv.Itoa(len(e.Records)) +
 		" database record(s) predate the catalog and are not read by this version (first: " +
-		strconv.Quote(e.Records[0]) + "); recreate those databases and remove their directories"
+		strconv.Quote(e.Records[0]) + "); no data is migrated before v1 and the node changed nothing in the data directory: " +
+		"export the data with the build that wrote it, or start this build on an empty data directory"
 }
 
 // ShardIDClaimError reports that a database could not be created because a

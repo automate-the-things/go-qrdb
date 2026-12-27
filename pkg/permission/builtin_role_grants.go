@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package permission
 
@@ -94,7 +93,7 @@ func registerSOGrants() {
 		UsersDisable, UsersSuspend, UsersUnsuspend, UsersInvite,
 		// Tenant management
 		TenantsCreate, TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList, TenantsSetRegistration,
+		TenantsDelete, TenantsList, TenantsSetRegistration, TenantsSetEnrollment,
 		TenantsSetIsolation, TenantsSetEntitlements, TenantsSetStatus,
 		// Key lifecycle (infrastructure keys — delete any key; create infra keys)
 		KeysCreate, KeysDelete, KeysList, KeysGet,
@@ -150,8 +149,11 @@ func registerAdminGrants() {
 		// Wrap/unwrap for key transport
 		KeysWrap, KeysUnwrap,
 		// Tenant DEK keyring lifecycle: rotate, rewrap stored ciphertexts to
-		// the current version, retire old versions, read status.
+		// the current version, retire old versions, read status; create,
+		// list, disable and destroy named keys; move a key to another
+		// wrapping key.
 		DEKRotate, DEKRewrap, DEKRetire, DEKStatus,
+		DEKCreate, DEKList, DEKDisable, DEKDestroy, DEKRewrapKey,
 		// Key material import/export (privileged lifecycle)
 		KeysImport, KeysExport,
 		// Key escrow — full lifecycle (parallels keys:import/export above; a
@@ -196,7 +198,7 @@ func registerAdminGrants() {
 		CeremonyStatus,
 		// Tenant management (self-scope: act on own tenant)
 		TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList, TenantsSetRegistration,
+		TenantsDelete, TenantsList, TenantsSetRegistration, TenantsSetEnrollment,
 		// Per-tenant barrier management (tenant-only scope: a tenant admin
 		// may init/unseal/seal their OWN tenant's barrier and read its
 		// status; the system tenant is structurally denied these by the
@@ -314,7 +316,7 @@ func registerAdminGrants() {
 		// Cross-scope tenant management — only effective for system-tenant Admin.
 		TenantsListCross, TenantsCreateCross, TenantsApprove,
 		TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
-		TenantsSetRegistrationCross,
+		TenantsSetRegistrationCross, TenantsSetEnrollmentCross,
 		// Cross-scope read of another tenant's roles and users (#1768) —
 		// read and list only, like the tenants:*:cross reads above.
 		RolesReadCross, RolesListCross, UsersReadCross, UsersListCross,
@@ -409,8 +411,9 @@ func registerOperatorGrants() {
 		KeysSign, VlogSignHead, KeysVerify,
 		KeysEncrypt, KeysDecrypt,
 		KeysList, KeysGet,
-		// Tenant DEK keyring use, plus rewrap and status for rotation runs.
-		DEKEncrypt, DEKDecrypt, DEKRewrap, DEKStatus,
+		// Tenant DEK keyring use, plus rewrap and status for rotation runs,
+		// and the named-key listing that sits beside status.
+		DEKEncrypt, DEKDecrypt, DEKRewrap, DEKStatus, DEKList,
 		// Key rotation (not creation/deletion)
 		KeysRotate,
 		// Key derivation (KDF / ECDH key agreement)

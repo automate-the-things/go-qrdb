@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package clusterseal
 
@@ -19,6 +18,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 )
 
 func TestErrorMessagesNameTheBarrierAndUnwrap(t *testing.T) {
@@ -45,6 +46,22 @@ func TestErrorMessagesNameTheBarrierAndUnwrap(t *testing.T) {
 		if got := errors.Is(tc.err, cause); got != tc.unwraps {
 			t.Errorf("%T unwraps to the cause = %v, want %v", tc.err, got, tc.unwraps)
 		}
+	}
+}
+
+func TestSealStateUnconfirmedReadsAsRetryableUnavailable(t *testing.T) {
+	err := errors.Join(errors.New("stream ended"), &SealStateUnconfirmedError{})
+	if !dberrors.IsRetryable(err) || dberrors.Code(err) != dberrors.ErrUnavailable {
+		t.Errorf("IsRetryable = %v, Code = %v, want true and the unavailable code", dberrors.IsRetryable(err), dberrors.Code(err))
+	}
+	if _, ok := errors.AsType[*SealStateUnconfirmedError](err); !ok {
+		t.Error("the concrete type no longer matches")
+	}
+	if _, ok := errors.AsType[*SealedError](err); ok {
+		t.Error("an unconfirmed state matched *SealedError")
+	}
+	if held := (&SealedError{Barrier: NodeBarrier()}); dberrors.IsRetryable(held) {
+		t.Error("a held barrier reads as retryable")
 	}
 }
 

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -371,6 +370,46 @@ func TestObjstoreLSM_ClaimFailureClosesTheStore(t *testing.T) {
 	}
 	if opened.closes != 1 {
 		t.Fatalf("store closed %d times, want 1", opened.closes)
+	}
+}
+
+// TestObjstoreLSM_CloseClosesTheStore: a store opened and closed releases
+// the provider client it opened, once, even when closed twice, so each
+// reopen of a tenant home does not leak one.
+func TestObjstoreLSM_CloseClosesTheStore(t *testing.T) {
+	dataDir := t.TempDir()
+	var opened []*closeCountingStore
+	openStore := openObjstoreProvider
+	openObjstoreProvider = func(provider string, settings map[string]string, opts ...objstore.Option) (objcommon.Storage, error) {
+		store, err := openStore(provider, settings, opts...)
+		if err != nil {
+			return nil, err
+		}
+		c := &closeCountingStore{Storage: store}
+		opened = append(opened, c)
+		return c, nil
+	}
+	t.Cleanup(func() { openObjstoreProvider = openStore })
+
+	for range 2 {
+		stg, err := openObjstoreLSM(objstoreLSMLayout{prefix: "tenant-homes/t1", localDir: dataDir, providerDir: dataDir}, atrest.New(nil), qrdbconfig.StorageConfig{})
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		if err := stg.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if err := stg.Close(); err != nil {
+			t.Fatalf("second Close: %v", err)
+		}
+	}
+	if len(opened) != 2 {
+		t.Fatalf("opened %d stores, want 2", len(opened))
+	}
+	for i, c := range opened {
+		if c.closes != 1 {
+			t.Fatalf("store %d closed %d times, want 1", i, c.closes)
+		}
 	}
 }
 

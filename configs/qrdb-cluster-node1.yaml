@@ -46,7 +46,6 @@ tls:
   cert_file: "/etc/qrdb/tls/node1-cert.pem"
   key_file: "/etc/qrdb/tls/node1-key.pem"
   client_auth: "require_and_verify"
-  min_version: "TLS1.3"
 
 auth:
   cluster_trust_domain: "qrdb.cluster"

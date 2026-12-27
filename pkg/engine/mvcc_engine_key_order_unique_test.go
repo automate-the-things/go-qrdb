@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package engine
 
@@ -27,12 +26,25 @@ import (
 )
 
 // TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused proves a unique
-// value-ordered create of the revised form carrying KeyOrderUnique over
-// records that hold a value twice is refused (go-qrdb#2677): it answers a conflict, writes neither an
+// value-ordered create of the revised form carrying KeyOrderUnique or
+// UniqueStrict over records that hold a value twice is refused (go-qrdb#2677): it answers a conflict, writes neither an
 // index nor a catalog record, and the put staged ahead of it in the same
 // Update still commits. Before the fix the backfill skipped the second
 // record and built a unique index that did not index it.
 func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused(t *testing.T) {
+	for name, opts := range map[string]protocol.IndexCreateOptions{
+		"KeyOrderUnique": {KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true, KeyOrderUnique: true},
+		"UniqueStrict":   {KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true},
+	} {
+		t.Run(name, func(t *testing.T) { mvccRevisedUniqueCreateOverDuplicatesRefused(t, opts) })
+	}
+}
+
+// mvccRevisedUniqueCreateOverDuplicatesRefused runs
+// TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused for one unique
+// revised create, opts, that refuses duplicates.
+func mvccRevisedUniqueCreateOverDuplicatesRefused(t *testing.T, opts protocol.IndexCreateOptions) {
+	t.Helper()
 	stg := memory.NewStorage()
 	defer func() { _ = stg.Close() }()
 	eng := openCatalogEngine(t, stg)
@@ -43,7 +55,7 @@ func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused(t *testing.T) {
 	// The duplicate is staged by an earlier entry of the create's Update.
 	results := applyMVCCEntries(t, eng, []sm.Entry{
 		mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"a@example.com"}`), 0),
-		catalogCreate(t, 3, protocol.IndexCreateOptions{KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true, KeyOrderUnique: true}),
+		catalogCreate(t, 3, opts),
 	})
 	// The put ahead of the refused create committed: a read at the
 	// snapshot after the Update answers it.
@@ -69,7 +81,7 @@ func TestMVCCEngine_RevisedUniqueCreateOverDuplicatesRefused(t *testing.T) {
 	// Without the duplicate the same create builds the index.
 	applyMVCCEntries(t, eng, []sm.Entry{
 		mvccPutEntry(4, []byte("user/2"), []byte(`{"email":"b@example.com"}`), 0),
-		catalogCreate(t, 5, protocol.IndexCreateOptions{KeyPrefix: "user/", Unique: true, KeyOrder: true, KeyOrderRecord: true, KeyOrderUnique: true}),
+		catalogCreate(t, 5, opts),
 	})
 	wantEmailKeys(t, eng, "a@example.com", "user/1")
 	wantEmailKeys(t, eng, "b@example.com", "user/2")
