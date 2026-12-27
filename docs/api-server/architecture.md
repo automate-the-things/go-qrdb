@@ -371,7 +371,7 @@ own**:
   browser / gRPC-Web client
         │ POST /grpc-web/qrdb.v1.QRDBService/Put   (REST listener: HTTP/1.1, HTTP/2, HTTP/3)
         ▼
-  pkg/api/rest  grpcWebDispatch ── ahead of every REST layer
+  pkg/api/rest  grpcWebDispatch ── after path canonicalisation, ahead of REST's CORS and authentication
         ▼
   pkg/api/grpcweb  Handler ── framing only: media type, base64 text, trailer frame, CORS
         ▼
@@ -390,9 +390,11 @@ server hosts is reachable, its own and every module's, with no registration
 of its own. The translator holds no authorization logic, so there is nothing
 in it to drift from native gRPC.
 
-The REST server sends a request under the prefix straight to the translator,
-ahead of its own authentication, authorization and CORS layers — those would be
-a second chain — and refuses at construction any REST route that would match a
+The REST server caps the request body, records the caller's address and TLS
+state and canonicalises the path, as for every request. It then charges a
+request under the prefix to the client-address limiter and hands it to the
+translator, ahead of its own authentication, authorization and CORS layers —
+those would be a second chain. It refuses at construction any REST route that would match a
 path under the prefix (`*rest.GRPCWebRouteCollisionError`), so the prefix has
 one owner. CORS for gRPC-Web is its own, configured beside it
 (`allowed_origins`, `allow_credentials`), off unless origins are listed.
@@ -594,10 +596,11 @@ for example [../key-value/architecture.md](../key-value/architecture.md#data-flo
   the sealed-window allowlist, the SO gate and every handler resolve the
   request's decoded path; chi on its own would route on the raw, still-encoded
   path whenever the request carried an escape such as `%2F`, so one request
-  could be authorized as one route and served by another. The outermost layer
-  of the REST handler — which the HTTP/3 listener shares — therefore
-  canonicalises every request to its decoded path before anything else sees
-  it. A name containing `/` is not addressable through a single-segment route
+  could be authorized as one route and served by another. The REST handler —
+  which the HTTP/3 listener shares — therefore canonicalises every request to
+  its decoded path before any layer that resolves a path. Only layers that read
+  no path run earlier: the arrival time, the body cap, and the recording of the
+  caller's TLS state and address. A name containing `/` is not addressable through a single-segment route
   (`/v1/databases/{name}` and the like); a wildcard route (`/kv/*`) receives
   the decoded key.
 - **Public routes are explicit and few** — Health on every transport (`GET /health`,
