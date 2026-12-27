@@ -160,13 +160,19 @@ PINs have **no `qrdb` verb group of their own.** They are set during the
 ceremony and the barrier lifecycle:
 
 ```bash
-qrdb init --passphrase '<pp>' --so-pin-file so.pin --user-pin-file user.pin
+qrdb init --barrier-strategy passphrase --passphrase '<pp>' \
+          --so-pin-file so.pin --user-pin-file user.pin --admin-csr admin.csr
 qrdb barrier init --barrier-strategy passphrase --passphrase '<pp>' \
                   --so-pin-file so.pin --user-pin-file user.pin
 qrdb barrier seal --so-pin-file so.pin -y
 qrdb barrier rekey --threshold 3 --so-pin-file so.pin
 qrdb barrier recovery generate --threshold 3 --so-pin-file so.pin
 ```
+
+`qrdb init` is the only bootstrap of a `qrdbd` node, and it needs exactly one
+admin credential flag (`--admin-csr`, `--admin-cert` or `--admin-generate`).
+A `qrdbd` node refuses `qrdb barrier init` for its system barrier and points
+you to `qrdb init`; `qrdb barrier init` is for a standalone embedded node.
 
 PINs never come from argv: each comes from a no-echo prompt, an owner-only
 file (`--so-pin-file`, `--user-pin-file`, mode 0600 or stricter; on Windows a
