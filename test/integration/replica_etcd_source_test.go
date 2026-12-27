@@ -91,10 +91,11 @@ func TestReplicaShipsFromAnotherClusterOverEtcd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get source: %v", err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		st := sh.Status()
-		got := map[string]string{}
+	var st replica.Status
+	var got map[string]string
+	if !pollUntil(30*time.Second, 50*time.Millisecond, func() bool {
+		st = sh.Status()
+		got = map[string]string{}
 		err := local.Scan(ctx, prefix, func(k string, v []byte) error {
 			got[k] = string(v)
 			return nil
@@ -106,13 +107,9 @@ func TestReplicaShipsFromAnotherClusterOverEtcd(t *testing.T) {
 		for _, kv := range want.Kvs {
 			same = same && got[string(kv.Key)] == string(kv.Value)
 		}
-		if same && st.AppliedRevision >= last && st.WithinBound {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("replica not caught up: %d of %d keys, status %+v", len(got), len(want.Kvs), st)
-		}
-		time.Sleep(50 * time.Millisecond)
+		return same && st.AppliedRevision >= last && st.WithinBound
+	}) {
+		t.Fatalf("replica not caught up: %d of %d keys, status %+v", len(got), len(want.Kvs), st)
 	}
 	if v, err := local.Get(ctx, "/elsewhere/k"); err != nil || v != nil {
 		t.Fatalf("a key outside the shipped prefix: Get = %q, %v; want absent", v, err)
@@ -122,18 +119,14 @@ func TestReplicaShipsFromAnotherClusterOverEtcd(t *testing.T) {
 	// acknowledgement to the value being readable at the replica.
 	put(prefix+"timed", "now")
 	acked := time.Now()
-	for {
+	if !pollUntil(maxLag, 5*time.Millisecond, func() bool {
 		v, err := local.Get(ctx, prefix+"timed")
 		if err != nil {
 			t.Fatalf("Get local: %v", err)
 		}
-		if string(v) == "now" {
-			break
-		}
-		if elapsed := time.Since(acked); elapsed >= maxLag {
-			t.Fatalf("a live write not at the replica %v after the source acknowledged it; MaxLag is %v", elapsed, maxLag)
-		}
-		time.Sleep(5 * time.Millisecond)
+		return string(v) == "now"
+	}) {
+		t.Fatalf("a live write not at the replica %v after the source acknowledged it; MaxLag is %v", time.Since(acked), maxLag)
 	}
 	if elapsed := time.Since(acked); elapsed >= maxLag {
 		t.Fatalf("a live write reached the replica %v after the source acknowledged it; MaxLag is %v", elapsed, maxLag)
