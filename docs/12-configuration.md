@@ -84,6 +84,14 @@ storage:
   wal_dir: ""
   max_open_files: 0
 
+backup:
+  # destination: unset; see the "backup" section below.
+  # schedules: none; a schedule requires destination.
+  restore_test:
+    dir: ""                 # empty: backup-restore-test under raft.data_dir
+    max_bytes: 0            # 0: bounded by free space only
+    timeout: "1h"
+
 tls:
   enabled: true
   ca_file: ""
@@ -621,6 +629,90 @@ Configures the underlying storage backend.
 - When `wal_dir` is empty, the WAL is stored in the default data directory. Placing the WAL on a separate disk can improve write throughput by isolating sequential WAL writes from random SSTable I/O. A standalone node with a `wal_dir` outside its Pebble store cannot take an at-rest encryption migration: the migration is refused before it starts (see `docs/barrier-seal/engineering.md`, "What a system-scope migration re-encrypts").
 - **`backend` selects the standalone node store, and nothing else does.** The first `databases[]` entry's `backend` no longer selects it: a file that named its store only there now opens `pebble` (or the `backend` set here). A `databases[]` entry naming `raft` is refused in standalone mode.
 - **A node refuses another backend's store.** Before it creates or opens anything, a standalone node checks its data directory's node store roots (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`). When a non-empty root of another backend than `backend` holds a store, start fails with `StoreBackendMismatchError`, which names the directory, the backend found and the one configured; the store is left as it was. `memory` refuses over a persistent store too. The way out: set `storage.backend` to the backend the directory holds.
+
+---
+
+### backup
+
+Configures where backups are kept, and the schedules on which a node is to
+capture, verify, retain and restore-test them.
+
+> **The scheduler is not built yet.** `backup.schedules` and
+> `backup.restore_test` are read and checked when `qrdbd start` loads its
+> configuration file, and a wrong value stops the start. Nothing runs a
+> schedule: no capture, verification,
+> deletion or restore test happens from these keys. Until it does, take
+> backups with `qrdb backup create`.
+
+| Field          | Type                     | Default | Required | Description |
+|----------------|--------------------------|---------|----------|-------------|
+| `destination`  | ObjstoreConfig           | —       | with `schedules` | go-objstore provider backups are written to and restored from; see [backup-restore](backup-restore/engineering.md#configuration) |
+| `schedules`    | []BackupScheduleConfig   | `[]`    | no       | The scheduled captures; empty schedules nothing |
+| `restore_test` | BackupRestoreTestConfig  | see below | no     | Where and within which bounds this node runs a scheduled restore test |
+
+**`backup.schedules[]`:**
+
+| Field                | Type     | Default | Required | Description |
+|----------------------|----------|---------|----------|-------------|
+| `name`               | string   | —       | yes      | Name of the schedule, unique in the list |
+| `every`              | duration | —       | yes      | Time between two captures |
+| `at`                 | string   | `00:00` | no       | UTC time of day, `HH:MM`, the captures are counted from |
+| `shards`             | []uint64 | `[]`    | no       | Shard IDs to capture; empty is every shard the running member holds, less the groups of strict tenants |
+| `key_provider`       | string   | `""`    | no       | Key provider that wraps the capture's key; empty is the service's default provider |
+| `key_ref`            | string   | `""`    | no       | Name of the wrapping key at that provider, never key material |
+| `verify_every`       | duration | `""`    | no       | Time between two verifications of a kept capture; empty verifies it right after the write only |
+| `keep_last`          | int      | `0`     | no       | Keep this many of the newest verified captures; `0` is no count rule |
+| `keep_for`           | duration | `""`    | no       | Keep every verified capture younger than this; empty is no age rule |
+| `restore_test_every` | duration | `""`    | no       | Time between two restore tests of the newest verified capture; empty runs none |
+
+**`backup.restore_test`:**
+
+| Field       | Type     | Default | Required | Description |
+|-------------|----------|---------|----------|-------------|
+| `dir`       | string   | `""` (`backup-restore-test` under `raft.data_dir`) | no | Absolute path of the scratch directory |
+| `max_bytes` | int64    | `0`     | no       | Largest capture a restore test restores, in bytes; `0` is bounded by free space only |
+| `timeout`   | duration | `1h`    | no       | Longest a restore test may run |
+
+```yaml
+backup:
+  destination:
+    provider: s3
+    settings:
+      bucket: qrdb-backups
+      region: us-east-1
+  schedules:
+    - name: nightly
+      every: 24h
+      at: "02:30"
+      keep_last: 7
+      keep_for: 720h
+      restore_test_every: 168h
+```
+
+**Validation rules:**
+
+- `destination.provider` is required when `destination` is set, and `destination.credentials.key_file` requires `destination.credentials.secret_file`.
+- `schedules` requires `destination`.
+- `schedules[].name` is 1 to 63 lower-case letters, digits or hyphens, starts with a letter or a digit, and is used once.
+- `schedules[].every` is a Go duration of at least `10s`. There is no unit for days: write `24h`.
+- `schedules[].at` is `HH:MM`, from `00:00` to `23:59`.
+- `schedules[].shards` lists IDs greater than 0, each once.
+- `schedules[].verify_every`, `keep_for` and `restore_test_every`, when set, must not be under `every`.
+- `schedules[].keep_last` must not be negative.
+- `restore_test.dir`, when set, is an absolute path, and neither `raft.data_dir` nor a parent of it.
+- `restore_test.max_bytes` must not be negative, and `restore_test.timeout` must be greater than zero.
+
+An error names a schedule by its name, for example
+`backup.schedules[nightly].every`; a wrong name is reported on
+`backup.schedules[].name`.
+
+**Notes:**
+
+- A schedule needs `mode: raft`, `lease.enabled` and `watch.enabled`: a lock picks the member that runs it. `Config.ValidateCapabilities()` refuses `schedules` where one is missing, and `schedules[].shards` on a standalone node.
+- An embedded node (`sdk/go/node`) gets these checks from `config.Load` and `Config.ValidateCapabilities()`; a program that builds a `Config` in code calls `Config.Validate()` and `Config.ValidateCapabilities()` itself.
+- The checks read the file and the environment. A `--mode` or `--data-dir` flag is not compared with `backup.schedules` or `restore_test.dir`.
+- No key chooses an algorithm, a compression or plaintext. `encryption` or `compression` in a schedule is an `*UnknownFieldError`; a scheduled capture is to take the backup service's defaults.
+- `schedules` is set in the file only. The `restore_test` keys can also be set in the environment (`QRDB_BACKUP_RESTORE_TEST_TIMEOUT`). None has a CLI flag.
 
 ---
 
