@@ -54,6 +54,10 @@ type ServicePrincipal struct {
 	// State is StateActive or StateDisabled, and StateDeleted only as the
 	// answer to a read of a deleted principal's identifier.
 	State State `json:"state"`
+	// Deleted reports whether the principal is deleted: its identifier and name
+	// are kept so that an audit record resolves, and it proves nothing. It is
+	// true exactly when State is StateDeleted.
+	Deleted bool `json:"deleted"`
 	// CreatedAt and UpdatedAt are in UTC. Of a deleted principal, UpdatedAt is
 	// the time of the delete and CreatedAt is zero: it is not kept.
 	CreatedAt time.Time `json:"createdAt"`
@@ -63,10 +67,6 @@ type ServicePrincipal struct {
 // Active reports whether the principal may be used. Any state other than
 // StateActive, an unknown one included, is not active.
 func (p *ServicePrincipal) Active() bool { return p != nil && p.State == StateActive }
-
-// Deleted reports whether p stands for a deleted principal: its identifier and
-// name are kept so that an audit record resolves, and it proves nothing.
-func (p *ServicePrincipal) Deleted() bool { return p != nil && p.State == StateDeleted }
 
 // CreateRequest creates a service principal.
 type CreateRequest struct {

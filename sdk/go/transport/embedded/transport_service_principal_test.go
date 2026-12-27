@@ -72,7 +72,7 @@ func TestServicePrincipals_FiveVerbs(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 	gone, err := tr.GetServicePrincipal(ctx, created.ID)
-	if err != nil || !gone.Deleted() || gone.Active() || gone.ID != created.ID || gone.Name != created.Name {
+	if err != nil || !gone.Deleted || gone.Active() || gone.ID != created.ID || gone.Name != created.Name {
 		t.Errorf("get of a deleted record = %+v, %v, want its name in state deleted", gone, err)
 	}
 	_, disableErr := tr.DisableServicePrincipal(ctx, created.ID)

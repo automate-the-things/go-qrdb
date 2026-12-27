@@ -41,6 +41,11 @@ func TestRecordRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(got, record()) {
 		t.Fatalf("round trip = %+v, want %+v", got, record())
 	}
+	gone := record()
+	gone.State, gone.Deleted = serviceprincipal.StateDeleted, true
+	if got, err := FromProto(ToProto(gone)); err != nil || !reflect.DeepEqual(got, gone) {
+		t.Fatalf("round trip of a deleted record = %+v, %v, want %+v", got, err, gone)
+	}
 	if ToProto(nil) != nil {
 		t.Fatal("ToProto(nil) is not nil")
 	}

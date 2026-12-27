@@ -55,7 +55,8 @@ func ToProto(p *serviceprincipal.ServicePrincipal) *pb.ServicePrincipal {
 	}
 }
 
-// FromProto converts a protobuf record. A nil message converts to nil.
+// FromProto converts a protobuf record. The message holds the state, which tells
+// whether the principal is deleted. A nil message converts to nil.
 func FromProto(m *pb.ServicePrincipal) (*serviceprincipal.ServicePrincipal, error) {
 	if m == nil {
 		return nil, nil
@@ -68,12 +69,14 @@ func FromProto(m *pb.ServicePrincipal) (*serviceprincipal.ServicePrincipal, erro
 	if err != nil {
 		return nil, err
 	}
+	state := serviceprincipal.State(m.GetState())
 	return &serviceprincipal.ServicePrincipal{
 		ID:        m.GetId(),
 		TenantID:  m.GetTenantId(),
 		Kind:      m.GetKind(),
 		Name:      m.GetName(),
-		State:     serviceprincipal.State(m.GetState()),
+		State:     state,
+		Deleted:   state == serviceprincipal.StateDeleted,
 		CreatedAt: created,
 		UpdatedAt: updated,
 	}, nil

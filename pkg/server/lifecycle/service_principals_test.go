@@ -62,7 +62,7 @@ func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 	if _, err := after.Store.Delete(ctx, p.ID); err != nil {
 		t.Fatalf("Delete after activation: %v", err)
 	}
-	if got, err := after.Store.Get(ctx, p.ID); err != nil || !got.Deleted() {
+	if got, err := after.Store.Get(ctx, p.ID); err != nil || !got.Deleted {
 		t.Fatalf("Get after delete = %+v, %v, want the marker", got, err)
 	}
 }

@@ -286,9 +286,10 @@ grants nothing by itself.
 | Delete | `DELETE /service-principals/{id}` (204) | `DeleteServicePrincipal` | `serviceprincipal.Delete` | `qrdb_service_principal_delete` | `DeleteServicePrincipal` | `service_principals:delete` |
 
 The JSON body of a service principal is `{"id", "tenantId", "kind", "name",
-"state", "createdAt", "updatedAt"}`. `kind` is always `svc`; `state` is
-`active` or `disabled`, and `deleted` in the answer to a read of a deleted
-one's identifier. A create takes `{"name", "tenantId"}`; a list answers
+"state", "deleted", "createdAt", "updatedAt"}`. `kind` is always `svc`; `state`
+is `active` or `disabled`, and `deleted` in the answer to a read of a deleted
+one's identifier. The boolean `deleted` is true only there; the gRPC message
+has `state` alone, and every Go client sets the field `Deleted`. A create takes `{"name", "tenantId"}`; a list answers
 `{"servicePrincipals", "total", "hasMore"}`, 50 to a page unless `pageSize`
 asks for up to 1000.
 
@@ -308,7 +309,7 @@ asks for up to 1000.
   applies to a service of that name.
 - **A deleted identifier still resolves**, so an audit record that holds it can
   be read: get by ID answers its `id`, `tenantId`, `kind` and `name`, with
-  `state` `deleted`, `updatedAt` the time of the delete and `createdAt` the
+  `state` `deleted`, `deleted` true, `updatedAt` the time of the delete and `createdAt` the
   zero time. It answers the owning tenant only; no list holds it, and a disable
   or delete of it is not found.
 - **Each verb is audited** with the caller, as `service_principal.create`,

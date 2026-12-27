@@ -229,7 +229,7 @@ func TestServicePrincipals_OnEveryTransport(t *testing.T) {
 
 			c.requireOtherTenantRefused(t, created.ID)
 
-			if got, err := client.GetServicePrincipal(ctx, created.ID); err != nil || got.ID != created.ID || !got.Active() {
+			if got, err := client.GetServicePrincipal(ctx, created.ID); err != nil || got.ID != created.ID || !got.Active() || got.Deleted {
 				t.Fatalf("get = %+v, %v", got, err)
 			}
 			page, err := client.ListServicePrincipals(ctx, &transport.ListServicePrincipalsRequest{})
@@ -258,7 +258,7 @@ func (c *principalCell) requireDeleted(t *testing.T, id string) {
 	t.Helper()
 	client, ctx := c.principals(t, principalOwner)
 	got, err := client.GetServicePrincipal(ctx, id)
-	if err != nil || !got.Deleted() || got.Active() || got.ID != id || got.Name != principalName || got.TenantID != principalOwner || got.UpdatedAt.IsZero() {
+	if err != nil || !got.Deleted || got.Active() || got.ID != id || got.Name != principalName || got.TenantID != principalOwner || got.UpdatedAt.IsZero() {
 		t.Errorf("get after delete = %+v, %v, want the name in state deleted", got, err)
 	}
 	if page, err := client.ListServicePrincipals(ctx, &transport.ListServicePrincipalsRequest{}); err != nil || page.Total != 0 {
