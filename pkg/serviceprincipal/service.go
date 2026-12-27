@@ -16,6 +16,7 @@ package serviceprincipal
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -39,7 +40,20 @@ const (
 type audited struct {
 	Store
 	logger audit.AuditLogger
+	// deletes is Store when it keeps the event of a delete with the delete.
+	deletes owingStore
 }
+
+// owingStore keeps the audit event of a delete in the step that deletes, so
+// that the trail gets it although the deleter failed.
+type owingStore interface {
+	deleteOwing(ctx context.Context, id string, event func(*ServicePrincipal) audit.AuditEvent) (*ServicePrincipal, *owed, error)
+	overdue(ctx context.Context) ([]*owed, error)
+}
+
+// onceAttr is the attribute of a delete's event that is never the same in two:
+// the identifier of the deleted principal.
+const onceAttr = "deletion_id"
 
 // WithAudit returns store with every completed create, read, list, disable and
 // delete recorded on logger. A nil logger returns store as it is.
@@ -47,7 +61,9 @@ func WithAudit(store Store, logger audit.AuditLogger) Store {
 	if store == nil || logger == nil {
 		return store
 	}
-	return &audited{Store: store, logger: logger}
+	a := &audited{Store: store, logger: logger}
+	a.deletes, _ = store.(owingStore)
+	return a
 }
 
 func (a *audited) Create(ctx context.Context, req *CreateRequest) (*ServicePrincipal, error) {
@@ -67,7 +83,89 @@ func (a *audited) Disable(ctx context.Context, id string) (*ServicePrincipal, er
 }
 
 func (a *audited) Delete(ctx context.Context, id string) (*ServicePrincipal, error) {
-	return a.one(ctx, AuditActionDelete, func() (*ServicePrincipal, error) { return a.Store.Delete(ctx, id) })
+	if a.deletes == nil {
+		return a.one(ctx, AuditActionDelete, func() (*ServicePrincipal, error) { return a.Store.Delete(ctx, id) })
+	}
+	who, err := a.actor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a.payOverdue(ctx)
+	p, debt, err := a.deletes.deleteOwing(ctx, id, func(p *ServicePrincipal) audit.AuditEvent {
+		ev := who.on(AuditActionDelete, p)
+		ev.Attributes[onceAttr] = p.ID
+		return ev
+	})
+	if err != nil {
+		return nil, err
+	}
+	a.pay(ctx, debt, false)
+	return p, nil
+}
+
+// payOverdue writes the events of the tenant's deletes whose deleter did not.
+// Its failure fails no verb: the events stay for the next one.
+func (a *audited) payOverdue(ctx context.Context) {
+	if a.deletes == nil {
+		return
+	}
+	late, err := a.deletes.overdue(ctx)
+	if err != nil {
+		slog.Warn("serviceprincipal: audit events of deletes not read", "error", err)
+	}
+	for _, debt := range late {
+		a.pay(ctx, debt, true)
+	}
+}
+
+// pay writes debt's event to every trail and then forgets it. An event a trail
+// refused stays owed. again tells that an earlier caller may have written it.
+func (a *audited) pay(ctx context.Context, debt *owed, again bool) {
+	// The delete is done, so a caller that gave up does not stop its event.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
+	written := true
+	for _, l := range audit.Destinations(a.logger) {
+		trail := &onceTrail{AuditLogger: l, again: again}
+		audit.EmitBestEffort(ctx, trail, "serviceprincipal", debt.event)
+		written = written && !trail.failed
+	}
+	if !written {
+		return
+	}
+	if err := debt.settle(ctx); err != nil {
+		slog.Warn("serviceprincipal: a written audit event stays owed", "resource", debt.event.Resource, "error", err)
+	}
+}
+
+// onceTrail writes a delete's event to one trail unless the trail has it.
+type onceTrail struct {
+	audit.AuditLogger
+	again  bool
+	failed bool
+}
+
+func (t *onceTrail) Emit(ctx context.Context, ev audit.AuditEvent) error {
+	err := t.once(ctx, ev)
+	t.failed = err != nil
+	return err
+}
+
+func (t *onceTrail) once(ctx context.Context, ev audit.AuditEvent) error {
+	if once, ok := t.AuditLogger.(audit.OnceEmitter); ok {
+		_, err := once.EmitOnce(ctx, ev, onceAttr)
+		return err
+	}
+	if t.again {
+		page, err := t.Query(ctx, audit.Filter{TenantID: ev.TenantID, Resource: ev.Resource, Action: ev.Action, Limit: 1})
+		if err != nil {
+			return err
+		}
+		if page != nil && len(page.Events) > 0 {
+			return nil
+		}
+	}
+	return t.AuditLogger.Emit(ctx, ev)
 }
 
 func (a *audited) List(ctx context.Context, req *ListRequest) (*ListResponse, error) {
@@ -75,6 +173,7 @@ func (a *audited) List(ctx context.Context, req *ListRequest) (*ListResponse, er
 	if err != nil {
 		return nil, err
 	}
+	a.payOverdue(ctx)
 	resp, err := a.Store.List(ctx, req)
 	if err == nil {
 		a.emit(ctx, who.event(AuditActionList, tenantid.Normalize(tenant.FromContext(ctx)), "service_principal",
@@ -89,6 +188,7 @@ func (a *audited) one(ctx context.Context, action string, verb func() (*ServiceP
 	if err != nil {
 		return nil, err
 	}
+	a.payOverdue(ctx)
 	p, err := verb()
 	if err == nil {
 		a.emit(ctx, who.on(action, p))

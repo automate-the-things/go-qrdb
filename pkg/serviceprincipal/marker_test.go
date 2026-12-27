@@ -200,7 +200,12 @@ func TestInterruptedDeleteLeavesRecordOrMarker(t *testing.T) {
 			kv.batch = func([]kvstore.KV) (bool, error) { return true, errDown }
 		}
 		_, err := s.Delete(ctx, p.ID)
-		wantAs[*StoreError](t, "interrupted Delete", err)
+		if applied && err != nil {
+			t.Fatalf("Delete that was applied = %v, want it to stand", err)
+		}
+		if !applied {
+			wantAs[*StoreError](t, "interrupted Delete", err)
+		}
 		kv.after, kv.batch = nil, nil
 		got, err := s.Get(ctx, p.ID)
 		if err != nil || got.Deleted() != applied || got.Name != "a" {

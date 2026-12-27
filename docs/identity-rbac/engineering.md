@@ -553,9 +553,18 @@ Invariants:
   interrupted delete leaves the record or the marker. The marker, at
   `__sys:service_principals/deleted/<tenant>/<id>`, holds the identifier, the
   tenant, the name and the time of the delete, and is never removed.
+- **A delete's audit event is written in that batch too**, at
+  `__sys:service_principals/unaudited/<tenant>/<id>`, and removed once every
+  trail has it. A deleter that fails in between leaves it there; a minute later
+  the next verb in the tenant writes it, with the first caller and the time of
+  the delete. Its attribute `deletion_id` keeps a trail from holding it twice.
+- **A write whose reply is lost is read back**: a create or delete that was
+  applied stands and is answered so; one that cannot be told is an error, and
+  a create never takes an identifier back.
 - **An identifier is generated, never chosen by the caller and never used
-  again**: the batch of a create requires that no record and no marker holds
-  it, and the create generates another when one does.
+  again**: it starts with its tenant's id, so no other tenant can hold it, the
+  batch of a create requires that no record and no marker holds it, and the
+  create generates another when one does.
 - **The last deleted identifier of a free name is kept** at
   `__sys:service_principal_idx/deleted/<tenant>/<name>`. The resolver answers it
   as not active, so a `deny` that names it (`id:<identifier>`) applies and an `allow` does not.
