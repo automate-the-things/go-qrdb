@@ -229,8 +229,22 @@ text.
 | `SearchByMetadata` | filter JSON + `limit`/`offset` | metadata scan, no vector maths |
 | `HybridSearch` | query vector + filter JSON + `k` | traversal with filtering |
 
-`min_score` is a post-filter on similarity; it reduces results, it does not make
-the search cheaper.
+`min_score` is a post-filter: a result whose `Score` is below it is dropped. It
+reduces results; it does not make the search cheaper. An absent `min_score` is
+no bound; 0 and negative values are bounds like any other. `Distance` is the
+value the index computes for the namespace's metric. `Score` is the
+similarity, higher is more similar, and results are ordered by it, best first:
+
+| Metric | `Score` |
+|---|---|
+| `cosine` | the cosine similarity: 1 minus `Distance` |
+| `dot_product` | the dot product: `Distance` negated |
+| `euclidean`, `manhattan` | 1 / (1 + `Distance`): 1 for an identical vector, falling toward 0 as the distance grows |
+
+`min_score` and `ef_search` are options of `SearchSimilar`, `SearchByID` and
+`HybridSearch` on every transport. `ef_search` applies to that request only, on
+an `hnsw` index; absent or 0 keeps the namespace's value. An option a transport
+accepts reaches the service or is refused with a typed error.
 
 ## Error semantics
 
