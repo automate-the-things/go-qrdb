@@ -14,6 +14,7 @@
 package statemachine
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
@@ -29,7 +30,7 @@ import (
 //   - kv.ListQuery: returns sorted []string of keys matching the prefix
 //   - index.IndexQueryRequest: exact-match index query
 //   - index.IndexScanRequest: range index scan
-//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, never answered by a scan
+//   - index.IndexPageRequest: refused with *index.PageUnsupportedError, or *index.NotFoundError for a missing index, never answered by a scan
 //   - index.IndexListRequest: list all indexes
 //   - lease.LeaseTimeToLiveQuery: lease TTL lookup
 //   - lease.LeasesQuery: list all leases
@@ -157,6 +158,28 @@ func (k *KVStateMachine) listKeys(prefix string) ([]string, error) {
 // its Scan would read every match (SPEC row index-paging).
 const indexPageUnsupportedReason = "this state machine has no bounded index read"
 
+// refuseIndexPage returns the refusal of a page of the named index:
+// *index.NotFoundError when the manager's catalog does not hold it,
+// *index.PageUnsupportedError when it does, and the catalog's own error when
+// it cannot be read. A dropped or misspelled index is never reported as one
+// that exists and cannot be paged.
+func refuseIndexPage(im IndexManager, name string) error {
+	listed, err := im.List()
+	if err != nil {
+		return err
+	}
+	for _, entry := range listed {
+		have, ok := entry.(string)
+		if !ok {
+			return &IncompleteDataError{Reason: fmt.Sprintf("index catalog entry is a %T, not an index name", entry)}
+		}
+		if have == name {
+			return &index.PageUnsupportedError{IndexName: name, Reason: indexPageUnsupportedReason}
+		}
+	}
+	return &index.NotFoundError{Name: name}
+}
+
 func (k *KVStateMachine) lookupIndex(query interface{}) (interface{}, bool, error) {
 	switch q := query.(type) {
 	case index.IndexQueryRequest:
@@ -177,7 +200,7 @@ func (k *KVStateMachine) lookupIndex(query interface{}) (interface{}, bool, erro
 		if k.indexManager == nil {
 			return nil, true, &ServiceNotConfiguredError{Service: "index"}
 		}
-		return nil, true, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: indexPageUnsupportedReason}
+		return nil, true, refuseIndexPage(k.indexManager, q.IndexName)
 
 	case index.IndexListRequest:
 		if k.indexManager == nil {

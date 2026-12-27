@@ -81,7 +81,7 @@ func (f *FastStateMachine) lookupIndex(query interface{}) (interface{}, bool, er
 		if f.indexManager == nil {
 			return nil, true, &ServiceNotConfiguredError{Service: "index"}
 		}
-		return nil, true, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: indexPageUnsupportedReason}
+		return nil, true, refuseIndexPage(f.indexManager, q.IndexName)
 
 	case index.IndexListRequest:
 		if f.indexManager == nil {
