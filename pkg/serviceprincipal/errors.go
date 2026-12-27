@@ -22,6 +22,32 @@ import (
 // swap a record in one step.
 var ErrStoreNotAtomic = errors.New("serviceprincipal: store must implement kvstore.AtomicKVStore")
 
+// ErrNoSecretStore is returned when the tenant has no credential store that
+// keeps a client credential's secret.
+var ErrNoSecretStore = errors.New("serviceprincipal: no credential store holds client credentials here")
+
+// CertificateBoundError is returned when a service principal of the tenant is
+// already bound to the certificate of this name and issuer.
+type CertificateBoundError struct {
+	Name   string
+	Issuer string
+}
+
+func (e *CertificateBoundError) Error() string {
+	return "serviceprincipal: certificate " + strconv.Quote(e.Name) + " of issuer " + strconv.Quote(e.Issuer) + " is bound already"
+}
+
+// CredentialNotFoundError is returned when the principal holds no credential
+// of the identifier.
+type CredentialNotFoundError struct {
+	ID          string
+	PrincipalID string
+}
+
+func (e *CredentialNotFoundError) Error() string {
+	return "serviceprincipal: " + strconv.Quote(e.PrincipalID) + " has no credential " + strconv.Quote(e.ID)
+}
+
 // NotFoundError is returned when the caller's tenant holds no service
 // principal of the identifier or name. A principal of another tenant is
 // reported the same way.

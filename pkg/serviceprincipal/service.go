@@ -16,6 +16,7 @@ package serviceprincipal
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -24,13 +25,16 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
-// The audited actions of the five verbs.
+// The audited actions of the verbs.
 const (
-	AuditActionCreate  = "service_principal.create"
-	AuditActionRead    = "service_principal.read"
-	AuditActionList    = "service_principal.list"
-	AuditActionDisable = "service_principal.disable"
-	AuditActionDelete  = "service_principal.delete"
+	AuditActionCreate                 = "service_principal.create"
+	AuditActionRead                   = "service_principal.read"
+	AuditActionList                   = "service_principal.list"
+	AuditActionDisable                = "service_principal.disable"
+	AuditActionDelete                 = "service_principal.delete"
+	AuditActionBindCertificate        = "service_principal.bind_certificate"
+	AuditActionCreateClientCredential = "service_principal.create_client_credential"
+	AuditActionUnbindCredential       = "service_principal.unbind_credential"
 )
 
 // audited records each verb a caller completes, with the caller's identity.
@@ -40,8 +44,7 @@ type audited struct {
 	logger audit.AuditLogger
 }
 
-// WithAudit returns store with every completed create, read, list, disable and
-// delete recorded on logger. A nil logger returns store as it is.
+// WithAudit returns store with every completed verb recorded on logger. A nil logger returns store as it is.
 func WithAudit(store Store, logger audit.AuditLogger) Store {
 	if store == nil || logger == nil {
 		return store
@@ -67,6 +70,37 @@ func (a *audited) Disable(ctx context.Context, id string) (*ServicePrincipal, er
 
 func (a *audited) Delete(ctx context.Context, id string) (*ServicePrincipal, error) {
 	return a.one(ctx, AuditActionDelete)(a.Store.Delete(ctx, id))
+}
+
+func (a *audited) BindCertificate(ctx context.Context, req *BindCertificateRequest) (*ServicePrincipal, error) {
+	p, err := a.Store.BindCertificate(ctx, req)
+	if err == nil {
+		c := p.certificate(strings.ToLower(req.Issuer), req.Name)
+		a.credential(ctx, AuditActionBindCertificate, p, map[string]any{"credential_id": c.ID, "certificate_name": c.Name, "certificate_issuer": c.Issuer})
+	}
+	return p, err
+}
+
+func (a *audited) CreateClientCredential(ctx context.Context, id string) (*ClientCredential, error) {
+	made, err := a.Store.CreateClientCredential(ctx, id)
+	if err == nil {
+		a.credential(ctx, AuditActionCreateClientCredential, made.ServicePrincipal, map[string]any{"credential_id": made.CredentialID})
+	}
+	return made, err
+}
+
+func (a *audited) Unbind(ctx context.Context, id, credentialID string) (*ServicePrincipal, error) {
+	p, err := a.Store.Unbind(ctx, id, credentialID)
+	if err == nil {
+		a.credential(ctx, AuditActionUnbindCredential, p, map[string]any{"credential_id": credentialID})
+	}
+	return p, err
+}
+
+// credential records a verb on one credential of p.
+func (a *audited) credential(ctx context.Context, action string, p *ServicePrincipal, attrs map[string]any) {
+	attrs["name"] = p.Name
+	a.emit(ctx, action, p.TenantID, "service_principal:"+p.ID, attrs)
 }
 
 func (a *audited) List(ctx context.Context, req *ListRequest) (*ListResponse, error) {
