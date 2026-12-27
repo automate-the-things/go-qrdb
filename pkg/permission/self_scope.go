@@ -67,11 +67,13 @@ func selfScopedPermissions() []Permission {
 
 		// service_principals. Each tenant manages its own service
 		// principals: the store acts on the caller's own tenant only.
+		ServicePrincipalsBindCredential,
 		ServicePrincipalsCreate,
 		ServicePrincipalsDelete,
 		ServicePrincipalsDisable,
 		ServicePrincipalsList,
 		ServicePrincipalsRead,
+		ServicePrincipalsUnbindCredential,
 
 		// acme_accounts
 		ACMEAccountsDisable,
