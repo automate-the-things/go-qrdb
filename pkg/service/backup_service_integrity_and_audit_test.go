@@ -22,9 +22,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 )
 
-// This file proves the specific defects go-qrdb's security review of
-// backup-encrypt-default found (B1-B6), each with a test that fails
-// without the corresponding fix.
+// This file proves that a backup refuses an artifact whose metadata, manifest
+// or data key does not agree with what was sealed, and that a plaintext backup
+// or restore leaves a true audit record.
 
 // refusingAuditLogger refuses every record, as a full disk refuses the
 // compliance audit trail -- the same local double
@@ -48,16 +48,13 @@ func (l *refusingAuditLogger) Query(context.Context, audit.Filter) (*audit.Page,
 func (l *refusingAuditLogger) Close() error { return nil }
 
 // ---------------------------------------------------------------------------
-// B6: injection -- the discarded duplicate-registration error
+// Key wrap provider registration
 // ---------------------------------------------------------------------------
 
 // TestNewBackupService_DuplicateKeyWrapProviderReturnsTypedError proves a
 // WithKeyWrapProvider collision with an already-registered ID is returned,
-// typed, from NewBackupService -- not silently discarded (the review's
-// finding at the old :458). Reverting NewBackupService to its single-value
-// signature (ignoring the Register error) makes this test fail to compile;
-// reverting only the propagation (keeping `_ = s.keyWrap.Register(...)`)
-// makes it fail at the nil check below.
+// typed, from NewBackupService -- not silently discarded:
+// a caller that believes its provider is in use would wrap keys with another.
 func TestNewBackupService_DuplicateKeyWrapProviderReturnsTypedError(t *testing.T) {
 	registry := keywrap.NewRegistry()
 	fake := &fakeKeyWrapProvider{id: "software"}
@@ -79,7 +76,7 @@ func TestNewBackupService_DuplicateKeyWrapProviderReturnsTypedError(t *testing.T
 }
 
 // ---------------------------------------------------------------------------
-// B4 (service integration): no key directory configured
+// No key directory configured
 // ---------------------------------------------------------------------------
 
 // TestBackupService_CreateBackup_NoKeyDirConfigured_Refused proves that
@@ -108,11 +105,11 @@ func TestBackupService_CreateBackup_NoKeyDirConfigured_Refused(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// B2: downgrade -- metadata and artifact must agree about encryption
+// Downgrade -- metadata and artifact must agree about encryption
 // ---------------------------------------------------------------------------
 
 // TestBackupService_RestoreBackup_MetaNoneButEnvelopePresent_Refused
-// simulates the review's attack: an attacker flips the stored metadata's
+// simulates a downgrade: an attacker flips the stored metadata's
 // Encryption to "none" while the original envelope (which they cannot
 // forge without the KEK) survives. RestoreBackup must refuse before
 // reading anything else.
@@ -181,7 +178,7 @@ func TestBackupService_RestoreBackup_MetaEncryptedButNoEnvelope_Refused(t *testi
 }
 
 // ---------------------------------------------------------------------------
-// B3: the authenticated manifest
+// The authenticated manifest
 // ---------------------------------------------------------------------------
 
 // TestBackupService_RestoreBackup_TamperedManifestRefused proves a bit
@@ -340,8 +337,7 @@ func (shortDEKProvider) Unwrap(context.Context, string, []byte) ([]byte, error) 
 
 // TestBackupService_RestoreBackup_ShortUnwrappedDEKRefused proves
 // resolveDEK refuses an unwrapped DEK that is not exactly dekLength (32)
-// bytes, rather than constructing a cipher over it (go-qrdb security
-// review, backup-encrypt-default).
+// bytes, rather than constructing a cipher over it.
 func TestBackupService_RestoreBackup_ShortUnwrappedDEKRefused(t *testing.T) {
 	provider := newMockSnapshotProvider()
 	svc := mustNewBackupService(t, provider, WithKeyWrapProvider(shortDEKProvider{}))
@@ -418,7 +414,7 @@ func TestBackupService_RestoreBackup_DroppedShardDetected(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// B2 (bullet 3) / B5: the plaintext-restore audit record, and gating
+// The plaintext backup and restore audit records, and gating
 // ---------------------------------------------------------------------------
 
 // TestBackupService_RestoreBackup_PlaintextRestoreAudited proves restoring
@@ -440,8 +436,7 @@ func TestBackupService_RestoreBackup_PlaintextRestoreAudited(t *testing.T) {
 	}
 
 	// Two records: a GATING "permitted" record before the restore ran,
-	// then a post-hoc record carrying the real outcome (go-qrdb security
-	// review, backup-encrypt-default #B5).
+	// then a post-hoc record carrying the real outcome.
 	var restoreEvents []audit.AuditEvent
 	for _, ev := range ring.Snapshot() {
 		if ev.Action == "backup.restore" {
@@ -465,8 +460,7 @@ func TestBackupService_RestoreBackup_PlaintextRestoreAudited(t *testing.T) {
 // TestBackupService_CreateBackup_AuditWriteFailureFailsClosed proves that
 // under the default (zero-value) FailClosed posture, a plaintext backup
 // whose audit record cannot be written is refused -- and nothing is
-// stored -- rather than created with an unrecorded override (go-qrdb
-// security review, backup-encrypt-default #B5).
+// stored -- rather than created with an unrecorded override.
 func TestBackupService_CreateBackup_AuditWriteFailureFailsClosed(t *testing.T) {
 	logger := &refusingAuditLogger{err: errors.New("disk full")}
 	provider := newMockSnapshotProvider()
@@ -499,7 +493,7 @@ func TestBackupService_CreateBackup_AuditWriteFailureFailsClosed(t *testing.T) {
 // TestBackupService_CreateBackup_AuditWriteFailureFailOpenProceeds proves
 // the complementary posture: FailOpen lets the plaintext override through
 // despite the unrecordable audit event, as every other gated audit site in
-// this repository does under the same policy (go-qrdb#445).
+// this repository does under the same policy.
 func TestBackupService_CreateBackup_AuditWriteFailureFailOpenProceeds(t *testing.T) {
 	logger := &refusingAuditLogger{err: errors.New("disk full")}
 	provider := newMockSnapshotProvider()
@@ -528,12 +522,8 @@ func TestBackupService_CreateBackup_AuditWriteFailureFailOpenProceeds(t *testing
 // proves the real outcome -- not a success recorded before the backup ran
 // at all -- is what lands on the compliance trail: a plaintext backup
 // whose shard capture fails emits a GATING "permitted" record followed by
-// a "failure" settle record, never "success" (go-qrdb security review,
-// backup-encrypt-default #B5). Before the gate/settle split, the single
-// audit record this function emitted was written BEFORE CreateBackup ever
-// touched a shard and unconditionally said OutcomeSuccess, so a backup
-// that failed immediately afterward still left a trail saying it
-// succeeded.
+// a "failure" settle record, never "success". One record written before the
+// first shard is touched could not know the outcome.
 func TestBackupService_CreateBackup_FailedPlaintextBackupAuditsAsFailure(t *testing.T) {
 	ring := audit.NewRingBuffer(0)
 	provider := newMockSnapshotProvider()
@@ -570,15 +560,13 @@ func TestBackupService_CreateBackup_FailedPlaintextBackupAuditsAsFailure(t *test
 }
 
 // TestBackupService_RestoreBackup_TotalImportFailureSettlesAsFailure
-// proves the B5-online gap: a plaintext restore where EVERY target
+// covers a plaintext restore where EVERY target
 // shard's import fails operationally returns (result, nil) --
 // RestoreBackup's own contract for per-shard operational failures is
 // unchanged, reported via result.Errors, never a top-level error -- but
 // the plaintext audit settle record must NOT say OutcomeSuccess for a
-// restore that imported zero shards. Before the B5-online fix, the
-// settle closure looked at resultErr alone, which is nil here, so it
-// recorded success (go-qrdb security review, backup-encrypt-default
-// round 4, B5 online). The settle reason is "total-import-failure", a
+// restore that imported zero shards: resultErr is nil here, so the settle
+// record has to look at result.Errors as well. The settle reason is "total-import-failure", a
 // label distinct from a genuinely PARTIAL failure (see
 // TestBackupService_RestoreBackup_PartialImportFailureSettlesAsFailure
 // below): a restore that imported nothing left the target shard
@@ -706,7 +694,7 @@ func TestBackupService_SetAuditFailurePolicy_AppliesAfterConstruction(t *testing
 // TestBackupService_DecryptBackupShard_ShardNotFoundTypedError proves a
 // shard absent from the backup is reported as *BackupShardNotFoundError,
 // not misreported as a decryption failure (*BackupDecryptionFailedError
-// wrapping keywrap.UnwrapFailedError, as it was before the review's fix).
+// wrapping keywrap.UnwrapFailedError).
 func TestBackupService_DecryptBackupShard_ShardNotFoundTypedError(t *testing.T) {
 	provider := newMockSnapshotProvider()
 	svc := mustNewBackupService(t, provider)
