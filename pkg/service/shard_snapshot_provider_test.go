@@ -1775,6 +1775,12 @@ func TestStandaloneBackup_ShardPartRestoreRefused(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 	_, plain, plainID := backedUpNode(t)
+	unread := newMapSink()
+	shards["acme"].snapshot = shardWholeMarker + "\x05ab"
+	unreadInfo, err := newStandaloneService(t, onShards(src, shards), WithBackupSink(unread)).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
 
 	for name, tc := range map[string]struct {
 		onShard bool
@@ -1782,8 +1788,9 @@ func TestStandaloneBackup_ShardPartRestoreRefused(t *testing.T) {
 		id      string
 		text    string
 	}{
-		"shard part, no shard": {sink: sharded, id: info.ID, text: "unit tenant/acme: the backup holds a part the target unit does not have"},
-		"no shard part, shard": {onShard: true, sink: plain, id: plainID, text: "unit tenant/acme: the backup holds no part for the target unit's tenant shard"},
+		"shard part, no shard":  {sink: sharded, id: info.ID, text: "unit tenant/acme: the backup holds a part the target unit does not have"},
+		"unreadable shard part": {onShard: true, sink: unread, id: unreadInfo.ID, text: "unit tenant/acme: read its shard part"},
+		"no shard part, shard":  {onShard: true, sink: plain, id: plainID, text: "unit tenant/acme: the backup holds no part for the target unit's tenant shard"},
 	} {
 		dst := newStandaloneNode(t, "acme")
 		p := dst.provider()
