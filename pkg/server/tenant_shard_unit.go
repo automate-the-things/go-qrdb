@@ -19,11 +19,13 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -38,6 +40,17 @@ var (
 	// errTenantShardSnapshotEmpty reports a snapshot stream of no bytes: no
 	// shard exports one, so it is a lost part and never an empty tenant.
 	errTenantShardSnapshotEmpty = errors.New("tenant host shard snapshot is empty")
+
+	// errTenantShardPinNeedsSnapshot refuses a pin without the shard's
+	// snapshot: it would hold nothing of the tenant.
+	errTenantShardPinNeedsSnapshot = errors.New("tenant host shard can be pinned only with its snapshot")
+
+	// errTenantShardPinReadOnly refuses an import through a pin, which would
+	// replace the live shard.
+	errTenantShardPinReadOnly = errors.New("a pinned tenant host shard cannot be written")
+
+	// errTenantShardPinClosed reports a read of a pin after its Close.
+	errTenantShardPinClosed = errors.New("tenant host shard pin is closed")
 
 	// errHomeCatalogRecordUnnamed reports a catalog record whose key names no
 	// database.
@@ -58,7 +71,11 @@ type TenantShardUnit struct {
 	tenantID string
 }
 
-var _ service.StandaloneShardUnit = (*TenantShardUnit)(nil)
+var (
+	_ service.StandaloneShardUnit   = (*TenantShardUnit)(nil)
+	_ service.StandaloneShardPinner = (*TenantShardUnit)(nil)
+	_ service.StandaloneShardPin    = (*tenantShardPin)(nil)
+)
 
 // NewTenantShardUnit returns the shard unit of tenantID's Host in reg. The
 // tenant is resolved by each export and import, so one that is unknown,
@@ -84,6 +101,81 @@ func (u *TenantShardUnit) ExportSnapshot(ctx context.Context) ([]byte, error) {
 		return nil, &TenantHostError{TenantID: u.tenantID, Op: "snapshot", Err: errTenantShardSnapshotEmpty}
 	}
 	return data, nil
+}
+
+// PinExport fixes the tenant's shard at the state it has now: the pin's
+// export holds every write acknowledged before the call and none committed
+// after it returns. It returns once the snapshot it requested itself is
+// exported; one the shard was already preparing may be older than the
+// caller's write fence and is never taken for it. It stops when ctx ends. A
+// pin without the snapshot is refused, since it would hold nothing.
+//
+// The caller holds the tenant's writes off for the call and authorizes the
+// access first, and closes the pin.
+func (u *TenantShardUnit) PinExport(ctx context.Context, snapshot bool) (service.StandaloneShardPin, error) {
+	if !snapshot {
+		return nil, &TenantHostError{TenantID: u.tenantID, Op: "pin", Err: errTenantShardPinNeedsSnapshot}
+	}
+	data, err := u.ExportSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &tenantShardPin{tenantID: u.tenantID, snapshot: data}, nil
+}
+
+// FloorPrefix returns the key prefix the compaction floor record stored
+// covers, and false for the key of any other record. The empty prefix covers
+// every key of the shard.
+func (u *TenantShardUnit) FloorPrefix(stored []byte) ([]byte, bool) {
+	return floorPrefix(stored)
+}
+
+// floorPrefix is FloorPrefix for the stored keys of any MVCC store.
+func floorPrefix(stored []byte) ([]byte, bool) {
+	prefix, err := mvcc.DecodeCompactionFloorKey(stored)
+	return prefix, err == nil
+}
+
+// isFloorKey reports whether stored is a compaction floor record's key.
+func isFloorKey(stored []byte) bool {
+	_, ok := floorPrefix(stored)
+	return ok
+}
+
+// tenantShardPin is a tenant shard's state as PinExport fixed it. Whoever
+// holds the pin was authorized to take it.
+type tenantShardPin struct {
+	tenantID string
+
+	mu sync.Mutex
+	// snapshot is the pinned snapshot stream, nil once the pin is closed.
+	snapshot []byte
+}
+
+// ExportSnapshot returns the pinned snapshot stream.
+func (p *tenantShardPin) ExportSnapshot(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, &TenantHostError{TenantID: p.tenantID, Op: "snapshot", Err: err}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.snapshot == nil {
+		return nil, &TenantHostError{TenantID: p.tenantID, Op: "snapshot", Err: errTenantShardPinClosed}
+	}
+	return p.snapshot, nil
+}
+
+// ImportSnapshot refuses: a pin is read only.
+func (p *tenantShardPin) ImportSnapshot(context.Context, []byte) error {
+	return &TenantHostError{TenantID: p.tenantID, Op: "restore", Err: errTenantShardPinReadOnly}
+}
+
+// Close releases the pinned snapshot. A second Close does nothing.
+func (p *tenantShardPin) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.snapshot = nil
+	return nil
 }
 
 // ImportSnapshot replaces the tenant's shard with the snapshot stream data.

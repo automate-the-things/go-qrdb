@@ -14,15 +14,21 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -251,6 +257,172 @@ func TestTenantShardUnit_ClosedHost(t *testing.T) {
 	}
 	if _, err := NewTenantShardUnit(hosts, "acme").ExportSnapshot(context.Background()); !errors.As(err, &the) || the.Op != "snapshot" {
 		t.Fatalf("ExportSnapshot = %v; want a snapshot *TenantHostError", err)
+	}
+}
+
+// TestTenantShardUnit_PinExportWaitsForItsOwnSnapshot pins the shard while
+// other snapshots of it are being prepared: each pin holds the write made
+// before it, so it did not settle for a snapshot begun earlier, and not the
+// write made once PinExport returned, when a capture has released its fence.
+func TestTenantShardUnit_PinExportWaitsForItsOwnSnapshot(t *testing.T) {
+	_, hosts, svcs := shardUnitRegistry(t, "acme")
+	ctx := context.Background()
+	th, err := hosts.host(ctx, "acme")
+	if err != nil {
+		t.Fatalf("host: %v", err)
+	}
+	unit := NewTenantShardUnit(hosts, "acme")
+
+	var unrelated sync.WaitGroup
+	defer unrelated.Wait()
+	for i := range 40 {
+		early, late := fmt.Sprintf("early-marker-%02d", i), fmt.Sprintf("late-marker-%02d", i)
+		asked := make(chan struct{})
+		unrelated.Go(func() {
+			close(asked)
+			// Only its being prepared matters: it is refused when the pin's
+			// own request came first.
+			_, _ = th.host.SyncRequestSnapshot(ctx, tenantHostShardID, quicraft.SnapshotOption{})
+		})
+		<-asked
+		if err := svcs["acme"].KV.Put(ctx, "pin/early", []byte(early)); err != nil {
+			t.Fatalf("KV.Put early: %v", err)
+		}
+		pin, err := unit.PinExport(ctx, true)
+		if err != nil {
+			t.Fatalf("PinExport: %v", err)
+		}
+		if err := svcs["acme"].KV.Put(ctx, "pin/late", []byte(late)); err != nil {
+			t.Fatalf("KV.Put late: %v", err)
+		}
+		snap, err := pin.ExportSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("ExportSnapshot: %v", err)
+		}
+		if !bytes.Contains(snap, []byte(early)) {
+			t.Fatalf("pin %d lacks the write made before it", i)
+		}
+		if bytes.Contains(snap, []byte(late)) {
+			t.Fatalf("pin %d holds a write made after PinExport returned", i)
+		}
+		if err := pin.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+}
+
+// TestTenantShardUnit_CapturePinsTheShard captures the unit through the
+// node's provider: the write that lands when the capture releases its fence is
+// not in the backup.
+func TestTenantShardUnit_CapturePinsTheShard(t *testing.T) {
+	_, hosts, svcs := shardUnitRegistry(t, "acme")
+	ctx := context.Background()
+	put := func(value string) {
+		if err := svcs["acme"].KV.Put(ctx, "k-"+value, []byte(value)); err != nil {
+			t.Errorf("KV.Put %s: %v", value, err)
+		}
+	}
+	put("early-marker")
+	fence := service.BackupFenceFunc(func(context.Context) (func(), error) {
+		return func() { put("late-marker") }, nil
+	})
+	unit := service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: "acme"}
+	c, err := service.NewLocalUnitProvider(fence, func(context.Context, []service.BackupUnit) ([]service.StandaloneUnitSource, error) {
+		return []service.StandaloneUnitSource{{Unit: unit, Shard: NewTenantShardUnit(hosts, "acme")}}, nil
+	}, "").Capture(ctx, []service.BackupUnit{unit})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if !bytes.Contains(c.Units[0].Data, []byte("early-marker")) || bytes.Contains(c.Units[0].Data, []byte("late-marker")) {
+		t.Fatal("the backup is not the shard's state at the capture's fence")
+	}
+}
+
+// TestTenantShardUnit_PinExportRefusals: a pin that would hold nothing is
+// refused, and one whose context ended or whose export failed returns no pin
+// and the cause.
+func TestTenantShardUnit_PinExportRefusals(t *testing.T) {
+	_, hosts, _ := shardUnitRegistry(t, "acme")
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	refused := func(name string, ctx context.Context, tenantID string, snapshot bool, op string, cause error) {
+		t.Helper()
+		pin, err := NewTenantShardUnit(hosts, tenantID).PinExport(ctx, snapshot)
+		var the *TenantHostError
+		if pin != nil || !errors.As(err, &the) || the.TenantID != tenantID || the.Op != op || (cause != nil && !errors.Is(err, cause)) {
+			t.Fatalf("%s: PinExport = %v, %v; want no pin and a %s *TenantHostError of %v", name, pin, err, op, cause)
+		}
+	}
+	refused("without the snapshot", context.Background(), "acme", false, "pin", errTenantShardPinNeedsSnapshot)
+	refused("ended context", ended, "acme", true, "snapshot", context.Canceled)
+	refused("unknown tenant", context.Background(), "ghost", true, "data-root", nil)
+
+	th, err := hosts.host(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("host: %v", err)
+	}
+	if err := th.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	refused("closed host", context.Background(), "acme", true, "snapshot", nil)
+}
+
+// TestTenantShardPin_Close: a pin reads only its own state, refuses an import
+// that would reach the live shard, and once closed holds and gives nothing.
+func TestTenantShardPin_Close(t *testing.T) {
+	_, hosts, svcs := shardUnitRegistry(t, "acme")
+	ctx := context.Background()
+	putAll(t, svcs["acme"], "v-", "a")
+	pin, err := NewTenantShardUnit(hosts, "acme").PinExport(ctx, true)
+	if err != nil {
+		t.Fatalf("PinExport: %v", err)
+	}
+	snap, err := pin.ExportSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+	if err := pin.ImportSnapshot(ctx, snap); !errors.Is(err, errTenantShardPinReadOnly) {
+		t.Fatalf("ImportSnapshot = %v; want %v", err, errTenantShardPinReadOnly)
+	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := pin.ExportSnapshot(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ExportSnapshot with an ended context = %v; want %v", err, context.Canceled)
+	}
+	for i := range 2 {
+		if err := pin.Close(); err != nil {
+			t.Fatalf("Close %d: %v", i+1, err)
+		}
+		if got, err := pin.ExportSnapshot(ctx); got != nil || !errors.Is(err, errTenantShardPinClosed) {
+			t.Fatalf("ExportSnapshot after Close %d = %d bytes, %v; want %v", i+1, len(got), err, errTenantShardPinClosed)
+		}
+	}
+	if held := pin.(*tenantShardPin).snapshot; held != nil {
+		t.Fatalf("the closed pin still holds %d bytes", len(held))
+	}
+}
+
+func TestTenantShardUnit_FloorPrefix(t *testing.T) {
+	unit := NewTenantShardUnit(nil, "acme")
+	for _, tc := range []struct {
+		name   string
+		stored []byte
+		prefix string
+		floor  bool
+	}{
+		{"a database's floor", mvcc.CompactionFloorKey([]byte("acme/sales/")), "acme/sales/", true},
+		{"the whole store's floor", mvcc.CompactionFloorKey(nil), "", true},
+		{"the node keyspace's floor", mvcc.NodeCompactionFloorKey(), "", false},
+		{"the revision counter", mvcc.RevisionKey(), "", false},
+		{"no key", nil, "", false},
+	} {
+		prefix, ok := unit.FloorPrefix(tc.stored)
+		if string(prefix) != tc.prefix || ok != tc.floor {
+			t.Errorf("%s: FloorPrefix = %q, %v; want %q, %v", tc.name, prefix, ok, tc.prefix, tc.floor)
+		}
+		if got := isFloorKey(tc.stored); got != tc.floor {
+			t.Errorf("%s: isFloorKey = %v; want %v", tc.name, got, tc.floor)
+		}
 	}
 }
 
