@@ -241,6 +241,11 @@ type backupManifestUnit struct {
 	// It is empty for the system and audit units, which are sealed under
 	// the backup's own key.
 	WrappedDEK []byte `json:"wrapped_dek,omitempty"`
+	// KeyHolder says whose key wraps WrappedDEK: unitKeyHolderTenant for the
+	// tenant's own, empty for the backup's key reference.
+	KeyHolder string `json:"key_holder,omitempty"`
+	// KeyID names the tenant's key that wraps WrappedDEK, never its material.
+	KeyID string `json:"key_id,omitempty"`
 }
 
 // manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever
