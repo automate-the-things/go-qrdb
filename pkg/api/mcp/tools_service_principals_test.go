@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -50,7 +51,7 @@ func TestServicePrincipalToolsLifecycle(t *testing.T) {
 	}
 	id := map[string]any{"id": created.ID}
 	var got serviceprincipal.ServicePrincipal
-	if err := dekCall(t, ctx, handleServicePrincipalGet(store), id, &got); err != nil || got != created {
+	if err := dekCall(t, ctx, handleServicePrincipalGet(store), id, &got); err != nil || !reflect.DeepEqual(got, created) {
 		t.Fatalf("get = %+v, %v; want %+v", got, err, created)
 	}
 	if err := dekCall(t, ctx, handleServicePrincipalCreate(store), map[string]any{"name": "zeta"}, &got); err != nil {

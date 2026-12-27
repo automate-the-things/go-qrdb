@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -72,7 +73,7 @@ func TestServicePrincipalRoutes_Lifecycle(t *testing.T) {
 		t.Fatalf("created = %+v", created)
 	}
 	path := "/service-principals/" + created.ID
-	if got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, path, ""), http.StatusOK); got != created {
+	if got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, path, ""), http.StatusOK); !reflect.DeepEqual(got, created) {
 		t.Fatalf("get = %+v, want %+v", got, created)
 	}
 	rec := principalDo(t, s, "acme", http.MethodGet, "/service-principals/list?page=1&pageSize=10", "")
@@ -120,7 +121,7 @@ func TestServicePrincipalRoutes_Refusals(t *testing.T) {
 			t.Errorf("%s: %d %s, want %d", tc.name, rec.Code, rec.Body, tc.want)
 		}
 	}
-	if got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, mine, ""), http.StatusOK); got != created {
+	if got := decodePrincipal(t, principalDo(t, s, "acme", http.MethodGet, mine, ""), http.StatusOK); !reflect.DeepEqual(got, created) {
 		t.Fatalf("after the refusals = %+v, want %+v", got, created)
 	}
 }
