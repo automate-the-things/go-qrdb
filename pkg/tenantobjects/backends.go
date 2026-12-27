@@ -20,6 +20,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -60,6 +61,11 @@ type Set struct {
 type openBackend struct {
 	tenant string
 	store  objstore.Store
+}
+
+// serves reports whether tenantID may use the backend.
+func (b openBackend) serves(tenantID string) bool {
+	return b.tenant == "" || b.tenant == tenantID
 }
 
 // backendHealth is what Set.Health found for one backend.
@@ -112,10 +118,31 @@ func (s *Set) For(tenantID, name string) (objstore.Store, error) {
 	if !ok {
 		return nil, &UnknownBackendError{Backend: name}
 	}
-	if b.tenant != "" && b.tenant != tenantID {
+	if !b.serves(tenantID) {
 		return nil, &BackendOwnerError{Backend: name, Tenant: tenantID}
 	}
 	return b.store, nil
+}
+
+// eachFor calls fn with the store of every backend tenantID may use: the
+// deployment's and its own. An error does not end the walk; the result joins
+// them, each under its backend's name and without the provider's text. A nil
+// Set has no backends.
+func (s *Set) eachFor(tenantID string, fn func(store objstore.Store) error) error {
+	if s == nil {
+		return nil
+	}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(s.backends)) {
+		b := s.backends[name]
+		if !b.serves(tenantID) {
+			continue
+		}
+		if err := fn(b.store); err != nil {
+			errs = append(errs, &backendError{Name: name, Err: &providerError{cause: err}})
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Health asks every backend, side by side, whether it answers this node, and
