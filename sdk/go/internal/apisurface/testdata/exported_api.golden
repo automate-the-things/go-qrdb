@@ -2133,6 +2133,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DelegationExtensionError.Unwrap	method (*T)
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationFromCertificate	var func(c *crypto/x509.Certificate) (g github.com/jeremyhahn/go-qrdb/pkg/auth/delegation.Grant, found bool, err error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationGrant	type = github.com/jeremyhahn/go-qrdb/pkg/auth/delegation.Grant
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationGrant.Extension	method (T)() (crypto/x509/pkix.Extension, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DelegationGrant.Holders	field []github.com/jeremyhahn/go-qrdb/pkg/auth/delegation.Record `json:"holders,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DelegationGrant.Maker	field github.com/jeremyhahn/go-qrdb/pkg/auth/delegation.Record `json:"maker,omitzero"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DelegationGrant.NamesRecords	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationGrant.Principal	field string `json:"principal"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationGrant.Scope	field []string `json:"scope"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationGrant.Tenant	field string `json:"tenant"`
@@ -2151,6 +2154,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DelegationPolicy	type = github.com/jeremyha
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationPolicy.Bound	method (T)(scope []string, ttl time.Duration) (github.com/jeremyhahn/go-qrdb/pkg/auth/delegation.Grant, time.Duration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationPolicy.Grant	method (T)() github.com/jeremyhahn/go-qrdb/pkg/auth/delegation.Grant
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationPolicy.Lifetime	method (T)() time.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go.DelegationPolicy.Maker	field github.com/jeremyhahn/go-qrdb/pkg/auth/delegation.Record `json:"maker,omitzero"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationPolicy.Principal	field string `json:"principal"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationPolicy.Scope	field []string `json:"scope"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DelegationPolicy.TTL	field time.Duration `json:"ttl"`
@@ -7054,6 +7058,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.BeginTenantBarrierIni
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.CheckLoginRateLimit	method (*T)(ctx context.Context, tenantID string, principal string, perm github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.EvaluateAuthorization	method (*T)(ctx context.Context, target *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, resource string, action string) (decision error, err error)
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.FilterTenantList	method (*T)(ctx context.Context, tenants []github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantInfo) ([]github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.HoldStream	method (*T)(ctx context.Context) *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.HeldStream
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.IsAuthMethod	method (*T)(name string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.IssuerVerifier	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.IssuerVerifier
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.MCPToolVisible	method (*T)(ctx context.Context, tools *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.MCPToolRegistry, toolName string) bool
@@ -7063,6 +7068,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RateLimitPolicies	met
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RegisterPublicGRPCMethods	method (*T)(methods []string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.RevocationChecker	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.RevocationChecker
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.SORoleGuard	method (*T)(ctx context.Context) github.com/jeremyhahn/go-qrdb/pkg/user.UpdateGuard
+github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.ServeHeld	method (*T)(srv any, ss google.golang.org/grpc.ServerStream, handler google.golang.org/grpc.StreamHandler) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.StreamInterceptor	method (*T)() google.golang.org/grpc.StreamServerInterceptor
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.StrictSeparation	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.UnaryInterceptor	method (*T)() google.golang.org/grpc.UnaryServerInterceptor
