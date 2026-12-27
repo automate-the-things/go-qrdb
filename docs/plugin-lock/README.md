@@ -1,6 +1,6 @@
 # Plugin lock
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A distribution's in-process plugins are one lock file (SPEC row `plugin-lock`).
@@ -31,7 +31,8 @@ plugins:
 
 Every field is required. An unknown field, a second YAML document, and two
 entries with one `id` or one `repository` are refused. The refusal of a
-duplicate or of an invalid value names the plugin.
+duplicate or of an invalid value in an entry names the plugin; that of an
+unknown field or of a value that is not a string gives the entry's number.
 
 ## The build check
 
@@ -41,8 +42,11 @@ Run in the distribution's directory, before its build:
 go run github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock/cmd/pluginlock check
 ```
 
-In this repository, `make check-plugin-lock PLUGIN_DIST=<directory>` runs the
-same command. It fails, naming the plugin, when:
+The distribution's `go.mod` must require the module
+`github.com/jeremyhahn/go-qrdb/sdk/go`, which holds the command. `-dir
+<directory>` after `check` names another directory than the current one. In
+this repository, `make check-plugin-lock PLUGIN_DIST=<directory>` runs the same
+command. It exits with status 1, naming the plugin, when:
 
 - `go.mod` does not require a locked plugin, or requires another version;
 - `go.sum` has no digest for a locked plugin, or another one;
@@ -51,11 +55,17 @@ same command. It fails, naming the plugin, when:
   own module;
 - `go.mod` requires a plugin the lock does not hold. A plugin is a module with
   a `plugin.yaml` at its root; the command downloads the required modules to
-  look for one, and a module it cannot download is a failure.
+  look for one, and a module it cannot download is a failure. For a module
+  replaced by a directory it looks in that directory. It looks only when every
+  locked plugin matches.
 
-It also refuses a `go.mod` with a `go` directive before 1.17, which does not
-list every module of the build, and a distribution with a `vendor` directory,
+It also refuses a `go.mod` with no `go` directive or one before 1.17, which
+does not list every module of the build, and a distribution with a `vendor` directory,
 whose files the Go toolchain does not verify against `go.sum`. It ignores a
 `go.work` file and changes no file of the distribution.
 
-`Lock.Check` is the same comparison for a program that has the files.
+For a program that has the files, `lock.Parse` reads the lock and `Lock.Check`
+makes the same comparison. `Check` takes the contents of `go.mod` and `go.sum`
+and a function, `ModuleFiles.IsPlugin`, that reports whether a module holds a
+`plugin.yaml`; it does not look for a `vendor` directory. A refusal that
+concerns one plugin is a `*PluginError`.
