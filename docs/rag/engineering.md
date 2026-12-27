@@ -109,10 +109,10 @@ provider the node builds neither the embedding nor the RAG service.
   `chunk_text` while the vector index stays dense.
 - **`ChunkIndex` is the chunk's position within its document**, so a caller can
   reassemble neighbouring context.
-- **`Score` is the similarity score from the underlying vector search**, and its
+- **`Score` is the distance from the underlying vector search**, and its
   scale follows the namespace's distance metric — see
   [../vectors/](../vectors/engineering.md).
-- **Results are ordered by score**, best first, bounded by `TopK`.
+- **Results are ordered by score**, lowest first, bounded by `TopK`.
 - **A query embeds with the same provider/model the caller names**, and the
   caller is responsible for that matching the model the corpus was ingested
   with. Mismatched models produce nonsense scores with no error.
@@ -161,8 +161,8 @@ Source: `pkg/service/rag_errors.go`.
 |---|---|---|
 | `*RAGServiceClosedError` | the service has been closed | yes |
 | `*RAGDocumentNotFoundError` | the document does not exist in the namespace | yes |
-| `*RAGIngestError` | ingest failed; wraps the cause: `*rag.DocumentTooLargeError` (a document over `max_document_size`, class TooLarge: 413 / `RESOURCE_EXHAUSTED`), `*rag.ChunkingError` (empty text or a chunk setting the chunker refuses, class InvalidArgument: 400 / `INVALID_ARGUMENT`), `*rag.EmbeddingError` (embedding, namespace creation or a vector write) or `*rag.StoreError` (a KV write), both internal | yes |
-| `*RAGQueryError` | query or list failed; wraps the cause, which for a missing vector namespace is `*NamespaceNotFoundError` | yes |
+| `*RAGIngestError` | ingest failed; wraps the cause: `*rag.DocumentTooLargeError` (a document over `max_document_size`, class TooLarge: 413 / `RESOURCE_EXHAUSTED`), `*rag.ChunkingError` (empty text or a chunk setting the chunker refuses, class InvalidArgument: 400 / `INVALID_ARGUMENT`), `*rag.EmbeddingError` (embedding, namespace creation or a vector write), `*rag.StoreError` (a KV write, or listing or removing the chunks of an earlier version) or `*rag.InvalidNamespaceError` (an empty namespace, 500 / `INTERNAL`). `*rag.EmbeddingError` and `*rag.StoreError` have no class of their own: the cause decides, and a cause without a class is internal | yes |
+| `*RAGQueryError` | query or list failed; wraps the cause, which for a missing vector namespace is `*NamespaceNotFoundError`, for an empty query `*rag.EmptyQueryError` and for an empty namespace on a query `*rag.InvalidNamespaceError` | yes |
 | `*RAGDeleteError` | removing a chunk's vector or text, or the document record, failed after the document was found; wraps the cause; the record survives, so the delete is retried | yes |
 | `*RAGTenantRequiredError` (`rag_scope.go`) | an authenticated node received a call carrying no tenant | yes |
 
@@ -231,7 +231,9 @@ corpus, not a migration.
 - **Integration**: `TestRAG_CLI_PerProtocol` (`make integration-test-rag`)
   drives every `qrdb rag` verb over REST, gRPC, QUIC, MCP and the Unix socket
   against a node with no embedding provider: flag validation and the
-  not-configured refusal. Ingest, query, list and delete against a configured
+  not-configured refusal. `TestRAG_CLI_RefusesBadInput_PerProtocol` drives the
+  too-large and invalid-chunking refusals on a node with a provider configured.
+  Ingest, query, list and delete against a configured
   provider run in the Docker `test/integration/api` suite
   (`TestRAGIngestQueryE2E`, `TestRAGListDeleteDocumentE2E`).
 
@@ -239,7 +241,7 @@ corpus, not a migration.
 
 - `RAGIngestResponse.ChunkCount` and `RAGDeleteDocumentResponse.ChunksRemoved`
   are the accounting signals; they should agree for a document ingested once.
-- `RAGListDocumentsResponse.Total` is the corpus size.
+- `RAGListDocumentsResponse.Total` is the number of documents in the namespace.
 - Every RAG call's authorization decision is audited (`auth.authorize`, success
   or denied); see [../audit/](../audit/).
 - The RAG pipeline emits no log events and no metrics of its own.
