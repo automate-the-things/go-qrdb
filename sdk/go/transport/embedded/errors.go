@@ -17,6 +17,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -104,6 +105,18 @@ func (e *NilRequestError) Error() string {
 	return "embedded: " + e.Method + " request must not be nil"
 }
 
+// standaloneRefusal returns the transport error for a cluster verb a
+// standalone node refused, also when a membership or snapshot error wraps the
+// refusal, and nil for any other error. Every network transport answers it as
+// unimplemented, which the SDK rebuilds into the same type.
+func standaloneRefusal(err error) error {
+	var refusal *backend.ClusterOperationError
+	if errors.As(err, &refusal) {
+		return &transport.CapabilityUnsupportedError{Message: err.Error()}
+	}
+	return nil
+}
+
 // translateError converts service-layer errors to transport-layer errors
 // so callers can use errors.As with transport.KeyNotFoundError,
 // transport.NotLeaderError, etc.
@@ -152,6 +165,10 @@ func translateError(err error) error {
 	var cue *service.CapabilityUnsupportedError
 	if errors.As(err, &cue) {
 		return &transport.CapabilityUnsupportedError{Message: cue.Message}
+	}
+
+	if refusal := standaloneRefusal(err); refusal != nil {
+		return refusal
 	}
 
 	// An MVCC-only operation on a store that keeps no revision history is

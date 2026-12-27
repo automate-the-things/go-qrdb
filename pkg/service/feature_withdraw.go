@@ -87,6 +87,9 @@ func (s *AdminService) WithdrawFeature(ctx context.Context, f feature.Feature) (
 	if _, err := tenant.EffectiveTenant(ctx, tenantid.System, "withdraw a cluster feature"); err != nil {
 		return nil, err
 	}
+	if err := refuseStandalone(s.host, "WithdrawFeature"); err != nil {
+		return nil, err
+	}
 	host, ok := s.host.(FeatureWithdrawHost)
 	if !ok {
 		return nil, &FeatureWithdrawUnsupportedError{}

@@ -1211,6 +1211,9 @@ func (s *AdminService) Status(_ context.Context) (*StatusInfo, error) {
 // membership includes all known replicas, their addresses, and which
 // replica is the current leader.
 func (s *AdminService) Peers(_ context.Context) (*PeersInfo, error) {
+	if err := refuseStandalone(s.host, "Peers"); err != nil {
+		return nil, err
+	}
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
 
 	shards := make([]ShardPeers, 0, len(info.ShardInfoList))
@@ -1730,6 +1733,9 @@ func (s *AdminService) RequestSnapshot(ctx context.Context, shardID uint64) erro
 // are rejected while in-flight operations complete. This is used for
 // graceful shutdown.
 func (s *AdminService) Drain(_ context.Context) error {
+	if err := refuseStandalone(s.host, "Drain"); err != nil {
+		return err
+	}
 	if err := s.host.Drain(); err != nil {
 		return &DrainError{Err: err}
 	}
@@ -1786,6 +1792,9 @@ func (s *AdminService) StartShard(ctx context.Context, req *StartShardRequest) e
 	if s.joinAttestation != nil && !req.Join && len(req.Members) > 1 {
 		return s.joinAttestation.Admit(ctx, req.ShardID, req.ReplicaID, req.Members[req.ReplicaID], "", nil)
 	}
+	if err := refuseStandalone(s.host, "StartShard"); err != nil {
+		return err
+	}
 	if s.smFactory == nil {
 		return &NoStateMachineFactoryError{}
 	}
@@ -1806,6 +1815,9 @@ func (s *AdminService) StartShard(ctx context.Context, req *StartShardRequest) e
 
 // StopShard stops the Raft group for the given shard.
 func (s *AdminService) StopShard(_ context.Context, shardID uint64) error {
+	if err := refuseStandalone(s.host, "StopShard"); err != nil {
+		return err
+	}
 	if err := s.host.StopShard(shardID); err != nil {
 		return &ShardStopError{ShardID: shardID, Err: err}
 	}
@@ -1815,6 +1827,9 @@ func (s *AdminService) StopShard(_ context.Context, shardID uint64) error {
 // GetShardState returns the Raft state for a shard including the
 // configuration change index, term, and current leader.
 func (s *AdminService) GetShardState(_ context.Context, shardID uint64) (*ShardStateResponse, error) {
+	if err := refuseStandalone(s.host, "GetShardState"); err != nil {
+		return nil, err
+	}
 	configChangeIndex, term, err := s.host.GetShardRaftState(shardID)
 	if err != nil {
 		return nil, &ShardStateError{ShardID: shardID, Err: err}
@@ -1835,6 +1850,9 @@ func (s *AdminService) GetShardState(_ context.Context, shardID uint64) (*ShardS
 // GetTopology returns the full cluster topology as seen from this node,
 // including all loaded shards and their membership.
 func (s *AdminService) GetTopology(_ context.Context) (*TopologyResponse, error) {
+	if err := refuseStandalone(s.host, "GetTopology"); err != nil {
+		return nil, err
+	}
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
 	shards := make([]TopologyShardInfo, 0, len(info.ShardInfoList))
 	for _, si := range info.ShardInfoList {
