@@ -605,10 +605,8 @@ services and to the server, which wraps the node's sealed-window probe with
 - **An encrypted Pebble store refuses work once its barrier seals, with a
   typed error.** A sealed barrier refuses every file `encfs` would create, and
   Pebble retries a refused flush at once and forever and panics when it cannot
-  create its next WAL file. Every Pebble store a node serves from under a
-  barrier opens through `Open` in `pkg/storage/pebble`, which attaches a
-  `SealWatch` (an encryption migration's copy, `database.ReencryptPebbleStore`,
-  opens Pebble directly):
+  create its next WAL file. Every Pebble database under a barrier opens
+  through `pebble.Open` in `pkg/storage/pebble`, which attaches a `SealWatch`:
   it logs the first sealed background error of an episode and counts the rest,
   and its `Flush` and `Check` return a `*SealedError` wrapping
   `ErrBarrierSealed` instead of waiting. `PebbleStorage` checks before every
@@ -715,8 +713,7 @@ services and to the server, which wraps the node's sealed-window probe with
   callee may allocate, open, borrow and destroy protected memory of its own —
   every go-enclave object carries its own lock — and the one thing that would
   deadlock, reentering the buffer it was handed, it cannot do, because it never
-  holds that buffer. The unseal-key, tenant-DEK and SO-PIN sites each have a
-  test that compares the address the callee
+  holds that buffer. Each site has a test that compares the address the callee
   receives with the protected buffer's own and fails under a transient heap
   copy, and a double that uses protected memory inside the call and must
   complete under a bounded wait.
