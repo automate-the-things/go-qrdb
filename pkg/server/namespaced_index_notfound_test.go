@@ -310,3 +310,41 @@ func TestNamespacedIndex_PageErrorsCarryNoNamespace(t *testing.T) {
 		t.Errorf("limit: got %T: %v", err, err)
 	}
 }
+
+// TestNamespacedIndex_NumericBoundKeepsCallerName pins that a malformed bound
+// of a numeric index is refused under the caller's index name by every read
+// that takes one, with its operation, value and cause.
+func TestNamespacedIndex_NumericBoundKeepsCallerName(t *testing.T) {
+	p := newPageNamespaces(t)
+	ctx := context.Background()
+	if err := p.sales.CreateIndex(ctx, "by_n", "n", index.IndexConfig{ValueType: index.IndexValueTypeNumeric}); err != nil {
+		t.Fatalf("CreateIndex: %v", err)
+	}
+	bad := []byte("ten")
+	page := func(req index.IndexPageRequest) error {
+		req.IndexName, req.Limit = "by_n", 1
+		_, err := p.sales.Page(ctx, req)
+		return err
+	}
+	_, scanErr := p.sales.Scan(ctx, "by_n", bad, nil)
+	for _, tc := range []struct {
+		name, op string
+		err      error
+	}{
+		{"page start", "page start", page(index.IndexPageRequest{Start: bad})},
+		{"page end", "page end", page(index.IndexPageRequest{End: bad})},
+		{"scan", "scan start", scanErr},
+	} {
+		var bound *index.InvalidNumericBoundError
+		if !errors.As(tc.err, &bound) {
+			t.Errorf("%s: got %T: %v, want *index.InvalidNumericBoundError", tc.name, tc.err, tc.err)
+			continue
+		}
+		if bound.IndexName != "by_n" || strings.Contains(tc.err.Error(), "acme") {
+			t.Errorf("%s: the error names the namespace: %v", tc.name, tc.err)
+		}
+		if bound.Op != tc.op || string(bound.Value) != "ten" || bound.Err == nil {
+			t.Errorf("%s: error = %+v, want its operation, value and cause", tc.name, bound)
+		}
+	}
+}
