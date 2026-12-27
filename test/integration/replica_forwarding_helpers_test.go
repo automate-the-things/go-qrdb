@@ -23,7 +23,9 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,12 +36,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -151,7 +155,10 @@ type fwdEmbedded func(ca *testCA) []qrdbnode.NodeOption
 // included, reports guarded-writes and per-node-barrier-keys active.
 func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded, behindProxies bool) *fwdCluster {
 	t.Helper()
-	bin := buildBinary(t)
+	var bin string
+	if len(embedded) < n {
+		bin = buildBinary(t)
+	}
 	ca := generateTestCA(t)
 	raftPorts := allocatePorts(t, n)
 	adminPorts := allocateTCPPorts(t, n)
@@ -268,6 +275,10 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded, behi
 		if err != nil {
 			t.Fatalf("embedded node %d: %v", i+1, err)
 		}
+	}
+	if len(embedded) == n {
+		// No qrdbd node ran the first-boot ceremony.
+		firstBootEmbedded(t, ca, c.nodes[0].embedded)
 	}
 	for i, dir := range dataDirs {
 		if _, ok := embedded[i]; !ok {
@@ -693,8 +704,10 @@ func fwdEmbeddedConfig(t *testing.T, n *fwdNode, i int, dataDir string, quicPort
 	cfg.Protocols.REST = true
 	cfg.Protocols.GRPC = true
 	cfg.Protocols.QUIC = true
-	cfg.Protocols.Unix = false
-	cfg.Protocols.MCP = false
+	cfg.MCP.Port = n.mcp
+	cfg.Protocols.MCP = true
+	cfg.Unix.SocketPath = n.unix
+	cfg.Protocols.Unix = true
 	return cfg
 }
 
@@ -724,12 +737,45 @@ func fwdEmbeddedOptions(t *testing.T, ca *testCA, certPath, keyPath string, extr
 		qrdbnode.WithTenantIsolation(),
 		qrdbnode.WithNoSyncWrites(),
 	}, extra(ca)...)
+	// The trail is the embedder's to open. This cleanup runs after the node's,
+	// which is registered later.
+	trail, err := audit.OpenTrailIn(t.TempDir(), audit.DefaultTrailFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = trail.Close() })
 	serverOpts := []server.ServerOption{
+		server.WithAuditLogger(trail),
 		server.WithTLS(&tls.Config{Certificates: []tls.Certificate{pair}, ClientCAs: ca.Pool, RootCAs: ca.Pool,
 			ClientAuth: tls.VerifyClientCertIfGiven, MinVersion: tls.VersionTLS13}),
 		server.WithCACertPool(ca.Pool),
 	}
 	return opts, serverOpts
+}
+
+// firstBootEmbedded creates the platform administrator of a cluster of
+// embedded nodes, bound to the certificate mtlsHTTPClient presents.
+func firstBootEmbedded(t *testing.T, ca *testCA, n *qrdbnode.Node) {
+	t.Helper()
+	certPath, _ := ca.boundAdminCert(t, t.TempDir())
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := retry(func() error {
+		svcs, users := n.Services(), n.UserService()
+		if svcs == nil || users == nil {
+			return errors.New("the node is not admitted yet")
+		}
+		_, err := n.FirstBoot(context.Background(), firstboot.Dependencies{
+			Tenants: svcs.Tenant, Users: users, Roles: svcs.Role, RoleResolver: svcs.Role,
+			AdminCertPEM: certPEM, AdminCertPool: ca.Pool, Binder: firstboot.UserCertBinder{Users: users},
+			Logger: slog.New(slog.DiscardHandler),
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("first boot of the embedded cluster: %v", err)
+	}
 }
 
 // embeddedPeerIdentities is an embedded node's raft.member_identities: every
