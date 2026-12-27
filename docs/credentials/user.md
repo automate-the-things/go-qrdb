@@ -157,6 +157,26 @@ node serves, the earlier copy stays untouched in the barrier store, and the
 node logs a warning naming the credentials (never their values). Decide which
 value is right and, if it is the earlier one, rotate the credential to it.
 
+**Replace the key wrapper of a node.** The stored credentials are sealed under
+one data key, and each node keeps that key wrapped by its own key wrapper. An
+application that builds its node with the Go SDK moves it to another wrapper
+in three steps:
+
+1. Restart the node with the new wrapper in `node.WithCredentialKeyWrapper` and
+   the old one in `node.WithPreviousCredentialKeyWrapper`. At start the node
+   replaces its wrapping of the system store's key; a tenant's follows at its
+   first use.
+2. Run `qrdb credential rewrap-key` on that node, so the tenants not used yet
+   are done too. A sealed tenant is reported as an error and the others are
+   still done: unseal it and run the command again.
+3. Run `qrdb credential key-status`. Retire the old wrapper's key only when
+   every line of the node's replica names the new one.
+
+A rewrap cut short leaves the old wrapping in place, so the store stays
+readable: run it again. Both commands need a caller of the system tenant with
+`credentials:rewrap_key` and `credentials:key_status`, which no built-in role
+below Owner holds.
+
 ## Credentials in a tenant
 
 Every tenant has its own credential store. Sign in as a principal of the tenant
@@ -170,7 +190,7 @@ qrdb credential list
 
 The same name can hold a different value in every tenant. A tenant
 administrator can grant the `credentials:*` permissions to roles inside the
-tenant. A tenant's store always uses the `barrier` strategy, over the tenant's
+tenant, except `credentials:rewrap_key` and `credentials:key_status`. A tenant's store always uses the `barrier` strategy, over the tenant's
 own barrier, so the tenant's barrier must be unsealed.
 
 A tenant needs a dedicated barrier to have a store: onboard it with `barrier`,
@@ -219,6 +239,12 @@ list call after that.
 
 **Everything fails with a barrier error.** The `barrier` strategy needs the
 barrier unsealed. See [../barrier-seal/user.md](../barrier-seal/user.md).
+
+**A credential call fails with "cannot open the credential data key" or "wrapped
+by another key-wrap strategy".** The node was started with another key wrapper
+than the one that wrapped its data key. Start it with the old one in
+`node.WithPreviousCredentialKeyWrapper`. The node never makes a second data
+key in its place.
 
 **A tenant's credential call fails with "no dedicated barrier".** The tenant is
 on `prefix` isolation, on the shared system barrier. Credentials need a tenant
