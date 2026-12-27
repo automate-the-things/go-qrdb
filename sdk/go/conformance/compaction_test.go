@@ -136,6 +136,13 @@ func bootCompactionCell(t *testing.T, tk transportKind, extra ...server.ServerOp
 // adjusted by configure before boot.
 func bootCompactionCellWith(t *testing.T, tk transportKind, configure func(*qrdbconfig.Config), extra ...server.ServerOption) *compactionCell {
 	t.Helper()
+	return bootCompactionCellOn(t, tk, nil, configure, extra...)
+}
+
+// bootCompactionCellOn is bootCompactionCellWith on a node built with
+// nodeOpts.
+func bootCompactionCellOn(t *testing.T, tk transportKind, nodeOpts []node.NodeOption, configure func(*qrdbconfig.Config), extra ...server.ServerOption) *compactionCell {
+	t.Helper()
 	c := cell{backend: database.BackendPebble, mode: raft, transport: tk}
 	cfg := c.config(t)
 	if configure != nil {
@@ -150,7 +157,7 @@ func bootCompactionCellWith(t *testing.T, tk transportKind, configure func(*qrdb
 	serverOpts = append(serverOpts, extra...)
 
 	members := map[uint64]string{1: cfg.Raft.RaftAddress}
-	n, err := node.NewClusteredNode(context.Background(), cfg, members, serverOpts)
+	n, err := node.NewClusteredNode(context.Background(), cfg, members, serverOpts, nodeOpts...)
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
 	}
