@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantobjects"
 )
 
 const (
@@ -235,19 +236,43 @@ func AttachLocalTenantHomes(n *Node, registry *seal.BarrierRegistry, gate tenant
 		c.SetLocalHomeHolder(opener)
 	}
 	// DELETE TENANT reclaims the standalone home -- its local directory and,
-	// on an objstore node, its bucket prefix -- before the database
-	// service retires any home-group placement.
+	// on an objstore node, its bucket prefix -- after the tenant's objects
+	// and before the database service retires any home-group placement.
 	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
 		var next tenant.HomeRetirer
 		if r, ok := n.Database.(tenant.HomeRetirer); ok {
 			next = r
 		}
-		w.SetHomeRetirer(localHomeRetirer{homes: opener, next: next})
+		w.SetHomeRetirer(n.objectsFirst(localHomeRetirer{homes: opener, next: next}))
 	}
 	// The same barriers serve each isolated tenant's verifiable logs, in
 	// their own keyspace (service.BarrierLogKeyspace).
 	n.logGroups.attachLocal(registry, gate)
 	return true
+}
+
+// objectsFirst returns next behind the retirer that deletes the tenant's
+// objects, or next itself on a node with no object backends.
+func (n *Node) objectsFirst(next tenant.HomeRetirer) tenant.HomeRetirer {
+	if n.tenantObjects == nil {
+		return next
+	}
+	return tenantobjects.Retirer{Set: n.tenantObjects, Next: next}
+}
+
+// objectsReclaimer deletes a tenant's objects and then reclaims its keyspace
+// through next.
+type objectsReclaimer struct {
+	objects tenantobjects.Retirer
+	next    tenant.KeyspaceReclaimer
+}
+
+// ReclaimTenantKeyspace implements tenant.KeyspaceReclaimer.
+func (r objectsReclaimer) ReclaimTenantKeyspace(ctx context.Context, tenantID string) error {
+	if err := r.objects.RetireTenantHome(ctx, tenantID); err != nil {
+		return err
+	}
+	return r.next.ReclaimTenantKeyspace(ctx, tenantID)
 }
 
 // localHomeHolderSetter is the gate of AttachLocalTenantHomes that also

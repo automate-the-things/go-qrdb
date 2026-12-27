@@ -80,6 +80,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantobjects"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -608,6 +609,12 @@ type Infra struct {
 	// unconditionally in the same block.
 	NoClusterCAKey bool
 
+	// TenantObjects is the set of object backends that hold the tenants'
+	// objects. Deleting a tenant deletes its objects on them before the rest
+	// of its home, and fails while one of them does not answer. Nil means the
+	// node stores no objects.
+	TenantObjects *tenantobjects.Set
+
 	// wrapVectorStorage, when non-nil, wraps the vector storage before the
 	// vector service and the node's closers take it. It is unexported: the
 	// package's own tests use it to hold a background vector job in flight
@@ -643,6 +650,8 @@ type Node struct {
 	homeStorage qrdbconfig.StorageConfig
 	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
 	localHomes *LocalTenantHomes
+	// tenantObjects is Infra.TenantObjects, nil without object backends.
+	tenantObjects *tenantobjects.Set
 
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
@@ -1231,6 +1240,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	n.dbManager = dbManager
 	n.homeBackend, n.homeDataDir = infra.Backend, infra.DataDir
 	n.homeMaxIndexes = infra.Index.MaxIndexes
+	n.tenantObjects = infra.TenantObjects
 	// An isolated tenant's catalog records live in its home, which the
 	// system catalog does not list: the catalog pass asks every tenant with
 	// a barrier here for its records, and re-runs when one unseals.
@@ -1671,7 +1681,13 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// cluster's records about it (tenantRecordReclaimer).
 	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
 		w.SetDatabaseLister(dbManager)
-		w.SetKeyspaceReclaimer(n.tenantReclaimer(n.KeyspaceReclaim))
+		reclaimer := n.tenantReclaimer(n.KeyspaceReclaim)
+		if infra.SealBarrier == nil && n.tenantObjects != nil {
+			// The KV-backed tenant service has no home to retire, so the
+			// tenant's objects go with its keyspace.
+			reclaimer = objectsReclaimer{objects: tenantobjects.Retirer{Set: n.tenantObjects}, next: reclaimer}
+		}
+		w.SetKeyspaceReclaimer(reclaimer)
 	}
 
 	// The tenant DEK keyring rides the StoreResolver both branches above
@@ -1750,7 +1766,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// built last above, whichever branch built it.
 	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
 		if r, ok := n.Database.(tenant.HomeRetirer); ok {
-			w.SetHomeRetirer(r)
+			w.SetHomeRetirer(n.objectsFirst(r))
 		}
 	}
 
