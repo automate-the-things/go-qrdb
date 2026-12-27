@@ -26,9 +26,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal/clustersealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -1456,15 +1456,6 @@ type fakePromoter struct {
 	promoteErr  error
 	promoted    []promotedCall
 	promoteCall int
-	// voters is the committed membership's voters, by replica ID, that
-	// CommittedVoter reports.
-	voters map[uint64]committedVoterEntry
-	// votersErr, when set, is the error CommittedVoter returns.
-	votersErr error
-}
-
-type committedVoterEntry struct {
-	raftAddr, identity string
 }
 
 type promotedCall struct {
@@ -1490,14 +1481,44 @@ func (f *fakePromoter) PromoteObserver(_ context.Context, shardID, replicaID uin
 	return nil
 }
 
-func (f *fakePromoter) CommittedVoter(_ context.Context, _ uint64, replicaID uint64) (string, string, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.votersErr != nil {
-		return "", "", false, f.votersErr
+// evidenceByAddr is a join verifier: the evidence about each Raft address.
+// It has no answer about any other.
+type evidenceByAddr map[string]joinattest.Evidence
+
+func (e evidenceByAddr) VerifyJoin(_ context.Context, c joinattest.Candidate) (*joinattest.Evidence, error) {
+	ev, ok := e[c.RaftAddr]
+	if !ok {
+		return nil, errors.New("verifier has no evidence")
 	}
-	v, ok := f.voters[replicaID]
-	return v.raftAddr, v.identity, ok, nil
+	return &ev, nil
+}
+
+// freshEvidence is a verifier that passed each of addrs just now.
+func freshEvidence(addrs ...string) evidenceByAddr {
+	e := evidenceByAddr{}
+	for _, addr := range addrs {
+		e[addr] = joinattest.Evidence{RaftAddr: addr, CollectedAt: time.Now(), Passed: true}
+	}
+	return e
+}
+
+// attestedPromoter is a fakePromoter with a join gate.
+type attestedPromoter struct {
+	*fakePromoter
+	gate *joinattest.Gate
+}
+
+func newAttestedPromoter(t *testing.T, evidence evidenceByAddr) *attestedPromoter {
+	t.Helper()
+	gate, err := joinattest.New(evidence, time.Minute)
+	if err != nil {
+		t.Fatalf("joinattest.New: %v", err)
+	}
+	return &attestedPromoter{fakePromoter: &fakePromoter{leaderID: 1, leaderOK: true}, gate: gate}
+}
+
+func (p *attestedPromoter) AdmitReplica(shardID uint64, raftAddr string) error {
+	return p.gate.Admit(context.Background(), joinattest.Candidate{ShardID: shardID, RaftAddr: raftAddr})
 }
 
 func (f *fakePromoter) promotedCount() int {
@@ -1686,73 +1707,24 @@ func TestTenantShardReconciler_ObserverReadyPromotedToActiveByLeader(t *testing.
 	}
 }
 
-// TestTenantShardReconciler_JoinAttestationGateRefusesPromotion: with a
-// join-attestation gate set, an ObserverReady replica placed before the gate
-// (it carries no attestation) is never promoted to a voter: the leader does
-// not call PromoteObserver and the replica stays ObserverReady, pass after
-// pass.
-func TestTenantShardReconciler_JoinAttestationGateRefusesPromotion(t *testing.T) {
-	factory := newFakeShardLifecycle()
-	p := &placement.Placement{
-		TenantID: "acme", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
-		Replicas: []placement.Replica{
-			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
-			{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserverReady},
-		},
-	}
-	store, err := placement.NewStore(newMemKV())
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	if err := store.Put(context.Background(), p); err != nil {
-		t.Fatalf("store.Put: %v", err)
-	}
-	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
-	if err != nil {
-		t.Fatalf("NewJoinAttestationGate: %v", err)
-	}
-	promoter := &fakePromoter{leaderID: 1, leaderOK: true}
-	r := NewTenantShardReconciler(store, factory, "local:1", nil,
-		WithReconcilerPollInterval(10*time.Millisecond),
-		WithPromoter(promoter),
-		WithReconcilerJoinAttestation(gate))
-
-	for range 2 {
-		r.ReconcileOnce(context.Background())
-	}
-	if n := promoter.promotedCount(); n != 0 {
-		t.Fatalf("PromoteObserver called %d times with the gate set, want 0", n)
-	}
-	got, err := store.Get(context.Background(), "acme", "orders")
-	if err != nil {
-		t.Fatalf("store.Get: %v", err)
-	}
-	remote, ok := got.ReplicaForNode("remote:1")
-	if !ok || remote.State != placement.ReplicaStateObserverReady {
-		t.Fatalf("remote replica State = %v, want it left ObserverReady", remote.State)
-	}
-}
-
-// TestTenantShardReconciler_JoinAttestationGateRecordsAttestedPromotion: with
-// the gate set, an ObserverReady replica that is already a committed voter
-// (promoted through PromoteMemberAttested) at its placed Raft address and
-// with a valid identity is recorded Active without a proposal; one that is
-// not a voter, or is a voter at another address or without a valid identity,
-// stays ObserverReady and is never proposed.
-func TestTenantShardReconciler_JoinAttestationGateRecordsAttestedPromotion(t *testing.T) {
-	valid := "spki:" + strings.Repeat("cd", 32)
-	cases := []struct {
-		name       string
-		voters     map[uint64]committedVoterEntry
-		wantActive bool
+// TestTenantShardReconciler_PromotionAsksTheJoinGate: with a join gate behind
+// the promoter, an ObserverReady replica becomes a voter only with fresh
+// evidence about its node. Otherwise the leader proposes nothing, pass after
+// pass, logs why, and the replica stays ObserverReady.
+func TestTenantShardReconciler_PromotionAsksTheJoinGate(t *testing.T) {
+	stale := freshEvidence("remote:1")
+	stale["remote:1"] = joinattest.Evidence{RaftAddr: "remote:1", CollectedAt: time.Now().Add(-time.Hour), Passed: true}
+	other := evidenceByAddr{"remote:1": {RaftAddr: "elsewhere:1", CollectedAt: time.Now(), Passed: true}}
+	for _, tc := range []struct {
+		name     string
+		evidence evidenceByAddr
+		refusal  string // empty when the replica is promoted
 	}{
-		{"committed voter", map[uint64]committedVoterEntry{2: {"remote:1", valid}}, true},
-		{"not a voter", nil, false},
-		{"voter at another address", map[uint64]committedVoterEntry{2: {"elsewhere:1", valid}}, false},
-		{"voter without an identity", map[uint64]committedVoterEntry{2: {"remote:1", ""}}, false},
-		{"voter with a malformed identity", map[uint64]committedVoterEntry{2: {"remote:1", "node-2"}}, false},
-	}
-	for _, tc := range cases {
+		{"fresh", freshEvidence("remote:1"), ""},
+		{"verifier error", evidenceByAddr{}, "verifier has no evidence"},
+		{"stale", stale, "old, more than"},
+		{"another node", other, "not the candidate"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &placement.Placement{
 				TenantID: "acme", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
@@ -1761,6 +1733,9 @@ func TestTenantShardReconciler_JoinAttestationGateRecordsAttestedPromotion(t *te
 					{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserverReady},
 				},
 			}
+			// The shard runs here already, so only the promotion is in question.
+			factory := newFakeShardLifecycle()
+			factory.started[raftShardKey{tenantID: "acme", database: "orders"}] = true
 			store, err := placement.NewStore(newMemKV())
 			if err != nil {
 				t.Fatalf("NewStore: %v", err)
@@ -1768,84 +1743,32 @@ func TestTenantShardReconciler_JoinAttestationGateRecordsAttestedPromotion(t *te
 			if err := store.Put(context.Background(), p); err != nil {
 				t.Fatalf("store.Put: %v", err)
 			}
-			gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
-			if err != nil {
-				t.Fatalf("NewJoinAttestationGate: %v", err)
-			}
-			promoter := &fakePromoter{leaderID: 1, leaderOK: true, voters: tc.voters}
-			r := NewTenantShardReconciler(store, newFakeShardLifecycle(), "local:1", nil,
-				WithReconcilerPollInterval(10*time.Millisecond),
-				WithPromoter(promoter),
-				WithReconcilerJoinAttestation(gate))
-
+			var logs bytes.Buffer
+			promoter := newAttestedPromoter(t, tc.evidence)
+			r := NewTenantShardReconciler(store, factory, "local:1", slog.New(slog.NewTextHandler(&logs, nil)),
+				WithPromoter(promoter))
 			for range 2 {
 				r.ReconcileOnce(context.Background())
 			}
-			promoter.mu.Lock()
-			calls := promoter.promoteCall
-			promoter.mu.Unlock()
-			if calls != 0 {
-				t.Fatalf("PromoteObserver called %d times with the gate set, want 0", calls)
+
+			wantState, wantPromoted := placement.ReplicaStateActive, 1
+			if tc.refusal != "" {
+				wantState, wantPromoted = placement.ReplicaStateObserverReady, 0
+				if out := logs.String(); !strings.Contains(out, "observer promotion refused") || !strings.Contains(out, tc.refusal) {
+					t.Fatalf("log does not report the refusal %q:\n%s", tc.refusal, out)
+				}
+			}
+			if n := promoter.promotedCount(); n != wantPromoted {
+				t.Fatalf("PromoteObserver succeeded %d times, want %d", n, wantPromoted)
 			}
 			got, err := store.Get(context.Background(), "acme", "orders")
 			if err != nil {
 				t.Fatalf("store.Get: %v", err)
 			}
-			remote, ok := got.ReplicaForNode("remote:1")
-			want := placement.ReplicaStateObserverReady
-			if tc.wantActive {
-				want = placement.ReplicaStateActive
-			}
-			if !ok || remote.State != want {
-				t.Fatalf("remote replica State = %v, want %v", remote.State, want)
+			if remote, ok := got.ReplicaForNode("remote:1"); !ok || remote.State != wantState {
+				t.Fatalf("remote replica State = %v, want %v", remote.State, wantState)
 			}
 		})
-	}
-}
-
-// TestTenantShardReconciler_JoinAttestationGateMembershipReadError: a failed
-// read of the committed membership is logged as that, never as a missing
-// attestation, and the replica stays ObserverReady.
-func TestTenantShardReconciler_JoinAttestationGateMembershipReadError(t *testing.T) {
-	p := &placement.Placement{
-		TenantID: "acme", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
-		Replicas: []placement.Replica{
-			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
-			{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserverReady},
-		},
-	}
-	store, err := placement.NewStore(newMemKV())
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	if err := store.Put(context.Background(), p); err != nil {
-		t.Fatalf("store.Put: %v", err)
-	}
-	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
-	if err != nil {
-		t.Fatalf("NewJoinAttestationGate: %v", err)
-	}
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	promoter := &fakePromoter{leaderID: 1, leaderOK: true, votersErr: errors.New("membership read timed out")}
-	r := NewTenantShardReconciler(store, newFakeShardLifecycle(), "local:1", logger,
-		WithPromoter(promoter),
-		WithReconcilerJoinAttestation(gate))
-	r.ReconcileOnce(context.Background())
-
-	out := logs.String()
-	if !strings.Contains(out, "committed membership read failed") || !strings.Contains(out, "membership read timed out") {
-		t.Fatalf("log does not report the membership read failure:\n%s", out)
-	}
-	if strings.Contains(out, "join attestation required") {
-		t.Fatalf("a membership read failure was logged as a missing attestation:\n%s", out)
-	}
-	got, err := store.Get(context.Background(), "acme", "orders")
-	if err != nil {
-		t.Fatalf("store.Get: %v", err)
-	}
-	if remote, ok := got.ReplicaForNode("remote:1"); !ok || remote.State != placement.ReplicaStateObserverReady {
-		t.Fatalf("remote replica State = %v, want it left ObserverReady", remote.State)
 	}
 }
 
@@ -1860,13 +1783,12 @@ func (f *recordingShardLifecycle) HasReplicaRecord(shardID, replicaID uint64) bo
 	return f.records[[2]uint64{shardID, replicaID}]
 }
 
-// TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement:
-// with the gate set, a multi-voter founding placement persisted before the
-// gate whose shard has not started here is never attached (a founding attach
-// would admit every other voter unattested). A single-voter placement, a
-// shard already running here and a replica whose durable record this host
-// holds still attach.
-func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(t *testing.T) {
+// TestTenantShardReconciler_FoundingAttachAsksTheJoinGate: a founding attach
+// makes every other voter a member, so with a join gate a multi-voter placement
+// that has not started here attaches only once each of them has fresh evidence.
+// A single-voter placement, a shard already running here and a replica whose
+// durable record this host holds attach without any.
+func TestTenantShardReconciler_FoundingAttachAsksTheJoinGate(t *testing.T) {
 	founding := func() *placement.Placement {
 		return &placement.Placement{
 			TenantID: "acme", Database: "orders", ShardID: 1001, RF: 3, LeaderReplicaID: 1,
@@ -1886,25 +1808,34 @@ func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(
 		name       string
 		p          *placement.Placement
 		factory    func() (ShardLifecycle, *fakeShardLifecycle)
+		evidence   evidenceByAddr
 		wantAttach bool
 	}{
-		{"pending founding placement", founding(), func() (ShardLifecycle, *fakeShardLifecycle) {
+		{"no other voter attested", founding(), func() (ShardLifecycle, *fakeShardLifecycle) {
 			f := newFakeShardLifecycle()
 			return f, f
-		}, false},
+		}, nil, false},
+		{"one other voter not attested", founding(), func() (ShardLifecycle, *fakeShardLifecycle) {
+			f := newFakeShardLifecycle()
+			return f, f
+		}, freshEvidence("remote:1"), false},
+		{"every other voter attested", founding(), func() (ShardLifecycle, *fakeShardLifecycle) {
+			f := newFakeShardLifecycle()
+			return f, f
+		}, freshEvidence("remote:1", "remote:2"), true},
 		{"single voter", single, func() (ShardLifecycle, *fakeShardLifecycle) {
 			f := newFakeShardLifecycle()
 			return f, f
-		}, true},
+		}, nil, true},
 		{"already running here", founding(), func() (ShardLifecycle, *fakeShardLifecycle) {
 			f := newFakeShardLifecycle()
 			f.started[key] = true
 			return f, f
-		}, true},
+		}, nil, true},
 		{"durable record held (restart)", founding(), func() (ShardLifecycle, *fakeShardLifecycle) {
 			f := newFakeShardLifecycle()
 			return &recordingShardLifecycle{fakeShardLifecycle: f, records: map[[2]uint64]bool{{1001, 1}: true}}, f
-		}, true},
+		}, nil, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1915,13 +1846,9 @@ func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(
 			if err := store.Put(context.Background(), tc.p); err != nil {
 				t.Fatalf("store.Put: %v", err)
 			}
-			gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
-			if err != nil {
-				t.Fatalf("NewJoinAttestationGate: %v", err)
-			}
 			lifecycle, fake := tc.factory()
 			r := NewTenantShardReconciler(store, lifecycle, "local:1", nil,
-				WithReconcilerJoinAttestation(gate))
+				WithPromoter(newAttestedPromoter(t, tc.evidence)))
 			r.ReconcileOnce(context.Background())
 
 			fake.mu.Lock()
@@ -1931,7 +1858,7 @@ func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(
 				t.Fatal("the shard was not attached")
 			}
 			if !tc.wantAttach && attached != 0 {
-				t.Fatalf("a pending founding placement was attached %d time(s) with the gate set", attached)
+				t.Fatalf("a founding placement with an unattested voter was attached %d time(s)", attached)
 			}
 		})
 	}

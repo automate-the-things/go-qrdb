@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -1807,7 +1806,7 @@ func TestAddObserverReplica_RejectsStaleCurrentSnapshot(t *testing.T) {
 	}
 
 	r := placement.Replica{ReplicaID: 3, NodeID: "node3", RaftAddr: "node3:1", State: placement.ReplicaStateObserver}
-	updated, kerr, placementFailed, err := addObserverReplica(context.Background(), host, store, nil, nil, current, r, "local", nil)
+	updated, kerr, placementFailed, err := addObserverReplica(context.Background(), host, store, nil, nil, current, r, "local")
 	if kerr != nil {
 		t.Fatalf("unexpected key-delivery error: %v", kerr)
 	}
@@ -1838,18 +1837,15 @@ func TestAddObserverReplica_RejectsStaleCurrentSnapshot(t *testing.T) {
 	}
 }
 
-// With a join-attestation gate set, placement cannot add an observer the
-// tenant shard reconciler would later promote to a voter: the add is refused
-// before the placement is written or Raft is touched. The gate reaches
-// DatabaseService and RebalanceService through their options.
-func TestAddObserverReplica_RefusedWithJoinAttestationGate(t *testing.T) {
+// With a join gate on, placement cannot add an observer the tenant shard
+// reconciler would later promote to a voter: without a fresh attestation the
+// add is refused before the placement is written or Raft is touched.
+func TestAddObserverReplica_AsksTheJoinGate(t *testing.T) {
 	t.Parallel()
 
-	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
-	if err != nil {
-		t.Fatalf("NewJoinAttestationGate: %v", err)
-	}
 	host := &fakeRaftHost{}
+	joins := newJoinAttestor(t)
+	gated := &attestedRaftHost{fakeRaftHost: host, joins: joins}
 	store, err := placement.NewStore(newMemPlacementKV())
 	if err != nil {
 		t.Fatalf("placement.NewStore: %v", err)
@@ -1860,11 +1856,9 @@ func TestAddObserverReplica_RefusedWithJoinAttestationGate(t *testing.T) {
 	}
 
 	r := placement.Replica{ReplicaID: 3, NodeID: "node3", RaftAddr: "node3:1", State: placement.ReplicaStateObserver}
-	updated, kerr, placementFailed, err := addObserverReplica(context.Background(), host, store, nil, nil, current, r, "local", gate)
-	var je *cluster.JoinAttestationError
-	if !errors.As(err, &je) || je.Reason != cluster.JoinAttestationMissing {
-		t.Fatalf("err = %v; want *cluster.JoinAttestationError(missing)", err)
-	}
+	joins.expire(r.RaftAddr)
+	updated, kerr, placementFailed, err := addObserverReplica(context.Background(), gated, store, nil, nil, current, r, "local")
+	requireJoinRefused(t, err, r.RaftAddr, "old, more than")
 	if kerr != nil || placementFailed || updated != current {
 		t.Errorf("refusal returned kerr=%v placementFailed=%v updated changed=%v; want nil, false, unchanged", kerr, placementFailed, updated != current)
 	}
@@ -1881,40 +1875,34 @@ func TestAddObserverReplica_RefusedWithJoinAttestationGate(t *testing.T) {
 		}
 	}
 
-	ds, ok := NewDatabaseService(nil, WithDatabaseJoinAttestation(gate)).(*DatabaseService)
-	if !ok || ds.joinAttestation != gate {
-		t.Error("WithDatabaseJoinAttestation did not set the DatabaseService's gate")
+	joins.attest(r.RaftAddr)
+	if _, _, _, err := addObserverReplica(context.Background(), gated, store, nil, nil, got, r, "local"); err != nil {
+		t.Fatalf("addObserverReplica(fresh) = %v", err)
 	}
-	rs, ok := NewRebalanceService(nil, WithRebalanceJoinAttestation(gate)).(*RebalanceService)
-	if !ok || rs.joinAttestation != gate {
-		t.Error("WithRebalanceJoinAttestation did not set the RebalanceService's gate")
+	if len(host.observerCalls) != 1 {
+		t.Errorf("AddObserver called %d times for an attested replica, want 1", len(host.observerCalls))
 	}
 }
 
-// TestScaleForTenant_RefusedWithJoinAttestationGate proves a gated scale-up
-// is refused with addObserverReplica's refusal before it reserves quota or
-// writes a placement.
-func TestScaleForTenant_RefusedWithJoinAttestationGate(t *testing.T) {
+// TestScaleForTenant_AsksTheJoinGate proves a scale-up onto a node without an
+// attestation is refused and leaves no quota held and the placement unchanged.
+func TestScaleForTenant_AsksTheJoinGate(t *testing.T) {
 	t.Parallel()
 
+	host := &attestedRaftHost{fakeRaftHost: &fakeRaftHost{leaderOK: true}, joins: newJoinAttestor(t)}
+	host.joins.attest("n1:1", "n2:1")
 	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
 	createScaleDB(t, svc, "db1", 2)
-	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
-	if err != nil {
-		t.Fatalf("NewJoinAttestationGate: %v", err)
-	}
-	WithDatabaseJoinAttestation(gate)(svc)
-	incBefore, decBefore := f.incTotal, f.decTotal
+	held := f.incTotal - f.decTotal
 
-	_, err = svc.ScaleForTenant(scaleCtx(), "db1", 3)
-	var je *cluster.JoinAttestationError
-	if !errors.As(err, &je) || je.Reason != cluster.JoinAttestationMissing {
-		t.Fatalf("ScaleForTenant error = %v; want *cluster.JoinAttestationError(missing)", err)
+	_, err := svc.ScaleForTenant(scaleCtx(), "db1", 3)
+	requireJoinRefused(t, err, "n3:1", errNoAttestation.Error())
+	if got := f.incTotal - f.decTotal; got != held {
+		t.Errorf("refused scale-up holds quota for %d replicas, want %d", got, held)
 	}
-	if f.incTotal != incBefore || f.decTotal != decBefore {
-		t.Errorf("refused scale-up changed quota usage: increments %d -> %d, decrements %d -> %d; want none",
-			incBefore, f.incTotal, decBefore, f.decTotal)
+	if len(host.observerCalls) != 0 {
+		t.Errorf("AddObserver called %d times for a refused replica", len(host.observerCalls))
 	}
 	p, err := store.Get(scaleCtx(), scaleTenantID, "db1")
 	if err != nil {

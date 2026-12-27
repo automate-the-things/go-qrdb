@@ -20,6 +20,7 @@ import (
 	"maps"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,6 +177,48 @@ func executeMoves(host AdminHost, moves ...RebalanceMovePlan) (*RebalanceExecuti
 	svc.logger = testLogger()
 	svc.catchUp = catchUpWait{stall: 40 * time.Millisecond, total: 200 * time.Millisecond, interval: time.Millisecond}
 	return svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{Moves: moves})
+}
+
+// attestedMovingHost is a movingHost with a join gate.
+type attestedMovingHost struct {
+	*movingHost
+	joins *joinAttestor
+}
+
+func (h *attestedMovingHost) AdmitReplica(shardID uint64, raftAddr string) error {
+	return h.joins.AdmitReplica(shardID, raftAddr)
+}
+
+// TestExecuteRebalance_GenericMoveAsksTheJoinGateBeforePromotion: evidence
+// about the destination that grows too old while it catches up does not make it
+// a voter, and the source keeps its replica. With fresh evidence the move
+// completes.
+func TestExecuteRebalance_GenericMoveAsksTheJoinGateBeforePromotion(t *testing.T) {
+	host := &attestedMovingHost{movingHost: newMovingHost(), joins: newJoinAttestor(t)}
+	host.joins.attest(moveNode4)
+	host.onOp["observer"] = func() { host.joins.expire(moveNode4) }
+
+	svc := NewRebalanceService(host).(*RebalanceService)
+	svc.logger = testLogger()
+	svc.catchUp = catchUpWait{stall: 40 * time.Millisecond, total: 200 * time.Millisecond, interval: time.Millisecond}
+	_, err := svc.moveGenericShard(context.Background(), host.NodeHostInfo(quicraft.NodeHostInfoOption{}), moveOff(moveNode2))
+	requireJoinRefused(t, err, moveNode4, "old, more than")
+	var moveErr *RebalanceMoveError
+	if !errors.As(err, &moveErr) || moveErr.Step != "promote" {
+		t.Fatalf("move = %v, want a *RebalanceMoveError at step promote", err)
+	}
+	if slices.Contains(host.ops, "voter 4") || slices.Contains(host.ops, "remove 2") {
+		t.Fatalf("operations = %v, want no promotion and no removal of the source", host.ops)
+	}
+	if want := map[uint64]string{1: moveNode1, 2: moveNode2, 3: moveNode3}; !maps.Equal(host.m.Nodes, want) {
+		t.Fatalf("voters = %v, want %v", host.m.Nodes, want)
+	}
+
+	attested := &attestedMovingHost{movingHost: newMovingHost(), joins: newJoinAttestor(t)}
+	attested.joins.attest(moveNode4)
+	if result, err := executeMoves(attested, moveOff(moveNode2)); err != nil || result.MovesCompleted != 1 {
+		t.Fatalf("ExecuteRebalance with fresh evidence = (%+v, %v), want one completed move", result, err)
+	}
 }
 
 // moveOff is the move of testGenericShard from node to node4.
