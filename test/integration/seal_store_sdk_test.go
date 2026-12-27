@@ -156,7 +156,7 @@ func assertSealStoreSDKRefused(t *testing.T, ctx context.Context, client *sdk.Cl
 }
 
 // TestSealStore_SDK_EmbeddedOnly_PerProtocol: over every network transport
-// each Client.SealStore() verb is refused as embedded-only (ruling 1234),
+// each Client.SealStore() verb is refused as embedded-only,
 // while Client.Barrier().BarrierSeal and BarrierUnseal keep working on the
 // same transport; the verbs stay refused after the seal/unseal cycle.
 func TestSealStore_SDK_EmbeddedOnly_PerProtocol(t *testing.T) {
@@ -208,7 +208,7 @@ func TestSealStore_SDK_EmbeddedOnly_PerProtocol(t *testing.T) {
 const embeddedSealStorePassphrase = "embedded-seal-store-passphrase-1647"
 
 // TestSealStore_SDK_Embedded_Lifecycle proves the one surface that serves
-// seal-store data (ruling 1234): an in-process passphrase-sealed node's
+// seal-store data: an in-process passphrase-sealed node's
 // embedded client puts, gets, lists, reports, reseals and deletes a sealed
 // secret through Client.SealStore(); with the barrier sealed every verb is
 // refused by the node's sealed gate (seal.ErrSealed), and
@@ -331,9 +331,9 @@ func TestSealStore_SDK_Embedded_Lifecycle(t *testing.T) {
 	}
 }
 
-// removedSealStoreMethods are the qrdb.v1 seal-store procedures the row
-// removed from every remote transport (ruling 1234). Their generated method
-// constants are gone with them, so the names are spelled here.
+// removedSealStoreMethods are the qrdb.v1 seal-store procedures that no
+// remote transport serves, because the seal store is embedded-only. They have
+// no generated method constants, so the names are spelled here.
 var removedSealStoreMethods = []string{
 	"/qrdb.v1.QRDBService/SealStorePut",
 	"/qrdb.v1.QRDBService/SealStoreGet",
