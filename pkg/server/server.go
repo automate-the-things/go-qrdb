@@ -72,6 +72,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
@@ -307,6 +308,7 @@ type serverOptions struct {
 	userSvc            user.UserServicer
 	roleSvc            role.RoleServicer
 	groupSvc           group.GroupServicer
+	servicePrincipals  serviceprincipal.Store
 	certProv           cert.CertProvider
 	certEnroll         service.CertEnrollmentServicer
 	invitations        service.InvitationServicer
@@ -760,6 +762,12 @@ func WithUserService(svc user.UserServicer) ServerOption {
 // servers that support it.
 func WithRoleService(svc role.RoleServicer) ServerOption {
 	return func(o *serverOptions) { o.roleSvc = svc }
+}
+
+// WithServicePrincipals configures the service principal store for every
+// protocol server.
+func WithServicePrincipals(store serviceprincipal.Store) ServerOption {
+	return func(o *serverOptions) { o.servicePrincipals = store }
 }
 
 // WithGroupService configures the IAM group store for every protocol server.
