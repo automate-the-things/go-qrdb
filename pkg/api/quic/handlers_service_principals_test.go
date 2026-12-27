@@ -21,7 +21,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -36,8 +36,8 @@ var principalMethods = []string{
 func newPrincipalQUICServer(t *testing.T) (*Server, serviceprincipal.Store) {
 	t.Helper()
 	store, err := serviceprincipal.NewRoutingStore(quicPolicyStores{
-		"acme":   kvstore.NewMemoryKVStore(),
-		"globex": kvstore.NewMemoryKVStore(),
+		"acme":   kvstoretest.NewGuardedMemoryStore(),
+		"globex": kvstoretest.NewGuardedMemoryStore(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func newPrincipalQUICServer(t *testing.T) (*Server, serviceprincipal.Store) {
 // TestHandleServicePrincipal_FramesRoundTrip drives every serviceprincipal.*
 // frame.
 func TestHandleServicePrincipal_FramesRoundTrip(t *testing.T) {
-	s, _ := newPrincipalQUICServer(t)
+	s, store := newPrincipalQUICServer(t)
 	var created pb.ServicePrincipal
 	if err := dekFrame(t, s, "serviceprincipal.Create", &pb.CreateServicePrincipalRequest{Name: "billing"}, &created); err != nil {
 		t.Fatalf("create: %v", err)
@@ -71,9 +71,24 @@ func TestHandleServicePrincipal_FramesRoundTrip(t *testing.T) {
 	if err := dekFrame(t, s, "serviceprincipal.Delete", req, &pb.ServicePrincipal{}); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	err := dekFrame(t, s, "serviceprincipal.Get", req, &got)
+	if err := dekFrame(t, s, "serviceprincipal.Get", req, &got); err != nil || got.GetState() != "deleted" || got.GetName() != "billing" {
+		t.Fatalf("get after delete = %v, %v, want the deleted one's name", &got, err)
+	}
+	err := dekFrame(t, s, "serviceprincipal.Delete", req, &pb.ServicePrincipal{})
 	if code, _ := mapServiceError(err); code != wire.StatusNotFound {
-		t.Fatalf("get after delete: status %d, want NotFound", code)
+		t.Fatalf("second delete: status %d, want NotFound", code)
+	}
+	globex := tenant.WithTenantID(context.Background(), "globex")
+	theirs, err := store.Create(globex, &serviceprincipal.CreateRequest{Name: "billing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Delete(globex, theirs.ID); err != nil {
+		t.Fatal(err)
+	}
+	err = dekFrame(t, s, "serviceprincipal.Get", &pb.ServicePrincipalRequest{Id: theirs.ID}, &got)
+	if code, _ := mapServiceError(err); code != wire.StatusNotFound {
+		t.Fatalf("get of another tenant's deleted one: status %d, want NotFound", code)
 	}
 }
 

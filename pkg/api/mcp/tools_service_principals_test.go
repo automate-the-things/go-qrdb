@@ -20,7 +20,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -28,8 +28,8 @@ import (
 func newTestPrincipalStore(t *testing.T) serviceprincipal.Store {
 	t.Helper()
 	store, err := serviceprincipal.NewRoutingStore(mcpPolicyStores{
-		"acme":   kvstore.NewMemoryKVStore(),
-		"globex": kvstore.NewMemoryKVStore(),
+		"acme":   kvstoretest.NewGuardedMemoryStore(),
+		"globex": kvstoretest.NewGuardedMemoryStore(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -68,8 +68,15 @@ func TestServicePrincipalToolsLifecycle(t *testing.T) {
 	if err := dekCall(t, ctx, handleServicePrincipalDelete(store), id, &deleted); err != nil || !deleted["deleted"] {
 		t.Fatalf("delete = %v, %v", deleted, err)
 	}
-	if code := ServiceErrorCode(dekCall(t, ctx, handleServicePrincipalGet(store), id, &got)); code != wire.CodeNotFound {
-		t.Fatalf("get after delete: code %v, want NotFound", code)
+	if err := dekCall(t, ctx, handleServicePrincipalGet(store), id, &got); err != nil || !got.Deleted() || got.Name != "billing" {
+		t.Fatalf("get after delete = %+v, %v, want the deleted one's name", got, err)
+	}
+	other := tenant.WithTenantID(context.Background(), "globex")
+	if code := ServiceErrorCode(dekCall(t, other, handleServicePrincipalGet(store), id, &got)); code != wire.CodeNotFound {
+		t.Fatalf("get of another tenant's deleted one: code %v, want NotFound", code)
+	}
+	if code := ServiceErrorCode(dekCall(t, ctx, handleServicePrincipalDelete(store), id, &deleted)); code != wire.CodeNotFound {
+		t.Fatalf("second delete: code %v, want NotFound", code)
 	}
 }
 

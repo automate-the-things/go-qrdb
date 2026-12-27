@@ -21,7 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -33,8 +33,8 @@ const grpcOtherTenant = "globex"
 func newPrincipalStore(t *testing.T) serviceprincipal.Store {
 	t.Helper()
 	store, err := serviceprincipal.NewRoutingStore(grpcPolicyStores{
-		grpcPolicyTenant: kvstore.NewMemoryKVStore(),
-		grpcOtherTenant:  kvstore.NewMemoryKVStore(),
+		grpcPolicyTenant: kvstoretest.NewGuardedMemoryStore(),
+		grpcOtherTenant:  kvstoretest.NewGuardedMemoryStore(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -77,8 +77,16 @@ func TestServicePrincipalRPCsRoundTrip(t *testing.T) {
 	if _, err := s.DeleteServicePrincipal(ctx, req); err != nil {
 		t.Fatalf("DeleteServicePrincipal: %v", err)
 	}
-	if _, err := s.GetServicePrincipal(ctx, req); status.Code(err) != codes.NotFound {
-		t.Fatalf("GetServicePrincipal after delete: %v, want NotFound", err)
+	gone, err := s.GetServicePrincipal(ctx, req)
+	if err != nil || gone.GetState() != string(serviceprincipal.StateDeleted) || gone.GetName() != "billing" {
+		t.Fatalf("GetServicePrincipal after delete = %v, %v, want the deleted one's name", gone, err)
+	}
+	other := tenant.WithTenantID(context.Background(), grpcOtherTenant)
+	if _, err := s.GetServicePrincipal(other, req); status.Code(err) != codes.NotFound {
+		t.Fatalf("GetServicePrincipal of another tenant's deleted one: %v, want NotFound", err)
+	}
+	if _, err := s.DeleteServicePrincipal(ctx, req); status.Code(err) != codes.NotFound {
+		t.Fatalf("second DeleteServicePrincipal: %v, want NotFound", err)
 	}
 }
 
