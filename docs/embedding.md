@@ -449,7 +449,7 @@ protocols are enabled. See
 
 ## Daemon-only concerns
 
-The following concerns are **not** provided by the builders and remain in `cmd/qrdbd`. They can be passed in as `server.ServerOption` or callbacks if the embedder wants them:
+The builders do **not** set up the following concerns; `cmd/qrdbd` does:
 
 | Concern | How the daemon handles it |
 |---|---|
@@ -458,7 +458,13 @@ The following concerns are **not** provided by the builders and remain in `cmd/q
 | Sealed-window listener | `lifecycle.BuildSealServicesOnly` + `awaitUnseal` before `initializeNode` |
 | Audit file logger | `server.WithAuditLogger(...)` |
 
-Embedders that need these features pass the corresponding `server.ServerOption` values in the `serverOpts` slice.
+Leader forwarding and the audit logger are `server.ServerOption` values: pass them in the `serverOpts` slice.
+The other two have no option:
+
+- **TLS reload**: the embedder runs its own reload.
+- **Sealed window**: the node opens no listener while sealed. When no unseal credential is available, the
+  constructor returns a node whose `IsSealed()` is true, `Services()` holds only the seal services, and
+  `Unseal(ctx, creds)` completes the boot. `Server()` and `Client()` are nil until then.
 
 ---
 
@@ -466,8 +472,9 @@ Embedders that need these features pass the corresponding `server.ServerOption` 
 
 Both the daemon (`cmd/qrdbd`) and the embedded node (`sdk/go/node`) are sibling
 composition roots over the shared `pkg/server` core. Both wire the per-tenant
-infrastructure (tenant host registry, Raft backend factory, shard reconciler)
-through `server.BuildTenantInfra`.
+infrastructure through `server.BuildTenantInfra`. A clustered node gets the
+tenant host registry, the Raft backend factory and the shard reconciler; a
+standalone node gets only the tenant host registry.
 
 To opt in to per-tenant features on an embedded node, use the
 `node.WithTenantIsolation()` builder option. It requires the seal barrier
@@ -483,6 +490,9 @@ n, err := node.NewStandaloneNode(ctx, cfg, nil,
     node.WithTenantIsolation(),
 )
 ```
+
+A configured pool is served only once a pool of the same name exists in the
+volume catalog.
 
 The barrier is auto-unsealed during construction. All on-disk data is encrypted
 at rest via the storage barrier.
