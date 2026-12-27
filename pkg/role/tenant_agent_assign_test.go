@@ -33,7 +33,7 @@ func agentCtx(roles []string, bindings ...auth.RoleBinding) context.Context {
 
 // TestValidateAssignable_TenantAgentAssignsNoBuiltIn: a principal holding the
 // tenant-agent role and not Admin is refused every built-in role of its
-// tenant, to another account and to itself (ruling 1876, item 436), whether
+// tenant, to another account and to itself, whether
 // it holds tenant-agent directly or through a binding in that tenant.
 func TestValidateAssignable_TenantAgentAssignsNoBuiltIn(t *testing.T) {
 	svc := newTestStore(t)
@@ -46,7 +46,7 @@ func TestValidateAssignable_TenantAgentAssignsNoBuiltIn(t *testing.T) {
 			auth.RoleBinding{RoleID: agentID, TenantID: "acme"},
 			auth.RoleBinding{RoleID: SystemRoleID("globex", RoleNameAdmin), TenantID: "globex"}),
 	}
-	// Every built-in the SPEC row names (owner ruling 1888, QR-10a).
+	// Every built-in the SPEC row names.
 	for _, roleName := range []string{RoleNameAdmin, RoleNameOperator, RoleNameUser, RoleNameSO, RoleNameTenantAgent} {
 		builtInID := SystemRoleID("acme", roleName)
 		for name, ctx := range contexts {
