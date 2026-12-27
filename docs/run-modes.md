@@ -1,6 +1,6 @@
 # Run Modes & Feature Model (Requirements)
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -44,16 +44,19 @@ Serves **standard database operations**:
 
 Plus the **always-on security core** (below). What needs a cluster — etcd
 compatibility, cluster membership, rebalance, shard backup/restore — is
-refused with a typed error whose text names the remedy: `requires mode: raft`.
+refused with a typed error. The etcd refusal names the remedy:
+`requires mode: raft`.
 [run-modes/architecture.md](run-modes/architecture.md) has the design.
 [run-modes/benchmark.md](run-modes/benchmark.md) measures standalone against
 a one-replica raft group on the same binary, flags and disk.
 
 Standalone is served by the SDK (`node://` /
-`sdk/go/node.NewStandaloneNode`, the flat `embedded://` driver) and the
+`sdk/go/node.NewStandaloneNode`, and `sdk/go/standalone.NewServer`) and the
 daemon (`mode: standalone` in YAML or `--mode standalone`). All three
 roots share one canonical composition
 (`lifecycle.NewLocalStorage`/`NewLocalEngine` → `backend.LocalBackend`).
+The `embedded://` SQL driver does not use it: it runs a KV service directly
+on a storage backend and has no relational-table catalog.
 
 ### Raft — single- or multi-node
 
@@ -137,11 +140,12 @@ mode: raft   # "standalone" | "raft"; absent = raft
   naming the tag (`Config.ValidateCapabilities`, called by composition
   roots — a separate gate so pure-config validation stays
   build-independent).
-- The daemon serves `mode: standalone` natively: the cluster-shaped endpoint
-  families answer REST 501 / gRPC and QUIC Unimplemented with the
-  `requires mode: raft` hint on every transport, and the data-plane
-  families — transactions, MVCC, watch, lease, lock — are wired in **both**
-  modes.
+- The daemon serves `mode: standalone` natively: the data-plane families —
+  transactions, MVCC, watch, lease, lock — are wired in **both** modes. The
+  etcd listener is refused with the `requires mode: raft` hint. The backup and
+  rebalance services are not passed in this mode, so their calls answer each
+  transport's not-configured error (REST `501 Not Implemented`). Membership
+  and snapshot calls fail with `*backend.ClusterOperationError`.
 
 ## Transactions in both modes
 
@@ -152,7 +156,7 @@ offers the guarantee outright. `sdk/go/node.buildEmbeddedOpts` wires
 `embedded.WithTransactionService` unconditionally.
 
 **One engine on every backend.** `NewLocalEngine`
-(`pkg/server/lifecycle/local.go:177`) composes the MVCC engine
+(`pkg/server/lifecycle/local.go`) composes the MVCC engine
 (`engine.NewMVCCEngine`) over every local backend: memory, file, pebble and
 objstore. Transactions are served on all four.
 
@@ -176,18 +180,21 @@ backend serves these families. The normative contract is
 The mode is read at start; changing it is a restart. The two modes keep their
 data in different subdirectories of the data directory:
 
-- Standalone (`lifecycle.NewLocalStorage`, `pkg/server/lifecycle/local.go:59`)
-  opens `pebble/` (pebble backend), `file/` (file backend) or `objstore/`
-  (objstore backend with the `local` provider and no `path` setting); the
-  memory backend opens nothing.
-- Raft (`buildHostConfig`, `cmd/qrdbd/start.go:4012`) opens `wal/` and
+- Standalone (`lifecycle.NewLocalStorage`, `pkg/server/lifecycle/local.go`)
+  opens `pebble/` (pebble backend), `file/` (file backend) or `objstore-lsm/`
+  (objstore backend: WAL and MANIFEST, with the object cache in
+  `objstore-lsm-cache/`). The objects themselves are in `objstore/` with the
+  `local` provider and no `path` setting. `storage.wal_dir` moves the WAL of
+  the pebble and objstore backends. The memory backend opens no store.
+- Raft (`buildHostConfig`, `cmd/qrdbd/start.go`) opens `wal/` and
   `nodehost/`.
 
 No migration exists between the two layouts, so a data directory keeps the
 mode of its first start. The run-mode guard (`lifecycle.ClaimRunMode`,
-`pkg/server/lifecycle/run_mode.go:46`) runs before anything is opened in the
-data directory (`cmd/qrdbd/start.go:1404`; the SDK node constructors and the
-qrdb embedded binding call it the same way in both modes):
+`pkg/server/lifecycle/run_mode.go`) runs before any store is opened in the
+data directory (`cmd/qrdbd/start.go`; the SDK node constructors and the
+qrdb embedded binding call it the same way in both modes, and
+`sdk/go/standalone.NewServer` calls it for standalone):
 
 - A start in the other mode is refused. The daemon prints a
   `RunModeMismatchError` naming the data directory, the recorded mode and the
