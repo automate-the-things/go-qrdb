@@ -1568,6 +1568,12 @@ seal:
   enabled: true          # the default; false runs with no barrier at all
   strategy: passphrase   # passphrase | none | shamir; the default is none
   drain_timeout: 10s     # how long a seal waits for in-flight store work to drain
+  root_key_path: "__sys:seal/root_key"  # storage key of the sealed root-key blob
+  shamir_threshold: 3    # strategy shamir only: at least 2; no default
+  shamir_total: 5        # strategy shamir only: at least shamir_threshold; no default
+  share_ttl: 15m         # how long a share-holder quorum round stays open
+  credential_strategy: barrier          # barrier | manual
+  credential_rotation_check_period: 1m  # how often a node runs due credential rotation policies
 ```
 
 `drain_timeout` must be a positive duration; a seal that waits it out still
@@ -2127,11 +2133,13 @@ tag, because the job adds no tags; the reason is also on `skipIfFIPS` in
   reads the record before serving.
 - **Integration**: `cluster_enable_encryption_test.go` lives in the **cluster
   stage** (`make integration-test-cluster`), which CI runs in its full tier
-  (every push to `main`, every dispatch on `main`, and every non-draft pull
-  request that is not docs-only) as the
-  `barrier-seal` leg of the `integration-features` job
-  (`make integration-test-barrier-seal`), part of the result gate, tenant-scope
-  case included.
+  (each push to `main` and dispatch on it, merge-queue and scheduled run, and
+  each non-draft pull request that carries the `ci:full` label) in the
+  `integration-features` job, part of the result gate. The job runs the
+  feature as two matrix entries: `barrier-seal-enable-encryption`, the
+  cluster-wide migrations with the tenant-scope case included, and
+  `barrier-seal-rest`, every other test of the feature. A change that touches
+  only docs, only the web code or no integration path skips it.
 - **Passphrase change**: `pkg/seal` proves the old passphrase is checked, the
   load generation kept and the swap guarded; `pkg/service` and every transport
   (REST, gRPC, Unix, QUIC with its `so_pin` carrier, MCP, embedded) prove the
