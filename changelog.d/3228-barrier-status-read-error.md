@@ -1,0 +1,3 @@
+Fixed:
+
+- **Barrier status reports a failed read as an error (#3228).** A node, tenant or database barrier whose stored metadata or sealed root key could not be read or parsed was reported as never initialized. Barrier status now returns the error on every transport, `GET /v1/config/initialized` answers `500` instead of `false`, and `qrdb init` and the tenant barrier init refuse. A barrier that has a sealed root key but no metadata is reported as initialized, with no `initialized_at`. `GET /v1/config/initialized` also answers `true` on an initialized node that is sealed. In the Go SDK, `StorageBarrier.Status` and `TenantBarrier.Status` return an error as their second result.

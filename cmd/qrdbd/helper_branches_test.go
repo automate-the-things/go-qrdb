@@ -149,7 +149,9 @@ func TestDaemonLocalRecycler_AtTargetReadsTenantBarrier(t *testing.T) {
 	require.NoError(t, err)
 	tb, err := reg.RegisterTenantDefault("acme")
 	require.NoError(t, err)
-	require.NotEqual(t, seal.StrategyShamir, tb.Status().Strategy)
+	st, err := tb.Status()
+	require.NoError(t, err)
+	require.NotEqual(t, seal.StrategyShamir, st.Strategy)
 
 	r := &daemonLocalRecycler{migrator: &recordingMigrator{}, barrierReg: reg}
 	assert.False(t, r.AtTarget(&clustermig.ClusterMigration{TenantID: "acme", Target: seal.StrategyShamir}))

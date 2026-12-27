@@ -2261,13 +2261,14 @@ func (r *BarrierRegistry) SealTenant(tenantID string) error {
 }
 
 // TenantStatus returns the current status of the tenant barrier identified
-// by tenantID. The tenant must already be registered.
+// by tenantID. The tenant must already be registered: ErrTenantNotFound says
+// it is not, and any other error that its record cannot be read.
 func (r *BarrierRegistry) TenantStatus(tenantID string) (*BarrierStatus, error) {
 	tb, err := r.GetTenant(tenantID)
 	if err != nil {
 		return nil, err
 	}
-	return tb.Status(), nil
+	return tb.Status()
 }
 
 // ImportTenant registers a volume-backed, owner-sealed tenant barrier and
@@ -2441,7 +2442,7 @@ func (r *BarrierRegistry) sealTenantsLocked() error {
 	r.tenants.Range(func(key, val any) bool {
 		tb := val.(*TenantBarrier) //nolint:errcheck // type assertion on a value this container only ever holds
 		wasUnsealed := !tb.IsSealed()
-		systemManaged := wasUnsealed && tb.Status().Strategy == StrategySystemBarrier
+		systemManaged := wasUnsealed && tb.Barrier().ActiveStrategy() == StrategySystemBarrier
 		if tenantID, ok := key.(string); ok {
 			sealAllTenantHook(tenantID)
 		}

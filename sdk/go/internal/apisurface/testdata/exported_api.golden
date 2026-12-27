@@ -5414,7 +5414,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ShamirPrepared	method (*T)()
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ShamirStrategy	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal.ShamirStrategy
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.StageMigratedRecords	method (*T)(ctx context.Context, target *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier, rec github.com/jeremyhahn/go-qrdb/pkg/seal.StagedRecords) (int, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.StartRekey	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, params github.com/jeremyhahn/go-qrdb/pkg/seal.RekeyParams) (*github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumRoundInfo, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Status	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierStatus
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Status	method (*T)() (*github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Strategies	method (*T)() map[github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID]github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.SubmitHolderShare	method (*T)(ctx context.Context, sub *github.com/jeremyhahn/go-qrdb/pkg/seal.HolderSubmission) (*github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumOutcome, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.SubmitHolderShareWith	method (*T)(ctx context.Context, sub *github.com/jeremyhahn/go-qrdb/pkg/seal.HolderSubmission, seal func() error) (*github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumOutcome, error)
@@ -5514,7 +5514,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.PutAllIfAllUnchanged	method (
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.PutIfAbsent	method (*T)(ctx context.Context, key string, value []byte) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Scan	method (*T)(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Seal	method (*T)() error
-github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Status	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierStatus
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Status	method (*T)() (*github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.TenantID	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Unseal	method (*T)(ctx context.Context, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.UnsealWithStrategy	method (*T)(ctx context.Context, strategy github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
