@@ -2606,7 +2606,7 @@ func runStart(f *startFlags) (err error) {
 				}
 				return err
 			}
-			mgmtResult.servicePrincipals, err = lifecycle.BuildServicePrincipals(mgmtResult.storeResolver, mgmtResult.systemStore, svcHost, complianceAudit)
+			mgmtResult.servicePrincipals, err = lifecycle.BuildServicePrincipals(mgmtResult.storeResolver, mgmtResult.systemStore, svcHost, svcNode.Credential, complianceAudit)
 			if err != nil {
 				_ = shutdownNode(nodeCloser)
 				return err
@@ -5254,6 +5254,7 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 		ABACEnabled:         abacCfg.Enabled,
 		ABACPolicyDir:       abacCfg.PolicyDir,
 		ServiceResolver:     mgmt.servicePrincipals.Resolver,
+		ServiceCredentials:  mgmt.servicePrincipals.Logins,
 		AuditLogger:         auditLogger,
 		AuditFailurePolicy:  auditFailure,
 		// Certificate revocation is enforced on the authentication path, so

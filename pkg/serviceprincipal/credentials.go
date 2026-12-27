@@ -41,7 +41,7 @@ const (
 
 	// SecretNamePrefix starts the name of every client credential's secret in
 	// the credential store: <prefix><principal id>/<credential id>.
-	SecretNamePrefix = "__sys:service-principal/"
+	SecretNamePrefix = credentials.ServicePrincipalNamePrefix
 
 	// maxCredentials bounds the credentials of one record.
 	maxCredentials = 64

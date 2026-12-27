@@ -15,6 +15,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -27,7 +28,7 @@ import (
 func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	req := &serviceprincipal.CreateRequest{Name: "billing"}
-	before, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), gatedHost{}, nil)
+	before, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), gatedHost{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +37,7 @@ func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 		t.Fatalf("Create before activation = %v, want NotActiveError(%s)", err, featuregate.ServicePrincipalRecords)
 	}
 	enabled := gatedHost{enabled: map[feature.Feature]bool{featuregate.ServicePrincipalRecords: true}}
-	after, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), enabled, nil)
+	after, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), enabled, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,8 +50,39 @@ func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 	}
 }
 
+// TestBuildServicePrincipals_CredentialsWaitForTheirFeature: a member that
+// has the record but not its credentials would drop them, so none is added
+// until every member reads them.
+func TestBuildServicePrincipals_CredentialsWaitForTheirFeature(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	host := gatedHost{enabled: map[feature.Feature]bool{featuregate.ServicePrincipalRecords: true}}
+	built, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), host, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := built.Store.Create(ctx, &serviceprincipal.CreateRequest{Name: "billing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &serviceprincipal.BindCertificateRequest{ID: p.ID, Name: "billing", Issuer: strings.Repeat("ab", 32)}
+	var notActive *feature.NotActiveError
+	if _, err := built.Store.BindCertificate(ctx, req); !errors.As(err, &notActive) || notActive.Feature != featuregate.ServicePrincipalCredentials {
+		t.Fatalf("BindCertificate before activation = %v, want NotActiveError(%s)", err, featuregate.ServicePrincipalCredentials)
+	}
+	host.enabled[featuregate.ServicePrincipalCredentials] = true
+	if _, err := built.Store.BindCertificate(ctx, req); err != nil {
+		t.Fatalf("BindCertificate after activation: %v", err)
+	}
+	if login, err := built.Logins.ServiceByCertificate(ctx, "acme", req.Issuer, "billing"); err != nil || login.PrincipalID != p.ID {
+		t.Fatalf("login = %+v, %v, want %s", login, err, p.ID)
+	}
+	if _, err := built.Store.CreateClientCredential(ctx, p.ID); !errors.Is(err, serviceprincipal.ErrNoSecretStore) {
+		t.Fatalf("CreateClientCredential without a credential service = %v, want ErrNoSecretStore", err)
+	}
+}
+
 func TestBuildServicePrincipals_NoStore(t *testing.T) {
-	_, err := BuildServicePrincipals(nil, nil, nil, nil)
+	_, err := BuildServicePrincipals(nil, nil, nil, nil, nil)
 	var want *ServicePrincipalError
 	var cause *serviceprincipal.StoreError
 	if !errors.As(err, &want) || !errors.As(err, &cause) || want.Error() == "" {

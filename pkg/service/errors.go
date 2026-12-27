@@ -1338,6 +1338,33 @@ func (e *NoTenantCredentialStoreError) Unwrap() error {
 // through Unwrap.
 func (e *NoTenantCredentialStoreError) Is(target error) bool { return target == ErrNotStored }
 
+// ReservedCredentialNameError refuses a credential verb on a name that holds
+// the secret of a service principal's client credential. The service
+// principal verbs are the only way to it. Nothing was read or written.
+type ReservedCredentialNameError struct {
+	Name string
+}
+
+// Error implements error.
+func (e *ReservedCredentialNameError) Error() string {
+	return "service: credentials: name " + strconv.Quote(e.Name) + " is reserved for the secret of a service principal"
+}
+
+// Is reports the ErrNotStored marker: the operation was refused before
+// anything was written.
+func (e *ReservedCredentialNameError) Is(target error) bool { return target == ErrNotStored }
+
+// UnreservedCredentialNameError is returned by ReservedCredentials for a name
+// that belongs to the callers of the credential verbs.
+type UnreservedCredentialNameError struct {
+	Name string
+}
+
+// Error implements error.
+func (e *UnreservedCredentialNameError) Error() string {
+	return "service: credentials: name " + strconv.Quote(e.Name) + " is not a reserved name"
+}
+
 // InvalidRaftTopologyError is returned when a raft-backed database's
 // requested Raft cluster-mode topology is internally incoherent (e.g.
 // Backend == BackendRaft paired with ClusterMode == RaftNone). See
