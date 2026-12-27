@@ -135,14 +135,19 @@ these targets in order, each of which also runs alone:
 | Target | Does |
 |---|---|
 | `release-artifacts` | the binaries and `SHA256SUMS`, as above |
-| `release-server-tarballs` | packs each platform's plain `qrdbd` and `qrdb` with `configs/qrdb-standalone-memory.yaml` (as `qrdb.yaml`), `LICENSE` and a `README` into `go-qrdb-server-<version>-<goos>-<goarch>.tar.gz` |
-| `release-sdk-pack` | runs `npm ci` and `npm pack` on `sdk/typescript` at the release version, into `go-qrdb-sdk-<version>.tgz`, and restores `package.json` |
-| `release-sums` | writes a `.sha256` beside every binary and tarball |
-| `release-assets-check` | fails unless `dist/` holds exactly the release's asset names, every `.sha256` verifies and each server tarball holds `qrdbd` under its one top directory |
+| `release-server-tarballs` | packs each platform's plain `qrdbd` and `qrdb` with `configs/qrdb-standalone-memory.yaml` (as `qrdb.yaml`), `LICENSE`, `LICENSE-COMMERCIAL.md`, `NOTICE` and a `README` into `go-qrdb-server-<version>-<goos>-<goarch>.tar.gz` |
+| `release-sdk-pack` | runs `npm ci` and `npm pack` on `sdk/typescript` at the release version with the three licence files, into `go-qrdb-sdk-<version>.tgz`, and restores `package.json` |
+| `sbom` | writes the CycloneDX SBOM of each binary, tarball, npm package and Go module, and copies the image's from `IMAGE_SBOM_DIR` (default `bin`); it fails when that file is missing |
+| `release-sums` | writes a `.sha256` beside every binary, tarball, npm package and SBOM |
+| `release-assets-check` | fails unless `dist/` holds exactly the release's asset names, every `.sha256` verifies, each server tarball holds `qrdbd` and the three licence files under its one top directory, and each SBOM is CycloneDX and records the checksum of the file it describes |
 
-It needs `npm` as well as Go. The work is done by `scripts/release-assets.sh`.
+It needs `npm` as well as Go, and the image's SBOM: `make sbom-image` writes it
+into `IMAGE_SBOM_DIR` from the image `make docker-build-release` built, which
+needs Docker. The work is done by `scripts/release-assets.sh`.
 
 ```
+make docker-build-release BUILD_VERSION=0.59.1-alpha
+make sbom-image BUILD_VERSION=0.59.1-alpha
 make release-assets BUILD_VERSION=0.59.1-alpha
 ```
 

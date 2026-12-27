@@ -195,9 +195,8 @@ Each release carries these files, `<v>` being `VERSION` (for example
 | `qrdbd-<v>-linux-arm64` | the server, 64-bit Arm (for example a Raspberry Pi 4) |
 | `qrdbd-<v>-linux-arm64-fips` | the server, 64-bit Arm, Go FIPS 140-3 module |
 | `qrdb-<v>-linux-amd64`, `-linux-amd64-fips`, `-linux-arm64`, `-linux-arm64-fips` | the headless `qrdb` CLI, the same four ways |
-| `go-qrdb-server-<v>-linux-<arch>.tar.gz` | `qrdbd`, `qrdb` and a standalone memory configuration, with `LICENSE`, `LICENSE-COMMERCIAL.md` and `NOTICE` |
 | `SHA256SUMS` | the SHA-256 of every binary above |
-| `go-qrdb-server-<v>-linux-amd64.tar.gz`, `go-qrdb-server-<v>-linux-arm64.tar.gz` | the plain `qrdbd` and `qrdb` with a standalone in-memory configuration (`qrdb.yaml`), `LICENSE` and a `README`; start it with `./qrdbd start --config qrdb.yaml` |
+| `go-qrdb-server-<v>-linux-amd64.tar.gz`, `go-qrdb-server-<v>-linux-arm64.tar.gz` | the plain `qrdbd` and `qrdb` with a standalone in-memory configuration (`qrdb.yaml`), `LICENSE`, `LICENSE-COMMERCIAL.md`, `NOTICE` and a `README`; start it with `./qrdbd start --config qrdb.yaml` |
 | `go-qrdb-sdk-<v>.tgz` | the TypeScript SDK as an npm package |
 | `<file>.cdx.json` | the SBOM of each binary, tarball and npm package above |
 | `go-qrdb-module-<v>.cdx.json`, `go-qrdb-module-<directory>-<v>.cdx.json` | the SBOM of the root Go module and of each nested one, `/` in its directory written `-` |
