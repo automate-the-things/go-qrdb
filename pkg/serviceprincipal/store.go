@@ -44,6 +44,8 @@ const (
 	maxNameLength   = 253
 	// writeAttempts bounds the re-reads of a write that lost a race.
 	writeAttempts = 8
+	// settleTimeout bounds the read that settles a write of unknown outcome.
+	settleTimeout = 5 * time.Second
 )
 
 // Store is the service principal store. Every operation reads and writes only
@@ -196,8 +198,11 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 			[]kvstore.Guard{{Key: nameKey}, {Key: recordKey}, {Key: markerKey(tenantID, p.ID)}},
 			[]kvstore.KV{{Key: nameKey, Value: []byte(p.ID)}, {Key: recordKey, Value: data}})
 		if err != nil {
-			// The batch may have been applied before its answer was lost.
-			undoCreate(ctx, kv, p, data)
+			// The batch may have been applied before its answer was lost. Then
+			// a reader may have seen the identifier, so the create stands.
+			if _, _, lerr := settled(ctx, kv, tenantID, p.ID, op); lerr == nil {
+				return p, nil
+			}
 			return nil, &StoreError{Op: op, Detail: "put record", Err: err}
 		}
 		if written {
@@ -215,14 +220,13 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 	return nil, &ConflictError{ID: p.ID}
 }
 
-// undoCreate removes what a create of unknown outcome may have written, the
-// record and its name together. It leaves no marker: the create failed, so it
-// gave its identifier to nobody.
-func undoCreate(ctx context.Context, kv atomicStore, p *ServicePrincipal, data []byte) {
-	nameKey, recordKey := nameKey(p.TenantID, p.Name), primaryKey(p.TenantID, p.ID)
-	_, _ = kv.PutAllIfAllUnchanged(context.WithoutCancel(ctx),
-		[]kvstore.Guard{{Key: nameKey, Value: []byte(p.ID)}, {Key: recordKey, Value: data}},
-		[]kvstore.KV{{Key: nameKey, Delete: true}, {Key: recordKey, Delete: true}})
+// settled reads id after a write of unknown outcome: the record, or the marker
+// of a deleted one. A caller that gave up does not stop it.
+func settled(ctx context.Context, kv atomicStore, tenantID, id, op string) (*ServicePrincipal, *marker, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
+	p, _, m, err := lookup(ctx, kv, tenantID, id, op)
+	return p, m, err
 }
 
 func (s *kvStore) Get(ctx context.Context, id string) (*ServicePrincipal, error) {
