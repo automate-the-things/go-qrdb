@@ -11,8 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Coverage-uplift tests for the MCP SDK transport. These tests target
-// previously-uncovered code paths:
+// Connect, watch polling and response decoding of the MCP transport:
 //   - buildTLSConfig branches (CA load, mTLS cert load, custom config)
 //   - HTTP/TLS Connect round trip via mcpapi.Server.Start (httptest pattern)
 //   - applyRaftArgs and applyReadArgs helpers
@@ -364,7 +363,7 @@ func TestConnect_BadTLSCAFile(t *testing.T) {
 }
 
 // TestConnect_NetworkFailure exercises the network branch of Connect when
-// the underlying HTTP transport cannot reach the server. This covers the
+// the underlying HTTP transport cannot reach the server. This is the
 // Start failure path inside Connect.
 func TestConnect_NetworkFailure(t *testing.T) {
 	// Reserve a port without listening to ensure the connection refuses.
@@ -779,7 +778,7 @@ func connectStubInProcess(t *testing.T, stubs map[string]string) (*Transport, fu
 }
 
 // ---------------------------------------------------------------------------
-// Stub-driven watchPoll branch coverage
+// watchPoll against scripted server responses
 // ---------------------------------------------------------------------------
 
 // stubMCPServerWithDynamic creates a server where each tool handler returns
@@ -1025,7 +1024,7 @@ func TestWatchPoll_ServerCanceledWatch(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Additional JSON-decode error coverage for previously low-coverage methods
+// JSON-decode errors of cluster and key-value methods
 // ---------------------------------------------------------------------------
 
 // TestCapabilities_JSONDecodeError exercises the json.Unmarshal failure
@@ -1172,7 +1171,7 @@ func TestGetShardState_JSONDecodeError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Decode-error coverage for vector / transaction / credentials / timeseries /
+// Decode errors of vector / transaction / credentials / timeseries /
 // database update methods. Each test routes through a stub MCP tool that
 // returns malformed JSON, hitting the json.Unmarshal error branch.
 // ---------------------------------------------------------------------------
