@@ -141,7 +141,8 @@ type StandaloneUnitCapture struct {
 type StandaloneCapture struct {
 	Units []StandaloneUnitCapture
 	// Audit is the audit trail file up to AuditOffset, the byte offset of
-	// the fence point.
+	// the fence point. A capture of named units has neither: the trail
+	// records the whole node.
 	Audit       []byte
 	AuditOffset int64
 }
@@ -342,8 +343,12 @@ func (p *LocalUnitProvider) cut(ctx context.Context, units []BackupUnit) (_ *cap
 		}
 		u.snap = snap
 	}
-	if c.trail, c.offset, err = openTrail(p.auditPath); err != nil {
-		return nil, err
+	// The trail records every tenant's operations, so a selection of units
+	// must not carry it: its caller is authorised for those units only.
+	if units == nil {
+		if c.trail, c.offset, err = openTrail(p.auditPath); err != nil {
+			return nil, err
+		}
 	}
 	return c, nil
 }
@@ -407,7 +412,18 @@ func openTrail(path string) (*os.File, int64, error) {
 	if path == "" {
 		return nil, 0, nil
 	}
-	f, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("open the audit trail: %w", err)
+	}
+	// The capture holds the write fence here. A pipe opened for reading waits
+	// for a writer, so the open never blocks and the descriptor is checked.
+	f, err := root.OpenFile(filepath.Base(path), os.O_RDONLY|openNonBlockFlag, 0)
+	// The directory was only read: closing it loses nothing.
+	_ = root.Close()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, 0, nil
 	}
@@ -709,8 +725,16 @@ func restoreSource(srcs []StandaloneUnitSource, unit BackupUnit) (StandaloneUnit
 	return found[0], nil
 }
 
-// requireEmpty refuses a target that holds a record of its own.
+// requireEmpty refuses a target that holds a record of its own. A commit a
+// failed batch left pending in the store's journal is durable but not
+// readable yet, and would land beside the restored records: it is settled
+// before the store is read, and a store that cannot settle it is refused.
 func requireEmpty(ctx context.Context, src StandaloneUnitSource) error {
+	if settler, ok := src.Store.(storage.PendingSettler); ok {
+		if err := settler.SettlePending(); err != nil {
+			return restoreFault(src.Unit, fmt.Errorf("settle its pending commit: %w", err))
+		}
+	}
 	empty, err := scopeEmpty(ctx, src)
 	if err != nil {
 		return restoreFault(src.Unit, fmt.Errorf("check that it is empty: %w", err))
