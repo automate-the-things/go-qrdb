@@ -1176,13 +1176,13 @@ func forwardHopCount(r *http.Request) int {
 // fails (the failure is logged; the request still forwards and will simply be
 // authorized as the node, preserving prior behavior for non-RBAC paths).
 //
-// A HOLDER caller (auth.IsHolderIdentity) and a DELEGATED one
-// (auth.DelegationOf) are the exception, and the only cases that return an
-// error: such a request forwarded without an assertion would be authorized as
+// A HOLDER caller (auth.IsHolderIdentity), a DELEGATED one
+// (auth.DelegationOf) and a SERVICE PRINCIPAL (auth.ServiceLoginOf) are the
+// exception, and the only cases that return an error: such a request forwarded without an assertion would be authorized as
 // the forwarding node, so when the assertion cannot be attached it returns
 // *UnsignedForwardRefusedError and the request is not forwarded. The
-// assertion it does attach carries the holder profile or the delegation
-// certificate (forward.CallerAssertion.Carry), so the leader rebuilds the
+// assertion it does attach carries the holder profile, the delegation
+// certificate or the service principal's record (forward.CallerAssertion.Carry), so the leader rebuilds the
 // identity as what it is.
 func (s *Server) attachOnBehalfAssertion(fwdReq, r *http.Request, body []byte) error {
 	caller := auth.IdentityFromContext(r.Context())
@@ -1190,7 +1190,8 @@ func (s *Server) attachOnBehalfAssertion(fwdReq, r *http.Request, body []byte) e
 		return nil
 	}
 	_, delegated := auth.DelegationOf(caller)
-	mustAssert := auth.IsHolderIdentity(caller) || delegated
+	_, service := auth.ServiceLoginOf(caller)
+	mustAssert := auth.IsHolderIdentity(caller) || delegated || service
 	if s.forwardSigner == nil || s.forwardNodeID == "" {
 		if mustAssert {
 			return &UnsignedForwardRefusedError{Subject: caller.Subject}

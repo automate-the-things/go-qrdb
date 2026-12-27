@@ -235,6 +235,9 @@ func (m *AuthMiddleware) authenticateOnBehalfBinding(ctx context.Context, peerCe
 
 	// A caller that authenticated with a tenant-issued delegation is rebuilt
 	// from the delegation certificate itself, verified again on this node.
+	if assertion.ServicePrincipalID != "" || assertion.ServiceCredentialID != "" {
+		return m.authenticateForwardedService(ctx, assertion)
+	}
 	if assertion.Delegation != "" {
 		return m.authenticateForwardedDelegation(ctx, assertion)
 	}
