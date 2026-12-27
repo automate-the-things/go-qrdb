@@ -23,13 +23,16 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/principalwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // unixPrincipalStores resolves each tenant to its own memory store; an
@@ -43,16 +46,39 @@ func (p unixPrincipalStores) Resolve(_ context.Context, tenantID string) (kvstor
 	return nil, tenant.ErrTenantSealed
 }
 
+// principalAccount is a user store that holds the account of one identity.
+type principalAccount struct {
+	user.UserServicer
+	id *auth.Identity
+}
+
+func (a principalAccount) GetUser(_ context.Context, id uint64) (*user.User, error) {
+	if id != a.id.UserID {
+		return nil, &user.UserNotFoundError{ID: id}
+	}
+	return &user.User{ID: id, Username: a.id.Subject, TenantID: a.id.TenantID, RoleIDs: a.id.Roles, Lifecycle: user.LifecycleActive}, nil
+}
+
 // principalClient starts a socket whose every caller is an identity of
 // tenantID, over store, and returns a client on it.
 func principalClient(t *testing.T, tenantID string, store serviceprincipal.Store) pb.QRDBServiceClient {
 	t.Helper()
-	mw := authmw.New(forwardAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
-		authmw.WithAuthenticator(authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: tenantID})))
+	return principalClientOf(t, &auth.Identity{Subject: "alice", TenantID: tenantID}, authtest.BuiltInRoles(t), store)
+}
+
+// principalClientOf is principalClient for one identity, over the roles of
+// roles.
+func principalClientOf(t *testing.T, id *auth.Identity, roles role.RoleServicer, store serviceprincipal.Store) pb.QRDBServiceClient {
+	t.Helper()
+	opts := []authmw.Option{authmw.WithRoleResolver(roles), authmw.WithAuthenticator(authtest.NewFixedAuthenticator(id))}
+	if id.UserID != 0 {
+		opts = append(opts, authmw.WithUserService(principalAccount{id: id}))
+	}
+	mw := authmw.New(forwardAllowAuthorizer{}, opts...)
 	socket := tempSocketPath(t)
 	serverCfg := selfSignedTLSConfig(t)
 	srv := NewServer(newMockKVService(), &mockAdminService{}, socket, WithTLS(serverCfg), WithAuthMiddleware(mw),
-		WithServicePrincipals(store))
+		WithRoleService(roles), WithServicePrincipals(store))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -139,4 +165,56 @@ func TestServicePrincipals_OverTheSocket(t *testing.T) {
 	if _, err := mine.DeleteServicePrincipal(ctx, req); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
+}
+
+// TestManagedServicePrincipal_OverTheSocket runs the contract of a managed
+// principal over the socket: each caller has its own authenticated client.
+func TestManagedServicePrincipal_OverTheSocket(t *testing.T) {
+	store, err := serviceprincipal.NewRoutingStore(unixPrincipalStores{
+		"acme":   kvstore.NewMemoryKVStore(),
+		"globex": kvstore.NewMemoryKVStore(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := authtest.BuiltInRoles(t, "acme", "globex")
+	type caller struct {
+		tenantID string
+		userID   uint64
+	}
+	clients := map[caller]pb.QRDBServiceClient{}
+	of := func(ctx context.Context) pb.QRDBServiceClient {
+		c := caller{tenantID: tenant.FromContext(ctx)}
+		if id := auth.IdentityFromContext(ctx); id != nil {
+			c.userID = id.UserID
+		}
+		if clients[c] == nil {
+			clients[c] = principalClientOf(t, &auth.Identity{
+				UserID: c.userID, Subject: "ops", TenantID: c.tenantID,
+				Roles: []string{role.SystemRoleID(c.tenantID, role.RoleNameAdmin)},
+			}, roles, store)
+		}
+		return clients[c]
+	}
+	answer := func(m *pb.ServicePrincipal, err error) (*serviceprincipal.ServicePrincipal, error) {
+		if err != nil {
+			return nil, err
+		}
+		return principalwire.FromProto(m)
+	}
+	code := func(want codes.Code) func(error) bool {
+		return func(err error) bool { return status.Code(err) == want }
+	}
+	principaltest.CheckManaged(t, principaltest.ManagedVerbs{
+		Create: func(ctx context.Context, req *serviceprincipal.CreateRequest) (*serviceprincipal.ServicePrincipal, error) {
+			return answer(of(ctx).CreateServicePrincipal(ctx, principalwire.CreateToProto(req)))
+		},
+		Bind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return answer(of(ctx).BindServicePrincipalRole(ctx, &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID}))
+		},
+		Unbind: func(ctx context.Context, id, roleID string) (*serviceprincipal.ServicePrincipal, error) {
+			return answer(of(ctx).UnbindServicePrincipalRole(ctx, &pb.ServicePrincipalRoleRequest{Id: id, RoleId: roleID}))
+		},
+		Denied: code(codes.PermissionDenied), NotFound: code(codes.NotFound), Invalid: code(codes.InvalidArgument),
+	}, "acme", "globex", role.SystemRoleID("acme", role.RoleNameUser))
 }

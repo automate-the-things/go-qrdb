@@ -1088,6 +1088,12 @@ var identityRules = []rule{
 	// Service principals map like users.
 	as(&serviceprincipal.NotFoundError{}, NotFound),
 	as(&serviceprincipal.CredentialNotFoundError{}, NotFound),
+	as(&serviceprincipal.RoleNotBoundError{}, NotFound),
+	// The roles of a managed service principal are its creator's alone, and a
+	// caller with no identifier of its own can manage none.
+	as(&serviceprincipal.ManagedError{}, PermissionDenied),
+	as(&serviceprincipal.CreatorRequiredError{}, PermissionDenied),
+	is(serviceprincipal.ErrNoRoleAuthorizer, Unimplemented),
 	as(&serviceprincipal.NameTakenError{}, AlreadyExists),
 	as(&serviceprincipal.CertificateBoundError{}, AlreadyExists),
 	is(serviceprincipal.ErrNoSecretStore, FailedPrecondition),

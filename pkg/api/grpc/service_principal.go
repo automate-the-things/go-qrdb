@@ -117,3 +117,19 @@ func (s *qrdbServiceServer) UnbindServicePrincipalCredential(ctx context.Context
 	}
 	return &emptypb.Empty{}, nil
 }
+
+// BindServicePrincipalRole gives a service principal one role of its tenant.
+func (s *qrdbServiceServer) BindServicePrincipalRole(ctx context.Context, req *pb.ServicePrincipalRoleRequest) (*pb.ServicePrincipal, error) {
+	if s.servicePrincipals == nil {
+		return nil, servicePrincipalsUnconfigured()
+	}
+	return servicePrincipalResponse(s.servicePrincipals.BindRole(ctx, req.GetId(), req.GetRoleId(), s.authMW.ServiceRoleBinding(s.roleSvc, req.GetId())))
+}
+
+// UnbindServicePrincipalRole takes one role from a service principal.
+func (s *qrdbServiceServer) UnbindServicePrincipalRole(ctx context.Context, req *pb.ServicePrincipalRoleRequest) (*pb.ServicePrincipal, error) {
+	if s.servicePrincipals == nil {
+		return nil, servicePrincipalsUnconfigured()
+	}
+	return servicePrincipalResponse(s.servicePrincipals.UnbindRole(ctx, req.GetId(), req.GetRoleId(), s.authMW.ServiceRoleUnbinding()))
+}
