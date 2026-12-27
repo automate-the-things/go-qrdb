@@ -551,8 +551,7 @@ itself is not configured on this node (no join-token store bound).
 An embedder that builds its admin service with `service.WithJoinAttestation`
 gets `*service.JoinAttestationRequiredError` from `MintJoinToken` and
 `ApproveJoinRequest`: both would admit a node without attestation. The error
-matches `cluster.ErrJoinAttestationRefused` with `errors.Is`. `qrdbd` does not
-set this option.
+matches `cluster.ErrJoinAttestationRefused` with `errors.Is`.
 
 This verb is implemented on all six transports
 (`transport.ClusterJoinTokenMinter`, consumed by the `qrdb admin join-token mint` CLI —
