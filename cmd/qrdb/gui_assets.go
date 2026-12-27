@@ -11,22 +11,18 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build desktop && qrdb_console
+//go:build desktop
 
 package main
 
-import (
-	"embed"
-	"io/fs"
-)
+import "embed"
 
-// The desktop front end is built in automate-the-things/qrdb-console. Its
-// build stages the bundle in frontend/dist and adds the qrdb_console tag,
-// which embeds it here; without the tag gui_assets_none.go leaves guiAssets
-// nil and launchGUI returns errConsoleNotBuilt.
-
-//go:embed all:frontend/dist
-var embeddedGUIAssets embed.FS
+// The desktop front end is built in automate-the-things/qrdb-console and its
+// bundle is staged in frontend/dist. With nothing staged there the pattern
+// matches no file and the build stops, so a desktop build always holds the
+// front end its window serves.
 
 // guiAssets is the front end the Wails window serves.
-var guiAssets fs.FS = embeddedGUIAssets
+//
+//go:embed all:frontend/dist
+var guiAssets embed.FS
