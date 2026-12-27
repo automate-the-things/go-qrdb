@@ -62,7 +62,9 @@ func dropEnvs() map[string]func() *dropEnv {
 }
 
 // unclosedStore is a memory store, which has nothing to close.
-type unclosedStore struct{ *kvstoretest.GuardedMemoryStore }
+type unclosedStore struct {
+	*kvstoretest.GuardedMemoryStore
+}
 
 func (unclosedStore) Close() error { return nil }
 
