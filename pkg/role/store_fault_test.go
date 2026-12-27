@@ -20,7 +20,7 @@ import (
 )
 
 // TestCreateRole_NameIndexPutFails verifies CreateRole returns a StoreError
-// when writing the name index fails (3rd Put).
+// when writing the name index, its first Put, fails.
 func TestCreateRole_NameIndexPutFails(t *testing.T) {
 	fkv := &faultKVStore{
 		inner:     newMemKVStore(),
@@ -46,9 +46,9 @@ func TestCreateRole_NameIndexPutFails(t *testing.T) {
 	}
 }
 
-// TestUpdateRole_PutPrimaryFails_Coverage verifies that UpdateRole propagates a Put error
+// TestUpdateRole_UnchangedNamePutFails verifies that UpdateRole propagates a Put error
 // when the underlying store fails during the final primary record write.
-func TestUpdateRole_PutPrimaryFails_Coverage(t *testing.T) {
+func TestUpdateRole_UnchangedNamePutFails(t *testing.T) {
 	fkv := &faultKVStore{
 		inner: newMemKVStore(),
 	}
@@ -83,8 +83,8 @@ func TestUpdateRole_PutPrimaryFails_Coverage(t *testing.T) {
 	}
 }
 
-// TestListRoles_ScanError_Coverage verifies that ListRoles propagates a scan error.
-func TestListRoles_ScanError_Coverage(t *testing.T) {
+// TestListRoles_ScanFails verifies that ListRoles propagates a scan error.
+func TestListRoles_ScanFails(t *testing.T) {
 	fkv := &faultKVStore{
 		inner:   newMemKVStore(),
 		scanErr: errors.New("scan failed"),
