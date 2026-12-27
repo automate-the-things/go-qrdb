@@ -15,11 +15,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -158,6 +160,135 @@ func requireSuperseded(t *testing.T, err error) {
 	var superseded *tenant.ProvisionSupersededError
 	require.ErrorAs(t, err, &superseded)
 	assert.Equal(t, "acme", superseded.TenantID)
+}
+
+// claimCleanup takes acme's abandoned import over and returns the claim of
+// the cleanup.
+func (n *transferNode) claimCleanup(t *testing.T) string {
+	t.Helper()
+	requireCleanupRefused(t, (&ProvisionCleanup{Store: n.store}).Run(t.Context(), "acme"))
+	var fence struct {
+		Claim string `json:"claim"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(n.requireClaimed(t, nil)), &fence))
+	require.NotEmpty(t, fence.Claim)
+	return fence.Claim
+}
+
+// abandonIn leaves an abandoned import of acme on the node, with the data of
+// its database in e, and returns the database's incarnation.
+func (n *transferNode) abandonIn(t *testing.T, e *dropEnv) string {
+	t.Helper()
+	e.catalog = n.catalog
+	kv, ok := e.kv.(ReclaimKV)
+	require.True(t, ok)
+	n.databases.SetKeyspaceReclaimer(NewKeyspaceReclaimService(ReclaimTarget{KV: kv}))
+	n.abandonImport(t)
+	e.put(t, "acme/orders/a", "1", "acme/orders/b", "2", "acme/stock/a", "3", "globex/orders/a", "4")
+	meta, err := e.record(t)
+	require.NoError(t, err)
+	require.NotEmpty(t, meta.Incarnation)
+	return meta.Incarnation
+}
+
+// A drop whose caller gave up can still have a write on its way. Whichever
+// write that is, once another cleanup has the drop it changes nothing: not
+// the database the other cleanup is still dropping, and not a database created
+// again under the name.
+func TestProvisionCleanup_LateDropIsRefused(t *testing.T) {
+	for engine, open := range dropEnvs() {
+		for _, meanwhile := range []string{"nothing", "taken over", "created again"} {
+			t.Run(engine+"/"+meanwhile, func(t *testing.T) {
+				write := 1
+				for lateDrop(t, open(), meanwhile, write) {
+					write++
+				}
+				// The claim, the fence, the keys and the record.
+				assert.GreaterOrEqual(t, write-1, 4, "the drop made fewer writes than it has steps")
+			})
+		}
+	}
+}
+
+// lateDrop releases write number write of a drop after what happened
+// meanwhile. It returns false when the drop has fewer writes.
+func lateDrop(t *testing.T, e *dropEnv, meanwhile string, write int) bool {
+	t.Helper()
+	n := newTransferNode(t)
+	incarnation := n.abandonIn(t, e)
+	late := e.node(t)
+	if !late.dropLate(t, incarnation, n.claimCleanup(t), write) {
+		return false
+	}
+	next := e.node(t)
+	var claim string
+	switch meanwhile {
+	case "nothing":
+		// The write is a real one: with no other cleanup it lands.
+		before := e.snapshot(t)
+		late.release(t)
+		require.NotEqual(t, before, e.snapshot(t), "write %d changes nothing", write)
+		return true
+	case "taken over":
+		claim = n.claimCleanup(t)
+		next.dropUntilFenced(t, e, incarnation, claim)
+	case "created again":
+		require.NoError(t, next.DropClaimed(t.Context(), "acme", "orders", incarnation, n.claimCleanup(t)))
+		require.NotEqual(t, incarnation, next.createDatabase(t, "acme", "orders"))
+		e.put(t, "acme/orders/a", "new")
+	}
+
+	before := e.snapshot(t)
+	late.release(t)
+	require.Equal(t, before, e.snapshot(t), "write %d landed", write)
+
+	if claim != "" {
+		require.NoError(t, next.DropClaimed(t.Context(), "acme", "orders", incarnation, claim))
+		after := e.snapshot(t)
+		assert.NotContains(t, after, "data: acme/orders/a")
+		assert.Equal(t, "3", after["data: acme/stock/a"])
+		assert.Equal(t, "4", after["data: globex/orders/a"])
+		var gone *database.NotFoundError
+		_, err := e.record(t)
+		require.ErrorAs(t, err, &gone)
+	}
+	return true
+}
+
+// The revocation of a lease deletes the keys the lease holds, so one that is
+// late is refused with the rest of its drop. A local engine has no leases.
+func TestProvisionCleanup_LateLeaseRevokeIsRefused(t *testing.T) {
+	// The claim and the fence come first.
+	const revoke = 3
+	for _, meanwhile := range []string{"nothing", "taken over"} {
+		t.Run("Replicated/"+meanwhile, func(t *testing.T) {
+			e, n := replicatedDropEnv(), newTransferNode(t)
+			incarnation := n.abandonIn(t, e)
+			lease, other := leaseTo(t, e.host, "acme", "orders"), leaseTo(t, e.host, "acme", "stock")
+			late := e.node(t)
+			require.True(t, late.dropLate(t, incarnation, n.claimCleanup(t), revoke))
+			require.ElementsMatch(t, []int64{lease, other}, leaseIDs(t, e.host))
+
+			if meanwhile == "nothing" {
+				late.release(t)
+				require.Equal(t, []int64{other}, leaseIDs(t, e.host), "write %d is not the revocation", revoke)
+				require.NotContains(t, e.snapshot(t), "data: acme/orders/leased")
+				return
+			}
+
+			claim, next := n.claimCleanup(t), e.node(t)
+			next.dropUntilFenced(t, e, incarnation, claim)
+			before := e.snapshot(t)
+			late.release(t)
+			require.ElementsMatch(t, []int64{lease, other}, leaseIDs(t, e.host), "the late revocation landed")
+			require.Equal(t, before, e.snapshot(t))
+			require.Contains(t, before, "data: acme/orders/leased")
+
+			require.NoError(t, next.DropClaimed(t.Context(), "acme", "orders", incarnation, claim))
+			require.Equal(t, []int64{other}, leaseIDs(t, e.host))
+			require.Contains(t, e.snapshot(t), "data: acme/stock/leased")
+		})
+	}
 }
 
 // A cleanup that cannot stamp every store leaves the fence to the import,
