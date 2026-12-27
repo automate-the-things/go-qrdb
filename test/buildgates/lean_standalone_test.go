@@ -194,7 +194,10 @@ var leanStandaloneEdges = map[string]bool{
 	"sdk/go/transport/internal/statehashconv -> pkg/api/grpc/proto/qrdbv1":  true,
 	"sdk/go/transport/internal/tenantconv -> pkg/api/grpc/proto/qrdbv1":     true,
 	"sdk/go/transport/policywire -> pkg/api/grpc/proto/qrdbv1":              true,
+	"sdk/go/transport/internal/principalconv -> pkg/api/grpc/proto/qrdbv1":  true,
+	"sdk/go/transport/internal/principalconv -> pkg/api/principalwire":      true,
 	"sdk/go/transport/quic -> pkg/api/grpc/proto/qrdbv1":                    true,
+	"sdk/go/transport/quic -> pkg/api/principalwire":                        true,
 	"sdk/go/transport/quic -> pkg/api/quic/wire":                            true,
 }
 
