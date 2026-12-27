@@ -68,6 +68,10 @@ const (
 
 	// provisionHolderCleanup is the holder of a fence a cleanup took over.
 	provisionHolderCleanup provisionHolder = "cleanup"
+
+	// provisionHolderReleased marks the stamps of a cleanup that is over. No
+	// fence has it: the fence is deleted.
+	provisionHolderReleased provisionHolder = "released"
 )
 
 // provisionFence is the value of a provision fence. What a write is compared
@@ -247,6 +251,93 @@ func takeOverProvision(ctx context.Context, store any, read tombstoneReader, ten
 	return nil, &ConcurrentUpdateError{TenantID: tenantID, Attempts: maxTenantUpdateAttempts}
 }
 
+// releasedProvision returns the value that replaces claim, the exact bytes of
+// a cleanup's fence, in every stamp once the cleanup has nothing left to
+// write there. It names the same claim, so each cleanup leaves its own value.
+func releasedProvision(claim []byte) ([]byte, error) {
+	var fence provisionFence
+	if err := json.Unmarshal(claim, &fence); err != nil {
+		return nil, &StoreError{Op: "provision-fence-unmarshal", Err: err}
+	}
+	fence.Holder = provisionHolderReleased
+	released, err := json.Marshal(fence)
+	if err != nil {
+		return nil, &StoreError{Op: "marshal", Err: err}
+	}
+	return released, nil
+}
+
+// relinquishProvision ends a cleanup: in one batch it marks tenantID's undone
+// tombstone torn down, which lets its nodes acknowledge the undo, and deletes
+// the fence with its beat, only while the fence holds claim. The tombstone
+// stays. Until this commits the id cannot be created again, so it is called
+// only after every stamp was released.
+//
+// A fence that holds other bytes by now is *ProvisionSupersededError. After a
+// *StoreError the batch may still have been applied: the tenant then has no
+// fence, and a cleanup finds nothing to do.
+func relinquishProvision(ctx context.Context, store any, read tombstoneReader, tenantID string, claim []byte) error {
+	batch, err := provisionBatch(store, tenantID)
+	if err != nil {
+		return err
+	}
+	for range maxTenantUpdateAttempts {
+		if err := requireProvisionFence(ctx, read, tenantID, claim); err != nil {
+			return err
+		}
+		tomb, stored, err := undoneTombstone(ctx, read, tenantID)
+		if err != nil {
+			return err
+		}
+		if tomb == nil {
+			return ErrTenantNotFound
+		}
+		tomb.TornDown = true
+		tornDown, err := json.Marshal(tomb)
+		if err != nil {
+			return &StoreError{Op: "marshal-tombstone", Err: err}
+		}
+		relinquished, err := batch.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{
+				{Key: provisionFenceKey(tenantID), Value: claim},
+				{Key: tombstoneKey(tenantID), Value: stored},
+			},
+			[]kvstore.KV{
+				{Key: tombstoneKey(tenantID), Value: tornDown},
+				{Key: provisionFenceKey(tenantID), Delete: true},
+				{Key: provisionBeatKey(tenantID), Delete: true},
+			})
+		if err != nil {
+			return &StoreError{Op: "put", Err: err}
+		}
+		if relinquished {
+			return nil
+		}
+	}
+	return &ConcurrentUpdateError{TenantID: tenantID, Attempts: maxTenantUpdateAttempts}
+}
+
+// undoneTombstone returns tenantID's undone tombstone with its exact stored
+// bytes, and nil for both when the id has no tombstone. A tombstone that
+// retires the id, or does not decode, is *TenantDeletedError.
+func undoneTombstone(ctx context.Context, read tombstoneReader, tenantID string) (*Tombstone, []byte, error) {
+	stored, err := read(ctx, tombstoneKey(tenantID))
+	if err != nil && !isAbsent(err) {
+		return nil, nil, newStoreError("tombstone-get", err)
+	}
+	if err != nil || stored == nil {
+		return nil, nil, nil
+	}
+	var tomb Tombstone
+	if err := json.Unmarshal(stored, &tomb); err != nil {
+		return nil, nil, &TenantDeletedError{TenantID: tenantID}
+	}
+	if !tomb.Undone() {
+		return nil, nil, &TenantDeletedError{TenantID: tenantID, DeletedAt: tomb.DeletedAt}
+	}
+	return &tomb, stored, nil
+}
+
 // ProvisionStamper copies the claim of a cleanup into every store other than
 // the tenant metadata store that the tenant's create writes.
 type ProvisionStamper interface {
@@ -255,6 +346,25 @@ type ProvisionStamper interface {
 	// swap that replaces it: held returns *ProvisionSupersededError once the
 	// tenant's fence is not fence any more, and nothing is then replaced.
 	Stamp(ctx context.Context, tenantID string, fence []byte, held func(context.Context) error) error
+}
+
+// provisionUndoStamper is the ProvisionStamper of a cleanup that also undoes
+// the create it took over from. UndoCreateTenant asks for it.
+type provisionUndoStamper interface {
+	ProvisionStamper
+
+	// Guard returns what the undo's writes outside the tenant metadata store
+	// are compared with: ctx, which makes every proposal of a replicated
+	// store carry the compare, and the same compare as a guard, for a store
+	// that is written directly. The guard's value is the claim last stamped,
+	// nil when nothing was stamped.
+	Guard(ctx context.Context, tenantID string) (context.Context, kvstore.Guard, error)
+
+	// Release replaces claim with released in the stamps of tenantID: those
+	// of its home when home is set, else those that outlive the tenant. A
+	// stamp that already holds released is left; any other value is
+	// *ProvisionSupersededError.
+	Release(ctx context.Context, tenantID string, claim, released []byte, home bool) error
 }
 
 // cleanUpProvision answers ProvisionCleanupRefused. A context that carries a
