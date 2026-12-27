@@ -15,6 +15,7 @@ package quic
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -23,12 +24,14 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 var principalMethods = []string{
 	"serviceprincipal.Create", "serviceprincipal.Get", "serviceprincipal.List",
-	"serviceprincipal.Disable", "serviceprincipal.Delete",
+	"serviceprincipal.Disable", "serviceprincipal.Delete", "serviceprincipal.BindCertificate",
+	"serviceprincipal.CreateClientCredential", "serviceprincipal.UnbindCredential",
 }
 
 // newPrincipalQUICServer serves two tenants, and returns the store so a test
@@ -38,7 +41,7 @@ func newPrincipalQUICServer(t *testing.T) (*Server, serviceprincipal.Store) {
 	store, err := serviceprincipal.NewRoutingStore(quicPolicyStores{
 		"acme":   kvstore.NewMemoryKVStore(),
 		"globex": kvstore.NewMemoryKVStore(),
-	})
+	}, serviceprincipal.WithSecretStore(principaltest.NewSecrets()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +80,43 @@ func TestHandleServicePrincipal_FramesRoundTrip(t *testing.T) {
 	}
 }
 
+// TestHandleServicePrincipal_CredentialFramesRoundTrip binds a certificate,
+// creates a client credential, and removes both. No later frame carries the
+// secret.
+func TestHandleServicePrincipal_CredentialFramesRoundTrip(t *testing.T) {
+	s, _ := newPrincipalQUICServer(t)
+	var created, bound, got pb.ServicePrincipal
+	if err := dekFrame(t, s, "serviceprincipal.Create", &pb.CreateServicePrincipalRequest{Name: "billing"}, &created); err != nil {
+		t.Fatal(err)
+	}
+	req := &pb.ServicePrincipalRequest{Id: created.GetId()}
+	bind := &pb.BindServicePrincipalCertificateRequest{Id: created.GetId(), Name: "billing-1", Issuer: principaltest.Issuer}
+	if err := dekFrame(t, s, "serviceprincipal.BindCertificate", bind, &bound); err != nil || len(bound.GetCredentials()) != 1 ||
+		bound.GetCredentials()[0].GetName() != "billing-1" || bound.GetCredentials()[0].GetIssuer() != principaltest.Issuer {
+		t.Fatalf("bind = %v, %v", &bound, err)
+	}
+	var made pb.ServicePrincipalClientCredential
+	if err := dekFrame(t, s, "serviceprincipal.CreateClientCredential", req, &made); err != nil || made.GetSecret() == "" || made.GetClientId() == "" {
+		t.Fatalf("create client credential: %v, want a client id and a secret", err)
+	}
+	if err := dekFrame(t, s, "serviceprincipal.Get", req, &got); err != nil || len(got.GetCredentials()) != 2 {
+		t.Fatalf("get = %v, %v, want two credentials", &got, err)
+	}
+	if strings.Contains(got.String(), made.GetSecret()) {
+		t.Fatal("the record carries the secret")
+	}
+	for _, c := range got.GetCredentials() {
+		unbind := &pb.UnbindServicePrincipalCredentialRequest{Id: created.GetId(), CredentialId: c.GetId()}
+		if err := dekFrame(t, s, "serviceprincipal.UnbindCredential", unbind, &pb.ServicePrincipal{}); err != nil {
+			t.Fatalf("unbind %s: %v", c.GetKind(), err)
+		}
+	}
+	var after pb.ServicePrincipal
+	if err := dekFrame(t, s, "serviceprincipal.Get", req, &after); err != nil || len(after.GetCredentials()) != 0 {
+		t.Fatalf("after the unbinds = %v, %v", &after, err)
+	}
+}
+
 // TestHandleServicePrincipal_ErrorsMapToTheSharedStatuses pins the wire
 // status of every refusal, another tenant's record included. The caller is
 // tenant acme; theirs is a record of globex.
@@ -89,6 +129,10 @@ func TestHandleServicePrincipal_ErrorsMapToTheSharedStatuses(t *testing.T) {
 	}
 	var out pb.ServicePrincipal
 	if err := dekFrame(t, s, "serviceprincipal.Create", &pb.CreateServicePrincipalRequest{Name: "p"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	theirBound, err := store.BindCertificate(globex, &serviceprincipal.BindCertificateRequest{ID: seeded.ID, Name: "theirs-1", Issuer: principaltest.Issuer})
+	if err != nil {
 		t.Fatal(err)
 	}
 	theirs := &pb.ServicePrincipalRequest{Id: seeded.ID}
@@ -109,14 +153,20 @@ func TestHandleServicePrincipal_ErrorsMapToTheSharedStatuses(t *testing.T) {
 		{"get another tenant's", "serviceprincipal.Get", theirs, wire.StatusNotFound},
 		{"disable another tenant's", "serviceprincipal.Disable", theirs, wire.StatusNotFound},
 		{"delete another tenant's", "serviceprincipal.Delete", theirs, wire.StatusNotFound},
+		{"bind unnamed", "serviceprincipal.BindCertificate", &pb.BindServicePrincipalCertificateRequest{Id: out.GetId(), Issuer: principaltest.Issuer}, wire.StatusInvalidArgument},
+		{"client credential missing", "serviceprincipal.CreateClientCredential", missing, wire.StatusNotFound},
+		{"unbind missing", "serviceprincipal.UnbindCredential", &pb.UnbindServicePrincipalCredentialRequest{Id: out.GetId(), CredentialId: missing.GetId()}, wire.StatusNotFound},
+		{"bind another tenant's", "serviceprincipal.BindCertificate", &pb.BindServicePrincipalCertificateRequest{Id: seeded.ID, Name: "x", Issuer: principaltest.Issuer}, wire.StatusNotFound},
+		{"client credential of another tenant's", "serviceprincipal.CreateClientCredential", theirs, wire.StatusNotFound},
+		{"unbind another tenant's", "serviceprincipal.UnbindCredential", &pb.UnbindServicePrincipalCredentialRequest{Id: seeded.ID, CredentialId: theirBound.Credentials[0].ID}, wire.StatusNotFound},
 	} {
 		err := dekFrame(t, s, tc.method, tc.in, &pb.ServicePrincipal{})
 		if code, _ := mapServiceError(err); err == nil || code != tc.want {
 			t.Errorf("%s: status %d (%v), want %d", tc.name, code, err, tc.want)
 		}
 	}
-	if got, err := store.Get(globex, seeded.ID); err != nil || !got.Active() {
-		t.Fatalf("the other tenant's record after the refusals = %+v, %v, want it active", got, err)
+	if got, err := store.Get(globex, seeded.ID); err != nil || !got.Active() || len(got.Credentials) != 1 {
+		t.Fatalf("the other tenant's record after the refusals = %+v, %v, want it active with its credential", got, err)
 	}
 }
 
