@@ -193,7 +193,7 @@ func TestAdapter_GetVector_WithMetadata(t *testing.T) {
 			"author":   "Test Author",
 			"category": "Technology",
 			"date":     "2025-12-19",
-			"tags":     "test,unit,coverage",
+			"tags":     "test,unit,storage",
 		},
 		Version: 1,
 	}
