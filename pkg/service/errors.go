@@ -490,6 +490,14 @@ type NotLeaderError struct {
 // Error returns a human-readable description of the not-leader condition.
 func (e *NotLeaderError) Error() string {
 	if e.LeaderID == 0 {
+		// A node that holds no replica of the shard has no live Raft
+		// state to name the leader's replica ID from, but it still
+		// redirects to a placement member that does; saying "leader
+		// unknown" there would hide the address the request goes to.
+		if e.LeaderAddress != "" {
+			return "service: not leader for shard " + strconv.FormatUint(e.ShardID, 10) +
+				", not a replica here; redirect to " + e.LeaderAddress
+		}
 		return "service: not leader for shard " + strconv.FormatUint(e.ShardID, 10) + ", leader unknown"
 	}
 	return "service: not leader for shard " + strconv.FormatUint(e.ShardID, 10) +
