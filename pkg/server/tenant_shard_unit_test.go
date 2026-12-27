@@ -14,10 +14,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // shardUnitRegistry returns a registry with a running Host for each tenant.
@@ -426,5 +429,523 @@ func TestOpenEach_OpensInOrderAndStopsAtTheFirstFailure(t *testing.T) {
 	}
 	if want := []string{"acme/orders", "acme/bad"}; !reflect.DeepEqual(opened, want) {
 		t.Fatalf("opened = %v; want %v", opened, want)
+	}
+}
+
+// mapRecords is a tenant catalog in memory.
+type mapRecords map[string][]byte
+
+func (m mapRecords) TenantRecord(_ context.Context, id string) ([]byte, error) {
+	return m[id], nil
+}
+
+func (m mapRecords) RestoreTenantRecord(_ context.Context, id string, record []byte) error {
+	if _, ok := m[id]; !ok {
+		m[id] = bytes.Clone(record)
+	}
+	return nil
+}
+
+func (m mapRecords) RemoveTenantRecord(_ context.Context, id string, record []byte) error {
+	held, ok := m[id]
+	if ok && !bytes.Equal(held, record) {
+		return tenant.ErrConcurrentUpdate
+	}
+	delete(m, id)
+	return nil
+}
+
+// faultyRecords is a tenant catalog whose calls a test replaces.
+type faultyRecords struct {
+	mapRecords
+	read    func(id string) ([]byte, error)
+	restore func(id string, record []byte) error
+}
+
+func (f *faultyRecords) TenantRecord(ctx context.Context, id string) ([]byte, error) {
+	if f.read != nil {
+		return f.read(id)
+	}
+	return f.mapRecords.TenantRecord(ctx, id)
+}
+
+func (f *faultyRecords) RestoreTenantRecord(ctx context.Context, id string, record []byte) error {
+	if f.restore != nil {
+		return f.restore(id, record)
+	}
+	return f.mapRecords.RestoreTenantRecord(ctx, id, record)
+}
+
+// tenantUnits returns a tenant unit for each ID.
+func tenantUnits(ids ...string) []service.BackupUnit {
+	units := make([]service.BackupUnit, 0, len(ids))
+	for _, id := range ids {
+		units = append(units, service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: id, Record: []byte("rec-" + id)})
+	}
+	return units
+}
+
+// tenantLog records the tenants the hooks created and discarded.
+type tenantLog struct{ created, discarded []string }
+
+// hooks returns hooks that log to l and keep their records in records.
+func (l *tenantLog) hooks(records TenantCatalogRecords) TenantUnitHooks {
+	return TenantUnitHooks{
+		Create: func(_ context.Context, u service.BackupUnit) error {
+			l.created = append(l.created, u.TenantID)
+			return nil
+		},
+		Discard: func(ctx context.Context, id string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			l.discarded = append(l.discarded, id)
+			return nil
+		},
+		Records: records,
+	}
+}
+
+func (l *tenantLog) want(t *testing.T, created, discarded []string) {
+	t.Helper()
+	if !slices.Equal(l.created, created) || !slices.Equal(l.discarded, discarded) {
+		t.Errorf("created %v, discarded %v; want %v, %v", l.created, l.discarded, created, discarded)
+	}
+}
+
+// TestTenantShardSources_CreatedOnlyForNewTenants lists a tenant the node
+// holds and restores a new one: only the new one is created, marked Created
+// and discardable, and the units carry each tenant's own parts.
+func TestTenantShardSources_CreatedOnlyForNewTenants(t *testing.T) {
+	_, hosts, svcs := shardUnitRegistry(t, "acme", "beta")
+	ctx := context.Background()
+	putAll(t, svcs["acme"], "v-", "a")
+	homes := map[string]storage.Storage{"acme": memory.NewStorage(), "beta": memory.NewStorage()}
+
+	var log tenantLog
+	hooks := log.hooks(mapRecords{"acme": []byte("rec-acme")})
+	hooks.Home = func(_ context.Context, id string) (storage.Storage, error) { return homes[id], nil }
+	hooks.Databases = func(_ context.Context, id string) ([]string, error) { return []string{id + "-db"}, nil }
+
+	create := append([]service.BackupUnit{{Kind: service.BackupUnitSystem}}, tenantUnits("acme", "beta", "beta")...)
+	srcs, err := TenantShardSources(ctx, hosts, []string{"acme", "acme"}, create, hooks)
+	if err != nil {
+		t.Fatalf("TenantShardSources: %v", err)
+	}
+	log.want(t, []string{"beta"}, nil)
+	if len(srcs) != 2 {
+		t.Fatalf("got %d sources, want acme and beta once each", len(srcs))
+	}
+	for i, id := range []string{"acme", "beta"} {
+		src := srcs[i]
+		if src.Unit.Kind != service.BackupUnitTenant || src.Unit.TenantID != id {
+			t.Fatalf("source %d is unit %s, want tenant %s", i, src.Unit.Name(), id)
+		}
+		if src.Store != homes[id] {
+			t.Errorf("%s: the source does not carry the tenant's own home store", id)
+		}
+		if !slices.Equal(src.Unit.Databases, []string{id + "-db"}) {
+			t.Errorf("%s: databases = %v", id, src.Unit.Databases)
+		}
+		if isNew := id == "beta"; src.Created != isNew || (src.Discard != nil) != isNew {
+			t.Errorf("%s: Created = %t, Discard set = %t; want %t for both", id, src.Created, src.Discard != nil, isNew)
+		}
+		if src.Shard == nil {
+			t.Fatalf("%s: no shard", id)
+		}
+	}
+	if snap, err := srcs[0].Shard.ExportSnapshot(ctx); err != nil || len(snap) == 0 {
+		t.Errorf("ExportSnapshot of acme = %d bytes, %v; want its shard", len(snap), err)
+	}
+	if err := srcs[1].Discard(ctx); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	log.want(t, []string{"beta"}, []string{"beta"})
+}
+
+// TestTenantShardSources_OptionalHooks lists an existing tenant without any
+// hook: its unit is its shard alone.
+func TestTenantShardSources_OptionalHooks(t *testing.T) {
+	srcs, err := TenantShardSources(context.Background(), nil, []string{"acme"}, nil, TenantUnitHooks{})
+	if err != nil || len(srcs) != 1 {
+		t.Fatalf("TenantShardSources = %d sources, %v; want one", len(srcs), err)
+	}
+	if src := srcs[0]; src.Shard == nil || src.Store != nil || src.Catalog != nil || src.Unit.Databases != nil || src.Created {
+		t.Errorf("source without hooks = %+v; want the shard part only", src)
+	}
+}
+
+// TestTenantShardSources_FailureLeavesNoCreatedTenant fails a call at each
+// step after it created tenants: every one of them is removed, also when the
+// failure is a cancelled context, and one that cannot be is in the error.
+func TestTenantShardSources_FailureLeavesNoCreatedTenant(t *testing.T) {
+	errBoom := errors.New("boom")
+	errStuck := errors.New("stuck")
+	failFor := func(id string) error {
+		if id == "gamma" {
+			return errBoom
+		}
+		return nil
+	}
+	for _, tc := range []struct {
+		name      string
+		op        string
+		set       func(h *TenantUnitHooks, cancel context.CancelFunc)
+		discarded []string
+		also      error
+	}{
+		{
+			// A failed Create cleans up behind itself.
+			name: "create", op: "create", discarded: []string{"beta"},
+			set: func(h *TenantUnitHooks, _ context.CancelFunc) {
+				create := h.Create
+				h.Create = func(ctx context.Context, u service.BackupUnit) error {
+					return errors.Join(failFor(u.TenantID), create(ctx, u))
+				}
+			},
+		},
+		{
+			name: "home store", op: "home-store", discarded: []string{"gamma", "beta"},
+			set: func(h *TenantUnitHooks, cancel context.CancelFunc) {
+				h.Home = func(_ context.Context, id string) (storage.Storage, error) {
+					if id == "gamma" {
+						cancel()
+					}
+					return memory.NewStorage(), failFor(id)
+				}
+			},
+		},
+		{
+			name: "databases", op: "list-databases", discarded: []string{"gamma", "beta"},
+			set: func(h *TenantUnitHooks, _ context.CancelFunc) {
+				h.Databases = func(_ context.Context, id string) ([]string, error) { return nil, failFor(id) }
+			},
+		},
+		{
+			name: "discard", op: "list-databases", discarded: []string{"beta"}, also: errStuck,
+			set: func(h *TenantUnitHooks, _ context.CancelFunc) {
+				h.Databases = func(_ context.Context, id string) ([]string, error) { return nil, failFor(id) }
+				discard := h.Discard
+				h.Discard = func(ctx context.Context, id string) error {
+					if id == "gamma" {
+						return errStuck
+					}
+					return discard(ctx, id)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var log tenantLog
+			hooks := log.hooks(mapRecords{})
+			tc.set(&hooks, cancel)
+			srcs, err := TenantShardSources(ctx, nil, []string{"acme"}, tenantUnits("beta", "gamma"), hooks)
+			var the *TenantHostError
+			if !errors.Is(err, errBoom) || !errors.As(err, &the) || the.TenantID != "gamma" || the.Op != tc.op {
+				t.Fatalf("TenantShardSources = %v; want %q failing for gamma with %v", err, tc.op, errBoom)
+			}
+			if tc.also != nil && !errors.Is(err, tc.also) {
+				t.Errorf("TenantShardSources = %v; want the failed removal %v in it", err, tc.also)
+			}
+			if srcs != nil {
+				t.Errorf("a failed call returned %d sources", len(srcs))
+			}
+			log.want(t, []string{"beta", "gamma"}, tc.discarded)
+		})
+	}
+}
+
+// TestTenantShardSources_RefusesExistingTenantWithoutItsParts fails the
+// listing of an existing tenant whose parts cannot be read, rather than
+// leaving one out of its unit.
+func TestTenantShardSources_RefusesExistingTenantWithoutItsParts(t *testing.T) {
+	errBoom := errors.New("boom")
+	for name, tc := range map[string]struct {
+		hooks TenantUnitHooks
+		want  error
+	}{
+		"home store unreadable": {TenantUnitHooks{Home: func(context.Context, string) (storage.Storage, error) { return nil, errBoom }}, errBoom},
+		"no home store":         {TenantUnitHooks{Home: func(context.Context, string) (storage.Storage, error) { return nil, nil }}, errTenantHomeStoreMissing},
+		"databases unreadable":  {TenantUnitHooks{Databases: func(context.Context, string) ([]string, error) { return nil, errBoom }}, errBoom},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srcs, err := TenantShardSources(context.Background(), nil, []string{"acme"}, nil, tc.hooks)
+			var the *TenantHostError
+			if !errors.Is(err, tc.want) || !errors.As(err, &the) || the.TenantID != "acme" || srcs != nil {
+				t.Fatalf("TenantShardSources = %v, %v; want %v for acme", srcs, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestTenantShardSources_CatalogFromRecords checks that every unit's catalog
+// part is the tenant's own record, and that a node without a catalog lists
+// its tenants without one.
+func TestTenantShardSources_CatalogFromRecords(t *testing.T) {
+	ctx := context.Background()
+	records := mapRecords{"acme": []byte("rec-acme"), "other": []byte("rec-other")}
+	var log tenantLog
+	srcs, err := TenantShardSources(ctx, nil, []string{"acme"}, tenantUnits("beta"), log.hooks(records))
+	if err != nil || len(srcs) != 2 {
+		t.Fatalf("TenantShardSources = %d sources, %v; want 2", len(srcs), err)
+	}
+	if rec, err := srcs[0].Catalog.ReadRecord(ctx); err != nil || string(rec) != "rec-acme" {
+		t.Errorf("ReadRecord of acme = %q, %v", rec, err)
+	}
+	if rec, err := srcs[1].Catalog.ReadRecord(ctx); err != nil || rec != nil {
+		t.Errorf("ReadRecord of the new tenant = %q, %v; want none", rec, err)
+	}
+	if err := srcs[1].Catalog.RestoreRecord(ctx, []byte("rec-beta")); err != nil {
+		t.Fatalf("RestoreRecord: %v", err)
+	}
+	want := mapRecords{"acme": []byte("rec-acme"), "other": []byte("rec-other"), "beta": []byte("rec-beta")}
+	if !reflect.DeepEqual(records, want) {
+		t.Errorf("catalog = %q, want %q", records, want)
+	}
+
+	srcs, err = TenantShardSources(ctx, nil, []string{"acme"}, nil, TenantUnitHooks{})
+	if err != nil || len(srcs) != 1 {
+		t.Fatalf("TenantShardSources without records = %d sources, %v", len(srcs), err)
+	}
+	if srcs[0].Catalog != nil {
+		t.Error("a node without a tenant catalog gave the unit a catalog part")
+	}
+}
+
+// TestTenantShardSources_RefusesLiveTenantIDBeforeCreate restores a tenant
+// under an ID the catalog already holds: it is refused before anything is
+// created, and the record of another tenant does not count.
+func TestTenantShardSources_RefusesLiveTenantIDBeforeCreate(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		held         string
+		bootImported func(string) bool
+		refused      bool
+	}{
+		"another record":                  {held: "live", refused: true},
+		"the same record online":          {held: "rec-beta", refused: true},
+		"the same record, tenant existed": {held: "rec-beta", bootImported: func(string) bool { return false }, refused: true},
+		"another record at boot":          {held: "live", bootImported: func(string) bool { return true }, refused: true},
+		"the boot restore's own record":   {held: "rec-beta", bootImported: func(id string) bool { return id == "beta" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log tenantLog
+			hooks := log.hooks(mapRecords{"beta": []byte(tc.held)})
+			hooks.BootImported = tc.bootImported
+			_, err := TenantShardSources(ctx, nil, nil, tenantUnits("beta"), hooks)
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("TenantShardSources: %v", err)
+				}
+				log.want(t, []string{"beta"}, nil)
+				return
+			}
+			var notEmpty *service.RestoreTargetNotEmptyError
+			if want := tenantUnits("beta")[0].Name(); !errors.As(err, &notEmpty) || notEmpty.Unit != want {
+				t.Fatalf("TenantShardSources = %v; want a RestoreTargetNotEmptyError for %s", err, want)
+			}
+			log.want(t, nil, nil)
+		})
+	}
+
+	var log tenantLog
+	if _, err := TenantShardSources(ctx, nil, nil, tenantUnits("beta"), log.hooks(mapRecords{"beta2": []byte("x")})); err != nil {
+		t.Fatalf("a record of another tenant refused the restore: %v", err)
+	}
+	log.want(t, []string{"beta"}, nil)
+}
+
+// TestTenantShardSources_RefusesCreateItCannotCheckOrUndo refuses a new
+// tenant before creating it when the target cannot tell that its ID is free
+// or could not remove it again.
+func TestTenantShardSources_RefusesCreateItCannotCheckOrUndo(t *testing.T) {
+	errBoom := errors.New("boom")
+	for name, tc := range map[string]struct {
+		set  func(h *TenantUnitHooks, u *service.BackupUnit)
+		want error
+	}{
+		"no create":  {func(h *TenantUnitHooks, _ *service.BackupUnit) { h.Create = nil }, errTenantCreateUnsupported},
+		"no discard": {func(h *TenantUnitHooks, _ *service.BackupUnit) { h.Discard = nil }, errTenantCreateUnsupported},
+		"no catalog": {func(h *TenantUnitHooks, _ *service.BackupUnit) { h.Records = nil }, errTenantCreateUnsupported},
+		"unreadable catalog": {func(h *TenantUnitHooks, _ *service.BackupUnit) {
+			h.Records = &faultyRecords{read: func(string) ([]byte, error) { return nil, errBoom }}
+		}, errBoom},
+		"no tenant ID": {func(_ *TenantUnitHooks, u *service.BackupUnit) { u.TenantID = "" }, tenant.ErrEmptyTenantID},
+		"shared store": {func(_ *TenantUnitHooks, u *service.BackupUnit) { u.SharedStore = true }, errTenantUnitSharedStore},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log tenantLog
+			hooks := log.hooks(mapRecords{})
+			units := tenantUnits("beta")
+			tc.set(&hooks, &units[0])
+			var the *TenantHostError
+			if _, err := TenantShardSources(context.Background(), nil, nil, units, hooks); !errors.Is(err, tc.want) || !errors.As(err, &the) {
+				t.Fatalf("TenantShardSources = %v; want a *TenantHostError with %v", err, tc.want)
+			}
+			log.want(t, nil, nil)
+		})
+	}
+}
+
+// TestTenantUnitCatalog_CreateRecordRefusesAHeldID creates a record under an
+// ID the catalog holds one for, already or by a write that wins the race: the
+// record there stays and the create is refused. Only the record this boot
+// restore imported itself is accepted.
+func TestTenantUnitCatalog_CreateRecordRefusesAHeldID(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		held string
+		boot bool
+		want error
+	}{
+		"another record":         {held: "live", want: service.ErrUnitRecordHeld},
+		"the same record":        {held: "rec", want: service.ErrUnitRecordHeld},
+		"another record at boot": {held: "live", boot: true, want: service.ErrUnitRecordHeld},
+		"imported at boot":       {held: "rec", boot: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			records := mapRecords{"beta": []byte(tc.held)}
+			c := &tenantUnitCatalog{records: records, tenantID: "beta", bootImported: tc.boot}
+			if err := c.CreateRecord(ctx, []byte("rec")); !errors.Is(err, tc.want) {
+				t.Fatalf("CreateRecord = %v, want %v", err, tc.want)
+			}
+			if err := c.RemoveRecord(ctx); !errors.Is(err, errTenantRecordNotWritten) {
+				t.Errorf("RemoveRecord of a record not written = %v, want %v", err, errTenantRecordNotWritten)
+			}
+			if got := string(records["beta"]); got != tc.held {
+				t.Errorf("record = %q, want %q kept", got, tc.held)
+			}
+		})
+	}
+
+	records := mapRecords{}
+	c := &tenantUnitCatalog{tenantID: "beta", records: &faultyRecords{
+		mapRecords: records,
+		restore: func(id string, _ []byte) error {
+			records[id] = []byte("racer")
+			return nil
+		},
+	}}
+	if err := c.CreateRecord(ctx, []byte("rec")); !errors.Is(err, service.ErrUnitRecordHeld) {
+		t.Fatalf("CreateRecord that lost the race = %v, want %v", err, service.ErrUnitRecordHeld)
+	}
+	if err := c.RemoveRecord(ctx); !errors.Is(err, tenant.ErrConcurrentUpdate) {
+		t.Errorf("RemoveRecord of the racer's record = %v, want %v", err, tenant.ErrConcurrentUpdate)
+	}
+	if got := string(records["beta"]); got != "racer" {
+		t.Errorf("record = %q, want the racer's", got)
+	}
+}
+
+// TestTenantUnitCatalog_Failures checks that a create whose write or check
+// fails says so, and that the record it may have left can still be removed.
+func TestTenantUnitCatalog_Failures(t *testing.T) {
+	ctx := context.Background()
+	errBoom := errors.New("boom")
+
+	unread := &tenantUnitCatalog{tenantID: "beta", records: &faultyRecords{
+		mapRecords: mapRecords{},
+		read:       func(string) ([]byte, error) { return nil, errBoom },
+		restore: func(string, []byte) error {
+			t.Error("a record was written though the catalog could not be read")
+			return nil
+		},
+	}}
+	var the *TenantHostError
+	if err := unread.CreateRecord(ctx, []byte("rec")); !errors.Is(err, errBoom) || !errors.As(err, &the) || the.TenantID != "beta" {
+		t.Errorf("CreateRecord on an unreadable catalog = %v, want %v for beta", err, errBoom)
+	}
+
+	gone := &tenantUnitCatalog{tenantID: "beta", records: &faultyRecords{
+		mapRecords: mapRecords{},
+		restore:    func(string, []byte) error { return nil },
+	}}
+	if err := gone.CreateRecord(ctx, []byte("rec")); !errors.Is(err, errTenantRecordGone) {
+		t.Errorf("CreateRecord of a record that did not stay = %v, want %v", err, errTenantRecordGone)
+	}
+
+	// The write commits and its answer is lost.
+	records := mapRecords{}
+	lost := &tenantUnitCatalog{tenantID: "beta", records: &faultyRecords{
+		mapRecords: records,
+		restore: func(id string, record []byte) error {
+			records[id] = bytes.Clone(record)
+			return errBoom
+		},
+	}}
+	if err := lost.CreateRecord(ctx, []byte("rec")); !errors.Is(err, errBoom) || !errors.As(err, &the) || the.Op != "restore-record" {
+		t.Fatalf("CreateRecord with a lost answer = %v, want %v", err, errBoom)
+	}
+	if err := lost.RemoveRecord(ctx); err != nil || len(records) != 0 {
+		t.Errorf("RemoveRecord = %v with %q left; want the record gone", err, records)
+	}
+
+	// The write commits and the check after it fails.
+	reads := 0
+	unchecked := &tenantUnitCatalog{tenantID: "beta", records: &faultyRecords{
+		mapRecords: records,
+		read: func(string) ([]byte, error) {
+			if reads++; reads > 1 {
+				return nil, errBoom
+			}
+			return nil, nil
+		},
+	}}
+	if err := unchecked.CreateRecord(ctx, []byte("rec")); !errors.Is(err, errBoom) {
+		t.Fatalf("CreateRecord with a failed check = %v, want %v", err, errBoom)
+	}
+	if err := unchecked.RemoveRecord(ctx); err != nil || len(records) != 0 {
+		t.Errorf("RemoveRecord = %v with %q left; want the record gone", err, records)
+	}
+}
+
+// TestTenantUnitCatalog_OnATenantService moves a record between the catalogs
+// of two tenant services and takes it back: the target serves the tenant in
+// between, and a record another write has replaced stays.
+func TestTenantUnitCatalog_OnATenantService(t *testing.T) {
+	ctx := context.Background()
+	newService := func() tenant.TenantServicer {
+		svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), volTestLogger())
+		if err != nil {
+			t.Fatalf("NewKVTenantService: %v", err)
+		}
+		return svc
+	}
+	source, target := newService(), newService()
+	if _, err := source.CreateTenant(ctx, "acme", "Acme", "", tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	record, err := (&tenantUnitCatalog{records: source.(TenantCatalogRecords), tenantID: "acme"}).ReadRecord(ctx)
+	if err != nil || len(record) == 0 {
+		t.Fatalf("ReadRecord = %q, %v; want the record", record, err)
+	}
+
+	c := &tenantUnitCatalog{records: target.(TenantCatalogRecords), tenantID: "acme"}
+	if err := c.CreateRecord(ctx, record); err != nil {
+		t.Fatalf("CreateRecord: %v", err)
+	}
+	if info, err := target.GetTenant(ctx, "acme"); err != nil || info.Name != "Acme" {
+		t.Fatalf("GetTenant after the create = %+v, %v", info, err)
+	}
+	if err := c.RemoveRecord(ctx); err != nil {
+		t.Fatalf("RemoveRecord: %v", err)
+	}
+	if rec, err := c.ReadRecord(ctx); err != nil || rec != nil {
+		t.Fatalf("ReadRecord after the removal = %q, %v; want none", rec, err)
+	}
+
+	if err := c.CreateRecord(ctx, record); err != nil {
+		t.Fatalf("second CreateRecord: %v", err)
+	}
+	if _, err := target.UpdateTenant(ctx, "acme", tenant.TenantPatch{Name: "Renamed"}); err != nil {
+		t.Fatalf("UpdateTenant: %v", err)
+	}
+	if err := c.RemoveRecord(ctx); !errors.Is(err, tenant.ErrConcurrentUpdate) {
+		t.Errorf("RemoveRecord of a replaced record = %v, want %v", err, tenant.ErrConcurrentUpdate)
+	}
+	if info, err := target.GetTenant(ctx, "acme"); err != nil || info.Name != "Renamed" {
+		t.Errorf("GetTenant after the refused removal = %+v, %v; want the renamed tenant", info, err)
 	}
 }
