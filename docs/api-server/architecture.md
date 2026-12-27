@@ -426,10 +426,9 @@ run replicas of the same shard ID, and go-quicraft deletes a shard's series on
 unregistration, so the wrapper reference-counts shard registrations and passes
 only the first and the last through.
 
-**Sync latency.** The Raft WAL and the storage backends time their durable syncs
-through a `pkg/syncwatch.Observer`, which records the duration and logs one
-warning when it crosses the slow-sync threshold. The Pebble state machine in
-`pkg/store` commits an applied batch without an observer. For the Raft WAL the observation point is qrdb's side of go-quicraft's
+**Sync latency.** Every durable sync goes through a `pkg/syncwatch.Observer`,
+which records the duration and logs one warning when it crosses the slow-sync
+threshold. For the Raft WAL the observation point is qrdb's side of go-quicraft's
 `MetricsCollector.ObserveFsyncLatency` — `RaftMetrics` records into
 `quicraft_logdb_fsync_latency_seconds` and then checks the threshold, naming
 the WAL directory — so go-quicraft is unchanged. For storage, the pebble
