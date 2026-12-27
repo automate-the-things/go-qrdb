@@ -14,11 +14,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
+	"time"
 
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -42,6 +45,26 @@ var (
 	// errHomeCatalogRecordUnnamed reports a catalog record whose key names no
 	// database.
 	errHomeCatalogRecordUnnamed = errors.New("catalog record names no database")
+
+	// errTenantHomeStoreMissing reports a tenant whose home store was
+	// resolved to none: its unit would lack a part without saying so.
+	errTenantHomeStoreMissing = errors.New("tenant has no home store")
+
+	// errTenantCreateUnsupported refuses a restore onto a new tenant on a node
+	// that cannot create one, take it back, or tell whether its ID is free.
+	errTenantCreateUnsupported = errors.New("node cannot create a tenant for a restore")
+
+	// errTenantUnitSharedStore refuses to create a tenant host for a tenant
+	// whose databases were captured from the node's shared store.
+	errTenantUnitSharedStore = errors.New("tenant's databases live in the shared store, not on a tenant host")
+
+	// errTenantRecordGone reports a catalog record that was removed as soon
+	// as the restore had written it.
+	errTenantRecordGone = errors.New("catalog holds no record after it was written")
+
+	// errTenantRecordNotWritten refuses to remove a catalog record the restore
+	// did not write.
+	errTenantRecordNotWritten = errors.New("restore wrote no catalog record")
 )
 
 // TenantShardUnit is a standalone backup unit backed by an isolated
@@ -287,4 +310,277 @@ func openEach(tenantID string, open func(ctx context.Context, tenantID, name str
 		}
 		return nil
 	}
+}
+
+// TenantUnitHooks supply the parts of an isolated tenant's backup unit that
+// live outside its tenant host, and create and discard a tenant for a
+// restore. No hook checks a permission: the caller of TenantShardSources
+// authorizes the access first.
+type TenantUnitHooks struct {
+	// Home returns the tenant's home store (its barrier backend), the
+	// unit's first part. Nil leaves the unit with its shard part only.
+	Home func(ctx context.Context, tenantID string) (storage.Storage, error)
+	// Databases lists the tenant's databases, the unit's inventory. Nil
+	// leaves the unit without one.
+	Databases func(ctx context.Context, tenantID string) ([]string, error)
+	// Create makes a tenant the target does not hold yet for a restore: its
+	// envelope key, its volume and barrier, and its tenant host. The unit
+	// carries the backed-up catalog record (service.BackupUnit.Record), whose
+	// posture the created tenant takes. A Create that fails leaves nothing of
+	// the tenant behind; Discard is not called for it. Nil refuses a restore
+	// that needs a new tenant.
+	Create func(ctx context.Context, u service.BackupUnit) error
+	// Discard removes a tenant Create made with all it holds, beside its
+	// catalog record. It is required with Create.
+	Discard func(ctx context.Context, tenantID string) error
+	// Records is the tenant catalog: a capture reads the tenant's record from
+	// it as the unit's catalog part and a restore puts it back, so a restored
+	// tenant is a tenant the target serves. It is required with Create. Nil
+	// leaves the units of existing tenants without a catalog part.
+	Records TenantCatalogRecords
+	// BootImported, during a full boot restore, reports whether tenantID was
+	// absent from the node when the restore began: its catalog record, if the
+	// catalog holds one now, is the one the restore's own system phase
+	// imported (the catalog lives in the system store). Nil outside a boot
+	// restore, so an online restore refuses any record it meets.
+	BootImported func(tenantID string) bool
+}
+
+// TenantCatalogRecords reads, restores and takes back tenants' catalog
+// records. The tenant services provide it.
+type TenantCatalogRecords interface {
+	// TenantRecord returns tenantID's stored record, or nil when the catalog
+	// holds none.
+	TenantRecord(ctx context.Context, tenantID string) ([]byte, error)
+	// RestoreTenantRecord writes record as tenantID's record; a catalog that
+	// already holds one keeps it, and the call returns nil.
+	RestoreTenantRecord(ctx context.Context, tenantID string, record []byte) error
+	// RemoveTenantRecord removes tenantID's record while it is still record.
+	// A different one stays, and the call is refused.
+	RemoveTenantRecord(ctx context.Context, tenantID string, record []byte) error
+}
+
+var _ TenantCatalogRecords = (*tenant.TenantService)(nil)
+
+// tenantDiscardTimeout bounds the removal of each tenant a failed
+// TenantShardSources created.
+const tenantDiscardTimeout = time.Minute
+
+// TenantShardSources returns the backup unit sources of volume-isolated
+// tenants, whose databases live on their own tenant host: the home store from
+// hooks.Home and the host's shard. There is one per tenant in existing and,
+// for each tenant unit in create whose tenant is not in existing, one of the
+// tenant hooks.Create makes for the restore. Only the latter is marked
+// Created, and it carries hooks.Discard so that a failed restore removes it.
+//
+// A create of an ID the target already holds is refused with
+// *service.RestoreTargetNotEmptyError before anything is provisioned. A call
+// that fails removes every tenant it created, also when ctx is cancelled; the
+// error names one that could not be removed.
+//
+// It checks no permission: the caller authorizes the access to every tenant
+// it names, and the creation of the new ones, first.
+func TenantShardSources(ctx context.Context, reg *TenantHostRegistry, existing []string, create []service.BackupUnit, hooks TenantUnitHooks) (srcs []service.StandaloneUnitSource, err error) {
+	var made []string
+	defer func() {
+		if err == nil {
+			return
+		}
+		srcs = nil
+		for _, id := range slices.Backward(made) {
+			err = errors.Join(err, discardTenant(ctx, id, hooks.Discard))
+		}
+	}()
+
+	have := make(map[string]bool, len(existing)+len(create))
+	for _, id := range existing {
+		if have[id] {
+			continue
+		}
+		have[id] = true
+		src, err := tenantShardSource(ctx, reg, id, hooks)
+		if err != nil {
+			return nil, err
+		}
+		srcs = append(srcs, src)
+	}
+	for _, u := range create {
+		id := u.TenantID
+		if u.Kind != service.BackupUnitTenant || have[id] {
+			continue
+		}
+		have[id] = true
+		if err := tenantIDUnclaimed(ctx, u, hooks); err != nil {
+			return nil, err
+		}
+		if err := hooks.Create(ctx, u); err != nil {
+			return nil, &TenantHostError{TenantID: id, Op: "create", Err: err}
+		}
+		made = append(made, id)
+		src, err := tenantShardSource(ctx, reg, id, hooks)
+		if err != nil {
+			return nil, err
+		}
+		src.Created = true
+		src.Discard = func(ctx context.Context) error { return hooks.Discard(ctx, id) }
+		srcs = append(srcs, src)
+	}
+	return srcs, nil
+}
+
+// discardTenant removes a tenant created for a restore that failed, also when
+// ctx is cancelled.
+func discardTenant(ctx context.Context, tenantID string, discard func(ctx context.Context, tenantID string) error) error {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantDiscardTimeout)
+	defer cancel()
+	if err := discard(dctx, tenantID); err != nil {
+		return &TenantHostError{TenantID: tenantID, Op: "discard", Err: err}
+	}
+	return nil
+}
+
+// tenantShardSource returns the unit source of one tenant the node holds.
+func tenantShardSource(ctx context.Context, reg *TenantHostRegistry, tenantID string, hooks TenantUnitHooks) (service.StandaloneUnitSource, error) {
+	src := service.StandaloneUnitSource{
+		Unit:  service.BackupUnit{Kind: service.BackupUnitTenant, TenantID: tenantID},
+		Shard: NewTenantShardUnit(reg, tenantID),
+	}
+	if hooks.Home != nil {
+		home, err := hooks.Home(ctx, tenantID)
+		if err == nil && home == nil {
+			err = errTenantHomeStoreMissing
+		}
+		if err != nil {
+			return service.StandaloneUnitSource{}, &TenantHostError{TenantID: tenantID, Op: "home-store", Err: err}
+		}
+		src.Store = home
+	}
+	if hooks.Databases != nil {
+		dbs, err := hooks.Databases(ctx, tenantID)
+		if err != nil {
+			return service.StandaloneUnitSource{}, &TenantHostError{TenantID: tenantID, Op: "list-databases", Err: err}
+		}
+		src.Unit.Databases = dbs
+	}
+	if hooks.Records != nil {
+		src.Catalog = &tenantUnitCatalog{
+			records:      hooks.Records,
+			tenantID:     tenantID,
+			bootImported: hooks.BootImported != nil && hooks.BootImported(tenantID),
+		}
+	}
+	return src, nil
+}
+
+// tenantIDUnclaimed refuses to create the tenant of u when the target already
+// holds a catalog record under its ID (*service.RestoreTargetNotEmptyError),
+// when it cannot tell, or when the hooks could not take the tenant back. A
+// tenant whose databases live in the node's shared store has no tenant host,
+// so it is not created here.
+func tenantIDUnclaimed(ctx context.Context, u service.BackupUnit, hooks TenantUnitHooks) error {
+	refuse := func(err error) error {
+		return &TenantHostError{TenantID: u.TenantID, Op: "create", Err: err}
+	}
+	switch {
+	case u.TenantID == "":
+		return refuse(tenant.ErrEmptyTenantID)
+	case hooks.Create == nil || hooks.Discard == nil || hooks.Records == nil:
+		return refuse(errTenantCreateUnsupported)
+	case u.SharedStore:
+		return refuse(errTenantUnitSharedStore)
+	}
+	held, err := hooks.Records.TenantRecord(ctx, u.TenantID)
+	if err != nil {
+		return &TenantHostError{TenantID: u.TenantID, Op: "catalog", Err: err}
+	}
+	// A full boot restore imports the system unit first, and the tenant
+	// catalog with it: the record of a tenant absent when the restore began,
+	// identical to the one its unit carries, is the restore's own.
+	imported := hooks.BootImported != nil && hooks.BootImported(u.TenantID) && bytes.Equal(held, u.Record)
+	if held != nil && !imported {
+		return &service.RestoreTargetNotEmptyError{Unit: u.Name()}
+	}
+	return nil
+}
+
+// tenantUnitCatalog is one tenant unit's view of the tenant catalog. It
+// belongs to one capture or restore and is not safe for concurrent use. It
+// checks no permission: the caller authorizes the access to the unit first.
+type tenantUnitCatalog struct {
+	records  TenantCatalogRecords
+	tenantID string
+	// bootImported tells that a record the catalog holds may be the one this
+	// boot restore's system phase imported.
+	bootImported bool
+	// written is the record CreateRecord tried to write, nil before.
+	written []byte
+}
+
+var (
+	_ service.StandaloneUnitCatalog        = (*tenantUnitCatalog)(nil)
+	_ service.StandaloneUnitCatalogCreator = (*tenantUnitCatalog)(nil)
+	_ service.StandaloneUnitCatalogRemover = (*tenantUnitCatalog)(nil)
+)
+
+// ReadRecord implements service.StandaloneUnitCatalog.
+func (c *tenantUnitCatalog) ReadRecord(ctx context.Context) ([]byte, error) {
+	record, err := c.records.TenantRecord(ctx, c.tenantID)
+	if err != nil {
+		return nil, &TenantHostError{TenantID: c.tenantID, Op: "read-record", Err: err}
+	}
+	return record, nil
+}
+
+// RestoreRecord implements service.StandaloneUnitCatalog.
+func (c *tenantUnitCatalog) RestoreRecord(ctx context.Context, record []byte) error {
+	if err := c.records.RestoreTenantRecord(ctx, c.tenantID, record); err != nil {
+		return &TenantHostError{TenantID: c.tenantID, Op: "restore-record", Err: err}
+	}
+	return nil
+}
+
+// CreateRecord implements service.StandaloneUnitCatalogCreator. A record the
+// catalog already holds is service.ErrUnitRecordHeld, one with the same bytes
+// too, unless this boot restore's system phase brought it back. The catalog
+// keeps a record that another create commits after that check, without an
+// error, so the record is read back.
+func (c *tenantUnitCatalog) CreateRecord(ctx context.Context, record []byte) error {
+	held, err := c.ReadRecord(ctx)
+	if err != nil {
+		return err
+	}
+	if held != nil {
+		if c.bootImported && bytes.Equal(held, record) {
+			return nil
+		}
+		return service.ErrUnitRecordHeld
+	}
+	// Kept before the write: one that fails may have been committed.
+	c.written = bytes.Clone(record)
+	if err := c.RestoreRecord(ctx, record); err != nil {
+		return err
+	}
+	held, err = c.ReadRecord(ctx)
+	switch {
+	case err != nil:
+		return err
+	case held == nil:
+		return &TenantHostError{TenantID: c.tenantID, Op: "create-record", Err: errTenantRecordGone}
+	case !bytes.Equal(held, record):
+		return service.ErrUnitRecordHeld
+	}
+	return nil
+}
+
+// RemoveRecord implements service.StandaloneUnitCatalogRemover. It removes the
+// record CreateRecord wrote and no other: one that another write has replaced
+// stays, and the call is refused.
+func (c *tenantUnitCatalog) RemoveRecord(ctx context.Context) error {
+	if c.written == nil {
+		return &TenantHostError{TenantID: c.tenantID, Op: "remove-record", Err: errTenantRecordNotWritten}
+	}
+	if err := c.records.RemoveTenantRecord(ctx, c.tenantID, c.written); err != nil {
+		return &TenantHostError{TenantID: c.tenantID, Op: "remove-record", Err: err}
+	}
+	return nil
 }
