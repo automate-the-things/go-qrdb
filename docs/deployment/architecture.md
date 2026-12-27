@@ -1,6 +1,6 @@
 # Deployment — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -157,9 +157,9 @@ in a config file outlives the debugging session it was added for. A value that
 is not a boolean fails `start` rather than being read as either answer.
 
 In FIPS 140-3 mode (the stack's single FIPS predicate, `seal.FIPSEnabled`) the
-opt-out is refused: `start` fails rather than run a validated deployment
-inspectable. qrdb has no separate "production mode" setting; FIPS mode is the
-only mode that forbids the opt-out.
+opt-out is refused: `start` fails rather than run inspectable. qrdb
+has no separate "production mode" setting; FIPS mode is the only mode that
+forbids the opt-out.
 
 The `qrdb` desktop and CLI binary applies the same hardening, with the same
 opt-out, as the first thing it does after its logger is up and before either
@@ -231,8 +231,7 @@ unset or empty.
   first and then `https://proxy.golang.org`.
 - **CI.** The jobs that run Go directly on a self-hosted runner, and
   `scripts/in-toolchain-image.sh` for those that run in the toolchain image,
-  set `GOPROXY` to the same chain. `test-typescript` runs on a hosted runner
-  and uses no cache.
+  set `GOPROXY` to the same chain. `test-typescript` uses no cache.
 
 `scripts/ci-image-history.sh` runs in CI on the images it builds and in the
 release workflow on the release image. It fails an image whose history or config

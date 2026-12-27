@@ -1,6 +1,6 @@
 # Deployment — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -67,9 +67,9 @@ Shard 1:
 | `--tls-key-file` | empty | PEM private key of the client certificate |
 
 The connection is always HTTPS with TLS 1.3, and the request times out after
-5 seconds. Give `--tls-cert-file` and `--tls-key-file` together: with only one
-of them, the command sends no client certificate. A client certificate is the
-only credential these two commands can present.
+5 seconds. Give `--tls-cert-file` and `--tls-key-file` together, or neither:
+with only one of them the command fails before it sends a request. A client
+certificate is the only credential these two commands can present.
 
 When authentication is enabled on the node, the caller needs the permission
 `admin:status` for `status` and `admin:peers` for `peers`.
@@ -158,8 +158,7 @@ QRDB CLI v0.59.1-alpha
   built:  2026-01-02T03:04:05Z
 ```
 
-The fields are those of `qrdbd version`. A `qrdb` built without a stamp always
-reports `vdev`, also when installed with `go install` at a released version.
+The fields are those of `qrdbd version`, and the release is found the same way.
 The command reports the client only; `qrdbd version` on the server host reports
 the daemon.
 
@@ -193,6 +192,7 @@ say, so a script must read the output. Common failures of `status` and `peers`:
 
 | Error text | Cause |
 |---|---|
+| `cli: --tls-cert-file requires --tls-key-file: ...`, or the reverse | Only one of the two flags was given. Set both, or neither |
 | `rest: failed to fetch https://...` | The node is unreachable, the request timed out, or the server certificate did not verify. Check `--address` and `--tls-ca-file` |
 | `rest: unexpected status 401 for https://...` | The node did not accept the caller's identity. Pass a client certificate |
 | `rest: unexpected status 403 for https://...` | The caller lacks the permission |
