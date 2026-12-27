@@ -68,13 +68,13 @@ then `cluster-proof-check` on the bundle. It leaves the cluster running;
 `scripts/cluster-proof-ci.sh down` removes it. The faults run in the image
 `render`'s third argument names: `make cluster-proof-fault-image` builds
 `clusterproof-fault:$(BUILD_VERSION)` from `test/clusterproof/fault.Dockerfile`
-with the iptables, coreutils and util-linux tools the default faults run.
+with the iptables, coreutils, mawk and util-linux tools the default faults run.
 
 | Variable | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `CLUSTERPROOF_CI_DIR` | directory | `build/clusterproof-ci` | no | where `render` wrote the configuration; the bundle goes to its `bundle/` |
 | `PROOF_DURATION` | Go duration | `30m` | no | as for `cluster-proof` |
-| `PROOF_NEMESIS` | fault list | every fault but `clock-rate` and `slow-disk` | no | as for `cluster-proof`; the two left out need a second kernel and a known block device |
+| `PROOF_NEMESIS` | fault list | every fault but `clock-rate`, `slow-disk` and `kill-leader` | no | as for `cluster-proof`; `clock-rate` needs a second kernel and `slow-disk` a known block device |
 
 Exit codes: those of the step that failed; `0` when BOOT-01 passed and the
 bundle checks proven.
@@ -97,12 +97,12 @@ command line or in the environment.
 |---|---|---|---|---|
 | `PROOF_NODES` | comma-separated `name=address` | — | yes | the nodes under test, in order; a name is letters, digits, `.`, `_` and `-`, starting with a letter or digit, at most 64 characters |
 | `PROOF_DURATION` | Go duration (`30m`, `24h`) | `5m`, a smoke | no | how long the workload and the nemesis run; a gate run is `24h`, once per shipped seal type, and one `72h` run precedes the release-candidate tag; the gating length is always given explicitly |
-| `PROOF_NEMESIS` | comma-separated fault names, or `none` | every fault | no | the faults the schedule draws from; names are listed in [engineering.md](engineering.md#the-nemesis) |
+| `PROOF_NEMESIS` | comma-separated fault names, or `none` | every fault but `kill-leader`, which runs only when named | no | the faults the schedule draws from; names are listed in [engineering.md](engineering.md#the-nemesis) |
 | `PROOF_BUNDLE` | path | `./clusterproof-out/<UTC start>` | no | the evidence bundle directory; it must not exist yet |
 | `PROOF_TARGETS` | path to a JSON file | — | when a fault is configured | how to reach each node to inject faults, and every fault's parameters ([engineering.md](engineering.md#the-targets-file)) |
 | `PROOF_WORKLOAD` | path to a JSON file | the workload defaults over QUIC | no | the workload: transport, credentials, clients, keys, mix, timeouts ([engineering.md](engineering.md#the-workload)) |
 | `PROOF_SEED` | integer (signed 64-bit) | a positive one from the system's random source | no | seeds the fault schedule, and the workload when `PROOF_WORKLOAD` is unset (a workload file carries its own `seed`); the bundle records it, so a run can be replayed with the same schedule |
-| `PROOF_SEAL` | `none`, `passphrase` or `shamir` | — | yes | the node barrier seal type the cluster under test runs ([architecture.md](architecture.md#seal-types)); recorded in the bundle. Under `passphrase` or `shamir`, `kill` needs the targets file's `unseal` command |
+| `PROOF_SEAL` | `none`, `passphrase` or `shamir` | — | yes | the node barrier seal type the cluster under test runs ([architecture.md](architecture.md#seal-types)); recorded in the bundle. Under `passphrase` or `shamir`, `kill`, `kill-leader` and `disk-full` need the targets file's `unseal` command |
 
 Exit codes:
 
@@ -236,14 +236,16 @@ go run -tags clusterproof ./cmd/historycheck /path/to/bundle/history.jsonl
 Runs this feature's in-CI tests on a self-spawned three-node cluster, with
 no Docker and no remote hosts: leader then follower SIGKILL under load,
 leader partition, lease reads through a leader that loses its followers, the
-ports a node binds, and an old binary refusing an upgraded data directory. It
+ports a node binds, and an old binary, one of them the released
+`v0.58.5-alpha`, refusing an upgraded data directory. It
 runs `TestClusterFault_SIGKILLUnderLoad`,
 `TestClusterFault_PartitionIsolatesLeader`,
 `TestClusterFault_LeaseReadAfterLeaderChange`,
-`TestClusterPorts_PinnedSetIsExactlyWhatQrdbdBinds` and
-`TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI`, and two tests of the lease
-test's own helpers that start no cluster, `TestLeadsPastStepDownBound` and
-`TestAwaitElection`.
+`TestClusterPorts_PinnedSetIsExactlyWhatQrdbdBinds`,
+`TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI` and
+`TestUpgrade_PendingUserTTLActivatedRefusesV0585_CLI`, and four tests of the
+lease test's own helpers that start no cluster, `TestLeadsPastStepDownBound`,
+`TestLeadershipLostIn`, `TestAwaitElection` and `TestAwaitElectionHistory`.
 
 The SIGKILL test runs once per seal type a three-node cluster can be
 initialized under, as the subtests `none` and `passphrase`
