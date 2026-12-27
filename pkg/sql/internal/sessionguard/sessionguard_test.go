@@ -182,7 +182,9 @@ func TestStreamEndClosesOnlyItsTenantsSessions(t *testing.T) {
 		}
 		streams.EndDatabase("acme", "ledger", errors.New("sealed"))
 		waitClosed(t, acme)
-		time.Sleep(20 * time.Millisecond) // fake clock: twenty guard ticks
+		// This sleep shows that nothing happens to globex over twenty guard
+		// ticks of the fake clock, so there is no condition to wait for.
+		time.Sleep(20 * time.Millisecond)
 		synctest.Wait()
 		if globex.n.Load() != 0 {
 			t.Fatal("another tenant's seal closed the connection")
@@ -214,7 +216,10 @@ func TestRelease_ForgetsTheSession(t *testing.T) {
 		}
 		streams.EndAll(errors.New("sealed"))
 		p.sealed.Store(true)
-		time.Sleep(20 * time.Millisecond) // fake clock: twenty probe ticks
+		// This sleep shows that nothing happens to the released session over
+		// twenty probe ticks of the fake clock, so there is no condition to
+		// wait for.
+		time.Sleep(20 * time.Millisecond)
 		synctest.Wait()
 		if c.n.Load() != 0 {
 			t.Fatal("a released session was closed")
