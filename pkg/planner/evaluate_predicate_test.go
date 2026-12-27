@@ -20,8 +20,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/planner"
 )
 
-// coverageEntity is a simple entity for evaluator coverage tests.
-type coverageEntity struct {
+// predicateEntity has one string field and two numeric fields to match predicates against.
+type predicateEntity struct {
 	Name  string
 	Score float64
 	Count uint64
@@ -31,11 +31,11 @@ type coverageEntity struct {
 // an unrecognised Op value. This exercises the default case at the end of the
 // switch statement.
 func TestMatchPredicate_UnknownOp(t *testing.T) {
-	ev, err := planner.NewEntityEvaluator(reflect.TypeOf(coverageEntity{}))
+	ev, err := planner.NewEntityEvaluator(reflect.TypeOf(predicateEntity{}))
 	if err != nil {
 		t.Fatalf("NewEntityEvaluator: %v", err)
 	}
-	entity := coverageEntity{Name: "Alice", Score: 9.5, Count: 3}
+	entity := predicateEntity{Name: "Alice", Score: 9.5, Count: 3}
 
 	// Use an Op value that is not defined in the planner package (255).
 	unknownOp := planner.Op(255)
@@ -50,11 +50,11 @@ func TestMatchPredicate_UnknownOp(t *testing.T) {
 // TestMatchPredicate_OpPrefix_NonStringField verifies that OpPrefix returns
 // false when the field value is not a string.
 func TestMatchPredicate_OpPrefix_NonStringField(t *testing.T) {
-	ev, err := planner.NewEntityEvaluator(reflect.TypeOf(coverageEntity{}))
+	ev, err := planner.NewEntityEvaluator(reflect.TypeOf(predicateEntity{}))
 	if err != nil {
 		t.Fatalf("NewEntityEvaluator: %v", err)
 	}
-	entity := coverageEntity{Name: "Alice", Score: 9.5, Count: 42}
+	entity := predicateEntity{Name: "Alice", Score: 9.5, Count: 42}
 
 	// Count is uint64, not a string — OpPrefix should return false.
 	pred := planner.Predicate{Field: "Count", Op: planner.OpPrefix, Value: "4"}

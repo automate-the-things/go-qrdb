@@ -22,11 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestKMeans_HandleEmptyClusters_LargestClusterIsDegenerate distinguishes
-// the current shared kmeans.RepairEmptyClusters donor search (which
-// considers EVERY splittable cluster) from the largest-cluster-only search
-// this package used before handleEmptyClusters was extracted into that
-// shared function. Cluster 0 is the largest by count (3 points) but every
+// TestKMeans_HandleEmptyClusters_LargestClusterIsDegenerate checks
+// that the shared kmeans.RepairEmptyClusters donor search considers EVERY
+// splittable cluster, not only the largest one. Cluster 0 is the largest by count (3 points) but every
 // one of those points is an exact duplicate sitting exactly on its own
 // centroid, so every distance in it is zero; cluster 1, though smaller (2
 // points), holds two genuinely distinct points with a real, non-zero
@@ -108,8 +106,8 @@ func TestKMeans_HandleEmptyClusters_MaxSizeOne(t *testing.T) {
 	// Empty cluster should remain empty since we can't split clusters with size 1
 }
 
-// TestKMeans_HandleEmptyClusters_FarthestIdxNegative tests when farthestIdx is -1
-func TestKMeans_HandleEmptyClusters_FarthestIdxNegative(t *testing.T) {
+// TestKMeans_HandleEmptyClusters_SingleVector tests when the only non-empty cluster holds one vector
+func TestKMeans_HandleEmptyClusters_SingleVector(t *testing.T) {
 	config := &Config{
 		NumCentroids:   2,
 		Dimensions:     2,
@@ -126,8 +124,7 @@ func TestKMeans_HandleEmptyClusters_FarthestIdxNegative(t *testing.T) {
 		{0.0, 0.0},
 	}
 
-	// Set up a scenario where there are no vectors in the largest cluster
-	// This is an edge case but we need to cover it
+	// The largest cluster holds a single vector, so it has none to give away
 	assignments := []int{0}
 	clusterSizes := []int{1, 0}
 	centroids := [][]float32{
@@ -139,4 +136,38 @@ func TestKMeans_HandleEmptyClusters_FarthestIdxNegative(t *testing.T) {
 	result := km.handleEmptyClusters(vectors, assignments, clusterSizes, centroids)
 
 	assert.Len(t, result, 2)
+}
+
+// TestKMeans_RecomputeCentroids_EmptyCluster tests recomputing with empty clusters
+func TestKMeans_RecomputeCentroids_EmptyCluster(t *testing.T) {
+	config := &Config{
+		NumCentroids:   3,
+		Dimensions:     2,
+		MaxIterations:  25,
+		Convergence:    0.0001,
+		InitMethod:     "random",
+		DefaultNProbe:  1,
+		DistanceMetric: L2Distance,
+	}
+
+	km := NewKMeans(config)
+
+	// Manually create a scenario with an empty cluster
+	vectors := [][]float32{
+		{0.0, 0.0},
+		{1.0, 1.0},
+		{2.0, 2.0},
+	}
+
+	// All assigned to first two clusters (cluster 2 is empty)
+	assignments := []int{0, 0, 1}
+	clusterSizes := []int{2, 1, 0}
+
+	centroids, err := km.recomputeCentroids(vectors, assignments, clusterSizes)
+	require.NoError(t, err)
+	require.Len(t, centroids, 3)
+
+	// Empty cluster should have zero centroid
+	assert.Equal(t, float32(0.0), centroids[2][0])
+	assert.Equal(t, float32(0.0), centroids[2][1])
 }
