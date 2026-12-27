@@ -35,6 +35,19 @@ type ListServicePrincipalsRequest = serviceprincipal.ListRequest
 // ListServicePrincipalsResponse is one page of a tenant's service principals.
 type ListServicePrincipalsResponse = serviceprincipal.ListResponse
 
+// ServicePrincipalCredential is what proves a service principal: a workload
+// certificate, by its name and issuer, or a client credential, by a reference
+// to its secret. It never holds the secret.
+type ServicePrincipalCredential = serviceprincipal.Credential
+
+// BindServicePrincipalCertificateRequest names the workload certificate to
+// bind to the service principal ID.
+type BindServicePrincipalCertificateRequest = serviceprincipal.BindCertificateRequest
+
+// ServicePrincipalClientCredential is a client credential just created, with
+// its secret.
+type ServicePrincipalClientCredential = serviceprincipal.ClientCredential
+
 // ServicePrincipalClient manages the caller's tenant service principals.
 //
 // A policy's service subject resolves to the active record of that name in
@@ -60,4 +73,18 @@ type ServicePrincipalClient interface {
 	// DeleteServicePrincipal removes a service principal for good. A new one of
 	// the same name gets a new identifier.
 	DeleteServicePrincipal(ctx context.Context, id string) error
+
+	// BindServicePrincipalCertificate binds a workload certificate by its name
+	// and issuer, and returns the record. The service then logs in by that
+	// certificate. A pair the tenant already bound is refused.
+	BindServicePrincipalCertificate(ctx context.Context, req *BindServicePrincipalCertificateRequest) (*ServicePrincipal, error)
+
+	// CreateServicePrincipalClientCredential creates a client credential. The
+	// answer is the only one that carries its secret; keep it, since it cannot
+	// be read again.
+	CreateServicePrincipalClientCredential(ctx context.Context, id string) (*ServicePrincipalClientCredential, error)
+
+	// UnbindServicePrincipalCredential removes one credential of a service
+	// principal. It proves the principal no more.
+	UnbindServicePrincipalCredential(ctx context.Context, id, credentialID string) error
 }
