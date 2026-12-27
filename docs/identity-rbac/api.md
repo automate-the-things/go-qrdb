@@ -301,6 +301,9 @@ asks for up to 1000.
   that names it still applies.
 - **Delete** removes the record for good. A later record of the same name has
   a new identifier.
+- **In another tenant** a service is refused, unless a policy of that tenant
+  names it with its own ([a service of another
+  tenant](../auth/abac.md#a-service-of-another-tenant)).
 - **Each verb is audited** with the caller, as `service_principal.create`,
   `.read`, `.list`, `.disable` or `.delete`, beside the `auth.authorize`
   record every call leaves, a refused one included.
