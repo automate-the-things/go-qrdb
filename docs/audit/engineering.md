@@ -612,14 +612,14 @@ through `NewDecisionLogger`: `Subject` becomes `actor`, `Result` becomes
 |---|---|---|
 | `create` / `update` / `delete` / `enable` / `disable` / `add_cert_binding` / `remove_cert_binding` / `activate_with_cert_binding` / `activate_pending` / `record_auth` / `create_claim_leaked` / `create_rollback_incomplete` / `pending_reaped` | `user:{id}` | user management (`pkg/user`) |
 | `create` / `update` / `delete` / `reconcile` / `repair_indexes` / `create_claim_leaked` | `role:{id}` | role management (`pkg/role`) |
-| `cert.issue` | `cert` | a certificate signed from a CSR for an existing account (`CertEnrollmentService.SignCertificate`) |
-| `cert.enroll` | `cert` | a bring-your-own certificate bound to an existing account (`CertEnrollmentService.EnrollCertificate`), and the certificate bound when an invitation is redeemed or a registration completes (attribute `via`) |
+| `cert.issue` | `cert:{serial}` | every signature by a tenant's login CA (`CertEnrollmentService.SignCertificate`): CSR issuance for an existing account |
+| `cert.enroll` | `user:{id}` | a bring-your-own certificate bound to an existing account (`CertEnrollmentService.EnrollCertificate`) |
 | `cert.delegate` / `cert.delegation.mint` / `cert.delegation_policy.put` / `cert.delegation_policy.delete` | `cert` | delegation certificates and the policies they are minted under (`pkg/service`) |
 | `cert.revoke` | `cert:{serial}` | every revocation (`DefaultCertProvider.RevokeCert`), deny-by-serial included |
 | `initialize` / `unseal` / `seal` / `quorum-complete` / `distribute` / `change_password` / `enable_encryption` / `import-sealed-blob` / `holder-record-conflict` | `barrier` | every barrier -- system, tenant, database -- through `seal.NewComplianceAuditLogger`; see [../barrier-seal/engineering.md](../barrier-seal/engineering.md#observability) |
 | `auth.authorize` | `{permission}` | the authorization middleware, every decision (`success` or `denied`) |
 | `holder-register` / `holder-claim` / `holder-quorum-submit` / `holder-rekey-start` / `holder-revoked` / `holder-unenrol` | `share-holder` | the share-holder engine (`pkg/ceremony`), every scope |
-| `auth.ceremony` | the method | the authorization middleware, for a refused ceremony call |
+| `auth.ceremony` | the method | the authorization middleware, for a ceremony call |
 | `auth.peer_attestation` | `{permission}` | the authorization middleware, for a peer attestation refusal |
 | the route's action, in lower case | the route's resource, in lower case | the SO dual-factor gate (`SOGate`) |
 | `set` / `rotate` / `verify` | `so-pin` | the security officer's PIN (`pkg/auth`) |
@@ -698,7 +698,7 @@ the operation has already been refused or completed when they are written.
 ## Configuration
 
 There is no `audit:` block. The single audit-related setting is the failure
-posture, and **one value governs every gate that has a posture**:
+posture, and **one value governs every gate**:
 
 ```yaml
 auth:
@@ -725,7 +725,7 @@ encryption (`volume_pool.move_encryption_drop`).
 **There is deliberately no second key**: an `auth.so_audit_failure_policy`
 would let a deployment record one of the two assertions and not the other. The
 daemon resolves the string once at boot and hands the resulting
-`audit.FailurePolicy` to the gates, among them
+`audit.FailurePolicy` to every gate, among them
 `middleware.WithAuditFailurePolicy` (through
 `wiring.AuthMiddlewareConfig.AuditFailurePolicy`),
 `rest.WithAuditFailurePolicy`, `auth.WithSOAuditFailurePolicy` and
