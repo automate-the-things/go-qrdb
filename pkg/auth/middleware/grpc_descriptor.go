@@ -94,7 +94,7 @@ func grpcMethodOptions(fullMethod string) *descriptorpb.MethodOptions {
 		return nil
 	}
 	opts, ok := md.Options().(*descriptorpb.MethodOptions)
-	if !ok {
+	if !ok || opts == nil {
 		return nil
 	}
 	return opts
@@ -128,10 +128,7 @@ func LookupExclusion(fullMethod string) (transports []Transport, reason string, 
 		return nil, "", nil
 	}
 	exclusion, ok := proto.GetExtension(opts, qrdbv1.E_Exclude).(*qrdbv1.Exclusion)
-	if !ok {
-		return nil, "", &exclusionOptionError{method: fullMethod, detail: "the value is not an Exclusion"}
-	}
-	if strings.TrimSpace(exclusion.GetReason()) == "" {
+	if !ok || strings.TrimSpace(exclusion.GetReason()) == "" {
 		return nil, "", &exclusionOptionError{method: fullMethod, detail: "the reason is empty"}
 	}
 	if len(exclusion.GetTransports()) == 0 {
