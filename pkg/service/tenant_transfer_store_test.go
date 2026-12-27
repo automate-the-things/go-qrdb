@@ -422,6 +422,24 @@ type transferNode struct {
 	deps      TenantOnboardingDeps
 }
 
+// transferReclaimer is the data plane of a node as its database manager sees
+// it. With one attached every database created has an incarnation of its own,
+// as on a serving node. The drops in these tests reclaim nothing: what a drop
+// deletes is not what they are about.
+type transferReclaimer struct{}
+
+func (transferReclaimer) ReclaimDatabaseKeyspace(context.Context, string, string, string, string) error {
+	return nil
+}
+
+func (transferReclaimer) FenceDatabaseKeyspace(context.Context, string, string, string, string) error {
+	return nil
+}
+
+func (transferReclaimer) UnfenceDatabaseKeyspace(context.Context, string, string, string, string) error {
+	return nil
+}
+
 func newTransferNode(t *testing.T) *transferNode {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
@@ -440,6 +458,7 @@ func newTransferNode(t *testing.T) *transferNode {
 	require.NoError(t, err)
 	mgr := database.NewManager(logger, t.TempDir())
 	mgr.SetCatalog(cat)
+	mgr.SetKeyspaceReclaimer(transferReclaimer{})
 	t.Cleanup(func() { _ = mgr.Close() })
 	n.databases = &transferDatabases{Manager: mgr, made: map[string]*database.Database{}}
 
