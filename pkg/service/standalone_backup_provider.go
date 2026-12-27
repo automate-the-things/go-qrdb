@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -279,6 +281,12 @@ type TenantUnitKey struct {
 	KeyID  string
 	Wrap   func(dek []byte) ([]byte, error)
 	Unwrap func(wrapped []byte) ([]byte, error)
+	// Keyring is the tenant barrier's root key as the tenant's own key
+	// material or its recovery holders keep it sealed. The backup carries it
+	// for a node that holds no barrier for the tenant. It is nil when only
+	// the node's own barrier seals the root key: such a unit is restored only
+	// where the tenant's barrier already is.
+	Keyring []byte
 }
 
 // TenantUnitKeyFunc returns tenantID's key when the tenant's effective
@@ -292,6 +300,121 @@ type TenantUnitKeyFunc func(ctx context.Context, tenantID string) (*TenantUnitKe
 // tenants can be strict. TenantKey follows LocalUnitProvider.TenantKey.
 type standaloneTenantKeys interface {
 	TenantKey(ctx context.Context, tenantID string) (*TenantUnitKey, error)
+}
+
+// standaloneTenantKeyrings is implemented by a StandaloneUnitProvider that can
+// take a tenant's carried keyring. ImportTenantKeyring follows
+// LocalUnitProvider.ImportTenantKeyring.
+type standaloneTenantKeyrings interface {
+	ImportTenantKeyring(ctx context.Context, unit BackupUnit) (undo func(context.Context) error, err error)
+}
+
+// errNoKeyringImport refuses a carried keyring on a node that cannot take it.
+var errNoKeyringImport = errors.New("this node cannot import the keyring the backup carries for the tenant")
+
+// RaftTenantKeyring is the recovery keyring of one tenant whose barrier a raft
+// node unseals by itself: the tenant's root key, sealed for its recovery
+// holders. A node that lost the tenant's barrier takes it at boot, and the
+// holders then unseal the tenant.
+type RaftTenantKeyring struct {
+	TenantID string `json:"tenant_id"`
+	Keyring  []byte `json:"keyring"`
+}
+
+// RaftTenantKeyringSource gives the keyrings a raft backup carries. A keyring
+// that exists and cannot be read is an error, never left out.
+type RaftTenantKeyringSource interface {
+	RaftTenantKeyrings(ctx context.Context) ([]RaftTenantKeyring, error)
+}
+
+// WithRaftTenantKeyrings makes a raft backup carry the keyrings source gives,
+// in its sealed manifest. A backup without encryption has no manifest and is
+// refused when source gives a keyring.
+func WithRaftTenantKeyrings(source RaftTenantKeyringSource) BackupServiceOption {
+	return func(s *BackupService) { s.raftKeyrings = source }
+}
+
+// The reasons a carried keyring is refused for.
+var (
+	errEmptyKeyring       = errors.New("the tenant's keyring is empty")
+	errDamagedKeyring     = errors.New("the tenant's keyring is not a recovery keyring")
+	errKeyringTwice       = errors.New("the tenant has two keyrings")
+	errKeyringNoTenant    = errors.New("the keyring names no tenant")
+	errKeyringUnencrypted = errors.New("only an encrypted backup can carry the tenant's keyring")
+)
+
+// tenantKeyrings reads the keyrings for a raft backup, which is encrypted or
+// not.
+func (s *BackupService) tenantKeyrings(ctx context.Context, encrypted bool) ([]RaftTenantKeyring, error) {
+	if s.raftKeyrings == nil {
+		return nil, nil
+	}
+	keyrings, err := s.raftKeyrings.RaftTenantKeyrings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the tenants' keyrings: %w", err)
+	}
+	if err := checkRaftTenantKeyrings(keyrings); err != nil {
+		return nil, err
+	}
+	if len(keyrings) > 0 && !encrypted {
+		return nil, &BackupTenantKeyUnavailableError{TenantID: keyrings[0].TenantID, Err: errKeyringUnencrypted}
+	}
+	return keyrings, nil
+}
+
+// checkRaftTenantKeyrings refuses a keyring that no node could install.
+func checkRaftTenantKeyrings(keyrings []RaftTenantKeyring) error {
+	seen := make(map[string]bool, len(keyrings))
+	for _, k := range keyrings {
+		var err error
+		switch {
+		case k.TenantID == "":
+			err = errKeyringNoTenant
+		case seen[k.TenantID]:
+			err = errKeyringTwice
+		case len(k.Keyring) == 0:
+			err = errEmptyKeyring
+		case !seal.IsRecoveryKeyring(k.Keyring):
+			err = errDamagedKeyring
+		}
+		if err != nil {
+			return &BackupTenantKeyUnavailableError{TenantID: k.TenantID, Err: err}
+		}
+		seen[k.TenantID] = true
+	}
+	return nil
+}
+
+// CarriedTenantKeyrings returns the keyrings the raft backup id carries, none
+// for a backup without encryption. The backup's manifest is authenticated
+// under decryptionKeyRef, or under the key reference of the backup when that is
+// empty. A keyring that no node could install is refused. It checks no
+// permission: the caller must have authorised a restore of the backup.
+func (s *BackupService) CarriedTenantKeyrings(ctx context.Context, id, decryptionKeyRef string) ([]RaftTenantKeyring, error) {
+	if id == "" {
+		return nil, &BackupEmptyIDError{}
+	}
+	entry, err := s.loadEntry(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkEncryptionConsistency(entry); err != nil {
+		return nil, err
+	}
+	if entry.envelope == nil {
+		return nil, nil
+	}
+	_, manifest, err := s.resolveManifest(ctx, entry, decryptionKeyRef)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireRaftManifest(manifest); err != nil {
+		return nil, err
+	}
+	if err := checkRaftTenantKeyrings(manifest.Tenants); err != nil {
+		return nil, err
+	}
+	return manifest.Tenants, nil
 }
 
 // StandaloneCapture is one consistent point across every captured unit.
@@ -350,6 +473,9 @@ type LocalUnitProvider struct {
 	// tenantKeys gives a strict tenant's key; nil on a node without strict
 	// tenants.
 	tenantKeys TenantUnitKeyFunc
+	// importKeyring takes a tenant's carried keyring; nil on a node that
+	// cannot.
+	importKeyring func(ctx context.Context, unit BackupUnit) (undo func(context.Context) error, err error)
 }
 
 var (
@@ -380,6 +506,44 @@ func (p *LocalUnitProvider) WithSerial(serial *sync.Mutex) *LocalUnitProvider {
 func (p *LocalUnitProvider) WithTenantKeys(keys TenantUnitKeyFunc) *LocalUnitProvider {
 	p.tenantKeys = keys
 	return p
+}
+
+// WithTenantKeyrings makes the provider import a tenant's carried keyring with
+// importKeyring. For a tenant whose barrier the node holds, importKeyring does
+// nothing. Otherwise it registers the barrier and imports unit.Keyring, still
+// sealed, and returns what takes both back, which must also succeed when the
+// tenant is gone already. When it returns an error it has taken them back
+// itself. Without it a keyring is refused. WithTenantKeyrings is called before
+// the provider is used, and returns p.
+func (p *LocalUnitProvider) WithTenantKeyrings(importKeyring func(ctx context.Context, unit BackupUnit) (undo func(context.Context) error, err error)) *LocalUnitProvider {
+	p.importKeyring = importKeyring
+	return p
+}
+
+// ImportTenantKeyring imports unit.Keyring, still sealed, on a node that holds
+// no barrier for unit's tenant. undo takes the import back; it is nil when
+// there is nothing to take back. A keyring that is empty or that the node
+// cannot take is a *BackupTenantKeyUnavailableError. It checks no permission:
+// the caller must have authorised a restore of the unit, and must have
+// authenticated the keyring.
+func (p *LocalUnitProvider) ImportTenantKeyring(ctx context.Context, unit BackupUnit) (undo func(context.Context) error, err error) {
+	switch {
+	case unit.Kind != BackupUnitTenant || unit.TenantID == "":
+		return nil, restoreFault(unit, errors.New("only a tenant has a keyring"))
+	case len(unit.Keyring) == 0:
+		return nil, &BackupTenantKeyUnavailableError{TenantID: unit.TenantID, Err: errEmptyKeyring}
+	case p.importKeyring == nil:
+		return nil, &BackupTenantKeyUnavailableError{TenantID: unit.TenantID, Err: errNoKeyringImport}
+	}
+	undo, err = p.importKeyring(ctx, unit)
+	if err == nil {
+		return undo, nil
+	}
+	var unavailable *BackupTenantKeyUnavailableError
+	if !errors.As(err, &unavailable) {
+		err = &BackupTenantKeyUnavailableError{TenantID: unit.TenantID, Err: err}
+	}
+	return nil, err
 }
 
 // TenantKey returns the key tenantID's unit is held under, nil when the
@@ -1822,10 +1986,12 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 // backup, those outside the part too, and checks that every target of the
 // part is empty, before it writes anything. Of a strict tenant's unit outside
 // the part it checks the stored bytes only, since the tenant's key may not be
-// usable yet. An import that fails stops the
+// usable yet. A strict tenant whose key the node lacks gets the keyring the
+// backup carries before its unit is opened; a restore that then does not
+// import the unit takes the keyring back. An import that fails stops the
 // restore: the result counts the units imported until then. It checks no
 // permission: the caller must have authorised a restore of the whole node.
-func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
+func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts RestoreOptions) (_ *RestoreResult, err error) {
 	if len(opts.TargetShards) > 0 {
 		return nil, &BackupAddressingModeError{Field: "target_shards", Mode: BackupRunModeStandalone}
 	}
@@ -1846,7 +2012,16 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 			return nil, &BackupChecksumMismatchError{Expected: verified.ExpectedChecksum, Actual: verified.ActualChecksum}
 		}
 	}
-	units, trail, err := s.openStandaloneUnits(ctx, entry, opts)
+	imports := keyringImports{}
+	defer func() {
+		if err == nil {
+			return
+		}
+		if undoErr := imports.takeBack(ctx); undoErr != nil {
+			err = errors.Join(err, undoErr)
+		}
+	}()
+	units, trail, err := s.openStandaloneUnits(ctx, entry, opts, imports)
 	if err != nil {
 		return nil, err
 	}
@@ -1870,10 +2045,69 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 			result.Duration = time.Since(start)
 			return result, err
 		}
+		// The unit now depends on the keyring, also when a later one fails.
+		delete(imports, u.Unit.TenantID)
 		result.ShardsRestored++
 	}
 	result.Duration = time.Since(start)
 	return result, nil
+}
+
+// keyringImports holds, by tenant, what takes back each keyring a restore has
+// imported and no imported unit depends on yet.
+type keyringImports map[string]func(context.Context) error
+
+// takeBack takes back every import held. It runs to its end when ctx is
+// cancelled, which can be why the restore failed.
+func (k keyringImports) takeBack(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardCreatedTimeout)
+	defer cancel()
+	var errs []error
+	for _, tenantID := range slices.Sorted(maps.Keys(k)) {
+		if err := k[tenantID](ctx); err != nil {
+			errs = append(errs, fmt.Errorf("take back the imported keyring of tenant %s: %w", tenantID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// importTenantKeyrings gives the node the keyring that units, the units of the
+// part to restore, carry for a tenant whose key the node cannot use, and adds
+// what takes it back to imports. Before the first import it checks that every
+// target is empty.
+func (s *BackupService) importTenantKeyrings(ctx context.Context, units []BackupUnit, audit bool, imports keyringImports) error {
+	var carried []BackupUnit
+	for _, u := range units {
+		if len(u.Keyring) == 0 {
+			continue
+		}
+		// A key that cannot be read is left to the import, which refuses it
+		// or does nothing for a barrier the node holds. The unit is then
+		// opened with the key, which gives the error again.
+		if key, err := s.tenantUnitKey(ctx, u.TenantID); err != nil || key == nil {
+			carried = append(carried, u)
+		}
+	}
+	if len(carried) == 0 {
+		return nil
+	}
+	keyrings, ok := s.units.(standaloneTenantKeyrings)
+	if !ok {
+		return &BackupTenantKeyUnavailableError{TenantID: carried[0].TenantID, Err: errNoKeyringImport}
+	}
+	if err := s.units.CheckRestoreTargets(ctx, units, audit); err != nil {
+		return err
+	}
+	for _, u := range carried {
+		undo, err := keyrings.ImportTenantKeyring(ctx, u)
+		if err != nil {
+			return err
+		}
+		if undo != nil {
+			imports[u.TenantID] = undo
+		}
+	}
+	return nil
 }
 
 // openStandaloneUnits authenticates and decrypts every unit of the
@@ -1882,8 +2116,9 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 // unit of the part whose data a restore could not write whole is refused, and
 // so is a strict tenant's when the request opts in to plaintext. A strict
 // tenant's unit outside the part is checked against its digest, which the
-// manifest authenticates, and is not decrypted.
-func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEntry, opts RestoreOptions) ([]StandaloneUnitCapture, []byte, error) {
+// manifest authenticates, and is not decrypted. The keyrings it had to import
+// to open the units are added to imports, also when it fails.
+func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEntry, opts RestoreOptions, imports keyringImports) ([]StandaloneUnitCapture, []byte, error) {
 	id := entry.info.ID
 	if err := checkEncryptionConsistency(entry); err != nil {
 		return nil, nil, err
@@ -1906,23 +2141,36 @@ func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEn
 		return nil, nil, err
 	}
 
+	units := make([]BackupUnit, 0, len(manifest.Units))
+	for _, mu := range manifest.Units {
+		if mu.Kind != backupUnitAudit {
+			units = append(units, BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, SharedStore: mu.SharedStore, Keyring: mu.Keyring})
+		}
+	}
+	units = unitsOfPart(units, opts.Part)
+	sortUnits(units)
+	if opts.AllowPlaintext {
+		for _, mu := range manifest.Units {
+			if mu.KeyHolder == unitKeyHolderTenant && len(unitsOfPart([]BackupUnit{{Kind: mu.Kind}}, opts.Part)) > 0 {
+				return nil, nil, &BackupStrictTenantPlaintextError{TenantID: mu.TenantID}
+			}
+		}
+	}
+	if err := s.importTenantKeyrings(ctx, units, opts.Part == RestorePartAll || opts.Part == RestorePartAudit, imports); err != nil {
+		return nil, nil, err
+	}
+
 	var trail []byte
 	data := make(map[string][]byte, len(manifest.Units))
-	units := make([]BackupUnit, 0, len(manifest.Units))
 	for _, mu := range manifest.Units {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, &BackupRestoreError{BackupID: id, Err: err}
 		}
-		if mu.KeyHolder == unitKeyHolderTenant {
-			if len(unitsOfPart([]BackupUnit{{Kind: mu.Kind}}, opts.Part)) == 0 {
-				if _, err := storedUnit(entry, mu); err != nil {
-					return nil, nil, err
-				}
-				continue
+		if mu.KeyHolder == unitKeyHolderTenant && len(unitsOfPart([]BackupUnit{{Kind: mu.Kind}}, opts.Part)) == 0 {
+			if _, err := storedUnit(entry, mu); err != nil {
+				return nil, nil, err
 			}
-			if opts.AllowPlaintext {
-				return nil, nil, &BackupStrictTenantPlaintextError{TenantID: mu.TenantID}
-			}
+			continue
 		}
 		plain, err := s.openStandaloneUnit(ctx, entry, gcm, mu, opts.DecryptionKeyRef)
 		if err != nil {
@@ -1932,15 +2180,11 @@ func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEn
 			trail = plain
 			continue
 		}
-		unit := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID, SharedStore: mu.SharedStore}
-		units = append(units, unit)
-		data[unit.Name()] = plain
+		data[BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID}.Name()] = plain
 	}
 	if int64(len(trail)) != manifest.AuditOffset {
 		return nil, nil, &BackupManifestInvalidError{BackupID: id}
 	}
-	units = unitsOfPart(units, opts.Part)
-	sortUnits(units)
 	out := make([]StandaloneUnitCapture, 0, len(units))
 	for _, u := range units {
 		// Refused here, before the units ahead of this one are imported.
@@ -2086,13 +2330,18 @@ func (s *BackupService) openTenantUnitKey(ctx context.Context, mu backupManifest
 // checkWholeNodeUnits refuses a manifest whose units are not those of a
 // whole node: the system unit, and at most one of each tenant and of the
 // audit trail. It refuses a key holder it does not know, one on a unit that is
-// no tenant's, and one without the data key it holds.
+// no tenant's, and one without the data key it holds. It refuses a keyring on
+// a unit that is not under its tenant's key, and the keyrings of a raft backup.
 func checkWholeNodeUnits(manifest *backupManifest) error {
+	if len(manifest.Tenants) > 0 {
+		return &BackupManifestInvalidError{BackupID: manifest.BackupID}
+	}
 	named := make(map[string]bool, len(manifest.Units))
 	for _, mu := range manifest.Units {
 		unit := BackupUnit{Kind: mu.Kind, TenantID: mu.TenantID}
 		if named[unit.Name()] || (mu.Kind != backupUnitAudit && checkRestoreUnit(unit) != nil) || (mu.SharedStore && mu.Kind != BackupUnitTenant) ||
-			(mu.KeyHolder != "" && (mu.KeyHolder != unitKeyHolderTenant || mu.Kind != BackupUnitTenant || len(mu.WrappedDEK) == 0)) {
+			(mu.KeyHolder != "" && (mu.KeyHolder != unitKeyHolderTenant || mu.Kind != BackupUnitTenant || len(mu.WrappedDEK) == 0)) ||
+			(len(mu.Keyring) > 0 && mu.KeyHolder != unitKeyHolderTenant) {
 			return &BackupManifestInvalidError{BackupID: manifest.BackupID}
 		}
 		named[unit.Name()] = true
@@ -2161,6 +2410,7 @@ func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOpt
 			if uc.Key != nil {
 				key, err = tenantEnvelope(uc.Key, uc.Unit.TenantID)
 				unit.KeyHolder, unit.KeyID = unitKeyHolderTenant, uc.Key.KeyID
+				unit.Keyring = uc.Key.Keyring
 			} else {
 				key, err = s.prepareEnvelope(ctx, opts)
 			}
