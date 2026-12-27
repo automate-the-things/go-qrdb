@@ -71,9 +71,9 @@ func runCheckCoverage(t *testing.T, profile string) (string, error) {
 // TestCheckCoverageComparesTheFigure proves the per-package coverage check
 // compares the figure with COVER_MIN, and that a profile with no figure fails.
 //
-// The check once compared with bc, which the CI image does not have: the
-// comparison produced nothing, `[` failed, and every coverage-<pkg> target
-// passed at any figure, 0% included (found by lane sdkfix2).
+// A comparison that depends on a tool the CI image does not have, such as bc,
+// produces nothing and would let every coverage-<pkg> target pass at any
+// figure, 0% included; the failing cases below catch that.
 func TestCheckCoverageComparesTheFigure(t *testing.T) {
 	for _, tc := range []struct {
 		name, profile, wantOut string

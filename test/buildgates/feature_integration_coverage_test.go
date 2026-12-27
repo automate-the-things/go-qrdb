@@ -18,10 +18,9 @@ package buildgates
 // and every Test function in the NON-DOCKER integration packages
 // (./test/integration -- test/integration/api is the compose-based suite
 // and out of scope here) must be named by some
-// feature's file list. Either direction drifting silently is exactly the
-// shape #500 and #367 both named: a property of the whole tree that no
-// single diff shows a reviewer, so it is a scanner rather than a review
-// habit.
+// feature's file list. Either direction can drift silently, because it is a
+// property of the whole tree that no single diff shows, so a scanner checks
+// it.
 //
 // A feature mapped to an EMPTY file list is not a failure -- it is the
 // mapping's honest way of saying "no non-Docker integration test exists for
@@ -252,8 +251,7 @@ func TestIntegrationFeatureCoverage_DispatchCannotCollide(t *testing.T) {
 }
 
 // TestIntegrationFeatureCoverage_CanFail proves the two comparison functions
-// above are not vacuous (go-qrdb#500's lesson: a gate that cannot go red is
-// not a gate) against plain in-memory fixtures -- no synthetic filesystem
+// above are not vacuous (a gate that cannot go red is not a gate) against plain in-memory fixtures -- no synthetic filesystem
 // tree is needed, since missingFeatureTargets and unmappedTests take their
 // input as data rather than reading it themselves.
 func TestIntegrationFeatureCoverage_CanFail(t *testing.T) {
