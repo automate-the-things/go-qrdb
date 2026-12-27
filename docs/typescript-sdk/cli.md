@@ -1,37 +1,37 @@
 # TypeScript SDK — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-25
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-No QRDB CLI command is owned by the TypeScript SDK. The package is built and
-tested with npm scripts from `sdk/typescript`.
+The SDK adds no `qrdb` command. It is built and tested with npm scripts and
+Make targets.
 
-## `npm run build`
+## npm scripts
 
-Runs `tsc` and writes the package output to `dist/`.
+Run them in `sdk/typescript`, after `npm ci`.
 
-```sh
-cd sdk/typescript
-npm run build
-```
+| Command | Does |
+|---|---|
+| `npm run build` | compiles `src/` to `dist/` with `tsc` |
+| `npm run clean` | deletes `dist/` |
+| `npm test` | type-checks the tests, then runs Vitest once |
+| `npm run test:watch` | runs Vitest and reruns it on changes |
 
-## `npm test`
+`npm pack` builds the package first.
 
-Runs TypeScript contract checks and Vitest.
+## Make targets
 
-```sh
-cd sdk/typescript
-npm test
-```
+Run them in the repository root.
 
-## Frontend E2E
-
-The desktop GUI consumes the SDK as a dependency. Its E2E suite lives in the
-qrdb-console repository (https://github.com/automate-the-things/qrdb-console), and it is also the
-browser/desktop integration proof for this SDK.
+| Command | Does |
+|---|---|
+| `make install-sdk` | runs `npm install` |
+| `make build-sdk` | installs, then builds |
+| `make test-typescript` | runs `npm ci`, the type check, the tests and the build |
+| `make release-sdk-pack` | packs `go-qrdb-sdk-<version>.tgz` and its `.sha256` file |
 
 ## Parity
 
-`make integration-test-typescript-sdk` resolves through the feature pattern rule
-and runs zero Go CLI tests by design: the SDK is not a cobra command surface,
-and `test/integration/features.mk` maps no test file to it.
+`make integration-test-typescript-sdk` runs no test. The SDK has no `qrdb`
+command to compare across transports
+([engineering.md](engineering.md#test-strategy)).
