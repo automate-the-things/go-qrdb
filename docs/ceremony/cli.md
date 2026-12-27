@@ -1,6 +1,6 @@
 # Initialization Ceremony — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb ceremony`. All verbs accept the root persistent flags
