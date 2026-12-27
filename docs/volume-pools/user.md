@@ -161,8 +161,8 @@ names every pool it couldn't open and why, so you fix the mount and retry:
 qrdbd start --config qrdbd.yaml
 # volume: 1 volume pool(s) failed to open at boot (pass
 # --allow-degraded-volume-boot to start anyway, serving every volume and
-# database this node can): "fast" (provider "dir"): stat /mnt/nvme-a: no
-# such file or directory;
+# database this node can): "fast" (provider "dir"): volume: dir provider
+# could not open pool "fast": stat /mnt/nvme-a: no such file or directory;
 ```
 
 If you'd rather bring the node up serving everything it CAN while that one
@@ -180,10 +180,9 @@ without the flag to go back to the stricter default.
 | You see | Meaning | Do |
 |---|---|---|
 | `qrdbd start` fails immediately naming a pool | the default: a configured volume pool could not be opened | fix the mount/device, or pass `--allow-degraded-volume-boot` to start anyway (see above) |
-| `volume-pool get` shows a node `unmapped` | that node's configuration does not map the pool | add the mapping and restart the node |
 | a node `unavailable` | the node mapped the pool but could not open it: missing directory, not writable, device absent | fix the directory or device; the node reports again within seconds |
 | a node `locked` | an encrypted pool's device is locked because that node is sealed, or its unlock failed at the last unseal | unseal (or re-unseal) the node; if it stays locked after that, check the provider's detail text for the underlying device error |
-| a node `no report` | the node is down or partitioned | bring the node back |
+| `volume-pool get` shows a node as `no report`, or no row for it | the node is down or partitioned, its configuration does not map the pool, or it is a standalone node on the `file` or `objstore` backend, which never reports | bring the node back, or add the mapping and restart it |
 | a tenant listed `Refused: pool_unavailable` | the node you asked cannot open the tenant's pool | look at the pool's per-node health; other nodes may still serve the tenant |
 | `create` refused with "resource exhausted" | the pool's capacity is reserved | raise capacity, use another pool, or lower the tenant's storage quota |
 | `create` refused with "permission denied … volume_pool" | the tenant is not entitled to the pool | add the pool to its entitlements |
