@@ -1,6 +1,6 @@
 # Distributed Locks — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb lock` — acquire, release, extend, inspect and list
@@ -43,7 +43,7 @@ Acquire a lock, **blocking** until it is available or the wait timeout expires.
 | `--wait` | int | 0 | acquisition wait timeout in seconds; `0` uses the request timeout |
 
 The root `--timeout` (default `10s`) also bounds the wait on REST, gRPC, QUIC
-and MCP: the shorter of the two wins, so raise both. A REST
+and MCP: the shorter of the two wins, so raise both. A REST or MCP
 `acquire` cannot wait longer than 30 seconds. The Unix transport does not apply `--timeout`, so
 there `--wait 0` waits until the lock is free.
 

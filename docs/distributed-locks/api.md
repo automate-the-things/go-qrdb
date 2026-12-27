@@ -1,6 +1,6 @@
 # Distributed Locks — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -115,7 +115,9 @@ tool errors. Their results differ from `LockInfo`:
 | Stale or wrong fencing token on release/extend (`NotLockHolderError`) | 403 | `PERMISSION_DENIED` |
 | `release` or `extend` of a lock nobody holds (`LockNotFoundError`) | 404 | `NOT_FOUND` |
 | `status` of a lock nobody holds | 404 | `OK`, `lock` unset |
-| Empty `key` (`lock.ErrEmptyKey`) | 400 | `INVALID_ARGUMENT` |
+| `acquire` or `trylock` with an empty `key` (`lock.ErrEmptyKey`) | 400 | `INVALID_ARGUMENT` |
+| `release` or `extend` with an empty `key` (`LockNotFoundError`) | 404 | `NOT_FOUND` |
+| `status` with an empty `key` | 400 | `OK`, `lock` unset |
 | `ttl <= 0` (`lock.ErrInvalidTTL`); the MCP tools refuse it before the call | 400 | `INVALID_ARGUMENT` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | Barrier sealed | 503 | `UNAVAILABLE` |
@@ -133,8 +135,8 @@ rebuilds the typed error:
 | `NOT_LOCK_HOLDER` | `NotLockHolderError` | `key`, `expected_token`, `actual_token` |
 | `LOCK_NOT_FOUND` | `LockNotFoundError` | `key` |
 
-The REST server's write timeout is 30 seconds, so a REST `acquire` that waits
-longer gets no answer. The SDK's request timeout (`WithTimeout`) also bounds the
+The write timeout of the REST and MCP servers is 30 seconds, so an `acquire`
+that waits longer there gets no answer. The SDK's request timeout (`WithTimeout`) also bounds the
 wait on REST, gRPC, QUIC and MCP; the Unix transport applies only the caller's
 context.
 
