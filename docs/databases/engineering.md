@@ -1619,23 +1619,24 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
   the database and, were the fence not refused, an actual write to the
   backend is proven rather than merely asserting the resolution failed; the
   fence survives a simulated crash because it is persisted in the catalog record,
-  and a restart followed by a retried `Drop` completes the job — closing
-  and removing the backend the crash left open — rather than getting stuck
-  because Status looks as though a drop already got that far; a failed
+  and a restart followed by a retried `Drop` completes the job: the keyspace
+  is reclaimed, and the name and the database's directory are gone; a failed
   reclamation clears the fence without disturbing Status, which was never
   touched; `DropForTenant` lets the owner retry a fenced database while
-  still refusing a non-owner; every non-tenant `Update*` method refuses a
-  dropping database, and `rewriteMeta` never clears a fence it did not set;
+  still refusing a non-owner; the manager's `Update*` methods for protocol,
+  etcd, Raft, replicas, barrier and connection refuse a dropping database,
+  and `rewriteMeta` never clears a fence it did not set;
   boot-time barrier re-registration does not clear a restored fence
   either), **the same fence checked at the service-resolution layer**
   (`pkg/server`'s `restServiceRegistry.resolve` refuses a database
-  pre-registered in the server-level registry — the one path that does not call
-  `database.Manager.Get` on its own), **the store fence against the real
-  apply path** (a write resolved and proposed before `Drop`, held until the
+  pre-registered in the server-level registry: it reads the catalog record
+  before it looks at any registered service set), **the store fence against
+  the real apply path** (a write resolved and proposed before `Drop`, held until the
   drop has fenced and reclaimed, is refused at apply with `DroppingError`
   and leaves nothing behind, for a shared-store database and for a
-  dedicated-raft database whose fence goes into its own shard and not the
-  system store; a write applied before the fence is reclaimed; a handle
+  dedicated-raft database, whose writes are refused by the fence in its own
+  shard while the system store holds the marker of the reclamation; a write
+  applied before the fence is reclaimed; a handle
   from before the drop is refused after it and after the name is created
   again, while a fresh handle writes; a create that fails before marking
   the name live leaves it fenced; a failed drop — including one whose fence
@@ -1645,21 +1646,19 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
   every method of every guarded servicer interface, enumerated by
   reflection, is either a classified read or a write verb whose proposals
   are all guarded, collection verbs included; every serving state machine
-  and engine applies a
-  guarded write when the guard holds, refuses it without halting when it
-  does not — including against a fence written earlier in the same apply
-  batch — and still applies a guard-less command unconditionally), **the
+  and engine applies a guarded write when the guard holds, refuses
+  it without halting when it does not, and still applies a guard-less
+  command unconditionally; the engines also refuse against a fence written earlier in the same apply batch), **the
   default database** (every drop entry point refuses it before touching
   anything, and every transport maps the refusal), **the replicated
   placement fence a dedicated-raft drop also sets** (`Store.SetDropping`
   round-trips through `Get`, is a no-op when the value already matches, and
   fails on a placement entry that does not exist;
   `RaftBackendFactory.Services` refuses with `DroppingError` on both the cold-start path and a
-  shard already cached from before the drop began, using two independent
-  `RaftBackendFactory` instances sharing one `placement.Store` since a
-  genuine multi-member Raft group cannot form across two transport-less
-  test hosts in-process — the closest harness available for placement
-  resolution across nodes; `DatabaseService.DropForTenant`/`Drop` commit the
+  shard already cached from before the drop began, while `FenceServices`
+  still reaches the shard of a dropping database, both from the cache and
+  from a second `RaftBackendFactory` on the same `placement.Store` that has
+  never resolved it; `DatabaseService.DropForTenant`/`Drop` commit the
   fence before reclaiming, leave it set and the entry intact when the final
   placement-entry removal fails rather than swallowing that failure, and a
   retry recognizes the catalog record already being gone as "finish the
@@ -1669,8 +1668,8 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
   records: one tenant's drop leaves the other's records and its own
   namespaced data is still reclaimed — both halves, because a fix that stops
   deleting everything by stopping the legitimate reclamation is not a fix),
-  each update verb, the shared-store barrier refusal, scale bounds, the backend
-  immutability rule, and `DatabaseScoped` producing an independent client.
+  each update verb, the shared-store barrier refusal, scale bounds, and
+  `DatabaseScoped` producing an independent client.
 - **The shared-store barrier refusal is a security test**, not a config test —
   it is what keeps a barrier from being decorative. In the target design the
   same role is played by binding-materialization test (4).
