@@ -515,6 +515,30 @@ func bootAuthorizedCell(t *testing.T, tk transportKind, seed func(*node.Node)) *
 // cell composes an audit logger.
 func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts []server.ServerOption, seed func(*node.Node)) *sdk.Client {
 	t.Helper()
+	return bootConfiguredCell(t, tk, callerTenant, extraOpts, seed, standaloneCellConfig(t, tk),
+		func(cfg *qrdbconfig.Config, opts []server.ServerOption) (*node.Node, error) {
+			return node.NewStandaloneNode(context.Background(), cfg, opts)
+		})
+}
+
+// bootRaftCellAs is bootCellAs on a raft group of one, for the verbs a
+// standalone node refuses.
+func bootRaftCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts []server.ServerOption, seed func(*node.Node)) *sdk.Client {
+	t.Helper()
+	c := cell{backend: database.BackendMemory, mode: raft, transport: tk, smType: "memory"}
+	return bootConfiguredCell(t, tk, callerTenant, extraOpts, func(n *node.Node) {
+		awaitWritable(t, c, n.Client().KV())
+		seed(n)
+	}, c.config(t),
+		func(cfg *qrdbconfig.Config, opts []server.ServerOption) (*node.Node, error) {
+			return node.NewClusteredNode(context.Background(), cfg, map[uint64]string{1: cfg.Raft.RaftAddress}, opts)
+		})
+}
+
+// standaloneCellConfig is the configuration of a standalone node carrying
+// exactly the one listener of tk.
+func standaloneCellConfig(t *testing.T, tk transportKind) *qrdbconfig.Config {
+	t.Helper()
 
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
@@ -543,6 +567,13 @@ func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts [
 	case mcpTransport:
 		cfg.MCP.Port = freeTCPPort(t)
 	}
+	return cfg
+}
+
+// bootConfiguredCell boots cfg with start, runs seed against the node and
+// returns a client reaching it over tk.
+func bootConfiguredCell(t *testing.T, tk transportKind, callerTenant string, extraOpts []server.ServerOption, seed func(*node.Node), cfg *qrdbconfig.Config, start func(*qrdbconfig.Config, []server.ServerOption) (*node.Node, error)) *sdk.Client {
+	t.Helper()
 
 	var serverOpts []server.ServerOption
 	var ca *qrdbdharness.CA
@@ -552,7 +583,7 @@ func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts [
 	}
 	serverOpts = append(serverOpts, extraOpts...)
 
-	n, err := node.NewStandaloneNode(context.Background(), cfg, serverOpts)
+	n, err := start(cfg, serverOpts)
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
 	}
