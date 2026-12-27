@@ -116,8 +116,8 @@ release with its notes and assets, and the image
    with `coverage-merge` (the unit suites under race, and the repo-wide
    coverage gate).
 3. **`image`** needs `validate` and every gate. It builds the release image
-   (`make docker-build-release`), checks its history and configuration, and
-   pushes it.
+   (`make docker-build-release`), checks its history and configuration, writes
+   its SBOM (`make sbom-image`), and pushes it.
 4. **`publish`** needs every job above. It builds the assets
    (`make release-assets`), takes the matching `CHANGELOG.md` section as the
    notes, or the commits since the previous release tag when there is none,
@@ -176,7 +176,8 @@ it, and the newer commit's tag covers both.
 ## Release artifacts
 
 A release carries the binaries, `SHA256SUMS`, a server tarball per platform, the
-TypeScript SDK package and a `.sha256` beside each binary and tarball.
+TypeScript SDK package, an SBOM of each of those files, of each Go module and of
+the container image, and a `.sha256` beside each file but `SHA256SUMS`.
 `make release-assets` builds that set and checks that `dist/` holds exactly it
 ([cli.md](cli.md#make-release-assets)).
 
@@ -271,8 +272,9 @@ no changed path reaches the code or the integration suites, and it lets a run
 skip the jobs that the same tree already passed. A push to `main` also runs
 `publish`, which pushes the toolchain and integration images.
 
-`ci-gate` is the one check that decides the run: it needs the other jobs and
-fails when one that should have run did not succeed.
+`ci-gate` is the one check that decides the run: it needs the jobs above and
+fails when one that should have run did not succeed. `integration-standalone-arm64`
+is the exception: `ci-gate` does not need it, so its failure does not fail `ci-gate`.
 
 `ci.yml` cancels a superseded pull-request run. It never cancels a push to
 `main`, a merge-queue run or a scheduled run, so every merge keeps a completed
