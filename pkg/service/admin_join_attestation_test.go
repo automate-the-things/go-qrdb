@@ -22,12 +22,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
@@ -157,8 +160,15 @@ func newJoinFixture(t *testing.T) *joinFixture {
 // a KVService over it, waiting for an election and a first write.
 func (f *joinFixture) leader(t *testing.T) (*quicraft.Host, *AdminService, KVServicer) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	type writableLeader struct {
+		host    *quicraft.Host
+		adapter *raftbackend.HostAdapter
+		kv      KVServicer
+	}
+	// Buffered: only the attempt that finds the leader sends, and
+	// Eventually runs no attempt after it.
+	found := make(chan writableLeader, 1)
+	require.Eventually(t, func() bool {
 		for i := range 3 {
 			h := f.nodes[i].host
 			id, known, err := h.LeaderID(shard.ShardKV)
@@ -166,22 +176,23 @@ func (f *joinFixture) leader(t *testing.T) (*quicraft.Host, *AdminService, KVSer
 				continue
 			}
 			adapter := raftbackend.New(h)
-			admin, ok := NewAdminService(adapter, WithJoinAttestation(f.gate)).(*AdminService)
-			if !ok {
-				t.Fatal("NewAdminService did not return *AdminService")
-			}
 			kv := NewKVService(adapter, shard.ShardKV)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			err = kv.Put(ctx, "ready", []byte("1"))
 			cancel()
 			if err == nil {
-				return h, admin, kv
+				found <- writableLeader{host: h, adapter: adapter, kv: kv}
+				return true
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		return false
+	}, 30*time.Second, 100*time.Millisecond, "no founder became a writable leader")
+	l := <-found
+	admin, ok := NewAdminService(l.adapter, WithJoinAttestation(f.gate)).(*AdminService)
+	if !ok {
+		t.Fatal("NewAdminService did not return *AdminService")
 	}
-	t.Fatal("no founder became a writable leader")
-	return nil, nil, nil
+	return l.host, admin, l.kv
 }
 
 // attest has replicaID attest over a fresh nonce from admin.
@@ -201,21 +212,21 @@ func (f *joinFixture) attest(t *testing.T, admin *AdminService, replicaID uint64
 // leader's does, and returns that hash.
 func waitSameState(t *testing.T, leader, h *quicraft.Host) uint64 {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	var lastLeader, lastLocal uint64
-	for time.Now().Before(deadline) {
+	// Atomic: an attempt may still be running when Eventually gives up.
+	var lastLeader, lastLocal atomic.Uint64
+	if !assert.Eventually(t, func() bool {
 		lh, _, lok, lerr := leader.StateMachineHash(shard.ShardKV)
 		hh, _, hok, herr := h.StateMachineHash(shard.ShardKV)
-		if lerr == nil && herr == nil && lok && hok {
-			if lh == hh {
-				return hh
-			}
-			lastLeader, lastLocal = lh, hh
+		if lerr != nil || herr != nil || !lok || !hok {
+			return false
 		}
-		time.Sleep(50 * time.Millisecond)
+		lastLeader.Store(lh)
+		lastLocal.Store(hh)
+		return lh == hh
+	}, 30*time.Second, 50*time.Millisecond) {
+		t.Fatalf("replica state hash %x never matched the leader's %x", lastLocal.Load(), lastLeader.Load())
 	}
-	t.Fatalf("replica state hash %x never matched the leader's %x", lastLocal, lastLeader)
-	return 0
+	return lastLocal.Load()
 }
 
 func isMember(t *testing.T, h *quicraft.Host, replicaID uint64) bool {
