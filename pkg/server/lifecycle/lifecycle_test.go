@@ -22,11 +22,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -1600,6 +1603,62 @@ func TestBuildServices_BackupSink_Wired(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID != "sentinel-from-sink" {
 		t.Fatalf("ListBackups = %+v, want the sink's sentinel entry", got)
+	}
+}
+
+// errKeyringSource is what failingRaftKeyrings answers.
+var errKeyringSource = errors.New("test: keyrings unavailable")
+
+// snapshotHost is a host whose shards can be backed up.
+type snapshotHost struct{ *backend.LocalBackend }
+
+func (snapshotHost) SyncRequestSnapshot(context.Context, uint64, quicraft.SnapshotOption) (uint64, error) {
+	return 1, nil
+}
+
+func (snapshotHost) ExportSnapshot(_ context.Context, _ uint64, w io.Writer) error {
+	_, err := w.Write([]byte("snapshot"))
+	return err
+}
+
+func (snapshotHost) ImportSnapshot(context.Context, uint64, io.Reader, ...quicraft.ImportOption) error {
+	return nil
+}
+
+type failingRaftKeyrings struct{}
+
+func (failingRaftKeyrings) RaftTenantKeyrings(context.Context) ([]service.RaftTenantKeyring, error) {
+	return nil, errKeyringSource
+}
+
+// TestBuildServices_RaftTenantKeyrings_Wired verifies that the backups of
+// Node.Backup ask Infra.RaftTenantKeyrings for the keyrings they carry: a
+// source that fails refuses the backup, and without one it is taken.
+func TestBuildServices_RaftTenantKeyrings_Wired(t *testing.T) {
+	ctx := context.Background()
+	backup := func(source service.RaftTenantKeyringSource) error {
+		t.Helper()
+		host := newLocalHost()
+		defer func() { _ = host.Close() }()
+		hub := watch.NewHub()
+		defer hub.Close()
+		node, err := lifecycle.BuildServices(ctx, lifecycle.Infra{
+			Host: snapshotHost{host}, WatchHub: hub, DataDir: t.TempDir(), RaftTenantKeyrings: source,
+		})
+		if err != nil {
+			t.Fatalf("BuildServices: %v", err)
+		}
+		defer func() { _ = node.Stop(ctx) }()
+		_, err = node.Backup.CreateBackup(ctx, service.BackupOptions{
+			Destination: "b", Encryption: service.EncryptionNone, ShardIDs: []uint64{1},
+		})
+		return err
+	}
+	if err := backup(failingRaftKeyrings{}); !errors.Is(err, errKeyringSource) {
+		t.Fatalf("CreateBackup = %v; want the source's error", err)
+	}
+	if err := backup(nil); err != nil {
+		t.Fatalf("CreateBackup without a source: %v", err)
 	}
 }
 

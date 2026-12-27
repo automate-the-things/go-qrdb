@@ -28,6 +28,21 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service/backupsink"
 )
 
+// errCarriedKeyringsNeedSeal refuses to restore a backup that carries tenant
+// recovery keyrings on a node without a seal, which has no tenant barriers to
+// install them in.
+var errCarriedKeyringsNeedSeal = errors.New("cli: the backup carries tenant recovery keyrings; enable the seal on this node to restore it")
+
+// handOverCarriedKeyrings gives install the recovery keyrings a restore of
+// this boot took from its backup, once.
+func (f *startFlags) handOverCarriedKeyrings(install func(map[string][]byte)) {
+	if len(f.carriedKeyrings) == 0 {
+		return
+	}
+	install(f.carriedKeyrings)
+	f.carriedKeyrings = nil
+}
+
 // restoreShardFromBackup performs an OFFLINE, one-shot disaster-recovery
 // restore of shardCfg.ShardID from a durable backup, before the shard is
 // ever exposed to client traffic this boot.
@@ -66,7 +81,9 @@ import (
 //     than a fatal error, so a stale --restore-backup-id left on an operator
 //     script does not wedge the next boot. Any other import failure aborts
 //     the boot rather than start the shard from a half-imported or corrupt
-//     state.
+//     state. The tenant recovery keyrings the backup carries are kept for
+//     the tenant barrier registry only when the import took the backup's
+//     data: a shard that kept its own state may hold newer ones.
 //  5. Start the shard again, now recovering the imported (or, in the
 //     idempotent-skip case, already-restored) state, and hand control back to
 //     the normal boot sequence.
@@ -196,6 +213,17 @@ func restoreShardFromBackup(ctx context.Context, f *startFlags, host *quicraft.H
 		return &RestoreBackupError{Phase: "decrypt", BackupID: f.restoreBackupID, ShardID: shardCfg.ShardID, Err: err}
 	}
 
+	// The recovery keyrings of the tenants, read from the sealed manifest
+	// before anything is written, so that a backup whose keyrings are damaged
+	// or cannot be used here leaves the shard as it is.
+	carried, err := bs.CarriedTenantKeyrings(ctx, f.restoreBackupID, f.restoreDecryptionKeyRef)
+	if err == nil && len(carried) > 0 && !f.sealConfig.Enabled {
+		err = errCarriedKeyringsNeedSeal
+	}
+	if err != nil {
+		return &RestoreBackupError{Phase: "read-tenant-keyrings", BackupID: f.restoreBackupID, ShardID: shardCfg.ShardID, Err: err}
+	}
+
 	slog.Info("offline restore: bootstrapping shard before import", "backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID)
 	if err := startShard(ctx, f, host, createFn, shardCfg); err != nil {
 		return &RestoreBackupError{Phase: "bootstrap", BackupID: f.restoreBackupID, ShardID: shardCfg.ShardID, Err: err}
@@ -208,10 +236,16 @@ func restoreShardFromBackup(ctx context.Context, f *startFlags, host *quicraft.H
 	if err := provider.RestoreShard(ctx, shardCfg.ShardID, data); err != nil {
 		if errors.Is(err, logdb.ErrSnapshotOutOfDate) {
 			slog.Warn("offline restore: backup does not advance the shard's already-recorded snapshot; "+
-				"treating as already applied and starting from the existing state",
-				"backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID)
+				"treating as already applied and starting from the existing state; "+
+				"the tenant keyrings the backup carries are not installed",
+				"backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID, "tenant_keyrings", len(carried))
 		} else {
 			return &RestoreBackupError{Phase: "import", BackupID: f.restoreBackupID, ShardID: shardCfg.ShardID, Err: err}
+		}
+	} else if len(carried) > 0 {
+		f.carriedKeyrings = make(map[string][]byte, len(carried))
+		for _, k := range carried {
+			f.carriedKeyrings[k.TenantID] = k.Keyring
 		}
 	}
 
