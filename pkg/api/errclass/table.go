@@ -901,6 +901,9 @@ var backupRules = []rule{
 	// A strict tenant's groups are not the platform's to back up or restore.
 	as(&service.BackupStrictTenantError{}, PermissionDenied),
 	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
+	// A raft backup and a standalone one do not convert into each other.
+	as(&service.BackupRunModeMismatchError{}, FailedPrecondition),
+	as(&service.BackupAddressingModeError{}, InvalidArgument),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),
@@ -943,6 +946,13 @@ var backupRules = []rule{
 	as(&service.BackupChecksumMismatchError{}, FailedPrecondition),
 	as(&service.OnlineRestoreSystemShardError{}, FailedPrecondition),
 	as(&service.OnlineRestoreReplicatedShardError{}, FailedPrecondition),
+	// A standalone restore onto a unit that already holds records (#1777).
+	as(&service.RestoreTargetNotEmptyError{}, FailedPrecondition),
+	as(&service.BackupNotWholeNodeError{}, FailedPrecondition),
+	// A strict tenant's unit is held under the tenant's own key: never
+	// plaintext, and out of reach until the tenant unseals its barrier.
+	as(&service.BackupStrictTenantPlaintextError{}, FailedPrecondition),
+	as(&service.BackupTenantKeyUnavailableError{}, FailedPrecondition),
 	as(&service.BackupUnsupportedError{}, Unimplemented),
 	as(&service.OnlineRestoreUnsupportedError{}, Unimplemented),
 	// The built-in "software" provider was resolved with no key directory
