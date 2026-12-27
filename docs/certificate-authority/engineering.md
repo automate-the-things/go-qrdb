@@ -20,6 +20,24 @@ func WithCertProvider(p cert.CertProvider) ServerOption
 func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption
 // WithTrustAnchors replaces the built-in per-tenant trust-anchor store.
 func WithTrustAnchors(r trustanchor.Registry) ServerOption
+// WithCertKeyProviderFactory resolves every tenant's login CA key (Key B)
+// through f in place of the built-in software keys. The factory configures the
+// built-in provider, so a composer reads it through ResolveCryptoOptions into
+// lifecycle.Infra before BuildServices; given only to server.New it is too
+// late. Together with a CertProvider it is *CertProviderConflictError.
+func WithCertKeyProviderFactory(f cakey.ProviderFactory) ServerOption
+```
+
+An embedded node (`sdk/go/node`) takes the same two seams as node options:
+
+```go
+// WithCertProvider replaces the built-in login CA with p on every transport.
+// The client-trust pool reads the tenants' CAs from p, which it can do only
+// when p also implements clienttrust.CertSource; without it no client
+// certificate p issues authenticates. p is used wherever the built-in provider
+// would be built, that is with the seal enabled.
+func WithCertProvider(p cert.CertProvider) NodeOption
+func WithCertKeyProviderFactory(f cakey.ProviderFactory) NodeOption
 ```
 
 `pkg/service` — the one service every transport's issue and enrol verbs
@@ -93,6 +111,20 @@ type IssuedDelegation struct {
 	NotAfter            time.Time
 }
 
+type DelegationPolicyRequest struct {
+	TenantID  string        // empty = the caller's own; any other is refused
+	Principal string        // the embedder's service principal
+	Scope     []string      // the most a certificate minted under the policy may delegate
+	TTL       time.Duration // zero = delegation.DefaultLifetime; max delegation.MaxLifetime
+}
+
+type MintDelegationRequest struct {
+	TenantID string        // the delegating tenant
+	Scope    []string      // narrows the policy's scope; empty = the whole of it
+	CSRPEM   []byte        // proof of possession
+	TTL      time.Duration // narrows the policy's lifetime; zero = the whole of it
+}
+
 func NewCertEnrollmentService(certs cert.CertProvider, users certEnrollmentUsers,
 	anchors trustanchor.Registry, opts ...CertEnrollmentOption) *CertEnrollmentService
 ```
@@ -122,8 +154,8 @@ type CertProvider interface {
 
 // RevokeOutcome distinguishes a revocation of a certificate this node holds
 // a CertRecord for from a deny-by-serial revocation of one it does not.
-// Both are successes: the marker is written unconditionally, before the
-// outcome is even determined.
+// Both are successes: the marker is written whether or not a record was found.
+// A record lookup that fails is an error, and no marker is written.
 type RevokeOutcome int
 
 const (
@@ -144,7 +176,7 @@ type IssueRequest struct {
 	Username  string           // sets certificate CN
 	TenantID  string           // sets certificate OU, and selects the tenant's Key B CA
 	PublicKey crypto.PublicKey // the key certified; must pass CheckClientKey
-	TTL       time.Duration    // zero = provider default (1 year)
+	TTL       time.Duration    // zero = provider default (1 year), or delegation.DefaultLifetime with Delegation set
 	// Delegation, when set, is written as the critical delegation extension
 	// and caps the lifetime at delegation.MaxLifetime; Username must then be
 	// "qrdb-service:" plus the principal and TenantID the grant's tenant.
@@ -179,7 +211,38 @@ type CertRecord struct {
 
 func NewDefaultProvider(kv kvstore.MultiGuardedBatchKVStore, barrier seal.EncryptionBarrier, opts ...ProviderOption) *DefaultCertProvider
 func WithDefaultTTL(d time.Duration) ProviderOption
-func WithMaxTTL(d time.Duration) ProviderOption // caps every issued lifetime; zero = no cap
+// WithMaxTTL caps every issued lifetime; zero sets no cap of its own. The CA
+// certificate's remaining validity always caps it.
+func WithMaxTTL(d time.Duration) ProviderOption
+// WithTrustDomain names the cluster trust domain of the SPIFFE ID every
+// certificate carries. Without it IssueClientCert refuses with
+// *SPIFFEIdentityError, as it does for a tenant named like the trust domain.
+func WithTrustDomain(trustDomain string) ProviderOption
+// WithKeyProviderFactory resolves each tenant's CA key through f, which must
+// return a different key per tenant. No software CA key is generated or
+// stored. Nil keeps the built-in keys.
+func WithKeyProviderFactory(f cakey.ProviderFactory) ProviderOption
+// WithWatchService gives WatchForDeletions the watch it evicts a deleted
+// tenant's cached CA from. The option starts nothing: the caller runs
+// WatchForDeletions(ctx), which does nothing without a watch service.
+func WithWatchService(w WatchPrefixer) ProviderOption
+// WithNewCAHook runs fn the first time this provider holds a given CA
+// certificate, minted or loaded. fn must not block.
+func WithNewCAHook(fn func()) ProviderOption
+// WithHeldCAObserver hands fn the CA certificate every time the provider holds
+// it, before anything is signed under it and before WithNewCAHook's fn. fn
+// must not block.
+func WithHeldCAObserver(fn func(*x509.Certificate)) ProviderOption
+// WithAuditLogger records each successful RevokeCert as cert.revoke, best
+// effort; nil records nothing. CertEnrollmentService audits issue and enrol.
+func WithAuditLogger(logger audit.AuditLogger) ProviderOption
+
+// EncodePKCS12 bundles a certificate, its private key and, when caCertPEM is
+// given, the CA certificate into a passphrase-protected PKCS#12 file. It runs
+// locally and calls no server. A key that is not the certificate's is refused,
+// and so is every call under GODEBUG=fips140=only: *CertExportError.
+// sdk/go re-exports it.
+func EncodePKCS12(certPEM, keyPEM, caCertPEM []byte, passphrase string) ([]byte, error)
 
 // FormatSerial is the SINGLE definition of the serial format the CA stores
 // and compares by (lowercase base-16, unpadded). Issuance, the revocation
@@ -189,8 +252,9 @@ func WithMaxTTL(d time.Duration) ProviderOption // caps every issued lifetime; z
 func FormatSerial(serial *big.Int) string
 
 // ReapExpiredRevocations drops revocation markers whose certificate has
-// already expired, returning the count. RevokeCert calls it on every
-// revocation, so the namespace is bounded without a background sweeper.
+// already expired from the system store, returning the count. RevokeCert does
+// the same in the store it writes its marker to, on every revocation, so the
+// namespace is bounded without a background sweeper.
 func (p *DefaultCertProvider) ReapExpiredRevocations(ctx context.Context) (int, error)
 
 // RevocationCache answers the authentication layer's per-request question
@@ -198,6 +262,8 @@ func (p *DefaultCertProvider) ReapExpiredRevocations(ctx context.Context) (int, 
 // auth.RevocationChecker structurally, so pkg/auth does not import pkg/cert.
 func NewRevocationCache(provider CertProvider, ttl time.Duration) *RevocationCache
 func (c *RevocationCache) IsCertRevoked(ctx context.Context, peer *x509.Certificate) (bool, error)
+// IsCertRevokedUncached does not trust a cached not-revoked answer.
+func (c *RevocationCache) IsCertRevokedUncached(ctx context.Context, peer *x509.Certificate) (bool, error)
 func (c *RevocationCache) TTL() time.Duration
 
 const DefaultRevocationCacheTTL = 30 * time.Second
@@ -232,10 +298,10 @@ type UncachedRevocationChecker interface {
 func WithRevocationChecker(rc RevocationChecker) MTLSOption
 
 // EnforceRevocation is THE single definition of the three-way policy
-// (refuse / fail closed / admit when there is no state to read). Three call
-// sites apply it: the mTLS authenticator, the middleware's on-behalf
-// forwarding path, and the cluster key plane — the latter two bypass the
-// authenticator chain entirely.
+// (refuse / fail closed / admit when there is no state to read). Three planes
+// apply it: the mTLS authenticator, the middleware's on-behalf forwarding
+// path, and the cluster key plane (its receiver and its sender) — the latter
+// two bypass the authenticator chain entirely. A nil rc enforces nothing.
 func EnforceRevocation(ctx context.Context, rc RevocationChecker, peer *x509.Certificate) error
 func NewMTLSAuthenticator(opts ...MTLSOption) *MTLSAuthenticator
 func NewMTLSAuthenticatorWithTrustDomain(trustDomain string, opts ...MTLSOption) *MTLSAuthenticator
@@ -288,7 +354,7 @@ var ErrRecipientRevoked, ErrRecipientRevocationUnknown error
 type AuthMiddlewareConfig struct {
 	// ...
 	CertProvider       cert.CertProvider // nil = revocation NOT enforced
-	RevocationCacheTTL time.Duration     // the window; 0 = no caching
+	RevocationCacheTTL time.Duration     // the window; 0 = not-revoked answers are not cached
 }
 ```
 
