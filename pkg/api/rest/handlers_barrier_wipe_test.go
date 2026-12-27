@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -237,5 +238,27 @@ func TestBarrierWireFieldIsBase64(t *testing.T) {
 	assertStatus(t, rec, http.StatusNoContent)
 	if string(retained) != "hunter2" {
 		t.Fatalf("decoded secret = %q, want %q — the wire field is base64", retained, "hunter2")
+	}
+}
+
+// A backend PIN on a service that takes none is refused before the barrier is
+// touched, and the refusal does not repeat it.
+func TestHandleBarrierUnseal_BackendPinUnsupported(t *testing.T) {
+	svc := &mockBarrierService{unsealFn: func(context.Context, []byte) error {
+		t.Error("the barrier was handed the secret of a refused request")
+		return nil
+	}}
+	req := httptest.NewRequest(http.MethodPost, "/v1/barrier/unseal",
+		strings.NewReader(`{"secret":"`+b64("hunter2")+`","backend_pin":"pin-4821"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	newBarrierTestServer(t, svc).dispatch(rec, req)
+
+	if rec.Code < 400 || rec.Code >= 500 {
+		t.Fatalf("status = %d, want a refusal of the request", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, barrierkeywire.ReasonBackendPinUnsupported) || strings.Contains(body, "pin-4821") {
+		t.Fatalf("body = %s, want the %s reason and not the PIN", body, barrierkeywire.ReasonBackendPinUnsupported)
 	}
 }

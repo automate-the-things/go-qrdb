@@ -22,6 +22,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -291,5 +292,32 @@ func TestMCPBarrierUnseal_RefusesBothForms(t *testing.T) {
 	}
 	if svc.seen != nil {
 		t.Fatal("the service was handed a credential from a refused call")
+	}
+}
+
+// A backend PIN, in either form and with or without an unseal secret, reaches
+// the service, which refuses it before the barrier is touched when it takes
+// none. The two forms together are refused by the tool.
+func TestMCPBarrierUnseal_BackendPin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args        map[string]any
+		unsupported bool
+	}{
+		"text":       {map[string]any{"secret": "hunter2", "backend_pin": "pin"}, true},
+		"base64":     {map[string]any{"secret": "hunter2", "backend_pin_b64": "cGlu"}, true},
+		"no secret":  {map[string]any{"backend_pin": "pin"}, true},
+		"both forms": {map[string]any{"secret": "hunter2", "backend_pin": "pin", "backend_pin_b64": "cGlu"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := &capturingMCPBarrierSvc{}
+			_, err := handleBarrierUnseal(svc)(context.Background(), buildCallToolRequest(t, "qrdb_barrier_unseal", tc.args))
+			var unsupported *seal.BackendPinUnsupportedError
+			if err == nil || errors.As(err, &unsupported) != tc.unsupported {
+				t.Fatalf("err = %v, want a refusal (unsupported %v)", err, tc.unsupported)
+			}
+			if svc.seen != nil {
+				t.Fatal("the barrier was handed the secret of a refused request")
+			}
+		})
 	}
 }
