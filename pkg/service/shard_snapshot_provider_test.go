@@ -3168,10 +3168,13 @@ func TestLoadUnit_RefusalsAndFaults(t *testing.T) {
 		notEmpty bool
 		wantKeys []string
 	}{
-		"fence":           {fenceErr: errCaptureFault, want: errCaptureFault, text: "write fence"},
-		"unit kind":       {unit: BackupUnit{Kind: backupUnitAudit}, text: `kind "audit" cannot be restored`},
-		"tenant no ID":    {unit: BackupUnit{Kind: BackupUnitTenant}, text: "names no tenant"},
-		"databases":       {unit: BackupUnit{Kind: BackupUnitTenant, TenantID: "acme", Databases: []string{"default"}}, text: "restored whole"},
+		"fence":        {fenceErr: errCaptureFault, want: errCaptureFault, text: "write fence"},
+		"unit kind":    {unit: BackupUnit{Kind: backupUnitAudit}, text: `kind "audit" cannot be restored`},
+		"tenant no ID": {unit: BackupUnit{Kind: BackupUnitTenant}, text: "names no tenant"},
+		"databases not selectable by key": {
+			unit:    BackupUnit{Kind: BackupUnitTenant, TenantID: "acme", Databases: []string{"default"}},
+			sources: list(func(src *StandaloneUnitSource) { src.DatabasePrefix = nil }), text: "cannot be selected by key",
+		},
 		"malformed parts": {data: []byte{0x05}, want: io.ErrUnexpectedEOF, text: "unit tenant/acme"},
 		"shard part":      {data: encodeUnitParts(nil, []byte(wholeShardPart("s")), nil, nil), text: "part the target unit does not have"},
 		"catalog part":    {data: encodeUnitParts(nil, nil, []byte("c"), nil), text: "part the target unit does not have"},
