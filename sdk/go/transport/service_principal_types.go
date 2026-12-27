@@ -46,7 +46,8 @@ type ServicePrincipalClient interface {
 	// unique within the tenant.
 	CreateServicePrincipal(ctx context.Context, req *CreateServicePrincipalRequest) (*ServicePrincipal, error)
 
-	// GetServicePrincipal reads one service principal by its identifier.
+	// GetServicePrincipal reads one service principal by its identifier. The
+	// identifier of a deleted one answers with its name and Deleted true.
 	GetServicePrincipal(ctx context.Context, id string) (*ServicePrincipal, error)
 
 	// ListServicePrincipals returns one page of the tenant's service
@@ -58,6 +59,7 @@ type ServicePrincipalClient interface {
 	DisableServicePrincipal(ctx context.Context, id string) (*ServicePrincipal, error)
 
 	// DeleteServicePrincipal removes a service principal for good. A new one of
-	// the same name gets a new identifier.
+	// the same name gets a new identifier; the old one is never given out
+	// again.
 	DeleteServicePrincipal(ctx context.Context, id string) error
 }
