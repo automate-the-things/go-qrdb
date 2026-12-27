@@ -421,10 +421,9 @@ func TestHandleCreateUser_Success(t *testing.T) {
 
 	body := `{"username":"alice","tenant_id":"tenant-1","role_ids":["role-admin"]}`
 	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(body))
-	// Bound to the request's own tenant: the system-tenant lift was removed
-	// (owner ruling, 2026-10-01), so an unbound (system-folding) caller
-	// naming a different tenant would now be refused before reaching the
-	// mock.
+	// Bound to the request's own tenant: the system tenant is not exempt
+	// from the tenant check, so an unbound (system-folding) caller naming a
+	// different tenant is refused before reaching the mock.
 	req = req.WithContext(tenant.WithTenantID(req.Context(), "tenant-1"))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
@@ -2496,7 +2495,7 @@ func TestMapUserError_AllTypes(t *testing.T) {
 		},
 		{
 			// A store-generated user id collided with an existing identity
-			// claim or primary record (go-qrdb#555's atomic create path) — a
+			// claim or primary record on the atomic create path — a
 			// client-correctable conflict exactly as a taken username is, not
 			// a server fault.
 			name:     "UserIDExistsError",
@@ -2505,8 +2504,8 @@ func TestMapUserError_AllTypes(t *testing.T) {
 		},
 		{
 			// A taken email is a client-correctable conflict, not a server
-			// fault. Before this case it fell through to the StoreError arm
-			// and surfaced as 500 (Codex review, PR #191).
+			// fault. Without its own arm it would fall through to the
+			// StoreError arm and surface as 500.
 			name:     "EmailExistsError",
 			err:      &user.EmailExistsError{Email: "alice@example.com", TenantID: "t1"},
 			wantCode: http.StatusConflict,
@@ -2514,7 +2513,7 @@ func TestMapUserError_AllTypes(t *testing.T) {
 		{
 			// A thumbprint already bound to another user: the store's refusal
 			// of an mTLS identity takeover, a client-visible conflict and not
-			// a server fault. Fell through to 500 before go-qrdb#536.
+			// a server fault. Without its own arm it would surface as 500.
 			name:     "CertBindingConflictError",
 			err:      &user.CertBindingConflictError{Thumbprint: "AAAA", BoundUserID: 7, TargetUserID: 9},
 			wantCode: http.StatusConflict,
@@ -2547,8 +2546,7 @@ func TestMapUserError_AllTypes(t *testing.T) {
 			// retryable conflict. IndexCompensationError unwraps to its cause,
 			// so an errors.As for ConcurrentUpdateError matches it — the mapper
 			// has to check the wrapper first or it downgrades "rollback failed,
-			// a login index may be inconsistent" to "re-read and retry"
-			// (Codex review, PR #191).
+			// a login index may be inconsistent" to "re-read and retry".
 			name: "IndexCompensationError wrapping ConcurrentUpdateError",
 			err: &user.IndexCompensationError{
 				Op: "update", UserID: 7,
@@ -2558,14 +2556,13 @@ func TestMapUserError_AllTypes(t *testing.T) {
 			wantCode: http.StatusInternalServerError,
 		},
 		{
-			// The create path's cause, which the update path's ordering did not
-			// cover. CreateUser claims the username index before the email one,
+			// The create path's cause. CreateUser claims the username index before the email one,
 			// so a taken email fails the create with EmailExistsError while the
 			// username claim is already held; if releasing it then fails, the
-			// compensation error's cause is EmailExistsError — and the duplicate
-			// arms sat ABOVE the wrapper. The caller got a 409 "email taken",
-			// retried with another email, and hit "username taken" forever on a
-			// username reserved for a user record that was never written.
+			// compensation error's cause is EmailExistsError. If the duplicate
+			// arms came before the wrapper's, the caller would get a 409 "email
+			// taken", retry with another email, and hit "username taken" forever
+			// on a username reserved for a user record that was never written.
 			name: "IndexCompensationError wrapping EmailExistsError",
 			err: &user.IndexCompensationError{
 				Op: "create", UserID: 7,
@@ -2588,7 +2585,7 @@ func TestMapUserError_AllTypes(t *testing.T) {
 			wantCode: http.StatusInternalServerError,
 		},
 		{
-			// The atomic-create sibling (go-qrdb#555): a generated id
+			// The atomic-create sibling: a generated id
 			// collision as the wrapper's cause must outrank the plain 409
 			// the cause alone would produce, the same way the username and
 			// email causes above do.
@@ -2653,7 +2650,7 @@ func TestMapRoleError_AllTypes(t *testing.T) {
 			// name is refused whether or not any role holds it, so it is a
 			// malformed request rather than a collision. Mapping both to 409
 			// would tell the caller to pick another name when the real remedy
-			// is to stop trying to mint a built-in (go-qrdb#17).
+			// is to stop trying to mint a built-in.
 			name:     "ReservedRoleNameError",
 			err:      &role.ReservedRoleNameError{Name: "so", TenantID: "t1", Detail: "wrong id"},
 			wantCode: http.StatusBadRequest,
@@ -3092,12 +3089,11 @@ func wireKeys(wire map[string]json.RawMessage) []string {
 }
 
 // ---------------------------------------------------------------------------
-// POST /users/lookup — the canonical email login-key lookup (#190).
+// POST /users/lookup — the canonical email login-key lookup.
 //
-// This route, its body contract and its dispatch arm were all added by this PR
-// and nothing exercised them: a route mismatch or a wire-field typo would have
-// compiled cleanly and shipped. Codex made the point that this is the same
-// class of transport-specific omission the MCP client already had twice.
+// These tests exercise the route, its body contract and its dispatch arm: a
+// route mismatch or a wire-field typo compiles cleanly, so only a request
+// through the server shows it.
 // ---------------------------------------------------------------------------
 
 func TestHandleLookupUser_Success(t *testing.T) {
@@ -3215,7 +3211,7 @@ func TestUserToResponse_CarriesEveryIdentityField(t *testing.T) {
 }
 
 // The binding set crosses the wire in full, expired ones included, with the
-// thumbprint byte-identical to the enrolled one (go-qrdb#535).
+// thumbprint byte-identical to the enrolled one.
 func TestUserToResponse_CarriesCertBindingsIncludingExpired(t *testing.T) {
 	expired := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	u := testUser()
