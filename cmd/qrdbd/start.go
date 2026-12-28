@@ -2608,6 +2608,11 @@ func runStart(f *startFlags) (err error) {
 				}
 				return err
 			}
+			mgmtResult.servicePrincipals, err = lifecycle.BuildServicePrincipals(mgmtResult.storeResolver, mgmtResult.systemStore, svcHost, complianceAudit)
+			if err != nil {
+				_ = shutdownNode(nodeCloser)
+				return err
+			}
 
 			// Record the resolved separation-of-duties posture in the
 			// replicated system record; a first recording or a change from
@@ -3093,6 +3098,7 @@ func runStart(f *startFlags) (err error) {
 				server.WithUserService(mgmtResult.servedUserSvc),
 				server.WithRoleService(mgmtResult.servedRoleSvc),
 				server.WithGroupService(mgmtResult.servedGroupSvc),
+				server.WithServicePrincipals(mgmtResult.servicePrincipals.Store),
 			)
 			// Compliance audit logger is always wired so the /v1/audit/events
 			// endpoint is available regardless of auth-enabled state.
@@ -4570,8 +4576,13 @@ type mgmtBootstrapResult struct {
 	// servedGroupSvc is the IAM group store, over the system tenant's
 	// confined runtime view (groups are keyed by tenant inside it).
 	servedGroupSvc group.GroupServicer
-	bootUserSvc    user.UserServicer // StaleRead-backed fallback for auth middleware
-	bootRoleSvc    role.RoleServicer // StaleRead-backed fallback for RBAC authorizer
+	// systemStore is the system tenant's confined runtime view, and
+	// servicePrincipals the service principal store runStart builds over it
+	// or over storeResolver.
+	systemStore       kvstore.KVStore
+	servicePrincipals lifecycle.ServicePrincipals
+	bootUserSvc       user.UserServicer // StaleRead-backed fallback for auth middleware
+	bootRoleSvc       role.RoleServicer // StaleRead-backed fallback for RBAC authorizer
 
 	// storeResolver maps a tenant to the store holding its IAM data. It is
 	// the same resolver servedUserSvc and servedRoleSvc route through, and it
@@ -5029,6 +5040,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		servedUserSvc:  servedUserSvc,
 		servedRoleSvc:  servedRoleSvc,
 		servedGroupSvc: servedGroupSvc,
+		systemStore:    systemStore,
 		bootUserSvc:    bootUserSvc,
 		bootRoleSvc:    bootRoleSvc,
 
@@ -5253,6 +5265,7 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 		Tenants:             mgmt.tenantSvc,
 		ABACEnabled:         abacCfg.Enabled,
 		ABACPolicyDir:       abacCfg.PolicyDir,
+		ServiceResolver:     mgmt.servicePrincipals.Resolver,
 		AuditLogger:         auditLogger,
 		AuditFailurePolicy:  auditFailure,
 		// Certificate revocation is enforced on the authentication path, so

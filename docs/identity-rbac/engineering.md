@@ -533,6 +533,52 @@ asserts every other member tenant-only, which is the fail-closed direction: a
 permission added to the family and not listed as an exception is asserted
 tenant-only, so getting a new permission's scope wrong fails a test.
 
+## Service principal records
+
+| Symbol | Where | What |
+|---|---|---|
+| `serviceprincipal.Store` | `pkg/serviceprincipal/store.go` | the record's reads and writes, each in the tenant of the context. `NewRoutingStore` keeps each tenant's records in that tenant's own store; `NewStore` keeps them in one store, keyed by tenant |
+| `serviceprincipal.WithAudit` | `pkg/serviceprincipal/service.go` | the store the API serves: each completed verb is an audit event that names the caller by its subject, its tenant and, for a service, its record's identifier |
+| `serviceprincipal.NewSubjectResolver` | `pkg/serviceprincipal/service.go` | the `abac.ServiceResolver` the node's authorizer asks. It reads the store without the audit, because a policy check is not a read by its caller |
+| `lifecycle.BuildServicePrincipals` | `pkg/server/lifecycle/service_principals.go` | builds both forms for a node |
+| `server.WithServicePrincipals` | `pkg/server/server.go` | hands the store to the REST, gRPC, Unix, QUIC and MCP servers; the embedded transport takes it from `embedded.WithServicePrincipals` |
+| `transport.ServicePrincipalClient` | `sdk/go/transport/service_principal_types.go` | the SDK surface, `Client.ServicePrincipals()`, implemented by all six transports |
+
+Invariants:
+
+- **A record and its name are written and removed in one guarded batch**
+  (`PutAllIfAllUnchanged`). A store without `kvstore.AtomicKVStore` and
+  `kvstore.MultiGuardedBatchKVStore` is refused with `ErrStoreNotAtomic`.
+- **A delete writes a marker in the batch that removes the record**, so an
+  interrupted delete leaves the record or the marker. The marker, at
+  `__sys:service_principals/deleted/<tenant>/<id>`, holds the identifier, the
+  tenant, the name and the time of the delete, and is never removed.
+- **A delete's audit event is written in that batch too**, at
+  `__sys:service_principals/unaudited/<tenant>/<id>`, and removed once every
+  trail has it. A deleter that fails in between leaves it there; a minute later
+  the next verb in the tenant writes it, with the first caller and the time of
+  the delete. Its attribute `deletion_id` keeps a trail from holding it twice.
+- **A write whose reply is lost is read back**: a create or delete that was
+  applied stands and is answered so; one that cannot be told is an error, and
+  a create never takes an identifier back.
+- **An identifier is generated, never chosen by the caller and never used
+  again**: it starts with its tenant's id, so no other tenant can hold it, the
+  batch of a create requires that no record and no marker holds it, and the
+  create generates another when one does.
+- **The last deleted identifier of a free name is kept** at
+  `__sys:service_principal_idx/deleted/<tenant>/<name>`. The resolver answers it
+  as not active, so a `deny` that names it (`id:<identifier>`) applies and an `allow` does not.
+- **A policy's `allow` needs an active record in the policy's tenant; its
+  `deny` needs none.** A record that cannot be read refuses the call
+  (`pkg/auth/abac/service_subject.go`).
+- **A create waits for the whole cluster**: it is refused until every member
+  advertises `featuregate.ServicePrincipalRecords`. A delete waits likewise
+  for `featuregate.ServicePrincipalMarkers`.
+
+`sdk/go/conformance/service_principal_test.go` holds the six transports to one
+contract: the verbs, the policy, the read of a deleted identifier, the second
+tenant's refusal and the audit.
+
 ## Stored ABAC policies
 
 The stored-policy API keeps ABAC policy documents (`pkg/auth/abac.Policy`) as

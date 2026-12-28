@@ -168,6 +168,50 @@ spec:
         - expression: request.tenant == "system"
 ```
 
+### Service subjects
+
+`subjects.services` names service principals. An entry is the service's name,
+`id:` and the identifier of its record (`id:<identifier>`), or its subject
+identifier (`qrdb-service:<name>`). A name cannot hold a `:`, so an entry
+without one is always a name, also when it reads like an identifier. The entry resolves to the service's record in the
+service's own tenant
+([service principals](../identity-rbac/api.md#capability-matrix--service-principals)):
+
+| The service's record | An `allow` that names it | A `deny` that names it |
+|---|---|---|
+| Active, in the policy's tenant | applies | applies |
+| Disabled | does not apply | applies |
+| Deleted, and no later record has the name | does not apply | applies |
+| None, or in another tenant than the policy's | does not apply | applies |
+| Cannot be read | the call is refused | the call is refused |
+
+So a policy written before service principals had records keeps every `deny`
+that names a service, and **each `allow` that names a service stops applying
+until an active record of that name exists in the policy's tenant**. Create
+the record in that tenant to bring the allow back: no policy changes. For the
+principal of `node.WithServicePrincipal`, that tenant is the system tenant.
+Until then the call falls through to RBAC, as any call that no rule matches.
+
+In a tenant other than the service's own, no `allow` of a system-tenant policy
+applies to it, however the policy selects its subjects: only a policy of the
+target tenant can admit it. A system-tenant `deny` applies in every tenant.
+
+A later record of a deleted one's name is another principal: an entry that is
+`id:` and the deleted identifier no longer matches the service, in an `allow` or in a
+`deny`. An entry that is the name does.
+
+The record is read on each call, so a create, disable or delete applies from
+the service's next call. A policy that selects its subjects another way
+(`any`, `authenticated`, `match`, `roles`) reads no record in the service's own
+tenant.
+
+During a rolling upgrade, until every member of the cluster has the feature
+`service-principal-markers`, no member matches by records: an entry matches only
+the subject identifier it equals, and a system-tenant `allow` applies in every
+tenant, as before the upgrade. All members change to the rules above together
+when the feature becomes active. Before that, give each service the record and
+the policy of the target tenant that it needs.
+
 ### Enabled
 
 `spec.enabled` switches a policy off without deleting it. The field is
