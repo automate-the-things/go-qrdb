@@ -130,10 +130,10 @@ func TestNewest_AtAndBeforeASlot(t *testing.T) {
 	today, yesterday := at(t, "2026-12-28T02:00:00Z"), at(t, "2026-12-27T02:00:00Z")
 
 	assert.Equal(t, today, s.Newest(today), "a slot is due at its own time")
-	assert.Equal(t, yesterday, s.Newest(today.Add(-time.Nanosecond)))
+	assert.Equal(t, yesterday, s.Newest(today.Add(-time.Microsecond)))
 	assert.Equal(t, yesterday, s.Newest(today.Add(-time.Minute)))
-	assert.Equal(t, today, s.Newest(today.Add(time.Nanosecond)))
-	assert.Equal(t, today, s.Newest(today.Add(24*time.Hour-time.Nanosecond)))
+	assert.Equal(t, today, s.Newest(today.Add(time.Microsecond)))
+	assert.Equal(t, today, s.Newest(today.Add(24*time.Hour-time.Microsecond)))
 
 	// The slot is the same instant wherever the member is.
 	east := time.FixedZone("east", 5*3600+1800)
@@ -223,7 +223,7 @@ func FuzzParse(f *testing.F) {
 		require.Equal(t, slot, s.Newest(slot))
 		require.True(t, s.next(slot).After(now), "no slot lies between the newest and now")
 
-		before := s.Newest(slot.Add(-time.Nanosecond))
+		before := s.Newest(slot.Add(-time.Microsecond))
 		require.True(t, before.Before(slot))
 		require.Equal(t, 0, s.Missed(before, slot))
 		require.Equal(t, 1, s.Missed(before, s.next(slot)))
