@@ -78,6 +78,7 @@ var refusalRules = []refusalRule{
 	{isType[audit.TenantMismatchError], protocol.AppErrorInvalid},
 	{isType[vlog.InvalidTenantIDError], protocol.AppErrorInvalid},
 	{isType[protocol.InvalidCommandError], protocol.AppErrorInvalid},
+	{isType[protocol.KeyTooLongError], protocol.AppErrorInvalid},
 	// A named log's refusals (OpVerifiableLog), each a deterministic
 	// consequence of the committed bytes; see ApplyVerifiableLog for the
 	// table faults that halt instead.
