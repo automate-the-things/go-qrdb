@@ -64,6 +64,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/l4relay"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -276,6 +277,10 @@ type serverOptions struct {
 	// tenantMigrationAdmission gates tenant-scope migrations through the
 	// transports; see WithTenantMigrationAdmission.
 	tenantMigrationAdmission TenantMigrationAdmission
+
+	// l4Relay relays SQL clients to their tenants' serving nodes. No option
+	// sets it yet; nil relays nothing.
+	l4Relay *l4relay.Server
 
 	tlsConfig  *tls.Config
 	caCertPool *x509.CertPool
