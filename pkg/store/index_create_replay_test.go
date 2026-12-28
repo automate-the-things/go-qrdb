@@ -75,12 +75,41 @@ func replay(t *testing.T, s *PebbleStateMachine, steps [][]sm.Entry) []string {
 	return out
 }
 
+// perCommand is the log of steps with every command in an Update of its own.
+func perCommand(steps [][]sm.Entry) [][]sm.Entry {
+	var out [][]sm.Entry
+	for _, step := range steps {
+		for _, e := range step {
+			out = append(out, []sm.Entry{e})
+		}
+	}
+	return out
+}
+
+// replayLog applies steps to s, each step in one Update, and returns the
+// state after the last with the results of the whole log, so the states two
+// groupings of one log leave compare directly.
+func replayLog(t *testing.T, s *PebbleStateMachine, steps [][]sm.Entry) string {
+	t.Helper()
+	var all []sm.Result
+	for i, step := range steps {
+		results := make([]sm.Result, len(step))
+		if err := s.Update(context.Background(), step, results); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		all = append(all, results...)
+	}
+	return replayState(t, s, all, nil)
+}
+
 // TestIndexCreateReplay_MergeBase replays one log of creates without
 // KeyOrderRecord, rescopes, re-creates and puts through the merge base's
-// create handler (mergeBaseHandleIndexCreate, 8f4a5da2665f) and through
-// the current one, a command per Update and the whole log in one Update,
-// and fails unless both leave the same results, write refusals, catalog
-// records, index answers and index lists after every step (go-qrdb#2639).
+// create handler (mergeBaseHandleIndexCreate, 8f4a5da2665f), a command per
+// Update, and through the current one, a command per Update and the whole
+// log in one Update. It fails unless both leave the same results, write
+// refusals, catalog records, index answers and index lists: after every
+// step for a command per Update, at the end of the log for one Update
+// (go-qrdb#2639, go-qrdb#1821).
 func TestIndexCreateReplay_MergeBase(t *testing.T) {
 	ordered := protocol.IndexCreateOptions{KeyOrder: true, Catalog: true}
 	log := [][]sm.Entry{
@@ -134,29 +163,29 @@ func TestIndexCreateReplay_MergeBase(t *testing.T) {
 		for _, step := range log {
 			all = append(all, step...)
 		}
-		want := replay(t, open(true), [][]sm.Entry{all})
-		got := replay(t, open(false), [][]sm.Entry{all})
-		if got[0] != want[0] {
-			t.Fatalf("current handler leaves\n%s\nmerge base leaves\n%s", got[0], want[0])
+		want := replayLog(t, open(true), perCommand(log))
+		got := replayLog(t, open(false), [][]sm.Entry{all})
+		if got != want {
+			t.Fatalf("current handler leaves\n%s\nmerge base, a command per update, leaves\n%s", got, want)
 		}
 	})
 }
 
 // TestIndexCreateReplay_GroupingIndependent replays logs whose outcome a
-// create's read source decides, through the merge-base create handler and
-// the current one, applied a command per Update, as one Update, and split
-// where an apply batch could split them. Each grouping leaves the state the
-// merge base leaves under the same grouping (a member of either applies the
-// log in whatever Updates its apply loop forms):
+// create's read source decides, applied a command per Update, as one
+// Update, and split where an apply batch could split them. Every grouping
+// leaves the results and the state the merge-base create handler leaves for
+// a command per Update, since a create reads the records through the apply
+// batch, whatever its form:
 //   - a unique rescope of a key-order index without KeyOrderRecord, after a
 //     put in the same Update that makes the proposed scope hold a duplicate,
-//     checks committed storage, as the merge base does;
+//     is refused;
 //   - an unflagged numeric replacement, a put of a new record and an
 //     unflagged text replacement backfill the same index whether the first
 //     replacement shares an Update with the last two or not;
 //   - an unflagged rescope after the delete of an indexed record (and a put
-//     of a new one) in the same Update reads committed storage, as the
-//     merge base does, in place or staged alike.
+//     of a new one) in the same Update indexes the put and not the deleted
+//     record, in place or staged alike.
 func TestIndexCreateReplay_GroupingIndependent(t *testing.T) {
 	logs := map[string][]sm.Entry{
 		"pending duplicate before a legacy key-order rescope": {
@@ -190,21 +219,18 @@ func TestIndexCreateReplay_GroupingIndependent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			n := len(log)
 			groupings := map[string][][]sm.Entry{
-				"a command per update": nil,
+				"a command per update": perCommand([][]sm.Entry{log}),
 				"one update":           {log},
 				"last two together":    {log[:n-2], log[n-2:]},
 				"third last alone":     {log[:n-3], log[n-3 : n-2], log[n-2:]},
 				"first two alone":      {log[:1], log[1:2], log[2:]},
 			}
-			for _, e := range log {
-				groupings["a command per update"] = append(groupings["a command per update"], []sm.Entry{e})
-			}
+			puts := keyOrderPuts(t, 1)
+			want := replayLog(t, open(true), perCommand([][]sm.Entry{puts, log}))
 			for g, steps := range groupings {
-				steps = append([][]sm.Entry{keyOrderPuts(t, 1)}, steps...)
-				want := replay(t, open(true), steps)
-				got := replay(t, open(false), steps)
-				if got[len(got)-1] != want[len(want)-1] {
-					t.Fatalf("%s: current handler leaves\n%s\nmerge base leaves\n%s", g, got[len(got)-1], want[len(want)-1])
+				got := replayLog(t, open(false), append([][]sm.Entry{puts}, steps...))
+				if got != want {
+					t.Fatalf("%s: current handler leaves\n%s\nmerge base, a command per update, leaves\n%s", g, got, want)
 				}
 			}
 		})
@@ -213,75 +239,35 @@ func TestIndexCreateReplay_GroupingIndependent(t *testing.T) {
 
 // TestIndexCreateReplay_UnflaggedRescopeAfterDeleteFollowsMergeBase
 // applies the delete of an indexed record and an unflagged rescope of its
-// index over the record's prefix in separate Updates and in one, through
-// the merge-base create handler and the current one. The current handler
-// leaves what the merge base leaves under each grouping. The merge base
-// itself is grouping-dependent here: its unflagged create backfills from
-// committed storage, where the record a pending delete removes is still
-// visible, so in one Update it indexes the deleted record and in two it
-// does not. A member of the merge base applies the log in whatever Updates
-// its apply loop forms, so a current member matching both groupings at
-// once would diverge from it under one of them; the grouping-independent
-// form is the key-order create (TestPebbleStateMachine_ReplaceAfterStaged
-// RecordDeleteIsGroupingIndependent), proposed once every member applies
-// it (featuregate.IndexKeyOrder), and the only form a rescope is proposed
-// in (service.IndexService.CreateIndex): the unflagged one is replayed, not
-// proposed.
+// index over the record's prefix in separate Updates and in one. Under
+// either grouping the current create handler answers what the merge base's
+// answers for separate Updates, and the deleted record is in no answer.
 func TestIndexCreateReplay_UnflaggedRescopeAfterDeleteFollowsMergeBase(t *testing.T) {
 	create := keyOrderCreate(10, "n", protocol.IndexCreateOptions{Catalog: true})
 	del := sm.Entry{Index: 11, Cmd: mustEncode(kv.EncodeDelete([]byte("doc/1")))}
 	rescope := keyOrderCreate(12, "n", protocol.IndexCreateOptions{Catalog: true, Rescope: true, KeyPrefix: "doc/"})
-	open := func(mergeBase bool) *PebbleStateMachine {
-		s := openExtendedStore(t)
-		if mergeBase {
-			s.updateHandlers[protocol.OpIndexCreate] = s.mergeBaseHandleIndexCreate
-		}
-		return s
-	}
 	groupings := map[string][][]sm.Entry{
 		"apart":    {keyOrderPuts(t, 1), {create}, {del}, {rescope}},
 		"together": {keyOrderPuts(t, 1), {create}, {del, rescope}},
 	}
-	// The command results are compared within a grouping only: the last
-	// Update of "together" carries two results and that of "apart" one.
-	// Across groupings the index answers are compared directly.
-	answers := map[string]map[string]map[string][]string{}
-	a1 := map[string]bool{}
+	mb := openExtendedStore(t)
+	mb.updateHandlers[protocol.OpIndexCreate] = mb.mergeBaseHandleIndexCreate
+	replayLog(t, mb, perCommand(groupings["apart"]))
+	want := storeAnswers(t, mb)
 	for g, steps := range groupings {
-		mb, cur := open(true), open(false)
-		want := replay(t, mb, steps)
-		got := replay(t, cur, steps)
-		if got[len(got)-1] != want[len(want)-1] {
-			t.Fatalf("%s: current handler leaves\n%s\nmerge base leaves\n%s", g, got[len(got)-1], want[len(want)-1])
-		}
-		mbAnswers, curAnswers := storeAnswers(t, mb), storeAnswers(t, cur)
-		if !reflect.DeepEqual(curAnswers, mbAnswers) {
-			t.Fatalf("%s: current handler answers %v; merge base answers %v", g, curAnswers, mbAnswers)
-		}
-		answers[g] = mbAnswers
-		holds := map[string]bool{}
-		for name, st := range map[string]*PebbleStateMachine{"merge base": mb, "current": cur} {
-			got, err := st.Lookup(context.Background(), index.IndexQueryRequest{IndexName: "by_n", Value: []byte("a1")})
-			if err != nil {
-				t.Fatalf("%s: %s a1 lookup: %v", g, name, err)
+		t.Run(g, func(t *testing.T) {
+			s := openExtendedStore(t)
+			replayLog(t, s, steps)
+			if got := storeAnswers(t, s); !reflect.DeepEqual(got, want) {
+				t.Fatalf("current handler answers %v; merge base, a command per update, answers %v", got, want)
 			}
-			holds[name] = slices.ContainsFunc(got.([][]byte), func(k []byte) bool { return string(k) == "doc/1" })
-		}
-		if holds["current"] != holds["merge base"] {
-			t.Fatalf("%s: a1 lookup holds doc/1 = %v on the current handler, %v on the merge base", g, holds["current"], holds["merge base"])
-		}
-		a1[g] = holds["merge base"]
-	}
-	// The merge base indexes the deleted doc/1 under a1 when the delete and
-	// the rescope share an Update, and not when they apply apart.
-	for g, want := range map[string]bool{"apart": false, "together": true} {
-		if a1[g] != want {
-			t.Errorf("%s: a1 lookup holds doc/1 = %v; want %v", g, a1[g], want)
-		}
-	}
-	if reflect.DeepEqual(answers["apart"], answers["together"]) {
-		// Should the merge base ever agree under both groupings, the
-		// current handler can be made grouping-independent here too.
-		t.Errorf("the merge base answers the same under both groupings, so the unflagged rescope need no longer depend on the grouping: %v", answers["apart"])
+			got, err := s.Lookup(context.Background(), index.IndexQueryRequest{IndexName: "by_n", Value: []byte("a1")})
+			if err != nil {
+				t.Fatalf("a1 lookup: %v", err)
+			}
+			if slices.ContainsFunc(got.([][]byte), func(k []byte) bool { return string(k) == "doc/1" }) {
+				t.Fatalf("a1 lookup = %q; it holds the deleted doc/1", got)
+			}
+		})
 	}
 }

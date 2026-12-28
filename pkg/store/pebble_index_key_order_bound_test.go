@@ -40,8 +40,8 @@ func TestPebbleStateMachine_KeyOrderCreateLaterPutSeesStagedEntries(t *testing.T
 		for _, g := range groups {
 			applyExtEntries(t, s, g)
 		}
-		if len(s.batchBound) != 0 {
-			t.Fatalf("indexes still bound to an ended Update's batch: %d", len(s.batchBound))
+		if len(s.batchReplacements) != 0 {
+			t.Fatalf("indexes still bound to an ended Update's batch: %d", len(s.batchReplacements))
 		}
 		// A put after the Update reaches committed storage.
 		applyExtEntries(t, s, []sm.Entry{keyOrderPut(t, 30, 7, "zz")})
