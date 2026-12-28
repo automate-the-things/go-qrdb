@@ -83,7 +83,7 @@ func (t *Transport) authorizeTenantTarget(ctx context.Context, tenantID string, 
 }
 
 // authorizeTenantRecord authorizes a read or delete of the named tenant's
-// registry record: the ambient-self ENTRY check (which charges the rate-limit
+// registry record, and a read or change of its enrollment settings: the ambient-self ENTRY check (which charges the rate-limit
 // token and writes the audit record, as a network transport's route
 // middleware does), then AuthorizeTenantTarget against the named tenant, which
 // also admits a system-tenant holder of the matching *:cross permission.

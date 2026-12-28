@@ -611,7 +611,7 @@ func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetT
 	if req == nil {
 		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
 	}
-	if err := t.authorizeTenantTarget(ctx, req.TenantID, permission.TenantsSetEnrollment); err != nil {
+	if err := t.authorizeTenantRecord(ctx, req.TenantID, permission.TenantsSetEnrollment); err != nil {
 		return nil, err
 	}
 	if req.EKRequired == nil {
@@ -634,7 +634,7 @@ func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*
 	if t.enrollment == nil {
 		return nil, &NilServiceError{Service: "tenant enrollment"}
 	}
-	if err := t.authorizeTenantTarget(ctx, tenantID, permission.TenantsRead); err != nil {
+	if err := t.authorizeTenantRecord(ctx, tenantID, permission.TenantsRead); err != nil {
 		return nil, err
 	}
 	cur, err := t.enrollment.Get(ctx, tenantID)
