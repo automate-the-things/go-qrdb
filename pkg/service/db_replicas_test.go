@@ -145,7 +145,7 @@ func TestDatabaseQuotaResources_NamesEveryResourceACreateChecks(t *testing.T) {
 	checker := &checkedResources{Checker: svc.quotaChecker, seen: map[quota.Resource]bool{}}
 	svc.quotaChecker = checker
 
-	cfg := testDBConfig("app")
+	cfg := testRaftDBConfig("app")
 	cfg.DedicatedWAL = true
 	if _, err := svc.CreateForTenant(tenant.WithTenantID(context.Background(), "rt"), cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -166,7 +166,7 @@ func TestCreateForTenant_Replicas_UnderPerGroupCap(t *testing.T) {
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("app")
+	cfg := testRaftDBConfig("app")
 	cfg.Replicas = 2
 	got, err := svc.CreateForTenant(ctx, cfg)
 	if err != nil {
@@ -190,7 +190,7 @@ func TestCreateForTenant_Replicas_OverPerGroupCap(t *testing.T) {
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("app")
+	cfg := testRaftDBConfig("app")
 	cfg.Replicas = 5
 	_, err := svc.CreateForTenant(ctx, cfg)
 	var ee *quota.ExceededError
@@ -213,7 +213,7 @@ func TestCreateForTenant_Replicas_TotalBudgetExceeded(t *testing.T) {
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("app")
+	cfg := testRaftDBConfig("app")
 	cfg.Replicas = 2 // 2 + 2 = 4 > 3
 	_, err := svc.CreateForTenant(ctx, cfg)
 	var ee *quota.ExceededError
@@ -233,7 +233,7 @@ func TestCreateForTenant_Replicas_CounterRoundTrip(t *testing.T) {
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("rr")
+	cfg := testRaftDBConfig("rr")
 	cfg.Replicas = 3
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -259,7 +259,7 @@ func TestCreateForTenant_Replicas_UnlimitedPassthrough(t *testing.T) {
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("big")
+	cfg := testRaftDBConfig("big")
 	cfg.Replicas = 10
 	got, err := svc.CreateForTenant(ctx, cfg)
 	if err != nil {
@@ -280,7 +280,7 @@ func TestCreateForTenant_Replicas_DefaultsToOne(t *testing.T) {
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("def") // Replicas unset (0)
+	cfg := testRaftDBConfig("def") // Replicas unset (0)
 	got, err := svc.CreateForTenant(ctx, cfg)
 	if err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
