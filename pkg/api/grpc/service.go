@@ -249,12 +249,7 @@ func dataPointToProto(dp timeseries.DataPoint) *pb.TSDataPoint {
 // dataPointPtrToProto converts a pointer to a service-layer DataPoint to its
 // protobuf representation.
 func dataPointPtrToProto(dp *timeseries.DataPoint) *pb.TSDataPoint {
-	return &pb.TSDataPoint{
-		Metric:      dp.Metric,
-		Value:       dp.Value,
-		TimestampNs: dp.Timestamp.UnixNano(),
-		Tags:        mapToProtoTags(dp.Tags),
-	}
+	return dataPointToProto(*dp)
 }
 
 // protoToDataPoint converts a proto TSDataPoint to a service-layer DataPoint.
