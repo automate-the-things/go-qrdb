@@ -32,10 +32,10 @@ type MembershipReader interface {
 // IdentityResolver supplies the member identity every add path hands to
 // go-quicraft's *WithIdentity membership calls (go-qrdb#556).
 //
-// It asks the shards first and a join ledger (WithLedger) second. go-quicraft commits every member's identity
-// in the shard's membership (quicraft.Membership.Identities) — seeded at
-// bootstrap from Config.MemberIdentities and changed only by committed config
-// changes — so a host that is already a member of any shard this node can
+// It asks the shards first and a join ledger (WithLedger) second. go-quicraft
+// commits every member's identity in the shard's membership
+// (quicraft.Membership.Identities) — seeded at bootstrap from
+// Config.MemberIdentities and changed only by committed config changes — so a host that is already a member of any shard this node can
 // read has an identity the cluster has already agreed on. The resolver reads
 // it from there:
 //

@@ -6247,7 +6247,9 @@ func buildClusteredHost(
 // go-quicraft then admits a member by its node identity and by nothing else
 // (go-qrdb#556). The shard configuration's MemberIdentities is resolved from
 // cfg.Raft.MemberIdentities plus this replica's own identity, derived from the
-// certificate in mtls; see cluster.ResolveMemberIdentities.
+// certificate in mtls (see cluster.ResolveMemberIdentities), plus the members a
+// node that joined was told of with its certificate, which its data directory
+// keeps (see clusterenroll.AddJoinedMemberIdentities).
 func buildClusteredRaftConfigs(
 	cfg *qrdbconfig.Config,
 	members map[uint64]string,
@@ -6352,6 +6354,9 @@ func buildClusteredRaftConfigs(
 		if err != nil {
 			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil,
 				&ConfigError{Field: "raft.member_identities", Message: err.Error(), Err: err}
+		}
+		if err := clusterenroll.AddJoinedMemberIdentities(dataDir, identities); err != nil {
+			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil, err
 		}
 		shardCfg.MemberIdentities = identities
 	} else if self := identityCertPEM(mtls); len(self) > 0 {

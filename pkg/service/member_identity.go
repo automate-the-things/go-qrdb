@@ -16,8 +16,12 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
@@ -37,12 +41,58 @@ type MemberIdentityHost interface {
 // transport. Every refusal is a *MemberIdentityError. See
 // cluster.IdentityResolver.
 func ResolveMemberIdentity(ctx context.Context, host MemberIdentityHost, shardID, replicaID uint64, raftAddr, override string) (string, error) {
+	return resolveMemberIdentity(ctx, host, nil, shardID, replicaID, raftAddr, override)
+}
+
+// resolveMemberIdentity is ResolveMemberIdentity that also asks ledger, when
+// there is one, for a node no committed membership names.
+func resolveMemberIdentity(ctx context.Context, host MemberIdentityHost, ledger *clusterenroll.MemberLedger, shardID, replicaID uint64, raftAddr, override string) (string, error) {
 	r := cluster.NewIdentityResolver(host, shard.ShardKV, host.NodeIdentity() != "")
+	if ledger != nil {
+		r = r.WithLedger(ledger)
+	}
 	identity, err := r.Resolve(ctx, shardID, replicaID, raftAddr, override)
 	if err != nil {
 		return "", &MemberIdentityError{ShardID: shardID, ReplicaID: replicaID, Err: err}
 	}
 	return identity, nil
+}
+
+// SetMemberLedger binds the join ledger: from then on AddMember and
+// AddObserverMember take the identity of a node that a member admitted from
+// it, and record the nodes they add to the system shard in it. It is safe to
+// call while the service is in use.
+func (s *AdminService) SetMemberLedger(ledger *clusterenroll.MemberLedger) {
+	s.memberLedger.Store(ledger)
+}
+
+// SyncGetShardMembership returns the committed membership of shardID. It makes
+// the service a cluster.MembershipReader, which is how the member that signs a
+// joiner's request learns the identities to send with the certificate.
+func (s *AdminService) SyncGetShardMembership(ctx context.Context, shardID uint64) (*quicraft.Membership, error) {
+	return s.host.SyncGetShardMembership(ctx, shardID)
+}
+
+var _ cluster.MembershipReader = (*AdminService)(nil)
+
+// recordAdded records a node that was just added to the system shard in the
+// join ledger, and returns addErr, the outcome of the add. A record that
+// cannot be written does not fail an add that is committed: the committed
+// membership answers for the node before the ledger does.
+func (s *AdminService) recordAdded(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, addErr error) error {
+	ledger := s.memberLedger.Load()
+	if addErr != nil || ledger == nil || shardID != shard.ShardKV || identity == "" {
+		return addErr
+	}
+	members, err := s.host.SyncGetShardMembership(ctx, shardID)
+	if err == nil {
+		err = ledger.RecordAdded(ctx, replicaID, raftAddr, identity, members)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "member add: the node was added, but the join ledger has no record of it",
+			"shard", shardID, "replica", replicaID, "error", err)
+	}
+	return nil
 }
 
 // MemberIdentityError is returned when the identity a membership add needs
@@ -78,7 +128,8 @@ const (
 	IdentityInvalid MemberIdentityRefusal = iota
 	// IdentityConflict: the supplied identity contradicts a committed one,
 	// the committed membership binds the address to more than one identity,
-	// or it already places the replica ID at another address.
+	// it already places the replica ID at another address, or the join
+	// ledger records the node, its number or its identity otherwise.
 	IdentityConflict
 	// IdentityUnknown: the node is in no committed membership and no
 	// identity was supplied.
