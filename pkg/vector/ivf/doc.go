@@ -57,6 +57,18 @@
 //   - L2Distance: Euclidean distance (default)
 //   - CosineDistance: Cosine similarity
 //   - DotProductDistance: Maximum inner product search
+//   - ManhattanDistance: Sum of absolute differences
+//
+// # Quantization
+//
+// With [Config].UseQuantization the index keeps no vector: each list holds the
+// product-quantized code of its vectors, NumSubvectors bytes for one vector,
+// and [Index.Search] returns approximate distances computed from the codes. A
+// caller that needs the exact order asks for more candidates than it wants and
+// ranks them again by the vectors it stores. NumSubvectors must divide
+// Dimensions, NumBits is between 1 and 8, and [Index.Train] needs at least
+// 2^NumBits vectors. A quantized cosine index scales vectors to length one
+// before it clusters and encodes them.
 //
 // # Seeded clustering
 //
