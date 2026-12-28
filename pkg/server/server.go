@@ -56,7 +56,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -2780,7 +2779,7 @@ func (s *Server) startREST() error {
 	if s.opts.clusterJoinProvider != nil {
 		restOpts = append(restOpts, rest.WithClusterJoin(s.opts.clusterJoinProvider, s.opts.clusterJoinStore, s.opts.clusterJoinTrustDomain))
 		if a := joinadvertise.New(s.opts.leaseSvc, s.opts.mvccSvc, s.kvSvc); a != nil {
-			if members, ok := s.adminSvc.(cluster.MembershipReader); ok {
+			if members := service.CommittedMembers(s.adminSvc); members != nil {
 				a.WithMembers(members)
 			}
 			restOpts = append(restOpts, rest.WithClusterJoinAdvertiser(a))

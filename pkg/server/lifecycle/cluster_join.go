@@ -20,7 +20,6 @@ import (
 	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -126,8 +125,8 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 	j := &ClusterJoin{node: n, trustDomain: c.TrustDomain}
 	store := newKVStoreAdapter(n.KV, nil)
 	adminSvc, _ := n.Admin.(*service.AdminService)
-	if adminSvc != nil && n.KV != nil {
-		adminSvc.SetMemberLedger(clusterenroll.NewMemberLedger(store, c.TrustDomain))
+	if n.KV != nil {
+		service.BindMemberLedger(n.Admin, clusterenroll.NewMemberLedger(store, c.TrustDomain))
 	}
 	if n.ClusterCAProv == nil {
 		if c.Enabled {
@@ -144,7 +143,7 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 	}
 	var advertiser clusterenroll.FeatureAdvertiser
 	if a := joinadvertise.New(n.Lease, n.MVCC, n.KV); a != nil {
-		if members, ok := n.Admin.(cluster.MembershipReader); ok {
+		if members := service.CommittedMembers(n.Admin); members != nil {
 			a.WithMembers(members)
 		}
 		advertiser = a

@@ -120,7 +120,7 @@ func ledgerAdmin(store kvstore.AtomicKVStore) (*AdminService, *mockHost) {
 	}
 	host.requestAddNodeFn, host.requestAddObserverFn = commit, commit
 	svc := NewAdminService(host).(*AdminService)
-	svc.SetMemberLedger(clusterenroll.NewMemberLedger(store, "test.cluster"))
+	BindMemberLedger(svc, clusterenroll.NewMemberLedger(store, "test.cluster"))
 	return svc, host
 }
 
@@ -235,12 +235,16 @@ func TestAdminService_AddMember_LedgerWriteFailureKeepsTheAdd(t *testing.T) {
 	}
 }
 
-func TestAdminService_SyncGetShardMembership(t *testing.T) {
+func TestCommittedMembers_ReadsTheHost(t *testing.T) {
 	svc, host := ledgerAdmin(kvstore.NewMemoryKVStore())
-	m, err := svc.SyncGetShardMembership(context.Background(), shard.ShardKV)
+	m, err := CommittedMembers(svc).SyncGetShardMembership(context.Background(), shard.ShardKV)
 	if err != nil || m != host.memberships[shard.ShardKV] {
 		t.Fatalf("SyncGetShardMembership = %v, %v; want the host's membership", m, err)
 	}
+	if r := CommittedMembers(nil); r != nil {
+		t.Fatalf("CommittedMembers without an admin service = %v, want none", r)
+	}
+	BindMemberLedger(nil, nil) // nothing to bind to
 }
 
 func TestMemberIdentityError_Error(t *testing.T) {
