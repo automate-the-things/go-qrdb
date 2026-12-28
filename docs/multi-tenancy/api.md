@@ -19,7 +19,7 @@ wire over a UDS.
 | Delete | `DELETE /v1/tenants/{id}` | `TenantDelete` | `tenant.Delete` | `qrdb_tenant_delete` | `DeleteTenant` | `tenants:delete` |
 | Update quotas | `POST /v1/tenants/{id}/quotas` | `TenantUpdateQuotas` | `tenant.UpdateQuotas` | `qrdb_tenant_update_quotas` | `UpdateTenantQuotas` | `tenants:set_quotas` (platform operator) |
 | Update entitlements | `PATCH /v1/tenants/{id}/entitlements` | `TenantUpdateEntitlements` | `tenant.UpdateEntitlements` | `qrdb_tenant_update_entitlements` | `UpdateTenantEntitlements` | `tenants:set_entitlements` (platform operator) |
-| Get enrollment settings | `GET /v1/tenants/{id}/enrollment` | `TenantGetEnrollment` | `tenant.GetEnrollment` | `qrdb_tenant_get_enrollment` | `GetTenantEnrollment` | `tenants:read`, see [Enrollment settings](#enrollment-settings) |
+| Get enrollment settings | `GET /v1/tenants/{id}/enrollment` | `TenantGetEnrollment` | `tenant.GetEnrollment` | `qrdb_tenant_get_enrollment` | `GetTenantEnrollment` | `tenants:read`; another tenant needs `tenants:read:cross`, see [Enrollment settings](#enrollment-settings) |
 | Set enrollment settings | `PUT /v1/tenants/{id}/enrollment` | `TenantSetEnrollment` | `tenant.SetEnrollment` | `qrdb_tenant_set_enrollment` | `SetTenantEnrollment` | `tenants:set_enrollment`; another tenant needs `tenants:set_enrollment:cross` |
 | List deleted (retired ids) | `GET /v1/tenants/deleted/list` | `TenantListDeleted` | `tenant.ListDeleted` | `qrdb_tenant_list_deleted` | `ListDeletedTenants` | `tenants:list_deleted` |
 | Reconcile deleted (this node) | `POST /v1/tenants/deleted/reconcile` | `TenantReconcileDeleted` | `tenant.ReconcileDeleted` | `qrdb_tenant_reconcile_deleted` | `ReconcileDeletedTenants` | `tenants:reconcile_deleted` |
@@ -111,7 +111,7 @@ PUT /v1/tenants/acme/enrollment
   the permission, the target's effective isolation policy must be
   `operator-access`; the settings of a strict tenant are neither read nor set
   from outside it (`*middleware.CrossTenantIsolationError`, 403 /
-  `PERMISSION_DENIED`).
+  `PERMISSION_DENIED`). A read of another tenant's settings is audited.
 - **Setters running at once do not overwrite each other unseen.** Each change
   commits only over the record it was decided on and is decided again when that
   record moved. A set that keeps losing is refused, and changes nothing, with

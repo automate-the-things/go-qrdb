@@ -276,7 +276,7 @@ change is refused once the tenant holds data (`ErrTenantHasData`). Changing
 ### `qrdb tenant enrollment get <id>`
 
 Shows the tenant's enrollment settings, and whether each is stored or the
-default. Needs `tenants:read`.
+default. Needs `tenants:read`, and `tenants:read:cross` for another tenant.
 
 ### `qrdb tenant enrollment set <id>`
 
