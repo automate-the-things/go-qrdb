@@ -152,10 +152,14 @@ func TestRoleQuota_BuiltInRolesAreNotMetered(t *testing.T) {
 	kv := newMemKVStore()
 	s := newMeteredRoleStore(t, kv, q)
 	ctx := context.Background()
-	for _, r := range BuiltInRoles("acme") {
+	owner := OwnerRole("acme")
+	for _, r := range append(BuiltInRoles("acme"), owner) {
 		if _, err := s.CreateRole(ctx, &CreateRoleRequest{ID: r.ID, Name: r.Name, TenantID: "acme", Permissions: r.Permissions}); err != nil {
 			t.Fatalf("CreateRole(%s): %v", r.Name, err)
 		}
+	}
+	if _, ok := errors.AsType[*SystemRoleImmutableError](s.DeleteRole(ctx, owner.ID)); !ok {
+		t.Fatal("DeleteRole(Owner) was not refused as a system role")
 	}
 	q.requireCount(t, "acme", 0, 0)
 
