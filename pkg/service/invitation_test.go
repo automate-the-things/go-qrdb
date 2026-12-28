@@ -46,6 +46,7 @@ import (
 // invitationResolver gives every tenant its own in-memory store, as the
 // production resolver gives every tenant its own keyspace.
 type invitationResolver struct {
+	open   func() kvstore.KVStore
 	mu     sync.Mutex
 	stores map[string]kvstore.KVStore
 }
@@ -55,7 +56,7 @@ func (r *invitationResolver) Resolve(_ context.Context, tenantID string) (kvstor
 	defer r.mu.Unlock()
 	s, ok := r.stores[tenantID]
 	if !ok {
-		s = kvstoretest.NewGuardedMemoryStore()
+		s = r.open()
 		r.stores[tenantID] = s
 	}
 	return s, nil
@@ -101,7 +102,14 @@ type invitationFixture struct {
 
 func newInvitationFixture(t *testing.T) *invitationFixture {
 	t.Helper()
-	resolver := &invitationResolver{stores: map[string]kvstore.KVStore{}}
+	return newInvitationFixtureOver(t, func() kvstore.KVStore { return kvstoretest.NewGuardedMemoryStore() })
+}
+
+// newInvitationFixtureOver is newInvitationFixture with each tenant's store
+// made by open.
+func newInvitationFixtureOver(t *testing.T, open func() kvstore.KVStore) *invitationFixture {
+	t.Helper()
+	resolver := &invitationResolver{open: open, stores: map[string]kvstore.KVStore{}}
 	u, err := user.NewRoutingService(resolver, dao.NewAtomicIncrementGenerator(1))
 	if err != nil {
 		t.Fatalf("user routing: %v", err)

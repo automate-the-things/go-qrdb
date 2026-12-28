@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"strconv"
 	"time"
 
@@ -166,6 +167,7 @@ func (s *InvitationService) RedeemInvitationWithFactor(ctx context.Context, req 
 		return nil, &InvitationInvalidError{}
 	}
 	factor := *proved
+	factor.Metadata = maps.Clone(factor.Metadata)
 	factor.UserID = activation.Pending.ID
 	factor.CreatedBy = auth.FactorCreatedBySelf
 
