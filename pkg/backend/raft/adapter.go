@@ -302,7 +302,9 @@ func (a *HostAdapter) FollowerRead(ctx context.Context, shardID uint64, query in
 // AllowStale flag:
 //
 //   - Linearizable, LeaseRead: SyncRead — linearizable via ReadIndex.
-//   - FollowerRead: ReadIndex on any node (leader or follower).
+//   - FollowerRead: FollowerRead — local read on any node (leader or
+//     follower) once it has applied the commit index it knows; no ReadIndex
+//     round trip, so it can miss newer writes during a partition.
 //   - Eventual: StaleRead — local read without coordination.
 //   - otherwise: AllowStale → StaleRead; else SyncRead.
 //

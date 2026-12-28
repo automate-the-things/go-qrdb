@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -2753,8 +2755,7 @@ func runStart(f *startFlags) (err error) {
 				Index:                f.indexConfig,
 				TimeSeries:           f.timeSeriesConfig,
 				WatchHub:             watchHubOpts,
-				SnapshotEntries:      f.snapshotEntries,
-				CompactionOverhead:   f.compactionOverhead,
+				Raft:                 raftShardSettings(f),
 				Lease:                f.leaseConfig,
 				VolumeNodeID:         nodeID,
 			})
@@ -4395,19 +4396,24 @@ func buildHostConfig(f *startFlags, mtls *quicraftconfig.MTLSConfig) quicraftcon
 	return hc
 }
 
-// buildShardConfig constructs a shard Config from the parsed start flags.
-func buildShardConfig(f *startFlags) quicraftconfig.Config {
-	cfg := quicraftconfig.Config{
-		ShardID:            f.shardID,
-		ReplicaID:          f.replicaID,
-		MaxInMemLogSize:    f.maxInMemLogSize,
+// raftShardSettings returns the per-shard settings of the "raft" section as
+// the start flags resolved them. Every shard the daemon starts takes them
+// through shardconfig.FromRaft: the system shard and each tenant's.
+func raftShardSettings(f *startFlags) qrdbconfig.RaftConfig {
+	return qrdbconfig.RaftConfig{
 		SnapshotEntries:    f.snapshotEntries,
 		CompactionOverhead: f.compactionOverhead,
-		LeaseRead:          f.leaseRead,
+		MaxInMemLogSize:    f.maxInMemLogSize,
+		LeaseRead:          qrdbconfig.BoolPtr(f.leaseRead),
+		CheckQuorum:        qrdbconfig.BoolPtr(f.checkQuorum),
 	}
-	if !f.checkQuorum {
-		cfg.CheckQuorum = quicraftconfig.BoolPtr(false)
-	}
+}
+
+// buildShardConfig constructs a shard Config from the parsed start flags.
+func buildShardConfig(f *startFlags) quicraftconfig.Config {
+	cfg := shardconfig.FromRaft(raftShardSettings(f))
+	cfg.ShardID = f.shardID
+	cfg.ReplicaID = f.replicaID
 
 	// No peer can reach a transport-less host, so a single-node daemon's
 	// system shard can never grow its voting membership and its quorum is
@@ -4928,6 +4934,12 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
 	}
+	// The boot stores above stay unmetered: first boot is never refused.
+	userQuota, roleQuota, err := lifecycle.IdentityQuotaOptions(tenantSvc, slog.Default())
+	if err != nil {
+		return nil, &AuthBootstrapError{Step: "user and role quotas", Err: err}
+	}
+	userOpts = append(slices.Clone(userOpts), userQuota)
 	userSvc, err := user.NewStore(systemStore, userIDGen, append([]user.Option{
 		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(systemIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
 	if err != nil {
@@ -4942,7 +4954,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		return nil, &AuthBootstrapError{Step: "group role holder revoker", Err: err}
 	}
 	roleSvc, err := role.NewStore(systemStore,
-		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(),
+		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(), roleQuota,
 		role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "role store", Err: err}
@@ -4990,7 +5002,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		if rgErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed group role holder revoker", Err: rgErr}
 		}
-		routedRoles, rrErr := role.NewRoutingService(resolver, role.WithAuditLogger(auditLogger),
+		routedRoles, rrErr := role.NewRoutingService(resolver, role.WithAuditLogger(auditLogger), roleQuota,
 			role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 		if rrErr != nil {
 			return nil, &AuthBootstrapError{Step: "routed role store", Err: rrErr}
