@@ -1629,7 +1629,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonCodecConfig.UseOptimized	field bool `
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonCodecConfig.WireCodec	field string `yaml:"wire_codec"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig	type = github.com/jeremyhahn/go-qrdb/pkg/config.Config
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.Auth	field github.com/jeremyhahn/go-qrdb/pkg/config.AuthConfig `yaml:"auth"`
-github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.Backup	field github.com/jeremyhahn/go-qrdb/pkg/config.BackupConfig `yaml:"backup,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.Backup	field github.com/jeremyhahn/go-qrdb/pkg/config.BackupConfig `yaml:"backup"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.Bootstrap	field github.com/jeremyhahn/go-qrdb/pkg/config.BootstrapConfig `yaml:"bootstrap"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.CORS	field github.com/jeremyhahn/go-qrdb/pkg/config.CORSConfig `yaml:"cors"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonConfig.ClusterJoin	field github.com/jeremyhahn/go-qrdb/pkg/config.ClusterJoinConfig `yaml:"cluster_join"`
