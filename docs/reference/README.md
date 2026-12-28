@@ -56,6 +56,7 @@ has no copy in this directory, for the reason given under the table.
 | [grpc-web-protocol.md](grpc-web-protocol.md) | gRPC Web | grpc/grpc commit `5563edae1431e2955c38b1f1ba1ccf7f2c4cebd2` | `pkg/api/grpcweb` (gRPC-Web framing over the gRPC server's own handler, served by `pkg/api/rest`) | https://github.com/grpc/grpc/blob/5563edae1431e2955c38b1f1ba1ccf7f2c4cebd2/doc/PROTOCOL-WEB.md |
 | link only | MySQL Client/Server Protocol | as implemented by go-mysql-server | `pkg/sql/mysql` (via dolthub go-mysql-server and vitess) | https://dev.mysql.com/doc/dev/mysql-server/latest/PAGE_PROTOCOL.html |
 | link only | PostgreSQL Frontend/Backend Protocol | protocol 3.0 | `pkg/sql/pgsql` (via jeroenrinzema/psql-wire v0.20.0; jackc/pgx `pgtype` for values) | https://www.postgresql.org/docs/current/protocol.html |
+| link only | crontab: schedule periodic background work (the five time fields) | IEEE Std 1003.1-2024 (POSIX.1-2024) | `internal/cronexpr` (via robfig/cron v3.0.1; see the deviations below) | https://pubs.opengroup.org/onlinepubs/9799919799/utilities/crontab.html |
 | link only | etcd v3 API | etcd API v3.7 (`go.etcd.io/etcd/api/v3` v3.7.3) | `pkg/api/etcd` | https://etcd.io/docs/v3.7/learning/api/ |
 | link only | Model Context Protocol specification | as implemented by `mark3labs/mcp-go` v1.5.0 | `pkg/api/mcp`, `sdk/go/transport/mcp` | https://modelcontextprotocol.io/specification |
 | link only | In Search of an Understandable Consensus Algorithm (Raft) | extended version, 2014 | go-quicraft (consensus; consumed, not implemented, here) | https://raft.github.io/raft.pdf |
@@ -69,9 +70,20 @@ has no copy in this directory, for the reason given under the table.
   of a PDF, and one phrase of RFC 9110's own prose, read to it as violations.
   The copies land once the scanner can tell a verbatim third-party standard
   from project prose.
+- **POSIX.** The standard is under the copyright of IEEE and The Open Group, so
+  it is linked, not copied.
 - **MySQL, PostgreSQL, etcd, MCP and the Raft paper.** Their redistribution
   terms are vendor documentation or paper copyright that this index does not
   confirm, so they are linked, not copied.
+
+## The POSIX crontab deviations
+
+`internal/cronexpr` reads the five time fields of `crontab`, in UTC, through
+`github.com/robfig/cron/v3`. It differs from the standard in two places:
+
+- **Steps.** `*/6`, `10-40/15` and `5/20` (`5-59/20`) are accepted.
+- **Month with day of week.** The month always restricts: `0 2 * 6 1` is the
+  Mondays of June. The standard says every day of June and every Monday.
 
 ## The draft-ietf-hpke-pq pin
 
