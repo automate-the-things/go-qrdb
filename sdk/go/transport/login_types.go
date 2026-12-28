@@ -55,6 +55,21 @@ type BeginLoginRequest struct {
 	TenantID string `json:"tenantID,omitempty"`
 }
 
+// FactorUsage is what a factor verifier read from the proof it accepted
+// (embedded.FactorVerifier). It is built in process and never crosses the
+// wire. A fido2 sign-in needs one: without it the sign-in is refused.
+type FactorUsage struct {
+	// SignCount is the signature counter of the assertion. The sign-in
+	// stores it on the fido2 factor before a session is issued. It is not
+	// read for the other factor types.
+	SignCount uint32
+
+	// CloneWarning is true when the counter did not advance as the verifier
+	// expects of one authenticator. go-qrdb does not act on it: a verifier
+	// that wants such a proof refused returns an error.
+	CloneWarning bool
+}
+
 // LoginChallengeRequest is what the login ceremony hands a factor
 // authenticator that issues its own challenge (embedded.FactorChallenger).
 // It is built in process and never crosses the wire.

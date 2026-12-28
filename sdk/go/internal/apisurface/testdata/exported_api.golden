@@ -9864,6 +9864,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorTypePKCS11	const github.com
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorTypeUnsupportedError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorTypeUnsupportedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorTypeUnsupportedError.Type	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorUsage	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorUsage.CloneWarning	field bool
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorUsage.SignCount	field uint32
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorVerificationError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorVerificationError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorVerificationError.FactorID	field string
@@ -12078,7 +12081,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger	type in
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger.BeginChallenge	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier.Type	method() github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier.Verify	method(ctx context.Context, factor *github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor, challenge github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyChallenge) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier.Verify	method(ctx context.Context, factor *github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor, challenge github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyChallenge) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorUsage, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.HolderActLimitFunc	type func(key string, anonymous bool) (allowed bool, retryAfter time.Duration)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.HolderActRateLimitedError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.HolderActRateLimitedError.Error	method (*T)() string
@@ -12143,7 +12146,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Issue	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Resolve	method(ctx context.Context, bearer string) (*github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Revoke	method(ctx context.Context, bearer string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.TenantFactorVerifier	type interface
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.TenantFactorVerifier.VerifyTenant	method(ctx context.Context, tenantID string, factor *github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor, challenge github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyChallenge) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.TenantFactorVerifier.VerifyTenant	method(ctx context.Context, tenantID string, factor *github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor, challenge github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyChallenge) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorUsage, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ActivatePending	method (*T)(ctx context.Context, userID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ActivateWithCertBinding	method (*T)(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)

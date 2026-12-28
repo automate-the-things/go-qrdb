@@ -196,17 +196,17 @@ type testFIDO2Verifier struct{}
 
 func (testFIDO2Verifier) Type() transport.FactorType { return transport.FactorTypeFIDO2 }
 
-func (testFIDO2Verifier) Verify(_ context.Context, _ *auth.AuthFactor, ch transport.VerifyChallenge) error {
+func (testFIDO2Verifier) Verify(_ context.Context, _ *auth.AuthFactor, ch transport.VerifyChallenge) (*transport.FactorUsage, error) {
 	if string(ch.Signature) != string(testLoginProof) {
-		return errors.New("test verifier: unexpected signature")
+		return nil, errors.New("test verifier: unexpected signature")
 	}
-	return nil
+	return &transport.FactorUsage{}, nil
 }
 
 func (v acceptAnyVerifier) Type() transport.FactorType { return v.typ }
 
-func (v acceptAnyVerifier) Verify(context.Context, *auth.AuthFactor, transport.VerifyChallenge) error {
-	return nil
+func (v acceptAnyVerifier) Verify(context.Context, *auth.AuthFactor, transport.VerifyChallenge) (*transport.FactorUsage, error) {
+	return &transport.FactorUsage{}, nil
 }
 
 // TestFinishLogin_SignatureFactorWithoutSignature_Refused: a registered

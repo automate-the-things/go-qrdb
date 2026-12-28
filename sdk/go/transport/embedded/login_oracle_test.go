@@ -18,11 +18,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -32,6 +34,25 @@ type markRecordingStore struct {
 	*memUserAuthFactorService
 	calls atomic.Int32
 	done  chan string
+	// usages counts the RecordUsage calls.
+	usages atomic.Int32
+}
+
+func (s *markRecordingStore) RecordUsage(ctx context.Context, seen *auth.AuthFactor, signCount uint32, usedAt time.Time) error {
+	s.usages.Add(1)
+	return s.memUserAuthFactorService.RecordUsage(ctx, seen, signCount, usedAt)
+}
+
+// signCount returns the signature counter stored for id, "" for none.
+func (s *markRecordingStore) signCount(t *testing.T, id string) string {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.factors[id]
+	if !ok {
+		t.Fatalf("factor %q not in the store", id)
+	}
+	return f.Metadata[auth.MetadataPasskeySignCount]
 }
 
 func (s *markRecordingStore) MarkUsed(ctx context.Context, id string, ts time.Time) error {
@@ -61,22 +82,22 @@ type refusingVerifier struct{ typ transport.FactorType }
 
 func (v refusingVerifier) Type() transport.FactorType { return v.typ }
 
-func (refusingVerifier) Verify(context.Context, *auth.AuthFactor, transport.VerifyChallenge) error {
-	return errors.New("signature does not verify")
+func (refusingVerifier) Verify(context.Context, *auth.AuthFactor, transport.VerifyChallenge) (*transport.FactorUsage, error) {
+	return nil, errors.New("signature does not verify")
 }
 
 const markUsedFactorID = "factor-markused"
 
-// newMarkUsedFixture enrols one fido2 factor for user 7 (active or not) and
-// registers v as the fido2 verifier; a nil v registers none.
-func newMarkUsedFixture(t *testing.T, active bool, v FactorVerifier) (*failClosedFixture, []byte, *markRecordingStore, *auth.LoginResolver) {
+// newMarkUsedFixture enrols one factor of type typ for user 7 (active or not)
+// and registers v as its verifier; a nil v registers none.
+func newMarkUsedFixture(t *testing.T, typ auth.AuthFactorType, active bool, v FactorVerifier) (*failClosedFixture, []byte, *markRecordingStore, *auth.LoginResolver) {
 	t.Helper()
 	cred := sha256.Sum256([]byte("markused-credential"))
 	store := &markRecordingStore{memUserAuthFactorService: newMemUserAuthFactorService(), done: make(chan string, 1)}
 	if err := store.Add(context.Background(), 7, &auth.AuthFactor{
 		ID:         markUsedFactorID,
 		UserID:     7,
-		Type:       auth.AuthFactorFIDO2,
+		Type:       typ,
 		Credential: cred[:],
 	}); err != nil {
 		t.Fatalf("Add factor: %v", err)
@@ -125,7 +146,7 @@ func TestFinishLogin_NoEnrollmentOracle(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, cred, _, _ := newMarkUsedFixture(t, true, tc.verifier)
+			f, cred, _, _ := newMarkUsedFixture(t, auth.AuthFactorFIDO2, true, tc.verifier)
 			finEnrolled, errEnrolled := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, tc.sig)
 			f.requireNoSession(t, finEnrolled, errEnrolled)
 			finUnenrolled, errUnenrolled := f.login(t, context.Background(), transport.FactorTypeFIDO2, unenrolled[:], tc.sig)
@@ -159,7 +180,7 @@ func TestFinishLogin_RefusedLoginMarksNoFactorUsed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, cred, store, resolver := newMarkUsedFixture(t, tc.active, tc.verifier)
+			f, cred, store, resolver := newMarkUsedFixture(t, auth.AuthFactorFIDO2, tc.active, tc.verifier)
 			fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, tc.sig)
 			f.requireNoSession(t, fin, err)
 			// Drain the resolver's scheduled factor updates: MarkUsed runs
@@ -168,6 +189,9 @@ func TestFinishLogin_RefusedLoginMarksNoFactorUsed(t *testing.T) {
 			resolver.Wait()
 			if n := store.calls.Load(); n != 0 {
 				t.Fatalf("a refused login called MarkUsed %d time(s)", n)
+			}
+			if n := store.usages.Load(); n != 0 {
+				t.Fatalf("a refused login called RecordUsage %d time(s)", n)
 			}
 			if ts := store.lastUsed(t, markUsedFactorID); ts != nil {
 				t.Fatalf("a refused login set LastUsedAt to %v", ts)
@@ -179,8 +203,8 @@ func TestFinishLogin_RefusedLoginMarksNoFactorUsed(t *testing.T) {
 // TestFinishLogin_IssuedLoginMarksTheFactorUsed is the control: a login that
 // issues a session marks its factor used.
 func TestFinishLogin_IssuedLoginMarksTheFactorUsed(t *testing.T) {
-	f, cred, store, _ := newMarkUsedFixture(t, true, countingVerifier{typ: transport.FactorTypeFIDO2, calls: &atomic.Int32{}})
-	fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
+	f, cred, store, _ := newMarkUsedFixture(t, auth.AuthFactorPIV, true, countingVerifier{typ: transport.FactorTypePIV, calls: &atomic.Int32{}})
+	fin, err := f.login(t, context.Background(), transport.FactorTypePIV, cred, testLoginProof)
 	if err != nil || fin == nil || fin.Bearer == "" {
 		t.Fatalf("login: fin=%+v err=%v", fin, err)
 	}
@@ -202,12 +226,12 @@ func TestFinishLogin_IssuedLoginMarksTheFactorUsed(t *testing.T) {
 // proof verifies but whose session issuance fails leaves LastUsedAt untouched.
 func TestFinishLogin_FailedIssuanceMarksNoFactorUsed(t *testing.T) {
 	calls := &atomic.Int32{}
-	f, cred, store, resolver := newMarkUsedFixture(t, true, countingVerifier{typ: transport.FactorTypeFIDO2, calls: calls})
+	f, cred, store, resolver := newMarkUsedFixture(t, auth.AuthFactorPIV, true, countingVerifier{typ: transport.FactorTypePIV, calls: calls})
 	errIssue := errors.New("session issuance failed")
 	f.issuer.issueFn = func(context.Context, *auth.Identity) (string, time.Time, error) {
 		return "", time.Time{}, errIssue
 	}
-	fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
+	fin, err := f.login(t, context.Background(), transport.FactorTypePIV, cred, testLoginProof)
 	if !errors.Is(err, errIssue) {
 		t.Fatalf("login err = %v, want the issuance error", err)
 	}
@@ -223,5 +247,85 @@ func TestFinishLogin_FailedIssuanceMarksNoFactorUsed(t *testing.T) {
 	}
 	if ts := store.lastUsed(t, markUsedFactorID); ts != nil {
 		t.Fatalf("a failed issuance set LastUsedAt to %v", ts)
+	}
+}
+
+// recorderlessFactorService is a factor service without RecordUsage.
+type recorderlessFactorService struct {
+	service.UserAuthFactorServicer
+}
+
+// TestFinishLogin_PasskeyUsageMandatory: a passkey login writes the counter its
+// verifier returned before a session is issued, is refused when it cannot, and
+// never falls back to MarkUsed.
+func TestFinishLogin_PasskeyUsageMandatory(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			verifier   *mockVerifier
+			recorder   bool
+			wantReason string
+		}{
+			"no usage":    {&mockVerifier{typ: transport.FactorTypeFIDO2, noUsage: true}, true, "no usage"},
+			"no recorder": {&mockVerifier{typ: transport.FactorTypeFIDO2, signCount: 5}, false, "cannot record"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f, cred, store, resolver := newMarkUsedFixture(t, auth.AuthFactorFIDO2, true, tc.verifier)
+				if !tc.recorder {
+					f.tr.userAuthFactorSvc = recorderlessFactorService{store}
+				}
+				fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
+				f.requireNoSession(t, fin, err)
+				var refused *transport.FactorVerificationError
+				if !errors.As(err, &refused) || refused.FactorID != markUsedFactorID || !strings.Contains(refused.Reason, tc.wantReason) {
+					t.Fatalf("login err = %v, want a FactorVerificationError for the factor with %q", err, tc.wantReason)
+				}
+				resolver.Wait()
+				if u, m := store.usages.Load(), store.calls.Load(); u != 0 || m != 0 {
+					t.Fatalf("RecordUsage ran %d time(s), MarkUsed %d, want neither", u, m)
+				}
+				if ts := store.lastUsed(t, markUsedFactorID); ts != nil {
+					t.Fatalf("a refused login set LastUsedAt to %v", ts)
+				}
+			})
+		}
+	})
+
+	errIssue := errors.New("session issuance failed")
+	for name, issueErr := range map[string]error{"issued": nil, "issuance fails": errIssue} {
+		t.Run(name, func(t *testing.T) {
+			f, cred, store, resolver := newMarkUsedFixture(t, auth.AuthFactorFIDO2, true,
+				&mockVerifier{typ: transport.FactorTypeFIDO2, signCount: 5})
+			issued := 0
+			f.issuer.issueFn = func(context.Context, *auth.Identity) (string, time.Time, error) {
+				issued++
+				if n := store.usages.Load(); n != 1 {
+					t.Errorf("RecordUsage ran %d time(s) before the issuer, want 1", n)
+				}
+				if issueErr != nil {
+					return "", time.Time{}, issueErr
+				}
+				return "bearer", time.Now().Add(time.Hour), nil
+			}
+			fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
+			if !errors.Is(err, issueErr) {
+				t.Fatalf("login err = %v, want %v", err, issueErr)
+			}
+			if (fin != nil) != (issueErr == nil) {
+				t.Fatalf("login = %+v with issuance error %v", fin, issueErr)
+			}
+			if issued != 1 {
+				t.Fatalf("the issuer ran %d time(s), want 1", issued)
+			}
+			resolver.Wait()
+			if u, m := store.usages.Load(), store.calls.Load(); u != 1 || m != 0 {
+				t.Fatalf("RecordUsage ran %d time(s), MarkUsed %d, want 1 and 0", u, m)
+			}
+			if got := store.signCount(t, markUsedFactorID); got != "5" {
+				t.Fatalf("stored sign count = %q, want 5", got)
+			}
+			if store.lastUsed(t, markUsedFactorID) == nil {
+				t.Fatal("LastUsedAt not set with the counter")
+			}
+		})
 	}
 }

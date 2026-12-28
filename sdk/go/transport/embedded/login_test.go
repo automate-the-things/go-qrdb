@@ -810,11 +810,16 @@ func TestLoginClient_FinishLogin_ScopesResolutionToSessionTenant(t *testing.T) {
 	cred := []byte("cred-tenant-a")
 	factor := &auth.AuthFactor{ID: "f-a", UserID: 1, Type: auth.AuthFactorFIDO2, Credential: cred}
 	store.enroll("tenant-a", factor)
+	factorSvc := newMemUserAuthFactorService()
+	if err := factorSvc.Add(context.Background(), 1, factor); err != nil {
+		t.Fatalf("Add factor: %v", err)
+	}
 	lookup := &memUserLookup{principals: map[uint64]*auth.Principal{
 		1: {ID: 1, Username: "alice", TenantID: "tenant-a", Roles: []string{"User"}, Active: true},
 	}}
 	resolver := auth.NewLoginResolver(store, lookup)
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
+		WithUserAuthFactorService(factorSvc),
 		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
