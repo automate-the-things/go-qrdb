@@ -22,8 +22,9 @@ import (
 // credentials.CredentialService.SetSealedFormatGate takes on host. A nil host,
 // or a standalone node, which is its own whole cluster, gets nil: the sealed
 // value format is written from the first start. A clustered node writes it
-// once featuregate.CredentialSealedValues is active cluster-wide, because a
-// member that predates it would hand the ciphertext out as the credential
+// once featuregate.CredentialSealedValues and
+// featuregate.CredentialAlgorithmHeader are both active cluster-wide, because a
+// member that predates either would hand the ciphertext out as the credential
 // value. A clustered host that gates no features cannot tell, so it keeps
 // writing plaintext.
 func CredentialSealedFormatRequired(host service.Host) func() bool {
@@ -34,5 +35,8 @@ func CredentialSealedFormatRequired(host service.Host) func() bool {
 	if !ok {
 		return func() bool { return false }
 	}
-	return func() bool { return gated.FeatureEnabled(0, featuregate.CredentialSealedValues) }
+	return func() bool {
+		return gated.FeatureEnabled(0, featuregate.CredentialSealedValues) &&
+			gated.FeatureEnabled(0, featuregate.CredentialAlgorithmHeader)
+	}
 }
