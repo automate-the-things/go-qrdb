@@ -84,6 +84,9 @@ wins. With `default_retention` at zero, its default, such metrics keep every
 point.
 
 `TSDeleteRequest`: `metric`, optional `tags`, optional `start_ns`/`end_ns`.
+Either bound may be left out; one that is given counts whatever its value, so 0
+is 1970 and a negative number is a time before it. In Go the two fields are
+pointers, and nil leaves the bound out.
 **With no range, the whole series is deleted.** The default end is the largest
 timestamp, so points dated in the future go too. Points of another metric, such
 as `disk:0` for `disk`, stay.
@@ -130,6 +133,8 @@ Aggregate results are bounded by the bucket count.
 |---|---|---|
 | Success | 200 | `OK` |
 | `end_ns < start_ns` | 400 | `INVALID_ARGUMENT` |
+| Delete bound that is empty or no number | 400 | — |
+| Point key too long: metric and tags together over about 64 KiB | 400 | `INVALID_ARGUMENT` |
 | Unknown aggregation function | 400 | `INVALID_ARGUMENT` |
 | `percentile` function without a percentile value | 400 | `INVALID_ARGUMENT` |
 | Retention with `duration_ns <= 0` | 400 | `INVALID_ARGUMENT` |
