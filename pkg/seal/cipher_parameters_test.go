@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"testing"
 
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -91,6 +92,29 @@ func TestStorageBarrier_CipherParameters(t *testing.T) {
 		require.NoError(t, b.Seal())
 		states(t, b, store, 1<<32)
 		states(t, open(t, store, 0, seal.NewDeferredSoftwareStrategy()), store, 1<<32)
+	})
+	t.Run("a store moved from a host with another cipher, and a damaged record", func(t *testing.T) {
+		store := seal.NewMemoryBackend()
+		require.NoError(t, open(t, store, 0, seal.NewDeferredSoftwareStrategy()).Initialize(t.Context(), creds(t)))
+		blob, err := store.Get(t.Context(), cipherRootKeyPath)
+		require.NoError(t, err)
+		var record seal.SealedRootKey
+		require.NoError(t, json.Unmarshal(blob, &record))
+		for _, other := range []seal.SymmetricAlgorithm{quicraftseal.AlgAES256GCM, quicraftseal.AlgChaCha20Poly1305} {
+			record.Algorithm = other
+			moved, err := json.Marshal(record)
+			require.NoError(t, err)
+			require.NoError(t, store.Put(t.Context(), cipherRootKeyPath, moved))
+			states(t, open(t, store, 0, seal.NewDeferredSoftwareStrategy()), store, 1<<32)
+		}
+		b := open(t, store, 0, seal.NewDeferredSoftwareStrategy())
+		require.Equal(t, seal.StrategyPassphrase, b.Status().Strategy)
+		for _, damaged := range []string{"{", `{"strategy":"passphrase","algorithm":99}`} {
+			require.NoError(t, store.Put(t.Context(), cipherRootKeyPath, []byte(damaged)))
+			statesNone(t, b)
+		}
+		require.NoError(t, store.Delete(t.Context(), cipherRootKeyPath))
+		statesNone(t, b)
 	})
 	t.Run("a configured message limit", func(t *testing.T) {
 		store := seal.NewMemoryBackend()
