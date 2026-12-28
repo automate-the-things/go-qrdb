@@ -1396,7 +1396,9 @@ client --TLS ClientHello (SNI acme.<tenant-sni-suffix>)--> node X  (not serving 
   from the entries it holds; a name no tenant holds and a suspended entry are
   refused.
 
-  The SDK and CLI set the SNI from the tenant they are configured for.
+  The SDK and CLI send the host they dial, or the full name given with
+  `transport.WithTLSServerName` or `--tls-server-name`. They do not build the
+  name from a tenant id: a client does not know the suffix.
 - **The serving node binds the SNI to the certificate.** A client whose
   certificate names a different tenant from its SNI is refused. Otherwise a client could steer a relay to
   the wrong tenant's serving set.
