@@ -24,11 +24,12 @@ import (
 	"strconv"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 )
 
 // The join ledger is the join-identity record of a node (joinIdentityPrefix)
