@@ -19,7 +19,8 @@ package integration_test
 // own store, given only a sdk.TenantStoreResolver and the tenant's ID: on a
 // standalone node, and on a three-member cluster where the changes are made on
 // one member and watched on another. A shared and a barrier-isolated tenant
-// are covered in both modes, a raft-isolated one on the cluster.
+// are covered in both modes, a raft-isolated one on the cluster only: a
+// standalone node refuses to create one (homeCase.raftOnly).
 //
 //   - A put, a compare-and-swap, a guarded batch and a delete arrive in the
 //     order they were made, with the keys the store itself names them by.
