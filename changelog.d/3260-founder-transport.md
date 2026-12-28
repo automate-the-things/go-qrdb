@@ -1,0 +1,12 @@
+Changed:
+
+- **A one-node cluster grows without a restart of its founder (#3260).** A node
+  alone in its peer list runs its Raft transport from its first start when it
+  holds a Raft certificate and either signs joins (`--cluster-join-enabled`) or
+  has a Raft address that another host can dial. It then uses the ordinary
+  election timing, and a second node is added while it keeps running. A node on
+  a loopback Raft address that signs no joins still has no transport. A node
+  started with `--join` always has one, so it needs a fixed Raft port. Like
+  every node with a transport, such a founder answers with a retryable
+  `SEAL_STATE_UNCONFIRMED` for a moment after its start, until it has read which
+  features its cluster has activated.

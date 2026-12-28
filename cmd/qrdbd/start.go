@@ -277,6 +277,11 @@ type startFlags struct {
 	clusterJoinListenHost string
 	clusterJoinListenPort int
 
+	// raftCertificate reports that this node holds a Raft certificate. It is
+	// resolved at start, not set by a flag: initializeNode takes it from the
+	// node's TLS material before anything asks hasRaftTransport.
+	raftCertificate bool
+
 	leaseRead   bool
 	checkQuorum bool
 
@@ -3835,8 +3840,8 @@ func nodeCapabilities(f *startFlags) (capabilities.Capabilities, error) {
 
 // initializeNode performs all initialization: validates flags, creates the
 // host, and starts the shard. Returns the running host or an error.
-// The bundle is used to configure mTLS on the QUIC transport for
-// multi-node clusters (nil for single-node which uses WithoutTransport).
+// The bundle configures mTLS on the Raft transport of a host that has one
+// (hasRaftTransport); it is nil for a node that holds no TLS material.
 func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, complianceAudit audit.AuditLogger, auditPolicy audit.FailurePolicy) (*quicraft.Host, error) {
 	slog.Info("starting qrdbd node",
 		"listen", f.listen,
@@ -3849,13 +3854,17 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 		"discovery", f.discoveryMethod,
 	)
 
+	f.raftCertificate = bundle != nil && len(bundle.CertPEM) != 0
+	transport := hasRaftTransport(f)
+
 	// A binary that lacks a feature this node has seen activated refuses
 	// here, before any shard starts: its state machine would refuse that
 	// feature's log entries as an absent capability and advance past them,
-	// and the replica would diverge (featuregate.LedgerFile). A standalone
-	// node then records every feature it supports as activated, so an older
-	// binary refuses its data directory the same way (checkFeatureLedger).
-	if err := checkFeatureLedger(f.dataDir, isSingleNode(f)); err != nil {
+	// and the replica would diverge (featuregate.LedgerFile). A node with no
+	// transport has no feature gate, so it then records every feature it
+	// supports as activated, and an older binary refuses its data directory
+	// the same way (checkFeatureLedger).
+	if err := checkFeatureLedger(f.dataDir, !transport); err != nil {
 		return nil, err
 	}
 
@@ -3883,9 +3892,9 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 			return nil, err
 		}
 	}
-	// A multi-node Raft transport cannot use a kernel-assigned port: it is
-	// advertised to peers as configured (go-qrdb#374).
-	if !isSingleNode(f) {
+	// A Raft transport cannot use a kernel-assigned port: it is advertised to
+	// peers as configured (go-qrdb#374).
+	if transport {
 		if err := cluster.CheckRaftTransportPort("--raft-address", f.raftAddress); err != nil {
 			return nil, err
 		}
@@ -3894,9 +3903,9 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 		}
 	}
 
-	// Build mTLS config for transport (nil for single-node).
+	// Build mTLS config for the transport (nil for a host without one).
 	var mtlsCfg *quicraftconfig.MTLSConfig
-	if !isSingleNode(f) && bundle != nil {
+	if transport && bundle != nil {
 		mtlsCfg = &quicraftconfig.MTLSConfig{
 			CACert: bundle.CACertPEM,
 			Cert:   bundle.CertPEM,
@@ -3918,16 +3927,14 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 	f.leaderEvents = server.NewLeaderEvents()
 	hostCfg.EventListener = f.leaderEvents.Listener()
 
-	// Determine host options based on peer count.
-	// Single-node (no remote peers) uses WithoutTransport.
-	//
-	// isSingleNode is the SAME predicate buildHostConfig and buildShardConfig
-	// use to decide the transport-less Raft tunings. The tunings are sound
-	// only for a host with no network, so the two must never diverge.
+	// hasRaftTransport is the SAME predicate buildHostConfig and
+	// buildShardConfig use to decide the transport-less Raft tunings. The
+	// tunings are sound only for a host with no network, so the two must
+	// never diverge.
 	var hostOpts []quicraft.HostOption
-	if isSingleNode(f) {
+	if !transport {
 		hostOpts = append(hostOpts, quicraft.WithoutTransport())
-		slog.Info("single-node mode, transport disabled")
+		slog.Info("raft transport disabled: no other host can reach this node")
 	}
 
 	// The Raft WAL's at-rest posture -- WithoutEncryption with seal disabled,
@@ -4380,11 +4387,11 @@ func buildHostConfig(f *startFlags, mtls *quicraftconfig.MTLSConfig) quicraftcon
 		},
 	}
 
-	// A single-node daemon builds its host WithoutTransport (initializeNode),
-	// so it would otherwise inherit go-quicraft's WAN RTT estimate (200 ms) —
-	// an election budget sized for a link this host does not have.
+	// A host built WithoutTransport (initializeNode) would otherwise inherit
+	// go-quicraft's WAN RTT estimate (200 ms) — an election budget sized for
+	// a link this host does not have.
 	// See cluster.TransportlessRTTMillisecond (go-qrdb#250).
-	if isSingleNode(f) {
+	if !hasRaftTransport(f) {
 		cluster.ApplyTransportlessHostTuning(&hc)
 	}
 	return hc
@@ -4409,17 +4416,15 @@ func buildShardConfig(f *startFlags) quicraftconfig.Config {
 	cfg.ShardID = f.shardID
 	cfg.ReplicaID = f.replicaID
 
-	// No peer can reach a transport-less host, so a single-node daemon's
-	// system shard can never grow its voting membership and its quorum is
-	// permanently itself. See cluster.SingleNodeElectionRTT.
+	// No peer can reach a transport-less host, so its system shard can never
+	// grow its voting membership and its quorum is permanently itself. See
+	// cluster.SingleNodeElectionRTT. A founder with a transport is alone only
+	// until it admits a second member, so it keeps the go-quicraft default.
 	//
-	// --join is excluded even though it cannot succeed without a transport:
-	// the shorter election timeout is sound only for a shard that is
-	// single-node by intent, and a misconfiguration must not be what grants
-	// it. Dedicated per-database shards started later on this same host by
+	// Dedicated per-database shards started later on this same host by
 	// RaftBackendFactory keep the go-quicraft default — that factory's host
 	// may be clustered, and the exemption is not sound there.
-	if isSingleNode(f) && !f.join {
+	if !hasRaftTransport(f) {
 		cluster.ApplyTransportlessShardTuning(&cfg)
 	}
 	return cfg
@@ -4513,26 +4518,41 @@ func raftAddrToNodeIDMap(peers []string) map[string]string {
 
 // isSingleNode returns true when the peer configuration describes a
 // single-node cluster (only the local node). Non-static discovery methods
-// always assume multi-node.
+// always assume multi-node. It speaks of the member list alone; whether the
+// host has a Raft transport is hasRaftTransport's to answer.
 func isSingleNode(f *startFlags) bool {
 	return cluster.IsSingleNode(f.clusterOptions())
+}
+
+// hasRaftTransport reports whether this node's host runs a Raft transport. A
+// founder alone in its list does when it can admit a second member; see
+// cluster.HasTransport.
+func hasRaftTransport(f *startFlags) bool {
+	return cluster.HasTransport(cluster.TransportInputs{
+		Alone:         isSingleNode(f),
+		Joins:         f.join,
+		Certificate:   f.raftCertificate,
+		SignsJoins:    f.clusterJoinEnabled,
+		RaftAddress:   f.raftAddress,
+		ListenAddress: f.listen,
+	})
 }
 
 // resolveMemberIdentities returns the node identities this node seeds into the
 // membership it founds, keyed by replica ID. The local entry is derived from
 // the certificate the node holds, whether or not it runs a Raft transport: a
-// single node runs none and checks no identity, but the membership it commits
-// is the one every replica later admitted to the shard authorizes it by, and
-// a founder committed with no identity is refused as missing_identity by the
-// first member it adds. A multi-node member also takes every other replica's
-// identity from --member-identities; a single node has no other member to
-// name, so it seeds its own alone.
+// host without one checks no identity, but the membership it commits is the
+// one every replica later admitted to the shard authorizes it by, and a
+// founder committed with no identity is refused as missing_identity by the
+// first member it adds. A node that names other members, or joins, also takes
+// their identities from --member-identities; a founder alone in its list has
+// no other member to name, so it seeds its own alone.
 func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]string, error) {
 	var selfCert []byte
 	if bundle != nil {
 		selfCert = bundle.CertPEM
 	}
-	if isSingleNode(f) {
+	if isSingleNode(f) && !f.join {
 		if len(selfCert) == 0 {
 			return nil, nil
 		}
@@ -5732,8 +5752,9 @@ func waitForLeaderElection(ctx context.Context, node raftNode, leaderWait time.D
 // split vote repeats it. On a cluster's first boot the wait also covers the
 // peers' own start-up: no election can complete until a quorum of replicas is
 // running. 120 is chosen so that no configuration this daemon builds waits
-// less than the fixed ~13 s budget it replaces: a single-node shard
-// (cluster.SingleNodeElectionRTT x cluster.TransportlessRTTMillisecond, 125 ms)
+// less than the fixed ~13 s budget it replaces: a shard on a host without a
+// transport (cluster.SingleNodeElectionRTT x
+// cluster.TransportlessRTTMillisecond, 125 ms)
 // gets 15 s -- the same budget server.WaitForShardServing then gives the
 // shard's first read -- and go-quicraft's defaults (10 x 200 ms) get 4 min.
 const leaderWaitElections = 120

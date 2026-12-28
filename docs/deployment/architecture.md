@@ -90,8 +90,9 @@ firewall recipe is in [user.md](user.md#network-ports-and-firewall). Each one
 has a single owner in the code:
 
 - **Raft** (UDP): `cmd/qrdbd` `buildHostConfig` hands the bind address to
-  go-quicraft's host transport. A single-node cluster is built without a
-  transport and opens none.
+  go-quicraft's host transport. A single-node cluster that signs
+  no joins and has a loopback Raft address is built without a transport and
+  opens none (`cluster.HasTransport`).
 - **REST and HTTP/3, gRPC, QUIC, MCP and Unix**: `pkg/server` (`startREST`,
   `startGRPC`, `startQUIC`, `startMCP`). Each one joins `server.host` with its
   port. The sealed window (`server.ServeSealedWindow`) runs the same set,
