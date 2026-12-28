@@ -5611,6 +5611,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantTeardownWiring.SetDatabaseLister	meth
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTeardownWiring.SetHomeRetirer	method(github.com/jeremyhahn/go-qrdb/pkg/tenant.HomeRetirer)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTeardownWiring.SetKeyspaceReclaimer	method(github.com/jeremyhahn/go-qrdb/pkg/tenant.KeyspaceReclaimer)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTombstone	type = github.com/jeremyhahn/go-qrdb/pkg/tenant.Tombstone
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantTombstone.CleanupHolder	field string `json:"cleanup_holder,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTombstone.CreatedAt	field time.Time `json:"created_at,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTombstone.DeletedAt	field time.Time `json:"deleted_at"`
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTombstone.Deletion	field *github.com/jeremyhahn/go-qrdb/pkg/tenant.DeletionRecord `json:"deletion,omitempty"`

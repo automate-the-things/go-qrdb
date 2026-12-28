@@ -158,6 +158,9 @@ func listDeletedTenants(ctx context.Context, list tombstoneLister, read tombston
 			return nil, rerr
 		}
 		if present {
+			// A running teardown's claim token is internal state, like the
+			// tenant record's cleanup claim: no caller is told it.
+			ts.CleanupHolder = ""
 			page.Tombstones = append(page.Tombstones, ts)
 		}
 	}

@@ -42,6 +42,12 @@ func TestProvisioningClaim_TombstoneTransferNeedsTheOwningTeardown(t *testing.T)
 	require.True(t, owner.transferred)
 	require.NoError(t, owner.renew(ctx))
 
+	page, err := svc.ListDeletedTenants(ctx, "", 0)
+	require.NoError(t, err)
+	require.Len(t, page.Tombstones, 1)
+	assert.Empty(t, page.Tombstones[0].CleanupHolder, "the listing does not show a teardown's claim token")
+	require.NoError(t, owner.renew(ctx), "listing leaves the stored claim in place")
+
 	require.NoError(t, store.Delete(ctx, tombstoneKey("acme")))
 	assert.ErrorIs(t, owner.renew(ctx), errProvisioningImportInFlight, "a released tombstone ends the transferred claim")
 }

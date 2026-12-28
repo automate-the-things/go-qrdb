@@ -118,7 +118,7 @@ type Tombstone struct {
 	// wrote, that pass's cleanup claim token (the record's CleanupClaim
 	// holder when it was deleted). Only that pass's claim passes to the
 	// tombstone (provisioningClaim.transferToTombstone), and only while the
-	// tombstone still carries it.
+	// tombstone still carries it. ListDeletedTenants leaves it out.
 	CleanupHolder string `json:"cleanup_holder,omitempty"`
 
 	// TornDown is set on an undone tombstone by the last step of its
