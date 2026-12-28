@@ -1851,18 +1851,29 @@ func (f *RaftBackendFactory) removeShardLog(shardID, replicaID uint64) error {
 	return f.host.RemoveData(shardID, replicaID)
 }
 
-// IsShardJoining reports whether shardID is still in its join bootstrap
-// window on this host's shared quicraft.Host: started locally with
-// join=true and not yet given its first snapshot. Satisfies
-// server.JoinObserver so TenantShardReconciler can promote a locally hosted
-// ReplicaStateObserver replica to ReplicaStateObserverReady once it has
-// caught up. Returns false when no adapter is wired (e.g. a test double
-// factory).
+// IsShardJoining reports whether shardID's replica on this host was started
+// with join=true and has not caught up yet. It has caught up once it accepted
+// a snapshot, or once its committed membership lists the replica itself: a
+// group whose log still starts at its founding sends a new replica that log
+// and no snapshot. Satisfies server.JoinObserver so TenantShardReconciler can
+// promote a locally hosted ReplicaStateObserver replica to
+// ReplicaStateObserverReady once it has caught up. Returns false when no
+// adapter is wired (e.g. a test double factory).
 func (f *RaftBackendFactory) IsShardJoining(shardID uint64) bool {
-	if f.adapter == nil {
+	if f.adapter == nil || !f.adapter.IsShardJoining(shardID) {
 		return false
 	}
-	return f.adapter.IsShardJoining(shardID)
+	info, err := f.host.ShardInfo(shardID)
+	if err != nil {
+		return true
+	}
+	m, err := f.host.ShardMembership(shardID)
+	if err != nil {
+		return true
+	}
+	_, voter := m.Nodes[info.ReplicaID]
+	_, observer := m.Observers[info.ReplicaID]
+	return !voter && !observer
 }
 
 // CloseAll stops every live dedicated shard. Errors are joined so a single

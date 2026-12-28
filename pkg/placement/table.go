@@ -60,14 +60,14 @@ const (
 	// RequestAddObserverWithIdentity) so its addition never changes the
 	// group's voting quorum size. Its FIRST attach uses join=true. The
 	// reconciler running on the node that hosts this replica transitions it
-	// to ReplicaStateObserverReady once go-quicraft reports the join
-	// bootstrap window closed (IsShardJoining false) — every attach AFTER
+	// to ReplicaStateObserverReady once the replica has caught up
+	// (IsShardJoining false) — every attach AFTER
 	// that transition uses join=false, exactly like an established member,
 	// even though it has not yet been promoted to a voter.
 	ReplicaStateObserver
 	// ReplicaStateObserverReady is a former ReplicaStateObserver replica
-	// that has caught up (received its first snapshot / left the join
-	// bootstrap window) but has not yet been promoted to a full voting
+	// that has caught up (received its first snapshot, or the log up to the
+	// change that added it) but has not yet been promoted to a full voting
 	// member. Only the shard's current Raft leader can perform that
 	// promotion (RequestAddNodeWithIdentity targeting an existing observer's replica ID
 	// promotes it — go-quicraft rejects the config change on any other

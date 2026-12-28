@@ -350,22 +350,26 @@ func TestReconcile_PromotesUpToTheWantedNumber(t *testing.T) {
 func TestReconcile_FoundedGroupIsNotFoundedAgain(t *testing.T) {
 	t.Run("beside the running group", func(t *testing.T) {
 		c := newFoundingCluster(t, 2)
-		c.put(t, 2, func(id uint64, _ *placement.Placement, r *placement.Replica) {
-			// Node 2 is listed as a voter it was before its disk was lost.
-			if id == 2 {
-				r.State = placement.ReplicaStateActive
-			}
-		})
+		c.place(t, 2)
 		founder, wiped := c.nodes[1], c.nodes[0]
 		if err := founder.f.Attach(context.Background(), "rt", "app"); err != nil {
 			t.Fatalf("start on the founder: %v", err)
 		}
 		requireFoundedBy(t, c.entry(t), founder.id)
+		// The other node was a voter before its disk was lost.
+		voters := *c.entry(t)
+		voters.Replicas = append([]placement.Replica(nil), voters.Replicas...)
+		voters.Replicas[0].State = placement.ReplicaStateActive
+		if err := c.store.Put(context.Background(), &voters); err != nil {
+			t.Fatalf("placement Put: %v", err)
+		}
 		wiped.r.ReconcileOnce(context.Background())
 		if !wiped.f.IsShardJoining(foundingShard) {
 			t.Fatal("a node without a record of the founded group did not join it")
 		}
-		requireFoundedBy(t, c.entry(t), founder.id)
+		if p := c.entry(t); !p.Founded || p.LeaderReplicaID != founder.id {
+			t.Fatalf("entry = %+v, want it founded by replica %d still", p, founder.id)
+		}
 		c.requireOnlyVoter(t, founder, founder.id)
 	})
 	t.Run("the only replica, its record gone", func(t *testing.T) {
