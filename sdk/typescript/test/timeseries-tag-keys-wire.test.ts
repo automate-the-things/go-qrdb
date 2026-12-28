@@ -116,6 +116,28 @@ describe('time-series tag keys (REST)', () => {
         expect(u.searchParams.get('tags')).toBe('hostName=node1');
     });
 
+    it('deleteSeries sends every bound it is given, 0 and below included, and no other', async () => {
+        const client = await connected();
+        const urls: string[] = [];
+        vi.stubGlobal('fetch', async (url: string) => {
+            urls.push(url);
+            return new Response(JSON.stringify({ status: 'ok' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        });
+
+        await client.timeSeries!.deleteSeries({ metric: 'cpu', startNs: -2, endNs: 0 });
+        await client.timeSeries!.deleteSeries({ metric: 'cpu', startNs: 0 });
+        await client.timeSeries!.deleteSeries({ metric: 'cpu' });
+
+        const bounds = urls.map((url) => {
+            const params = new URL(url).searchParams;
+            return [params.get('start_ns'), params.get('end_ns')];
+        });
+        expect(bounds).toEqual([['-2', '0'], ['0', null], [null, null]]);
+    });
+
     it('writePoint and writeBatch send user tag keys verbatim', async () => {
         const client = await connected();
         const wire = capture({});

@@ -1768,8 +1768,8 @@ export class RestClient implements Client {
                     : undefined;
                 await this.fetchJSON<{ status: string }>(`/ts/series/${encodeURIComponent(req.metric)}${buildQuery({
                         tags,
-                        start_ns: req.startNs || undefined,
-                        end_ns: req.endNs || undefined,
+                        start_ns: req.startNs,
+                        end_ns: req.endNs,
                     })}`,
                     { method: 'DELETE' },
                 );

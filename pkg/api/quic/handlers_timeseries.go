@@ -231,12 +231,13 @@ type tsGroupedResultWire struct {
 	AggregatedValue *float64          `json:"aggregated_value,omitempty"`
 }
 
-// tsDeleteSeriesWireRequest is the JSON wire payload for ts.DeleteSeries.
+// tsDeleteSeriesWireRequest is the JSON wire payload for ts.DeleteSeries. A
+// bound that is absent is no bound; 0 is a bound.
 type tsDeleteSeriesWireRequest struct {
 	Metric  string            `json:"metric"`
 	Tags    map[string]string `json:"tags,omitempty"`
-	StartNs int64             `json:"start_ns,omitempty"`
-	EndNs   int64             `json:"end_ns,omitempty"`
+	StartNs *int64            `json:"start_ns,omitempty"`
+	EndNs   *int64            `json:"end_ns,omitempty"`
 }
 
 // tsGetRetentionWireRequest is the JSON wire payload for ts.GetRetention.
@@ -413,11 +414,11 @@ func (s *Server) handleTSDeleteSeries(ctx context.Context, payload []byte) ([]by
 		Metric: req.Metric,
 		Tags:   req.Tags,
 	}
-	if req.StartNs != 0 {
-		delReq.StartTime = time.Unix(0, req.StartNs)
+	if req.StartNs != nil {
+		delReq.StartTime = time.Unix(0, *req.StartNs)
 	}
-	if req.EndNs != 0 {
-		delReq.EndTime = time.Unix(0, req.EndNs)
+	if req.EndNs != nil {
+		delReq.EndTime = time.Unix(0, *req.EndNs)
 	}
 
 	if err := tsSvc.DeleteSeries(ctx, delReq); err != nil {

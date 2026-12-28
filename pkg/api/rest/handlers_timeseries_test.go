@@ -511,21 +511,27 @@ func TestHandleTSDeleteSeries_ServiceError(t *testing.T) {
 func TestHandleTSDeleteSeries_InvalidStartNs(t *testing.T) {
 	srv := newTSServer(&tsMock{})
 
-	req := httptest.NewRequest(http.MethodDelete, "/ts/series/cpu?start_ns=abc", nil)
-	rec := httptest.NewRecorder()
-	srv.dispatch(rec, req)
+	// An empty value is a bound the caller got wrong, not a bound left out.
+	for _, value := range []string{"abc", ""} {
+		req := httptest.NewRequest(http.MethodDelete, "/ts/series/cpu?start_ns="+value, nil)
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, req)
 
-	assertStatus(t, rec, http.StatusBadRequest)
+		assertStatus(t, rec, http.StatusBadRequest)
+	}
 }
 
 func TestHandleTSDeleteSeries_InvalidEndNs(t *testing.T) {
 	srv := newTSServer(&tsMock{})
 
-	req := httptest.NewRequest(http.MethodDelete, "/ts/series/cpu?end_ns=abc", nil)
-	rec := httptest.NewRecorder()
-	srv.dispatch(rec, req)
+	// An empty value is a bound the caller got wrong, not a bound left out.
+	for _, value := range []string{"abc", ""} {
+		req := httptest.NewRequest(http.MethodDelete, "/ts/series/cpu?end_ns="+value, nil)
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, req)
 
-	assertStatus(t, rec, http.StatusBadRequest)
+		assertStatus(t, rec, http.StatusBadRequest)
+	}
 }
 
 func TestHandleTSSeries_MethodNotAllowed(t *testing.T) {

@@ -441,8 +441,8 @@ func (s *Server) handleTSDeleteSeries(w http.ResponseWriter, r *http.Request, me
 		req.Tags = parseTags(tagsStr)
 	}
 
-	if startStr := q.Get("start_ns"); startStr != "" {
-		startNs, err := strconv.ParseInt(startStr, 10, 64)
+	if q.Has("start_ns") {
+		startNs, err := strconv.ParseInt(q.Get("start_ns"), 10, 64)
 		if err != nil {
 			writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: "start_ns", Err: err})
 			return
@@ -450,8 +450,8 @@ func (s *Server) handleTSDeleteSeries(w http.ResponseWriter, r *http.Request, me
 		req.StartTime = time.Unix(0, startNs)
 	}
 
-	if endStr := q.Get("end_ns"); endStr != "" {
-		endNs, err := strconv.ParseInt(endStr, 10, 64)
+	if q.Has("end_ns") {
+		endNs, err := strconv.ParseInt(q.Get("end_ns"), 10, 64)
 		if err != nil {
 			writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: "end_ns", Err: err})
 			return

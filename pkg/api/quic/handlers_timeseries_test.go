@@ -819,8 +819,8 @@ func TestHandleTSDeleteSeries_Success(t *testing.T) {
 	payload, err := json.Marshal(tsDeleteSeriesWireRequest{
 		Metric:  "cpu.usage",
 		Tags:    map[string]string{"host": "node-1"},
-		StartNs: start.UnixNano(),
-		EndNs:   end.UnixNano(),
+		StartNs: new(start.UnixNano()),
+		EndNs:   new(end.UnixNano()),
 	})
 	if err != nil {
 		t.Fatalf("failed to marshal request: %v", err)
