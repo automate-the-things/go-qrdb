@@ -14,6 +14,7 @@
 package vector
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 
@@ -77,6 +78,34 @@ func TestVectorNamespaceRecordGolden_Fixtures(t *testing.T) {
 		field("NextID", r.NextID, w.NextID)
 		field("TrainingGeneration", r.TrainingGeneration, w.TrainingGeneration)
 		field("CreatedAtUnixNano", r.CreatedAtUnixNano, w.CreatedAtUnixNano)
+	}
+}
+
+// TestVectorNamespaceRecordGolden_IVFPQ guards the stored value of the IVF_PQ
+// index type: such a record is every other record with 3 in its index type
+// byte, and is read back as IVF_PQ with its parameters.
+func TestVectorNamespaceRecordGolden_IVFPQ(t *testing.T) {
+	const indexTypeOffset = 6 // after the version, the dimension and the metric
+	for _, f := range formatgolden.Fixtures(t, vectorNamespaceFormat) {
+		stored := append([]byte(nil), f.Data...)
+		stored[indexTypeOffset] = 3
+		r, err := DecodeNamespaceRecord(stored)
+		if err != nil {
+			t.Fatalf("DecodeNamespaceRecord: %v", err)
+		}
+		if r.IndexType != IndexIVFPQ || fmt.Sprint(r.IndexParams) != fmt.Sprint(goldenNamespaceRecord.IndexParams) {
+			t.Errorf("record reads as index type %d with %v", r.IndexType, r.IndexParams)
+		}
+		if f.Version != recordFormatVersion {
+			continue
+		}
+		written, err := EncodeNamespaceRecord(r)
+		if err != nil {
+			t.Fatalf("EncodeNamespaceRecord: %v", err)
+		}
+		if !bytes.Equal(written, stored) {
+			t.Errorf("record encodes as %x, want %x", written, stored)
+		}
 	}
 }
 
