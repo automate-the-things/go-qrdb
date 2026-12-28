@@ -1,0 +1,252 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package protection_test
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"testing"
+
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
+
+const tenantRootKeyPath = "root-key"
+
+// liveTenants is a tenant service whose one tenant has the barrier the
+// registry holds, under a strategy the tenant service would need a platform
+// signature or enrolled holders to choose.
+type liveTenants struct {
+	registry *seal.BarrierRegistry
+	strategy seal.StrategyID // reported in place of the live one, when set
+}
+
+func (l liveTenants) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
+	return &tenant.TenantInfo{IsolationType: tenant.IsolationBarrier}, nil
+}
+
+func (l liveTenants) TenantBarrierStatus(_ context.Context, tenantID string) (*tenant.TenantBarrierStatus, error) {
+	if l.strategy != "" {
+		return &tenant.TenantBarrierStatus{Strategy: string(l.strategy)}, nil
+	}
+	own, err := l.registry.GetTenant(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &tenant.TenantBarrierStatus{Strategy: string(own.Barrier().Status().Strategy)}, nil
+}
+
+type noStatements struct{}
+
+func (noStatements) TenantInit(context.Context, string) (tenant.BarrierInitTerms, bool, error) {
+	return tenant.BarrierInitTerms{}, false, nil
+}
+
+// failingBarriers is a registry whose tenant lookup fails.
+type failingBarriers struct {
+	*seal.BarrierRegistry
+	err error
+}
+
+func (f failingBarriers) GetTenant(string) (*seal.TenantBarrier, error) { return nil, f.err }
+
+// openTenant registers acme's barrier over store with a new registry, as a
+// process start does, and returns it with a reporter over that registry.
+func openTenant(t *testing.T, node *seal.StorageBarrier, store seal.StorageBackend, strategy seal.SealingStrategy) (*seal.StorageBarrier, *protection.Reporter) {
+	t.Helper()
+	registry, err := seal.NewBarrierRegistry(slog.New(slog.DiscardHandler), node)
+	require.NoError(t, err)
+	own, err := registry.RegisterTenant(t.Context(), acme, store, seal.BarrierConfig{
+		RootKeyPath: tenantRootKeyPath, DeploymentID: 1, Shamir: &seal.ShamirConfig{Threshold: 2, TotalShares: 3},
+	}, strategy)
+	require.NoError(t, err)
+	return own.Barrier(), &protection.Reporter{
+		NodeID: nodeID, Tenants: liveTenants{registry: registry}, InitBook: noStatements{}, NodeBarrier: node, Barriers: registry,
+	}
+}
+
+func barrierOf(t *testing.T, r *protection.Reporter) protection.BarrierProtection {
+	t.Helper()
+	got, err := r.TenantStore(t.Context(), acme)
+	require.NoError(t, err)
+	return got.Barrier
+}
+
+// aead is what a report states of a barrier cipher; which one a barrier uses
+// depends on the machine.
+func aead(id seal.SymmetricAlgorithm, limit int64) protection.Algorithm {
+	return protection.Algorithm{
+		Name: id.String(), Class: "none", KeyLength: 32, NonceLength: 12, TagLength: 16, MessageLimit: limit,
+	}
+}
+
+var (
+	dataKeyDerivation = protection.Algorithm{Name: "HKDF-SHA-256", Class: "none", KeyLength: 32, SaltLength: 32}
+	keyWrap           = protection.Algorithm{Name: "AES-256-GCM", Class: "none", KeyLength: 32, NonceLength: 12, TagLength: 16}
+)
+
+// requireCipher requires got to state the cipher b's sealed root key was
+// written for, with salted saying whether the derivation's salt is known.
+func requireCipher(t *testing.T, b *seal.StorageBarrier, got protection.BarrierProtection, salted bool) {
+	t.Helper()
+	record := b.EpochBarrier().SealedRootKeyData()
+	require.NotNil(t, record)
+	want, derivation := aead(record.Algorithm, 1<<32), dataKeyDerivation
+	if !salted {
+		derivation.SaltLength = 0
+	}
+	require.Equal(t, &want, got.Cipher)
+	require.Equal(t, &derivation, got.KeyDerivation)
+}
+
+func requireNoAlgorithms(t *testing.T, got protection.BarrierProtection) {
+	t.Helper()
+	require.Nil(t, got.Cipher)
+	require.Nil(t, got.KeyDerivation)
+	require.Empty(t, got.SealAlgorithms)
+}
+
+// TestReporter_Cipher_NamedWithParametersAndClass: a report names the cipher
+// of the barrier it describes, the derivation of its key, and what seals the
+// root key, each with its parameters and class, read from the live barrier.
+func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
+	creds := func(t *testing.T) seal.Credentials {
+		return seal.MustCredentials(t.Context(), []byte(passphrase))
+	}
+	software := func(t *testing.T, version seal.KDFVersion, params seal.KDFParams) seal.SealingStrategy {
+		t.Helper()
+		strategy, err := quicraftseal.NewDeferredSoftwareStrategyWithParams(version, params)
+		require.NoError(t, err)
+		return strategy
+	}
+	argon, pbkdf2 := quicraftseal.DefaultKDFParams(), quicraftseal.DefaultFIPSKDFParams()
+
+	t.Run("passphrase, open, sealed and after a restart", func(t *testing.T) {
+		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()
+		b, r := openTenant(t, node, store, software(t, seal.KDFArgon2id, argon))
+		requireNoAlgorithms(t, barrierOf(t, r)) // no key yet
+		require.NoError(t, b.Initialize(t.Context(), creds(t)))
+		want := []protection.Algorithm{{
+			Name: "Argon2id", Class: "none", KeyLength: int(argon.KeyLen), SaltLength: int(argon.SaltLen),
+			Iterations: int(argon.Time), MemoryKiB: argon.Memory, Threads: argon.Threads,
+		}, keyWrap}
+		for _, sealed := range []bool{false, true} {
+			if sealed {
+				require.NoError(t, b.Seal())
+			}
+			got := barrierOf(t, r)
+			requireCipher(t, b, got, true)
+			require.Equal(t, want, got.SealAlgorithms)
+		}
+		_, r = openTenant(t, node, store, software(t, seal.KDFArgon2id, argon))
+		got := barrierOf(t, r)
+		requireCipher(t, b, got, false)
+		require.Empty(t, got.SealAlgorithms, "nothing is loaded that says what sealed the key")
+	})
+	t.Run("PBKDF2, and a node set up for Argon2id", func(t *testing.T) {
+		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()
+		b, r := openTenant(t, node, store, software(t, seal.KDFPbkdf2SHA256, pbkdf2))
+		require.NoError(t, b.Initialize(t.Context(), creds(t)))
+		require.Equal(t, []protection.Algorithm{{
+			Name: "PBKDF2-SHA-256", Class: "none", KeyLength: int(pbkdf2.KeyLen), SaltLength: int(pbkdf2.SaltLen),
+			Iterations: pbkdf2.Iterations,
+		}, keyWrap}, barrierOf(t, r).SealAlgorithms)
+		require.NoError(t, b.Seal())
+
+		b, r = openTenant(t, node, store, software(t, seal.KDFArgon2id, argon))
+		require.NoError(t, b.Unseal(t.Context(), creds(t)))
+		require.Equal(t, []protection.Algorithm{{Name: "PBKDF2-SHA-256", Class: "none"}, keyWrap},
+			barrierOf(t, r).SealAlgorithms, "the costs are not known here")
+	})
+	t.Run("Shamir", func(t *testing.T) {
+		strategy, err := seal.NewShamirStrategy(2, 3)
+		require.NoError(t, err)
+		b, r := openTenant(t, sealtest.UnsealedBarrier(t), seal.NewMemoryBackend(), strategy)
+		sealtest.NewCustody("alice", "bob", "carol").Install(b)
+		_, err = b.InitializeShamir(t.Context(), "")
+		require.NoError(t, err)
+		got := barrierOf(t, r)
+		requireCipher(t, b, got, true)
+		require.Equal(t, []protection.Algorithm{
+			{Name: "Shamir", Class: "none", Threshold: 2, Shares: 3}, keyWrap,
+		}, got.SealAlgorithms)
+	})
+	t.Run("system barrier", func(t *testing.T) {
+		node := sealtest.UnsealedBarrier(t)
+		b, r := openTenant(t, node, seal.NewMemoryBackend(), seal.NewSystemBarrierStrategy(node))
+		require.NoError(t, b.Initialize(t.Context(), seal.Credentials{}))
+		got := barrierOf(t, r)
+		requireCipher(t, b, got, true)
+		id, limit, ok := node.CipherParameters()
+		require.True(t, ok)
+		require.Equal(t, []protection.Algorithm{dataKeyDerivation, aead(id, limit)}, got.SealAlgorithms)
+	})
+	t.Run("system barrier of a node that encrypts nothing", func(t *testing.T) {
+		node, err := seal.NewStorageBarrier(slog.New(slog.DiscardHandler), seal.NewMemoryBackend(),
+			seal.BarrierConfig{RootKeyPath: tenantRootKeyPath}, seal.NewNoneStrategy())
+		require.NoError(t, err)
+		require.NoError(t, node.Initialize(t.Context(), seal.Credentials{}))
+		b, r := openTenant(t, node, seal.NewMemoryBackend(), seal.NewSystemBarrierStrategy(node))
+		require.NoError(t, b.Initialize(t.Context(), seal.Credentials{}))
+		require.Empty(t, barrierOf(t, r).SealAlgorithms)
+	})
+	t.Run("none", func(t *testing.T) {
+		f := newFixture(t)
+		f.reporter.Barriers = f.registry
+		requireNoAlgorithms(t, f.report(f.createKeyed(t, seal.StrategyNone, nil, ""), t))
+	})
+	t.Run("a key service, whose algorithms are its own", func(t *testing.T) {
+		f := newFixture(t)
+		f.reporter.Barriers = f.registry
+		got := f.report(f.createKeyed(t, kmsStrategy, nil, kmsKeyRef), t)
+		require.NotNil(t, got.Cipher)
+		require.Equal(t, &dataKeyDerivation, got.KeyDerivation)
+		require.Empty(t, got.SealAlgorithms)
+	})
+	t.Run("the node barrier, for a tenant without its own", func(t *testing.T) {
+		f := newFixture(t)
+		f.reporter.Barriers = f.registry
+		got := f.report(f.create(t, tenant.IsolationPrefix), t)
+		id, limit, ok := f.node.CipherParameters()
+		require.True(t, ok)
+		want := aead(id, limit)
+		require.Equal(t, &want, got.Cipher)
+		require.Equal(t, &dataKeyDerivation, got.KeyDerivation)
+		require.Len(t, got.SealAlgorithms, 2)
+		require.Equal(t, keyWrap, got.SealAlgorithms[1])
+	})
+	t.Run("no barrier here, another strategy, a failed lookup", func(t *testing.T) {
+		b, r := openTenant(t, sealtest.UnsealedBarrier(t), seal.NewMemoryBackend(), software(t, seal.KDFArgon2id, argon))
+		require.NoError(t, b.Initialize(t.Context(), creds(t)))
+		live := r.Tenants.(liveTenants)
+		live.strategy = kmsStrategy
+		r.Tenants = live
+		requireNoAlgorithms(t, barrierOf(t, r)) // the strategy changed under the read
+
+		registry := live.registry
+		r.Barriers = failingBarriers{registry, seal.ErrTenantNotFound}
+		requireNoAlgorithms(t, barrierOf(t, r))
+
+		failed := errors.New("lookup failed")
+		r.Barriers = failingBarriers{registry, failed}
+		_, err := r.TenantStore(t.Context(), acme)
+		require.ErrorIs(t, err, failed)
+	})
+}

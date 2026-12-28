@@ -1,0 +1,230 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package protection
+
+import (
+	"errors"
+	"strconv"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+)
+
+// Algorithm is one algorithm by name, its class and the parameters it is used
+// with. Lengths are in bytes. A parameter the algorithm does not have, or that
+// this node does not know, is zero.
+type Algorithm struct {
+	// Name is the algorithm's name, such as "AES-256-GCM".
+	Name string `json:"name"`
+
+	// Class is the class of the algorithm's public-key part. "none" means it
+	// has none, which is no weakness. Empty means go-qrdb has no class for an
+	// algorithm of this name.
+	Class keydelivery.AlgorithmClass `json:"class,omitempty"`
+
+	// KeyLength is a cipher's key length, or the length of the key a
+	// derivation function derives.
+	KeyLength int `json:"key_length,omitempty"`
+
+	// NonceLength is a cipher's nonce length.
+	NonceLength int `json:"nonce_length,omitempty"`
+
+	// TagLength is a cipher's authentication tag length.
+	TagLength int `json:"tag_length,omitempty"`
+
+	// MessageLimit is how many messages are encrypted under one key before
+	// the next is refused; -1 means they are not counted.
+	MessageLimit int64 `json:"message_limit,omitempty"`
+
+	// SaltLength is a derivation function's salt length.
+	SaltLength int `json:"salt_length,omitempty"`
+
+	// Iterations is how many passes a passphrase derivation makes.
+	Iterations int `json:"iterations,omitempty"`
+
+	// MemoryKiB is the memory a passphrase derivation uses.
+	MemoryKiB uint32 `json:"memory_kib,omitempty"`
+
+	// Threads is a passphrase derivation's degree of parallelism.
+	Threads uint8 `json:"threads,omitempty"`
+
+	// Threshold is how many shares of a secret split open it.
+	Threshold int `json:"threshold,omitempty"`
+
+	// Shares is how many shares a secret split made.
+	Shares int `json:"shares,omitempty"`
+}
+
+const (
+	hkdfSHA256   = "HKDF-SHA-256"
+	argon2id     = "Argon2id"
+	pbkdf2SHA256 = "PBKDF2-SHA-256"
+	shamirSplit  = "Shamir"
+
+	// tagLength is the tag length of every cipher seal.SymmetricAlgorithm
+	// names.
+	tagLength = 16
+)
+
+// algorithmClasses is the class of each algorithm go-qrdb names in a report.
+var algorithmClasses = map[string]keydelivery.AlgorithmClass{
+	"AES-128-GCM":        keydelivery.ClassNone,
+	"AES-192-GCM":        keydelivery.ClassNone,
+	"AES-256-GCM":        keydelivery.ClassNone,
+	"ChaCha20-Poly1305":  keydelivery.ClassNone,
+	"XChaCha20-Poly1305": keydelivery.ClassNone,
+	hkdfSHA256:           keydelivery.ClassNone,
+	argon2id:             keydelivery.ClassNone,
+	pbkdf2SHA256:         keydelivery.ClassNone,
+	shamirSplit:          keydelivery.ClassNone,
+}
+
+// barrierLookup finds this node's live barriers. *seal.BarrierRegistry
+// satisfies it.
+type barrierLookup interface {
+	SystemBarrier() *seal.StorageBarrier
+	GetTenant(tenantID string) (*seal.TenantBarrier, error)
+}
+
+// addAlgorithms states in out the algorithms of the barrier out describes:
+// tenantID's own, or the node barrier for an empty tenantID. It states none
+// for a barrier this node does not have, and none when the barrier's strategy
+// is no longer the one out names: a change of strategy landed in between.
+func (r *Reporter) addAlgorithms(out *BarrierProtection, tenantID string) error {
+	if r.Barriers == nil {
+		return nil
+	}
+	node := r.Barriers.SystemBarrier()
+	barrier := node
+	if tenantID != "" {
+		own, err := r.Barriers.GetTenant(tenantID)
+		if errors.Is(err, seal.ErrTenantNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		barrier = own.Barrier()
+	}
+	if barrier.Status().Strategy != out.Strategy {
+		return nil
+	}
+	if data := dataAlgorithms(barrier); data != nil {
+		out.Cipher, out.KeyDerivation = &data[0], &data[1]
+	}
+	out.SealAlgorithms = sealAlgorithms(barrier, node, out.Strategy)
+	return nil
+}
+
+// dataAlgorithms is the cipher barrier encrypts new values with, then the
+// function that derives the cipher's key from the barrier's root key; nil
+// when the barrier names no cipher of its own.
+func dataAlgorithms(barrier *seal.StorageBarrier) []Algorithm {
+	id, messageLimit, ok := barrier.CipherParameters()
+	if !ok {
+		return nil
+	}
+	encryption := cipherAlgorithm(id)
+	encryption.MessageLimit = messageLimit
+	derivation := named(hkdfSHA256)
+	derivation.KeyLength = id.KeySize()
+	if sealed := barrier.EpochBarrier().SealedRootKeyData(); sealed != nil {
+		derivation.SaltLength = len(sealed.Salt)
+	}
+	return []Algorithm{encryption, derivation}
+}
+
+// sealAlgorithms is what strategy seals barrier's root key with, in the order
+// they are applied when it opens. It is nil for a strategy go-qrdb does not
+// implement, whose algorithms it does not know, and until this process has
+// loaded the sealed root key: what is configured may not be what sealed it.
+func sealAlgorithms(barrier, node *seal.StorageBarrier, strategy seal.StrategyID) []Algorithm {
+	sealed := barrier.EpochBarrier().SealedRootKeyData()
+	if sealed == nil {
+		return nil
+	}
+	switch strategy {
+	case seal.StrategyPassphrase:
+		derivation, ok := passphraseDerivation(barrier, sealed)
+		if !ok {
+			return nil
+		}
+		return []Algorithm{derivation, cipherAlgorithm(seal.AlgAES256GCM)}
+	case seal.StrategyShamir:
+		split := named(shamirSplit)
+		status := barrier.Status()
+		split.Threshold, split.Shares = status.ShamirThreshold, status.ShamirTotal
+		return []Algorithm{split, cipherAlgorithm(seal.AlgAES256GCM)}
+	case seal.StrategySystemBarrier:
+		// The node barrier encrypts the root key as it does any value.
+		data := dataAlgorithms(node)
+		if data == nil {
+			return nil
+		}
+		return []Algorithm{data[1], data[0]}
+	}
+	return nil
+}
+
+// passphraseDerivation is the function that derives the key wrapping
+// barrier's root key from its passphrase. The sealed root key records which
+// function that is, and only the strategy knows the costs, so a strategy set
+// up for the other function leaves them out. ok is false when the record names
+// no function or the strategy does not describe its own.
+func passphraseDerivation(barrier *seal.StorageBarrier, sealed *seal.SealedRootKey) (derivation Algorithm, ok bool) {
+	strategy, ok := barrier.Strategies()[seal.StrategyPassphrase].(seal.KDFDescriber)
+	if !ok || len(sealed.Metadata) == 0 {
+		return Algorithm{}, false
+	}
+	version := seal.KDFVersion(sealed.Metadata[0])
+	derivation = named(derivationName(version))
+	if version != strategy.KDFVersion() {
+		return derivation, true
+	}
+	params := strategy.KDFParams()
+	derivation.KeyLength, derivation.SaltLength = int(params.KeyLen), int(params.SaltLen)
+	switch version {
+	case seal.KDFArgon2id:
+		derivation.Iterations = int(params.Time)
+		derivation.MemoryKiB = params.Memory
+		derivation.Threads = params.Threads
+	case seal.KDFPbkdf2SHA256:
+		derivation.Iterations = params.Iterations
+	}
+	return derivation, true
+}
+
+// derivationName names a passphrase derivation function; one go-qrdb does not
+// know is named by its number.
+func derivationName(version seal.KDFVersion) string {
+	switch version {
+	case seal.KDFArgon2id:
+		return argon2id
+	case seal.KDFPbkdf2SHA256:
+		return pbkdf2SHA256
+	}
+	return "KDF version " + strconv.Itoa(int(version))
+}
+
+// cipherAlgorithm is a cipher with its lengths.
+func cipherAlgorithm(id seal.SymmetricAlgorithm) Algorithm {
+	out := named(id.String())
+	out.KeyLength, out.NonceLength, out.TagLength = id.KeySize(), id.NonceSize(), tagLength
+	return out
+}
+
+// named is the algorithm of that name with its class, if go-qrdb has one.
+func named(name string) Algorithm {
+	return Algorithm{Name: name, Class: algorithmClasses[name]}
+}
