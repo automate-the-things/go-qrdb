@@ -38,6 +38,15 @@ func (e *BackupEmptyDestinationError) Error() string {
 	return "service: backup destination must not be empty"
 }
 
+// BackupSinkRequiredError is returned when an operation on a stored backup
+// runs on a backup service that has no destination configured.
+type BackupSinkRequiredError struct{}
+
+// Error returns a human-readable description.
+func (e *BackupSinkRequiredError) Error() string {
+	return "service: verifying a stored backup requires a backup destination"
+}
+
 // BackupEmptyIDError is returned when a backup operation is called
 // with an empty backup ID.
 type BackupEmptyIDError struct{}
