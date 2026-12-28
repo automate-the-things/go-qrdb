@@ -1,0 +1,240 @@
+# Pins another release of qrdb-console (#3210): checks the release, writes scripts/console-pins.sh and keeps one
+# pull request for it, from the branch row/3210-console-pin. README.md, "console-pin.yml", says how to start it.
+# The base, commit and pull request steps follow deps-bump.yml.
+
+name: Console Pin
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'The qrdb-console release to pin, such as 1.2.3'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+# One pin at a time per repository; a newer run waits.
+concurrency:
+  group: console-pin-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  BRANCH: row/3210-console-pin
+
+jobs:
+  pin:
+    name: Console pin
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      REPO: ${{ github.repository }}
+      # The one place the input is read: a script sees it as a variable, never as its own text.
+      VERSION: ${{ inputs.version }}
+    steps:
+      # The form stage-console.sh takes. The refused value is not printed: it could hold a workflow command.
+      - name: Check the version
+        run: |
+          set -euo pipefail
+          LC_ALL=C
+          form='^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+          if ! [[ $VERSION =~ $form ]]; then
+            echo "::error::the input is not a version such as 1.2.3 or 1.2.3-rc.1"
+            exit 1
+          fi
+
+      # The commit to build on: the open PR's tip after update-branch, or main's tip when there is no open PR.
+      - name: Find the base commit
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          owner=${REPO%%/*}
+          pr=$(gh api "repos/$REPO/pulls?state=open&head=$owner:$BRANCH&base=main" --jq '.[0].number // empty')
+          # A later step proves the commit it builds on contains main.
+          main=$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)
+          if [ -n "$pr" ]; then
+            head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+            # 202 starts the merge of main into the branch: wait for the head to move.
+            if out=$(gh api -X PUT "repos/$REPO/pulls/$pr/update-branch" -f expected_head_sha="$head" 2>&1); then
+              moved=
+              for _ in $(seq 1 24); do
+                read -r -t 5 < /dev/zero || true
+                now=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+                if [ "$now" != "$head" ]; then moved=1; break; fi
+              done
+              if [ -z "$moved" ]; then
+                echo "::error::update-branch on #$pr was accepted but its head is still $head after 120 s"
+                exit 1
+              fi
+            else
+              case $out in
+                *"HTTP 422"*) up=$(grep -ci 'already up.to.date' <<<"$out" || true) ;;
+                *) up=0 ;;
+              esac
+              if [ "$up" = 0 ]; then
+                printf '%s\n' "$out" >&2
+                echo "::error::update-branch on #$pr failed; the branch cannot be brought up to main"
+                exit 1
+              fi
+              echo "#$pr is already up to date with main"
+            fi
+            sha=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+            echo "open PR #$pr on $BRANCH; building on its tip $sha"
+          else
+            sha=$main
+            if tip=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null); then
+              # Delete the branch only when its current tip is proven merged.
+              merged_head=$(gh api "repos/$REPO/pulls?state=closed&head=$owner:$BRANCH&base=main&sort=updated&direction=desc&per_page=100" --jq '[.[] | select(.merged_at != null)][0].head.sha // empty')
+              status=$(gh api "repos/$REPO/compare/main...$tip" --jq .status 2>/dev/null || true)
+              if [ "$merged_head" != "$tip" ] && [ "$status" != behind ] && [ "$status" != identical ]; then
+                echo "::error::$BRANCH tip $tip is not the head of a merged PR (last merged head: ${merged_head:-none}) and not in main (compare: ${status:-unknown}); refusing to delete it, close or delete it by hand (this job never force-updates a ref)"
+                exit 1
+              fi
+              gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" >/dev/null
+              echo "$BRANCH tip $tip was merged: deleted, re-created from main"
+            fi
+            echo "no open PR on $BRANCH; building on main $sha"
+          fi
+          {
+            echo "pr=$pr"
+            echo "sha=$sha"
+            echo "main=$main"
+          } >> "$GITHUB_OUTPUT"
+
+      # Full history, so the next step can test ancestry. Nothing after it pushes with git.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The pin must build on main.
+      - name: Verify the base contains main
+        env:
+          MAIN_SHA: ${{ steps.base.outputs.main }}
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor "$MAIN_SHA" HEAD; then
+            echo "::error::$(git rev-parse HEAD) does not contain origin/main $MAIN_SHA; the branch was not brought up to main"
+            exit 1
+          fi
+          echo "base $(git rev-parse HEAD) contains origin/main $MAIN_SHA"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # The versions of scripts/tool-pins.sh; the Go checksum database vouches for both.
+      - name: Install oras and cosign
+        run: |
+          set -euo pipefail
+          . scripts/tool-pins.sh
+          go install "oras.land/oras/cmd/oras@$ORAS_VERSION" </dev/null
+          go install "github.com/sigstore/cosign/v3/cmd/cosign@$COSIGN_VERSION" </dev/null
+
+      # Checks the release's digest, checksum and signature; a refusal changes no file and ends the job.
+      - name: Pin the release
+        run: |
+          set -euo pipefail
+          scripts/stage-console.sh bump "$VERSION"
+          changed=$(git diff --name-only -- scripts/console-pins.sh)
+          echo "CHANGED=$changed" >> "$GITHUB_ENV"
+          [ -n "$changed" ] || echo "console-pin: this release is pinned already"
+
+      # One commit through GraphQL createCommitOnBranch; expectedHeadOid refuses a moved branch, and a branch this run created is deleted on failure.
+      - name: Commit to the console pin branch
+        if: ${{ env.CHANGED != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          created=
+          # Any later failure deletes a branch this run created.
+          trap 'rc=$?; if [ "$rc" -ne 0 ] && [ -n "$created" ]; then gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" >/dev/null || true; fi' EXIT
+          if ! gh api "repos/$REPO/git/ref/heads/$BRANCH" >/dev/null 2>&1; then
+            gh api "repos/$REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$BASE_SHA" >/dev/null
+            created=1
+            # The PR step deletes a branch only this run created, should its PR create fail.
+            echo "BUMP_BRANCH_CREATED=1" >> "$GITHUB_ENV"
+          fi
+          # shellcheck disable=SC2016 # $in is a GraphQL variable
+          query='mutation($in: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $in) { commit { oid } } }'
+          if ! commit=$(base64 -w0 scripts/console-pins.sh \
+              | jq -Rs --arg q "$query" --arg r "$REPO" --arg b "$BRANCH" --arg h "$BASE_SHA" \
+                --arg s "build(console): pin qrdb-console ${VERSION#v}" \
+                '{query: $q, variables: {in: {branch: {repositoryNameWithOwner: $r, branchName: $b}, expectedHeadOid: $h, message: {headline: $s, body: "Refs #3210"}, fileChanges: {additions: [{path: "scripts/console-pins.sh", contents: .}]}}}}' \
+              | gh api graphql --input - --jq '.data.createCommitOnBranch.commit.oid // empty') || [ -z "$commit" ]; then
+            echo "::error::createCommitOnBranch on $BRANCH (expected head $BASE_SHA) made no commit"
+            exit 1
+          fi
+          # Verification can lag the commit: look it up up to 3 times.
+          verified=
+          for attempt in 1 2 3; do
+            if verified=$(gh api "repos/$REPO/commits/$commit" --jq .commit.verification.verified) && [ "$verified" = true ]; then
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 5)); fi
+          done
+          if [ "$verified" != true ]; then
+            echo "::error::$commit on $BRANCH is not a verified (signed) commit; CI's Signatures job would reject it"
+            exit 1
+          fi
+          echo "console-pin: signed $commit on $BRANCH"
+
+      - name: Open the PR and label it
+        id: pr
+        if: ${{ env.CHANGED != '' || steps.base.outputs.pr != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.base.outputs.pr }}
+        run: |
+          set -euo pipefail
+          version=${VERSION#v}
+          payload="$RUNNER_TEMP/console-pin-pr.json"
+          # shellcheck disable=SC2016 # backquotes are markdown, not a command
+          body=$(printf '%s\n\n%s\n' \
+            "Pins qrdb-console $version, the release a \`webui\` build embeds. console-pin.yml checked the release's digest, its archive's checksum and its signature, then rewrote \`scripts/console-pins.sh\`." \
+            'Refs #3210.')
+          jq -n --arg t "Console pin: qrdb-console $version (#3210)" --arg h "$BRANCH" --arg b "$body" \
+            '{title: $t, head: $h, base: "main", body: $b}' > "$payload"
+          open=$PR
+          if [ -z "$PR" ]; then
+            if PR=$(gh api "repos/$REPO/pulls" --input - --jq .number < "$payload"); then
+              echo "opened #$PR"
+              # Label only a PR this run opened: the labels of an open one belong to whoever works on it.
+              gh api "repos/$REPO/issues/$PR/labels" -f 'labels[]=code-review' -f 'labels[]=task:ready' >/dev/null
+            else
+              # A failed PR create would leave a branch with no open PR.
+              owner=${REPO%%/*}
+              PR=$(gh api "repos/$REPO/pulls?state=open&head=$owner:$BRANCH&base=main" --jq '.[0].number // empty' || true)
+              if [ -z "$PR" ]; then
+                if [ "${BUMP_BRANCH_CREATED:-}" = 1 ]; then
+                  gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" >/dev/null || true
+                fi
+                echo "::error::opening the PR for $BRANCH failed and no open PR has it as head"
+                exit 1
+              fi
+              open=$PR
+            fi
+          fi
+          # An open PR now pins this release, so its title and text name it.
+          if [ -n "$open" ]; then
+            jq '{title, body}' "$payload" | gh api -X PATCH "repos/$REPO/pulls/$PR" --input - >/dev/null
+            echo "updated #$PR"
+          fi
+          echo "number=$PR" >> "$GITHUB_OUTPUT"
+
+      # A GITHUB_TOKEN push or PR starts no pull_request run.
+      - name: Dispatch CI on the console pin branch
+        if: ${{ steps.pr.outputs.number != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$REPO/actions/workflows/ci.yml/dispatches" -f ref="$BRANCH"
