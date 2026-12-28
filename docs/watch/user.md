@@ -1,6 +1,6 @@
 # Watch — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Prerequisites
@@ -41,20 +41,22 @@ qrdb watch service/registry/ --prefix
 qrdb watch app/config/ --prefix --prev-kv
 ```
 
-**Feed a script.** JSON output gives you one object per event.
+**Feed a script.** JSON output gives you one object per response, spread over
+several lines, with keys and values in base64. Let `jq` read the stream:
 
 ```bash
-qrdb --output json watch app/config/ --prefix | while read -r ev; do
-  echo "$ev" | jq -r '"\(.events[0].type) \(.events[0].kv.key)"'
-done
+qrdb --timeout 0 --output json watch app/config/ --prefix |
+  jq --unbuffered -r '.events[]? | "\(.type) \(.kv.key | @base64d)"'
 ```
 
+`type` is `0` for a put and `1` for a delete.
+
 **Catch up after a disconnect without missing changes.** Record the revision you
-last processed, then start from it. The server replays the gap and continues
-live with no seam.
+last processed, then start from the next one: the start revision itself is
+replayed. The server replays the gap and continues live with no seam.
 
 ```bash
-qrdb kv revision                 # note this number before you go offline
+qrdb kv revision                 # prints 4710: note it before you go offline
 qrdb watch app/config/ --prefix --start-revision 4711
 ```
 
@@ -72,7 +74,7 @@ done
 
 ## Troubleshooting
 
-**The command exits immediately with "required start revision has been compacted".**
+**The command ends at once with "required start revision has been compacted".**
 The history you asked for has been discarded by compaction. There is no way to
 recover it through a watch — re-read the current state with `kv get` or
 `kv range`, note the revision, and start a live watch from there.
@@ -90,7 +92,9 @@ must match where the writes are going.
 **The watch stopped on its own.** A watch the server refused at open, or
 canceled after the stream opened, exits non-zero with the reason on stderr. A
 watch that reached `--timeout`, or that you stopped with Ctrl-C, exits zero
-with no message.
+with no message. So does one whose server closed the stream cleanly as it
+stopped, except over QUIC, which exits non-zero with the reason
+`server shutting down`.
 
 **You need guaranteed delivery over hours or days.** A watch replays only as far
 back as compaction retains. If you need durability beyond that window, record
