@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -23,6 +22,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/internal/searchopts"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -83,6 +83,30 @@ var indexTypeToProto = map[string]pb.VectorIndexType{
 	transport.IndexIVFFlat: pb.VectorIndexType_INDEX_IVF_FLAT,
 }
 
+// createIndexType converts a caller's index type name, in any case and with
+// ivf for ivf_flat, to its wire value. An unset name is the server's default,
+// HNSW; any other name is refused rather than sent as HNSW.
+func createIndexType(name string) (pb.VectorIndexType, error) {
+	if name == "" {
+		return pb.VectorIndexType_INDEX_HNSW, nil
+	}
+	if indexType, ok := indexTypeToProto[transport.ParseVectorIndexType(name)]; ok {
+		return indexType, nil
+	}
+	return 0, &unknownIndexTypeError{Name: name}
+}
+
+// unknownIndexTypeError reports a vector index type name that has no wire
+// value.
+type unknownIndexTypeError struct {
+	Name string
+}
+
+// Error returns a human-readable description.
+func (e *unknownIndexTypeError) Error() string {
+	return "quic transport: unknown vector index type " + strconv.Quote(e.Name) + " (want hnsw, flat, ivf or ivf_flat)"
+}
+
 // protoIndexTypeToTransport converts proto VectorIndexType values to
 // transport VectorIndexType strings.
 var protoIndexTypeToTransport = map[pb.VectorIndexType]string{
@@ -111,12 +135,16 @@ func (t *Transport) CreateNamespace(ctx context.Context, req *transport.CreateNa
 	if err != nil {
 		return nil, err
 	}
+	indexType, err := createIndexType(req.IndexType)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "CreateNamespace", Err: err}
+	}
 
 	payload, err := proto.Marshal(&pb.VectorCreateNamespaceRequest{
 		Namespace:       req.Namespace,
 		Dimension:       int32(req.Dimension),
 		DistanceMetric:  metric,
-		IndexType:       indexTypeToProto[req.IndexType],
+		IndexType:       indexType,
 		IndexParamsJson: indexParamsJSON,
 		ShardId:         req.ShardID,
 	})
@@ -588,13 +616,16 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckSimilar(req); err != nil {
+		return nil, err
+	}
 
 	payload, err := proto.Marshal(&pb.VectorSearchSimilarRequest{
 		Namespace:   req.Namespace,
 		Vector:      req.QueryVector,
 		K:           int32(req.K),
 		EfSearch:    int32(req.EfSearch),
-		MinScore:    float64(req.MinScore),
+		MinScore:    searchopts.MinScore(req.MinScore),
 		Consistency: vectorConsistencyToProto(req.Consistency),
 		ShardId:     req.ShardID,
 	})
@@ -679,6 +710,9 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckHybrid(req); err != nil {
+		return nil, err
+	}
 
 	metadataFiltersJSON, err := marshalInterfaceMetadataJSON(req.MetadataFilter)
 	if err != nil {
@@ -690,6 +724,8 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 		Vector:              req.QueryVector,
 		MetadataFiltersJson: metadataFiltersJSON,
 		K:                   int32(req.K),
+		MinScore:            searchopts.MinScore(req.MinScore),
+		EfSearch:            int32(req.EfSearch),
 		Consistency:         vectorConsistencyToProto(req.Consistency),
 		ShardId:             req.ShardID,
 	})
@@ -713,8 +749,10 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 	}
 
 	return &transport.HybridSearchResponse{
-		Results:       results,
-		QueryDuration: pbResp.GetTook(),
+		Results:         results,
+		TotalCandidates: int(pbResp.GetTotalCandidates()),
+		TotalFiltered:   int(pbResp.GetTotalFiltered()),
+		QueryDuration:   pbResp.GetTook(),
 	}, nil
 }
 
@@ -724,11 +762,16 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckByID(req); err != nil {
+		return nil, err
+	}
 
 	payload, err := proto.Marshal(&pb.VectorSearchByIDRequest{
 		Namespace:   req.Namespace,
 		Id:          formatVectorID(req.ID),
 		K:           int32(req.K),
+		MinScore:    searchopts.MinScore(req.MinScore),
+		EfSearch:    int32(req.EfSearch),
 		Consistency: vectorConsistencyToProto(req.Consistency),
 		ShardId:     req.ShardID,
 	})

@@ -1,5 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -22,7 +32,7 @@ func (t *Transport) callJSON(ctx context.Context, method, op string, req, out an
 	}
 	data, err := t.call(ctx, op, payload)
 	if err != nil {
-		return &transport.RequestError{Method: method, Err: err}
+		return err
 	}
 	if out == nil {
 		return nil

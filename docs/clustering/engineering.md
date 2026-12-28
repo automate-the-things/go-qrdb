@@ -518,10 +518,13 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   `configChangeIndex` and run through `Gate.ProposeBound`, which holds one
   per-node lock from the `CheckConfigBinding` recheck until the add commits or
   is refused; `ErrStaleConfigChange` or `*StaleConfigurationError` re-admits
-  once. go-quicraft v0.24.3-alpha compares `configChangeIndex` in
-  `Host.requestConfigChange` before queuing but not on the Raft worker, and
-  skips index 0; it accepts a config change only on the shard leader and
-  refuses a second while one is uncommitted, so the lock serializes
+  once. go-quicraft v1.0.0-rc.2 compares `configChangeIndex` in
+  `Host.requestConfigChange` before queuing and again on the leader's Raft
+  worker before it appends the change (`handleLeaderPropose`), both with
+  `*StaleConfigChangeError`. It does not check index 0 unless the host sets
+  `WithBoundConfigChangeIndex`, which go-qrdb does not. It accepts a config
+  change only on the shard leader and refuses a second
+  (`ErrPendingConfigChange`) until the first is applied, so the lock serializes
   concurrent additions through the leader from recheck to commit, and the
   later one is refused with `*release.GapError` (REST 409). An add whose
   result times out ambiguously (go-quicraft's `*MaybeAppliedError`: it may
@@ -1220,7 +1223,7 @@ database's owning tenant.
 | Replica states when the host refuses for any other reason | `*service.ReplicaStateError`, naming the shard and wrapping the host's error | **yes** |
 | Missing permission | permission denied | **yes** |
 | The cluster activated a feature this binary lacks | `featuregate.UnsupportedFeatureError`; `qrdbd` refuses to start, an embedded clustered node never advertises and reports health `degraded` | **yes** |
-| A group holds a replica that does not advertise a feature | the feature is not used in that group (guarded writes are proposed unguarded) | **yes** |
+| A group holds a replica that does not advertise a feature | the feature is not used in that group (a write with only a drop fence is proposed unguarded; one with any other guard is refused) | **yes** |
 | The feature gate cannot read membership | the feature is not enabled for that group | **yes** |
 
 ## Configuration
