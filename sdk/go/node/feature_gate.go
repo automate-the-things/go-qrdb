@@ -35,6 +35,12 @@ import (
 // system shard has no leader or its ReadIndex is still warming up.
 const featureGateRetryInterval = 200 * time.Millisecond
 
+// founderAdmissionBudget bounds awaitFounderAdmission. An attempt of
+// startFeatureGate also proposes every activation, one commit each, so on a
+// slow disk it admits the node only as its StartupReadAttemptTimeout ends: the
+// budget holds several attempts.
+const founderAdmissionBudget = 6 * server.StartupReadAttemptTimeout
+
 // leaderReporter is the slice of the host startFeatureGate polls.
 type leaderReporter interface {
 	LeaderID(shardID uint64) (uint64, bool, error)
@@ -129,13 +135,13 @@ func (n *Node) startFeatureGate(host leaderReporter, activations featuregate.Act
 // constructor hands out a node that serves: its shard already does, and it has
 // no peer still to start. Every other clustered node is handed out with the
 // check pending, as its peers may start after it. The wait ends with ctx and
-// after one attempt's deadline; the node then stays closed to callers until
+// after founderAdmissionBudget; the node then stays closed to callers until
 // the check, which goes on, admits it.
 func awaitFounderAdmission(ctx context.Context, members map[uint64]string, join bool, done <-chan struct{}) {
 	if len(members) != 1 || join {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, server.StartupReadAttemptTimeout)
+	ctx, cancel := context.WithTimeout(ctx, founderAdmissionBudget)
 	defer cancel()
 	select {
 	case <-done:
