@@ -4525,8 +4525,9 @@ func isSingleNode(f *startFlags) bool {
 // is the one every replica later admitted to the shard authorizes it by, and
 // a founder committed with no identity is refused as missing_identity by the
 // first member it adds. A multi-node member also takes every other replica's
-// identity from --member-identities; a single node has no other member to
-// name, so it seeds its own alone.
+// identity from --member-identities, and a node that joined takes those the
+// signing member sent with its certificate for the replicas that flag does not
+// name; a single node has no other member to name, so it seeds its own alone.
 func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]string, error) {
 	var selfCert []byte
 	if bundle != nil {
@@ -4538,7 +4539,14 @@ func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]strin
 		}
 		return cluster.ResolveMemberIdentities(nil, f.replicaID, selfCert)
 	}
-	return cluster.ResolveMemberIdentities(f.memberIdentities, f.replicaID, selfCert)
+	identities, err := cluster.ResolveMemberIdentities(f.memberIdentities, f.replicaID, selfCert)
+	if err != nil {
+		return nil, err
+	}
+	if err := clusterenroll.AddJoinedMemberIdentities(f.dataDir, identities); err != nil {
+		return nil, err
+	}
+	return identities, nil
 }
 
 // ---------------------------------------------------------------------------
