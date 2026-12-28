@@ -276,7 +276,8 @@ type Server struct {
 // ServeConn serves one connection that negotiated one of Protocols: it proves
 // the peer is a node of the cluster, reads the header and hands the connection
 // to Handle, or to the listener the header names. It closes conn when that is
-// done with it or ctx ends, and in every case before it returns. The error says why a connection was refused.
+// done with it or ctx ends, and in every case before it returns. The error says
+// why a connection was refused.
 func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
