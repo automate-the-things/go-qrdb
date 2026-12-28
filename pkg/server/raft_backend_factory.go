@@ -775,12 +775,10 @@ func (f *RaftBackendFactory) RefuseIfDropping(tenantID, db string) error {
 // barrier returns an error so the request fails closed.
 //
 // When the configured info source carries a placement entry for (tenantID, db)
-// that assigns a replica to the local node, Services starts the shard as a
-// placement-aware member: every assigned replica bootstraps with the full
-// placement member set (join=false, replicaID=placement-assigned), the same
-// membership model the system shard uses. This is correct for both initial
-// creation and restart re-attach. If no placement is found the existing
-// single-node path is used unchanged (Phase-4b compatibility).
+// that assigns a replica to the local node, Services starts the shard as that
+// replica: it founds the group when no node has yet, restarts the replica from
+// its own record, or joins the group (startRole). If no placement is found the
+// existing single-node path is used unchanged (Phase-4b compatibility).
 func (f *RaftBackendFactory) Services(ctx context.Context, tenantID, db string) (*DatabaseServices, error) {
 	return f.services(ctx, tenantID, db, true)
 }
@@ -831,7 +829,6 @@ func (f *RaftBackendFactory) services(ctx context.Context, tenantID, db string, 
 	// read: each pass snapshots the cache, reads the system shard with f.mu
 	// released, and acts only if the cache still says what the read was
 	// decided on. A pass whose snapshot went stale makes way for the next.
-	forceJoin := false
 	for {
 		f.mu.Lock()
 		rs, cached := f.shards[key]
@@ -862,33 +859,16 @@ func (f *RaftBackendFactory) services(ctx context.Context, tenantID, db string, 
 			if _, migrating := f.migrating.Load(tenantID); migrating {
 				return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "resolve", Err: ErrShardMigrationInProgress}
 			}
-			plan, err := f.planStart(ctx, tenantID, db, honorFence, forceJoin)
+			plan, err := f.planStart(ctx, tenantID, db, honorFence)
 			if err != nil {
 				return nil, err
 			}
 			rs, again, err := f.startPlanned(ctx, key, plan, generation)
-			switch {
-			case again:
-			case err == nil:
-				return rs.services, nil
-			case !forceJoin && plan.isObserver && !plan.join && errors.Is(err, quicraft.ErrNonVotingRoleInMembers):
-				// An ObserverReady replica with NO persisted shard state: its
-				// prior join bootstrap was wiped (demotion purge racing a
-				// re-add, an operator clearing the volume) while the placement
-				// still records the post-bootstrap state. Starting it
-				// join=false would seed a fresh voting membership naming an
-				// observer, which go-quicraft rejects on first start. Re-enter
-				// the join bootstrap window instead — the replica has no data,
-				// so streaming the leader's snapshot again is exactly the
-				// recovery it needs.
-				f.logger.Warn("observer replica has no persisted state; re-entering join bootstrap window",
-					slog.String("tenant", tenantID),
-					slog.String("database", db),
-					slog.Uint64("shard_id", plan.shardID),
-					slog.Uint64("replica_id", plan.replicaID))
-				forceJoin = true
-			default:
+			if err != nil {
 				return nil, err
+			}
+			if !again {
+				return rs.services, nil
 			}
 		}
 		if err := ctx.Err(); err != nil {
@@ -910,17 +890,38 @@ type shardStartPlan struct {
 	join         bool
 	isObserver   bool
 	members      map[uint64]string
-	peers        map[uint64]string
 	identities   map[uint64]string
 	dedicatedWAL bool
 	hadPlacement bool
+	// founds marks the start of the group's founder: the placement entry
+	// records that this node took the founding and not yet that the group
+	// was founded.
+	founds bool
+}
+
+// startRole settles how plan's replica starts, which rests on whether this
+// host holds a record of it. A replica that started here before goes on from
+// its own log, with join off: a populated replica restarted as a joiner answers
+// no reads until the leader has replicated to it again. One that has no record
+// joins, and only the founder of a group that is not founded yet starts it
+// instead, as its only member. An observer whose join has not ended joins
+// again whatever is recorded. A shard with no placement entry starts from its
+// members as it always did.
+func (plan *shardStartPlan) startRole(recorded bool) {
+	if !plan.hadPlacement || plan.join {
+		return
+	}
+	if !recorded && !plan.founds {
+		plan.join, plan.members = true, nil
+	}
 }
 
 // planStart resolves everything starting (tenantID, db)'s shard needs. The
 // placement entry and the members' identities are Raft reads of the system
-// shard, so the caller MUST NOT hold f.mu. forceJoin re-enters the join
-// bootstrap window for an ObserverReady replica that has no persisted state.
-func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string, honorFence, forceJoin bool) (*shardStartPlan, error) {
+// shard, so the caller MUST NOT hold f.mu. Where the placement entry's group
+// is not founded and no node has taken the founding, it takes it for this node:
+// the tenant's barrier is open here.
+func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string, honorFence bool) (*shardStartPlan, error) {
 	tb, err := f.barrierReg.GetTenant(tenantID)
 	if err != nil {
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "barrier-lookup", Err: err}
@@ -951,6 +952,12 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 		if perr != nil {
 			return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "placement-lookup", Err: perr}
 		}
+		if resolved && !groupFounded(pInfo) {
+			var err error
+			if pInfo, err = src.founderOf(ctx, pInfo, honorFence); err != nil {
+				return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "claim-founding", Err: err}
+			}
+		}
 		if !resolved {
 			// Placement table had no entry (or resolver not wired); fall back.
 			shardID, dataDir, resolved = src.fallback.databaseInfo(tenantID, db, !honorFence)
@@ -980,50 +987,6 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 		}
 	}
 
-	// Phase 4c-1d: when the info source carries a placement entry that assigns a
-	// replica to the local node, start the dedicated shard as a placement member.
-	//
-	// Every assigned replica bootstraps with the FULL placement member set and
-	// join=false, mirroring the system shard's membership model. This is correct
-	// for both initial creation (all replicas bootstrap the group together once
-	// their barrier key arrives and quorum forms) and restart re-attach (the
-	// shared host LogDB restores each replica's persisted log and committed
-	// membership; re-applying the bootstrap members on top is safe — see
-	// go-quicraft Host.StartShard, which reconciles membership from committed
-	// config-change entries).
-	//
-	// A follower MUST NOT re-attach with join=true: go-quicraft treats a
-	// join=true start as a brand-new joining replica (peer.MarkJoining) with no
-	// initial membership, which defers serving its state machine until a fresh
-	// snapshot arrives from the leader. An already-populated replica restarted
-	// that way answers reads with 404 until then — silently stranding committed
-	// data on whichever node happens to serve the request (the dedicated-group
-	// no-data-loss restart bug).
-	//
-	// Phase 4c-2 (observer-first, see the elastic-scaling design doc
-	// §B.2/§D.4): a replica added DYNAMICALLY after group formation (via
-	// PlaceAdditional / DatabaseService.ScaleForTenant) has no committed log
-	// of its own and MUST start with join=true so go-quicraft streams it a
-	// snapshot from the leader — the leader admits it as a NON-VOTING
-	// observer (RaftHost.AddObserver) BEFORE this attach, so the join
-	// bootstrap window never changes the group's existing voting quorum.
-	// Founding members, and any replica that has already caught up from a
-	// prior join=true bootstrap (whether or not it has since been promoted
-	// to a full voter), always use join=false — this is the no-data-loss
-	// restart invariant, and it is orthogonal to voter/observer status: that
-	// status lives entirely in the committed Raft config, restored from
-	// LogDB on any join=false restart regardless of this flag. The
-	// placement-entry's Replica.State distinguishes the states: it is
-	// ReplicaStateObserver exactly once, for a replica's first attach after
-	// being placed by PlaceAdditional and admitted as an observer, and is
-	// promoted by TenantShardReconciler to ReplicaStateObserverReady once
-	// go-quicraft reports the join bootstrap window closed (see
-	// JoinObserver), then to ReplicaStateActive once the shard's current
-	// leader promotes the observer to a full voting member (see Promoter).
-	// ReplicaStateActive is the zero value, so every placement entry
-	// persisted before this field existed (no "state" key) and every
-	// Scheduler.Place-computed founding placement decodes to join=false
-	// unchanged.
 	// 4d Option C: resolve whether this shard opted into a per-tenant-KEY WAL.
 	// The placement entry is authoritative cluster-wide (so followers agree with
 	// the leader); the meta-derived source covers Phase-4b single-node databases.
@@ -1043,47 +1006,45 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 		tb:           tb,
 		replicaID:    f.localReplicaID,
 		members:      local,
-		peers:        local,
 		dedicatedWAL: dedicatedWAL,
 	}
+	// peers is every replica this one may hear from: whose identities it is
+	// started with.
+	peers := local
+	// When the info source carries a placement entry that assigns a replica to
+	// the local node, start the dedicated shard as that replica. Whether it
+	// restarts, joins or founds is settled once its log is open (startRole).
 	if pInfo != nil {
 		if localReplica, rOK := pInfo.ReplicaForNode(f.localRaftAddr); rOK {
-			members := pInfo.Members()
-			// Every replica the placement names, kept apart from members
-			// (which the join path clears): it is who the founding
-			// identities cover and who a joiner accepts its bootstrap from.
-			peers := pInfo.Members()
-			join := localReplica.State == placement.ReplicaStateObserver
 			// The LOCAL role must agree with the replicated membership for
 			// the whole observer window (go-quicraft checkSelfRole latches a
 			// disagreement and refuses campaigning and leader reads): the
-			// leader admits the replica via AddObserver before this attach,
-			// and it stays an observer in committed membership through
-			// ObserverReady until the leader's promotion — so IsObserver
-			// covers BOTH states, while join marks only the very first
-			// attach (the snapshot-bootstrap window).
-			isObserver := localReplica.State == placement.ReplicaStateObserver ||
-				localReplica.State == placement.ReplicaStateObserverReady
-			// A joining observer bootstraps from the leader's snapshot; the
-			// members map seeds a fresh voting membership and must not name
-			// a non-voting replica (go-quicraft NonVotingRoleInMembersError),
-			// so the join path passes none at all.
-			if forceJoin && isObserver {
-				join = true
-			}
-			if join {
-				members = nil
-			}
+			// leader admits the replica as an observer, and it stays one in
+			// committed membership through ObserverReady until the leader's
+			// promotion — so isObserver covers BOTH states, while join is
+			// set here for the very first attach only.
 			plan.replicaID = localReplica.ReplicaID
-			plan.join, plan.isObserver = join, isObserver
-			plan.members, plan.peers = members, peers
+			plan.join = localReplica.State == placement.ReplicaStateObserver
+			plan.isObserver = localReplica.State != placement.ReplicaStateActive
+			peers = pInfo.Members()
+			plan.members = peers
+			founder, founding := foundingReplica(pInfo)
+			if plan.founds = founding && founder == localReplica.ReplicaID; plan.founds {
+				peers = map[uint64]string{localReplica.ReplicaID: localReplica.RaftAddr}
+				plan.members = peers
+			}
+			if plan.join {
+				// A joiner takes its membership from the leader, and
+				// go-quicraft refuses a member list naming a non-voter.
+				plan.members = nil
+			}
 			plan.hadPlacement = true
 		}
 	}
 
 	// Every peer is placed on an existing cluster node, whose identity the
 	// system shard has already committed.
-	identities, err := f.memberIdentities(ctx, plan.shardID, plan.replicaID, plan.join, plan.peers)
+	identities, err := f.memberIdentities(ctx, plan.shardID, plan.replicaID, plan.join, peers)
 	if err != nil {
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "member-identities", Err: err}
 	}
@@ -1091,7 +1052,7 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 	return plan, nil
 }
 
-// memberIdentities resolves the identities plan's peers committed to the
+// memberIdentities resolves the identities peers committed to the
 // system shard, through identitiesOverride when a test set one.
 func (f *RaftBackendFactory) memberIdentities(ctx context.Context, shardID, replicaID uint64, join bool, peers map[uint64]string) (map[uint64]string, error) {
 	if f.identitiesOverride != nil {
@@ -1122,10 +1083,12 @@ type purgingShard struct {
 //
 // The start on the host runs under f.mu, so two passes never start one
 // shard; it is local -- it registers the WAL and starts the shard -- and
-// reads nothing from the system shard. A founding replica then waits for
-// the shard to serve with f.mu released, recorded in f.starting, and is
-// cached only once it serves: until then no caller is handed a shard that
-// cannot answer, and a failed start leaves nothing behind.
+// reads nothing from the system shard. A replica that does not join then
+// waits for the shard to serve with f.mu released, recorded in f.starting, and
+// is cached only once it serves: until then no caller is handed a shard that
+// cannot answer, and a failed start leaves nothing behind. A founder also
+// records in the placement entry that the group is founded before the shard is
+// cached, so no write is taken by a group another start could found anew.
 func (f *RaftBackendFactory) startPlanned(ctx context.Context, key raftShardKey, plan *shardStartPlan, generation uint64) (rs *raftShard, again bool, err error) {
 	f.mu.Lock()
 	if _, cached := f.shards[key]; cached || f.starting[key] != nil || f.generation != generation {
@@ -1156,9 +1119,8 @@ func (f *RaftBackendFactory) startPlanned(ctx context.Context, key raftShardKey,
 		f.mu.Unlock()
 		return nil, false, err
 	}
-	// Wait for leadership only when this node is a founding replica
-	// (join=false). A joining follower is never the initial leader; waiting
-	// on it would block until the leader is elected on another node.
+	// A joining replica is not waited for: it serves once the group's leader
+	// has added it and replicated to it.
 	if plan.join {
 		f.shards[key] = rs
 		f.mu.Unlock()
@@ -1174,6 +1136,9 @@ func (f *RaftBackendFactory) startPlanned(ctx context.Context, key raftShardKey,
 	if werr := WaitForShardServing(ctx, f.host, plan.shardID); werr != nil {
 		_ = f.stopShard(rs)
 		err = &RaftBackendError{TenantID: plan.tenantID, Database: plan.db, Op: "await-leader", Err: werr}
+	} else if ferr := f.recordFounding(ctx, plan); ferr != nil {
+		_ = f.stopShard(rs)
+		err = &RaftBackendError{TenantID: plan.tenantID, Database: plan.db, Op: "mark-founded", Err: ferr}
 	}
 	f.mu.Lock()
 	delete(f.starting, key)
@@ -1186,6 +1151,17 @@ func (f *RaftBackendFactory) startPlanned(ctx context.Context, key raftShardKey,
 		return nil, false, err
 	}
 	return rs, false, nil
+}
+
+// recordFounding records in the placement entry that the group plan founds
+// serves. It does nothing for any other start. A founder whose record fails
+// has its shard stopped, and the next start goes on from its log.
+func (f *RaftBackendFactory) recordFounding(ctx context.Context, plan *shardStartPlan) error {
+	src, ok := f.dbInfo.(*placementRaftInfoSource)
+	if !plan.founds || !ok {
+		return nil
+	}
+	return src.markFounded(ctx, plan.tenantID, plan.db, plan.shardID, plan.replicaID)
 }
 
 // awaitStartsLocked returns once no start in flight matches, waiting on
@@ -1308,15 +1284,13 @@ func (f *RaftBackendFactory) ListStarted() []StartedShard {
 	return out
 }
 
-// The reconciler's join-attestation gate reads a replica's durable record
-// through the concrete factory (refusesFoundingAttach).
-var _ ReplicaRecordReader = (*RaftBackendFactory)(nil)
-
 // HasReplicaRecord reports whether this host's Raft log holds the bootstrap
 // record of replicaID of shardID: the replica started here before, so its
-// next start is a restart from its own log and not a founding bootstrap.
+// next start is a restart from its own log and neither a founding nor a join.
 // It reads the host's LogDB, so it holds after a process restart, when
-// ListStarted is still empty. A factory without a host reports none.
+// ListStarted is still empty. The record of a shard with a dedicated WAL is
+// found only while that WAL is registered. A factory without a host reports
+// none.
 func (f *RaftBackendFactory) HasReplicaRecord(shardID, replicaID uint64) bool {
 	if f.host == nil {
 		return false
@@ -1391,15 +1365,14 @@ func (f *RaftBackendFactory) shardConfig(plan *shardStartPlan, dataDir string) q
 // startShardAsMember builds the per-shard subsystems and starts plan's shard
 // on the shared host with explicit membership control. plan.replicaID is the
 // placement-assigned replica ID for the local node (the factory's own for a
-// Phase-4b single-node shard). When plan.join is false, this node bootstraps
-// with plan.members containing all initial replicas; when it is true, this
-// node joins an existing group (members is ignored and may be empty). The
+// Phase-4b single-node shard). It settles plan's join and members once the
+// shard's log is open (startRole), and the caller reads them back. The
 // caller holds f.mu, and the plan already carries every system-shard read
 // the start needs (planStart). It does not wait for the shard to serve:
 // startPlanned does, with f.mu released.
 func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShard, error) {
 	tenantID, db, shardID, replicaID := plan.tenantID, plan.db, plan.shardID, plan.replicaID
-	join, isObserver, tb := plan.join, plan.isObserver, plan.tb
+	isObserver, tb := plan.isObserver, plan.tb
 	// quicraftconfig.Config.DataDir must be an absolute path; the volume-pool
 	// DataRoot is contained but normalize defensively so a relative pool path
 	// does not fail shard start.
@@ -1446,13 +1419,16 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "relocate-bootstrap", Err: err}
 	}
 
+	// Read here and not in planStart: a dedicated WAL holds the record of its
+	// own shard, and is open only now.
+	plan.startRole(f.HasReplicaRecord(shardID, replicaID))
 	shardCfg := f.shardConfig(plan, absDir)
 	// Only the start itself is held against a seal's pause: once StartShard
 	// returns, the pause lists the shard and pauses it, so a slow election
 	// below never holds a seal back.
 	done, err := f.startGate.Load().beginStart()
 	if err == nil {
-		err = f.host.StartShard(plan.members, join, createFn, shardCfg)
+		err = f.host.StartShard(plan.members, plan.join, createFn, shardCfg)
 		done()
 	}
 	if err != nil {
@@ -1510,7 +1486,7 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		slog.String("database", db),
 		slog.Uint64("shard_id", shardID),
 		slog.Uint64("replica_id", replicaID),
-		slog.Bool("join", join),
+		slog.Bool("join", plan.join),
 		slog.Bool("observer", isObserver),
 		slog.Bool("dedicated_wal", registeredWAL != nil),
 		slog.String("data_dir", absDir))

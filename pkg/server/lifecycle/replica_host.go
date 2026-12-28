@@ -15,6 +15,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -23,9 +24,9 @@ import (
 )
 
 // replicaHost adapts *quicraft.Host to the service.RaftHost interface.
-// It wraps RequestAddNodeWithIdentity + rs.Result() into a single blocking call that
-// returns only an error, shielding DatabaseService from the quicraft import
-// and from RequestState lifecycle management.
+// Each membership change is a single blocking call that returns only an error,
+// shielding DatabaseService from the quicraft import and from RequestState
+// lifecycle management.
 type replicaHost struct {
 	host *quicraft.Host
 	gate *featuregate.Gate
@@ -36,8 +37,8 @@ var _ service.ReplicaAdmitter = (*replicaHost)(nil)
 // AdmitReplica refuses to add a replica of shardID on raftAddr when the node
 // does not advertise every feature the group uses (see
 // featuregate.Gate.AdmitReplica). DatabaseService and RebalanceService ask it
-// before they persist a placement change; AddFollowerNode and AddObserver ask
-// again before the config change, so no caller can add around it.
+// before they persist a placement change; AddObserver asks again before the
+// config change, so no caller can add around it.
 func (a *replicaHost) AdmitReplica(shardID uint64, raftAddr string) error {
 	if a.gate == nil {
 		return nil
@@ -45,44 +46,16 @@ func (a *replicaHost) AdmitReplica(shardID uint64, raftAddr string) error {
 	return a.gate.AdmitReplica(shardID, raftAddr)
 }
 
-// AddFollowerNode calls RequestAddNodeWithIdentity on the shared Raft host and blocks
-// until the config change commits or ctx is cancelled. Used ONLY for
-// founding members at create time (service.DatabaseService.CreateForTenant);
-// see AddObserver for scale-up.
+// AddObserver adds replicaID to shardID as a NON-VOTING observer and blocks
+// until the config change commits or ctx is cancelled, so an add never changes
+// the group's voting quorum. It is used by the scale-up and move paths of
+// DatabaseService and RebalanceService. The group's leader promotes the
+// observer to a voter once it has caught up (server.TenantShardReconciler).
 //
-// The replica's host is an existing cluster node, so the identity committed
-// with it is the one go-quicraft already committed for that host.
-func (a *replicaHost) AddFollowerNode(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
-	if err := a.AdmitReplica(shardID, raftAddr); err != nil {
-		return err
-	}
-	identity, err := service.ResolveMemberIdentity(ctx, a.host, shardID, replicaID, raftAddr, "")
-	if err != nil {
-		return err
-	}
-	rs, err := a.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		rs.Release()
-		return ctx.Err()
-	case result := <-rs.ResultC():
-		return result.Err
-	}
-}
-
-// AddObserver calls RequestAddObserverWithIdentity on the shared Raft host and blocks
-// until the config change commits or ctx is cancelled. Used exclusively by
-// DatabaseService.ScaleForTenant's scale-up path (scaleUp) to admit a
-// dynamically added replica as a NON-VOTING observer, so scale-up never
-// transiently changes -- and therefore never breaks -- the group's existing
-// voting quorum (see the elastic-scaling design doc §B.2/§D.4). The
-// observer is later promoted to a full voting member asynchronously by
-// server.TenantShardReconciler's Promoter (see raftPromoter), which reuses
-// RequestAddNodeWithIdentity against this same, already-admitted replica ID -- go-quicraft
-// treats that as an observer -> voter promotion rather than a fresh add.
+// That leader also adds every replica the placement lists, and the placement
+// lists this one before AddObserver is called. A replica the leader added
+// first is a member at raftAddr already, which is what the caller asked for,
+// so it is reported as added.
 func (a *replicaHost) AddObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
 	if err := a.AdmitReplica(shardID, raftAddr); err != nil {
 		return err
@@ -91,17 +64,21 @@ func (a *replicaHost) AddObserver(ctx context.Context, shardID, replicaID uint64
 	if err != nil {
 		return err
 	}
-	rs, err := a.host.RequestAddObserverWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
-	if err != nil {
-		return err
+	err = a.host.SyncRequestAddObserverWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
+	if errors.Is(err, quicraft.ErrNodeAlreadyExists) && a.isMemberAt(ctx, shardID, replicaID, raftAddr) {
+		return nil
 	}
-	select {
-	case <-ctx.Done():
-		rs.Release()
-		return ctx.Err()
-	case result := <-rs.ResultC():
-		return result.Err
+	return err
+}
+
+// isMemberAt reports whether shardID's committed membership, read
+// linearizably, holds replicaID at raftAddr as an observer or a voter.
+func (a *replicaHost) isMemberAt(ctx context.Context, shardID, replicaID uint64, raftAddr string) bool {
+	m, err := a.host.SyncGetShardMembership(ctx, shardID)
+	if err != nil || m == nil {
+		return false
 	}
+	return m.Observers[replicaID] == raftAddr || m.Nodes[replicaID] == raftAddr
 }
 
 // RemoveFollowerNode calls RequestRemoveNode on the shared Raft host and

@@ -18,27 +18,29 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-// raftPromoter adapts the shared *quicraft.Host to the Promoter interface
-// TenantShardReconciler uses to promote a caught-up (ReplicaStateObserverReady)
-// non-voting observer to a full voting member. It wraps RequestAddNodeWithIdentity +
-// rs.ResultC() into a single blocking call, mirroring
-// cmd/qrdbd's raftFollowerAdder (the DatabaseService.RaftHost adapter) --
-// PromoteObserver reuses the exact same RequestAddNodeWithIdentity config change
-// AddFollowerNode issues for a founding member, because go-quicraft treats
-// RequestAddNodeWithIdentity targeting an EXISTING observer's replica ID as an
-// observer -> voter promotion rather than a fresh add (see go-quicraft
-// host.go's requestConfigChange pre-registration comment).
+// raftPromoter adapts the shared *quicraft.Host to the Promoter interface and
+// the optional capabilities TenantShardReconciler uses as a group's leader: to
+// read the group's members, to add a placed replica as a non-voting observer
+// and to promote a caught-up one (ReplicaStateObserverReady) to a voter. Each
+// change is a single blocking call. A promotion is a
+// RequestAddNodeWithIdentity: go-quicraft treats one that targets an EXISTING
+// observer's replica ID as an observer -> voter promotion rather than a fresh
+// add (see go-quicraft host.go's requestConfigChange pre-registration comment).
 type raftPromoter struct {
 	host *quicraft.Host
+	gate *featuregate.Gate
 }
 
+var _ groupMemberAdder = (*raftPromoter)(nil)
+
 // newRaftPromoter creates a raftPromoter over the shared host. host must be
-// non-nil.
-func newRaftPromoter(host *quicraft.Host) *raftPromoter {
-	return &raftPromoter{host: host}
+// non-nil. A nil gate checks no features before a replica is added.
+func newRaftPromoter(host *quicraft.Host, gate *featuregate.Gate) *raftPromoter {
+	return &raftPromoter{host: host, gate: gate}
 }
 
 // LeaderReplicaID returns shardID's current leader replica ID via the
@@ -50,7 +52,7 @@ func (p *raftPromoter) LeaderReplicaID(_ context.Context, shardID uint64) (uint6
 // PromoteObserver calls RequestAddNodeWithIdentity on the shared Raft host, targeting an
 // existing observer's replicaID, and blocks until the config change commits
 // or ctx is cancelled. Only the shard's current leader can successfully
-// issue this call; TenantShardReconciler.maybePromoteReadyObservers confirms
+// issue this call; TenantShardReconciler.leadGroup confirms
 // local leadership via LeaderReplicaID before calling it.
 //
 // The observer is already in the shard's committed membership, so its
@@ -71,6 +73,33 @@ func (p *raftPromoter) PromoteObserver(ctx context.Context, shardID, replicaID u
 	case result := <-rs.ResultC():
 		return result.Err
 	}
+}
+
+// members reads shardID's committed voters and observers linearizably.
+func (p *raftPromoter) members(ctx context.Context, shardID uint64) (groupMembers, error) {
+	m, err := p.host.SyncGetShardMembership(ctx, shardID)
+	if err != nil || m == nil {
+		return groupMembers{}, err
+	}
+	return groupMembers{voters: m.Nodes, observers: m.Observers}, nil
+}
+
+// addObserver adds a placed replica to shardID as a non-voting observer, so
+// the add never changes the group's voting quorum. It refuses a node that does
+// not advertise every feature the group uses. The replica's host is an existing
+// cluster node, so the identity committed with it is the one the cluster
+// already committed for that host.
+func (p *raftPromoter) addObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
+	if p.gate != nil {
+		if err := p.gate.AdmitReplica(shardID, raftAddr); err != nil {
+			return err
+		}
+	}
+	identity, err := service.ResolveMemberIdentity(ctx, p.host, shardID, replicaID, raftAddr, "")
+	if err != nil {
+		return err
+	}
+	return p.host.SyncRequestAddObserverWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
 }
 
 // CommittedVoter reads shardID's committed membership linearizably and

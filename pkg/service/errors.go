@@ -1408,7 +1408,7 @@ func (e *NotDedicatedRaftDatabaseError) Error() string {
 
 // ShardLeaderTimeoutError is returned by ScaleForTenant's scaleUp/scaleDown
 // when the dedicated shard does not report a known Raft leader within the
-// bounded wait applied before issuing a membership change. AddFollowerNode
+// bounded wait applied before issuing a membership change. AddObserver
 // and RemoveFollowerNode are hard-rejected by go-quicraft until the shard's
 // leader is known (this is common at RF=1, where the sole replica has not
 // necessarily campaigned and won its own single-voter election yet) --

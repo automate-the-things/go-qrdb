@@ -153,8 +153,12 @@ func (s *Scheduler) ClusterSize() int {
 
 // Place computes a placement for req. It selects RF distinct, healthy,
 // least-loaded nodes (anti-affinity: at most one voting replica per node),
-// assigns replica IDs 1..RF in increasing load order, and chooses the
-// least-loaded selected node as the leader.
+// assigns replica IDs 1..RF in increasing load order, and names the
+// least-loaded selected node as the one to ask first. Every replica is placed
+// as an observer and RF is recorded as the wanted number of voters: the first
+// of the nodes on which the tenant's barrier is open founds the group with
+// itself as the only member, and the group's leader adds the others and
+// promotes them until it has that many voters.
 //
 // Selection is bounded-load: candidates are partitioned at the (1+epsilon)*avg
 // load ceiling and drained least-loaded-first from the under-target set before
@@ -193,6 +197,7 @@ func (s *Scheduler) Place(ctx context.Context, req PlaceRequest) (*Placement, er
 			ReplicaID: uint64(i + 1),
 			NodeID:    n.NodeID,
 			RaftAddr:  n.RaftAddr,
+			State:     ReplicaStateObserver,
 		})
 	}
 
@@ -203,6 +208,7 @@ func (s *Scheduler) Place(ctx context.Context, req PlaceRequest) (*Placement, er
 		RF:              req.RF,
 		LeaderReplicaID: replicas[0].ReplicaID,
 		Replicas:        replicas,
+		WantedVoters:    req.RF,
 	}, nil
 }
 
@@ -276,6 +282,9 @@ func (s *Scheduler) PlaceAdditional(ctx context.Context, existing *Placement, ad
 	updated := *existing
 	updated.Replicas = replicas
 	updated.RF = len(replicas)
+	if updated.WantedVoters > 0 {
+		updated.WantedVoters += addCount
+	}
 	return &updated, nil
 }
 
