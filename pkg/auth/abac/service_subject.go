@@ -50,13 +50,15 @@ type serviceSubject struct {
 	subjectID string
 	name      string
 	tenantID  string
-	record    ServiceRecord
+	// target is the tenant the call acts in.
+	target string
+	record ServiceRecord
 }
 
 // resolveService reads the subject's record, once, and only for a service
-// when one of policies names services.
-func (e *PolicyEvaluator) resolveService(ctx context.Context, policies []*CompiledPolicy, subject *Subject) (serviceSubject, error) {
-	svc := serviceSubject{subjectID: subject.ID, tenantID: tenantid.Normalize(subject.TenantID)}
+// when one of policies names services. target is the tenant the call acts in.
+func (e *PolicyEvaluator) resolveService(ctx context.Context, policies []*CompiledPolicy, subject *Subject, target string) (serviceSubject, error) {
+	svc := serviceSubject{subjectID: subject.ID, tenantID: tenantid.Normalize(subject.TenantID), target: tenantid.Normalize(target)}
 	name, isService := strings.CutPrefix(subject.ID, auth.ServicePrincipalSubjectPrefix)
 	if !isService || name == "" {
 		return svc, nil
@@ -90,6 +92,13 @@ func (s serviceSubject) denied(entries map[string]bool) bool {
 	return entries[s.subjectID] ||
 		(s.name != "" && entries[s.name]) ||
 		(s.record.ID != "" && entries[serviceIDEntry+s.record.ID])
+}
+
+// admittedBy reports whether an allow in policyTenant can apply to the
+// subject at all. A service in a tenant other than its own is admitted by that
+// tenant's policies only, never by a platform-wide one of the system tenant.
+func (s serviceSubject) admittedBy(policyTenant string) bool {
+	return s.name == "" || s.tenantID == s.target || tenantid.Normalize(policyTenant) == s.target
 }
 
 // allowedBy reports whether the service entries of an allow in policyTenant
