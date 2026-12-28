@@ -18,8 +18,6 @@ import (
 	"errors"
 	"log/slog"
 
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -58,22 +56,28 @@ func resolveMemberIdentity(ctx context.Context, host MemberIdentityHost, ledger 
 	return identity, nil
 }
 
-// SetMemberLedger binds the join ledger: from then on AddMember and
+// BindMemberLedger binds the join ledger to admin: from then on AddMember and
 // AddObserverMember take the identity of a node that a member admitted from
 // it, and record the nodes they add to the system shard in it. It is safe to
-// call while the service is in use.
-func (s *AdminService) SetMemberLedger(ledger *clusterenroll.MemberLedger) {
-	s.memberLedger.Store(ledger)
+// call while the service is in use. An admin that is no *AdminService has no
+// members to add and is left as it is. It is a function and no method because
+// the SDK exports AdminService's methods, and this is wiring.
+func BindMemberLedger(admin AdminServicer, ledger *clusterenroll.MemberLedger) {
+	if s, ok := admin.(*AdminService); ok && s != nil {
+		s.memberLedger.Store(ledger)
+	}
 }
 
-// SyncGetShardMembership returns the committed membership of shardID. It makes
-// the service a cluster.MembershipReader, which is how the member that signs a
-// joiner's request learns the identities to send with the certificate.
-func (s *AdminService) SyncGetShardMembership(ctx context.Context, shardID uint64) (*quicraft.Membership, error) {
-	return s.host.SyncGetShardMembership(ctx, shardID)
+// CommittedMembers returns the reader of the committed memberships admin
+// changes, or nil when admin is no *AdminService. The member that signs a
+// joiner's request learns from it which identities to send with the
+// certificate.
+func CommittedMembers(admin AdminServicer) cluster.MembershipReader {
+	if s, ok := admin.(*AdminService); ok && s != nil && s.host != nil {
+		return s.host
+	}
+	return nil
 }
-
-var _ cluster.MembershipReader = (*AdminService)(nil)
 
 // recordAdded records a node that was just added to the system shard in the
 // join ledger, and returns addErr, the outcome of the add. A record that

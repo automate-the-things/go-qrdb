@@ -1118,7 +1118,7 @@ type AdminService struct {
 	joinToken clusterJoinTokenState
 
 	// memberLedger is the join ledger member add reads and completes
-	// (SetMemberLedger); nil until the node has bound one.
+	// (BindMemberLedger); nil until the node has bound one.
 	memberLedger atomic.Pointer[clusterenroll.MemberLedger]
 
 	// leaderTransferTimeout bounds TransferLeadership's wait for the named
@@ -1245,7 +1245,7 @@ func (s *AdminService) Peers(_ context.Context) (*PeersInfo, error) {
 // The identity committed with the replica is identity when given, otherwise
 // the one go-quicraft already committed for the replica or its host, otherwise
 // the one the join ledger records for the node (see ResolveMemberIdentity and
-// SetMemberLedger). The replica is admitted only on a node that
+// BindMemberLedger). The replica is admitted only on a node that
 // advertises every feature this group uses (admitReplica) -- it is caught up
 // by replaying the group's log, so a node whose binary cannot apply
 // something already active in the log must never be added to it.
