@@ -203,6 +203,29 @@ func TestVerifyPIN_WrongPIN_PBKDF2(t *testing.T) {
 	}
 }
 
+// A rotation without a tenant or a new PIN is refused, and a store that cannot
+// be read is reported as that, not as a wrong PIN.
+func TestSOPIN_RefusesEmptyRotationAndUnreadableStore(t *testing.T) {
+	ctx := context.Background()
+	store := newInternalMemKV()
+	a := newInternalSOAuth(t, store)
+	if err := a.RotateSOPIN(ctx, "", []byte("old"), []byte("new")); !errors.Is(err, ErrSOPINEmptyTenant) {
+		t.Errorf("RotateSOPIN(no tenant) = %v, want ErrSOPINEmptyTenant", err)
+	}
+	if err := a.RotateSOPIN(ctx, "t1", []byte("old"), nil); !errors.Is(err, ErrSOPINEmptyPIN) {
+		t.Errorf("RotateSOPIN(no new PIN) = %v, want ErrSOPINEmptyPIN", err)
+	}
+	store.getErr = errors.New("store down")
+	for name, err := range map[string]error{
+		"VerifySOPIN": a.VerifySOPIN(ctx, "t1", []byte("pin")),
+		"RotateSOPIN": a.RotateSOPIN(ctx, "t1", []byte("old"), []byte("new")),
+	} {
+		if !errors.Is(err, store.getErr) || errors.Is(err, ErrSOPINInvalid) {
+			t.Errorf("%s over an unreadable store = %v, want the store's error", name, err)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // hashPIN — cryptoRandRead failure branch
 // ---------------------------------------------------------------------------
