@@ -8,7 +8,8 @@ Changed:
   other nodes as observers and promotes each once it has caught up, until the
   group has the number of replicas asked for. A group founded by an earlier
   release goes on from its log. The `RaftHost` interface of `pkg/service` no
-  longer has `AddFollowerNode`. A rebalance move of the founder's replica waits
+  longer has `AddFollowerNode`. A create returns once every replica it asked for
+  is a voter, or after 10 seconds without the ones that are not. A rebalance move of the founder's replica waits
   until another replica has been promoted, and is refused unchanged if none is.
 
 Fixed:
@@ -16,3 +17,7 @@ Fixed:
 - **An added replica of a young group becomes a voter (#3260).** A group that
   has taken no snapshot yet sends a new replica its log, and such a replica was
   never recorded as caught up, so it stayed an observer.
+- **A group elects a leader after all its nodes restart (#3260).** A replica
+  that restarted before its first snapshot had no address for the members added
+  after the group was founded, and could not ask them for their votes. It now
+  takes a snapshot at such a start and reads the addresses from it.
