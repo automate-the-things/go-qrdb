@@ -36,6 +36,9 @@ func startPgSQL(s *Server) error {
 	if s.opts.tlsConfig != nil {
 		pgsqlOpts = append(pgsqlOpts, pgsqlapi.WithTLS(s.opts.tlsConfig))
 	}
+	if s.opts.l4Relay != nil {
+		pgsqlOpts = append(pgsqlOpts, pgsqlapi.WithL4Relay(s.opts.l4Relay))
+	}
 	if s.opts.authMW != nil {
 		pgsqlOpts = append(pgsqlOpts, pgsqlapi.WithAuthMiddleware(s.opts.authMW))
 	}
