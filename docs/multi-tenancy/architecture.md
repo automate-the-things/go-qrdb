@@ -1837,7 +1837,8 @@ Standing rules that also apply:
   decision 231 (a)).
 - **Changes ship behind the cluster feature gate** (`pkg/cluster/featuregate`).
 
-Open question: SNI as the passthrough routing input.
+The routing input of the layer-4 passthrough is the SNI (SPEC row
+`tenant-l4-passthrough`, company ruling 2083).
 
 ## Component boundaries
 
