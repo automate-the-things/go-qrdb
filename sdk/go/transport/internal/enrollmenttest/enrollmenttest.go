@@ -74,10 +74,10 @@ func checkRefusedChanges(ctx context.Context, c Client) error {
 	}
 	var none *transport.NilRequestError
 	if _, err := set(ctx, c, nil); !errors.As(err, &none) {
-		errs = append(errs, fmt.Errorf("a nil request = %v, want a *transport.NilRequestError", err))
+		errs = append(errs, fmt.Errorf("a nil request = %v, want a *transport.NilRequestError", outcome(err)))
 	}
 	if got, err := set(ctx, c, optOut("globex")); err == nil || !strings.Contains(err.Error(), "changed by another writer") {
-		errs = append(errs, fmt.Errorf("a set that keeps losing = %+v, %v, want the contended refusal", got, err))
+		errs = append(errs, fmt.Errorf("a set that keeps losing = %+v, %v, want the contended refusal", got, outcome(err)))
 	}
 	if got, err := set(ctx, c, optOut("nosuchtenant")); err == nil {
 		errs = append(errs, fmt.Errorf("a set for an unknown tenant = %+v, want an error", got))
@@ -139,12 +139,20 @@ func checkClosed(ctx context.Context, c Client) error {
 	var errs []error
 	var closed *transport.ClosedError
 	if _, err := set(ctx, c, optOut("acme")); !errors.As(err, &closed) {
-		errs = append(errs, fmt.Errorf("set on a closed client = %v, want a *transport.ClosedError", err))
+		errs = append(errs, fmt.Errorf("set on a closed client = %v, want a *transport.ClosedError", outcome(err)))
 	}
 	if _, err := get(ctx, c, "acme"); !errors.As(err, &closed) {
-		errs = append(errs, fmt.Errorf("get on a closed client = %v, want a *transport.ClosedError", err))
+		errs = append(errs, fmt.Errorf("get on a closed client = %v, want a *transport.ClosedError", outcome(err)))
 	}
 	return errors.Join(errs...)
+}
+
+// outcome words err for a report, nil included.
+func outcome(err error) string {
+	if err == nil {
+		return "no error"
+	}
+	return err.Error()
 }
 
 func optOut(id string) *transport.SetTenantEnrollmentRequest {
