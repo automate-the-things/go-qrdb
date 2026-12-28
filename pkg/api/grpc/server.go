@@ -25,6 +25,7 @@ import (
 	"net"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -158,7 +159,10 @@ type Server struct {
 	// calls from other goroutines than Start's and Stop's.
 	serving  atomic.Pointer[grpc.Server]
 	listener net.Listener
-	// served is closed when the Serve goroutine Start began has returned;
+	// links hands the sessions of link streams to server while it serves;
+	// ServeLinkSession is called from other goroutines too.
+	links atomic.Pointer[linkListener]
+	// served is closed when the Serve goroutines Start began have returned;
 	// Stop waits for it.
 	served chan struct{}
 	tls    *tls.Config
@@ -821,8 +825,16 @@ func (s *Server) Start() error {
 	// reported to observing modules through the credentials, never by wrapping
 	// the listener: grpc-go sets TCP_USER_TIMEOUT only on the *net.TCPConn it
 	// accepts.
-	creds := apimodule.ConnObserversOf(s.modules).Credentials(credentials.NewTLS(s.tls), apimodule.TransportGRPC)
-	serverOpts = append(serverOpts, grpc.Creds(s.peerStanding.Credentials(creds)))
+	// A session on a link stream takes the same path with the configuration
+	// linkTLSConfig derives, and is admitted by its authorizer last.
+	links := newLinkListener(ln.Addr(), s.tls, s.chainVerifier(), s.maxConnsPerPeer)
+	var creds credentials.TransportCredentials = &linkTLSCredentials{
+		TransportCredentials: credentials.NewTLS(s.tls),
+		link:                 credentials.NewTLS(links.tls),
+	}
+	creds = apimodule.ConnObserversOf(s.modules).Credentials(creds, apimodule.TransportGRPC)
+	creds = &linkAdmission{TransportCredentials: s.peerStanding.Credentials(creds), verifier: links.verifier}
+	serverOpts = append(serverOpts, grpc.Creds(creds))
 
 	s.server = grpc.NewServer(serverOpts...)
 
@@ -902,11 +914,19 @@ func (s *Server) Start() error {
 	s.serving.Store(s.server)
 	served := make(chan struct{})
 	s.served = served
+	s.links.Store(links)
+	srv := s.server
 	go func() {
 		defer close(served)
-		if serveErr := s.server.Serve(ln); serveErr != nil {
-			slog.Error("gRPC server error", "error", serveErr)
+		var wg sync.WaitGroup
+		for _, l := range []net.Listener{ln, links} {
+			wg.Go(func() {
+				if serveErr := srv.Serve(l); serveErr != nil {
+					slog.Error("gRPC server error", "error", serveErr)
+				}
+			})
 		}
+		wg.Wait()
 	}()
 
 	return nil
@@ -1068,7 +1088,12 @@ func (s *Server) Stop() {
 		return
 	}
 	s.serving.Store(nil)
+	links := s.links.Swap(nil)
 	s.server.GracefulStop()
+	// GracefulStop closes the listeners it knows; see below for the others.
+	if links != nil {
+		links.close()
+	}
 	// Start serves the listener on a goroutine, so a Stop that runs before
 	// that goroutine has registered it finds no listener for GracefulStop
 	// to close, and the port would still accept after Stop (#2830). Closing it
