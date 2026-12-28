@@ -33,7 +33,8 @@ const (
 	AuditActionDelete  = "service_principal.delete"
 )
 
-// audited records each verb a caller completes, with the caller's identity.
+// audited records each verb a caller completes, and each write whose outcome the
+// store could not tell, with the caller's identity.
 // Resolution of a policy's subject reads the store under it and is not a verb.
 type audited struct {
 	Store
@@ -41,7 +42,9 @@ type audited struct {
 }
 
 // WithAudit returns store with every completed create, read, list, disable and
-// delete recorded on logger. With a nil logger no verb can be recorded, so the
+// delete recorded on logger. A write that failed and may stand all the same is
+// recorded with the outcome "failure:outcome unknown", never as done. With
+// a nil logger no verb can be recorded, so the
 // store it returns refuses each with *AuditRequiredError. A nil store returns
 // nil.
 func WithAudit(store Store, logger audit.AuditLogger) Store {
@@ -104,22 +107,27 @@ func (a *audited) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 func (a *audited) List(ctx context.Context, req *ListRequest) (*ListResponse, error) {
 	resp, err := a.Store.List(ctx, req)
 	if err == nil {
-		a.emit(ctx, AuditActionList, tenantid.Normalize(tenant.FromContext(ctx)), "service_principal", map[string]any{"count": len(resp.ServicePrincipals)})
+		a.emit(ctx, AuditActionList, tenantid.Normalize(tenant.FromContext(ctx)), "service_principal", audit.OutcomeSuccess, map[string]any{"count": len(resp.ServicePrincipals)})
 	}
 	return resp, err
 }
 
-// one records a verb on one principal, when it succeeded.
+// one records a verb on one principal, when it succeeded or may have.
 func (a *audited) one(ctx context.Context, action string) func(*ServicePrincipal, error) (*ServicePrincipal, error) {
 	return func(p *ServicePrincipal, err error) (*ServicePrincipal, error) {
-		if err == nil {
-			a.emit(ctx, action, p.TenantID, "service_principal:"+p.ID, map[string]any{"name": p.Name, "state": string(p.State)})
+		var failed *StoreError
+		switch {
+		case err == nil:
+			a.emit(ctx, action, p.TenantID, "service_principal:"+p.ID, audit.OutcomeSuccess, map[string]any{"name": p.Name, "state": string(p.State)})
+		case errors.As(err, &failed) && failed.unsettled != nil:
+			u := failed.unsettled
+			a.emit(ctx, action, u.TenantID, "service_principal:"+u.ID, audit.OutcomeFailure+":outcome unknown", map[string]any{"name": u.Name})
 		}
 		return p, err
 	}
 }
 
-func (a *audited) emit(ctx context.Context, action, tenantID, resource string, attrs map[string]any) {
+func (a *audited) emit(ctx context.Context, action, tenantID, resource string, outcome string, attrs map[string]any) {
 	var actor string
 	if id := auth.IdentityFromContext(ctx); id != nil {
 		actor = id.Subject
@@ -129,7 +137,7 @@ func (a *audited) emit(ctx context.Context, action, tenantID, resource string, a
 		TenantID:   tenantID,
 		Resource:   resource,
 		Action:     action,
-		Outcome:    audit.OutcomeSuccess,
+		Outcome:    outcome,
 		Attributes: attrs,
 	})
 }

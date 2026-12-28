@@ -16,6 +16,7 @@ package serviceprincipal
 import (
 	"context"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -326,10 +327,14 @@ func TestInterruptedDeleteLeavesBothKeysOrNeither(t *testing.T) {
 	}
 
 	kv.batch, kv.get = lost, nil
-	if gone, err := s.Delete(ctx, p.ID); err != nil || gone.ID != p.ID {
-		t.Fatalf("Delete whose answer was lost = %+v, %v, want it done", gone, err)
+	_, err = s.Delete(ctx, p.ID)
+	wantAs[*StoreError](t, "Delete whose answer was lost", err)
+	if !errors.Is(err, errDown) {
+		t.Fatalf("Delete = %v, want the store's error wrapped", err)
 	}
 	kv.wantHeld(t, "a delete whose answer was lost", 0)
+	_, err = s.Delete(ctx, p.ID)
+	wantAs[*NotFoundError](t, "Delete after it", err)
 
 	// The store says it applied nothing: no read is needed to know.
 	kv.batch = nil
@@ -598,6 +603,78 @@ func TestAudit(t *testing.T) {
 	wantAs[*ValidationError](t, "List(nil)", err)
 	if len(log.events) != len(want) {
 		t.Fatalf("a failed verb was audited as done: %+v", log.events[len(want):])
+	}
+}
+
+// Two callers delete one record. The second's batch fails without an answer and
+// the record is gone, by the first's: the trail names the first alone as the one
+// that deleted it.
+func TestDeleteIsNotAttributedToACallerWhoseBatchMayNotHaveRun(t *testing.T) {
+	kv, plain := newFault(t)
+	log := &recorder{}
+	s := WithAudit(plain, log)
+	as := func(subject string) context.Context {
+		return auth.WithIdentity(in("acme"), &auth.Identity{Subject: subject, TenantID: "acme"})
+	}
+	p := mustCreate(t, plain, in("acme"), "a")
+	kv.batch = func(func() (bool, error)) (bool, error) {
+		kv.batch = nil
+		if _, err := s.Delete(as("first"), p.ID); err != nil {
+			t.Fatal(err)
+		}
+		return false, errDown
+	}
+	gone, err := s.Delete(as("second"), p.ID)
+	wantAs[*StoreError](t, "the second Delete", err)
+	if gone != nil {
+		t.Fatalf("the second Delete returned %+v, want nothing", gone)
+	}
+	kv.wantHeld(t, "the first delete", 0)
+	got := map[string]string{}
+	for _, ev := range log.events {
+		if ev.Action != AuditActionDelete || ev.TenantID != "acme" || ev.Resource != "service_principal:"+p.ID {
+			t.Fatalf("event = %+v, want a delete of %s", ev, p.ID)
+		}
+		got[ev.Actor] = ev.Outcome
+	}
+	want := map[string]string{"first": audit.OutcomeSuccess, "second": "failure:outcome unknown"}
+	if len(log.events) != 2 || !maps.Equal(got, want) {
+		t.Fatalf("deletes on the trail = %v, want %v", got, want)
+	}
+}
+
+// A write that failed is on the trail when it may stand, and is not when the
+// store says it applied nothing.
+func TestAuditOfAFailedWrite(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cause error
+		want  int
+	}{"unknown": {errDown, 3}, "not applied": {kvstore.ErrNotApplied, 0}} {
+		t.Run(name, func(t *testing.T) {
+			kv, plain := newFault(t)
+			log := &recorder{}
+			s := WithAudit(plain, log)
+			ctx := in("acme")
+			p := mustCreate(t, plain, ctx, "a")
+			kv.batch = func(func() (bool, error)) (bool, error) { return false, tc.cause }
+			kv.swap = func(string) (bool, error) { return true, tc.cause }
+			_, e1 := s.Create(ctx, &CreateRequest{Name: "b"})
+			_, e2 := s.Disable(ctx, p.ID)
+			_, e3 := s.Delete(ctx, p.ID)
+			for _, err := range []error{e1, e2, e3} {
+				if !errors.Is(err, tc.cause) {
+					t.Fatalf("a failed write = %v, want %v", err, tc.cause)
+				}
+			}
+			if len(log.events) != tc.want {
+				t.Fatalf("%d events, want %d: %+v", len(log.events), tc.want, log.events)
+			}
+			for i, ev := range log.events {
+				if want := []string{AuditActionCreate, AuditActionDisable, AuditActionDelete}[i]; ev.Action != want || ev.Outcome != "failure:outcome unknown" {
+					t.Fatalf("event %d = %+v, want %s of unknown outcome", i, ev, want)
+				}
+			}
+		})
 	}
 }
 
