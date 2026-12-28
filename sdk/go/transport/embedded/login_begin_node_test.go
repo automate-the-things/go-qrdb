@@ -50,14 +50,14 @@ type hostedVerifier struct{ typ transport.FactorType }
 
 func (v hostedVerifier) Type() transport.FactorType { return v.typ }
 
-func (v hostedVerifier) Verify(_ context.Context, factor *auth.AuthFactor, ch transport.VerifyChallenge) error {
+func (v hostedVerifier) Verify(_ context.Context, factor *auth.AuthFactor, ch transport.VerifyChallenge) (*transport.FactorUsage, error) {
 	if factor == nil || factor.RevokedAt != nil {
-		return &auth.InvalidFactorError{Reason: "revoked or absent factor"}
+		return nil, &auth.InvalidFactorError{Reason: "revoked or absent factor"}
 	}
 	if string(ch.Signature) != string(loginProof) {
-		return &auth.InvalidFactorError{Reason: "unexpected signature"}
+		return nil, &auth.InvalidFactorError{Reason: "unexpected signature"}
 	}
-	return nil
+	return &transport.FactorUsage{}, nil
 }
 
 // hostedChallenger is a fido2 authenticator that issues its own challenge and

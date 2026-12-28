@@ -597,13 +597,22 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 		Signature:      req.Signature,
 		MethodMetadata: mergeLoginMetadata(entry.metadata, req.MethodMetadata),
 	}
-	if vErr := verifyFactor(ctx, tenantID, verifier, factor, vc); vErr != nil {
+	usage, vErr := verifyFactor(ctx, tenantID, verifier, factor, vc)
+	if vErr != nil {
 		return nil, &transport.FactorVerificationError{FactorID: fid, Reason: vErr.Error()}
 	}
 	// The policy is decided after the proof, so its refusal, which names what
 	// the account permits, reaches only a caller who holds the credential.
 	if err := c.checkLoginMethod(resolveCtx, principal.ID, req.Type); err != nil {
 		return nil, err
+	}
+	// A passkey's counter is written before the session exists, on the tenant
+	// the factor was resolved in. It stays written when the login fails after
+	// this point: the assertion was consumed and must not verify again.
+	if domainType == auth.AuthFactorFIDO2 {
+		if err := c.transport.recordPasskeyUsage(resolveCtx, factor, usage, c.transport.nowFunc().UTC()); err != nil {
+			return nil, err
+		}
 	}
 
 	hydrator := c.transport.identityHydrator
@@ -633,7 +642,10 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 	// The factor is marked used only now, after its proof was verified and
 	// a session issued: a refused login records no use (#1803). Resolved
 	// on the same tenant as the factor, so the tenant-routed store finds it.
-	c.transport.loginResolver.MarkUsed(resolveCtx, fid)
+	// A passkey's last use was written with its counter above.
+	if domainType != auth.AuthFactorFIDO2 {
+		c.transport.loginResolver.MarkUsed(resolveCtx, fid)
+	}
 
 	resp := &transport.FinishLoginResponse{
 		Bearer:    bearer,

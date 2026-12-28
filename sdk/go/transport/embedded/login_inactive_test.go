@@ -33,9 +33,9 @@ type countingVerifier struct {
 
 func (v countingVerifier) Type() transport.FactorType { return v.typ }
 
-func (v countingVerifier) Verify(context.Context, *auth.AuthFactor, transport.VerifyChallenge) error {
+func (v countingVerifier) Verify(context.Context, *auth.AuthFactor, transport.VerifyChallenge) (*transport.FactorUsage, error) {
 	v.calls.Add(1)
-	return nil
+	return &transport.FactorUsage{}, nil
 }
 
 // newInactiveLoginFixture enrols one fido2 factor for user 7 whose
