@@ -71,7 +71,8 @@ type voyageResponse struct {
 type voyageEmbedding struct {
 	Object    string    `json:"object"`
 	Embedding []float32 `json:"embedding"`
-	Index     int       `json:"index"`
+	// Index is nil when the entry has no index or a null one.
+	Index *int `json:"index"`
 }
 
 // voyageUsage reports token consumption for a Voyage AI request.
@@ -249,17 +250,21 @@ func (v *VoyageProvider) doOnce(ctx context.Context, body []byte, texts []string
 	}
 
 	embeddings := make([][]float32, len(texts))
-	for _, d := range voyageResp.Data {
-		if d.Index < 0 || d.Index >= len(texts) {
-			return nil, &VoyageInvalidIndexError{Index: d.Index, TextCount: len(texts)}
+	for i, d := range voyageResp.Data {
+		if d.Index == nil {
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("entry %d has no index", i)}
 		}
-		if embeddings[d.Index] != nil {
-			return nil, &incompleteReplyError{reason: fmt.Sprintf("index %d repeated", d.Index)}
+		index := *d.Index
+		if index < 0 || index >= len(texts) {
+			return nil, &VoyageInvalidIndexError{Index: index, TextCount: len(texts)}
+		}
+		if embeddings[index] != nil {
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("index %d repeated", index)}
 		}
 		if len(d.Embedding) == 0 {
-			return nil, &VoyageMissingEmbeddingError{Index: d.Index}
+			return nil, &VoyageMissingEmbeddingError{Index: index}
 		}
-		embeddings[d.Index] = d.Embedding
+		embeddings[index] = d.Embedding
 	}
 
 	for i, emb := range embeddings {
