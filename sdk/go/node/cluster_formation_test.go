@@ -915,11 +915,12 @@ func TestClusteredNode_FounderWithTransportGrowsWithoutRestart(t *testing.T) {
 	if got := host.NodeIdentity(); got != identities[0] {
 		t.Fatalf("the founder's transport identity = %q, want %q: it runs no Raft transport", got, identities[0])
 	}
-	// Until it has read the cluster's activations a node with a transport
-	// answers with the retryable seal-state-unconfirmed refusal.
-	if err := retryUntil(ctx, func() error {
-		return founder.Client().KV().Put(ctx, "growth/before", []byte("founded"))
-	}); err != nil {
+	// No retry: a founder alone in its members is handed out serving, its
+	// release check behind it.
+	if founder.Services() == nil {
+		t.Fatal("the one-node founder was handed out before its release check admitted it")
+	}
+	if err := founder.Client().KV().Put(ctx, "growth/before", []byte("founded")); err != nil {
 		t.Fatalf("write on the one-node founder: %v", err)
 	}
 
