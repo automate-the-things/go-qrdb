@@ -225,7 +225,9 @@ func (c *RaftTenantCluster) ServerOptions() []server.ServerOption {
 //   - RebalanceService's placement table, key deliverer and barrier lookup,
 //     for a dedicated tenant group's MOVE;
 //   - with dedicated raft groups, the replica host both services add and
-//     remove replicas through, and the barrier init watcher: every tenant
+//     remove replicas through, the placement converger, which moves a
+//     tenant's replicas off the nodes its placement policy refuses
+//     (startPlacementConverger), and the barrier init watcher: every tenant
 //     barrier a group placed here belongs to is initialized with this node's
 //     own key from its owner's claimed statement (startBarrierInitWatcher).
 //
@@ -274,6 +276,7 @@ func ComposeRaftTenantCluster(c RaftTenantClusterConfig) *RaftTenantCluster {
 		replicas := &replicaHost{host: c.Host, gate: c.FeatureGate}
 		if concrete, ok := c.Services.Database.(*service.DatabaseService); ok {
 			concrete.SetRaftHost(replicas)
+			startPlacementConverger(c.Services, concrete, c.RaftAddr)
 		}
 		if concrete, ok := c.Services.Rebalance.(*service.RebalanceService); ok {
 			concrete.SetRaftHost(replicas)
