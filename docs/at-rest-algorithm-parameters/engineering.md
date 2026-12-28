@@ -12,6 +12,8 @@ The header and its registry exist (`pkg/crypto/algparams`). No construction
 writes or reads a header yet: every stored format is what it was. The
 constructions take the header one at a time, each in its own change.
 
+The wrapped root key carries it ([below](#wrapped-root-key)).
+
 ## Exported surface
 
 `pkg/crypto/algparams`:
@@ -83,6 +85,25 @@ read. A change of this layout takes a new version byte.
   front of the ciphertext: `nonce (12) || ciphertext || tag (16)`. `Seal` and
   `Open` take a nil nonce.
 
+## Wrapped root key
+
+`pkg/seal/unsealkey.go`: the root key wrapped under the unseal key or the
+recovery key of a Shamir barrier. The record is JSON, version 3; `header` holds
+the stored form of the header in base64 and takes the place of the algorithm
+number of version 2.
+
+- The associated data is
+  `go-qrdb/seal/wrapped-root-key/v3|<root key path>|<domain>|<roster digest>|<header>`,
+  digest and header in hex.
+- The header names an AEAD and nothing else. One that names a KDF or a MAC, or
+  that has bytes after it, is a `*MalformedHeaderError`.
+- A refusal is `seal.ErrWrappedRootKeyCorrupt` and carries the error of the
+  table below. It is given when the record is read, on a sealed node too,
+  before a share is asked for.
+- Version 2 is refused with `*MissingHeaderError`. Nothing is migrated: a
+  Shamir barrier keyed before version 3 is not unsealed by this build.
+- The record is read by the node that wrote it, so no feature gate holds it.
+
 ## Refusals
 
 | Error | When |
@@ -105,3 +126,7 @@ registered algorithms are approved.
 | `TestParse_RefusesMissingTruncatedAndUnknown` | the refusals above, a cut at every byte included |
 | `TestRegistry_RefusesIdentifierTheBuildDisallows` | an algorithm FIPS 140 mode forbids never sees the key |
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
+| `TestWrappedRootKey_HeaderInAssociatedData` (`pkg/seal`) | a wrapped root key does not open under a header it was not sealed with |
+| `TestWrappedRootKey_RefusesHeaderThatDoesNotFit` (`pkg/seal`) | the headers a wrapped root key does not carry |
+| `TestWrappedRootKey_Version2Refused` (`pkg/seal`) | the form without a header is refused, on an armed node too |
+| `TestWrappedRootKeyGolden_Current`, `TestWrappedRootKeyGolden_Fixtures` (`pkg/seal`) | the bytes of version 3 |

@@ -19,8 +19,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -57,6 +59,13 @@ import (
 // held under unseal-key indirection, and a barrier whose blob predates the
 // roster answers ErrHolderRosterMissing.
 //
+// # Algorithm header
+//
+// The blob names the algorithm it is wrapped with in an algorithm header
+// (pkg/crypto/algparams). The header's bytes are part of the AEAD associated
+// data, and the AEAD of an unwrap is built from the header read, never from an
+// assumed default. A blob without a header is refused.
+//
 // # Domains
 //
 // Every barrier has an unseal-key domain (<RootKeyPath>.wrapped) and, once
@@ -75,15 +84,8 @@ import (
 // nonce, reports NonceSize() == 0, and returns nonce ‖ ciphertext ‖ tag.
 //
 // This code keeps writing the two fields, splitting the module-generated
-// nonce off the front of the sealed output and re-joining it before Open, so
-// the persisted bytes are unchanged in both directions. Nothing about the
-// envelope needed to change and nothing about it did: a wrapped root key is
-// written once at initialization and read on every unseal for the life of the
-// barrier, and it is the one blob whose loss costs the store, so a format
-// change here would need a migration run while the barrier is still sealed --
-// that is, while the key material needed to authenticate the migration is by
-// definition unavailable. pkg/ceremony's sealEnvelope splits the same prefix
-// for the same reason.
+// nonce off the front of the sealed output and re-joining it before Open.
+// pkg/ceremony's sealEnvelope splits the same prefix.
 //
 // The nonce field is validated against the WIRE width the envelope's own
 // algorithm declares (SymmetricAlgorithm.NonceSize, which stayed 12), never
@@ -100,15 +102,18 @@ const (
 	// recoveryWrappedPathSuffix is the recovery-key domain's sibling suffix.
 	recoveryWrappedPathSuffix = ".recovery.wrapped"
 
-	// wrappedRootKeyVersion is the current wrapped-blob format version. 2
-	// added the holder roster and its digest in the associated data.
-	wrappedRootKeyVersion = 2
+	// wrappedRootKeyVersion is the wrapped-blob format version, the only one
+	// read. 2 added the holder roster and its digest in the associated data; 3
+	// replaced the algorithm number with the algorithm header, which entered
+	// the associated data too.
+	wrappedRootKeyVersion = 3
 
 	// wrappedRootKeyAADPrefix is the associated-data domain separator for the
-	// root-key wrap. RootKeyPath, the domain and the roster digest follow, so
-	// a wrapped blob cannot be transplanted between barriers, between domains,
-	// or onto a different roster.
-	wrappedRootKeyAADPrefix = "go-qrdb/seal/wrapped-root-key/v2|"
+	// root-key wrap. RootKeyPath, the domain, the roster digest and the
+	// algorithm header follow, so a wrapped blob cannot be transplanted between
+	// barriers, between domains, or onto a different roster, nor be read under
+	// another algorithm.
+	wrappedRootKeyAADPrefix = "go-qrdb/seal/wrapped-root-key/v3|"
 
 	// unsealKeySize is the size in bytes of a generated unseal or recovery
 	// key (AES-256-GCM key size).
@@ -119,11 +124,43 @@ const (
 // AEAD-encrypted under a domain key, plus that domain's holder roster. It
 // contains no plaintext key material and no secret.
 type wrappedRootKey struct {
-	Version    int             `json:"version"`
-	Algorithm  byte            `json:"algorithm"`
+	Version int `json:"version"`
+	// Header is the stored form of the algorithm header.
+	Header     []byte          `json:"header"`
 	Nonce      []byte          `json:"nonce"`
 	Ciphertext []byte          `json:"ciphertext"`
 	Roster     json.RawMessage `json:"roster"`
+}
+
+// wrapHeader is the algorithm header a root key is wrapped under. It names
+// AlgAES256GCM, the algorithm unsealKeyAEAD builds.
+var wrapHeader = algparams.Header{AEAD: algparams.AES256GCM}
+
+// algorithm returns the AEAD algorithm the blob's header names. It needs no
+// key. Every refusal is ErrWrappedRootKeyCorrupt; one the header causes also
+// carries the algparams error: *MissingHeaderError for a blob written before
+// version 3, *MalformedHeaderError, or *UnsupportedAlgorithmError.
+func (w *wrappedRootKey) algorithm() (SymmetricAlgorithm, error) {
+	header, rest, err := algparams.Parse(w.Header)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrWrappedRootKeyCorrupt, err)
+	}
+	if w.Version != wrappedRootKeyVersion {
+		return 0, ErrWrappedRootKeyCorrupt
+	}
+	if len(rest) != 0 {
+		return 0, fmt.Errorf("%w: %w", ErrWrappedRootKeyCorrupt,
+			&algparams.MalformedHeaderError{Reason: "bytes after the header"})
+	}
+	if header.KDF != "" || header.MAC != "" {
+		return 0, fmt.Errorf("%w: %w", ErrWrappedRootKeyCorrupt,
+			&algparams.MalformedHeaderError{Reason: "a root key wrap has an AEAD only"})
+	}
+	if header.AEAD != algparams.AES256GCM {
+		return 0, fmt.Errorf("%w: %w", ErrWrappedRootKeyCorrupt,
+			&algparams.UnsupportedAlgorithmError{Use: "AEAD", Name: header.AEAD})
+	}
+	return AlgAES256GCM, nil
 }
 
 // wrappedKeyPath returns the storage key for domain's wrapped blob.
@@ -143,19 +180,27 @@ func WrappedRootKeyPath(rootKeyPath string) string {
 }
 
 // wrappedKeyAAD returns the associated data binding a wrapped blob to this
-// barrier's root key path, its domain and its roster digest.
-func (b *StorageBarrier) wrappedKeyAAD(domain QuorumDomain, rosterDigest []byte) []byte {
-	return []byte(wrappedRootKeyAADPrefix + b.config.RootKeyPath + "|" + string(domain) + "|" + hex.EncodeToString(rosterDigest))
+// barrier's root key path, its domain, its roster digest and the stored form of
+// its algorithm header.
+func (b *StorageBarrier) wrappedKeyAAD(domain QuorumDomain, rosterDigest, header []byte) []byte {
+	return []byte(wrappedRootKeyAADPrefix + b.config.RootKeyPath + "|" + string(domain) + "|" +
+		hex.EncodeToString(rosterDigest) + "|" + hex.EncodeToString(header))
 }
 
-// unsealKeyAEAD constructs the AEAD used to wrap and unwrap the root key
-// under a domain key, honoring an injected AEADProvider when configured.
+// unsealKeyAEAD constructs the AEAD wrapRootKeyWith takes: the algorithm of
+// wrapHeader under a domain key.
 func (b *StorageBarrier) unsealKeyAEAD(unsealKey []byte) (cipher.AEAD, error) {
+	return b.wrapAEAD(AlgAES256GCM, unsealKey)
+}
+
+// wrapAEAD constructs the AEAD of alg under a domain key, honoring an injected
+// AEADProvider when configured.
+func (b *StorageBarrier) wrapAEAD(alg SymmetricAlgorithm, unsealKey []byte) (cipher.AEAD, error) {
 	provider := b.config.AEADProvider
 	if provider == nil {
 		provider = NewSoftwareAEADProvider()
 	}
-	return provider.NewAEAD(AlgAES256GCM, unsealKey)
+	return provider.NewAEAD(alg, unsealKey)
 }
 
 // newUnsealKey returns a fresh random 256-bit domain key, generated straight
@@ -175,9 +220,9 @@ func newUnsealKey() (*secure.Buffer, error) {
 	return key, nil
 }
 
-// wrapRootKeyWith AEAD-encrypts rootKey under an AEAD built from the domain
-// key for domain, binding the given roster, and returns the serialized blob
-// and the roster digest. Taking the AEAD rather than the key lets the key stay
+// wrapRootKeyWith AEAD-encrypts rootKey for domain under the AEAD
+// unsealKeyAEAD built from the domain key, binding the given roster and
+// wrapHeader, and returns the serialized blob and the roster digest. Taking the AEAD rather than the key lets the key stay
 // in protected memory while the root key is borrowed. The caller owns rootKey
 // and is responsible for wiping it.
 //
@@ -193,15 +238,19 @@ func (b *StorageBarrier) wrapRootKeyWith(domain QuorumDomain, aead cipher.AEAD, 
 		return nil, nil, err
 	}
 
+	header, err := wrapHeader.MarshalBinary()
+	if err != nil {
+		return nil, nil, err
+	}
 	wireLen := AlgAES256GCM.NonceSize()
-	nonce, ciphertext, err := sealWrapped(aead, wireLen, rootKey, b.wrappedKeyAAD(domain, digest))
+	nonce, ciphertext, err := sealWrapped(aead, wireLen, rootKey, b.wrappedKeyAAD(domain, digest, header))
 	if err != nil {
 		return nil, nil, err
 	}
 
 	wrapped := wrappedRootKey{
 		Version:    wrappedRootKeyVersion,
-		Algorithm:  byte(AlgAES256GCM),
+		Header:     header,
 		Nonce:      nonce,
 		Ciphertext: ciphertext,
 		Roster:     rosterRaw,
@@ -259,18 +308,19 @@ func sealWrapped(aead cipher.AEAD, wireLen int, plaintext, aad []byte) (nonce, c
 }
 
 // unwrapRootKey validates a decoded wrapped-root-key envelope and recovers the
-// root key from it under unsealKey, authenticating the roster digest and
-// domain through the associated data. The returned buffer is protected memory
-// the caller must destroy.
+// root key from it under unsealKey with the algorithm its header names,
+// authenticating the header, the roster digest and the domain through the
+// associated data. The returned buffer is protected memory the caller must
+// destroy.
 //
 // A malformed envelope is ErrWrappedRootKeyCorrupt; an envelope that is
 // well-formed but does not open under unsealKey is ErrUnsealKeyMismatch, which
 // is the signal resolveDomainKey turns into "these shares are wrong or were
 // revoked by a prior rekey".
 func (b *StorageBarrier) unwrapRootKey(domain QuorumDomain, wrapped *wrappedRootKey, rosterDigest, unsealKey []byte) (*secure.Buffer, error) {
-	if wrapped.Version != wrappedRootKeyVersion ||
-		SymmetricAlgorithm(wrapped.Algorithm) != AlgAES256GCM {
-		return nil, ErrWrappedRootKeyCorrupt
+	alg, err := wrapped.algorithm()
+	if err != nil {
+		return nil, err
 	}
 
 	// The AEAD is constructed BEFORE the nonce field is validated, which is
@@ -282,7 +332,7 @@ func (b *StorageBarrier) unwrapRootKey(domain QuorumDomain, wrapped *wrappedRoot
 	// different things to a recovery operator ("your shares are wrong" versus
 	// "the stored blob is damaged"), and silently swapping them during a
 	// refactor would send one down the wrong path at the worst moment.
-	aead, err := b.unsealKeyAEAD(unsealKey)
+	aead, err := b.wrapAEAD(alg, unsealKey)
 	if err != nil {
 		// Wrong-length secret (e.g. a legacy root-key share set submitted
 		// against an upgraded barrier) cannot be a valid unseal key.
@@ -292,11 +342,11 @@ func (b *StorageBarrier) unwrapRootKey(domain QuorumDomain, wrapped *wrappedRoot
 	// The WIRE nonce width the envelope's algorithm declares -- deliberately
 	// not aead.NonceSize(), which is zero for this construction and would
 	// accept a nonce field of any length.
-	if len(wrapped.Nonce) != SymmetricAlgorithm(wrapped.Algorithm).NonceSize() {
+	if len(wrapped.Nonce) != alg.NonceSize() {
 		return nil, ErrWrappedRootKeyCorrupt
 	}
 
-	rootKey, err := openWrapped(aead, wrapped.Nonce, wrapped.Ciphertext, b.wrappedKeyAAD(domain, rosterDigest))
+	rootKey, err := openWrapped(aead, wrapped.Nonce, wrapped.Ciphertext, b.wrappedKeyAAD(domain, rosterDigest, wrapped.Header))
 	if err != nil {
 		return nil, err
 	}
@@ -359,8 +409,10 @@ func openWrapped(aead cipher.AEAD, nonce, ciphertext, aad []byte) (*secure.Buffe
 }
 
 // loadWrapped reads domain's wrapped blob and its roster. It needs no key
-// and works while the barrier is sealed. A missing blob, or one written before
-// holder rosters existed, is ErrHolderRosterMissing.
+// and works while the barrier is sealed. A missing blob, or one without a
+// roster, is ErrHolderRosterMissing. A blob whose version or algorithm header
+// this build does not read is refused as algorithm reports it, before a share
+// is asked for.
 func (b *StorageBarrier) loadWrapped(ctx context.Context, domain QuorumDomain) (*wrappedRootKey, *HolderRoster, []byte, error) {
 	if domain == DomainRecovery {
 		// Recovery keys a committed migration replaced open nothing: they
@@ -388,8 +440,11 @@ func (b *StorageBarrier) loadWrapped(ctx context.Context, domain QuorumDomain) (
 	if err := json.Unmarshal(blob, &wrapped); err != nil {
 		return nil, nil, nil, ErrWrappedRootKeyCorrupt
 	}
-	if wrapped.Version != wrappedRootKeyVersion || len(wrapped.Roster) == 0 {
+	if len(wrapped.Roster) == 0 {
 		return nil, nil, nil, ErrHolderRosterMissing
+	}
+	if _, err := wrapped.algorithm(); err != nil {
+		return nil, nil, nil, err
 	}
 	roster, digest, err := decodeRoster(wrapped.Roster)
 	if err != nil {
