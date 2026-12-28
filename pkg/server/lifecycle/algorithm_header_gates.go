@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -95,6 +96,89 @@ func (p *headerGatedProvider) Wrap(ctx context.Context, keyRef string, dek []byt
 		return nil, err
 	}
 	return p.Provider.Wrap(ctx, keyRef, dek)
+}
+
+// dekProviderFor returns what the tenant DEK service on host serves keyring
+// through: keyring itself on a host that gates nothing, otherwise keyring
+// behind the dek-algorithm-header activation check.
+func dekProviderFor(host service.Host, keyring *dek.Keyring) dek.Provider {
+	required := featureRequired(host, featuregate.DEKAlgorithmHeader)
+	if required == nil {
+		return keyring
+	}
+	return &headerGatedKeyring{Keyring: keyring, required: required}
+}
+
+// headerGatedKeyring is a tenant DEK keyring that creates no key version,
+// rewraps none and encrypts nothing before required allows it: a member that
+// predates the algorithm header reads neither the record nor the ciphertext.
+// What only reads passes, and so does what retires, disables or destroys a key:
+// such a call never makes a record, it changes one this member could read.
+type headerGatedKeyring struct {
+	*dek.Keyring
+	required func() error
+}
+
+var (
+	_ dek.NamedProvider = (*headerGatedKeyring)(nil)
+	_ dek.KeyRewrapper  = (*headerGatedKeyring)(nil)
+)
+
+// Encrypt refuses with *feature.NotActiveError before the feature is active,
+// as does every method below.
+func (k *headerGatedKeyring) Encrypt(ctx context.Context, tenantID string, plaintext, aad []byte) (*dek.Sealed, error) {
+	if err := k.required(); err != nil {
+		return nil, err
+	}
+	return k.Keyring.Encrypt(ctx, tenantID, plaintext, aad)
+}
+
+// Rewrap is gated because it encrypts anew.
+func (k *headerGatedKeyring) Rewrap(ctx context.Context, tenantID string, ciphertext, aad []byte) (*dek.Rewrapped, error) {
+	if err := k.required(); err != nil {
+		return nil, err
+	}
+	return k.Keyring.Rewrap(ctx, tenantID, ciphertext, aad)
+}
+
+// Rotate is gated because it creates a key version.
+func (k *headerGatedKeyring) Rotate(ctx context.Context, tenantID string) (*dek.Status, error) {
+	if err := k.required(); err != nil {
+		return nil, err
+	}
+	return k.Keyring.Rotate(ctx, tenantID)
+}
+
+// CreateKey is gated because it creates a key version.
+func (k *headerGatedKeyring) CreateKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
+	if err := k.required(); err != nil {
+		return nil, err
+	}
+	return k.Keyring.CreateKey(ctx, tenantID, keyName)
+}
+
+// RotateKey is gated because it creates a key version.
+func (k *headerGatedKeyring) RotateKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
+	if err := k.required(); err != nil {
+		return nil, err
+	}
+	return k.Keyring.RotateKey(ctx, tenantID, keyName)
+}
+
+// EncryptKey is gated because it encrypts.
+func (k *headerGatedKeyring) EncryptKey(ctx context.Context, tenantID, keyName string, plaintext, aad []byte) (*dek.Sealed, error) {
+	if err := k.required(); err != nil {
+		return nil, err
+	}
+	return k.Keyring.EncryptKey(ctx, tenantID, keyName, plaintext, aad)
+}
+
+// RewrapKey is gated because it wraps a key anew.
+func (k *headerGatedKeyring) RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*dek.Status, error) {
+	if err := k.required(); err != nil {
+		return nil, err
+	}
+	return k.Keyring.RewrapKey(ctx, tenantID, keyName, version)
 }
 
 // lazySoftwareProvider opens the software provider over keyDir at its first

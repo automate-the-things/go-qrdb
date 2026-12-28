@@ -26,6 +26,7 @@ import (
 func TestSupported_ListsAlgorithmHeaderFeatures(t *testing.T) {
 	for f, name := range map[feature.Feature]string{
 		KeyWrapAlgorithmHeader: "key-wrap-algorithm-header",
+		DEKAlgorithmHeader:     "dek-algorithm-header",
 	} {
 		if !slices.Contains(Supported(), f) {
 			t.Errorf("Supported does not list %s", f)

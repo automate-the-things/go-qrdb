@@ -1955,8 +1955,8 @@ func wireTenantLogsCloser(svc tenant.TenantServicer, logs service.LogService) {
 // is the composer's dek.Provider seam and is served as is; otherwise the
 // software dek.Keyring is built over resolver, wrapping under the key-wrap
 // registry or provider, key directory, provider ID and key reference infra
-// carries. keyWrap is infra's key-wrap registry as keyWrapRegistryFor returns
-// it for the DEK key directory.
+// carries, behind the activation check of dekProviderFor. keyWrap is infra's
+// key-wrap registry as keyWrapRegistryFor returns it for the DEK key directory.
 func buildDEKService(resolver tenant.StoreResolver, infra Infra, keyWrap keywrap.Registry) (service.DEKServicer, error) {
 	if infra.DEKProvider != nil {
 		// A composer's device holds its own keys: the key directory, the
@@ -1992,7 +1992,7 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra, keyWrap keywrap
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}
-	svc, err := service.NewDEKService(keyring)
+	svc, err := service.NewDEKService(dekProviderFor(infra.Host, keyring))
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}
