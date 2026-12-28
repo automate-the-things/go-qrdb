@@ -261,6 +261,31 @@ func TestDaemonSystemMigrator_CancelledCallerDoesNotReleaseGuardEarly(t *testing
 		"in-progress guard never cleared after the cancelled first migration's terminal outcome")
 }
 
+// TestDaemonSystemMigrator_FailureAfterCallerLeftIsLogged proves a migration
+// that fails once its caller has stopped waiting still reports its error, in
+// the log, and still releases the in-progress guard.
+func TestDaemonSystemMigrator_FailureAfterCallerLeftIsLogged(t *testing.T) {
+	logs := captureDefaultLog(t)
+	ch := make(chan *systemMigrationRequest, 1)
+	m := newDaemonSystemMigrator(ch, true)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := m.EnableEncryption(ctx,
+		service.BarrierScope{Kind: service.ScopeSystem}, validSystemMigrateOpts())
+	require.ErrorIs(t, err, context.Canceled)
+
+	req := <-ch
+	req.done <- errors.New("recode failed on the write-ahead log")
+
+	// The guard is released after the failure is logged, so seeing it clear
+	// also makes the log buffer safe to read.
+	require.Eventually(t, func() bool { return !m.inProgress.Load() },
+		2*time.Second, 5*time.Millisecond, "in-progress guard never cleared after the failure")
+	require.Contains(t, logs.String(), "failed after its caller stopped waiting")
+	require.Contains(t, logs.String(), "recode failed on the write-ahead log")
+}
+
 // TestDaemonSystemMigrator_NonSystemScopeRejected proves the daemon system
 // migrator rejects a non-system scope (the scoped composite must route tenant
 // scope elsewhere, never here).
