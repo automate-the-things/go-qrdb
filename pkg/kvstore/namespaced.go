@@ -23,7 +23,7 @@ import (
 // Compile-time interface checks. Only the capability-carrying variants
 // implement AtomicKVStore / GuardedBatchKVStore, so the type assertion a
 // caller performs after NewNamespacedKVStore answers honestly over a
-// non-capable inner store.
+// non-capable inner store. The watchable ones are in namespaced_watch.go.
 var (
 	_ KVStore                  = (*namespacedKVStore)(nil)
 	_ AtomicKVStore            = (*atomicNamespacedKVStore)(nil)
@@ -53,9 +53,9 @@ var (
 // exists to prevent, and silently — so it is an error rather than a no-op
 // wrapper.
 //
-// The returned store implements AtomicKVStore and/or GuardedBatchKVStore
-// exactly when inner does — never more, so a type assertion after this call
-// never advertises a capability inner cannot actually deliver, and never
+// The returned store implements AtomicKVStore, GuardedBatchKVStore,
+// MultiGuardedBatchKVStore and WatchableKVStore, each exactly when inner
+// does — never more, so a type assertion after this call never advertises a capability inner cannot actually deliver, and never
 // less, so a namespaced view over a capable store is not quietly downgraded
 // to a plain one. go-qrdb#555's atomic role/user creation needs
 // GuardedBatchKVStore to survive this wrapping: a boot-time composer's
@@ -70,6 +70,16 @@ func NewNamespacedKVStore(inner KVStore, prefix string) (KVStore, error) {
 	if prefix == "" {
 		return nil, &EmptyNamespaceError{}
 	}
+	store := namespacedOver(inner, prefix)
+	if watchInner, ok := inner.(WatchableKVStore); ok {
+		store = watchableNamespaced(store, watchInner, prefix)
+	}
+	return store, nil
+}
+
+// namespacedOver builds the namespaced type that carries exactly inner's
+// write capabilities.
+func namespacedOver(inner KVStore, prefix string) KVStore {
 	base := &namespacedKVStore{inner: inner, prefix: prefix}
 	atomicInner, isAtomic := inner.(AtomicKVStore)
 	multiInner, isMulti := inner.(MultiGuardedBatchKVStore)
@@ -77,18 +87,18 @@ func NewNamespacedKVStore(inner KVStore, prefix string) (KVStore, error) {
 	switch {
 	case isAtomic && isMulti:
 		ga := &guardedAtomicNamespacedKVStore{namespacedKVStore: base, atomicInner: atomicInner, guardedInner: multiInner}
-		return &multiGuardedAtomicNamespacedKVStore{guardedAtomicNamespacedKVStore: ga, multiInner: multiInner}, nil
+		return &multiGuardedAtomicNamespacedKVStore{guardedAtomicNamespacedKVStore: ga, multiInner: multiInner}
 	case isAtomic && isGuarded:
-		return &guardedAtomicNamespacedKVStore{namespacedKVStore: base, atomicInner: atomicInner, guardedInner: guardedInner}, nil
+		return &guardedAtomicNamespacedKVStore{namespacedKVStore: base, atomicInner: atomicInner, guardedInner: guardedInner}
 	case isMulti:
 		g := &guardedNamespacedKVStore{namespacedKVStore: base, inner: multiInner}
-		return &multiGuardedNamespacedKVStore{guardedNamespacedKVStore: g, multiInner: multiInner}, nil
+		return &multiGuardedNamespacedKVStore{guardedNamespacedKVStore: g, multiInner: multiInner}
 	case isGuarded:
-		return &guardedNamespacedKVStore{namespacedKVStore: base, inner: guardedInner}, nil
+		return &guardedNamespacedKVStore{namespacedKVStore: base, inner: guardedInner}
 	case isAtomic:
-		return &atomicNamespacedKVStore{namespacedKVStore: base, inner: atomicInner}, nil
+		return &atomicNamespacedKVStore{namespacedKVStore: base, inner: atomicInner}
 	default:
-		return base, nil
+		return base
 	}
 }
 

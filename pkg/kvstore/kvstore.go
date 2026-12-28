@@ -17,7 +17,11 @@
 // and distributed tracing.
 package kvstore
 
-import "context"
+import (
+	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
+)
 
 // ReservedPrefixSystem is the key prefix reserved for qrdb's own internal
 // system stores — users, roles, permission scopes and the other RBAC records.
@@ -425,6 +429,47 @@ type AtomicKVStore interface {
 	// replicated store must evaluate it inside its state machine so every
 	// replica decides identically from the same log position.
 	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (swapped bool, err error)
+}
+
+// WatchableKVStore is the optional capability of watching the keys under a
+// prefix of the store.
+//
+// It is a separate interface, discovered by type assertion like
+// AtomicKVStore, because only a store served by an engine that publishes its
+// committed changes has a stream to offer. A caller that needs one asserts
+// for it and refuses to start when it is absent; a store that answered by
+// reading its keys on a timer would report changes late, out of order and
+// with the ones between two reads missing, so no implementation may do that:
+//
+//	watchable, ok := store.(kvstore.WatchableKVStore)
+//	if !ok {
+//	    return errors.ErrUnsupported
+//	}
+//
+// A store that learns only when it is used whether the one beneath it can be
+// watched offers the method and answers an error matching
+// errors.ErrUnsupported when it cannot.
+type WatchableKVStore interface {
+	KVStore
+
+	// WatchPrefix opens a watch on every key that starts with prefix; an
+	// empty prefix watches every key the store holds, and no other. Puts and
+	// deletes, whichever operation made them, arrive in commit order, with
+	// their keys as the store's other methods name them.
+	//
+	// startRevision 0 watches live: every change committed after the call
+	// returns arrives. A positive startRevision first replays the committed
+	// changes from that revision on, then continues live with none missing
+	// and none twice; it fails with *watch.CompactedError when the store no
+	// longer holds them, and with watch.ErrStartRevisionUnsupported when it
+	// keeps no history. Each event carries its revision (Kv.ModRevision), so
+	// a consumer resumes at the revision after the last one it received.
+	//
+	// The watch ends when ctx is done, when the consumer calls Close, or when
+	// the store ends it. Events is then closed, and after it Err gives the
+	// store's reason: nil only for an end the consumer asked for. An open
+	// watch that has nothing to deliver reads and proposes nothing.
+	WatchPrefix(ctx context.Context, prefix string, startRevision int64) (watch.Watcher, error)
 }
 
 // FencedCreator is the optional capability of creating a key only while it
