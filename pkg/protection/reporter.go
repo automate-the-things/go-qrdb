@@ -80,6 +80,11 @@ type Reporter struct {
 	// RaftShards lists the shards of a tenant's own store. Without it the
 	// reports of tenants that have one do not state an encrypted-format log.
 	RaftShards raftShardSource
+	// Credentials is the node's credential service, from which every tenant's
+	// is derived. Unset, a report does not state the credential store. A tenant
+	// without a barrier of its own has no credential store, so its report
+	// states none either; the system tenant's is the node's.
+	Credentials credentialSource
 }
 
 // TenantStore reports how tenantID's store is protected: by the tenant's own
@@ -103,6 +108,7 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 		return nil, err
 	}
 	report.RaftLog = r.raftLog(tenantID, info.IsolationType)
+	report.Credentials = r.credentialStore(tenantID, info.IsolationType)
 	return report, nil
 }
 
