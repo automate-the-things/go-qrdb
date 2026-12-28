@@ -25,6 +25,7 @@ import (
 	"net"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -50,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/l4relay"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -238,6 +240,14 @@ type Server struct {
 	// clientLimit admits each request by client address before anything
 	// else runs on its behalf (go-qrdb#1197); nil admits every request.
 	clientLimit *clientlimit.Limiter
+
+	// l4Relay relays clients' connections to other nodes and hands this server
+	// the ones they relay to it (WithL4Relay). Nil relays nothing.
+	l4Relay *l4relay.Server
+	// l4Relayed accepts the connections other nodes relayed here, and endL4
+	// closes the ones this server relays. Start sets both; nil without l4Relay.
+	l4Relayed net.Listener
+	endL4     context.CancelFunc
 }
 
 // ServerOption configures optional Server dependencies.
@@ -694,6 +704,14 @@ func WithPeerStanding(r *peerstanding.Registry) ServerOption {
 	return func(s *Server) { s.peerStanding = r }
 }
 
+// WithL4Relay makes the server relay the connections relay's Decider sends to
+// other nodes, unterminated, and serve the ones other nodes relay to it. The
+// tunnels arrive at the REST listener that has the same relay. A nil relay
+// changes nothing.
+func WithL4Relay(relay *l4relay.Server) ServerOption {
+	return func(s *Server) { s.l4Relay = relay }
+}
+
 // WithServiceModules registers capability modules whose gRPC services are
 // attached to the server at construction.
 func WithServiceModules(mods []apimodule.ServiceModule) ServerOption {
@@ -821,7 +839,20 @@ func (s *Server) Start() error {
 	// reported to observing modules through the credentials, never by wrapping
 	// the listener: grpc-go sets TCP_USER_TIMEOUT only on the *net.TCPConn it
 	// accepts.
-	creds := apimodule.ConnObserversOf(s.modules).Credentials(credentials.NewTLS(s.tls), apimodule.TransportGRPC)
+	creds := credentials.NewTLS(s.tls)
+	if s.l4Relay != nil {
+		// Beneath the observers, which then see every accepted connection. One
+		// that is relayed is reported closed when this server gives it up.
+		target := string(apimodule.TransportGRPC)
+		var ctx context.Context
+		ctx, s.endL4 = context.WithCancel(context.Background())
+		creds = s.l4Relay.Credentials(ctx, creds, target, s.tls)
+		s.l4Relayed = s.l4Relay.Relayed(target)
+		if s.maxConnsPerPeer > 0 {
+			s.l4Relayed = connlimit.New(s.l4Relayed, s.maxConnsPerPeer)
+		}
+	}
+	creds = apimodule.ConnObserversOf(s.modules).Credentials(creds, apimodule.TransportGRPC)
 	serverOpts = append(serverOpts, grpc.Creds(s.peerStanding.Credentials(creds)))
 
 	s.server = grpc.NewServer(serverOpts...)
@@ -896,13 +927,22 @@ func (s *Server) Start() error {
 	slog.Info("gRPC server started", "addr", ln.Addr().String(), "proto", "gRPC+TLS")
 
 	s.serving.Store(s.server)
-	served := make(chan struct{})
-	s.served = served
-	go func() {
-		defer close(served)
+	serve := func(ln net.Listener) {
 		if serveErr := s.server.Serve(ln); serveErr != nil {
 			slog.Error("gRPC server error", "error", serveErr)
 		}
+	}
+	served := make(chan struct{})
+	s.served = served
+	relayed := s.l4Relayed
+	go func() {
+		defer close(served)
+		var both sync.WaitGroup
+		if relayed != nil {
+			both.Go(func() { serve(relayed) })
+		}
+		serve(ln)
+		both.Wait()
 	}()
 
 	return nil
@@ -1075,6 +1115,12 @@ func (s *Server) Stop() {
 		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			slog.Warn("gRPC listener close", "error", err)
 		}
+	}
+	if s.l4Relayed != nil {
+		if err := s.l4Relayed.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			slog.Warn("gRPC relayed listener close", "error", err)
+		}
+		s.endL4()
 	}
 	if s.served != nil {
 		<-s.served
