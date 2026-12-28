@@ -1550,6 +1550,8 @@ func TestRESTMiddleware_ClusterPathsPublic(t *testing.T) {
 	}{
 		{"/v1/cluster/keydelivery", true},
 		{"/v1/cluster/nodekey", true},
+		{"/v1/cluster/formation", true},
+		{"/v1/cluster/introduction", true},
 		{"/v1/cluster/anything/deep", false},
 	}
 

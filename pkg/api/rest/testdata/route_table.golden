@@ -79,6 +79,7 @@ GET /v1/barrier/recovery/status
 GET /v1/barrier/status
 GET /v1/ca/bootstrap
 GET /v1/ceremony/status
+GET /v1/cluster/formation
 GET /v1/cluster/join-requests
 GET /v1/cluster/nodekey
 GET /v1/collections/*
@@ -230,6 +231,7 @@ POST /v1/barrier/shamir/initialize
 POST /v1/barrier/unseal
 POST /v1/ceremony/initialize
 POST /v1/ceremony/sign-csr
+POST /v1/cluster/introduction
 POST /v1/cluster/join-identities/retire
 POST /v1/cluster/join-requests/approve
 POST /v1/cluster/join-requests/reject
