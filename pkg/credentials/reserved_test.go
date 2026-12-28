@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 func newReservedService(t *testing.T, prefixes ...string) *CredentialService {
@@ -81,6 +83,32 @@ func TestReservedName_FailedDueRotationWithheld(t *testing.T) {
 	requireRotationErrorFor(t, err, "db")
 	requireRotationErrorFor(t, err, withheldName)
 	require.NotContains(t, err.Error(), "app/")
+}
+
+// A legacy migration that fails on a reserved credential refuses every verb,
+// so its error reaches callers that asked for another name: it keeps the cause
+// and withholds the credential's name.
+func TestReservedName_FailedMigrationWithheld(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name, credential string
+		withheld         bool
+	}{
+		{"reserved", "app/key", true},
+		{"not reserved", "db", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			legacy, store := seal.NewMemoryBackend(), seal.NewMemoryBackend()
+			writeLegacy(t, legacy, tc.credential, "v2", "v1", nil)
+			require.NoError(t, store.Put(ctx, MigrationClaimPrefix+tc.credential, []byte("not json")))
+			svc := newMigratingService(t, legacy, WithReservedPrefixes("app/"))
+			require.NoError(t, svc.BindStore(ctx, store))
+
+			_, err := svc.ListCredentials(ctx)
+			require.ErrorIs(t, err, ErrCorruptMigrationClaim)
+			require.Equal(t, !tc.withheld, strings.Contains(err.Error(), tc.credential), "error = %v", err)
+		})
+	}
 }
 
 func TestReservedWithholdLayoutConflict(t *testing.T) {
