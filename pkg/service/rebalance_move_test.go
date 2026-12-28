@@ -1055,6 +1055,54 @@ func TestMoveTenantGroupShard_RemovePlacementFailure(t *testing.T) {
 	}
 }
 
+// The nodes of a group write their replicas' states into its entry while it
+// gains its voters. A removal decided on the entry as it was before goes on;
+// one decided on another group does not.
+func TestRemoveReplicaFromGroup_EntryChangedSinceItWasRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		change   func(p *placement.Placement)
+		conflict bool
+	}{
+		{"a replica caught up", func(p *placement.Placement) { p.Replicas[0].State = placement.ReplicaStateObserverReady }, false},
+		{"a drop began", func(p *placement.Placement) { p.Dropping = true }, true},
+		{"a replica was added", func(p *placement.Placement) {
+			p.Replicas = append(p.Replicas, placement.Replica{ReplicaID: 9, NodeID: "node-z:9100", RaftAddr: "node-z:9100"})
+			p.RF = len(p.Replicas)
+		}, true},
+		{"a replica moved", func(p *placement.Placement) { p.Replicas[1].RaftAddr = "node-z:9100" }, true},
+		{"another shard", func(p *placement.Placement) { p.ShardID = 11 }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			read := newTestPlacement("acme", "db1", 10)
+			read.Replicas[0].State = placement.ReplicaStateObserver
+			stored := *read
+			stored.Replicas = append([]placement.Replica(nil), read.Replicas...)
+			tc.change(&stored)
+			store := newTestPlacementStore(t, &stored)
+			host := &fakeRaftHost{leaderID: 2, leaderOK: true}
+
+			updated, placementFailed, err := removeReplicaFromGroup(ctx, host, store, read, 1)
+			if tc.conflict {
+				var conflict *placement.ConflictError
+				if !errors.As(err, &conflict) || !placementFailed || len(host.removeCalls) != 0 {
+					t.Fatalf("err = %v, placement failed %v, removals %d; want a conflict before any removal", err, placementFailed, len(host.removeCalls))
+				}
+				return
+			}
+			if err != nil || len(host.removeCalls) != 1 {
+				t.Fatalf("err = %v, removals %d; want the replica removed", err, len(host.removeCalls))
+			}
+			if _, still := findReplicaByAddr(updated, "node-a:9100"); still {
+				t.Fatalf("entry = %+v, want it without the removed replica", updated)
+			}
+		})
+	}
+}
+
 // TestMoveTenantGroupShard_RemovePlacementFailureAfterEviction verifies a
 // placement write failing after the source's Raft eviction still fails the
 // MOVE with step "remove-placement": the eviction ran exactly once, and the
