@@ -498,6 +498,11 @@ type serverOptions struct {
 	quicPacketConn net.PacketConn
 	mcpListener    net.Listener
 
+	// preHandshakeAdmission is asked by every QUIC listener this server
+	// starts before a new connection's TLS handshake; nil admits every
+	// address. See WithPreHandshakeAdmission.
+	preHandshakeAdmission func(remote net.Addr) error
+
 	// grpcMaxConcurrentStreams carries an embedder's explicit opt-in into the
 	// TCP gRPC and Unix socket servers' per-connection stream cap; see
 	// WithGRPCMaxConcurrentStreams. Zero leaves each server's own default.
@@ -671,6 +676,25 @@ func WithQUICPacketConn(pc net.PacketConn) ServerOption {
 func WithMCPListener(ln net.Listener) ServerOption {
 	return func(o *serverOptions) {
 		o.mcpListener = ln
+	}
+}
+
+// WithPreHandshakeAdmission makes the server ask check for every new QUIC
+// connection before the TLS handshake starts, on REST over HTTP/3 and on the
+// native QUIC API, and on the sealed-window listener when ServeSealedWindow
+// is given the option. An error refuses the connection: no handshake runs and
+// no certificate is sent, and the client sees a refused connection without
+// the error's text. Nil, the default, admits every address.
+//
+// check sees only the remote address, and the client has not yet proved that
+// it receives packets there: a sender can forge it. A listener waits for
+// check before it handles its next new connection, and the listeners ask at
+// the same time, so check must return quickly, never block, and be safe for
+// concurrent use. The TCP listeners and the cluster's own Raft transport do
+// not ask it.
+func WithPreHandshakeAdmission(check func(remote net.Addr) error) ServerOption {
+	return func(o *serverOptions) {
+		o.preHandshakeAdmission = check
 	}
 }
 
@@ -2577,6 +2601,7 @@ func (s *Server) startREST() error {
 		rest.WithMaxBodyBytes(int64(s.config.Transport.ResolvedMaxMessageBytes())),
 		rest.WithMaxConnsPerPeer(s.config.Transport.ResolvedMaxConnsPerPeer()),
 		rest.WithClientLimiter(s.clientLimit),
+		rest.WithPreHandshakeAdmission(s.opts.preHandshakeAdmission),
 		rest.WithVersion(s.opts.version),
 	)
 	if s.opts.restListener != nil {
@@ -3128,6 +3153,7 @@ func (s *Server) startQUIC() error {
 		quicapi.WithMaxStreamsPerConn(s.config.Transport.ResolvedMaxStreamsPerConn()),
 		quicapi.WithMaxConnsPerPeer(s.config.Transport.ResolvedMaxConnsPerPeer()),
 		quicapi.WithClientLimiter(s.clientLimit),
+		quicapi.WithPreHandshakeAdmission(s.opts.preHandshakeAdmission),
 	)
 	if s.opts.quicPacketConn != nil {
 		quicOpts = append(quicOpts, quicapi.WithPacketConn(newLifetimePacketConn(s.opts.quicPacketConn)))
