@@ -322,11 +322,12 @@ func (t *Transport) dialMCP(ctx context.Context, address string, capture *connCa
 // buildTLSConfig constructs the TLS configuration from the transport config.
 func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 	return transport.BuildTLSConfig(transport.TLSBuildOptions{
-		Custom:   t.config.TLSConfig,
-		Enabled:  t.config.TLSEnabled,
-		CAFile:   t.config.TLSCAFile,
-		CertFile: t.config.TLSCertFile,
-		KeyFile:  t.config.TLSKeyFile,
+		Custom:     t.config.TLSConfig,
+		Enabled:    t.config.TLSEnabled,
+		CAFile:     t.config.TLSCAFile,
+		CertFile:   t.config.TLSCertFile,
+		KeyFile:    t.config.TLSKeyFile,
+		ServerName: t.config.TLSServerName,
 	})
 }
 
