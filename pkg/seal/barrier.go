@@ -1240,6 +1240,7 @@ func (b *StorageBarrier) EpochBarrier() *quicraftseal.Barrier {
 // StrategyNone, the strategy brings its own encryptor, or the barrier is
 // sealed under a strategy that may bring one.
 func (b *StorageBarrier) CipherParameters() (algorithm SymmetricAlgorithm, messageLimit int64, ok bool) {
+	algorithm = b.barrier.Config().Algorithm
 	switch b.barrier.ContextBinding() {
 	case quicraftseal.ContextBindingBarrier:
 	case quicraftseal.ContextBindingUnresolved:
@@ -1250,6 +1251,17 @@ func (b *StorageBarrier) CipherParameters() (algorithm SymmetricAlgorithm, messa
 		default:
 			return 0, 0, false
 		}
+		// The values are under the cipher the root-key record names, which on
+		// a store moved from another host may not be the one configured here.
+		blob, err := b.persistedRootKeyBlob(context.Background())
+		if err != nil {
+			return 0, 0, false
+		}
+		var record SealedRootKey
+		if err := json.Unmarshal(blob, &record); err != nil || !record.Algorithm.Valid() {
+			return 0, 0, false
+		}
+		algorithm = record.Algorithm
 	default:
 		return 0, 0, false
 	}
@@ -1257,7 +1269,7 @@ func (b *StorageBarrier) CipherParameters() (algorithm SymmetricAlgorithm, messa
 	if counter := b.barrier.InvocationCounter(); counter != nil && counter.IsEnabled() {
 		messageLimit = counter.Limit()
 	}
-	return b.barrier.Config().Algorithm, messageLimit, true
+	return algorithm, messageLimit, true
 }
 
 // InvocationCounter returns the barrier's AEAD invocation counter, or nil
