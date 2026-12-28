@@ -59,8 +59,9 @@ type convergeGroup struct {
 	// refused is why a node is refused, by address; any other is admitted.
 	refused map[string]placementpolicy.RefusalReason
 	// steps records every member change, in order.
-	steps  []string
-	addErr error
+	steps     []string
+	addErr    error
+	removeErr error
 	// maxChanges is the most member changes one pass made.
 	maxChanges int
 }
@@ -183,6 +184,9 @@ func (g *convergeGroup) AddObserver(_ context.Context, _, replicaID uint64, raft
 }
 
 func (g *convergeGroup) RemoveFollowerNode(_ context.Context, _, replicaID uint64) error {
+	if g.removeErr != nil {
+		return g.removeErr
+	}
 	addr, voter := g.members.Nodes[replicaID]
 	if !voter {
 		addr = g.members.Observers[replicaID]
@@ -650,6 +654,108 @@ func TestConverge_JoinGateRefusesReplacement(t *testing.T) {
 	g.settle(3)
 	g.requireSteps()
 	g.requireOn(1, 2, 3)
+}
+
+// unreadableKV is a placement table that does not answer.
+type unreadableKV struct {
+	guardedMemPlacementKV
+	scanErr, getErr error
+}
+
+func (k unreadableKV) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
+	if k.scanErr != nil {
+		return k.scanErr
+	}
+	return k.guardedMemPlacementKV.Scan(ctx, prefix, fn)
+}
+
+func (k unreadableKV) Get(context.Context, string) ([]byte, error) { return nil, k.getErr }
+
+// TestConverge_WaitsForAnAnswer: a group whose placement, policy record,
+// membership or replacement cannot be read, or whose node is stopping, keeps
+// its replicas, and goes on once there is an answer.
+func TestConverge_WaitsForAnAnswer(t *testing.T) {
+	down := errors.New("no answer")
+	g := newConvergeGroup(t, "db1", 3, 4, false)
+	g.refuse(placementpolicy.ReasonNotInSet, 3)
+
+	kv := newMemPlacementKV()
+	plain, err := placement.NewStore(kv)
+	if err != nil {
+		t.Fatalf("placement.NewStore: %v", err)
+	}
+	if err := plain.Put(context.Background(), g.placement()); err != nil {
+		t.Fatalf("placement Put: %v", err)
+	}
+	readable := g.db.placementStore
+	for _, table := range []unreadableKV{{scanErr: down}, {getErr: down}} {
+		table.guardedMemPlacementKV = guardedMemPlacementKV{kv}
+		g.db.placementStore, err = placement.NewStore(table, placement.WithReplicaAdmission(placement.ReplicaAdmission{
+			RecordKey: func(id string) string { return placementpolicy.Prefix + id },
+			Admit: func(_ context.Context, id, raftAddr string) error {
+				t.Errorf("%s was asked about without a policy record", raftAddr)
+				return nil
+			},
+		}))
+		if err != nil {
+			t.Fatalf("placement.NewStore: %v", err)
+		}
+		g.passLeader()
+		g.requireSteps()
+	}
+	g.db.placementStore = readable
+
+	stopping, cancel := context.WithCancel(context.Background())
+	cancel()
+	NewPlacementConverger(g.db, g.host(), convergeNode(1)).convergeOnce(stopping)
+	g.requireSteps()
+
+	host := g.host()
+	host.membershipErr = down
+	NewPlacementConverger(g.db, host, convergeNode(1)).convergeOnce(context.Background())
+	g.requireSteps()
+
+	// Placed but not added: neither a node whose identity cannot be told nor
+	// one the join gate refuses is added after all.
+	g.addErr = down
+	g.passLeader()
+	g.addErr = nil
+	host = g.host()
+	host.nodeIdentity = "id-" + convergeNode(1)
+	NewPlacementConverger(g.db, host, convergeNode(1)).convergeOnce(context.Background())
+	g.requireSteps()
+	g.db.joinAttestation = mustJoinGate(t, cluster.JoinAttestationConfig{})
+	g.passLeader()
+	g.requireSteps()
+	g.db.joinAttestation = nil
+
+	g.passLeader()
+	g.write()
+	g.promote()
+	g.removeErr = down
+	g.settle(3)
+	g.requireSteps("add n4:1")
+	g.removeErr = nil
+	g.settle(3)
+	g.requireSteps("add n4:1", "remove n3:1")
+	g.requireOn(1, 2, 4)
+}
+
+// TestConverge_AddsWithoutTheKey: a replacement whose tenant key could not be
+// delivered is added all the same, under a replica ID no member has, one the
+// placement does not list included. Its own reconciler asks for the key.
+func TestConverge_AddsWithoutTheKey(t *testing.T) {
+	g := newConvergeGroup(t, "db1", 3, 4, false)
+	keys := &flakyKeyDistributor{failCount: scaleUpKeyDeliveryMaxAttempts}
+	g.db.keyDistributor = keys
+	g.db.barrierLookup = &fakeTenantBarrierLookup{tb: newTestTenantBarrier(t, convergeTenant)}
+	g.members.Observers[7] = convergeNode(9)
+	g.refuse(placementpolicy.ReasonNotInSet, 3)
+	g.passLeader()
+	g.requireSteps("add n4:1")
+	if g.members.Observers[8] != convergeNode(4) || keys.calls != scaleUpKeyDeliveryMaxAttempts {
+		t.Fatalf("observers %v after %d deliveries, want n4 as replica 8 after %d", g.members.Observers, keys.calls, scaleUpKeyDeliveryMaxAttempts)
+	}
 }
 
 // TestPlacementConverger_Run: a pass runs at the start, Run returns when its
