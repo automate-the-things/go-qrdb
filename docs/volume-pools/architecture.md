@@ -162,11 +162,22 @@ lock. qrdb never imports LUKS code; go-xkms implements `Lockable` for its
 composition direction stays one-way.
 
 **qrdb derives the key, go-xkms uses it.** qrdb derives a per-volume
-`VolumeKey` from the node's own unsealed SYSTEM barrier with HKDF-SHA256 --
+`VolumeKey` from the node's own unsealed SYSTEM barrier with HKDF-SHA-256 --
 the primitive go-quicraft's `EpochBarrier` uses for its per-epoch data keys --
 with a domain-separated info string (`pkg/volume.DeriveVolumeKey`). The info
-string binds the node's identity and the pool's name; with one volume per pool
-per node, that pair identifies the volume. **Nothing derived is ever stored**: it is re-derived fresh at every
+string binds the algorithm header, the node's identity and the pool's name;
+with one volume per pool per node, that pair identifies the volume.
+
+The algorithm header says how the key is derived. It is not a secret, but the
+volume opens only with the same one, so the node keeps it: at a pool's first
+unlock qrdb writes the pool's **volume key record** beside the root key, sealed
+by the system barrier, and reads it at every later unseal. A record that is
+changed, or that belongs to another node or pool, is refused, and that pool
+stays locked. The record is local to the node and is never replicated. Back it
+up with the root key: a missing record is written anew with the default
+header, which opens the volume only if that is the header it was made with.
+
+**The key itself is never stored**: it is re-derived fresh at every
 unseal and wiped immediately after the `Unlock` call returns. A sealed
 node's system barrier has no root key to derive from, so **a sealed node
 cannot unlock its volumes**. go-xkms may register further key slots
