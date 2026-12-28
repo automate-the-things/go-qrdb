@@ -248,6 +248,19 @@ embedded node with no destination has no sink unless the embedder passes
 standalone and the clustered boot paths. Without one, backups live in process
 memory only. See [extension-seams](../release/extension-seams.md).
 
+`backup.schedules` (`config.BackupScheduleConfig`) and `backup.restore_test`
+(`config.BackupRestoreTestConfig`) are the settings of scheduled backups.
+They are read and checked when `qrdbd start` loads its configuration file; the
+scheduler is not built yet, so no capture, verification, deletion or restore
+test runs from them.
+`Config.Validate` refuses a wrong value, and a schedule without
+`backup.destination`, with a `*config.ValidationError` that names the key.
+`Config.ValidateCapabilities` refuses schedules on a node that does not serve
+backups (`mode: standalone`) or locks (`lease.enabled` or `watch.enabled`
+off), and `schedules[].shards` on a standalone node. No key names an
+algorithm. The keys, defaults and limits are in the
+[configuration reference](../12-configuration.md#backup).
+
 `KeyRef`/`DecryptionKeyRef` name key material by reference (the bare NAME of
 a key file inside the server's configured key directory for the built-in
 `"software"` keywrap provider, never a path); they are never raw key
