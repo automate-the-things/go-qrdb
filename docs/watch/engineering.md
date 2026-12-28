@@ -217,7 +217,9 @@ served in process. No transport exposes it.
 - **A store without the capability does not have the method.** The assertion
   fails, and the caller refuses the store with a typed error; nothing answers
   with a poll. `kvstore.NewNamespacedKVStore` offers the method only over an
-  inner store that does.
+  inner store that does. An isolated tenant's store always has the method, and
+  refuses with an error matching `errors.ErrUnsupported` when its home cannot
+  be watched.
 - **It is confined as the store is.** A shared tenant's watch is opened on the
   tenant's own namespace and its keys arrive with the namespace stripped. An
   isolated tenant's is opened on its home store. An empty prefix watches the
@@ -229,8 +231,9 @@ served in process. No transport exposes it.
   revision compacted away is refused with `*watch.CompactedError`, and a store
   without history refuses with `watch.ErrStartRevisionUnsupported`.
 - **An idle watch reads and proposes nothing.** It is a hub registration. It
-  takes no `watch.max_watchers` slot, and an isolated tenant's home is not held
-  open by it.
+  takes no `watch.max_watchers` slot. On an isolated tenant it keeps the home
+  from being closed as idle, as a lease does, and delays neither a seal nor a
+  migration.
 
 | Condition | Behavior | Fails closed? |
 |---|---|---|
