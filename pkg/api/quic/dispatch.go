@@ -439,6 +439,8 @@ func (s *Server) buildHandlers() {
 	s.handle("tenant.UpdateEntitlements", permission.TenantsSetEntitlements, s.handleTenantUpdateEntitlements)
 	s.handle("tenant.SetRegistration", permission.TenantsSetRegistration, s.handleTenantSetRegistration)
 	s.handle("tenant.GetRegistration", permission.TenantsRead, s.handleTenantGetRegistration)
+	s.handle("tenant.SetEnrollment", permission.TenantsSetEnrollment, s.handleTenantSetEnrollment)
+	s.handle("tenant.GetEnrollment", permission.TenantsRead, s.handleTenantGetEnrollment)
 	s.handle("tenant.SetPlacementPolicy", permission.TenantsUpdate, s.handleTenantSetPlacementPolicy)
 	s.handle("tenant.GetPlacementPolicy", permission.TenantsRead, s.handleTenantGetPlacementPolicy)
 	s.handle("tenant.ListDeleted", permission.TenantsListDeleted, s.handleTenantListDeleted)

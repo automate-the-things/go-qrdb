@@ -60,6 +60,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
@@ -311,6 +312,7 @@ type serverOptions struct {
 	certEnroll         service.CertEnrollmentServicer
 	invitations        service.InvitationServicer
 	registration       service.RegistrationServicer
+	enrollment         *enrollpolicy.Service
 	onboarding         service.TenantOnboardingServicer
 	placementPolicies  placementpolicy.Servicer
 	authMW             *authmw.AuthMiddleware
@@ -786,6 +788,13 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // (lifecycle.Node.Invitations) for the protocol servers that support it.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(o *serverOptions) { o.invitations = svc }
+}
+
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (lifecycle.Node.TenantEnrollment), for every
+// protocol server.
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(o *serverOptions) { o.enrollment = svc }
 }
 
 // WithRegistration configures the account registration service
@@ -2626,6 +2635,9 @@ func (s *Server) startREST() error {
 	if s.opts.registration != nil {
 		restOpts = append(restOpts, rest.WithRegistration(s.opts.registration))
 	}
+	if s.opts.enrollment != nil {
+		restOpts = append(restOpts, rest.WithTenantEnrollment(s.opts.enrollment))
+	}
 	if s.opts.onboarding != nil {
 		restOpts = append(restOpts, rest.WithTenantOnboarding(s.opts.onboarding))
 	}
@@ -2971,6 +2983,9 @@ func (s *Server) startGRPC() error {
 	if s.opts.registration != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithRegistration(s.opts.registration))
 	}
+	if s.opts.enrollment != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithTenantEnrollment(s.opts.enrollment))
+	}
 	if s.opts.onboarding != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithTenantOnboarding(s.opts.onboarding))
 	}
@@ -3158,6 +3173,9 @@ func (s *Server) startQUIC() error {
 	if s.opts.registration != nil {
 		quicOpts = append(quicOpts, quicapi.WithRegistration(s.opts.registration))
 	}
+	if s.opts.enrollment != nil {
+		quicOpts = append(quicOpts, quicapi.WithTenantEnrollment(s.opts.enrollment))
+	}
 	if s.opts.onboarding != nil {
 		quicOpts = append(quicOpts, quicapi.WithTenantOnboarding(s.opts.onboarding))
 	}
@@ -3333,6 +3351,9 @@ func (s *Server) startUnix() error {
 	}
 	if s.opts.registration != nil {
 		unixOpts = append(unixOpts, unixapi.WithRegistration(s.opts.registration))
+	}
+	if s.opts.enrollment != nil {
+		unixOpts = append(unixOpts, unixapi.WithTenantEnrollment(s.opts.enrollment))
 	}
 	if s.opts.onboarding != nil {
 		unixOpts = append(unixOpts, unixapi.WithTenantOnboarding(s.opts.onboarding))
@@ -3548,6 +3569,9 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 	}
 	if s.opts.registration != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithRegistration(s.opts.registration))
+	}
+	if s.opts.enrollment != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithTenantEnrollment(s.opts.enrollment))
 	}
 	if s.opts.onboarding != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithTenantOnboarding(s.opts.onboarding))
