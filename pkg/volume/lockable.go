@@ -15,9 +15,9 @@ package volume
 
 import (
 	"context"
-	"crypto/hkdf"
-	"crypto/sha256"
+	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -26,7 +26,7 @@ import (
 // factor decoys). It is a fixed label, not a credential.
 //
 // #nosec G101 -- domain-separation label, not a credential.
-const volumeKeyInfoPrefix = "qrdb/volume/v1"
+const volumeKeyInfoPrefix = "qrdb/volume/v2"
 
 // volumeKeyLen is the derived key length in bytes (AES-256).
 const volumeKeyLen = 32
@@ -77,23 +77,27 @@ func (k *VolumeKey) Wipe() {
 }
 
 // DeriveVolumeKey derives the symmetric key for the volume identified by
-// nodeID and pool, from the system barrier's unwrapped root key, with
-// HKDF-SHA256 -- the same primitive go-quicraft's EpochBarrier uses to
-// derive its own per-epoch data keys, so this introduces no new
-// cryptographic primitive, only a new, domain-separated info string.
+// nodeID and pool, from the system barrier's unwrapped root key, with the KDF
+// header names.
 //
-// The info string binds nodeID and pool so that no two (node, pool) pairs
-// ever derive the same key, and so a node never derives another node's key
-// for the same pool. Under decision D1's one-volume-per-pool-per-node
-// granularity, (node, pool) already identifies the volume; a future
-// per-tenant extension of this hook would add a third, tenant-id component
-// to the info string rather than changing this function's contract.
+// The info string binds the header's bytes, nodeID and pool: a changed header
+// derives another key, no two (node, pool) pairs ever derive the same key, and
+// a node never derives another node's key for the same pool. Under decision
+// D1's one-volume-per-pool-per-node granularity, (node, pool) already
+// identifies the volume; a future per-tenant extension of this hook would add
+// a further, tenant-id component to the info string rather than changing this
+// function's contract.
+//
+// header must name a KDF that derives exactly the 32 bytes of a VolumeKey, and
+// nothing else: a volume's key is all this construction makes. Any other
+// header is refused with *VolumeKeyDerivationError. The caller keeps the
+// header, authenticated, for as long as the volume exists; it is not a secret.
 //
 // masterKey must be the system barrier's unwrapped root key (StorageBarrier
-// .GetMasterKey()); it is never retained by this function. Nothing this
-// function returns is persisted: callers re-derive it at every unseal and
-// wipe it after use.
-func DeriveVolumeKey(masterKey []byte, nodeID, pool string) (VolumeKey, error) {
+// .GetMasterKey()); it is never retained by this function. The key this
+// function returns is never persisted: callers re-derive it at every unseal
+// and wipe it after use.
+func DeriveVolumeKey(masterKey []byte, header algparams.Header, nodeID, pool string) (VolumeKey, error) {
 	var key VolumeKey
 	if len(masterKey) == 0 {
 		return key, &InvalidMasterKeyError{}
@@ -101,12 +105,33 @@ func DeriveVolumeKey(masterKey []byte, nodeID, pool string) (VolumeKey, error) {
 	if nodeID == "" || pool == "" {
 		return key, &InvalidVolumeIdentityError{NodeID: nodeID, Pool: pool}
 	}
-	info := volumeKeyInfoPrefix + "\x00" + nodeID + "\x00" + pool
-	derived, err := hkdf.Key(sha256.New, masterKey, nil, info, volumeKeyLen)
+	derived, err := deriveVolumeKeyBytes(masterKey, header, nodeID, pool)
 	if err != nil {
 		return key, &VolumeKeyDerivationError{NodeID: nodeID, Pool: pool, Err: err}
 	}
 	copy(key[:], derived)
 	secure.Wipe(derived)
 	return key, nil
+}
+
+// deriveVolumeKeyBytes refuses a header that does not describe a volume key
+// and derives the key's bytes under one that does.
+func deriveVolumeKeyBytes(masterKey []byte, header algparams.Header, nodeID, pool string) ([]byte, error) {
+	// The header's own checks come first, so that an algorithm this build does
+	// not have is reported as that.
+	bound, err := header.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	if header.AEAD != "" || header.MAC != "" {
+		return nil, &algparams.MalformedHeaderError{Reason: "a volume key has a KDF only"}
+	}
+	if header.KDFOutputLength != volumeKeyLen {
+		return nil, &algparams.MalformedHeaderError{
+			Reason: "it derives " + strconv.FormatUint(uint64(header.KDFOutputLength), 10) +
+				" bytes, a volume key has " + strconv.Itoa(volumeKeyLen),
+		}
+	}
+	info := volumeKeyInfoPrefix + "\x00" + string(bound) + "\x00" + nodeID + "\x00" + pool
+	return header.DeriveKey(masterKey, nil, info)
 }
