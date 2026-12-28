@@ -219,6 +219,7 @@ func (t *Transport) cloneShared() *Transport {
 		tenantSvc:                    t.tenantSvc,
 		placement:                    t.placement,
 		volumeSvc:                    t.volumeSvc,
+		protection:                   t.protection,
 		lockSvc:                      t.lockSvc,
 		authFactorSvc:                t.authFactorSvc,
 		auditLogger:                  t.auditLogger,

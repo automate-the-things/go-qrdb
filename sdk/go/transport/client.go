@@ -1453,6 +1453,13 @@ type TenantClient interface {
 	// active strategy metadata for a per-tenant barrier.
 	TenantBarrierStatus(ctx context.Context, req *TenantBarrierStatusRequest) (*TenantBarrierStatusResponse, error)
 
+	// TenantProtectionReport reports how a tenant's store is protected: the
+	// barrier that guards it, that barrier's sealing strategy, key reference
+	// and custody, its Raft log and its credential store. Requires
+	// tenant_barrier:status on the tenant and answers while its barrier is
+	// sealed.
+	TenantProtectionReport(ctx context.Context, tenantID string) (*ProtectionReport, error)
+
 	// TenantBarrierOfficerRegister enrols a share holder for a tenant
 	// barrier.
 	TenantBarrierOfficerRegister(ctx context.Context, req *TenantOfficerRegisterRequest) (*OfficerRegisterResponse, error)
