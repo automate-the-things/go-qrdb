@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/l4relay"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -192,6 +193,10 @@ type Server struct {
 	// preboundPacketConn is the socket the embedder bound and handed over
 	// (WithPacketConn). When set, Start serves on it instead of binding addr.
 	preboundPacketConn net.PacketConn
+
+	// l4Relay, when set, puts the relay of connections another node serves
+	// beneath the listener's socket: udpConn is then an *l4relay.PacketConn.
+	l4Relay *l4relay.PacketRelay
 
 	// methodPerms is the single source of truth for per-method authorization.
 	// buildHandlers populates it through the s.handle/s.handleIf registration
@@ -842,6 +847,15 @@ func (s *Server) Start() error {
 		return &StartError{Addr: s.addr, Err: err}
 	}
 	tr := &quicgo.Transport{Conn: udpConn}
+	if s.l4Relay != nil {
+		relay, err := l4relay.NewPacketConn(udpConn, l4RelayTarget, *s.l4Relay)
+		if err != nil {
+			_ = udpConn.Close()
+			return &StartError{Addr: s.addr, Err: err}
+		}
+		udpConn = relay
+		tr = &quicgo.Transport{Conn: relay, ConnectionIDLength: l4RelayIDLength}
+	}
 	ln, err := tr.Listen(tlsCfg, quicCfg)
 	if err != nil {
 		_ = tr.Close()
@@ -872,6 +886,16 @@ func (s *Server) Start() error {
 
 	return nil
 }
+
+const (
+	// l4RelayTarget names this listener in the header of a relay tunnel.
+	l4RelayTarget = "quic"
+	// l4RelayIDLength is the length of the connection ids this listener
+	// chooses when it has a relay, which tells connections apart by id. The
+	// ids of several nodes meet on one relaying node, so quic-go's own four
+	// bytes are too few.
+	l4RelayIDLength = 8
+)
 
 // quicStopGracePeriod bounds how long Stop waits for in-flight handleStream
 // calls to finish naturally before it force-closes their connections. It is

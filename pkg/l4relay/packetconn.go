@@ -18,6 +18,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/bits"
 	"net"
 	"net/netip"
@@ -61,6 +62,8 @@ const (
 	// write.
 	tunnelLinger = 2 * time.Minute
 )
+
+var errNotUDP = errors.New("l4relay: the QUIC listener's socket is no UDP socket")
 
 // PacketRelay is how a node relays QUIC connections. It is not changed after
 // the first NewPacketConn.
@@ -136,10 +139,15 @@ type servedTunnel struct {
 	ended atomic.Int64 // when, in Unix nanoseconds; 0 while it runs
 }
 
-// NewPacketConn puts relay beneath the QUIC listener that reads from socket.
+// NewPacketConn puts relay beneath the QUIC listener that reads from conn.
 // target is the listener's name in the tunnel header and the same on every
-// node. The PacketConn owns socket: Close closes it.
-func NewPacketConn(socket *net.UDPConn, target string, relay PacketRelay) *PacketConn {
+// node. The PacketConn owns conn: Close closes it. A conn that is no
+// *net.UDPConn is an error, and stays the caller's.
+func NewPacketConn(conn net.PacketConn, target string, relay PacketRelay) (*PacketConn, error) {
+	socket, ok := conn.(*net.UDPConn)
+	if !ok {
+		return nil, fmt.Errorf("%w: %T", errNotUDP, conn)
+	}
 	if relay.IdleTimeout <= 0 {
 		relay.IdleTimeout = defaultIdleTimeout
 	}
@@ -153,7 +161,7 @@ func NewPacketConn(socket *net.UDPConn, target string, relay PacketRelay) *Packe
 	c.flows.init()
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.work.Go(c.sweep)
-	return c
+	return c, nil
 }
 
 // LocalConns counts the connections whose server name was read and which were
