@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,7 +25,9 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
 )
 
@@ -98,5 +101,112 @@ func TestRaftPromoter_PromoteObserverRefusesAnUnknownHost(t *testing.T) {
 	var unknown *cluster.MemberIdentityUnknownError
 	if !errors.As(err, &mie) || !errors.As(err, &unknown) || unknown.ReplicaID != 2 {
 		t.Fatalf("PromoteObserver = %v, want a *service.MemberIdentityError naming replica 2", err)
+	}
+}
+
+// staticAdverts is a cluster.MembershipStore holding fixed live advertisements.
+type staticAdverts []cluster.Member
+
+func (staticAdverts) PutMember(context.Context, uint64, []byte, time.Duration) error { return nil }
+func (staticAdverts) DeleteMember(context.Context, uint64) error                     { return nil }
+func (staticAdverts) WatchMembers(context.Context) (<-chan cluster.MemberEvent, error) {
+	return nil, errors.New("no watch")
+}
+func (a staticAdverts) ListMembers(context.Context) ([]cluster.Member, error) {
+	return slices.Clone(a), nil
+}
+
+// noActivations is a system store with no activated feature.
+type noActivations struct{}
+
+func (noActivations) PutIfAbsent(context.Context, string, []byte) (bool, error) { return false, nil }
+func (noActivations) ListAll(context.Context, string) ([]string, error)         { return nil, nil }
+func (noActivations) ListStale(context.Context, string) ([]string, error)       { return nil, nil }
+func (noActivations) Delete(context.Context, string) error                      { return nil }
+func (noActivations) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
+func (noActivations) Get(context.Context, string) ([]byte, error) {
+	return nil, errors.New("key not found")
+}
+
+// TestRaftPromoter_AddObserver pins what the leader of a founded group does
+// for a placed replica: it commits it as a non-voter under the identity its
+// host has in the cluster. A host the cluster does not know, and one that does
+// not advertise every feature the group uses, are refused and change nothing.
+func TestRaftPromoter_AddObserver(t *testing.T) {
+	c := raftharness.NewCluster(t, 2)
+	leader := c.Hosts[0]
+	const groupShard = uint64(1000)
+	if err := leader.StartShard(map[uint64]string{1: c.Addrs[0]}, false, c.CreateFn(), quicraftconfig.Config{
+		ShardID: groupShard, ReplicaID: 1, MemberIdentities: map[uint64]string{1: c.Identities[1]},
+	}); err != nil {
+		t.Fatalf("StartShard(founder): %v", err)
+	}
+	c.WaitReadable(t, groupShard, leader)
+	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
+	defer cancel()
+
+	requireMembers := func(voters, observers int) groupMembers {
+		t.Helper()
+		m, err := newRaftPromoter(leader, nil).members(ctx, groupShard)
+		if err != nil {
+			t.Fatalf("members: %v", err)
+		}
+		if len(m.voters) != voters || len(m.observers) != observers {
+			t.Fatalf("voters %v, observers %v; want %d and %d", m.voters, m.observers, voters, observers)
+		}
+		return m
+	}
+
+	gate, err := featuregate.New(featuregate.Config{
+		Self:          featuregate.Self{ReplicaID: 1},
+		SystemShardID: shard.ShardKV,
+		Members: staticGroups{
+			shard.ShardKV: {ConfigChangeID: 1, Replicas: map[uint64]string{1: c.Addrs[0], 2: c.Addrs[1]}},
+			groupShard:    {ConfigChangeID: 1, Replicas: map[uint64]string{1: c.Addrs[0]}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("featuregate.New: %v", err)
+	}
+	t.Cleanup(func() { _ = gate.Close() })
+	if err := gate.Start(ctx, noActivations{}, staticAdverts{
+		{NodeID: 1, Address: c.Addrs[0], Features: featuregate.SupportedNames()},
+		{NodeID: 2, Address: c.Addrs[1]},
+	}); err != nil {
+		t.Fatalf("gate.Start: %v", err)
+	}
+	var unsupported *featuregate.UnsupportedReplicaError
+	if err := newRaftPromoter(leader, gate).addObserver(ctx, groupShard, 2, c.Addrs[1]); !errors.As(err, &unsupported) {
+		t.Fatalf("addObserver of a node that advertises nothing = %v, want *featuregate.UnsupportedReplicaError", err)
+	}
+	var unknown *service.MemberIdentityError
+	if err := newRaftPromoter(leader, nil).addObserver(ctx, groupShard, 3, "127.0.0.1:9"); !errors.As(err, &unknown) {
+		t.Fatalf("addObserver of an unknown host = %v, want *service.MemberIdentityError", err)
+	}
+	requireMembers(1, 0)
+
+	if err := newRaftPromoter(leader, nil).addObserver(ctx, groupShard, 2, c.Addrs[1]); err != nil {
+		t.Fatalf("addObserver: %v", err)
+	}
+	if m := requireMembers(1, 1); m.observers[2] != c.Addrs[1] {
+		t.Fatalf("observers = %v, want replica 2 at %s", m.observers, c.Addrs[1])
+	}
+	committed, err := leader.SyncGetShardMembership(ctx, groupShard)
+	if err != nil {
+		t.Fatalf("SyncGetShardMembership: %v", err)
+	}
+	if committed.Identities[2] != c.Identities[2] {
+		t.Fatalf("added replica committed %q, want its host's identity %q", committed.Identities[2], c.Identities[2])
+	}
+}
+
+// TestRaftPromoter_MembersOfAnUnknownShard pins that a membership that cannot
+// be read is an error, never an empty group.
+func TestRaftPromoter_MembersOfAnUnknownShard(t *testing.T) {
+	c := raftharness.NewCluster(t, 1)
+	if m, err := newRaftPromoter(c.Hosts[0], nil).members(context.Background(), 4242); err == nil {
+		t.Fatalf("members of an unknown shard = %+v, want an error", m)
 	}
 }

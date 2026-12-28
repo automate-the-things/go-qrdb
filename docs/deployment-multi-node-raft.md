@@ -183,7 +183,7 @@ standalone/clustered choice at setup time.)
 ### What happens
 
 1. **Placement decision**: The service picks 3 distinct,
-   least-loaded, healthy nodes. The least-loaded node is elected leader.
+   least-loaded, healthy nodes.
 2. **Placement persistence**: The decision is persisted to the replicated
    placement table in the system KV: `__sys:placement/acme/payments`.
 3. **Barrier keys**: Every serving node initialises the tenant barrier with
@@ -197,8 +197,12 @@ standalone/clustered choice at setup time.)
 4. **Replica start**: Each node's `TenantShardReconciler` watches the
    placement table (polling every 5 seconds when no watch is available), sees
    the new entry, and calls `Attach` to start the local replica (if the
-   barrier is unsealed). A new replica joins as an observer and is promoted to
-   a voter once it has caught up.
+   barrier is unsealed).
+5. **Founding**: The first of the placed nodes whose barrier is unsealed starts
+   the group with itself as the only member. The group's leader adds the other
+   replicas as observers and promotes each to a voter once it has caught up,
+   until the group has the number of replicas you asked for. Until a second
+   replica has caught up, the data is on one node.
 
 ---
 

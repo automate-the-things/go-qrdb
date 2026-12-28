@@ -741,6 +741,20 @@ before any node holds its barrier, so this is what brings the group up as
 soon as the tenant's barrier exists. Replicas survive node
 restarts through the persistent placement table and per-node replica re-attach.
 
+**One node founds a tenant's group.** A new placement entry lists observers
+only, and carries the number of voters the group is to have
+(`placement.Placement.WantedVoters`). The first of its nodes on which the
+tenant's barrier is open takes the founding with a compare-and-swap of the
+entry, starts the group with itself as the only member, and records that the
+group was founded (`Placement.Founded`). The others start as joiners. The
+group's leader adds each placed observer and promotes it to a voter once it has
+caught up, while the group has fewer voters than wanted. A replica whose log is
+on disk goes on from it. A node that holds no record of a replica of a founded
+group joins, and never founds the group again. The founding is not handed on:
+while the node that took it is away before the group was founded, the group
+waits for it. An entry that carries no number of voters reads as founded, with
+the voters it lists.
+
 Because leaving the placement stops a replica, a replica leaves its group
 before it leaves the placement. A scale-down and a rebalance move both evict
 the replica from Raft first, then drop it from the placement. The eviction is
@@ -1583,11 +1597,10 @@ barrier's: every serving node is armed from the claimed init statement and
 keys itself at its holders' first quorum, and a replica refuses a Shamir sealed
 blob, which lacks the node's own wrapped-key and roster records.
 
-The fan-out is concurrent because a node's init completes only once its replica of the home group
-has a leader, which needs a quorum of the serving nodes keyed. Sent one node at
-a time, the first node's answer would wait on the nodes still queued behind
-it, and a home group needing more than one other node for quorum could not
-form within its startup budget.
+The fan-out is concurrent because a node's init completes only once its replica
+of the home group serves. The first node keyed founds the group alone; every
+other node's replica then waits to be added by the leader and to catch up. Sent
+one node at a time, those waits would add up.
 
 ### The isolation policy
 

@@ -838,8 +838,9 @@ Invariants:
     EVERY read-modify-write of an existing placement entry commits through —
     the fence (`SetDropping`/`TryMarkDropping`/`MarkDropCommitted`), a
     scale-driven membership change
-    (`addObserverReplica`/`removeReplicaFromGroup`), and the reconciler's
-    own observer-promotion writes. Each reads a snapshot, computes its
+    (`addObserverReplica`/`removeReplicaFromGroup`), the claim and the record
+    of a group's founding (`claimFounding`/`markFounded`), and the
+    reconciler's own observer-promotion writes. Each reads a snapshot, computes its
     update, and CASes against that exact snapshot; a write that lands in
     between is retried against the fresh value rather than discarding it or
     being discarded by it. `removeReplicaFromGroup` CASes its snapshot onto
