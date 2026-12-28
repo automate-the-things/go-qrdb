@@ -18,7 +18,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -67,16 +66,21 @@ func LoadFile(path string) ([]*Policy, error) {
 	var policies []*Policy
 	dec := yaml.NewDecoder(f)
 	for {
-		var policy Policy
-		if err := dec.Decode(&policy); err != nil {
+		var doc yaml.Node
+		if err := dec.Decode(&doc); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
 			return nil, &PolicyFileError{Path: path, Err: err}
 		}
-		// Skip empty documents (e.g. a trailing "---").
-		if reflect.ValueOf(policy).IsZero() {
+		// Skip empty documents (e.g. a trailing "---"). A document with any
+		// content, even only unknown keys, must pass Validate.
+		if len(doc.Content) == 1 && doc.Content[0].ShortTag() == "!!null" {
 			continue
+		}
+		var policy Policy
+		if err := doc.Decode(&policy); err != nil {
+			return nil, &PolicyFileError{Path: path, Err: err}
 		}
 		if err := policy.Validate(); err != nil {
 			return nil, &PolicyFileError{Path: path, Err: err}
