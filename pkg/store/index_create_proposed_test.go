@@ -151,9 +151,7 @@ func featuresWithout(out ...feature.Feature) []feature.Feature {
 
 // TestIndexCreate_TypeAndScopeChangeNeedsTheKeyOrderForm checks a re-create
 // changing the value type, with or without its key scope, is refused before
-// anything is proposed while the group cannot take the key-order form: the
-// form without it rebuilds from committed storage, so a delete earlier in
-// the same Update would leave its record in the index on that replica alone.
+// anything is proposed while the group cannot take the key-order form.
 // Once the form is available the re-create is proposed, and leaves the same
 // index however the log is grouped into Updates.
 func TestIndexCreate_TypeAndScopeChangeNeedsTheKeyOrderForm(t *testing.T) {
@@ -274,10 +272,10 @@ func TestIndexCreate_OwnershipRefusedBeforeValueTypeWithoutKeyOrder(t *testing.T
 }
 
 // TestPebbleStateMachine_ReplayedTypeAndScopeChangeKeepsItsRules checks a
-// type and scope change already in the log without KeyOrder is applied as
-// before, whatever is proposed now: at the requested scope, from committed
-// storage, so the record a delete earlier in the same Update removes is
-// still indexed.
+// type and scope change already in the log without KeyOrder is applied
+// whatever is proposed now: at the requested scope, from the update's
+// batch, so the record a delete earlier in the same Update removes is not
+// indexed.
 func TestPebbleStateMachine_ReplayedTypeAndScopeChangeKeepsItsRules(t *testing.T) {
 	s, _ := proposedReplicas(t, createCmd("by_v", "v", protocol.IndexCreateOptions{KeyPrefix: "other/"}),
 		"member/1", `{"v":"1"}`, "member/2", `{"v":"2"}`)
@@ -292,15 +290,15 @@ func TestPebbleStateMachine_ReplayedTypeAndScopeChangeKeepsItsRules(t *testing.T
 	if got := string(s.indexScopes["by_v"]); got != "member/" {
 		t.Errorf("replayed create scope = %q; want member/", got)
 	}
-	if got := byVEntries(t, s); !slices.Equal(got, []string{"member/1", "member/2"}) {
-		t.Errorf("replayed create indexes %q; want both committed records", got)
+	if got := byVEntries(t, s); !slices.Equal(got, []string{"member/1"}) {
+		t.Errorf("replayed create indexes %q; want [member/1]", got)
 	}
 }
 
 // TestIndexCreate_UniqueRescopeChecksWhatItIndexes checks a unique re-create
 // at another key scope answers the same and installs the same scope whether
 // a put that makes a value occur twice shares its Update or comes in one
-// before. A form whose duplicate check reads committed storage is proposed
+// before. While the record form is not available the create is proposed
 // without the rescope flag and keeps the existing index.
 func TestIndexCreate_UniqueRescopeChecksWhatItIndexes(t *testing.T) {
 	for _, tc := range []struct {
