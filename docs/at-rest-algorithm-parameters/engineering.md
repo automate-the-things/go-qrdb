@@ -12,6 +12,8 @@ The header and its registry exist (`pkg/crypto/algparams`). No construction
 writes or reads a header yet: every stored format is what it was. The
 constructions take the header one at a time, each in its own change.
 
+Taken since: the volume key (see [Volume key](#volume-key)).
+
 ## Exported surface
 
 `pkg/crypto/algparams`:
@@ -96,6 +98,40 @@ when a primitive is built. FIPS 140 mode is what go-quicraft's
 `seal.FIPSEnabled` reports, the one predicate of the stack. The three
 registered algorithms are approved.
 
+## Volume key
+
+`volume.DeriveVolumeKey` derives a pool's key with the KDF of the header it is
+given. The info string is
+
+```
+"qrdb/volume/v2" || 0x00 || header || 0x00 || node id || 0x00 || pool
+```
+
+The header names a KDF with an output length of 32 and nothing else. Any other
+header is refused with `*volume.VolumeKeyDerivationError`, which wraps the
+header's error.
+
+A volume has no place of qrdb's own to keep the header in, so `pkg/seal` keeps
+it in the pool's volume key record (`volume_key_record.go`):
+
+| | |
+|---|---|
+| Key | `<root key path>.volume-key.<hex SHA-256 of the identity>`, in the system barrier's base storage |
+| Content | `header \|\| identity`, sealed by the system barrier |
+| Identity | `node id \|\| 0x00 \|\| pool` |
+| Written | at the pool's first unlock, before the key is derived, only if absent |
+| Deleted | with the root key it is sealed under (`DeleteRootKey`, a rolled-back Shamir initialization) |
+
+The record is read at every unlock. One that does not open, has no valid
+header or carries another identity is refused: the pool stays locked, the
+refusal is logged and audited as a failed `volume_unlock`, and the record is
+not replaced. The record is node-local, so it has no feature gate. A
+`volume.KeyProvider` a composer supplies derives its keys its own way and has
+no record. A system barrier with strategy `none` derives no volume key and
+writes no record.
+
+A volume locked under the `v1` derivation does not open: nothing is migrated.
+
 ## Tests
 
 | Test | Holds |
@@ -105,3 +141,9 @@ registered algorithms are approved.
 | `TestParse_RefusesMissingTruncatedAndUnknown` | the refusals above, a cut at every byte included |
 | `TestRegistry_RefusesIdentifierTheBuildDisallows` | an algorithm FIPS 140 mode forbids never sees the key |
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
+| `TestDeriveVolumeKey_HeaderBoundIntoDerivation` (`pkg/volume`) | the info string of the volume key, the header's bytes included |
+| `TestDeriveVolumeKey_HeaderThatDoesNotFit` (`pkg/volume`) | a header that does not describe a volume key is refused |
+| `TestVolumeKeyRecord_ReadBackAfterReopen` (`pkg/seal`) | the record is written once, sealed, and gives the same key after a restart |
+| `TestVolumeKeyRecord_TamperedRecordRefused` (`pkg/seal`) | a changed record keeps its pool locked, and only that pool |
+| `TestVolumeKeyRecord_ContentRefused` (`pkg/seal`) | a record of another node or pool, or without a fitting header |
+| `TestVolumeKeyRecord_RolledBackInitialization` (`pkg/seal`) | a rolled-back initialization leaves no record behind |
