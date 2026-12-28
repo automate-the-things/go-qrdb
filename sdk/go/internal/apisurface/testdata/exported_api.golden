@@ -6638,6 +6638,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.KVService	method (*T)() github.co
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.MintDelegation	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/pkg/service.MintDelegationRequest) (*github.com/jeremyhahn/go-qrdb/pkg/service.IssuedDelegation, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ModuleConn	method (*T)() google.golang.org/grpc.ClientConnInterface
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.RebalanceService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.RebalanceServicer
+github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.RecordNodeAdmission	method (*T)(ctx context.Context, rec github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeAdmissionRecord) error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Refusal	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Server	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/server.Server
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ServiceContext	method (*T)(ctx context.Context) (context.Context, error)
@@ -6648,6 +6649,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.TenantServiceContext	method (*T)(
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Unseal	method (*T)(ctx context.Context, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.UserAuthFactorService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.UserAuthFactorServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.UserService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/user.UserServicer
+github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeAdmissionRecord	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeAdmissionRecord.MemberIdentity	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeAdmissionRecord.NotAfter	field time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeAdmissionRecord.RaftAddress	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeAdmissionRecord.ReplicaID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption	type func(*github.com/jeremyhahn/go-qrdb/sdk/go/node.nodeOptions)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.PendingAdminCertStore	func(kv github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer) github.com/jeremyhahn/go-qrdb/pkg/firstboot.PendingAdminCertStore
 github.com/jeremyhahn/go-qrdb/sdk/go/node.PendingAdminCertWriteError	type struct

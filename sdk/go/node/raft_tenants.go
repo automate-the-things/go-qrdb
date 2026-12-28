@@ -123,7 +123,8 @@ func (n *Node) startClusterJoin(ctx context.Context, svcNode *lifecycle.Node, cf
 }
 
 // ClusterJoinError reports that a clustered node's member-side CSR join
-// could not be composed.
+// could not be composed, or that a node that is sealed or not started cannot
+// record an admission (RecordNodeAdmission).
 type ClusterJoinError struct {
 	Err error
 }
