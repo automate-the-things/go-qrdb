@@ -5962,6 +5962,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.WithRevocationChecker	var func(rc github.co
 github.com/jeremyhahn/go-qrdb/sdk/go.WithSOPIN	var func(ctx context.Context, pin []byte) (context.Context, func(), error)
 github.com/jeremyhahn/go-qrdb/sdk/go.WithTLS	func(certFile string, keyFile string, caFile string) github.com/jeremyhahn/go-qrdb/sdk/go.ClientOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithTLSConfig	func(cfg *crypto/tls.Config) github.com/jeremyhahn/go-qrdb/sdk/go.ClientOption
+github.com/jeremyhahn/go-qrdb/sdk/go.WithTLSServerName	func(name string) github.com/jeremyhahn/go-qrdb/sdk/go.ClientOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithTLSState	var func(ctx context.Context, state *crypto/tls.ConnectionState) context.Context
 github.com/jeremyhahn/go-qrdb/sdk/go.WithTenantBarrierKeyProvider	var func(p github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierKeyProvider) github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServiceOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithTenantDatabaseLister	var func(l github.com/jeremyhahn/go-qrdb/pkg/tenant.DatabaseLister) github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServiceOption
@@ -9301,6 +9302,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Config.TLSCertFile	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Config.TLSConfig	field *crypto/tls.Config
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Config.TLSEnabled	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Config.TLSKeyFile	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Config.TLSServerName	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Config.Timeout	field time.Duration
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Config.Validate	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ConfigError	type struct
@@ -11204,6 +11206,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSBuildOptions.Custom	field *cry
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSBuildOptions.Enabled	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSBuildOptions.KeyFile	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSBuildOptions.NextProtos	field []string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSBuildOptions.ServerName	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSError.Error	method (*T)() string
@@ -12026,6 +12029,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.WithReadTimeout	func(ms int64) gi
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.WithSOPIN	func(ctx context.Context, pin []byte) (context.Context, func(), error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.WithTLS	func(certFile string, keyFile string, caFile string) github.com/jeremyhahn/go-qrdb/sdk/go/transport.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.WithTLSConfig	func(cfg *crypto/tls.Config) github.com/jeremyhahn/go-qrdb/sdk/go/transport.Option
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.WithTLSServerName	func(name string) github.com/jeremyhahn/go-qrdb/sdk/go/transport.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.WithTenant	func(client github.com/jeremyhahn/go-qrdb/sdk/go/transport.KVClient, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantKVClient, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.WithTenantDatabase	func(client github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseClient, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDatabaseClient, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.WithTimeout	func(d time.Duration) github.com/jeremyhahn/go-qrdb/sdk/go/transport.Option
