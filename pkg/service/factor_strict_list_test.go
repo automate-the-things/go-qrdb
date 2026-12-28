@@ -376,24 +376,17 @@ func TestListStrict_UncommittedEnrollmentFails(t *testing.T) {
 }
 
 // TestListStrict_FirstEnrollmentUncommittedFails: a user with no factor set
-// record at all and a reserved primary is undecided, not without factors.
+// record has no factor, and with a reserved primary beside that is undecided.
 func TestListStrict_FirstEnrollmentUncommittedFails(t *testing.T) {
 	kv := kvstore.NewMemoryKVStore()
-	svc := newFactorSetService(t, kv)
-	putPrimary(t, kv, fido2Factor("reserved", 7, []byte("k1")))
-
-	got, err := strictListerFor(t, svc).ListStrict(context.Background(), 7)
-	assertUndecided(t, got, err, 7, "reserved")
-}
-
-// TestListStrict_NoFactors: a user without a factor set record or a primary
-// record has no factor, and that is an answer.
-func TestListStrict_NoFactors(t *testing.T) {
-	svc := newFactorSetService(t, kvstore.NewMemoryKVStore())
-	got, err := strictListerFor(t, svc).ListStrict(context.Background(), 7)
-	if err != nil || len(got) != 0 {
+	lister := strictListerFor(t, newFactorSetService(t, kv))
+	if got, err := lister.ListStrict(context.Background(), 7); err != nil || len(got) != 0 {
 		t.Fatalf("ListStrict = %v, %v; want no factor and no error", strictIDs(got), err)
 	}
+	putPrimary(t, kv, fido2Factor("reserved", 7, []byte("k1")))
+
+	got, err := lister.ListStrict(context.Background(), 7)
+	assertUndecided(t, got, err, 7, "reserved")
 }
 
 // setReadHookKV runs onRead before every read of a factor set record, with the
