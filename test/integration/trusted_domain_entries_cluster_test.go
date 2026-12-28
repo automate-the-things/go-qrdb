@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/trusteddomain"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -93,6 +94,22 @@ func startTrustedDomainNodes(t *testing.T) []*qrdbnode.Node {
 	for i, node := range nodes {
 		if !pollUntil(trustedDomainWindow, 100*time.Millisecond, func() bool { return node.Services() != nil }) {
 			t.Fatalf("node %d was not admitted: %v", i+1, node.Refusal())
+		}
+	}
+	// A barrier tenant's create is refused until every member has advertised
+	// per-node-barrier-keys and the feature is active.
+	for i, node := range nodes {
+		var active []string
+		if !pollUntil(trustedDomainWindow, 100*time.Millisecond, func() bool {
+			caps, err := node.Services().Admin.Capabilities(context.Background())
+			if err != nil {
+				t.Fatalf("node %d: Capabilities: %v", i+1, err)
+			}
+			active = caps.ActiveFeatures
+			return slices.Contains(active, string(featuregate.GuardedWrites)) &&
+				slices.Contains(active, string(featuregate.PerNodeBarrierKeys))
+		}) {
+			t.Fatalf("node %d did not activate guarded writes and per-node barrier keys: active %v", i+1, active)
 		}
 	}
 	return nodes
