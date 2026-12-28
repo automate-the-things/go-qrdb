@@ -4,19 +4,18 @@
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 ## Where it lives
@@ -372,7 +371,10 @@ and `--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
 (default empty) places it under a shared host's slice; a hosted runner sets
 none. `IN_IMAGE_COPY_OUT`, a path inside the checkout, is copied out of the
 stage's container once it exits, which is how a coverage leg hands its
-profile to the upload. The jobs also need the `preflight` job: on a docs-only pull
+profile to the upload. The copy of the checkout into the container has
+`IN_IMAGE_COPY_WAIT` seconds (default 240): a shared daemon can accept it and
+never finish it, so past the bound it is tried once more in a new container,
+and a second time out fails the stage by name. The jobs also need the `preflight` job: on a docs-only pull
 request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
 or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
 `image` is skipped with the unit-suite jobs and `test-typescript`, the code

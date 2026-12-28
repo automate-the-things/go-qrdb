@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package node provides turnkey builders for embedding QRDB as either a
 // standalone (engine-direct, no Raft state machine) or a clustered (full
@@ -106,6 +105,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -2246,7 +2246,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// An engine that keeps no leases (file, objstore) has nothing to publish
 	// the lease-backed volume-pool health report on.
 	if lifecycle.LocalEngineKeepsLeases(pending.backendType) {
-		n.startVolumeReporter(ctx, svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
+		n.startVolumeReporter(svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
 	}
 
 	// Build the IsolationVolume tenant stack when the caller opted in via
@@ -2270,6 +2270,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 			WatchHub:             n.watchHubOpts,
 			Index:                pending.cfg.Index,
 			TimeSeries:           pending.cfg.TimeSeries,
+			Raft:                 pending.cfg.Raft,
 			VolumeNodeID:         strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 			// Phase 1: Host, Manager, ReplicaID, RaftAddr, SystemTenant,
 			// PlacementStore, MultiplexLogDB are all left zero — IsolationRaft
@@ -2973,7 +2974,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		return &ServicesCreateError{Err: err}
 	}
 	n.svcNode.Store(svcNode)
-	n.startVolumeReporter(ctx, svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
+	n.startVolumeReporter(svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
 
 	// reconciler is started only once the cluster seal monitor is installed;
 	// see below.
@@ -3018,10 +3019,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			PlacementStore: svcNode.PlacementStore,
 			FeatureGate:    n.featureGate,
 			ClusterSealer:  n.clusterSeal,
-			// Dedicated shards snapshot on the system shard's cadence.
-			SnapshotEntries:    pending.cfg.Raft.SnapshotEntries,
-			CompactionOverhead: pending.cfg.Raft.CompactionOverhead,
-			VolumeNodeID:       strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
+			// Tenant shards run with the system shard's raft settings.
+			Raft:         pending.cfg.Raft,
+			VolumeNodeID: strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 		})
 		if tiErr != nil {
 			n.stopTenantMoveWorker()
@@ -3356,7 +3356,11 @@ func (n *Node) stopVolumeReporter() {
 // genuinely needs the data-plane services (MVCC writes, lease grants), so it
 // runs once svcNode exists. A no-op when the node has no volume pool
 // configured, or MVCC/Lease are unavailable.
-func (n *Node) startVolumeReporter(ctx context.Context, svcNode *lifecycle.Node, nodeID string) {
+//
+// The Reporter runs on the node's own lifetime, not on the boot request's
+// ctx: bound to that, it would stop refreshing once the caller's boot ctx
+// ended, and the node's pools would read as unreported a lease later.
+func (n *Node) startVolumeReporter(svcNode *lifecycle.Node, nodeID string) {
 	if n.volumeRegistry == nil || svcNode == nil || svcNode.MVCC == nil || svcNode.Lease == nil {
 		return
 	}
@@ -3366,6 +3370,7 @@ func (n *Node) startVolumeReporter(ctx context.Context, svcNode *lifecycle.Node,
 		return
 	}
 	rows := n.volumePoolRows
+	ctx := n.background()
 	if serr := reporter.Start(ctx, func() volume.NodeReport {
 		return buildNodeReport(ctx, nodeID, rows)
 	}); serr != nil {
@@ -3777,12 +3782,13 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		}
 		// A standalone node has no cluster to activate a feature and uses
 		// every feature of its build from its first start (it runs no
-		// feature gate), so it commits each one to the activation ledger
+		// feature gate), so it commits each one but the data features
+		// (featuregate.StartupFeatures) to the activation ledger
 		// before its store opens, as a standalone qrdbd does
 		// (checkFeatureLedger): an older binary that lacks one of them then
 		// refuses this data directory above instead of reading what it
 		// cannot.
-		if err := featuregate.RecordCommitted(dataDir, featuregate.Supported()...); err != nil {
+		if err := featuregate.RecordCommitted(dataDir, featuregate.StartupFeatures()...); err != nil {
 			return nil, err
 		}
 	}
@@ -6267,13 +6273,9 @@ func buildClusteredRaftConfigs(
 		hostCfg.TransportConfig.MTLSConfig = mtls
 	}
 
-	shardCfg := quicraftconfig.Config{
-		ShardID:            cfg.Raft.ShardID,
-		ReplicaID:          cfg.Raft.ReplicaID,
-		MaxInMemLogSize:    cfg.Raft.MaxInMemLogSize,
-		SnapshotEntries:    cfg.Raft.SnapshotEntries,
-		CompactionOverhead: cfg.Raft.CompactionOverhead,
-	}
+	shardCfg := shardconfig.FromRaft(cfg.Raft)
+	shardCfg.ShardID = cfg.Raft.ShardID
+	shardCfg.ReplicaID = cfg.Raft.ReplicaID
 	if shardCfg.ShardID == 0 {
 		shardCfg.ShardID = shard.ShardKV
 	}

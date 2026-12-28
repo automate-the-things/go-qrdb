@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -23,15 +22,15 @@ type WriteMode uint8
 
 const (
 	// WriteModeSync waits for the write to be replicated to a quorum and
-	// committed. Strongest durability (~10-30ms per write).
+	// committed. This is the default.
 	WriteModeSync WriteMode = iota
 
-	// WriteModeWALDurable waits only for local WAL persistence. Faster
-	// (~1-2ms) but risks data loss if leader crashes before replication.
+	// WriteModeWALDurable is accepted and served exactly like WriteModeSync:
+	// it waits for the quorum commit, not only for the local WAL.
 	WriteModeWALDurable
 
-	// WriteModeBatched collects writes and proposes as a single Raft entry.
-	// Same durability as Sync but amortized cost (~0.1-0.3ms per op).
+	// WriteModeBatched is accepted and served exactly like WriteModeSync:
+	// each write is its own proposal and is not grouped with others.
 	WriteModeBatched
 )
 
@@ -105,13 +104,12 @@ func ResolveWriteOptions(opts ...WriteOption) writeOptions {
 type ConsistencyLevel uint8
 
 const (
-	// ConsistencyStrong requires full Raft consensus on every read.
-	// Guarantees linearizable reads but has highest latency (10-50ms).
+	// ConsistencyStrong guarantees linearizable reads. It takes the same
+	// path as ConsistencyLinearizable, at the same cost.
 	ConsistencyStrong ConsistencyLevel = iota
 
-	// ConsistencyLinearizable uses Raft ReadIndex optimization. Guarantees
-	// linearizable reads with much lower latency (1-5ms). This is the
-	// recommended default for most applications.
+	// ConsistencyLinearizable guarantees linearizable reads through Raft
+	// ReadIndex. This is the recommended default for most applications.
 	ConsistencyLinearizable
 
 	// ConsistencyEventual allows reading from local node without Raft
@@ -120,9 +118,11 @@ const (
 	ConsistencyEventual
 
 	// ConsistencyFollower reads from the local replica's state machine
-	// after it has applied up to its committed index, without a leader
+	// after it has applied up to the commit index it knows, without a leader
 	// ReadIndex round-trip. Unlike ConsistencyEventual it reflects every
-	// entry committed at read time (read-your-committed-writes), and unlike
+	// entry this replica knew to be committed when the read began. It can
+	// miss newer writes the replica has not heard of, for example during a
+	// network partition, and so does not promise read-your-writes. Unlike
 	// ConsistencyLinearizable it is served locally on any replica — so
 	// followers can serve reads even when the leader is momentarily
 	// unreachable for a ReadIndex confirmation. Recommended for replicated
