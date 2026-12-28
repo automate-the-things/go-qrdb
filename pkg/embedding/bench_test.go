@@ -49,7 +49,7 @@ func newBenchServer(b *testing.B, model string, dims, count int) (baseURL string
 		data[i] = embeddingData{
 			Object:    "embedding",
 			Embedding: vec,
-			Index:     i,
+			Index:     new(i),
 		}
 	}
 	resp := embeddingResponse{
