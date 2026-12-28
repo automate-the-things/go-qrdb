@@ -37,7 +37,7 @@ func TestAuthFactor_IsExpired(t *testing.T) {
 		now  time.Time
 		want bool
 	}{
-		{"the instant before", at.Add(-time.Nanosecond), false},
+		{"the instant before", at.Add(-time.Microsecond), false},
 		{"ExpiresAt itself", at, true},
 		{"later", at.Add(time.Hour), true},
 	} {

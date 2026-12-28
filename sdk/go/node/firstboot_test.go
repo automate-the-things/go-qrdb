@@ -40,7 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -59,7 +59,7 @@ func realStores(t *testing.T) (user.UserServicer, role.RoleServicer) {
 	t.Helper()
 	gen, err := dao.NewSnowflakeGenerator(1)
 	require.NoError(t, err)
-	store := kvstore.NewMemoryKVStore()
+	store := kvstoretest.NewGuardedMemoryStore()
 	users, err := user.NewStore(store, gen)
 	require.NoError(t, err)
 	roles, err := role.NewStore(store)
