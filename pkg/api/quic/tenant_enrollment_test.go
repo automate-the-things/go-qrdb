@@ -77,10 +77,12 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 	status, _ = f.call(t, "tenant.SetEnrollment", set("globex"))
 	wantStatus(t, "a set that keeps losing", status, wire.StatusAborted)
 	status, _ = f.call(t, "tenant.GetEnrollment", &pb.TenantGetEnrollmentRequest{Id: "nosuchtenant"})
-	wantStatus(t, "get of an unknown tenant", status, wire.StatusNotFound)
+	wantStatus(t, "operator reads an unknown tenant", status, wire.StatusPermissionDenied)
 	f.tenants.MakeStrict(t, "acme")
 	status, _ = f.call(t, "tenant.SetEnrollment", set("acme"))
 	wantStatus(t, "operator sets a strict tenant", status, wire.StatusPermissionDenied)
+	status, _ = f.call(t, "tenant.GetEnrollment", &pb.TenantGetEnrollmentRequest{Id: "acme"})
+	wantStatus(t, "operator reads a strict tenant", status, wire.StatusPermissionDenied)
 }
 
 func TestTenantEnrollment_NotConfiguredOrMalformed(t *testing.T) {

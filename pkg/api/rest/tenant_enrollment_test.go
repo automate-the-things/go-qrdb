@@ -78,7 +78,8 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 		{"get without tenants:read", http.MethodGet, acmeEnrollment, "", nobody, http.StatusForbidden},
 		{"a set that keeps losing", http.MethodPut, globexEnrollment, optOut, operator, http.StatusConflict},
 		{"operator sets a strict tenant", http.MethodPut, acmeEnrollment, optOut, operator, http.StatusForbidden},
-		{"an unknown tenant", http.MethodGet, "/v1/tenants/nosuchtenant/enrollment", "", operator, http.StatusNotFound},
+		{"operator reads a strict tenant", http.MethodGet, acmeEnrollment, "", operator, http.StatusForbidden},
+		{"operator reads an unknown tenant", http.MethodGet, "/v1/tenants/nosuchtenant/enrollment", "", operator, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f.as(tc.as)
@@ -86,6 +87,10 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 				t.Fatalf("status = %d, want %d (%s)", rec.Code, tc.want, rec.Body.String())
 			}
 		})
+	}
+	f.as(operator)
+	if got := enrollmentOf(t, f.do(http.MethodGet, globexEnrollment, "")); got.Set {
+		t.Fatalf("a refused PUT stored %+v", got)
 	}
 	f.as(admin)
 	if got := enrollmentOf(t, f.do(http.MethodGet, acmeEnrollment, "")); got.Set {

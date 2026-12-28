@@ -865,6 +865,12 @@ func handleTenantGetEnrollment(svc *enrollpolicy.Service, mw *authmw.AuthMiddlew
 		if refusal := tenantTargetRefusal(ctx, tool, mw, id, permission.TenantsRead); refusal != nil {
 			return refusal, nil
 		}
+		// Another tenant's settings are a record of its IAM store, as its
+		// users are: a strict tenant's are not read from outside it.
+		ctx, cerr := mw.AuthorizeCrossTenantRead(ctx, id, permission.TenantsRead)
+		if cerr != nil {
+			return authzToolError(cerr), nil
+		}
 		cur, err := svc.Get(ctx, id)
 		if err != nil {
 			return nil, &ToolError{Tool: tool, Err: err}

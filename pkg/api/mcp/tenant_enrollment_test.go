@@ -89,9 +89,10 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 		t.Fatalf("a refused set stored %+v", got)
 	}
 	wantToolCode(t, "a set that keeps losing", f.call(t, setEnrollment, optOut("globex")), wire.CodeAborted)
-	wantToolCode(t, "get of an unknown tenant", f.call(t, getEnrollment, map[string]any{"id": "nosuchtenant"}), wire.CodeNotFound)
+	wantToolCode(t, "operator reads an unknown tenant", f.call(t, getEnrollment, map[string]any{"id": "nosuchtenant"}), wire.CodePermissionDenied)
 	f.tenants.MakeStrict(t, "acme")
 	wantToolCode(t, "operator sets a strict tenant", f.call(t, setEnrollment, optOut("acme")), wire.CodePermissionDenied)
+	wantToolCode(t, "operator reads a strict tenant", f.call(t, getEnrollment, map[string]any{"id": "acme"}), wire.CodePermissionDenied)
 }
 
 func TestTenantEnrollment_NotConfigured(t *testing.T) {

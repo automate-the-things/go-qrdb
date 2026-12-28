@@ -411,6 +411,12 @@ func (s *qrdbServiceServer) TenantGetEnrollment(ctx context.Context, req *pb.Ten
 	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsRead); err != nil {
 		return nil, err
 	}
+	// Another tenant's settings are a record of its IAM store, as its users
+	// are: a strict tenant's are not read from outside it.
+	ctx, err := s.crossTenantRead(ctx, req.GetId(), permission.TenantsRead)
+	if err != nil {
+		return nil, err
+	}
 	cur, err := s.enrollment.Get(ctx, req.GetId())
 	if err != nil {
 		return nil, mapServiceError(err)
