@@ -289,6 +289,30 @@ func TestQuantizedIndex_UnmarshalRefusesBadShape(t *testing.T) {
 	}
 }
 
+// TestQuantizedLists_WrongDimensionRefused proves the lists hand on what the
+// quantizer refuses, and hold nothing of a refused vector.
+func TestQuantizedLists_WrongDimensionRefused(t *testing.T) {
+	quantizer, err := trainQuantizer(quantizedConfig(L2Distance), quantizedVectors(40))
+	if err != nil {
+		t.Fatalf("trainQuantizer: %v", err)
+	}
+	lists := newQuantizedLists(quantizer, 1)
+	if err := lists.add("short", []float32{1}, 0, nil); err == nil {
+		t.Error("a vector of the wrong dimension was added")
+	}
+	if len(lists.listOf) != 0 || len(lists.lists[0].IDs) != 0 {
+		t.Error("a refused vector is held")
+	}
+	if _, err := lists.search([]float32{1}, []int{0}, 1, 1, L2Distance); err == nil {
+		t.Error("a query of the wrong dimension was answered")
+	}
+	bad := quantizedConfig(L2Distance)
+	bad.NumSubvectors = 3
+	if _, err := trainQuantizer(bad, quantizedVectors(40)); err == nil {
+		t.Error("subvectors that do not divide the dimension were accepted")
+	}
+}
+
 func TestQuantizedIndex_CosineZeroVector(t *testing.T) {
 	vectors := quantizedVectors(40)
 	index := quantizedIndex(t, quantizedConfig(CosineDistance), vectors)
