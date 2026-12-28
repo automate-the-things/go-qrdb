@@ -17,6 +17,7 @@ package vector
 
 import (
 	"errors"
+	"math"
 	"math/rand/v2"
 	"reflect"
 	"strings"
@@ -219,6 +220,11 @@ func TestIVFPQLiveIndex_SearchExactEdges(t *testing.T) {
 
 	if hits, err := index.SearchExact(vectors[1], 0, readFrom(vectors)); err != nil || len(hits) != 0 {
 		t.Errorf("k=0: %v, %v; want no hits", hits, err)
+	}
+	for _, k := range []int{len(vectors) + 1, 1 << 57, math.MaxInt} {
+		if hits, err := index.SearchExact(vectors[1], k, readFrom(vectors)); err != nil || len(hits) != len(vectors) {
+			t.Errorf("k=%d: %d hits, %v; want all %d vectors", k, len(hits), err, len(vectors))
+		}
 	}
 	hits, err := index.SearchExact(vectors[19], 2, readFrom(vectors))
 	if err != nil || len(hits) != 2 || hits[0].ID != 19 || hits[1].ID != 20 {

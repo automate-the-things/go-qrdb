@@ -128,7 +128,7 @@ func (q *quantizedLists) search(query []float32, order []int, k, nprobe int, met
 		return nil, err
 	}
 	m := q.quantizer.EncodedSize()
-	candidates := make([]Result, 0, k)
+	candidates := make([]Result, 0, min(k, len(q.listOf)))
 	for probed, at := range order {
 		if probed >= nprobe && len(candidates) >= k {
 			break
