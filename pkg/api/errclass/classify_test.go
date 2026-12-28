@@ -772,3 +772,27 @@ func TestClassify_BarrierInit(t *testing.T) {
 		})
 	}
 }
+
+// TestClassify_WriteGuardRefusals pins how every transport answers a write
+// whose condition was refused: by the state machine, or before the write
+// because the condition could not be enforced.
+func TestClassify_WriteGuardRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want Class
+	}{
+		{"condition did not hold", &service.WriteGuardRefusedError{Key: "k"}, Aborted},
+		{"guarded writes not active", &featuregate.NotActivatedError{
+			Missing: []feature.Feature{featuregate.GuardedWrites},
+			Cause:   &feature.NotActiveError{Feature: featuregate.GuardedWrites, ShardID: 1},
+		}, Unavailable},
+		{"store or write mode cannot enforce it", &service.CapabilityUnsupportedError{Message: "x"}, Unimplemented},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Classify(wrapped{tc.err}); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
