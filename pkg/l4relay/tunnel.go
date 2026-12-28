@@ -246,13 +246,14 @@ func checkNegotiated(cs tls.ConnectionState) error {
 	return nil
 }
 
-// Server is the serving node's end of the tunnel. Its fields are set before
-// the first ServeConn and not changed after.
+// Server is a node's relay: Listener and Credentials send clients' connections
+// to other nodes, and ServeConn and Relayed take the ones other nodes send. Its
+// fields are set before the first use and not changed after.
 type Server struct {
-	// ClusterCAs verifies the peer's certificate. The listener's own
-	// verification is not enough: a listener that also trusts tenants' client
-	// CAs completes the handshake of a certificate one of them signed. Nil
-	// refuses every peer.
+	// ClusterCAs verifies the peer's certificate, at both ends of a tunnel.
+	// The listener's own verification is not enough: a listener that also
+	// trusts tenants' client CAs completes the handshake of a certificate one
+	// of them signed. Nil refuses every peer and relays nothing.
 	ClusterCAs *x509.CertPool
 	// TrustDomain is the cluster's SPIFFE trust domain, which the peer's node
 	// identity must be in. Empty accepts any trust domain ClusterCAs signed.
@@ -261,21 +262,27 @@ type Server struct {
 	// error. Nil means revocation is not enforced.
 	CheckRevocation func(ctx context.Context, cert *x509.Certificate) error
 	// Handle takes an accepted tunnel, positioned after its header, and
-	// returns when it is done with it. ctx ends with the tunnel's server.
-	// Required.
+	// returns when it is done with it. ctx ends with the tunnel's server. Nil
+	// hands the tunnel to the listener the header names (Relayed).
 	Handle func(ctx context.Context, h Header, conn net.Conn)
+	// Decider says which of the connections clients open to this node it
+	// relays. Nil relays none: this node's listeners accept as without a relay.
+	Decider Decider
+
+	mu      sync.Mutex
+	relayed map[string]*relayedListener // by target
 }
 
 // ServeConn serves one connection that negotiated one of Protocols: it proves
 // the peer is a node of the cluster, reads the header and hands the connection
-// to Handle. It closes conn when Handle returns or ctx ends, and in every case
-// before it returns. The error says why a connection was refused.
+// to Handle, or to the listener the header names. It closes conn when that is
+// done with it or ctx ends, and in every case before it returns. The error says why a connection was refused.
 func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
-	if s.Handle == nil {
+	if !s.takesTunnels() {
 		return errNoHandler
 	}
 	if err := conn.SetDeadline(time.Now().Add(headerTimeout)); err != nil {
@@ -297,6 +304,9 @@ func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 	}
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("l4relay: clear tunnel header bound: %w", err)
+	}
+	if s.Handle == nil {
+		return s.deliver(ctx, h, conn)
 	}
 	s.Handle(ctx, h, conn)
 	return nil
