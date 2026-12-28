@@ -3146,7 +3146,7 @@ jobs:
         continue-on-error: true
         if: ${{ steps.registry.outputs.it_tag == '' || needs.preflight.outputs.verdict != 'pr-proven' || ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.integration_paths != 'false') }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        timeout-minutes: 15       # #2458: a stalled upload fails the step, not the job's ceiling
+        timeout-minutes: 30       # #2458: a slow upload that still moved has taken 23
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
@@ -3157,7 +3157,7 @@ jobs:
       - name: Upload the integration image (retry)
         if: ${{ steps.upload_it.outcome == 'failure' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        timeout-minutes: 15       # #2458: a stalled upload fails the step, not the job's ceiling
+        timeout-minutes: 20       # #2458: with the first attempt's 30, inside the job's 90
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
