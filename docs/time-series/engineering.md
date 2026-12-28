@@ -99,8 +99,8 @@ type TSGroupedResult struct {
 type TSDeleteRequest struct {
 	Metric  string  `json:"metric"`
 	Tags    []TSTag `json:"tags,omitempty"`
-	StartNs int64   `json:"start_ns,omitempty"`
-	EndNs   int64   `json:"end_ns,omitempty"`
+	StartNs *int64  `json:"start_ns,omitempty"` // nil: from the earliest timestamp
+	EndNs   *int64  `json:"end_ns,omitempty"`   // nil: to the largest timestamp
 }
 type TSDeleteResponse struct{}
 
@@ -174,6 +174,12 @@ it as a number. REST and MCP take names and gRPC has its own enum
   optionally a time range. With no range it deletes the whole series. The
   default end is the largest timestamp, 2^63-1, a constant: the points a
   command removes do not depend on when a replica applies it.
+- **A bound the caller gave is never read as no bound.** A missing bound is
+  nil, or an absent field, on every transport; any number is a bound, 0 (1970)
+  and the times before it included. A marked delete command names both bounds.
+  In a command without the marker an end of 0 means no end, so until the
+  feature is active the service refuses a delete that ends exactly at 0 with
+  `*feature.NotActiveError`.
 - **The key layout changes only behind a feature gate.** `TimeSeriesService`
   marks every write, delete and retention command once the group activates
   `timeseries-compound-keys`; a standalone node marks from its first command.
@@ -236,7 +242,8 @@ it as a number. REST and MCP take names and gRPC has its own enum
 | Missing `timeseries:*` permission | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
 | Write that would create a metric past `timeseries.max_metrics` | `*service.MetricLimitError` (429 / `RESOURCE_EXHAUSTED`) | **yes** — refused at apply, nothing written |
-| Point key longer than `protocol.MaxClientKeyLength` (65535 bytes: metric, tags and their end marks) | `*protocol.KeyTooLongError` | **yes** — refused at apply, nothing of the command written |
+| Point key longer than `protocol.MaxClientKeyLength` (65535 bytes: metric, tags and their end marks) | `*protocol.KeyTooLongError` (400 / `INVALID_ARGUMENT`) | **yes** — refused at apply, nothing of the command written |
+| A `TSDeleteSeries` bound that is empty (REST) or no number (REST, MCP) | invalid-argument | **yes** — nothing deleted |
 
 ## Configuration
 
@@ -260,6 +267,13 @@ Build flag: `WITH_QRDB_TS=1`.
   and a tag value; none is refused.
 - A point key is held to `protocol.MaxClientKeyLength`; a longer one is
   refused with `KeyTooLongError`.
+- One store can hold points of both layouts under `ts:`: those written before
+  the switch stay where they are. A point of the previous layout whose metric
+  continues with zero bytes can lie in the key range of a shorter metric. Each
+  read, delete and sweep tells them apart by the end of the key: a key of this
+  layout ends with the zero byte of an end mark, or with the timestamp at the
+  exact length of a key without tags; one of the previous layout ends with a
+  hexadecimal digit and is longer.
 - Tag indexes: `idx:metric:` and `idx:tag:`. An `idx:tag:` key is the tag key
   and the tag value as two string members of the same encoder.
 - Retention policies: `retention:`.

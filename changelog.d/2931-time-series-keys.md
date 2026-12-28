@@ -1,3 +1,4 @@
 Changed:
 
 - **Time-series points are stored under new keys, and older points are not converted (#2931).** After the upgrade, queries and aggregates do not return points written before it, and deletes and retention do not remove them; they go when their database is dropped. To keep them, query them before the upgrade and write them again afterwards. In a cluster the change happens once every member supports the `timeseries-compound-keys` feature.
+- **The time bounds of a delete have presence (#2931).** In the Go SDK `StartNs` and `EndNs` of `TSDeleteRequest` are `*int64`, nil for no bound; 0 and negative values are bounds. The protobuf fields are `optional`: the message layout is the same, the generated Go types are not, so `capabilities.WireVersion` rises from 3 to 4. In a cluster a delete that ends exactly at 0 is refused until `timeseries-compound-keys` is active.
