@@ -1052,19 +1052,12 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 		Lease:       service.NewLeaseService(host, 0),
 		Watch:       service.NewWatchService(hub),
 	}
-	fail := func(cause error) (*LocalTenantHome, error) {
-		hub.Close()
-		_ = host.Close()
-		_ = stg.Close()
-		return nil, &LocalTenantHomeError{TenantID: id, Err: cause}
-	}
-	guarded, err := NewGuardedKVStoreAdapter(svcs.KV, svcs.Index, svcs.Transaction)
-	if err != nil {
-		return fail(err)
-	}
-	store, ok := guarded.(tenant.HomeKVStore)
-	if !ok {
-		return fail(tenant.ErrHomeStoreUnguarded)
+	store := &localHomeStore{
+		guardedKVStoreAdapter: &guardedKVStoreAdapter{
+			kvStoreAdapter: &kvStoreAdapter{svc: svcs.KV, idx: svcs.Index},
+			tx:             svcs.Transaction,
+		},
+		mvcc: svcs.MVCC,
 	}
 	// expCtx is cancelled on a drain deadline (close) without waiting for
 	// the sweeper, whose revoke may be queued behind a stuck write; release
@@ -1087,6 +1080,37 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 		released:  make(chan struct{}),
 		lastUsed:  time.Now(),
 	}, nil
+}
+
+// localHomeStore is the store of a standalone home: the guarded adapter over
+// the home engine's services, and ScanAll.
+type localHomeStore struct {
+	*guardedKVStoreAdapter
+	mvcc service.MVCCKVServicer
+}
+
+var _ tenant.HomeKVStore = (*localHomeStore)(nil)
+
+// ScanAll calls fn for every record beneath prefix. Scan and List, and the
+// engine beneath them, leave out the internal records unless prefix lies
+// within one internal namespace, and a home holds little else (the database
+// catalog, users, roles, CAs): a backup of the home reads it with ScanAll.
+func (s *localHomeStore) ScanAll(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	// Home keys are UTF-8 text, in which the byte 0xff never occurs.
+	end := storage.PrefixEnd([]byte(prefix))
+	if end == nil {
+		end = []byte{0xff}
+	}
+	records, _, _, err := s.mvcc.Range(ctx, []byte(prefix), end)
+	if err != nil {
+		return err
+	}
+	for _, r := range records {
+		if err := fn(string(r.Key), r.Value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // localHomeGen numbers the homes every LocalTenantHomes opens
