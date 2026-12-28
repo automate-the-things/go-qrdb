@@ -897,6 +897,13 @@ func (s *Server) handleGetTenantEnrollment(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsRead) {
 		return
 	}
+	// Another tenant's settings are a record of its IAM store, as its users
+	// are: a strict tenant's are not read from outside it.
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, id, permission.TenantsRead)
+	if cerr != nil {
+		writeAuthzErrorJSON(w, cerr)
+		return
+	}
 	cur, err := s.enrollment.Get(ctx, id)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)

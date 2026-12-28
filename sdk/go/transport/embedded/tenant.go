@@ -637,6 +637,11 @@ func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*
 	if err := t.authorizeTenantRecord(ctx, tenantID, permission.TenantsRead); err != nil {
 		return nil, err
 	}
+	// Another tenant's settings are a record of its IAM store, as its users
+	// are: a strict tenant's are not read from outside it.
+	if ctx, err = t.crossTenantRead(ctx, tenantID, permission.TenantsRead); err != nil {
+		return nil, err
+	}
 	cur, err := t.enrollment.Get(ctx, tenantID)
 	if err != nil {
 		return nil, err

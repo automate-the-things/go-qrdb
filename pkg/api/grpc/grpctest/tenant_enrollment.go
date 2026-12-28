@@ -111,12 +111,17 @@ func TenantEnrollment(t *testing.T, start EnrollmentStartFunc) {
 		if stored, err := set(t, f, "acme", proto.Bool(false)); err != nil || !stored.GetEkRequiredSet() {
 			t.Fatalf("operator sets acme = %v, %v, want it stored", stored, err)
 		}
+		if got, err := f.client.TenantGetEnrollment(callCtx(t), &pb.TenantGetEnrollmentRequest{Id: "acme"}); err != nil || got.GetEkRequired() {
+			t.Fatalf("operator reads acme = %v, %v, want the value it set", got, err)
+		}
 		_, err = set(t, f, "nosuchtenant", proto.Bool(false))
 		wantCode(t, "operator sets an unknown tenant", err, codes.PermissionDenied)
 
 		f.tenants.MakeStrict(t, "acme")
 		_, err = set(t, f, "acme", proto.Bool(true))
 		wantCode(t, "operator sets a strict tenant", err, codes.PermissionDenied)
+		_, err = f.client.TenantGetEnrollment(callCtx(t), &pb.TenantGetEnrollmentRequest{Id: "acme"})
+		wantCode(t, "operator reads a strict tenant", err, codes.PermissionDenied)
 	})
 
 	t.Run("contended", func(t *testing.T) {

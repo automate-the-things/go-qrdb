@@ -88,12 +88,14 @@ func TestTenantEnrollment_Authorization(t *testing.T) {
 			t.Errorf("%s = %v, want auth.ErrUnauthorized", tc.name, tc.err)
 		}
 	}
-	var isolated *authmw.CrossTenantIsolationError
-	if err := set(operator, "strict"); !errors.As(err, &isolated) {
-		t.Errorf("the operator sets a strict tenant = %v, want an *authmw.CrossTenantIsolationError", err)
+	for name, err := range map[string]error{"sets": set(operator, "strict"), "reads": get(operator, "strict")} {
+		var isolated *authmw.CrossTenantIsolationError
+		if !errors.As(err, &isolated) {
+			t.Errorf("the operator %s a strict tenant = %v, want an *authmw.CrossTenantIsolationError", name, err)
+		}
 	}
-	for _, id := range []string{"acme", "globex", "strict"} {
-		if got, err := tr.GetTenantEnrollment(ctxFor(operator), id); err != nil || got.EKRequiredSet {
+	for id, reader := range map[string]*auth.Identity{"acme": operator, "globex": operator, "strict": authtest.AdminIdentity("strict", "strict-admin")} {
+		if got, err := tr.GetTenantEnrollment(ctxFor(reader), id); err != nil || got.EKRequiredSet {
 			t.Fatalf("after the refusals %s = %+v, %v; want nothing stored", id, got, err)
 		}
 	}
