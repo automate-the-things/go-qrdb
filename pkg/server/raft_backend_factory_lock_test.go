@@ -227,15 +227,42 @@ func TestRaftBackendFactory_ShardStoppedDuringReadPlansAgain(t *testing.T) {
 	}
 }
 
-// noQuorumPlacement places shardID on this node and on two replicas that do
-// not exist, so the shard starts on the host but never elects a leader: a
-// founding start whose quorum never forms.
-func noQuorumPlacement(tenantID, db string, shardID uint64) *placement.Placement {
-	return &placement.Placement{TenantID: tenantID, Database: db, ShardID: shardID, Replicas: []placement.Replica{
-		{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
-		{ReplicaID: 2, NodeID: "127.0.0.1:9", RaftAddr: "127.0.0.1:9"},
-		{ReplicaID: 3, NodeID: "127.0.0.1:11", RaftAddr: "127.0.0.1:11"},
+// placeNoQuorum places shardID on this node and on two replicas that do not
+// exist, and leaves this host with the record of a group founded from those
+// three: the shard's next start goes on from its log but never elects a
+// leader, a start whose quorum never forms.
+func placeNoQuorum(t *testing.T, f *RaftBackendFactory, src *fakeRaftInfoSource, tenantID, db string, shardID uint64) {
+	t.Helper()
+	src.placements = map[raftShardKey]*placement.Placement{{tenantID: tenantID, database: db}: {
+		TenantID: tenantID, Database: db, ShardID: shardID, Replicas: []placement.Replica{
+			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
+			{ReplicaID: 2, NodeID: "127.0.0.1:9", RaftAddr: "127.0.0.1:9"},
+			{ReplicaID: 3, NodeID: "127.0.0.1:11", RaftAddr: "127.0.0.1:11"},
+		},
 	}}
+	if err := f.stopShard(foundFromList(t, f, tenantID, db)); err != nil {
+		t.Fatalf("stop the group founded from a list: %v", err)
+	}
+}
+
+// foundFromList starts this node's replica of (tenantID, db) as a member of a
+// group founded from every replica its placement entry lists. The factory does
+// not found a group so; a group it goes on from its log with may have been.
+// The shard is not cached, and the caller stops it.
+func foundFromList(t *testing.T, f *RaftBackendFactory, tenantID, db string) *raftShard {
+	t.Helper()
+	plan, err := f.planStart(context.Background(), tenantID, db, true)
+	if err != nil {
+		t.Fatalf("planStart: %v", err)
+	}
+	plan.founds = true
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rs, err := f.startShardAsMember(plan)
+	if err != nil {
+		t.Fatalf("start of a group founded from a list: %v", err)
+	}
+	return rs
 }
 
 // awaitStarting waits until (tenantID, db)'s start is on the host and
@@ -261,7 +288,7 @@ func requireAwaitLeader(t *testing.T, what string, err error) {
 	}
 }
 
-// TestRaftBackendFactory_StartWithoutQuorumBlocksNoOtherCaller: a founding
+// TestRaftBackendFactory_StartWithoutQuorumBlocksNoOtherCaller: a
 // start whose quorum never forms waits for its leader without holding the
 // factory: another database resolves and ListStarted answers meanwhile. The
 // start is not listed until it serves, and failing leaves nothing behind.
@@ -270,7 +297,7 @@ func TestRaftBackendFactory_StartWithoutQuorumBlocksNoOtherCaller(t *testing.T) 
 	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
 	src.add("rt", "a", 1001, dataRoot)
 	src.add("rt", "b", 1002, dataRoot)
-	src.placements = map[raftShardKey]*placement.Placement{{tenantID: "rt", database: "a"}: noQuorumPlacement("rt", "a", 1001)}
+	placeNoQuorum(t, f, src, "rt", "a", 1001)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -366,7 +393,7 @@ func TestRaftBackendFactory_StartInFlightIsAwaitedNotRepeated(t *testing.T) {
 	f, reg, src := newRaftFactory(t)
 	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
 	src.add("rt", "a", 1001, dataRoot)
-	src.placements = map[raftShardKey]*placement.Placement{{tenantID: "rt", database: "a"}: noQuorumPlacement("rt", "a", 1001)}
+	placeNoQuorum(t, f, src, "rt", "a", 1001)
 	var reads atomic.Int64
 	f.identitiesOverride = func(context.Context, uint64, uint64, bool, map[uint64]string) (map[uint64]string, error) {
 		reads.Add(1)
@@ -423,7 +450,7 @@ func TestRaftBackendFactory_ListOnHostIncludesStartsInFlight(t *testing.T) {
 	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
 	src.add("rt", "a", 1001, dataRoot)
 	src.add("rt", "b", 1002, dataRoot)
-	src.placements = map[raftShardKey]*placement.Placement{{tenantID: "rt", database: "a"}: noQuorumPlacement("rt", "a", 1001)}
+	placeNoQuorum(t, f, src, "rt", "a", 1001)
 	f.identitiesOverride = func(context.Context, uint64, uint64, bool, map[uint64]string) (map[uint64]string, error) {
 		return nil, nil
 	}
@@ -474,7 +501,7 @@ func TestSealEnforcer_SealTenantStopsAStartInFlight(t *testing.T) {
 	f, reg, src := newRaftFactory(t)
 	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
 	src.add("rt", "a", 1001, dataRoot)
-	src.placements = map[raftShardKey]*placement.Placement{{tenantID: "rt", database: "a"}: noQuorumPlacement("rt", "a", 1001)}
+	placeNoQuorum(t, f, src, "rt", "a", 1001)
 	f.identitiesOverride = func(context.Context, uint64, uint64, bool, map[uint64]string) (map[uint64]string, error) {
 		return nil, nil
 	}
@@ -580,7 +607,7 @@ func TestRaftBackendFactory_BarrierSealStopsAStartInFlight(t *testing.T) {
 	f, reg, src := newRaftFactory(t)
 	dataRoot, tb := registerVolumeTenant(t, reg, "rt")
 	src.add("rt", "a", 1001, dataRoot)
-	src.placements = map[raftShardKey]*placement.Placement{{tenantID: "rt", database: "a"}: noQuorumPlacement("rt", "a", 1001)}
+	placeNoQuorum(t, f, src, "rt", "a", 1001)
 	f.identitiesOverride = func(context.Context, uint64, uint64, bool, map[uint64]string) (map[uint64]string, error) {
 		return nil, nil
 	}
@@ -648,7 +675,7 @@ func TestRaftBackendFactory_StartSucceedsAgainAfterUnseal(t *testing.T) {
 	}
 	// A plan made while the barrier was unsealed, then started after the
 	// seal began: startPlanned refuses it.
-	plan, err := f.planStart(ctx, "su", "app", true, false)
+	plan, err := f.planStart(ctx, "su", "app", true)
 	if err != nil {
 		t.Fatalf("planStart: %v", err)
 	}

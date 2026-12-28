@@ -19,12 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"testing"
-	"time"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
@@ -111,54 +106,25 @@ func TestRaftBackendFactory_TransportHostFoundsDedicatedShard(t *testing.T) {
 
 // TestRaftBackendFactory_FoundsThreeReplicaDedicatedShard is go-qrdb#556's
 // founding path for IsolationRaft: three hosts found one dedicated database
-// shard from a three-replica placement. Every founder must name every
-// member's identity; the factory reads the other two hosts' identities from
-// the system shard's committed membership. With only its own identity, each
-// founder is refused by go-quicraft.
+// shard from a three-replica placement. One founds it and its leader makes the
+// other two voters, each committed with the identity its host has in the
+// system shard's committed membership.
 func TestRaftBackendFactory_FoundsThreeReplicaDedicatedShard(t *testing.T) {
-	trio := raftharness.NewCluster(t, 3)
-	const shardID = uint64(1000)
-	p := &placement.Placement{TenantID: "rt", Database: "app", ShardID: shardID}
-	for i, addr := range trio.Addrs {
-		p.Replicas = append(p.Replicas, placement.Replica{ReplicaID: uint64(i + 1), NodeID: addr, RaftAddr: addr})
-	}
+	c := newFoundingCluster(t, 3)
+	c.place(t, 3)
+	c.reconcileUntil(t, "three voters", func(p *placement.Placement) bool {
+		return inState(p, placement.ReplicaStateActive) == 3
+	})
+	c.writeKey(t, "k", "v")
 
-	factories := make([]*RaftBackendFactory, 3)
-	for i, host := range trio.Hosts {
-		reg := newVolumePooledRegistry(t)
-		dataRoot, _ := registerVolumeTenant(t, reg, "rt")
-		src := newFakeRaftInfoSource()
-		src.add("rt", "app", shardID, dataRoot)
-		src.placements = map[raftShardKey]*placement.Placement{{tenantID: "rt", database: "app"}: p}
-		factories[i] = NewRaftBackendFactory(host, uint64(i+1), trio.Addrs[i], reg, src, volTestLogger())
-		f := factories[i]
-		t.Cleanup(func() { _ = f.CloseAll() })
-	}
-
-	// Founders start together: each waits for a leader, which needs a quorum.
-	svcs := make([]*DatabaseServices, 3)
-	errs := make([]error, 3)
-	var wg sync.WaitGroup
-	for i, f := range factories {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			svcs[i], errs[i] = f.Services(context.Background(), "rt", "app")
-		}()
-	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		t.Fatalf("Services on the founders: %v", err)
-	}
-
-	m, err := trio.Hosts[0].SyncGetShardMembership(context.Background(), shardID)
+	m, err := c.nodes[0].host.ShardMembership(foundingShard)
 	if err != nil {
-		t.Fatalf("SyncGetShardMembership(dedicated): %v", err)
+		t.Fatalf("ShardMembership(dedicated): %v", err)
 	}
 	if len(m.Nodes) != 3 || len(m.Identities) != 3 {
 		t.Fatalf("dedicated shard membership = %d nodes / %d identities, want 3 / 3", len(m.Nodes), len(m.Identities))
 	}
-	sys, err := trio.Hosts[0].SyncGetShardMembership(context.Background(), shard.ShardKV)
+	sys, err := c.nodes[0].host.SyncGetShardMembership(context.Background(), shard.ShardKV)
 	if err != nil {
 		t.Fatalf("SyncGetShardMembership(system): %v", err)
 	}
@@ -167,18 +133,6 @@ func TestRaftBackendFactory_FoundsThreeReplicaDedicatedShard(t *testing.T) {
 			t.Fatalf("dedicated replica %d committed %q, but its host's system identity is %q", id, identity, sys.Identities[id])
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), raftharness.Bound)
-	defer cancel()
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		var lastErr error
-		for _, s := range svcs {
-			if lastErr = s.KV.Put(ctx, "k", []byte("v")); lastErr == nil {
-				return
-			}
-		}
-		assert.NoError(c, lastErr, "no founder accepted a write")
-	}, raftharness.Bound, 20*time.Millisecond)
 }
 
 // TestRaftBackendFactory_FounderWithUnknownPeerRefused pins the typed refusal

@@ -210,7 +210,7 @@ func TestRaftBackendFactory_EvictionPurgesOnlyTheDroppedShard(t *testing.T) {
 	place := func(shardID uint64) {
 		t.Helper()
 		if err := store.Put(ctx, &placement.Placement{
-			TenantID: "rt", Database: "orders", ShardID: shardID, RF: 1, LeaderReplicaID: 1,
+			TenantID: "rt", Database: "orders", ShardID: shardID, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
 			Replicas: []placement.Replica{
 				{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 			},

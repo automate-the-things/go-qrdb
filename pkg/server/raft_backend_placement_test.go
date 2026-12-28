@@ -401,12 +401,10 @@ func TestPlacementInfoSource_PlacementInfoDelegatesToDatabaseAndPlacement(t *tes
 }
 
 // TestServices_PlacementMemberStart proves the placement-aware start branch of
-// Services: when a placement entry assigns a replica to the local node, the
-// shard is started with the FULL placement member set and join=false (the
-// system-shard membership model), NOT join=true. With an RF=1 placement whose
-// sole replica is the local node the group bootstraps single-node, elects
-// itself leader, and serves a KV round-trip — exercising the membership branch
-// that all dedicated replicas (leader and followers) now take.
+// Services: when the placement entry's group is not founded yet and the local
+// node's replica has the founding, the shard is started with that replica as
+// its only member and join=false, NOT join=true. It elects itself leader and
+// serves a KV round-trip.
 func TestServices_PlacementMemberStart(t *testing.T) {
 	host, _ := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
@@ -416,7 +414,7 @@ func TestServices_PlacementMemberStart(t *testing.T) {
 
 	store := newPlacementStore(t)
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "pm", Database: "db", ShardID: 1000, RF: 1, LeaderReplicaID: sharedHostReplicaID,
+		TenantID: "pm", Database: "db", ShardID: 1000, RF: 1, WantedVoters: 1, LeaderReplicaID: sharedHostReplicaID,
 		Replicas: []placement.Replica{
 			{
 				ReplicaID: sharedHostReplicaID,
@@ -455,33 +453,26 @@ func TestServices_PlacementMemberStart(t *testing.T) {
 	}
 }
 
-// TestServices_PlacementMemberStart_JoinFlagFromReplicaState is the
-// regression test pinning the Phase 4c-2 / observer-first join-flag fix
-// (raft_backend_factory.go Services): join is computed from
-// localReplica.State, true ONLY for ReplicaStateObserver (a replica that
-// has never received a snapshot and must enter go-quicraft's join
-// bootstrap window), false for ReplicaStateObserverReady and
-// ReplicaStateActive (both already hold committed state -- restarting them
-// with join=true would re-trigger the no-data-loss-restart bug) and for the
-// zero-value legacy state (backward compatibility). IsShardJoining is used
-// as the externally observable proxy for the join flag actually passed to
-// go-quicraft's StartShard, since the flag itself is not otherwise exposed.
+// TestServices_PlacementMemberStart_JoinFlagFromReplicaState pins the join
+// flag of a first start, on a host that holds no record of the replica: true
+// for every replica of a founded group, whatever its state, since only the
+// founder of a group that is not founded yet starts one. A replica WITH a
+// record goes on from its own log with join=false (see
+// TestRaftBackendFactory_ReplicaRecordSettlesTheStartRole). IsShardJoining is
+// used as the externally observable proxy for the join flag actually passed
+// to go-quicraft's StartShard, since the flag itself is not otherwise exposed.
 func TestServices_PlacementMemberStart_JoinFlagFromReplicaState(t *testing.T) {
 	tests := []struct {
 		name        string
 		state       placement.ReplicaState
+		founded     bool
 		wantJoining bool
 	}{
-		{"ReplicaStateObserver starts join=true (enters bootstrap window)", placement.ReplicaStateObserver, true},
-		// A FRESH ObserverReady start (no persisted shard state, as this
-		// fixture builds) is the wiped-observer edge: go-quicraft refuses to
-		// seed a fresh voting membership naming an observer, so the factory
-		// falls back to re-entering the join bootstrap window. A real
-		// ObserverReady restart recovers persisted state and starts
-		// join=false; that path is exercised by the integration scale tests.
-		{"ReplicaStateObserverReady with no persisted state re-enters bootstrap window", placement.ReplicaStateObserverReady, true},
-		{"ReplicaStateActive starts join=false", placement.ReplicaStateActive, false},
-		{"zero-value legacy state starts join=false", placement.ReplicaState(0), false},
+		{"observer joins (enters bootstrap window)", placement.ReplicaStateObserver, true, true},
+		{"caught-up observer with no persisted state joins again", placement.ReplicaStateObserverReady, true, true},
+		{"voter of a founded group with no persisted state joins", placement.ReplicaStateActive, true, true},
+		{"founder of a group that is not founded starts it", placement.ReplicaStateActive, false, false},
+		{"observer of a group nobody founds takes the founding", placement.ReplicaStateObserver, false, false},
 	}
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -495,7 +486,8 @@ func TestServices_PlacementMemberStart_JoinFlagFromReplicaState(t *testing.T) {
 
 			store := newPlacementStore(t)
 			if err := store.Put(ctx, &placement.Placement{
-				TenantID: tenantID, Database: "db", ShardID: shardID, RF: 1, LeaderReplicaID: sharedHostReplicaID,
+				TenantID: tenantID, Database: "db", ShardID: shardID, RF: 1, WantedVoters: 1, Founded: tt.founded,
+				LeaderReplicaID: sharedHostReplicaID,
 				Replicas: []placement.Replica{
 					{
 						ReplicaID: sharedHostReplicaID,
@@ -609,7 +601,7 @@ func TestRaftBackendFactory_Services_RefusesCachedShardWhenPlacementDropping(t *
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5001, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5001, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "node-a", RaftAddr: sharedHostRaftAddr},
 		},
@@ -652,7 +644,7 @@ func TestRaftBackendFactory_Services_RefusesCachedShardWhenPlacementDeleted(t *t
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5005, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5005, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -728,7 +720,7 @@ func TestRaftBackendFactory_RefuseIfDropping_RefusesAfterCachedShardIsFenced(t *
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5010, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5010, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -863,7 +855,7 @@ func TestRaftBackendFactory_FenceServicesResolvesADroppingDatabase(t *testing.T)
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5020, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5020, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -914,7 +906,7 @@ func TestRaftBackendFactory_FenceServicesRefusesAnotherIncarnationsShard(t *test
 	ctx := context.Background()
 
 	if err := store.Put(ctx, &placement.Placement{
-		TenantID: "rt", Database: "orders", ShardID: 5021, RF: 1, LeaderReplicaID: 1,
+		TenantID: "rt", Database: "orders", ShardID: 5021, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		},
@@ -962,7 +954,7 @@ func TestRaftBackendFactory_CachedShardOfADroppedIncarnation(t *testing.T) {
 	place := func(shardID uint64) {
 		t.Helper()
 		if err := store.Put(ctx, &placement.Placement{
-			TenantID: "rt", Database: "orders", ShardID: shardID, RF: 1, LeaderReplicaID: 1,
+			TenantID: "rt", Database: "orders", ShardID: shardID, RF: 1, WantedVoters: 1, LeaderReplicaID: 1,
 			Replicas: []placement.Replica{
 				{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 			},

@@ -505,7 +505,7 @@ func TestScaleForTenant_ScaleUp_PlacementThenKeyDeliveryThenAddNodeOrdering(t *t
 }
 
 // TestScaleForTenant_ScaleUp_AddObserverCalledForNewReplicas verifies
-// AddObserver (never AddFollowerNode) is called exactly once per newly
+// AddObserver is called exactly once per newly
 // added replica, with the correct shardID/replicaID/raftAddr, and that the
 // manager's replica count is updated afterward. Each new replica is admitted
 // as a non-voting observer so scale-up never transiently breaks the group's
@@ -526,9 +526,6 @@ func TestScaleForTenant_ScaleUp_AddObserverCalledForNewReplicas(t *testing.T) {
 		t.Errorf("out.Replicas = %d, want 5", out.Replicas)
 	}
 
-	if len(host.calls) != 0 {
-		t.Errorf("AddFollowerNode called %d times, want 0 (scale-up must never call AddFollowerNode)", len(host.calls))
-	}
 	if len(host.observerCalls) != 3 {
 		t.Fatalf("AddObserver called %d times, want 3", len(host.observerCalls))
 	}
@@ -1095,9 +1092,9 @@ func TestScaleForTenant_NotLeader_LocalNodeNotMember(t *testing.T) {
 	}
 
 	// Neither raftHost nor quota/placement must have been touched.
-	if len(host.calls) != 0 || len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
-		t.Errorf("raftHost must not be called when not the leader: %d add, %d observer, %d remove",
-			len(host.calls), len(host.observerCalls), len(host.removeCalls))
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
+		t.Errorf("raftHost must not be called when not the leader: %d observer, %d remove",
+			len(host.observerCalls), len(host.removeCalls))
 	}
 	p, gerr := store.Get(scaleCtx(), scaleTenantID, "db1")
 	if gerr != nil {
@@ -1153,9 +1150,8 @@ func TestScaleForTenant_NotLeader_LocalIsMemberButNotLeader(t *testing.T) {
 	if nle.LeaderAddress != otherAddr {
 		t.Errorf("nle.LeaderAddress = %q, want %q", nle.LeaderAddress, otherAddr)
 	}
-	if len(host.calls) != 0 || len(host.observerCalls) != 0 {
-		t.Errorf("raftHost.AddObserver must not be called when not the leader, got %d add / %d observer calls",
-			len(host.calls), len(host.observerCalls))
+	if len(host.observerCalls) != 0 {
+		t.Errorf("raftHost.AddObserver must not be called when not the leader, got %d calls", len(host.observerCalls))
 	}
 }
 
