@@ -78,6 +78,7 @@ var tenantClientAuthorizationSurface = map[string]string{
 	"TenantBarrierUnseal":             "sealed-window: " + string(permission.TenantBarrierUnseal),
 	"TenantBarrierSeal":               "target: " + string(permission.TenantBarrierSeal),
 	"TenantBarrierStatus":             "sealed-window: " + string(permission.TenantBarrierStatus),
+	"TenantProtectionReport":          "sealed-window: " + string(permission.TenantBarrierStatus),
 	"TenantBarrierOfficerRegister":    "target: " + string(permission.TenantBarrierOfficerRegister),
 	"TenantBarrierOfficerList":        "target: " + string(permission.TenantBarrierOfficerList),
 	"TenantBarrierShareClaimBegin":    "holder provenance (claimContext)",

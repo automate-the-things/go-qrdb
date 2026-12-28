@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -145,6 +146,11 @@ type Transport struct {
 	sealStoreSvc    *seal.SealStore
 	tenantSvc       tenant.TenantServicer
 	volumeSvc       volume.Service
+
+	// protection computes the protection reports; see
+	// WithProtectionReporter. It authorizes nobody.
+	protection *protection.Reporter
+
 	lockSvc         service.LockServicer
 	authFactorSvc   service.AuthFactorServicer
 	auditLogger     audit.AuditLogger
