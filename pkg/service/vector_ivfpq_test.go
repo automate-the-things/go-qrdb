@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // ivfpqMetrics are the distance metrics a namespace may be created with.
@@ -165,6 +166,60 @@ func TestVectorIVFPQ_ExactVectorReturned(t *testing.T) {
 	_, err = svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "pq", ID: 7})
 	require.NoError(t, err)
 	assert.NotContains(t, resultIDs(searchTop(t, svc, "pq", vectors[6], 80)), uint64(7))
+}
+
+// Two tenants hold a namespace of one name and vectors of the same IDs. The
+// stored vectors a search ranks its candidates by are the caller's own, and a
+// tenant without the namespace is refused.
+func TestVectorIVFPQ_TenantsAreIsolated(t *testing.T) {
+	near := clusteredVectors(3, 40, 8, 4, 0.4)
+	far := make([][]float32, len(near))
+	for i, vec := range near {
+		far[i] = make([]float32, len(vec))
+		for d := range vec {
+			far[i][d] = vec[d] + 100
+		}
+	}
+	svc := openVectorService(t, vector.NewMemoryVectorStorage())
+	owned := map[string][][]float32{"tenant-near": near, "tenant-far": far}
+	for id, vectors := range owned {
+		ctx := tenant.WithTenantID(context.Background(), id)
+		_, err := svc.CreateNamespace(ctx, &CreateNamespaceRequest{
+			Namespace: "pq", Dimension: 8, DistanceMetric: "L2", IndexType: "ivf_pq",
+			IndexConfig: map[string]string{"num_centroids": "2", "num_subvectors": "2", "num_bits": "1"},
+		})
+		require.NoError(t, err)
+		batch := make([]*VectorData, len(vectors))
+		for i, vec := range vectors {
+			batch[i] = &VectorData{ID: uint64(i + 1), Vector: vec}
+		}
+		_, err = svc.BatchUpsert(ctx, &BatchUpsertRequest{Namespace: "pq", Vectors: batch})
+		require.NoError(t, err)
+	}
+
+	search := func(id string) (*SearchSimilarResponse, error) {
+		return svc.SearchSimilar(tenant.WithTenantID(context.Background(), id), &SearchSimilarRequest{
+			Namespace: "pq", QueryVector: near[6], K: 3, IncludeVectors: true,
+		})
+	}
+	for id, vectors := range owned {
+		found, err := search(id)
+		require.NoError(t, err)
+		require.Len(t, found.Results, 3)
+		for _, result := range found.Results {
+			assert.Equal(t, vectors[result.ID-1], result.Vector, id)
+		}
+		if id == "tenant-near" {
+			assert.Equal(t, uint64(7), found.Results[0].ID)
+			assert.InDelta(t, 0, found.Results[0].Distance, 1e-6)
+		} else {
+			assert.Greater(t, found.Results[0].Distance, float32(100), "ranked by another tenant's vectors")
+		}
+	}
+
+	found, err := search("tenant-without")
+	assert.Nil(t, found)
+	assert.Equal(t, &NamespaceNotFoundError{Namespace: "pq"}, err)
 }
 
 // ivfpqDocumentedRecall is the recall at 10 docs/vectors/engineering.md states
