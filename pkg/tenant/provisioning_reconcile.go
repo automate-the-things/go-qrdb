@@ -39,36 +39,53 @@ func initialStatus(binder FirstAdminBinder) Status {
 	return StatusProvisioning
 }
 
-// activateProvisioned is the record mutation that ends a create: it moves a
-// StatusProvisioning record to StatusActive. A record in any other status
-// is refused with *StatusTransitionError: it is not the create's to
-// activate (ReconcileProvisioning undid it, or it was never provisioning).
-func activateProvisioned(info *TenantInfo) (func(error), error) {
-	if info.Status != StatusProvisioning {
-		return nil, &StatusTransitionError{TenantID: info.ID, From: info.Status, To: StatusActive}
+// createEndStatus is the status a create that binds a first admin ends in:
+// StatusSuspended when it is held (WithCreateSuspended), else StatusActive.
+func createEndStatus(held bool) Status {
+	if held {
+		return StatusSuspended
 	}
-	info.Status = StatusActive
-	return nil, nil
+	return StatusActive
 }
 
-// activate moves tenantID's record from StatusProvisioning to StatusActive,
-// committed against the record it read (swapRecord).
-func (s *TenantService) activate(ctx context.Context, tenantID string) (*TenantInfo, error) {
-	return s.swapRecord(ctx, tenantID, activateProvisioned)
+// endProvisioning returns the record mutation that ends a create: it moves a
+// StatusProvisioning record straight to end. A record in any other status is
+// refused with *StatusTransitionError: it is not the create's to end
+// (ReconcileProvisioning undid it, or it was never provisioning).
+func endProvisioning(end Status) tenantRecordMutation {
+	return func(info *TenantInfo) (func(error), error) {
+		if info.Status != StatusProvisioning {
+			return nil, &StatusTransitionError{TenantID: info.ID, From: info.Status, To: end}
+		}
+		info.Status = end
+		return nil, nil
+	}
 }
 
-// activate moves tenantID's record from StatusProvisioning to StatusActive.
-// See TenantService.activate.
-func (s *kvTenantService) activate(ctx context.Context, tenantID string) (*TenantInfo, error) {
-	return s.swapRecord(ctx, tenantID, activateProvisioned)
+// endCreate returns the step that moves a tenant's record from
+// StatusProvisioning to end in one swap, committed against the record it
+// read (swapRecord).
+func (s *TenantService) endCreate(end Status) func(context.Context, string) (*TenantInfo, error) {
+	return func(ctx context.Context, tenantID string) (*TenantInfo, error) {
+		return s.swapRecord(ctx, tenantID, endProvisioning(end))
+	}
+}
+
+// endCreate returns the step that moves a tenant's record from
+// StatusProvisioning to end in one swap. See TenantService.endCreate.
+func (s *kvTenantService) endCreate(end Status) func(context.Context, string) (*TenantInfo, error) {
+	return func(ctx context.Context, tenantID string) (*TenantInfo, error) {
+		return s.swapRecord(ctx, tenantID, endProvisioning(end))
+	}
 }
 
 // TenantActivationError is the Cause of a *FirstAdminBindError when the
 // binder succeeded but the record could not be moved from
-// StatusProvisioning to StatusActive. The create is undone as for a binder
+// StatusProvisioning to StatusActive, or to StatusSuspended for a held
+// create (WithCreateSuspended). The create is undone as for a binder
 // failure.
 type TenantActivationError struct {
-	// TenantID is the tenant whose activation failed.
+	// TenantID is the tenant whose create could not be ended.
 	TenantID string
 
 	// Err is the store's or the transition's error.
@@ -77,7 +94,7 @@ type TenantActivationError struct {
 
 // Error implements error.
 func (e *TenantActivationError) Error() string {
-	return "tenant: activate tenant " + e.TenantID + " after binding its first admin: " + e.Err.Error()
+	return "tenant: end the create of tenant " + e.TenantID + " after binding its first admin: " + e.Err.Error()
 }
 
 // Unwrap returns the underlying error.
