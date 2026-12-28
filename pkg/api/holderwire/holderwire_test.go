@@ -28,19 +28,19 @@ import (
 func TestRegistration(t *testing.T) {
 	factors := []transport.HolderFactorEnrolment{{Name: "fido2", Params: map[string]any{"k": "v"}}}
 	req := RegisterFrom(&transport.OfficerRegisterRequest{
-		Username: "carol", Role: "custodian", CSRPEM: "csr", EncryptionKEM: "dhkem-x25519",
+		Username: "carol", Role: "custodian", CSRPEM: "csr", EncryptionKEM: "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM",
 		EncryptionKey: []byte{1}, Factors: factors, Designated: "fido2",
 	})
 	if req.Username != "carol" || req.Role != seal.RoleCustodian || string(req.CSRPEM) != "csr" ||
-		req.EncryptionKEM != "dhkem-x25519" || len(req.Factors) != 1 || req.Factors[0].Name != "fido2" || req.Designated != "fido2" {
+		req.EncryptionKEM != "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM" || len(req.Factors) != 1 || req.Factors[0].Name != "fido2" || req.Designated != "fido2" {
 		t.Errorf("RegisterFrom = %+v", req)
 	}
 	treq := TenantRegisterFrom(&transport.TenantOfficerRegisterRequest{TenantID: "acme", Username: "dave", CSRPEM: "c"})
 	if treq.Username != "dave" || treq.Factors != nil {
 		t.Errorf("TenantRegisterFrom = %+v", treq)
 	}
-	resp := RegisterTo(&service.BarrierOfficerRegisterResult{CertPEM: []byte("cert"), Role: seal.RoleSecurityOfficer, Designated: "mtls", EncryptionKEM: "dhkem-p256", Factors: []string{"mtls"}})
-	if resp.CertPEM != "cert" || resp.Role != "so" || resp.Designated != "mtls" || resp.EncryptionKEM != "dhkem-p256" {
+	resp := RegisterTo(&service.BarrierOfficerRegisterResult{CertPEM: []byte("cert"), Role: seal.RoleSecurityOfficer, Designated: "mtls", EncryptionKEM: "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", Factors: []string{"mtls"}})
+	if resp.CertPEM != "cert" || resp.Role != "so" || resp.Designated != "mtls" || resp.EncryptionKEM != "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM" {
 		t.Errorf("RegisterTo = %+v", resp)
 	}
 	tresp := TenantRegisterTo(&ceremony.RegisterOfficerResult{CertPEM: []byte("c2"), Role: seal.RoleCustodian})
@@ -62,12 +62,12 @@ func TestTenantBarrierRoster(t *testing.T) {
 	factors := []transport.HolderFactorEnrolment{{Name: "fido2", Params: map[string]any{"k": "v"}}}
 	officers := []transport.OfficerRegisterRequest{{
 		Username: "alice", Role: "so", CSRPEM: "csr-a",
-		EncryptionKEM: "dhkem-p256", EncryptionKey: []byte{1},
+		EncryptionKEM: "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", EncryptionKey: []byte{1},
 		Factors: factors, Designated: "fido2",
 	}}
 	cfgs := TenantBarrierRosterFrom(officers)
 	if len(cfgs) != 1 || cfgs[0].Username != "alice" || cfgs[0].Role != seal.RoleSecurityOfficer ||
-		string(cfgs[0].CSRPEM) != "csr-a" || cfgs[0].EncryptionKEM != "dhkem-p256" ||
+		string(cfgs[0].CSRPEM) != "csr-a" || cfgs[0].EncryptionKEM != "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM" ||
 		len(cfgs[0].Factors) != 1 || cfgs[0].Designated != "fido2" {
 		t.Errorf("TenantBarrierRosterFrom = %+v", cfgs)
 	}

@@ -141,7 +141,7 @@ func newCLIHolder(t *testing.T, name, role string, x25519, fido bool) *cliHolder
 	h.csrFile = h.write(t, "csr.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}))
 	h.envFile = filepath.Join(h.dir, "envelope.json")
 	if x25519 {
-		// dhkem-x25519 is refused under GODEBUG=fips140=only
+		// The X25519 suite is refused under GODEBUG=fips140=only
 		// (keydelivery.LookupSuite); this holder just needs SOME
 		// separate envelope key to drive the lifecycle under test, so
 		// fall back to the always-approved P-256 suite there. See

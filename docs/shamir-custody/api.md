@@ -158,7 +158,7 @@ Enrolment request (JSON names; the protobuf fields match):
   "username": "carol",
   "role": "custodian",
   "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----...",
-  "encryption_kem": "mlkem768-x25519",
+  "encryption_kem": "DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM",
   "encryption_key": "<base64 public key>",
   "factors": [{ "name": "fido2", "params": { "...": "..." } }],
   "designated": "fido2"

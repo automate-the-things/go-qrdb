@@ -3265,9 +3265,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.KDFParams.Threads	field uint8
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFParams.Time	field uint32
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFPbkdf2SHA256	const github.com/jeremyhahn/go-quicraft/pkg/seal.KDFVersion = 2
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFVersion	type = github.com/jeremyhahn/go-quicraft/pkg/seal.KDFVersion
-github.com/jeremyhahn/go-qrdb/sdk/go.KEMMLKEM768X25519	const untyped string = "mlkem768-x25519"
-github.com/jeremyhahn/go-qrdb/sdk/go.KEMP256	const untyped string = "dhkem-p256"
-github.com/jeremyhahn/go-qrdb/sdk/go.KEMP384	const untyped string = "dhkem-p384"
+github.com/jeremyhahn/go-qrdb/sdk/go.KEMMLKEM768X25519	const untyped string = "DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"
+github.com/jeremyhahn/go-qrdb/sdk/go.KEMP256	const untyped string = "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"
+github.com/jeremyhahn/go-qrdb/sdk/go.KEMP384	const untyped string = "DHKEM-P-384/HKDF-SHA-384/AES-256-GCM"
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite	type = github.com/jeremyhahn/go-qrdb/pkg/keydelivery.Suite
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.GenerateKey	method (*T)() (crypto/hpke.PrivateKey, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.Name	method (*T)() string
@@ -3276,7 +3276,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.PrivateKey	method (*T)(raw []byte)
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.PublicKey	method (*T)(raw []byte) (crypto/hpke.PublicKey, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.Seal	method (*T)(raw []byte, info []byte, plaintext []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuiteNames	var func() []string
-github.com/jeremyhahn/go-qrdb/sdk/go.KEMX25519	const untyped string = "dhkem-x25519"
+github.com/jeremyhahn/go-qrdb/sdk/go.KEMX25519	const untyped string = "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM"
 github.com/jeremyhahn/go-qrdb/sdk/go.KVDeleteError	type = github.com/jeremyhahn/go-qrdb/pkg/kvstore.DeleteError
 github.com/jeremyhahn/go-qrdb/sdk/go.KVDeleteError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.KVDeleteError.Error	method (*T)() string

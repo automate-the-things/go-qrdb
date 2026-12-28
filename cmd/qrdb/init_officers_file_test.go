@@ -56,7 +56,7 @@ func TestParseOfficersFile_ValidEntry_FullShape(t *testing.T) {
 		Username:          "alice",
 		Role:              "so",
 		CSRPEMPath:        csrPath,
-		EncryptionKEM:     "dhkem-p256",
+		EncryptionKEM:     "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM",
 		EncryptionKeyPath: encKeyPath,
 		Designated:        "fido2",
 	}}})
@@ -70,7 +70,7 @@ func TestParseOfficersFile_ValidEntry_FullShape(t *testing.T) {
 	}
 	o := got[0]
 	if o.Username != "alice" || o.Role != "so" || o.CSRPEM != "ALICE-CSR-PEM" ||
-		o.EncryptionKEM != "dhkem-p256" || string(o.EncryptionKey) != "ALICE-ENC-PUB" || o.Designated != "fido2" {
+		o.EncryptionKEM != "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM" || string(o.EncryptionKey) != "ALICE-ENC-PUB" || o.Designated != "fido2" {
 		t.Errorf("unexpected officer: %+v", o)
 	}
 }
@@ -138,7 +138,7 @@ func TestParseOfficersFile_MissingEncryptionKeyFile(t *testing.T) {
 	path := writeOfficersFile(t, officersFileDocument{Officers: []officersFileEntry{{
 		Username:          "alice",
 		CSRPEMPath:        csrPath,
-		EncryptionKEM:     "dhkem-p256",
+		EncryptionKEM:     "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM",
 		EncryptionKeyPath: filepath.Join(t.TempDir(), "missing.pub"),
 	}}})
 	_, err := parseOfficersFile(path)
@@ -185,7 +185,7 @@ func TestInitCmd_ShamirWithOfficersFile_Success(t *testing.T) {
 		{Username: "alice", Role: "so", CSRPEMPath: alicePath},
 		{
 			Username: "bob", Role: "custodian", CSRPEMPath: bobPath,
-			EncryptionKEM: "dhkem-p256", EncryptionKeyPath: bobEncPath,
+			EncryptionKEM: "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", EncryptionKeyPath: bobEncPath,
 			Designated: "fido2",
 		},
 	}})
@@ -213,7 +213,7 @@ func TestInitCmd_ShamirWithOfficersFile_Success(t *testing.T) {
 		t.Errorf("holder[0] mismatch: %+v", o)
 	}
 	if o := svc.gotOpts.Officers[1]; o.Username != "bob" || o.CSRPEM != "BOB-CSR-PEM" || o.Role != seal.RoleCustodian ||
-		o.EncryptionKEM != "dhkem-p256" || string(o.EncryptionKey) != "BOB-ENC-PUB" || o.Designated != "fido2" {
+		o.EncryptionKEM != "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM" || string(o.EncryptionKey) != "BOB-ENC-PUB" || o.Designated != "fido2" {
 		t.Errorf("holder[1] mismatch: %+v", o)
 	}
 }
