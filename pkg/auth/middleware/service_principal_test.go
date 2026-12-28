@@ -40,8 +40,7 @@ import (
 func servicePrincipalClaims() map[string]*auth.Identity {
 	return map[string]*auth.Identity{
 		"constructed": auth.NewServicePrincipal("xkms", tenantid.System, []string{"kv:read"}),
-		// The tenant-scoped identity Node.TenantServiceContext builds: a
-		// service principal inside one tenant is refused the same way.
+		// A service principal inside one tenant is refused the same way.
 		"tenant-scoped": auth.NewServicePrincipal("xkms", "acme", []string{"users:read", "users:update", "users:enable"}),
 		"subject":       {Subject: auth.ServicePrincipalSubjectPrefix + "xkms", TenantID: tenantid.System},
 		"marker":        {Subject: "alice", TenantID: "acme", Metadata: map[string]string{auth.ServicePrincipalMetadataKey: ""}},

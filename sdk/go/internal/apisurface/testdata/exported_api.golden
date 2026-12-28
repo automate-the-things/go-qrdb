@@ -6563,10 +6563,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Error	method (*
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.Permission	field github.com/jeremyhahn/go-qrdb/pkg/permission.Permission
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltinMethodRuleError.ServiceThrottled	field bool
-github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.CeremonyOperationRefusedError
-github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Error	method (*T)() string
-github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Method	field string
-github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ClientCreateError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ClientCreateError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ClientCreateError.Error	method (*T)() string
@@ -6590,15 +6586,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.EngineCreateError.Engine	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.EngineCreateError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.EngineCreateError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.EngineCreateError.Unwrap	method (*T)() error
-github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrCeremonyOperationRefused	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrNilWrappedAuthorizer	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrNoAuthFactorTenantRouting	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrNoServicePrincipal	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrNoTenantRouting	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrNodeClosed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrSealNotEnabled	var error
-github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrTenantServiceContextExpired	var error
-github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrTenantServiceContextStrictTenant	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ErrTrustPoolNotWired	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.HostCreateError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.HostCreateError.Err	field error
@@ -6648,7 +6641,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ServiceContext	method (*T)(ctx co
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Services	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle.Node
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.StrictSeparation	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.TenantScopedCredentialRetrieve	method (*T)(tenantIDFromCtx func(context.Context) (string, bool)) (github.com/jeremyhahn/go-qrdb/pkg/secret.CredentialRetrieveFunc, error)
-github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.TenantServiceContext	method (*T)(ctx context.Context, tenantID string) (context.Context, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Unseal	method (*T)(ctx context.Context, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.UserAuthFactorService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.UserAuthFactorServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.UserService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/user.UserServicer
@@ -6690,12 +6682,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantInfraError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantInfraError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantInfraError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantInfraError.Unwrap	method (*T)() error
-github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError	type struct
-github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Err	field error
-github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Error	method (*T)() string
-github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Reason	field string
-github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.TenantID	field string
-github.com/jeremyhahn/go-qrdb/sdk/go/node.TenantServiceContextError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError	type = github.com/jeremyhahn/go-qrdb/pkg/ratelimit.UnenforcedMethodRuleError
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.UnenforcedMethodRuleError.Method	field string
@@ -7037,7 +7023,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.Admit	method (*T)(ctx
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AdmitIdentity	method (*T)(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AdmitStream	method (*T)(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) (time.Duration, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AdmitTenant	method (*T)(ctx context.Context, tenantID string) error
-github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AuditCeremonyRefusal	method (*T)(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, method string, refusal error) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AuthMethods	method (*T)() []string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.Authenticate	method (*T)(ctx context.Context) (context.Context, *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/server.AuthMiddleware.AuthenticateDelegation	method (*T)(ctx context.Context, chain []*crypto/x509.Certificate) (context.Context, *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, error)
@@ -12066,9 +12051,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.BarrierSealedError.As	me
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.BarrierSealedError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.BarrierSealedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.BarrierSealedError.Unwrap	method (*T)() error
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.CeremonyAuthMiddlewareAbsentError	type struct
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.CeremonyAuthMiddlewareAbsentError.Error	method (*T)() string
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.CeremonyAuthMiddlewareAbsentError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ContextBinder	type func(ctx context.Context) (context.Context, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError.Error	method (*T)() string

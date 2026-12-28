@@ -354,9 +354,6 @@ func (c *ModuleConn) admit(ctx context.Context, m *moduleMethod) (context.Contex
 		if err := c.t.gate(m.name); err != nil {
 			return nil, err
 		}
-		if err := c.t.ceremonyAdmitAuthorized(ctx, m.name); err != nil {
-			return nil, c.t.ceremonyRefused(ctx, m.name, err)
-		}
 		// A network listener does not authenticate the caller of a public
 		// method, so its handler sees no caller here either.
 		ctx = moduleHandlerContext(tenant.WithTenantID(auth.WithIdentity(ctx, nil), ""))

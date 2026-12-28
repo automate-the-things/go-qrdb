@@ -1221,18 +1221,6 @@ func TestInProcess_GateRefusals(t *testing.T) {
 			}
 		}
 	})
-	t.Run("tenant service ceremony", func(t *testing.T) {
-		mod := moduletest.New()
-		conn := readerConn(t, publicPing{mod})
-		ctx := tenant.WithTenantID(auth.WithIdentity(t.Context(), auth.NewTenantServiceCeremony("svc", inprocTenant, nil)), inprocTenant)
-		ctx = auth.WithCeremonyCheck(ctx, func(context.Context) error { return nil })
-		for _, method := range []string{moduletest.PingMethod, moduletest.GetMethod} {
-			err := conn.Invoke(ctx, method, moduletest.NewRequest("w"), moduletest.NewResponse())
-			if !errors.Is(err, auth.ErrCeremonyOperationRefused) || mod.Calls(method) != 0 {
-				t.Errorf("%s: %v after %d calls, want ErrCeremonyOperationRefused", method, err, mod.Calls(method))
-			}
-		}
-	})
 }
 
 // registerBareService puts a service whose one method has no permission option
