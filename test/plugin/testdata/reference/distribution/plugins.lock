@@ -3,5 +3,5 @@ plugins:
   - id: example.reference
     repository: example.com/qrdb/reference-plugin
     version: v1.0.0
-    digest: h1:YhW3p2Vrhzr9HXqDOL4shSISQyphGuE4749Hs0NlaWk=
+    digest: h1:vwIjVZIDggUn1mf9LRAykSN0fV4TR4yaPp49rK2dH38=
     tag: plugin_reference

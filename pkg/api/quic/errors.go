@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
@@ -55,25 +54,6 @@ func (e *ServiceNotConfiguredError) Error() string {
 		msg += ": " + e.Hint
 	}
 	return msg
-}
-
-// CeremonyCANotConfiguredError is returned when CeremonyInitialize is
-// invoked but the server was not configured with a CeremonyCA via
-// WithCeremonyCA.
-//
-// Unlike REST, this refusal is unconditional here: ceremony.Initialize
-// itself now supports a nil CeremonyCA directly (go-qrdb#548, a BYO-TLS
-// node), but this transport's wire request carries no
-// admin_cert_pem/admin_csr_pem/secret fields at all, so a caller has no
-// way to drive the only admin-credential path (BYOC) that nil CeremonyCA
-// leaves available -- removing this check would just trade one clean
-// refusal for another, not unlock anything. See pkg/api/grpc/errors.go's
-// identical note.
-type CeremonyCANotConfiguredError struct{}
-
-// Error returns a human-readable description.
-func (e *CeremonyCANotConfiguredError) Error() string {
-	return "quic: ceremony CA is not configured"
 }
 
 // InvalidArgumentError is returned when a handler receives an invalid or
