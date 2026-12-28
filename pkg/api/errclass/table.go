@@ -126,6 +126,11 @@ var dominantRules = []rule{
 	// Dominant for the same reason as the layout refusal.
 	tableResolutionStaleRule,
 
+	// CREATE TABLE while the cluster is still activating its date format:
+	// nothing was stored, and a retry succeeds. Dominant for the same reason:
+	// the refusal reaches a transport inside SQLExecutionError.
+	dateFormatPendingRule,
+
 	// A row-lock request that lost: a lock-wait timeout, NOWAIT on a held
 	// row, a deadlock victim, a lost lock -- typed, or in the SQL engine's
 	// numbered rendering. Each is a lost race the client retries, never a
@@ -1893,6 +1898,20 @@ var tableResolutionStaleRule = rule{
 		&service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1},
 		&service.TableDefinitionStaleError{Database: "shop", Name: "orders", Reason: "index idx_sku was dropped"},
 		&service.ReadError{Err: &service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1}},
+	},
+}
+
+// dateFormatPendingRule recognises the refusal of a CREATE TABLE whose wait
+// for featuregate.SQLDateMicroseconds ran out, also behind the SQL engine's
+// Cause() links that errors.As cannot follow.
+var dateFormatPendingRule = rule{
+	name: "feature.NotActiveError.SQLDateMicroseconds",
+	classify: func(err error) (Class, bool) {
+		var pending *feature.NotActiveError
+		return Unavailable, service.AsCause(err, &pending) && pending.Feature == featuregate.SQLDateMicroseconds
+	},
+	samples: []error{
+		&feature.NotActiveError{Feature: featuregate.SQLDateMicroseconds},
 	},
 }
 
