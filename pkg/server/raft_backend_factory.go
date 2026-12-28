@@ -1084,6 +1084,7 @@ type purgingShard struct {
 // The start on the host runs under f.mu, so two passes never start one
 // shard; it is local -- it registers the WAL and starts the shard -- and
 // reads nothing from the system shard. A replica that does not join then
+// makes sure that it has every member's address (routeMembers) and
 // waits for the shard to serve with f.mu released, recorded in f.starting, and
 // is cached only once it serves: until then no caller is handed a shard that
 // cannot answer, and a failed start leaves nothing behind. A founder also
@@ -1133,7 +1134,12 @@ func (f *RaftBackendFactory) startPlanned(ctx context.Context, key raftShardKey,
 	f.starting[key] = start
 	f.mu.Unlock()
 
-	if werr := WaitForShardServing(ctx, f.host, plan.shardID); werr != nil {
+	rs, err = f.routeMembers(ctx, plan, rs)
+	if err != nil {
+		if rs != nil {
+			_ = f.stopShard(rs)
+		}
+	} else if werr := WaitForShardServing(ctx, f.host, plan.shardID); werr != nil {
 		_ = f.stopShard(rs)
 		err = &RaftBackendError{TenantID: plan.tenantID, Database: plan.db, Op: "await-leader", Err: werr}
 	} else if ferr := f.recordFounding(ctx, plan); ferr != nil {
