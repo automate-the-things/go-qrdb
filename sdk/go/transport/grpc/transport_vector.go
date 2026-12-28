@@ -79,6 +79,7 @@ var sdkIndexTypeToProto = map[string]pb.VectorIndexType{
 	transport.IndexHNSW:    pb.VectorIndexType_INDEX_HNSW,
 	transport.IndexFlat:    pb.VectorIndexType_INDEX_FLAT,
 	transport.IndexIVFFlat: pb.VectorIndexType_INDEX_IVF_FLAT,
+	transport.IndexIVFPQ:   pb.VectorIndexType_INDEX_IVF_PQ,
 }
 
 // createIndexType converts a caller's index type name, in any case and with
@@ -102,7 +103,7 @@ type unknownIndexTypeError struct {
 
 // Error returns a human-readable description.
 func (e *unknownIndexTypeError) Error() string {
-	return "grpc transport: unknown vector index type " + strconv.Quote(e.Name) + " (want hnsw, flat, ivf or ivf_flat)"
+	return "grpc transport: unknown vector index type " + strconv.Quote(e.Name) + " (want hnsw, flat, ivf, ivf_flat or ivf_pq)"
 }
 
 // protoIndexTypeToSDK converts proto VectorIndexType values to
@@ -111,6 +112,7 @@ var protoIndexTypeToSDK = map[pb.VectorIndexType]string{
 	pb.VectorIndexType_INDEX_HNSW:     transport.IndexHNSW,
 	pb.VectorIndexType_INDEX_FLAT:     transport.IndexFlat,
 	pb.VectorIndexType_INDEX_IVF_FLAT: transport.IndexIVFFlat,
+	pb.VectorIndexType_INDEX_IVF_PQ:   transport.IndexIVFPQ,
 }
 
 // ---------------------------------------------------------------------------

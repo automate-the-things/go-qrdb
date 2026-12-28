@@ -497,6 +497,7 @@ func TestIndexTypeToProto_AllValues(t *testing.T) {
 		{"HNSW", transport.IndexHNSW, pb.VectorIndexType_INDEX_HNSW},
 		{"Flat", transport.IndexFlat, pb.VectorIndexType_INDEX_FLAT},
 		{"IVFFlat", transport.IndexIVFFlat, pb.VectorIndexType_INDEX_IVF_FLAT},
+		{"IVFPQ", transport.IndexIVFPQ, pb.VectorIndexType_INDEX_IVF_PQ},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -517,6 +518,7 @@ func TestProtoIndexTypeToTransport_AllValues(t *testing.T) {
 		{"HNSW", pb.VectorIndexType_INDEX_HNSW, transport.IndexHNSW},
 		{"Flat", pb.VectorIndexType_INDEX_FLAT, transport.IndexFlat},
 		{"IVFFlat", pb.VectorIndexType_INDEX_IVF_FLAT, transport.IndexIVFFlat},
+		{"IVFPQ", pb.VectorIndexType_INDEX_IVF_PQ, transport.IndexIVFPQ},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
