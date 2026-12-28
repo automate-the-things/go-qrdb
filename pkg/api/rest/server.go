@@ -64,6 +64,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/l4relay"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
@@ -366,6 +367,12 @@ type Server struct {
 	// routes are not registered.
 	clusterKeyReceiver ClusterKeyReceiver
 
+	// l4Relay serves the tunnels other nodes open to this one to hand on a
+	// client connection. When nil the tunnel's protocols are not offered.
+	l4Relay *l4relay.Server
+	// endL4Tunnels closes the tunnels l4Relay serves. Nil without one.
+	endL4Tunnels context.CancelFunc
+
 	// awaitingAdminCredentialProbe controls the awaiting-admin-credential
 	// gate (go-qrdb#548 review item 3). While it reports true, only
 	// ceremony status and ceremony-initialize are served -- anonymously,
@@ -586,9 +593,9 @@ func keyDeliveryTLS(base *tls.Config) *tls.Config {
 }
 
 // clusterProtocolsTLS returns base offering protos, ALPN identifiers of the
-// node-to-node channels this listener serves as HTTP/1.1 (key delivery,
-// cluster enrolment), after its own entries, exactly as keyDeliveryTLS
-// describes for the key-delivery ones.
+// node-to-node channels this listener serves (key delivery and cluster
+// enrolment as HTTP/1.1, the relay tunnel), after its own entries, exactly as
+// keyDeliveryTLS describes for the key-delivery ones.
 func clusterProtocolsTLS(base *tls.Config, protos []string) *tls.Config {
 	return clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
 		offered := slices.Clone(c.NextProtos)
@@ -607,7 +614,8 @@ func clusterProtocolsTLS(base *tls.Config, protos []string) *tls.Config {
 // clusterProtocols lists the ALPN identifiers of the node-to-node channels
 // this server serves: the key-delivery ones when it receives cluster keys
 // (WithClusterKeyReceiver), the enrolment ones when it signs joiners' CSRs
-// (WithClusterJoin). Empty when it serves neither.
+// (WithClusterJoin), the relay tunnel's when it has a relay. Empty when it
+// serves none.
 func (s *Server) clusterProtocols() []string {
 	var protos []string
 	if s.clusterKeyReceiver != nil {
@@ -616,7 +624,26 @@ func (s *Server) clusterProtocols() []string {
 	if s.clusterJoinProvider != nil {
 		protos = append(protos, clusterenroll.Protocols...)
 	}
+	if s.l4Relay != nil {
+		protos = append(protos, l4relay.Protocols...)
+	}
 	return protos
+}
+
+// serveL4Tunnels hands a connection that negotiated one of the relay tunnel's
+// protocols to l4Relay. Such a connection carries no HTTP: its bytes are a
+// client's, on their way to one of this node's listeners.
+func (s *Server) serveL4Tunnels() {
+	ctx, end := context.WithCancel(context.Background())
+	s.endL4Tunnels = end
+	serve := func(_ *http.Server, conn *tls.Conn, _ http.Handler) {
+		if err := s.l4Relay.ServeConn(ctx, conn); err != nil {
+			slog.Warn("Relay tunnel refused", "peer", conn.RemoteAddr(), "error", err)
+		}
+	}
+	for _, p := range l4relay.Protocols {
+		s.server.TLSNextProto[p] = serve
+	}
 }
 
 // WithCACertPool sets the CA certificate pool used by the forwarding
@@ -1539,6 +1566,9 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		// HTTP/1.1.
 		keydelivery.ServeHTTP1Protocols(s.server, protos...)
 	}
+	if s.l4Relay != nil {
+		s.serveL4Tunnels()
+	}
 
 	return s
 }
@@ -1986,6 +2016,11 @@ func (s *Server) Stop() {
 	}
 	if err := <-http2Stopped; err != nil {
 		slog.Error("REST server shutdown error", "error", err)
+	}
+	// Shutdown gives a relay tunnel the time it gives a request, and closes
+	// no connection still in use after it.
+	if s.endL4Tunnels != nil {
+		s.endL4Tunnels()
 	}
 	// Start serves the listener on a goroutine, so a Stop that runs before
 	// that goroutine has registered it finds no listener for Shutdown

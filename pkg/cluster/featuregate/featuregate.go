@@ -449,6 +449,16 @@ const SQLDateMicroseconds feature.Feature = "sql-date-microseconds"
 // standalone ledger, while still placing replicas outside the signed set.
 const ServingSetPlacement feature.Feature = "serving-set-placement"
 
+// TenantL4Passthrough is the relay of a client's connection to a node that
+// serves the client's tenant, the client's TLS unended on the way
+// (pkg/l4relay). It adds no Raft command, but a node that predates it does not
+// offer the tunnel's protocol, so a node relays only once every member
+// supports it (docs/plans/2728.md). It is not in supported yet: a binary
+// advertises it only once every listener relays and accepts a relayed
+// connection (docs/SPEC.md row tenant-l4-passthrough), since the gate would
+// otherwise activate it on nodes that cannot take the connections.
+const TenantL4Passthrough feature.Feature = "tenant-l4-passthrough"
+
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
