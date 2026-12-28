@@ -33,8 +33,9 @@ type ContextBinder func(ctx context.Context) (context.Context, error)
 // unchanged. A nil binder makes New fail with *NilContextBinderError. With
 // no binder installed the context is passed through untouched.
 //
-// The login client (Transport.LoginClient) is the one exception: its caller is
-// not signed in yet, so the binder does not run for it.
+// The login client (Transport.LoginClient) and the two steps of redeeming an
+// invitation with a passkey are the exceptions: their caller is not signed in
+// yet, so the binder does not run for them.
 func WithContextBinder(b ContextBinder) Option {
 	return func(t *Transport) {
 		t.binder = &contextBinder{bind: b}
@@ -89,7 +90,7 @@ func (e *CeremonyAuthMiddlewareAbsentError) Error() string {
 }
 
 // admit is the one gate every dispatch entry point passes, except the login
-// client's (admitLogin): the sealed-window and awaiting-admin-credential gate,
+// client's and the passkey redemption's (admitLogin): the sealed-window and awaiting-admin-credential gate,
 // then the context binder. The returned context is the one the entry point
 // hands to the auth middleware and the handler.
 func (t *Transport) admit(ctx context.Context, method string) (context.Context, error) {
@@ -119,7 +120,8 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 // is by definition not signed in, so it holds no identity for a ContextBinder
 // to bind, and each login method decides on what the call itself carries: the
 // proof, or the bearer. Nothing a login method does rests on an identity in the
-// context.
+// context. The two steps of redeeming an invitation with a passkey pass it for
+// the same reason: the token is their authority.
 func (t *Transport) admitLogin(method string) error {
 	return t.gate(method)
 }

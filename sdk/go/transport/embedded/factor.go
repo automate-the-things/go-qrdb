@@ -92,6 +92,42 @@ type TenantFactorVerifier interface {
 	VerifyTenant(ctx context.Context, tenantID string, factor *auth.AuthFactor, challenge transport.VerifyChallenge) error
 }
 
+// FactorEnroller verifies that a new authenticator is in its caller's
+// possession before it becomes an account's first factor. It is the
+// enrollment counterpart of FactorVerifier: the embedding host supplies one
+// per factor type with WithFactorEnroller, and go-qrdb ships none.
+type FactorEnroller interface {
+	// Type returns the factor type this enroller handles.
+	Type() transport.FactorType
+
+	// BeginEnrollment issues the challenge a new factor of subject answers.
+	// The transport keeps its own copy of the challenge and the metadata
+	// until one answer consumes it, at the latest at expiresAt; a zero
+	// expiresAt takes the transport's default, which is also the longest.
+	BeginEnrollment(ctx context.Context, subject transport.EnrollSubject) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+
+	// VerifyEnrollment verifies the answer to that challenge and returns the
+	// record to store and what the ceremony proved about the key. A fido2
+	// record carries the auth.MetadataPasskey* values its login needs. Owner,
+	// provenance and attestation metadata are set by the server.
+	VerifyEnrollment(ctx context.Context, subject transport.EnrollSubject, proof transport.EnrollmentProof) (*auth.AuthFactor, auth.VerifiedAttestation, error)
+}
+
+// WithFactorEnroller registers the enroller for its Type(). The last
+// registration for a type wins; a nil enroller is ignored. Without one for
+// fido2, redeeming an invitation with a passkey is refused.
+func WithFactorEnroller(e FactorEnroller) Option {
+	return func(t *Transport) {
+		if e == nil {
+			return
+		}
+		if t.factorEnrollers == nil {
+			t.factorEnrollers = make(map[transport.FactorType]FactorEnroller)
+		}
+		t.factorEnrollers[e.Type()] = e
+	}
+}
+
 // verifyFactor dispatches to the tenant-aware verifier when the registered
 // verifier implements TenantFactorVerifier, otherwise the base Verify.
 // Centralises the tenant-vs-legacy choice for the login + factor paths.

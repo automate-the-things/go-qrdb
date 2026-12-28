@@ -117,3 +117,15 @@ func (t *Transport) Register(ctx context.Context, req *transport.RegisterRequest
 	}
 	return &out, nil
 }
+
+// BeginRedeemInvitationWithFactor is embedded-only; it refuses with
+// *transport.EmbeddedOnlyError and no network I/O.
+func (t *Transport) BeginRedeemInvitationWithFactor(context.Context, *transport.BeginRedeemInvitationFactorRequest) (*transport.EnrollmentChallenge, error) {
+	return nil, transport.RefuseEmbeddedOnly("quic", transport.OpBeginRedeemInvitationWithFactor)
+}
+
+// RedeemInvitationWithFactor is embedded-only; it refuses with
+// *transport.EmbeddedOnlyError and no network I/O.
+func (t *Transport) RedeemInvitationWithFactor(context.Context, *transport.RedeemInvitationFactorRequest) (*transport.AuthFactorAddResponse, error) {
+	return nil, transport.RefuseEmbeddedOnly("quic", transport.OpRedeemInvitationWithFactor)
+}

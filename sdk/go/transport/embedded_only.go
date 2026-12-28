@@ -26,6 +26,14 @@ var ErrEmbeddedOnly = errors.New("transport: operation is embedded-only; no remo
 // *EmbeddedOnlyError; metadata keys "operation" and "transport".
 const ReasonEmbeddedOnly = "EMBEDDED_ONLY"
 
+// The two steps of redeeming an invitation with a first passkey
+// (InvitationClient). The host runs the WebAuthn ceremony and calls them
+// in-process.
+const (
+	OpBeginRedeemInvitationWithFactor = "BeginRedeemInvitationWithFactor"
+	OpRedeemInvitationWithFactor      = "RedeemInvitationWithFactor"
+)
+
 // Seal-store operation names: the SealStoreClient methods.
 const (
 	OpSealStorePut     = "SealStorePut"
@@ -39,7 +47,10 @@ const (
 )
 
 // EmbeddedOnlyOperations is the one documented list of operations no remote
-// transport serves. Owner ruling 1234 (2026-11-23): "the seal store DATA is
+// transport serves: the seal-store verbs and the two steps of redeeming an
+// invitation with a passkey, whose proof only the embedding host can verify.
+//
+// For the seal store, owner ruling 1234 (2026-11-23): "the seal store DATA is
 // never reachable over the network, but seal and unseal ARE, or the system
 // could not be unsealed. So: SealStoreClient data and management verbs are a
 // named embedded-only exclusion that remote transports refuse; the seal and
@@ -57,6 +68,8 @@ var EmbeddedOnlyOperations = []string{
 	OpSealStoreList,
 	OpSealStoreReseal,
 	OpSealStoreStatus,
+	OpBeginRedeemInvitationWithFactor,
+	OpRedeemInvitationWithFactor,
 }
 
 // IsEmbeddedOnly reports whether op is in EmbeddedOnlyOperations.
@@ -80,7 +93,7 @@ type EmbeddedOnlyError struct {
 
 // Error names the operation and the transport.
 func (e *EmbeddedOnlyError) Error() string {
-	return fmt.Sprintf("transport %s: %s is embedded-only (ruling 1234); use the embedded transport: %v",
+	return fmt.Sprintf("transport %s: %s is embedded-only; use the embedded transport: %v",
 		e.Transport, e.Operation, ErrEmbeddedOnly)
 }
 
