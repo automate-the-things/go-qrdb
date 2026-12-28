@@ -58,6 +58,33 @@ The response is `{ "status": "deleted" }` (gRPC / Unix
 - An index entry that names a different factor is left alone: `Delete` frees
   only what this factor claimed.
 
+### A certificate binding and its `mtls` factor
+
+An account bound to a client certificate holds one `mtls` factor for the bound
+key, written by the server with the binding. No separate `Add` is needed, and
+`mtls` login works for an account certified by an invitation, a registration,
+a certificate enrolment or a direct binding alike.
+
+| Property | Value |
+|---|---|
+| `id` | `mtls-` + the binding's thumbprint |
+| `credential`, `spki_credential` | SHA-256 of the certificate's SubjectPublicKeyInfo, not of the certificate: a certificate renewed over the same key keeps its factor |
+| end of validity | the binding's `not_after`; none when the binding has none |
+
+- **Binding and factor are one commit.** Adding, renewing, replacing or
+  removing a binding changes the factor in the same write, or changes nothing.
+- **A key another account of the tenant holds as a factor cannot be bound.**
+  The binding is refused with `ErrFactorAlreadyExists` and not written.
+- **An `mtls` factor the account enrolled itself for that key is taken over**
+  by the binding: it gets the binding's end of validity and goes with it.
+- **A factor past its end of validity is absent.** `List`, `Get`, `Remove`,
+  `Delete` and login answer as if it did not exist, from that instant on. It
+  does not count as an active factor, so it does not keep another factor from
+  being the user's last one. The binding itself stays listed on the user,
+  expired. Binding the key again with a later end brings the factor back.
+- **Only a binding gives a factor an end.** `Add` and `Rotate` take none, and
+  the factor a call returns does not show it on the wire.
+
 ### Conditional add — the one-time claim and the expected version
 
 `Add` takes two optional conditions. With either set, the factor is enrolled

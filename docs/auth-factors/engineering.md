@@ -209,6 +209,26 @@ Storage keys: `so-pin` and `user-pin`, each a JSON-encoded `PINRecord`.
   `InvalidFactorError`. A key may be absent: the recorder does not require all
   three. No wire handler reaches those two methods. The four constants are
   re-exported by `sdk/go`.
+- **A certificate binding commits with its `mtls` factor.** `pkg/user` plans
+  the factor changes of a user write with `factorrecord.PlanMTLSBindings` and
+  puts the plan's guards and writes in the batch that writes the user record,
+  so neither exists without the other. All enrolments and removals of one write
+  rest on one read of the factor set, guard it once and write it at most once.
+  A missed guard is the same lost race as a changed user record and is retried
+  the same way. The batch needs a `kvstore.MultiGuardedBatchKVStore`; over any
+  other store a write that binds a certificate is refused with
+  `*user.StoreError`. The `remove_cert_binding` audit record names the factors
+  removed with the binding under `removed_factor_ids`.
+- **Expiry is a rule of the read, never a write.**
+  `auth.AuthFactor.ExpiresAt` is set by `PlanMTLSBindings` alone, from the
+  binding's `NotAfter`; `Add` and `Rotate` refuse a factor that carries it.
+  From that instant (`IsExpired(now)`, the instant included) `List` and
+  `ListStrict` leave the factor out, `Get`, `LookupByCredentialKey`,
+  `MarkUsed`, `RecordUsage`, `Remove` and `Delete` return
+  `*auth.FactorNotFoundError`, and `HasActiveFactor`, the last-factor rule and
+  the conditions of `AddConditional` do not count it. `IsActive()` still means
+  "not revoked" only. The record stays stored until the account's next binding
+  write withdraws it, its binding is removed or the user is purged.
 - **The server stamps `attest_level=none` on every `Add` and `Rotate`**
   (`auth.Unattested().Stamp`), so a factor that proved nothing is positively
   marked. **A verified attestation is recorded through

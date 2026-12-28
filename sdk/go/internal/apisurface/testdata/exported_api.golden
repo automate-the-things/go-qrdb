@@ -246,8 +246,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor	type = github.com/jeremyhahn/go-
 github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.Clone	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor
 github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.CreatedBy	field string `json:"created_by,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.Credential	field []byte `json:"credential"`
+github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.ExpiresAt	field *time.Time `json:"expires_at,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.ID	field string `json:"id"`
 github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.IsActive	method (*T)() bool
+github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.IsExpired	method (*T)(now time.Time) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.Label	field string `json:"label,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.LastUsedAt	field *time.Time `json:"last_used_at,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.AuthFactor.Metadata	field map[string]string `json:"metadata,omitempty"`
