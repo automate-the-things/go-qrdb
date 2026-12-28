@@ -724,6 +724,9 @@ func releaseOnPushDefects(src []byte) []string {
 		if !strings.Contains(n.Run, `git tag --list 'v*' --points-at "${HEAD_SHA}"`) {
 			defects = append(defects, nextTagStep+" must stop when a v* tag already names the commit, so a hand tag is not tagged twice")
 		}
+		if !strings.Contains(n.Run, `DOCS_ONLY_PATTERN='(\.md$|^docs/)'`) || !strings.Contains(n.Run, `while docs_only "${at}"; do`) {
+			defects = append(defects, nextTagStep+" must choose no tag for a push that changes documentation only, by ci.yml's DOCS_ONLY_PATTERN")
+		}
 		if !strings.Contains(n.Run, highestTagCommand) {
 			defects = append(defects, nextTagStep+" must take the highest tag with "+highestTagCommand)
 		}
@@ -934,6 +937,8 @@ func TestTheReleaseOnPushGateSeesEachWayItCanDrift(t *testing.T) {
 			"      - name: Dispatch the release workflow\n        continue-on-error: true\n",
 			"must fail the run",
 		},
+		"a wider documentation rule": {`(\.md$|^docs/)`, `(\.md$|^docs/|^scripts/)`, "documentation only"},
+		"no documentation rule":      {`while docs_only "${at}"; do`, `while false; do`, "documentation only"},
 		"an expression in run": {
 			`release.yml --ref "${TAG}" --repo`,
 			`release.yml --ref "${{ steps.next.outputs.tag }}" --repo`,
@@ -1045,6 +1050,79 @@ func TestReleaseOnPushChoosesTheNextAlphaTag(t *testing.T) {
 			}
 			if string(got) != "tag="+tc.want+"\n" {
 				t.Fatalf("outputs = %q, want tag=%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestReleaseOnPushSkipsADocumentationOnlyPush runs the version step on pushes
+// of one or more commits: documentation alone chooses no tag, any code in the
+// push chooses one, and so does a diff or a run list that cannot be read.
+func TestReleaseOnPushSkipsADocumentationOnlyPush(t *testing.T) {
+	step := releaseOnPushStep(t, nextTagStep)
+	docs := []string{"README.md", "docs/a/b.png"}
+	for _, tc := range []struct {
+		name    string
+		commits [][]string // the files each pushed commit writes, oldest first
+		runs    string     // what gh prints for the commit before the push
+		root    bool       // the pushed commit has no parent
+		tagged  bool
+	}{
+		{"documentation", [][]string{docs}, "1", false, false},
+		{"two documentation commits", [][]string{docs, {"docs/c.md"}}, "2", false, false},
+		{"documentation and code in one commit", [][]string{{"README.md", "main.go"}}, "1", false, true},
+		{"code below a documentation commit", [][]string{{"main.go"}, docs}, "1", false, true},
+		{"code named like documentation", [][]string{{"docs.go", "pkg/docs/a.go"}}, "1", false, true},
+		{"an unreadable diff", [][]string{docs}, "1", true, true},
+		{"an empty commit", [][]string{nil}, "1", false, true},
+		{"an unreadable run list", [][]string{docs}, "", false, true},
+		{"a run list that is no number", [][]string{docs}, "null", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, bin := t.TempDir(), t.TempDir()
+			git := gitFixture(t, dir)
+			var before, head string
+			if tc.root {
+				if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte("0.1.0\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				before = commitVersion(t, dir, git, "0.1.0")
+				git("tag", "v0.1.0-alpha")
+			}
+			for i, files := range tc.commits {
+				for _, name := range files {
+					path := filepath.Join(dir, filepath.FromSlash(name))
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, fmt.Appendf(nil, "change %d\n", i), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					git("add", name)
+				}
+				git("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("change %d", i))
+				head = git("rev-parse", "HEAD")
+			}
+			// gh knows a run for the commit before the push and for no other.
+			gh := "#!/usr/bin/env bash\ncase \" $* \" in\n" +
+				"  *\" --commit ${BEFORE_SHA:-none} \"*) [ -n \"${RUNS_BEFORE}\" ] || exit 1; echo \"${RUNS_BEFORE}\" ;;\n" +
+				"  *) echo 0 ;;\nesac\n"
+			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(t.TempDir(), "output")
+			log, err := runStep(dir, step.Run, "HEAD_SHA="+head, "GITHUB_OUTPUT="+output, "GITHUB_REPOSITORY=o/r",
+				"BEFORE_SHA="+before, "RUNS_BEFORE="+tc.runs, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if err != nil {
+				t.Fatalf("choose the next tag: %v: %s", err, log)
+			}
+			got, err := os.ReadFile(output)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if tagged := strings.HasPrefix(string(got), "tag=v"); tagged != tc.tagged || (!tagged && len(got) != 0) {
+				t.Fatalf("outputs = %q, want a tag: %v; log: %s", got, tc.tagged, log)
 			}
 		})
 	}
