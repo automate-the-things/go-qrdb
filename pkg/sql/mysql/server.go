@@ -29,9 +29,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/l4relay"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/internal/sessionguard"
+	"github.com/jeremyhahn/go-qrdb/pkg/sql/internal/sqlrelay"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/provider"
 )
 
@@ -112,6 +114,9 @@ type Server struct {
 	// clientLimit charges every connection and statement to its client
 	// address's bucket (WithClientLimiter); nil limits nothing.
 	clientLimit *clientlimit.Limiter
+	// l4Relay relays clients to other nodes and accepts theirs (WithL4Relay);
+	// nil relays nothing.
+	l4Relay *l4relay.Server
 }
 
 // ServerOption configures optional Server dependencies.
@@ -121,6 +126,17 @@ type ServerOption func(*Server)
 func WithTLS(cfg *tls.Config) ServerOption {
 	return func(s *Server) {
 		s.tlsConfig = cfg
+	}
+}
+
+// WithL4Relay makes the server relay the connections relay's Decider sends to
+// other nodes, unterminated, and serve the ones other nodes relay to it. The
+// tunnels arrive at the REST listener that has the same relay. It takes effect
+// with WithTLS, since a client names its server in its TLS alone; a nil relay
+// changes nothing.
+func WithL4Relay(relay *l4relay.Server) ServerOption {
+	return func(s *Server) {
+		s.l4Relay = relay
 	}
 }
 
@@ -381,6 +397,9 @@ func (s *Server) Start() error {
 	ln, err := net.Listen("tcp", s.addr)
 	if err != nil {
 		return &ServerStartError{Err: err}
+	}
+	if s.l4Relay != nil && s.tlsConfig != nil {
+		ln = sqlrelay.Listen(s.l4Relay, ln, "mysql", s.tlsConfig)
 	}
 	s.listener = ln
 	cfg.Listener = ln
