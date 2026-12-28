@@ -66,12 +66,13 @@ const (
 	maxAddrFlows = 32
 )
 
-// The TLS alerts a refusal carries (RFC 8446, section 6.2), and the QUIC error
-// codes that carry an alert (RFC 9001, section 4.8).
-const (
-	errAlertInternal tls.AlertError = 80
-	cryptoErrorBase                 = 0x100
-)
+// errAlertInternal is the TLS alert of a refusal that Route gave no alert for
+// (RFC 8446, section 6.2).
+const errAlertInternal tls.AlertError = 80
+
+// cryptoErrorBase plus an alert is the QUIC error code that carries the alert
+// (RFC 9001, section 4.8).
+const cryptoErrorBase = 0x100
 
 // flowState is how far the relaying node is with a connection.
 type flowState uint8
