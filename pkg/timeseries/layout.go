@@ -135,11 +135,11 @@ func tagIndexKey(name, value string, previous bool) []byte {
 }
 
 // pointRange is a key range that holds the points of one metric between two
-// times.
+// times. Points of other metrics can lie inside it, so what an iterator finds
+// there counts only when holds says so.
 type pointRange struct {
 	lower, upper []byte
-	// previous says that the range is one of the previous release's, which
-	// can also hold points of a metric with a longer name.
+	// previous says that the range is one of the previous release's.
 	previous bool
 }
 
@@ -150,7 +150,25 @@ func (r pointRange) iteratorOptions() *storage.IteratorOptions {
 
 // holds reports whether key, met inside the range, is a point of its metric.
 func (r pointRange) holds(key []byte) bool {
-	return !r.previous || isOwnPointKey(key, r.lower)
+	if r.previous {
+		return isOwnPointKey(key, r.lower)
+	}
+	return isCompoundPointKey(key, r.lower)
+}
+
+// isCompoundPointKey reports whether key, met inside a compound range that
+// begins at lower, is a compound key. Points stored before the group began to
+// use the compound keys stay under the previous release's keys, and one whose
+// metric goes on with zero bytes where this metric ends lies in the range.
+//
+// The two never look alike. A compound key without tags is as long as lower,
+// the metric and a timestamp, and one with tags ends with the zero byte that
+// ends a string member. A key of the previous release ends with ":" and the 16
+// hexadecimal digits of its tag hash, and none of these can be part of the
+// zero bytes that end the metric in lower: such a key is at least nine bytes
+// longer than lower and its last byte is not zero.
+func isCompoundPointKey(key, lower []byte) bool {
+	return len(key) == len(lower) || key[len(key)-1] == 0
 }
 
 // closedPointRange covers metric from start to end, both included.

@@ -384,11 +384,15 @@ func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 		}
 	}
 
-	iter := batch.NewIterator(closedPointRange(req.Metric, startTime, endTime, previous).iteratorOptions())
+	keys := closedPointRange(req.Metric, startTime, endTime, previous)
+	iter := batch.NewIterator(keys.iteratorOptions())
 	defer func() { _ = iter.Close() }()
 
 	var toDelete [][]byte
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
+		if !previous && !keys.holds(iter.Key()) {
+			continue
+		}
 		if len(req.Tags) > 0 {
 			raw := iter.Value()
 			if err := iter.Error(); err != nil {
@@ -504,11 +508,15 @@ func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time
 		}
 	}
 
-	iter := batch.NewIterator(expiredPointRange(metric, cutoff, previous).iteratorOptions())
+	keys := expiredPointRange(metric, cutoff, previous)
+	iter := batch.NewIterator(keys.iteratorOptions())
 	defer func() { _ = iter.Close() }()
 
 	var toDelete [][]byte
 	for ok := iter.SeekToFirst(); ok && iter.Valid() && len(toDelete) < MaxRetentionDeletesPerApply; ok = iter.Next() {
+		if !previous && !keys.holds(iter.Key()) {
+			continue
+		}
 		toDelete = append(toDelete, cloneKey(iter.Key()))
 	}
 	if err := iter.Error(); err != nil {

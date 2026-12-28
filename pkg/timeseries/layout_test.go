@@ -420,6 +420,103 @@ func TestSelectKeys_PreviousReads(t *testing.T) {
 	}
 }
 
+// TestStorage_PreviousPointInACompoundRange: a point stored before the change
+// stays in the store, and its key can lie in the compound range of a metric
+// its own name, or its name and its time, begins with. No query of that metric
+// returns it, and no delete or retention of that metric removes it.
+func TestStorage_PreviousPointInACompoundRange(t *testing.T) {
+	at := ts(2026, 1, 1, 0, 0, 0)
+	inRange := string(timestampMember(at.UnixNano()))
+	for name, tc := range map[string]struct {
+		metric string
+		old    DataPoint
+	}{
+		"name goes on with a time and more": {
+			metric: "disk:0", old: DataPoint{Metric: "disk:0\x00\x00" + inRange + "x", Value: 7, Timestamp: at},
+		},
+		"name goes on with a time": {
+			metric: "disk:0", old: DataPoint{Metric: "disk:0\x00\x00" + inRange, Value: 7, Timestamp: at},
+		},
+		"name goes on with a time and zero bytes": {
+			metric: "disk:0", old: DataPoint{Metric: "disk:0\x00\x00" + inRange + "a\x00\x00b\x00\x00", Value: 7, Timestamp: at,
+				Tags: map[string]string{"host": "a"}},
+		},
+		"name ends with the end of the shorter": {
+			metric: "disk:0", old: DataPoint{Metric: "disk:0\x00\x00", Value: 7, Timestamp: at},
+		},
+		"time begins with the end of the shorter": {
+			metric: "disk:", old: DataPoint{Metric: "disk", Value: 7, Timestamp: time.Unix(0, 5)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStorage(t)
+			if err := writeBatch(t, SelectKeys(s, false), []DataPoint{tc.old}); err != nil {
+				t.Fatalf("write in the previous keys: %v", err)
+			}
+			oldKey := buildDataPointKey(tc.old.Metric, tc.old.Timestamp, tc.old.Tags)
+			keys := compoundPointRange(tc.metric, math.MinInt64, math.MaxInt64)
+			if bytes.Compare(oldKey, keys.lower) < 0 || bytes.Compare(oldKey, keys.upper) >= 0 {
+				t.Fatalf("the key %q is no longer in the range of %q; the test shows nothing", oldKey, tc.metric)
+			}
+			requireOldPoint := func(after string) {
+				t.Helper()
+				if !slices.Contains(storedKeys(t, s, KeyPrefixPoints), string(oldKey)) {
+					t.Fatalf("%s of %q removed the point of %q", after, tc.metric, tc.old.Metric)
+				}
+			}
+			points := []DataPoint{
+				{Metric: tc.metric, Value: 1, Timestamp: at},
+				{Metric: tc.metric, Value: 2, Timestamp: at, Tags: map[string]string{"host": "a", "z": ""}},
+			}
+			if err := writeBatch(t, s, points); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+
+			got, err := s.Query(tc.metric, smallestTime, largestTime)
+			if err != nil {
+				t.Fatalf("Query: %v", err)
+			}
+			if v := pointValues(got); !slices.Equal(v, []float64{1, 2}) {
+				t.Errorf("Query = %v, want [1 2]", v)
+			}
+			agg, err := s.Aggregate(tc.metric, smallestTime, largestTime, AggSum, 0)
+			if err != nil {
+				t.Fatalf("Aggregate: %v", err)
+			}
+			if len(agg) != 1 || agg[0].Value != 3 {
+				t.Errorf("Aggregate = %+v, want the sum 3", agg)
+			}
+			rich, err := s.QueryRich(&QueryRequest{Metric: tc.metric, StartTime: smallestTime, EndTime: largestTime})
+			if err != nil {
+				t.Fatalf("QueryRich: %v", err)
+			}
+			if len(rich.Points) != 2 {
+				t.Errorf("QueryRich = %+v, want 2 points", rich.Points)
+			}
+
+			if err := applyRetention(t, s, tc.metric, largestTime); err != nil {
+				t.Fatalf("ApplyRetention: %v", err)
+			}
+			requireStored(t, s, tc.metric)
+			requireOldPoint("retention")
+
+			if err := writeBatch(t, s, points); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if err := deleteSeries(t, s, &DeleteRequest{Metric: tc.metric, Tags: map[string]string{"host": "a"}}); err != nil {
+				t.Fatalf("DeleteSeries with a tag: %v", err)
+			}
+			requireStored(t, s, tc.metric, 1)
+			requireOldPoint("a delete with a tag")
+			if err := deleteSeries(t, s, &DeleteRequest{Metric: tc.metric}); err != nil {
+				t.Fatalf("DeleteSeries: %v", err)
+			}
+			requireStored(t, s, tc.metric)
+			requireOldPoint("a delete")
+		})
+	}
+}
+
 // failingLayoutReader fails the read of the layout record.
 type failingLayoutReader struct {
 	storage.Reader
