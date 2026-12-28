@@ -16,7 +16,9 @@ ABAC with the wrapped (RBAC) authorizer:
 1. **Explicit DENY match** → deny immediately with `*abac.PolicyDeniedError`
    (wraps `auth.ErrUnauthorized`, names the policy and rule). ABAC deny
    overrides an RBAC allow.
-2. **Explicit ALLOW match** → allow immediately. ABAC can grant beyond RBAC.
+2. **Explicit ALLOW match** → allow immediately. ABAC can grant beyond RBAC,
+   but not beyond a tenant delegation: a delegated caller is allowed only what
+   its certificate's scope holds.
 3. **No rule matched** → delegate to the inner authorizer. RBAC decides.
 
 With zero policies configured (and `WithLiveReload` not supplied), `Decorate`
@@ -190,6 +192,10 @@ until an active record of that name exists in the policy's tenant**. Create
 the record in that tenant to bring the allow back: no policy changes. For the
 principal of `node.WithServicePrincipal`, that tenant is the system tenant.
 Until then the call falls through to RBAC, as any call that no rule matches.
+
+In a tenant other than the service's own, no `allow` of a system-tenant policy
+applies to it, however the policy selects its subjects: only a policy of the
+target tenant can admit it. A system-tenant `deny` applies in every tenant.
 
 The record is read on each call, so a create, disable or delete applies from
 the service's next call. A policy that selects its subjects another way
