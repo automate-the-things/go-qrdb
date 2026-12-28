@@ -28,6 +28,7 @@ go-qrdb is dual-licensed:
 | `scripts/check-tag-lockstep.sh`, `scripts/lockstep-modules.sh`, `lockstep-baseline` | the lockstep audit and the module-set derivation both the publisher and the auditor read |
 | `scripts/check-version-reconciled.sh` | VERSION/CHANGELOG/tag reconciliation, run by `release-alpha`, by the Release Lockstep workflow, and by `validate` above |
 | `.github/workflows/release-lockstep.yml` | the defence-in-depth audit on every tag push |
+| `.github/workflows/console-pin.yml` | the pull request that pins another console release (see "Console pin workflow" below) |
 | `Makefile` — `check-mod-tidy`, `scripts/check-mod-tidy.sh` | the Lint step that runs `go mod tidy -diff` in every tracked module, so an untidy `go.mod` or `go.sum` fails the change that makes it rather than the release. It fails two ways: `go.mod/go.sum is not tidy in: <module>` with the diff, when the module is untidy; `tidiness is UNKNOWN in: <module>` with the tool's error, when `go mod tidy -diff` could not run there (a download timeout, a module missing from the cache), which says nothing about whether the module is tidy. Only the second is retried, once. `test-mod-tidy` is its self-test |
 
 ## Invariants
@@ -114,7 +115,7 @@ go-qrdb is dual-licensed:
 
 **None.** The operator's existing git identity signs every tag, and the
 Release workflow's `publish` job uses the run's own token, scoped by its
-`permissions:` block. Nothing here needs a dedicated secret or variable.
+`permissions:` block, as `console-pin.yml` does. Nothing here needs a dedicated secret or variable.
 
 ## Tests
 
@@ -123,6 +124,7 @@ Release workflow's `publish` job uses the run's own token, scoped by its
 | `scripts/check-release-alpha_test.sh` (`make test-release-alpha`) | the recipe against a local bare remote and a throwaway signing key, with the merged bump as the fixture's state: HEAD is tagged, no commit is made, every tag is signed and on HEAD, exactly the two tags are pushed, and three refusals -- a VERSION argument the file does not name, a bump the remote's `main` does not hold, and an unsigned HEAD |
 | `scripts/check-tag-lockstep_test.sh` (`make test-tag-lockstep`) | the audit refuses a skewed set, including one whose deepest module's tag sits on another commit |
 | `test/buildgates/release_workflow_test.go` | `release.yml`'s shape, with a mutation for each property: an added trigger, a widened tag pattern, a hand-written tag push, a call to `make release-alpha`, a lockstep audit with no retry or none at all, a skipped VERSION/CHANGELOG check, a gate job (`gate`, `gate-sweeps`, `gate-tags`, the `coverage` legs and `coverage-merge`) missing one of the matching ci.yml commands, `publish` losing its write permission or its dependency on `gate` or `coverage-merge`, a hardcoded `github.com` instead of `github.api_url`, a `RELEASE_BOT` reference, and a step that tolerates failure. It also scans every OTHER workflow file for the same tag-write and `release-alpha` violations |
+| `test/buildgates/console_pin_workflow_test.go` | `console-pin.yml` starts by hand or API only, with one required version, on `main` only; no script holds an expression, no step has both the token and a fetched tool, and the commit is signed. Its version, pin, commit and pull request steps run under bash against stubs: a value that is not a version is refused, and one branch and one pull request are kept. A mutation for each rule |
 | `test/buildgates/action_pins_test.go` | every `uses:` is pinned to a 40-hex commit |
 | `test/buildgates/ci_tiers_test.go` | ci.yml's tiers (see architecture.md, "CI tiers"): every job is in `ci-gate`'s `needs` and has a `check` line tagged `pr`, `web`, `code`, `full` or `nightly`; a `web` job carries exactly the web-tier `if:`, needs `preflight` and `docker-build`, and `ci-gate`'s WEB_ONLY is `${{ needs.preflight.outputs.web_only }}`; a `code` job carries exactly `if: needs.preflight.outputs.docs_only != 'true'`, needs `preflight`, and `ci-gate`'s DOCS_ONLY is `${{ needs.preflight.outputs.docs_only }}`; a `full` job carries exactly the full-tier `if:`, ci.yml's `CI_FULL_TIER` is the same expression and `ci-gate`'s FULL_TIER is `${{ env.CI_FULL_TIER }}`; a `nightly` job carries exactly the schedule-or-dispatch `if:` and NIGHTLY is the same expression; a PR-tier job carries no `if:` and needs no code, full-tier or nightly job, and a code job needs no full-tier or nightly job; every `integration*` job (and a job named `trivy`) is `full`; the pull_request trigger lists `opened`, `synchronize` and `reopened` and not `labeled` (a label change starts no run). Every tier's jobs are pinned by name (`prTierJobs`: `preflight`, `lint`, `lint-gates`; `webTierJobs`: `test-typescript`; `codeTierJobs`: `image`, `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags`; `fullTierJobs`: `integration-standalone`, `integration-features`, `fips`; `nightlyTierJobs`: `soak`, `clusterproof-soak`), each must be in ci.yml with its tag, and the tag counts carry discovery floors, so an empty parse cannot pass. It runs `ci-gate`'s real script under bash: a skip passes only for a `full` job outside a full-tier run, a `nightly` job outside a schedule or dispatch run a `code` job when DOCS_ONLY or WEB_ONLY is `true` or a `web` job when DOCS_ONLY is `true`, and `cancelled`, `failure`, an unreadable result, an unreadable FULL_TIER, NIGHTLY, DOCS_ONLY or WEB_ONLY fail, including the `integration-features` matrix's aggregate result when one leg fails or is cancelled. It also scans every workflow: `ci.yml`'s group on `main` carries the event and the commit, a scheduled run's group is `schedule-<repository>`, with a literal `cancel-in-progress: true` (no `main` run cancels another; an expression, a `main` group that carries the event only, or a ref-keyed group reddens it); every other workflow on pull_request has the ref-keyed group with `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` (a push to `main` never cancels a `main` run; a literal `true` reddens it), and none but `ci.yml` has a `schedule:`; `ci.yml`'s is exactly one entry, cron `0 4 * * *`, 04:00 UTC every night, and a weekly cron, another hour or a second entry reddens it. Each rule has a fixture mutation that must redden it |
 | `test/buildgates/no_deprecated_test.go` (`TestNoLegacyOrDeprecatedAliasLanguage` alone is `make check-no-alias-language`; `make lint-gates` runs it with the rest of `test/buildgates` in `check-action-pins`) | no Go source, proto, CLI command or `docs/*.md` file carries a deprecated declaration, a redirect stub or legacy-alias language. The `docs/` scan is in `make lint-gates` as well as `make test` because a docs-only pull request runs lint and skips the unit suite |
@@ -796,6 +798,30 @@ the three race runs, or a failed soak iteration — and the logs are uploaded as
 artifacts when a job fails. The bench job always uploads `bench-<sha>.txt`; a
 regression is found by comparing it with the previous dispatch on `main` using
 `benchstat`, since a run cannot read another run's artifact.
+
+### Console pin workflow
+
+`.github/workflows/console-pin.yml` pins another release of qrdb-console. It is
+`workflow_dispatch` only, runs on `main` only and takes one input:
+
+```
+POST /repos/{owner}/{repo}/actions/workflows/console-pin.yml/dispatches
+     {"ref":"main","inputs":{"version":"1.2.3"}}
+```
+
+It refuses an input that is not a version, brings the open pull request's
+branch up to `main` (or starts the branch from `main`), installs oras and
+cosign at the versions in `scripts/tool-pins.sh` and runs
+`scripts/stage-console.sh bump`. A release whose digest, checksum or signature
+does not check out ends the job before any commit. The branch is always
+`row/3210-console-pin`, so there is one pull request at a time: a later version
+is one more commit on it, with a new title and text. A version that `main`
+pins already opens nothing. The commit is made through the API, so GitHub signs
+it, and the job starts CI on the branch, because a pull request opened with the
+run's own token starts none.
+
+The console's artifact on `ghcr.io` is read without a login, so its package
+must be public.
 
 ## Integration Target
 

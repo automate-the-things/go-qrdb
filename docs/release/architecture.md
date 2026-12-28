@@ -253,6 +253,11 @@ qrdbd and the headless qrdb CLI twice:
   leaves that directory empty, and a `webui` build with nothing staged does
   not compile. No console release is pinned yet (`CONSOLE_VERSION=none`), so
   the release binaries have no console.
+- **One job proposes a new pin.** `console-pin.yml` takes a console version,
+  checks that release with `scripts/stage-console.sh bump` and keeps one pull
+  request that changes `scripts/console-pins.sh`. It never merges: the pin
+  changes through review and CI like any other change. It has no schedule, so
+  a new console release reaches a build only after someone asks for it.
 
 The workflow does not build a consumer program against the published tags:
 the integration suites already exercise every SDK and API surface.
