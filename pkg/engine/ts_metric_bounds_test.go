@@ -17,6 +17,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -173,13 +175,62 @@ func TestMVCCEngine_TSWrite_CompoundKeys(t *testing.T) {
 	}
 }
 
+// tooLongPointKeyLen is the length of the compound key of a point of "m" with
+// tooLongTags: the prefix, the metric, the timestamp and the tag.
+const tooLongPointKeyLen = len("ts:") + len("m\x00\x00") + 8 + len("k\x00\x00") + 2*(protocol.MaxClientKeyLength/2) + 2
+
+// tooLongTags returns a tag that every write command can carry and no point
+// key can: each zero byte of its value takes two in the key.
+func tooLongTags() map[string]string {
+	return map[string]string{"k": strings.Repeat("\x00", protocol.MaxClientKeyLength/2)}
+}
+
+// tsApplyHost is a group of one: a proposal is applied to state at once.
+type tsApplyHost struct {
+	service.Host // the methods these tests never call
+
+	state *MVCCEngine
+	index uint64
+}
+
+func (h *tsApplyHost) SyncPropose(ctx context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+	h.index++
+	results := make([]sm.Result, 1)
+	err := h.state.Update(ctx, []sm.Entry{{Index: h.index, Cmd: cmd}}, results)
+	return results[0], err
+}
+
+// TestMVCCEngine_TSWrite_TooLongKeyIsTheCallersFault: a caller of every write gets
+// the typed key-length error with the length of the key, the class every
+// transport answers as a bad request, and the promise that nothing is stored.
+func TestMVCCEngine_TSWrite_TooLongKeyIsTheCallersFault(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	svc := service.NewTimeSeriesService(&tsApplyHost{state: newTSEngine(t)}, 1)
+	point := service.DataPoint{Metric: "m", Value: 1, Timestamp: at, Tags: tooLongTags()}
+	for name, err := range map[string]error{
+		"Write":      svc.Write(context.Background(), point.Metric, point.Value, at, point.Tags),
+		"WritePoint": svc.WritePoint(context.Background(), &point),
+		"WriteBatch": svc.WriteBatch(context.Background(), []service.DataPoint{point}),
+	} {
+		var tooLong *protocol.KeyTooLongError
+		if !errors.As(err, &tooLong) || tooLong.Length != tooLongPointKeyLen {
+			t.Errorf("%s = %T (%v), want *protocol.KeyTooLongError with length %d", name, err, err, tooLongPointKeyLen)
+		}
+		if got := errclass.Classify(err); got != errclass.InvalidArgument {
+			t.Errorf("%s: class = %v, want %v", name, got, errclass.InvalidArgument)
+		}
+		if !errors.Is(err, service.ErrNotStored) {
+			t.Errorf("%s = %v, want it to report that nothing is stored", name, err)
+		}
+	}
+}
+
 // TestMVCCEngine_TSWrite_RefusesTooLongKey: a point key over the limit is an
 // application refusal, not an error that would stall the group, and the next
 // entry applies.
 func TestMVCCEngine_TSWrite_RefusesTooLongKey(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	// Every zero byte takes two in the key.
-	tags := map[string]string{"k": strings.Repeat("\x00", protocol.MaxClientKeyLength/2)}
+	tags := tooLongTags()
 	for name, cmd := range map[string][]byte{
 		"write":       mustEncode(protocol.EncodeTSWrite("m", at.UnixNano(), 1, tags)),
 		"write point": mustEncode(protocol.EncodeTSWritePoint("m", at.UnixNano(), 1, tags)),
@@ -194,8 +245,10 @@ func TestMVCCEngine_TSWrite_RefusesTooLongKey(t *testing.T) {
 				{Index: 1, Cmd: protocol.AppendTSMetricCap(cmd, 0, true)},
 				{Index: 2, Cmd: protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("n", at.UnixNano(), 1, nil)), 0, true)},
 			})
-			if results[0].Value != 0 || !strings.Contains(string(results[0].Data), "key") {
-				t.Errorf("result = %+v, want the key-length refusal", results[0])
+			refusal := &protocol.KeyTooLongError{Length: tooLongPointKeyLen}
+			if msg, kind, ok := protocol.DecodeAppErrorKind(results[0].Data); results[0].Value != 0 ||
+				!ok || kind != protocol.AppErrorInvalid || msg != refusal.Error() {
+				t.Errorf("result = %+v (kind %d), want the refusal %q as invalid input", results[0], kind, refusal)
 			}
 			if results[1].Value != 1 {
 				t.Errorf("next entry = %+v, want 1", results[1])
