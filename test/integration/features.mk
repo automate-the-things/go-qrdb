@@ -109,7 +109,7 @@ INTTEST_distributed_locks   := lock_cli_test.go
 INTTEST_embeddings          := embedding_cli_test.go
 INTTEST_etcd_compatibility  := etcd_test.go etcd_compaction_cycle_test.go etcd_txn_nested_size_test.go replica_etcd_source_test.go
 INTTEST_etcd_range_delete   := etcd_range_delete_test.go
-INTTEST_firstboot           := init_cli_test.go
+INTTEST_firstboot           := init_cli_test.go init_retry_test.go
 # full-text-search: no CLI surface; its assertions are pkg/fts unit tests (see the note above).
 INTTEST_full_text_search    :=
 INTTEST_guarded_swap        := feature_gate_cluster_test.go write_guard_cluster_test.go
