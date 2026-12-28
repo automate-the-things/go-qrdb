@@ -290,6 +290,9 @@ func (r *routingUserAuthFactorService) serviceForOwnerRead(ctx context.Context, 
 // standing between that record and an authenticated session is the user lookup
 // downstream refusing the same cross-tenant read. That is a boundary held by
 // two independent components agreeing; this holds it here, where the write is.
+//
+// ListStrict routes through it as well: an empty answer from the caller's own
+// tenant would say that another tenant's user has no factor.
 func (r *routingUserAuthFactorService) serviceForOwnerWrite(ctx context.Context, userID uint64, op string) (*userAuthFactorService, error) {
 	if err := r.ensureMigrated(ctx); err != nil {
 		return nil, err
@@ -405,9 +408,12 @@ func (r *routingUserAuthFactorService) List(ctx context.Context, userID uint64) 
 // ListStrict resolves the user's owning tenant and lists the user's factors
 // strictly there; see StrictUserAuthFactorLister. A tenant whose store cannot
 // be resolved, a sealed one included (tenant.ErrTenantSealed), fails the call:
-// it is never answered with an empty list or from another store.
+// it is never answered with an empty list or from another store. For the same
+// reason it takes the refusing route of an enrollment, not List's: a caller
+// that may not reach the owning tenant gets *tenant.CrossTenantDeniedError,
+// where the caller's own tenant would answer that the user has no factor.
 func (r *routingUserAuthFactorService) ListStrict(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error) {
-	svc, err := r.serviceForOwnerRead(ctx, userID, "list auth factors")
+	svc, err := r.serviceForOwnerWrite(ctx, userID, "strictly list auth factors")
 	if err != nil {
 		return nil, err
 	}
