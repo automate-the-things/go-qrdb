@@ -121,6 +121,53 @@ func TestColon_ReadsItsKeys(t *testing.T) {
 	}
 }
 
+// Every pair of documents that meets in one key is reported as sharing it, and
+// a document without a colon in its names never is.
+func TestLayout_Shared(t *testing.T) {
+	owner := make(map[string][2]string)
+	for _, ns := range names {
+		for _, doc := range names {
+			if Members.Shared(ns, doc) {
+				t.Errorf("Members reports the keys of %q/%q as shared", ns, doc)
+			}
+			if !strings.Contains(ns+doc, ":") && Colon.Shared(ns, doc) {
+				t.Errorf("Colon reports the keys of %q/%q as shared", ns, doc)
+			}
+			key := Colon.Record(ns, doc)
+			other, taken := owner[key]
+			if taken && (!Colon.Shared(ns, doc) || !Colon.Shared(other[0], other[1])) {
+				t.Errorf("%q and %q/%q share key %q unreported", other, ns, doc, key)
+			}
+			owner[key] = [2]string{ns, doc}
+		}
+	}
+	if !Colon.Shared("a", "b:c") || !Colon.Shared("a:b", "c") {
+		t.Error("two documents that share a key are not reported")
+	}
+}
+
+func TestLayout_DocumentPrefix(t *testing.T) {
+	for _, l := range []Layout{Members, Colon} {
+		prefix := l.DocumentPrefix("a", "b")
+		for _, key := range []string{l.Record("a", "b"), l.Chunk("a", "b", 0), l.Chunk("a", "b", 12)} {
+			if !strings.HasPrefix(key, prefix) {
+				t.Errorf("layout %v: key %q is not under %q", l, key, prefix)
+			}
+		}
+		for _, key := range []string{l.Record("a", "bc"), l.Record("a", "c"), l.Chunk("ab", "b", 0)} {
+			if strings.HasPrefix(key, prefix) {
+				t.Errorf("layout %v: key %q of another document is under %q", l, key, prefix)
+			}
+		}
+	}
+}
+
+func TestLayout_Other(t *testing.T) {
+	if Members.Other() != Colon || Colon.Other() != Members {
+		t.Errorf("Other = %v and %v, want each the other layout", Members.Other(), Colon.Other())
+	}
+}
+
 func TestFromContext(t *testing.T) {
 	ctx := context.Background()
 	if got := FromContext(ctx); got != Members {

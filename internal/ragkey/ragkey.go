@@ -58,6 +58,24 @@ const (
 	Colon
 )
 
+// Other returns the layout that is not l: the one a document stored before, or
+// through a member that had not yet seen, the change of layout has its keys in.
+func (l Layout) Other() Layout {
+	if l == Colon {
+		return Members
+	}
+	return Colon
+}
+
+// Shared reports whether another namespace and document ID can have this
+// document's keys. In the Colon layout that is every pair with a colon in
+// either name, since the joined text can then be divided in more than one
+// place; a key found there does not tell whose it is. In the Members layout
+// no two documents share a key.
+func (l Layout) Shared(namespace, documentID string) bool {
+	return l == Colon && (strings.Contains(namespace, ":") || strings.Contains(documentID, ":"))
+}
+
 type layoutKey struct{}
 
 // WithLayout returns ctx carrying the layout for the RAG call made under it.
@@ -116,6 +134,16 @@ func (l Layout) RecordDocument(key, namespace string) (string, bool) {
 		return "", false
 	}
 	return documentID, true
+}
+
+// DocumentPrefix returns the prefix of every key of the document: its record
+// and its chunks. In the Colon layout a document whose ID extends this one has
+// keys under it too; Record and ChunkNumber tell them apart.
+func (l Layout) DocumentPrefix(namespace, documentID string) string {
+	if l == Colon {
+		return l.ChunkPrefix(namespace, documentID)
+	}
+	return members(namespace, documentID)
 }
 
 // ChunkPrefix returns the prefix of every chunk key of the document.
