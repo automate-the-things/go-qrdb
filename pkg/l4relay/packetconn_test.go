@@ -559,7 +559,7 @@ func TestFlowTable_Bounds(t *testing.T) {
 	require.Empty(t, tab.byID, "a flow that is gone takes no id")
 	c.serveHere(f)
 	require.Zero(t, c.LocalConns())
-	c.refuse(f, alertInternalError)
+	c.refuse(f, errAlertInternal)
 }
 
 func TestPacketConn_FullTablesRefuse(t *testing.T) {

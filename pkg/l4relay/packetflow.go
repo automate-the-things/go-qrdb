@@ -69,8 +69,8 @@ const (
 // The TLS alerts a refusal carries (RFC 8446, section 6.2), and the QUIC error
 // codes that carry an alert (RFC 9001, section 4.8).
 const (
-	alertInternalError tls.AlertError = 80
-	cryptoErrorBase                   = 0x100
+	errAlertInternal tls.AlertError = 80
+	cryptoErrorBase                 = 0x100
 )
 
 // flowState is how far the relaying node is with a connection.
@@ -492,7 +492,7 @@ func (c *PacketConn) decide(f *flow, name string) {
 	if name != "" {
 		var err error
 		if tenant, nodes, err = c.relay.Route(ctx, name); err != nil {
-			alert := alertInternalError
+			alert := errAlertInternal
 			_ = errors.As(err, &alert)
 			c.refuse(f, alert)
 			return
@@ -512,7 +512,7 @@ func (c *PacketConn) decide(f *flow, name string) {
 			return
 		}
 	}
-	c.refuse(f, alertInternalError)
+	c.refuse(f, errAlertInternal)
 }
 
 // serveHere leaves the connection to this node's QUIC transport, from its
@@ -557,7 +557,7 @@ func (c *PacketConn) carry(f *flow, conn net.Conn) {
 	t.mu.Unlock()
 	if !started {
 		_ = conn.Close()
-		c.refuse(f, alertInternalError)
+		c.refuse(f, errAlertInternal)
 		return
 	}
 
@@ -568,7 +568,7 @@ func (c *PacketConn) carry(f *flow, conn net.Conn) {
 		t.mu.Unlock()
 		return
 	}
-	c.refuse(f, alertInternalError)
+	c.refuse(f, errAlertInternal)
 }
 
 // answer sends a datagram of the serving node to the client, at one of the
