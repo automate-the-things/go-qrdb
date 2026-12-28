@@ -17,7 +17,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-qrdb/internal/sealedctx"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -93,7 +93,7 @@ func (s *BarrierService) unsealWithBackendPIN(ctx context.Context, secret, pin [
 		return &seal.BackendPinUnsupportedError{}
 	}
 	if err := s.BarrierUnseal(ctx, secret); err != nil {
-		if !errors.Is(err, seal.ErrAlreadyUnsealed) || sealedwindow.Anonymous(ctx) {
+		if !errors.Is(err, seal.ErrAlreadyUnsealed) || sealedctx.Anonymous(ctx) {
 			s.auditBackendPIN(ctx, "failure:unseal", backendPINNotDelivered)
 			return err
 		}
