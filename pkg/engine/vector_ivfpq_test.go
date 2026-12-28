@@ -17,6 +17,7 @@ package engine
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -130,11 +131,13 @@ func TestSearchStored_ReadFaultsPropagate(t *testing.T) {
 	fillIVFPQ(t, eng, "ns", 4)
 	query := service.VectorSearchQuery{Namespace: "ns", Query: []float32{1, 1}, K: 1}
 
-	if _, err := eng.indexMgr.searchStored(faultReader{Reader: stg, err: errStoredReadFault}, query); !errors.Is(err, errStoredReadFault) {
-		t.Errorf("read fault: %v, want errStoredReadFault", err)
+	_, err := eng.indexMgr.searchStored(faultReader{Reader: stg, err: errStoredReadFault}, query)
+	if !errors.Is(err, errStoredReadFault) || !strings.Contains(err.Error(), `of namespace "ns": read its record`) {
+		t.Errorf("read fault: %v, want errStoredReadFault with the namespace and the step", err)
 	}
-	if _, err := eng.indexMgr.searchStored(faultReader{Reader: stg, data: []byte{0xff}}, query); err == nil {
-		t.Error("an undecodable record was ranked")
+	_, err = eng.indexMgr.searchStored(faultReader{Reader: stg, data: []byte{0xff}}, query)
+	if err == nil || !strings.Contains(err.Error(), `of namespace "ns": decode its record`) {
+		t.Errorf("undecodable record: %v, want a refusal with the namespace and the step", err)
 	}
 }
 
