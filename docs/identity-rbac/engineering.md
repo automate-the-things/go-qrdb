@@ -549,6 +549,13 @@ Invariants:
 - **A name and its record are written, and deleted, in one guarded batch**, so
   an interrupted verb leaves both or neither. A store without
   `kvstore.MultiGuardedBatchKVStore` is refused with `ErrStoreNotAtomic`.
+- **A write whose answer was lost is not reported as done.** A create reads its
+  own identifier back to tell; a delete cannot tell its own from another
+  caller's, so it returns the store's error. The audit records such a write
+  with the outcome `failure:outcome unknown`.
+- **Only the verbs reach a record.** Both key prefixes are hard-confined on the
+  embedded transport (`pkg/service/hard_confined_keys.go`), so its KV,
+  transaction, batch and watch calls, which audit no principal, are refused.
 - **An identifier is generated and never chosen by the caller.**
 - **A policy's `allow` needs an active record in the policy's tenant; its
   `deny` needs none.** A record that cannot be read refuses the call

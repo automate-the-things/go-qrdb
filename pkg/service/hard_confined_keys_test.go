@@ -26,6 +26,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // delegationPolicyKey is a standing delegation policy's record, as pkg/cert writes
@@ -588,5 +590,33 @@ func TestHardConfined_RefusesClientAccessToHolds(t *testing.T) {
 	}
 	if txnFake.called || batchFake.called {
 		t.Fatal("an operation on the holds reached the underlying servicer despite the refusal")
+	}
+}
+
+// A service principal's record and its name decide which policies admit the
+// service, and every change of one is audited. Each key the store writes is
+// refused to the embedded decorators, which audit no principal.
+func TestHardConfined_CoversEveryServicePrincipalKey(t *testing.T) {
+	kv := kvstoretest.NewGuardedMemoryStore()
+	principals, err := serviceprincipal.NewStore(kv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	if _, err := principals.Create(ctx, &serviceprincipal.CreateRequest{Name: "billing"}); err != nil {
+		t.Fatal(err)
+	}
+	written := map[string]string{}
+	if err := kv.Scan(ctx, "", func(key string, _ []byte) error {
+		written[hardConfinedWholePrefix(key)] = key
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(written) != 2 {
+		t.Fatalf("keys by confined prefix = %v, want a record and a name, each under its own", written)
+	}
+	for _, root := range []string{servicePrincipalConfinedPrefix, servicePrincipalIndexConfinedPrefix} {
+		requireConfinedWhole(t, root, written[root])
 	}
 }
