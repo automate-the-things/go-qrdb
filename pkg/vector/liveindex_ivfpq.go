@@ -19,6 +19,7 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector/ivf"
 )
@@ -110,8 +111,23 @@ func intParam(params map[string]string, key string, highest int, into *int) erro
 }
 
 func invalidIndexParam(message string) error {
-	return api.NewIVFConfigValidationError("vector.NewLiveIndex", message)
+	return &indexParamError{err: api.NewIVFConfigValidationError("vector.NewLiveIndex", message)}
 }
+
+// indexParamError declares an index parameter out of range a refusal of the
+// request: a command that carries one is answered, and apply goes on.
+type indexParamError struct {
+	err error
+}
+
+var _ protocol.RefusalError = (*indexParamError)(nil)
+
+func (e *indexParamError) Error() string { return e.err.Error() }
+
+func (e *indexParamError) Unwrap() error { return e.err }
+
+// Refusal implements protocol.RefusalError.
+func (e *indexParamError) Refusal() string { return "invalid index parameter" }
 
 // SearchExact returns up to k nearest neighbours of query, ranked by the
 // distance to the vectors read returns. It takes the best candidates of the
