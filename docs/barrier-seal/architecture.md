@@ -1062,16 +1062,18 @@ that serves it:
    `InitializeTenantWithStrategy`).
 3. **A replica starts only behind an unsealed barrier.** Every other node
    defers its home-group replica while the barrier is not registered there or
-   is sealed (`pkg/server/tenant_shard_reconciler.go`, `ensureStarted`). With
-   one replica started out of three, the group has no quorum and the pending
-   first admin is never written.
+   is sealed (`pkg/server/tenant_shard_reconciler.go`, `ensureStarted`). The
+   first node whose barrier is open founds the group with itself as the only
+   member, and the group's leader adds the others as their barriers open
+   ([../multi-tenancy/architecture.md](../multi-tenancy/architecture.md)). A
+   node without a key therefore holds no copy of the tenant's identity records.
 
 Shipping one node's key to the others
 (`clusterkeys.Sender.DistributeTenantKey`) gives every replica the same key,
 which the binding rules below forbid. It is nevertheless the current path for
 a tenant barrier sealed with any strategy other than `none`, `passphrase` or
-`shamir`: the database service calls it when it invites replicas for a tenant
-without auto-unseal (`pkg/service/database_service.go`, `inviteReplicas`), and
+`shamir`: the database service calls it when it has placed a group for a tenant
+without auto-unseal (`pkg/service/database_service.go`, `deliverTenantKey`), and
 the sender skips those three strategies (`pkg/clusterkeys/sender.go`,
 `ownKeyOnEveryNode`).
 
@@ -1339,12 +1341,14 @@ receives none of the tenant's entries.
 
 #### 5. Quorum and the first admin
 
-- **When the group forms.** It forms on the nodes that have unsealed, and has
-  quorum once a majority of the serving set has. Until then, every request
+- **When the group forms.** The first node that has unsealed founds it with
+  itself as the only member, and the others are added as they unseal. The group
+  keeps its data on one node until a second has caught up. On a node whose
+  replica does not serve yet, every request
   except status, init and unseal is refused with `TenantHomeUnavailableError`
   (503, retryable).
-- **Init returns before the admin exists.** Writing the first admin needs that
-  quorum, so the init response returns `initialized`, the bound SPKI and each
+- **Init returns before the admin exists.** Writing the first admin needs
+  the group to serve, so the init response returns `initialized`, the bound SPKI and each
   node's state. The CLI then waits for the group.
 - **The leader writes the admin.** `CompletePendingTenantAdmin` runs on the
   group leader only, and is retried on every leadership change and every
@@ -1541,7 +1545,7 @@ Not implemented: every row below is still in the code.
 |---|---|
 | `pkg/clusterkeys` | `DistributeTenantKey`, `deliverSelfManaged`, the receiver's import mode (`keydelivery.ModeSelfManaged`), and the `/v1/cluster/keydelivery` and `/v1/cluster/nodekey` routes. The package keeps node identity and the HPKE envelope. |
 | `pkg/seal` | `ExportSealedBlob`, `ImportSealedBlob` (`import_key.go`); `BarrierRegistry.ImportTenant`. |
-| `pkg/service` | `KeyDistributor`, `deliverTenantKeyToReplica`, the key step in `inviteReplicas`, the rebalance deliverer (`rebalance_options.go`). |
+| `pkg/service` | `KeyDistributor`, `deliverTenantKeyToReplica`, the key step after a placement (`deliverTenantKey`), the rebalance deliverer (`rebalance_options.go`). |
 | `sdk/go/node` | `WithSealStrategy` (§11). |
 | `pkg/clustermig` | the tenant arm, tenant `NodeMigrationStatus`, the tenant credential files (`seal.migration_credentials_dir`). |
 

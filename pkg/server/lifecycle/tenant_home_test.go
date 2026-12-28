@@ -40,6 +40,8 @@ type fakeHomeServices struct {
 	dbs     []string
 	joining map[uint64]bool
 	asked   []uint64
+	// caughtUpAfter ends every join at that many questions; 0 is never.
+	caughtUpAfter int
 }
 
 var _ TenantHomeServices = (*fakeHomeServices)(nil)
@@ -55,6 +57,9 @@ func (f *fakeHomeServices) Services(_ context.Context, _, db string) (*server.Da
 
 func (f *fakeHomeServices) IsShardJoining(shardID uint64) bool {
 	f.asked = append(f.asked, shardID)
+	if f.caughtUpAfter > 0 && len(f.asked) >= f.caughtUpAfter {
+		return false
+	}
 	return f.joining[shardID]
 }
 
@@ -211,6 +216,22 @@ func TestTenantHomes_EnsureHome_WaitsForARead(t *testing.T) {
 	}
 }
 
+// A home group is founded by one node, so on every other node the replica
+// starts by catching up: the home is ready once it has.
+func TestTenantHomes_EnsureHome_WaitsWhileTheReplicaCatchesUp(t *testing.T) {
+	bundle := homeBundle(func() error { return nil })
+	bundle.ShardID = 9
+	svcs := &fakeHomeServices{svcs: bundle, joining: map[uint64]bool{9: true}, caughtUpAfter: 3}
+	h := newTestTenantHomes(svcs, &fakeHomeProvisioner{})
+
+	if err := h.EnsureHome(context.Background(), "vault"); err != nil {
+		t.Fatalf("EnsureHome of a replica that catches up: %v", err)
+	}
+	if len(svcs.asked) != 3 {
+		t.Fatalf("EnsureHome asked %d times whether the replica has caught up, want 3", len(svcs.asked))
+	}
+}
+
 func TestTenantHomes_EnsureHome_SealedIsDeferred(t *testing.T) {
 	prov := &fakeHomeProvisioner{}
 	h := newTestTenantHomes(&fakeHomeServices{err: &server.RaftBackendError{Op: "start", Err: seal.ErrSealed}}, prov)
@@ -253,6 +274,10 @@ func TestTenantHomes_EnsureHome_Errors(t *testing.T) {
 		var catchingUp *TenantHomeCatchingUpError
 		if err := h.EnsureHome(ctx, "vault"); !errors.As(err, &catchingUp) {
 			t.Fatalf("err = %v, want *TenantHomeCatchingUpError", err)
+		}
+		var notReady *TenantHomeNotReadyError
+		if err := h.EnsureHome(ctx, "vault"); !errors.As(err, &notReady) || notReady.TenantID != "vault" {
+			t.Fatalf("err = %v, want *TenantHomeNotReadyError for vault", err)
 		}
 	})
 
