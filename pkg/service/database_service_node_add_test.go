@@ -164,7 +164,7 @@ func newNodeAddDatabaseService(
 	}
 	svc := NewDatabaseService(mgr, opts...)
 	// No reconciler runs here, so no group ever has its voters.
-	svc.(*DatabaseService).createVotersTimeout = 50 * time.Millisecond
+	svc.(*DatabaseService).createVotersTimeout = fakeHostVotersTimeout
 	return svc, store
 }
 
