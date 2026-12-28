@@ -942,7 +942,6 @@ var backupRules = []rule{
 	// version/algorithm this build does not implement -- a format this
 	// build cannot read, never a tamper this build could safely decode.
 	as(&service.BackupEnvelopeVersionError{}, InvalidArgument),
-	as(&service.BackupManifestAlgorithmError{}, InvalidArgument),
 	// The artifact is not in a restorable state; retrying the same restore
 	// will not change that.
 	as(&service.BackupChecksumMismatchError{}, FailedPrecondition),
