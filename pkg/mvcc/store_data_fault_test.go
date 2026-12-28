@@ -96,10 +96,6 @@ func TestStore_LoadCompacted_WithPersistedValue(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Store.Put — writes metadata for existing key (version increment)
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Store.Delete — getDataAtRevision returns nil val (RevisionNotFoundError)
 // ---------------------------------------------------------------------------
 
@@ -266,12 +262,3 @@ func TestStore_Delete_CorruptValueFlag(t *testing.T) {
 		t.Fatal("expected error for corrupt value flag in Delete")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestNewRevisionManager_DecodeError exercises the DecodeRevision error path
-// in newRevisionManager by pre-seeding an invalid revision value in storage.
-// TestNewRevisionManager_StorageError exercises the non-notfound error path
-// in newRevisionManager when storage.Get returns a non-not-found error.
-// ---------------------------------------------------------------------------
-// TestRevisionManager_PersistInBatch_SetError exercises the error path in
-// persistInBatch when the batch.Set call fails.

@@ -31,7 +31,7 @@ func TestRemainingTTL_Expired(t *testing.T) {
 		keys:   make(map[string]struct{}),
 	}
 	// remainingTTLLocked, not remainingTTL: the caller must hold l.mu, and a
-	// test holding the only reference to this lease trivially does (#174).
+	// test holding the only reference to this lease trivially does.
 	got := l.remainingTTLLocked(now)
 	if got != 0 {
 		t.Errorf("remainingTTLLocked() on expired lease = %d, want 0", got)
@@ -55,7 +55,7 @@ func TestRemainingTTL_Active(t *testing.T) {
 }
 
 // TestLeases_FiltersExpired verifies that Leases does not return expired
-// leases, exercising the isExpired branch inside Leases.
+// leases that no sweep has removed yet.
 func TestLeases_FiltersExpired(t *testing.T) {
 	fake := clocktest.New()
 	lr := NewLessor(WithClock(fake))
@@ -66,7 +66,7 @@ func TestLeases_FiltersExpired(t *testing.T) {
 		t.Fatalf("Grant: %v", err)
 	}
 
-	// Inject an expired lease directly to trigger the isExpired branch.
+	// Inject an expired lease directly, as one no sweep has removed yet.
 	expiredID := int64(9999)
 	lr.mu.Lock()
 	lr.leases[expiredID] = &lease{
