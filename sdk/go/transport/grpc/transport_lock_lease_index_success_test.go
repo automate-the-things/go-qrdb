@@ -82,6 +82,10 @@ func (f *fakeIndexServicer) Query(_ context.Context, _ string, _ []byte) ([][]by
 func (f *fakeIndexServicer) Scan(_ context.Context, _ string, _, _ []byte) (map[string][][]byte, error) {
 	return map[string][][]byte{"v1": {[]byte("k1")}}, nil
 }
+func (f *fakeIndexServicer) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
+}
+
 func (f *fakeIndexServicer) ListIndexes(_ context.Context) ([]string, error) {
 	return []string{"idx1"}, nil
 }

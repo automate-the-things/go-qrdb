@@ -360,7 +360,11 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		if r.tenantHosts == nil {
 			return nil, &rest.IsolationBackendUnavailableError{TenantID: tenantID, Isolation: string(tenant.IsolationVolume)}
 		}
-		if !r.databaseExists(tenantID, db) {
+		exists, err := r.databaseExists(tenantID, db)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
 			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 		}
 		base, err := r.tenantHosts.Services(context.Background(), tenantID)
@@ -473,8 +477,14 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 	if managed.notFound != nil && !r.implicitDatabase(db) {
 		return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 	}
-	if r.dbReg.GetOrDefault(db) == nil && !r.databaseExists(tenantID, db) {
-		return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
+	if r.dbReg.GetOrDefault(db) == nil {
+		exists, err := r.databaseExists(tenantID, db)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
+		}
 	}
 	return r.resolveShared(tenantID, db, info, managed)
 }
@@ -785,20 +795,20 @@ func (r *restServiceRegistry) implicitDatabase(db string) bool {
 	return r.dbReg.Get(db) != nil
 }
 
-func (r *restServiceRegistry) databaseExists(tenantID, db string) bool {
+func (r *restServiceRegistry) databaseExists(tenantID, db string) (bool, error) {
 	if db == "" || db == r.dbReg.DefaultName() {
-		return true
+		return true, nil
 	}
 	// The configured default SQL database exists for every tenant; the
 	// composite namespace keeps each tenant's view disjoint. See
 	// sqlDefaultDB.
 	if r.sqlDefaultDB != "" && db == r.sqlDefaultDB {
-		return true
+		return true, nil
 	}
 	if r.catalog != nil {
 		return r.catalog.DatabaseExists(tenantID, db)
 	}
-	return r.dbReg.Get(db) != nil
+	return r.dbReg.Get(db) != nil, nil
 }
 
 // refuseIfDropping is the vector view's check-before-write fence: vector

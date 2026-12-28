@@ -73,6 +73,10 @@ func (m *mockIndexServicer) Scan(context.Context, string, []byte, []byte) (map[s
 	return m.scanEntries, m.scanErr
 }
 
+func (m *mockIndexServicer) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
+}
+
 func (m *mockIndexServicer) ListIndexes(context.Context) ([]string, error) { return nil, nil }
 
 // memberIndexDefs is the registration a DAO over a member entity makes.

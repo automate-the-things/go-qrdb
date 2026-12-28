@@ -2333,6 +2333,15 @@ func (s *TenantService) SetQuotaUsage(ctx context.Context, tenantID string, reso
 	return info, nil
 }
 
+// CountQuotaUsage raises the current-usage counter for the given resource to
+// the number of objects count finds, when the counter is below it. It never
+// lowers the counter, which may hold the reservation of a create in flight,
+// and it does not enforce the limit. A metered create calls it before its
+// reservation, so an object that predates the metering is counted.
+func (s *TenantService) CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error {
+	return countUsage(ctx, s, tenantID, resource, count)
+}
+
 // GetQuotaUsage returns the current-usage value for the given resource
 // and tenant without modifying any state.
 func (s *TenantService) GetQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource) (int64, error) {

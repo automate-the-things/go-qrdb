@@ -60,6 +60,19 @@ func (s *Service) RegisterCounter(resource Resource, fn CountFunc) {
 	s.counters.Store(resource, fn)
 }
 
+// RequireCounters returns *UnregisteredCounterError for the first of the
+// given resources with no registered counter. A composer calls it with every
+// resource the service it wires checks, so a missing counter fails the node's
+// composition rather than a tenant's request.
+func (s *Service) RequireCounters(resources ...Resource) error {
+	for _, resource := range resources {
+		if _, ok := s.counters.Load(resource); !ok {
+			return &UnregisteredCounterError{Resource: resource}
+		}
+	}
+	return nil
+}
+
 // Check returns nil if the tenant has capacity for one more of the given
 // resource. Returns *ExceededError if the limit is reached, or another
 // error if the quota or counter cannot be resolved.

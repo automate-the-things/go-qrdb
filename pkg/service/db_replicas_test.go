@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"testing"
 
@@ -118,6 +119,45 @@ func newReplicaDatabaseService(t *testing.T, info *tenant.TenantInfo, f *fakeRep
 
 func raftTenant(t *testing.T) *tenant.TenantInfo {
 	return &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationRaft}
+}
+
+// checkedResources records the resources a create passes to its quota checker.
+type checkedResources struct {
+	quota.Checker
+	seen map[quota.Resource]bool
+}
+
+func (c *checkedResources) Check(ctx context.Context, tenantID string, res quota.Resource) error {
+	c.seen[res] = true
+	return c.Checker.Check(ctx, tenantID, res)
+}
+
+func (c *checkedResources) CheckN(ctx context.Context, tenantID string, res quota.Resource, n int64) error {
+	c.seen[res] = true
+	return c.Checker.CheckN(ctx, tenantID, res, n)
+}
+
+// TestDatabaseQuotaResources_NamesEveryResourceACreateChecks: the composer
+// requires a counter for exactly these, so one missing here would fail on a
+// request instead of at startup.
+func TestDatabaseQuotaResources_NamesEveryResourceACreateChecks(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{}}
+	svc := newReplicaDatabaseService(t, raftTenant(t), f).(*DatabaseService)
+	checker := &checkedResources{Checker: svc.quotaChecker, seen: map[quota.Resource]bool{}}
+	svc.quotaChecker = checker
+
+	cfg := testDBConfig("app")
+	cfg.DedicatedWAL = true
+	if _, err := svc.CreateForTenant(tenant.WithTenantID(context.Background(), "rt"), cfg); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	want := map[quota.Resource]bool{}
+	for _, res := range DatabaseQuotaResources() {
+		want[res] = true
+	}
+	if !maps.Equal(checker.seen, want) {
+		t.Fatalf("a create checked %v, DatabaseQuotaResources names %v", checker.seen, want)
+	}
 }
 
 // TestCreateForTenant_Replicas_UnderPerGroupCap accepts a replica count within

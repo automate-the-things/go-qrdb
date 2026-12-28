@@ -121,6 +121,56 @@ func TestIncrementQuotaUsage_LimitCheckedAgainstCommittedUsage(t *testing.T) {
 // TestUpdateQuotas_KeepsUsage: an update names limits only, so reapplying a
 // cap after a SQLite database was created keeps that database counted and
 // the cap still refuses a second one (#1716 Codex P1).
+func TestCountQuotaUsage_RaisesNeverLowersAndRecounts(t *testing.T) {
+	for name, c := range racedServices(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			svc := c.svc.(interface {
+				CountQuotaUsage(context.Context, string, quota.Resource, func(context.Context) (int64, error)) error
+			})
+			usage := func(want int64) {
+				t.Helper()
+				if got, err := c.svc.GetQuotaUsage(ctx, "acme", quota.ResourceDatabases); err != nil || got != want {
+					t.Fatalf("usage = %d, %v, want %d", got, err, want)
+				}
+			}
+			held := int64(2)
+			count := func(context.Context) (int64, error) { return held, nil }
+			if err := svc.CountQuotaUsage(ctx, "acme", quota.ResourceDatabases, count); err != nil {
+				t.Fatalf("CountQuotaUsage: %v", err)
+			}
+			usage(2)
+
+			held = 1
+			if err := svc.CountQuotaUsage(ctx, "acme", quota.ResourceDatabases, count); err != nil {
+				t.Fatalf("CountQuotaUsage: %v", err)
+			}
+			usage(2)
+
+			// A drop commits between the count and its write: the stale
+			// count of 3 must not be recorded.
+			held = 3
+			c.race.write = func() {
+				held = 1
+				if _, err := c.svc.DecrementQuotaUsage(ctx, "acme", quota.ResourceDatabases, 1); err != nil {
+					t.Errorf("racing DecrementQuotaUsage: %v", err)
+				}
+			}
+			if err := svc.CountQuotaUsage(ctx, "acme", quota.ResourceDatabases, count); err != nil {
+				t.Fatalf("CountQuotaUsage: %v", err)
+			}
+			usage(1)
+
+			refused := errors.New("catalog unreadable")
+			err := svc.CountQuotaUsage(ctx, "acme", quota.ResourceDatabases, func(context.Context) (int64, error) { return 9, refused })
+			if !errors.Is(err, refused) {
+				t.Fatalf("CountQuotaUsage err = %v, want the count's error", err)
+			}
+			usage(1)
+		})
+	}
+}
+
 func TestUpdateQuotas_KeepsUsage(t *testing.T) {
 	for name, c := range racedServices(t) {
 		t.Run(name, func(t *testing.T) {

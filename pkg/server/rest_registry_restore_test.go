@@ -37,8 +37,8 @@ const restoreNamedDB = "orders"
 // databases.
 type restoreNamedCatalog struct{}
 
-func (restoreNamedCatalog) DatabaseExists(tenantID, name string) bool {
-	return tenantID == lockTenantA && (name == restoreNamedDB || name == lockTestDB)
+func (restoreNamedCatalog) DatabaseExists(tenantID, name string) (bool, error) {
+	return tenantID == lockTenantA && (name == restoreNamedDB || name == lockTestDB), nil
 }
 
 // restoreNamedScenes builds, per isolation mode, a registry serving tenant A

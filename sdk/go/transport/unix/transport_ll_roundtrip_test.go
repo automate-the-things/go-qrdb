@@ -183,6 +183,10 @@ func (m *mockIndexSvc) Scan(ctx context.Context, name string, start, end []byte)
 	return map[string][][]byte{"v1": {[]byte("k1")}, "v2": {[]byte("k2")}}, nil
 }
 
+func (m *mockIndexSvc) Page(_ context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return nil, &index.PageUnsupportedError{IndexName: req.IndexName}
+}
+
 func (m *mockIndexSvc) ListIndexes(ctx context.Context) ([]string, error) {
 	if m.listFn != nil {
 		return m.listFn(ctx)

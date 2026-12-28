@@ -395,6 +395,9 @@ func TestBuildServices_SharedTenantLogsAreFencedInTheirLogGroup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = node.Stop(context.Background()) })
 	ctx := context.Background()
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
 	acme := tenant.WithTenantID(ctx, "acme")
 	fenceKey := service.DropFenceKey("acme", "ledger")
 	marker := func() string {
