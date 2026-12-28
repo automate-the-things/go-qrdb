@@ -16,10 +16,12 @@ package seal
 import (
 	"bytes"
 	"context"
+	"crypto/hkdf"
 	"crypto/sha256"
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -116,6 +118,93 @@ func TestUnsealKeyCheck_IsAFixedLengthFunctionOfTheKey(t *testing.T) {
 	var invalid *InvalidUnsealKeyError
 	if _, err := UnsealKeyCheck(a[:16]); !errors.As(err, &invalid) || invalid.Error() == "" {
 		t.Fatalf("short key = %v, want InvalidUnsealKeyError", err)
+	}
+}
+
+// checkValue returns the check value of key under h, built here and not by the
+// code under test.
+func checkValue(t *testing.T, h algparams.Header, key []byte) []byte {
+	t.Helper()
+	header, err := h.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := hkdf.Key(sha256.New, key, nil, "qrdb/seal/unseal-key-check/v2"+string(header), int(h.KDFOutputLength))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(header, digest...)
+}
+
+func TestUnsealKeyCheck_CarriesHeaderAndBindsIt(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, unsealKeySize)
+	check, err := UnsealKeyCheck(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, digest, err := algparams.Parse(check)
+	if err != nil {
+		t.Fatalf("the check value does not start with a header: %v", err)
+	}
+	want := algparams.Header{KDF: algparams.HKDFSHA256, KDFOutputLength: unsealKeyDigestSize}
+	if h != want || len(digest) != unsealKeyDigestSize {
+		t.Fatalf("header = %+v with a digest of %d bytes, want %+v and %d", h, len(digest), want, unsealKeyDigestSize)
+	}
+	if !bytes.Equal(check, checkValue(t, want, key)) {
+		t.Fatal("the digest is not derived under the v2 label and the header's bytes")
+	}
+	// The label alone gives another digest: the header is part of the input.
+	unbound, err := hkdf.Key(sha256.New, key, nil, unsealKeyCheckInfo, unsealKeyDigestSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(digest, unbound) {
+		t.Fatal("the digest does not depend on the header")
+	}
+}
+
+func TestArmShamir_RefusesCheckWithoutHeader(t *testing.T) {
+	first := newHolderFixture(t, 2, 3)
+	b := newShamirNode(t, NewMemoryBackend(), 2, 3)
+	arm := func(check []byte) error { return b.ArmShamir(context.Background(), first.params.Roster, check) }
+	key := bytes.Repeat([]byte{7}, unsealKeySize)
+
+	var missing *algparams.MissingHeaderError
+	for name, check := range map[string][]byte{
+		"none":            nil,
+		"a bare digest":   bytes.Repeat([]byte{0xA5}, unsealKeyDigestSize),
+		"a header's tail": first.params.UnsealKeyCheck[1:],
+	} {
+		if err := arm(check); !errors.As(err, &missing) {
+			t.Errorf("%s: ArmShamir = %v, want MissingHeaderError", name, err)
+		}
+	}
+
+	var malformed *algparams.MalformedHeaderError
+	noKDF, err := algparams.Header{MAC: algparams.HMACSHA256}.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, check := range map[string][]byte{
+		"a header cut short": first.params.UnsealKeyCheck[:5],
+		"no KDF":             append(noKDF, make([]byte, unsealKeyDigestSize)...),
+		"a short digest":     checkValue(t, algparams.Header{KDF: algparams.HKDFSHA256, KDFOutputLength: 4}, key),
+		"more than a KDF": checkValue(t, algparams.Header{
+			AEAD: algparams.AES256GCM, KDF: algparams.HKDFSHA256, KDFOutputLength: unsealKeyDigestSize,
+		}, key),
+	} {
+		if err := arm(check); !errors.As(err, &malformed) {
+			t.Errorf("%s: ArmShamir = %v, want MalformedHeaderError", name, err)
+		}
+	}
+
+	var unsupported *algparams.UnsupportedAlgorithmError
+	renamed := bytes.Replace(first.params.UnsealKeyCheck, []byte(algparams.HKDFSHA256), []byte("HKDF-SHA-999"), 1)
+	if err := arm(renamed); !errors.As(err, &unsupported) || unsupported.Name != "HKDF-SHA-999" {
+		t.Errorf("another KDF: ArmShamir = %v, want UnsupportedAlgorithmError", err)
+	}
+	if b.ShamirArmed() {
+		t.Fatal("a refused check value armed the node")
 	}
 }
 
@@ -238,8 +327,13 @@ func TestArmShamir_Refusals(t *testing.T) {
 	b := newShamirNode(t, NewMemoryBackend(), 2, 3)
 
 	var badCheck *InvalidUnsealKeyCheckError
-	if err := b.ArmShamir(ctx, first.params.Roster, []byte("short")); !errors.As(err, &badCheck) || badCheck.Error() == "" {
+	short := first.params.UnsealKeyCheck[:UnsealKeyCheckSize-1]
+	if err := b.ArmShamir(ctx, first.params.Roster, short); !errors.As(err, &badCheck) || badCheck.Error() == "" {
 		t.Fatalf("short check = %v", err)
+	}
+	long := append(bytes.Clone(first.params.UnsealKeyCheck), 0)
+	if err := b.ArmShamir(ctx, first.params.Roster, long); !errors.As(err, &badCheck) || badCheck.Length != UnsealKeyCheckSize+1 {
+		t.Fatalf("long check = %v", err)
 	}
 	if err := b.ArmShamir(ctx, nil, first.params.UnsealKeyCheck); !errors.Is(err, ErrHolderRosterMissing) {
 		t.Fatalf("no roster = %v", err)
