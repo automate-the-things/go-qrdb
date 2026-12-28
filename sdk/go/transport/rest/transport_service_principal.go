@@ -15,9 +15,11 @@ package rest
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -49,8 +51,12 @@ func (t *Transport) GetServicePrincipal(ctx context.Context, id string) (*transp
 	if err := t.policyReady(method, false); err != nil {
 		return nil, err
 	}
+	path, err := servicePrincipalPath(method, id)
+	if err != nil {
+		return nil, err
+	}
 	var p transport.ServicePrincipal
-	if err := t.getJSONDecode(ctx, method, servicePrincipalPath(id), &p); err != nil {
+	if err := t.getJSONDecode(ctx, method, path, &p); err != nil {
 		return nil, err
 	}
 	return &p, nil
@@ -91,8 +97,12 @@ func (t *Transport) DisableServicePrincipal(ctx context.Context, id string) (*tr
 	if err := t.policyReady(method, false); err != nil {
 		return nil, err
 	}
+	path, err := servicePrincipalPath(method, id)
+	if err != nil {
+		return nil, err
+	}
 	var p transport.ServicePrincipal
-	if err := t.postJSONDecode(ctx, method, servicePrincipalPath(id)+"/disable", struct{}{}, &p); err != nil {
+	if err := t.postJSONDecode(ctx, method, path+"/disable", struct{}{}, &p); err != nil {
 		return nil, err
 	}
 	return &p, nil
@@ -105,10 +115,23 @@ func (t *Transport) DeleteServicePrincipal(ctx context.Context, id string) error
 	if err := t.policyReady(method, false); err != nil {
 		return err
 	}
-	return t.deleteNoContent(ctx, method, servicePrincipalPath(id))
+	path, err := servicePrincipalPath(method, id)
+	if err != nil {
+		return err
+	}
+	return t.deleteNoContent(ctx, method, path)
 }
 
-// servicePrincipalPath is the route of one service principal.
-func servicePrincipalPath(id string) string {
-	return servicePrincipalBasePath + "/" + url.PathEscape(id)
+// servicePrincipalPath is the route of one service principal. An identifier that
+// the path would give to another route is refused as the server refuses an
+// unknown one: no principal has it, and no request is sent.
+func servicePrincipalPath(method, id string) (string, error) {
+	switch id {
+	case "", ".", "..", "list":
+		unknown := &serviceprincipal.NotFoundError{Ref: id}
+		return "", &transport.RequestError{
+			Method: method, StatusCode: http.StatusNotFound, Err: serverErrorFor(http.StatusNotFound, unknown.Error()),
+		}
+	}
+	return servicePrincipalBasePath + "/" + url.PathEscape(id), nil
 }

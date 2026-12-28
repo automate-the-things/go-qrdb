@@ -79,12 +79,17 @@ func (e *PolicyEvaluator) resolveService(ctx context.Context, policies []*Compil
 	return svc, nil
 }
 
-// denied reports whether a deny's service entries name the subject. The state
-// of the record does not matter.
+// serviceIDEntry marks an entry that is a record's identifier. A service name
+// holds no ':', so no name reads as an identifier.
+const serviceIDEntry = "id:"
+
+// denied reports whether a deny's service entries name the subject: by its
+// subject identifier, its name, or "id:" and its record's identifier. The
+// state of the record does not matter.
 func (s serviceSubject) denied(entries map[string]bool) bool {
 	return entries[s.subjectID] ||
 		(s.name != "" && entries[s.name]) ||
-		(s.record.ID != "" && entries[s.record.ID])
+		(s.record.ID != "" && entries[serviceIDEntry+s.record.ID])
 }
 
 // allowedBy reports whether the service entries of an allow in policyTenant
