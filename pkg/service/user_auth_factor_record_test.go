@@ -377,3 +377,90 @@ func TestFactorRecord_RemovalDecidedOnGuardedSet(t *testing.T) {
 		wantGuard(t, plan, factorrecord.SetKey(recordUser), raw)
 	})
 }
+
+var errRecordRead = errors.New("read failed")
+
+// failNthReadStore fails the read, Get or List, that brings left to zero.
+type failNthReadStore struct {
+	*kvstoretest.GuardedMemoryStore
+	left int
+}
+
+func (s *failNthReadStore) fail() bool {
+	s.left--
+	return s.left == 0
+}
+
+func (s *failNthReadStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.fail() {
+		return nil, errRecordRead
+	}
+	return s.GuardedMemoryStore.Get(ctx, key)
+}
+
+func (s *failNthReadStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if s.fail() {
+		return nil, errRecordRead
+	}
+	return s.GuardedMemoryStore.List(ctx, prefix)
+}
+
+// A decision about a factor is taken on records that were read. Whichever read
+// fails, the call fails: Delete, Remove and Rotate then leave the factor as it
+// was, and a Purge that is called again finishes the account.
+func TestFactorRecord_FailedReadFailsTheCall(t *testing.T) {
+	ctx := context.Background()
+	for name, op := range map[string]func(svc UserAuthFactorServicer) error{
+		"delete": func(svc UserAuthFactorServicer) error { return svc.Delete(ctx, "one", false) },
+		"remove": func(svc UserAuthFactorServicer) error { return svc.Remove(ctx, "one", false) },
+		"rotate": func(svc UserAuthFactorServicer) error { return svc.Rotate(ctx, "one", recordFactor("three")) },
+		"purge": func(svc UserAuthFactorServicer) error {
+			_, err := svc.(UserAuthFactorPurger).Purge(ctx, recordUser)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const maxReads = 100
+			first := 1
+			if name == "rotate" {
+				// The old factor and the two lookup entries are read once
+				// before the batch is planned; the plan reads them again.
+				first = 4
+			}
+			for n := first; n <= maxReads; n++ {
+				h := newRecordHarness(t)
+				h.add(t, recordFactor("one"), recordFactor("two"))
+				before := h.keys(t)
+				_, setBefore := h.set(t)
+
+				store := &failNthReadStore{GuardedMemoryStore: h.kv, left: n}
+				err := op(newFactorSetService(t, store))
+				if err == nil {
+					if store.left <= 0 {
+						t.Fatalf("the call succeeded with read %d failed", n)
+					}
+					return // the call makes fewer than n reads
+				}
+				if !errors.Is(err, errRecordRead) {
+					t.Fatalf("read %d failed: %v, want the read error", n, err)
+				}
+				if name == "purge" {
+					if err := op(h.second); err != nil {
+						t.Fatalf("purge again after read %d failed: %v", n, err)
+					}
+					if got := h.keys(t); !slices.Equal(got, []string{factorrecord.SetKey(recordUser)}) {
+						t.Fatalf("keys after the second purge = %v, want the factor set only", got)
+					}
+					continue
+				}
+				if got := h.keys(t); !slices.Equal(got, before) {
+					t.Fatalf("read %d failed: keys = %v, want %v", n, got, before)
+				}
+				if _, set := h.set(t); !bytes.Equal(set, setBefore) {
+					t.Fatalf("read %d failed: set = %s, want %s", n, set, setBefore)
+				}
+			}
+			t.Fatalf("the call still failed after %d reads", maxReads)
+		})
+	}
+}
