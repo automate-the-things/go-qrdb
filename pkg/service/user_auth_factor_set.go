@@ -243,10 +243,10 @@ func (s *userAuthFactorService) getRecord(ctx context.Context, key string) ([]by
 
 // liveFactorSet narrows set.Active to the factors of userID active now: every
 // committed id and every id the user index names, each kept only when its
-// primary record exists, belongs to userID and is not revoked. A read failure
-// fails the call; it never counts as "inactive".
+// primary record exists, belongs to userID, is not revoked and has not
+// expired. A read failure fails the call; it never counts as "inactive".
 func (s *userAuthFactorService) liveFactorSet(ctx context.Context, userID uint64, set *factorSet) error {
-	return factorrecord.LiveSet(ctx, recordReader{s}, userID, set)
+	return factorrecord.LiveSet(ctx, recordReader{s}, userID, set, s.nowFunc())
 }
 
 // commitFactorSet applies change to userID's live factor set and commits the
@@ -305,7 +305,7 @@ func (s *userAuthFactorService) commitFactorSet(ctx context.Context, store facto
 // add checked it.
 func (s *userAuthFactorService) commitEnrollment(ctx context.Context, store factorBatchStore, factor *auth.AuthFactor, data []byte, cond *auth.FactorAddCondition) (uint64, error) {
 	for range factorSetCommitAttempts {
-		plan, err := factorrecord.PlanEnrollment(ctx, recordReader{s}, factor, data, cond)
+		plan, err := factorrecord.PlanEnrollment(ctx, recordReader{s}, factor, data, cond, s.nowFunc())
 		if err != nil {
 			return 0, err
 		}

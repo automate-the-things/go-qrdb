@@ -459,6 +459,9 @@ func (s *userAuthFactorService) add(ctx context.Context, userID uint64, factor *
 	if len(factor.Credential) == 0 {
 		return 0, &auth.InvalidFactorError{Reason: "credential blob is empty"}
 	}
+	if factor.ExpiresAt != nil {
+		return 0, &auth.InvalidFactorError{Reason: expiryServerOwned}
+	}
 	// The server-owned metadata namespaces are refused here, at the service,
 	// rather than in each handler: REST, gRPC, MCP, QUIC, the Unix socket
 	// (which registers the gRPC servicer) and the embedded SDK transport all
@@ -635,7 +638,8 @@ func (s *userAuthFactorService) reservePrimary(ctx context.Context, factor *auth
 // read finds the seal and the enrollment takes its own primary back. A
 // delayed enrollment on another node can therefore never leave a primary
 // behind a purge.
-// List returns the user's factors sorted by registration time.
+// List returns the user's factors sorted by registration time, without the
+// expired ones.
 func (s *userAuthFactorService) List(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error) {
 	if userID == 0 {
 		return nil, &auth.InvalidFactorError{Reason: "userID must be non-zero"}
@@ -662,7 +666,8 @@ func (s *userAuthFactorService) List(ctx context.Context, userID uint64) ([]*aut
 
 // ListStrict returns every factor of userID, active and revoked, in
 // registration order (ties broken by factor id), or an error; see
-// StrictUserAuthFactorLister. It reads the primary records rather than the
+// StrictUserAuthFactorLister. A factor that has expired when the call starts is
+// left out and does not fail it. ListStrict reads the primary records rather than the
 // user's index, then re-reads the set of the user's factor ids: a set that
 // differs from the records read is read again, up to listStrictAttempts
 // times, and then fails with *FactorListChangingError.
@@ -676,6 +681,7 @@ func (s *userAuthFactorService) ListStrict(ctx context.Context, userID uint64) (
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.nowFunc()
 	for range listStrictAttempts {
 		owned, err := s.primaryFactorsOf(ctx, userID)
 		if err != nil {
@@ -688,6 +694,7 @@ func (s *userAuthFactorService) ListStrict(ctx context.Context, userID uint64) (
 		if !sameOwnedIDs(owned, again) {
 			continue
 		}
+		owned = slices.DeleteFunc(owned, func(o ownedPrimary) bool { return o.factor.IsExpired(now) })
 		slices.SortStableFunc(owned, func(a, b ownedPrimary) int {
 			if c := a.factor.RegisteredAt.Compare(b.factor.RegisteredAt); c != 0 {
 				return c
@@ -727,7 +734,8 @@ func sameOwnedIDs(owned []ownedPrimary, ids []string) bool {
 // (index write failed) leaves an orphaned primary that no index entry
 // names, and index corruption could point at another user's factor. For a
 // fail-closed security gate the primaries are the only authoritative set.
-// Any unreadable record errors the call rather than being skipped. The
+// Any unreadable record errors the call rather than being skipped; an expired
+// factor is read and does not count. The
 // full-prefix scan is acceptable because this query guards rare
 // control-plane operations (tenant provisioning), never login resolution.
 func (s *userAuthFactorService) HasActiveFactor(ctx context.Context, userID uint64) (bool, error) {
@@ -741,24 +749,42 @@ func (s *userAuthFactorService) HasActiveFactor(ctx context.Context, userID uint
 	// lands entirely after the answer is computed.
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.nowFunc()
 	keys, err := s.kv.List(ctx, userFactorPrimaryPrefix)
 	if err != nil {
 		return false, err
 	}
 	for _, k := range keys {
-		f, err := s.Get(ctx, strings.TrimPrefix(k, userFactorPrimaryPrefix))
+		f, err := s.readFactor(ctx, strings.TrimPrefix(k, userFactorPrimaryPrefix))
 		if err != nil {
 			return false, err
 		}
-		if f.UserID == userID && f.IsActive() {
+		if f.UserID == userID && f.IsActive() && !f.IsExpired(now) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// Get loads the canonical factor by ID.
+// expiryServerOwned is why an add or a rotation refuses a factor carrying an
+// ExpiresAt: a certificate binding's write is the only thing that sets one.
+const expiryServerOwned = "expires_at is set by the server"
+
+// Get loads the canonical factor by ID. An expired factor is not found, as if
+// its record were absent.
 func (s *userAuthFactorService) Get(ctx context.Context, factorID string) (*auth.AuthFactor, error) {
+	f, err := s.readFactor(ctx, factorID)
+	if err != nil {
+		return nil, err
+	}
+	if f.IsExpired(s.nowFunc()) {
+		return nil, &auth.FactorNotFoundError{FactorID: factorID}
+	}
+	return f, nil
+}
+
+// readFactor loads the stored factor by ID, expired or not.
+func (s *userAuthFactorService) readFactor(ctx context.Context, factorID string) (*auth.AuthFactor, error) {
 	if factorID == "" {
 		return nil, &auth.InvalidFactorError{Reason: "factorID is empty"}
 	}
@@ -1097,7 +1123,7 @@ func (s *userAuthFactorService) planRemoval(ctx context.Context, factorID string
 // one is removed rather than refused. A purge never reports last, so the
 // user's state is left to the account deletion it is part of.
 func (s *userAuthFactorService) planRemovalOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorrecord.Plan, error) {
-	return factorrecord.PlanRemoval(ctx, recordReader{s}, factorID, force, purgeUser)
+	return factorrecord.PlanRemoval(ctx, recordReader{s}, factorID, force, purgeUser, s.nowFunc())
 }
 
 // planRevoke builds the batch that revokes the factor: planRemoval's, writing
@@ -1127,7 +1153,7 @@ func (s *userAuthFactorService) planDelete(ctx context.Context, factorID string,
 
 // planDeleteOf is planDelete over planRemovalOf.
 func (s *userAuthFactorService) planDeleteOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorrecord.Plan, error) {
-	return factorrecord.PlanDelete(ctx, recordReader{s}, factorID, force, purgeUser)
+	return factorrecord.PlanDelete(ctx, recordReader{s}, factorID, force, purgeUser, s.nowFunc())
 }
 
 // factorIndexKeys returns the distinct index keys add writes for f: the user
@@ -1212,6 +1238,9 @@ func (s *userAuthFactorService) rotate(ctx context.Context, oldID string, newFac
 	}
 	if len(newFactor.Credential) == 0 {
 		return &auth.InvalidFactorError{Reason: "credential blob is empty"}
+	}
+	if newFactor.ExpiresAt != nil {
+		return &auth.InvalidFactorError{Reason: expiryServerOwned}
 	}
 	// Same rule as Add: rotation is the other way a caller supplies metadata
 	// for a factor the server never verified.
@@ -1303,6 +1332,7 @@ func (s *userAuthFactorService) commitRotation(ctx context.Context, store factor
 	oldKey := primaryKey(oldID)
 	newKey := primaryKey(newFactor.ID)
 	setKey := factorSetKey(newFactor.UserID)
+	now := s.nowFunc()
 	for range factorSetCommitAttempts {
 		oldRaw, err := s.getRecord(ctx, oldKey)
 		if err != nil {
@@ -1315,6 +1345,9 @@ func (s *userAuthFactorService) commitRotation(ctx context.Context, store factor
 		if err := json.Unmarshal(oldRaw, &old); err != nil {
 			return &auth.InvalidFactorError{Reason: "unmarshal old: " + err.Error()}
 		}
+		if old.IsExpired(now) {
+			return &auth.FactorNotFoundError{FactorID: oldID}
+		}
 		if old.RevokedAt != nil {
 			return &auth.FactorRevokedError{FactorID: oldID}
 		}
@@ -1325,7 +1358,6 @@ func (s *userAuthFactorService) commitRotation(ctx context.Context, store factor
 		if len(taken) > 0 {
 			return &auth.FactorAlreadyExistsError{Type: newFactor.Type, FactorID: newFactor.ID}
 		}
-		now := s.nowFunc()
 		old.RevokedAt = &now
 		oldData, err := json.Marshal(&old)
 		if err != nil {
@@ -1417,11 +1449,13 @@ func (s *userAuthFactorService) MarkUsed(ctx context.Context, factorID string, t
 // and the retry then sees the sealed set or the missing record and refuses,
 // so a stale read can never recreate a purged credential. A sealed set
 // refuses the update outright (*FactorSetSealedError): its user is being
-// deleted. A store without guarded batches cannot be purged, so there the
+// deleted. An expired factor is not found and is never rewritten. A store
+// without guarded batches cannot be purged, so there the
 // write is a plain Put ordered by s.mu. Caller must hold s.mu.
 func (s *userAuthFactorService) updateFactor(ctx context.Context, factorID string, mutate func(*auth.AuthFactor) error) error {
 	store := s.batchStore()
 	key := primaryKey(factorID)
+	now := s.nowFunc()
 	for range factorSetCommitAttempts {
 		raw, err := s.getRecord(ctx, key)
 		if err != nil {
@@ -1433,6 +1467,9 @@ func (s *userAuthFactorService) updateFactor(ctx context.Context, factorID strin
 		var factor auth.AuthFactor
 		if err := json.Unmarshal(raw, &factor); err != nil {
 			return &auth.InvalidFactorError{Reason: "unmarshal: " + err.Error()}
+		}
+		if factor.IsExpired(now) {
+			return &auth.FactorNotFoundError{FactorID: factorID}
 		}
 		set, setRaw, err := s.readFactorSet(ctx, factor.UserID)
 		if err != nil {
