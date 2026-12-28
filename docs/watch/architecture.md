@@ -218,6 +218,21 @@ before it reaches the hub and strips it from every event key on the way out
 under a namespace therefore watches that whole namespace and nothing outside
 it.
 
+### A tenant's own store
+
+`kvstore.WatchableKVStore` gives an embedder the same stream on the store a
+`TenantStoreResolver` returned. It opens on the hub of the data plane that
+holds the store: the shared one for a shared tenant, through
+`pkg/kvstore/namespaced_watch.go:namespaceWatch.WatchPrefix`, and the home's
+own for an isolated tenant. Every member applies the log and publishes to its
+own hub, so a write on one member reaches a watch on another without a call
+between them.
+
+Sealing an isolated tenant closes its home's hub, which ends the watches on it
+with the seal as the cause. Sealing the system barrier closes no hub, so
+`pkg/server/lifecycle/watchable_store.go:watchSealGate` ends the shared
+store's watches and refuses new ones until the unseal.
+
 ### Per transport
 
 | Transport | Selects a prefix watch when | Function |

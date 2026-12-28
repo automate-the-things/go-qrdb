@@ -52,6 +52,18 @@ func ClassifyWatchError(err error) error
 Typed errors: `WatchCanceledError`, `WatchCompactedError`,
 `WatchStartRevisionUnsupportedError`, `WatcherLimitError`.
 
+A tenant's own store, for an embedder in the same process (`sdk/go`):
+
+```go
+type WatchableKVStore = kvstore.WatchableKVStore
+
+// The one method it adds to KVStore:
+WatchPrefix(ctx context.Context, prefix string, startRevision int64) (watch.Watcher, error)
+```
+
+It is an optional capability, found by type assertion on the store a
+`TenantStoreResolver` returned; see *Tenant store watch*.
+
 ## Invariants
 
 - **The channel is closed exactly once**, when the stream ends. A caller ranging
@@ -197,6 +209,38 @@ no event the caller did not ask for leaks through and none after the requested
 revision is missed. This mirrors etcd's Watch, which accepts a start revision
 beyond the current one.
 
+## Tenant store watch
+
+`kvstore.WatchableKVStore` is the stream above on one tenant's resolved store,
+served in process. No transport exposes it.
+
+- **A store without the capability does not have the method.** The assertion
+  fails, and the caller refuses the store with a typed error; nothing answers
+  with a poll. `kvstore.NewNamespacedKVStore` offers the method only over an
+  inner store that does.
+- **It is confined as the store is.** A shared tenant's watch is opened on the
+  tenant's own namespace and its keys arrive with the namespace stripped. An
+  isolated tenant's is opened on its home store. An empty prefix watches the
+  whole of that store and nothing outside it.
+- **It follows the store, not the member that wrote.** Every member that
+  resolves the store delivers the writes made on any member, in commit order.
+- **`startRevision` 0 is live; a positive one replays first.** A consumer
+  resumes at the revision after the last `Kv.ModRevision` it received. A
+  revision compacted away is refused with `*watch.CompactedError`, and a store
+  without history refuses with `watch.ErrStartRevisionUnsupported`.
+- **An idle watch reads and proposes nothing.** It is a hub registration. It
+  takes no `watch.max_watchers` slot, and an isolated tenant's home is not held
+  open by it.
+
+| Condition | Behavior | Fails closed? |
+|---|---|---|
+| Tenant sealed, deleted or unreachable | refused at `Resolve` or `WatchPrefix`; a sealed one with `sdk.ErrTenantStoreSealed` | **yes** |
+| Tenant sealed while the watch is open | the channel closes and `Err()` matches `sdk.ErrTenantStoreSealed` | **yes** |
+| A seal overlaps the open | refused with `sdk.ErrTenantStoreSealed` | **yes** |
+| The home store stops for another reason | the channel closes and `Err()` is `*watch.HubClosedError` | **yes** |
+| A snapshot replaces the store under the watch | the channel closes with an error; watch again from the next revision | **yes** — never left open over a gap |
+| Caller's context done, or `Close` | the channel closes and `Err()` is nil | n/a |
+
 ## Configuration
 
 | Key | Default | Effect |
@@ -231,6 +275,9 @@ nothing survives a restart, and a consumer reconnecting must re-establish and
 - **Integration**: watch parity across transports in `watch_cli_test.go`
   (`make integration-test-watch`); multi-node delivery ordering belongs to
   `make integration-test-cluster`, which CI does not run.
+- **Tenant store**: `tenant_store_watch_test.go`, in the same target, on a
+  standalone node and on three members, for a shared, a barrier-isolated and
+  (on three members) a raft-isolated tenant.
 - **Fault injection**: the store interface is injected, so a compaction racing a
   replay is provoked directly rather than timed.
 - **No `time.Sleep` in tests** — synchronization uses channels and waitgroups,
@@ -283,4 +330,4 @@ reaches the caller in the terminal response, not a server log.
 
 ## Integration testing
 
-`make integration-test-watch` runs this feature's self-spawned integration tests: `watch_cli_test.go`. The per-transport accounting, including every gap, is the `watch` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
+`make integration-test-watch` runs this feature's self-spawned integration tests: `watch_cli_test.go` and `tenant_store_watch_test.go`. The per-transport accounting, including every gap, is the `watch` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).

@@ -85,6 +85,13 @@ arrived rather than by the channel's closure. As on the key-value stream, the
 reason is carried verbatim so it classifies into the same typed error; a
 consumer should not compare it against a literal.
 
+## Tenant store watch (in process)
+
+`sdk.WatchableKVStore.WatchPrefix` watches the keys under a prefix of the store
+a `TenantStoreResolver` returned. Like the entity watch it is in process only,
+and appears in no row of the capability matrix. Its contract is
+[engineering.md](engineering.md#tenant-store-watch).
+
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix | Stream behavior |
