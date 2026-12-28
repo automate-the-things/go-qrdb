@@ -15,6 +15,9 @@ list still has the stored format it had:
 - `pkg/keywrap` `SoftwareProvider`: the wrapped key, written on a clustered
   node while `key-wrap-algorithm-header` is active
   ([key-wrapping](../key-wrapping/engineering.md)).
+- `pkg/dek` `Keyring`: each key version, its wrapped key and every ciphertext,
+  written on a clustered node while `dek-algorithm-header` is active
+  ([tenant-dek](../tenant-dek/engineering.md#the-algorithm-header)).
 
 ## Exported surface
 
@@ -111,3 +114,4 @@ registered algorithms are approved.
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
 | `TestSoftwareWrap_HeaderAuthenticated`, `TestSoftwareUnwrap_RefusesHeaderlessBlob` (`pkg/keywrap`) | a wrapped key carries its header, and is refused without it or with a changed one |
 | `TestSoftwareWrap_RefusedBeforeFeatureActive`, `TestAlgorithmHeaderGates_*` (`pkg/server/lifecycle`) | a clustered node waits for the feature, a standalone one does not |
+| `TestDEKKeyring_RecordCarriesHeaderPerVersion`, `TestDEKCiphertext_RefusesFormatsWithoutHeader`, `TestDEKCiphertext_TamperedHeaderFailsOpen` (`pkg/dek`), `TestDEKAlgorithmHeaderGate_ClusteredWaitsForFeature` (`pkg/server/lifecycle`) | the same for the tenant DEK keyring |
