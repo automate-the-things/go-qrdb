@@ -62,13 +62,11 @@ func TestBootPendingRecordStore_NoSOIssuedNeedsNoQuorum(t *testing.T) {
 
 	// The linearizable store cannot answer without a quorum: this is the
 	// read startup used to block on.
-	short, cancelShort := context.WithTimeout(context.Background(), 2*time.Second)
-	_, linErr := PendingAdminCertStore(svcNode.KV).Get(short, firstboot.PendingSystemSOKey)
-	cancelShort()
 	var notFound interface{ KeyNotFound() string }
-	if linErr == nil || errors.As(linErr, &notFound) {
-		t.Fatalf("linearizable read answered without a quorum (err=%v); the survivor still has one", linErr)
-	}
+	awaitQuorumLoss(t, func(ctx context.Context) bool {
+		_, err := PendingAdminCertStore(svcNode.KV).Get(ctx, firstboot.PendingSystemSOKey)
+		return err == nil || errors.As(err, &notFound)
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
