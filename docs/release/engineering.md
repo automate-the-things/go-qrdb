@@ -287,7 +287,11 @@ first stage of that image: the load refuses an image whose ID is not the one
 the build job recorded, and removes the tar to give its disk back. The ID
 stands in for a digest: a tag can move, an ID cannot. A fork's pull request
 takes the same path, because it needs no registry and no write token. No
-consumer builds, pulls or probes for an image.
+consumer builds or probes for an image. When the secret `CI_IMAGE_REGISTRY` is
+set, a build job on a self-hosted runner also pushes its image to that LAN
+registry, and a consumer that has a pull step tries it first: it checks the
+pulled image against the build job's ID, and takes the artifact when the pull
+fails.
 
 **Only a push to `main` publishes.** The workflow env `CI_PUBLISH` is true on
 a push to `main` alone. Under it, and under it only, the `publish` job's
@@ -305,14 +309,14 @@ holds to `ghcr.io/<owner>/...@sha256:<64 hex>`; the job outputs them as
 `toolchain_ref` and `it_ref` (the main build's images, by digest, for a
 developer or a release to pull). The owner comes from the runner's
 environment, lowercased, and is named in no tracked file. `publish`
-alone has `packages: write`; the build jobs hold read at most, and no consumer reads a `*_ref` output or touches a
+alone has `packages: write`; the build jobs hold read at most, and no consumer reads a `*_ref` output or logs in to a
 registry. A refused login or push fails the job with a typed `::error::` line
 naming the variable, never its value.
 
 `test/buildgates/ci_image_digest_test.go` holds both rules: the build jobs
 save and upload each family's artifact, and `publish` pushes only under
 `CI_PUBLISH` with `secrets.GITHUB_TOKEN`; no other job logs in, pushes, pulls or carries
-the token; every consumer (`digestConsumersWant`: `coverage`,
+the token, but for the LAN registry hand-off above; every consumer (`digestConsumersWant`: `coverage`,
 `coverage-merge`, `coverage-fts`, `fips`, `image`, `integration-cluster`, `integration-features`,
 `lint`, `lint-gates`, `publish`, `soak`, `test-clusterproof`, `test-tags`)
 needs the build job of its image, downloads each image artifact it uses to
@@ -329,14 +333,16 @@ every image a run loaded or pushed, one per content hash and run, until
 something removes it. The build jobs' teardown runs
 `scripts/ci-image.sh untag`, which removes the run's own per-run tags, and
 every job on the self-hosted pool that saves or loads an image ends with an
-`always()` step, `scripts/ci-image.sh prune 24` (skipped on hosted runners,
-which are thrown away). `prune` removes each go-qrdb CI image tag
-(`qrdb-toolchain`, `qrdb-ci-it`, `*/go-qrdb-toolchain`, `*/go-qrdb-ci-it`)
+`always()` step, `make ci-image-prune`, which runs
+`scripts/ci-image.sh prune 24` (skipped on hosted runners, which are thrown
+away). `prune` removes each go-qrdb CI image tag
+(`qrdb-toolchain`, `qrdb-ci-it`, `*/go-qrdb-toolchain`, `*/go-qrdb-ci-it`, and
+the tags the image registries leave)
 whose newer of creation and last tag time is older than the bound, and keeps
-any image a running container uses; `load` re-tags the image so a recent
+any image a running container uses or a tag of another family names; `load` re-tags the image so a recent
 load counts as a use. Prune and the jobs that acquire an image share a
 daemon-wide image lock (`scripts/ci-image.sh lock-file`, `CI_IMAGE_LOCK`,
-flock): `pin`, `save`, `load` and `make docker-build-toolchain` / `docker-build-it` (check,
+flock): `pin`, `hold`, `save`, `load` and `make docker-build-toolchain` / `docker-build-it` (check,
 reuse, pull or build, push) hold it shared, and the make targets refresh a
 reused image's tag time under it; `prune` holds it exclusive and removes
 nothing while any job holds it, and keeps an image tagged since its check. The
@@ -360,7 +366,8 @@ the `fips` legs, which take the toolchain image; `image`, in the code tier
 release cross-build), which takes the
 toolchain image and, in the full tier, the integration image; the
 `integration-features` legs and, in the code tier, `integration-cluster`,
-which take the integration image; and the soak. The stages are separate jobs because together they outlast one job's limit,
+which take the integration image, as `integration-standalone` does; and the
+soak. The stages are separate jobs because together they outlast one job's limit,
 and each job has a limit sized to its own stages (architecture.md, "CI
 tiers"). Every job that loads an image first frees the runner's disk ("Free
 the runner's disk": the preinstalled .NET, Android, GHC and CodeQL trees it
@@ -387,8 +394,11 @@ or under `docs/`), `lint` runs lint and `lint-gates` the lint gates, both succee
 tier. On such a run, a
 pull request, `toolchain` builds and uploads the toolchain image
 and `publish` does not run (architecture.md, "CI tiers").
-`preflight` is never docs-only off a pull request or under
-`ci:full`. The script copies the checkout into the container rather than
+A push to `main` that changes documentation only is docs-only too: there
+`toolchain`, `lint-gates` and `publish` do not run, and `lint` runs without the
+image and skips `make lint`. No other event is docs-only. A pull request under
+`ci:full` is docs-only only when the repository variable `CI_MERGE_QUEUE` is
+`true`. The script copies the checkout into the container rather than
 bind-mounting it, so the stage's writes stay off the runner's tree. Its files sit where a host's do:
 `/tmp`, which holds `HOME`, go's `$WORK` and every `t.TempDir`, is on the
 container's own layer, not a size-capped tmpfs that a full `make test` fills,
@@ -434,11 +444,13 @@ so it gives the holder one bridge attachment, which is one veth for the
 stack.
 
 **The stage caches are `actions/cache` entries,** never a stage
-container's layer or its `/tmp`. A job that
-compiles restores `$RUNNER_TEMP/ci-cache` with `actions/cache/restore`, keyed
-`go-<job>[-<leg>]-<go.sum hash>-<commit>` and falling back to the newest
-entry for the job and `go.sum`, then to the newest for the job, and sets
-`CI_CACHE_DIR` to it; `scripts/in-toolchain-image.sh` bind-mounts its
+container's layer or its `/tmp`. On a hosted runner, `lint`, `lint-gates`,
+`image`, `coverage` and `test-tags` restore `$RUNNER_TEMP/ci-cache` (the lint
+jobs its `golangci` directory) with `actions/cache/restore`, keyed
+`go-<class>-<os>-<toolchain image hash>-<go.sum hash>-<build tags hash>`, where
+the class is `lint`, `build` or `cover`. They fall back to the newest entry for
+the class and the toolchain image, then to the newest for the class. A job sets
+`CI_CACHE_DIR` with `scripts/ci-cache-dir.sh`; `scripts/in-toolchain-image.sh` bind-mounts its
 `gobuild` and `golangci` directories as `GOCACHE` and
 `GOLANGCI_LINT_CACHE`. A stage with no network keeps the image's own
 read-only module cache, so it still proves the image builds offline; a bridge
@@ -448,9 +460,11 @@ push to `main` can run on a self-hosted pool, whose caches live on
 the CI_CACHE_ROOT directory (runner host env file); the combined `actions/cache` action, which saves on
 every event, is refused), so a pull request reads `main`'s cache and never
 writes one; GitHub evicts the least recently used
-entries past the repository's 10 GB. Each leg has its own key, so legs never
+entries past the repository's 10 GB. One job or leg saves each class (`lint`,
+the `rest` leg of `coverage`, leg 1 of `test-tags`), so legs never
 race to save one entry. Off CI, with `CI_CACHE_DIR` unset, the caches are
-named volumes on the developer's daemon, `<prefix>cache-{gobuild,golangci,gomod}`;
+named volumes on the developer's daemon, `<prefix>cache-<class>-{gobuild,golangci,gomod}` (`CI_CACHE_CLASS`: `pr` by
+default, `mq` or `main`);
 `CI_CACHE=off` mounts none. The build cache also holds `go test`'s result
 cache: `make coverage-leg` leaves out `make test`'s `-count=1`, so a package
 unchanged since a passing `main` run replays that result and its coverage
