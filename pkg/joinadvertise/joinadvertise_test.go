@@ -22,6 +22,8 @@ import (
 	"strings"
 	"testing"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -75,6 +77,24 @@ func TestNew_NilWithoutBothServices(t *testing.T) {
 	}
 	if joinadvertise.New(leaseSvc, mvccSvc, mapKV{}) == nil {
 		t.Error("New(leaseSvc, mvccSvc, kv) should not be nil")
+	}
+}
+
+// fixedMembers answers every membership read with m.
+type fixedMembers struct{ m *quicraft.Membership }
+
+func (f fixedMembers) SyncGetShardMembership(context.Context, uint64) (*quicraft.Membership, error) {
+	return f.m, nil
+}
+
+func TestAdvertiser_ReadsMembershipsFromWithMembers(t *testing.T) {
+	a := joinadvertise.New(nil, nil, mapKV{})
+	if m, err := a.SyncGetShardMembership(context.Background(), 1); m != nil || err != nil {
+		t.Fatalf("SyncGetShardMembership without a reader = %v, %v; want none", m, err)
+	}
+	want := &quicraft.Membership{Identities: map[uint64]string{1: "spki:one"}}
+	if m, err := a.WithMembers(fixedMembers{want}).SyncGetShardMembership(context.Background(), 1); m != want || err != nil {
+		t.Fatalf("SyncGetShardMembership = %v, %v; want the reader's membership", m, err)
 	}
 }
 
