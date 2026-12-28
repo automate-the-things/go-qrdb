@@ -17,14 +17,15 @@
 // Phase 4c-1c: dedicated-isolation tenant raft groups replicate across nodes,
 // and each node needs the tenant barrier key to start its replica.
 //
-// The payload is HPKE-sealed (RFC 9180, DHKEM(P-256)-HKDF-SHA256-AES-256-GCM)
-// directly to the recipient node's existing ECDSA P-256 mTLS certificate key —
-// no separate key distribution. HPKE recipient-binding means only the node
+// The payload is HPKE-sealed (RFC 9180) directly to a public key the recipient
+// node offers. A node offers one key for each suite it can open, in its order of
+// preference, and the sender seals under the first one it admits. HPKE recipient-binding means only the node
 // holding the matching private key can open the payload, which provides a
 // cryptographic node-identity guarantee INDEPENDENT of the transport: the key
 // stays confidential even when inter-node mTLS is relaxed (dev/debug). The HPKE
-// `info` is a canonical encoding of the delivery context {tenant, database,
-// shard, replica, target node, mode}; because Open re-derives `info` from the
+// `info` is a canonical encoding of the chosen suite, the recipient's offer and
+// the delivery context {tenant, database, shard, replica, target node, mode};
+// because Open re-derives `info` from the
 // envelope fields, any tampering with that metadata makes decryption fail —
 // authenticating the otherwise-plaintext envelope without a separate signature.
 //
@@ -103,6 +104,12 @@ func (m Meta) validate() error {
 // Payload self-contains the HPKE encapsulated key (Seal returns enc||ciphertext).
 type Envelope struct {
 	Meta
+	// Suite is the name of the HPKE suite the payload is sealed under. It is
+	// bound into the HPKE info, so a peer that rewrites it makes Open fail.
+	Suite string `json:"suite"`
+	// Offer is the suites the recipient published a key for, in its order, as
+	// the sender received them. It is bound into the HPKE info as Suite is.
+	Offer []string `json:"offer"`
 	// Payload is the HPKE output: the encapsulated key concatenated with the
 	// AEAD ciphertext of the root key (system-managed) or portable sealed blob
 	// (self-managed).

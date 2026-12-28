@@ -157,7 +157,7 @@ func receive(tb *peerTB, logger *slog.Logger, out *json.Encoder, listen, tlsDir 
 	if err != nil {
 		return res, fmt.Errorf("keydelivery.PrivateKeyFor: %w", err)
 	}
-	kd, err := keydelivery.NewReceiver(dec, followerNode)
+	kd, err := keydelivery.NewReceiver([]keydelivery.Decrypter{dec}, followerNode)
 	if err != nil {
 		return res, fmt.Errorf("keydelivery.NewReceiver: %w", err)
 	}

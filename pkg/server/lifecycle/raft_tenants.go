@@ -307,7 +307,7 @@ func composeKeyReceiver(c RaftTenantClusterConfig, logger *slog.Logger) *cluster
 		logger.Warn("clusterkeys: node decrypter does not match the node certificate, peer key transport disabled", slog.Any("error", err))
 		return nil
 	}
-	kd, err := keydelivery.NewReceiver(dec, c.RaftAddr, keydelivery.WithClock(c.Clock))
+	kd, err := keydelivery.NewReceiver([]keydelivery.Decrypter{dec}, c.RaftAddr, keydelivery.WithClock(c.Clock))
 	if err != nil {
 		logger.Warn("clusterkeys: key delivery receiver init failed, peer key transport disabled", slog.Any("error", err))
 		return nil

@@ -14,10 +14,10 @@
 package keydelivery
 
 import (
-	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -28,40 +28,43 @@ import (
 
 // infoDomain is the HPKE info domain-separation prefix. Bumping it breaks
 // cross-version compatibility intentionally.
-const infoDomain = "qrdb/keydelivery/v1"
+const infoDomain = "qrdb/keydelivery/v2"
 
-// ErrUnsupportedKey indicates the certificate key is not a usable DHKEM(P-256)
-// key (wrong curve or invalid point).
-var ErrUnsupportedKey = errors.New("keydelivery: recipient key is not a usable P-256 key")
+// ErrUnsupportedKey indicates that no key can be used for a delivery: Seal was
+// offered no key of a suite this node admits, or NewReceiver was given a key of
+// no such suite, or two keys of one.
+var ErrUnsupportedKey = errors.New("keydelivery: no key of an admitted suite")
 
-// p256 is the node key-delivery suite: DHKEM(P-256)-HKDF-SHA256-AES-256-GCM.
-// Node certificates are ECDSA P-256, and the KEM is pinned so an unexpected
-// key type cannot downgrade it.
-var p256 = suites[KEMP256]
+// ErrSuiteNotOffered indicates an envelope sealed under a suite the receiving
+// node did not offer.
+var ErrSuiteNotOffered = errors.New("keydelivery: envelope suite was not offered by this node")
 
-// recipientPublicKey converts an ECDSA certificate public key to the P-256
-// suite's encoding, rejecting any non-P-256 key fail-closed.
-func recipientPublicKey(pub *ecdsa.PublicKey) ([]byte, error) {
-	name, raw, err := RecipientFromPublicKey(pub)
-	if err != nil {
-		return nil, errors.Join(ErrUnsupportedKey, err)
-	}
-	if name != KEMP256 {
-		return nil, ErrUnsupportedKey
-	}
-	return raw, nil
+// OfferedKey is one public key a recipient node offers for key delivery, under
+// the name of its suite.
+type OfferedKey struct {
+	// Suite is the registered suite name (SuiteNames).
+	Suite string
+	// PublicKey is the suite's encoding of the recipient's public key.
+	PublicKey []byte
 }
 
 // sealInfo builds the canonical, unambiguous HPKE `info` binding the full
-// delivery context — the sender's announced release, Meta, and the
-// per-delivery Nonce and IssuedAt. Because Open re-derives this from the
-// received envelope, ANY tampering with a bound field (including the
-// release and the freshness/replay fields) makes decryption fail, so the
-// otherwise-plaintext envelope metadata is authenticated without a signature.
-// Every field is length-prefixed so no two distinct contexts can collide.
-func sealInfo(meta Meta, releaseVersion string, nonce []byte, issuedAt time.Time) []byte {
+// delivery context — the chosen suite, the recipient's offer, the sender's
+// announced release, Meta, and the per-delivery Nonce and IssuedAt. Because
+// Open re-derives this from the received envelope, ANY tampering with a bound
+// field (including the suite, the offer, the release and the freshness/replay
+// fields) makes decryption fail, so the otherwise-plaintext envelope metadata
+// is authenticated without a signature. Every variable-length field is
+// length-prefixed and the offer also carries its count, so no two distinct
+// contexts can collide.
+func sealInfo(suite string, offer []string, meta Meta, releaseVersion string, nonce []byte, issuedAt time.Time) []byte {
 	var b []byte
 	b = appendLP(b, []byte(infoDomain))
+	b = appendLP(b, []byte(suite))
+	b = appendU64(b, uint64(len(offer)))
+	for _, name := range offer {
+		b = appendLP(b, []byte(name))
+	}
 	b = appendLP(b, []byte(releaseVersion))
 	b = appendLP(b, []byte(meta.TenantID))
 	b = appendLP(b, []byte(meta.Database))
@@ -89,11 +92,14 @@ func appendU64(dst []byte, v uint64) []byte {
 	return append(dst, u[:]...)
 }
 
-// Seal HPKE-seals plaintext to the recipient node's ECDSA P-256 certificate
-// public key, returning a fresh Envelope bound to meta. The caller owns
-// plaintext and should wipe it after Seal returns; Seal does not retain it.
-func Seal(recipientPub *ecdsa.PublicKey, meta Meta, plaintext []byte) (*Envelope, error) {
-	if recipientPub == nil {
+// Seal HPKE-seals plaintext to a recipient node, returning a fresh Envelope
+// bound to meta. offer is the recipient's offered keys in its order; the first
+// one of a suite this node admits is used, and with none Seal refuses with
+// ErrUnsupportedKey. The envelope names the chosen suite and the whole offer.
+// The caller owns plaintext and should wipe it after Seal returns; Seal does
+// not retain it.
+func Seal(offer []OfferedKey, meta Meta, plaintext []byte) (*Envelope, error) {
+	if len(offer) == 0 {
 		return nil, ErrNilRecipientKey
 	}
 	if len(plaintext) == 0 {
@@ -102,9 +108,13 @@ func Seal(recipientPub *ecdsa.PublicKey, meta Meta, plaintext []byte) (*Envelope
 	if err := meta.validate(); err != nil {
 		return nil, err
 	}
-	pk, err := recipientPublicKey(recipientPub)
+	suite, publicKey, err := chooseSuite(offer)
 	if err != nil {
 		return nil, err
+	}
+	names := make([]string, len(offer))
+	for i, o := range offer {
+		names[i] = o.Suite
 	}
 
 	nonce := make([]byte, nonceLen)
@@ -114,13 +124,15 @@ func Seal(recipientPub *ecdsa.PublicKey, meta Meta, plaintext []byte) (*Envelope
 	issuedAt := time.Now().UTC()
 
 	rel := release.Version()
-	info := sealInfo(meta, rel, nonce, issuedAt)
-	payload, err := p256.Seal(pk, info, plaintext)
+	info := sealInfo(suite.Name(), names, meta, rel, nonce, issuedAt)
+	payload, err := suite.Seal(publicKey, info, plaintext)
 	if err != nil {
 		return nil, err
 	}
 	return &Envelope{
 		Meta:           meta,
+		Suite:          suite.Name(),
+		Offer:          names,
 		Payload:        payload,
 		Nonce:          nonce,
 		IssuedAt:       issuedAt,
@@ -128,10 +140,23 @@ func Seal(recipientPub *ecdsa.PublicKey, meta Meta, plaintext []byte) (*Envelope
 	}, nil
 }
 
+// chooseSuite returns the first offered suite this node admits and the key
+// offered for it. A name this build does not know, or one FIPS mode refuses,
+// is passed over.
+func chooseSuite(offer []OfferedKey) (*Suite, []byte, error) {
+	for _, o := range offer {
+		if suite, err := LookupSuite(o.Suite); err == nil {
+			return suite, o.PublicKey, nil
+		}
+	}
+	return nil, nil, ErrUnsupportedKey
+}
+
 // Receiver opens delivery envelopes addressed to one node, enforcing target
-// match, a freshness window, and replay defense before HPKE decryption.
+// match, a freshness window, and replay defense around HPKE decryption.
 type Receiver struct {
-	dec    Decrypter
+	offer  []string             // the suites this node offers, in its order
+	decs   map[string]Decrypter // the decrypter of each offered suite
 	nodeID string
 	guard  *ReplayGuard
 	ttl    time.Duration
@@ -172,26 +197,46 @@ func WithClock(c clock.Clock) ReceiverOption {
 	}
 }
 
-// NewReceiver builds a Receiver bound to this node's HPKE decrypter and its
-// NodeID. dec is the DHKEM(P-256) key of the node's mTLS certificate: a
-// software key converted with PrivateKeyFor, or a device-held one built with
-// NewDecrypter, which opens envelopes without the private key ever being in
-// this process. A decrypter of any other KEM is refused up front.
-func NewReceiver(dec Decrypter, nodeID string, opts ...ReceiverOption) (*Receiver, error) {
-	if dec == nil {
+// suiteOf returns the admitted suite whose KEM dec holds a key of. Each
+// registered suite has its own KEM, so the KEM names the suite.
+func suiteOf(dec Decrypter) (*Suite, error) {
+	for _, name := range SuiteNames() {
+		if suites[name].kem.ID() == dec.KEM().ID() {
+			return LookupSuite(name)
+		}
+	}
+	return nil, ErrUnsupportedKey
+}
+
+// NewReceiver builds a Receiver bound to this node's HPKE decrypters and its
+// NodeID. decs holds one decrypter for each suite the node offers, in the order
+// it offers them: a software key converted with PrivateKeyFor, or a device-held
+// one built with NewDecrypter, which opens envelopes without the private key
+// ever being in this process. A decrypter of no admitted suite, and a second
+// one of the same suite, is refused with ErrUnsupportedKey.
+func NewReceiver(decs []Decrypter, nodeID string, opts ...ReceiverOption) (*Receiver, error) {
+	if len(decs) == 0 || slices.Contains(decs, nil) {
 		return nil, ErrNilRecipientKey
 	}
 	if nodeID == "" {
 		return nil, ErrInvalidMeta
 	}
-	if dec.KEM().ID() != p256.kem.ID() {
-		return nil, ErrUnsupportedKey
-	}
 	r := &Receiver{
-		dec:    dec,
+		decs:   make(map[string]Decrypter, len(decs)),
 		nodeID: nodeID,
 		ttl:    DefaultTTL,
 		now:    time.Now,
+	}
+	for _, dec := range decs {
+		suite, err := suiteOf(dec)
+		if err != nil {
+			return nil, errors.Join(ErrUnsupportedKey, err)
+		}
+		if _, dup := r.decs[suite.Name()]; dup {
+			return nil, ErrUnsupportedKey
+		}
+		r.offer = append(r.offer, suite.Name())
+		r.decs[suite.Name()] = dec
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -206,9 +251,11 @@ func NewReceiver(dec Decrypter, nodeID string, opts ...ReceiverOption) (*Receive
 // Open verifies and decrypts an envelope addressed to this node. On success it
 // returns the plaintext (raw root key for system-managed, sealed portable blob
 // for self-managed); the caller owns and must wipe it. All failures are typed;
-// a decryption failure is opaque (no padding/oracle distinction).
+// a decryption failure is opaque (no padding/oracle distinction), and an
+// envelope whose offer is not the one this node makes is such a failure: a
+// peer that shortened the offer on its way to the sender gains nothing.
 func (r *Receiver) Open(env *Envelope) ([]byte, error) {
-	if env == nil || len(env.Payload) == 0 || len(env.Nonce) != nonceLen || env.IssuedAt.IsZero() {
+	if env == nil || env.Suite == "" || len(env.Offer) == 0 || len(env.Payload) == 0 || len(env.Nonce) != nonceLen || env.IssuedAt.IsZero() {
 		return nil, ErrMalformedEnvelope
 	}
 	if err := env.validate(); err != nil {
@@ -223,8 +270,19 @@ func (r *Receiver) Open(env *Envelope) ([]byte, error) {
 	if issued.After(now.Add(maxClockSkew)) || issued.Before(now.Add(-r.ttl)) {
 		return nil, ErrExpired
 	}
-	info := sealInfo(env.Meta, env.ReleaseVersion, env.Nonce, env.IssuedAt)
-	plaintext, err := p256.Open(r.dec, info, env.Payload)
+	dec, offered := r.decs[env.Suite]
+	if !offered {
+		return nil, ErrSuiteNotOffered
+	}
+	suite, err := LookupSuite(env.Suite)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(env.Offer, r.offer) {
+		return nil, ErrDecrypt
+	}
+	info := sealInfo(env.Suite, env.Offer, env.Meta, env.ReleaseVersion, env.Nonce, env.IssuedAt)
+	plaintext, err := suite.Open(dec, info, env.Payload)
 	if err != nil {
 		return nil, ErrDecrypt
 	}
