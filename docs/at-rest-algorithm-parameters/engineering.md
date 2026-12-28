@@ -8,9 +8,10 @@ plan is [plans/2723.md](../plans/2723.md).
 
 ## State
 
-The header and its registry exist (`pkg/crypto/algparams`). No construction
-writes or reads a header yet: every stored format is what it was. The
-constructions take the header one at a time, each in its own change.
+The header and its registry exist (`pkg/crypto/algparams`). The constructions
+take the header one at a time, each in its own change; those listed under
+[Constructions](#constructions) have it, and every other stored format is what
+it was.
 
 ## Exported surface
 
@@ -70,6 +71,12 @@ A header has one stored form: marshalling a parsed header gives back the bytes
 read. A change of this layout takes a new version byte.
 `TestHeader_GoldenBytes` holds the bytes.
 
+## Constructions
+
+| Construction | Where the header is | What authenticates it |
+|---|---|---|
+| Record-name key of an encrypted `file` store (`pkg/storage/file`) | in front of the key, in `.qrdb-file-names` | it is MACed before the record's key, and the file is read through the encrypting file system |
+
 ## Rules for a construction
 
 - It writes a header with every record, the default algorithms included, and
@@ -105,3 +112,4 @@ registered algorithms are approved.
 | `TestParse_RefusesMissingTruncatedAndUnknown` | the refusals above, a cut at every byte included |
 | `TestRegistry_RefusesIdentifierTheBuildDisallows` | an algorithm FIPS 140 mode forbids never sees the key |
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
+| `TestRecordNameKey_HeaderSelectsMAC`, `TestRecordNameKey_HeaderlessKeyFileRefused` (`pkg/storage/file`) | the record-name key's header names the MAC and is part of its input; a key file without one is refused |
