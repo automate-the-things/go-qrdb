@@ -11,18 +11,22 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package principalconv
+package tenantconv
 
 import (
 	"context"
 	"errors"
+	"math"
+	"reflect"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/principalwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -74,12 +78,12 @@ type mappedError struct {
 func (e *mappedError) Error() string { return e.method + ": " + e.err.Error() }
 func (e *mappedError) Unwrap() error { return e.err }
 
-func newCaller(f *fakeClient) Caller {
-	return Caller{Client: f, MapError: func(method string, err error) error { return &mappedError{method: method, err: err} }}
+func newCaller(f *fakeClient) ServicePrincipalCaller {
+	return ServicePrincipalCaller{Client: f, MapError: func(method string, err error) error { return &mappedError{method: method, err: err} }}
 }
 
 // everyVerb runs the five verbs and returns their errors by method.
-func everyVerb(c Caller) map[string]error {
+func everyVerb(c ServicePrincipalCaller) map[string]error {
 	ctx := context.Background()
 	errs := map[string]error{"DeleteServicePrincipal": c.Delete(ctx, "id-1")}
 	_, errs["CreateServicePrincipal"] = c.Create(ctx, &transport.CreateServicePrincipalRequest{TenantID: "acme", Name: "billing"})
@@ -89,7 +93,7 @@ func everyVerb(c Caller) map[string]error {
 	return errs
 }
 
-func TestCaller_SendsWhatWasAsked(t *testing.T) {
+func TestServicePrincipalCaller_SendsWhatWasAsked(t *testing.T) {
 	f := &fakeClient{record: &pb.ServicePrincipal{Id: "id-1", CreatedAt: "2026-12-27T00:00:00Z", UpdatedAt: "2026-12-27T00:00:00Z"}}
 	for method, err := range everyVerb(newCaller(f)) {
 		if err != nil {
@@ -107,7 +111,7 @@ func TestCaller_SendsWhatWasAsked(t *testing.T) {
 	}
 }
 
-func TestCaller_MapsEveryRPCError(t *testing.T) {
+func TestServicePrincipalCaller_MapsEveryRPCError(t *testing.T) {
 	for method, err := range everyVerb(newCaller(&fakeClient{err: errRPC})) {
 		var me *mappedError
 		if !errors.As(err, &me) || me.method != method || !errors.Is(err, errRPC) {
@@ -116,19 +120,19 @@ func TestCaller_MapsEveryRPCError(t *testing.T) {
 	}
 }
 
-func TestCaller_RefusesABadReply(t *testing.T) {
+func TestServicePrincipalCaller_RefusesABadReply(t *testing.T) {
 	errs := everyVerb(newCaller(&fakeClient{record: &pb.ServicePrincipal{Id: "id-1", CreatedAt: "yesterday"}}))
 	delete(errs, "DeleteServicePrincipal")
 	for method, err := range errs {
 		var re *transport.RequestError
-		var te *principalwire.TimestampError
+		var te *TimestampError
 		if !errors.As(err, &re) || re.Method != method || !errors.As(err, &te) {
 			t.Errorf("%s = %v, want a *RequestError over a *TimestampError", method, err)
 		}
 	}
 }
 
-func TestCaller_RefusesNilRequests(t *testing.T) {
+func TestServicePrincipalCaller_RefusesNilRequests(t *testing.T) {
 	c := newCaller(&fakeClient{})
 	_, createErr := c.Create(context.Background(), nil)
 	_, listErr := c.List(context.Background(), nil)
@@ -136,6 +140,84 @@ func TestCaller_RefusesNilRequests(t *testing.T) {
 		var nre *transport.NilRequestError
 		if !errors.As(err, &nre) {
 			t.Errorf("%s(nil) = %v, want *NilRequestError", op, err)
+		}
+	}
+}
+
+// The round trips run the client half against the server half in
+// pkg/api/principalwire, so the two cannot drift.
+
+func servicePrincipalRecord() *serviceprincipal.ServicePrincipal {
+	return &serviceprincipal.ServicePrincipal{
+		ID: "id-1", TenantID: "acme", Kind: serviceprincipal.KindService, Name: "billing",
+		State:     serviceprincipal.StateDisabled,
+		CreatedAt: time.Date(2026, 12, 26, 1, 2, 3, 4, time.UTC),
+		UpdatedAt: time.Date(2026, 12, 26, 5, 6, 7, 8, time.UTC),
+	}
+}
+
+func TestServicePrincipalRecordRoundTrip(t *testing.T) {
+	got, err := servicePrincipalFromProto(principalwire.ToProto(servicePrincipalRecord()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, servicePrincipalRecord()) {
+		t.Fatalf("round trip = %+v, want %+v", got, servicePrincipalRecord())
+	}
+	if principalwire.ToProto(nil) != nil {
+		t.Fatal("ToProto(nil) is not nil")
+	}
+	if p, err := servicePrincipalFromProto(nil); p != nil || err != nil {
+		t.Fatalf("servicePrincipalFromProto(nil) = %v, %v", p, err)
+	}
+}
+
+func TestServicePrincipalRequestsRoundTrip(t *testing.T) {
+	create := &serviceprincipal.CreateRequest{TenantID: "acme", Name: "billing"}
+	if got := principalwire.CreateFromProto(CreateServicePrincipalToProto(create)); !reflect.DeepEqual(got, create) {
+		t.Fatalf("create = %+v", got)
+	}
+	list := &serviceprincipal.ListRequest{TenantID: "acme", Page: 2, PageSize: 7}
+	if got := principalwire.ListFromProto(ListServicePrincipalsToProto(list)); !reflect.DeepEqual(got, list) {
+		t.Fatalf("list = %+v", got)
+	}
+	// A page past the wire's range stays past the last page, and never wraps
+	// to one that exists.
+	if got := ListServicePrincipalsToProto(&serviceprincipal.ListRequest{Page: math.MaxInt32 + 2}).GetPage(); got != math.MaxInt32 {
+		t.Fatalf("page = %d, want %d", got, math.MaxInt32)
+	}
+}
+
+func TestServicePrincipalPageRoundTrip(t *testing.T) {
+	page := &serviceprincipal.ListResponse{ServicePrincipals: []*serviceprincipal.ServicePrincipal{servicePrincipalRecord()}, Total: 3, HasMore: true}
+	got, err := servicePrincipalsFromProto(principalwire.PageToProto(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, page) {
+		t.Fatalf("page = %+v, want %+v", got, page)
+	}
+	empty, err := servicePrincipalsFromProto(&pb.ListServicePrincipalsResponse{})
+	if err != nil || empty.ServicePrincipals == nil {
+		t.Fatalf("empty page = %+v, %v, want a non-nil slice", empty, err)
+	}
+}
+
+func TestServicePrincipalBadTimestampIsRefused(t *testing.T) {
+	for _, field := range []string{"created_at", "updated_at"} {
+		m := principalwire.ToProto(servicePrincipalRecord())
+		if field == "created_at" {
+			m.CreatedAt = "yesterday"
+		} else {
+			m.UpdatedAt = ""
+		}
+		_, err := servicePrincipalFromProto(m)
+		var bad *TimestampError
+		if !errors.As(err, &bad) || bad.Field != field || bad.Unwrap() == nil || bad.Error() == "" {
+			t.Fatalf("%s: %v, want a TimestampError naming it", field, err)
+		}
+		if _, err := servicePrincipalsFromProto(&pb.ListServicePrincipalsResponse{ServicePrincipals: []*pb.ServicePrincipal{m}}); !errors.As(err, &bad) {
+			t.Fatalf("page with bad %s: %v", field, err)
 		}
 	}
 }

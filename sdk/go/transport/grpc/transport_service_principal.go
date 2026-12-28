@@ -17,18 +17,18 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/principalconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
 )
 
 // Compile-time interface assertion.
 var _ transport.ServicePrincipalClient = (*Transport)(nil)
 
 // ServicePrincipalClient implementation: the QRDBService *ServicePrincipal
-// RPCs over gRPC, issued through the principalconv.Caller the gRPC and Unix
+// RPCs over gRPC, issued through the tenantconv.ServicePrincipalCaller the gRPC and Unix
 // transports share.
 
-func (t *Transport) principals() principalconv.Caller {
-	return principalconv.Caller{Client: t.client, MapError: mapGRPCError}
+func (t *Transport) principals() tenantconv.ServicePrincipalCaller {
+	return tenantconv.ServicePrincipalCaller{Client: t.client, MapError: mapGRPCError}
 }
 
 // CreateServicePrincipal implements transport.ServicePrincipalClient.

@@ -14,11 +14,11 @@
 package principalwire
 
 import (
-	"errors"
 	"math"
-	"reflect"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
@@ -29,72 +29,47 @@ func record() *serviceprincipal.ServicePrincipal {
 		ID: "id-1", TenantID: "acme", Kind: serviceprincipal.KindService, Name: "billing",
 		State:     serviceprincipal.StateDisabled,
 		CreatedAt: time.Date(2026, 12, 26, 1, 2, 3, 4, time.UTC),
-		UpdatedAt: time.Date(2026, 12, 26, 5, 6, 7, 8, time.UTC),
+		UpdatedAt: time.Date(2026, 12, 26, 6, 6, 7, 8, time.FixedZone("", 3600)),
 	}
 }
 
-func TestRecordRoundTrip(t *testing.T) {
-	got, err := FromProto(ToProto(record()))
-	if err != nil {
-		t.Fatal(err)
+func wireRecord() *pb.ServicePrincipal {
+	return &pb.ServicePrincipal{
+		Id: "id-1", TenantId: "acme", Kind: serviceprincipal.KindService, Name: "billing",
+		State:     string(serviceprincipal.StateDisabled),
+		CreatedAt: "2026-12-26T01:02:03.000000004Z",
+		UpdatedAt: "2026-12-26T05:06:07.000000008Z",
 	}
-	if !reflect.DeepEqual(got, record()) {
-		t.Fatalf("round trip = %+v, want %+v", got, record())
+}
+
+func TestToProto(t *testing.T) {
+	if got := ToProto(record()); !proto.Equal(got, wireRecord()) {
+		t.Fatalf("ToProto = %v, want %v", got, wireRecord())
 	}
 	if ToProto(nil) != nil {
 		t.Fatal("ToProto(nil) is not nil")
 	}
-	if p, err := FromProto(nil); p != nil || err != nil {
-		t.Fatalf("FromProto(nil) = %v, %v", p, err)
+}
+
+func TestRequestsFromProto(t *testing.T) {
+	create := CreateFromProto(&pb.CreateServicePrincipalRequest{TenantId: "acme", Name: "billing"})
+	if *create != (serviceprincipal.CreateRequest{TenantID: "acme", Name: "billing"}) {
+		t.Fatalf("create = %+v", create)
+	}
+	list := ListFromProto(&pb.ListServicePrincipalsRequest{TenantId: "acme", Page: 2, PageSize: 7})
+	if *list != (serviceprincipal.ListRequest{TenantID: "acme", Page: 2, PageSize: 7}) {
+		t.Fatalf("list = %+v", list)
 	}
 }
 
-func TestRequestsRoundTrip(t *testing.T) {
-	create := &serviceprincipal.CreateRequest{TenantID: "acme", Name: "billing"}
-	if got := CreateFromProto(CreateToProto(create)); !reflect.DeepEqual(got, create) {
-		t.Fatalf("create = %+v", got)
+func TestPageToProto(t *testing.T) {
+	got := PageToProto(&serviceprincipal.ListResponse{ServicePrincipals: []*serviceprincipal.ServicePrincipal{record()}, Total: 3, HasMore: true})
+	want := &pb.ListServicePrincipalsResponse{ServicePrincipals: []*pb.ServicePrincipal{wireRecord()}, Total: 3, HasMore: true}
+	if !proto.Equal(got, want) {
+		t.Fatalf("page = %v, want %v", got, want)
 	}
-	list := &serviceprincipal.ListRequest{TenantID: "acme", Page: 2, PageSize: 7}
-	if got := ListFromProto(ListToProto(list)); !reflect.DeepEqual(got, list) {
-		t.Fatalf("list = %+v", got)
-	}
-	// A page past the wire's range stays past the last page, and never wraps
-	// to one that exists.
-	if got := ListToProto(&serviceprincipal.ListRequest{Page: math.MaxInt32 + 2}).GetPage(); got != math.MaxInt32 {
-		t.Fatalf("page = %d, want %d", got, math.MaxInt32)
-	}
-}
-
-func TestPageRoundTrip(t *testing.T) {
-	page := &serviceprincipal.ListResponse{ServicePrincipals: []*serviceprincipal.ServicePrincipal{record()}, Total: 3, HasMore: true}
-	got, err := PageFromProto(PageToProto(page))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, page) {
-		t.Fatalf("page = %+v, want %+v", got, page)
-	}
-	empty, err := PageFromProto(&pb.ListServicePrincipalsResponse{})
-	if err != nil || empty.ServicePrincipals == nil {
-		t.Fatalf("empty page = %+v, %v, want a non-nil slice", empty, err)
-	}
-}
-
-func TestBadTimestampIsRefused(t *testing.T) {
-	for _, field := range []string{"created_at", "updated_at"} {
-		m := ToProto(record())
-		if field == "created_at" {
-			m.CreatedAt = "yesterday"
-		} else {
-			m.UpdatedAt = ""
-		}
-		_, err := FromProto(m)
-		var bad *TimestampError
-		if !errors.As(err, &bad) || bad.Field != field || bad.Unwrap() == nil || bad.Error() == "" {
-			t.Fatalf("%s: %v, want a TimestampError naming it", field, err)
-		}
-		if _, err := PageFromProto(&pb.ListServicePrincipalsResponse{ServicePrincipals: []*pb.ServicePrincipal{m}}); !errors.As(err, &bad) {
-			t.Fatalf("page with bad %s: %v", field, err)
-		}
+	// A total past the wire's range saturates and never wraps to a negative.
+	if got := PageToProto(&serviceprincipal.ListResponse{Total: math.MaxInt32 + 2}).GetTotal(); got != math.MaxInt32 {
+		t.Fatalf("total = %d, want %d", got, math.MaxInt32)
 	}
 }
