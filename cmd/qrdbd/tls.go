@@ -444,17 +444,7 @@ func loadCACertPool(path string) (*x509.CertPool, error) {
 		return nil, nil
 	}
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, &TLSLoadError{Path: path, Err: err}
-	}
-
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(data) {
-		return nil, &TLSLoadError{Path: path, Err: errNoCertsInPEM}
-	}
-
-	return pool, nil
+	return loadCAFilesUnion([]string{path})
 }
 
 // checkClientCertFlags refuses a client certificate given without its key, or
