@@ -1,6 +1,10 @@
 # go-qrdb workflows
 
-These workflows are copies of the handbook templates in software/templates/github-actions. The section below is the template README's code-review.yml changelog, copied as it is: the code-review harnesses in testdata/ read it from this file.
+These workflows are copies of the handbook templates in software/templates/github-actions. The code-review.yml section below is the template README's code-review.yml changelog, copied as it is: the code-review harnesses in testdata/ read it from this file.
+
+## console-pin.yml
+
+This workflow is go-qrdb's own, not a copy. It takes the version of a qrdb-console release and opens, or updates, the one pull request that pins it in `scripts/console-pins.sh`. Start it on `main` with `gh workflow run console-pin.yml --ref main -f version=1.2.3`. It has no schedule and uses the run's own token. docs/release/engineering.md, "Console pin workflow", has the details.
 
 ## code-review.yml changelog
 
