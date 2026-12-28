@@ -15,6 +15,12 @@ list still has the stored format it had:
 - `pkg/keywrap` `SoftwareProvider`: the wrapped key, written on a clustered
   node while `key-wrap-algorithm-header` is active
   ([key-wrapping](../key-wrapping/engineering.md)).
+- `pkg/service` backup envelope, version 2: `BackupEnvelope.AlgorithmHeader`
+  names the AEAD of the shards and the manifest and is in the associated data
+  of each. It is read before a key is asked for; version 1 is refused with
+  `*BackupEnvelopeVersionError`. A clustered node creates an encrypted backup
+  only while `backup-algorithm-header` is active, whichever provider wraps its
+  key ([key-wrapping](../key-wrapping/architecture.md#envelope-format)).
 
 ## Exported surface
 
@@ -111,3 +117,5 @@ registered algorithms are approved.
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
 | `TestSoftwareWrap_HeaderAuthenticated`, `TestSoftwareUnwrap_RefusesHeaderlessBlob` (`pkg/keywrap`) | a wrapped key carries its header, and is refused without it or with a changed one |
 | `TestSoftwareWrap_RefusedBeforeFeatureActive`, `TestAlgorithmHeaderGates_*` (`pkg/server/lifecycle`) | a clustered node waits for the feature, a standalone one does not |
+| `TestBackupEnvelope_HeaderReadBeforeManifestOpens`, `TestBackupEnvelope_Version1Refused`, `TestBackupRestore_TamperedHeaderRefused` (`pkg/service`) | a backup's header is judged without a key; version 1, and a missing or changed header, restore nothing |
+| `TestAlgorithmHeaderGates_Backup*` (`pkg/server/lifecycle`) | an encrypted backup waits for its feature under every provider; a plaintext backup and a restore do not |

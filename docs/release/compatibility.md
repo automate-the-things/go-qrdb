@@ -88,7 +88,7 @@ its fixtures:
 
 | Format | Version constant | Fixtures |
 |---|---|---|
-| Backup envelope, manifest and shard | `service.envelopeFormatVersion` | `backup-envelope.v1.json`, `backup-manifest.v1.json`, `backup-shard.v1.bin` |
+| Backup envelope, manifest and shard | `service.envelopeFormatVersion` | `backup-envelope.v1.json` (refused; kept for the test of the refusal), `backup-envelope.v2.json`, `backup-manifest.v2.json`, `backup-shard.v2.bin` |
 | Ceremony share envelope | `ceremony.shareEnvelopeVersion` | `share-envelope.v1.json` |
 | Credential sealed value | `credentials.sealedMagic` (`QCK1`: the version is the magic's digit) | `credential-sealed-value.v1.bin` |
 | DEK keyring and ciphertext | `dek.recordFormat` | `dek-keyring.v2.json`, `dek-ciphertext.v1.bin`, `dek-ciphertext-header.v1.bin` |

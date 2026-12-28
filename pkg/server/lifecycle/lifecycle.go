@@ -1119,7 +1119,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.BackupSink != nil {
 		backupOpts = append(backupOpts, service.WithBackupSink(infra.BackupSink))
 	}
-	backupKeyWrap, releaseBackupKeyWrap := keyWrapRegistryFor(infra.Host, infra.KeyWrapRegistry, infra.KeyDir)
+	backupKeyWrap, releaseBackupKeyWrap := backupKeyWrapRegistryFor(infra.Host, infra.KeyWrapRegistry, infra.KeyDir)
 	n.addCloser(releaseBackupKeyWrap)
 	if backupKeyWrap != nil {
 		backupOpts = append(backupOpts, service.WithKeyWrapRegistry(backupKeyWrap))

@@ -260,9 +260,8 @@ func TestBackupService_RestoreBackup_UnsupportedEnvelopeVersionRefused(t *testin
 // shortDEKProvider is a same-shaped keywrap.Provider test double whose
 // Unwrap always returns a 16-byte DEK regardless of what Wrap produced --
 // standing in for a buggy or malicious go-xkms-registered provider,
-// proving resolveDEK itself refuses a wrong-length DEK rather than handing
-// it to aes.NewCipher, which accepts 16/24/32-byte keys unconditionally
-// and would otherwise silently construct a weaker AES-128-GCM cipher.
+// proving resolveDEK itself refuses a wrong-length DEK, whatever key lengths
+// the AEAD the algorithm header names would accept.
 type shortDEKProvider struct{}
 
 func (shortDEKProvider) ProviderID() string { return "short-dek" }

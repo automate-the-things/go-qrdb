@@ -1,0 +1,1 @@
+{"format_version":2,"provider_id":"software","key_ref":"backup-kek-golden","backup_id":"backup-golden-0001","destination":"s3://backups/golden","shards":[{"shard_id":7,"digest":"2adc8c3e1a1dd82a7357b16a2f7fae911b050c7d2d8ded9434d513a3f66bf77b"}]}

@@ -197,15 +197,128 @@ func TestAlgorithmHeaderGates_KeyDirectoryRefusals(t *testing.T) {
 	}
 }
 
+// shardSnapshots serves one shard to a backup service and counts the reads.
+type shardSnapshots struct{ reads int }
+
+func (*shardSnapshots) AvailableShards(context.Context) ([]uint64, error) { return []uint64{1}, nil }
+
+func (s *shardSnapshots) SnapshotShard(context.Context, uint64) ([]byte, error) {
+	s.reads++
+	return []byte("shard"), nil
+}
+
+func (*shardSnapshots) RestoreShard(context.Context, uint64, []byte) error { return nil }
+
+// TestAlgorithmHeaderGates_BackupStandaloneGatesNothing: the backup service of
+// a node that is its whole cluster keeps the registry it was given, or its own.
+func TestAlgorithmHeaderGates_BackupStandaloneGatesNothing(t *testing.T) {
+	standalone := struct{ service.Host }{}
+	for name, want := range map[string]keywrap.Registry{"none": nil, "injected": keywrap.NewRegistry()} {
+		got, release := backupKeyWrapRegistryFor(standalone, want, headerGateKeyDir(t))
+		if got != want {
+			t.Errorf("%s: a standalone host got registry %v, want its own", name, got)
+		}
+		if err := release(); err != nil {
+			t.Errorf("%s: release: %v", name, err)
+		}
+	}
+}
+
+// TestAlgorithmHeaderGates_BackupWaitsForFeature: on a clustered node no
+// provider wraps the key of an encrypted backup before the cluster can read
+// the envelope, whoever supplied it, and no shard is read for one. A plaintext
+// backup is taken, and a backup that exists is restored, at any time.
+func TestAlgorithmHeaderGates_BackupWaitsForFeature(t *testing.T) {
+	ctx := context.Background()
+	injected := keywrap.NewRegistry()
+	if err := injected.Register("kms", func() (keywrap.Provider, error) { return echoKeyWrapProvider{}, nil }); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		injected   keywrap.Registry
+		keyDir     string
+		opts       []service.BackupServiceOption
+		providerID string
+	}{
+		"the node's own provider":     {keyDir: headerGateKeyDir(t), providerID: keywrap.SoftwareProviderID},
+		"a composer's registry":       {injected: injected, providerID: "kms"},
+		"a composer's provider":       {keyDir: headerGateKeyDir(t), opts: []service.BackupServiceOption{service.WithKeyWrapProvider(echoKeyWrapProvider{})}, providerID: "kms"},
+		"a provider and no directory": {opts: []service.BackupServiceOption{service.WithKeyWrapProvider(echoKeyWrapProvider{})}, providerID: "kms"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The wrapped key's own feature is active: this check stands alone.
+			host := gatedHost{enabled: map[feature.Feature]bool{featuregate.KeyWrapAlgorithmHeader: true}}
+			registry, release := backupKeyWrapRegistryFor(host, tc.injected, tc.keyDir)
+			t.Cleanup(func() { _ = release() })
+			shards := &shardSnapshots{}
+			svc, err := service.NewBackupService(shards, append([]service.BackupServiceOption{service.WithKeyWrapRegistry(registry)}, tc.opts...)...)
+			if err != nil {
+				t.Fatalf("NewBackupService: %v", err)
+			}
+			encrypted := service.BackupOptions{Destination: "/backups/gate", KeyProviderID: tc.providerID, KeyRef: headerGateKeyRef}
+
+			_, err = svc.CreateBackup(ctx, encrypted)
+			if inactive, ok := err.(*feature.NotActiveError); !ok || inactive.Feature != featuregate.BackupAlgorithmHeader {
+				t.Fatalf("CreateBackup before activation = %v (%T), want *feature.NotActiveError itself", err, err)
+			}
+			if shards.reads != 0 {
+				t.Fatalf("a refused backup read %d shards", shards.reads)
+			}
+			if _, err := svc.CreateBackup(ctx, service.BackupOptions{Destination: "/backups/gate", Encryption: service.EncryptionNone}); err != nil {
+				t.Fatalf("plaintext CreateBackup before activation: %v", err)
+			}
+
+			host.enabled[featuregate.BackupAlgorithmHeader] = true
+			created, err := svc.CreateBackup(ctx, encrypted)
+			if err != nil {
+				t.Fatalf("CreateBackup after activation: %v", err)
+			}
+			host.enabled[featuregate.BackupAlgorithmHeader] = false
+			if _, err := svc.RestoreBackup(ctx, service.RestoreOptions{BackupID: created.ID}); err != nil {
+				t.Fatalf("RestoreBackup while inactive: %v", err)
+			}
+		})
+	}
+}
+
+// TestAlgorithmHeaderGates_BackupWaitsForWrappedKey: the backup envelope's
+// feature does not stand in for the wrapped key's.
+func TestAlgorithmHeaderGates_BackupWaitsForWrappedKey(t *testing.T) {
+	host := gatedHost{enabled: map[feature.Feature]bool{featuregate.BackupAlgorithmHeader: true}}
+	registry, release := backupKeyWrapRegistryFor(host, nil, headerGateKeyDir(t))
+	t.Cleanup(func() { _ = release() })
+	provider, err := keywrap.Lookup(registry, keywrap.SoftwareProviderID)
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if _, err := provider.Wrap(context.Background(), headerGateKeyRef, bytes.Repeat([]byte{0x17}, 32)); !headerInactive(err) {
+		t.Fatalf("Wrap = %v, want *feature.NotActiveError for the wrapped key", err)
+	}
+}
+
+// TestAlgorithmHeaderGates_BackupWithoutKeyDirectory: a clustered node with no
+// key directory refuses the software provider as a standalone one does.
+func TestAlgorithmHeaderGates_BackupWithoutKeyDirectory(t *testing.T) {
+	host := gatedHost{enabled: map[feature.Feature]bool{}}
+	registry, release := backupKeyWrapRegistryFor(host, nil, "")
+	var noDir *service.BackupKeyDirNotConfiguredError
+	if _, err := keywrap.Lookup(registry, keywrap.SoftwareProviderID); !errors.As(err, &noDir) {
+		t.Fatalf("Lookup without a key directory = %v, want *service.BackupKeyDirNotConfiguredError", err)
+	}
+	if err := release(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+}
+
 // echoKeyWrapProvider stands for a composer's own provider.
 type echoKeyWrapProvider struct{}
 
 func (echoKeyWrapProvider) ProviderID() string { return "kms" }
 
 func (echoKeyWrapProvider) Wrap(_ context.Context, _ string, dek []byte) ([]byte, error) {
-	return dek, nil
+	return bytes.Clone(dek), nil // the caller wipes dek
 }
 
 func (echoKeyWrapProvider) Unwrap(_ context.Context, _ string, wrapped []byte) ([]byte, error) {
-	return wrapped, nil
+	return bytes.Clone(wrapped), nil
 }
