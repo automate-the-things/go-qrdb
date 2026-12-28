@@ -62,8 +62,15 @@ func (s *Server) deliver(ctx context.Context, h Header, conn net.Conn) error {
 		return &headerError{reason: fmt.Sprintf("no listener %q on this node", h.Target)}
 	}
 	rc := &relayedConn{Conn: conn, client: net.TCPAddrFromAddrPort(h.ClientAddr), closed: make(chan struct{})}
+	var accepted net.Conn = rc
+	if p := preambles[h.Target]; p != nil {
+		if !p.startsTLS(h.Preamble) {
+			return errNoPreamble
+		}
+		accepted = replay(p, rc, h.Preamble)
+	}
 	select {
-	case l.conns <- rc:
+	case l.conns <- accepted:
 	case <-l.done:
 		return fmt.Errorf("l4relay: listener %q: %w", h.Target, net.ErrClosed)
 	case <-ctx.Done():

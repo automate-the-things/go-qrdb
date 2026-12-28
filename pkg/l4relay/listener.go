@@ -94,10 +94,12 @@ type relayer struct {
 //     closing conn is left to the caller.
 func (r *relayer) admit(conn net.Conn) (local net.Conn, relay func(), err error) {
 	release := context.AfterFunc(r.ctx, func() { _ = conn.Close() })
-	name, hello, err := ClientHelloSNI(conn)
+	name, sent, hello, startsTLS, err := r.hello(conn)
 	decision := Decision{Local: true}
 	var unreadable *MalformedHelloError
 	switch {
+	case err == nil && !startsTLS:
+		// The client goes on in the clear and names no server.
 	case err == nil:
 		decision = r.server.Decider.Decide(r.ctx, name)
 	case errors.Is(err, ErrNoSNI), errors.As(err, &unreadable):
@@ -110,14 +112,14 @@ func (r *relayer) admit(conn net.Conn) (local net.Conn, relay func(), err error)
 		if !release() {
 			return nil, nil, context.Cause(r.ctx)
 		}
-		return &peekedConn{Conn: conn, head: hello}, nil, nil
+		return r.local(conn, sent, hello, startsTLS), nil, nil
 	}
 	if decision.Tenant == "" {
 		refuse(conn, alertUnrecognizedName)
 		release()
 		return nil, nil, errNameRefused
 	}
-	node, answer, err := r.connect(conn.RemoteAddr(), decision, hello)
+	node, answer, err := r.connect(conn.RemoteAddr(), decision, sent, hello)
 	if err != nil {
 		slog.Warn("No serving node took a relayed connection", "tenant", decision.Tenant, "listener", r.target, "error", err)
 		refuse(conn, alertInternalError)
@@ -128,7 +130,12 @@ func (r *relayer) admit(conn net.Conn) (local net.Conn, relay func(), err error)
 		defer release()
 		stop := context.AfterFunc(r.ctx, func() { _ = node.Close() })
 		defer stop()
-		if _, err := conn.Write(answer); err != nil {
+		// A listener that greeted the client may have left its deadlines on.
+		err := conn.SetDeadline(time.Time{})
+		if err == nil {
+			_, err = conn.Write(answer)
+		}
+		if err != nil {
 			_ = conn.Close()
 			_ = node.Close()
 			return
@@ -142,12 +149,12 @@ func (r *relayer) admit(conn net.Conn) (local net.Conn, relay func(), err error)
 // acknowledgement, so only the answer proves the node took the connection.
 // Until then nothing but hello was read from the client, and the next node can
 // be given the same bytes.
-func (r *relayer) connect(client net.Addr, d Decision, hello []byte) (net.Conn, []byte, error) {
+func (r *relayer) connect(client net.Addr, d Decision, sent, hello []byte) (net.Conn, []byte, error) {
 	cfg, err := r.dialConfig()
 	if err != nil {
 		return nil, nil, err
 	}
-	h := Header{Tenant: d.Tenant, ClientAddr: addrPort(client), Target: r.target}
+	h := Header{Tenant: d.Tenant, ClientAddr: addrPort(client), Target: r.target, Preamble: sent}
 	failed := errNoServingNode
 	for _, node := range d.Nodes {
 		conn, answer, err := r.open(node, cfg, h, hello)
@@ -256,6 +263,13 @@ func (c *peekedConn) Read(p []byte) (int, error) {
 // serving node with. ctx ends the connections being relayed; closing the
 // listener only stops new ones.
 //
+// The targets "pgsql" and "mysql" are the SQL listeners, whose clients ask for
+// TLS inside their protocol. ln has to be that protocol's listener, with TLS on
+// offer. A MySQL client is greeted before it says anything, so Accept returns
+// every connection to "mysql"; one that is relayed then ends for the server
+// where its first packet is due. A SQL client that does not ask for TLS is
+// served here.
+//
 // A client that is slow to send its ClientHello holds up no other: each one is
 // read on a goroutine of its own, for a bounded time.
 func (s *Server) Listener(ctx context.Context, ln net.Listener, target string, cfg *tls.Config) net.Listener {
@@ -306,6 +320,10 @@ func (l *listener) run() {
 }
 
 func (l *listener) serve(conn net.Conn) {
+	if greeted := l.relayer.greeted(conn); greeted != nil {
+		l.accepted(greeted)
+		return
+	}
 	local, relay, err := l.relayer.admit(conn)
 	switch {
 	case err != nil:
@@ -313,11 +331,16 @@ func (l *listener) serve(conn net.Conn) {
 	case relay != nil:
 		relay()
 	default:
-		select {
-		case l.conns <- local:
-		case <-l.done:
-			_ = local.Close()
-		}
+		l.accepted(local)
+	}
+}
+
+// accepted hands conn to Accept.
+func (l *listener) accepted(conn net.Conn) {
+	select {
+	case l.conns <- conn:
+	case <-l.done:
+		_ = conn.Close()
 	}
 }
 
