@@ -38,6 +38,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterca"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
@@ -182,9 +183,10 @@ type JoinRequest struct {
 	// ReplicaID is the joiner's own Raft replica ID, self-reported. It plays
 	// no part in authorization or in the identity the leaf is issued for --
 	// that is still the token's bound identity, derived from the address
-	// alone -- it only keys the pre-membership feature advertisement
-	// HandleJoinRequest publishes on a successful join (see FeatureAdvertiser).
-	// Zero skips advertising.
+	// alone. It keys the pre-membership feature advertisement
+	// HandleJoinRequest publishes on a successful join (see FeatureAdvertiser),
+	// and it is recorded in the join ledger beside the key the member signed
+	// for; a number that belongs to another node is refused. Zero skips both.
 	ReplicaID uint64 `json:"replica_id,omitempty"`
 
 	// Features names the cluster features the joiner's binary implements
@@ -234,7 +236,19 @@ type JoinResponse struct {
 	// persists its material, so its first replay, on any binary, already
 	// meets a ledger that refuses one lacking them.
 	Activated []string `json:"activated,omitempty"`
+
+	// MemberIdentities names the system shard's committed members and their
+	// identities, by replica number, as the signing member reads them. A
+	// joining replica starts only with the identity of at least one member;
+	// the joiner has them over the connection it already trusts for its
+	// certificate (see AddJoinedMemberIdentities).
+	MemberIdentities map[uint64]string `json:"member_identities,omitempty"`
 }
+
+// joinContradictionReason is what a joiner whose replica number or key is
+// recorded for another node is told. It is no oracle for a token: only a
+// joiner whose token or approval was accepted gets this far.
+const joinContradictionReason = "join request refused: the replica number or the key is already recorded for another node"
 
 // ActivationSource is implemented by a FeatureAdvertiser that can also
 // read the cluster's activated features. issueAndAdmit hands them to the
@@ -472,6 +486,22 @@ func HandleJoinRequest(ctx context.Context, provider cakey.Provider, store kvsto
 // ReleaseJoinIdentityReservation's own doc comments for why each step runs
 // in this exact order.
 func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.AtomicKVStore, boundNodeURI string, csr *x509.CertificateRequest, replicaID uint64, features []string, releaseVersion string, advertiser FeatureAdvertiser) *JoinResponse {
+	// What the joiner is measured against, and told, is read before anything
+	// is written: a member that cannot read it admits nobody.
+	members, err := systemMembership(ctx, advertiser)
+	if err != nil {
+		slog.ErrorContext(ctx, "member-side CSR join: could not read the committed members; refusing the issue",
+			"node_uri", boundNodeURI, "error", err)
+		return &JoinResponse{Error: "join request could not be processed"}
+	}
+	identity, err := memberIdentityOfKey(csr.PublicKey)
+	if err != nil {
+		return &JoinResponse{Error: "invalid certificate signing request"}
+	}
+	if err := checkJoinerAgainstMembers(ctx, store, boundNodeURI, replicaID, identity, members); err != nil {
+		return refusedByLedger(ctx, boundNodeURI, replicaID, err)
+	}
+
 	reserved, pending, err := ReserveJoinIdentity(ctx, store, boundNodeURI, 0)
 	if err != nil {
 		return &JoinResponse{Error: "join request could not be processed"}
@@ -484,6 +514,14 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 		// already consumed either way -- see ConsumeJoinToken's own doc
 		// comment on why that is the correct trade, not a bug to fix here.
 		return &JoinResponse{Error: "join request could not be processed"}
+	}
+
+	if err := claimLedgerMember(ctx, store, boundNodeURI, replicaID, identity); err != nil {
+		if _, relErr := ReleaseJoinIdentityReservation(ctx, store, boundNodeURI, pending); relErr != nil {
+			slog.ErrorContext(ctx, "member-side CSR join: the join ledger refused the node and the reservation could not be released",
+				"node_uri", boundNodeURI, "release_error", relErr)
+		}
+		return refusedByLedger(ctx, boundNodeURI, replicaID, err)
 	}
 
 	certPEM, err := clusterca.IssueLeafForKey(ctx, provider, csr.PublicKey, boundNodeURI)
@@ -506,7 +544,9 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 		return &JoinResponse{Error: "join request could not be processed"}
 	}
 
-	if err := PromoteJoinIdentityAdmitted(ctx, store, boundNodeURI, pending, leafNotAfter, leafSerial); err != nil {
+	if err := promoteJoinRecord(ctx, store, boundNodeURI, pending, admittedRecord{
+		NotAfter: leafNotAfter, Serial: leafSerial, ReplicaID: replicaID, Identity: identity,
+	}); err != nil {
 		// The leaf was signed, but this package cannot confirm the ledger
 		// correctly reflects it -- refuse the issue rather than hand out a
 		// certificate MintJoinToken's own already-admitted check might not
@@ -569,7 +609,23 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 			return &JoinResponse{Error: "join request could not be processed"}
 		}
 	}
-	return &JoinResponse{CertPEM: certPEM, Activated: activated}
+	return &JoinResponse{CertPEM: certPEM, Activated: activated, MemberIdentities: committedMemberIdentities(members)}
+}
+
+// refusedByLedger answers a joiner the join ledger or the committed members
+// did not accept, and logs the cause. Only a contradiction is named to the
+// joiner; anything else is a failure to read or write the store.
+func refusedByLedger(ctx context.Context, nodeURI string, replicaID uint64, err error) *JoinResponse {
+	var conflict *cluster.MemberIdentityConflictError
+	var mismatch *cluster.MemberAddressMismatchError
+	if errors.As(err, &conflict) || errors.As(err, &mismatch) {
+		slog.WarnContext(ctx, "member-side CSR join: refused a joiner that contradicts the join ledger",
+			"node_uri", nodeURI, "replica_id", replicaID, "error", err)
+		return &JoinResponse{Error: joinContradictionReason}
+	}
+	slog.ErrorContext(ctx, "member-side CSR join: could not record the joiner in the join ledger",
+		"node_uri", nodeURI, "replica_id", replicaID, "error", err)
+	return &JoinResponse{Error: "join request could not be processed"}
 }
 
 // joinAdvertiseAttempts bounds how many times issueAndAdmit tries to
@@ -1129,6 +1185,29 @@ type JoinClientOptions struct {
 	// the probe with no answered join since. JoinCSR writes it, and skips
 	// the probe while it is recent (releaseRecentlyPassed).
 	releasePassedAt *time.Time
+
+	// recordMembers, when set, receives JoinResponse.MemberIdentities as
+	// RecordActivated receives the activated features.
+	recordMembers func(members map[uint64]string) error
+}
+
+// accept hands a successful reply to the options' recorders.
+func (o *JoinClientOptions) accept(resp *JoinResponse) error {
+	return acceptJoinReply(resp, o.RecordActivated, o.recordMembers)
+}
+
+// acceptJoinReply passes a successful reply to the recorders that are set, and
+// fails the join on the first error.
+func acceptJoinReply(resp *JoinResponse, recordActivated func([]string) error, recordMembers func(map[uint64]string) error) error {
+	if recordActivated != nil {
+		if err := recordActivated(resp.Activated); err != nil {
+			return err
+		}
+	}
+	if recordMembers != nil {
+		return recordMembers(resp.MemberIdentities)
+	}
+	return nil
 }
 
 // joinReleaseReuse is how long a tokenless joiner relies on a release probe
@@ -1186,11 +1265,11 @@ func JoinCSR(ctx context.Context, opts *JoinClientOptions, csrDER []byte, nodeUR
 	}
 	defer conn.Close()
 
-	return joinClientSuites[suite](conn, serverKey, opts.timeout(), opts.Token, csrDER, nodeURI, opts.ReplicaID, opts.Features, opts.RecordActivated)
+	return joinClientSuites[suite](conn, serverKey, opts.timeout(), opts.Token, csrDER, nodeURI, opts.ReplicaID, opts.Features, opts.accept)
 }
 
 // joinClientSuites dispatches a selected suite to its initiator exchange.
-var joinClientSuites = map[byte]func(net.Conn, []byte, time.Duration, string, []byte, string, uint64, []string, func([]string) error) ([]byte, error){
+var joinClientSuites = map[byte]func(net.Conn, []byte, time.Duration, string, []byte, string, uint64, []string, func(*JoinResponse) error) ([]byte, error){
 	p256proto.SuiteNoiseNK:    joinClientExchange,
 	p256proto.SuiteP256AESGCM: joinClientExchangeP256,
 }
@@ -1232,14 +1311,14 @@ func selectJoinSuite(opts *JoinClientOptions) (byte, []byte, error) {
 // frame-failure branch. replicaID and features are carried to the signing
 // member so it can publish a pre-membership feature advertisement (see
 // FeatureAdvertiser); replicaID zero skips it.
-func joinClientExchange(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
+func joinClientExchange(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, accept func(*JoinResponse) error) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
 	ch, destroy, err := joinClientHandshakeNoise(conn, serverKey, deadline)
 	if err != nil {
 		return nil, err
 	}
 	defer destroy()
-	return joinClientRequest(conn, ch, deadline, token, csrDER, nodeURI, replicaID, features, recordActivated)
+	return joinClientRequest(conn, ch, deadline, token, csrDER, nodeURI, replicaID, features, accept)
 }
 
 // joinClientHandshakes dispatches a selected suite to its initiator
@@ -1330,20 +1409,20 @@ func joinClientHandshakeP256(conn net.Conn, serverKey []byte, deadline time.Time
 // (TSBOOT1_P256_AESGCM_SHA256), pinned to serverKey, the listener's
 // uncompressed P-256 public key. It has the same shape as joinClientExchange
 // so the two dispatch from one table.
-func joinClientExchangeP256(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
+func joinClientExchangeP256(conn net.Conn, serverKey []byte, timeout time.Duration, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, accept func(*JoinResponse) error) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
 	ch, destroy, err := joinClientHandshakeP256(conn, serverKey, deadline)
 	if err != nil {
 		return nil, err
 	}
 	defer destroy()
-	return joinClientRequest(conn, ch, deadline, token, csrDER, nodeURI, replicaID, features, recordActivated)
+	return joinClientRequest(conn, ch, deadline, token, csrDER, nodeURI, replicaID, features, accept)
 }
 
 // joinClientRequest sends the join request over a completed handshake's
 // channel and decodes the member's answer. It is the suite-independent half of
 // the initiator exchange.
-func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, recordActivated func([]string) error) ([]byte, error) {
+func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token string, csrDER []byte, nodeURI string, replicaID uint64, features []string, accept func(*JoinResponse) error) ([]byte, error) {
 	req := JoinRequest{Token: token, CSRDER: csrDER, NodeURI: nodeURI, ReplicaID: replicaID, Features: features, ReleaseVersion: joinerRelease()}
 	plaintext, err := joinClientRoundTrip(conn, ch, deadline, &req)
 	if err != nil {
@@ -1360,10 +1439,8 @@ func joinClientRequest(conn net.Conn, ch joinChannel, deadline time.Time, token 
 	if resp.Pending {
 		return nil, &JoinPendingError{RequestID: resp.RequestID}
 	}
-	if recordActivated != nil {
-		if err := recordActivated(resp.Activated); err != nil {
-			return nil, err
-		}
+	if err := accept(&resp); err != nil {
+		return nil, err
 	}
 	return resp.CertPEM, nil
 }
