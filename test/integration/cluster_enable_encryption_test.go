@@ -611,14 +611,14 @@ func onboardRaftTenantDBAdmin(t *testing.T, ca *testCA, sysClient *http.Client, 
 	return tenantClient
 }
 
-// createSeededRF3Database creates the RF=3 pebble database dbName as the
+// createSeededRF3Database creates the RF=3 raft database dbName as the
 // tenant behind tenantClient and writes seed through it.
 func createSeededRF3Database(t *testing.T, tenantClient *http.Client, leaderPort int, dbName string, seed map[string]string) {
 	t.Helper()
 	if b, s := postRetryingRetryable(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		retryableCreateWindow,
-		map[string]interface{}{"name": dbName, "backend": "pebble", "replicas": 3},
+		map[string]interface{}{"name": dbName, "backend": "raft", "replicas": 3},
 	); s != http.StatusCreated && s != http.StatusOK {
 		t.Fatalf("create database %s: status %d, body: %s", dbName, s, b)
 	}

@@ -295,7 +295,7 @@ func TestIsolationRaft_EndToEnd(t *testing.T) {
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		map[string]interface{}{
 			"name":     iraftDBName,
-			"backend":  "pebble",
+			"backend":  "raft",
 			"replicas": 3,
 		},
 	)
