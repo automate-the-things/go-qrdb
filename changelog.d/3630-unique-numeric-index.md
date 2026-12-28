@@ -5,4 +5,6 @@ Fixed:
   accepted the second key. It now looks up the stored form, in single writes
   and in batches. A unique numeric index created over records that already
   hold a number twice indexes the first of them and logs the other, as a
-  unique text index does. The entries on disk keep their form.
+  unique text index does. The entries on disk keep their form. A transaction
+  or batch proposed before the cluster feature `ordered-unique-check` is
+  enabled keeps the outcome it had.
