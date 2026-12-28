@@ -15,13 +15,17 @@ package engine
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
 // uniqueNumericEngine is one engine under test: how it applies an entry, how
@@ -120,6 +124,147 @@ func TestEngines_UniqueNumericIndexRefusesHeldValue(t *testing.T) {
 			}
 			if err := idx.Put([]byte("c"), []byte("5")); err == nil {
 				t.Fatal("the engine's index accepted a number another key holds")
+			}
+		})
+	}
+}
+
+// TestEngines_UniqueNumericIndexUnorderedCommandKeepsOutcome pins two op sets
+// on a unique numeric index that the unordered check accepts: two spellings of
+// one number for two keys, and a put of a held number ahead of the delete that
+// frees it. A transaction or batch without protocol.CmdFlagOrderedUnique stores
+// each set with its index entries, as servers whose index did not refuse a held
+// number store it. With the flag each set is a conflict that changes nothing,
+// except in a batch of the key-value engine, which has no unique check and
+// reads no flag. Update never returns an error.
+func TestEngines_UniqueNumericIndexUnorderedCommandKeepsOutcome(t *testing.T) {
+	type write struct{ key, value string } // an empty value deletes the key
+	sets := map[string]struct {
+		seed   string // the document a holds before the command, if any
+		writes []write
+		before []string // the keys holding 5 when the set is refused
+		after  []string // the keys holding 5 when the set is stored
+	}{
+		"two spellings of one number": {
+			writes: []write{{"a", `{"n":5}`}, {"b", `{"n":5.0}`}},
+			after:  []string{"a", "b"},
+		},
+		"put ahead of the delete that frees the number": {
+			seed:   `{"n":5}`,
+			writes: []write{{"b", `{"n":5}`}, {"a", ""}},
+			before: []string{"a"},
+			after:  []string{"b"},
+		},
+	}
+	encode := func(putOp, deleteOp byte, writes []write) [][]byte {
+		ops := make([][]byte, len(writes))
+		for i, w := range writes {
+			if w.value == "" {
+				ops[i] = mustEncode(protocol.EncodeOp(deleteOp, []byte(w.key), nil, nil, 0))
+				continue
+			}
+			ops[i] = mustEncode(protocol.EncodeOp(putOp, []byte(w.key), []byte(w.value), nil, 0))
+		}
+		return ops
+	}
+	transaction := func(writes []write, flags byte) []byte {
+		return mustEncode(protocol.EncodeTransactionFlags(nil, encode(protocol.OpMVCCPut, protocol.OpMVCCDelete, writes), nil, flags))
+	}
+	commands := []struct {
+		engine, name string
+		encode       func(writes []write, flags byte) []byte
+		readsFlag    bool
+	}{
+		{"kv", "transaction", transaction, true},
+		{"kv", "batch", func(writes []write, flags byte) []byte {
+			return mustEncode(protocol.EncodeBatchFlags(encode(protocol.OpFSMPut, protocol.OpFSMDelete, writes), flags))
+		}, false},
+		{"mvcc", "transaction", transaction, true},
+		{"mvcc", "batch", func(writes []write, flags byte) []byte {
+			return mustEncode(protocol.EncodeBatchFlags(encode(protocol.OpMVCCPut, protocol.OpMVCCDelete, writes), flags))
+		}, true},
+	}
+	for setName, set := range sets {
+		for _, command := range commands {
+			for flagName, flags := range map[string]byte{"without the flag": 0, "with the flag": protocol.CmdFlagOrderedUnique} {
+				t.Run(setName+"/"+command.engine+" "+command.name+"/"+flagName, func(t *testing.T) {
+					eng := uniqueNumericEngines(t)[command.engine]
+					apply := func(entry sm.Entry) sm.Result {
+						t.Helper()
+						res, err := eng.apply(entry)
+						if err != nil {
+							t.Fatalf("Update of entry %d: %v", entry.Index, err)
+						}
+						return res
+					}
+					apply(indexCreateEntry(t, 1, "by_n", "n", protocol.IndexCreateOptions{Unique: true, Numeric: true}))
+					if set.seed != "" {
+						apply(eng.put(2, "a", set.seed))
+					}
+
+					res := apply(sm.Entry{Index: 3, Cmd: command.encode(set.writes, flags)})
+					_, kind, refused := protocol.DecodeAppErrorKind(res.Data)
+					want := set.after
+					if command.readsFlag && flags != 0 {
+						want = set.before
+						if !refused || kind != protocol.AppErrorConflict {
+							t.Errorf("result = %+v, want a conflict", res)
+						}
+					} else if refused {
+						t.Errorf("refused with %v, want the set stored", kind)
+					}
+					keys, err := eng.index().Get([]byte("5"))
+					if err != nil {
+						t.Fatalf("Get(5): %v", err)
+					}
+					got := make([]string, len(keys))
+					for i, k := range keys {
+						got[i] = string(k)
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("Get(5) = %q, want %q", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestHeldNumbersHidden_IteratesNothingAndWritesThrough: on a memory, a file
+// and a Pebble batch the wrapper's iterators find no key, committed or pending,
+// and report no error, while its writes reach the batch.
+func TestHeldNumbersHidden_IteratesNothingAndWritesThrough(t *testing.T) {
+	fileStg, err := file.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("file.New: %v", err)
+	}
+	pebbleStg, err := pebble.New(&pebble.Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("pebble.New: %v", err)
+	}
+	for name, stg := range map[string]storage.Storage{"memory": memory.NewStorage(), "file": fileStg, "pebble": pebbleStg} {
+		t.Run(name, func(t *testing.T) {
+			defer func() { _ = stg.Close() }()
+			// A key at the bound itself is the one an empty range could let in.
+			if err := stg.Set([]byte{0}, []byte("committed")); err != nil {
+				t.Fatalf("Set: %v", err)
+			}
+			batch := stg.Batch()
+			defer func() { _ = batch.Close() }()
+			hidden := heldNumbersHidden{batch}
+			if err := hidden.Set([]byte("k"), []byte("pending")); err != nil {
+				t.Fatalf("Set through the wrapper: %v", err)
+			}
+			iter := hidden.NewIterator(&storage.IteratorOptions{LowerBound: []byte("a"), UpperBound: []byte("z")})
+			defer func() { _ = iter.Close() }()
+			if iter.SeekToFirst() || iter.Valid() {
+				t.Errorf("iterator is at %q, want no key", iter.Key())
+			}
+			if err := iter.Error(); err != nil {
+				t.Errorf("iterator error: %v", err)
+			}
+			if got, err := batch.Get([]byte("k")); err != nil || string(got) != "pending" {
+				t.Errorf("batch.Get(k) = %q, %v, want the write", got, err)
 			}
 		})
 	}
