@@ -367,10 +367,14 @@ type Server struct {
 	// routes are not registered.
 	clusterKeyReceiver ClusterKeyReceiver
 
-	// l4Relay serves the tunnels other nodes open to this one to hand on a
-	// client connection. When nil the tunnel's protocols are not offered.
+	// l4Relay relays clients' connections to other nodes and takes the ones
+	// they relay to this one (WithL4Relay). When nil the tunnel's protocols
+	// are not offered.
 	l4Relay *l4relay.Server
-	// endL4Tunnels closes the tunnels l4Relay serves. Nil without one.
+	// l4Relayed accepts the connections other nodes relayed here, and
+	// endL4Tunnels closes the tunnels in both directions. Start sets both; nil
+	// without l4Relay.
+	l4Relayed    net.Listener
 	endL4Tunnels context.CancelFunc
 
 	// awaitingAdminCredentialProbe controls the awaiting-admin-credential
@@ -483,6 +487,14 @@ func WithGatherer(g prometheus.Gatherer) ServerOption {
 // nothing.
 func WithPeerStanding(r *peerstanding.Registry) ServerOption {
 	return func(s *Server) { s.peerStanding = r }
+}
+
+// WithL4Relay makes the listener relay the connections relay's Decider sends to
+// other nodes, unterminated, and take the tunnels of every relaying node: those
+// for this listener, and those for each other listener that shares relay. A nil
+// relay changes nothing.
+func WithL4Relay(relay *l4relay.Server) ServerOption {
+	return func(s *Server) { s.l4Relay = relay }
 }
 
 // WithServiceModules registers capability modules whose HTTP routes are attached
@@ -632,8 +644,9 @@ func (s *Server) clusterProtocols() []string {
 
 // serveL4Tunnels hands a connection that negotiated one of the relay tunnel's
 // protocols to l4Relay. Such a connection carries no HTTP: its bytes are a
-// client's, on their way to one of this node's listeners.
-func (s *Server) serveL4Tunnels() {
+// client's, on their way to one of this node's listeners. The context returned
+// ends with the server's tunnels.
+func (s *Server) serveL4Tunnels() context.Context {
 	ctx, end := context.WithCancel(context.Background())
 	s.endL4Tunnels = end
 	serve := func(_ *http.Server, conn *tls.Conn, _ http.Handler) {
@@ -644,6 +657,7 @@ func (s *Server) serveL4Tunnels() {
 	for _, p := range l4relay.Protocols {
 		s.server.TLSNextProto[p] = serve
 	}
+	return ctx
 }
 
 // WithCACertPool sets the CA certificate pool used by the forwarding
@@ -1566,9 +1580,6 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		// HTTP/1.1.
 		keydelivery.ServeHTTP1Protocols(s.server, protos...)
 	}
-	if s.l4Relay != nil {
-		s.serveL4Tunnels()
-	}
 
 	return s
 }
@@ -1665,15 +1676,18 @@ func (s *Server) Start() error {
 	// unlimited concurrent HTTP/2 connections against this listener
 	// (go-qrdb#576). Applied beneath everything else, on the raw TCP
 	// accept, so a refused connection never reaches TLS negotiation.
-	if s.maxConnsPerPeer > 0 {
-		ln = connlimit.New(ln, s.maxConnsPerPeer)
+	limited := func(ln net.Listener) net.Listener {
+		if s.maxConnsPerPeer > 0 {
+			return connlimit.New(ln, s.maxConnsPerPeer)
+		}
+		return ln
 	}
 
 	// Report every accepted connection to the modules that observe them.
 	// Wrapped BENEATH the TLS listener, so http.Server still sees a *tls.Conn
 	// and negotiates HTTP/2 over it.
 	observers := apimodule.ConnObserversOf(s.modules)
-	ln = observers.Listener(ln, apimodule.TransportREST)
+	ln = observers.Listener(limited(ln), apimodule.TransportREST)
 
 	// Wrap listener with TLS (always configured; guarded above). A node
 	// that receives cluster keys also offers the key-delivery ALPN
@@ -1682,6 +1696,14 @@ func (s *Server) Start() error {
 	listenerTLS := s.tlsConfig
 	if protos := s.clusterProtocols(); len(protos) > 0 {
 		listenerTLS = clusterProtocolsTLS(listenerTLS, protos)
+	}
+	// With a relay, some of the connections go to another node before TLS, and
+	// the ones other nodes relay here are served as this listener's own.
+	if s.l4Relay != nil {
+		target := string(apimodule.TransportREST)
+		ln = s.l4Relay.Listener(s.serveL4Tunnels(), ln, target, listenerTLS)
+		relayed := observers.Listener(limited(s.l4Relay.Relayed(target)), apimodule.TransportREST)
+		s.l4Relayed = tls.NewListener(relayed, listenerTLS)
 	}
 	ln = tls.NewListener(ln, listenerTLS)
 	s.listener = ln
@@ -1706,13 +1728,22 @@ func (s *Server) Start() error {
 	}
 	slog.Info("REST server started", "addr", ln.Addr().String(), "proto", proto)
 
-	served := make(chan struct{})
-	s.served = served
-	go func() {
-		defer close(served)
+	serve := func(ln net.Listener) {
 		if serveErr := s.server.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Error("REST server error", "error", serveErr)
 		}
+	}
+	served := make(chan struct{})
+	s.served = served
+	relayed := s.l4Relayed
+	go func() {
+		defer close(served)
+		var both sync.WaitGroup
+		if relayed != nil {
+			both.Go(func() { serve(relayed) })
+		}
+		serve(ln)
+		both.Wait()
 	}()
 
 	if h3Conn != nil {
@@ -1730,6 +1761,7 @@ func (s *Server) Start() error {
 			_ = h3Transport.Close()
 			_ = h3Conn.Close()
 			_ = ln.Close()
+			s.closeL4Relay()
 			s.listener = nil
 			s.http3Conn = nil
 			return &HTTP3StartError{Addr: h3Conn.LocalAddr().String(), Err: h3LnErr}
@@ -2019,9 +2051,7 @@ func (s *Server) Stop() {
 	}
 	// Shutdown gives a relay tunnel the time it gives a request, and closes
 	// no connection still in use after it.
-	if s.endL4Tunnels != nil {
-		s.endL4Tunnels()
-	}
+	s.closeL4Relay()
 	// Start serves the listener on a goroutine, so a Stop that runs before
 	// that goroutine has registered it finds no listener for Shutdown
 	// to close, and the port would still accept after Stop (#2830). Closing it
@@ -2037,6 +2067,18 @@ func (s *Server) Stop() {
 		<-s.served
 	}
 	slog.Info("REST server stopped")
+}
+
+// closeL4Relay stops taking relayed connections and closes every tunnel. It
+// does nothing without a relay.
+func (s *Server) closeL4Relay() {
+	if s.l4Relayed == nil {
+		return
+	}
+	if err := s.l4Relayed.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		slog.Warn("REST relayed listener close", "error", err)
+	}
+	s.endL4Tunnels()
 }
 
 // Addr returns the listener address. Useful for tests that use port 0.

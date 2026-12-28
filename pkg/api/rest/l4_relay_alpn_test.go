@@ -35,42 +35,55 @@ import (
 
 const l4RelayTestTrustDomain = "cluster.test"
 
-// l4RelayTLS returns the TLS configurations of two nodes of one cluster, the
-// listener's and the dialing peer's, and the cluster CA's pool.
-func l4RelayTLS(t *testing.T) (listener, peer *tls.Config, pool *x509.CertPool) {
+// l4RelayCA returns a cluster CA's pool and a function that issues a node's
+// certificate.
+func l4RelayCA(t *testing.T) (node func(id string) tls.Certificate, pool *x509.CertPool) {
 	t.Helper()
 	_, _, caCert, caKey, err := clustertls.GenerateCA(clustertls.CAValidity)
 	require.NoError(t, err)
 	pool = x509.NewCertPool()
 	pool.AddCert(caCert)
-	node := func(id string) tls.Certificate {
+	return func(id string) tls.Certificate {
 		certPEM, keyPEM, err := clustertls.GenerateNodeCert(caCert, caKey, clustertls.NodeValidity,
 			spiffe.NodeURI(l4RelayTestTrustDomain, id))
 		require.NoError(t, err)
 		cert, err := tls.X509KeyPair(certPEM, keyPEM)
 		require.NoError(t, err)
 		return cert
-	}
-	listener = &tls.Config{
-		Certificates: []tls.Certificate{node("node-1")},
+	}, pool
+}
+
+func l4RelayListenerTLS(cert tls.Certificate, pool *x509.CertPool) *tls.Config {
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
 		ClientCAs:    pool,
 		ClientAuth:   tls.VerifyClientCertIfGiven,
 		NextProtos:   []string{"h2", "http/1.1"},
 		MinVersion:   tls.VersionTLS13,
 	}
-	peer = &tls.Config{
-		Certificates: []tls.Certificate{node("node-2")},
+}
+
+func l4RelayClientTLS(cert tls.Certificate, pool *x509.CertPool) *tls.Config {
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
 		RootCAs:      pool,
 		ServerName:   "localhost",
 		MinVersion:   tls.VersionTLS13,
 	}
-	return listener, peer, pool
+}
+
+// l4RelayTLS returns the TLS configurations of two nodes of one cluster, the
+// listener's and the dialing peer's, and the cluster CA's pool.
+func l4RelayTLS(t *testing.T) (listener, peer *tls.Config, pool *x509.CertPool) {
+	t.Helper()
+	node, pool := l4RelayCA(t)
+	return l4RelayListenerTLS(node("node-1"), pool), l4RelayClientTLS(node("node-2"), pool), pool
 }
 
 func startL4RelayServer(t *testing.T, listener *tls.Config, relay *l4relay.Server) *Server {
 	t.Helper()
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
-		WithTLS(listener), func(s *Server) { s.l4Relay = relay })
+		WithTLS(listener), WithL4Relay(relay))
 	require.NoError(t, srv.Start())
 	t.Cleanup(srv.Stop)
 	return srv
