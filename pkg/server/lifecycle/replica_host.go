@@ -16,6 +16,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -55,7 +56,9 @@ func (a *replicaHost) AdmitReplica(shardID uint64, raftAddr string) error {
 // That leader also adds every replica the placement lists, and the placement
 // lists this one before AddObserver is called. A replica the leader added
 // first is a member at raftAddr already, which is what the caller asked for,
-// so it is reported as added.
+// so it is reported as added. A group takes one membership change at a time,
+// so an add that meets one of the leader's is refused and made again, a few
+// times within ctx.
 func (a *replicaHost) AddObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
 	if err := a.AdmitReplica(shardID, raftAddr); err != nil {
 		return err
@@ -64,12 +67,31 @@ func (a *replicaHost) AddObserver(ctx context.Context, shardID, replicaID uint64
 	if err != nil {
 		return err
 	}
-	err = a.host.SyncRequestAddObserverWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
-	if errors.Is(err, quicraft.ErrNodeAlreadyExists) && a.isMemberAt(ctx, shardID, replicaID, raftAddr) {
-		return nil
+	for attempt := 1; ; attempt++ {
+		err = a.host.SyncRequestAddObserverWithIdentity(ctx, shardID, replicaID, raftAddr, identity, 0)
+		if errors.Is(err, quicraft.ErrNodeAlreadyExists) {
+			if a.isMemberAt(ctx, shardID, replicaID, raftAddr) {
+				return nil
+			}
+			return err
+		}
+		if err == nil || attempt == addObserverAttempts || errors.Is(err, quicraft.ErrNodeRemoved) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(addObserverRetryInterval):
+		}
 	}
-	return err
 }
+
+// An add refused because the group's leader has a membership change of its own
+// in flight is made addObserverAttempts times in all, this far apart.
+const (
+	addObserverAttempts      = 5
+	addObserverRetryInterval = 100 * time.Millisecond
+)
 
 // isMemberAt reports whether shardID's committed membership, read
 // linearizably, holds replicaID at raftAddr as an observer or a voter.
