@@ -9,8 +9,9 @@ Changed:
   group has the number of replicas asked for. A group founded by an earlier
   release goes on from its log. The `RaftHost` interface of `pkg/service` no
   longer has `AddFollowerNode`. A create returns once every replica it asked for
-  is a voter, or after 10 seconds without the ones that are not. A rebalance move of the founder's replica waits
-  until another replica has been promoted, and is refused unchanged if none is.
+  is a voter, or after 10 seconds without the ones that are not, as can happen
+  on a slow disk. A rebalance move of the founder's replica waits until another
+  replica has been promoted, and is refused unchanged if none is.
 
 Fixed:
 
@@ -21,3 +22,7 @@ Fixed:
   that restarted before its first snapshot had no address for the members added
   after the group was founded, and could not ask them for their votes. It now
   takes a snapshot at such a start and reads the addresses from it.
+- **A tenant create outlasts a slow system group (#3260).** A read or write of
+  the home group's placement entry that timed out undid the whole create. The
+  start of the home group is now tried again within the 30 seconds a create
+  waits for it.
