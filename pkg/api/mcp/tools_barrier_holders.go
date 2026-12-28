@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -25,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -105,7 +107,7 @@ func holderRegisterArgs() []mcp.ToolOption {
 		argUsername,
 		mcp.WithString("role", mcp.Description("Holder role: so (default) or custodian.")),
 		mcp.WithString("csr_pem", mcp.Required(), mcp.Description("PEM certificate signing request. Only its public key is used: the node's CA assigns the certificate identity.")),
-		mcp.WithString("encryption_kem", mcp.Description("HPKE suite of a separate share-envelope key: dhkem-p256, dhkem-p384, dhkem-x25519 or mlkem768-x25519.")),
+		mcp.WithString("encryption_kem", mcp.Description("HPKE suite of a separate share-envelope key, one of: "+strings.Join(keydelivery.SuiteNames(), ", ")+".")),
 		mcp.WithString("encryption_key", mcp.Description("Base64 of the separate share-envelope public key in that suite's encoding.")),
 		mcp.WithString("factors", mcp.Description("JSON array of additional factor enrolments: [{\"name\":...,\"params\":{...}}].")),
 		mcp.WithString("designated", mcp.Description("The factor fixed at enrolment under the designated policy; mtls when empty.")),

@@ -214,16 +214,20 @@ and the flags in [../clustering/cli.md](../clustering/cli.md).
 ### X25519 — share-holder envelope suites refused in FIPS mode
 
 A share holder's envelope is HPKE-sealed to the holder's enrolled key under one
-of the `pkg/keydelivery` suites: `dhkem-p256`, `dhkem-p384`, `dhkem-x25519` or
-the hybrid `mlkem768-x25519`. X25519 is not an approved key agreement, so in
-FIPS mode `keydelivery.LookupSuite` refuses `dhkem-x25519` and
-`mlkem768-x25519` with `*keydelivery.SuiteNotApprovedError` — and so does
+of the `pkg/keydelivery` suites
+([HPKE suites](../shamir-custody/cli.md#hpke-suites)). X25519 is not an approved
+key agreement, so in FIPS mode `keydelivery.LookupSuite` refuses
+`DHKEM-X25519/HKDF-SHA-256/AES-256-GCM` and
+`DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM` with
+`*keydelivery.SuiteNotApprovedError` — and so does
 `RecipientFromPublicKey` for an X25519 key. Enrolment of such a holder is
 therefore refused up front, before any share exists, rather than failing when
-a share is sealed. The NIST-curve suites are unaffected; a holder whose key is
-X25519-only must enrol a P-256 or P-384 envelope key instead. Ed25519
-certificate keys have no DHKEM mapping at all and need a separate envelope key
-in every mode.
+a share is sealed. The other six suites are unaffected: the NIST-curve ones,
+ML-KEM-768 and ML-KEM-1024, and the hybrids of ML-KEM with P-256 and P-384. A
+holder whose key is X25519-only must enrol an envelope key of one of them
+instead; `DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM` is the approved
+hybrid at the strength of the refused one. Ed25519 certificate keys have no
+DHKEM mapping at all and need a separate envelope key in every mode.
 
 The guard keys off the stack's FIPS predicate (`seal.FIPSEnabled`, the
 `Enabled()`-first check) rather than `Enforced()` deliberately: under
@@ -430,7 +434,7 @@ count: read `--- SKIP` here as *unreachable code*, not *hidden red*.
 | `TestParseCSR_RefusesWhatItCannotIssueFor`'s `1024-bit RSA` case (`pkg/cert`), `TestParseAnchors_RefusesWeakRSA` (`pkg/trustanchor`) | `rsa.GenerateKey(.., 1024)` itself refuses under `fips140=only` | The full non-FIPS suite |
 | `TestParsePrivateKeyBlock_RefusesUnknownTypesAndWeakKeys`'s weak-key case (`pkg/cert`) | Same RSA-1024 generation refusal | The full non-FIPS suite |
 | `TestParseAnchors_RefusesSHA1Signature` (`pkg/trustanchor`) | `crypto/sha1` **panics** (not an error return) when `x509.CreateCertificate` is asked to sign with `SHA1WithRSA`, so the fixture cannot be built at all | The full non-FIPS suite |
-| `TestRegisterOfficer_EnvelopeKEMs`'s `dhkem-x25519`/`mlkem768-x25519` cases (`pkg/ceremony`), `TestSuite_RoundTripEveryKEM`'s same two cases (`pkg/keydelivery`) | The KEM under test is itself refused by `keydelivery.LookupSuite`, which is exactly the behaviour `TestLookupSuite_FIPSModeRefusesX25519Suites` already covers directly | `TestLookupSuite_FIPSModeRefusesX25519Suites`, plus the full non-FIPS suite |
+| `TestRegisterOfficer_EnvelopeKEMs`'s X25519 and X25519 + ML-KEM-768 cases (`pkg/ceremony`), `TestSuite_RoundTripEveryKEM`'s same two cases (`pkg/keydelivery`) | The KEM under test is itself refused by `keydelivery.LookupSuite`, which is exactly the behaviour `TestLookupSuite_FIPSModeRefusesX25519Suites` already covers directly | `TestLookupSuite_FIPSModeRefusesX25519Suites`, plus the full non-FIPS suite |
 
 Where the X25519 path is itself under test, the test asserts the
 refusal rather than skipping. Under `fips140=only` it passes only if the
@@ -438,7 +442,7 @@ refusal is the documented typed error, and any other result fails it:
 
 | Test | What it asserts under `fips140=only` |
 |---|---|
-| `TestNewDecrypter_DHKEMOpensThroughTheDevice`'s `dhkem-x25519` case, `TestNewDecrypter_HybridOpensThroughTheDevice`, and the hybrid key-shape cases of `TestNewDecrypter_Refusals` (`pkg/keydelivery`) | `LookupSuite` and `NewDecrypter` both return `*SuiteNotApprovedError` |
+| `TestNewDecrypter_DHKEMOpensThroughTheDevice`'s X25519 case, `TestNewDecrypter_HybridOpensThroughTheDevice`, and the hybrid key-shape cases of `TestNewDecrypter_Refusals` (`pkg/keydelivery`) | `LookupSuite` and `NewDecrypter` both return `*SuiteNotApprovedError` |
 | `TestParseSignerPEM`'s `x25519_cannot_sign` subtest (`pkg/authfactors/mtls`) | an RFC 8410 PKCS#8 X25519 key built from fixed bytes is refused as `*authfactors.EnrollmentInvalidError`, because the module refuses to parse it; elsewhere it is refused as `*UnsupportedSignerError` |
 | The `noise-nk` subtests of `TestJoinCSR_DeviceHeldKeyJoinsThroughTheSDK` and `TestJoinCSR_RefusedTokenIsAJoinRefusedError` (`sdk/go/clusterenroll`) | `JoinCSR` pinned to a Noise key alone returns `*NoiseFIPSUnavailableError` before it dials; their `p256` subtests join (or are refused the bad token) in both modes |
 

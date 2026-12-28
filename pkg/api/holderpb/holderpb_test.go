@@ -29,7 +29,7 @@ import (
 // TestRegistration pins the registration conversions and the params check.
 func TestRegistration(t *testing.T) {
 	req, err := RegisterFromPB(&pb.BarrierOfficerRegisterRequest{
-		Username: "carol", Role: "custodian", CsrPem: []byte("csr"), EncryptionKem: "dhkem-x25519", EncryptionKey: []byte{1},
+		Username: "carol", Role: "custodian", CsrPem: []byte("csr"), EncryptionKem: "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM", EncryptionKey: []byte{1},
 		Factors: []*pb.HolderFactorEnrolment{{Name: "fido2", ParamsJson: []byte(`{"public_key":"abc"}`)}, {Name: "piv"}}, Designated: "fido2",
 	})
 	if err != nil {
