@@ -19,15 +19,27 @@ import (
 	"crypto/rand"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // Scenario (e): the cert-SPKI index is tenant-scoped. Two users in different
 // tenants binding the SAME SPKI thumbprint must NOT collide — each resolves to
 // its own identity under its own tenant, and a lookup in tenant A never
-// resolves the user in tenant B.
+// resolves the user in tenant B. Each tenant has its own store, as the routed
+// factor service keeps its factors: within one store a key is one account's
+// factor.
 func TestCertThumbprintIndex_TenantScoped_NoCollision(t *testing.T) {
-	svc := newTestStore(t)
+	svc, err := NewRoutingService(&fakeResolver{
+		shared: newFakeKVStore(),
+		tenants: map[string]kvstore.KVStore{
+			"tenant-a": newFakeKVStore(),
+			"tenant-b": newFakeKVStore(),
+		},
+	}, newTestIDGen(t))
+	if err != nil {
+		t.Fatalf("NewRoutingService: %v", err)
+	}
 
 	ctxA := tenant.WithTenantID(t.Context(), "tenant-a")
 	ctxB := tenant.WithTenantID(t.Context(), "tenant-b")

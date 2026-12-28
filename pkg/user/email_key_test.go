@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -328,6 +329,17 @@ func (f *faultKV) CompareAndSwap(ctx context.Context, key string, expected, next
 		return false, f.err
 	}
 	return f.memKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// PutAllIfAllUnchanged honours failPutPrefix for the record it guards: a
+// certificate-binding update commits the primary in a batch with its factor.
+func (f *faultKV) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	for _, g := range guards {
+		if f.failPutPrefix != "" && g.Value != nil && strings.HasPrefix(g.Key, f.failPutPrefix) {
+			return false, f.err
+		}
+	}
+	return f.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 // PutIfAbsent honours failPutPrefix too: CreateUser writes the primary
@@ -2438,16 +2450,32 @@ type atSwapKV struct {
 }
 
 func (a *atSwapKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	if !a.fired && key == a.primary {
-		a.fired = true
-		if a.onSwap != nil {
-			a.onSwap()
-		}
-		if a.swapErr != nil {
-			return false, a.swapErr
-		}
+	if err := a.fire(key); err != nil {
+		return false, err
 	}
 	return a.memKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// PutAllIfAllUnchanged is the same commit when the update also writes a
+// certificate binding's factor.
+func (a *atSwapKV) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	for _, g := range guards {
+		if err := a.fire(g.Key); err != nil {
+			return false, err
+		}
+	}
+	return a.memKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+func (a *atSwapKV) fire(key string) error {
+	if a.fired || key != a.primary {
+		return nil
+	}
+	a.fired = true
+	if a.onSwap != nil {
+		a.onSwap()
+	}
+	return a.swapErr
 }
 
 func (a *atSwapKV) Get(ctx context.Context, key string) ([]byte, error) {
