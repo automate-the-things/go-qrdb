@@ -305,6 +305,9 @@ asks for up to 1000.
   `.read`, `.list`, `.disable` or `.delete`, beside the `auth.authorize`
   record every call leaves, a refused one included. A node with no audit
   logger refuses every verb as unimplemented.
+- **A write the store failed may still stand.** The caller gets the error and
+  the audit record says `failure:outcome unknown`. Read the record to see what
+  is stored; a record that is gone may be another caller's delete.
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
