@@ -225,7 +225,12 @@ func (s *Sender) SealFor(ctx context.Context, target placement.Replica, meta key
 	if err != nil {
 		return nil, err
 	}
-	env, err := keydelivery.Seal(pub, meta, plaintext)
+	// The node's certificate key is its one offered key.
+	suite, raw, err := keydelivery.RecipientFromPublicKey(pub)
+	if err != nil {
+		return nil, errors.Join(ErrDelivery, err)
+	}
+	env, err := keydelivery.Seal([]keydelivery.OfferedKey{{Suite: suite, PublicKey: raw}}, meta, plaintext)
 	if err != nil {
 		return nil, errors.Join(ErrDelivery, err)
 	}
