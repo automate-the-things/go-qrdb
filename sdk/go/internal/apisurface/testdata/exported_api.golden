@@ -3750,6 +3750,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.MessageError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.MessageError.Message	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.MetadataAttestAAGUID	const untyped string = "attest_aaguid"
 github.com/jeremyhahn/go-qrdb/sdk/go.MetadataAttestLevel	const untyped string = "attest_level"
+github.com/jeremyhahn/go-qrdb/sdk/go.MetadataPasskeyFlags	const untyped string = "passkey_flags"
+github.com/jeremyhahn/go-qrdb/sdk/go.MetadataPasskeyPublicKey	const untyped string = "passkey_public_key"
+github.com/jeremyhahn/go-qrdb/sdk/go.MetadataPasskeySignCount	const untyped string = "passkey_sign_count"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodMTLS	const untyped string = "mtls"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodPIV	const untyped string = "piv"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodPeerCred	const untyped string = "peercred"
@@ -4170,6 +4173,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ParsePermission	var func(s string) (github.
 github.com/jeremyhahn/go-qrdb/sdk/go.ParsePlacementPolicy	var func(raw []byte) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ParseShareEnvelope	var func(raw []byte) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.ShareEnvelope, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.PartitionedKVStoreProvider	type = github.com/jeremyhahn/go-qrdb/pkg/dao.PartitionedKVStoreProvider
+github.com/jeremyhahn/go-qrdb/sdk/go.PasskeyMetadataPrefix	const untyped string = "passkey_"
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation	type = github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestation
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation.CollectedAt	field time.Time
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation.Failure	field github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestationFailure
