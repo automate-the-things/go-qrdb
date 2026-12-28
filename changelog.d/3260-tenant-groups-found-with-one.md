@@ -8,7 +8,8 @@ Changed:
   other nodes as observers and promotes each once it has caught up, until the
   group has the number of replicas asked for. A group founded by an earlier
   release goes on from its log. The `RaftHost` interface of `pkg/service` no
-  longer has `AddFollowerNode`.
+  longer has `AddFollowerNode`. A rebalance move of the founder's replica waits
+  until another replica has been promoted, and is refused unchanged if none is.
 
 Fixed:
 

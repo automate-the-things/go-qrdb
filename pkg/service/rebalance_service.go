@@ -1089,6 +1089,14 @@ func (s *RebalanceService) buildShardPlacementIndex(ctx context.Context) (map[ui
 //     reconciles the updated placement. The move is counted as failed so
 //     the caller can alert or retry.
 func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move RebalanceMovePlan, p *placement.Placement) error {
+	// Before anything else: the group's only voter is not moved while its
+	// other replicas are still on their way to a vote. The entry read when
+	// the wait ends replaces the caller's snapshot in every step below.
+	p, err := s.awaitOtherVoter(ctx, move, p)
+	if err != nil {
+		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "wait-voter", Err: err}
+	}
+
 	// Step -1: a database mid-drop is never rebalanced. p is the caller's
 	// snapshot of the placement entry the whole MOVE plan was computed
 	// against; if it already shows Dropping=true, admitting or removing a
@@ -1215,6 +1223,63 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 	}
 
 	return nil
+}
+
+const (
+	// otherVoterWaitTimeout bounds awaitOtherVoter. It stays below the REST
+	// server's write timeout, with room for the leadership transfer after it.
+	otherVoterWaitTimeout = 15 * time.Second
+
+	// otherVoterWaitInterval is the poll interval of awaitOtherVoter.
+	otherVoterWaitInterval = 250 * time.Millisecond
+)
+
+// awaitOtherVoter returns the placement entry to move from. A tenant group is
+// founded by one node, and its leader adds and promotes the other replicas
+// afterwards. A MOVE of the founder's replica that arrives in between has no
+// voter to hand the leadership to, and Raft refuses to remove the last one.
+// So when this node holds the source, and the source is the only voter among
+// several replicas, it waits for the leader to promote another one and
+// returns the entry that says so. It changes nothing itself, so a MOVE it
+// refuses can be sent again. Every other MOVE goes on with p at once: one of
+// a group with a single replica, or one this node only forwards.
+func (s *RebalanceService) awaitOtherVoter(ctx context.Context, move RebalanceMovePlan, p *placement.Placement) (*placement.Placement, error) {
+	if s.raftHost == nil || s.placementStore == nil || s.joinAttestation != nil || p.Dropping {
+		return p, nil
+	}
+	src, ok := findReplicaByAddr(p, move.FromNode)
+	if !ok || (src.NodeID != s.selfNodeID && src.RaftAddr != s.selfNodeID) || !isOnlyVoter(p, src.ReplicaID) {
+		return p, nil
+	}
+	deadline := time.Now().Add(otherVoterWaitTimeout)
+	for {
+		// A failed read is no answer, so it is made again.
+		if current, err := s.placementStore.Get(ctx, p.TenantID, p.Database); err == nil && !isOnlyVoter(current, src.ReplicaID) {
+			return current, nil
+		}
+		if time.Now().After(deadline) {
+			return p, &noOtherVoterError{ShardID: p.ShardID, ReplicaID: src.ReplicaID, Timeout: otherVoterWaitTimeout}
+		}
+		select {
+		case <-ctx.Done():
+			return p, ctx.Err()
+		case <-time.After(otherVoterWaitInterval):
+		}
+	}
+}
+
+// isOnlyVoter reports whether replicaID is the one voter p lists among
+// several replicas.
+func isOnlyVoter(p *placement.Placement, replicaID uint64) bool {
+	if len(p.Replicas) < 2 {
+		return false
+	}
+	for _, r := range p.Replicas {
+		if (r.State == placement.ReplicaStateActive) != (r.ReplicaID == replicaID) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkMoveFence answers the composed MoveFence's refusal for tenantID, nil

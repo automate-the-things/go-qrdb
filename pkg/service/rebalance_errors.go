@@ -14,6 +14,7 @@
 package service
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 
@@ -230,4 +231,17 @@ func (e *moveMembershipChangedError) Error() string {
 	return "rebalance: membership of shard " + strconv.FormatUint(e.ShardID, 10) +
 		" changed during the move: replica " + strconv.FormatUint(e.ReplicaID, 10) + " on " + e.Node +
 		" is no longer its " + string(e.Role)
+}
+
+// noOtherVoterError is returned when a MOVE of a group's only voter waited in
+// vain for another replica to be promoted.
+type noOtherVoterError struct {
+	ShardID   uint64
+	ReplicaID uint64
+	Timeout   time.Duration
+}
+
+// Error implements the error interface.
+func (e *noOtherVoterError) Error() string {
+	return fmt.Sprintf("service: replica %d is the only voter of shard %d: no other replica was promoted within %s", e.ReplicaID, e.ShardID, e.Timeout)
 }
