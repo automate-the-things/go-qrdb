@@ -18,6 +18,7 @@ package enrollmenttest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
+
+// callTimeout bounds one call of a client.
+const callTimeout = 30 * time.Second
 
 // Client is the part of a transport the settings are read and set through.
 type Client interface {
@@ -44,84 +48,118 @@ func Run(t *testing.T, start func(t *testing.T, tenants *authtest.Tenants, svc *
 	tenants := authtest.NewTenants(t, tenantid.System, "acme", "globex")
 	served := start(t, tenants, servicetest.NewTenantEnrollment(t, tenants, nil, "globex"))
 	bare := start(t, tenants, nil)
-	optOut := func(id string) *transport.SetTenantEnrollmentRequest {
-		required := false
-		return &transport.SetTenantEnrollmentRequest{TenantID: id, EKRequired: &required}
+	for _, c := range []struct {
+		name   string
+		client Client
+		check  func(context.Context, Client) error
+	}{
+		{"refused changes store nothing", served, checkRefusedChanges},
+		{"round trip", served, checkRoundTrip},
+		{"not configured", bare, checkNotConfigured},
+		{"closed", served, checkClosed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := c.check(t.Context(), c.client); err != nil {
+				t.Error(err)
+			}
+		})
 	}
-	bounded := func(t *testing.T) context.Context {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		t.Cleanup(cancel)
-		return ctx
+}
+
+// checkRefusedChanges reports a refused change that is accepted or stored.
+func checkRefusedChanges(ctx context.Context, c Client) error {
+	var errs []error
+	if got, err := set(ctx, c, &transport.SetTenantEnrollmentRequest{TenantID: "acme"}); err == nil {
+		errs = append(errs, fmt.Errorf("a set that names no setting = %+v, want an error", got))
 	}
-	unset := func(t *testing.T, id string) {
-		t.Helper()
-		got, err := served.GetTenantEnrollment(bounded(t), id)
-		if err != nil {
-			t.Fatalf("GetTenantEnrollment(%s): %v", id, err)
-		}
-		if *got != (transport.TenantEnrollment{TenantID: id, EKRequired: true}) {
-			t.Fatalf("%s = %+v, want the default, not stored", id, got)
-		}
+	var none *transport.NilRequestError
+	if _, err := set(ctx, c, nil); !errors.As(err, &none) {
+		errs = append(errs, fmt.Errorf("a nil request = %v, want a *transport.NilRequestError", err))
 	}
+	if got, err := set(ctx, c, optOut("globex")); err == nil || !strings.Contains(err.Error(), "changed by another writer") {
+		errs = append(errs, fmt.Errorf("a set that keeps losing = %+v, %v, want the contended refusal", got, err))
+	}
+	if got, err := set(ctx, c, optOut("nosuchtenant")); err == nil {
+		errs = append(errs, fmt.Errorf("a set for an unknown tenant = %+v, want an error", got))
+	}
+	if got, err := get(ctx, c, "nosuchtenant"); err == nil {
+		errs = append(errs, fmt.Errorf("a read of an unknown tenant = %+v, want an error", got))
+	}
+	return errors.Join(append(errs, checkUnset(ctx, c, "acme"), checkUnset(ctx, c, "globex"))...)
+}
 
-	t.Run("refused changes store nothing", func(t *testing.T) {
-		if got, err := served.SetTenantEnrollment(bounded(t), &transport.SetTenantEnrollmentRequest{TenantID: "acme"}); err == nil {
-			t.Errorf("a set that names no setting = %+v, want an error", got)
-		}
-		var none *transport.NilRequestError
-		if _, err := served.SetTenantEnrollment(bounded(t), nil); !errors.As(err, &none) {
-			t.Errorf("a nil request = %v, want a *transport.NilRequestError", err)
-		}
-		if got, err := served.SetTenantEnrollment(bounded(t), optOut("globex")); err == nil || !strings.Contains(err.Error(), "changed by another writer") {
-			t.Errorf("a set that keeps losing = %+v, %v, want the contended refusal", got, err)
-		}
-		if got, err := served.SetTenantEnrollment(bounded(t), optOut("nosuchtenant")); err == nil {
-			t.Errorf("a set for an unknown tenant = %+v, want an error", got)
-		}
-		if got, err := served.GetTenantEnrollment(bounded(t), "nosuchtenant"); err == nil {
-			t.Errorf("a read of an unknown tenant = %+v, want an error", got)
-		}
-		unset(t, "acme")
-		unset(t, "globex")
-	})
+// checkUnset reports a tenant that does not read as the default, not stored.
+func checkUnset(ctx context.Context, c Client, id string) error {
+	got, err := get(ctx, c, id)
+	if err != nil {
+		return fmt.Errorf("GetTenantEnrollment(%s): %w", id, err)
+	}
+	if *got != (transport.TenantEnrollment{TenantID: id, EKRequired: true}) {
+		return fmt.Errorf("%s = %+v, want the default, not stored", id, got)
+	}
+	return nil
+}
 
-	t.Run("round trip", func(t *testing.T) {
-		stored, err := served.SetTenantEnrollment(bounded(t), optOut("acme"))
-		if err != nil {
-			t.Fatalf("SetTenantEnrollment: %v", err)
-		}
-		if stored.TenantID != "acme" || stored.EKRequired || !stored.EKRequiredSet || stored.UpdatedAt.IsZero() {
-			t.Fatalf("set answered %+v, want acme's stored opt-out", stored)
-		}
-		got, err := served.GetTenantEnrollment(bounded(t), "acme")
-		if err != nil {
-			t.Fatalf("GetTenantEnrollment: %v", err)
-		}
-		if !got.UpdatedAt.Equal(stored.UpdatedAt) || got.EKRequired || !got.EKRequiredSet || got.UpdatedBy != stored.UpdatedBy {
-			t.Fatalf("read back %+v, want %+v", got, stored)
-		}
-	})
+// checkRoundTrip reports a change that is not answered and read back as stored.
+func checkRoundTrip(ctx context.Context, c Client) error {
+	stored, err := set(ctx, c, optOut("acme"))
+	if err != nil {
+		return fmt.Errorf("SetTenantEnrollment: %w", err)
+	}
+	if stored.TenantID != "acme" || stored.EKRequired || !stored.EKRequiredSet || stored.UpdatedAt.IsZero() {
+		return fmt.Errorf("set answered %+v, want acme's stored opt-out", stored)
+	}
+	got, err := get(ctx, c, "acme")
+	if err != nil {
+		return fmt.Errorf("GetTenantEnrollment: %w", err)
+	}
+	if !got.UpdatedAt.Equal(stored.UpdatedAt) || got.EKRequired || !got.EKRequiredSet || got.UpdatedBy != stored.UpdatedBy {
+		return fmt.Errorf("read back %+v, want %+v", got, stored)
+	}
+	return nil
+}
 
-	t.Run("not configured", func(t *testing.T) {
-		if got, err := bare.SetTenantEnrollment(bounded(t), optOut("acme")); err == nil {
-			t.Errorf("set without the service = %+v, want an error", got)
-		}
-		if got, err := bare.GetTenantEnrollment(bounded(t), "acme"); err == nil {
-			t.Errorf("get without the service = %+v, want an error", got)
-		}
-	})
+// checkNotConfigured reports a node without the service that answers.
+func checkNotConfigured(ctx context.Context, c Client) error {
+	var errs []error
+	if got, err := set(ctx, c, optOut("acme")); err == nil {
+		errs = append(errs, fmt.Errorf("set without the service = %+v, want an error", got))
+	}
+	if got, err := get(ctx, c, "acme"); err == nil {
+		errs = append(errs, fmt.Errorf("get without the service = %+v, want an error", got))
+	}
+	return errors.Join(errs...)
+}
 
-	t.Run("closed", func(t *testing.T) {
-		if err := served.Close(); err != nil {
-			t.Fatalf("Close: %v", err)
-		}
-		var closed *transport.ClosedError
-		if _, err := served.SetTenantEnrollment(bounded(t), optOut("acme")); !errors.As(err, &closed) {
-			t.Errorf("set on a closed client = %v, want a *transport.ClosedError", err)
-		}
-		if _, err := served.GetTenantEnrollment(bounded(t), "acme"); !errors.As(err, &closed) {
-			t.Errorf("get on a closed client = %v, want a *transport.ClosedError", err)
-		}
-	})
+// checkClosed closes c and reports a call that is not refused as closed.
+func checkClosed(ctx context.Context, c Client) error {
+	if err := c.Close(); err != nil {
+		return fmt.Errorf("Close: %w", err)
+	}
+	var errs []error
+	var closed *transport.ClosedError
+	if _, err := set(ctx, c, optOut("acme")); !errors.As(err, &closed) {
+		errs = append(errs, fmt.Errorf("set on a closed client = %v, want a *transport.ClosedError", err))
+	}
+	if _, err := get(ctx, c, "acme"); !errors.As(err, &closed) {
+		errs = append(errs, fmt.Errorf("get on a closed client = %v, want a *transport.ClosedError", err))
+	}
+	return errors.Join(errs...)
+}
+
+func optOut(id string) *transport.SetTenantEnrollmentRequest {
+	required := false
+	return &transport.SetTenantEnrollmentRequest{TenantID: id, EKRequired: &required}
+}
+
+func set(ctx context.Context, c Client, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return c.SetTenantEnrollment(ctx, req)
+}
+
+func get(ctx context.Context, c Client, id string) (*transport.TenantEnrollment, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return c.GetTenantEnrollment(ctx, id)
 }
