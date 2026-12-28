@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -962,9 +964,6 @@ type StorageConfig struct {
 	Objstore ObjstoreConfig `yaml:"objstore,omitempty"`
 }
 
-// ObjstoreConfig configures the object-storage key-value backend. The backend
-// wraps a go-objstore Storage so any go-objstore provider can serve as a flat
-// KV store (suited to blob/backup workloads, not hot consensus paths).
 // BackupConfig configures where the node keeps its backup repository.
 type BackupConfig struct {
 	// Destination names the go-objstore provider backup artifacts are
@@ -974,8 +973,256 @@ type BackupConfig struct {
 	// backup kept under the data directory dies with it. Unset keeps the
 	// file repository named by --backup-dir, or no durable repository.
 	Destination *ObjstoreConfig `yaml:"destination,omitempty"`
+
+	// Schedules lists the captures the node is to take by itself. Each goes
+	// to Destination, which a schedule requires. Empty schedules nothing.
+	// The list is read and checked at start; nothing runs it yet.
+	Schedules []BackupScheduleConfig `yaml:"schedules,omitempty"`
+
+	// RestoreTest bounds the restore tests a schedule asks for with
+	// RestoreTestEvery.
+	RestoreTest BackupRestoreTestConfig `yaml:"restore_test"`
 }
 
+// defaultBackupScheduleAt is the default backup.schedules[].at: midnight UTC.
+const defaultBackupScheduleAt = "00:00"
+
+// minBackupScheduleEvery is the shortest backup.schedules[].every accepted.
+const minBackupScheduleEvery = 10 * time.Second
+
+// defaultBackupRestoreTestTimeout is the default
+// backup.restore_test.timeout.
+const defaultBackupRestoreTestTimeout = "1h"
+
+// backupScheduleName is the form of backup.schedules[].name.
+var backupScheduleName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// BackupScheduleConfig is one entry of backup.schedules: what is captured,
+// when, and which verified captures are kept. No setting names an algorithm,
+// a compression or plaintext: a scheduled capture takes the backup service's
+// defaults.
+type BackupScheduleConfig struct {
+	// Name identifies the schedule. Required and unique: a lower-case letter
+	// or digit, then up to 62 lower-case letters, digits or hyphens.
+	Name string `yaml:"name"`
+
+	// Every is the time between two captures, a Go duration of at least 10s.
+	// Required.
+	Every string `yaml:"every"`
+
+	// At is the UTC time of day, HH:MM, the captures are counted from.
+	// Empty is 00:00.
+	At string `yaml:"at,omitempty"`
+
+	// Shards lists the shard IDs to capture, each once. Empty is every shard
+	// the running member holds, less the groups of strict tenants. A
+	// standalone node has no shards and refuses the key.
+	Shards []uint64 `yaml:"shards,omitempty"`
+
+	// KeyProvider names the key provider that wraps the capture's key. Empty
+	// is the backup service's default provider.
+	KeyProvider string `yaml:"key_provider,omitempty"`
+
+	// KeyRef names the wrapping key at KeyProvider. It is a reference, never
+	// key material.
+	KeyRef string `yaml:"key_ref,omitempty"`
+
+	// VerifyEvery is the time between two verifications of a kept capture,
+	// at least Every. Empty verifies a capture right after it is written
+	// only.
+	VerifyEvery string `yaml:"verify_every,omitempty"`
+
+	// KeepLast keeps this many of the newest verified captures. 0 is no
+	// count rule. With no KeepFor either, nothing is deleted.
+	KeepLast int `yaml:"keep_last,omitempty"`
+
+	// KeepFor keeps every verified capture younger than this, at least
+	// Every. Empty is no age rule.
+	KeepFor string `yaml:"keep_for,omitempty"`
+
+	// RestoreTestEvery is the time between two restore tests of the newest
+	// verified capture, at least Every. Empty runs none.
+	RestoreTestEvery string `yaml:"restore_test_every,omitempty"`
+}
+
+// BackupRestoreTestConfig bounds the scratch target of a scheduled restore
+// test on this node.
+type BackupRestoreTestConfig struct {
+	// Dir is the absolute path of the scratch directory. It must be neither
+	// the node's data directory nor a parent of it. Empty is
+	// "backup-restore-test" under the data directory.
+	Dir string `yaml:"dir"`
+
+	// MaxBytes is the largest capture a restore test restores. 0 leaves only
+	// the free space of the scratch file system as the bound.
+	MaxBytes int64 `yaml:"max_bytes"`
+
+	// Timeout bounds one restore test, a positive Go duration. Empty is 1h.
+	Timeout string `yaml:"timeout"`
+}
+
+// field returns the path of key in this schedule, for an error.
+func (c BackupScheduleConfig) field(key string) string {
+	return "backup.schedules[" + c.Name + "]." + key
+}
+
+// EveryDuration parses Every. A value that is missing, does not parse or is
+// under 10s is a *ValidationError.
+func (c BackupScheduleConfig) EveryDuration() (time.Duration, error) {
+	if strings.TrimSpace(c.Every) == "" {
+		return 0, &ValidationError{Field: c.field("every"), Reason: "is required"}
+	}
+	d, err := positiveDuration(c.field("every"), c.Every, "24h")
+	if err != nil {
+		return 0, err
+	}
+	if d < minBackupScheduleEvery {
+		return 0, &ValidationError{Field: c.field("every"), Reason: "must be at least " + minBackupScheduleEvery.String()}
+	}
+	return d, nil
+}
+
+// AtDuration returns At as the time since midnight UTC, 0 when unset. A value
+// that is not HH:MM is a *ValidationError.
+func (c BackupScheduleConfig) AtDuration() (time.Duration, error) {
+	at := strings.TrimSpace(c.At)
+	if at == "" {
+		at = defaultBackupScheduleAt
+	}
+	// The layout alone also accepts a one-digit hour.
+	t, err := time.Parse("15:04", at)
+	if err != nil || len(at) != len("15:04") {
+		return 0, &ValidationError{Field: c.field("at"), Reason: "must be a UTC time of day as HH:MM, 00:00 to 23:59"}
+	}
+	return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute, nil
+}
+
+// VerifyEveryDuration parses VerifyEvery, 0 when unset. A value that does not
+// parse or is under Every is a *ValidationError.
+func (c BackupScheduleConfig) VerifyEveryDuration() (time.Duration, error) {
+	return c.atLeastEvery("verify_every", c.VerifyEvery)
+}
+
+// KeepForDuration parses KeepFor, 0 when unset. A value that does not parse
+// or is under Every is a *ValidationError.
+func (c BackupScheduleConfig) KeepForDuration() (time.Duration, error) {
+	return c.atLeastEvery("keep_for", c.KeepFor)
+}
+
+// RestoreTestEveryDuration parses RestoreTestEvery, 0 when unset. A value
+// that does not parse or is under Every is a *ValidationError.
+func (c BackupScheduleConfig) RestoreTestEveryDuration() (time.Duration, error) {
+	return c.atLeastEvery("restore_test_every", c.RestoreTestEvery)
+}
+
+// atLeastEvery parses the optional duration value of key: 0 when unset, a
+// *ValidationError when it does not parse or is under Every.
+func (c BackupScheduleConfig) atLeastEvery(key, value string) (time.Duration, error) {
+	if strings.TrimSpace(value) == "" {
+		return 0, nil
+	}
+	every, err := c.EveryDuration()
+	if err != nil {
+		return 0, err
+	}
+	d, err := positiveDuration(c.field(key), value, "168h")
+	if err != nil {
+		return 0, err
+	}
+	if d < every {
+		return 0, &ValidationError{Field: c.field(key), Reason: "must not be under every (" + every.String() + ")"}
+	}
+	return d, nil
+}
+
+// validate checks every key of the schedule but the uniqueness of its name.
+func (c BackupScheduleConfig) validate() error {
+	if !backupScheduleName.MatchString(c.Name) {
+		return &ValidationError{Field: "backup.schedules[].name",
+			Reason: "must be 1 to 63 lower-case letters, digits or hyphens and start with a letter or digit, got " + strconv.Quote(c.Name)}
+	}
+	for _, parse := range []func() (time.Duration, error){
+		c.EveryDuration, c.AtDuration, c.VerifyEveryDuration, c.KeepForDuration, c.RestoreTestEveryDuration,
+	} {
+		if _, err := parse(); err != nil {
+			return err
+		}
+	}
+	seen := make(map[uint64]struct{}, len(c.Shards))
+	for _, id := range c.Shards {
+		// A negative number in the file decodes to an ID above MaxInt64.
+		if id == 0 || id > math.MaxInt64 {
+			return &ValidationError{Field: c.field("shards"), Reason: "must list shard IDs greater than 0"}
+		}
+		if _, dup := seen[id]; dup {
+			return &ValidationError{Field: c.field("shards"), Reason: "lists shard " + strconv.FormatUint(id, 10) + " twice"}
+		}
+		seen[id] = struct{}{}
+	}
+	if c.KeepLast < 0 {
+		return &ValidationError{Field: c.field("keep_last"), Reason: "must not be negative"}
+	}
+	return nil
+}
+
+// TimeoutDuration parses Timeout, 1h when unset. A value that does not parse
+// or is not positive is a *ValidationError.
+func (c BackupRestoreTestConfig) TimeoutDuration() (time.Duration, error) {
+	return positiveDuration("backup.restore_test.timeout", c.Timeout, defaultBackupRestoreTestTimeout)
+}
+
+// validate checks the restore test's bounds. dataDir is the node's data
+// directory: emptying the scratch directory must never reach it.
+func (c BackupRestoreTestConfig) validate(dataDir string) error {
+	if c.Dir != "" {
+		if !filepath.IsAbs(c.Dir) {
+			return &ValidationError{Field: "backup.restore_test.dir", Reason: "must be an absolute path"}
+		}
+		data, err := filepath.Abs(dataDir)
+		if err != nil {
+			return &ValidationError{Field: "backup.restore_test.dir", Reason: "cannot be compared with raft.data_dir", Err: err}
+		}
+		dir := filepath.Clean(c.Dir)
+		if dir == data || validation.IsPathAncestor(dir, data) {
+			return &ValidationError{Field: "backup.restore_test.dir", Reason: "must not be the node's data directory or a parent of it"}
+		}
+	}
+	if c.MaxBytes < 0 {
+		return &ValidationError{Field: "backup.restore_test.max_bytes", Reason: "must not be negative"}
+	}
+	_, err := c.TimeoutDuration()
+	return err
+}
+
+// validate checks the backup settings. dataDir is the node's data directory.
+func (c BackupConfig) validate(dataDir string) error {
+	if d := c.Destination; d != nil {
+		if d.Provider == "" {
+			return &ValidationError{Field: "backup.destination.provider", Reason: "is required"}
+		}
+		if err := d.validate("backup.destination"); err != nil {
+			return err
+		}
+	}
+	if len(c.Schedules) > 0 && c.Destination == nil {
+		return &ValidationError{Field: "backup.schedules", Reason: "requires backup.destination: a scheduled capture is written there"}
+	}
+	names := make(map[string]struct{}, len(c.Schedules))
+	for _, sc := range c.Schedules {
+		if err := sc.validate(); err != nil {
+			return err
+		}
+		if _, dup := names[sc.Name]; dup {
+			return &ValidationError{Field: sc.field("name"), Reason: "duplicate schedule name"}
+		}
+		names[sc.Name] = struct{}{}
+	}
+	return c.RestoreTest.validate(dataDir)
+}
+
+// ObjstoreConfig configures the object-storage key-value backend. The backend
+// wraps a go-objstore Storage so any go-objstore provider can serve as a flat
+// KV store (suited to blob/backup workloads, not hot consensus paths).
 type ObjstoreConfig struct {
 	// Provider selects the go-objstore backend: "local", "memory", "s3",
 	// "gcs", or "azure". Empty defaults to "local", rooted under the
@@ -2226,6 +2473,9 @@ func DefaultConfig() *Config {
 
 			CredentialRotationCheckPeriod: DefaultCredentialRotationCheckPeriodString,
 		},
+		Backup: BackupConfig{
+			RestoreTest: BackupRestoreTestConfig{Timeout: defaultBackupRestoreTestTimeout},
+		},
 		Bootstrap: BootstrapConfig{
 			NoisePort: 63006,
 		},
@@ -2618,13 +2868,8 @@ func (c *Config) Validate() error {
 	if err := c.Storage.Objstore.validate("storage.objstore"); err != nil {
 		return err
 	}
-	if d := c.Backup.Destination; d != nil {
-		if d.Provider == "" {
-			return &ValidationError{Field: "backup.destination.provider", Reason: "is required"}
-		}
-		if err := d.validate("backup.destination"); err != nil {
-			return err
-		}
+	if err := c.Backup.validate(c.Raft.DataDir); err != nil {
+		return err
 	}
 	if c.Storage.CacheSize < 0 {
 		return &ValidationError{Field: "storage.cache_size", Reason: "must not be negative"}

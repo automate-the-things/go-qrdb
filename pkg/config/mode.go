@@ -62,6 +62,30 @@ func (c *Config) ValidateCapabilities() error {
 	if c.Protocols.PostgreSQL && !capabilities.Has("pgsql") {
 		return &ValidationError{Field: "protocols.postgresql", Reason: "not compiled in: requires build tag qrdb_pgsql"}
 	}
+	return c.validateBackupScheduleCapabilities()
+}
+
+// validateBackupScheduleCapabilities refuses backup.schedules on a node that
+// cannot run them: a schedule captures through the backup service and is run
+// by the holder of a lock.
+func (c *Config) validateBackupScheduleCapabilities() error {
+	if len(c.Backup.Schedules) == 0 {
+		return nil
+	}
+	if c.IsStandalone() {
+		for _, sc := range c.Backup.Schedules {
+			if len(sc.Shards) > 0 {
+				return &ValidationError{Field: sc.field("shards"), Reason: "requires mode: raft (a standalone node has no shards)"}
+			}
+		}
+	}
+	caps := c.EffectiveCapabilities()
+	if !caps.Backup {
+		return &ValidationError{Field: "backup.schedules", Reason: "requires mode: raft (a standalone node does not serve backups)"}
+	}
+	if !caps.Lock {
+		return &ValidationError{Field: "backup.schedules", Reason: "requires lease.enabled and watch.enabled: a lock picks the member that runs a schedule"}
+	}
 	return nil
 }
 
