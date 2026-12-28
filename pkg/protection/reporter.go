@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -60,6 +61,14 @@ type Reporter struct {
 
 	// NodeBarrier is the node barrier.
 	NodeBarrier barrierSource
+
+	// RaftLog is the node's Raft log, whose shared WAL is written through
+	// NodeBarrier. Nil on a node that runs none.
+	RaftLog *database.RaftWAL
+
+	// RaftShards lists the shards of a tenant's own store. Without it the
+	// reports of tenants that have one do not state an encrypted-format log.
+	RaftShards raftShardSource
 }
 
 // TenantStore reports how tenantID's store is protected: by the tenant's own
@@ -82,6 +91,7 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 	if err != nil {
 		return nil, err
 	}
+	report.RaftLog = r.raftLog(tenantID, info.IsolationType)
 	return report, nil
 }
 
