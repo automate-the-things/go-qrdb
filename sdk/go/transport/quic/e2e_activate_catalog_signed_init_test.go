@@ -124,8 +124,9 @@ func TestE2E_PermissionCatalog(t *testing.T) {
 }
 
 // TestE2E_TenantBarrierSignedInit pins both signed-init verbs: each decodes
-// its reply, wraps a server error and an undecodable reply as a RequestError
-// naming the verb, and refuses on a closed transport.
+// its reply, reports an undecodable reply as a RequestError naming the verb,
+// returns the server's own refusal under its wire method, and refuses on a
+// closed transport.
 func TestE2E_TenantBarrierSignedInit(t *testing.T) {
 	srv, tr := startE2EServer(t)
 	ctx := context.Background()
@@ -151,23 +152,27 @@ func TestE2E_TenantBarrierSignedInit(t *testing.T) {
 			return err
 		},
 	}
-	expectRequestError := func(what string) {
+	wireMethod := map[string]string{
+		"TenantBarrierSignedInitBegin":    "tenant.BarrierSignedInitBegin",
+		"TenantBarrierSignedInitComplete": "tenant.BarrierSignedInitComplete",
+	}
+	expectRequestError := func(what string, method func(name string) string) {
 		t.Helper()
 		for name, call := range calls {
 			var re *transport.RequestError
-			if err := call(); !errors.As(err, &re) || re.Method != name {
-				t.Errorf("%s(%s) = %v, want a RequestError naming it", name, what, err)
+			if err := call(); !errors.As(err, &re) || re.Method != method(name) {
+				t.Errorf("%s(%s) = %v, want a RequestError naming %s", name, what, err, method(name))
 			}
 		}
 	}
 
 	srv.SetResponder("tenant.BarrierSignedInitBegin", func(_ []byte) (uint16, []byte) { return wire.StatusOK, []byte("[") })
 	srv.SetResponder("tenant.BarrierSignedInitComplete", func(_ []byte) (uint16, []byte) { return wire.StatusOK, []byte("[") })
-	expectRequestError("bad reply")
+	expectRequestError("bad reply", func(name string) string { return name })
 
 	serverErr(srv, "tenant.BarrierSignedInitBegin", "boom")
 	serverErr(srv, "tenant.BarrierSignedInitComplete", "boom")
-	expectRequestError("server error")
+	expectRequestError("server error", func(name string) string { return wireMethod[name] })
 
 	if err := tr.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
