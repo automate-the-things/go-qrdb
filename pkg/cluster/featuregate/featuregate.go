@@ -426,6 +426,15 @@ const IndexNameRangesRebuild feature.Feature = "index-name-ranges-rebuild"
 // plaintext format; it reads both formats at all times.
 const CredentialSealedValues feature.Feature = "credential-sealed-values"
 
+// SQLDateMicroseconds is SQL row format version 2, and the table layout that
+// carries it (service.TableLayoutCurrent): a DATE, DATETIME or TIMESTAMP
+// counted in microseconds rather than nanoseconds, in rows, primary keys and
+// index entries. A binary from before it refuses such a table, so until every
+// member advertises this feature tables are created and written in the
+// previous release's layout; once it is active a table of that layout is
+// refused until it is dropped and created again (docs/sql/engineering.md).
+const SQLDateMicroseconds feature.Feature = "sql-date-microseconds"
+
 // ServingSetPlacement is a tenant's signed placement policy: the record under
 // "__sys:cluster/placement-policy/<tenant>" (see pkg/placementpolicy) naming
 // the nodes that may hold the tenant's Raft groups. It adds no Raft command --
@@ -443,7 +452,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
@@ -2106,6 +2115,63 @@ func (g *Gate) WaitActivated(ctx context.Context, features ...feature.Feature) e
 			return &NotActivatedError{Missing: missing, Cause: ctx.Err()}
 		}
 	}
+}
+
+// awaitRecheck is how often AwaitActivation looks again for a member that
+// cannot run the feature: such a member's record can arrive during the wait.
+const awaitRecheck = 250 * time.Millisecond
+
+// AwaitActivation waits for f, as WaitActivated does, but only while its
+// activation is pending. It returns true once f is active, and false without
+// waiting any longer when the cluster is known not to activate it now: a
+// committed member's live record does not name f, a member withdrew f to roll
+// back, or this gate only admits releases and activates nothing. A member
+// with no live record, and a decision that cannot be read, are not known and
+// keep the wait going. When ctx ends first it returns *NotActivatedError,
+// which unwraps to the context's error.
+func (g *Gate) AwaitActivation(ctx context.Context, f feature.Feature) (bool, error) {
+	for {
+		if !g.Activated(f) && g.activationBlocked(ctx, f) {
+			return false, nil
+		}
+		step, cancel := context.WithTimeout(ctx, awaitRecheck)
+		err := g.WaitActivated(step, f)
+		cancel()
+		if err == nil {
+			return true, nil
+		}
+		var pending *NotActivatedError
+		if !errors.As(err, &pending) {
+			return false, err
+		}
+		if cause := ctx.Err(); cause != nil {
+			return false, &NotActivatedError{Missing: pending.Missing, Cause: cause}
+		}
+	}
+}
+
+// activationBlocked reports whether f is known not to activate while the
+// cluster stays as it is; see AwaitActivation.
+func (g *Gate) activationBlocked(ctx context.Context, f feature.Feature) bool {
+	if g.unleased.Load() {
+		return true
+	}
+	if system, err := g.members.GroupMembership(g.systemShard); err == nil {
+		view := *g.view.Load()
+		for _, m := range committedMembers(system) {
+			recs := liveRecords(view, m.id, m.addr)
+			names := func(rec cluster.Member) bool { return slices.Contains(rec.Features, string(f)) }
+			if m.id != g.self.ReplicaID && len(recs) > 0 && !slices.ContainsFunc(recs, names) {
+				return true
+			}
+		}
+	}
+	stores := g.stores.Load()
+	if stores == nil {
+		return false
+	}
+	rec, _, err := readDecision(ctx, stores.kv, f)
+	return err == nil && rec.State == DecisionWithdrawn
 }
 
 // changeSignal returns the channel the next activation change closes.
