@@ -14,6 +14,7 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -31,7 +32,108 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 )
+
+// frameHeader returns the algorithm header every frame starts with.
+func frameHeader(t *testing.T) []byte {
+	t.Helper()
+	header, err := algparams.Header{MAC: algparams.HMACSHA256}.MarshalBinary()
+	require.NoError(t, err)
+	return header
+}
+
+// signFrame returns body with the HMAC-SHA-256 of it under secret behind it.
+func signFrame(body, secret []byte) []byte {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(body)
+	return mac.Sum(bytes.Clone(body))
+}
+
+// TestMulticast_FrameCarriesHeaderInsideMAC reads the header off a frame, and
+// shows that the MAC covers it: a frame signed over its other fields alone is
+// refused, and so is one whose header says something else than a single MAC.
+func TestMulticast_FrameCarriesHeaderInsideMAC(t *testing.T) {
+	secret := []byte("key-fips140-min16b")
+	frame, err := EncodeMulticastMessage(7, 9, "10.0.0.1:5000", secret)
+	require.NoError(t, err)
+
+	h, body, err := algparams.Parse(frame)
+	require.NoError(t, err)
+	require.Equal(t, algparams.Header{MAC: algparams.HMACSHA256}, h)
+
+	signed := frame[:len(frame)-sha256.Size]
+	require.Equal(t, signFrame(signed, secret), frame, "the MAC covers the header and every field")
+
+	fields := body[:len(body)-sha256.Size]
+	withoutHeader := append(frameHeader(t), signFrame(fields, secret)...)
+	var auth *AuthenticationError
+	_, _, _, err = DecodeMulticastMessage(withoutHeader, secret, 0)
+	require.ErrorAs(t, err, &auth, "a MAC that leaves the header out")
+
+	extra, err := algparams.Header{MAC: algparams.HMACSHA256, KDF: algparams.HKDFSHA256, KDFOutputLength: 32}.MarshalBinary()
+	require.NoError(t, err)
+	_, _, _, err = DecodeMulticastMessage(signFrame(append(extra, fields...), secret), secret, 0)
+	require.ErrorAs(t, err, &auth, "a header that names more than a MAC")
+	var malformed *algparams.MalformedHeaderError
+	require.ErrorAs(t, err, &malformed)
+
+	// The same bytes under another name: the MAC is never assumed.
+	renamed := bytes.Replace(signed, []byte(algparams.HMACSHA256), []byte("HMAC-SHA-999"), 1)
+	_, _, _, err = DecodeMulticastMessage(signFrame(renamed, secret), secret, 0)
+	require.ErrorAs(t, err, &auth, "a MAC this build does not have")
+	var unsupported *algparams.UnsupportedAlgorithmError
+	require.ErrorAs(t, err, &unsupported)
+	require.Equal(t, "HMAC-SHA-999", unsupported.Name)
+
+	longest, err := EncodeMulticastMessage(7, 9, strings.Repeat("a", maxAddrLen), secret)
+	require.NoError(t, err)
+	require.Less(t, len(longest), readBufferSize, "the longest frame fits the read buffer")
+}
+
+// TestMulticast_HeaderlessFrameDropped sends a listener a frame of the form
+// without an algorithm header, correctly signed, and then a frame with one:
+// only the second announces a peer.
+func TestMulticast_HeaderlessFrameDropped(t *testing.T) {
+	secret := []byte("key-fips140-min16b")
+	// Deployment 1 makes the frame's first byte the header's version.
+	for _, deployment := range []uint64{1, 100} {
+		frame, err := EncodeMulticastMessage(deployment, 2, "10.0.0.2:5000", secret)
+		require.NoError(t, err)
+		_, body, err := algparams.Parse(frame)
+		require.NoError(t, err)
+		headerless := signFrame(body[:len(body)-sha256.Size], secret)
+
+		var auth *AuthenticationError
+		_, _, _, err = DecodeMulticastMessage(headerless, secret, 0)
+		require.ErrorAs(t, err, &auth)
+		if deployment != 1 {
+			var missing *algparams.MissingHeaderError
+			require.ErrorAs(t, err, &missing)
+		}
+
+		ft := newFakeTransport()
+		ft.Enqueue(headerless)
+		withHeader, err := EncodeMulticastMessage(deployment, 3, "10.0.0.3:5000", secret)
+		require.NoError(t, err)
+		ft.Enqueue(withHeader)
+		md, err := NewMulticastDiscovery(MulticastConfig{
+			NodeID:          1,
+			Address:         "10.0.0.1:5000",
+			DeploymentID:    deployment,
+			SharedSecret:    secret,
+			DiscoverTimeout: 5 * time.Second,
+			transport:       ft,
+		})
+		require.NoError(t, err)
+		peers, err := md.Discover(context.Background())
+		require.NoError(t, md.Stop())
+		require.NoError(t, err)
+		require.Len(t, peers, 1)
+		require.Equal(t, uint64(3), peers[0].NodeID)
+	}
+}
 
 // fakeTransport simulates multicast I/O for testing without real UDP.
 type fakeTransport struct {
@@ -310,7 +412,8 @@ func TestDecodeMulticastMessage_TamperedPayload(t *testing.T) {
 		t.Fatalf("encode error: %v", err)
 	}
 
-	binary.LittleEndian.PutUint64(encoded[8:16], 999)
+	nodeIDAt := len(frameHeader(t)) + 8
+	binary.LittleEndian.PutUint64(encoded[nodeIDAt:nodeIDAt+8], 999)
 
 	_, _, _, err = DecodeMulticastMessage(encoded, secret, 0)
 	if err == nil {
@@ -329,11 +432,16 @@ func TestEncodeMulticastMessage_MessageFormat(t *testing.T) {
 		t.Fatalf("encode error: %v", err)
 	}
 
-	gotDeploy := binary.LittleEndian.Uint64(encoded[0:8])
-	gotNode := binary.LittleEndian.Uint64(encoded[8:16])
-	gotTimestamp := binary.LittleEndian.Uint64(encoded[16:24])
-	gotAddrLen := binary.LittleEndian.Uint16(encoded[24:26])
-	gotAddr := string(encoded[26 : 26+gotAddrLen])
+	header := frameHeader(t)
+	if !bytes.HasPrefix(encoded, header) {
+		t.Fatalf("frame starts with %x, want the algorithm header %x", encoded[:len(header)], header)
+	}
+	fields := encoded[len(header):]
+	gotDeploy := binary.LittleEndian.Uint64(fields[0:8])
+	gotNode := binary.LittleEndian.Uint64(fields[8:16])
+	gotTimestamp := binary.LittleEndian.Uint64(fields[16:24])
+	gotAddrLen := binary.LittleEndian.Uint16(fields[24:26])
+	gotAddr := string(fields[26 : 26+gotAddrLen])
 
 	if gotDeploy != deploymentID {
 		t.Errorf("deploymentID in wire = %#x, want %#x", gotDeploy, deploymentID)
@@ -351,14 +459,12 @@ func TestEncodeMulticastMessage_MessageFormat(t *testing.T) {
 		t.Errorf("addr in wire = %q, want %q", gotAddr, "a:1")
 	}
 
-	msgLen := headerSize + int(gotAddrLen)
-	expectedMAC := computeHMAC(encoded[:msgLen], secret)
-	actualMAC := encoded[msgLen:]
-	if !hmac.Equal(actualMAC, expectedMAC) {
+	msgLen := len(header) + headerSize + int(gotAddrLen)
+	if !bytes.Equal(encoded, signFrame(encoded[:msgLen], secret)) {
 		t.Error("HMAC in message does not match computed HMAC")
 	}
 
-	expectedTotal := headerSize + 3 + hmacSize
+	expectedTotal := msgLen + sha256.Size
 	if len(encoded) != expectedTotal {
 		t.Errorf("total size = %d, want %d", len(encoded), expectedTotal)
 	}
@@ -451,13 +557,10 @@ func TestDecodeMulticastMessage_ReplayRejected(t *testing.T) {
 	// Tamper with the timestamp to make it old (set to 1 second ago),
 	// then recompute HMAC so it passes authentication.
 	oldTime := time.Now().Add(-10 * time.Second)
-	binary.LittleEndian.PutUint64(encoded[16:24], uint64(oldTime.UnixNano()))
+	timestampAt := len(frameHeader(t)) + 16
+	binary.LittleEndian.PutUint64(encoded[timestampAt:timestampAt+8], uint64(oldTime.UnixNano()))
 	// Recompute HMAC for the tampered payload.
-	addrLen := int(binary.LittleEndian.Uint16(encoded[24:26]))
-	msgLen := headerSize + addrLen
-	mac := hmac.New(sha256.New, secret)
-	mac.Write(encoded[:msgLen])
-	copy(encoded[msgLen:], mac.Sum(nil))
+	encoded = signFrame(encoded[:len(encoded)-sha256.Size], secret)
 
 	// Decode with a 2-second max age should reject.
 	_, _, _, err = DecodeMulticastMessage(encoded, secret, 2*time.Second)
@@ -1959,8 +2062,9 @@ func TestMulticastDiscovery_AnnouncementTimestampIsFresh(t *testing.T) {
 		}
 
 		// Extract timestamps from the two most recent messages.
-		ts1 := binary.LittleEndian.Uint64(written[len(written)-2][16:24])
-		ts2 := binary.LittleEndian.Uint64(written[len(written)-1][16:24])
+		timestampAt := len(frameHeader(t)) + 16
+		ts1 := binary.LittleEndian.Uint64(written[len(written)-2][timestampAt:])
+		ts2 := binary.LittleEndian.Uint64(written[len(written)-1][timestampAt:])
 
 		if ts2 <= ts1 {
 			t.Errorf("second announcement timestamp (%d) should be greater than first (%d)", ts2, ts1)
