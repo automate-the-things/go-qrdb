@@ -2595,10 +2595,14 @@ type TSDeleteParams struct {
 // EncodeTSDeleteSeries creates a binary Time-Series DeleteSeries command.
 // Format: [op:1][metricLen:2 LE][metric][startNs:8 LE][endNs:8 LE][tagCount:2 LE][tags...][compoundKeys:1, optional].
 //
+// startNs and endNs are both included in the range.
+//
 // compoundKeys, when true, appends the compound-keys marker: a replica then
-// works on the compound keys, deletes points of metric only, and reads a zero
-// startNs as the smallest and a zero endNs as the largest timestamp. Without the marker the command has the bytes, and the effect, it
-// had before the marker existed. A binary from before the marker ignores it
+// works on the compound keys and deletes points of metric only. Both bounds
+// are taken as they are, 0 included: a caller without a start passes
+// math.MinInt64 and one without an end math.MaxInt64. Without the marker the
+// command has the bytes, and the effect, it had before the marker existed: a
+// startNs of 0 is 1970 and an endNs of 0 is no end. A binary from before the marker ignores it
 // and applies the old rules, so a proposer sets it only once every replica of
 // the group supports the timeseries-compound-keys feature.
 func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]string, compoundKeys ...bool) ([]byte, error) {

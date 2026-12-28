@@ -314,16 +314,15 @@ func (s *TimeSeriesService) QueryRichWithConsistency(ctx context.Context, req *Q
 }
 
 // DeleteSeries deletes data points matching the request criteria through
-// Raft consensus.
+// Raft consensus. Both bounds are included, and a zero time is no bound; the
+// first nanosecond of 1970 is a bound like any other.
 func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest) error {
-	var startNs, endNs int64
-	if !req.StartTime.IsZero() {
-		startNs = req.StartTime.UnixNano()
+	compoundKeys := s.compoundKeysEnabled()
+	startNs, endNs, err := s.deleteBounds(req, compoundKeys)
+	if err != nil {
+		return err
 	}
-	if !req.EndTime.IsZero() {
-		endNs = req.EndTime.UnixNano()
-	}
-	cmd, encErr := protocol.EncodeTSDeleteSeries(req.Metric, startNs, endNs, req.Tags, s.compoundKeysEnabled())
+	cmd, encErr := protocol.EncodeTSDeleteSeries(req.Metric, startNs, endNs, req.Tags, compoundKeys)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
@@ -338,6 +337,41 @@ func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest
 		return resultErr
 	}
 	return nil
+}
+
+// deleteBounds returns the two bounds of req as its command carries them. A
+// marked command names every bound: a missing one is the smallest or largest
+// timestamp. In an unmarked command, 0 stands for a missing bound. A missing
+// start then means 1970, which is what a start of 0 asks for, but a missing
+// end means no end, so an end of exactly 0 is refused until the feature is
+// active.
+func (s *TimeSeriesService) deleteBounds(req *DeleteRequest, compoundKeys bool) (startNs, endNs int64, err error) {
+	if compoundKeys {
+		startNs, endNs = math.MinInt64, math.MaxInt64
+	}
+	if !req.StartTime.IsZero() {
+		startNs = clampedUnixNano(req.StartTime)
+	}
+	if !req.EndTime.IsZero() {
+		endNs = clampedUnixNano(req.EndTime)
+		if endNs == 0 && !compoundKeys {
+			return 0, 0, &feature.NotActiveError{Feature: timeSeriesCompoundKeys, ShardID: s.shardID}
+		}
+	}
+	return startNs, endNs, nil
+}
+
+// clampedUnixNano returns t in nanoseconds, or the nearest timestamp a point
+// can have when t lies outside their range.
+func clampedUnixNano(t time.Time) int64 {
+	switch {
+	case t.Before(time.Unix(0, math.MinInt64)):
+		return math.MinInt64
+	case t.After(time.Unix(0, math.MaxInt64)):
+		return math.MaxInt64
+	default:
+		return t.UnixNano()
+	}
 }
 
 // GetRetentionPolicy retrieves the retention policy for a metric through
