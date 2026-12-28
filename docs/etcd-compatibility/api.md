@@ -53,6 +53,29 @@ A long range read pages with `Range` and `RangeRequest.limit`, continuing from
 the last key returned; `more` says the limit cut the answer short and `count`
 is every key in the range at the header's revision.
 
+## Transaction size
+
+A `Txn` is one entry of the Raft log, so its size is limited to 8,323,072 bytes:
+the 8 MiB an entry holds, less 64 KiB. A `Txn` over the limit is refused with
+etcd's `request is too large` before any of it is run or written. The count is
+taken over the whole request, whichever branch would run:
+
+- every compare: its key, its range end and its value. A compare whose range end
+  is one zero byte (every key from its key on) counts a range end of 65,536
+  bytes, which is what the entry carries for it. A compare on a value counts
+  its key and range end twice, because the entry also checks that the key exists;
+- every operation of both branches: its key, its range end and its value. An open
+  range end counts one byte, and a put with `prev_kv` counts its key twice;
+- 64 bytes for each of these compares and operations, and for each second
+  count of a key above;
+- every nested `Txn`, at every depth: 64 bytes for itself, and its compares and
+  operations as above.
+
+A compare, range or delete that can match no key a client can write is not sent;
+such a compare counts 64 bytes and such an operation none. The listener accepts
+at most 128 compares and 128 operations a branch in each `Txn`, nested ones
+included, and nests them at most 31 deep.
+
 ## Key namespacing
 
 The listener is **confined to its database**. Its MVCC, transaction, watch and
@@ -120,6 +143,7 @@ connection time.
 | No client certificate, or one the authenticator chain rejects | `UNAUTHENTICATED` |
 | An RPC with no permission mapping, a caller from another tenant, or a missing permission | `PERMISSION_DENIED` (`etcd: permission denied` for another tenant's caller) |
 | Empty key on `Range`, `Put`, `DeleteRange` or in a `Txn` | `INVALID_ARGUMENT` (`etcdserver: key is not provided`) |
+| A `Txn` over the [transaction size limit](#transaction-size) | `INVALID_ARGUMENT` (`etcdserver: request is too large`) |
 | `Put` on a state machine without MVCC revision history | `FAILED_PRECONDITION` |
 | A revision already compacted, or above the current one | `OUT_OF_RANGE` (etcd's `ErrGRPCCompacted` / `ErrGRPCFutureRev`) |
 | The serving group has no leader | `UNAVAILABLE` (`etcdserver: no leader`) |
