@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -595,6 +596,67 @@ func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) 
 func (t *Transport) describeRegistration(info *tenant.TenantInfo) *transport.TenantRegistration {
 	r := tenant.DescribeRegistration(info, service.RegistrationNodeDefault(t.registration))
 	return &transport.TenantRegistration{TenantID: r.TenantID, Mode: string(r.Mode), Effective: string(r.Effective)}
+}
+
+// SetTenantEnrollment sets the enrollment settings req names
+// (tenants:set_enrollment on the named tenant).
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	ctx, err := t.admit(ctx, "SetTenantEnrollment")
+	if err != nil {
+		return nil, err
+	}
+	if t.enrollment == nil {
+		return nil, &NilServiceError{Service: "tenant enrollment"}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	if err := t.authorizeTenantRecord(ctx, req.TenantID, permission.TenantsSetEnrollment); err != nil {
+		return nil, err
+	}
+	if req.EKRequired == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: enrollpolicy.ErrNoSetting}
+	}
+	cur, err := t.enrollment.SetEKRequired(ctx, req.TenantID, *req.EKRequired)
+	if err != nil {
+		return nil, err
+	}
+	return describeEnrollment(cur), nil
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings (tenants:read on
+// the named tenant).
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	ctx, err := t.admit(ctx, "GetTenantEnrollment")
+	if err != nil {
+		return nil, err
+	}
+	if t.enrollment == nil {
+		return nil, &NilServiceError{Service: "tenant enrollment"}
+	}
+	if err := t.authorizeTenantRecord(ctx, tenantID, permission.TenantsRead); err != nil {
+		return nil, err
+	}
+	// Another tenant's settings are a record of its IAM store, as its users
+	// are: a strict tenant's are not read from outside it.
+	if ctx, err = t.crossTenantRead(ctx, tenantID, permission.TenantsRead); err != nil {
+		return nil, err
+	}
+	cur, err := t.enrollment.Get(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return describeEnrollment(cur), nil
+}
+
+func describeEnrollment(s enrollpolicy.Setting) *transport.TenantEnrollment {
+	return &transport.TenantEnrollment{
+		TenantID:      s.TenantID,
+		EKRequired:    s.EKRequired,
+		EKRequiredSet: s.Set,
+		UpdatedAt:     s.UpdatedAt,
+		UpdatedBy:     s.UpdatedBy,
+	}
 }
 
 // DeleteTenant deletes a tenant by delegating to the TenantServicer.
