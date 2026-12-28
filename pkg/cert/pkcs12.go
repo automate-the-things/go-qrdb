@@ -38,7 +38,7 @@ import (
 // The guard is on fips140.Enforced(), not Enabled(), because that SHA-1 is an
 // interoperability identifier rather than a protection mechanism -- nothing in
 // FIPS 140-3, FedRAMP, PCI DSS or HIPAA prohibits it, so a deployment running
-// GODEBUG=fips140=on keeps the export. See docs/seal/fips140-mode.md.
+// GODEBUG=fips140=on keeps the export.
 func EncodePKCS12(certPEM, keyPEM, caCertPEM []byte, passphrase string) ([]byte, error) {
 	if fips140.Enforced() {
 		return nil, &CertExportError{Err: &PKCS12FIPSUnavailableError{}}

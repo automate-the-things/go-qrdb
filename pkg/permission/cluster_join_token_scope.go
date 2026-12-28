@@ -30,8 +30,7 @@ package permission
 // (rbac.RBACAuthorizer.stripOwnerRole) -- left NO identity able to mint a
 // join token through the default role set at all, including the system
 // tenant's own Owner: ClusterJoinToken had no other built-in-role grant, so
-// voiding Owner voided the only path to it. See
-// docs/seal/fips140-mode.md#strict-separation-of-duties-and-clusterjoin_token-under-fips.
+// voiding Owner voided the only path to it.
 // The Admin grant restores the capability under that posture without
 // reopening FIPS 140-3 AS10.03: Admin is never a Security Officer and never
 // a custodian, and a tenant's own Admin still cannot exercise it.
