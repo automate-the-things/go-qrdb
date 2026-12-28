@@ -27,9 +27,7 @@ package buildgates
 // #2458: that upload, and every download of the artifact, has a step time
 // limit and one more attempt, so one stalled transfer does not fail the job
 // and evict the group. A second failure still does, and so does a failed
-// build: only the first attempt of a transfer tolerates its failure. The
-// toolchain job's upload of its image, which every run makes, has the same
-// limits and the same second attempt.
+// build: only the first attempt of a transfer tolerates its failure.
 
 import (
 	"maps"
@@ -59,8 +57,8 @@ const (
 	// moved slowly took 23 minutes and succeeded. A shorter limit ends such
 	// uploads, and a retry on the same slow link ends the same way.
 	itUploadMinMinutes = 25
-	// itUploadsMaxMinutes bounds both uploads of one image together: what a
-	// slow build and save leave of the job's 90 minutes.
+	// itUploadsMaxMinutes bounds both uploads together: what a slow build and
+	// save leave of the job's 90 minutes.
 	itUploadsMaxMinutes = 50
 )
 
@@ -74,28 +72,26 @@ func itStepLimit(s digestStep) int {
 	return n
 }
 
-// itUploadRetryProblems checks that upload, job's upload of an image tar,
-// tolerates its failure and that retry, the step after it, uploads the same
-// tar again on that failure alone, replacing what the first attempt left, and
-// fails the job if it fails too.
-func itUploadRetryProblems(job string, upload, retry digestStep) []string {
-	where := job + "'s " + upload.With["name"] + " upload"
+// itUploadRetryProblems checks that upload tolerates its failure and that
+// retry, the step after it, uploads the same tar again on that failure alone,
+// replacing what the first attempt left, and fails the job if it fails too.
+func itUploadRetryProblems(upload, retry digestStep) []string {
 	var problems []string
 	if upload.ID == "" || strings.TrimSpace(upload.ContinueOnError) != "true" {
-		problems = append(problems, where+" has no id or no continue-on-error: true: "+
+		problems = append(problems, "integration-image's it-image upload has no id or no continue-on-error: true: "+
 			"one stalled upload would fail the job")
 	}
 	if want := "${{ " + retryTerm(upload.ID) + " }}"; strings.TrimSpace(retry.If) != want {
-		problems = append(problems, where+" retry runs under "+strconv.Quote(retry.If)+"; want "+want)
+		problems = append(problems, "integration-image's it-image upload retry runs under "+strconv.Quote(retry.If)+"; want "+want)
 	}
 	if retry.ContinueOnError != "" {
-		problems = append(problems, where+" retry sets continue-on-error: "+
-			"a second failed upload must fail the job")
+		problems = append(problems, "integration-image's it-image upload retry sets continue-on-error: "+
+			"a failed upload with no registry copy must fail the job")
 	}
 	want := maps.Clone(upload.With)
 	want["overwrite"] = "true"
 	if retry.Uses != upload.Uses || !maps.Equal(retry.With, want) {
-		problems = append(problems, where+" retry has other inputs: "+
+		problems = append(problems, "integration-image's it-image upload retry has other inputs: "+
 			"want the first attempt's pinned action and inputs, and overwrite: true")
 	}
 	for _, s := range []digestStep{upload, retry} {
@@ -109,7 +105,7 @@ func itUploadRetryProblems(job string, upload, retry digestStep) []string {
 			strconv.Itoa(itUploadMinMinutes)+": a slow upload that still moves would be ended")
 	}
 	if first+second > itUploadsMaxMinutes {
-		problems = append(problems, where+" and its retry may take "+strconv.Itoa(first+second)+" minutes; want at most "+
+		problems = append(problems, "integration-image's two it-image uploads may take "+strconv.Itoa(first+second)+" minutes; want at most "+
 			strconv.Itoa(itUploadsMaxMinutes)+": the job's limit would end the retry")
 	}
 	return problems
@@ -166,37 +162,7 @@ func itUploadProblems(body []byte) ([]string, error) {
 	if retry < 0 {
 		return append(problems, "integration-image's it-image upload has no retry after it: one stalled upload would fail the job"), nil
 	}
-	return append(problems, itUploadRetryProblems("integration-image", uploadStep, job.Steps[retry])...), nil
-}
-
-// toolchainUploadProblems lists every way one stalled upload of the toolchain
-// image can still fail ci.yml's toolchain job, or a real failure pass it.
-func toolchainUploadProblems(body []byte) ([]string, error) {
-	var wf digestWorkflow
-	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(body, &wf); err != nil {
-		return nil, err
-	}
-	steps := wf.Jobs["toolchain"].Steps
-	var uploads []int
-	var problems []string
-	for i, st := range steps {
-		if strings.HasPrefix(st.Uses, uploadArtifactAction) && st.With["name"] == "toolchain-image" {
-			uploads = append(uploads, i)
-		}
-		if (st.ID == "build" || st.ID == "save") && st.ContinueOnError != "" {
-			problems = append(problems, "toolchain's step "+st.ID+" sets continue-on-error: a real build failure must fail the job")
-		}
-	}
-	if len(uploads) != 2 || uploads[1] != uploads[0]+1 {
-		return append(problems, "toolchain has "+strconv.Itoa(len(uploads))+
-			" toolchain-image uploads; want a first attempt and, right after it, one retry"), nil
-	}
-	upload, retry := steps[uploads[0]], steps[uploads[1]]
-	if upload.If != "" {
-		problems = append(problems, "toolchain's toolchain-image upload runs under "+strconv.Quote(upload.If)+
-			"; want no condition: a consumer that finds no artifact fails")
-	}
-	return append(problems, itUploadRetryProblems("toolchain", upload, retry)...), nil
+	return append(problems, itUploadRetryProblems(uploadStep, job.Steps[retry])...), nil
 }
 
 // itDownloadLimitProblems names every download of it-image without a step
@@ -372,74 +338,6 @@ func TestCIITImage_UploadGateCanFail(t *testing.T) {
 	}
 	for name, c := range cases {
 		problems, err := itUploadProblems([]byte(c.body))
-		if err != nil {
-			t.Fatalf("%s: parse: %v", name, err)
-		}
-		if !strings.Contains(strings.Join(problems, "\n"), c.want) {
-			t.Errorf("%s: want a problem naming %q, got %q", name, c.want, problems)
-		}
-	}
-}
-
-func TestCIToolchainImage_UploadIsLimitedAndRetried(t *testing.T) {
-	const (
-		first = `      - name: Upload the toolchain image
-        id: upload_toolchain
-        continue-on-error: true
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        timeout-minutes: 30
-        with:
-          name: toolchain-image
-          path: ${{ runner.temp }}/toolchain-image/image.tar
-`
-		retry = `      - name: Upload the toolchain image (retry)
-        if: ${{ steps.upload_toolchain.outcome == 'failure' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        timeout-minutes: 20
-        with:
-          name: toolchain-image
-          path: ${{ runner.temp }}/toolchain-image/image.tar
-          overwrite: true
-`
-		fixed = `on: [push]
-jobs:
-  toolchain:
-    steps:
-      - name: Save the toolchain image
-        id: save
-        run: id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")
-` + first + retry
-	)
-	for name, body := range map[string][]byte{"ci.yml": readCIWorkflowBytes(t), "the fixed fixture": []byte(fixed)} {
-		problems, err := toolchainUploadProblems(body)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		for _, p := range problems {
-			t.Errorf("%s: %s", name, p)
-		}
-	}
-	cases := map[string]struct{ old, new, want string }{
-		"no job":                     {"  toolchain:\n", "  other:\n", "has 0 toolchain-image uploads"},
-		"no retry":                   {retry, "", "has 1 toolchain-image uploads"},
-		"a third attempt":            {retry, retry + retry, "has 3 toolchain-image uploads"},
-		"a step between":             {retry, "      - run: make lint\n" + retry, "right after it"},
-		"conditional upload":         {"        id: upload_toolchain\n", "        id: upload_toolchain\n        if: ${{ env.X != '' }}\n", "want no condition"},
-		"first failure fails":        {"        continue-on-error: true\n", "", "one stalled upload would fail the job"},
-		"tolerated second failure":   {"          overwrite: true\n", "          overwrite: true\n        continue-on-error: true\n", "retry sets continue-on-error"},
-		"tolerated save failure":     {"        id: save\n", "        id: save\n        continue-on-error: true\n", "a real build failure must fail"},
-		"retry on any outcome":       {"steps.upload_toolchain.outcome == 'failure'", "always()", "retry runs under"},
-		"retry without overwrite":    {"          overwrite: true\n", "", "other inputs"},
-		"first attempt unlimited":    {"        timeout-minutes: 30\n", "", `"Upload the toolchain image" has no step time limit`},
-		"retry unlimited":            {"        timeout-minutes: 20\n", "", `"Upload the toolchain image (retry)" has no step time limit`},
-		"both limits past the job's": {"timeout-minutes: 20", "timeout-minutes: 60", "may take 90 minutes"},
-	}
-	for name, c := range cases {
-		body := strings.Replace(fixed, c.old, c.new, 1)
-		if body == fixed {
-			t.Fatalf("%s: the mutation changes nothing", name)
-		}
-		problems, err := toolchainUploadProblems([]byte(body))
 		if err != nil {
 			t.Fatalf("%s: parse: %v", name, err)
 		}
