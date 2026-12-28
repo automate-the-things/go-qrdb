@@ -170,6 +170,7 @@ func TestSDK_IndexUnsupportedErrorIsTestableByConsumers(t *testing.T) {
 func TestSDK_EntityTraitTypesCrossTheBoundary(t *testing.T) {
 	var (
 		_ sdk.AtomicKVStore = sdk.NewMemoryKVStore()
+		_ sdk.WatchableKVStore
 		_ *sdk.DAOUnitOfWork
 		_ sdk.DAOTransactional[*reexportMember]
 		_ sdk.DAOVersioned
