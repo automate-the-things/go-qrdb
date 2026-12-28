@@ -1501,6 +1501,11 @@ var userAuthFactorRules = []rule{
 	// the optimistic-concurrency answer -- nothing changed, retry.
 	is(auth.ErrFactorConditionFailed, AlreadyExists),
 	is(service.ErrFactorSetContended, Aborted),
+	// A strict list that saw the set change on its last read is contention
+	// too. One whose records disagree on a factor is not: a retry answers only
+	// once the enrollment commits, or the stored state is repaired.
+	is(service.ErrFactorListChanging, Aborted),
+	is(service.ErrFactorMembershipUndecided, FailedPrecondition),
 	is(auth.ErrFactorTypeUnsupported, InvalidArgument),
 	is(auth.ErrInvalidFactor, InvalidArgument),
 	// No caller may write the server-owned metadata namespace over any
