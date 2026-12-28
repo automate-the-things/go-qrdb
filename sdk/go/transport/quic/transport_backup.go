@@ -262,7 +262,9 @@ func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImpor
 }
 
 // backupCall marshals req, calls the QUIC method and unmarshals the reply
-// into resp, wrapping every failure in a RequestError named for method.
+// into resp. A marshal or unmarshal failure is a RequestError named for method;
+// the call's own error is returned as it is, so a refusal keeps the server's
+// status, delay, reason and metadata.
 func (t *Transport) backupCall(ctx context.Context, method, quicMethod string, req, resp proto.Message) error {
 	payload, err := proto.Marshal(req)
 	if err != nil {
@@ -270,7 +272,7 @@ func (t *Transport) backupCall(ctx context.Context, method, quicMethod string, r
 	}
 	respBytes, err := t.call(ctx, quicMethod, payload)
 	if err != nil {
-		return &transport.RequestError{Method: method, Err: err}
+		return err
 	}
 	if err := proto.Unmarshal(respBytes, resp); err != nil {
 		return &transport.RequestError{Method: method, Err: err}
