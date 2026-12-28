@@ -23,9 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
-	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
-	"github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
 // uniqueNumericEngine is one engine under test: how it applies an entry, how
@@ -230,20 +228,13 @@ func TestEngines_UniqueNumericIndexUnorderedCommandKeepsOutcome(t *testing.T) {
 	}
 }
 
-// TestHeldNumbersHidden_IteratesNothingAndWritesThrough: on a memory, a file
-// and a Pebble batch the wrapper's iterators find no key, committed or pending,
-// and report no error, while its writes reach the batch.
+// TestHeldNumbersHidden_IteratesNothingAndWritesThrough: over a batch of every
+// local backend the wrapper's iterators find no key, committed or pending, and
+// report no error, while its writes reach the batch.
 func TestHeldNumbersHidden_IteratesNothingAndWritesThrough(t *testing.T) {
-	fileStg, err := file.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("file.New: %v", err)
-	}
-	pebbleStg, err := pebble.New(&pebble.Config{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("pebble.New: %v", err)
-	}
-	for name, stg := range map[string]storage.Storage{"memory": memory.NewStorage(), "file": fileStg, "pebble": pebbleStg} {
-		t.Run(name, func(t *testing.T) {
+	for _, backend := range vectorTestBackends() {
+		t.Run(backend.name, func(t *testing.T) {
+			stg := backend.new(t)
 			defer func() { _ = stg.Close() }()
 			// A key at the bound itself is the one an empty range could let in.
 			if err := stg.Set([]byte{0}, []byte("committed")); err != nil {
