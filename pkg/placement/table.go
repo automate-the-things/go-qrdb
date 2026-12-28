@@ -147,7 +147,9 @@ type Placement struct {
 	ShardID uint64 `json:"shard_id"`
 
 	// RF is the replication factor: the number of voting replicas, equal to
-	// len(Replicas).
+	// len(Replicas) except while a replica the tenant's placement policy
+	// refuses is being replaced. Replicas then holds one more, the
+	// replacement, until the refused one is removed.
 	RF int `json:"rf"`
 
 	// LeaderReplicaID is the replica chosen to bootstrap as the initial

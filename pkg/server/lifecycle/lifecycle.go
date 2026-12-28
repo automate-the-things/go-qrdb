@@ -906,6 +906,10 @@ type Node struct {
 	// work is what the node runs on its own behalf; Stop cancels it and
 	// waits for it before any closer runs.
 	work nodeWork
+
+	// host is Infra.Host, whose groups the placement converger changes; nil
+	// on a node built without one.
+	host service.AdminHost
 }
 
 // TenantScopedCredentialRetrieve builds the tenant-scoped credential retrieve
@@ -980,15 +984,25 @@ func (n *Node) Stop(_ context.Context) error {
 }
 
 // StopWork cancels what the node runs on its own behalf -- the tenant admin
-// completions and the barrier-init watcher -- and waits for it to return.
+// completions, the barrier-init watcher and the placement converger -- and
+// waits for it to return.
 // Shutdown calls it before it closes the Raft hosts, so none of that work
 // goes on retrying reads and writes against a host that is closing; Stop
 // calls it again, which is a no-op. The work it cancels is retried state,
 // not durability: a pending admin record is completed at the tenant's next
-// barrier unseal or status read, and an init statement is delivered by the
-// next start's watcher.
+// barrier unseal or status read, an init statement is delivered by the next
+// start's watcher, and a replacement is continued by whichever node leads the
+// group.
 func (n *Node) StopWork() {
 	n.work.stop()
+}
+
+// startPlacementConverger starts n's converger as the node's own work: it
+// moves the replicas of the tenant groups this node, at raftAddr, leads off
+// the nodes the tenant's placement policy or the NodeAdmission refuses. db
+// has its replica host already.
+func startPlacementConverger(n *Node, db *service.DatabaseService, raftAddr string) {
+	n.work.start(service.NewPlacementConverger(db, n.host, raftAddr).Run)
 }
 
 // BuildServices constructs all service-layer objects from the provided
@@ -1017,7 +1031,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		log = slog.Default()
 	}
 
-	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host)}
+	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host), host: infra.Host}
 
 	// Wire the cluster-wide replicated audit sink (phase 2,
 	// docs/audit/architecture.md#cluster-wide-replicated-trail). The

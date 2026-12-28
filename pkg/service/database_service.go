@@ -621,6 +621,27 @@ func addObserverReplica(
 	selfNodeID string,
 	joinGate *cluster.JoinAttestationGate,
 ) (updated *placement.Placement, keyDeliveryErr error, placementFailed bool, err error) {
+	return placeObserver(ctx, raftHost, ps, kd, bl, current, clonePlacementWithReplica(current, r), r, selfNodeID, joinGate)
+}
+
+// placeObserver is addObserverReplica with the placement to store given: next
+// is current with r appended.
+func placeObserver(
+	ctx context.Context,
+	raftHost RaftHost,
+	ps *placement.Store,
+	kd KeyDistributor,
+	bl TenantBarrierLookup,
+	current, next *placement.Placement,
+	r placement.Replica,
+	selfNodeID string,
+	joinGate *cluster.JoinAttestationGate,
+) (updated *placement.Placement, keyDeliveryErr error, placementFailed bool, err error) {
+	// A replica being replaced is recorded by the placement's RF, which
+	// another add would overwrite.
+	if replacingReplica(current) {
+		return current, nil, true, replacementConflict(current, "put")
+	}
 	// With a join-attestation gate set, refuse before anything is
 	// persisted: the reconciler promotes a placed observer to a voter on
 	// its own (raftPromoter), outside any AdminService, and placement
@@ -642,8 +663,7 @@ func addObserverReplica(
 	if _, aerr := admitReplica(raftHost, current.ShardID, r.RaftAddr); aerr != nil {
 		return current, nil, false, aerr
 	}
-	updated = clonePlacementWithReplica(current, r)
-	swapped, perr := ps.CompareAndSwapPlacement(ctx, current, updated)
+	swapped, perr := ps.CompareAndSwapPlacement(ctx, current, next)
 	if perr != nil {
 		return current, nil, true, perr
 	}
@@ -656,19 +676,29 @@ func addObserverReplica(
 		}
 	}
 
+	keyDeliveryErr, err = admitPlacedObserver(ctx, raftHost, kd, bl, next, r, selfNodeID)
+	return next, keyDeliveryErr, false, err
+}
+
+// admitPlacedObserver delivers the tenant barrier key to r, best effort, and
+// adds r to the Raft group as an observer. p, the stored placement, names r
+// already: the receiver takes a key only then.
+func admitPlacedObserver(
+	ctx context.Context,
+	raftHost RaftHost,
+	kd KeyDistributor,
+	bl TenantBarrierLookup,
+	p *placement.Placement,
+	r placement.Replica,
+	selfNodeID string,
+) (keyDeliveryErr, err error) {
 	if kd != nil && bl != nil {
-		if kerr := deliverTenantKeyToReplicaWithRetry(ctx, kd, bl, updated, r, selfNodeID); kerr != nil {
-			keyDeliveryErr = kerr
-		}
+		keyDeliveryErr = deliverTenantKeyToReplicaWithRetry(ctx, kd, bl, p, r, selfNodeID)
 	}
-
 	if raftHost != nil {
-		if aerr := raftHost.AddObserver(ctx, updated.ShardID, r.ReplicaID, r.RaftAddr); aerr != nil {
-			return updated, keyDeliveryErr, false, aerr
-		}
+		err = raftHost.AddObserver(ctx, p.ShardID, r.ReplicaID, r.RaftAddr)
 	}
-
-	return updated, keyDeliveryErr, false, nil
+	return keyDeliveryErr, err
 }
 
 // tenantJoinGate returns the join-attestation gate that decides a replica
@@ -3020,6 +3050,12 @@ func (s *DatabaseService) ScaleForTenant(ctx context.Context, name string, targe
 	}
 	if targetReplicas == p.RF {
 		return scaleInfoFromPlacement(db, p), nil
+	}
+
+	// While a replica is being replaced, a change of the count would lose what
+	// marks the replacement (replacingReplica).
+	if replacingReplica(p) {
+		return nil, replacementConflict(p, "scale")
 	}
 
 	if targetReplicas > p.RF {
