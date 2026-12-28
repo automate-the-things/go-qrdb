@@ -1,0 +1,807 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package tenant
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+)
+
+// openerItem has two single-field indexes and a compound one, so one open
+// makes two registrations.
+type openerItem struct {
+	ID    uint64 `json:"id"`
+	Title string `json:"title" index:"true"`
+	State string `json:"state" index:"true"`
+}
+
+func (i *openerItem) EntityID() uint64      { return i.ID }
+func (i *openerItem) SetEntityID(id uint64) { i.ID = id }
+func (i *openerItem) CompoundIndexes() []index.CompoundIndexDef {
+	return []index.CompoundIndexDef{{Fields: []string{"Title", "State"}}}
+}
+
+func newOpenerItem() *openerItem { return &openerItem{} }
+
+const registrationsPerOpen = 2
+
+// Two shapes of one entity type: Rank is text in one, a number in the other.
+type rankText struct {
+	ID   uint64 `json:"id"`
+	Rank string `json:"rank" index:"true"`
+}
+
+func (r *rankText) EntityID() uint64      { return r.ID }
+func (r *rankText) SetEntityID(id uint64) { r.ID = id }
+
+type rankNumber struct {
+	ID   uint64 `json:"id"`
+	Rank int    `json:"rank" index:"true"`
+}
+
+func (r *rankNumber) EntityID() uint64      { return r.ID }
+func (r *rankNumber) SetEntityID(id uint64) { r.ID = id }
+
+var errNoSuchIndex = errors.New("index not found")
+
+// registeringStore keeps the index definitions registered with it, the last
+// one of a name replacing the one before, and counts the registrations, as
+// each is a proposal on a replicated store.
+type registeringStore struct {
+	*kvstore.MemoryKVStore
+	mu      sync.Mutex
+	count   int
+	err     error
+	readErr error
+	indexes map[string]kvstore.EntityIndex
+	// refuse, when set, is what the next operation reports of a registration
+	// that was accepted and then refused, as an admitted home does.
+	refuse, pending error
+	// entered and release, when set, hold each registration in the store.
+	entered, release chan struct{}
+	// beforeEpochRead and beforeEpochWrite, when set, run once, before the
+	// store reads or writes an opener's epoch.
+	beforeEpochRead, beforeEpochWrite func()
+}
+
+// runOnce runs *hook when key is an epoch's, and clears it first.
+func (s *registeringStore) runOnce(hook *func(), key string) {
+	if !strings.HasSuffix(key, daoEpochKey) {
+		return
+	}
+	s.mu.Lock()
+	run := *hook
+	*hook = nil
+	s.mu.Unlock()
+	if run != nil {
+		run()
+	}
+}
+
+func (s *registeringStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	s.runOnce(&s.beforeEpochWrite, key)
+	return s.MemoryKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func newRegisteringStore() *registeringStore {
+	return &registeringStore{MemoryKVStore: kvstore.NewMemoryKVStore(), indexes: map[string]kvstore.EntityIndex{}}
+}
+
+func (s *registeringStore) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
+	if s.entered != nil {
+		s.entered <- struct{}{}
+		<-s.release
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.count++
+	if s.err != nil {
+		return s.err
+	}
+	if s.refuse != nil {
+		s.pending = s.refuse
+		return nil
+	}
+	for _, ei := range indexes {
+		s.indexes[ei.ResolvedName(entityType)] = ei
+	}
+	return nil
+}
+
+func (s *registeringStore) Get(ctx context.Context, key string) ([]byte, error) {
+	s.runOnce(&s.beforeEpochRead, key)
+	s.mu.Lock()
+	err := s.readErr
+	if err == nil {
+		err, s.pending = s.pending, nil
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.MemoryKVStore.Get(ctx, key)
+}
+
+func (s *registeringStore) ScanIndex(_ context.Context, name string, _, _ []byte) (map[string][][]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.pending; err != nil {
+		s.pending = nil
+		return nil, err
+	}
+	if _, ok := s.indexes[name]; !ok {
+		return nil, errNoSuchIndex
+	}
+	return nil, nil
+}
+
+func (s *registeringStore) ScanCompoundIndex(ctx context.Context, name string, _ [][]byte, start, end []byte) (map[string][][]byte, error) {
+	return s.ScanIndex(ctx, name, start, end)
+}
+
+func (s *registeringStore) registrations() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.count
+}
+
+func (s *registeringStore) failWith(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err = err
+}
+
+// index returns the definition of the one index whose name ends in suffix.
+func (s *registeringStore) index(t *testing.T, suffix string) (string, kvstore.EntityIndex) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name, ei := range s.indexes {
+		if strings.HasSuffix(name, suffix) {
+			return name, ei
+		}
+	}
+	t.Fatalf("no index %q in %v", suffix, s.indexes)
+	return "", kvstore.EntityIndex{}
+}
+
+// reclaim removes everything under prefix, as a tenant's removal does.
+func (s *registeringStore) reclaim(t *testing.T, prefix string) {
+	t.Helper()
+	keys, err := s.List(context.Background(), prefix)
+	require.NoError(t, err)
+	for _, key := range keys {
+		require.NoError(t, s.Delete(context.Background(), key))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name := range s.indexes {
+		if strings.HasPrefix(name, prefix) {
+			delete(s.indexes, name)
+		}
+	}
+}
+
+// foreignResolver is a StoreResolver from outside this package.
+type foreignResolver struct{ store kvstore.KVStore }
+
+func (r *foreignResolver) Resolve(context.Context, string) (kvstore.KVStore, error) {
+	return r.store, nil
+}
+
+// wrappingResolver is what a logging or metrics layer puts around a resolver.
+// It cannot be a map key.
+type wrappingResolver struct {
+	StoreResolver
+	_ []int
+}
+
+// uncomparableStore cannot be compared with the store of the next open.
+type uncomparableStore struct {
+	kvstore.AtomicKVStore
+	_ []int
+}
+
+// plainStore offers no optional capability.
+type plainStore struct{ kvstore.KVStore }
+
+// newOpenerFixture is a resolver over a counting shared store, with prefix
+// tenants acme and globex.
+func newOpenerFixture(t *testing.T) (*registeringStore, *TenantService, StoreResolver) {
+	t.Helper()
+	svc, reg := newTestService(t)
+	WithTenantUndoGate(undoActive)(svc)
+	WithNodeID("node-a")(svc)
+	WithUndoCleanupRoster(rosterOf("node-a"))(svc)
+	svc.SetTenantDataProbe(&fakeDataProbe{})
+	shared := newRegisteringStore()
+	for _, id := range []string{"acme", "globex"} {
+		_, err := svc.CreateTenant(context.Background(), id, id, IsolationPrefix, testFirstAdmin())
+		require.NoError(t, err)
+	}
+	return shared, svc, newLocalHomedResolver(t, shared, reg, svc)
+}
+
+func openItems(t *testing.T, resolver StoreResolver, tenantID string, opts ...dao.Option) dao.GenericDAO[*openerItem] {
+	t.Helper()
+	d, err := OpenDAO(context.Background(), resolver, tenantID, "item", newOpenerItem, opts...)
+	require.NoError(t, err)
+	return d
+}
+
+func TestOpenDAO_SecondOpenRegistersNothing(t *testing.T) {
+	shared, svc, resolver := newOpenerFixture(t)
+	ctx := context.Background()
+
+	openItems(t, resolver, "acme")
+	require.Equal(t, registrationsPerOpen, shared.registrations())
+	// dao.New collects the tagged fields from a map: repeat, so a record that
+	// depended on their order would show.
+	for range 20 {
+		openItems(t, resolver, "acme")
+	}
+	assert.Equal(t, registrationsPerOpen, shared.registrations(), "a second open proposed a registration")
+
+	_, err := svc.UpdateTenant(ctx, "acme", TenantPatch{Name: "Acme Corp", IsolationType: IsolationPrefix})
+	require.NoError(t, err)
+	openItems(t, resolver, "acme")
+	assert.Equal(t, registrationsPerOpen, shared.registrations(), "a rename forgot the registration")
+
+	// Another tenant, another entity type and other index names of the same
+	// type each have their own registration, and none displaces another's.
+	openItems(t, resolver, "globex")
+	assert.Equal(t, 2*registrationsPerOpen, shared.registrations(), "another tenant's registration was taken for this one's")
+	_, err = OpenDAO(ctx, resolver, "acme", "other", newOpenerItem)
+	require.NoError(t, err)
+	assert.Equal(t, 3*registrationsPerOpen, shared.registrations())
+	openItems(t, resolver, "acme", dao.WithDatabase("db"))
+	assert.Equal(t, 4*registrationsPerOpen, shared.registrations(), "the database's index names were never registered")
+	openItems(t, resolver, "acme")
+	openItems(t, resolver, "acme", dao.WithDatabase("db"))
+	assert.Equal(t, 4*registrationsPerOpen, shared.registrations())
+}
+
+// What was registered is known by the tenant's store, not by the resolver or
+// the store value an open happened to come through.
+func TestOpenDAO_AnyResolverOverTheStoreRegistersNothingMore(t *testing.T) {
+	shared, svc, resolver := newOpenerFixture(t)
+	second, err := NewStoreResolver(shared, nil, svc)
+	require.NoError(t, err)
+	acme, err := resolver.Resolve(context.Background(), "acme")
+	require.NoError(t, err)
+	atomicAcme, ok := acme.(kvstore.AtomicKVStore)
+	require.True(t, ok)
+
+	openItems(t, resolver, "acme")
+	for name, r := range map[string]StoreResolver{
+		"second resolver":      second,
+		"wrapping resolver":    wrappingResolver{StoreResolver: resolver},
+		"store not comparable": &foreignResolver{store: uncomparableStore{AtomicKVStore: atomicAcme}},
+	} {
+		openItems(t, r, "acme")
+		assert.Equal(t, registrationsPerOpen, shared.registrations(), name)
+	}
+}
+
+// Two processes opening on a store that cannot compare could each draw an
+// epoch, so such a store is refused before anything is written, whether or not
+// an epoch is there already.
+func TestOpenDAO_StoreWithoutCompareIsRefused(t *testing.T) {
+	ctx := context.Background()
+	inner := newRegisteringStore()
+	plain := &foreignResolver{store: plainStore{inner}}
+	refused := func(why string) {
+		t.Helper()
+		before, err := inner.List(ctx, "")
+		require.NoError(t, err)
+		registered := inner.registrations()
+		d, err := OpenDAO(ctx, plain, "acme", "item", newOpenerItem)
+		require.ErrorIs(t, err, kvstore.ErrAtomicWriteUnsupported, why)
+		assert.NotErrorIs(t, err, ErrTenantSealed, why)
+		assert.Nil(t, d, why)
+		after, err := inner.List(ctx, "")
+		require.NoError(t, err)
+		assert.ElementsMatch(t, before, after, why)
+		assert.Equal(t, registered, inner.registrations(), why)
+	}
+	refused("empty store")
+
+	d := openItems(t, &foreignResolver{store: inner}, "acme")
+	require.NoError(t, d.Save(ctx, &openerItem{ID: 1}))
+	refused("store opened before")
+	holds, err := DAOsHoldRecords(ctx, plain, "acme")
+	require.NoError(t, err)
+	assert.True(t, holds, "a question that only reads needs no compare")
+}
+
+func TestOpenDAO_KeepsTheStoresCapabilities(t *testing.T) {
+	full, err := kvstore.NewNamespacedKVStore(newRegisteringStore(), "x/")
+	require.NoError(t, err)
+	wrapped := newDAOStore(full, nil)
+	_, fullAtomic := full.(kvstore.AtomicKVStore)
+	_, wrappedAtomic := wrapped.(kvstore.AtomicKVStore)
+	assert.Equal(t, fullAtomic, wrappedAtomic)
+	_, fullBatch := full.(kvstore.MultiGuardedBatchKVStore)
+	_, wrappedBatch := wrapped.(kvstore.MultiGuardedBatchKVStore)
+	assert.Equal(t, fullBatch, wrappedBatch)
+	assert.Equal(t, kvstore.HasGuardedBatch(full), kvstore.HasGuardedBatch(wrapped))
+
+	plain := newDAOStore(plainStore{full}, nil)
+	_, ok := plain.(kvstore.AtomicKVStore)
+	assert.False(t, ok, "a store that cannot compare was offered as one that can")
+	_, ok = plain.(kvstore.MultiGuardedBatchKVStore)
+	assert.False(t, ok)
+}
+
+func TestOpenDAO_EmptyTenantIsTheSystemTenant(t *testing.T) {
+	shared, _, resolver := newOpenerFixture(t)
+	openItems(t, resolver, "")
+	openItems(t, resolver, tenantid.System)
+	assert.Equal(t, registrationsPerOpen, shared.registrations())
+}
+
+func TestOpenDAO_ConfinesEachTenantAndHonoursOptions(t *testing.T) {
+	shared, _, resolver := newOpenerFixture(t)
+	ctx := context.Background()
+
+	gen := dao.NewFieldHashGenerator("Title")
+	acme := openItems(t, resolver, "acme", dao.WithIDGenerator(gen))
+	item := &openerItem{Title: "one", State: "ready"}
+	require.NoError(t, acme.Save(ctx, item))
+	assert.Equal(t, gen.NextID(item), item.ID, "the ID generator option was dropped")
+
+	got, err := openItems(t, resolver, "acme").Get(ctx, item.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "one", got.Title)
+	n, err := openItems(t, resolver, "globex").Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, n, "globex's DAO sees acme's record")
+
+	// A database named like the entity type owns "acme/item/".
+	shared.reclaim(t, ComposeNamespace("acme", "item"))
+	_, err = openItems(t, resolver, "acme").Get(ctx, item.ID)
+	require.NoError(t, err, "dropping a database deleted a DAO's record")
+}
+
+func TestOpenDAO_IsolationChangeRegistersInTheNewStore(t *testing.T) {
+	f := newHomeFixture(t)
+	ctx := context.Background()
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	homes := []*registeringStore{newRegisteringStore(), newRegisteringStore()}
+	for _, home := range homes {
+		r := &foreignResolver{store: home}
+		openItems(t, r, "vault")
+		openItems(t, r, "vault")
+		assert.Equal(t, registrationsPerOpen, home.registrations(), "a new store was taken for the registered one")
+	}
+	_, err := OpenDAO(ctx, f.resolver, "vault", "item", newOpenerItem)
+	require.ErrorIs(t, err, ErrTenantSealed, "no home is attached")
+}
+
+func TestOpenDAO_DeletedTenantIsRefused(t *testing.T) {
+	shared, svc, resolver := newOpenerFixture(t)
+	ctx := context.Background()
+	openItems(t, resolver, "acme")
+	require.NoError(t, svc.DeleteTenant(ctx, "acme"))
+
+	before := shared.registrations()
+	_, err := OpenDAO(ctx, resolver, "acme", "item", newOpenerItem)
+	var deleted *TenantDeletedError
+	require.ErrorAs(t, err, &deleted)
+	assert.Equal(t, before, shared.registrations())
+	assert.Empty(t, daoTurns.turns, "something is remembered after the opens ended")
+}
+
+// An undone id is created again on the same confined shared store. A DAO the
+// earlier tenant's caller kept must reach none of the new tenant's records.
+func TestOpenDAO_ReusedIDIsAnotherKeyspace(t *testing.T) {
+	shared, svc, resolver := newOpenerFixture(t)
+	ctx := context.Background()
+	old := openItems(t, resolver, "acme")
+	require.NoError(t, old.Save(ctx, &openerItem{ID: 7, Title: "old"}))
+	before := shared.registrations()
+
+	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
+	shared.reclaim(t, IdentityNamespace("acme"))
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	require.NoError(t, err)
+	successor := openItems(t, resolver, "acme")
+	assert.Equal(t, before+registrationsPerOpen, shared.registrations(), "the new tenant inherited the undone one's registration")
+
+	require.NoError(t, successor.Save(ctx, &openerItem{ID: 7, Title: "new"}))
+	n, err := old.Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, n, "the old DAO reads the successor's records")
+	require.NoError(t, old.Save(ctx, &openerItem{ID: 7, Title: "stale"}))
+	require.NoError(t, old.Delete(ctx, &openerItem{ID: 7}))
+	got, err := successor.Get(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, "new", got.Title, "the old DAO wrote over the successor's record")
+}
+
+// An undone create that overtakes an open leaves the open nothing: neither the
+// epoch it wrote after the reclaim nor the one the successor drew is used by a
+// DAO of the earlier tenant.
+func TestOpenDAO_OpenOvertakenByAnUndoneCreateIsRefused(t *testing.T) {
+	ctx := context.Background()
+	var deleted *TenantDeletedError
+	undo := func(t *testing.T, shared *registeringStore, svc *TenantService) {
+		t.Helper()
+		require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
+		shared.reclaim(t, IdentityNamespace("acme"))
+	}
+	create := func(t *testing.T, svc *TenantService) {
+		t.Helper()
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+		require.NoError(t, err)
+	}
+	// overtaken opens for the earlier tenant and checks the refusal, wrapped
+	// resolvers included.
+	overtaken := func(t *testing.T, resolver StoreResolver) error {
+		t.Helper()
+		d, err := OpenDAO(ctx, wrappingResolver{StoreResolver: resolver}, "acme", "item", newOpenerItem)
+		require.Error(t, err, "the earlier tenant's open got a DAO on the successor's keyspace")
+		assert.Nil(t, d)
+		return err
+	}
+
+	t.Run("undone before the epoch is written", func(t *testing.T) {
+		shared, svc, resolver := newOpenerFixture(t)
+		shared.beforeEpochWrite = func() { undo(t, shared, svc) }
+		require.ErrorAs(t, overtaken(t, resolver), &deleted)
+		create(t, svc)
+		require.NoError(t, openItems(t, resolver, "acme").Save(ctx, &openerItem{ID: 7}))
+	})
+	t.Run("created again before the epoch is written", func(t *testing.T) {
+		shared, svc, resolver := newOpenerFixture(t)
+		shared.beforeEpochWrite = func() { undo(t, shared, svc); create(t, svc) }
+		require.ErrorIs(t, overtaken(t, resolver), ErrTenantNotFound)
+		require.NoError(t, openItems(t, resolver, "acme").Save(ctx, &openerItem{ID: 7}))
+	})
+	t.Run("the successor's epoch is read", func(t *testing.T) {
+		shared, svc, resolver := newOpenerFixture(t)
+		var successor dao.GenericDAO[*openerItem]
+		shared.beforeEpochRead = func() {
+			undo(t, shared, svc)
+			create(t, svc)
+			successor = openItems(t, resolver, "acme")
+		}
+		require.ErrorIs(t, overtaken(t, resolver), ErrTenantNotFound)
+		require.NoError(t, successor.Save(ctx, &openerItem{ID: 7}))
+		_, err := openItems(t, resolver, "acme").Get(ctx, 7)
+		require.NoError(t, err, "the refused open took the successor's epoch away")
+	})
+}
+
+func TestOpenDAO_SealedOrUnreachableTenantIsRefused(t *testing.T) {
+	f := newHomeFixture(t)
+	ctx := context.Background()
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	src := newFakeHomeSource()
+	f.router.SetHomeStoreSource(src)
+
+	d := openItems(t, f.resolver, "vault")
+	require.NoError(t, d.Save(ctx, &openerItem{Title: "one"}))
+
+	refused := func(why string) {
+		t.Helper()
+		got, err := OpenDAO(ctx, f.resolver, "vault", "item", newOpenerItem)
+		require.ErrorIs(t, err, ErrTenantSealed, why)
+		assert.Nil(t, got, why)
+		assert.ErrorContains(t, err, `"vault"`, why)
+	}
+	noLeader := errors.New("home group has no leader")
+	src.storeErr = noLeader
+	refused("no home store")
+	src.storeErr = nil
+	openItems(t, f.resolver, "vault")
+
+	// The handle is still handed out; the home behind it answers nothing.
+	src.stores["vault"].err = noLeader
+	refused("home lost after a successful open")
+	src.stores["vault"].err = nil
+	openItems(t, f.resolver, "vault")
+
+	tb, err := f.reg.GetTenant("vault")
+	require.NoError(t, err)
+	require.NoError(t, tb.Seal())
+	refused("sealed barrier")
+	assert.Empty(t, f.shared.data, "a sealed tenant's DAO reached the shared store")
+}
+
+// A failing shared store is no sealed tenant.
+func TestOpenDAO_SharedStoreFailureIsNotASeal(t *testing.T) {
+	shared, _, resolver := newOpenerFixture(t)
+	noLeader := errors.New("no leader")
+	shared.readErr = noLeader
+	_, err := OpenDAO(context.Background(), resolver, "acme", "item", newOpenerItem)
+	require.ErrorIs(t, err, noLeader)
+	assert.NotErrorIs(t, err, ErrTenantSealed)
+}
+
+func TestOpenDAO_FailedRegistrationIsNotRemembered(t *testing.T) {
+	shared, _, resolver := newOpenerFixture(t)
+	noLeader := errors.New("no leader")
+	shared.failWith(noLeader)
+	_, err := OpenDAO(context.Background(), resolver, "acme", "item", newOpenerItem)
+	require.ErrorIs(t, err, noLeader)
+
+	shared.failWith(nil)
+	before := shared.registrations()
+	openItems(t, resolver, "acme")
+	assert.Equal(t, before+registrationsPerOpen, shared.registrations())
+}
+
+// An admitted home accepts a declaration and may refuse it at its next
+// operation. The refusal is reported once, to whoever made that operation.
+func TestOpenDAO_DeclarationRefusedLaterIsNotRemembered(t *testing.T) {
+	ctx := context.Background()
+	limit := errors.New("index limit reached")
+	for name, refuse := range map[string]error{
+		"reported to the open":       &HomeIndexRefusedError{EntityType: "item", Err: limit},
+		"reported to another caller": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := newRegisteringStore()
+			r := &foreignResolver{store: home}
+			if refuse == nil {
+				// Accepted, dropped, and the refusal already taken.
+				home.refuse = kvstore.ErrIndexUnsupported
+				r.store = &refusalTaken{home}
+			} else {
+				home.refuse = refuse
+			}
+			_, err := OpenDAO(ctx, r, "vault", "item", newOpenerItem)
+			require.Error(t, err, "an open succeeded without its indexes")
+			if refuse != nil {
+				require.ErrorIs(t, err, limit)
+			}
+			assert.NotErrorIs(t, err, ErrTenantSealed)
+
+			home.refuse = nil
+			before := home.registrations()
+			openItems(t, r, "vault")
+			assert.Equal(t, before+registrationsPerOpen, home.registrations(), "the refused declaration was remembered")
+		})
+	}
+}
+
+// refusalTaken is a home on which another caller's operation always comes
+// between a registration and the next operation.
+type refusalTaken struct{ *registeringStore }
+
+func (s *refusalTaken) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
+	err := s.registeringStore.RegisterEntityIndexes(entityType, indexes)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending = nil
+	return err
+}
+
+// A refusal of somebody else's declaration does not fail an open, and still
+// reaches the caller who declared it, with that caller's next operation. The
+// refusals of the open's own declarations are the open's alone.
+func TestOpenDAO_AnotherCallersRefusalIsLeftForThem(t *testing.T) {
+	ctx := context.Background()
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	homes := newTestLocalHomes(t, f.reg, WithHomeAdmission(&countingAdmission{}))
+	f.router.SetHomeStoreSource(homes)
+	home, err := homes.HomeStore(ctx, "vault")
+	require.NoError(t, err)
+
+	// The memory home keeps no compound index, and says so with its next
+	// operation. openerItem declares one too.
+	declare := func() {
+		t.Helper()
+		require.NoError(t, home.RegisterEntityIndexes("other", []kvstore.EntityIndex{{IndexName: "other.A_B", FieldNames: []string{"A", "B"}}}))
+	}
+	reported := func(why string) {
+		t.Helper()
+		_, err := home.Get(ctx, "any")
+		var refused *HomeIndexRefusedError
+		require.ErrorAs(t, err, &refused, why)
+		assert.Equal(t, "other", refused.EntityType, why)
+		assert.NotContains(t, err.Error(), "item", why)
+		_, err = home.Get(ctx, "any")
+		require.NoError(t, err, "a refusal was reported twice: %s", why)
+	}
+	declare()
+	openItems(t, f.resolver, "vault")
+	reported("first open")
+	declare()
+	openItems(t, f.resolver, "vault")
+	reported("later open")
+	declare()
+	_, err = DAOsHoldRecords(ctx, f.resolver, "vault")
+	require.NoError(t, err)
+	reported("data probe")
+}
+
+func TestOpenDAO_ChangedDefinitionIsRegisteredEachTime(t *testing.T) {
+	shared, _, resolver := newOpenerFixture(t)
+	ctx := context.Background()
+	openText := func() {
+		t.Helper()
+		_, err := OpenDAO(ctx, resolver, "acme", "rank", func() *rankText { return &rankText{} })
+		require.NoError(t, err)
+	}
+	openNumber := func() {
+		t.Helper()
+		_, err := OpenDAO(ctx, resolver, "acme", "rank", func() *rankNumber { return &rankNumber{} })
+		require.NoError(t, err)
+	}
+	for i, numeric := range []bool{true, false, true} {
+		if numeric {
+			openNumber()
+			openNumber()
+		} else {
+			openText()
+			openText()
+		}
+		_, ei := shared.index(t, "rank.Rank")
+		assert.Equal(t, numeric, ei.Numeric, "open %d left the other definition's index", i)
+		assert.Equal(t, i+1, shared.registrations())
+	}
+
+	// A replacement that fails leaves neither definition recorded.
+	noLeader := errors.New("no leader")
+	shared.failWith(noLeader)
+	_, err := OpenDAO(ctx, resolver, "acme", "rank", func() *rankText { return &rankText{} })
+	require.ErrorIs(t, err, noLeader)
+	shared.failWith(nil)
+	before := shared.registrations()
+	openNumber()
+	assert.Equal(t, before+1, shared.registrations())
+}
+
+func TestOpenDAO_DroppedIndexIsRegisteredAgain(t *testing.T) {
+	shared, _, resolver := newOpenerFixture(t)
+	openItems(t, resolver, "acme")
+	name, _ := shared.index(t, "item.State")
+	delete(shared.indexes, name)
+	before := shared.registrations()
+	openItems(t, resolver, "acme")
+	assert.Equal(t, before+1, shared.registrations(), "only the single-field kind lost an index")
+	shared.index(t, "item.State")
+}
+
+func TestOpenDAO_ConcurrentFirstOpensRegisterOnce(t *testing.T) {
+	shared, _, resolver := newOpenerFixture(t)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			_, err := OpenDAO(context.Background(), resolver, "acme", "item", newOpenerItem)
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	assert.Equal(t, registrationsPerOpen, shared.registrations())
+	assert.Empty(t, daoTurns.turns, "a turn outlived its opens")
+}
+
+func TestOpenDAO_WaitForARegistrationEndsWithTheContext(t *testing.T) {
+	store := newRegisteringStore()
+	store.entered, store.release = make(chan struct{}, registrationsPerOpen), make(chan struct{})
+	resolver := &foreignResolver{store: store}
+	first := make(chan error, 1)
+	go func() {
+		_, err := OpenDAO(context.Background(), resolver, "acme", "item", newOpenerItem)
+		first <- err
+	}()
+	<-store.entered
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := daoTurns.take(ctx, "acme")
+	assert.ErrorIs(t, err, context.Canceled)
+	_, err = OpenDAO(ctx, resolver, "acme", "item", newOpenerItem)
+	assert.ErrorIs(t, err, context.Canceled)
+	close(store.release)
+	require.NoError(t, <-first)
+}
+
+// Find scans a store that keeps no index for the records an indexed query
+// names.
+func TestOpenDAO_FindOnABarrierStoreWithoutIndexes(t *testing.T) {
+	ctx := context.Background()
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	tb, err := f.reg.GetTenant("vault")
+	require.NoError(t, err)
+	barrier, err := seal.NewTenantBarrierKVStore(tb)
+	require.NoError(t, err)
+	require.ErrorIs(t, barrier.RegisterEntityIndexes("item", []kvstore.EntityIndex{{FieldName: "State"}}), kvstore.ErrIndexUnsupported)
+	resolver := &foreignResolver{store: barrier}
+
+	d := openItems(t, resolver, "vault")
+	for _, it := range []*openerItem{{ID: 1, Title: "a", State: "ready"}, {ID: 2, Title: "b", State: "ready"}, {ID: 3, Title: "c", State: "done"}} {
+		require.NoError(t, d.Save(ctx, it))
+	}
+	for range 2 {
+		got, err := openItems(t, resolver, "vault").Find(ctx).Where("State = ?", "ready").Execute()
+		require.NoError(t, err)
+		var titles []string
+		for _, it := range got {
+			titles = append(titles, it.Title)
+		}
+		assert.ElementsMatch(t, []string{"a", "b"}, titles)
+	}
+}
+
+func TestOpenDAO_UnsupportedIndexesWriteNothing(t *testing.T) {
+	shared, _, resolver := newOpenerFixture(t)
+	shared.failWith(kvstore.ErrIndexUnsupported)
+	openItems(t, resolver, "acme")
+	before, err := shared.List(context.Background(), "")
+	require.NoError(t, err)
+	openItems(t, resolver, "acme")
+	after, err := shared.List(context.Background(), "")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, before, after)
+	assert.Len(t, after, 1, "only the epoch is stored")
+}
+
+func TestDAOsHoldRecords(t *testing.T) {
+	shared, _, resolver := newOpenerFixture(t)
+	ctx := context.Background()
+	holds := func(want bool, why string) {
+		t.Helper()
+		got, err := DAOsHoldRecords(ctx, resolver, "acme")
+		require.NoError(t, err)
+		assert.Equal(t, want, got, why)
+	}
+	holds(false, "never opened")
+	d := openItems(t, resolver, "acme")
+	require.NoError(t, openItems(t, resolver, "globex").Save(ctx, &openerItem{ID: 1}))
+	holds(false, "opened, nothing saved")
+	require.NoError(t, d.Save(ctx, &openerItem{ID: 1}))
+	holds(true, "a record saved")
+
+	noLeader := errors.New("no leader")
+	shared.readErr = noLeader
+	_, err := DAOsHoldRecords(ctx, resolver, "acme")
+	require.ErrorIs(t, err, noLeader)
+	_, err = DAOsHoldRecords(ctx, resolver, "bad/id")
+	require.Error(t, err)
+}
+
+func TestOpenDAO_RefusesBadArguments(t *testing.T) {
+	_, _, resolver := newOpenerFixture(t)
+	ctx := context.Background()
+	var invalid dao.InvalidConfigError
+
+	_, err := OpenDAO(ctx, nil, "acme", "item", newOpenerItem)
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "resolver", invalid.Field)
+	_, err = OpenDAO(ctx, resolver, "acme", "", newOpenerItem)
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "entityType", invalid.Field)
+	_, err = OpenDAO[*openerItem](ctx, resolver, "acme", "item", nil)
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "newEntity", invalid.Field)
+}

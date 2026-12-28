@@ -1856,7 +1856,7 @@ func (s *Server) wireTenantDataProbe() {
 		return
 	}
 	if reg := s.buildServiceRegistry(); reg != nil {
-		w.SetTenantDataProbe(service.NewTenantDataProbe(reg))
+		w.SetTenantDataProbe(service.NewTenantDataProbe(reg, s.opts.tenantStoreRes))
 	}
 }
 

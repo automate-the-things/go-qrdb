@@ -18,6 +18,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -220,6 +221,10 @@ func (r *defaultStoreResolver) Resolve(ctx context.Context, tenantID string) (kv
 			return r.sharedFor(ctx, tenantID)
 		}
 		return nil, err
+	}
+
+	if created, ok := ctx.Value(resolvedTenantKey{}).(*time.Time); ok {
+		*created = info.CreatedAt
 	}
 
 	// Only the isolated modes resolve to a home store. Prefix isolation — and
