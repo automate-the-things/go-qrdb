@@ -135,14 +135,27 @@ migration step, a composer deciding on the whole set) asserts the user
 auth-factor servicer to `sdk.StrictUserAuthFactorLister` and calls
 `ListStrict(ctx, userID)`. It returns every factor of the user, active and
 revoked, in registration order, or an error: it reads the primary records, so a
-factor the index does not name is included; a record that cannot be read fails
-the call, one that cannot be decoded fails it with `*FactorSetDecodeError`, a
-user owned by a sealed tenant fails it with `ErrTenantSealed`, and a factor set
-that changes between the read of its records and a re-read of its ids on every
-one of a bounded number of tries fails it with `*FactorListChangingError`
-(`errors.Is(err, sdk.ErrFactorListChanging)`). The service and its tenant
-router implement it, including the servicer an embedded node returns from
-`UserAuthFactorService()`. It has no wire call.
+factor the index does not name is included.
+
+A factor is listed only when its enrollment is known to have committed, and the
+user's factor set record decides that: a revoked record is committed, and an
+unrevoked one is when the set names it as active. An unrevoked record the set
+does not name may be an enrollment still in progress or one that was refused,
+and a factor the set names may have no record. Such a user is read again, a
+bounded number of times, and then the call fails; the factor is neither listed
+nor skipped.
+
+| The call fails when | Error | Class |
+|---|---|---|
+| A record cannot be read | the store's error | that error's |
+| A record cannot be decoded | `*service.FactorSetDecodeError` | none |
+| The factor set record and the primary records do not agree on a factor | `*sdk.FactorMembershipUndecidedError` (`errors.Is(err, sdk.ErrFactorMembershipUndecided)`), naming the user and the factor | `FailedPrecondition` |
+| The factor set is still changing on the last read | `*sdk.FactorListChangingError` (`errors.Is(err, sdk.ErrFactorListChanging)`) | `Aborted`; retry |
+| The tenant that owns the user is sealed | `ErrTenantSealed` | `Unavailable` |
+| The caller's tenant may not reach the tenant that owns the user | `*tenant.CrossTenantDeniedError`; `List` answers this caller with an empty list | `PermissionDenied` |
+
+The service and its tenant router implement it, including the servicer an
+embedded node returns from `UserAuthFactorService()`. It has no wire call.
 
 ## Capability matrix — ceremony custodian factors (`Client.AuthFactors()`)
 
