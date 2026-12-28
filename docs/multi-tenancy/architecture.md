@@ -755,6 +755,20 @@ while the node that took it is away before the group was founded, the group
 waits for it. An entry that carries no number of voters reads as founded, with
 the voters it lists.
 
+A group with one voter cannot lose a node, so a create that asked for several
+replicas returns once all of them are voters. It waits at most 10 seconds: a
+node whose barrier is sealed joins later, and the create does not fail for it.
+While a group is short of what its entry asks for, the reconciler of each of
+its nodes makes its next pass after 250 ms and not after the poll interval.
+
+**A restarted replica has to know where the others are.** The Raft library
+takes the members' addresses at a restart from the replica's newest snapshot
+record, or without one from the group's founding entry, which names the founder
+alone. A replica that comes up without the address of a member takes a snapshot
+of its own state, which records the whole membership, and starts again from it
+(`pkg/server/raft_member_routes.go`). Without this a group whose nodes all
+restart would elect no leader.
+
 Because leaving the placement stops a replica, a replica leaves its group
 before it leaves the placement. A scale-down and a rebalance move both evict
 the replica from Raft first, then drop it from the placement. The eviction is

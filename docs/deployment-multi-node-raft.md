@@ -202,7 +202,9 @@ standalone/clustered choice at setup time.)
    the group with itself as the only member. The group's leader adds the other
    replicas as observers and promotes each to a voter once it has caught up,
    until the group has the number of replicas you asked for. Until a second
-   replica has caught up, the data is on one node.
+   replica has caught up, the data is on one node. The create waits up to 10
+   seconds for all replicas to be voters. It succeeds without a node whose
+   barrier is still sealed, and that node joins once it is unsealed.
 
 ---
 
