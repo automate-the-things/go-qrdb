@@ -2054,6 +2054,7 @@ func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, entitlements bool, 
 type identityQuota struct {
 	checker quota.Checker
 	usage   service.QuotaUsageRecorder
+	log     *slog.Logger
 }
 
 // IdentityQuotaOptions returns the store options that hold the tenants of
@@ -2085,7 +2086,10 @@ func (q *identityQuota) bind(tenantSvc tenant.TenantServicer, log *slog.Logger) 
 	if err := quotaSvc.RequireCounters(quota.ResourceUsers, quota.ResourceRoles); err != nil {
 		return err
 	}
-	q.checker, q.usage = quotaSvc, tenantSvc
+	if log == nil {
+		log = slog.Default()
+	}
+	q.checker, q.usage, q.log = quotaSvc, tenantSvc, log
 	return nil
 }
 
@@ -2123,15 +2127,56 @@ func (q *identityQuota) reserve(ctx context.Context, tenantID string, resource q
 	return err
 }
 
+// The pause between two tries of a failed release doubles from the first to
+// the second of these.
+const (
+	releaseRetryMin = 10 * time.Millisecond
+	releaseRetryMax = time.Second
+)
+
 // Release gives one unit back, under a context detached from the caller's: a
-// create that failed because its deadline expired still returns its slot.
+// create that failed because its deadline expired still returns its slot. A
+// failure that provably freed nothing is tried again until that context ends.
+// Any other is final, since a second decrement could free a slot still in use.
 func (q *identityQuota) Release(ctx context.Context, tenantID string, resource quota.Resource) {
 	if q.usage == nil {
 		return
 	}
 	rctx, cancel := database.DropRollbackContext(ctx)
 	defer cancel()
-	_, _ = q.usage.DecrementQuotaUsage(rctx, tenantID, resource, 1)
+	for pause := releaseRetryMin; ; pause = min(2*pause, releaseRetryMax) {
+		_, err := q.usage.DecrementQuotaUsage(rctx, tenantID, resource, 1)
+		// A tenant without a record holds no slot: Reserve took none.
+		if err == nil || errors.Is(err, tenant.ErrTenantNotFound) {
+			return
+		}
+		if releaseNotApplied(err) {
+			select {
+			case <-time.After(pause):
+				continue
+			case <-rctx.Done():
+			}
+		}
+		q.log.Error("quota slot not released: the tenant's recorded usage may stay one too high",
+			slog.String("tenant_id", tenantID),
+			slog.String("resource", resource.String()),
+			slog.Any("error", err))
+		return
+	}
+}
+
+// releaseNotApplied reports whether err proves that a decrement changed
+// nothing: every swap lost to another writer, the record could not be read, or
+// the store refused the write. An unmarked error may hide a committed write.
+func releaseNotApplied(err error) bool {
+	if errors.Is(err, service.ErrOutcomeUnknown) {
+		return false
+	}
+	if errors.Is(err, tenant.ErrConcurrentUpdate) || errors.Is(err, service.ErrNotStored) {
+		return true
+	}
+	read, ok := errors.AsType[*tenant.StoreError](err)
+	return ok && read.Op == "get" && read.ReadTransient()
 }
 
 // credentialServiceOptions binds the barrier registry, when the node has one,
