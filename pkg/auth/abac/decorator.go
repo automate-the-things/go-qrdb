@@ -91,8 +91,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 		opt(&o)
 	}
 
-	evaluator := NewPolicyEvaluator()
-	evaluator.services = o.services
+	evaluator := NewPolicyEvaluator(o.services)
 	for _, dir := range o.policyDirs {
 		policies, err := LoadDir(dir)
 		if err != nil {
@@ -161,8 +160,7 @@ type PolicyReloader interface {
 // pointer once per call, so readers never take a lock and never see a
 // half-built policy set.
 func (d *Decorator) Reload(policies []*Policy) error {
-	next := NewPolicyEvaluator()
-	next.services = d.services
+	next := NewPolicyEvaluator(d.services)
 	if err := next.AddPolicies(policies...); err != nil {
 		return err
 	}

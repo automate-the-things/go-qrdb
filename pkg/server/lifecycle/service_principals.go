@@ -34,7 +34,9 @@ type ServicePrincipals struct {
 // BuildServicePrincipals builds the service principal store: routed to each
 // tenant's own store through resolver, or, when resolver is nil, over shared
 // with its records keyed by tenant. A create on a clustered host waits for
-// featuregate.ServicePrincipalRecords. A nil logger audits nothing.
+// featuregate.ServicePrincipalRecords, and the Resolver answers that gate's
+// error until then. With a nil logger the Store refuses every verb with
+// *serviceprincipal.AuditRequiredError and the Resolver still answers.
 func BuildServicePrincipals(resolver tenant.StoreResolver, shared kvstore.KVStore, host service.Host, logger audit.AuditLogger) (ServicePrincipals, error) {
 	var opts []serviceprincipal.Option
 	if gate := storedFormRequired(host, featuregate.ServicePrincipalRecords); gate != nil {

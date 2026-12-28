@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -64,8 +65,8 @@ func principalClient(t *testing.T, tenantID string, store serviceprincipal.Store
 // and holds another tenant's caller to a refusal of each.
 func TestServicePrincipals_OverTheSocket(t *testing.T) {
 	store, err := serviceprincipal.NewRoutingStore(unixPrincipalStores{
-		"acme":   kvstore.NewMemoryKVStore(),
-		"globex": kvstore.NewMemoryKVStore(),
+		"acme":   kvstoretest.NewGuardedMemoryStore(),
+		"globex": kvstoretest.NewGuardedMemoryStore(),
 	})
 	if err != nil {
 		t.Fatal(err)

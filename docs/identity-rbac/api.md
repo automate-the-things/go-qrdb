@@ -303,7 +303,8 @@ asks for up to 1000.
   a new identifier.
 - **Each verb is audited** with the caller, as `service_principal.create`,
   `.read`, `.list`, `.disable` or `.delete`, beside the `auth.authorize`
-  record every call leaves, a refused one included.
+  record every call leaves, a refused one included. A node with no audit
+  logger refuses every verb as unimplemented.
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|

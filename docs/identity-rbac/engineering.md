@@ -538,7 +538,7 @@ tenant-only, so getting a new permission's scope wrong fails a test.
 | Symbol | Where | What |
 |---|---|---|
 | `serviceprincipal.Store` | `pkg/serviceprincipal/store.go` | the record's reads and writes, each in the tenant of the context. `NewRoutingStore` keeps each tenant's records in that tenant's own store; `NewStore` keeps them in one store, keyed by tenant |
-| `serviceprincipal.WithAudit` | `pkg/serviceprincipal/service.go` | the store the API serves: each completed verb is an audit event with the caller's identity |
+| `serviceprincipal.WithAudit` | `pkg/serviceprincipal/service.go` | the store the API serves: each completed verb is an audit event with the caller's identity. Without an audit logger it refuses every verb with `AuditRequiredError`; an embedder passes one with `server.WithAuditLogger` |
 | `serviceprincipal.NewSubjectResolver` | `pkg/serviceprincipal/service.go` | the `abac.ServiceResolver` the node's authorizer asks. It reads the store without the audit, because a policy check is not a read by its caller |
 | `lifecycle.BuildServicePrincipals` | `pkg/server/lifecycle/service_principals.go` | builds both forms for a node |
 | `server.WithServicePrincipals` | `pkg/server/server.go` | hands the store to the REST, gRPC, Unix, QUIC and MCP servers; the embedded transport takes it from `embedded.WithServicePrincipals` |
@@ -546,15 +546,16 @@ tenant-only, so getting a new permission's scope wrong fails a test.
 
 Invariants:
 
-- **A name is claimed before the record is written**, by put-if-absent, and
-  released before the record is deleted. A store without
-  `kvstore.AtomicKVStore` is refused with `ErrStoreNotAtomic`.
+- **A name and its record are written, and deleted, in one guarded batch**, so
+  an interrupted verb leaves both or neither. A store without
+  `kvstore.MultiGuardedBatchKVStore` is refused with `ErrStoreNotAtomic`.
 - **An identifier is generated and never chosen by the caller.**
 - **A policy's `allow` needs an active record in the policy's tenant; its
   `deny` needs none.** A record that cannot be read refuses the call
   (`pkg/auth/abac/service_subject.go`).
 - **A create waits for the whole cluster**: it is refused until every member
-  advertises `featuregate.ServicePrincipalRecords`.
+  advertises `featuregate.ServicePrincipalRecords`. Policies match by records
+  from the same moment, and by the subject identifier alone before it.
 
 `sdk/go/conformance/service_principal_test.go` holds the six transports to one
 contract: the verbs, the policy, the second tenant's refusal and the audit.

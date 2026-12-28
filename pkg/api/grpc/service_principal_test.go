@@ -21,7 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -33,8 +33,8 @@ const grpcOtherTenant = "globex"
 func newPrincipalStore(t *testing.T) serviceprincipal.Store {
 	t.Helper()
 	store, err := serviceprincipal.NewRoutingStore(grpcPolicyStores{
-		grpcPolicyTenant: kvstore.NewMemoryKVStore(),
-		grpcOtherTenant:  kvstore.NewMemoryKVStore(),
+		grpcPolicyTenant: kvstoretest.NewGuardedMemoryStore(),
+		grpcOtherTenant:  kvstoretest.NewGuardedMemoryStore(),
 	})
 	if err != nil {
 		t.Fatal(err)

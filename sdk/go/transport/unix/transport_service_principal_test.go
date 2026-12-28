@@ -19,14 +19,14 @@ import (
 	"testing"
 
 	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 func newPrincipalStore(t *testing.T) serviceprincipal.Store {
 	t.Helper()
-	store, err := serviceprincipal.NewStore(kvstore.NewMemoryKVStore())
+	store, err := serviceprincipal.NewStore(kvstoretest.NewGuardedMemoryStore())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1092,6 +1092,9 @@ var identityRules = []rule{
 	as(&serviceprincipal.NameTakenError{}, AlreadyExists),
 	as(&serviceprincipal.ValidationError{}, InvalidArgument),
 	as(&serviceprincipal.ConflictError{}, Aborted),
+	// Every verb is audited and the node was composed without an audit
+	// logger: it cannot serve the verb as composed.
+	as(&serviceprincipal.AuditRequiredError{}, Unimplemented),
 	// IAM groups map like their role equivalents.
 	as(&group.GroupNotFoundError{}, NotFound),
 	as(&group.GroupNameTakenError{}, AlreadyExists),

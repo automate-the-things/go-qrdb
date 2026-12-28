@@ -15,12 +15,13 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -28,8 +29,8 @@ import (
 func newTestPrincipalStore(t *testing.T) serviceprincipal.Store {
 	t.Helper()
 	store, err := serviceprincipal.NewRoutingStore(mcpPolicyStores{
-		"acme":   kvstore.NewMemoryKVStore(),
-		"globex": kvstore.NewMemoryKVStore(),
+		"acme":   kvstoretest.NewGuardedMemoryStore(),
+		"globex": kvstoretest.NewGuardedMemoryStore(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -115,18 +116,23 @@ func TestServicePrincipalToolErrorsCarryTheSharedClassification(t *testing.T) {
 }
 
 // TestServicePrincipalToolsRequireTheirArguments holds a missing required
-// argument to a tool-result error.
+// argument to the InvalidArgument code of the envelope the caller reads.
 func TestServicePrincipalToolsRequireTheirArguments(t *testing.T) {
-	store := newTestPrincipalStore(t)
-	for name, h := range map[string]func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error){
-		"create":  handleServicePrincipalCreate(store),
-		"get":     handleServicePrincipalGet(store),
-		"disable": handleServicePrincipalDisable(store),
-		"delete":  handleServicePrincipalDelete(store),
-	} {
-		res, err := h(context.Background(), mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: map[string]any{}}})
-		if err != nil || !res.IsError {
-			t.Errorf("%s: %+v, %v, want a tool-result error", name, res, err)
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServicePrincipals(newTestPrincipalStore(t)))
+	for _, verb := range []string{"create", "get", "disable", "delete"} {
+		res := callToolThroughServer(t, s, "qrdb_service_principal_"+verb)
+		raw, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var envelope struct {
+			Code wire.Code `json:"code"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatalf("%s: envelope %s: %v", verb, raw, err)
+		}
+		if !res.IsError || envelope.Code != wire.CodeInvalidArgument {
+			t.Errorf("%s: envelope %s, want the InvalidArgument code", verb, raw)
 		}
 	}
 }
