@@ -79,6 +79,10 @@ type StoreError struct {
 	Op     string
 	Detail string
 	Err    error
+
+	// unsettled is the principal of a write that may stand despite Err; nil
+	// when nothing was written.
+	unsettled *ServicePrincipal
 }
 
 func (e *StoreError) Error() string {

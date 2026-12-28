@@ -40,7 +40,7 @@ const (
 	maxNameLength   = 253
 	// writeAttempts bounds the re-reads of a write that lost a race.
 	writeAttempts = 8
-	// settleTimeout bounds the read that tells what a failed write left.
+	// settleTimeout bounds the read that tells whether a failed create stands.
 	settleTimeout = 5 * time.Second
 )
 
@@ -59,7 +59,9 @@ type Store interface {
 	// Disable sets StateDisabled; on a disabled record it changes nothing.
 	Disable(ctx context.Context, id string) (*ServicePrincipal, error)
 	// Delete removes the record and its name for good, both or neither, and
-	// returns what it removed.
+	// returns what it removed. A *StoreError leaves the outcome unknown unless
+	// it wraps kvstore.ErrNotApplied: a record that is gone afterwards may be
+	// another caller's delete.
 	Delete(ctx context.Context, id string) (*ServicePrincipal, error)
 }
 
@@ -174,10 +176,10 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 			[]kvstore.Guard{{Key: nameKey}, {Key: recordKey}},
 			[]kvstore.KV{{Key: nameKey, Value: []byte(p.ID)}, {Key: recordKey, Value: data}})
 		if err != nil {
-			if stored, settled := settle(ctx, kv, recordKey, err); settled && bytes.Equal(stored, data) {
+			if holds(ctx, kv, recordKey, data, err) {
 				return p, nil
 			}
-			return nil, &StoreError{Op: op, Detail: "write name and record", Err: err}
+			return nil, failedWrite(op, "write name and record", p, err)
 		}
 		if written {
 			return p, nil
@@ -193,17 +195,29 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 	return nil, &ConflictError{ID: p.ID}
 }
 
-// settle reads key after a batch failed with cause, whose writes may have been
-// applied before their answer was lost. It reports false when that cannot be
-// told. The batch is one write, so what key holds tells of all of it.
-func settle(ctx context.Context, kv kvstore.KVStore, key string, cause error) ([]byte, bool) {
+// holds reports whether key holds data after a create failed with cause, whose
+// write may have been applied before its answer was lost. The data carries an
+// identifier only this create generated, so finding it proves this create wrote
+// it. A delete leaves nothing that tells one caller's from another's, so its
+// outcome stays unknown.
+func holds(ctx context.Context, kv kvstore.KVStore, key string, data []byte, cause error) bool {
 	if errors.Is(cause, kvstore.ErrNotApplied) {
-		return nil, false
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
-	value, err := kv.Get(ctx, key)
-	return value, err == nil
+	stored, err := kv.Get(ctx, key)
+	return err == nil && bytes.Equal(stored, data)
+}
+
+// failedWrite is the error of a write of p that failed with cause. Unless the
+// store says it applied nothing, the write may stand.
+func failedWrite(op, detail string, p *ServicePrincipal, cause error) *StoreError {
+	e := &StoreError{Op: op, Detail: detail, Err: cause}
+	if !errors.Is(cause, kvstore.ErrNotApplied) {
+		e.unsettled = p
+	}
+	return e
 }
 
 func (s *kvStore) Get(ctx context.Context, id string) (*ServicePrincipal, error) {
@@ -302,7 +316,7 @@ func (s *kvStore) Disable(ctx context.Context, id string) (*ServicePrincipal, er
 		}
 		swapped, err := kv.CompareAndSwap(ctx, primaryKey(tenantID, id), base, next)
 		if err != nil {
-			return nil, &StoreError{Op: op, Detail: "swap record", Err: err}
+			return nil, failedWrite(op, "swap record", p, err)
 		}
 		if swapped {
 			return p, nil
@@ -334,10 +348,7 @@ func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 		deleted, err := kv.PutAllIfAllUnchanged(ctx,
 			[]kvstore.Guard{{Key: recordKey, Value: base}, {Key: nameKey, Value: holder}}, writes)
 		if err != nil {
-			if left, settled := settle(ctx, kv, recordKey, err); settled && left == nil {
-				return p, nil
-			}
-			return nil, &StoreError{Op: op, Detail: "delete name and record", Err: err}
+			return nil, failedWrite(op, "delete name and record", p, err)
 		}
 		if deleted {
 			return p, nil
