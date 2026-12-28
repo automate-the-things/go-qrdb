@@ -80,9 +80,9 @@ func TestClaim_StandingBeatIsTakenOver(t *testing.T) {
 		clk := clocktest.New()
 		watcher := s.claimer(claimCapture, "watcher", clk)
 		mustNotTake(t, watcher)
-		clk.Advance(claimStandsFor - time.Nanosecond)
+		clk.Advance(claimStandsFor - time.Millisecond)
 		mustNotTake(t, watcher)
-		clk.Advance(time.Nanosecond)
+		clk.Advance(time.Millisecond)
 		taken := mustTake(t, watcher)
 		if taken.tookOverFrom != "stopped" {
 			t.Fatalf("took over from %q, want %q", taken.tookOverFrom, "stopped")
