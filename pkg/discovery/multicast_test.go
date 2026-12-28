@@ -92,6 +92,42 @@ func TestMulticast_FrameCarriesHeaderInsideMAC(t *testing.T) {
 	require.Less(t, len(longest), readBufferSize, "the longest frame fits the read buffer")
 }
 
+// A sender cannot build a frame under a header that names no MAC.
+func TestMulticast_EncodeRefusesHeaderWithoutMAC(t *testing.T) {
+	secret := []byte("key-fips140-min16b")
+	for name, h := range map[string]algparams.Header{
+		"empty":    {},
+		"KDF only": {KDF: algparams.HKDFSHA256, KDFOutputLength: 32},
+	} {
+		t.Run(name, func(t *testing.T) {
+			frame, err := encodeFrame(h, 7, 9, "10.0.0.1:5000", secret)
+			var refused *Error
+			require.ErrorAs(t, err, &refused)
+			require.Nil(t, frame)
+		})
+	}
+}
+
+// A frame whose fields do not fill it exactly is refused, signed or not.
+func TestMulticast_FrameOfWrongLengthRefused(t *testing.T) {
+	secret := []byte("key-fips140-min16b")
+	frame, err := EncodeMulticastMessage(7, 9, "10.0.0.1:5000", secret)
+	require.NoError(t, err)
+	signed := frame[:len(frame)-sha256.Size]
+	for name, wrong := range map[string][]byte{
+		"header alone":     frameHeader(t),
+		"fields cut short": signFrame(signed[:len(frameHeader(t))+headerSize-1], secret),
+		"address cut":      signFrame(signed[:len(signed)-1], secret),
+		"address extended": signFrame(append(bytes.Clone(signed), 'x'), secret),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, _, err := DecodeMulticastMessage(wrong, secret, 0)
+			var auth *AuthenticationError
+			require.ErrorAs(t, err, &auth)
+		})
+	}
+}
+
 // TestMulticast_HeaderlessFrameDropped sends a listener a frame of the form
 // without an algorithm header, correctly signed, and then a frame with one:
 // only the second announces a peer.

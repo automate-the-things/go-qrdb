@@ -584,6 +584,11 @@ func (md *MulticastDiscovery) sendAnnouncement() {
 // before it, the header's own included.
 // The secret must be at least MinSharedSecretLen bytes.
 func EncodeMulticastMessage(deploymentID, nodeID uint64, addr string, secret []byte) ([]byte, error) {
+	return encodeFrame(algparams.Header{MAC: algparams.HMACSHA256}, deploymentID, nodeID, addr, secret)
+}
+
+// encodeFrame is EncodeMulticastMessage under the MAC algorithms names.
+func encodeFrame(algorithms algparams.Header, deploymentID, nodeID uint64, addr string, secret []byte) ([]byte, error) {
 	if err := validateSharedSecret(secret); err != nil {
 		return nil, err
 	}
@@ -596,7 +601,6 @@ func EncodeMulticastMessage(deploymentID, nodeID uint64, addr string, secret []b
 		}
 	}
 
-	algorithms := algparams.Header{MAC: algparams.HMACSHA256}
 	frame, err := algorithms.MarshalBinary()
 	if err != nil {
 		return nil, &Error{Method: "multicast", Err: err}
