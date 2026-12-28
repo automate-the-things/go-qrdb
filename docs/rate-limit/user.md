@@ -125,13 +125,14 @@ wrong; changing it requires a process restart.
 
 `server.WithPreHandshakeAdmission` passes one check that every QUIC listener
 of the server, REST over HTTP/3 and native QUIC, asks before it spends a TLS
-handshake on a new connection. This one gives each address 5 connections a
-second:
+handshake on a new connection. This one gives each IPv4 address, and each IPv6
+`/64`, 5 connections a second:
 
 ```go
 import (
 	"errors"
 	"net"
+	"net/netip"
 
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/server"
@@ -142,11 +143,19 @@ policy := sdk.RateLimitPolicy{RatePerSecond: 5, Burst: 20}
 errTooMany := errors.New("too many connections")
 
 admission := server.WithPreHandshakeAdmission(func(remote net.Addr) error {
-	host, _, err := net.SplitHostPort(remote.String())
+	peer, err := netip.ParseAddrPort(remote.String())
 	if err != nil {
 		return err
 	}
-	if ok, _ := limiter.Allow(host, policy); !ok {
+	ip, bits := peer.Addr().Unmap(), 32
+	if ip.Is6() {
+		bits = 64 // One host can use every address of its /64.
+	}
+	key, err := ip.Prefix(bits)
+	if err != nil {
+		return err
+	}
+	if ok, _ := limiter.Allow(key.String(), policy); !ok {
 		return errTooMany
 	}
 	return nil
