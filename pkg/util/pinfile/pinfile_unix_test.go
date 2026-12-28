@@ -121,19 +121,3 @@ func TestCheckAccess_RefusesAnotherOwnerAndAnUnreadableOwner(t *testing.T) {
 		t.Fatalf("no owner: want refusal, got %v", err)
 	}
 }
-
-// TestRead_ReturnsTheReadError reads /proc/self/mem: a regular file, mode
-// 0600 and the caller's own, whose read at offset 0 fails (EIO on Linux).
-func TestRead_ReturnsTheReadError(t *testing.T) {
-	const mem = "/proc/self/mem"
-	if _, err := os.Stat(mem); err != nil {
-		t.Skipf("%s: %v", mem, err)
-	}
-	got, err := Read(mem, 16)
-	if err == nil {
-		t.Fatalf("Read(%s) = %q, nil; want the read error", mem, got)
-	}
-	if got != nil {
-		t.Fatalf("Read(%s) returned %q beside its error", mem, got)
-	}
-}

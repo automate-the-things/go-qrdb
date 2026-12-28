@@ -17,6 +17,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // TestStandaloneNode_BackupRestoreUnits: an embedded standalone node backs
@@ -118,6 +119,62 @@ func TestStandaloneNode_BackupRestoreUnits(t *testing.T) {
 	require.Equal(t, "Acme Corp", info.Name)
 	require.Equal(t, tenant.IsolationVolume, info.IsolationType)
 	require.Nil(t, info.Refusal, "the restored tenant is refused on the target")
+}
+
+// A tenant restored whole onto a fresh node has its accounts: the unit
+// carries the tenant's home records, not only its databases.
+func TestStandaloneNode_TenantRestoreBringsItsUsers(t *testing.T) {
+	ctx := context.Background()
+	destination := filepath.Join(t.TempDir(), "repo")
+	keyDir := t.TempDir()
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 3)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(keyDir, "backup.key"), key, 0o600))
+	boot := func() *Node {
+		cfg := newTenantIsolationConfig(t)
+		cfg.Backup.Destination = localDestination(destination)
+		n, err := NewStandaloneNode(ctx, cfg, []server.ServerOption{server.WithKeyDir(keyDir)},
+			WithTenantIsolation(), WithDefaultTenantEntitlements(volumeEntitlements()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = n.Close() })
+		createDefaultPool(t, n)
+		return n
+	}
+
+	src := boot()
+	accounts := map[string]uint64{}
+	for _, id := range []string{"acme", "globex"} {
+		_, err := src.Services().Tenant.CreateTenant(ctx, id, id,
+			tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
+		require.NoError(t, err)
+		u, err := src.Services().User.CreateUser(tenant.WithTenantID(ctx, id), &user.CreateUserRequest{
+			Username: "alice", Email: "alice@" + id + ".test", Name: "Alice",
+			TenantID: id, AuthMethods: []string{"webauthn"},
+		})
+		require.NoError(t, err)
+		accounts[id] = u.ID
+	}
+	backup, err := src.Services().Backup.CreateBackup(ctx, service.BackupOptions{
+		Destination: "standalone-users",
+		Compression: service.CompressionNone,
+		KeyRef:      "backup.key",
+		Tenants:     []string{"acme"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, src.Close())
+
+	dst := boot()
+	res, err := dst.Services().Backup.RestoreBackup(ctx, service.RestoreOptions{BackupID: backup.ID, Tenants: []string{"acme"}})
+	require.NoError(t, err)
+	require.Empty(t, res.Errors)
+	alice, err := dst.Services().User.GetUserByUsername(tenant.WithTenantID(ctx, "acme"), "acme", "alice")
+	require.NoError(t, err, "the restored tenant's user is unknown to the target")
+	require.Equal(t, accounts["acme"], alice.ID)
+	require.Equal(t, "alice@acme.test", alice.Email)
+	_, err = dst.Services().Tenant.GetTenant(ctx, "globex")
+	require.Error(t, err, "a tenant the backup did not name was restored")
 }
 
 // A database-selective restore of a named database onto a fresh node brings

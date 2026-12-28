@@ -33,7 +33,7 @@ addressed by name, never by a synthetic shard ID:
 | Unit kind | Content | Address |
 |---|---|---|
 | `system` | the node's local storage (`lifecycle.NewLocalStorage` / `NewLocalEngine`): every system database as a namespace over the one engine set | database names |
-| `tenant` | one isolated tenant's barrier backend at its data root: the home store (keyspace `__home/`), the verifiable logs (`service.BarrierLogKeyspace`), the tenant's databases | tenant ID, then database names |
+| `tenant` | one isolated tenant at its data root: the records of its home engine (users, roles, CAs, database catalog; keyspace `__home/` in the unit), its barrier's verifiable logs (`service.BarrierLogKeyspace`), the tenant's databases | tenant ID, then database names |
 | `audit` | the compliance audit trail file (`audit.OpenTrailIn` in `DataDir`) | none, always captured |
 
 A whole `system` or `tenant` unit also carries the unit's namespaces in the
