@@ -148,8 +148,12 @@ func (m *daemonSystemMigrator) EnableEncryption(ctx context.Context, scope servi
 			// enqueue while the first is still tearing down and re-encrypting
 			// the data plane. Hand the release off to a goroutine that waits
 			// for the SAME terminal signal a non-cancelled caller would have.
+			// The error has no caller left to take it, so it is logged.
 			go func() {
-				<-req.done
+				if err := <-req.done; err != nil {
+					slog.Warn("system encryption migration failed after its caller stopped waiting",
+						slog.Any("error", err))
+				}
 				m.inProgress.Store(false)
 			}()
 			return ctx.Err()
