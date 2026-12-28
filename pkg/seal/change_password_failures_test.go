@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -21,6 +26,7 @@ import (
 // from the guarded swap reaches the caller as itself, not as a conflict,
 // and the persisted root-key blob is unchanged.
 func TestChangePassword_SwapErrorIsReturnedAndWritesNothing(t *testing.T) {
+	parallelUnderFIPS(t)
 	fb := newFailingBackend()
 	fb.casErr = errStorageInject
 	cfg := BarrierConfig{RootKeyPath: "test/root"}
@@ -51,6 +57,7 @@ func TestChangePassword_SwapErrorIsReturnedAndWritesNothing(t *testing.T) {
 }
 
 func TestChangePassword_RefusedSwapIsAConflict(t *testing.T) {
+	parallelUnderFIPS(t)
 	fb := newFailingBackend()
 	cfg := BarrierConfig{RootKeyPath: "test/root"}
 	b, err := NewStorageBarrier(testLogger(), fb, cfg, testSoftwareStrategy(t))
@@ -87,6 +94,7 @@ func TestChangePassword_RefusedSwapIsAConflict(t *testing.T) {
 // blob opens to the very key the barrier holds; a blob that opens to any
 // other key, or does not open, is a credential mismatch.
 func TestOpenedToLiveKey(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	strategy := NewDeferredSoftwareStrategy()
 	t.Cleanup(func() { _ = strategy.Close() })
@@ -112,6 +120,7 @@ func TestOpenedToLiveKey(t *testing.T) {
 // unseal that cannot read the persisted initialization time records the
 // present instead, so the unsealed barrier still reports initialized.
 func TestRestoreInitializedAt_UnreadableMetadataStillSignalsInitialized(t *testing.T) {
+	parallelUnderFIPS(t)
 	fb := newFailingBackend()
 	b, err := NewStorageBarrier(testLogger(), fb, BarrierConfig{RootKeyPath: "test/root"}, testSoftwareStrategy(t))
 	if err != nil {

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -175,12 +174,13 @@ type TenantInfraConfig struct {
 	// leaves each hub at the package defaults, unlimited.
 	WatchHub []watch.HubOption
 
-	// SnapshotEntries and CompactionOverhead are the system shard's automatic
-	// snapshot cadence (raft.snapshot_entries, raft.compaction_overhead),
-	// given to every IsolationRaft shard, an isolated tenant's home group among
-	// them. Zero takes go-quicraft's default, as it does for the system shard.
-	SnapshotEntries    uint64
-	CompactionOverhead uint64
+	// Raft is the node's "raft" section. Every shard this builds, under
+	// IsolationVolume and IsolationRaft alike, an isolated tenant's home group
+	// among them, runs with its per-shard settings (snapshot_entries,
+	// compaction_overhead, max_in_mem_log_size, lease_read, check_quorum), as
+	// the system shard does. The rest of the section is not read. The zero
+	// value is go-quicraft's defaults with lease reads and the quorum check on.
+	Raft qrdbconfig.RaftConfig
 
 	// Lease sets the lease checkpoint interval and failover grace of every
 	// IsolationRaft database (config.Lease, "lease:" in YAML). The zero value
@@ -290,7 +290,8 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 			WithTenantHostImportSessionConfig(cfg.ImportSession),
 			WithTenantHostIndexConfig(cfg.Index),
 			WithTenantHostTimeSeriesConfig(cfg.TimeSeries),
-			WithTenantHostWatchHubOptions(cfg.WatchHub...))
+			WithTenantHostWatchHubOptions(cfg.WatchHub...),
+			withTenantHostRaftConfig(cfg.Raft))
 		if cfg.ClusterSealer != nil {
 			logger.Info("start: volume tenants attach on first access; their cluster seal records are not read yet")
 		} else if err := reattachVolumeTenants(cfg.Ctx, cfg.TenantSvc, cfg.BarrierReg, ti.Hosts, logger); err != nil {
@@ -334,7 +335,7 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 			WithIndexConfig(cfg.Index),
 			WithTimeSeriesConfig(cfg.TimeSeries),
 			WithWatchHubOptions(cfg.WatchHub...),
-			WithSnapshotSettings(cfg.SnapshotEntries, cfg.CompactionOverhead),
+			withRaftConfig(cfg.Raft),
 			WithLeaseConfig(cfg.Lease))
 		ti.Raft = NewRaftBackendFactoryFromManager(
 			cfg.Host, cfg.ReplicaID, cfg.RaftAddr, cfg.BarrierReg, cfg.Manager, logger, raftOpts...)

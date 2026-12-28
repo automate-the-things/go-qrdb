@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -30,6 +29,7 @@ import (
 
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -326,17 +326,17 @@ func writeAndAwaitLogRange(ctx context.Context, t *testing.T, host *quicraft.Hos
 	return lr
 }
 
-// TestRaftBackendFactory_WithSnapshotSettings_CompactsLog proves a dedicated
+// TestRaftBackendFactory_RaftConfig_CompactsLog proves a dedicated
 // shard takes the snapshot cadence it is given: with a snapshot every 20
 // entries and 5 retained, writing well past the cadence compacts the log, so
 // its first index rises above one. A replica that falls behind that index can
 // only catch up by snapshot install.
-func TestRaftBackendFactory_WithSnapshotSettings_CompactsLog(t *testing.T) {
+func TestRaftBackendFactory_RaftConfig_CompactsLog(t *testing.T) {
 	host, _ := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(),
-		WithSnapshotSettings(20, 5))
+		withRaftConfig(qrdbconfig.RaftConfig{SnapshotEntries: 20, CompactionOverhead: 5}))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	ctx := context.Background()
@@ -362,11 +362,8 @@ func TestRaftBackendFactory_DefaultSnapshotSettings_KeepsLog(t *testing.T) {
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(),
-		WithSnapshotSettings(0, 0))
+		withRaftConfig(qrdbconfig.RaftConfig{}))
 	t.Cleanup(func() { _ = f.CloseAll() })
-	if f.snapshotEntries != 0 || f.compactionOverhead != 0 {
-		t.Fatalf("snapshot settings = (%d, %d), want the zero defaults", f.snapshotEntries, f.compactionOverhead)
-	}
 
 	ctx := context.Background()
 	dataRoot, _ := registerVolumeTenant(t, reg, "sd")
@@ -510,8 +507,8 @@ type raftCatalogStub struct {
 	db       string
 }
 
-func (c raftCatalogStub) DatabaseExists(tenantID, name string) bool {
-	return tenantID == c.tenantID && name == c.db
+func (c raftCatalogStub) DatabaseExists(tenantID, name string) (bool, error) {
+	return tenantID == c.tenantID && name == c.db, nil
 }
 
 // TestRaftBackendFactory_AttachIdempotent proves Attach builds the shard once and
@@ -1035,12 +1032,21 @@ func newPlaintextSystemBarrier(t *testing.T) *seal.StorageBarrier {
 // host closes.
 func newSharedTestHostAt(t *testing.T, hostDir string, sysBarrier *seal.StorageBarrier) (*quicraft.Host, *database.MultiplexLogDB) {
 	t.Helper()
+	return newSharedTestHostRTT(t, hostDir, sysBarrier, 0)
+}
+
+// newSharedTestHostRTT is newSharedTestHostAt with the round-trip time the
+// host's election timeouts are counted in (0: go-quicraft's default): a test
+// that starts many hosts would otherwise spend its time in elections.
+func newSharedTestHostRTT(t *testing.T, hostDir string, sysBarrier *seal.StorageBarrier, rttMillis uint64) (*quicraft.Host, *database.MultiplexLogDB) {
+	t.Helper()
 	cfg := quicraftconfig.HostConfig{
-		WALDir:        filepath.Join(hostDir, "wal"),
-		NodeHostDir:   filepath.Join(hostDir, "nodehost"),
-		RaftAddress:   sharedHostRaftAddr,
-		ListenAddress: sharedHostRaftAddr,
-		DeploymentID:  1,
+		RTTMillisecond: rttMillis,
+		WALDir:         filepath.Join(hostDir, "wal"),
+		NodeHostDir:    filepath.Join(hostDir, "nodehost"),
+		RaftAddress:    sharedHostRaftAddr,
+		ListenAddress:  sharedHostRaftAddr,
+		DeploymentID:   1,
 	}
 	// The WAL is decided by database.NewRaftWAL, the path qrdbd and the SDK
 	// node share, on a host with no transport: a single node gets the

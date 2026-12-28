@@ -69,7 +69,8 @@ qrdb embedding models --provider openai --output json
 ```
 
 Each entry carries the model name and, where the provider reports them, its
-dimensions and maximum token count. **Match the dimensions to the vector
+dimensions and maximum token count. Where the dimensions are missing, run
+`qrdb embedding embed "any text"` with the model and read `dims`. **Match the dimensions to the vector
 namespace you intend to store into** — see
 [../vectors/cli.md](../vectors/cli.md).
 

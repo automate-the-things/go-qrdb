@@ -20,6 +20,8 @@ toolchain image. The step's script is read out of ci.yml and run with bash -e
   H6  the -run pattern matches no test: red.
   H7  go test fails: red.
   H8  go test prints no top-level PASS line: red.
+  H9  (go-qrdb) a suite that imports PyYAML runs in this job and in no other
+      job of ci.yml: the merge queue units have python3 without PyYAML.
 
 Run: python3 -I software/templates/github-actions/testdata/template-harness-tests.py [ci.yml]
 """
@@ -193,10 +195,26 @@ def cases(body):
     check(rc != 0 and "ran no test" in out, "H8 no top-level PASS line is red")
 
 
+def yaml_suites(text, job):
+    # CUSTOMIZE (go-qrdb): every suite ci.yml runs is read for a yaml import.
+    ran = re.findall(r"^        run: python3 -I \.github/workflows/testdata/([\w-]+\.py)", text, re.M)
+    check(len(ran) > 20, "H9 ci.yml's suites are found (%d)" % len(ran))
+    needs = []
+    for name in sorted(set(ran)):
+        with open(os.path.join(HERE, name)) as f:
+            if re.search(r"^\s*(import|from)\s+yaml\b", f.read(), re.M):
+                needs.append(name)
+    check(len(needs) > 0, "H9 the suites that import PyYAML are found: %s" % needs)
+    for name in needs:
+        check(ran.count(name) == job.count("run: python3 -I .github/workflows/testdata/" + name) == 1,
+              "H9 %s imports PyYAML and runs in template-harness alone" % name)
+
+
 def main():
     text = open(YML).read()
     job = job_text(text)
     shape(text, job)
+    yaml_suites(text, job)
     cases(script(job))
     if FAILS:
         print("%d FAILED" % len(FAILS))
