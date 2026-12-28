@@ -756,7 +756,7 @@ env:
   # Dockerfile and compose, scripts, every go.mod/go.sum its modules stage
   # copies, .dockerignore), the Makefile and this file. The web UI is
   # out: it lives in the qrdb-console repository and the image never builds
-  # it (webui_embed.go is behind qrdbd_webui and qrdb_console). The merge_group run and main never read it: always full tier.
+  # it (webui_embed.go is behind the webui tag). The merge_group run and main never read it: always full tier.
   INTEGRATION_PATTERN: '^(cmd/(qrdbd/|qrdb/([^/]+$|[^f/][^/]*/))|pkg/|internal/|sdk/go/|test/integration/|test/.*/go\.(mod|sum)$|build/docker/devcontainer/|scripts/|go\.(mod|sum)$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # CUSTOMIZE (go-qrdb): the one event that publishes, a push to main. It
   # alone pushes the CI images to GHCR; every other event, a fork's pull
@@ -773,7 +773,7 @@ env:
   # Owner order (Tenant Agent 20:53Z 11-30): the files a web-only PR may
   # touch: docs and markdown and the TypeScript SDK. No CI Go job embeds a
   # front end build (GO_BUILD_TAGS holds neither `desktop` nor
-  # `qrdbd_webui`), and test-typescript builds and tests the SDK. The
+  # `webui`), and test-typescript builds and tests the SDK. The
   # console front end lives in the qrdb-console repository (#2351).
   WEB_ONLY_PATTERN: '(\.md$|^docs/|^sdk/typescript/)'
   # The TypeScript files a Go test reads: a PR changing one of them is not
@@ -816,7 +816,7 @@ env:
   # contract fails when a Go package embeds a component's file.
   # CUSTOMIZE (go-qrdb): the TypeScript SDK, which test-typescript builds and
   # tests and no CI Go job embeds (GO_BUILD_TAGS holds neither desktop nor
-  # qrdbd_webui; the console front end is the qrdb-console repository's).
+  # webui; the console front end is the qrdb-console repository's).
   # sdk/go is not a component: go.mod
   # replaces it locally, so it is Go. docs/ is DOCS_ONLY_PATTERN's.
   CI_COMPONENTS: |
