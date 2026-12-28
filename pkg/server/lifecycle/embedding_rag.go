@@ -23,6 +23,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/embedding"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -219,6 +220,26 @@ func (a *ragRetrieverAdapter) Retrieve(ctx context.Context, req *service.RAGQuer
 	return &service.RAGRetrieveResult{Results: results}, nil
 }
 
+// ungatedCluster is the feature gates of a clustered host that has none: it
+// cannot tell what the other members support, so no feature is active.
+type ungatedCluster struct{}
+
+// FeatureEnabled reports false.
+func (ungatedCluster) FeatureEnabled(uint64, feature.Feature) bool { return false }
+
+// ragKeyGates returns the feature gates the RAG service follows for its key
+// layout. A nil host, or a standalone node, which is its own whole cluster,
+// gets nil: this release's layout is used from the first start.
+func ragKeyGates(host service.Host) service.FeatureGatedHost {
+	if host == nil || standaloneHost(host) {
+		return nil
+	}
+	if gated, ok := host.(service.FeatureGatedHost); ok {
+		return gated
+	}
+	return ungatedCluster{}
+}
+
 // ---------------------------------------------------------------------------
 // buildEmbeddingAndRAG
 // ---------------------------------------------------------------------------
@@ -227,6 +248,8 @@ func (a *ragRetrieverAdapter) Retrieve(ctx context.Context, req *service.RAGQuer
 // OpenAI-compatible provider per config entry) and the RAG service (Ingestor
 // and Retriever backed by the embedding service, vectorSvc, and kvSvc).
 //
+// The RAG service follows the feature gates of host for its key layout.
+//
 // Returns (nil, nil, nil) when cfg.Providers is empty, leaving embedding and
 // RAG disabled for this node.
 func buildEmbeddingAndRAG(
@@ -234,6 +257,7 @@ func buildEmbeddingAndRAG(
 	ragCfg qrdbconfig.RAGConfig,
 	vectorSvc service.VectorServicer,
 	kvSvc service.KVServicer,
+	host service.Host,
 	log *slog.Logger,
 ) (service.EmbeddingServicer, service.RAGServicer, error) {
 	if len(cfg.Providers) == 0 {
@@ -326,6 +350,7 @@ func buildEmbeddingAndRAG(
 			newRAGIngestorAdapter(ingestor, chunkDefaults),
 			newRAGRetrieverAdapter(retriever, ragCfg.DefaultTopK),
 			ragStore,
+			service.WithRAGFeatureGates(ragKeyGates(host)),
 		)
 		log.Info("RAG service initialized")
 	}

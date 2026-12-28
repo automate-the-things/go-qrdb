@@ -57,6 +57,13 @@ func (v *ragVectors) UpsertVector(_ context.Context, req *UpsertVectorRequest) (
 	return &UpsertVectorResponse{Success: true}, nil
 }
 
+func (v *ragVectors) DeleteVector(_ context.Context, req *DeleteVectorRequest) (*DeleteVectorResponse, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.vecs[req.Namespace], req.ID)
+	return &DeleteVectorResponse{Success: true}, nil
+}
+
 func (v *ragVectors) SearchSimilar(_ context.Context, req *SearchSimilarRequest) (*SearchSimilarResponse, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -222,5 +229,37 @@ func TestRAG_RefusesSealedAndForeignDatabases(t *testing.T) {
 	var sealed *BarrierSealedError
 	if err := ingest(p, ragCtx("acme", "app"), "text"); !errors.As(err, &sealed) {
 		t.Fatalf("Ingest into a sealed database = %v, want *BarrierSealedError", err)
+	}
+}
+
+// The store's own errors reach the retriever and the service through the
+// scoped store: a key the store does not hold is a missing chunk or document,
+// and a key it could not read is neither.
+func TestRAG_StoreReadErrorIsNotAMissingKey(t *testing.T) {
+	p := newRAGPipeline("acme/app")
+	ctx := ragCtx("acme", "app")
+	if err := ingest(p, ctx, "text"); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	kv := p.reg.kv["acme/app"].(*ragMockKVSvc)
+	del := &DeleteRAGDocumentRequest{Namespace: "kb", DocumentID: "handbook"}
+
+	cause := errors.New("disk offline")
+	kv.getErr = &ReadError{Err: cause}
+	if _, err := p.retriever.Retrieve(ctx, &rag.RetrieveRequest{Query: "q", Namespace: "kb"}); !errors.Is(err, cause) {
+		t.Errorf("Retrieve while the store cannot be read = %v, want %v", err, cause)
+	}
+	var notFound *RAGDocumentNotFoundError
+	if _, err := p.svc.DeleteDocument(ctx, del); !errors.Is(err, cause) || errors.As(err, &notFound) {
+		t.Errorf("DeleteDocument while the store cannot be read = %v, want %v", err, cause)
+	}
+
+	kv.getErr = nil
+	clear(kv.kvStore)
+	if got := retrieveTexts(t, p, ctx); len(got) != 0 {
+		t.Errorf("Retrieve with the chunk text missing = %q, want nothing", got)
+	}
+	if _, err := p.svc.DeleteDocument(ctx, del); !errors.As(err, &notFound) {
+		t.Errorf("DeleteDocument of a missing document = %v, want *RAGDocumentNotFoundError", err)
 	}
 }

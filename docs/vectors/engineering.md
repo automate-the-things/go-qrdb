@@ -230,6 +230,11 @@ text.
 | `SearchByMetadata` | filter JSON + `limit`/`offset` | metadata scan, no vector maths |
 | `HybridSearch` | query vector + filter JSON + `k` | traversal with filtering |
 
+A metadata filter on `SearchSimilar` or `HybridSearch` keeps the vectors whose
+metadata holds every given value, whether or not the request asks for metadata
+in the results. A vector deleted since
+the index listed it does not match; any other read error fails the search.
+
 `min_score` is a post-filter: a result whose `Score` is below it is dropped. It
 reduces results; it does not make the search cheaper. An absent `min_score` is
 no bound; 0 and negative values are bounds like any other. `Distance` is the
