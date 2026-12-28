@@ -1276,9 +1276,7 @@ func (s *DatabaseService) boundedCreate(ctx context.Context, name string, create
 	return info, err
 }
 
-// createWithCredentials is CreateWithCredentials without the deadline: it is
-// also the system tenant's branch of createForTenantWithCredentials, which
-// already runs under one.
+// createWithCredentials is CreateWithCredentials without the deadline.
 func (s *DatabaseService) createWithCredentials(ctx context.Context, cfg database.DatabaseConfig, creds seal.Credentials) (*database.DatabaseInfo, error) {
 	// A Shamir M-of-N the seal cannot split is refused before anything is
 	// reserved or persisted; the manager checks it again in Validate.
@@ -1848,6 +1846,26 @@ func refuseObjstoreIsolation(cfg database.DatabaseConfig, isolation tenant.Isola
 	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation), Reason: reason}
 }
 
+// refuseRaftTenantBinding checks the database cfg describes, with the node's
+// database_defaults resolved, against the binding rules of the IsolationRaft
+// tenant t (database.ResolveBinding), and returns the rule's typed error for a
+// combination they refuse. It runs before any quota reservation or store I/O.
+//
+// A raft-backed database is refused for what it names (a state storage raft
+// isolation refuses), not for a data root this node does not resolve: each
+// node that holds a replica places it under its own root for the tenant.
+// Whether this node hosts Raft groups at all is the manager's to refuse. Every
+// other backend keeps its data here, so without the tenant's own root the
+// create is refused rather than placed in the node's shared directory.
+func refuseRaftTenantBinding(cfg *database.DatabaseConfig, t database.BindingTenant) error {
+	_, err := database.ResolveBinding(cfg, t, database.BindingNode{RaftMode: true})
+	var unresolved *database.BindingRootUnresolvedError
+	if cfg.Backend == database.BackendRaft && errors.As(err, &unresolved) {
+		return nil
+	}
+	return err
+}
+
 // resolveTenantDataRoot resolves an IsolationVolume / IsolationRaft
 // tenant's local DataRoot via the configured TenantDataRootResolver.
 // Returns ("", nil) when no resolver is configured or volumePool is empty
@@ -1897,16 +1915,21 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	if err := RefuseEtcdNotCompiled(cfg.Protocol.Etcd); err != nil {
 		return nil, err
 	}
-	if tenantid.IsSystem(tenant.FromContext(ctx)) {
-		// The system tenant creates its own databases. A tenant named in
-		// the request is discarded, as a tenant caller's is: no caller
-		// creates a database in another tenant.
-		cfg.TenantID = ""
-		return s.createWithCredentials(ctx, cfg, creds)
-	}
 	tenantID := tenant.FromContext(ctx)
+	// The system tenant's databases take this path like every tenant's: the
+	// same topology rules, replica count, join-attestation refusal and
+	// replicated placement. Only what a tenant record or a plan decides is
+	// skipped for it: it has no tenant record, so no isolation, data root or
+	// tenant barrier, and no entitlement or quota limits or meters it.
+	system := tenantid.IsSystem(tenantID)
+	if system {
+		// A tenant named in the request is discarded, as a tenant caller's
+		// is: no caller creates a database in another tenant.
+		tenantID = tenantid.System
+		cfg.TenantID = tenantid.System
+	}
 
-	// A caller-supplied DataDir is never trusted for a tenant-scoped create:
+	// A caller-supplied DataDir is never trusted for a tenant's create:
 	// it is only ever set below, computed server-side from the tenant's own
 	// registered DataRoot for IsolationVolume/IsolationRaft tenants. Every
 	// other tenant (prefix/shared isolation, or an isolation tenant with no
@@ -1916,26 +1939,34 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	// otherwise be pointed at another database's directory, a reserved
 	// system path, or anywhere outside the intended storage tree;
 	// database.Manager.validateDataDir provides defense-in-depth on top of
-	// this for every caller, including the system-tenant path above.
-	cfg.DataDir = ""
+	// this for every caller. The system tenant is the platform operator: it
+	// alone may name a DataDir, which that validation holds to its rules.
+	if !system {
+		cfg.DataDir = ""
+	}
 
 	// IsolationVolume tenants store every database on their dedicated DataRoot
 	// ({DataRoot}/databases/{db}) and run a per-tenant Raft Host. IsolationRaft
-	// tenants store every database on their DataRoot too, but each database is a
-	// dedicated Raft GROUP (its own shard) on the shared system Host. In both
-	// cases re-verify the entitlements (defense-in-depth alongside the
-	// tenant-create gate) and route the catalog DataDir under the tenant's
-	// DataRoot so the on-disk location is physically isolated.
+	// tenants store every database on their DataRoot too, on the backend the
+	// database names; a raft-backed one, which is what an unnamed backend
+	// resolves to, is a dedicated Raft GROUP (its own shard) on the shared
+	// system Host. In both cases re-verify the entitlements (defense-in-depth
+	// alongside the tenant-create gate) and route the catalog DataDir under the
+	// tenant's DataRoot so the on-disk location is physically isolated.
 	//
 	// tenantBarrierAutoUnseal is captured here so the key distribution below
 	// can skip a platform-custody tenant, whose every node self-initializes
-	// under its own key, without a second GetTenant call.
-	var tenantBarrierAutoUnseal bool
-	// dedicatedRaft records that an IsolationRaft tenant forced the raft
-	// backend, so an unnamed cluster mode falls back to local after the
+	// under its own key, without a second GetTenant call. The system tenant
+	// has no tenant barrier, so its databases have no key to deliver either.
+	tenantBarrierAutoUnseal := system
+	// dedicatedRaft records that an IsolationRaft tenant's database is
+	// raft-backed, so an unnamed cluster mode falls back to local after the
 	// node's database_defaults are resolved.
 	var dedicatedRaft bool
-	if s.tenantInfo != nil {
+	// raftTenant is the binding rule set of an IsolationRaft tenant, which the
+	// resolved config is checked against below; nil for every other tenant.
+	var raftTenant *database.BindingTenant
+	if s.tenantInfo != nil && !system {
 		info, err := s.tenantInfo.GetTenant(ctx, tenantID)
 		if err != nil {
 			return nil, err
@@ -1946,6 +1977,14 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		// Refused before any quota reservation or store I/O.
 		if servedBy, offPath := isolationBarrierDataPath[info.EffectiveIsolationType()]; offPath && cfg.Barrier != nil && cfg.Barrier.Enabled {
 			return nil, &database.BarrierOffDataPathError{Name: cfg.Name, ServedBy: servedBy}
+		}
+		// An IsolationRaft tenant's unnamed backend is the node's configured
+		// default, then raft: never the run mode's default, which could be a
+		// store the tenant's isolation refuses.
+		if info.IsolationType == tenant.IsolationRaft && cfg.Backend == "" {
+			if cfg.Backend = s.manager.ConfiguredBackend(); cfg.Backend == "" {
+				cfg.Backend = database.BackendRaft
+			}
 		}
 		// OD-7: a backend that names its data outside the tenant root
 		// (objstore) breaks volume and raft isolation. Refused before any
@@ -1980,21 +2019,26 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 					return nil, err
 				}
 			}
-			// Every database of an IsolationRaft tenant is a dedicated Raft group.
-			// Force the raft backend and ensure a Raft config exists so the
-			// Manager claims the database a cluster-wide shard ID. The cluster
-			// mode is left to the node's database_defaults below; only a mode
-			// neither the request nor the node names falls back to local.
-			cfg.Backend = database.BackendRaft
-			if cfg.Raft == nil {
-				cfg.Raft = &database.DatabaseRaftConfig{}
+			// A raft-backed database of an IsolationRaft tenant is a dedicated
+			// Raft group. Ensure a Raft config exists so the Manager claims the
+			// database a cluster-wide shard ID. The cluster mode is left to the
+			// node's database_defaults below; only a mode neither the request
+			// nor the node names falls back to local. Any other backend is kept
+			// as named and takes no Raft config.
+			if cfg.Backend == database.BackendRaft {
+				if cfg.Raft == nil {
+					cfg.Raft = &database.DatabaseRaftConfig{}
+				}
+				dedicatedRaft = true
 			}
-			dedicatedRaft = true
-			if root, rerr := s.resolveTenantDataRoot(ctx, tenantID, info.VolumePool); rerr != nil {
+			root, rerr := s.resolveTenantDataRoot(ctx, tenantID, info.VolumePool)
+			if rerr != nil {
 				return nil, rerr
-			} else if root != "" {
+			}
+			if root != "" {
 				cfg.DataDir = filepath.Join(root, "databases", cfg.Name)
 			}
+			raftTenant = &database.BindingTenant{ID: tenantID, Isolation: tenant.IsolationRaft, DataRoot: root}
 			// Capture the barrier custody: a platform-custody tenant skips
 			// the Phase 4c-1c key delivery below.
 			tenantBarrierAutoUnseal = info.BarrierAutoUnseal
@@ -2020,15 +2064,25 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		(cfg.Raft.ClusterMode == "" || cfg.Raft.ClusterMode == database.RaftNone) {
 		cfg.Raft.ClusterMode = database.RaftLocal
 	}
+	if raftTenant != nil {
+		if err := refuseRaftTenantBinding(&cfg, *raftTenant); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.validateRaftTopology(cfg.Name, &requested, &cfg); err != nil {
 		return nil, err
+	}
+	if system {
+		if err := s.checkAdoptsNoLogs(ctx, tenantID, cfg); err != nil {
+			return nil, err
+		}
 	}
 
 	// Entitlement plane (consulted before the numeric quota plane): verify the
 	// tenant's plan permits the requested isolation tier / dedicated feature.
 	// Raft-backed databases are a dedicated tier requiring both the "raft"
 	// isolation-mode entitlement and the dedicated_raft feature.
-	if s.entitlementChecker != nil && cfg.Backend == database.BackendRaft {
+	if s.entitlementChecker != nil && !system && cfg.Backend == database.BackendRaft {
 		if err := s.entitlementChecker.CheckIsolation(ctx, tenantID, quota.IsolationModeRaft); err != nil {
 			return nil, err
 		}
@@ -2078,7 +2132,14 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		}
 	}
 
-	if s.quotaUsage != nil {
+	// The system tenant has no quota: nothing below checks, counts or
+	// reserves for it.
+	metered := s.quotaUsage != nil && !system
+	quotaChecker := s.quotaChecker
+	if system {
+		quotaChecker = nil
+	}
+	if metered {
 		if err := s.countDatabases(ctx, tenantID, cfg.Backend == database.BackendRaft); err != nil {
 			return nil, err
 		}
@@ -2096,13 +2157,13 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		if cfg.Backend != database.BackendRaft {
 			cfg.DedicatedWAL = false
 		} else {
-			if s.entitlementChecker != nil {
+			if s.entitlementChecker != nil && !system {
 				if err := s.entitlementChecker.CheckFeature(ctx, tenantID, quota.FeatureDedicatedWAL); err != nil {
 					return nil, err
 				}
 			}
-			if s.quotaChecker != nil {
-				if err := s.quotaChecker.Check(ctx, tenantID, quota.ResourceDedicatedWALGroups); err != nil {
+			if quotaChecker != nil {
+				if err := quotaChecker.Check(ctx, tenantID, quota.ResourceDedicatedWALGroups); err != nil {
 					return nil, err
 				}
 			}
@@ -2111,24 +2172,24 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 
 	// Numeric quota plane: database count, plus raft-group count, per-group
 	// replication-factor cap, and aggregate replica budget for raft databases.
-	if s.quotaChecker != nil {
-		if err := s.quotaChecker.Check(ctx, tenantID, quota.ResourceDatabases); err != nil {
+	if quotaChecker != nil {
+		if err := quotaChecker.Check(ctx, tenantID, quota.ResourceDatabases); err != nil {
 			return nil, err
 		}
 		if cfg.Backend == database.BackendRaft {
-			if err := s.quotaChecker.Check(ctx, tenantID, quota.ResourceRaftGroups); err != nil {
+			if err := quotaChecker.Check(ctx, tenantID, quota.ResourceRaftGroups); err != nil {
 				return nil, err
 			}
 			replicas := int64(cfg.Replicas)
 			// Per-group cap: this single group's RF must not exceed
 			// MaxReplicasPerGroup (the ResourceReplicasPerGroup current usage is
 			// always zero, so this reduces to replicas <= cap when capped).
-			if err := s.quotaChecker.CheckN(ctx, tenantID, quota.ResourceReplicasPerGroup, replicas); err != nil {
+			if err := quotaChecker.CheckN(ctx, tenantID, quota.ResourceReplicasPerGroup, replicas); err != nil {
 				return nil, err
 			}
 			// Aggregate budget: existing total + this group's RF must not exceed
 			// MaxTotalReplicas when capped.
-			if err := s.quotaChecker.CheckN(ctx, tenantID, quota.ResourceTotalReplicas, replicas); err != nil {
+			if err := quotaChecker.CheckN(ctx, tenantID, quota.ResourceTotalReplicas, replicas); err != nil {
 				return nil, err
 			}
 		}
@@ -2164,13 +2225,13 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		}
 	}
 
-	if s.quotaUsage != nil {
+	if metered {
 		if err := s.reserveQuota(ctx, tenantID, quota.ResourceDatabases, 1); err != nil {
 			return nil, err
 		}
 		databaseReserved = true
 	}
-	if cfg.Backend == database.BackendRaft && s.quotaUsage != nil {
+	if cfg.Backend == database.BackendRaft && metered {
 		if err := s.reserveQuota(ctx, tenantID, quota.ResourceRaftGroups, 1); err != nil {
 			releaseReservations()
 			return nil, err
@@ -2191,10 +2252,21 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		}
 	}
 
-	db, err := s.manager.CreateForTenantWithCredentials(ctx, cfg, creds)
+	create := s.manager.CreateForTenantWithCredentials
+	if system {
+		// The manager's tenant entry point refuses the system tenant; its own
+		// takes the owner cfg.TenantID names above.
+		create = s.manager.CreateWithCredentials
+	}
+	db, err := create(ctx, cfg, creds)
 	if err != nil {
 		releaseReservations()
 		return nil, err
+	}
+	if system {
+		if err := s.checkCreatedAdoptsNoLogs(ctx, tenantID, cfg, db); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.clearPredecessorSeal(ctx, db); err != nil {
 		rbCtx, cancel := database.DropRollbackContext(ctx)
@@ -2503,15 +2575,13 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		return err
 	}
 	tenantID := tenant.FromContext(ctx)
+	// The system tenant's drop takes this path too, so its raft database's
+	// placement entry is fenced and released like a tenant's. Only the quota
+	// steps are skipped: its creates are never metered.
+	metered := s.quotaUsage != nil
 	if tenantid.IsSystem(tenantID) {
-		// Bookkeeping, not ownership: ownedDatabase holds the system tenant to
-		// the one ownership rule like every tenant, but a system database was
-		// never metered against a quota nor given a placement entry
-		// (CreateForTenant serves tenants), so there is nothing to release.
-		if _, err := s.ownedDatabase(ctx, name); err != nil {
-			return err
-		}
-		return s.Drop(ctx, name)
+		tenantID = tenantid.System
+		metered = false
 	}
 
 	// wasRaft/replicaCount/wasDedicatedWAL back the quota release below.
@@ -2580,7 +2650,7 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 	// A create counting at the same moment must see this drop move the
 	// counter, which one still at zero cannot do. The drop does not depend on
 	// it: a count missed here is taken by the next create.
-	if s.quotaUsage != nil {
+	if metered {
 		if cerr := s.countDatabases(ctx, tenantID, wasRaft); cerr != nil {
 			s.logger.Warn("tenant databases not counted before a drop",
 				slog.String("tenant", tenantID), slog.String("database", name), slog.Any("error", cerr))
@@ -2620,10 +2690,10 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		return err
 	}
 
-	if s.quotaUsage != nil {
+	if metered {
 		_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceDatabases, 1)
 	}
-	if wasRaft && s.quotaUsage != nil {
+	if wasRaft && metered {
 		_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceRaftGroups, 1)
 		if replicaCount > 0 {
 			_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas, int64(replicaCount))
