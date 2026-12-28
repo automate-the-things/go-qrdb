@@ -44,11 +44,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -93,7 +94,7 @@ func TestTenantStoreWatch(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			writes, watches := mode.start(t)
 			for _, tn := range append([]storeWatchTenant{storeWatchNeighbour}, mode.tenants...) {
-				onboardHomeTenant(t, writes, tn.id, tn.isolation)
+				onboardStoreWatchTenant(t, writes, tn)
 			}
 
 			neighbour := resolveTenantStore(t, writes, storeWatchNeighbour.id)
@@ -164,6 +165,34 @@ type storeWatchChange struct {
 // resolveTenantStore resolves tenantID's store on n as a layer above does. A
 // member other than the one a tenant was created on serves it once the
 // tenant's key and home have reached it.
+// onboardStoreWatchTenant creates tn with its first admin, through n. A cluster
+// that has just started refuses an isolated tenant, before anything is
+// written, until every member has committed the features its home needs; only
+// that refusal is retried. The create is asked rather than the node's
+// capability report, which can name a feature active before it is.
+func onboardStoreWatchTenant(t *testing.T, n *qrdbnode.Node, tn storeWatchTenant) {
+	t.Helper()
+	_, csrPEM, err := certtest.NewCSR(tn.id + "-admin")
+	if err != nil {
+		t.Fatalf("NewCSR: %v", err)
+	}
+	pollUntil(fwdRetryBudget, 250*time.Millisecond, func() bool {
+		_, err = n.Services().TenantOnboarding.OnboardTenant(context.Background(), &service.OnboardTenantRequest{
+			ID:                tn.id,
+			Name:              tn.id,
+			IsolationType:     tn.isolation,
+			BarrierAutoUnseal: true,
+			AdminUsername:     "admin",
+			AdminCSRPEM:       csrPEM,
+		})
+		var notActive *feature.NotActiveError
+		return !errors.As(err, &notActive)
+	})
+	if err != nil {
+		t.Fatalf("OnboardTenant(%s, %s): %v", tn.id, tn.isolation, err)
+	}
+}
+
 func resolveTenantStore(t *testing.T, n *qrdbnode.Node, tenantID string) sdk.WatchableKVStore {
 	t.Helper()
 	var resolver sdk.TenantStoreResolver = n.Services().StoreResolver
@@ -376,23 +405,6 @@ func startStoreWatchCluster(t *testing.T) (writes, watches *qrdbnode.Node) {
 	}
 	for _, port := range adminPorts {
 		waitForAdmin(t, ca.Pool, port, 90*time.Second)
-	}
-	// An isolated tenant's create needs both features on every member.
-	for i, node := range nodes {
-		if err := retry(func() error {
-			caps, err := node.embedded.AdminService().Capabilities(context.Background())
-			if err != nil {
-				return err
-			}
-			for _, f := range []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys} {
-				if !slices.Contains(caps.ActiveFeatures, string(f)) {
-					return fmt.Errorf("%s is not active", f)
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("member %d: %v", i+1, err)
-		}
 	}
 	createStoreWatchPool(t, nodes[0].embedded)
 	return nodes[0].embedded, nodes[1].embedded
