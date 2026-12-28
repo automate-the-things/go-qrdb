@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/factorrecord"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -71,11 +72,15 @@ import (
 // keyed by the SHA-256 of the certificate's SubjectPublicKeyInfo, so a
 // certificate renewed with the same keypair still resolves to the factor.
 
-const (
-	userFactorPrimaryPrefix = "__sys:auth/factors/"
-	userFactorByUserPrefix  = "__sys:auth/users/"
-	userFactorByUserSuffix  = "/factors/"
-	userFactorLookupPrefix  = "__sys:auth/lookup/"
+//
+// pkg/auth/factorrecord owns the layout. The prefixes below are cut out of the
+// keys it builds, for the reads here that scan a whole namespace.
+
+var (
+	userFactorPrimaryPrefix = factorrecord.PrimaryKey("")
+	userFactorByUserPrefix  = strings.TrimSuffix(factorrecord.UserIndexPrefix(0), "0/factors/")
+	userFactorLookupPrefix  = strings.TrimSuffix(factorrecord.LookupKey("", nil), "/"+auth.CredentialKeyHex(nil))
+	userFactorSetPrefix     = strings.TrimSuffix(factorrecord.SetKey(0), "0")
 )
 
 // UserAuthFactorServicer is the M14 user-side auth-factor service. It is
@@ -808,7 +813,7 @@ func (s *userAuthFactorService) Remove(ctx context.Context, factorID string, for
 	defer s.mu.Unlock()
 
 	if store := s.batchStore(); store != nil {
-		_, err := s.commitRemoval(ctx, store, func() (*factorRemovalPlan, error) {
+		_, err := s.commitRemoval(ctx, store, func() (*factorrecord.Plan, error) {
 			return s.planRevoke(ctx, factorID, force)
 		})
 		return err
@@ -882,13 +887,13 @@ func (s *userAuthFactorService) Delete(ctx context.Context, factorID string, for
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	plan, err := s.commitRemoval(ctx, store, func() (*factorRemovalPlan, error) {
+	plan, err := s.commitRemoval(ctx, store, func() (*factorrecord.Plan, error) {
 		return s.planDelete(ctx, factorID, force)
 	})
 	if err != nil {
 		return err
 	}
-	s.emitDeleted(ctx, plan.factor, force)
+	s.emitDeleted(ctx, plan.Factor, force)
 	return nil
 }
 
@@ -964,7 +969,7 @@ func (s *userAuthFactorService) Purge(ctx context.Context, userID uint64) (int, 
 	purged := 0
 	var errs []error
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
-		plan, err := s.commitRemoval(ctx, store, func() (*factorRemovalPlan, error) {
+		plan, err := s.commitRemoval(ctx, store, func() (*factorrecord.Plan, error) {
 			return s.planDeleteOf(ctx, id, true, userID)
 		})
 		var gone *auth.FactorNotFoundError
@@ -979,7 +984,7 @@ func (s *userAuthFactorService) Purge(ctx context.Context, userID uint64) (int, 
 			errs = append(errs, err)
 		default:
 			purged++
-			s.emitDeleted(ctx, plan.factor, true)
+			s.emitDeleted(ctx, plan.Factor, true)
 		}
 	}
 	return purged, errors.Join(errs...)
@@ -1049,37 +1054,26 @@ func (s *userAuthFactorService) dropUserIndexEntry(ctx context.Context, store fa
 	return err
 }
 
-// factorRemovalPlan is one attempt of Remove or Delete: the batch to propose
-// and what the caller does once it applies.
-type factorRemovalPlan struct {
-	factor *auth.AuthFactor
-	guards []kvstore.Guard
-	writes []kvstore.KV
-	// last reports that the factor was the user's last active one, which a
-	// non-force call has already refused.
-	last bool
-}
-
 // commitRemoval proposes the batch plan builds until one applies, building it
 // again from fresh reads after every refusal, and marks the user inactive once
 // a batch taking out the user's last active factor has applied. It returns the
 // plan that applied.
-func (s *userAuthFactorService) commitRemoval(ctx context.Context, store factorBatchStore, plan func() (*factorRemovalPlan, error)) (*factorRemovalPlan, error) {
+func (s *userAuthFactorService) commitRemoval(ctx context.Context, store factorBatchStore, plan func() (*factorrecord.Plan, error)) (*factorrecord.Plan, error) {
 	var userID uint64
 	for range factorSetCommitAttempts {
 		p, err := plan()
 		if err != nil {
 			return nil, err
 		}
-		userID = p.factor.UserID
-		applied, err := store.PutAllIfAllUnchanged(ctx, p.guards, p.writes)
+		userID = p.Factor.UserID
+		applied, err := store.PutAllIfAllUnchanged(ctx, p.Guards, p.Writes)
 		if err != nil {
 			return nil, err
 		}
 		if !applied {
 			continue
 		}
-		if p.last && s.users != nil {
+		if p.Last && s.users != nil {
 			if err := s.users.SetUserActive(ctx, userID, false); err != nil {
 				return nil, err
 			}
@@ -1094,7 +1088,7 @@ func (s *userAuthFactorService) commitRemoval(ctx context.Context, store factorB
 // writing the set one version later without the factor. It refuses a factor
 // that is absent, revoked, or the user's last active one when force is false.
 // The caller adds the write that retires the factor's own record.
-func (s *userAuthFactorService) planRemoval(ctx context.Context, factorID string, force bool) (*factorRemovalPlan, error) {
+func (s *userAuthFactorService) planRemoval(ctx context.Context, factorID string, force bool) (*factorrecord.Plan, error) {
 	return s.planRemovalOf(ctx, factorID, force, 0)
 }
 
@@ -1102,113 +1096,44 @@ func (s *userAuthFactorService) planRemoval(ctx context.Context, factorID string
 // factor must belong to purgeUser, and a revoked factor or the last active
 // one is removed rather than refused. A purge never reports last, so the
 // user's state is left to the account deletion it is part of.
-func (s *userAuthFactorService) planRemovalOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorRemovalPlan, error) {
-	key := primaryKey(factorID)
-	raw, err := s.getRecord(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) == 0 {
-		return nil, &auth.FactorNotFoundError{FactorID: factorID}
-	}
-	var factor auth.AuthFactor
-	if err := json.Unmarshal(raw, &factor); err != nil {
-		return nil, &auth.InvalidFactorError{Reason: "unmarshal: " + err.Error()}
-	}
-	switch {
-	case purgeUser != 0 && factor.UserID != purgeUser:
-		return nil, &auth.FactorNotFoundError{FactorID: factorID}
-	case purgeUser == 0 && factor.RevokedAt != nil:
-		return nil, &auth.FactorRevokedError{FactorID: factorID}
-	}
-
-	set, setRaw, err := s.readFactorSet(ctx, factor.UserID)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.liveFactorSet(ctx, factor.UserID, set); err != nil {
-		return nil, err
-	}
-	_, counted := set.Active[factorID]
-	last := purgeUser == 0 && counted && len(set.Active) <= 1
-	if last && !force {
-		return nil, &auth.LastFactorError{UserID: factor.UserID, FactorID: factorID}
-	}
-	delete(set.Active, factorID)
-	set.Version++
-	next, err := json.Marshal(set)
-	if err != nil {
-		return nil, &auth.InvalidFactorError{Reason: "marshal factor set: " + err.Error()}
-	}
-	return &factorRemovalPlan{
-		factor: &factor,
-		guards: []kvstore.Guard{
-			{Key: key, Value: raw},
-			{Key: factorSetKey(factor.UserID), Value: setRaw},
-		},
-		writes: []kvstore.KV{{Key: factorSetKey(factor.UserID), Value: next}},
-		last:   last,
-	}, nil
+func (s *userAuthFactorService) planRemovalOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorrecord.Plan, error) {
+	return factorrecord.PlanRemoval(ctx, recordReader{s}, factorID, force, purgeUser)
 }
 
 // planRevoke builds the batch that revokes the factor: planRemoval's, writing
 // the record back with RevokedAt set. Its index entries stay, so a revoked
 // factor keeps its credential reserved.
-func (s *userAuthFactorService) planRevoke(ctx context.Context, factorID string, force bool) (*factorRemovalPlan, error) {
+func (s *userAuthFactorService) planRevoke(ctx context.Context, factorID string, force bool) (*factorrecord.Plan, error) {
 	plan, err := s.planRemoval(ctx, factorID, force)
 	if err != nil {
 		return nil, err
 	}
 	now := s.nowFunc()
-	plan.factor.RevokedAt = &now
-	data, err := json.Marshal(plan.factor)
+	plan.Factor.RevokedAt = &now
+	data, err := json.Marshal(plan.Factor)
 	if err != nil {
 		return nil, &auth.InvalidFactorError{Reason: "marshal: " + err.Error()}
 	}
-	plan.writes = append(plan.writes, kvstore.KV{Key: primaryKey(factorID), Value: data})
+	plan.Writes = append(plan.Writes, kvstore.KV{Key: primaryKey(factorID), Value: data})
 	return plan, nil
 }
 
 // planDelete builds the batch that deletes the factor: planRemoval's, deleting
 // the record and every index entry that still names it, each guarded on the
 // value read.
-func (s *userAuthFactorService) planDelete(ctx context.Context, factorID string, force bool) (*factorRemovalPlan, error) {
+func (s *userAuthFactorService) planDelete(ctx context.Context, factorID string, force bool) (*factorrecord.Plan, error) {
 	return s.planDeleteOf(ctx, factorID, force, 0)
 }
 
 // planDeleteOf is planDelete over planRemovalOf.
-func (s *userAuthFactorService) planDeleteOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorRemovalPlan, error) {
-	plan, err := s.planRemovalOf(ctx, factorID, force, purgeUser)
-	if err != nil {
-		return nil, err
-	}
-	plan.writes = append(plan.writes, kvstore.KV{Key: primaryKey(factorID), Delete: true})
-	for _, indexKey := range factorIndexKeys(plan.factor) {
-		value, err := s.getRecord(ctx, indexKey)
-		if err != nil {
-			return nil, err
-		}
-		if len(value) == 0 {
-			value = nil
-		}
-		plan.guards = append(plan.guards, kvstore.Guard{Key: indexKey, Value: value})
-		if string(value) == factorID {
-			plan.writes = append(plan.writes, kvstore.KV{Key: indexKey, Delete: true})
-		}
-	}
-	return plan, nil
+func (s *userAuthFactorService) planDeleteOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorrecord.Plan, error) {
+	return factorrecord.PlanDelete(ctx, recordReader{s}, factorID, force, purgeUser)
 }
 
 // factorIndexKeys returns the distinct index keys add writes for f: the user
 // index, the credential lookup and, when f has one, the SPKI lookup.
 func factorIndexKeys(f *auth.AuthFactor) []string {
-	keys := []string{userIndexKey(f.UserID, f.ID), lookupKeyFor(f.Type, f.Credential)}
-	if len(f.SPKICredential) > 0 {
-		if spki := lookupKeyFor(f.Type, f.SPKICredential); spki != keys[1] {
-			keys = append(keys, spki)
-		}
-	}
-	return keys
+	return factorrecord.IndexKeys(f)
 }
 
 // emitDeleted records a committed hard Delete on the audit trail.
@@ -1577,18 +1502,18 @@ func (s *userAuthFactorService) lookupFactorID(ctx context.Context, t auth.AuthF
 
 // primaryKey returns the canonical key for the AuthFactor record.
 func primaryKey(factorID string) string {
-	return userFactorPrimaryPrefix + factorID
+	return factorrecord.PrimaryKey(factorID)
 }
 
 // userIndexPrefix returns the per-user index prefix. Trailing slash makes
 // the prefix a clean range query.
 func userIndexPrefix(userID uint64) string {
-	return userFactorByUserPrefix + strconv.FormatUint(userID, 10) + userFactorByUserSuffix
+	return factorrecord.UserIndexPrefix(userID)
 }
 
 // userIndexKey returns the per-user index key for a single factor.
 func userIndexKey(userID uint64, factorID string) string {
-	return userIndexPrefix(userID) + factorID
+	return factorrecord.UserIndexKey(userID, factorID)
 }
 
 // lookupKeyFor returns the storage key for the (type, credential lookup
@@ -1597,5 +1522,5 @@ func userIndexKey(userID uint64, factorID string) string {
 // fido2. Both forms are hex-encoded inside the storage key to keep the
 // path printable.
 func lookupKeyFor(t auth.AuthFactorType, cred []byte) string {
-	return userFactorLookupPrefix + string(t) + "/" + auth.CredentialKeyHex(cred)
+	return factorrecord.LookupKey(t, cred)
 }
