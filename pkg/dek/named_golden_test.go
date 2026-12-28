@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-qrdb/pkg/testutil/formatgolden"
 )
 
@@ -37,8 +36,8 @@ func goldenNamedKeyRecord() *keyringRecord {
 		Format:  recordFormat,
 		Current: 2,
 		Versions: []versionRecord{
-			{Version: 1, WrappedKey: []byte{1, 2, 3}, ProviderID: "software", KeyRef: "tenant-golden", CreatedAt: created},
-			{Version: 2, WrappedKey: []byte{4, 5, 6}, ProviderID: "software", KeyRef: "tenant-golden", CreatedAt: rotated},
+			{Version: 1, Header: defaultHeader(), WrappedKey: []byte{1, 2, 3}, ProviderID: "software", KeyRef: "tenant-golden", CreatedAt: created},
+			{Version: 2, Header: defaultHeader(), WrappedKey: []byte{4, 5, 6}, ProviderID: "software", KeyRef: "tenant-golden", CreatedAt: rotated},
 		},
 		Name:       goldenNamedKeyName,
 		DisabledAt: &disabled,
@@ -72,6 +71,7 @@ func TestNamedKeyRecordGolden(t *testing.T) {
 			w := want.Versions[i]
 			formatgolden.Field(t, namedKeyFormat, keyringVersionConst, f, "Version", v.Version, w.Version)
 			formatgolden.Field(t, namedKeyFormat, keyringVersionConst, f, "WrappedKey", v.WrappedKey, w.WrappedKey)
+			formatgolden.Field(t, namedKeyFormat, keyringVersionConst, f, "Header", v.Header, w.Header)
 			formatgolden.Field(t, namedKeyFormat, keyringVersionConst, f, "ProviderID", v.ProviderID, w.ProviderID)
 			formatgolden.Field(t, namedKeyFormat, keyringVersionConst, f, "KeyRef", v.KeyRef, w.KeyRef)
 			formatgolden.Field(t, namedKeyFormat, keyringVersionConst, f, "CreatedAt", v.CreatedAt.UTC(), w.CreatedAt)
@@ -84,7 +84,7 @@ func TestNamedKeyRecordGolden(t *testing.T) {
 // after it are random), and opens every checked-in blob with current code
 // under the key name it was sealed for.
 func TestNamedCiphertextGolden(t *testing.T) {
-	fresh, err := sealAs(goldenDEKTenant, goldenNamedKeyName, goldenDEKKeyVersion, goldenDEKKey(), []byte(goldenDEKPlaintext), []byte(goldenDEKAAD))
+	fresh, err := sealAs(goldenDEKTenant, goldenNamedKeyName, goldenSealingVersion(), goldenDEKKey(), []byte(goldenDEKPlaintext), []byte(goldenDEKAAD))
 	if err != nil {
 		t.Fatalf("sealAs: %v", err)
 	}
@@ -92,22 +92,18 @@ func TestNamedCiphertextGolden(t *testing.T) {
 		func(b []byte) ([]byte, error) { return b, nil },
 		func() []byte { return fresh })
 	formatgolden.Current(t, namedCiphertextBlobFormat, namedCiphertextVersionConst, namedCiphertextFormat, "bin", blob)
-	if len(blob) != len(fresh) || string(blob[:headerLen]) != string(fresh[:headerLen]) {
+	if n := headerLen + len(defaultHeader()); len(blob) != len(fresh) || string(blob[:n]) != string(fresh[:n]) {
 		t.Fatalf("fresh sealed header or length differs from the golden fixture.\n%s", formatgolden.Advice(namedCiphertextBlobFormat, namedCiphertextVersionConst))
 	}
 	for _, f := range formatgolden.Fixtures(t, namedCiphertextBlobFormat) {
-		version, err := parseVersionAs(f.Data, goldenNamedKeyName)
+		ct, plain, err := openGolden(f.Data, goldenNamedKeyName)
 		if err != nil {
 			formatgolden.DecodeFailed(t, namedCiphertextBlobFormat, namedCiphertextVersionConst, f, err)
 		}
 		formatgolden.Field(t, namedCiphertextBlobFormat, namedCiphertextVersionConst, f, "format byte", f.Data[4], f.Version)
-		formatgolden.Field(t, namedCiphertextBlobFormat, namedCiphertextVersionConst, f, "key version", version, goldenDEKKeyVersion)
-		plain, err := aesgcm.DecryptWithAAD(goldenDEKKey(), f.Data[headerLen:], bindAAD(f.Data[:headerLen], goldenDEKTenant, goldenNamedKeyName, []byte(goldenDEKAAD)))
-		if err != nil {
-			formatgolden.DecodeFailed(t, namedCiphertextBlobFormat, namedCiphertextVersionConst, f, err)
-		}
+		formatgolden.Field(t, namedCiphertextBlobFormat, namedCiphertextVersionConst, f, "key version", ct.version, goldenDEKKeyVersion)
 		formatgolden.Field(t, namedCiphertextBlobFormat, namedCiphertextVersionConst, f, "plaintext", string(plain), goldenDEKPlaintext)
-		if _, err := parseVersionAs(f.Data, ""); err == nil {
+		if _, err := parseCiphertext(f.Data, ""); err == nil {
 			t.Fatalf("%s: the default keyring accepts a named ciphertext", f.Path)
 		}
 	}

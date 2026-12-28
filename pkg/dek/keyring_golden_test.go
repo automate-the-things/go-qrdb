@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-qrdb/pkg/testutil/formatgolden"
 )
 
@@ -44,8 +43,8 @@ func goldenKeyringRecord() *keyringRecord {
 		Format:  recordFormat,
 		Current: 2,
 		Versions: []versionRecord{
-			{Version: 1, WrappedKey: []byte{1, 2, 3}, ProviderID: "software", KeyRef: "tenant-golden/1", CreatedAt: created, RetiredAt: &retired},
-			{Version: 2, WrappedKey: []byte{4, 5, 6}, ProviderID: "software", KeyRef: "tenant-golden/2", CreatedAt: retired},
+			{Version: 1, Header: defaultHeader(), WrappedKey: []byte{1, 2, 3}, ProviderID: "software", KeyRef: "tenant-golden/1", CreatedAt: created, RetiredAt: &retired},
+			{Version: 2, Header: defaultHeader(), WrappedKey: []byte{4, 5, 6}, ProviderID: "software", KeyRef: "tenant-golden/2", CreatedAt: retired},
 		},
 	}
 }
@@ -61,8 +60,8 @@ func TestDEKKeyringGolden_Current(t *testing.T) {
 }
 
 // TestDEKKeyringGolden_Fixtures reads every checked-in keyring fixture with
-// current code. legacyRecordFormat (1) has no fixture: current code refuses
-// it by design (LegacyKeyringFormatError).
+// current code. Formats 1 and 2 have no fixture: current code refuses them by
+// design (LegacyKeyringFormatError).
 func TestDEKKeyringGolden_Fixtures(t *testing.T) {
 	want := goldenKeyringRecord()
 	for _, f := range formatgolden.Fixtures(t, keyringFormat) {
@@ -80,6 +79,7 @@ func TestDEKKeyringGolden_Fixtures(t *testing.T) {
 			w := want.Versions[i]
 			formatgolden.Field(t, keyringFormat, keyringVersionConst, f, "Version", v.Version, w.Version)
 			formatgolden.Field(t, keyringFormat, keyringVersionConst, f, "WrappedKey", v.WrappedKey, w.WrappedKey)
+			formatgolden.Field(t, keyringFormat, keyringVersionConst, f, "Header", v.Header, w.Header)
 			formatgolden.Field(t, keyringFormat, keyringVersionConst, f, "ProviderID", v.ProviderID, w.ProviderID)
 			formatgolden.Field(t, keyringFormat, keyringVersionConst, f, "KeyRef", v.KeyRef, w.KeyRef)
 			formatgolden.Field(t, keyringFormat, keyringVersionConst, f, "CreatedAt", v.CreatedAt.UTC(), w.CreatedAt)
@@ -88,9 +88,28 @@ func TestDEKKeyringGolden_Fixtures(t *testing.T) {
 	}
 }
 
+func goldenSealingVersion() *versionRecord {
+	return &versionRecord{Version: goldenDEKKeyVersion, Header: defaultHeader()}
+}
+
+// openGolden parses blob as a ciphertext of keyName's record and opens it with
+// the golden key.
+func openGolden(blob []byte, keyName string) (*parsedCiphertext, []byte, error) {
+	ct, err := parseCiphertext(blob, keyName)
+	if err != nil {
+		return nil, nil, err
+	}
+	aead, err := ct.algorithm.NewAEAD(goldenDEKKey())
+	if err != nil {
+		return nil, nil, err
+	}
+	plain, err := aead.Open(nil, nil, ct.sealed, bindAAD(ct.prefix, goldenDEKTenant, keyName, []byte(goldenDEKAAD)))
+	return ct, plain, err
+}
+
 func goldenSealed(t *testing.T) []byte {
 	t.Helper()
-	out, err := seal(goldenDEKTenant, goldenDEKKeyVersion, goldenDEKKey(), []byte(goldenDEKPlaintext), []byte(goldenDEKAAD))
+	out, err := seal(goldenDEKTenant, goldenSealingVersion(), goldenDEKKey(), []byte(goldenDEKPlaintext), []byte(goldenDEKAAD))
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
@@ -102,7 +121,7 @@ func goldenSealed(t *testing.T) []byte {
 // one sealed blob of the current format as a fixture.
 func TestDEKCiphertextGolden_Current(t *testing.T) {
 	fresh := goldenSealed(t)
-	formatgolden.Current(t, ciphertextHeaderFormat, ciphertextVersionConst, ciphertextFormat, "bin", fresh[:headerLen])
+	formatgolden.Current(t, ciphertextHeaderFormat, ciphertextVersionConst, ciphertextFormat, "bin", fresh[:headerLen+len(defaultHeader())])
 	blob := formatgolden.Value(t, ciphertextBlobFormat, ciphertextFormat, "bin",
 		func(b []byte) ([]byte, error) { return b, nil },
 		func() []byte { return fresh })
@@ -116,20 +135,16 @@ func TestDEKCiphertextGolden_Current(t *testing.T) {
 // current code.
 func TestDEKCiphertextGolden_Fixtures(t *testing.T) {
 	for _, f := range formatgolden.Fixtures(t, ciphertextBlobFormat) {
-		version, err := parseVersion(f.Data)
+		ct, plain, err := openGolden(f.Data, "")
 		if err != nil {
 			formatgolden.DecodeFailed(t, ciphertextBlobFormat, ciphertextVersionConst, f, err)
 		}
 		formatgolden.Field(t, ciphertextBlobFormat, ciphertextVersionConst, f, "format byte", f.Data[4], f.Version)
-		formatgolden.Field(t, ciphertextBlobFormat, ciphertextVersionConst, f, "key version", version, goldenDEKKeyVersion)
-		plain, err := aesgcm.DecryptWithAAD(goldenDEKKey(), f.Data[headerLen:], boundAAD(f.Data[:headerLen], goldenDEKTenant, []byte(goldenDEKAAD)))
-		if err != nil {
-			formatgolden.DecodeFailed(t, ciphertextBlobFormat, ciphertextVersionConst, f, err)
-		}
+		formatgolden.Field(t, ciphertextBlobFormat, ciphertextVersionConst, f, "key version", ct.version, goldenDEKKeyVersion)
 		formatgolden.Field(t, ciphertextBlobFormat, ciphertextVersionConst, f, "plaintext", string(plain), goldenDEKPlaintext)
 	}
 	for _, f := range formatgolden.Fixtures(t, ciphertextHeaderFormat) {
-		if _, err := parseVersion(append(append([]byte(nil), f.Data...), make([]byte, gcmOverhead)...)); err != nil {
+		if _, err := parseCiphertext(append(append([]byte(nil), f.Data...), make([]byte, gcmOverhead)...), ""); err != nil {
 			formatgolden.DecodeFailed(t, ciphertextHeaderFormat, ciphertextVersionConst, f, err)
 		}
 	}
