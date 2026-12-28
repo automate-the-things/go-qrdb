@@ -457,7 +457,7 @@ func quotaToProto(q *quota.Quotas) *pb.TenantQuotas {
 }
 
 // ---------------------------------------------------------------------------
-// Tenant error mapping
+// Tenant authorization
 // ---------------------------------------------------------------------------
 
 // authorizeTenantTarget re-checks perm against the tenant the REQUEST names
