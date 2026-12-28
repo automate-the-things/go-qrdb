@@ -136,7 +136,7 @@ type tunnelClient struct {
 // servedTunnel is the serving node's end of one tunnelled connection.
 type servedTunnel struct {
 	out   chan datagram
-	ended atomic.Int64 // when, in Unix nanoseconds; 0 while it runs
+	ended atomic.Int64 // when, as UnixNano; 0 while it runs
 }
 
 // NewPacketConn puts relay beneath the QUIC listener that reads from conn.

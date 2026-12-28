@@ -419,7 +419,16 @@ func TestPacketConn_UnfinishedHellosMakeRoom(t *testing.T) {
 	c := packetConn(t, PacketRelay{})
 	msg := hello(sniExt("tenant.example"))
 	addr := net.UDPAddrFromAddrPort(testHeader().ClientAddr)
-	for i := range maxHelloFlows + 10 {
+	// Filled by hand, with hellos too young for the sweep: to seal this many
+	// packets can take longer than helloTimeout.
+	c.flows.mu.Lock()
+	for i := range maxHelloFlows {
+		f := &flow{first: fmt.Sprint(i), since: time.Now().Add(time.Hour), cancel: func() {}}
+		c.flows.byFirst[f.first], c.flows.hellos[f] = f, struct{}{}
+	}
+	c.flows.counts[flowHello] = maxHelloFlows
+	c.flows.mu.Unlock()
+	for i := range 10 {
 		dcid := binary.BigEndian.AppendUint64(nil, uint64(i))
 		require.True(t, c.relayed(initial{dcid: dcid, payload: cryptoFrame(0, msg[:20])}.seal(t), nil, addr))
 	}
