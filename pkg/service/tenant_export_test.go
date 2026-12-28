@@ -16,6 +16,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -23,6 +24,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"os"
@@ -589,6 +591,125 @@ func TestTenantExport_StrictTenantSealedOnlyUnderItsOwnKey(t *testing.T) {
 		if tc.reads != nil && *tc.reads != 0 {
 			t.Fatalf("%s: the refused export read the tenant's data %d times", name, *tc.reads)
 		}
+	}
+}
+
+// TestTenantExport_StrictTenantKeyThatCannotWrapIsRefused resolves a strict
+// tenant's key to one its provider cannot use: the export is refused before
+// any of the tenant's data is read, and falls back to no other key.
+func TestTenantExport_StrictTenantKeyThatCannotWrapIsRefused(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xD5) // the operator's directory holds it
+	tenantKeys, err := keywrap.NewSoftwareProvider(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSoftwareProvider: %v", err)
+	}
+	src := &keyedTenantSource{memTenantSource: tenantExportFixture(), provider: tenantKeys, keyRef: keyRef}
+	src.strict = true
+	res, err := newTenantExportService(t, newTestTenantBundleSigner(t)).ExportTenant(t.Context(), src, ExportTenantOptions{TenantID: "acme", KeyRef: keyRef})
+	var wrap *BackupDecryptionFailedError
+	if res != nil || !errors.As(err, &wrap) || wrap.Err == nil {
+		t.Fatalf("result = %+v, err = %v, want *BackupDecryptionFailedError with its cause", res, err)
+	}
+	if src.reads != 0 {
+		t.Fatalf("the refused export read the tenant's data %d times", src.reads)
+	}
+}
+
+// TestTenantImport_RefusesInconsistentBundleSealedWithItsOwnKey changes what a
+// bundle seals and then seals and signs it again with the right keys, so only
+// the checks of the opened content can refuse it.
+func TestTenantImport_RefusesInconsistentBundleSealedWithItsOwnKey(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xD6)
+	signer := newTestTenantBundleSigner(t)
+	svc := newTenantExportService(t, signer)
+	res := exportAcme(t, svc, keyRef)
+	seal := func(gcm cipher.AEAD, aad, plain []byte) []byte {
+		t.Helper()
+		stored, err := encryptShard(gcm, aad, plain)
+		if err != nil {
+			t.Fatalf("encryptShard: %v", err)
+		}
+		return stored
+	}
+	for name, tc := range map[string]struct {
+		change   func(gcm cipher.AEAD, b *TenantBundle, m *tenantBundleManifest)
+		plain    []byte // sealed in place of the manifest when set
+		database string
+	}{
+		"manifest is not JSON":         {plain: []byte("not a manifest")},
+		"manifest of another tenant":   {change: func(_ cipher.AEAD, _ *TenantBundle, m *tenantBundleManifest) { m.TenantID = "other" }},
+		"manifest of another bundle":   {change: func(_ cipher.AEAD, _ *TenantBundle, m *tenantBundleManifest) { m.BundleID = "other" }},
+		"manifest of another key":      {change: func(_ cipher.AEAD, _ *TenantBundle, m *tenantBundleManifest) { m.KeyRef = "other" }},
+		"manifest of another provider": {change: func(_ cipher.AEAD, _ *TenantBundle, m *tenantBundleManifest) { m.ProviderID = "other" }},
+		"manifest of another format":   {change: func(_ cipher.AEAD, _ *TenantBundle, m *tenantBundleManifest) { m.FormatVersion++ }},
+		"another algorithm":            {change: func(_ cipher.AEAD, _ *TenantBundle, m *tenantBundleManifest) { m.Algorithm = "none" }},
+		"database sealed for another tenant": {change: func(gcm cipher.AEAD, b *TenantBundle, m *tenantBundleManifest) {
+			b.Databases[1].Stored = seal(gcm, buildTenantDatabaseAAD(b.BundleID, "other", "orders", b.FormatVersion), []byte("not acme's"))
+			m.Databases[1].Digest = shardDigest(b.Databases[1].Stored)
+		}, database: "orders"},
+		"unchanged": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := mutateTenantBundle(t, res.Bundle, func(b *TenantBundle) {
+				gcm, err := svc.resolveDEK(t.Context(), &backupEntry{
+					info:     BackupInfo{ID: b.BundleID},
+					envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
+				}, "")
+				if err != nil {
+					t.Fatalf("resolveDEK: %v", err)
+				}
+				plain, err := decryptShard(gcm, buildTenantManifestAAD(b), b.SealedManifest)
+				if err != nil {
+					t.Fatalf("decryptShard: %v", err)
+				}
+				var manifest tenantBundleManifest
+				if err := json.Unmarshal(plain, &manifest); err != nil {
+					t.Fatalf("Unmarshal: %v", err)
+				}
+				if tc.change != nil {
+					tc.change(gcm, b, &manifest)
+				}
+				if plain, err = json.Marshal(&manifest); err != nil {
+					t.Fatalf("Marshal: %v", err)
+				}
+				if tc.plain != nil {
+					plain = tc.plain
+				}
+				b.SealedManifest = seal(gcm, buildTenantManifestAAD(b), plain)
+				b.Signature = signer.sign(buildTenantBundleSignedMessage(b))
+			})
+			dst := &memTenantTarget{}
+			_, err := svc.ImportTenant(t.Context(), dst, ImportTenantOptions{Bundle: data, Isolation: tenant.IsolationPrefix})
+			if tc.change == nil && tc.plain == nil {
+				// Sealing again is not itself what the import refuses.
+				if err != nil {
+					t.Fatalf("unchanged content: %v", err)
+				}
+				assertAcmeContent(t, dst)
+				return
+			}
+			var tampered *TenantBundleTamperedError
+			if !errors.As(err, &tampered) || tampered.Database != tc.database {
+				t.Fatalf("err = %v, want *TenantBundleTamperedError at database %q", err, tc.database)
+			}
+			if len(dst.verbs) != 0 {
+				t.Fatalf("the target was called: %v", dst.verbs)
+			}
+		})
+	}
+}
+
+// TestTenantImport_CancelledBeforeTheRestoreWritesNothing cancels the import
+// before its bundle is opened.
+func TestTenantImport_CancelledBeforeTheRestoreWritesNothing(t *testing.T) {
+	svc := newTenantExportService(t, newTestTenantBundleSigner(t))
+	res := exportAcme(t, svc, writeTestKeyFile(t, 0xD7))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dst := &memTenantTarget{}
+	got, err := svc.ImportTenant(ctx, dst, ImportTenantOptions{Bundle: res.Bundle, Isolation: tenant.IsolationPrefix})
+	if got != nil || !errors.Is(err, context.Canceled) || len(dst.verbs) != 0 {
+		t.Fatalf("result = %+v, err = %v, verbs = %v, want context.Canceled and no verb", got, err, dst.verbs)
 	}
 }
 
