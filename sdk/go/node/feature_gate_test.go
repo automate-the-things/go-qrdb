@@ -34,7 +34,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
-	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -604,7 +603,7 @@ func TestAwaitFounderAdmission(t *testing.T) {
 	cancel()
 	start := time.Now()
 	awaitFounderAdmission(ctx, alone, false, make(chan struct{}))
-	if waited := time.Since(start); waited >= server.StartupReadAttemptTimeout {
+	if waited := time.Since(start); waited >= founderAdmissionBudget {
 		t.Errorf("the wait outlived its cancelled caller by %v", waited)
 	}
 }
