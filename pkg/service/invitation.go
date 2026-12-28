@@ -172,6 +172,11 @@ type InvitationDeps struct {
 	RedeemLimiter   ratelimit.Limiter
 	RedeemPerSource ratelimit.Policy
 	RedeemPerTenant ratelimit.Policy
+	// Factors and Activation serve RedeemInvitationWithFactor: the store the
+	// first factor is recorded in and the account's half of the one batch that
+	// activates it. Both are required for that method and used by no other.
+	Factors    InvitationFactors
+	Activation user.PendingActivationPreparer
 }
 
 // InvitationService is the production InvitationServicer.
@@ -191,6 +196,8 @@ type InvitationService struct {
 	limiter     ratelimit.Limiter
 	perSource   ratelimit.Policy
 	perTenant   ratelimit.Policy
+	factors     InvitationFactors
+	activation  user.PendingActivationPreparer
 }
 
 // Compile-time interface check.
@@ -214,6 +221,8 @@ func NewInvitationService(deps InvitationDeps) *InvitationService {
 		limiter:     deps.RedeemLimiter,
 		perSource:   deps.RedeemPerSource,
 		perTenant:   deps.RedeemPerTenant,
+		factors:     deps.Factors,
+		activation:  deps.Activation,
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -650,11 +659,6 @@ func redeemSourceKey(host string) string {
 // pendingAccount resolves the account an invitation activates, and refuses
 // one that can no longer be activated with the same opaque error as a bad
 // token: to the redeemer, a spent account and a spent token are one thing.
-// An account holding a ceremony-only role or the Owner role (unless the
-// caller itself holds it -- impossible here, since redemption is
-// unauthenticated) is refused by the same certTargetGuard certs:issue
-// applies, so an invitation can never seat an Owner or Security Officer that
-// direct issuance would also refuse.
 func (s *InvitationService) pendingAccount(ctx context.Context, tenantID string, entity *invite.Entity) (*user.User, error) {
 	id, err := strconv.ParseUint(entity.UserID, 10, 64)
 	if err != nil {
@@ -668,13 +672,24 @@ func (s *InvitationService) pendingAccount(ctx context.Context, tenantID string,
 		}
 		return nil, err
 	}
-	if u.TenantID != tenantID || u.Lifecycle != user.LifecyclePending || len(u.CertBindings) > 0 {
-		return nil, &InvitationInvalidError{}
-	}
-	if err := certTargetGuard(ctx, tenantID, u); err != nil {
+	if err := pendingEligible(ctx, tenantID, u); err != nil {
 		return nil, err
 	}
 	return u, nil
+}
+
+// pendingEligible refuses an account a redemption may not activate: one of
+// another tenant, one no longer pending, one that already holds a certificate
+// binding. An account holding a ceremony-only role or the Owner role (unless the
+// caller itself holds it -- impossible here, since redemption is
+// unauthenticated) is refused by the same certTargetGuard certs:issue
+// applies, so an invitation can never seat an Owner or Security Officer that
+// direct issuance would also refuse.
+func pendingEligible(ctx context.Context, tenantID string, u *user.User) error {
+	if u.TenantID != tenantID || u.Lifecycle != user.LifecyclePending || len(u.CertBindings) > 0 {
+		return &InvitationInvalidError{}
+	}
+	return certTargetGuard(ctx, tenantID, u)
 }
 
 // keyIsFree refuses a key already bound to an account of the tenant -- the

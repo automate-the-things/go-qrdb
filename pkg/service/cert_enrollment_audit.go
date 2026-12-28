@@ -35,6 +35,11 @@ const (
 	// certificate verified against the tenant's trust anchors and bound to
 	// an existing account.
 	ActionCertEnroll = "cert.enroll"
+
+	// ActionFactorEnroll records RedeemInvitationWithFactor: a passkey proved
+	// by the invited user and recorded as the first factor of the pending
+	// account it activates.
+	ActionFactorEnroll = "factor.enroll"
 )
 
 // certEnrollmentEvent renders a cert-enrolment event keyed by tenantID --

@@ -127,6 +127,7 @@ var (
 	_ ActiveFactorChecker    = (*routingUserAuthFactorService)(nil)
 	_ AttestationRecorder    = (*routingUserAuthFactorService)(nil)
 	_ auth.FactorStore       = (*routingUserAuthFactorService)(nil)
+	_ InvitationFactors      = (*routingUserAuthFactorService)(nil)
 )
 
 // NewRoutingUserAuthFactorService constructs the tenant-routed M14 user
@@ -200,19 +201,28 @@ func NewRoutingUserAuthFactorService(cfg RoutingUserAuthFactorServiceConfig) (Us
 // the migration done through either would strand those records for the life of
 // the process, and the docs above promise a resumable migration.
 func (r *routingUserAuthFactorService) ensureMigrated(ctx context.Context) error {
+	_, err := r.migrateLegacy(ctx)
+	return err
+}
+
+// migrateLegacy is ensureMigrated reporting what it leaves out: residue is the
+// transient refusal of a run that could not reach every owning tenant, nil
+// when no record is waiting for one. A caller that must know a factor or a
+// credential is absent refuses on it; ensureMigrated's callers do not.
+func (r *routingUserAuthFactorService) migrateLegacy(ctx context.Context) (residue *FactorMigrationRefusedError, err error) {
 	if r.legacy == nil || r.migrated.Load() {
-		return nil
+		return nil, nil
 	}
 	r.migrateMu.Lock()
 	defer r.migrateMu.Unlock()
 	if r.migrated.Load() {
-		return nil
+		return nil, nil
 	}
 	report, err := MigrateFactorsToTenants(ctx, r.legacy, r.resolver, r.identity, r.logger)
 	if err != nil {
 		var refused *FactorMigrationRefusedError
 		if !errors.As(err, &refused) {
-			return err
+			return nil, err
 		}
 		if report != nil && (report.Migrated > 0 || report.Pruned > 0) {
 			r.logReport(report)
@@ -220,18 +230,18 @@ func (r *routingUserAuthFactorService) ensureMigrated(ctx context.Context) error
 		if refused.Transient() {
 			r.logger.Warn("auth-factor migration could not reach every owning tenant; the records it could not place stay where they are and it will run again",
 				slog.Int("refused", len(refused.Refusals)))
-			return nil
+			return refused, nil
 		}
 		r.logger.Error("auth-factor migration left records behind; they resolve for nobody until an operator places or removes them",
 			slog.Int("refused", len(refused.Refusals)))
 		r.migrated.Store(true)
-		return nil
+		return nil, nil
 	}
 	if report != nil && (report.Migrated > 0 || report.Pruned > 0) {
 		r.logReport(report)
 	}
 	r.migrated.Store(true)
-	return nil
+	return nil, nil
 }
 
 // logReport records what one run placed.
@@ -370,6 +380,29 @@ func (r *routingUserAuthFactorService) AddAttested(ctx context.Context, userID u
 		return err
 	}
 	return svc.AddAttested(ctx, userID, factor, attestation)
+}
+
+// PrepareFirstFactor implements InvitationFactors in tenantID's own store,
+// named by the caller and not read from the context: the caller is a
+// redemption nobody has authenticated.
+//
+// It is the one path that refuses while pre-routing records wait for a tenant
+// that cannot be reached. "The user holds no such factor" and "nobody
+// registered this credential" cannot be answered while some of them are
+// unplaced, so it fails with the transient *FactorMigrationRefusedError.
+func (r *routingUserAuthFactorService) PrepareFirstFactor(ctx context.Context, tenantID string, factor *auth.AuthFactor, attestation auth.VerifiedAttestation) (FirstFactorEnrolment, error) {
+	residue, err := r.migrateLegacy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if residue != nil {
+		return nil, residue
+	}
+	svc, err := r.serviceForTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return svc.PrepareFirstFactor(ctx, tenantID, factor, attestation)
 }
 
 // AddConditional routes on the tenant that owns the user, exactly as Add

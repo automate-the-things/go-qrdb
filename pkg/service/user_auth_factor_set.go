@@ -22,9 +22,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // ---------------------------------------------------------------------------
@@ -368,7 +370,6 @@ func (s *userAuthFactorService) commitFactorSet(ctx context.Context, store facto
 // record no longer holds data, and *auth.FactorAlreadyExistsError when an
 // index entry has been claimed since add checked it.
 func (s *userAuthFactorService) commitEnrollment(ctx context.Context, store factorBatchStore, factor *auth.AuthFactor, data []byte, cond *auth.FactorAddCondition) (uint64, error) {
-	setKey := factorSetKey(factor.UserID)
 	primary := primaryKey(factor.ID)
 	indexKeys := factorIndexKeys(factor)
 	for range factorSetCommitAttempts {
@@ -403,18 +404,9 @@ func (s *userAuthFactorService) commitEnrollment(ctx context.Context, store fact
 				return 0, err
 			}
 		}
-		set.Active[factor.ID] = factor.Type
-		set.Version++
-		next, err := json.Marshal(set)
+		guards, writes, err := enrollmentBatch(factor, kvstore.Guard{Key: primary, Value: data}, set, setRaw)
 		if err != nil {
-			return 0, &auth.InvalidFactorError{Reason: "marshal factor set: " + err.Error()}
-		}
-
-		guards := []kvstore.Guard{{Key: setKey, Value: setRaw}, {Key: primary, Value: data}}
-		writes := []kvstore.KV{{Key: setKey, Value: next}}
-		for _, key := range indexKeys {
-			guards = append(guards, kvstore.Guard{Key: key})
-			writes = append(writes, kvstore.KV{Key: key, Value: []byte(factor.ID)})
+			return 0, err
 		}
 		applied, err := store.PutAllIfAllUnchanged(ctx, guards, writes)
 		if err != nil {
@@ -425,6 +417,226 @@ func (s *userAuthFactorService) commitEnrollment(ctx context.Context, store fact
 		}
 	}
 	return 0, &FactorSetContendedError{UserID: factor.UserID, Attempts: factorSetCommitAttempts}
+}
+
+// enrollmentBatch builds the guards and writes that add factor to set, the
+// live factor set read as setRaw: guarded on the set record as read, on
+// primary, and on every index entry being absent, writing the next set and
+// every index entry. It moves set to the version the batch commits. The
+// primary record itself is the caller's: guarded on reserved bytes by
+// commitEnrollment, guarded absent and written in the batch by a first factor.
+func enrollmentBatch(factor *auth.AuthFactor, primary kvstore.Guard, set *factorSet, setRaw []byte) ([]kvstore.Guard, []kvstore.KV, error) {
+	set.Active[factor.ID] = factor.Type
+	set.Version++
+	next, err := json.Marshal(set)
+	if err != nil {
+		return nil, nil, &auth.InvalidFactorError{Reason: "marshal factor set: " + err.Error()}
+	}
+	setKey := factorSetKey(factor.UserID)
+	guards := []kvstore.Guard{{Key: setKey, Value: setRaw}, primary}
+	writes := []kvstore.KV{{Key: setKey, Value: next}}
+	for _, key := range factorIndexKeys(factor) {
+		guards = append(guards, kvstore.Guard{Key: key})
+		writes = append(writes, kvstore.KV{Key: key, Value: []byte(factor.ID)})
+	}
+	return guards, writes, nil
+}
+
+// ---------------------------------------------------------------------------
+// First factor of a pending account
+// ---------------------------------------------------------------------------
+
+// Bounds of the read-back after a first-factor batch whose outcome the store
+// could not report: how often the factor's primary record is read, and for how
+// long before the outcome is reported as unknown.
+const (
+	defaultFactorReconcilePollInterval = 10 * time.Millisecond
+	defaultFactorReconcileWindow       = 5 * time.Second
+)
+
+// Cached answers of guardedBatchCapable. Zero is "not known yet".
+const (
+	batchCapabilityPresent int32 = iota + 1
+	batchCapabilityAbsent
+)
+
+// errFirstFactorCommitLost reports that the store refused a first-factor batch
+// because the account, the factor set or one of the factor's keys is no longer
+// what the batch was prepared against. Nothing was written.
+var errFirstFactorCommitLost = errors.New("service: first-factor commit refused: the account or its factors changed")
+
+// guardedBatchCapable reports whether the store can honour a multi-guarded
+// batch, not merely whether its type offers one: it runs the no-op batch of
+// kvstore.ProbeGuardedBatch and classifies the answer as that does. Only a
+// definitive answer is remembered; an inconclusive one is returned as its
+// error and asked again on the next call.
+func (s *userAuthFactorService) guardedBatchCapable(ctx context.Context) (bool, error) {
+	store := s.batchStore()
+	if store == nil {
+		return false, nil
+	}
+	if state := s.batchCapability.Load(); state != 0 {
+		return state == batchCapabilityPresent, nil
+	}
+	state := batchCapabilityPresent
+	_, err := store.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: kvstore.GuardedBatchProbeKey}}, nil)
+	if err != nil {
+		if !errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
+			return false, err
+		}
+		state = batchCapabilityAbsent
+	}
+	s.batchCapability.Store(state)
+	return state == batchCapabilityPresent, nil
+}
+
+// credentialsUnregistered reports whether factor's id and every index entry it
+// would claim are free, in one batch of absence guards that writes nothing. A
+// store failure is returned: it is never read as "free".
+func (s *userAuthFactorService) credentialsUnregistered(ctx context.Context, store factorBatchStore, factor *auth.AuthFactor) (bool, error) {
+	guards := []kvstore.Guard{{Key: primaryKey(factor.ID)}}
+	for _, key := range factorIndexKeys(factor) {
+		guards = append(guards, kvstore.Guard{Key: key})
+	}
+	return store.PutAllIfAllUnchanged(ctx, guards, nil)
+}
+
+// firstFactorEnrolment is the FirstFactorEnrolment of PrepareFirstFactor: the
+// whole factor half of the batch, built from reads made before the caller
+// spent anything.
+type firstFactorEnrolment struct {
+	svc     *userAuthFactorService
+	store   factorBatchStore
+	factor  *auth.AuthFactor
+	data    []byte
+	guards  []kvstore.Guard
+	writes  []kvstore.KV
+	version uint64
+}
+
+// PrepareFirstFactor implements InvitationFactors. The service is over one
+// tenant's store, so tenantID names nothing here; the tenant router resolves
+// it. It records through the trusted path AddAttested uses, and unlike add it
+// never reserves the primary record: a refused redemption leaves no key.
+func (s *userAuthFactorService) PrepareFirstFactor(ctx context.Context, _ string, factor *auth.AuthFactor, attestation auth.VerifiedAttestation) (FirstFactorEnrolment, error) {
+	capable, err := s.guardedBatchCapable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !capable {
+		return nil, ErrUserAuthFactorAtomicStoreRequired
+	}
+	if err := attestation.Validate(); err != nil {
+		return nil, err
+	}
+	if factor == nil {
+		return nil, &auth.InvalidFactorError{Reason: "factor is nil"}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	data, err := s.buildFactorRecord(factor.UserID, factor, attestation, recordedMetadata)
+	if err != nil {
+		return nil, err
+	}
+	set, setRaw, err := s.readFactorSet(ctx, factor.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if set.Sealed {
+		return nil, &FactorSetSealedError{UserID: factor.UserID}
+	}
+	if err := s.liveFactorSet(ctx, factor.UserID, set); err != nil {
+		return nil, err
+	}
+	if err := checkFactorCondition(set, factor.UserID, factor.Type, auth.FactorAddCondition{NoActiveOfType: true}); err != nil {
+		return nil, err
+	}
+	primary := primaryKey(factor.ID)
+	guards, writes, err := enrollmentBatch(factor, kvstore.Guard{Key: primary}, set, setRaw)
+	if err != nil {
+		return nil, err
+	}
+	store := s.batchStore()
+	free, err := s.credentialsUnregistered(ctx, store, factor)
+	if err != nil {
+		return nil, err
+	}
+	if !free {
+		return nil, &auth.FactorAlreadyExistsError{Type: factor.Type, FactorID: factor.ID}
+	}
+	return &firstFactorEnrolment{
+		svc:     s,
+		store:   store,
+		factor:  factor,
+		data:    data,
+		guards:  guards,
+		writes:  append(writes, kvstore.KV{Key: primary, Value: data}),
+		version: set.Version,
+	}, nil
+}
+
+// Commit implements FirstFactorEnrolment with exactly one guarded batch and,
+// before its answer, no read. A store that answers says what happened; one
+// that cannot is read back, see landed.
+func (e *firstFactorEnrolment) Commit(ctx context.Context, activation *user.PendingActivation) (*auth.AuthFactor, uint64, error) {
+	if activation == nil || activation.Pending == nil || activation.Pending.ID != e.factor.UserID {
+		return nil, 0, &auth.InvalidFactorError{Reason: "the activation is not of the factor's account"}
+	}
+	applied, err := e.apply(ctx, activation)
+	switch {
+	case err == nil && applied:
+		return e.factor, e.version, nil
+	case err == nil:
+		return nil, 0, errFirstFactorCommitLost
+	case errors.Is(err, kvstore.ErrNotApplied):
+		return nil, 0, err
+	case e.landed(ctx):
+		return e.factor, e.version, nil
+	default:
+		return nil, 0, &user.CommitOutcomeUnknownError{ID: activation.Pending.ID, Err: err}
+	}
+}
+
+// apply sends the batch: the prepared factor half and the activation.
+func (e *firstFactorEnrolment) apply(ctx context.Context, activation *user.PendingActivation) (bool, error) {
+	e.svc.mu.Lock()
+	defer e.svc.mu.Unlock()
+	return e.store.PutAllIfAllUnchanged(ctx,
+		append(slices.Clone(e.guards), activation.Guard),
+		append(slices.Clone(e.writes), activation.Write))
+}
+
+// landed reports whether a batch with an unknown outcome is seen to have been
+// committed. The witness is the factor's primary record: it was absent before
+// the batch, only this batch writes these bytes to it, and the batch writes
+// everything or nothing.
+//
+// It is polled, because a committed proposal can become readable on this node
+// a moment after the reply was lost, and on a context the caller cannot end,
+// because the caller's context ending is the likeliest way to lose a reply.
+//
+// false proves nothing. The proposal may still commit after the window, and
+// once the batch has landed the record is an ordinary factor that another
+// caller may have changed or deleted. A failed read is not absence either; it
+// is tried again.
+func (e *firstFactorEnrolment) landed(ctx context.Context) bool {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.svc.reconcileWindow)
+	defer cancel()
+	ticker := time.NewTicker(e.svc.reconcilePollInterval)
+	defer ticker.Stop()
+	for {
+		raw, err := e.svc.getRecord(rctx, primaryKey(e.factor.ID))
+		if err == nil && bytes.Equal(raw, e.data) {
+			return true
+		}
+		select {
+		case <-rctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
 }
 
 // commitMembership records a membership change already written to the
