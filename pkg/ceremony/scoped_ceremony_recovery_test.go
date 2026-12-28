@@ -25,9 +25,8 @@ type tenantRecoveryEnv struct {
 func newTenantRecoveryEnv(t *testing.T) *tenantRecoveryEnv {
 	t.Helper()
 	ctx := context.Background()
-	b, err := seal.NewStorageBarrier(testLogger(), seal.NewMemoryBackend(), seal.BarrierConfig{RootKeyPath: "tenant/root-key"}, seal.NewNoneStrategy())
-	require.NoError(t, err)
-	require.NoError(t, b.Initialize(ctx, seal.MustCredentials(ctx, []byte("node-password"))))
+	b := testBarrier(t)
+	require.NoError(t, b.Initialize(ctx, seal.MustCredentials(ctx, []byte("test-master-password"))))
 	e := &tenantRecoveryEnv{t: t, deps: HolderDeps{TrustDomain: testTrustDomain, CA: testCA(t), Factors: testFactors(t)}, barrier: b}
 	e.svc = e.service(b)
 	return e
@@ -100,8 +99,7 @@ func TestTenantRecovery_HoldersRecoverAnImportedKeyring(t *testing.T) {
 	blob, err := e.barrier.ExportRecoveryKeyring(ctx)
 	require.NoError(t, err)
 
-	dst, err := seal.NewStorageBarrier(testLogger(), seal.NewMemoryBackend(), seal.BarrierConfig{RootKeyPath: "tenant/root-key"}, seal.NewNoneStrategy())
-	require.NoError(t, err)
+	dst := testBarrier(t)
 	require.NoError(t, dst.ImportRecoveryKeyring(ctx, blob))
 	require.True(t, dst.IsSealed())
 	svc2 := e.service(dst)
