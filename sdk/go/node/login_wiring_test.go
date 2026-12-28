@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -66,6 +67,12 @@ func TestPrincipalRoles_Empty(t *testing.T) {
 // protocol servers disabled so no ports are bound.
 func newMemoryNodeWithUser(t *testing.T, nodeOpts ...NodeOption) *Node {
 	t.Helper()
+	return newMemoryNode(t, nil, nodeOpts...)
+}
+
+// newMemoryNode is newMemoryNodeWithUser with server options.
+func newMemoryNode(t *testing.T, serverOpts []server.ServerOption, nodeOpts ...NodeOption) *Node {
+	t.Helper()
 	cfg := qrdbconfig.DefaultConfig()
 	// In-memory primary storage; vector storage still requires a disk directory
 	// so use t.TempDir() to keep all artifacts inside the test sandbox.
@@ -78,7 +85,7 @@ func newMemoryNodeWithUser(t *testing.T, nodeOpts ...NodeOption) *Node {
 	cfg.Protocols.Unix = false
 	cfg.Protocols.MCP = false
 
-	n, err := NewStandaloneNode(context.Background(), cfg, nil, nodeOpts...)
+	n, err := NewStandaloneNode(context.Background(), cfg, serverOpts, nodeOpts...)
 	require.NoError(t, err)
 	require.NotNil(t, n)
 	require.NotNil(t, n.Services().User, "memory node must expose a User service")

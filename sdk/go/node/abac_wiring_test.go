@@ -24,8 +24,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -106,7 +108,7 @@ func TestEmbeddedNode_ABACDecoratesRBAC(t *testing.T) {
 func TestEmbeddedNode_ABACServiceSubjects(t *testing.T) {
 	policy := abacGuardrailPolicy()
 	policy.Spec.Subjects = abac.SubjectSelector{Services: []string{"billing"}}
-	n := newMemoryNodeWithUser(t, WithABACPolicies([]*abac.Policy{policy}))
+	n := newMemoryNode(t, []server.ServerOption{server.WithAuditLogger(audit.NewRingBuffer(64))}, WithABACPolicies([]*abac.Policy{policy}))
 	store := n.Services().ServicePrincipals.Store
 	require.NotNil(t, store)
 	ctx := tenant.WithTenantID(context.Background(), tenantid.System)
