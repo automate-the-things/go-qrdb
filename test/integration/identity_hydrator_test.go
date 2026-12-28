@@ -48,22 +48,49 @@ import (
 // hydratorSessionIssuer is an in-memory embedded.SessionIssuer: qrdb owns no
 // session store, so a composer always supplies one.
 type hydratorSessionIssuer struct {
-	mu       sync.Mutex
-	byBearer map[string]*auth.Identity
+	mu        sync.Mutex
+	byBearer  map[string]*auth.Identity
+	byRefresh map[string]*auth.Identity
 }
 
 var _ embedded.SessionIssuer = (*hydratorSessionIssuer)(nil)
 
-func (s *hydratorSessionIssuer) Issue(_ context.Context, identity *auth.Identity) (string, time.Time, error) {
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return "", time.Time{}, err
+func (s *hydratorSessionIssuer) Issue(_ context.Context, identity *auth.Identity) (*transport.Session, error) {
+	session, err := randomSession()
+	if err != nil {
+		return nil, err
 	}
-	bearer := hex.EncodeToString(buf)
 	s.mu.Lock()
-	s.byBearer[bearer] = identity
+	defer s.mu.Unlock()
+	s.byBearer[session.Bearer] = identity
+	s.byRefresh[session.RefreshToken] = identity
+	return session, nil
+}
+
+func (s *hydratorSessionIssuer) Refresh(ctx context.Context, refreshToken string) (*transport.Session, error) {
+	s.mu.Lock()
+	identity, ok := s.byRefresh[refreshToken]
+	delete(s.byRefresh, refreshToken)
 	s.mu.Unlock()
-	return bearer, time.Now().Add(time.Hour), nil
+	if !ok {
+		return nil, &transport.InvalidBearerError{Reason: "unknown refresh token"}
+	}
+	return s.Issue(ctx, identity)
+}
+
+// randomSession mints a session with a random bearer and refresh token.
+func randomSession() (*transport.Session, error) {
+	raw := make([]byte, 64)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	return &transport.Session{
+		Bearer:           hex.EncodeToString(raw[:32]),
+		ExpiresAt:        now.Add(time.Hour),
+		RefreshToken:     hex.EncodeToString(raw[32:]),
+		RefreshExpiresAt: now.Add(24 * time.Hour),
+	}, nil
 }
 
 func (s *hydratorSessionIssuer) Resolve(_ context.Context, bearer string) (*auth.Identity, error) {
@@ -134,7 +161,7 @@ func tryHydratorLogin(t *testing.T, opts ...node.NodeOption) (*user.User, *trans
 	cfg.Protocols.Unix = false
 	cfg.Protocols.MCP = false
 
-	issuer := &hydratorSessionIssuer{byBearer: map[string]*auth.Identity{}}
+	issuer := &hydratorSessionIssuer{byBearer: map[string]*auth.Identity{}, byRefresh: map[string]*auth.Identity{}}
 	n, err := node.NewStandaloneNode(ctx, cfg, nil, append([]node.NodeOption{node.WithSessionIssuer(issuer), node.WithLoginFactorVerifier(signedPIVVerifier{})}, opts...)...)
 	if err != nil {
 		t.Fatalf("NewStandaloneNode: %v", err)
