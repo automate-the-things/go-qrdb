@@ -18,7 +18,8 @@ ABAC with the wrapped (RBAC) authorizer:
    overrides an RBAC allow.
 2. **Explicit ALLOW match** → allow immediately. ABAC can grant beyond RBAC,
    but not beyond a tenant delegation: a delegated caller is allowed only what
-   its certificate's scope holds.
+   its certificate's scope names and its principal is itself granted, in the
+   delegating tenant. Outside that the allow does not count and RBAC decides.
 3. **No rule matched** → delegate to the inner authorizer. RBAC decides.
 
 With zero policies configured (and `WithLiveReload` not supplied), `Decorate`
