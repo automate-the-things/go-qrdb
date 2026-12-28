@@ -127,8 +127,8 @@ func (n *replicaNode) requireNoShard(t *testing.T) {
 }
 
 // requireReads starts the node's shard again and reads value back: the files
-// were whole and the refused start changed none of them, so the key alone
-// decided the refusal.
+// were whole and the refused start left them usable, so the key alone decided
+// the refusal.
 func (n *replicaNode) requireReads(ctx context.Context, t *testing.T, value string) {
 	t.Helper()
 	svcs, err := n.factory.Services(ctx, replicaKeyTenant, replicaKeyDB)
