@@ -6523,7 +6523,7 @@ jobs:
     name: Code Review Tests [hosted, python3]
     needs: [preflight]
     if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}   # ruling 214: a draft PR runs no CI
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run (python3 and bash alone)
+    runs-on: ubuntu-latest   # LOCAL (go-qrdb): hosted on every event, a merge_group run included; keep this line when a template copy replaces this file
     timeout-minutes: 15
     permissions:
       contents: read
