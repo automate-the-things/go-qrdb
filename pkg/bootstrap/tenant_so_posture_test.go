@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
@@ -186,7 +187,7 @@ func realIdentityStores(t *testing.T) (user.UserServicer, role.RoleServicer) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, err := user.NewStore(kvstore.NewMemoryKVStore(), idgen)
+	users, err := user.NewStore(kvstoretest.NewGuardedMemoryStore(), idgen)
 	if err != nil {
 		t.Fatal(err)
 	}
