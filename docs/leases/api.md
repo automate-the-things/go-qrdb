@@ -1,6 +1,6 @@
 # Leases — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -48,8 +48,9 @@ Requests, the same fields on every transport (REST names shown):
 | Time-to-live | query parameter `lease_id`, required: `GET /lease/ttl?lease_id=7`; missing or unparseable is `400` (`LeaseTimeToLiveRequest.lease_id`) |
 | List | no fields |
 
-A lease (the gRPC message `Lease`, the SDK type `transport.LeaseInfo`), returned
-by grant, keep-alive and time-to-live, and in the list:
+A lease (the gRPC message `Lease`, the SDK type `transport.LeaseInfo`). REST
+returns it bare from grant, keep-alive and time-to-live, and the list as
+`{"leases": [...]}`:
 
 ```json
 {
@@ -57,7 +58,7 @@ by grant, keep-alive and time-to-live, and in the list:
   "ttl": 60,
   "granted_ttl": 60,
   "remaining_ttl": 41,
-  "keys": ["c2Vzc2lvbi9hYmM="]
+  "keys": ["session/abc"]
 }
 ```
 
@@ -66,7 +67,7 @@ by grant, keep-alive and time-to-live, and in the list:
 bytes on gRPC and in the SDK (base64 in JSON).
 
 Two timing facts hold on every transport. A keep-alive is answered by the leader
-from its memory and is not replicated, so another replica's deadline does not
+from its memory and is not normally replicated, so another replica's deadline does not
 reflect it. `remaining_ttl` is therefore the leader's answer, as in etcd: a
 time-to-live sent to a follower is forwarded to the leader, and the response
 is the leader's. A follower that cannot name a leader answers the not-leader
@@ -78,10 +79,12 @@ of each lease whose TTL is longer than that. After a leader change, the new
 leader reports a `remaining_ttl` of at least that recorded value — or
 `granted_ttl` for a lease with none — plus `lease.failover_grace` (default
 `5s`), so a `remaining_ttl` larger than `granted_ttl` can be seen then. Neither
-changes the wire format or the status mapping below; a keep-alive on a replica
-that is not the leader is forwarded and answered the same way.
+changes the wire format or the status mapping below. A keep-alive on a replica
+that is not the leader is proposed through the Raft log and answered the same
+way. A keep-alive that reaches the leader after the lease's deadline waits for
+the leader to revoke the lease, then answers not-found.
 
-Envelopes: `LeaseGrantResponse`, `LeaseKeepAliveResponse`,
+gRPC envelopes: `LeaseGrantResponse`, `LeaseKeepAliveResponse`,
 `LeaseTimeToLiveResponse` each carry a single `lease`; `LeaseListResponse`
 carries `leases`.
 
@@ -96,6 +99,7 @@ REST.
 | Lease not found (expired, revoked, never existed) | 404 | `NOT_FOUND` |
 | `ttl <= 0` on grant | 400 | `INVALID_ARGUMENT` — `service.CommandRejectedError` |
 | Grant on a state machine built without a lessor — only the `regular` state machine, which `qrdbd` refuses to start on | 501 | `UNIMPLEMENTED` — `service.CapabilityUnsupportedError`, message `statemachine: lease not configured` |
+| Grant in a database with no MVCC engine to record the lease's owner | 501 | `UNIMPLEMENTED` — `service.CapabilityUnsupportedError` |
 | Lessor closed on this replica | 503 | `UNAVAILABLE` — `service.SubsystemClosedError` |
 | Grant whose lease ID is already held | 409 | `ALREADY_EXISTS` — `service.CommandConflictError` |
 | Any other lessor failure during apply | 500 | `INTERNAL` — `service.ApplyFaultError` |
@@ -104,10 +108,18 @@ REST.
 | Barrier sealed | 503 | `UNAVAILABLE` |
 | Not leader, no resolver | 503 | `UNAVAILABLE` |
 
-The etcd API (`etcdserverpb.Lease`) answers a keep-alive on a lease that is
-not found as etcd does instead of failing the stream: a
-`LeaseKeepAliveResponse` carrying the lease ID and `TTL: 0`, with the stream
-left open. etcd clients read that as "lease gone".
+## etcd listener
+
+The etcd API serves `etcdserverpb.Lease`, and needs `raft.sm_type: mvcc`. It
+answers as etcd does, except where noted:
+
+| Method | Answer |
+|---|---|
+| `LeaseGrant` | The server always chooses the ID; an `ID` in the request is ignored, unlike in etcd. A failure is `Internal`. |
+| `LeaseRevoke` | Revoking a lease that does not exist succeeds, unlike in etcd. A failure is `Internal`. |
+| `LeaseKeepAlive` | A lease that is not found is answered with its ID and `TTL: 0`, and the stream stays open. etcd clients read that as "lease gone". Any other failure ends the stream with `Internal`. |
+| `LeaseTimeToLive` | A lease that is not found is answered with `TTL: -1`. A follower answers `Unavailable`. Keys are returned only when the request sets `keys`. |
+| `LeaseLeases` | The ID of every active lease in scope. A failure is `Internal`. |
 
 ## Pagination
 
