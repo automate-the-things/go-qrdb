@@ -5586,6 +5586,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.Registration != nil {
 		opts = append(opts, embedded.WithRegistration(svcNode.Registration))
 	}
+	if svcNode.TenantEnrollment != nil {
+		opts = append(opts, embedded.WithTenantEnrollment(svcNode.TenantEnrollment))
+	}
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
@@ -5871,6 +5874,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 	}
 	if svcNode.Registration != nil {
 		opts = append(opts, server.WithRegistration(svcNode.Registration))
+	}
+	if svcNode.TenantEnrollment != nil {
+		opts = append(opts, server.WithTenantEnrollment(svcNode.TenantEnrollment))
 	}
 	// The SO PIN store the SO gate verifies against is the one tenant create
 	// commits a tenant SO's PIN to, as cmd/qrdbd wires it. Without it a

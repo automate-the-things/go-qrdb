@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -489,16 +490,24 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 			s.handleGetTenantRegistration(w, r, id)
 			return
 		}
+		if id, found := strings.CutSuffix(suffix, "/enrollment"); found && id != "" {
+			s.handleGetTenantEnrollment(w, r, id)
+			return
+		}
 		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
 			s.handleGetTenantPlacementPolicy(w, r, id)
 			return
 		}
 	}
 
-	// PUT /v1/tenants/{id}/registration.
+	// PUT sub-paths: /registration, /enrollment, /placement-policy.
 	if r.Method == http.MethodPut {
 		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
 			s.handleSetTenantRegistration(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/enrollment"); found && id != "" {
+			s.handleSetTenantEnrollment(w, r, id)
 			return
 		}
 		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
@@ -840,6 +849,60 @@ func (s *Server) handleGetTenantRegistration(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration)))
+}
+
+// setTenantEnrollmentRequest is the JSON payload for
+// PUT /v1/tenants/{id}/enrollment. A setting left out stays as it is.
+type setTenantEnrollmentRequest struct {
+	EKRequired *bool `json:"ek_required"`
+}
+
+// handleSetTenantEnrollment handles PUT /v1/tenants/{id}/enrollment -- changes
+// the enrollment settings the body names and answers the record as stored
+// (tenants:set_enrollment on the target).
+func (s *Server) handleSetTenantEnrollment(w http.ResponseWriter, r *http.Request, id string) {
+	if s.enrollment == nil {
+		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "tenant enrollment"})
+		return
+	}
+	var req setTenantEnrollmentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	ctx := r.Context()
+	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsSetEnrollment) {
+		return
+	}
+	if req.EKRequired == nil {
+		writeErrorJSON(w, mapHTTPError(enrollpolicy.ErrNoSetting), enrollpolicy.ErrNoSetting)
+		return
+	}
+	cur, err := s.enrollment.SetEKRequired(ctx, id, *req.EKRequired)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, cur)
+}
+
+// handleGetTenantEnrollment handles GET /v1/tenants/{id}/enrollment -- the
+// tenant's enrollment settings (tenants:read on the target).
+func (s *Server) handleGetTenantEnrollment(w http.ResponseWriter, r *http.Request, id string) {
+	if s.enrollment == nil {
+		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "tenant enrollment"})
+		return
+	}
+	ctx := r.Context()
+	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsRead) {
+		return
+	}
+	cur, err := s.enrollment.Get(ctx, id)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, cur)
 }
 
 // authorizeTenantBarrierOp enforces the tenant-scoped authorization gate for

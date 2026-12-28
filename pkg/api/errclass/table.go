@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
@@ -1285,6 +1286,10 @@ var tenantRules = []rule{
 	is(tenant.ErrNilEntitlements, InvalidArgument),
 	is(tenant.ErrInvalidRegistrationMode, InvalidArgument),
 	is(tenant.ErrSystemTenantRegistrationOpen, InvalidArgument),
+	is(enrollpolicy.ErrInvalidTenantID, InvalidArgument),
+	is(enrollpolicy.ErrNoSetting, InvalidArgument),
+	// The change lost to another writer on every attempt and wrote nothing.
+	as(&enrollpolicy.EnrollmentContendedError{}, Aborted),
 	as(&tenant.InvalidStrategyError{}, InvalidArgument),
 	as(&tenant.InitStatementRequiredError{}, InvalidArgument),
 	// A signed init's statement reference that was never begun, was spent or

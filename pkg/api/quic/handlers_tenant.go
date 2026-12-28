@@ -22,6 +22,7 @@ import (
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -416,6 +417,62 @@ func (s *Server) handleTenantGetRegistration(ctx context.Context, payload []byte
 		return nil, err
 	}
 	return s.marshalRegistration(info)
+}
+
+// handleTenantSetEnrollment handles tenant.SetEnrollment: it changes the
+// enrollment settings the request names and answers the record as stored
+// (tenants:set_enrollment on the target).
+func (s *Server) handleTenantSetEnrollment(ctx context.Context, payload []byte) ([]byte, error) {
+	if s.enrollment == nil {
+		return nil, &ServiceNotConfiguredError{Service: "tenant enrollment"}
+	}
+	var req pb.TenantSetEnrollmentRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetEnrollment); err != nil {
+		return nil, err
+	}
+	if req.EkRequired == nil {
+		return nil, enrollpolicy.ErrNoSetting
+	}
+	cur, err := s.enrollment.SetEKRequired(ctx, req.GetId(), req.GetEkRequired())
+	if err != nil {
+		return nil, err
+	}
+	return marshalEnrollment(cur)
+}
+
+// handleTenantGetEnrollment handles tenant.GetEnrollment: the tenant's
+// enrollment settings (tenants:read on the target).
+func (s *Server) handleTenantGetEnrollment(ctx context.Context, payload []byte) ([]byte, error) {
+	if s.enrollment == nil {
+		return nil, &ServiceNotConfiguredError{Service: "tenant enrollment"}
+	}
+	var req pb.TenantGetEnrollmentRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsRead); err != nil {
+		return nil, err
+	}
+	cur, err := s.enrollment.Get(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	return marshalEnrollment(cur)
+}
+
+func marshalEnrollment(e enrollpolicy.Setting) ([]byte, error) {
+	out := &pb.TenantEnrollmentResponse{TenantId: e.TenantID, EkRequired: e.EKRequired, EkRequiredSet: e.Set, UpdatedBy: e.UpdatedBy}
+	if !e.UpdatedAt.IsZero() {
+		out.UpdatedAt = e.UpdatedAt.Format(time.RFC3339Nano)
+	}
+	resp, err := proto.Marshal(out)
+	if err != nil {
+		return nil, &MarshalError{Err: err}
+	}
+	return resp, nil
 }
 
 func (s *Server) marshalRegistration(info *tenant.TenantInfo) ([]byte, error) {

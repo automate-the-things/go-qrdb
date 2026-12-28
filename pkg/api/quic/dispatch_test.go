@@ -275,6 +275,8 @@ var expectedMethods = []string{
 	"tenant.UpdateEntitlements",
 	"tenant.SetRegistration",
 	"tenant.GetRegistration",
+	"tenant.SetEnrollment",
+	"tenant.GetEnrollment",
 	"tenant.SetPlacementPolicy",
 	"tenant.GetPlacementPolicy",
 	"tenant.ListDeleted",
@@ -403,7 +405,8 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// cluster feature activation (go-qrdb#2124).
 	// 228 = 226 + tenant.SetPlacementPolicy and tenant.GetPlacementPolicy
 	// (go-qrdb#2210).
-	const wantCount = 228
+	// 230 = 228 + tenant.SetEnrollment and tenant.GetEnrollment (go-qrdb#2165).
+	const wantCount = 230
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}
@@ -508,7 +511,7 @@ func TestBuildHandlers_CategoryCounts(t *testing.T) {
 		"cert":     8,
 		"barrier":  22,
 		"ceremony": 3,
-		"tenant":   16,
+		"tenant":   18,
 		"sql":      1,
 	}
 
