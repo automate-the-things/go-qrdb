@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 )
@@ -100,11 +101,11 @@ func ReadSet(ctx context.Context, r Reader, userID uint64) (set *Set, raw []byte
 	return set, raw, nil
 }
 
-// LiveSet narrows set.Active to the factors of userID active now: every
+// LiveSet narrows set.Active to the factors of userID active at now: every
 // committed id and every id the user index names, each kept only when its
-// primary record exists, belongs to userID and is not revoked. A read failure
-// fails the call; it never counts as "inactive".
-func LiveSet(ctx context.Context, r Reader, userID uint64, set *Set) error {
+// primary record exists, belongs to userID, is not revoked and has not expired
+// at now. A read failure fails the call; it never counts as "inactive".
+func LiveSet(ctx context.Context, r Reader, userID uint64, set *Set, now time.Time) error {
 	prefix := UserIndexPrefix(userID)
 	keys, err := r.List(ctx, prefix)
 	if err != nil {
@@ -131,7 +132,7 @@ func LiveSet(ctx context.Context, r Reader, userID uint64, set *Set) error {
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return &SetDecodeError{Key: key, Err: err}
 		}
-		if f.UserID == userID && f.IsActive() {
+		if f.UserID == userID && f.IsActive() && !f.IsExpired(now) {
 			live[id] = f.Type
 		}
 	}

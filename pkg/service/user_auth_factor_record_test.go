@@ -19,6 +19,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/factorrecord"
@@ -259,10 +260,10 @@ func TestFactorRecord_ConditionDecidedOnGuardedSet(t *testing.T) {
 		if err := h.kv.Put(ctx, factorrecord.PrimaryKey("next"), data); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
-		if _, err := factorrecord.PlanEnrollment(ctx, h.kv, f, data, &auth.FactorAddCondition{NoActiveOfType: true}); !errors.Is(err, auth.ErrFactorConditionFailed) {
+		if _, err := factorrecord.PlanEnrollment(ctx, h.kv, f, data, &auth.FactorAddCondition{NoActiveOfType: true}, time.Now()); !errors.Is(err, auth.ErrFactorConditionFailed) {
 			t.Fatalf("PlanEnrollment with a failing condition = %v, want ErrFactorConditionFailed", err)
 		}
-		plan, err := factorrecord.PlanEnrollment(ctx, h.kv, f, data, &auth.FactorAddCondition{ExpectedVersion: version(set.Version)})
+		plan, err := factorrecord.PlanEnrollment(ctx, h.kv, f, data, &auth.FactorAddCondition{ExpectedVersion: version(set.Version)}, time.Now())
 		if err != nil {
 			t.Fatalf("PlanEnrollment: %v", err)
 		}
@@ -358,10 +359,10 @@ func TestFactorRecord_RemovalDecidedOnGuardedSet(t *testing.T) {
 	t.Run("planned directly", func(t *testing.T) {
 		h := newRecordHarness(t)
 		h.add(t, recordFactor("only"))
-		if _, err := factorrecord.PlanDelete(ctx, h.kv, "only", true, recordUser+1); !errors.Is(err, auth.ErrFactorNotFound) {
+		if _, err := factorrecord.PlanDelete(ctx, h.kv, "only", true, recordUser+1, time.Now()); !errors.Is(err, auth.ErrFactorNotFound) {
 			t.Fatalf("PlanDelete for another account = %v, want ErrFactorNotFound", err)
 		}
-		plan, err := factorrecord.PlanRemoval(ctx, h.kv, "only", true, 0)
+		plan, err := factorrecord.PlanRemoval(ctx, h.kv, "only", true, 0, time.Now())
 		if err != nil {
 			t.Fatalf("PlanRemoval: %v", err)
 		}

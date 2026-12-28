@@ -99,7 +99,7 @@ func commit(t *testing.T, kv *kvstoretest.GuardedMemoryStore, plan *factorrecord
 func enroll(t *testing.T, kv *kvstoretest.GuardedMemoryStore, factors ...*auth.AuthFactor) {
 	t.Helper()
 	for _, f := range factors {
-		plan, err := factorrecord.PlanEnrollment(context.Background(), kv, f, reserve(t, kv, f), nil)
+		plan, err := factorrecord.PlanEnrollment(context.Background(), kv, f, reserve(t, kv, f), nil, time.Now())
 		if err != nil {
 			t.Fatalf("PlanEnrollment %s: %v", f.ID, err)
 		}
@@ -217,21 +217,21 @@ func TestLiveSet(t *testing.T) {
 		put(t, kv, factorrecord.UserIndexKey(userID, id), []byte(id))
 	}
 	set := &factorrecord.Set{Active: map[string]auth.AuthFactorType{"named": named.Type, "gone": named.Type}}
-	if err := factorrecord.LiveSet(ctx, kv, userID, set); err != nil {
+	if err := factorrecord.LiveSet(ctx, kv, userID, set, time.Now()); err != nil {
 		t.Fatalf("LiveSet: %v", err)
 	}
 	if got := activeIDs(set); !slices.Equal(got, []string{"indexed", "named"}) {
 		t.Fatalf("active = %v, want the named and the indexed factor", got)
 	}
 
-	if err := factorrecord.LiveSet(ctx, faultReader{Reader: kv, failList: true}, userID, set); !errors.Is(err, errRead) {
+	if err := factorrecord.LiveSet(ctx, faultReader{Reader: kv, failList: true}, userID, set, time.Now()); !errors.Is(err, errRead) {
 		t.Fatalf("failed list = %v, want it returned", err)
 	}
-	if err := factorrecord.LiveSet(ctx, faultReader{Reader: kv, getKey: factorrecord.PrimaryKey("named")}, userID, set); !errors.Is(err, errRead) {
+	if err := factorrecord.LiveSet(ctx, faultReader{Reader: kv, getKey: factorrecord.PrimaryKey("named")}, userID, set, time.Now()); !errors.Is(err, errRead) {
 		t.Fatalf("failed primary read = %v, want it returned", err)
 	}
 	put(t, kv, factorrecord.PrimaryKey("named"), []byte("{not json"))
-	err := factorrecord.LiveSet(ctx, kv, userID, set)
+	err := factorrecord.LiveSet(ctx, kv, userID, set, time.Now())
 	if decode, ok := errors.AsType[*factorrecord.SetDecodeError](err); !ok || decode.Key != factorrecord.PrimaryKey("named") {
 		t.Fatalf("undecodable primary = %v, want a SetDecodeError naming it", err)
 	}
@@ -273,7 +273,7 @@ func TestPlanEnrollment(t *testing.T) {
 	f := newFactor("f")
 	data := reserve(t, kv, f)
 
-	plan, err := factorrecord.PlanEnrollment(ctx, kv, f, data, &auth.FactorAddCondition{NoActiveOfType: true})
+	plan, err := factorrecord.PlanEnrollment(ctx, kv, f, data, &auth.FactorAddCondition{NoActiveOfType: true}, time.Now())
 	if err != nil {
 		t.Fatalf("PlanEnrollment: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestPlanEnrollment_Refused(t *testing.T) {
 	data := reserve(t, kv, f)
 	plan := func(r factorrecord.Reader, f *auth.AuthFactor, data []byte, cond *auth.FactorAddCondition) error {
 		t.Helper()
-		got, err := factorrecord.PlanEnrollment(ctx, r, f, data, cond)
+		got, err := factorrecord.PlanEnrollment(ctx, r, f, data, cond, time.Now())
 		if (got == nil) != (err != nil) {
 			t.Fatalf("PlanEnrollment = %v, %v; want a plan or an error", got, err)
 		}
@@ -353,7 +353,7 @@ func TestPlanRemoval(t *testing.T) {
 	kv := kvstoretest.NewGuardedMemoryStore()
 	enroll(t, kv, newFactor("one"), newFactor("two"))
 
-	plan, err := factorrecord.PlanRemoval(ctx, kv, "one", false, 0)
+	plan, err := factorrecord.PlanRemoval(ctx, kv, "one", false, 0, time.Now())
 	if err != nil {
 		t.Fatalf("PlanRemoval: %v", err)
 	}
@@ -368,26 +368,26 @@ func TestPlanRemoval(t *testing.T) {
 		t.Fatalf("active = %v, want two", got)
 	}
 
-	if _, err := factorrecord.PlanRemoval(ctx, kv, "one", true, 0); !errors.Is(err, auth.ErrFactorRevoked) {
+	if _, err := factorrecord.PlanRemoval(ctx, kv, "one", true, 0, time.Now()); !errors.Is(err, auth.ErrFactorRevoked) {
 		t.Errorf("revoked factor = %v, want ErrFactorRevoked", err)
 	}
-	if _, err := factorrecord.PlanRemoval(ctx, kv, "gone", true, 0); !errors.Is(err, auth.ErrFactorNotFound) {
+	if _, err := factorrecord.PlanRemoval(ctx, kv, "gone", true, 0, time.Now()); !errors.Is(err, auth.ErrFactorNotFound) {
 		t.Errorf("absent factor = %v, want ErrFactorNotFound", err)
 	}
-	if _, err := factorrecord.PlanRemoval(ctx, kv, "two", false, 0); !errors.Is(err, auth.ErrLastFactor) {
+	if _, err := factorrecord.PlanRemoval(ctx, kv, "two", false, 0, time.Now()); !errors.Is(err, auth.ErrLastFactor) {
 		t.Errorf("last factor = %v, want ErrLastFactor", err)
 	}
-	if plan, err := factorrecord.PlanRemoval(ctx, kv, "two", true, 0); err != nil || !plan.Last {
+	if plan, err := factorrecord.PlanRemoval(ctx, kv, "two", true, 0, time.Now()); err != nil || !plan.Last {
 		t.Errorf("last factor with force = %+v, %v; want Last", plan, err)
 	}
 
 	seal(t, kv)
 	for _, id := range []string{"one", "two"} {
-		if plan, err := factorrecord.PlanRemoval(ctx, kv, id, false, userID); err != nil || plan.Last {
+		if plan, err := factorrecord.PlanRemoval(ctx, kv, id, false, userID, time.Now()); err != nil || plan.Last {
 			t.Errorf("purge of %s = %+v, %v; want a plan that is not Last", id, plan, err)
 		}
 	}
-	if _, err := factorrecord.PlanRemoval(ctx, kv, "two", true, userID+1); !errors.Is(err, auth.ErrFactorNotFound) {
+	if _, err := factorrecord.PlanRemoval(ctx, kv, "two", true, userID+1, time.Now()); !errors.Is(err, auth.ErrFactorNotFound) {
 		t.Errorf("another account's factor = %v, want ErrFactorNotFound", err)
 	}
 
@@ -396,12 +396,12 @@ func TestPlanRemoval(t *testing.T) {
 		"set":        faultReader{Reader: kv, getKey: factorrecord.SetKey(userID)},
 		"membership": faultReader{Reader: kv, failList: true},
 	} {
-		if _, err := factorrecord.PlanRemoval(ctx, r, "two", true, 0); !errors.Is(err, errRead) {
+		if _, err := factorrecord.PlanRemoval(ctx, r, "two", true, 0, time.Now()); !errors.Is(err, errRead) {
 			t.Errorf("failed %s read = %v, want it returned", name, err)
 		}
 	}
 	put(t, kv, factorrecord.PrimaryKey("bad"), []byte("{not json"))
-	if _, err := factorrecord.PlanRemoval(ctx, kv, "bad", true, 0); !errors.Is(err, auth.ErrInvalidFactor) {
+	if _, err := factorrecord.PlanRemoval(ctx, kv, "bad", true, 0, time.Now()); !errors.Is(err, auth.ErrInvalidFactor) {
 		t.Errorf("undecodable primary = %v, want ErrInvalidFactor", err)
 	}
 }
@@ -412,11 +412,11 @@ func TestPlanDelete(t *testing.T) {
 	f := newFactor("f")
 	enroll(t, kv, f)
 
-	if _, err := factorrecord.PlanDelete(ctx, kv, "f", false, 0); !errors.Is(err, auth.ErrLastFactor) {
+	if _, err := factorrecord.PlanDelete(ctx, kv, "f", false, 0, time.Now()); !errors.Is(err, auth.ErrLastFactor) {
 		t.Fatalf("last factor = %v, want ErrLastFactor", err)
 	}
 	spki := factorrecord.LookupKey(f.Type, f.SPKICredential)
-	if _, err := factorrecord.PlanDelete(ctx, faultReader{Reader: kv, getKey: spki}, "f", true, 0); !errors.Is(err, errRead) {
+	if _, err := factorrecord.PlanDelete(ctx, faultReader{Reader: kv, getKey: spki}, "f", true, 0, time.Now()); !errors.Is(err, errRead) {
 		t.Fatalf("failed index read = %v, want it returned", err)
 	}
 
@@ -426,7 +426,7 @@ func TestPlanDelete(t *testing.T) {
 	if err := kv.Delete(ctx, factorrecord.UserIndexKey(userID, "f")); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	plan, err := factorrecord.PlanDelete(ctx, kv, "f", true, 0)
+	plan, err := factorrecord.PlanDelete(ctx, kv, "f", true, 0, time.Now())
 	if err != nil {
 		t.Fatalf("PlanDelete: %v", err)
 	}

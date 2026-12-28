@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -47,12 +48,13 @@ type Plan struct {
 // with no index entry written, and one that lands after removes the entries
 // the enrollment wrote.
 //
-// A non-nil cond is decided on the live set the plan guards. The call returns
+// A non-nil cond is decided on the live set the plan guards, live at now. An
+// index entry an expired factor holds is still claimed. The call returns
 // *auth.FactorNotFoundError when the primary no longer holds data,
 // *auth.FactorAlreadyExistsError when an index entry is claimed,
 // *SetSealedError when the set is sealed and *auth.FactorConditionFailedError
 // when cond does not hold.
-func PlanEnrollment(ctx context.Context, r Reader, factor *auth.AuthFactor, data []byte, cond *auth.FactorAddCondition) (*Plan, error) {
+func PlanEnrollment(ctx context.Context, r Reader, factor *auth.AuthFactor, data []byte, cond *auth.FactorAddCondition, now time.Time) (*Plan, error) {
 	primary := PrimaryKey(factor.ID)
 	raw, err := r.Get(ctx, primary)
 	if err != nil {
@@ -79,7 +81,7 @@ func PlanEnrollment(ctx context.Context, r Reader, factor *auth.AuthFactor, data
 	if set.Sealed {
 		return nil, &SetSealedError{UserID: factor.UserID}
 	}
-	if err := LiveSet(ctx, r, factor.UserID, set); err != nil {
+	if err := LiveSet(ctx, r, factor.UserID, set, now); err != nil {
 		return nil, err
 	}
 	if cond != nil {
@@ -112,14 +114,15 @@ func PlanEnrollment(ctx context.Context, r Reader, factor *auth.AuthFactor, data
 // writing the set one version later without the factor. The caller adds the
 // write that retires the primary itself.
 //
-// With no purge user (zero) it refuses a factor that is absent
+// With no purge user (zero) it refuses a factor that is absent or expired at now
 // (*auth.FactorNotFoundError), revoked (*auth.FactorRevokedError) or, without
 // force, the user's last active one (*auth.LastFactorError). A non-zero
 // purgeUser is the account deletion's variant: the factor must belong to
-// purgeUser, and a revoked factor or the last active one is planned rather
-// than refused. Such a plan never reports Last, so the user's state is left to
-// the account deletion it is part of. A sealed set does not refuse a removal.
-func PlanRemoval(ctx context.Context, r Reader, factorID string, force bool, purgeUser uint64) (*Plan, error) {
+// purgeUser, and a revoked factor, an expired one or the last active one is
+// planned rather than refused. Such a plan never reports Last, so the user's
+// state is left to the account deletion it is part of. A sealed set does not
+// refuse a removal.
+func PlanRemoval(ctx context.Context, r Reader, factorID string, force bool, purgeUser uint64, now time.Time) (*Plan, error) {
 	key := PrimaryKey(factorID)
 	raw, err := r.Get(ctx, key)
 	if err != nil {
@@ -133,7 +136,7 @@ func PlanRemoval(ctx context.Context, r Reader, factorID string, force bool, pur
 		return nil, &auth.InvalidFactorError{Reason: "unmarshal: " + err.Error()}
 	}
 	switch {
-	case purgeUser != 0 && factor.UserID != purgeUser:
+	case purgeUser != 0 && factor.UserID != purgeUser, purgeUser == 0 && factor.IsExpired(now):
 		return nil, &auth.FactorNotFoundError{FactorID: factorID}
 	case purgeUser == 0 && factor.RevokedAt != nil:
 		return nil, &auth.FactorRevokedError{FactorID: factorID}
@@ -143,7 +146,7 @@ func PlanRemoval(ctx context.Context, r Reader, factorID string, force bool, pur
 	if err != nil {
 		return nil, err
 	}
-	if err := LiveSet(ctx, r, factor.UserID, set); err != nil {
+	if err := LiveSet(ctx, r, factor.UserID, set, now); err != nil {
 		return nil, err
 	}
 	_, counted := set.Active[factorID]
@@ -170,8 +173,8 @@ func PlanRemoval(ctx context.Context, r Reader, factorID string, force bool, pur
 // PlanDelete plans the hard delete of a factor: PlanRemoval's batch, deleting
 // the primary and every index entry that still names the factor, each guarded
 // on the value read.
-func PlanDelete(ctx context.Context, r Reader, factorID string, force bool, purgeUser uint64) (*Plan, error) {
-	plan, err := PlanRemoval(ctx, r, factorID, force, purgeUser)
+func PlanDelete(ctx context.Context, r Reader, factorID string, force bool, purgeUser uint64, now time.Time) (*Plan, error) {
+	plan, err := PlanRemoval(ctx, r, factorID, force, purgeUser, now)
 	if err != nil {
 		return nil, err
 	}
