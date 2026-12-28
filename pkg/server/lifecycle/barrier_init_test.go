@@ -481,6 +481,20 @@ func TestTenantInitBook_NoStatementIsNotFound(t *testing.T) {
 	}
 }
 
+// A protection report reads the same verified terms from the node's
+// BarrierInit, and finds none for a barrier without a statement.
+func TestBarrierInit_TenantInitReadsTheClaimedStatement(t *testing.T) {
+	bi, _ := newClaimedBarrierInit(t, "acme")
+	terms, found, err := bi.TenantInit(context.Background(), "acme")
+	if want := (tenant.BarrierInitTerms{StrategyID: seal.StrategyNone, Epoch: 1}); err != nil || !found || terms != want {
+		t.Fatalf("TenantInit = (%+v, %v, %v), want %+v", terms, found, err, want)
+	}
+	terms, found, err = bi.TenantInit(context.Background(), "globex")
+	if err != nil || found || terms != (tenant.BarrierInitTerms{}) {
+		t.Fatalf("TenantInit(no statement) = (%+v, %v, %v), want not found", terms, found, err)
+	}
+}
+
 // A statement whose anchors cannot be read is an error, never not-found.
 func TestTenantInitBook_AnUnreadableAnchorIsAnError(t *testing.T) {
 	bi, _ := newClaimedBarrierInit(t, "acme")
