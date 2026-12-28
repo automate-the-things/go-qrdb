@@ -10068,6 +10068,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexExistsError.Name	field strin
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexFlat	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorIndexType = "flat"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexHNSW	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorIndexType = "hnsw"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexIVFFlat	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorIndexType = "ivf_flat"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexIVFPQ	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorIndexType = "ivf_pq"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse.Names	field []string `json:"names"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexNotFoundError	type struct
