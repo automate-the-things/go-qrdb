@@ -2608,7 +2608,7 @@ func runStart(f *startFlags) (err error) {
 				}
 				return err
 			}
-			mgmtResult.servicePrincipals, err = lifecycle.BuildServicePrincipals(mgmtResult.storeResolver, mgmtResult.systemStore, svcHost, complianceAudit)
+			mgmtResult.servicePrincipals, err = buildServedPrincipals(mgmtResult, svcHost, complianceAudit, svcNode.ReplicatedAudit)
 			if err != nil {
 				_ = shutdownNode(nodeCloser)
 				return err
@@ -4603,6 +4603,13 @@ type mgmtBootstrapResult struct {
 	// legacyFactorStore is the UNCONFINED root store the pre-tenant
 	// auth-factor records live in, handed to the go-qrdb#393 migration.
 	legacyFactorStore kvstore.KVStore
+}
+
+// buildServedPrincipals builds the service principal store the daemon serves.
+// Its verbs are recorded on the node's own trail and, for a tenant entitled to
+// it, on the replicated one, as those of the stores BuildServices makes.
+func buildServedPrincipals(mgmt *mgmtBootstrapResult, host service.Host, local, replicated audit.AuditLogger) (lifecycle.ServicePrincipals, error) {
+	return lifecycle.BuildServicePrincipals(mgmt.storeResolver, mgmt.systemStore, host, audit.NewAggregateLogger(local, replicated))
 }
 
 // authBootstrapResult holds the auth enforcement middleware and audit logger

@@ -623,6 +623,21 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		}
 	}
 
+	// The service principal store writes a record and its name in one batch,
+	// so it is over the transaction service. Without an audit trail it refuses
+	// every verb.
+	principalStore, err := lifecycle.NewGuardedKVStoreAdapter(kvSvc, indexSvc, txSvc)
+	if err != nil {
+		srv.closeAll()
+		return nil, &ServerTransportCreateError{Err: err}
+	}
+	principals, err := lifecycle.BuildServicePrincipals(nil, principalStore, host, srv.trail)
+	if err != nil {
+		srv.closeAll()
+		return nil, &ServerTransportCreateError{Err: err}
+	}
+	opts = append(opts, embedded.WithServicePrincipals(principals.Store))
+
 	if barrierSvc != nil {
 		opts = append(opts, embedded.WithBarrierService(barrierSvc))
 	}
