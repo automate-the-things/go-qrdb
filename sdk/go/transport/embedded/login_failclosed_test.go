@@ -89,6 +89,7 @@ func newFailClosedFixture(t *testing.T, ft auth.AuthFactorType, credential, spki
 	issuer := newMemSessionIssuer()
 	tr, err := New(newMockKVService(), &mockAdminService{}, append([]Option{
 		WithUserAuthFactorService(factorSvc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(auth.NewLoginResolver(factorSvc, lookup)),
 		WithSessionIssuer(issuer),
 		WithRoleService(newLoginRoleStore(t)),
