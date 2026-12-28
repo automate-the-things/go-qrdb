@@ -435,6 +435,15 @@ const CredentialSealedValues feature.Feature = "credential-sealed-values"
 // refused until it is dropped and created again (docs/sql/engineering.md).
 const SQLDateMicroseconds feature.Feature = "sql-date-microseconds"
 
+// UnsealCheckAlgorithmHeader is the unseal key check value that starts with an
+// algorithm header (seal.UnsealKeyCheck), as a Shamir barrier's signed init
+// statement replicates it. A binary from before it refuses that check value's
+// length when it arms the barrier from the statement, so until every member
+// advertises this feature no Shamir statement is claimed: the claim is refused
+// with *feature.NotActiveError
+// (docs/at-rest-algorithm-parameters/engineering.md).
+const UnsealCheckAlgorithmHeader feature.Feature = "unseal-check-algorithm-header"
+
 // ServingSetPlacement is a tenant's signed placement policy: the record under
 // "__sys:cluster/placement-policy/<tenant>" (see pkg/placementpolicy) naming
 // the nodes that may hold the tenant's Raft groups. It adds no Raft command --
@@ -452,7 +461,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, UnsealCheckAlgorithmHeader}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
