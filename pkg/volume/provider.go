@@ -63,6 +63,18 @@ type Provider interface {
 	Open(ctx context.Context, spec Spec) (Volume, error)
 }
 
+// CipherReporter is an optional Provider interface: a provider whose volumes
+// are encrypted names the cipher that encrypts a pool's volume on this node.
+// A Lockable provider that does not implement it is reported as encrypted with
+// an unknown cipher, never with an assumed one.
+type CipherReporter interface {
+	// VolumeCipher returns the name of the cipher that encrypts pool's volume
+	// on this node, with its key length and mode, e.g. "AES-256-XTS". It reads
+	// the volume as it is now, locked or not. Empty means the provider cannot
+	// tell. It never returns key material.
+	VolumeCipher(ctx context.Context, pool string) (string, error)
+}
+
 // Volume is an opened pool volume on this node.
 type Volume interface {
 	// Root is the absolute, clean directory tenants are placed under. It
