@@ -367,6 +367,7 @@ func TestTenantImport_RefusesEveryTruncationAndTrailingBytes(t *testing.T) {
 	for n := range res.Bundle {
 		refused("truncated", res.Bundle[:n])
 	}
+	refused("no magic", res.Bundle[len(tenantBundleMagic):])
 	refused("one trailing byte", append(bytes.Clone(res.Bundle), 0))
 	refused("the bundle twice", append(bytes.Clone(res.Bundle), res.Bundle...))
 }
@@ -647,6 +648,18 @@ func TestTenantImport_RefusesInconsistentBundleSealedWithItsOwnKey(t *testing.T)
 			b.Databases[1].Stored = seal(gcm, buildTenantDatabaseAAD(b.BundleID, "other", "orders", b.FormatVersion), []byte("not acme's"))
 			m.Databases[1].Digest = shardDigest(b.Databases[1].Stored)
 		}, database: "orders"},
+		"database sealed for another bundle": {change: func(gcm cipher.AEAD, b *TenantBundle, m *tenantBundleManifest) {
+			b.Databases[1].Stored = seal(gcm, buildTenantDatabaseAAD("other", b.TenantID, "orders", b.FormatVersion), []byte("an older export"))
+			m.Databases[1].Digest = shardDigest(b.Databases[1].Stored)
+		}, database: "orders"},
+		"database sealed under another name": {change: func(gcm cipher.AEAD, b *TenantBundle, m *tenantBundleManifest) {
+			b.Databases[1].Stored = seal(gcm, buildTenantDatabaseAAD(b.BundleID, b.TenantID, "users", b.FormatVersion), []byte("alice;bob"))
+			m.Databases[1].Digest = shardDigest(b.Databases[1].Stored)
+		}, database: "orders"},
+		"manifest names another database": {change: func(_ cipher.AEAD, _ *TenantBundle, m *tenantBundleManifest) { m.Databases[1].Name = "other" }, database: "orders"},
+		"manifest has another digest": {change: func(_ cipher.AEAD, _ *TenantBundle, m *tenantBundleManifest) {
+			m.Databases[1].Digest = m.Databases[0].Digest
+		}, database: "orders"},
 		"unchanged": {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -691,6 +704,54 @@ func TestTenantImport_RefusesInconsistentBundleSealedWithItsOwnKey(t *testing.T)
 			var tampered *TenantBundleTamperedError
 			if !errors.As(err, &tampered) || tampered.Database != tc.database {
 				t.Fatalf("err = %v, want *TenantBundleTamperedError at database %q", err, tc.database)
+			}
+			if len(dst.verbs) != 0 {
+				t.Fatalf("the target was called: %v", dst.verbs)
+			}
+		})
+	}
+}
+
+// TestTenantImport_DataKeyHolderCannotForgeABundle gives the bundle's data key
+// to someone without the signing key: a manifest they seal again, and a
+// signature the trusted key made without the bundle context, are both refused.
+func TestTenantImport_DataKeyHolderCannotForgeABundle(t *testing.T) {
+	signer := newTestTenantBundleSigner(t)
+	svc := newTenantExportService(t, signer)
+	res := exportAcme(t, svc, writeTestKeyFile(t, 0xD8))
+	for name, forge := range map[string]func(b *TenantBundle){
+		"manifest sealed again": func(b *TenantBundle) {
+			gcm, err := svc.resolveDEK(t.Context(), &backupEntry{
+				info:     BackupInfo{ID: b.BundleID},
+				envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
+			}, "")
+			if err != nil {
+				t.Fatalf("resolveDEK: %v", err)
+			}
+			plain, err := decryptShard(gcm, buildTenantManifestAAD(b), b.SealedManifest)
+			if err != nil {
+				t.Fatalf("decryptShard: %v", err)
+			}
+			if b.SealedManifest, err = encryptShard(gcm, buildTenantManifestAAD(b), plain); err != nil {
+				t.Fatalf("encryptShard: %v", err)
+			}
+		},
+		"signed without the context": func(b *TenantBundle) {
+			var msg bytes.Buffer
+			writeLenPrefixed(&msg, buildTenantManifestAAD(b))
+			writeLenPrefixed(&msg, b.SealedManifest)
+			writeLenPrefixed(&msg, b.SignerPublicKey)
+			b.Signature = signer.sign(msg.Bytes())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dst := &memTenantTarget{}
+			_, err := svc.ImportTenant(t.Context(), dst, ImportTenantOptions{
+				Bundle: mutateTenantBundle(t, res.Bundle, forge), Isolation: tenant.IsolationPrefix,
+			})
+			var refused *TenantBundleSignatureError
+			if !errors.As(err, &refused) || refused.Reason != tenantBundleBadSignature {
+				t.Fatalf("err = %v, want *TenantBundleSignatureError: %s", err, tenantBundleBadSignature)
 			}
 			if len(dst.verbs) != 0 {
 				t.Fatalf("the target was called: %v", dst.verbs)
@@ -911,7 +972,9 @@ func TestLoadTenantBundleSigning(t *testing.T) {
 	write("junk.key", block("PRIVATE KEY", []byte("junk"), nil))
 	write("junk.pub", block("PUBLIC KEY", []byte("junk"), nil))
 	write("text", []byte("not a key"))
-	write("large", bytes.Repeat([]byte{'\n'}, tenantBundleKeyFileLimit+1))
+	// Valid keys, so only the size and the block type can refuse them.
+	write("large", append(bytes.Clone(private), bytes.Repeat([]byte{'\n'}, tenantBundleKeyFileLimit)...))
+	write("label.key", block("OTHER KEY", der, nil))
 	der, err = x509.MarshalPKCS8PrivateKey(ecKey)
 	write("ec.key", block("PRIVATE KEY", der, err))
 	der, err = x509.MarshalPKIXPublicKey(ecKey.Public())
@@ -943,29 +1006,35 @@ func TestLoadTenantBundleSigning(t *testing.T) {
 	for name, tc := range map[string]struct {
 		dir, signing string
 		trust        []string
+		reason       string
 	}{
-		"directory absent":            {dir: filepath.Join(dir, "absent"), signing: "bundle.key"},
-		"signing key by path":         {dir: dir, signing: "sub/../bundle.key"},
-		"signing key outside":         {dir: dir, signing: ".."},
-		"signing key absent":          {dir: dir, signing: "absent.key"},
-		"signing key is a directory":  {dir: dir, signing: "sub"},
-		"signing key not PEM":         {dir: dir, signing: "text"},
-		"signing key too large":       {dir: dir, signing: "large"},
-		"signing key is a public key": {dir: dir, signing: "peer.pub"},
-		"signing key does not parse":  {dir: dir, signing: "junk.key"},
-		"signing key of another type": {dir: dir, signing: "ec.key"},
-		"trust name empty":            {dir: dir, trust: []string{""}},
-		"trust absent":                {dir: dir, trust: []string{"peer.pub", "absent.pub"}},
-		"trust is a private key":      {dir: dir, trust: []string{"bundle.key"}},
-		"trust holds two keys":        {dir: dir, trust: []string{"two.pub"}},
-		"trust does not parse":        {dir: dir, trust: []string{"junk.pub"}},
-		"trust of another type":       {dir: dir, trust: []string{"ec.pub"}},
+		"directory absent":            {dir: filepath.Join(dir, "absent"), signing: "bundle.key", reason: "the key directory cannot be opened"},
+		"signing key by path":         {dir: dir, signing: "sub/../bundle.key", reason: "is not a bare file name"},
+		"signing key outside":         {dir: dir, signing: "..", reason: "is not a bare file name"},
+		"signing key absent":          {dir: dir, signing: "absent.key", reason: "cannot be read"},
+		"signing key is a directory":  {dir: dir, signing: "sub", reason: "is not a regular file"},
+		"signing key not PEM":         {dir: dir, signing: "text", reason: "is not one PRIVATE KEY PEM block"},
+		"signing key too large":       {dir: dir, signing: "large", reason: "is larger than a key file"},
+		"signing key is a public key": {dir: dir, signing: "peer.pub", reason: "is not one PRIVATE KEY PEM block"},
+		"signing key mislabelled":     {dir: dir, signing: "label.key", reason: "is not one PRIVATE KEY PEM block"},
+		"signing key does not parse":  {dir: dir, signing: "junk.key", reason: "does not hold an Ed25519 private key"},
+		"signing key of another type": {dir: dir, signing: "ec.key", reason: "does not hold an Ed25519 private key"},
+		"trust name empty":            {dir: dir, trust: []string{""}, reason: "is not a bare file name"},
+		"trust name is the directory": {dir: dir, trust: []string{"."}, reason: "is not a bare file name"},
+		"trust absent":                {dir: dir, trust: []string{"peer.pub", "absent.pub"}, reason: "cannot be read"},
+		"trust is a private key":      {dir: dir, trust: []string{"bundle.key"}, reason: "is not one PUBLIC KEY PEM block"},
+		"trust holds two keys":        {dir: dir, trust: []string{"two.pub"}, reason: "is not one PUBLIC KEY PEM block"},
+		"trust does not parse":        {dir: dir, trust: []string{"junk.pub"}, reason: "does not hold a public key"},
+		"trust of another type":       {dir: dir, trust: []string{"ec.pub"}, reason: "does not hold an Ed25519 public key"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, tr, err := LoadTenantBundleSigning(tc.dir, tc.signing, tc.trust)
 			var keyErr *TenantBundleKeyError
 			if s != nil || tr != nil || !errors.As(err, &keyErr) {
 				t.Fatalf("err = %v, want *TenantBundleKeyError and no keys", err)
+			}
+			if !strings.Contains(keyErr.Reason, tc.reason) {
+				t.Fatalf("reason = %q, want it to say %q", keyErr.Reason, tc.reason)
 			}
 			if strings.Contains(err.Error(), dir) {
 				t.Fatalf("the refusal names the key directory: %v", err)
