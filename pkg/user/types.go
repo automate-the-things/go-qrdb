@@ -284,7 +284,8 @@ type UpdateUserRequest struct {
 	Attributes map[string]string
 
 	// CertBindings replaces the mTLS cert bindings when non-nil; the store
-	// maintains the SPKI-thumbprint secondary index accordingly.
+	// maintains the SPKI-thumbprint secondary index and the account's mtls
+	// factors accordingly.
 	CertBindings []CertBinding
 
 	// There is deliberately no Factors field here either: enrollment is its

@@ -334,8 +334,8 @@ func sameExpiry(a, b *time.Time) bool {
 // Any spelling but the canonical one is refused, so two of them never plan two
 // factors for one key.
 func spkiDigest(thumbprint string) ([]byte, error) {
-	digest, err := base64.RawURLEncoding.Strict().DecodeString(thumbprint)
-	if err != nil || len(digest) != sha256.Size {
+	digest, err := base64.RawURLEncoding.DecodeString(thumbprint)
+	if err != nil || len(digest) != sha256.Size || base64.RawURLEncoding.EncodeToString(digest) != thumbprint {
 		return nil, &auth.InvalidFactorError{Reason: "binding thumbprint is not an unpadded base64url SHA-256 digest"}
 	}
 	return digest, nil

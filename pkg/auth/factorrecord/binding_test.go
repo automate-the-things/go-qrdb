@@ -363,7 +363,7 @@ func TestPlanMTLSBindings_Refused(t *testing.T) {
 
 	t.Run("thumbprint", func(t *testing.T) {
 		kv := kvstoretest.NewGuardedMemoryStore()
-		for _, bad := range []string{"", "!", "c2hvcnQ", base64.URLEncoding.EncodeToString(digest)} {
+		for _, bad := range []string{"", "!", "c2hvcnQ", base64.URLEncoding.EncodeToString(digest), thumbprint + "\n"} {
 			if _, err := factorrecord.PlanMTLSBindings(ctx, kv, userID, []factorrecord.MTLSBinding{{Thumbprint: bad}}, nil, bindingNow); !errors.Is(err, auth.ErrInvalidFactor) {
 				t.Errorf("ensure %q = %v, want ErrInvalidFactor", bad, err)
 			}
