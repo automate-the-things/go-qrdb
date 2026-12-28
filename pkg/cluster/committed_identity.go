@@ -32,7 +32,7 @@ type MembershipReader interface {
 // IdentityResolver supplies the member identity every add path hands to
 // go-quicraft's *WithIdentity membership calls (go-qrdb#556).
 //
-// It keeps no store of its own. go-quicraft commits every member's identity
+// It asks the shards first and a join ledger (WithLedger) second. go-quicraft commits every member's identity
 // in the shard's membership (quicraft.Membership.Identities) — seeded at
 // bootstrap from Config.MemberIdentities and changed only by committed config
 // changes — so a host that is already a member of any shard this node can
@@ -45,15 +45,29 @@ type MembershipReader interface {
 //     the system shard has its identity in the system shard's membership,
 //     found by the host's Raft address.
 //
-// A host in no committed membership — a brand-new node — has no identity the
-// cluster can vouch for. It must come from outside the cluster, from the
-// operator (the override), because learning it from the new node's own
-// connection would let any holder of a cluster certificate claim the replica;
-// see quicraft.Host.RequestAddNodeWithIdentity.
+// A host in no committed membership — a brand-new node — has an identity the
+// cluster can vouch for only when a member signed its join request: that member
+// recorded the key it signed for in the join ledger. Without such a record it
+// must come from outside the cluster, from the operator (the override), because
+// learning it from the new node's own connection would let any holder of a
+// cluster certificate claim the replica; see
+// quicraft.Host.RequestAddNodeWithIdentity.
 type IdentityResolver struct {
 	members     MembershipReader
 	systemShard uint64
 	required    bool
+	ledger      IdentityLedger
+}
+
+// IdentityLedger is the record of the nodes the cluster has admitted and not
+// yet committed to a shard.
+type IdentityLedger interface {
+	// AdmittedIdentity returns the identity recorded for the node at addr, or
+	// "" when there is none. system is the system shard's committed
+	// membership. It refuses an override that contradicts the record with
+	// *MemberIdentityConflictError, and a replica ID or an identity recorded
+	// for another address with *MemberAddressMismatchError.
+	AdmittedIdentity(ctx context.Context, shardID, replicaID uint64, addr, override string, system *quicraft.Membership) (string, error)
 }
 
 // NewIdentityResolver returns a resolver over members. systemShardID is the
@@ -64,12 +78,20 @@ func NewIdentityResolver(members MembershipReader, systemShardID uint64, require
 	return &IdentityResolver{members: members, systemShard: systemShardID, required: required}
 }
 
+// WithLedger makes the resolver ask ledger for a node no committed membership
+// names, and returns the resolver. A nil ledger is not asked.
+func (r *IdentityResolver) WithLedger(ledger IdentityLedger) *IdentityResolver {
+	r.ledger = ledger
+	return r
+}
+
 // Resolve returns the identity to commit for replicaID at addr in shardID.
 //
 // override is the operator-supplied identity, or "". When the cluster has
 // already committed an identity for the replica (or its host), an override
 // must equal it (*MemberIdentityConflictError); otherwise the override is
-// used. Without an override the committed identity is used, and a replica
+// used. The join ledger, when there is one, is asked after the committed
+// memberships and answers in the same way. Without an override the committed identity is used, and a replica
 // with none is refused with *MemberIdentityUnknownError on a host that
 // requires identities. An address the committed membership binds to more than
 // one identity is refused with *MemberIdentityAmbiguousError, a replica ID
@@ -87,6 +109,9 @@ func (r *IdentityResolver) Resolve(ctx context.Context, shardID, replicaID uint6
 		return override, nil
 	}
 	committed, err := r.committed(ctx, shardID, replicaID, addr)
+	if err == nil && committed == "" && r.ledger != nil {
+		committed, err = r.admitted(ctx, shardID, replicaID, addr, override)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -100,6 +125,26 @@ func (r *IdentityResolver) Resolve(ctx context.Context, shardID, replicaID uint6
 	default:
 		return "", &MemberIdentityUnknownError{ShardID: shardID, ReplicaID: replicaID, Address: addr}
 	}
+}
+
+// admitted asks the join ledger. A ledger that cannot be read is a
+// *MembershipReadError, as a shard that cannot be read is: going on without it
+// could commit an identity it contradicts.
+func (r *IdentityResolver) admitted(ctx context.Context, shardID, replicaID uint64, addr, override string) (string, error) {
+	system, err := r.members.SyncGetShardMembership(ctx, r.systemShard)
+	if err != nil {
+		return "", &MembershipReadError{ShardID: r.systemShard, Err: err}
+	}
+	identity, err := r.ledger.AdmittedIdentity(ctx, shardID, replicaID, addr, override, system)
+	if err == nil {
+		return identity, nil
+	}
+	var conflict *MemberIdentityConflictError
+	var mismatch *MemberAddressMismatchError
+	if errors.As(err, &conflict) || errors.As(err, &mismatch) {
+		return "", err
+	}
+	return "", &MembershipReadError{ShardID: r.systemShard, Err: err}
 }
 
 // committed looks the replica up in the target shard's membership, then its
