@@ -122,6 +122,11 @@ func TestAdmittedHomeStore_RefusedHomeFailsClosedOnEveryMethod(t *testing.T) {
 
 	admission.refuse.Store(true)
 	ops := homeStoreOps(t, store)
+	watchable, ok := store.(kvstore.WatchableKVStore)
+	if !ok {
+		t.Fatal("an admitted home store must offer a watch")
+	}
+	ops["WatchPrefix"] = func() error { _, err := watchable.WatchPrefix(ctx, "users/", 0); return err }
 
 	// Every method of the admitted store at this head is either an
 	// operation in ops or a named exemption: a method added later without a
