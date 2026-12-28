@@ -58,10 +58,7 @@ func (s *kvUserStore) ActivatePending(ctx context.Context, userID uint64) (*User
 			Lifecycle: LifecycleActive,
 		}, base)
 		if uerr == nil {
-			s.emitAudit(ctx, "activate_pending", userID, map[string]any{
-				"username": updated.Username,
-				"tenantID": updated.TenantID,
-			})
+			s.emitActivatePending(ctx, updated)
 			return updated, nil
 		}
 		var lost *ConcurrentUpdateError
@@ -90,6 +87,14 @@ func (s *kvUserStore) ActivatePending(ctx context.Context, userID uint64) (*User
 		return nil, &AccountNotPendingError{ID: current.ID, Lifecycle: string(current.Lifecycle)}
 	}
 	return nil, lastConflict
+}
+
+// emitActivatePending records the committed activation of a pending account.
+func (s *kvUserStore) emitActivatePending(ctx context.Context, active *User) {
+	s.emitAudit(ctx, "activate_pending", active.ID, map[string]any{
+		"username": active.Username,
+		"tenantID": active.TenantID,
+	})
 }
 
 // ActivatePendingOn runs svc's ActivatePending: the entry every transport's
