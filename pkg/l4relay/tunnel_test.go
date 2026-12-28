@@ -398,13 +398,14 @@ func TestTunnel_SplicesBothWaysAndHalfCloses(t *testing.T) {
 func TestTunnel_SpliceEndsBothDirections(t *testing.T) {
 	client, accepted := tcpPair(t)
 	inner, outer := net.Pipe() // a pipe has no CloseWrite
+	// Before the splice can close the pipe, which refuses a deadline after it.
+	require.NoError(t, outer.SetReadDeadline(time.Now().Add(testWait)))
 	spliced := make(chan struct{})
 	go func() {
 		defer close(spliced)
 		splice(accepted, inner)
 	}()
 	require.NoError(t, client.CloseWrite())
-	require.NoError(t, outer.SetReadDeadline(time.Now().Add(testWait)))
 	_, err := outer.Read(make([]byte, 1))
 	require.ErrorIs(t, err, io.EOF)
 	select {
