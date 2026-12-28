@@ -33,8 +33,12 @@ var OpenSystemStore func(t *testing.T, smType string) kvstore.KVStore
 // host, once with each state machine a system shard can run.
 func onEachStateMachine(t *testing.T, test func(t *testing.T, kv kvstore.KVStore)) {
 	t.Helper()
+	// Each host has directories of its own and spends most of its time waiting
+	// for its election.
+	t.Parallel()
 	for _, smType := range []string{"pebble", "mvcc"} {
 		t.Run(smType, func(t *testing.T) {
+			t.Parallel()
 			test(t, OpenSystemStore(t, smType))
 		})
 	}
