@@ -32,8 +32,10 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
@@ -862,6 +864,146 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 			t.Fatalf("committed identity for replica 4 = %q, want %q", m.Identities[fourth.id], identity)
 		}
 	})
+}
+
+// TestClusteredNode_FounderWithTransportGrowsWithoutRestart founds a cluster
+// of one node that signs joins and adds a second node to it while the founder
+// keeps running: the founder has a Raft transport from its first start, under
+// the identity its founding membership commits, and the write it took alone
+// reaches the member it admits.
+func TestClusteredNode_FounderWithTransportGrowsWithoutRestart(t *testing.T) {
+	ca := newOperatorCA(t)
+	ports, err := qrdbdharness.ReserveUDPPorts(2)
+	if err != nil {
+		t.Fatalf("ReserveUDPPorts: %v", err)
+	}
+	joinPort, err := qrdbdharness.ReserveTCPPort()
+	if err != nil {
+		t.Fatalf("ReserveTCPPort: %v", err)
+	}
+	replicas := make([]formationReplica, len(ports))
+	mtls := make([]*RaftMTLSConfig, len(ports))
+	identities := make([]string, len(ports))
+	members := make(map[uint64]string, len(ports))
+	for i, port := range ports {
+		replicas[i] = formationReplica{id: uint64(i + 1), addr: fmt.Sprintf("127.0.0.1:%d", port)}
+		members[replicas[i].id] = replicas[i].addr
+		certPEM, keyPEM := ca.nodeIdentity(t, replicas[i].addr)
+		mtls[i] = &RaftMTLSConfig{CACert: ca.certPEM, Cert: certPEM, Key: keyPEM}
+		if identities[i], err = MemberIdentityFromPEM(certPEM); err != nil {
+			t.Fatalf("MemberIdentityFromPEM: %v", err)
+		}
+	}
+	provider, err := cakey.NewStaticProvider(ca.key, ca.cert)
+	if err != nil {
+		t.Fatalf("NewStaticProvider: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
+	defer cancel()
+
+	cfg := formationConfig(t, replicas[0], "")
+	cfg.ClusterJoin.Enabled = true
+	cfg.ClusterJoin.ListenHost = "127.0.0.1"
+	cfg.ClusterJoin.ListenPort = joinPort
+	founder, err := NewClusteredNode(ctx, cfg, map[uint64]string{1: replicas[0].addr}, nil,
+		WithRaftMTLS(mtls[0]), WithClusterCAKeyProvider(provider))
+	if err != nil {
+		t.Fatalf("NewClusteredNode(founder): %v", err)
+	}
+	t.Cleanup(func() { _ = founder.Close() })
+	host := founder.host.(*quicraft.Host)
+	if got := host.NodeIdentity(); got != identities[0] {
+		t.Fatalf("the founder's transport identity = %q, want %q: it runs no Raft transport", got, identities[0])
+	}
+	// Until it has read the cluster's activations a node with a transport
+	// answers with the retryable seal-state-unconfirmed refusal.
+	if err := retryUntil(ctx, func() error {
+		return founder.Client().KV().Put(ctx, "growth/before", []byte("founded"))
+	}); err != nil {
+		t.Fatalf("write on the one-node founder: %v", err)
+	}
+
+	activated := advertiseJoiner(ctx, t, founder, 2, replicas[1].addr)
+	if err := founder.Client().Admin().AddMember(ctx, shard.ShardKV, 2, replicas[1].addr, identities[1]); err != nil {
+		t.Fatalf("AddMember(2) on the running founder: %v", err)
+	}
+	joinerCfg := formationConfig(t, replicas[1], "1="+identities[0])
+	joinerCfg.Raft.Join = true
+	told := make([]feature.Feature, 0, len(activated))
+	for _, name := range activated {
+		told = append(told, feature.Feature(name))
+	}
+	if err := featuregate.RecordCommitted(joinerCfg.Raft.DataDir, told...); err != nil {
+		t.Fatalf("RecordCommitted: %v", err)
+	}
+	joiner, err := NewClusteredNode(ctx, joinerCfg, members, nil, WithRaftMTLS(mtls[1]))
+	if err != nil {
+		t.Fatalf("NewClusteredNode(joiner): %v", err)
+	}
+	t.Cleanup(func() { _ = joiner.Close() })
+
+	// With two members a write needs both, so the founder's second write
+	// commits only over the transport it was founded with.
+	if err := putUntilCommitted(ctx, founder.Client().KV(), "growth/after", []byte("grown")); err != nil {
+		t.Fatalf("write on the grown cluster: %v", err)
+	}
+	for key, want := range map[string]string{"growth/before": "founded", "growth/after": "grown"} {
+		if err := retryUntil(ctx, func() error {
+			got, err := joiner.Client().KV().Get(ctx, key)
+			if err == nil && string(got) != want {
+				err = fmt.Errorf("%s = %q, want %q", key, got, want)
+			}
+			return err
+		}); err != nil {
+			t.Fatalf("the joined member never served %s: %v", key, err)
+		}
+	}
+	m, err := host.SyncGetShardMembership(ctx, shard.ShardKV)
+	if err != nil {
+		t.Fatalf("SyncGetShardMembership: %v", err)
+	}
+	for i, r := range replicas {
+		if m.Identities[r.id] != identities[i] {
+			t.Errorf("committed identity for replica %d = %q, want %q", r.id, m.Identities[r.id], identities[i])
+		}
+	}
+}
+
+// TestClusteredNode_OneNodeWithoutCertificateHasNoTransport: a cluster of one
+// whose embedder gives it no node certificate runs no Raft transport, though
+// it signs joins, and leaves its Raft port free.
+func TestClusteredNode_OneNodeWithoutCertificateHasNoTransport(t *testing.T) {
+	ca, err := clustertls.GenerateCABundle()
+	if err != nil {
+		t.Fatalf("GenerateCABundle: %v", err)
+	}
+	ports, err := qrdbdharness.ReserveUDPPorts(1)
+	if err != nil {
+		t.Fatalf("ReserveUDPPorts: %v", err)
+	}
+	joinPort, err := qrdbdharness.ReserveTCPPort()
+	if err != nil {
+		t.Fatalf("ReserveTCPPort: %v", err)
+	}
+	self := formationReplica{id: 1, addr: fmt.Sprintf("127.0.0.1:%d", ports[0])}
+	cfg := formationConfig(t, self, "")
+	cfg.ClusterJoin.Enabled = true
+	cfg.ClusterJoin.ListenHost = "127.0.0.1"
+	cfg.ClusterJoin.ListenPort = joinPort
+	n, err := NewClusteredNode(context.Background(), cfg, map[uint64]string{1: self.addr}, nil,
+		WithClusterCAMaterial(ca.CACertPEM, ca.CAKeyPEM))
+	if err != nil {
+		t.Fatalf("NewClusteredNode: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	if got := n.host.(*quicraft.Host).NodeIdentity(); got != "" {
+		t.Fatalf("a node with no certificate has the transport identity %q", got)
+	}
+	port, err := net.ListenPacket("udp", self.addr)
+	if err != nil {
+		t.Fatalf("the node holds its Raft port: %v", err)
+	}
+	_ = port.Close()
 }
 
 // advertiseJoiner does, through leader, what the signing member of a
