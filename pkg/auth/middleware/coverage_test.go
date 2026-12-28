@@ -110,8 +110,9 @@ func TestInjectTLSState_PeerWithNonTLSAuthInfo(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestWithUserServiceFallback_PrimaryFails_FallbackSucceeds(t *testing.T) {
-	// the user so the middleware can enrich the identity. The fallback holds
-	// the system tenant only, so the identity is a system-tenant one.
+	// The primary store fails; the fallback holds the user so the middleware
+	// can enrich the identity. The fallback holds the system tenant only, so
+	// the identity is a system-tenant one.
 	id := &auth.Identity{Subject: "alice", TenantID: "system", Roles: []string{"base"}}
 	authn := &mockAuthenticator{name: "mtls", identity: id}
 	authz := &mockAuthorizer{}
@@ -574,7 +575,7 @@ func TestAuthorize_AuditLogFailure(t *testing.T) {
 		t.Fatalf("expected *audit.GateError, got %T: %v", err, err)
 	}
 	if !errors.Is(err, sinkErr) {
-		t.Errorf("AuditError must wrap the sink's own error, got %v", err)
+		t.Errorf("GateError must wrap the sink's own error, got %v", err)
 	}
 	if al.calls.Load() != 1 {
 		t.Fatalf("expected 1 audit call, got %d", al.calls.Load())
