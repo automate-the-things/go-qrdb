@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -709,17 +711,9 @@ func removeReplicaFromGroup(
 	current *placement.Placement,
 	replicaID uint64,
 ) (updated *placement.Placement, placementFailed bool, err error) {
-	swapped, perr := ps.CompareAndSwapPlacement(ctx, current, current)
+	current, perr := confirmGroup(ctx, ps, current)
 	if perr != nil {
 		return current, true, perr
-	}
-	if !swapped {
-		return current, true, &placement.StoreError{
-			TenantID: current.TenantID,
-			Database: current.Database,
-			Op:       "put",
-			Err:      &placement.ConflictError{},
-		}
 	}
 	if raftHost != nil {
 		if rerr := raftHost.RemoveFollowerNode(ctx, current.ShardID, replicaID); rerr != nil {
@@ -731,6 +725,56 @@ func removeReplicaFromGroup(
 		return current, true, perr
 	}
 	return updated, false, nil
+}
+
+// confirmGroupAttempts bounds confirmGroup. Each replica of a group changes
+// state twice on its way to a vote, so a few reads are enough.
+const confirmGroupAttempts = 10
+
+// confirmGroup returns the stored placement entry that current was read from,
+// before a member is removed on the strength of it. While a group gains its
+// voters its nodes write their replicas' states into the entry
+// (server.TenantShardReconciler), which changes nothing about the group the
+// caller read: the newer entry is returned. Any other change -- a drop, a
+// replica added or removed, another shard -- is a conflict.
+func confirmGroup(ctx context.Context, ps *placement.Store, current *placement.Placement) (*placement.Placement, error) {
+	for range confirmGroupAttempts {
+		swapped, err := ps.CompareAndSwapPlacement(ctx, current, current)
+		if err != nil {
+			return current, err
+		}
+		if swapped {
+			return current, nil
+		}
+		stored, err := ps.Get(ctx, current.TenantID, current.Database)
+		if err != nil {
+			return current, err
+		}
+		if !differsInStatesOnly(current, stored) {
+			break
+		}
+		current = stored
+	}
+	return current, &placement.StoreError{
+		TenantID: current.TenantID,
+		Database: current.Database,
+		Op:       "put",
+		Err:      &placement.ConflictError{},
+	}
+}
+
+// differsInStatesOnly reports whether a and b are the same entry but for the
+// states of its replicas.
+func differsInStatesOnly(a, b *placement.Placement) bool {
+	if len(a.Replicas) != len(b.Replicas) {
+		return false
+	}
+	restated := *b
+	restated.Replicas = slices.Clone(b.Replicas)
+	for i := range restated.Replicas {
+		restated.Replicas[i].State = a.Replicas[i].State
+	}
+	return reflect.DeepEqual(*a, restated)
 }
 
 const (
@@ -947,6 +991,9 @@ type DatabaseService struct {
 	scaleLeaderWaitTimeout  time.Duration
 	scaleLeaderWaitInterval time.Duration
 
+	// createVotersTimeout bounds awaitVoters.
+	createVotersTimeout time.Duration
+
 	// createTimeout bounds a database create (boundedCreate). Defaulted in
 	// NewDatabaseService to DefaultDatabaseCreateTimeout and overridable
 	// via WithDatabaseCreateTimeout.
@@ -981,6 +1028,7 @@ func NewDatabaseService(manager *database.Manager, opts ...DatabaseServiceOption
 		logger:                  slog.Default(),
 		scaleLeaderWaitTimeout:  defaultScaleLeaderWaitTimeout,
 		scaleLeaderWaitInterval: defaultScaleLeaderWaitInterval,
+		createVotersTimeout:     defaultCreateVotersTimeout,
 		createTimeout:           DefaultDatabaseCreateTimeout,
 		infoReadBound:           defaultInfoReadBound,
 	}
@@ -2219,6 +2267,7 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		}
 
 		s.deliverTenantKey(ctx, tenantID, info.Name, plan, tenantBarrierAutoUnseal)
+		s.awaitVoters(ctx, plan)
 	}
 
 	return &info, nil
@@ -2249,6 +2298,52 @@ func (s *DatabaseService) deliverTenantKey(ctx context.Context, tenantID, name s
 				slog.Any("error", deliverErr))
 		}
 	}
+}
+
+// awaitVoters returns once placement records as many voters as plan's group is
+// to have. One node founds the group and the others join it, so until then a
+// write the group acknowledges may be on a single node. After
+// createVotersTimeout the create goes on without them: a node that is down or
+// closed to the tenant does not fail it, and the group gains the voter when the
+// node is back.
+//
+// It waits only where the node changes Raft groups at all, and not for a group
+// of one, which gains nothing from it.
+func (s *DatabaseService) awaitVoters(ctx context.Context, plan *placement.Placement) {
+	if s.raftHost == nil || plan.WantedVoters < 2 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.createVotersTimeout)
+	defer cancel()
+	ticker := time.NewTicker(createVotersInterval)
+	defer ticker.Stop()
+	for {
+		// A failed read is no answer, so it is made again.
+		p, err := s.placementStore.Get(ctx, plan.TenantID, plan.Database)
+		if err == nil && (p.ShardID != plan.ShardID || p.Dropping || activeReplicas(p) >= p.WantedVoters) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			s.logger.Warn("database created before its raft group has all its voters",
+				slog.String("tenant", plan.TenantID),
+				slog.String("database", plan.Database),
+				slog.Int("wanted_voters", plan.WantedVoters))
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// activeReplicas is the number of voters p records.
+func activeReplicas(p *placement.Placement) int {
+	n := 0
+	for _, r := range p.Replicas {
+		if r.State == placement.ReplicaStateActive {
+			n++
+		}
+	}
+	return n
 }
 
 // validateRaftTopology enforces that a raft-backed database's requested Raft
@@ -2802,6 +2897,14 @@ const (
 	// defaultScaleLeaderWaitInterval is the default poll interval used by
 	// waitForShardLeaderKnown. Overridable via WithScaleLeaderWaitInterval.
 	defaultScaleLeaderWaitInterval = 250 * time.Millisecond
+
+	// defaultCreateVotersTimeout bounds how long a create of a dedicated-raft
+	// database waits for its group's voters. It is two reconciler polls: a
+	// node learns of the group within one, and the steps after it are quick.
+	defaultCreateVotersTimeout = 10 * time.Second
+
+	// createVotersInterval is the poll interval of awaitVoters.
+	createVotersInterval = 100 * time.Millisecond
 )
 
 // shardLeaderResolver is the one question waitForShardLeaderKnown asks of a

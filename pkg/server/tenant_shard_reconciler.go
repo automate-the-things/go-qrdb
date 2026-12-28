@@ -16,8 +16,10 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -328,11 +330,18 @@ func NewTenantShardReconciler(
 //     left running — absence from the placement table is not evidence of orphan
 //     status (BUG 2 fix).
 func (r *TenantShardReconciler) ReconcileOnce(ctx context.Context) {
+	r.reconcilePass(ctx)
+}
+
+// reconcilePass is ReconcileOnce, and returns a description of the groups the
+// pass found unsettled (settling): empty when there are none, and different
+// from the last pass's when one of them moved on.
+func (r *TenantShardReconciler) reconcilePass(ctx context.Context) string {
 	placements, err := r.placement.List(ctx)
 	if err != nil {
 		r.logger.Warn("placement reconciler: List failed",
 			slog.Any("error", err))
-		return
+		return "unread"
 	}
 
 	// allPlacements tracks every entry in the placement table, regardless of
@@ -340,6 +349,7 @@ func (r *TenantShardReconciler) ReconcileOnce(ctx context.Context) {
 	// distinguish "placement exists, I'm not in it" (demotion → stop) from
 	// "no placement entry" (meta-managed → leave running).
 	allPlacements := make(map[raftShardKey]*placement.Placement, len(placements))
+	var unsettled strings.Builder
 	for _, p := range placements {
 		key := raftShardKey{tenantID: p.TenantID, database: p.Database}
 		allPlacements[key] = p
@@ -359,6 +369,9 @@ func (r *TenantShardReconciler) ReconcileOnce(ctx context.Context) {
 			r.maybePromoteToObserverReady(ctx, p)
 		}
 		r.leadGroup(ctx, p)
+		if running && r.settling(p) {
+			fmt.Fprintf(&unsettled, "%d %t %v\n", p.ShardID, p.Founded, p.Replicas)
+		}
 	}
 
 	for _, s := range r.factory.ListStarted() {
@@ -385,6 +398,7 @@ func (r *TenantShardReconciler) ReconcileOnce(ctx context.Context) {
 				slog.Any("error", err))
 		}
 	}
+	return unsettled.String()
 }
 
 // closeDemoted stops a demoted or deleted shard, purging its on-disk dataDir
@@ -581,11 +595,7 @@ func (r *TenantShardReconciler) leadGroup(ctx context.Context, p *placement.Plac
 		voters = len(group.voters)
 		r.addPlacedObservers(ctx, p, group)
 	} else {
-		for _, rep := range p.Replicas {
-			if rep.State == placement.ReplicaStateActive {
-				voters++
-			}
-		}
+		voters = votersPlaced(p)
 	}
 
 	replicas := make([]placement.Replica, len(p.Replicas))
@@ -902,25 +912,27 @@ func (r *TenantShardReconciler) movesHeld(tenantID string) bool {
 //
 // On either path, a tenant barrier initialized or unsealed on this node
 // (WithBarrierUnsealNotifier) runs a pass at once, so a shard deferred for
-// its barrier starts without waiting for the next tick.
+// its barrier starts without waiting for the next tick. A pass that leaves a
+// group unsettled is soon followed by another (settlePace).
 //
 // Run blocks until ctx is cancelled.
 func (r *TenantShardReconciler) Run(ctx context.Context) {
 	if r.unsealNotifier != nil {
 		r.unsealNotifier.OnTenantUnsealed(r.queuePass)
 	}
-	r.ReconcileOnce(ctx)
+	pace := &settlePace{limit: r.pollInterval}
+	pace.after(r.reconcilePass(ctx))
 
 	events, err := r.placement.Watch(ctx)
 	if err == nil {
-		r.runWatch(ctx, events)
+		r.runWatch(ctx, events, pace)
 		return
 	}
 	if !errors.Is(err, placement.ErrWatchUnsupported) {
 		r.logger.Warn("placement reconciler: Watch failed, falling back to poll",
 			slog.Any("error", err))
 	}
-	r.runPoll(ctx)
+	r.runPoll(ctx, pace)
 }
 
 // runWatch delivers placement change events to the targeted reconcile handlers
@@ -930,7 +942,7 @@ func (r *TenantShardReconciler) Run(ctx context.Context) {
 // M1: a safety ticker fires ReconcileOnce at pollInterval so missed or
 // out-of-order watch events do not leave shards in a stale state. The ticker
 // also catches demotion that arrived while the reconciler was not watching.
-func (r *TenantShardReconciler) runWatch(ctx context.Context, events <-chan placement.Event) {
+func (r *TenantShardReconciler) runWatch(ctx context.Context, events <-chan placement.Event, pace *settlePace) {
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
 	for {
@@ -940,14 +952,19 @@ func (r *TenantShardReconciler) runWatch(ctx context.Context, events <-chan plac
 		case ev, ok := <-events:
 			if !ok {
 				r.logger.Info("placement reconciler: watch channel closed, switching to poll")
-				r.runPoll(ctx)
+				r.runPoll(ctx, pace)
 				return
 			}
 			r.handleEvent(ctx, ev)
+			if ev.Type == placement.EventPut && ev.Placement != nil && r.settling(ev.Placement) {
+				pace.soon()
+			}
 		case <-ticker.C:
-			r.ReconcileOnce(ctx)
+			pace.after(r.reconcilePass(ctx))
 		case <-r.kick:
-			r.ReconcileOnce(ctx)
+			pace.after(r.reconcilePass(ctx))
+		case <-pace.next:
+			pace.after(r.reconcilePass(ctx))
 		}
 	}
 }
@@ -996,7 +1013,7 @@ func (r *TenantShardReconciler) handleEvent(ctx context.Context, ev placement.Ev
 }
 
 // runPoll calls ReconcileOnce on every pollInterval tick until ctx is cancelled.
-func (r *TenantShardReconciler) runPoll(ctx context.Context) {
+func (r *TenantShardReconciler) runPoll(ctx context.Context, pace *settlePace) {
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
 	for {
@@ -1004,9 +1021,11 @@ func (r *TenantShardReconciler) runPoll(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			r.ReconcileOnce(ctx)
+			pace.after(r.reconcilePass(ctx))
 		case <-r.kick:
-			r.ReconcileOnce(ctx)
+			pace.after(r.reconcilePass(ctx))
+		case <-pace.next:
+			pace.after(r.reconcilePass(ctx))
 		}
 	}
 }

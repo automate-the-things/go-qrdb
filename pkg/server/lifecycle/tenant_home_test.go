@@ -67,6 +67,10 @@ func (f *fakeHomeServices) IsShardJoining(shardID uint64) bool {
 type fakeHomeProvisioner struct {
 	err    error
 	placed []string
+	// wanted is the number of voters the group is to have, and voters how
+	// many it has at each call; the last stands for every later call.
+	wanted int
+	voters []int
 }
 
 func (f *fakeHomeProvisioner) ProvisionTenantHome(_ context.Context, tenantID string) (*placement.Placement, error) {
@@ -74,7 +78,15 @@ func (f *fakeHomeProvisioner) ProvisionTenantHome(_ context.Context, tenantID st
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &placement.Placement{TenantID: tenantID, Database: database.TenantHomeName}, nil
+	p := &placement.Placement{TenantID: tenantID, Database: database.TenantHomeName, WantedVoters: f.wanted}
+	for i := range f.wanted {
+		state := placement.ReplicaStateObserver
+		if i < f.voters[min(len(f.placed), len(f.voters))-1] {
+			state = placement.ReplicaStateActive
+		}
+		p.Replicas = append(p.Replicas, placement.Replica{ReplicaID: uint64(i + 1), State: state})
+	}
+	return p, nil
 }
 
 // homeBundle returns a services bundle whose KV answers Get with getErr.
@@ -91,6 +103,7 @@ func newTestTenantHomes(svcs TenantHomeServices, prov TenantHomeProvisioner) *Te
 	h := NewTenantHomes(svcs, prov)
 	h.readyTimeout = 200 * time.Millisecond
 	h.readyInterval = 5 * time.Millisecond
+	h.votersTimeout = 100 * time.Millisecond
 	return h
 }
 
@@ -229,6 +242,38 @@ func TestTenantHomes_EnsureHome_WaitsWhileTheReplicaCatchesUp(t *testing.T) {
 	}
 	if len(svcs.asked) != 3 {
 		t.Fatalf("EnsureHome asked %d times whether the replica has caught up, want 3", len(svcs.asked))
+	}
+}
+
+// A group that serves with one voter cannot lose a node: the create returns
+// once it has the voters it is to have.
+func TestTenantHomes_EnsureHome_WaitsForTheVoters(t *testing.T) {
+	svcs := &fakeHomeServices{svcs: homeBundle(func() error { return nil })}
+	prov := &fakeHomeProvisioner{wanted: 3, voters: []int{0, 1, 2, 3}}
+	h := newTestTenantHomes(svcs, prov)
+	h.votersTimeout = time.Minute
+
+	if err := h.EnsureHome(context.Background(), "vault"); err != nil {
+		t.Fatalf("EnsureHome: %v", err)
+	}
+	if len(prov.placed) != 4 {
+		t.Fatalf("EnsureHome returned after %d reads of the placement, want 4: the first with three voters", len(prov.placed))
+	}
+}
+
+// A node that is down holds the create up for a bounded time and does not fail
+// it: the group serves, and gains the voter when the node is back.
+func TestTenantHomes_EnsureHome_MissingVoterDoesNotFailTheCreate(t *testing.T) {
+	svcs := &fakeHomeServices{svcs: homeBundle(func() error { return nil })}
+	prov := &fakeHomeProvisioner{wanted: 3, voters: []int{0, 2}}
+	h := newTestTenantHomes(svcs, prov)
+
+	start := time.Now()
+	if err := h.EnsureHome(context.Background(), "vault"); err != nil {
+		t.Fatalf("EnsureHome with a node down: %v", err)
+	}
+	if took := time.Since(start); took < h.votersTimeout {
+		t.Fatalf("EnsureHome gave up on the third voter after %v, before %v", took, h.votersTimeout)
 	}
 }
 

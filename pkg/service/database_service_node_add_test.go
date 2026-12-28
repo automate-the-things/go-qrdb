@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -161,7 +162,10 @@ func newNodeAddDatabaseService(
 	if raftHost != nil {
 		opts = append(opts, WithRaftHost(raftHost))
 	}
-	return NewDatabaseService(mgr, opts...), store
+	svc := NewDatabaseService(mgr, opts...)
+	// No reconciler runs here, so no group ever has its voters.
+	svc.(*DatabaseService).createVotersTimeout = 50 * time.Millisecond
+	return svc, store
 }
 
 // nodeAddRaftTenant returns a fresh IsolationRaft TenantInfo for add-node tests.
@@ -266,6 +270,49 @@ func TestCreateForTenant_PlacesObserversAndAddsNoReplica(t *testing.T) {
 			requireNoMembershipCall(t, host)
 			requireUnfounded(t, store, info, tc.replicas)
 		})
+	}
+}
+
+// A group that serves with one voter cannot lose a node: the create returns
+// once placement records the voters the group is to have.
+func TestCreateForTenant_WaitsForTheVoters(t *testing.T) {
+	t.Parallel()
+	svc, store := newNodeAddDatabaseService(t, leaderNodeID, &fakeRaftHost{}, nodeAddNodes())
+	svc.(*DatabaseService).createVotersTimeout = time.Minute
+
+	created := make(chan error, 1)
+	go func() {
+		cfg := testDBConfig("orders")
+		cfg.Replicas = 3
+		_, err := svc.CreateForTenant(nodeAddCtx(), cfg)
+		created <- err
+	}()
+	// The reconcilers' part: one more voter at a time.
+	for voters := 1; voters <= 3; voters++ {
+		var p *placement.Placement
+		for deadline := time.Now().Add(30 * time.Second); p == nil; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the create never placed the group")
+			}
+			p, _ = store.Get(context.Background(), "nodeadd-tenant", "orders")
+		}
+		select {
+		case err := <-created:
+			t.Fatalf("the create returned (%v) with %d voters of 3", err, voters-1)
+		case <-time.After(2 * createVotersInterval):
+		}
+		p.Replicas[voters-1].State = placement.ReplicaStateActive
+		if err := store.Put(context.Background(), p); err != nil {
+			t.Fatalf("placement Put: %v", err)
+		}
+	}
+	select {
+	case err := <-created:
+		if err != nil {
+			t.Fatalf("CreateForTenant: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the create did not return with every voter there")
 	}
 }
 
