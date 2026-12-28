@@ -273,6 +273,37 @@ change is refused once the tenant holds data (`ErrTenantHasData`). Changing
 `system`-tenant identity can exercise; a tenant's Admin can change `--name`,
 `--description` and `--metadata` on its own tenant only.
 
+### `qrdb tenant enrollment get <id>`
+
+Shows the tenant's enrollment settings, and whether each is stored or the
+default. Needs `tenants:read`.
+
+### `qrdb tenant enrollment set <id>`
+
+| Flag | Type | Meaning |
+|---|---|---|
+| `--ek-required` | bool | whether device enrollment needs a TPM endorsement key (EK); `true` until the tenant sets it |
+
+Sets the settings the flags name, leaves every other one as it is, and prints
+the settings as stored. A `set` with no flag is refused before anything is
+sent. Needs `tenants:set_enrollment`, and `tenants:set_enrollment:cross` for
+another tenant. Write a false value with `=`: `--ek-required=false`.
+
+```
+$ qrdb tenant enrollment get acme
+Tenant:       acme
+EK required:  true (default)
+$ qrdb tenant enrollment set acme --ek-required=false
+Tenant:       acme
+EK required:  false (stored)
+Updated:      2026-12-28T09:30:00Z
+Updated by:   admin
+```
+
+Both work over every `--protocol`. Several administrators may set at once: a
+`set` that keeps losing to the others is refused and changes nothing; run it
+again. See [api.md](api.md#enrollment-settings).
+
 ## Governance
 
 Everything in this section is the tenant's **plan**, and only the platform
