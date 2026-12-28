@@ -17,6 +17,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 
@@ -224,12 +225,15 @@ func (m *VectorIndexManager) searchStored(stg storage.Reader, q service.VectorSe
 // readEmbedding returns the stored vector of id, or nil when there is none.
 func readEmbedding(stg storage.Reader, namespace string, id uint64) ([]float32, error) {
 	data, err := stg.Get(vector.VectorKey(namespace, id))
-	if err != nil || data == nil {
-		return nil, err
+	if err != nil {
+		return nil, fmt.Errorf("engine: vector %d of namespace %q: read its record: %w", id, namespace, err)
+	}
+	if data == nil {
+		return nil, nil
 	}
 	rec, err := vector.DecodeVectorRecord(data)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("engine: vector %d of namespace %q: decode its record: %w", id, namespace, err)
 	}
 	return rec.Embedding, nil
 }
