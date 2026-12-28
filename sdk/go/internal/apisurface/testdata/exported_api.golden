@@ -11227,9 +11227,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDataPoint.Tags	field []github.c
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDataPoint.TimestampNs	field int64 `json:"timestamp_ns"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDataPoint.Value	field float64 `json:"value"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteRequest	type struct
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteRequest.EndNs	field int64 `json:"end_ns,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteRequest.EndNs	field *int64 `json:"end_ns,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteRequest.Metric	field string `json:"metric"`
-github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteRequest.StartNs	field int64 `json:"start_ns,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteRequest.StartNs	field *int64 `json:"start_ns,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteRequest.Tags	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSTag `json:"tags,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSGetRetentionRequest	type struct

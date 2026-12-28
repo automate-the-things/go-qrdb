@@ -236,11 +236,12 @@ type tsGroupedResultWire struct {
 	AggregatedValue *float64          `json:"aggregated_value,omitempty"`
 }
 
+// tsDeleteSeriesRequest leaves a missing bound out; a bound of 0 is sent.
 type tsDeleteSeriesRequest struct {
 	Metric  string            `json:"metric"`
 	Tags    map[string]string `json:"tags,omitempty"`
-	StartNs int64             `json:"start_ns,omitempty"`
-	EndNs   int64             `json:"end_ns,omitempty"`
+	StartNs *int64            `json:"start_ns,omitempty"`
+	EndNs   *int64            `json:"end_ns,omitempty"`
 }
 
 type tsGetRetentionRequest struct {

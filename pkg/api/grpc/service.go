@@ -1900,10 +1900,10 @@ func (s *qrdbServiceServer) TSDeleteSeries(ctx context.Context, req *pb.TSDelete
 		Tags:   protoTagsToMap(req.GetTags()),
 	}
 
-	if req.GetStartNs() != 0 {
+	if req.StartNs != nil {
 		dr.StartTime = time.Unix(0, req.GetStartNs())
 	}
-	if req.GetEndNs() != 0 {
+	if req.EndNs != nil {
 		dr.EndTime = time.Unix(0, req.GetEndNs())
 	}
 

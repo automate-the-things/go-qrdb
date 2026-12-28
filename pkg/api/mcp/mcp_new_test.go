@@ -3314,6 +3314,53 @@ func TestHandleTSDeleteSeries_WithTimeRange(t *testing.T) {
 	}
 }
 
+// TestHandleTSDeleteSeries_Bounds: only a missing or null bound is none. Zero
+// is 1970, and a value that is no number is refused, not dropped.
+func TestHandleTSDeleteSeries_Bounds(t *testing.T) {
+	var captured *timeseries.DeleteRequest
+	handler := handleTSDeleteSeries(&mockTimeSeriesService{
+		deleteSeriesFn: func(_ context.Context, req *timeseries.DeleteRequest) error {
+			captured = req
+			return nil
+		},
+	})
+	for name, tc := range map[string]struct {
+		value   any
+		want    time.Time
+		refused bool
+	}{
+		"null":         {value: nil},
+		"zero":         {value: float64(0), want: time.Unix(0, 0)},
+		"negative":     {value: float64(-2), want: time.Unix(0, -2)},
+		"string":       {value: "-2", want: time.Unix(0, -2)},
+		"not a number": {value: "yesterday", refused: true},
+		"empty string": {value: "", refused: true},
+	} {
+		for _, bound := range []string{"start", "end"} {
+			t.Run(name+"/"+bound, func(t *testing.T) {
+				captured = nil
+				result, err := handler(context.Background(), makeReq(map[string]any{"metric": "cpu", bound: tc.value}))
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if result.IsError != tc.refused || (captured == nil) != tc.refused {
+					t.Fatalf("refused = %v with delete %+v, want refused = %v", result.IsError, captured, tc.refused)
+				}
+				if tc.refused {
+					return
+				}
+				got, other := captured.StartTime, captured.EndTime
+				if bound == "end" {
+					got, other = other, got
+				}
+				if !got.Equal(tc.want) || !other.IsZero() {
+					t.Fatalf("bounds = %v and %v, want %v and none", got, other, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestHandleTSDeleteSeries_WithTags(t *testing.T) {
 	var captured *timeseries.DeleteRequest
 	svc := &mockTimeSeriesService{

@@ -449,11 +449,11 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		args["tags"] = tagsJSON
 	}
 
-	if req.StartNs != 0 {
-		args["start"] = req.StartNs
+	if req.StartNs != nil {
+		args["start"] = *req.StartNs
 	}
-	if req.EndNs != 0 {
-		args["end"] = req.EndNs
+	if req.EndNs != nil {
+		args["end"] = *req.EndNs
 	}
 
 	_, callErr := t.callTool(ctx, "qrdb_ts_delete_series", args)

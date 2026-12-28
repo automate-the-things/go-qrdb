@@ -950,9 +950,9 @@ export interface TSDeleteRequest {
     readonly metric: string;
     /** Optional tag filters to narrow deletion scope. */
     readonly tags?: readonly TSTag[];
-    /** Start of the time range in nanoseconds (inclusive, 0 for all). */
+    /** Start of the time range in nanoseconds (inclusive). Leave it out for no start; 0 is 1970. */
     readonly startNs?: number;
-    /** End of the time range in nanoseconds (inclusive, 0 for all). */
+    /** End of the time range in nanoseconds (inclusive). Leave it out for no end; 0 is 1970. */
     readonly endNs?: number;
 }
 

@@ -423,11 +423,11 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		}
 		params.Set("tags", tags)
 	}
-	if req.StartNs > 0 {
-		params.Set("start_ns", strconv.FormatInt(req.StartNs, 10))
+	if req.StartNs != nil {
+		params.Set("start_ns", strconv.FormatInt(*req.StartNs, 10))
 	}
-	if req.EndNs > 0 {
-		params.Set("end_ns", strconv.FormatInt(req.EndNs, 10))
+	if req.EndNs != nil {
+		params.Set("end_ns", strconv.FormatInt(*req.EndNs, 10))
 	}
 	if encoded := params.Encode(); encoded != "" {
 		reqURL += "?" + encoded
