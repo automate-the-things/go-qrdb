@@ -2502,6 +2502,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrEnumerationNotSupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorAlreadyExists	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorConditionFailed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorListChanging	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorMembershipUndecided	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorRevoked	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorTypeUnsupported	var error
@@ -2716,6 +2717,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.Error	method (*T)()
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.UserID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorMTLS	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "mtls"
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError	type = github.com/jeremyhahn/go-qrdb/pkg/service.FactorMembershipUndecidedError
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.Attempts	field int
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.FactorID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.UserID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorPIV	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "piv"
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorRevokedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.FactorRevokedError
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorRevokedError.Error	method (*T)() string

@@ -164,7 +164,8 @@ type ActiveFactorChecker = service.ActiveFactorChecker
 // alongside UserAuthFactorServicer: ListStrict returns every factor of the
 // user, active and revoked, in registration order, or an error, where
 // UserAuthFactorServicer.List is the display read that skips what it cannot
-// read. It has no wire call; assert the servicer to this interface.
+// read. A factor whose enrollment is not known to have committed fails the
+// call. It has no wire call; assert the servicer to this interface.
 type StrictUserAuthFactorLister = service.StrictUserAuthFactorLister
 
 // FactorListChangingError is returned by ListStrict when the user's factor
@@ -173,6 +174,15 @@ type FactorListChangingError = service.FactorListChangingError
 
 // ErrFactorListChanging is the sentinel *FactorListChangingError unwraps to.
 var ErrFactorListChanging = service.ErrFactorListChanging
+
+// FactorMembershipUndecidedError is returned by ListStrict when the user's
+// factor set record and primary records do not agree on a factor (see
+// service.FactorMembershipUndecidedError).
+type FactorMembershipUndecidedError = service.FactorMembershipUndecidedError
+
+// ErrFactorMembershipUndecided is the sentinel
+// *FactorMembershipUndecidedError unwraps to.
+var ErrFactorMembershipUndecided = service.ErrFactorMembershipUndecided
 
 // AttestationRecorder is the trusted-server path for recording what an
 // enrollment ceremony PROVED about a factor -- the ONE writer of the
