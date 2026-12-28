@@ -204,7 +204,9 @@ standalone/clustered choice at setup time.)
    until the group has the number of replicas you asked for. Until a second
    replica has caught up, the data is on one node. The create waits up to 10
    seconds for all replicas to be voters. It succeeds without a node whose
-   barrier is still sealed, and that node joins once it is unsealed.
+   barrier is still sealed, and that node joins once it is unsealed. On a slow
+   disk the create can also return before all replicas are voters, and the
+   group goes on adding them.
 
 ---
 

@@ -758,6 +758,10 @@ the voters it lists.
 A group with one voter cannot lose a node, so a create that asked for several
 replicas returns once all of them are voters. It waits at most 10 seconds: a
 node whose barrier is sealed joins later, and the create does not fail for it.
+On a slow disk the adding and catching up can take longer than that, and the
+create then returns before the group has all its voters. The group serves and
+goes on growing, but while it has one voter or two the loss of one stops it.
+The placement entry shows which replicas are voters.
 While a group is short of what its entry asks for, the reconciler of each of
 its nodes makes its next pass after 250 ms and not after the poll interval.
 
