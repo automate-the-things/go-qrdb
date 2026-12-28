@@ -10339,6 +10339,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.LockListResponse.Locks	field []*g
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LockReleaseRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LockReleaseRequest.FencingToken	field int64 `json:"fencing_token"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LockReleaseRequest.Key	field string `json:"key"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest.Factors	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.Factor
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest.Hint	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest.Type	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.BeginLogin	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.FinishLogin	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse, error)
@@ -12070,7 +12075,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodErr
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError.Module	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger	type interface
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger.BeginChallenge	method(ctx context.Context, tenantID string, factorType github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType, hint string) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger.BeginChallenge	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier.Type	method() github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier.Verify	method(ctx context.Context, factor *github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor, challenge github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyChallenge) error
@@ -12103,6 +12108,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingSessionIssuerErro
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingSessionIssuerError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserAuthFactorServiceError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserAuthFactorServiceError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserServiceError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserServiceError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn.Invoke	method (*T)(ctx context.Context, method string, args any, reply any, opts ...google.golang.org/grpc.CallOption) error
