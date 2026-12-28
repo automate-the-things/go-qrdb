@@ -509,6 +509,14 @@ func TestListStrict_FactorSetRecordFaultsFail(t *testing.T) {
 			t.Fatalf("ListStrict = %v, %v; want the read failure alone", strictIDs(got), err)
 		}
 	})
+	t.Run("unreadable on the second read", func(t *testing.T) {
+		lister, kv := newService(t)
+		kv.fault, kv.passes = errors.New("transient read failure"), 1
+		got, err := lister.ListStrict(context.Background(), 7)
+		if !errors.Is(err, kv.fault) || got != nil {
+			t.Fatalf("ListStrict = %v, %v; want the read failure alone", strictIDs(got), err)
+		}
+	})
 	t.Run("undecodable", func(t *testing.T) {
 		lister, kv := newService(t)
 		if err := kv.Put(context.Background(), factorSetKey(7), []byte("{not json")); err != nil {
@@ -525,15 +533,20 @@ func TestListStrict_FactorSetRecordFaultsFail(t *testing.T) {
 	})
 }
 
-// faultingSetKV fails every read of a factor set record with fault, once set.
+// faultingSetKV fails every read of a factor set record with fault, once set
+// and after passes more reads have succeeded.
 type faultingSetKV struct {
 	*kvstore.MemoryKVStore
-	fault error
+	fault  error
+	passes int
 }
 
 func (f *faultingSetKV) Get(ctx context.Context, key string) ([]byte, error) {
 	if f.fault != nil && strings.HasPrefix(key, userFactorSetPrefix) {
-		return nil, f.fault
+		if f.passes == 0 {
+			return nil, f.fault
+		}
+		f.passes--
 	}
 	return f.MemoryKVStore.Get(ctx, key)
 }
