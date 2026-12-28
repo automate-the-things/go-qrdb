@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"testing"
 
@@ -90,7 +91,7 @@ func goldenWrappedRootKey(t *testing.T) *wrappedRootKey {
 			}
 			return &wrappedRootKey{
 				Version:    wrappedRootKeyVersion,
-				Algorithm:  byte(AlgAES256GCM),
+				Header:     mustHex(t, headerHex),
 				Nonce:      bytes.Repeat([]byte{0x11}, AlgAES256GCM.NonceSize()),
 				Ciphertext: bytes.Repeat([]byte{0x22}, 48),
 				Roster:     raw,
@@ -108,11 +109,15 @@ func TestWrappedRootKeyGolden_Current(t *testing.T) {
 	formatgolden.Current(t, wrappedRootFormat, wrappedRootVersionConst, wrappedRootKeyVersion, "json", blob)
 }
 
-// TestWrappedRootKeyGolden_Fixtures loads every checked-in wrapped root key
-// fixture through the barrier's own reader.
+// TestWrappedRootKeyGolden_Fixtures loads the checked-in wrapped root key
+// fixtures through the barrier's own reader. Version 2 has no algorithm header
+// and is not read.
 func TestWrappedRootKeyGolden_Fixtures(t *testing.T) {
 	ctx := context.Background()
 	for _, f := range formatgolden.Fixtures(t, wrappedRootFormat) {
+		if f.Version == 2 {
+			continue // refused: TestWrappedRootKey_Version2Refused
+		}
 		store := NewMemoryBackend()
 		b, err := NewStorageBarrier(testLogger(), store, BarrierConfig{RootKeyPath: goldenWrappedRootKeyPath}, testSoftwareStrategy(t))
 		if err != nil {
@@ -126,7 +131,7 @@ func TestWrappedRootKeyGolden_Fixtures(t *testing.T) {
 			formatgolden.DecodeFailed(t, wrappedRootFormat, wrappedRootVersionConst, f, err)
 		}
 		formatgolden.Field(t, wrappedRootFormat, wrappedRootVersionConst, f, "Version", w.Version, f.Version)
-		formatgolden.Field(t, wrappedRootFormat, wrappedRootVersionConst, f, "Algorithm", w.Algorithm, byte(AlgAES256GCM))
+		formatgolden.Field(t, wrappedRootFormat, wrappedRootVersionConst, f, "Header", hex.EncodeToString(w.Header), headerHex)
 		formatgolden.Field(t, wrappedRootFormat, wrappedRootVersionConst, f, "nonce length", len(w.Nonce), AlgAES256GCM.NonceSize())
 		formatgolden.Field(t, wrappedRootFormat, wrappedRootVersionConst, f, "ciphertext length", len(w.Ciphertext), 48)
 		formatgolden.Field(t, wrappedRootFormat, wrappedRootVersionConst, f, "roster domain", roster.Domain, DomainUnseal)

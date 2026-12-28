@@ -23,7 +23,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/formatgolden"
 )
 
 // fixtureUnsealKeyHex and fixtureRootKeyHex are AES-256 keys drawn fresh for
@@ -49,6 +53,11 @@ const (
 	// literal on purpose: deriving it from AlgAES256GCM.NonceSize() would make
 	// the assertions circular.
 	wireNonceLen = 12
+
+	// headerHex is the algorithm header of a wrap: version 1, AES-256-GCM, no
+	// KDF, no MAC, no parameters. A literal, so that the tests do not take it
+	// from the writer.
+	headerHex = "01" + "0b4145532d3235362d47434d" + "00" + "00" + "0000"
 
 	// v1WrappedBlob is a wrapped-root-key blob in the format that predates
 	// holder rosters (version 1, no roster, AAD without a digest).
@@ -104,6 +113,9 @@ func TestWrappedRootKey_WritesSeparateNonceFormat(t *testing.T) {
 	if w.Version != wrappedRootKeyVersion || len(w.Roster) == 0 {
 		t.Fatalf("blob version %d, roster %d bytes", w.Version, len(w.Roster))
 	}
+	if got := hex.EncodeToString(w.Header); got != headerHex {
+		t.Fatalf("header = %s, want %s", got, headerHex)
+	}
 	if len(w.Nonce) != wireNonceLen || len(w.Ciphertext) != 48 {
 		t.Fatalf("nonce/ciphertext = %d/%d, want %d/48", len(w.Nonce), len(w.Ciphertext), wireNonceLen)
 	}
@@ -121,7 +133,7 @@ func TestWrappedRootKey_WritesSeparateNonceFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	aad := []byte("go-qrdb/seal/wrapped-root-key/v2|" + fixtureRootKeyPath + "|unseal|" + hex.EncodeToString(digest))
+	aad := []byte("go-qrdb/seal/wrapped-root-key/v3|" + fixtureRootKeyPath + "|unseal|" + hex.EncodeToString(digest) + "|" + headerHex)
 	rejoined := append(append([]byte{}, w.Nonce...), w.Ciphertext...)
 	// #nosec G407 -- nonce argument MUST be nil: this AEAD reads the nonce from the front of the frame.
 	got, err := aead.Open(nil, nil, rejoined, aad)
@@ -241,6 +253,129 @@ func TestWrappedRootKey_RejectsTruncatedNonce(t *testing.T) {
 // TestLoadWrapped_PreRosterBlobIsRosterMissing pins the breaking-change
 // behaviour: a blob written before holder rosters cannot be read as a
 // roster-bound key, and says so.
+// TestWrappedRootKey_HeaderInAssociatedData proves the algorithm header is
+// authenticated: a blob does not open under a header other than the one it was
+// sealed with, even when both name the same algorithm.
+func TestWrappedRootKey_HeaderInAssociatedData(t *testing.T) {
+	b := fixtureBarrier()
+	key, root := mustHex(t, fixtureUnsealKeyHex), mustHex(t, fixtureRootKeyHex)
+	w, digest := wrapFixture(t, b, DomainUnseal)
+	aead, err := b.unsealKeyAEAD(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The registry has one AEAD, so another readable header cannot be put in the
+	// blob. Sealing under a changed header instead gives the same mismatch.
+	for name, sealedUnder := range map[string][]byte{
+		"no header":      nil,
+		"another header": append(mustHex(t, headerHex), 0x00),
+	} {
+		t.Run(name, func(t *testing.T) {
+			forged := *w
+			forged.Nonce, forged.Ciphertext, err = sealWrapped(aead, wireNonceLen, root, b.wrappedKeyAAD(DomainUnseal, digest, sealedUnder))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.unwrapRootKey(DomainUnseal, &forged, digest, key); !errors.Is(err, ErrUnsealKeyMismatch) {
+				t.Fatalf("err = %v, want ErrUnsealKeyMismatch", err)
+			}
+		})
+	}
+}
+
+// TestWrappedRootKey_RefusesHeaderThatDoesNotFit covers every header a wrapped
+// root key does not carry. Each is refused with the algparams error, from the
+// stored blob and with the right key alike, and never as wrong shares.
+func TestWrappedRootKey_RefusesHeaderThatDoesNotFit(t *testing.T) {
+	marshal := func(h algparams.Header) []byte {
+		raw, err := h.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	var (
+		missing     *algparams.MissingHeaderError
+		malformed   *algparams.MalformedHeaderError
+		unsupported *algparams.UnsupportedAlgorithmError
+	)
+	for name, tc := range map[string]struct {
+		header []byte
+		want   any
+	}{
+		"no header":         {nil, &missing},
+		"another version":   {append([]byte{0x02}, mustHex(t, headerHex)[1:]...), &missing},
+		"cut short":         {mustHex(t, headerHex)[:9], &malformed},
+		"trailing bytes":    {append(mustHex(t, headerHex), 0x00), &malformed},
+		"with a MAC":        {marshal(algparams.Header{AEAD: algparams.AES256GCM, MAC: algparams.HMACSHA256}), &malformed},
+		"with a KDF":        {marshal(algparams.Header{AEAD: algparams.AES256GCM, KDF: algparams.HKDFSHA256, KDFOutputLength: 32}), &malformed},
+		"a KDF, no AEAD":    {marshal(algparams.Header{KDF: algparams.HKDFSHA256, KDFOutputLength: 32}), &malformed},
+		"unknown algorithm": {append([]byte{0x01, 0x04, 'N', 'O', 'N', 'E'}, 0, 0, 0, 0), &unsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			b := &StorageBarrier{base: NewMemoryBackend(), config: BarrierConfig{RootKeyPath: fixtureRootKeyPath}}
+			w, digest := wrapFixture(t, b, DomainUnseal)
+			w.Header = tc.header
+			_, err := b.unwrapRootKey(DomainUnseal, w, digest, mustHex(t, fixtureUnsealKeyHex))
+			if !errors.Is(err, ErrWrappedRootKeyCorrupt) || !errors.As(err, tc.want) {
+				t.Fatalf("unwrap: err = %v, want ErrWrappedRootKeyCorrupt with %T", err, tc.want)
+			}
+			blob, err := json.Marshal(w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.base.Put(ctx, b.wrappedKeyPath(DomainUnseal), blob); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := b.HolderRoster(ctx, DomainUnseal); !errors.Is(err, ErrWrappedRootKeyCorrupt) || !errors.As(err, tc.want) {
+				t.Fatalf("load: err = %v, want ErrWrappedRootKeyCorrupt with %T", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestWrappedRootKey_Version2Refused holds that the form before the algorithm
+// header is refused while the node is still sealed, with the error that says
+// the header is missing, and that a node armed for its first key does not take
+// such a blob for an absent one.
+func TestWrappedRootKey_Version2Refused(t *testing.T) {
+	ctx := context.Background()
+	blob, err := os.ReadFile(formatgolden.Path(wrappedRootFormat, 2, "json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &StorageBarrier{base: NewMemoryBackend(), config: BarrierConfig{RootKeyPath: goldenWrappedRootKeyPath}}
+	if err := b.base.Put(ctx, b.wrappedKeyPath(DomainUnseal), blob); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(what string, err error) {
+		t.Helper()
+		var missing *algparams.MissingHeaderError
+		if !errors.Is(err, ErrWrappedRootKeyCorrupt) || !errors.As(err, &missing) {
+			t.Fatalf("%s: err = %v, want ErrWrappedRootKeyCorrupt with MissingHeaderError", what, err)
+		}
+	}
+	_, _, err = b.HolderRoster(ctx, DomainUnseal)
+	refused("roster", err)
+	_, err = b.resolveDomainKey(ctx, DomainUnseal, mustHex(t, fixtureUnsealKeyHex))
+	refused("quorum key", err)
+
+	b.arming.Store(&shamirArming{roster: fixtureRoster(t, DomainUnseal)})
+	_, _, err = b.HolderRoster(ctx, DomainUnseal)
+	refused("roster of an armed node", err)
+
+	// Relabelled as version 3, the blob still has no header.
+	var w wrappedRootKey
+	if err := json.Unmarshal(blob, &w); err != nil {
+		t.Fatal(err)
+	}
+	w.Version = wrappedRootKeyVersion
+	_, err = b.unwrapRootKey(DomainUnseal, &w, nil, mustHex(t, fixtureUnsealKeyHex))
+	refused("relabelled", err)
+}
+
 func TestLoadWrapped_PreRosterBlobIsRosterMissing(t *testing.T) {
 	ctx := context.Background()
 	backend := NewMemoryBackend()
