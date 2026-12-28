@@ -464,3 +464,20 @@ func TestFactorRecord_FailedReadFailsTheCall(t *testing.T) {
 		})
 	}
 }
+
+// A user-index entry can outlive its factor. A purge finds the entry, has no
+// record to delete for it, and drops the entry all the same.
+func TestFactorRecord_PurgeDropsStaleIndexEntry(t *testing.T) {
+	ctx := context.Background()
+	h := newRecordHarness(t)
+	h.add(t, recordFactor("one"))
+	if err := h.kv.Put(ctx, factorrecord.UserIndexKey(recordUser, "ghost"), []byte("ghost")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if n, err := h.first.(UserAuthFactorPurger).Purge(ctx, recordUser); err != nil || n != 1 {
+		t.Fatalf("Purge = %d, %v; want the one stored factor", n, err)
+	}
+	if got := h.keys(t); !slices.Equal(got, []string{factorrecord.SetKey(recordUser)}) {
+		t.Fatalf("keys after Purge = %v, want the factor set only", got)
+	}
+}
