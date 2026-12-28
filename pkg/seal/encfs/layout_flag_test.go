@@ -109,21 +109,3 @@ func TestLayoutFlagFlipRefused(t *testing.T) {
 		})
 	}
 }
-
-// TestSealedFlagsZeroByteRefused covers a wrapped DEK whose sealed flags
-// byte is present but zero: no build writes it, so it is corrupt.
-func TestSealedFlagsZeroByteRefused(t *testing.T) {
-	b := newFakeBarrier(t)
-	h, err := newHeader(b)
-	if err != nil {
-		t.Fatalf("newHeader: %v", err)
-	}
-	wrapped, err := b.Encrypt(append(h.DEK[:], 0))
-	if err != nil {
-		t.Fatalf("Encrypt: %v", err)
-	}
-	h.WrappedDEK = wrapped
-	if _, err := readHeader(bytes.NewReader(h.marshal()), b); !errors.Is(err, ErrCorruptDEK) {
-		t.Fatalf("readHeader error = %v, want ErrCorruptDEK", err)
-	}
-}

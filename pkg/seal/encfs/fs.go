@@ -315,7 +315,7 @@ func (fs *FS) freshFramedHeader() (*header, error) {
 // acknowledged before the file's first Sync, so such a file holds no
 // acknowledged record: it reads as a log of logical size 0.
 func (fs *FS) emptyFramedRO(base filesys.File, h *header) (*encryptedFile, error) {
-	crypto, err := newBlockCrypto(h.DEK[:])
+	crypto, err := newBlockCrypto(h.Algorithms, h.DEK[:])
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +342,7 @@ func (fs *FS) freshOverTornHeader(base filesys.File, h *header, physicalSize int
 		// and commit slots; never write past the bytes Create wrote.
 		return nil, ErrTruncatedHeader
 	}
-	crypto, err := newBlockCrypto(h.DEK[:])
+	crypto, err := newBlockCrypto(h.Algorithms, h.DEK[:])
 	if err != nil {
 		return nil, err
 	}
