@@ -257,7 +257,7 @@ func (c *shardIDsCluster) createDatabase(t *testing.T, url, what, name string, r
 	ambiguous := false
 	if !pollUntil(90*time.Second, 500*time.Millisecond, func() bool {
 		body, st, err = c.do(http.MethodPost, url, map[string]interface{}{
-			"name": name, "backend": "pebble", "replicas": replicas,
+			"name": name, "backend": "raft", "replicas": replicas,
 		})
 		switch {
 		case err != nil, st == http.StatusServiceUnavailable:

@@ -2093,6 +2093,29 @@ func TestDatabaseService_OnlyABarrierCreateChecksForExistingLogs(t *testing.T) {
 	}
 }
 
+// TestCreateForTenant_System_BarrierCreateChecksForExistingLogs verifies the
+// system tenant's barrier create still refuses a name whose logs it would
+// adopt, and leaves no database.
+func TestCreateForTenant_System_BarrierCreateChecksForExistingLogs(t *testing.T) {
+	svc, mgr := newTestDatabaseServiceWithBarrier(t)
+	logs := &stubLogReclaimer{createErr: &DatabaseLogsExistError{TenantID: tenantid.System, Database: "sealed", Logs: 2}}
+	svc.SetLogReclaimer(logs)
+	cfg := testDBConfig("sealed")
+	cfg.Barrier = &database.DatabaseBarrierConfig{Enabled: true, Mode: database.BarrierModePassphrase}
+	ctx := tenant.WithTenantID(context.Background(), tenantid.System)
+
+	_, err := svc.CreateForTenantWithCredentials(ctx, cfg, seal.MustCredentials(context.Background(), []byte(barrierDatabasePass)))
+	if exists, ok := errors.AsType[*DatabaseLogsExistError](err); !ok || exists.Logs != 2 {
+		t.Fatalf("barrier create over a refusing check = %v; want the DatabaseLogsExistError", err)
+	}
+	if len(logs.createChecks) != 1 || logs.createChecks[0] != [2]string{tenantid.System, "sealed"} {
+		t.Errorf("create checks = %v; want one for the system tenant", logs.createChecks)
+	}
+	if _, err := mgr.Get("sealed"); err == nil {
+		t.Error("the refused database was left in the catalog")
+	}
+}
+
 // TestDatabaseService_DropOfAnUntenantedDatabaseReclaimsItsLogs proves an
 // admin Drop of a database created with no tenant checks and reclaims its
 // verifiable logs (the reclaimer files them under the system tenant), so a
