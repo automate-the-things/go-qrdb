@@ -120,7 +120,10 @@ func TestTimeSeriesService_Uncapped_DoesNotAskTheGate(t *testing.T) {
 }
 
 func TestIndexService_CapsNotActive_ProposesUncapped(t *testing.T) {
-	host := &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost("a", "b")}
+	host := &featureSetIndexHost{
+		indexRegistryHost: newIndexRegistryHost("a", "b"),
+		active:            []feature.Feature{featuregate.IndexKeyOrder, featuregate.IndexCatalog},
+	}
 	svc := NewIndexService(host, 1, WithMaxIndexes(2))
 	if err := svc.CreateIndex(context.Background(), "c", "f", IndexConfig{}); err != nil {
 		t.Fatalf("CreateIndex before command-caps activates: %v, want admitted", err)

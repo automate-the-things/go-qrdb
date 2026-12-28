@@ -70,6 +70,12 @@ func NewIndexService(host Host, shardID uint64, opts ...IndexServiceOption) Inde
 // create for a name not among the shard's indexes once the cap is reached;
 // the refusal reaches the caller as *IndexLimitError. A create naming an
 // existing index is decided as it would be uncapped.
+//
+// An index is created only in the form that records its definition in the
+// replicated index catalog: in a gated group a create of a new name is refused
+// with *feature.NotActiveError, which a caller may retry, until
+// featuregate.IndexCatalog and featuregate.IndexKeyOrder are enabled for the
+// shard (createWithoutKeyOrder). A host that gates nothing creates at once.
 func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, config IndexConfig) error {
 	// CaseInsensitive is the inverse of the config's CaseSensitive: the wire
 	// flag marks the positive claim so an absent bit means case-sensitive,
@@ -211,10 +217,15 @@ const valueTypeProbeBound = "x"
 //     proposal (done): without the key-order form the apply path keeps such
 //     an index as it is, so the proposal could only be a no-op, or become a
 //     type change were the name dropped and created again ahead of it;
-//   - a numeric create of a name no index holds is refused with
-//     *feature.NotActiveError, so every create such a proposer proposes is a
-//     text create of a missing name, and two outstanding creates of one name
-//     cannot change its value type whichever commits first.
+//   - a create of a name no index holds is refused with
+//     *feature.NotActiveError, whichever value type it asks for: applied
+//     without the key-order form it would leave an index whose definition the
+//     index catalog does not record, which a member that restarts or recovers
+//     from a snapshot no longer holds (go-qrdb#3422).
+//
+// A text create on a shard with no index subsystem is proposed, and the
+// proposal reports the missing subsystem: waiting for a feature would not
+// give it one.
 //
 // A state machine that does not answer index.IndexDefinitionRequest is probed
 // with a scan no numeric index can parse (valueTypeProbeBound); that probe
@@ -236,6 +247,10 @@ func (s *IndexService) createWithoutKeyOrder(ctx context.Context, name string, c
 		}
 		return true, nil
 	}
+	var unconfigured *statemachine.ServiceNotConfiguredError
+	if errors.As(err, &unconfigured) && !wantNumeric {
+		return false, nil
+	}
 	if !indexMissing(err) {
 		exists, numeric, perr := s.probeValueType(ctx, name)
 		if perr != nil {
@@ -248,10 +263,7 @@ func (s *IndexService) createWithoutKeyOrder(ctx context.Context, name string, c
 			return false, nil
 		}
 	}
-	if wantNumeric {
-		return false, s.keyOrderNotActive()
-	}
-	return false, nil
+	return false, s.keyOrderNotActive()
 }
 
 // indexMissing reports whether err answers an index read for a name no index
