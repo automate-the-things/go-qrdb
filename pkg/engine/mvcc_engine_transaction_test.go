@@ -213,8 +213,9 @@ func TestMVCCEngine_Update_AFailedEntryLeavesTheDurableRevisionIntact(t *testing
 	stg.failPrefix = nil
 
 	// The in-memory counter IS ahead — the observation is accurate.
-	if eng.Store().CurrentRevision() <= committedRev {
-		t.Skip("the earlier entry did not advance the revision; nothing to assert")
+	if got := eng.Store().CurrentRevision(); got <= committedRev {
+		t.Fatalf("in-memory revision after the failed Update = %d, want more than the committed %d: "+
+			"the earlier entry did not advance it", got, committedRev)
 	}
 
 	// A restart is the only way forward from a failed apply, and it rebuilds the
