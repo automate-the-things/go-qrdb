@@ -51,7 +51,12 @@ type leaderReporter interface {
 // A cluster that has activated a feature this binary lacks is logged as an
 // error and the gate is left down: this node never advertises, so no group
 // holding it is ever enabled by a gate that is not already activated.
-func (n *Node) startFeatureGate(host leaderReporter, activations featuregate.ActivationKV) {
+//
+// The returned channel closes once the attempts have ended: the node is
+// admitted or refused, needs no check, or is closing. See
+// awaitFounderAdmission.
+func (n *Node) startFeatureGate(host leaderReporter, activations featuregate.ActivationKV) <-chan struct{} {
+	done := make(chan struct{})
 	gate := n.featureGate
 	client := n.featureClient.Load()
 	if gate == nil || client == nil || activations == nil {
@@ -61,12 +66,14 @@ func (n *Node) startFeatureGate(host leaderReporter, activations featuregate.Act
 			n.featureLogger().Warn("feature gate: release admission cannot run on this node; " +
 				"serving without the restart release check")
 		}
-		return
+		close(done)
+		return done
 	}
 	ctx := n.background()
 	n.featureWG.Add(1)
 	go func() {
 		defer n.featureWG.Done()
+		defer close(done)
 		// leaseless is set once the state machine is found to have no
 		// leases: the advertisement, and so Gate.Start, cannot run, but
 		// release admission runs from the release history and the joiners'
@@ -114,6 +121,26 @@ func (n *Node) startFeatureGate(host leaderReporter, activations featuregate.Act
 			}
 		}
 	}()
+	return done
+}
+
+// awaitFounderAdmission holds the boot of a founder alone in members until
+// the release check startFeatureGate runs has ended (done), so the
+// constructor hands out a node that serves: its shard already does, and it has
+// no peer still to start. Every other clustered node is handed out with the
+// check pending, as its peers may start after it. The wait ends with ctx and
+// after one attempt's deadline; the node then stays closed to callers until
+// the check, which goes on, admits it.
+func awaitFounderAdmission(ctx context.Context, members map[uint64]string, join bool, done <-chan struct{}) {
+	if len(members) != 1 || join {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, server.StartupReadAttemptTimeout)
+	defer cancel()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // nodeRefusal boxes the terminal release refusal kept by Node.quarantine.

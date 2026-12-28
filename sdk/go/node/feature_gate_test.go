@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -568,5 +569,42 @@ func TestNewConnectedEmbeddedClient_RefusesAnEmptyNode(t *testing.T) {
 	var create *ClientCreateError
 	if c, err := newConnectedEmbeddedClient(context.Background(), &lifecycle.Node{}, nil); c != nil || !errors.As(err, &create) {
 		t.Fatalf("client over an empty node = %v, %v; want *ClientCreateError", c, err)
+	}
+}
+
+// TestAwaitFounderAdmission holds only the boot of a founder alone in its
+// members, until its release check ends or its caller gives up.
+func TestAwaitFounderAdmission(t *testing.T) {
+	alone := map[uint64]string{1: "127.0.0.1:1"}
+	waits := func(members map[uint64]string, join bool) bool {
+		done := make(chan struct{})
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			awaitFounderAdmission(context.Background(), members, join, done)
+		}()
+		defer func() { close(done); <-returned }()
+		select {
+		case <-returned:
+			return false
+		case <-time.After(200 * time.Millisecond):
+			return true
+		}
+	}
+	if !waits(alone, false) {
+		t.Error("a founder alone in its members was handed out with its release check pending")
+	}
+	if waits(alone, true) {
+		t.Error("a joining node waited for its release check")
+	}
+	if waits(map[uint64]string{1: "127.0.0.1:1", 2: "127.0.0.1:2"}, false) {
+		t.Error("a founder with peers still to start waited for its release check")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	awaitFounderAdmission(ctx, alone, false, make(chan struct{}))
+	if waited := time.Since(start); waited >= server.StartupReadAttemptTimeout {
+		t.Errorf("the wait outlived its cancelled caller by %v", waited)
 	}
 }

@@ -7,6 +7,7 @@ Changed:
   election timing, and a second node is added while it keeps running. A node on
   a loopback Raft address that signs no joins still has no transport. A node
   started with `--join` always has one, so it needs a fixed Raft port. Like
-  every node with a transport, such a founder answers with a retryable
+  every node with a transport, a `qrdbd` founder answers with a retryable
   `SEAL_STATE_UNCONFIRMED` for a moment after its start, until it has read which
-  features its cluster has activated.
+  features its cluster has activated. An embedded founder is handed out by
+  `node.NewClusteredNode` after that check.

@@ -1912,8 +1912,9 @@ func (n *Node) closeModuleConn() error {
 // The returned services are the raw graph, guarded by no seal probe, so on
 // a clustered node Services returns nil until the restart release check
 // admits the node (SPEC rolling upgrades clause (3)), and keeps returning
-// nil once the node is quarantined (Refusal is non-nil). KVService and
-// AdminService follow the same rule.
+// nil once the node is quarantined (Refusal is non-nil). A founder alone in
+// its members waits for that check before NewClusteredNode or Unseal returns.
+// KVService and AdminService follow the same rule.
 func (n *Node) Services() *lifecycle.Node { return n.admittedServices() }
 
 // admittedServices is the node's service graph when the node may serve
@@ -3198,8 +3199,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		}
 		return err
 	}
-	n.startFeatureGate(host, svcNode.KV)
+	admission := n.startFeatureGate(host, svcNode.KV)
 	n.startMemberRecord(host, pending.cfg)
+	awaitFounderAdmission(ctx, pending.members, pending.cfg.Raft.Join, admission)
 	return nil
 }
 
@@ -4272,8 +4274,9 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		n.closeDatabaseManager()
 		return nil, err
 	}
-	n.startFeatureGate(host, svcNode.KV)
+	admission := n.startFeatureGate(host, svcNode.KV)
 	n.startMemberRecord(host, cfg)
+	awaitFounderAdmission(ctx, members, cfg.Raft.Join, admission)
 
 	return n, nil
 }
