@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,8 +42,8 @@ func strictListerFor(t *testing.T, svc UserAuthFactorServicer) StrictUserAuthFac
 	return lister
 }
 
-// putPrimary writes f's primary record only, with no user index entry: the
-// state an enrollment whose index write failed leaves behind.
+// putPrimary writes f's primary record only: the reservation an enrollment
+// whose factor-set commit never happened leaves behind.
 func putPrimary(t *testing.T, kv AuthFactorKV, f *auth.AuthFactor) {
 	t.Helper()
 	data, err := json.Marshal(f)
@@ -51,6 +52,59 @@ func putPrimary(t *testing.T, kv AuthFactorKV, f *auth.AuthFactor) {
 	}
 	if err := kv.Put(context.Background(), primaryKey(f.ID), data); err != nil {
 		t.Fatalf("Put primary: %v", err)
+	}
+}
+
+// addUnindexed enrolls f and then drops its user index entry: a committed
+// factor the index does not name.
+func addUnindexed(t *testing.T, ctx context.Context, svc UserAuthFactorServicer, kv kvstore.KVStore, f *auth.AuthFactor) {
+	t.Helper()
+	if err := svc.Add(ctx, f.UserID, f); err != nil {
+		t.Fatalf("Add(%s): %v", f.ID, err)
+	}
+	if err := kv.Delete(context.Background(), userIndexKey(f.UserID, f.ID)); err != nil {
+		t.Fatalf("Delete index entry of %s: %v", f.ID, err)
+	}
+}
+
+// editFactorSet applies edit to the stored factor set of userID.
+func editFactorSet(t *testing.T, kv AuthFactorKV, userID uint64, edit func(*factorSet)) {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := kv.Get(ctx, factorSetKey(userID))
+	if err != nil {
+		t.Fatalf("Get factor set: %v", err)
+	}
+	var set factorSet
+	if err := json.Unmarshal(raw, &set); err != nil {
+		t.Fatalf("decode factor set: %v", err)
+	}
+	edit(&set)
+	raw, err = json.Marshal(&set)
+	if err != nil {
+		t.Fatalf("encode factor set: %v", err)
+	}
+	if err := kv.Put(ctx, factorSetKey(userID), raw); err != nil {
+		t.Fatalf("Put factor set: %v", err)
+	}
+}
+
+// assertUndecided requires err to be the *FactorMembershipUndecidedError that
+// names userID and factorID, and got to be nil.
+func assertUndecided(t *testing.T, got []*auth.AuthFactor, err error, userID uint64, factorID string) {
+	t.Helper()
+	undecided, ok := errors.AsType[*FactorMembershipUndecidedError](err)
+	if !ok {
+		t.Fatalf("ListStrict = %v, %v; want *FactorMembershipUndecidedError", strictIDs(got), err)
+	}
+	if !errors.Is(err, ErrFactorMembershipUndecided) {
+		t.Fatalf("err %v does not unwrap to ErrFactorMembershipUndecided", err)
+	}
+	if undecided.UserID != userID || undecided.FactorID != factorID || undecided.Attempts != listStrictAttempts {
+		t.Fatalf("undecided error = %+v, want user %d, factor %q after %d attempts", undecided, userID, factorID, listStrictAttempts)
+	}
+	if got != nil {
+		t.Fatalf("ListStrict returned %v alongside its error", strictIDs(got))
 	}
 }
 
@@ -113,13 +167,14 @@ func TestListStrict_ActiveAndRevokedInOrder(t *testing.T) {
 // TestListStrict_IncludesFactorMissingFromTheIndex: a primary record no user
 // index entry names is still the user's factor and is listed.
 func TestListStrict_IncludesFactorMissingFromTheIndex(t *testing.T) {
-	svc, kv := newTestUserAuthFactorService(t, nil)
+	kv := kvstore.NewMemoryKVStore()
+	svc := newFactorSetService(t, kv)
 	ctx := context.Background()
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := svc.Add(ctx, 7, registeredAt(fido2Factor("indexed", 7, []byte("k1")), base, 0)); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	putPrimary(t, kv, registeredAt(fido2Factor("orphan", 7, []byte("k2")), base, 1))
+	addUnindexed(t, ctx, svc, kv, registeredAt(fido2Factor("orphan", 7, []byte("k2")), base, 1))
 
 	got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
 	if err != nil {
@@ -180,7 +235,8 @@ func TestListStrict_UndecodableRecordFails(t *testing.T) {
 // TestListStrict_OtherUsersFactorsLeftOut: only the user's own factors are
 // listed, indexed or not; another user's are left out, indexed or not.
 func TestListStrict_OtherUsersFactorsLeftOut(t *testing.T) {
-	svc, kv := newTestUserAuthFactorService(t, nil)
+	kv := kvstore.NewMemoryKVStore()
+	svc := newFactorSetService(t, kv)
 	ctx := context.Background()
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := svc.Add(ctx, 7, registeredAt(fido2Factor("mine", 7, []byte("k1")), base, 0)); err != nil {
@@ -189,8 +245,10 @@ func TestListStrict_OtherUsersFactorsLeftOut(t *testing.T) {
 	if err := svc.Add(ctx, 8, registeredAt(fido2Factor("theirs", 8, []byte("k2")), base, 1)); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	putPrimary(t, kv, registeredAt(fido2Factor("mine-orphan", 7, []byte("k3")), base, 2))
-	putPrimary(t, kv, registeredAt(fido2Factor("theirs-orphan", 8, []byte("k4")), base, 3))
+	addUnindexed(t, ctx, svc, kv, registeredAt(fido2Factor("mine-orphan", 7, []byte("k3")), base, 2))
+	addUnindexed(t, ctx, svc, kv, registeredAt(fido2Factor("theirs-orphan", 8, []byte("k4")), base, 3))
+	// Another user's unfinished enrollment does not concern user 7.
+	putPrimary(t, kv, registeredAt(fido2Factor("theirs-reserved", 8, []byte("k5")), base, 4))
 
 	got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
 	if err != nil {
@@ -272,7 +330,7 @@ func TestRoutedListStrict_PerTenantAndSealedFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve acme: %v", err)
 	}
-	putPrimary(t, acmeKV, registeredAt(mtlsFactor("acme-orphan", 1, []byte("c3")), base, 2))
+	addUnindexed(t, ctxFor("acme"), h.svc, acmeKV, registeredAt(mtlsFactor("acme-orphan", 1, []byte("c3")), base, 2))
 
 	lister := strictListerFor(t, h.svc)
 	got, err := lister.ListStrict(ctxFor("acme"), 1)
@@ -294,4 +352,232 @@ func TestRoutedListStrict_PerTenantAndSealedFails(t *testing.T) {
 	if got != nil {
 		t.Fatalf("ListStrict sealed returned %v alongside its error", factorIDs(got))
 	}
+}
+
+// TestListStrict_UncommittedEnrollmentFails: an enrollment that reserved its
+// primary record and whose factor-set commit failed is neither listed nor
+// skipped; the call fails and names it, while List still answers.
+func TestListStrict_UncommittedEnrollmentFails(t *testing.T) {
+	svc, store := newSetWriteFailingService(t)
+	ctx := context.Background()
+	if err := svc.Add(ctx, 7, mtlsFactor("reserved", 7, []byte("k2"))); !errors.Is(err, store.err) {
+		t.Fatalf("Add = %v, want the failed factor-set write", err)
+	}
+	if _, err := store.Get(ctx, primaryKey("reserved")); err != nil {
+		t.Fatalf("the failed enrollment left no primary record: %v", err)
+	}
+
+	got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
+	assertUndecided(t, got, err, 7, "reserved")
+
+	if _, err := svc.List(ctx, 7); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+}
+
+// TestListStrict_FirstEnrollmentUncommittedFails: a user with no factor set
+// record at all and a reserved primary is undecided, not without factors.
+func TestListStrict_FirstEnrollmentUncommittedFails(t *testing.T) {
+	kv := kvstore.NewMemoryKVStore()
+	svc := newFactorSetService(t, kv)
+	putPrimary(t, kv, fido2Factor("reserved", 7, []byte("k1")))
+
+	got, err := strictListerFor(t, svc).ListStrict(context.Background(), 7)
+	assertUndecided(t, got, err, 7, "reserved")
+}
+
+// TestListStrict_NoFactors: a user without a factor set record or a primary
+// record has no factor, and that is an answer.
+func TestListStrict_NoFactors(t *testing.T) {
+	svc := newFactorSetService(t, kvstore.NewMemoryKVStore())
+	got, err := strictListerFor(t, svc).ListStrict(context.Background(), 7)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("ListStrict = %v, %v; want no factor and no error", strictIDs(got), err)
+	}
+}
+
+// setReadHookKV runs onRead before every read of a factor set record, with the
+// number of that read, counted from 1. A nil onRead is no hook.
+type setReadHookKV struct {
+	*kvstore.MemoryKVStore
+	onRead func(n int)
+	n      int
+}
+
+func (h *setReadHookKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if h.onRead != nil && strings.HasPrefix(key, userFactorSetPrefix) {
+		h.n++
+		h.onRead(h.n)
+	}
+	return h.MemoryKVStore.Get(ctx, key)
+}
+
+// TestListStrict_EnrollmentCommittingDuringTheReadIsListed: an enrollment that
+// is undecided on the first read and commits before the second is listed.
+func TestListStrict_EnrollmentCommittingDuringTheReadIsListed(t *testing.T) {
+	kv := &setReadHookKV{MemoryKVStore: kvstore.NewMemoryKVStore()}
+	svc := newFactorSetService(t, kv)
+	ctx := context.Background()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"f1", "f2"} {
+		if err := svc.Add(ctx, 7, registeredAt(fido2Factor(id, 7, []byte("k-"+id)), base, i)); err != nil {
+			t.Fatalf("Add(%s): %v", id, err)
+		}
+	}
+	committed, err := kv.MemoryKVStore.Get(ctx, factorSetKey(7))
+	if err != nil {
+		t.Fatalf("Get factor set: %v", err)
+	}
+	// Back to the state between f2's reservation and its commit.
+	editFactorSet(t, kv.MemoryKVStore, 7, func(set *factorSet) { delete(set.Active, "f2"); set.Version-- })
+	// Each attempt reads the set twice, so the third read opens the second.
+	kv.onRead = func(n int) {
+		if n == 3 {
+			if err := kv.MemoryKVStore.Put(ctx, factorSetKey(7), committed); err != nil {
+				t.Errorf("commit f2: %v", err)
+			}
+		}
+	}
+
+	got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
+	if err != nil {
+		t.Fatalf("ListStrict: %v", err)
+	}
+	assertIDs(t, got, "f1", "f2")
+	if kv.n != 4 {
+		t.Fatalf("factor set reads = %d, want 4 (two attempts)", kv.n)
+	}
+}
+
+// TestListStrict_ChangingSetRecordFails: a factor set record that moves between
+// the two reads of every attempt fails the call with *FactorListChangingError,
+// though the ids of the primary records never change.
+func TestListStrict_ChangingSetRecordFails(t *testing.T) {
+	kv := &setReadHookKV{MemoryKVStore: kvstore.NewMemoryKVStore()}
+	svc := newFactorSetService(t, kv)
+	ctx := context.Background()
+	if err := svc.Add(ctx, 7, fido2Factor("f1", 7, []byte("k1"))); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	kv.onRead = func(int) {
+		editFactorSet(t, kv.MemoryKVStore, 7, func(set *factorSet) { set.Version++ })
+	}
+
+	got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
+	changing, ok := errors.AsType[*FactorListChangingError](err)
+	if !ok {
+		t.Fatalf("ListStrict = %v, %v; want *FactorListChangingError", strictIDs(got), err)
+	}
+	if changing.UserID != 7 || changing.Attempts != listStrictAttempts || kv.n != 2*listStrictAttempts {
+		t.Fatalf("changing error = %+v after %d set reads, want user 7 after %d attempts", changing, kv.n, listStrictAttempts)
+	}
+	if got != nil {
+		t.Fatalf("ListStrict returned %v alongside its error", strictIDs(got))
+	}
+}
+
+// TestListStrict_NamedFactorWithoutRecordFails: a factor the set names whose
+// primary record is gone is a factor the listing would miss, so the call fails.
+func TestListStrict_NamedFactorWithoutRecordFails(t *testing.T) {
+	kv := kvstore.NewMemoryKVStore()
+	svc := newFactorSetService(t, kv)
+	ctx := context.Background()
+	for _, id := range []string{"f1", "f2"} {
+		if err := svc.Add(ctx, 7, fido2Factor(id, 7, []byte("k-"+id))); err != nil {
+			t.Fatalf("Add(%s): %v", id, err)
+		}
+	}
+	if err := kv.Delete(ctx, primaryKey("f2")); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
+	assertUndecided(t, got, err, 7, "f2")
+}
+
+// TestListStrict_FactorSetRecordFaultsFail: a factor set record that cannot be
+// read or decoded fails the call; membership is never decided without it.
+func TestListStrict_FactorSetRecordFaultsFail(t *testing.T) {
+	newService := func(t *testing.T) (StrictUserAuthFactorLister, *faultingSetKV) {
+		t.Helper()
+		kv := &faultingSetKV{MemoryKVStore: kvstore.NewMemoryKVStore()}
+		svc := newFactorSetService(t, kv)
+		if err := svc.Add(context.Background(), 7, fido2Factor("f1", 7, []byte("k1"))); err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+		return strictListerFor(t, svc), kv
+	}
+
+	t.Run("unreadable", func(t *testing.T) {
+		lister, kv := newService(t)
+		kv.fault = errors.New("transient read failure")
+		got, err := lister.ListStrict(context.Background(), 7)
+		if !errors.Is(err, kv.fault) || got != nil {
+			t.Fatalf("ListStrict = %v, %v; want the read failure alone", strictIDs(got), err)
+		}
+	})
+	t.Run("undecodable", func(t *testing.T) {
+		lister, kv := newService(t)
+		if err := kv.Put(context.Background(), factorSetKey(7), []byte("{not json")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		got, err := lister.ListStrict(context.Background(), 7)
+		decodeErr, ok := errors.AsType[*FactorSetDecodeError](err)
+		if !ok || got != nil {
+			t.Fatalf("ListStrict = %v, %v; want *FactorSetDecodeError alone", strictIDs(got), err)
+		}
+		if decodeErr.Key != factorSetKey(7) {
+			t.Fatalf("decode error key = %q, want %q", decodeErr.Key, factorSetKey(7))
+		}
+	})
+}
+
+// faultingSetKV fails every read of a factor set record with fault, once set.
+type faultingSetKV struct {
+	*kvstore.MemoryKVStore
+	fault error
+}
+
+func (f *faultingSetKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if f.fault != nil && strings.HasPrefix(key, userFactorSetPrefix) {
+		return nil, f.fault
+	}
+	return f.MemoryKVStore.Get(ctx, key)
+}
+
+// TestRoutedListStrict_UnreachableOwnerRefused: a caller whose tenant may not
+// reach the tenant that owns the user is refused; an empty list would say the
+// user has no factor.
+func TestRoutedListStrict_UnreachableOwnerRefused(t *testing.T) {
+	h := newFactorTenantHarness(t, "acme", "globex")
+	claimUser(t, ownersFor(t, h), 1, "acme")
+	if err := h.svc.Add(ctxFor("acme"), 1, mtlsFactor("acme-1", 1, []byte("c1"))); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+
+	got, err := strictListerFor(t, h.svc).ListStrict(ctxFor("globex"), 1)
+	if _, ok := errors.AsType[*tenant.CrossTenantDeniedError](err); !ok {
+		t.Fatalf("ListStrict = %v, %v; want *tenant.CrossTenantDeniedError", strictIDs(got), err)
+	}
+	if got != nil {
+		t.Fatalf("ListStrict returned %v alongside its error", strictIDs(got))
+	}
+}
+
+// TestRoutedListStrict_UncommittedEnrollmentFails: the router hands on the
+// owning tenant's refusal to decide a factor's membership.
+func TestRoutedListStrict_UncommittedEnrollmentFails(t *testing.T) {
+	h := newFactorTenantHarness(t, "acme")
+	claimUser(t, ownersFor(t, h), 1, "acme")
+	if err := h.svc.Add(ctxFor("acme"), 1, mtlsFactor("acme-1", 1, []byte("c1"))); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	acmeKV, err := h.res.Resolve(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Resolve acme: %v", err)
+	}
+	putPrimary(t, acmeKV, mtlsFactor("acme-reserved", 1, []byte("c2")))
+
+	got, err := strictListerFor(t, h.svc).ListStrict(ctxFor("acme"), 1)
+	assertUndecided(t, got, err, 1, "acme-reserved")
 }

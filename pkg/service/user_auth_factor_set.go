@@ -440,6 +440,27 @@ func (s *userAuthFactorService) commitMembership(ctx context.Context, userID uin
 	return err
 }
 
+// undecidedFactor returns the first factor, by id, that set and owned, the
+// user's primary records, do not agree on, and whether there is one. A revoked
+// primary is committed whatever the set says; an unrevoked one is committed
+// only when the set names it. An id the set names is committed too, so one
+// without a primary record is a factor the listing would leave out.
+func undecidedFactor(set *factorSet, owned []ownedPrimary) (string, bool) {
+	missing := maps.Clone(set.Active)
+	var undecided []string
+	for _, o := range owned {
+		if _, named := set.Active[o.id]; !named && o.factor.IsActive() {
+			undecided = append(undecided, o.id)
+		}
+		delete(missing, o.id)
+	}
+	undecided = slices.AppendSeq(undecided, maps.Keys(missing))
+	if len(undecided) == 0 {
+		return "", false
+	}
+	return slices.Min(undecided), true
+}
+
 // checkFactorCondition evaluates cond against the live set an add of a
 // factorType factor for userID is being decided on.
 func checkFactorCondition(set *factorSet, userID uint64, factorType auth.AuthFactorType, cond auth.FactorAddCondition) error {
