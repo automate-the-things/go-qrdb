@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -72,6 +71,7 @@ func (m *mountPointRemover) Remove(path string) error {
 // reclaims it; RemoveAll alone fails on the final rmdir, and a reclamation
 // that keeps its records until removal succeeds would retry it forever.
 func TestRemoveDataRoot_MountPointIsReclaimedOnceEmptied(t *testing.T) {
+	parallelUnderFIPS(t)
 	for name, errno := range map[string]error{"EBUSY": syscall.EBUSY, "EXDEV": syscall.EXDEV} {
 		t.Run(name, func(t *testing.T) {
 			rm := &mountPointRemover{mounts: map[string]bool{}, rmdirErr: errno}
@@ -99,6 +99,7 @@ func TestRemoveDataRoot_MountPointIsReclaimedOnceEmptied(t *testing.T) {
 // TestRemoveDataRoot_OtherRmdirFailuresAreReported: only the mount-point
 // errnos count as reclaimed; any other rmdir failure is reported.
 func TestRemoveDataRoot_OtherRmdirFailuresAreReported(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	rm := &mountPointRemover{mounts: map[string]bool{}, rmdirErr: syscall.EACCES}
 	reg, _ := newPooledTestRegistry(t, WithDirectoryRemover(rm))
@@ -133,6 +134,7 @@ func TestRemoveDataRoot_OtherRmdirFailuresAreReported(t *testing.T) {
 // failed removal leaves the record and a retried DestroyTenant finishes the
 // job. No test pinned this order before.
 func TestDestroyTenant_FailedRemovalKeepsTheRecords(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	rm := &mountPointRemover{mounts: map[string]bool{}, failAll: syscall.EIO}
 	reg, _ := newPooledTestRegistry(t, WithDirectoryRemover(rm))
@@ -183,6 +185,7 @@ func poolBase(t *testing.T, reg *BarrierRegistry) string {
 // escapes with ".." -- is refused with *DataRootOutsideLocalRootsError and left
 // exactly as it was, whatever record or caller named it.
 func TestRemoveDataRoot_RefusesAPathOutsideThisNodesPool(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	base := poolBase(t, reg)

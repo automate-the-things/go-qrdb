@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration
 
@@ -1189,7 +1188,6 @@ func TestBuildNodeSealSubsystem_Refusals(t *testing.T) {
 // A node with no volume registry starts no reporter; a reporter that cannot
 // be constructed or started is logged and not recorded on the node.
 func TestStartVolumeReporter_Refusals(t *testing.T) {
-	ctx := context.Background()
 	svcNode := newBareStandaloneNode(t).svcNode.Load()
 	registry, err := newVolumeRegistry()
 	if err != nil {
@@ -1197,7 +1195,7 @@ func TestStartVolumeReporter_Refusals(t *testing.T) {
 	}
 
 	bare := &Node{}
-	bare.startVolumeReporter(ctx, svcNode, "node-1")
+	bare.startVolumeReporter(svcNode, "node-1")
 	if bare.volumeReporter != nil {
 		t.Fatal("a node with no volume registry recorded a reporter")
 	}
@@ -1218,7 +1216,7 @@ func TestStartVolumeReporter_Refusals(t *testing.T) {
 				t.Cleanup(cleanup)
 				n.barrier.Store(barrier)
 			}
-			n.startVolumeReporter(ctx, svcNode, tc.nodeID)
+			n.startVolumeReporter(svcNode, tc.nodeID)
 			if n.volumeReporter != nil {
 				t.Fatal("a refused reporter was recorded on the node")
 			}

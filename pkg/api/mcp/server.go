@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package mcp provides a Model Context Protocol server for QRDB.
 // It exposes KV and admin operations as MCP tools, enabling AI agent
@@ -817,20 +816,6 @@ func WithServiceModules(mods []apimodule.ServiceModule) ServerOption {
 	return func(s *Server) { s.modules = mods }
 }
 
-// WithKVService registers KV tools on the MCP server. This is an alternative
-// to passing kvSvc as a positional parameter and is useful when constructing
-// a server that handles only barrier, cert, or auth services.
-func WithKVService(svc service.KVServicer) ServerOption {
-	return func(s *Server) { s.kvSvc = svc }
-}
-
-// WithAdminService registers admin tools on the MCP server. This is an
-// alternative to passing adminSvc as a positional parameter and is useful
-// when constructing a server without a KV engine.
-func WithAdminService(svc service.AdminServicer) ServerOption {
-	return func(s *Server) { s.adminSvc = svc }
-}
-
 // NewServer creates a new MCP server that listens on the given address
 // and delegates to the provided service implementations. kvSvc and adminSvc
 // may be nil when only non-KV services (barrier, cert, auth) are needed;
@@ -1096,9 +1081,8 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.userAuthFactorSvc != nil {
 		s.addTools(userAuthFactorTools(s.userAuthFactorSvc, s.userSvc)...)
 	}
-	// Audit query tool.
-	// Authorization: requires "audit:query" permission.
-	// TODO: switch to permission.AuditQuery constant once Phase 2 lands.
+	// Audit query and chain-verification tools; auditTools names each one's
+	// permission.
 	if s.auditLogger != nil || s.replicatedAudit != nil {
 		s.addTools(auditTools(s.auditLogger, s.replicatedAudit)...)
 	}

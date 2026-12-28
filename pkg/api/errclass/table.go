@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass
 
@@ -126,6 +125,11 @@ var dominantRules = []rule{
 	// Re-issuing it re-resolves the table, so it is a lost race, not a fault.
 	// Dominant for the same reason as the layout refusal.
 	tableResolutionStaleRule,
+
+	// CREATE TABLE while the cluster is still activating its date format:
+	// nothing was stored, and a retry succeeds. Dominant for the same reason:
+	// the refusal reaches a transport inside SQLExecutionError.
+	dateFormatPendingRule,
 
 	// A row-lock request that lost: a lock-wait timeout, NOWAIT on a held
 	// row, a deadlock victim, a lost lock -- typed, or in the SQL engine's
@@ -761,6 +765,9 @@ var placementRules = []rule{
 	as(&featuregate.WithdrawActivatedError{}, FailedPrecondition),
 	// A withdrawal naming a feature this node's binary does not gate.
 	as(&featuregate.UnknownFeatureError{}, InvalidArgument),
+	// An activated feature this node's binary lacks: the operator resolves it
+	// by running a binary that has it.
+	as(&featuregate.UnsupportedFeatureError{}, FailedPrecondition),
 	// A peer runs a release that is not adjacent to this node's (SPEC row
 	// rolling-upgrades): the request is well formed and the operator
 	// resolves it by running an adjacent release.
@@ -1891,6 +1898,20 @@ var tableResolutionStaleRule = rule{
 		&service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1},
 		&service.TableDefinitionStaleError{Database: "shop", Name: "orders", Reason: "index idx_sku was dropped"},
 		&service.ReadError{Err: &service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1}},
+	},
+}
+
+// dateFormatPendingRule recognises the refusal of a CREATE TABLE whose wait
+// for featuregate.SQLDateMicroseconds ran out, also behind the SQL engine's
+// Cause() links that errors.As cannot follow.
+var dateFormatPendingRule = rule{
+	name: "feature.NotActiveError.SQLDateMicroseconds",
+	classify: func(err error) (Class, bool) {
+		var pending *feature.NotActiveError
+		return Unavailable, service.AsCause(err, &pending) && pending.Feature == featuregate.SQLDateMicroseconds
+	},
+	samples: []error{
+		&feature.NotActiveError{Feature: featuregate.SQLDateMicroseconds},
 	},
 }
 
