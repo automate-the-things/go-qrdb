@@ -137,17 +137,19 @@ type quotaReserver interface {
 
 // WithQuota holds every custom role the store creates to its tenant's role
 // limit: a create reserves its slot before anything is written and gives it
-// back when it fails, and a delete frees it. Built-in roles are not metered.
+// back when it fails, and a delete frees it. Built-in roles and Owner are not
+// metered.
 func WithQuota(q quotaReserver) Option {
 	return func(s *kvRoleStore) {
 		s.quota = q
 	}
 }
 
-// countCustomRoles counts tenantID's roles, the built-in ones excluded.
+// countCustomRoles counts tenantID's roles, the built-in ones and Owner
+// excluded: CreateRole takes no slot for any of them.
 func (s *kvRoleStore) countCustomRoles(ctx context.Context, tenantID string) (int64, error) {
 	builtIn := make(map[string]bool)
-	for _, canonical := range BuiltInRoles(tenantID) {
+	for _, canonical := range append(BuiltInRoles(tenantID), OwnerRole(tenantID)) {
 		id, err := s.store.Get(ctx, nameIndexKey(tenantID, canonical.Name))
 		if err != nil {
 			return 0, err
