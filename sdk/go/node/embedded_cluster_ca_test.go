@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/url"
 	"testing"
 	"time"
@@ -69,7 +70,7 @@ func newOperatorCA(t *testing.T) operatorCA {
 }
 
 // nodeIdentity issues the node certificate for raftAddr: a cluster node SAN
-// under the default trust domain.
+// under the default trust domain, and the loopback address peers dial it on.
 func (ca operatorCA) nodeIdentity(t *testing.T, raftAddr string) (certPEM, keyPEM []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -84,6 +85,7 @@ func (ca operatorCA) nodeIdentity(t *testing.T, raftAddr string) (certPEM, keyPE
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
 		URIs:        []*url.URL{uri}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
