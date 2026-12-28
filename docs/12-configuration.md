@@ -513,9 +513,10 @@ omitted. Ignored for a single-node cluster.
   ones a set `max_in_mem_log_size` starts (below).
 - Setting `compaction_overhead` to `0` uses the system default of 5000 entries.
 - `snapshot_entries` must be greater than `compaction_overhead` when both are set.
-- `snapshot_entries` and `compaction_overhead` apply to every raft group the
-  node starts: the system shard, each dedicated database shard, and each strict
-  tenant's home group.
+- `snapshot_entries`, `compaction_overhead`, `max_in_mem_log_size`, `lease_read`
+  and `check_quorum` hold for every shard the node starts, on the daemon and on
+  an embedded node: the system shard, each dedicated database shard, each strict
+  tenant's home group, and each volume tenant's shard.
 - Setting `max_in_mem_log_size` or `max_total_in_mem_log_size` to `0` means no
   limit, which is go-quicraft's default. A set limit counts the entries not yet
   saved and the entries the log store keeps in memory; a shard whose stored log

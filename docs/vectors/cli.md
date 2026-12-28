@@ -171,8 +171,8 @@ qrdb vector batch-delete --namespace docs --ids 1,2,3
 | `--namespace` | string | namespace name (required) |
 | `--vector` | string | comma-separated float query vector (required) |
 | `--k` | int | number of nearest neighbours (required) |
-| `--min-score` | float | minimum similarity threshold |
-| `--ef-search` | int | HNSW `ef` parameter (HNSW indexes only) |
+| `--min-score` | float | lowest score a result may have; 0 and negative values are bounds, no flag is no bound |
+| `--ef-search` | int | search width of an `hnsw` index for this request only; 0 keeps the namespace's value, other index types ignore it |
 | `--consistency` | string | `default \| leader \| any` |
 | `--shard-id` | uint64 | target shard |
 
@@ -187,6 +187,7 @@ The table columns are `ID`, `SCORE`, `DISTANCE` and `RANK`.
 ### `qrdb vector search-by-id` — k-NN from an existing vector
 
 Flags: `--namespace` (required), `--id` (required), `--k` (required),
+`--min-score`, `--ef-search`,
 `--consistency`, `--shard-id`.
 
 ```bash
@@ -215,6 +216,10 @@ Flags: `--namespace` (required), `--vector` (required), `--k` (required),
 qrdb vector search-hybrid --namespace docs --vector 0.1,0.2,0.3 --k 10 \
      --filters '{"source":"manual.pdf"}' --min-score 0.7
 ```
+
+The search looks past nearer vectors that do not match the filter until it has
+`--k` results. On an `hnsw` namespace it can still miss a match: raise
+`--ef-search`, or use a `flat` namespace when the answer must be complete.
 
 ## Index maintenance
 
