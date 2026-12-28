@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 )
 
 // fakeHomeServices is a TenantHomeServices returning one bundle, or an error.
@@ -42,14 +43,16 @@ type fakeHomeServices struct {
 	asked   []uint64
 	// caughtUpAfter ends every join at that many questions; 0 is never.
 	caughtUpAfter int
+	// failures bounds how many calls err fails; 0 is every call.
+	failures int32
 }
 
 var _ TenantHomeServices = (*fakeHomeServices)(nil)
 
 func (f *fakeHomeServices) Services(_ context.Context, _, db string) (*server.DatabaseServices, error) {
-	f.calls.Add(1)
+	call := f.calls.Add(1)
 	f.dbs = append(f.dbs, db)
-	if f.err != nil {
+	if f.err != nil && (f.failures == 0 || call <= f.failures) {
 		return nil, f.err
 	}
 	return f.svcs, nil
@@ -242,6 +245,30 @@ func TestTenantHomes_EnsureHome_WaitsWhileTheReplicaCatchesUp(t *testing.T) {
 	}
 	if len(svcs.asked) != 3 {
 		t.Fatalf("EnsureHome asked %d times whether the replica has caught up, want 3", len(svcs.asked))
+	}
+}
+
+// A start reads and writes the group's placement entry in the system group. A
+// request of it that times out says nothing about the home group, so the start
+// is made again and the create is not undone.
+func TestTenantHomes_EnsureHome_SlowSystemGroupIsWaitedOut(t *testing.T) {
+	slow := &server.RaftBackendError{TenantID: "vault", Database: database.TenantHomeName, Op: "mark-founded", Err: quicraft.ErrTimeout}
+	svcs := &fakeHomeServices{svcs: homeBundle(func() error { return nil }), err: slow, failures: 2}
+	h := newTestTenantHomes(svcs, &fakeHomeProvisioner{})
+
+	if err := h.EnsureHome(context.Background(), "vault"); err != nil {
+		t.Fatalf("EnsureHome after two timed-out starts: %v", err)
+	}
+	if got := svcs.calls.Load(); got != 3 {
+		t.Fatalf("EnsureHome started the home %d times, want 3", got)
+	}
+
+	svcs = &fakeHomeServices{err: slow}
+	h = newTestTenantHomes(svcs, &fakeHomeProvisioner{})
+	err := h.EnsureHome(context.Background(), "vault")
+	var notReady *TenantHomeNotReadyError
+	if !errors.As(err, &notReady) || !errors.Is(err, quicraft.ErrTimeout) {
+		t.Fatalf("err = %v, want *TenantHomeNotReadyError wrapping the timeout", err)
 	}
 }
 

@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -386,9 +387,11 @@ func (h *TenantHomes) EnsureHome(ctx context.Context, tenantID string) error {
 			return nil
 		}
 		// A replica another node's group is still adding catches up in a
-		// moment; any other failure to resolve the store is final.
+		// moment, and a start whose request of the placement table timed
+		// out goes on from where it stopped; any other failure to resolve
+		// the store is final.
 		var catchingUp *TenantHomeCatchingUpError
-		if err != nil && !errors.As(err, &catchingUp) {
+		if err != nil && !errors.As(err, &catchingUp) && !service.LeadershipTransient(err) {
 			return err
 		}
 		if err == nil {
