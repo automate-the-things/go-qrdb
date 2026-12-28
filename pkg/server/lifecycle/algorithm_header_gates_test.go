@@ -104,6 +104,101 @@ func TestAlgorithmHeaderGates_ClusteredWaitsForFeature(t *testing.T) {
 	}
 }
 
+// gatedInfraHost is gatedHost as the host a node's Infra carries.
+type gatedInfraHost struct {
+	service.AdminHost
+	gate gatedHost
+}
+
+func (h gatedInfraHost) FeatureEnabled(shardID uint64, f feature.Feature) bool {
+	return h.gate.FeatureEnabled(shardID, f)
+}
+
+// TestDEKAlgorithmHeaderGate_ClusteredWaitsForFeature: on a clustered node the
+// tenant DEK service makes no key version and no ciphertext until the cluster
+// has activated dek-algorithm-header; reads, and the calls that end a key's
+// use, work either way, and a standalone node waits for nothing.
+func TestDEKAlgorithmHeaderGate_ClusteredWaitsForFeature(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), headerGateKeyRef)
+	registry, err := keywrap.NewDefaultRegistry(headerGateKeyDir(t))
+	if err != nil {
+		t.Fatalf("NewDefaultRegistry: %v", err)
+	}
+	store := oneTenantStore{kv: kvstore.NewMemoryKVStore()}
+	keyringOn := func(host service.AdminHost) *service.DEKService {
+		t.Helper()
+		svc, err := buildDEKService(store, Infra{Host: host}, registry)
+		if err != nil {
+			t.Fatalf("buildDEKService: %v", err)
+		}
+		return svc.(*service.DEKService)
+	}
+	enabled := map[feature.Feature]bool{}
+	standalone, clustered := keyringOn(struct{ service.AdminHost }{}), keyringOn(gatedInfraHost{gate: gatedHost{enabled: enabled}})
+	const tenantID, key = headerGateKeyRef, "orders"
+	seal := func(s *service.DEKService, keyName string) []byte {
+		t.Helper()
+		sealed, err := s.Encrypt(ctx, tenantID, keyName, []byte("v"), nil)
+		if err != nil {
+			t.Fatalf("Encrypt under %q: %v", keyName, err)
+		}
+		return sealed.Ciphertext
+	}
+	errOf := func(_ any, err error) error { return err }
+
+	def := seal(standalone, "")
+	for op, err := range map[string]error{
+		"create": errOf(standalone.CreateKey(ctx, tenantID, key)),
+		"rotate": errOf(standalone.Rotate(ctx, tenantID, "")),
+	} {
+		if err != nil {
+			t.Fatalf("%s on a standalone node: %v", op, err)
+		}
+	}
+	named := seal(standalone, key)
+
+	writes := func() map[string]error {
+		return map[string]error{
+			"encrypt":       errOf(clustered.Encrypt(ctx, tenantID, "", []byte("v"), nil)),
+			"encrypt named": errOf(clustered.Encrypt(ctx, tenantID, key, []byte("v"), nil)),
+			"rewrap":        errOf(clustered.Rewrap(ctx, tenantID, def, nil)),
+			"rotate":        errOf(clustered.Rotate(ctx, tenantID, "")),
+			"rotate named":  errOf(clustered.Rotate(ctx, tenantID, key)),
+			"create":        errOf(clustered.CreateKey(ctx, tenantID, "invoices")),
+			"rewrap key":    errOf(clustered.RewrapKey(ctx, tenantID, "", 1)),
+		}
+	}
+	for op, err := range writes() {
+		if inactive, ok := err.(*feature.NotActiveError); !ok || inactive.Feature != featuregate.DEKAlgorithmHeader {
+			t.Errorf("%s before activation = %v (%T), want *feature.NotActiveError itself", op, err, err)
+		}
+	}
+	for op, err := range map[string]error{
+		"decrypt":       errOf(clustered.Decrypt(ctx, tenantID, "", def, nil)),
+		"decrypt named": errOf(clustered.Decrypt(ctx, tenantID, key, named, nil)),
+		"status":        errOf(clustered.Status(ctx, tenantID, "")),
+		"list":          errOf(clustered.ListKeys(ctx, tenantID)),
+	} {
+		if err != nil {
+			t.Errorf("%s before activation: %v", op, err)
+		}
+	}
+
+	enabled[featuregate.DEKAlgorithmHeader] = true
+	for op, err := range writes() {
+		if err != nil {
+			t.Errorf("%s after activation: %v", op, err)
+		}
+	}
+	enabled[featuregate.DEKAlgorithmHeader] = false
+	if _, err := clustered.Retire(ctx, tenantID, 1); err != nil {
+		t.Errorf("retire while inactive: %v", err)
+	}
+	if _, err := clustered.DestroyKey(ctx, tenantID, key); err != nil {
+		t.Errorf("destroy while inactive: %v", err)
+	}
+}
+
 // TestSoftwareWrap_RefusedBeforeFeatureActive: whoever registered the software
 // provider, it wraps nothing before the feature is active and still unwraps
 // what a member wrapped after.
