@@ -33,6 +33,10 @@ import (
 // scaleTenantID is the tenant ID used throughout this file's tests.
 const scaleTenantID = "scale-tenant"
 
+// fakeHostVotersTimeout bounds a create's wait for its group's voters in
+// tests with a fake Raft host: no reconciler runs, so nothing promotes them.
+const fakeHostVotersTimeout = 50 * time.Millisecond
+
 // scaleRaftTenant returns a fresh IsolationRaft TenantInfo for scale tests.
 func scaleRaftTenant(t *testing.T) *tenant.TenantInfo {
 	t.Helper()
@@ -86,6 +90,7 @@ func newScaleDatabaseService(
 	if !ok {
 		t.Fatal("NewDatabaseService must return *DatabaseService")
 	}
+	concrete.createVotersTimeout = fakeHostVotersTimeout
 	return concrete, store, f
 }
 
@@ -760,6 +765,7 @@ func TestScaleForTenant_ScaleDown_NoQuotaCheck(t *testing.T) {
 		WithDatabaseLogger(logger),
 		WithRaftHost(host),
 	).(*DatabaseService)
+	svc.createVotersTimeout = fakeHostVotersTimeout
 
 	createScaleDB(t, svc, "db1", 3)
 	checkNCallsAfterCreate := counting.checkNCalls
@@ -1060,6 +1066,7 @@ func newScaleDatabaseServiceWithLocalNode(
 	if !ok {
 		t.Fatal("NewDatabaseService must return *DatabaseService")
 	}
+	concrete.createVotersTimeout = fakeHostVotersTimeout
 	return concrete, store, f
 }
 
@@ -1342,6 +1349,7 @@ func newFlakyLeaderScaleService(
 		WithScaleLeaderWaitTimeout(2*time.Second),
 		WithScaleLeaderWaitInterval(5*time.Millisecond),
 	).(*DatabaseService)
+	svc.createVotersTimeout = fakeHostVotersTimeout
 	return svc, store, f
 }
 
