@@ -96,7 +96,7 @@ type flow struct {
 	ctx      context.Context // ends when the flow leaves the table
 	cancel   context.CancelFunc
 	out      chan datagram // set before the flow enters flowRelayed
-	used     atomic.Int64  // when a datagram last passed, in Unix nanoseconds
+	used     atomic.Int64  // when a datagram last passed, as UnixNano
 	proven   atomic.Bool   // the client is known to receive the answers
 	answered atomic.Bool
 	replied  atomic.Bool // the client used an id only an answer can have given it
