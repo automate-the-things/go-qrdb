@@ -176,6 +176,17 @@ trailer is never proposed before every replica implements it; a host that gates
 nothing (standalone, embedded) proposes it at once. A trailer longer than one
 byte is refused as an invalid command.
 
+The Pebble state machine checks the unique indexes of a batch, and of the
+branch a transaction selects, with the same function
+(`engine.CheckUniqueViolationsBatch`), always in op order. It reads through
+the storage batch of the update, so it sees the writes of the commands applied
+before it there. On both state machines the check covers the whole set before
+its first op is staged: a violation is answered with
+`protocol.AppErrorConflict`, the set writes nothing, and the next command
+applies. An error that is not a violation, such as a failed read, stays an
+apply fault. Applying an accepted set removes the index entries the check
+counted as released, also where the overwriting value is not a JSON object.
+
 The result travels in `sm.Result.Data` as
 `protocol.EncodeTransactionResult(succeeded, reads)`: the one-byte succeeded
 flag alone when the executed branch read nothing — the shape every transaction
