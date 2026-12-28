@@ -34,6 +34,31 @@ qrdb --server https://db.example.com \
 A URL scheme on `--server` picks the transport for you, so `https://` implies
 REST and `grpcs://` implies gRPC without a separate `--transport`.
 
+When the address you dial is not a name the server's certificate carries, give
+the name with `--tls-server-name`. It is sent as the TLS server name (SNI) and
+the certificate is checked against it:
+
+```bash
+qrdb --server https://192.0.2.10 --tls-server-name db.example.com \
+     --ca-file ca.pem --cert-file client.pem --key-file client-key.pem \
+     kv get hello
+```
+
+In a Go program the option is `transport.WithTLSServerName`, on every transport
+that uses TLS:
+
+```go
+t, err := rest.New(
+    transport.WithAddress("https://192.0.2.10"),
+    transport.WithTLS("client.pem", "client-key.pem", "ca.pem"),
+    transport.WithTLSServerName("db.example.com"),
+)
+```
+
+The name is the full DNS name. It replaces the `ServerName` of a config given
+with `transport.WithTLSConfig`. A name with neither a CA file nor such a config
+is refused.
+
 ## Common tasks
 
 **Write and read back.**
