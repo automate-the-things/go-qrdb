@@ -62,7 +62,7 @@ func TestCredentialKeys_CoverEveryStore(t *testing.T) {
 		assert.Equal(t, kek.Name(), w.Wrapper)
 		assert.True(t, w.CreatedAt.After(before[i].CreatedAt), "%s was not wrapped again", w.TenantID)
 	}
-	assert.Equal(t, []string{before[0].TenantID, "acme", "globex"}, tenants)
+	assert.Equal(t, []string{"", "acme", "globex"}, tenants, "the system store has no tenant")
 	for _, ctx := range []context.Context{f.system, f.acme, f.globex} {
 		got, err := retrieveBytesFrom(ctx, f.svc, "db")
 		require.NoError(t, err)
