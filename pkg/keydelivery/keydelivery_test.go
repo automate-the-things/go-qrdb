@@ -682,7 +682,7 @@ func TestSealInfo_DistinctPerContext(t *testing.T) {
 	if bytes.Equal(base, info(other, "0.59.0", at)) {
 		t.Fatal("different shard must yield different info")
 	}
-	if bytes.Equal(base, info(goodMeta(), "0.59.0", at.Add(time.Nanosecond))) {
+	if bytes.Equal(base, info(goodMeta(), "0.59.0", at.Add(1))) {
 		t.Fatal("different IssuedAt must yield different info")
 	}
 	if bytes.Equal(base, info(goodMeta(), "0.60.0", at)) {
