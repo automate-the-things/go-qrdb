@@ -1,0 +1,3 @@
+Added:
+
+- **A build takes the web console only from a pinned, signed release (#3210).** `scripts/console-pins.sh` pins one release of qrdb-console: its version, artifact digest, archive checksum and signer. `make fetch-console` pulls it by digest and checks the digest, the checksum and the signature; `make stage-console` checks the checksum again and unpacks it; `make build-server-webui` now stages the pinned bundle itself before it compiles and no longer embeds one that was put in `cmd/qrdbd/webui_dist/` by hand. Anything that fails a check is refused with one line and leaves nothing staged. No release is pinned yet, so `make build-server-webui` is refused until one is.

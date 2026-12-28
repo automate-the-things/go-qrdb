@@ -107,6 +107,37 @@ stub `GO` and shell-script artifacts, and builds nothing.
 | `CRA_SUMS` | `1` | `check-release-artifacts` also checks `SHA256SUMS` (`0` skips it) |
 | `SOURCE_DATE_EPOCH` | the commit's time (`git log -1 --format=%ct`) | Unix time stamped as the build date (`built:` in `qrdbd version` and `qrdb version`) and as every server tarball entry's mtime; anything but digits is refused |
 
+## `make fetch-console` / `make stage-console` / `make build-server-webui`
+
+Build qrdbd with the web console in it. The console is built and signed in
+[qrdb-console](https://github.com/automate-the-things/qrdb-console);
+`scripts/console-pins.sh` pins the one release of it that a build takes.
+
+| Target | Network | What it does |
+|---|---|---|
+| `fetch-console` | yes | pulls the pinned OCI artifact with `oras`, by digest and never by a tag, checks the digest, then the archive's SHA-256, then the signature with `cosign`, and keeps the archive in `bin/console/` |
+| `stage-console` | no | checks the kept archive's SHA-256 against the pin again, refuses an archive with a link, a special file, a path outside its top directory or no `index.html`, and unpacks it into `cmd/qrdbd/webui_dist/` |
+| `build-server-webui` | no | runs `stage-console`, then compiles `bin/qrdbd` with the `webui` tag; it builds no front end and runs no `npm` |
+
+The first two empty `cmd/qrdbd/webui_dist/` before they start. A refusal
+prints one line that begins `stage-console:`, exits non-zero and leaves the
+directory empty, so nothing unchecked is there to embed. While the pin file
+says `CONSOLE_VERSION=none`, no release is pinned and all three are refused.
+
+`scripts/stage-console.sh bump <version>` pins another release: it reads the
+digest behind the tag `v<version>`, makes the checks of `fetch-console` and
+rewrites the values in `scripts/console-pins.sh` together. A failure changes
+none of them. `make test-stage-console` (a lint gate) pins the script with stub
+`oras` and `cosign` and archives it builds itself, and `make test-build-webui`
+that the build stages before it compiles.
+
+| Pin | Meaning |
+|---|---|
+| `CONSOLE_VERSION` | the release, without the `v` of its tag, or `none` |
+| `CONSOLE_ARTIFACT` / `CONSOLE_DIGEST` | the OCI artifact and its `sha256:` digest |
+| `CONSOLE_BUNDLE_SHA256` | the SHA-256 of `qrdb-console-<version>.tar.gz` in it |
+| `CONSOLE_SIGNER` / `CONSOLE_SIGNER_ISSUER` | the certificate identity (qrdb-console's release workflow at that tag) and its issuer |
+
 ## `make repro-facts` / `make repro-compare REPRO_A=<dir> REPRO_B=<dir>`
 
 `repro-compare` (`scripts/repro-compare.sh`) fails when two builds of one
