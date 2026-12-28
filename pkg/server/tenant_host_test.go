@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -119,7 +118,7 @@ func TestTenantHost_LifecycleAndDurability(t *testing.T) {
 	dataRoot, tb := registerVolumeTenant(t, reg, "t1")
 	ctx := context.Background()
 
-	th, err := newTenantHost(context.Background(), "t1", dataRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, nil, volTestLogger())
+	th, err := newTenantHost(context.Background(), "t1", dataRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, qrdbconfig.RaftConfig{}, nil, volTestLogger())
 	if err != nil {
 		t.Fatalf("newTenantHost: %v", err)
 	}
@@ -163,7 +162,7 @@ func TestTenantHost_LifecycleAndDurability(t *testing.T) {
 	}
 
 	// Re-open at the same DataRoot: must succeed (lock released) and recover data.
-	th2, err := newTenantHost(context.Background(), "t1", dataRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, nil, volTestLogger())
+	th2, err := newTenantHost(context.Background(), "t1", dataRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, qrdbconfig.RaftConfig{}, nil, volTestLogger())
 	if err != nil {
 		t.Fatalf("newTenantHost (re-open): %v", err)
 	}
@@ -189,12 +188,12 @@ func TestTenantHost_FullEngineIsolationAndEncryption(t *testing.T) {
 	rootA, tbA := registerVolumeTenant(t, reg, "ta")
 	rootB, tbB := registerVolumeTenant(t, reg, "tb")
 
-	ha, err := newTenantHost(context.Background(), "ta", rootA, tbA, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, nil, volTestLogger())
+	ha, err := newTenantHost(context.Background(), "ta", rootA, tbA, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, qrdbconfig.RaftConfig{}, nil, volTestLogger())
 	if err != nil {
 		t.Fatalf("newTenantHost(ta): %v", err)
 	}
 	defer func() { _ = ha.Close() }()
-	hb, err := newTenantHost(context.Background(), "tb", rootB, tbB, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, nil, volTestLogger())
+	hb, err := newTenantHost(context.Background(), "tb", rootB, tbB, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, qrdbconfig.RaftConfig{}, nil, volTestLogger())
 	if err != nil {
 		t.Fatalf("newTenantHost(tb): %v", err)
 	}

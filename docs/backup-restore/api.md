@@ -92,6 +92,12 @@ every call of one transfer must reach the same node.
 `append` and `abort` answer `204 No Content` over REST. `commit` answers as
 `tenant-import` does.
 
+The MCP tools `qrdb_backup_create` (`shard_ids`) and `qrdb_backup_restore`
+(`target_shards`) take the shard list as an array of whole numbers from 0 to
+2^53. A value that is not an array, or an array with any other element, is
+refused with an error naming the argument, and nothing is backed up or
+restored. An absent, null or empty list selects all shards.
+
 Restore is `POST /v1/backups/restore` rather than a method on the backup's own
 path, because the request selects target shards and carries a decryption key —
 it is an operation on the cluster, taking a backup as input.

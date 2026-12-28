@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -167,6 +166,14 @@ func TestTenantHostRegistry_AdmitHome_NilRegistryAdmits(t *testing.T) {
 	release()
 }
 
+// TestTenantHostRegistry_SetLocalHomeHolder_NilRegistry pins that a nil
+// registry, passed as the gate AttachLocalTenantHomes sets its holder on,
+// takes the holder without dereferencing itself.
+func TestTenantHostRegistry_SetLocalHomeHolder_NilRegistry(t *testing.T) {
+	var r *TenantHostRegistry
+	r.SetLocalHomeHolder(nil)
+}
+
 func TestTenantHostRegistryHolder_AdmitHome(t *testing.T) {
 	t.Run("nil holder admits", func(t *testing.T) {
 		var h *TenantHostRegistryHolder
@@ -259,7 +266,7 @@ func admittedHomesFixture(t *testing.T) (*seal.BarrierRegistry, *TenantHostRegis
 	if _, err := hostReg.Services(ctx, "vt"); err != nil {
 		t.Fatalf("Services(pre-migrate): %v", err)
 	}
-	homes, err := tenant.NewLocalHomes(reg, tenant.WithHomeAdmission(hostReg))
+	homes, err := newWiredLocalHomes(reg, hostReg)
 	if err != nil {
 		t.Fatalf("NewLocalHomes: %v", err)
 	}
@@ -322,6 +329,9 @@ func TestTenantHostRegistry_MigrateEncryption_FencesStandaloneHomeWrites(t *test
 			return
 		}
 		requireMigrationRefusal(t, string(phase)+": fresh Put", fresh.Put(ctx, key, []byte("racer")))
+		if held := localHomesOf(reg).isHeld(tenantID); !held {
+			t.Errorf("%s: home held closed = %v; want held from before the mint until the keyed barrier is installed", phase, held)
+		}
 	}
 	if err := hostReg.MigrateEncryption(ctx, "vt", passphraseMigration(ctx)); err != nil {
 		t.Fatalf("MigrateEncryption: %v", err)
@@ -337,7 +347,7 @@ func TestTenantHostRegistry_MigrateEncryption_FencesStandaloneHomeWrites(t *test
 	}
 
 	// A home source built after the migration has no cache from before it.
-	after, err := tenant.NewLocalHomes(reg)
+	after, err := newWiredLocalHomes(reg, nil)
 	if err != nil {
 		t.Fatalf("NewLocalHomes: %v", err)
 	}
@@ -493,7 +503,7 @@ func TestTenantHostRegistry_MigrateEncryption_InvalidHomeGateFailsClosed(t *test
 	if _, err := hostReg.Services(ctx, "vt"); err != nil {
 		t.Fatalf("Services after the failed migration = %v; the migration guard must be lifted", err)
 	}
-	homes, err := tenant.NewLocalHomes(reg)
+	homes, err := newWiredLocalHomes(reg, nil)
 	if err != nil {
 		t.Fatalf("NewLocalHomes: %v", err)
 	}

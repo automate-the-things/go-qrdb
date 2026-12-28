@@ -1,0 +1,3 @@
+Changed:
+
+- **A plain credential store raises the version (#2577).** `StoreCredential`, `SubmitCredential` and `qrdb credential store` over an existing value now make the new value the credential's next version, under `barrier` and `manual`, and still keep no copy of the value they replace: the replaced version number reads as not found. Before, the store overwrote the current version in place, so one version number could name two values. A first store is version 1, a store over a destroyed current version takes the next number, and a scheduled rotation after a store takes the version after the store's.

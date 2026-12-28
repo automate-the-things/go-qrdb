@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package rest provides the HTTP/2 and HTTP/3 REST API server for QRDB.
 // It delegates all data-plane and control-plane operations to the service
@@ -32,6 +31,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +42,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpcweb"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
@@ -64,6 +65,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -161,6 +163,7 @@ type Server struct {
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
 	tenantOnboarding  service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	authMW            *authmw.AuthMiddleware
 	corsConfig        *CORSConfig
 	grpcWebConfig     grpcweb.Config
@@ -195,6 +198,9 @@ type Server struct {
 	addr          string
 	server        *http.Server
 	listener      net.Listener
+	// served is closed when the TCP Serve goroutine Start began has
+	// returned; Stop waits for it.
+	served chan struct{}
 
 	// preboundListener and preboundPacketConn are sockets the embedder bound
 	// and handed over (WithListener / WithPacketConn, go-qrdb#374). When set,
@@ -249,6 +255,10 @@ type Server struct {
 	// first, then qrdb's own built-in routes. NotFound falls through to the
 	// embedded web UI (when configured) or 404.
 	router chi.Router
+
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
 
 	// modules are capability modules whose HTTP routes are registered on the chi
 	// router. Set via WithServiceModules by the server orchestrator.
@@ -389,6 +399,11 @@ type Server struct {
 	// closed by Stop.
 	http3Listener  connlimit.QUICAcceptor
 	http3Transport *quicgo.Transport
+
+	// peerConns keeps the HTTP/3 listener's open connections, WebTransport's
+	// included, by the peer's client certificate, so a peer that loses
+	// standing can be closed. Nil keeps none.
+	peerConns *peerstanding.Registry
 }
 
 // DefaultMaxBodyBytes is the REST request-body cap applied when no
@@ -450,6 +465,13 @@ func WithGatherer(g prometheus.Gatherer) ServerOption {
 	return func(s *Server) {
 		s.gatherer = g
 	}
+}
+
+// WithPeerStanding tracks every HTTP/1.1 and HTTP/2 connection that presents a
+// client certificate in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
 }
 
 // WithServiceModules registers capability modules whose HTTP routes are attached
@@ -911,6 +933,12 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // is created with its first admin's login credential, or not at all.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.tenantOnboarding = svc }
+}
+
+// WithPlacementPolicies attaches the service behind
+// PUT and GET /v1/tenants/{id}/placement-policy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithAuthMiddleware attaches authentication and authorization middleware
@@ -1636,13 +1664,18 @@ func (s *Server) Start() error {
 		})
 	}
 
+	s.server.ConnState = s.peerStanding.ConnState()
+
 	proto := "HTTP"
 	if s.tlsConfig != nil {
 		proto = "HTTPS (HTTP/2+TLS)"
 	}
 	slog.Info("REST server started", "addr", ln.Addr().String(), "proto", proto)
 
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.server.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Error("REST server error", "error", serveErr)
 		}
@@ -1679,11 +1712,19 @@ func (s *Server) Start() error {
 			Handler:    s.server.Handler,
 			QUICConfig: http3QUICConfig(s.webTransportFunc != nil),
 		}
-		if len(observers) > 0 {
-			// ConnContext runs once per accepted connection, and the
-			// connection's own context ends when it closes.
+		if peerConns := s.peerConns; len(observers) > 0 || peerConns != nil {
+			// A connection closed for its peer's standing is closed with
+			// the code Stop closes this listener's connections with.
+			stopCode := quicgo.ApplicationErrorCode(http3.ErrCodeNoError)
+			if s.webTransportFunc != nil {
+				stopCode = webTransportStopCode
+			}
+			// ConnContext runs once per accepted connection, before its
+			// first request, and the connection's own context ends when it
+			// closes.
 			s.http3Server.ConnContext = func(ctx context.Context, c *quicgo.Conn) context.Context {
 				context.AfterFunc(c.Context(), observers.Open(apimodule.TransportHTTP3))
+				peerConns.TrackQUIC(c, stopCode, "")
 				return ctx
 			}
 		}
@@ -1916,6 +1957,20 @@ func (s *Server) Stop() {
 	if err := s.server.Shutdown(ctx); err != nil {
 		slog.Error("REST server shutdown error", "error", err)
 	}
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has registered it finds no listener for Shutdown
+	// to close, and the port would still accept after Stop (#2830). Closing it
+	// here covers that; a listener already closed reports net.ErrClosed. That
+	// report can come while the Serve goroutine is still closing the socket,
+	// so Stop also waits for Serve to return.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			slog.Warn("REST listener close", "error", err)
+		}
+	}
+	if s.served != nil {
+		<-s.served
+	}
 	slog.Info("REST server stopped")
 }
 
@@ -2038,13 +2093,29 @@ func (s *Server) publicIf(enabled bool, method, pattern string, h http.HandlerFu
 // publicVerb registers a built-in no-login verb under the REST route
 // publicverbs.Table gives it; the table, not this transport, decides which
 // built-in routes are public. A verb with a RateLimit dimension draws that
-// bucket by caller address before h runs (AuthMiddleware.LimitPublicHTTP).
+// bucket by caller address before h runs (AuthMiddleware.Admit), here rather
+// than in RESTMiddleware because the sealed-window and awaiting-admin gates
+// dispatch such a verb straight to the router.
 func (s *Server) publicVerb(enabled bool, v publicverbs.Verb, h http.HandlerFunc) {
 	method, pattern := publicverbs.RESTRoute(v)
 	if limit := publicverbs.Table[v].RateLimit; limit != "" {
 		serve := h
 		h = func(w http.ResponseWriter, r *http.Request) {
-			if !s.authMW.LimitPublicHTTP(w, r, limit) {
+			source, ok := auth.RemoteAddrFromContext(r.Context())
+			if !ok {
+				source = r.RemoteAddr
+			}
+			if err := s.authMW.Admit(r.Context(), authmw.Call{
+				Method:     method + " " + pattern,
+				Transport:  authmw.TransportREST,
+				Permission: limit,
+				Public:     true,
+				Source:     source,
+			}); err != nil {
+				if delay, limited := authmw.RetryAfter(err); limited {
+					w.Header().Set("Retry-After", strconv.FormatInt(authmw.RetryAfterSeconds(delay), 10))
+				}
+				authmw.WriteJSONError(w, authmw.HTTPStatus(err, http.StatusUnauthorized), err.Error())
 				return
 			}
 			serve(w, r)
@@ -2741,6 +2812,10 @@ func (s *Server) registerRoutes() {
 	// (tenants:set_registration is self-scoped); reads need tenants:read.
 	s.route(http.MethodGet, "/v1/tenants/{id}/registration", permission.TenantsRead, s.handleTenantByID)
 	s.route(http.MethodPut, "/v1/tenants/{id}/registration", permission.TenantsSetRegistration, s.handleTenantByID)
+	// A tenant's signed placement policy: setting it needs tenants:update and
+	// the signature of the tenant's own signer; reads need tenants:read.
+	s.route(http.MethodGet, "/v1/tenants/{id}/placement-policy", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/placement-policy", permission.TenantsUpdate, s.handleTenantByID)
 	// barrier/status, like barrier/init/{begin,complete} and barrier/unseal below, is
 	// IdentityGated at the ROUTE level: a self-managed dedicated-isolation
 	// tenant's IAM is encrypted behind its own barrier, so on a node where
@@ -2979,6 +3054,11 @@ func (s *Server) registerRoutes() {
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/encrypt", permission.DEKEncrypt, s.handleDEKEncrypt)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/decrypt", permission.DEKDecrypt, s.handleDEKDecrypt)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/rewrap", permission.DEKRewrap, s.handleDEKRewrap)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/create", permission.DEKCreate, s.handleDEKCreateKey)
+	s.routeIf(dekOn, http.MethodGet, "/v1/dek/keys", permission.DEKList, s.handleDEKListKeys)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/disable", permission.DEKDisable, s.handleDEKDisableKey)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/destroy", permission.DEKDestroy, s.handleDEKDestroyKey)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/rewrap-key", permission.DEKRewrapKey, s.handleDEKRewrapKey)
 
 	// ABAC policy routes. Every route acts on the caller's own tenant.
 	policyOn := s.policySvc != nil

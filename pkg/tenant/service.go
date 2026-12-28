@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -1522,11 +1521,36 @@ func (s *TenantService) barrierPlacementPool(ctx context.Context, id string) (st
 	return assignment.Pool, nil
 }
 
+// requireBarrierPool refuses an isolation change of tenant id to barrier
+// unless this node could register the tenant's barrier, judged writing
+// nothing by seal.AdmitRegistration: a node with no
+// registry, no local pool, or none of whose pools resolves answers
+// seal.ErrPoolNotConfigured (the last as *seal.PoolsUnresolvedError, which
+// keeps each pool's own failure), a node with no per-tenant Pebble registry
+// seal.ErrPerTenantRegistryNotConfigured, and a placement the registration
+// would refuse its own error (go-qrdb#2108).
+func (s *TenantService) requireBarrierPool(ctx context.Context, id string) error {
+	if s.registry == nil {
+		return seal.ErrPoolNotConfigured
+	}
+	if err := seal.AdmitRegistration(ctx, s.registry, id); err != nil {
+		return fmt.Errorf("tenant: barrier pool for %s: %w", id, err)
+	}
+	return nil
+}
+
 // UpdateTenant applies a partial update to an existing tenant. Non-empty
 // patch fields replace the corresponding stored value. When
 // patch.IsolationType differs from the current value, the caller is expected
 // to have already verified that the tenant has no data (the REST handler
 // enforces this gate and returns 409 Conflict when data exists).
+//
+// A change to IsolationBarrier from another isolation type, on a node whose
+// barrier registry could not place the tenant's barrier, is refused with
+// seal.ErrPoolNotConfigured or the selected pool's own error, nothing
+// written: CreateTenant refuses a barrier tenant there for the same reason
+// (go-qrdb#2108). A patch that keeps barrier is not a change and is not
+// checked.
 func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch TenantPatch) (*TenantInfo, error) {
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
@@ -1609,6 +1633,11 @@ func (s *TenantService) checkTenantUpdate(ctx context.Context, info *TenantInfo,
 	if patch.IsolationType != "" && patch.IsolationType != info.EffectiveIsolationType() {
 		if err := s.admitIsolated(patch.IsolationType); err != nil {
 			return err
+		}
+		if patch.IsolationType == IsolationBarrier {
+			if err := s.requireBarrierPool(ctx, info.ID); err != nil {
+				return err
+			}
 		}
 	}
 	if err := s.checkIsolationChange(ctx, info, patch); err != nil {
@@ -2330,6 +2359,15 @@ func (s *TenantService) SetQuotaUsage(ctx context.Context, tenantID string, reso
 		slog.String("resource", resource.String()),
 		slog.Int64("value", value))
 	return info, nil
+}
+
+// CountQuotaUsage raises the current-usage counter for the given resource to
+// the number of objects count finds, when the counter is below it. It never
+// lowers the counter, which may hold the reservation of a create in flight,
+// and it does not enforce the limit. A metered create calls it before its
+// reservation, so an object that predates the metering is counted.
+func (s *TenantService) CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error {
+	return countUsage(ctx, s, tenantID, resource, count)
 }
 
 // GetQuotaUsage returns the current-usage value for the given resource

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package server provides the multi-protocol server orchestrator for QRDB.
 // It manages the lifecycle of REST, gRPC, Unix socket, MCP, MySQL,
@@ -40,6 +39,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/builtinrule"
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	quicapi "github.com/jeremyhahn/go-qrdb/pkg/api/quic"
@@ -294,6 +294,8 @@ type serverOptions struct {
 	// modules are capability modules a higher layer (e.g. go-xkms) registers via
 	// WithModule. Each is exposed across every transport by the start* methods.
 	modules []apimodule.ServiceModule
+	// peerStanding is WithPeerStanding's registry; nil tracks nothing.
+	peerStanding *peerstanding.Registry
 	// grpcWeb is WithGRPCWeb's gRPC-Web configuration, replacing the
 	// configuration file's server.grpc_web; nil when it was not given.
 	grpcWeb *config.GRPCWebConfig
@@ -310,6 +312,7 @@ type serverOptions struct {
 	invitations        service.InvitationServicer
 	registration       service.RegistrationServicer
 	onboarding         service.TenantOnboardingServicer
+	placementPolicies  placementpolicy.Servicer
 	authMW             *authmw.AuthMiddleware
 	caBootstrapCert    []byte
 	caBootstrapBundle  func(context.Context) ([]byte, error)
@@ -574,6 +577,16 @@ func WithModule(m apimodule.ServiceModule) ServerOption {
 	}
 }
 
+// WithPeerStanding tracks every connection of the REST (HTTP/1.1 and HTTP/2),
+// MCP, gRPC and Unix socket listeners that presents a client certificate in r,
+// so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(o *serverOptions) {
+		o.peerStanding = r
+	}
+}
+
 // WithMCPServerOptions appends embedder-supplied MCP transport options at
 // MCP server construction, after the built-in ones. This is how a higher
 // layer configures the MCP authorization discovery surface — the 401
@@ -616,7 +629,7 @@ func WithLeaderForwarding(resolver rest.LeaderAdminResolver) ServerOption {
 // The HTTP/3 socket is still bound by the server, on ln's host and port,
 // unless WithRESTPacketConn supplies it too.
 // WithVersion sets the build version the REST GET /status reports: the
-// value the server binary's --version flag prints.
+// value `qrdbd version` prints.
 func WithVersion(version string) ServerOption {
 	return func(o *serverOptions) {
 		o.version = version
@@ -791,6 +804,13 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // protocol server (lifecycle.Node.TenantOnboarding).
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(o *serverOptions) { o.onboarding = svc }
+}
+
+// WithPlacementPolicies attaches the tenants' placement policy service
+// (lifecycle.Node.PlacementPolicy) every protocol server serves
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy from.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(o *serverOptions) { o.placementPolicies = svc }
 }
 
 // WithAuthMiddleware configures authentication and authorization middleware
@@ -2345,7 +2365,11 @@ func (s *Server) checkMethodRateLimitRules() error {
 // adapter joins this set in the slice that wires it (plan 2357, slices 3 to
 // 6); until then a method rule on a node with that listener enabled is
 // refused at start rather than accepted and ignored (#2612).
-var methodRuleTransports = map[authmw.Transport]bool{}
+var methodRuleTransports = map[authmw.Transport]bool{
+	authmw.TransportREST: true,
+	authmw.TransportGRPC: true,
+	authmw.TransportUnix: true,
+}
 
 // methodRuleUnenforcedTransport names the first enabled listener, in start
 // order, that does not enforce method rules.
@@ -2631,6 +2655,9 @@ func (s *Server) startREST() error {
 	if s.opts.onboarding != nil {
 		restOpts = append(restOpts, rest.WithTenantOnboarding(s.opts.onboarding))
 	}
+	if s.opts.placementPolicies != nil {
+		restOpts = append(restOpts, rest.WithPlacementPolicies(s.opts.placementPolicies))
+	}
 	if s.opts.authMW != nil {
 		restOpts = append(restOpts, rest.WithAuthMiddleware(s.opts.authMW))
 	}
@@ -2785,6 +2812,9 @@ func (s *Server) startREST() error {
 
 	if len(s.opts.modules) > 0 {
 		restOpts = append(restOpts, rest.WithServiceModules(s.opts.modules))
+	}
+	if s.opts.peerStanding != nil {
+		restOpts = append(restOpts, rest.WithPeerStanding(s.opts.peerStanding))
 	}
 	if s.opts.webTransportSet {
 		restOpts = append(restOpts, rest.WithWebTransportHandler(s.opts.webTransportPath, s.opts.webTransportHandler))
@@ -2973,6 +3003,9 @@ func (s *Server) startGRPC() error {
 	if s.opts.onboarding != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithTenantOnboarding(s.opts.onboarding))
 	}
+	if s.opts.placementPolicies != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithPlacementPolicies(s.opts.placementPolicies))
+	}
 	if s.opts.authMW != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithAuthMiddleware(s.opts.authMW))
 	}
@@ -3093,6 +3126,9 @@ func (s *Server) startGRPC() error {
 	if len(s.opts.modules) > 0 {
 		grpcOpts = append(grpcOpts, grpcapi.WithServiceModules(s.opts.modules))
 	}
+	if s.opts.peerStanding != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithPeerStanding(s.opts.peerStanding))
+	}
 
 	s.grpcSrv = grpcapi.NewServer(s.kvSvc, s.adminSvc, addr, grpcOpts...)
 	s.grpcWebBackend.Store(s.grpcSrv)
@@ -3153,6 +3189,9 @@ func (s *Server) startQUIC() error {
 	}
 	if s.opts.onboarding != nil {
 		quicOpts = append(quicOpts, quicapi.WithTenantOnboarding(s.opts.onboarding))
+	}
+	if s.opts.placementPolicies != nil {
+		quicOpts = append(quicOpts, quicapi.WithPlacementPolicies(s.opts.placementPolicies))
 	}
 	if s.opts.authMW != nil {
 		quicOpts = append(quicOpts, quicapi.WithAuthMiddleware(s.opts.authMW))
@@ -3327,6 +3366,9 @@ func (s *Server) startUnix() error {
 	if s.opts.onboarding != nil {
 		unixOpts = append(unixOpts, unixapi.WithTenantOnboarding(s.opts.onboarding))
 	}
+	if s.opts.placementPolicies != nil {
+		unixOpts = append(unixOpts, unixapi.WithPlacementPolicies(s.opts.placementPolicies))
+	}
 	if s.opts.authMW != nil {
 		unixOpts = append(unixOpts, unixapi.WithAuthMiddleware(s.opts.authMW))
 	}
@@ -3452,6 +3494,9 @@ func (s *Server) startUnix() error {
 	if len(s.opts.modules) > 0 {
 		unixOpts = append(unixOpts, unixapi.WithServiceModules(s.opts.modules))
 	}
+	if s.opts.peerStanding != nil {
+		unixOpts = append(unixOpts, unixapi.WithPeerStanding(s.opts.peerStanding))
+	}
 
 	s.unixSrv = unixapi.NewServer(s.kvSvc, s.adminSvc, s.config.Unix.SocketPath, unixOpts...)
 
@@ -3535,6 +3580,9 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 	}
 	if s.opts.onboarding != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithTenantOnboarding(s.opts.onboarding))
+	}
+	if s.opts.placementPolicies != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithPlacementPolicies(s.opts.placementPolicies))
 	}
 	if s.opts.sealedWindowProbe != nil && !s.opts.sealedWindowListener {
 		// The boot-time listener's gate is installed by
@@ -3646,6 +3694,9 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 
 	if len(s.opts.modules) > 0 {
 		mcpOpts = append(mcpOpts, mcpapi.WithServiceModules(s.opts.modules))
+	}
+	if s.opts.peerStanding != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithPeerStanding(s.opts.peerStanding))
 	}
 	mcpOpts = append(mcpOpts, s.opts.mcpServerOpts...)
 

@@ -1,21 +1,23 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
 import (
 	"context"
+	"crypto"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"sync/atomic"
@@ -97,6 +99,12 @@ type OnboardTenantRequest struct {
 	// SOChainPEM holds intermediates for SOCertPEM. Optional.
 	SOChainPEM []byte
 	SOPIN      []byte
+
+	// PlacementPolicy is an optional signed placement policy at epoch 1, the
+	// JSON of placementpolicy.Policy, signed by the first admin's key. It is
+	// checked before anything is created and recorded before anything is
+	// placed for the tenant.
+	PlacementPolicy []byte
 
 	// beforeActivate runs while the created tenant is still provisioning,
 	// after its first admin is bound (bootstrap.TenantProvisionConfig's
@@ -193,6 +201,16 @@ type TenantOnboardingService struct {
 	soPINs      atomic.Pointer[firstboot.SOPINSetter]
 	// strictSoD is TenantOnboardingDeps.SeparationOfDuties.
 	strictSoD bool
+	// policies is TenantOnboardingDeps.PlacementPolicies.
+	policies PlacementPolicyCreator
+}
+
+// PlacementPolicyCreator checks the placement policy submitted with a
+// tenant's create against the first admin's key before anything is created
+// (placementpolicy.Service). claim records it, before the tenant's first
+// placement decision; release takes the record back when the create is undone.
+type PlacementPolicyCreator interface {
+	CheckCreatePolicy(ctx context.Context, tenantID string, raw []byte, admin crypto.PublicKey) (claim, release func(context.Context) error, err error)
 }
 
 // DefaultTenantOnboardingTimeout bounds an onboarding from the service's
@@ -287,6 +305,10 @@ type TenantOnboardingDeps struct {
 	// must differ from the first admin by username and by key, outside it
 	// the SO may be the admin (bootstrap.Dependencies.SeparationOfDuties).
 	SeparationOfDuties bool
+
+	// PlacementPolicies checks and records a placement policy submitted with
+	// a create. Nil refuses a request that carries one.
+	PlacementPolicies PlacementPolicyCreator
 }
 
 // NewTenantOnboardingService returns the production TenantOnboardingServicer.
@@ -313,6 +335,7 @@ func NewTenantOnboardingService(deps TenantOnboardingDeps) *TenantOnboardingServ
 		clientTrust: deps.ClientTrust,
 		pendingSOs:  deps.PendingSOs,
 		strictSoD:   deps.SeparationOfDuties,
+		policies:    deps.PlacementPolicies,
 	}
 	if deps.SOPINs != nil {
 		s.AttachSOPINs(deps.SOPINs)
@@ -376,6 +399,22 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		// always read it (TenantInfo.EffectiveIsolationType).
 		isolation = tenant.IsolationPrefix
 	}
+	// The service bounds the whole onboarding, the policy check's reads
+	// included; the caller's sooner deadline still applies. The audit outcome
+	// is settled on its own bound, so an onboarding the deadline cut short is
+	// still recorded. An import's own bound replaces a shorter one.
+	timeout := s.timeout
+	if req.timeout > timeout {
+		timeout = req.timeout
+	}
+	provisionCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// A submitted placement policy is checked before anything is written: an
+	// invalid one creates nothing.
+	homes, err := s.checkPlacementPolicy(provisionCtx, req)
+	if err != nil {
+		return nil, err
+	}
 	opts := []tenant.CreateTenantOption{tenant.WithBarrierAutoUnseal(req.BarrierAutoUnseal)}
 	if req.VolumePool != "" {
 		opts = append(opts, tenant.WithVolumePool(req.VolumePool))
@@ -425,22 +464,13 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		PendingAdmins:      s.pending,
 		BarrierAnchors:     s.barrierPins,
 		TrustDomain:        s.trustDomain,
-		Homes:              s.homes,
+		Homes:              homes,
 		PendingSOs:         s.pendingSOs,
 		SOPINs:             s.SOPINs(),
 		SeparationOfDuties: s.strictSoD,
 		Logger:             s.logger,
 		HostClosed:         raftHostClosed,
 	}
-	// The service bounds the provisioning; the caller's sooner deadline still
-	// applies. The audit outcome is settled on its own bound, so an
-	// onboarding the deadline cut short is still recorded.
-	timeout := s.timeout
-	if req.timeout > timeout {
-		timeout = req.timeout
-	}
-	provisionCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	soCfg, err := req.so(provisionCtx)
 	if err != nil {
 		settle(err)
@@ -502,6 +532,91 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		},
 	}, nil
 }
+
+// checkPlacementPolicy checks req's placement policy, if it carries one,
+// against its first admin's key, and returns the homes its tenant is
+// provisioned with: the service's own, behind the policy's claim.
+func (s *TenantOnboardingService) checkPlacementPolicy(ctx context.Context, req *OnboardTenantRequest) (bootstrap.HomeEnsurer, error) {
+	if len(req.PlacementPolicy) == 0 {
+		return s.homes, nil
+	}
+	if s.policies == nil {
+		return nil, &TenantOnboardingFieldError{Field: "placement_policy"}
+	}
+	admin, err := adminPublicKey(req)
+	if err != nil {
+		return nil, err
+	}
+	claim, release, err := s.policies.CheckCreatePolicy(ctx, req.ID, req.PlacementPolicy, admin)
+	if err != nil {
+		return nil, err
+	}
+	return policyHomes{homes: s.homes, claim: claim, release: release}, nil
+}
+
+// policyHomes records a new tenant's placement policy before its home, the
+// first thing placed for it, so no placement decision runs without the
+// policy.
+type policyHomes struct {
+	// homes is the service's HomeEnsurer; nil where a tenant has no home.
+	homes          bootstrap.HomeEnsurer
+	claim, release func(context.Context) error
+}
+
+// EnsureHome implements bootstrap.HomeEnsurer.
+func (h policyHomes) EnsureHome(ctx context.Context, tenantID string) error {
+	if err := h.claim(ctx); err != nil {
+		return &TenantPlacementPolicyError{TenantID: tenantID, Err: err}
+	}
+	if h.homes == nil {
+		return nil
+	}
+	return h.homes.EnsureHome(ctx, tenantID)
+}
+
+// UndoHome takes the policy back when the tenant's create is undone.
+func (h policyHomes) UndoHome(ctx context.Context, _ string) error {
+	return h.release(ctx)
+}
+
+// adminPublicKey is the first admin's public key, from its CSR or its
+// certificate's leaf.
+func adminPublicKey(req *OnboardTenantRequest) (crypto.PublicKey, error) {
+	if len(req.AdminCSRPEM) > 0 {
+		block, _ := pem.Decode(req.AdminCSRPEM)
+		if block == nil {
+			return nil, &TenantOnboardingFieldError{Field: "admin_csr_pem"}
+		}
+		csr, err := x509.ParseCertificateRequest(block.Bytes)
+		if err != nil {
+			return nil, &TenantOnboardingFieldError{Field: "admin_csr_pem"}
+		}
+		return csr.PublicKey, nil
+	}
+	block, _ := pem.Decode(req.AdminCertPEM)
+	if block == nil {
+		return nil, &TenantOnboardingFieldError{Field: "admin_cert_pem"}
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, &TenantOnboardingFieldError{Field: "admin_cert_pem"}
+	}
+	return leaf.PublicKey, nil
+}
+
+// TenantPlacementPolicyError is a tenant's create undone because the
+// placement policy it carried could not be recorded: nothing is placed for a
+// tenant ahead of its policy.
+type TenantPlacementPolicyError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *TenantPlacementPolicyError) Error() string {
+	return "tenant " + e.TenantID + " not created: its placement policy was not recorded: " + e.Err.Error()
+}
+
+func (e *TenantPlacementPolicyError) Unwrap() error { return e.Err }
 
 // refreshClientTrust rebuilds this node's client-certificate trust so the
 // handshake that follows the answer admits the admin certificate it carries.

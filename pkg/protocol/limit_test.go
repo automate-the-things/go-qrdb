@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package protocol
 
@@ -144,7 +143,7 @@ func TestDecodeIndexCreateOpts_UnknownFlagRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	for _, flags := range []byte{0x20, 0x80, 0x3f} {
+	for _, flags := range []byte{0x80, 0xc0, 0xff} {
 		bad := append([]byte(nil), cmd...)
 		bad[len(bad)-1] = flags
 		_, _, _, err := DecodeIndexCreateOpts(bad[1:])
@@ -221,6 +220,44 @@ func TestIndexCreateOpts_KeyOrderRecordRefusedByAnEarlierDecoder(t *testing.T) {
 	}
 	if err := decodeFlagsBeforeKeyOrderRecord(cmd[1:]); err != nil {
 		t.Fatalf("an earlier decoder refuses a create of the earlier form: %v", err)
+	}
+}
+
+// The strict unique form round-trips in the flags byte beside the revised
+// form, and a decoder of the release before it -- one that knows the
+// rescope, key-order, revised and key-order-unique bits only -- refuses it, so no member
+// applies a strict create by the earlier rules; the revised form without it
+// that decoder accepts.
+func TestIndexCreateOpts_UniqueStrictRoundTripAndEarlierDecoderRefuses(t *testing.T) {
+	in := IndexCreateOptions{Owner: "o", Unique: true, KeyOrder: true, Catalog: true, KeyOrderRecord: true, UniqueStrict: true}
+	cmd, err := EncodeIndexCreateOpts("idx", "f", in)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if got := cmd[len(cmd)-1]; got&IndexCreateFlagUniqueStrict == 0 {
+		t.Fatalf("flags byte %#x lacks IndexCreateFlagUniqueStrict", got)
+	}
+	_, _, opts, err := DecodeIndexCreateOpts(cmd[1:])
+	if err != nil || opts != in {
+		t.Fatalf("decode = (%+v, %v), want %+v", opts, err, in)
+	}
+	earlier := func(payload []byte) bool {
+		flags := payload[len(payload)-1]
+		return flags&^(IndexCreateFlagRescope|IndexCreateFlagKeyOrder|IndexCreateFlagKeyOrderRecord|IndexCreateFlagKeyOrderUnique) == 0
+	}
+	if earlier(cmd[1:]) {
+		t.Fatal("a decoder from before the strict flag accepts a strict create")
+	}
+	in.UniqueStrict = false
+	revised, err := EncodeIndexCreateOpts("idx", "f", in)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if !earlier(revised[1:]) {
+		t.Fatal("a decoder from before the strict flag refuses the revised form without it")
+	}
+	if _, _, opts, err := DecodeIndexCreateOpts(revised[1:]); err != nil || opts.UniqueStrict {
+		t.Fatalf("the revised form without the flag decodes as (%+v, %v), want no UniqueStrict", opts, err)
 	}
 }
 

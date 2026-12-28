@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -516,10 +521,11 @@ func (r *BarrierRegistry) ReopenVolumeTenant(ctx context.Context, tenantID strin
 		if registeredRoot != wantRoot {
 			return &VolumeTenantRootMismatchError{TenantID: tenantID, Registered: registeredRoot, Want: wantRoot}
 		}
-	} else if _, tb, err = r.ReattachVolumeTenant(ctx, tenantID, autoUnseal); err != nil {
+	} else if _, tb, err = r.registerVolumeTenant(ctx, tenantID, autoUnseal, true, true); err != nil {
 		return err
 	}
 	r.moveHeld.Delete(tenantID)
+	r.movedIncarnation.Delete(tenantID)
 	if !autoUnseal || !tb.IsSealed() {
 		return nil
 	}
@@ -570,7 +576,21 @@ func (e *TenantMoveHeldError) Error() string {
 // barrier shell) is refused with *TenantMoveHeldError. It is the barrier
 // half of a TenantStoreCloser's close.
 func (r *BarrierRegistry) CloseVolumeTenant(ctx context.Context, tenantID string) error {
+	// The hold is set under the tenant's registration slot: a registration
+	// running now finishes first (and is closed below with the rest of the
+	// tenant), and none starts until the hold is visible to it.
+	release, err := r.awaitRegistration(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	r.moveHeld.Store(tenantID, struct{}{})
+	if v, ok := r.tenants.Load(tenantID); ok {
+		if tb, isTB := v.(*TenantBarrier); isTB {
+			// The move's reattach serves the same incarnation of the tenant.
+			r.movedIncarnation.Store(tenantID, tb.incarnation)
+		}
+	}
 	if err := r.ReleaseTenant(ctx, tenantID); err != nil && !errors.Is(err, ErrTenantNotFound) {
 		return err
 	}

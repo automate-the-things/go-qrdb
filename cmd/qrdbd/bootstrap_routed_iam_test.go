@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // This is a mock-based unit test, not an integration test: it shares
 // newMockKVStore with the other !integration files in this package, so
@@ -26,11 +25,13 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -144,7 +145,14 @@ func TestBootstrapUserRoleStores_ServedIAMFailsClosedForSealedBarrierTenant(t *t
 	if err := reg.InitializeTenant(ctx, sealedTenant, seal.Credentials{}); err != nil {
 		t.Fatalf("InitializeTenant(%s): %v", sealedTenant, err)
 	}
-	homes, err := tenant.NewLocalHomes(reg)
+	opener, err := lifecycle.NewLocalTenantHomes(lifecycle.LocalTenantHomesConfig{
+		Backend: database.BackendPebble, DataDir: t.TempDir(), Registry: reg,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalTenantHomes: %v", err)
+	}
+	t.Cleanup(func() { _ = opener.Close() })
+	homes, err := tenant.NewLocalHomes(reg, opener)
 	if err != nil {
 		t.Fatalf("NewLocalHomes: %v", err)
 	}

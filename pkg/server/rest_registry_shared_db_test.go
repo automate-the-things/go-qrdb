@@ -1,21 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 
 package server
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -77,14 +78,34 @@ func sharedNames(t *testing.T, r *restServiceRegistry) []string {
 	return got
 }
 
-// ownerCatalog holds the catalog records of one tenant's databases.
+// ownerCatalog holds the catalog records of one tenant's databases; err is
+// the answer of a catalog that cannot be read.
 type ownerCatalog struct {
 	tenantID string
 	owned    []string
+	err      error
 }
 
-func (c ownerCatalog) DatabaseExists(tenantID, name string) bool {
-	return tenantID == c.tenantID && slices.Contains(c.owned, name)
+func (c ownerCatalog) DatabaseExists(tenantID, name string) (bool, error) {
+	if c.err != nil {
+		return false, c.err
+	}
+	return tenantID == c.tenantID && slices.Contains(c.owned, name), nil
+}
+
+// TestRESTRegistry_SharedDatabaseNamesCatalogUnreadable: a catalog that
+// cannot say whether a volume tenant holds a database fails the listing, so
+// an export never leaves the database out of a bundle it calls complete.
+func TestRESTRegistry_SharedDatabaseNamesCatalogUnreadable(t *testing.T) {
+	unreadable := errors.New("catalog unreadable")
+	reg := NewDatabaseServiceRegistry("default")
+	reg.Register("metrics", &DatabaseServices{Name: "metrics"})
+	r := &restServiceRegistry{dbReg: reg}
+	WithDatabaseCatalog(ownerCatalog{tenantID: "acme", err: unreadable})(r)
+	WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationVolume})(r)
+	if got, err := r.SharedDatabaseNames(context.Background(), "acme"); !errors.Is(err, unreadable) {
+		t.Fatalf("SharedDatabaseNames = %v, %v, want the catalog's error", got, err)
+	}
 }
 
 // TestRESTRegistry_SharedDatabaseNamesVolumeTenant: a volume-isolated
@@ -108,8 +129,8 @@ func TestRESTRegistry_SharedDatabaseNamesVolumeTenant(t *testing.T) {
 		t.Fatalf("SharedDatabaseNames for a volume tenant = %v, want %v", got, want)
 	}
 	for _, name := range got {
-		if !r.databaseExists("acme", name) {
-			t.Fatalf("SharedDatabaseNames named %q, which the volume tenant's resolution refuses", name)
+		if exists, err := r.databaseExists("acme", name); err != nil || !exists {
+			t.Fatalf("SharedDatabaseNames named %q, which the volume tenant's resolution refuses: exists=%v err=%v", name, exists, err)
 		}
 	}
 

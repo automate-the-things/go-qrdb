@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package tenant
 
 import (
@@ -18,11 +31,15 @@ func refusingRecoverer(refusal error) seal.MigrationRecoverer {
 
 // rootKeyLeavingRecoverer is a registry migration-recovery pass that leaves a
 // root key behind at the barrier's root-key path, as a pass that rolled a
-// migration forward does, in id's barrier namespace: the barrier then
-// refuses a fresh initialisation.
-func rootKeyLeavingRecoverer(id string) seal.MigrationRecoverer {
+// migration forward does. The registry hands the pass the tenant's own
+// barrier namespace, so the key lands where the barrier reads it: the
+// barrier then refuses a fresh initialisation.
+func rootKeyLeavingRecoverer() seal.MigrationRecoverer {
 	return func(ctx context.Context, backend seal.StorageBackend, rootKeyPath string) error {
-		return seal.NewNamespacedBackend(id+"/", backend).Put(ctx, rootKeyPath, []byte("left by recovery"))
+		// A well-formed sealed root key, as a recovered migration leaves
+		// one: registration reads its strategy (and refuses an undecodable
+		// one, #2615 review 9), so the create fails at initialize.
+		return backend.Put(ctx, rootKeyPath, []byte(`{"strategy":"`+string(seal.StrategySystemBarrier)+`","note":"left by recovery"}`))
 	}
 }
 
@@ -157,7 +174,7 @@ func TestCreateTenant_SystemManaged_InitFailureUnregisters(t *testing.T) {
 	ctx := context.Background()
 	for _, isolation := range []IsolationType{IsolationVolume, IsolationBarrier} {
 		t.Run(string(isolation), func(t *testing.T) {
-			svc, reg := newRecoveringService(t, rootKeyLeavingRecoverer("auto"))
+			svc, reg := newRecoveringService(t, rootKeyLeavingRecoverer())
 			_, err := svc.CreateTenant(ctx, "auto", "Auto", isolation, WithBarrierAutoUnseal(true), testFirstAdmin())
 			var berr *BarrierError
 			if !errors.As(err, &berr) || berr.Op != "initialize" || berr.TenantID != "auto" || !errors.Is(err, seal.ErrAlreadyInitialized) {

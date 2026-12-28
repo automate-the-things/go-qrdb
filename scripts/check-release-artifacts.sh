@@ -1,18 +1,17 @@
 #!/bin/sh
 #
-# Copyright 2026 Jeremy Hahn
+# Copyright (c) 2026 Jeremy Hahn
+# Copyright (c) 2026 Automate The Things, LLC
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# This file is part of go-qrdb.
 #
-# http://www.apache.org/licenses/LICENSE-2.0
+# go-qrdb is dual-licensed:
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+#    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+#
+# 2. Commercial License
+#    Contact licensing@automatethethings.com for commercial licensing options.
 #
 # check-release-artifacts.sh proves every release artifact is what its name
 # says (docs/release/architecture.md "Release artifacts"). For every
@@ -22,7 +21,9 @@
 #
 # must exist, and the build settings `go version -m` reads out of it must
 # record the name's GOOS and GOARCH, CGO_ENABLED=0, -trimpath=true and every
-# release tag in -tags. The -fips variant must record GOFIPS140=<module> (the
+# release tag in -tags, and no vcs setting: a -buildvcs build records the
+# checkout's state, so its bytes are not a function of the commit alone
+# (docs/release/architecture.md "Reproducible builds"). The -fips variant must record GOFIPS140=<module> (the
 # setting Go writes when GOFIPS140 selects the FIPS 140-3 module at build
 # time); the plain one must record none, or off -- a build with
 # GOFIPS140=off records no GOFIPS140 setting at all. The ELF header's
@@ -139,7 +140,7 @@ check_one() {
 		finding "$name" "go version -m cannot read its build info"
 		return 0
 	fi
-	got_os='' got_arch='' got_cgo='' got_trim='' got_tags='' got_fips=''
+	got_os='' got_arch='' got_cgo='' got_trim='' got_tags='' got_fips='' got_vcs=''
 	seen_os=0 seen_arch=0 seen_cgo=0 seen_trim=0 seen_tags=0 seen_fips=0
 	while IFS="$tab" read -r kind kv rest; do
 		[ "$kind" = build ] || continue
@@ -152,6 +153,7 @@ check_one() {
 		-trimpath) got_trim=$val seen_trim=1 ;;
 		-tags) got_tags=$val seen_tags=1 ;;
 		GOFIPS140) got_fips=$val seen_fips=1 ;;
+		vcs | vcs.*) got_vcs="$got_vcs $key" ;;
 		esac
 	done <<EOF
 $info
@@ -169,6 +171,9 @@ EOF
 	setting GOARCH "$seen_arch" "$got_arch" "$want_arch"
 	setting CGO_ENABLED "$seen_cgo" "$got_cgo" 0
 	setting -trimpath "$seen_trim" "$got_trim" true
+	if [ -n "$got_vcs" ]; then
+		finding "$name" "records$got_vcs, want none (-buildvcs=false)"
+	fi
 
 	if [ "$seen_tags" -eq 0 ]; then
 		finding "$name" "-tags is not recorded, want $tags"
