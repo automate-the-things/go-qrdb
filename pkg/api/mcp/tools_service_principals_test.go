@@ -118,7 +118,11 @@ func TestServicePrincipalToolErrorsCarryTheSharedClassification(t *testing.T) {
 // TestServicePrincipalToolsRequireTheirArguments holds a missing required
 // argument to the InvalidArgument code of the envelope the caller reads.
 func TestServicePrincipalToolsRequireTheirArguments(t *testing.T) {
-	s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServicePrincipals(newTestPrincipalStore(t)))
+	store, err := serviceprincipal.NewStore(kvstoretest.NewGuardedMemoryStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServicePrincipals(store))
 	for _, verb := range []string{"create", "get", "disable", "delete"} {
 		res := callToolThroughServer(t, s, "qrdb_service_principal_"+verb)
 		raw, err := json.Marshal(res.StructuredContent)
@@ -126,12 +130,14 @@ func TestServicePrincipalToolsRequireTheirArguments(t *testing.T) {
 			t.Fatal(err)
 		}
 		var envelope struct {
-			Code wire.Code `json:"code"`
+			Error struct {
+				Code wire.Code `json:"code"`
+			} `json:"error"`
 		}
 		if err := json.Unmarshal(raw, &envelope); err != nil {
 			t.Fatalf("%s: envelope %s: %v", verb, raw, err)
 		}
-		if !res.IsError || envelope.Code != wire.CodeInvalidArgument {
+		if !res.IsError || envelope.Error.Code != wire.CodeInvalidArgument {
 			t.Errorf("%s: envelope %s, want the InvalidArgument code", verb, raw)
 		}
 	}

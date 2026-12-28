@@ -50,7 +50,7 @@ func TestNewPolicyEvaluatorResolvesServices(t *testing.T) {
 			got, err := e.Evaluate(context.Background(), &abac.CheckRequest{
 				Subject:  abac.Subject{ID: auth.ServicePrincipalSubjectPrefix + "billing", TenantID: "acme"},
 				Action:   "read",
-				Resource: abac.string{Type: "kv"},
+				Resource: "kv",
 			})
 			if err != nil || got.Allowed != tc.want {
 				t.Fatalf("Evaluate = %+v, %v, want allowed %v", got, err, tc.want)
