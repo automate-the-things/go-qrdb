@@ -19,6 +19,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
@@ -550,6 +554,206 @@ func TestJoinLedger_StoreFailures(t *testing.T) {
 		var storeErr *JoinTokenStoreError
 		if err := call(); !errors.As(err, &storeErr) {
 			t.Errorf("%s: error = %v, want *JoinTokenStoreError", name, err)
+		}
+	}
+}
+
+// countdownStore fails the failAt-th operation the join ledger makes, or none
+// when failAt is past the last one.
+type countdownStore struct {
+	kvstore.AtomicKVStore
+	failAt, calls int
+}
+
+func (s *countdownStore) fail() bool {
+	s.calls++
+	return s.calls == s.failAt
+}
+
+func (s *countdownStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.fail() {
+		return nil, errInjectedFault
+	}
+	return s.AtomicKVStore.Get(ctx, key)
+}
+
+func (s *countdownStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if s.fail() {
+		return false, errInjectedFault
+	}
+	return s.AtomicKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (s *countdownStore) CompareAndSwap(ctx context.Context, key string, current, next []byte) (bool, error) {
+	if s.fail() {
+		return false, errInjectedFault
+	}
+	return s.AtomicKVStore.CompareAndSwap(ctx, key, current, next)
+}
+
+// TestJoinLedger_AnyStoreFailureFailsClosed fails every store operation of a
+// join, an add and a lookup in turn: none hands out a certificate or an
+// identity, and none reports a record it did not write.
+func TestJoinLedger_AnyStoreFailureFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	provider := newTestClusterCAProvider(t)
+	uri := spiffe.NodeURI(testTrustDomain, ledgerAddrTwo)
+	csr, identity := ledgerCSR(t, ledgerAddrTwo)
+
+	// A lapsed admission of the same key: its claims exist and are renewed.
+	lapsed := func(t *testing.T) kvstore.AtomicKVStore {
+		t.Helper()
+		store := kvstore.NewMemoryKVStore()
+		if err := claimLedgerMember(ctx, store, uri, 2, identity); err != nil {
+			t.Fatalf("claimLedgerMember: %v", err)
+		}
+		if err := store.Put(ctx, joinIdentityPrefix+uri, encodeAdmittedRecord(admittedRecord{
+			AdmittedAt: time.Now().Add(-2 * time.Hour), NotAfter: time.Now().Add(-time.Hour), ReplicaID: 2, Identity: identity,
+		})); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		return store
+	}
+	empty := func(*testing.T) kvstore.AtomicKVStore { return kvstore.NewMemoryKVStore() }
+
+	for _, tc := range []struct {
+		name  string
+		store func(*testing.T) kvstore.AtomicKVStore
+		// call reports whether the operation handed its result out.
+		call func(store kvstore.AtomicKVStore) bool
+	}{
+		{"first join", empty, func(store kvstore.AtomicKVStore) bool {
+			return len(issueAndAdmit(ctx, provider, store, uri, csr, 2, nil, "", nil).CertPEM) != 0
+		}},
+		{"join after a lapse", lapsed, func(store kvstore.AtomicKVStore) bool {
+			return len(issueAndAdmit(ctx, provider, store, uri, csr, 2, nil, "", nil).CertPEM) != 0
+		}},
+		{"member add", empty, func(store kvstore.AtomicKVStore) bool {
+			return recordAdded(ctx, store, 2, ledgerAddrTwo, identity) == nil
+		}},
+		{"lookup", lapsed, func(store kvstore.AtomicKVStore) bool {
+			got, err := resolveLedger(store, 2, ledgerAddrTwo, "")
+			return err == nil && got == identity
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			whole := &countdownStore{AtomicKVStore: tc.store(t)}
+			if !tc.call(whole) || whole.calls == 0 {
+				t.Fatalf("without a failure: refused after %d operations", whole.calls)
+			}
+			for n := 1; n <= whole.calls; n++ {
+				if tc.call(&countdownStore{AtomicKVStore: tc.store(t), failAt: n}) {
+					t.Errorf("succeeded although store operation %d of %d failed", n, whole.calls)
+				}
+			}
+		})
+	}
+}
+
+// racingStore lets another member win every compare-and-swap, or every create,
+// on keys under prefix.
+type racingStore struct {
+	kvstore.AtomicKVStore
+	prefix string
+}
+
+func (s *racingStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if strings.HasPrefix(key, s.prefix) {
+		return false, nil
+	}
+	return s.AtomicKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (s *racingStore) CompareAndSwap(ctx context.Context, key string, current, next []byte) (bool, error) {
+	if strings.HasPrefix(key, s.prefix) {
+		return false, nil
+	}
+	return s.AtomicKVStore.CompareAndSwap(ctx, key, current, next)
+}
+
+func TestJoinLedger_ContendedKeyIsReported(t *testing.T) {
+	ctx := context.Background()
+	identity := ledgerIdentity(t)
+	uri := spiffe.NodeURI(testTrustDomain, ledgerAddrTwo)
+	held := kvstore.NewMemoryKVStore()
+	if err := claimLedgerMember(ctx, held, uri, 2, identity); err != nil {
+		t.Fatalf("claimLedgerMember: %v", err)
+	}
+	for name, err := range map[string]error{
+		"claim that vanishes": claimLedgerMember(ctx, &racingStore{AtomicKVStore: kvstore.NewMemoryKVStore(), prefix: joinLedgerPrefix}, uri, 2, identity),
+		"claim that changes":  claimLedgerMember(ctx, &racingStore{AtomicKVStore: held, prefix: joinLedgerPrefix}, uri, 2, identity),
+		"record":              recordAdded(ctx, &racingStore{AtomicKVStore: kvstore.NewMemoryKVStore(), prefix: joinIdentityPrefix}, 2, ledgerAddrTwo, identity),
+	} {
+		if !errors.Is(err, errLedgerContended) {
+			t.Errorf("%s: error = %v, want errLedgerContended", name, err)
+		}
+	}
+}
+
+// TestJoinLedger_UnreadableEntriesFailClosed plants entries no build wrote: a
+// claim that names nobody is an error, and a record that cannot be read keeps
+// what it claimed.
+func TestJoinLedger_UnreadableEntriesFailClosed(t *testing.T) {
+	ctx := context.Background()
+	identity := ledgerIdentity(t)
+	number := replicaClaim(2).key
+
+	store := kvstore.NewMemoryKVStore()
+	if err := store.Put(ctx, number, []byte("{")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	var storeErr *JoinTokenStoreError
+	if err := recordAdded(ctx, store, 2, ledgerAddrTwo, identity); !errors.As(err, &storeErr) {
+		t.Errorf("recording over an unreadable claim: error = %v, want *JoinTokenStoreError", err)
+	}
+	if _, err := resolveLedger(store, 2, ledgerAddrTwo, identity); !errors.As(err, &storeErr) {
+		t.Errorf("resolving against an unreadable claim: error = %v, want *JoinTokenStoreError", err)
+	}
+
+	for _, holder := range []string{spiffe.NodeURI(testTrustDomain, ledgerAddrThree), "no node name"} {
+		if err := store.Put(ctx, number, encodeLedgerClaim(holder)); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if err := store.Put(ctx, joinIdentityPrefix+holder, []byte("unknown")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		var mismatch *cluster.MemberAddressMismatchError
+		if err := recordAdded(ctx, store, 2, ledgerAddrTwo, identity); !errors.As(err, &mismatch) {
+			t.Errorf("number held by the unreadable record of %q: error = %v, want *cluster.MemberAddressMismatchError", holder, err)
+		} else if mismatch.Committed != nodeAddress(holder) || mismatch.Address != ledgerAddrTwo {
+			t.Errorf("refusal names %q and %q", mismatch.Committed, mismatch.Address)
+		}
+	}
+	// The unreadable record itself is not overwritten either.
+	if err := recordAdded(ctx, store, 3, ledgerAddrThree, identity); err != nil {
+		t.Errorf("recording the node of an unreadable record: %v", err)
+	}
+	data, err := store.Get(ctx, joinIdentityPrefix+spiffe.NodeURI(testTrustDomain, ledgerAddrThree))
+	if err != nil || string(data) != "unknown" {
+		t.Errorf("unreadable record = %q (err %v), want it left as it was", data, err)
+	}
+}
+
+// TestJoinedMemberIdentities_FileFailures covers a data directory that cannot
+// be read or written.
+func TestJoinedMemberIdentities_FileFailures(t *testing.T) {
+	members := map[uint64]string{1: ledgerIdentity(t)}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	occupied := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(occupied, joinMembersFile, "x"), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	for name, dir := range map[string]string{"the data directory is a file": file, "the file's name is a directory": occupied} {
+		var writeErr *clustertls.WriteError
+		if err := recordJoinMembers(dir, members); !errors.As(err, &writeErr) {
+			t.Errorf("%s: recordJoinMembers = %v, want *clustertls.WriteError", name, err)
+		}
+		identities := map[uint64]string{}
+		if err := AddJoinedMemberIdentities(dir, identities); err == nil || len(identities) != 0 {
+			t.Errorf("%s: AddJoinedMemberIdentities = %v, identities %v; want an error and none", name, err, identities)
 		}
 	}
 }
