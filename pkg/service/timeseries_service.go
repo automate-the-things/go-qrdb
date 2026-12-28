@@ -78,7 +78,7 @@ func (s *TimeSeriesService) Write(ctx context.Context, metric string, value floa
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
-	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics))
+	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics), s.compoundKeysEnabled())
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
 		return translateProposeError(err)
@@ -110,7 +110,7 @@ func (s *TimeSeriesService) WriteBatch(ctx context.Context, points []DataPoint) 
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
-	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics))
+	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics), s.compoundKeysEnabled())
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
 		return translateProposeError(err)
@@ -150,6 +150,22 @@ func gatedCommandCap(host Host, shardID uint64, n int) uint32 {
 	return commandCap(n)
 }
 
+// timeSeriesCompoundKeys is the cluster feature that lets a write, delete or
+// retention command carry the compound-keys marker. pkg/cluster/featuregate
+// declares and advertises it under the same name.
+const timeSeriesCompoundKeys feature.Feature = "timeseries-compound-keys"
+
+// compoundKeysEnabled reports whether a write, delete or retention command
+// proposed to this shard carries the compound-keys marker, and whether a read
+// of it uses the compound keys: once every replica of the group applies the
+// marker, and not before, because a replica from before it would refuse the
+// write or delete other points than its peers. A host that gates nothing
+// (standalone, embedded) runs one binary and uses them at once.
+func (s *TimeSeriesService) compoundKeysEnabled() bool {
+	gated, ok := s.host.(FeatureGatedHost)
+	return !ok || gated.FeatureEnabled(s.shardID, timeSeriesCompoundKeys)
+}
+
 // Query retrieves data points for a metric within the given time range.
 func (s *TimeSeriesService) Query(ctx context.Context, metric string, start, end time.Time, opts ...TSQueryOption) ([]DataPoint, error) {
 	result, err := s.host.SyncRead(ctx, s.shardID, TSQueryRequest{
@@ -157,6 +173,8 @@ func (s *TimeSeriesService) Query(ctx context.Context, metric string, start, end
 		Start:  start,
 		End:    end,
 		Opts:   opts,
+
+		PreviousKeys: !s.compoundKeysEnabled(),
 	})
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -177,6 +195,8 @@ func (s *TimeSeriesService) QueryWithConsistency(ctx context.Context, metric str
 		Start:  start,
 		End:    end,
 		Opts:   opts,
+
+		PreviousKeys: !s.compoundKeysEnabled(),
 	}, ropts)
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -198,6 +218,8 @@ func (s *TimeSeriesService) Aggregate(ctx context.Context, metric string, start,
 		End:      end,
 		Func:     fn,
 		Interval: interval,
+
+		PreviousKeys: !s.compoundKeysEnabled(),
 	})
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -219,6 +241,8 @@ func (s *TimeSeriesService) AggregateWithConsistency(ctx context.Context, metric
 		End:      end,
 		Func:     fn,
 		Interval: interval,
+
+		PreviousKeys: !s.compoundKeysEnabled(),
 	}, ropts)
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -239,7 +263,7 @@ func (s *TimeSeriesService) WritePoint(ctx context.Context, point *DataPoint) er
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
-	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics))
+	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics), s.compoundKeysEnabled())
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
 		return translateProposeError(err)
@@ -257,7 +281,8 @@ func (s *TimeSeriesService) WritePoint(ctx context.Context, point *DataPoint) er
 // downsampling, and grouping through linearizable read.
 func (s *TimeSeriesService) QueryRich(ctx context.Context, req *QueryRequest) (*QueryResult, error) {
 	result, err := s.host.SyncRead(ctx, s.shardID, TSRichQueryRequest{
-		Request: req,
+		Request:      req,
+		PreviousKeys: !s.compoundKeysEnabled(),
 	})
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -274,7 +299,8 @@ func (s *TimeSeriesService) QueryRich(ctx context.Context, req *QueryRequest) (*
 // read-consistency level.
 func (s *TimeSeriesService) QueryRichWithConsistency(ctx context.Context, req *QueryRequest, ropts consistency.ReadOptions) (*QueryResult, error) {
 	result, err := s.host.ReadWithConsistency(ctx, s.shardID, TSRichQueryRequest{
-		Request: req,
+		Request:      req,
+		PreviousKeys: !s.compoundKeysEnabled(),
 	}, ropts)
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -297,7 +323,7 @@ func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest
 	if !req.EndTime.IsZero() {
 		endNs = req.EndTime.UnixNano()
 	}
-	cmd, encErr := protocol.EncodeTSDeleteSeries(req.Metric, startNs, endNs, req.Tags)
+	cmd, encErr := protocol.EncodeTSDeleteSeries(req.Metric, startNs, endNs, req.Tags, s.compoundKeysEnabled())
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
@@ -375,7 +401,7 @@ func (s *TimeSeriesService) ApplyRetention(ctx context.Context, metric string, c
 	if err := s.checkTimeSeriesRetentionEnabled(); err != nil {
 		return err
 	}
-	cmd, encErr := protocol.EncodeTSApplyRetention(metric, cutoff.UnixNano())
+	cmd, encErr := protocol.EncodeTSApplyRetention(metric, cutoff.UnixNano(), s.compoundKeysEnabled())
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}

@@ -28,6 +28,11 @@ Keys are composite so a time range for a metric is a contiguous seek rather than
 a scan-and-filter. Tags are indexed separately (`idx:metric:`, `idx:tag:`) so
 tag-filtered queries do not degrade to a full metric scan.
 
+The key holds the metric, the timestamp and the whole tag set, each name and
+value closed by its own end mark. So any character may appear in them, the seek
+for `disk` meets no point of `disk:0`, and two different tag sets never share a
+key. See [engineering.md](engineering.md#persistence).
+
 Three query surfaces, in increasing power:
 
 | Call | Answers |
@@ -155,6 +160,12 @@ It is therefore a command, not a background delete:
   (`featuregate.TimeSeriesRetention`): the scheduler's `ApplyRetention` call
   is refused with `*feature.NotActiveError` until every member of the
   group supports the opcode.
+- A sweep removes points of its own metric only. The command carries a marker
+  for the key layout once the group activates `timeseries-compound-keys`; a
+  command without it is applied in the layout of the previous release, by the
+  earlier rule, which also removed expired points of a metric whose name
+  continues after a `:`. Writes and `TSDeleteSeries` work the same way, so
+  members of different versions stay equal during an upgrade.
 - The command is bounded per entry (`timeseries.MaxRetentionDeletesPerApply`);
   a metric with more expired points than one command's bound is swept over
   several ticks. On a shared store a command is guarded by the owning

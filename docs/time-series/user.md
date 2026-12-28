@@ -37,6 +37,13 @@ qrdb ts write --metric http.latency --value 0.031 \
      --tag host=web-01 --tag route=/api/v1/users --tag status=200
 ```
 
+**Use any characters in names.** `:` and `;` are ordinary characters in a
+metric, a tag key and a tag value. `disk` and `disk:0` are two metrics:
+querying, deleting or expiring one does not touch the other. Two points are the
+same point only if the metric, the timestamp and every tag are equal; then the
+later write replaces the earlier. A point whose metric and tags together are
+longer than about 64 KiB is refused.
+
 **Load a batch.**
 
 ```bash
@@ -136,6 +143,18 @@ with time-series support (`WITH_QRDB_TS=1`). Confirm with
 
 **You deleted a series and more went than you expected.** `TSDeleteSeries` with
 no time range deletes the whole series. Pass `start_ns`/`end_ns` to bound it.
+Older versions also deleted points of metrics whose name continues after a `:`
+(`disk:0` when you deleted `disk`), and so did retention. In a cluster this
+stops once every node is upgraded and has logged `feature gate: feature
+activated cluster-wide` or `feature gate: feature activation observed` for
+`timeseries-compound-keys`. Points already deleted do not come back.
+
+**Older points are gone after an upgrade.** A new version stores points under
+new keys and does not convert the old ones. Points written before the change
+are no longer returned by queries, and no delete or retention policy removes
+them; they go when you drop their database. In a cluster the change happens
+when `timeseries-compound-keys` is activated, as above. If you need the old
+points, query them before you upgrade and write them again afterwards.
 
 **Time-series keys do not show up in `kv list`.** By design — `ts:`,
 `idx:metric:`, `idx:tag:` and `retention:` are reserved internal prefixes, and
