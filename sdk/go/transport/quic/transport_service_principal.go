@@ -19,9 +19,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
-	"github.com/jeremyhahn/go-qrdb/pkg/api/principalwire"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/principalconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
 )
 
 // Compile-time interface assertion.
@@ -35,13 +34,13 @@ var _ transport.ServicePrincipalClient = (*Transport)(nil)
 func (t *Transport) CreateServicePrincipal(ctx context.Context, req *transport.CreateServicePrincipalRequest) (*transport.ServicePrincipal, error) {
 	const method = "CreateServicePrincipal"
 	if req == nil {
-		return nil, principalconv.NilRequest(method)
+		return nil, tenantconv.NilRequest(method)
 	}
 	var resp pb.ServicePrincipal
-	if err := t.protoCall(ctx, "serviceprincipal.Create", principalwire.CreateToProto(req), &resp); err != nil {
+	if err := t.protoCall(ctx, "serviceprincipal.Create", tenantconv.CreateServicePrincipalToProto(req), &resp); err != nil {
 		return nil, err
 	}
-	return principalconv.Decode(method, &resp)
+	return tenantconv.DecodeServicePrincipal(method, &resp)
 }
 
 // GetServicePrincipal implements transport.ServicePrincipalClient.
@@ -53,13 +52,13 @@ func (t *Transport) GetServicePrincipal(ctx context.Context, id string) (*transp
 func (t *Transport) ListServicePrincipals(ctx context.Context, req *transport.ListServicePrincipalsRequest) (*transport.ListServicePrincipalsResponse, error) {
 	const method = "ListServicePrincipals"
 	if req == nil {
-		return nil, principalconv.NilRequest(method)
+		return nil, tenantconv.NilRequest(method)
 	}
 	var resp pb.ListServicePrincipalsResponse
-	if err := t.protoCall(ctx, "serviceprincipal.List", principalwire.ListToProto(req), &resp); err != nil {
+	if err := t.protoCall(ctx, "serviceprincipal.List", tenantconv.ListServicePrincipalsToProto(req), &resp); err != nil {
 		return nil, err
 	}
-	return principalconv.DecodePage(method, &resp)
+	return tenantconv.DecodeServicePrincipals(method, &resp)
 }
 
 // DisableServicePrincipal implements transport.ServicePrincipalClient.
@@ -78,5 +77,5 @@ func (t *Transport) servicePrincipal(ctx context.Context, method, quicMethod, id
 	if err := t.protoCall(ctx, quicMethod, &pb.ServicePrincipalRequest{Id: id}, &resp); err != nil {
 		return nil, err
 	}
-	return principalconv.Decode(method, &resp)
+	return tenantconv.DecodeServicePrincipal(method, &resp)
 }
