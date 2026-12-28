@@ -265,7 +265,11 @@ print the tags), then `scripts/ci-image.sh save` writes each image's
 `docker save` tar and its image ID, and the job uploads the tars as the
 artifacts `toolchain-image` and `it-image` (retention one day, compression
 level 1, a missing file an error) and outputs `toolchain_image`,
-`toolchain_id`, `it_image` and `it_id`. Every consumer downloads its artifact
+`toolchain_id`, `it_image` and `it_id`. The upload of `it-image` has a step
+time limit of 30 minutes, its second attempt one of 20, and each download of
+it one of 10; a transfer that
+fails or reaches its limit is tried once more, and a second failure fails the
+job (`test/buildgates/ci_it_image_upload_test.go`). Every consumer downloads its artifact
 to `$RUNNER_TEMP/<artifact>` and runs
 `scripts/ci-image.sh load "$RUNNER_TEMP/<artifact>" "$IMAGE" "$ID"` before its
 first stage of that image: the load refuses an image whose ID is not the one
@@ -367,7 +371,10 @@ and `--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
 (default empty) places it under a shared host's slice; a hosted runner sets
 none. `IN_IMAGE_COPY_OUT`, a path inside the checkout, is copied out of the
 stage's container once it exits, which is how a coverage leg hands its
-profile to the upload. The jobs also need the `preflight` job: on a docs-only pull
+profile to the upload. The copy of the checkout into the container has
+`IN_IMAGE_COPY_WAIT` seconds (default 240): a shared daemon can accept it and
+never finish it, so past the bound it is tried once more in a new container,
+and a second time out fails the stage by name. The jobs also need the `preflight` job: on a docs-only pull
 request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
 or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
 `image` is skipped with the unit-suite jobs and `test-typescript`, the code

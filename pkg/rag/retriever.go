@@ -71,7 +71,7 @@ func (r *Retriever) Retrieve(ctx context.Context, req *RetrieveRequest) (*Retrie
 	if err != nil {
 		return nil, &EmbeddingError{Cause: err}
 	}
-	if len(embedResp.Embeddings) == 0 {
+	if embedResp == nil || len(embedResp.Embeddings) == 0 || len(embedResp.Embeddings[0]) == 0 {
 		return nil, &EmbeddingError{Cause: &EmptyEmbeddingsError{}}
 	}
 

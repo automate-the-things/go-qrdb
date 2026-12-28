@@ -17,12 +17,14 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -121,7 +123,7 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 		flags protocolFlags
 		want  authmw.Transport
 	}{
-		{"rest", protocolFlags{rest: true, grpc: true}, authmw.TransportREST},
+		{"quic beside rest and grpc", protocolFlags{rest: true, grpc: true, quic: true}, authmw.TransportQUIC},
 		{"quic", protocolFlags{quic: true}, authmw.TransportQUIC},
 		{"mcp", protocolFlags{mcp: true}, authmw.TransportMCP},
 	} {
@@ -133,6 +135,40 @@ func TestStart_MethodRuleRefusedOnListenerThatIgnoresIt(t *testing.T) {
 			}
 			requireNoListener(t, srv)
 		})
+	}
+}
+
+// TestStart_MethodRuleThrottlesRESTListener: a node whose REST listener is
+// the only one starts with a rule on a module method, and the second call
+// through the real listener is throttled (#2357).
+func TestStart_MethodRuleThrottlesRESTListener(t *testing.T) {
+	srv, _, err := startMethodRuleNode(t, testConfigFull(t, protocolFlags{rest: true}, ""), healthpb.Health_Check_FullMethodName, healthModule{})
+	if err != nil {
+		t.Fatalf("Start with a rule the REST listener enforces: %v", err)
+	}
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: testServerCAPool(t), ServerName: "localhost", MinVersion: tls.VersionTLS13,
+	}}}
+	t.Cleanup(hc.CloseIdleConnections)
+	check := func() (int, string) {
+		t.Helper()
+		resp, err := hc.Post("https://"+srv.RESTAddr()+healthpb.Health_Check_FullMethodName, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("POST %s: %v", healthpb.Health_Check_FullMethodName, err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatalf("close the response body: %v", err)
+		}
+		return resp.StatusCode, resp.Header.Get("Retry-After")
+	}
+	if code, _ := check(); code != http.StatusOK {
+		t.Fatalf("first call = %d, want 200", code)
+	}
+	// methodRulePolicy refills one call an hour, so the wait is an hour less the
+	// time since the first call.
+	code, retryAfter := check()
+	if seconds, err := strconv.Atoi(retryAfter); code != http.StatusTooManyRequests || err != nil || seconds > 3600 || seconds < 3540 {
+		t.Fatalf("second call = %d, Retry-After %q, want 429 and about 3600", code, retryAfter)
 	}
 }
 
