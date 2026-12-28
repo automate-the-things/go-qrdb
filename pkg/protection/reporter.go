@@ -60,6 +60,10 @@ type Reporter struct {
 
 	// NodeBarrier is the node barrier.
 	NodeBarrier barrierSource
+
+	// Barriers is the node's barrier registry, which holds NodeBarrier as its
+	// system barrier. Nil leaves the algorithms out of every report.
+	Barriers barrierLookup
 }
 
 // TenantStore reports how tenantID's store is protected: by the tenant's own
@@ -94,7 +98,11 @@ func (r *Reporter) nodeBarrier() (BarrierProtection, error) {
 	if err != nil {
 		return BarrierProtection{}, err
 	}
-	return BarrierProtection{Scope: clusterseal.NodeBarrier(), Strategy: strategy, Custody: custody}, nil
+	out := BarrierProtection{Scope: clusterseal.NodeBarrier(), Strategy: strategy, Custody: custody}
+	if err := r.addAlgorithms(&out, ""); err != nil {
+		return BarrierProtection{}, err
+	}
+	return out, nil
 }
 
 // tenantBarrier reports tenantID's own barrier. The strategy is the barrier's
@@ -128,6 +136,9 @@ func (r *Reporter) tenantBarrier(ctx context.Context, tenantID string) (BarrierP
 		out.Custody, err = namedStrategyCustody(out.Strategy)
 	}
 	if err != nil {
+		return BarrierProtection{}, err
+	}
+	if err := r.addAlgorithms(&out, tenantID); err != nil {
 		return BarrierProtection{}, err
 	}
 	return out, nil
