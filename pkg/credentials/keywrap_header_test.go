@@ -250,3 +250,38 @@ func TestSealWithHeader_Refusals(t *testing.T) {
 	_, err = newKeyringRecord(context.Background(), newCountingWrapper(t), algparams.Header{AEAD: "none"}, key)
 	opErr(t, err, "encode data key")
 }
+
+// A fault of the store's format record, or a record that does not decode,
+// surfaces as an error of the write or the read that needed it: a value that
+// does not open is not taken for plaintext on a guess.
+func TestSealedStore_FormatRecordFaults(t *testing.T) {
+	ctx := context.Background()
+	f := newKeyringFaultStore()
+	f.failGet[keyringFormatKey] = true
+	opErr(t, (&sealedStore{inner: f}).Put(ctx, headerTestKey, []byte("v")), "read value format")
+
+	f = newKeyringFaultStore()
+	f.failPIA[keyringFormatKey] = true
+	opErr(t, (&sealedStore{inner: f}).Put(ctx, headerTestKey, []byte("v")), "write value format")
+
+	f = newKeyringFaultStore()
+	require.NoError(t, f.Store.Put(ctx, headerTestKey, []byte("plain")))
+	f.failGet[headerTestKey] = true
+	opErr(t, (&sealedStore{inner: f}).Put(ctx, credentialPrefix+"other", []byte("v")), "scan value format")
+
+	f = newKeyringFaultStore()
+	require.NoError(t, (&sealedStore{inner: f}).Put(ctx, headerTestKey, []byte("v")))
+	require.NoError(t, f.Store.Put(ctx, headerTestKey, []byte(headerlessMagic+"x")))
+	f.failGet[keyringFormatKey] = true
+	_, err := (&sealedStore{inner: f}).Get(ctx, headerTestKey)
+	opErr(t, err, "read value format")
+
+	f.failGet[keyringFormatKey] = false
+	require.NoError(t, f.Store.Put(ctx, keyringFormatKey, []byte("{")))
+	_, err = (&sealedStore{inner: f}).Get(ctx, headerTestKey)
+	opErr(t, err, "decode value format")
+
+	require.NoError(t, f.Store.Delete(ctx, keyringFormatKey))
+	_, err = (&sealedStore{inner: f}).Get(ctx, headerTestKey)
+	require.ErrorIs(t, err, ErrSealedValueCorrupt, "a store without a format record names no plaintext")
+}
