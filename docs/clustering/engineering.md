@@ -1069,8 +1069,8 @@ type ImbalanceReport struct {
   own) in rounds of `leaderWaitBudget`: `leaderWaitElections` (120) election
   timeouts, where the election timeout is `ElectionRTT` × `RTTMillisecond` of
   the host and shard configurations the daemon starts the shard with, after
-  go-quicraft fills their defaults. That is 15s for a single-node daemon (the
-  transport-less tuning, 5 × 25ms) and 4min at go-quicraft's defaults
+  go-quicraft fills their defaults. That is 15s for a daemon without a Raft
+  transport (the transport-less tuning, 5 × 25ms) and 4min at go-quicraft's defaults
   (10 × 200ms), where the wait also covers the peers' own start-up -- no
   election completes before a quorum of replicas runs. A round that runs out
   is logged with its `*server.ShardLeaderWaitError` -- naming the shard, the

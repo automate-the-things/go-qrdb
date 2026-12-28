@@ -25,16 +25,16 @@ import (
 
 // TestCluster_OneNodeManagedTLSFounderGrows founds a cluster with ONE node
 // under qrdbd-managed TLS (no --tls-*: the node self-issues the cluster CA)
-// and grows it to two through the CLI, the documented way: restart the
-// founder with the second peer listed so it runs a Raft transport, mint a join
-// token, start the second node with --join, then `admin member add`.
+// and grows it to two through the CLI, the documented way: mint a join token,
+// start the second node with --join, then `admin member add`. The founder is
+// started once and never told of the second node: it signs joins, so it runs
+// a Raft transport from its first start.
 //
-// The founder runs its first start without a transport, but the membership it
-// commits must still bind replica 1 to the identity of the certificate it
-// presents. Without that binding, `admin member add` commits a membership
-// naming only the new replica's identity, the new replica refuses every
-// heartbeat and vote from the founder as missing_identity, and no leader is
-// ever elected.
+// The membership the founder commits must bind replica 1 to the identity of
+// the certificate it presents. Without that binding, `admin member add`
+// commits a membership naming only the new replica's identity, the new replica
+// refuses every heartbeat and vote from the founder as missing_identity, and
+// no leader is ever elected.
 func TestCluster_OneNodeManagedTLSFounderGrows(t *testing.T) {
 	bin := buildBinary(t)
 	cli := buildCLIBinary(t)
@@ -75,7 +75,7 @@ func TestCluster_OneNodeManagedTLSFounderGrows(t *testing.T) {
 
 	// --- Found the cluster with one node -----------------------------------
 	founderPeers := fmt.Sprintf("1=%s", listeners[0].raftAddr())
-	founderProc := startNode(t, bin, nodeArgs(0, founderPeers), "[fgrow-node1] ")
+	startNode(t, bin, nodeArgs(0, founderPeers), "[fgrow-node1] ")
 	founderLeaf := filepath.Join(dataDirs[0], "node-cert.pem")
 	waitForFile(t, caPath, 30*time.Second)
 	waitForFile(t, founderLeaf, 30*time.Second)
@@ -107,32 +107,10 @@ func TestCluster_OneNodeManagedTLSFounderGrows(t *testing.T) {
 		t.Fatalf("kv put on the one-node founder: %v\noutput: %s", err, out)
 	}
 
-	// --- Restart the founder with the second peer listed --------------------
-	// A one-peer founder runs no Raft transport; listing the peer it is about
-	// to admit gives it one, over the certificate it already holds.
-	grownPeers := fmt.Sprintf("1=%s,2=%s", listeners[0].raftAddr(), listeners[1].raftAddr())
-	stopNode(t, founderProc, 15*time.Second)
-	// Its none barrier unseals itself at boot (docs/barrier-seal/cli.md), so
-	// the founder is awaited through the admin identity bound at init, not
-	// unsealed: the full server answers a certificate it never bound with 401.
-	startNode(t, bin, nodeArgs(0, grownPeers), "[fgrow-node1] ")
-	waitForHealthy(t, dataDirs[0], 60*time.Second)
-	waitForCLIProtoReady(t, founder, rest, 60*time.Second)
-	out, err := runCLIProto(t, founder, rest, "--output", "json", "barrier", "status")
-	if err != nil {
-		t.Fatalf("barrier status on the restarted founder: %v\noutput: %s", err, out)
-	}
-	var founderBarrier struct {
-		Sealed bool `json:"sealed"`
-	}
-	decodeJSON(t, out, &founderBarrier)
-	if founderBarrier.Sealed {
-		t.Fatal("expected the founder's none barrier to unseal itself at restart")
-	}
-
 	// --- Join the second node through the CLI -------------------------------
 	joinerAddr := listeners[1].raftAddr()
-	out, err = runCLIProto(t, founder, rest, "--output", "json",
+	grownPeers := fmt.Sprintf("%s,2=%s", founderPeers, joinerAddr)
+	out, err := runCLIProto(t, founder, rest, "--output", "json",
 		"admin", "join-token", "mint", joinerAddr, "--ttl", "1h")
 	if err != nil {
 		t.Fatalf("admin join-token mint %s: %v\noutput: %s", joinerAddr, err, out)

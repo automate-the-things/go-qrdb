@@ -290,9 +290,10 @@ The barrier is auto-unsealed during construction. The data-plane PebbleDB is ope
 
 A clustered node creates a `quicraft.Host`, starts the system KV shard with a subsystem-aware MVCC state machine factory (lessor + watch hub + time-series), and wraps the host with `pkg/backend/raft.HostAdapter` to satisfy `service.Host`.
 
-### Single-node cluster (no transport)
+### Single-node cluster
 
-A single-entry `members` map automatically selects `quicraft.WithoutTransport()` so no QUIC port is needed:
+A node alone in its `members` map, on a loopback Raft address and signing no
+joins, runs no Raft transport and needs no Raft port:
 
 ```go
 cfg := qrdbconfig.DefaultConfig()
@@ -319,6 +320,12 @@ cluster CA but no node certificate has no signer and refuses that create with
 `*tenant.InitStatementRequiredError`; the signed statement is never skipped.
 An identity that can be neither loaded nor generated fails construction with
 `*node.ClusterIdentityError`.
+
+A single node that holds a node certificate and either signs joins
+(`cfg.ClusterJoin.Enabled`) or has a `cfg.Raft.RaftAddress` that another host
+can dial runs its Raft transport from the first start. It needs a fixed Raft
+port, and a second node can be added without a restart
+([Growing a one-node cluster](clustering/user.md#changing-membership)).
 
 ### Multi-node cluster
 
