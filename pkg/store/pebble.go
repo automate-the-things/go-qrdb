@@ -5411,10 +5411,12 @@ func (s *PebbleStateMachine) pebbleHandleTSDeleteSeries(_ *PebbleStateMachine, b
 		Metric: params.Metric,
 		Tags:   params.Tags,
 	}
-	if params.StartNs != 0 {
+	// A marked command names both bounds, so 0 is a time in it. In an
+	// unmarked one 0 stands for a missing bound.
+	if compoundKeys || params.StartNs != 0 {
 		req.StartTime = time.Unix(0, params.StartNs)
 	}
-	if params.EndNs != 0 {
+	if compoundKeys || params.EndNs != 0 {
 		req.EndTime = time.Unix(0, params.EndNs)
 	}
 

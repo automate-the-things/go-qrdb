@@ -18,6 +18,8 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,10 +47,11 @@ func TestPebbleStateMachine_TSDeleteSeries_CompoundKeysMarker(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openStoreWithTS(t)
+			start, end := deleteBounds(tc.marked)
 			results := applyExtEntries(t, s, []sm.Entry{
 				{Index: 1, Cmd: protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("disk", at.UnixNano(), 1, nil)), 0, tc.marked)},
 				{Index: 2, Cmd: protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("disk:0", at.UnixNano(), 2, nil)), 0, tc.marked)},
-				{Index: 3, Cmd: mustEncode(protocol.EncodeTSDeleteSeries("disk", 0, 0, nil, tc.marked))},
+				{Index: 3, Cmd: mustEncode(protocol.EncodeTSDeleteSeries("disk", start, end, nil, tc.marked))},
 			})
 			if results[2].Value != 1 {
 				t.Fatalf("delete result = %+v, want 1", results[2])
@@ -144,6 +147,58 @@ func TestPebbleStateMachine_TSWrite_CompoundKeys(t *testing.T) {
 // tooLongPointKeyLen is the length of the compound key of a point of "m" with
 // tooLongTags: the prefix, the metric, the timestamp and the tag.
 const tooLongPointKeyLen = len("ts:") + len("m\x00\x00") + 8 + len("k\x00\x00") + 2*(protocol.MaxClientKeyLength/2) + 2
+
+// deleteBounds returns the bounds of a delete without any, as a command with
+// or without the compound-keys marker carries them.
+func deleteBounds(marked bool) (startNs, endNs int64) {
+	if marked {
+		return math.MinInt64, math.MaxInt64
+	}
+	return 0, 0
+}
+
+// TestPebbleStateMachine_TSDeleteSeries_ZeroIsABound: the first nanosecond of 1970 bounds a
+// delete like any other time, from the service call to the stored points, and
+// only a missing bound is none.
+func TestPebbleStateMachine_TSDeleteSeries_ZeroIsABound(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		want       []int64
+	}{
+		{name: "start", start: time.Unix(0, 0), want: []int64{-2, -1}},
+		{name: "end", end: time.Unix(0, 0), want: []int64{1}},
+		{name: "both", start: time.Unix(0, 0), end: time.Unix(0, 0), want: []int64{-2, -1, 1}},
+		{name: "before 1970", start: time.Unix(0, -2), end: time.Unix(0, -1), want: []int64{0, 1}},
+		{name: "after every point time", start: time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC), want: []int64{-2, -1, 0, 1}},
+		{name: "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			state := openStoreWithTS(t)
+			svc := service.NewTimeSeriesService(&tsApplyHost{state: state}, 1)
+			for ns := int64(-2); ns <= 1; ns++ {
+				if err := svc.Write(ctx, "m", 1, time.Unix(0, ns), nil); err != nil {
+					t.Fatalf("Write at %d ns: %v", ns, err)
+				}
+			}
+			if err := svc.DeleteSeries(ctx, &service.DeleteRequest{Metric: "m", StartTime: tc.start, EndTime: tc.end}); err != nil {
+				t.Fatalf("DeleteSeries: %v", err)
+			}
+			got, err := state.Lookup(ctx, service.TSQueryRequest{Metric: "m", Start: time.Unix(0, -9), End: time.Unix(0, 9)})
+			if err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			var left []int64
+			for _, p := range got.([]timeseries.DataPoint) {
+				left = append(left, p.Timestamp.UnixNano())
+			}
+			if !slices.Equal(left, tc.want) {
+				t.Fatalf("points left at %v ns, want %v", left, tc.want)
+			}
+		})
+	}
+}
 
 // tooLongTags returns a tag that every write command can carry and no point
 // key can: each zero byte of its value takes two in the key.

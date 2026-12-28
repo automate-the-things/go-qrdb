@@ -382,6 +382,31 @@ func TestSelectKeys_UntilTheFirstCompoundCommand(t *testing.T) {
 	}
 }
 
+// TestSelectKeys_LateDeleteBeginsAt1970: a delete proposed without the marker
+// and without a start asked for the points since 1970. Ordered after the
+// change to the compound keys it still removes no earlier one, and the metric
+// stays listed for it.
+func TestSelectKeys_LateDeleteBeginsAt1970(t *testing.T) {
+	s := newStorage(t)
+	writeSeries(t, s, "cpu", time.Unix(-1, 0), nil, 1, 2, 3)
+	if err := deleteSeries(t, SelectKeys(s, false), &DeleteRequest{Metric: "cpu"}); err != nil {
+		t.Fatalf("DeleteSeries: %v", err)
+	}
+	requireStored(t, s, "cpu", 1)
+	if got := storedKeys(t, s, KeyPrefixMetricIndex); !slices.Equal(got, []string{KeyPrefixMetricIndex + "cpu"}) {
+		t.Fatalf("metric index = %q, want the metric", got)
+	}
+
+	// The same delete with bounds that name every time removes both.
+	if err := deleteSeries(t, s, &DeleteRequest{Metric: "cpu", StartTime: time.Unix(0, math.MinInt64), EndTime: time.Unix(0, math.MaxInt64)}); err != nil {
+		t.Fatalf("DeleteSeries: %v", err)
+	}
+	requireStored(t, s, "cpu")
+	if got := storedKeys(t, s, KeyPrefixMetricIndex); len(got) != 0 {
+		t.Fatalf("metric index = %q, want none", got)
+	}
+}
+
 // TestSelectKeys_PreviousReads covers each read of the previous keys, with a
 // metric whose name continues the one asked for.
 func TestSelectKeys_PreviousReads(t *testing.T) {

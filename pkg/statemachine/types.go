@@ -118,7 +118,10 @@ type TimeSeriesStore interface {
 	WriteDataPoints(points []TSDataPoint) error
 
 	// DeleteSeries deletes time-series data matching the given criteria.
-	// startNs and endNs are nanosecond timestamps bounding the range.
+	// startNs and endNs are nanosecond timestamps bounding the range, both
+	// included. A delete without a start has math.MinInt64 and one without
+	// an end math.MaxInt64; a group with a member from before the
+	// timeseries-compound-keys feature sends 0 for either.
 	DeleteSeries(metric string, startNs, endNs int64, tags map[string]string) error
 
 	// SetRetentionPolicy configures the retention policy for a metric.

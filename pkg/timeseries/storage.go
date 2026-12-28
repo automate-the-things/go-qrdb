@@ -349,6 +349,10 @@ func (s *Storage) QueryRich(req *QueryRequest) (*QueryResult, error) {
 // from the clock: the same request over the same points deletes the same set
 // wherever and whenever it is applied.
 //
+// A request that came without the compound-keys marker and finds the compound
+// keys in use begins at 1970 when it has no start time, as it did where it
+// was proposed.
+//
 // On the previous release's keys (SelectKeys) the delete keeps that release's
 // rules, so that every member of a group agrees: the default start is 1970,
 // the default end is one hundred years after the applying node's clock, and
@@ -368,7 +372,7 @@ func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 	startTime, endTime := req.StartTime, req.EndTime
 	if startTime.IsZero() {
 		startTime = time.Unix(0, math.MinInt64)
-		if previous {
+		if s.previousKeys {
 			startTime = time.Unix(0, 0)
 		}
 	}
@@ -418,9 +422,13 @@ func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 		}
 	}
 
-	// If deleting all points for metric (no tag filter, full time range),
-	// remove metric index too.
-	if len(req.Tags) == 0 && req.StartTime.IsZero() && req.EndTime.IsZero() {
+	// A delete of every point of the metric removes its index entry too. On
+	// the previous keys that is one without bounds.
+	everyPoint := req.StartTime.IsZero() && req.EndTime.IsZero()
+	if !previous {
+		everyPoint = clampedUnixNano(startTime) == math.MinInt64 && clampedUnixNano(endTime) == math.MaxInt64
+	}
+	if len(req.Tags) == 0 && everyPoint {
 		metricKey := []byte(KeyPrefixMetricIndex + req.Metric)
 		if err := batch.Delete(metricKey); err != nil {
 			return &WriteError{Err: err}

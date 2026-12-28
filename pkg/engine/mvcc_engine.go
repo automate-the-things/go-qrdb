@@ -5016,10 +5016,12 @@ func (e *MVCCEngine) handleTSDeleteSeries(_ *mvcc.Store, _ *lease.Lessor, batch 
 		Metric: params.Metric,
 		Tags:   params.Tags,
 	}
-	if params.StartNs != 0 {
+	// A marked command names both bounds, so 0 is a time in it. In an
+	// unmarked one 0 stands for a missing bound.
+	if compoundKeys || params.StartNs != 0 {
 		req.StartTime = tsTimestampFromNano(params.StartNs)
 	}
-	if params.EndNs != 0 {
+	if compoundKeys || params.EndNs != 0 {
 		req.EndTime = tsTimestampFromNano(params.EndNs)
 	}
 

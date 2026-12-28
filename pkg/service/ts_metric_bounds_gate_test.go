@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -83,7 +84,11 @@ func TestTimeSeriesService_MarkerFollowsTheGate(t *testing.T) {
 			if err := svc.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk"}); err != nil {
 				t.Fatalf("DeleteSeries: %v", err)
 			}
-			if want := encode(protocol.EncodeTSDeleteSeries("disk", 0, 0, nil, tc.marked)); !bytes.Equal(proposed, want) {
+			var start, end int64
+			if tc.marked {
+				start, end = math.MinInt64, math.MaxInt64
+			}
+			if want := encode(protocol.EncodeTSDeleteSeries("disk", start, end, nil, tc.marked)); !bytes.Equal(proposed, want) {
 				t.Fatalf("DeleteSeries proposed %x, want %x", proposed, want)
 			}
 
@@ -94,6 +99,45 @@ func TestTimeSeriesService_MarkerFollowsTheGate(t *testing.T) {
 				t.Fatalf("ApplyRetention proposed %x, want %x", proposed, want)
 			}
 		})
+	}
+}
+
+// TestTimeSeriesService_DeleteEndOfZero: a command without the marker cannot
+// tell an end of 0 from no end, so the delete is refused instead of removing
+// every later point. A start of 0 is what no start means there.
+func TestTimeSeriesService_DeleteEndOfZero(t *testing.T) {
+	var proposed []byte
+	inner := &mockHost{
+		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+			proposed = bytes.Clone(cmd)
+			return sm.Result{Value: 1}, nil
+		},
+	}
+	epoch := time.Unix(0, 0)
+
+	closed := NewTimeSeriesService(&boundsGatedHost{mockHost: inner}, 7)
+	err := closed.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk", EndTime: epoch})
+	var notActive *feature.NotActiveError
+	if !errors.As(err, &notActive) || notActive.Feature != timeSeriesCompoundKeys || notActive.ShardID != 7 {
+		t.Fatalf("DeleteSeries = %v, want %q not active on shard 7", err, timeSeriesCompoundKeys)
+	}
+	if proposed != nil {
+		t.Fatalf("a refused delete was proposed: %x", proposed)
+	}
+	if err := closed.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk", StartTime: epoch}); err != nil {
+		t.Fatalf("DeleteSeries from 1970: %v", err)
+	}
+
+	open := NewTimeSeriesService(&boundsGatedHost{mockHost: inner, active: true}, 7)
+	if err := open.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk", EndTime: epoch}); err != nil {
+		t.Fatalf("DeleteSeries: %v", err)
+	}
+	want, err := protocol.EncodeTSDeleteSeries("disk", math.MinInt64, 0, nil, true)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if !bytes.Equal(proposed, want) {
+		t.Fatalf("DeleteSeries proposed %x, want %x", proposed, want)
 	}
 }
 
