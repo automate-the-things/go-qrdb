@@ -510,7 +510,7 @@ func TestCreateForTenant_DistributorCalledOnPlacement(t *testing.T) {
 		healthyNodes("node1", "node2", "node3"))
 
 	ctx := tenant.WithTenantID(context.Background(), "rt")
-	cfg := testDBConfig("payments")
+	cfg := testRaftDBConfig("payments")
 	cfg.Replicas = 3
 
 	info, err := svc.CreateForTenant(ctx, cfg)
@@ -559,7 +559,7 @@ func TestCreateForTenant_PlatformCustodySkipsDistribution(t *testing.T) {
 		healthyNodes("leader", "follower1"))
 
 	ctx := tenant.WithTenantID(context.Background(), "platform-rt")
-	cfg := testDBConfig("orders")
+	cfg := testRaftDBConfig("orders")
 	cfg.Replicas = 2
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
@@ -607,7 +607,7 @@ func TestCreateForTenant_DistributorSkippedWithoutPrerequisites(t *testing.T) {
 			WithLocalNodeID("n1:63001"),
 		)
 		ctx := tenant.WithTenantID(context.Background(), "rt")
-		if _, err := svc.CreateForTenant(ctx, testDBConfig("db1")); err != nil {
+		if _, err := svc.CreateForTenant(ctx, testRaftDBConfig("db1")); err != nil {
 			t.Fatalf("CreateForTenant: %v", err)
 		}
 		if len(dist.calls) != 0 {
@@ -639,7 +639,7 @@ func TestCreateForTenant_DistributorSkippedWithoutPrerequisites(t *testing.T) {
 			// NO WithLocalNodeID
 		)
 		ctx := tenant.WithTenantID(context.Background(), "rt")
-		if _, err := svc.CreateForTenant(ctx, testDBConfig("db2")); err != nil {
+		if _, err := svc.CreateForTenant(ctx, testRaftDBConfig("db2")); err != nil {
 			t.Fatalf("CreateForTenant: %v", err)
 		}
 		if len(dist.calls) != 0 {
@@ -687,7 +687,7 @@ func TestSetDistributor_PostConstruction(t *testing.T) {
 	svc.SetDistributor(dist, &fakeTenantBarrierLookup{tb: tb}, "n1:63001")
 
 	ctx := tenant.WithTenantID(context.Background(), "rt")
-	if _, err := svcI.CreateForTenant(ctx, testDBConfig("payments")); err != nil {
+	if _, err := svcI.CreateForTenant(ctx, testRaftDBConfig("payments")); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
 	if len(dist.calls) != 1 {
@@ -1099,7 +1099,7 @@ func TestCreateForTenant_DedicatedWAL_Persisted(t *testing.T) {
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("app")
+	cfg := testRaftDBConfig("app")
 	cfg.DedicatedWAL = true
 	got, err := svc.CreateForTenant(ctx, cfg)
 	if err != nil {
@@ -1125,7 +1125,7 @@ func TestCreateForTenant_DedicatedWAL_OverQuota(t *testing.T) {
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("app")
+	cfg := testRaftDBConfig("app")
 	cfg.DedicatedWAL = true
 	_, err := svc.CreateForTenant(ctx, cfg)
 	var exceeded *quota.ExceededError
@@ -1201,7 +1201,7 @@ func TestCreateForTenant_DedicatedWAL_CounterRoundTrip(t *testing.T) {
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("app")
+	cfg := testRaftDBConfig("app")
 	cfg.DedicatedWAL = true
 	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
