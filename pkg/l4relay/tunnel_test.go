@@ -1,0 +1,614 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package l4relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+)
+
+const (
+	testTrustDomain = "cluster.test"
+	testNodeURI     = "spiffe://" + testTrustDomain + "/node/node-1"
+	testWait        = 20 * time.Second
+)
+
+// testCA signs the certificates of these tests.
+type testCA struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+func newTestCA(t *testing.T) *testCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return &testCA{cert: cert, key: key}
+}
+
+func (ca *testCA) pool() *x509.CertPool {
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.cert)
+	return pool
+}
+
+// issue returns a leaf for localhost carrying uri, when it is not empty, and
+// the given extended key usages.
+func (ca *testCA) issue(t *testing.T, uri string, usages ...x509.ExtKeyUsage) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "test-leaf"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  usages,
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	if uri != "" {
+		u, err := url.Parse(uri)
+		require.NoError(t, err)
+		tmpl.URIs = []*url.URL{u}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
+	require.NoError(t, err)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+func (ca *testCA) node(t *testing.T) tls.Certificate {
+	t.Helper()
+	return ca.issue(t, testNodeURI, x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth)
+}
+
+func (ca *testCA) dialConfig(certs ...tls.Certificate) *tls.Config {
+	return &tls.Config{RootCAs: ca.pool(), Certificates: certs, MinVersion: tls.VersionTLS13}
+}
+
+// serverConfig accepts any client certificate, as a listener that also trusts
+// tenants' client CAs does: refusing the peer is ServeConn's work.
+func (ca *testCA) serverConfig(t *testing.T, protos ...string) *tls.Config {
+	t.Helper()
+	return &tls.Config{
+		Certificates: []tls.Certificate{ca.node(t)},
+		ClientAuth:   tls.RequestClientCert,
+		NextProtos:   protos,
+		MinVersion:   tls.VersionTLS13,
+	}
+}
+
+func testHeader() Header {
+	return Header{
+		Tenant:     "acme",
+		ClientAddr: netip.MustParseAddrPort("192.0.2.7:40123"),
+		Target:     "grpc",
+		Preamble:   []byte{0, 0, 0, 8, 4, 210, 22, 47},
+	}
+}
+
+// serveOne accepts one connection under cfg, serves it with srv and delivers
+// what ServeConn returned.
+func serveOne(t *testing.T, ctx context.Context, cfg *tls.Config, srv *Server) (addr string, served <-chan error) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	done := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		done <- srv.ServeConn(ctx, tls.Server(conn, cfg))
+	}()
+	return ln.Addr().String(), done
+}
+
+func waitServed(t *testing.T, served <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-served:
+		return err
+	case <-time.After(testWait):
+		t.Fatal("ServeConn did not return")
+		return nil
+	}
+}
+
+// TestTunnel_HeaderRoundTrip pins that the serving node is handed the header
+// the relaying node sent, and the connection from the first byte after it.
+func TestTunnel_HeaderRoundTrip(t *testing.T) {
+	ca := newTestCA(t)
+	noPreamble := testHeader()
+	noPreamble.Preamble = nil
+	noPreamble.ClientAddr = netip.MustParseAddrPort("[2001:db8::1]:443")
+	notUTF8 := testHeader()
+	notUTF8.Tenant = "a\xffb"
+
+	for name, want := range map[string]Header{
+		"with preamble": testHeader(), "no preamble, IPv6": noPreamble, "tenant kept byte for byte": notUTF8,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got Header
+			var payload []byte
+			srv := &Server{
+				ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
+				CheckRevocation: func(context.Context, *x509.Certificate) error { return nil },
+				Handle: func(_ context.Context, h Header, conn net.Conn) {
+					got = h
+					payload, _ = io.ReadAll(conn)
+				},
+			}
+			addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
+
+			cfg := ca.dialConfig(ca.node(t))
+			cfg.NextProtos = []string{"h2"}
+			conn, err := Dial(t.Context(), addr, cfg, want)
+			require.NoError(t, err)
+			_, err = conn.Write([]byte("client hello"))
+			require.NoError(t, err)
+			require.NoError(t, conn.Close())
+
+			require.NoError(t, waitServed(t, served))
+			assert.Equal(t, want, got)
+			assert.Equal(t, "client hello", string(payload))
+			assert.Equal(t, []string{"h2"}, cfg.NextProtos, "the caller's configuration is not changed")
+		})
+	}
+}
+
+// TestTunnel_RefusesPeerThatIsNotANode pins that only a certificate the cluster
+// CA signed for a node of the cluster opens a tunnel, although the listener's
+// handshake accepts them all.
+func TestTunnel_RefusesPeerThatIsNotANode(t *testing.T) {
+	ca, tenantCA := newTestCA(t), newTestCA(t)
+	both := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+	errRevoked := errors.New("revoked")
+
+	tests := map[string]struct {
+		certs  []tls.Certificate
+		change func(*Server)
+		check  func(*testing.T, error)
+	}{
+		"no certificate": {
+			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, errNoPeerCert) },
+		},
+		"node identity signed by a tenant's CA": {
+			certs: []tls.Certificate{tenantCA.issue(t, testNodeURI, both...)},
+			check: func(t *testing.T, err error) {
+				var unknown x509.UnknownAuthorityError
+				assert.ErrorAs(t, err, &unknown)
+			},
+		},
+		"user certificate of the cluster CA": {
+			certs: []tls.Certificate{ca.issue(t, "spiffe://acme/user/alice", x509.ExtKeyUsageClientAuth)},
+			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, spiffe.ErrNoNodeSPIFFEID) },
+		},
+		"no identity": {
+			certs: []tls.Certificate{ca.issue(t, "", both...)},
+			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, spiffe.ErrNoNodeSPIFFEID) },
+		},
+		"node of another trust domain": {
+			certs: []tls.Certificate{ca.issue(t, "spiffe://other.test/node/node-1", both...)},
+			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, spiffe.ErrTrustDomainMismatch) },
+		},
+		"certificate not for client authentication": {
+			certs: []tls.Certificate{ca.issue(t, testNodeURI, x509.ExtKeyUsageServerAuth)},
+			check: func(t *testing.T, err error) {
+				var invalid x509.CertificateInvalidError
+				require.ErrorAs(t, err, &invalid)
+				assert.Equal(t, x509.IncompatibleUsage, invalid.Reason)
+			},
+		},
+		"revoked node": {
+			certs: []tls.Certificate{ca.node(t)},
+			change: func(s *Server) {
+				s.CheckRevocation = func(context.Context, *x509.Certificate) error { return errRevoked }
+			},
+			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, errRevoked) },
+		},
+		"no cluster CA": {
+			certs:  []tls.Certificate{ca.node(t)},
+			change: func(s *Server) { s.ClusterCAs = nil },
+			check:  func(t *testing.T, err error) { assert.ErrorIs(t, err, errNoClusterCA) },
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			srv := &Server{
+				ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
+				Handle: func(context.Context, Header, net.Conn) { t.Error("a refused peer reached the handler") },
+			}
+			if tc.change != nil {
+				tc.change(srv)
+			}
+			addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
+
+			// The peer learns of the refusal from the closed connection: at
+			// the header's write or, that being buffered, at its first read.
+			conn, err := Dial(t.Context(), addr, ca.dialConfig(tc.certs...), testHeader())
+			if err == nil {
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(testWait)))
+				_, err = conn.Read(make([]byte, 1))
+				_ = conn.Close()
+			}
+			require.Error(t, err)
+			require.NotErrorIs(t, err, os.ErrDeadlineExceeded)
+
+			err = waitServed(t, served)
+			var refused *peerError
+			require.ErrorAs(t, err, &refused)
+			assert.Contains(t, err.Error(), "peer is not a cluster node")
+			tc.check(t, err)
+		})
+	}
+}
+
+// TestTunnel_UnknownWireVersionRefused pins that peers without a common wire
+// version open no tunnel, on either side.
+func TestTunnel_UnknownWireVersionRefused(t *testing.T) {
+	ca := newTestCA(t)
+	srv := &Server{
+		ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
+		Handle: func(context.Context, Header, net.Conn) { t.Error("an unknown version reached the handler") },
+	}
+
+	t.Run("the serving node's handshake refuses a later version", func(t *testing.T) {
+		addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
+		cfg := ca.dialConfig(ca.node(t))
+		cfg.NextProtos = []string{"qrdb-l4relay/2"}
+		_, err := tls.Dial("tcp", addr, cfg)
+		require.ErrorContains(t, err, "no application protocol")
+		require.ErrorContains(t, waitServed(t, served), "tunnel handshake")
+	})
+
+	t.Run("the relaying node's handshake fails at a node of a later version", func(t *testing.T) {
+		addr, served := serveOne(t, t.Context(), ca.serverConfig(t, "qrdb-l4relay/2"), srv)
+		_, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+		require.ErrorContains(t, err, "no application protocol")
+		require.Error(t, waitServed(t, served))
+	})
+
+	t.Run("no protocol negotiated at all", func(t *testing.T) {
+		addr, served := serveOne(t, t.Context(), ca.serverConfig(t), srv)
+		_, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+		var version *wireVersionError
+		require.ErrorAs(t, err, &version)
+		require.ErrorAs(t, waitServed(t, served), &version)
+		assert.Contains(t, version.Error(), "not a tunnel protocol")
+	})
+}
+
+// tcpPair returns the two ends of one TCP connection.
+func tcpPair(t *testing.T) (near, far *net.TCPConn) {
+	t.Helper()
+	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	near, err = net.DialTCP("tcp", nil, ln.Addr().(*net.TCPAddr))
+	require.NoError(t, err)
+	far, err = ln.AcceptTCP()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = near.Close(); _ = far.Close() })
+	return near, far
+}
+
+// TestTunnel_SplicesBothWaysAndHalfCloses pins that a client's bytes and the
+// serving node's answer pass through the relay and the tunnel unchanged, and
+// that the client's half-close reaches the serving node while the answer is
+// still to come.
+func TestTunnel_SplicesBothWaysAndHalfCloses(t *testing.T) {
+	ca := newTestCA(t)
+	request, answer := make([]byte, 1<<20), make([]byte, 1<<20)
+	_, _ = rand.Read(request)
+	_, _ = rand.Read(answer)
+
+	var got []byte
+	var readErr, writeErr error
+	srv := &Server{
+		ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
+		Handle: func(_ context.Context, _ Header, conn net.Conn) {
+			// Returns only at the client's half-close; the answer follows it.
+			got, readErr = io.ReadAll(conn)
+			_, writeErr = conn.Write(answer)
+		},
+	}
+	addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
+	tunnel, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+	require.NoError(t, err)
+
+	client, accepted := tcpPair(t)
+	spliced := make(chan struct{})
+	go func() {
+		defer close(spliced)
+		splice(accepted, tunnel)
+	}()
+
+	require.NoError(t, client.SetDeadline(time.Now().Add(testWait)))
+	_, err = client.Write(request)
+	require.NoError(t, err)
+	require.NoError(t, client.CloseWrite())
+	received, err := io.ReadAll(client)
+	require.NoError(t, err)
+
+	require.NoError(t, waitServed(t, served))
+	require.NoError(t, readErr)
+	require.NoError(t, writeErr)
+	assert.True(t, bytes.Equal(request, got), "the serving node read what the client sent")
+	assert.True(t, bytes.Equal(answer, received), "the client read what the serving node sent")
+	select {
+	case <-spliced:
+	case <-time.After(testWait):
+		t.Fatal("splice did not end with both directions closed")
+	}
+}
+
+// TestTunnel_SpliceEndsBothDirections pins that a direction that fails, or
+// whose end cannot be passed on as a half-close, does not leave the other open.
+func TestTunnel_SpliceEndsBothDirections(t *testing.T) {
+	client, accepted := tcpPair(t)
+	inner, outer := net.Pipe() // a pipe has no CloseWrite
+	spliced := make(chan struct{})
+	go func() {
+		defer close(spliced)
+		splice(accepted, inner)
+	}()
+	require.NoError(t, client.CloseWrite())
+	require.NoError(t, outer.SetReadDeadline(time.Now().Add(testWait)))
+	_, err := outer.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF)
+	select {
+	case <-spliced:
+	case <-time.After(testWait):
+		t.Fatal("splice kept one direction open")
+	}
+}
+
+// TestTunnel_OversizeHeaderRefused pins the header's bound on both sides: the
+// serving node refuses the length without reading for it.
+func TestTunnel_OversizeHeaderRefused(t *testing.T) {
+	fits := testHeader()
+	fits.Preamble = nil
+	empty, err := fits.encode()
+	require.NoError(t, err)
+	fits.Preamble = make([]byte, maxHeaderBytes-(len(empty)-4))
+	encoded, err := fits.encode()
+	require.NoError(t, err, "a header of exactly the bound is sent")
+	got, err := readHeader(bytes.NewReader(encoded))
+	require.NoError(t, err, "and read")
+	assert.Equal(t, fits, got)
+
+	over := fits
+	over.Preamble = make([]byte, len(fits.Preamble)+1)
+	_, err = over.encode()
+	var refused *headerError
+	require.ErrorAs(t, err, &refused)
+	assert.Contains(t, err.Error(), "over the limit")
+
+	ca := newTestCA(t)
+	srv := &Server{
+		ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
+		Handle: func(context.Context, Header, net.Conn) { t.Error("an oversize header reached the handler") },
+	}
+	addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
+	cfg := ca.dialConfig(ca.node(t))
+	cfg.NextProtos = Protocols
+	conn, err := tls.Dial("tcp", addr, cfg)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	// Only the length: a server that read for it would wait.
+	_, err = conn.Write(binary.BigEndian.AppendUint32(nil, maxHeaderBytes+1))
+	require.NoError(t, err)
+	require.ErrorAs(t, waitServed(t, served), &refused)
+}
+
+func TestTunnel_MalformedHeaderRefused(t *testing.T) {
+	body := func(fields ...string) []byte {
+		var out []byte
+		for _, f := range fields {
+			out = binary.BigEndian.AppendUint16(out, uint16(len(f)))
+			out = append(out, f...)
+		}
+		return out
+	}
+	const addr = "192.0.2.7:40123"
+	for name, tc := range map[string]struct {
+		body   []byte
+		reason string
+	}{
+		"empty":             {nil, "truncated"},
+		"field missing":     {body("acme", addr, "grpc"), "truncated"},
+		"field cut short":   {body("acme", addr, "grpc", "pre")[:30], "truncated"},
+		"trailing bytes":    {append(body("acme", addr, "grpc", ""), 0), "trailing bytes"},
+		"no tenant":         {body("", addr, "grpc", ""), "no tenant"},
+		"no target":         {body("acme", addr, "", ""), "no target"},
+		"no client address": {body("acme", "", "grpc", ""), "malformed client address"},
+		"address by name":   {body("acme", "localhost:1", "grpc", ""), "malformed client address"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			framed := append(binary.BigEndian.AppendUint32(nil, uint32(len(tc.body))), tc.body...)
+			_, err := readHeader(bytes.NewReader(framed))
+			var refused *headerError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, tc.reason, refused.reason)
+		})
+	}
+
+	_, err := readHeader(strings.NewReader("\x00\x00"))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	_, err = readHeader(strings.NewReader("\x00\x00\x00\x09abc"))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func TestTunnel_DialRefusesWhatItCannotSend(t *testing.T) {
+	ca := newTestCA(t)
+	for reason, change := range map[string]func(*Header){
+		"no tenant":         func(h *Header) { h.Tenant = "" },
+		"no target":         func(h *Header) { h.Target = "" },
+		"no client address": func(h *Header) { h.ClientAddr = netip.AddrPort{} },
+	} {
+		h := testHeader()
+		change(&h)
+		_, err := Dial(t.Context(), "127.0.0.1:1", ca.dialConfig(), h)
+		require.ErrorContains(t, err, reason)
+	}
+	_, err := Dial(t.Context(), "127.0.0.1:1", nil, testHeader())
+	require.ErrorIs(t, err, errNoTLSConfig)
+}
+
+// TestTunnel_SendHeaderEndsWithContext pins that a peer that does not read
+// holds a dial no longer than its context, and that a failed write is reported.
+func TestTunnel_SendHeaderEndsWithContext(t *testing.T) {
+	near, far := net.Pipe()
+	ctx, cancel := context.WithCancel(t.Context())
+	sent := make(chan error, 1)
+	go func() { sent <- sendHeader(ctx, near, []byte("header")) }()
+	cancel()
+	require.ErrorIs(t, waitServed(t, sent), context.Canceled)
+
+	require.NoError(t, far.Close())
+	require.ErrorIs(t, sendHeader(t.Context(), near, []byte("header")), io.ErrClosedPipe)
+}
+
+// TestTunnel_ServeConnEndsWithContext pins that a live tunnel is closed when
+// its server's context ends, so that a stopping node is not held by one.
+func TestTunnel_ServeConnEndsWithContext(t *testing.T) {
+	ca := newTestCA(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	handling := make(chan struct{})
+	srv := &Server{
+		ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
+		Handle: func(_ context.Context, _ Header, conn net.Conn) {
+			close(handling)
+			_, _ = io.Copy(io.Discard, conn)
+		},
+	}
+	addr, served := serveOne(t, ctx, ca.serverConfig(t, Protocols...), srv)
+	conn, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	select {
+	case <-handling:
+	case <-time.After(testWait):
+		t.Fatal("the tunnel did not reach the handler")
+	}
+	cancel()
+	require.NoError(t, waitServed(t, served))
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(testWait)))
+	_, err = conn.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestTunnel_ServeConnWithoutHandlerRefuses(t *testing.T) {
+	near, far := net.Pipe()
+	defer func() { _ = far.Close() }()
+	require.ErrorIs(t, (&Server{}).ServeConn(t.Context(), tls.Server(near, &tls.Config{MinVersion: tls.VersionTLS13})), errNoHandler)
+}
+
+// TestTunnel_SilentPeerTimesOut pins that a peer that connects and sends
+// nothing does not hold the connection.
+func TestTunnel_SilentPeerTimesOut(t *testing.T) {
+	cfg := newTestCA(t).serverConfig(t, Protocols...)
+	synctest.Test(t, func(t *testing.T) {
+		near, far := net.Pipe()
+		defer func() { _ = near.Close() }()
+		srv := &Server{
+			Handle: func(context.Context, Header, net.Conn) { t.Error("no header, but the handler ran") },
+		}
+		started := time.Now()
+		require.ErrorIs(t, srv.ServeConn(t.Context(), tls.Server(far, cfg)), os.ErrDeadlineExceeded)
+		assert.Equal(t, headerTimeout, time.Since(started))
+	})
+}
+
+// FuzzHeader pins that a header from the wire never panics the serving node,
+// is never read past its own length, and survives being sent on.
+func FuzzHeader(f *testing.F) {
+	seed, err := testHeader().encode()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(seed)
+	f.Add(append(bytes.Clone(seed), "client hello"...))
+	f.Add(seed[:len(seed)-1])
+	f.Add([]byte{0xff, 0xff, 0xff, 0xff})
+	f.Add([]byte{0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		r := bytes.NewReader(data)
+		h, err := readHeader(r)
+		if err != nil {
+			return
+		}
+		size := 4 + int(binary.BigEndian.Uint32(data))
+		if read := len(data) - r.Len(); read != size {
+			t.Fatalf("read %d bytes of a header of %d", read, size)
+		}
+		again, err := h.encode()
+		if err != nil {
+			// The canonical form of an address can be longer than the one sent.
+			var refused *headerError
+			if !errors.As(err, &refused) || size+64 < maxHeaderBytes {
+				t.Fatalf("encode %+v: %v", h, err)
+			}
+			return
+		}
+		back, err := readHeader(bytes.NewReader(again))
+		if err != nil {
+			t.Fatalf("read back %+v: %v", h, err)
+		}
+		if back.Tenant != h.Tenant || back.ClientAddr != h.ClientAddr || back.Target != h.Target || !bytes.Equal(back.Preamble, h.Preamble) {
+			t.Fatalf("round trip changed %+v to %+v", h, back)
+		}
+	})
+}
