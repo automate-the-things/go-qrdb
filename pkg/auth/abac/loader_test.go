@@ -93,6 +93,28 @@ func TestLoadFile_InvalidPolicy(t *testing.T) {
 	}
 }
 
+func TestLoadFile_Undecodable(t *testing.T) {
+	for name, content := range map[string]string{
+		"broken yaml":     "apiVersion: [\n",
+		"wrong type":      "apiVersion: abac.qrdb.automatethethings.com/v1\nspec: [1]\n",
+		"scalar document": "policy\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "p.yaml")
+			writePolicy(t, dir, "p.yaml", content)
+			_, err := LoadFile(path)
+			var fileErr *PolicyFileError
+			if !errors.As(err, &fileErr) {
+				t.Fatalf("error = %v, want *PolicyFileError", err)
+			}
+			if fileErr.Path != path || fileErr.Err == nil {
+				t.Errorf("error names path %q and cause %v", fileErr.Path, fileErr.Err)
+			}
+		})
+	}
+}
+
 func TestLoadFile_Missing(t *testing.T) {
 	_, err := LoadFile("/nonexistent/policy.yaml")
 	if err == nil {
@@ -223,4 +245,37 @@ func TestLoadFile_RefusesRulesWithoutHeader(t *testing.T) {
 	writePolicy(t, dir, "p.yaml", "metadata:\n  tenant: t\nspec:\n  rules:\n    - name: r\n      effect: deny\n      actions: [\"read\"]\n      resources: [\"/x\"]\n")
 	_, err := LoadFile(filepath.Join(dir, "p.yaml"))
 	assertVersionRefused(t, err)
+}
+
+func TestLoadFile_RefusesDocumentWithoutKnownKeys(t *testing.T) {
+	for name, content := range map[string]string{
+		"misspelled keys": "apiversion: v1\nspce:\n  rules:\n    - effect: deny\n",
+		"empty mapping":   "{}\n",
+		"empty values":    "apiVersion: \"\"\nkind: \"\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writePolicy(t, dir, "p.yaml", content)
+			_, err := LoadFile(filepath.Join(dir, "p.yaml"))
+			assertVersionRefused(t, err)
+		})
+	}
+}
+
+func TestLoadFile_NoDocuments(t *testing.T) {
+	for name, content := range map[string]string{
+		"empty file":     "",
+		"comment only":   "# no policy yet\n",
+		"separator only": "---\n---\n",
+		"null":           "null\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writePolicy(t, dir, "p.yaml", content)
+			policies, err := LoadFile(filepath.Join(dir, "p.yaml"))
+			if err != nil || len(policies) != 0 {
+				t.Fatalf("got %d policies, error %v; want none", len(policies), err)
+			}
+		})
+	}
 }
