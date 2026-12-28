@@ -194,11 +194,20 @@ Source: `pkg/service/rag_errors.go`.
   Members build keys in this layout only once every member advertises its
   cluster feature, `rag-key-members` (`featuregate.RAGKeyMembers`) (row `rolling-upgrades`, clause (4)); until then every
   member builds the layout of the previous release, so a document ingested
-  through one member is found through every other. A release reads and writes
-  only its own key layout once the feature is active:
-  documents ingested by an earlier release are not migrated, are not listed
-  or found, and are ingested again (row `public-surface-stability`; company
-  ruling 1872). `service.ScopedRAGStore` resolves the KV
+  through one member is found through every other. Once the feature is active,
+  documents are written, read and listed in the new layout only: documents
+  ingested by an earlier release are not migrated, are not listed or found,
+  and are ingested again (row `public-surface-stability`; company
+  ruling 1872). Ingesting a document again, or deleting one that was, also
+  removes what it has under the other layout: its texts, its record, and the
+  vectors of chunks the new version does not have.
+  In the previous layout two documents can share a key when a namespace or a
+  document ID contains a colon: `a` with `b:c`, and `a:b` with `c`. Such a key
+  does not tell whose text it holds, so for these names the previous layout's
+  texts and record are left in place, and only the vectors are removed, whose
+  IDs are computed from the namespace, the document ID and the chunk number
+  apart. No query returns a text left this way; it is reclaimed with the
+  database. `service.ScopedRAGStore` resolves the KV
   servicer for the request's (tenant, database) through the node's registry
   on every call (`service.RAGBinding`, bound by the server at start), and is
   the only store `service.NewRAGService` accepts, so the pipeline cannot be
@@ -226,7 +235,9 @@ corpus, not a migration.
   `retriever_test.go` pin chunk counting and the size limit, re-ingest
   removing a shorter document's surplus chunks, and retrieval with its
   metadata filter and default top-k, against a stub embedder: no RAG test
-  needs a model.
+  needs a model. `reingest_test.go` also pins that a re-ingest and a removal
+  after a change of key layout leave no text, vector or search result of the
+  old version, and that a key two documents can share is never deleted.
 - **Service** (`pkg/service`): `rag_service_test.go` pins delete removing
   chunks before the record and keeping the record when a chunk removal fails,
   list pagination and the closed service; `rag_scope_test.go`,
