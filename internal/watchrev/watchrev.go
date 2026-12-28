@@ -11,14 +11,21 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package watchrev carries what qrdb's etcd listener asks of a watch that no
-// native watch caller can ask: a watch whose client reads revisions as
+// Package watchrev carries what qrdb asks of package watch that no other caller
+// can ask.
+//
+// Its etcd listener asks for a watch whose client reads revisions as
 // watermarks. Such a watch is handed every revision's events in one response
 // (split only by its fragment limit), and it is cancelled when a snapshot
 // recovery replaces the store under it, since its progress responses vouch
 // for every revision below them and it may have missed changes across the
-// recovery. Being internal, none of it is part of the watch package's public
-// surface. Package watch sets Stream and Asked when it is initialized.
+// recovery.
+//
+// The owner of a store's hub asks for it to be closed with a reason
+// (CloseHub), so that a watch open on a store that goes away says why.
+//
+// Being internal, none of it is part of the watch package's public surface.
+// Package watch sets Stream, Asked and CloseHub when it is initialized.
 package watchrev
 
 import (
@@ -33,6 +40,11 @@ var Stream any
 // Asked reports whether a resolved watch.WatchOptions carries Stream.
 // Package watch sets it at init.
 var Asked func(opts any) bool
+
+// CloseHub closes a *watch.Hub with a reason: a watch open on it ends with
+// cause in its Err, and one asked for afterwards is refused with cause. Any
+// other hub is closed without it. Package watch sets it at init.
+var CloseHub func(hub interface{ Close() }, cause error)
 
 // ErrRecovered ends a revision-stream watch none of whose keys was compacted
 // when a snapshot recovery replaced the store under it: its client can watch

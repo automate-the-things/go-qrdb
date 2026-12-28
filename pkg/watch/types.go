@@ -18,9 +18,17 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 )
 
-// init hands the revision-stream option to the etcd listener through
-// internal/watchrev, so it is no part of this package's public surface.
+// init hands the revision-stream option to the etcd listener, and the close
+// with a reason to the owners of a store's hub, through internal/watchrev, so
+// neither is part of this package's public surface.
 func init() {
+	watchrev.CloseHub = func(hub interface{ Close() }, cause error) {
+		if h, ok := hub.(*Hub); ok {
+			h.closeWith(cause)
+			return
+		}
+		hub.Close()
+	}
 	watchrev.Stream = WatchOption(func(o *WatchOptions) { o.revisionStream = true })
 	watchrev.Asked = func(opts any) bool {
 		o, ok := opts.(WatchOptions)
