@@ -173,8 +173,9 @@ func (d *Decorator) Reload(policies []*Policy) error {
 // platform-wide policies, then applies the hybrid decision:
 //
 //   - explicit deny  → *PolicyDeniedError (wraps auth.ErrUnauthorized)
-//   - explicit allow → nil, within the scope of a delegated identity's
-//     delegation; outside it the inner authorizer decides
+//   - explicit allow → nil; for a delegated identity only in the delegating
+//     tenant and within its scope and its principal's own grants, outside
+//     which the inner authorizer decides
 //   - no match       → delegate to the inner authorizer
 //
 // The check subject is built from the identity: Subject/TenantID/Roles map
@@ -250,11 +251,12 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 	}
 
 	switch {
-	case resp.Allowed && withinDelegation(identity, resource, action):
+	case resp.Allowed && withinDelegation(identity, target, resource, action):
 		return nil
 	case resp.Allowed:
-		// The scope of the delegation leaves the operation out. No policy
-		// widens it: the inner authorizer answers from the scope alone.
+		// The operation is outside the delegation: its tenant, its scope or
+		// the principal's own grants. No policy widens it: the inner
+		// authorizer answers without the policy, and refuses it.
 		return d.inner.Authorize(ctx, identity, resource, action)
 	case resp.MatchedPolicy != "":
 		return &PolicyDeniedError{
@@ -325,17 +327,24 @@ func stringMapToAttributes(m map[string]string) map[string]interface{} {
 	return out
 }
 
-// withinDelegation reports whether a policy's allow may answer for identity:
-// always for one that holds no delegation, and only for an operation the
-// delegation's scope names for one that does.
-func withinDelegation(identity *auth.Identity, resource, action string) bool {
+// withinDelegation reports whether a policy's allow may answer for identity in
+// target: always for one that holds no delegation. For one that does, only in
+// the tenant that issued the delegation, and only for an operation its
+// effective permissions hold: the entries of the scope the principal itself is
+// granted, read now, as the auth middleware computes them for the identity.
+func withinDelegation(identity *auth.Identity, target, resource, action string) bool {
 	d, delegated := auth.DelegationOf(identity)
 	if !delegated {
 		return true
 	}
-	scope := make(map[permission.Permission]struct{}, len(d.Scope))
-	for _, p := range d.Scope {
-		scope[permission.Permission(p)] = struct{}{}
+	if tenantid.Normalize(identity.TenantID) != tenantid.Normalize(target) {
+		return false
 	}
-	return permission.Granted(scope, permission.Permission(resource+":"+action))
+	held := make(map[permission.Permission]struct{}, len(d.Scope))
+	for _, s := range d.Scope {
+		if p := permission.Permission(s); permission.HasRoleGrant(d.Principal, p) {
+			held[p] = struct{}{}
+		}
+	}
+	return permission.Granted(held, permission.Permission(resource+":"+action))
 }
