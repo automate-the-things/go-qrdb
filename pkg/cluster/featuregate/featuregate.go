@@ -318,10 +318,10 @@ const VectorManhattan feature.Feature = "vector-manhattan"
 
 // VectorIVFPQ is the IVF_PQ index type of a vector namespace: record index
 // type value 3 (pkg/vector IndexIVFPQ), which a binary from before it refuses
-// as an unknown index type while its up-to-date peers accept it. A create, or
-// a rebuild, that asks for the type is refused with a typed
-// failed-precondition error until every replica of the group advertises it
-// (docs/vectors/architecture.md).
+// as an unknown index type while its up-to-date peers accept it. A create that
+// asks for the type is refused with a typed failed-precondition error until
+// every replica of the group advertises it; an update or a rebuild never
+// changes a namespace's type (docs/vectors/architecture.md).
 const VectorIVFPQ feature.Feature = "vector-ivf-pq"
 
 // CommandCaps is the admission cap a capped command carries: the
