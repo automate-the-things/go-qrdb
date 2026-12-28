@@ -57,15 +57,40 @@ func keyWrapRegistryFor(host service.Host, injected keywrap.Registry, keyDir str
 	return &headerGatedRegistry{Registry: registry, required: required}, software.close
 }
 
-// headerGatedRegistry is a key-wrap registry whose software providers wrap
-// only while required allows it.
-type headerGatedRegistry struct {
-	keywrap.Registry
-	required func() error
+// backupKeyWrapRegistryFor is keyWrapRegistryFor for the backup service on
+// host. Until the backup-algorithm-header feature is active every provider of
+// the registry refuses to wrap, one registered later included: an encrypted
+// backup wraps its key before it reads a shard, so none is written that a
+// member cannot restore. A plaintext backup has no envelope and is not held
+// back, and neither is a restore.
+func backupKeyWrapRegistryFor(host service.Host, injected keywrap.Registry, keyDir string) (keywrap.Registry, func() error) {
+	registry, release := keyWrapRegistryFor(host, injected, keyDir)
+	required := featureRequired(host, featuregate.BackupAlgorithmHeader)
+	if required == nil {
+		return registry, release
+	}
+	if registry == nil {
+		// The service's own registry would leave a provider it is given
+		// outside the check, so this one stands in with the same refusal.
+		registry = keywrap.NewRegistry()
+		// A new registry has no provider this one could collide with.
+		_ = registry.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) {
+			return nil, &service.BackupKeyDirNotConfiguredError{}
+		})
+	}
+	return &headerGatedRegistry{Registry: registry, required: required, everyProvider: true}, release
 }
 
-// LookupFactory returns the factory registered under id, with a software
-// provider it makes put behind the activation check.
+// headerGatedRegistry is a key-wrap registry whose software providers, or all
+// of them with everyProvider, wrap only while required allows it.
+type headerGatedRegistry struct {
+	keywrap.Registry
+	required      func() error
+	everyProvider bool
+}
+
+// LookupFactory returns the factory registered under id, with a provider the
+// activation check is for put behind it.
 func (r *headerGatedRegistry) LookupFactory(id string) (keywrap.ProviderFactory, error) {
 	factory, err := r.Registry.LookupFactory(id)
 	if err != nil {
@@ -76,7 +101,7 @@ func (r *headerGatedRegistry) LookupFactory(id string) (keywrap.ProviderFactory,
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := provider.(*keywrap.SoftwareProvider); !ok {
+		if _, ok := provider.(*keywrap.SoftwareProvider); !ok && !r.everyProvider {
 			return provider, nil
 		}
 		return &headerGatedProvider{Provider: provider, required: r.required}, nil

@@ -189,13 +189,13 @@ directory for `"software"`, never a path), never raw bytes.
 | `ProviderNotRegisteredError` | `LookupFactory`/`Lookup` called with an unregistered ID | yes |
 | `UnwrapFailedError` | GCM authentication failed on `Unwrap` (wrong KEK or tampered `wrapped`) | **yes** |
 | `algparams.MissingHeaderError`, `algparams.MalformedHeaderError`, `algparams.UnsupportedAlgorithmError` | `wrapped` has no algorithm header, a damaged one, or one naming a cipher this build does not have | **yes** |
-| `feature.NotActiveError` | `SoftwareProvider.Wrap` on a clustered node before `key-wrap-algorithm-header` is active; raised by `pkg/server/lifecycle` | yes |
+| `feature.NotActiveError` | `SoftwareProvider.Wrap` on a clustered node before `key-wrap-algorithm-header` is active, and the `Wrap` of any provider for a backup before `backup-algorithm-header` is; raised by `pkg/server/lifecycle` | yes |
 
 `pkg/service` (backup), additions:
 
 | Error type | Condition | Fails closed? |
 |---|---|---|
-| `BackupDecryptionFailedError` | An unregistered `KeyProviderID` (create or restore), or a `Wrap`/`Unwrap` failure (bad key reference, wrong KEK, or a tampered wrapped DEK) | **yes** |
+| `BackupDecryptionFailedError` | An unregistered `KeyProviderID` (create or restore), or a `Wrap`/`Unwrap` failure (bad key reference, wrong KEK, or a tampered wrapped DEK), or, before a key is asked for, an algorithm header that is missing, malformed or names an algorithm this build does not have or allow | **yes** |
 | `BackupShardIntegrityError` | A shard's own digest or GCM `Open` failed during restore -- distinct from the KEK-layer failure above | **yes** |
 | `BackupManifestInvalidError` | The authenticated manifest failed to authenticate or decode | **yes** |
 | `BackupMetadataMismatchError` | The stored metadata and the artifact disagree about encryption, or the manifest's own backup ID/destination/provider does not match the metadata it was read alongside | **yes** |
@@ -203,7 +203,6 @@ directory for `"software"`, never a path), never raw bytes.
 | `BackupShardNotFoundError` | A target shard has no stored payload, or no manifest entry | **yes** |
 | `BackupKeyDirNotConfiguredError` | The built-in `"software"` provider is resolved with no `WithKeyDir`/`lifecycle.Infra.KeyDir` configured | **yes** |
 | `BackupEnvelopeVersionError` | The envelope names a `FormatVersion` this build does not implement | **yes** |
-| `BackupManifestAlgorithmError` | The authenticated manifest names an `Algorithm` this build does not implement | **yes** |
 | `BackupPlaintextRestoreNotAllowedError` | Restoring a backup whose stored state is plaintext without the caller's explicit `AllowPlaintext` opt-in | **yes** |
 
 Restore requires the caller to supply nothing (the envelope's own stored
@@ -289,9 +288,8 @@ live inside it, by NAME, confined via `*os.Root`. The backup surface's own flags
 ## Persistence
 
 A backup's envelope (`BackupEnvelope`, stored as JSON under its Go field
-names: `FormatVersion`, `ProviderID`, `KeyRef`, `WrappedDEK`, and
-`SealedManifest` -- the AUTHENTICATED
-manifest described under [architecture.md's envelope
+names: `FormatVersion`, `AlgorithmHeader`, `ProviderID`, `KeyRef`,
+`WrappedDEK`, and `SealedManifest` -- the AUTHENTICATED manifest described under [architecture.md's envelope
 format](architecture.md#envelope-format), not to be confused with the
 backup's own ordinary metadata record below) is stored SEPARATELY from
 `BackupInfo` (ID, timestamp, checksum, ...), wherever that metadata record
