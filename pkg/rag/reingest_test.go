@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 )
 
@@ -117,7 +118,7 @@ func TestIngestor_ReingestShorterRemovesOldChunks(t *testing.T) {
 	assert.Empty(t, stale, "the old version's extra chunk text is removed")
 
 	var info DocumentInfo
-	require.NoError(t, json.Unmarshal(kv.store[docMetaKVKey("ns", "doc")], &info))
+	require.NoError(t, json.Unmarshal(kv.store[ragkey.Members.Record("ns", "doc")], &info))
 	assert.Equal(t, 1, info.ChunkCount)
 }
 
@@ -189,7 +190,7 @@ func TestIngestor_ReingestRemovalErrorIsRetryable(t *testing.T) {
 	assert.ErrorIs(t, err, vec.deleteErr)
 
 	var info DocumentInfo
-	require.NoError(t, json.Unmarshal(kv.store[docMetaKVKey("ns", "doc")], &info))
+	require.NoError(t, json.Unmarshal(kv.store[ragkey.Members.Record("ns", "doc")], &info))
 	assert.Equal(t, long.ChunkCount, info.ChunkCount, "the document record is not rewritten")
 
 	vec.deleteErr = nil
@@ -238,7 +239,7 @@ func TestIngestor_RemoveChunksLeavesNothingSearchable(t *testing.T) {
 	stale, err := ing.staleChunks(context.Background(), "ns", "doc", 0)
 	require.NoError(t, err)
 	assert.Empty(t, stale, "every chunk's text is removed")
-	assert.Contains(t, kv.store, docMetaKVKey("ns", "doc"), "the record is the caller's to remove")
+	assert.Contains(t, kv.store, ragkey.Members.Record("ns", "doc"), "the record is the caller's to remove")
 }
 
 func TestIngestor_RemoveChunksErrorIsRetryable(t *testing.T) {
