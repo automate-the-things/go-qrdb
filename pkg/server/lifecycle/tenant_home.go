@@ -348,7 +348,7 @@ func (h *TenantHomes) HomeStore(ctx context.Context, tenantID string) (kvstore.K
 			return entry.store, nil
 		}
 	}
-	store, err := NewGuardedKVStoreAdapter(svcs.KV, svcs.Index, svcs.Transaction)
+	store, err := newWatchableKVStoreAdapter(svcs.KV, svcs.Index, svcs.Transaction, svcs.Watch, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -41,6 +41,25 @@ import "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 // pkg/kvstore, which consumers may not import.
 type AtomicKVStore = kvstore.AtomicKVStore
 
+// WatchableKVStore is a KVStore whose keys under a prefix can be watched: puts
+// and deletes in commit order, live or from a revision, on every member that
+// resolves the store. It is discovered by type assertion on the store a
+// TenantStoreResolver returned, and a consumer refuses a store without it:
+//
+//	store, err := resolver.Resolve(ctx, tenantID)
+//	if err != nil {
+//	    return err
+//	}
+//	watchable, ok := store.(sdk.WatchableKVStore)
+//	if !ok {
+//	    return errors.ErrUnsupported
+//	}
+//	w, err := watchable.WatchPrefix(ctx, "policies/", 0)
+//
+// A watch ends by closing its channel, with the reason in Err: it matches
+// ErrTenantStoreSealed when the tenant was sealed.
+type WatchableKVStore = kvstore.WatchableKVStore
+
 // FencedCreator is the optional capability of creating a key only while it
 // AND a set of other keys -- its fences -- are all absent, decided as one
 // atomic step. It exists for a create that another operation retires through

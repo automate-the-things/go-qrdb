@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
+	"github.com/jeremyhahn/go-qrdb/internal/watchrev"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -230,9 +231,7 @@ func (h *LocalTenantHome) abandon(wait <-chan struct{}) ([]byte, error) {
 func (h *LocalTenantHome) release() error {
 	h.releaseOnce.Do(func() {
 		h.stopExp()
-		if h.hub != nil {
-			h.hub.Close()
-		}
+		h.endWatches(&watch.HubClosedError{})
 		var errs []error
 		if h.host != nil {
 			errs = append(errs, h.host.Close())
@@ -246,6 +245,14 @@ func (h *LocalTenantHome) release() error {
 		}
 	})
 	return h.releaseErr
+}
+
+// endWatches ends every watch open on the home with cause, and refuses with
+// it one asked for afterwards. The first cause given stands.
+func (h *LocalTenantHome) endWatches(cause error) {
+	if h.hub != nil {
+		watchrev.CloseHub(h.hub, cause)
+	}
 }
 
 // sealMemory returns a memory home's records encrypted under the tenant's
@@ -714,8 +721,12 @@ func (l *LocalTenantHomes) closeOver(tenantID string, b *seal.StorageBarrier) er
 		// The pool may be closing the home, or have closed it and left blocks
 		// of it in the shared cache: neither outlives the seal.
 		prior := l.closing[tenantID]
-		evicting := prior != nil && prior.gone != nil && prior.barrier.Barrier() == b
+		closing := prior != nil && prior.barrier.Barrier() == b
+		evicting := closing && prior.gone != nil
 		l.mu.Unlock()
+		if closing {
+			prior.endWatches(tenant.ErrTenantSealed)
+		}
 		if evicting {
 			return awaitEvicted(prior, b)
 		}
@@ -724,6 +735,10 @@ func (l *LocalTenantHomes) closeOver(tenantID string, b *seal.StorageBarrier) er
 	}
 	l.detachLocked(h)
 	l.mu.Unlock()
+
+	// A watch is no operation the close waits for, and its consumer learns of
+	// the seal now, not once the operations have drained.
+	h.endWatches(tenant.ErrTenantSealed)
 
 	// The wait is bounded as Seal's own drain is, and runs without l.mu, so
 	// an operation that calls another home does not deadlock and a stuck one
@@ -1058,13 +1073,9 @@ func (l *LocalTenantHomes) open(tb *seal.TenantBarrier) (*LocalTenantHome, error
 		_ = stg.Close()
 		return nil, &LocalTenantHomeError{TenantID: id, Err: cause}
 	}
-	guarded, err := NewGuardedKVStoreAdapter(svcs.KV, svcs.Index, svcs.Transaction)
+	store, err := newWatchableKVStoreAdapter(svcs.KV, svcs.Index, svcs.Transaction, svcs.Watch, nil)
 	if err != nil {
 		return fail(err)
-	}
-	store, ok := guarded.(tenant.HomeKVStore)
-	if !ok {
-		return fail(tenant.ErrHomeStoreUnguarded)
 	}
 	// expCtx is cancelled on a drain deadline (close) without waiting for
 	// the sweeper, whose revoke may be queued behind a stuck write; release

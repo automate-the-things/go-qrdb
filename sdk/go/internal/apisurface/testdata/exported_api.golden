@@ -5926,6 +5926,19 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VoyageEmbeddingProvider.Name	method (*T)() 
 github.com/jeremyhahn/go-qrdb/sdk/go.WatchStream	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go.WatchStream.Err	method() error
 github.com/jeremyhahn/go-qrdb/sdk/go.WatchStream.Events	method() <-chan github.com/jeremyhahn/go-qrdb/sdk/go.Event
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore	type = github.com/jeremyhahn/go-qrdb/pkg/kvstore.WatchableKVStore
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.Delete	method(ctx context.Context, key string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.Exists	method(ctx context.Context, key string) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.Get	method(ctx context.Context, key string) ([]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.List	method(ctx context.Context, prefix string) ([]string, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.Put	method(ctx context.Context, key string, value []byte) error
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.QueryCompoundIndex	method(ctx context.Context, indexName string, values [][]byte) ([][]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.QueryIndex	method(ctx context.Context, indexName string, value []byte) ([][]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.RegisterEntityIndexes	method(entityType string, indexes []github.com/jeremyhahn/go-qrdb/pkg/kvstore.EntityIndex) error
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.Scan	method(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.ScanCompoundIndex	method(ctx context.Context, indexName string, prefixValues [][]byte, rangeStart []byte, rangeEnd []byte) (map[string][][]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.ScanIndex	method(ctx context.Context, indexName string, start []byte, end []byte) (map[string][][]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.WatchableKVStore.WatchPrefix	method(ctx context.Context, prefix string, startRevision int64) (github.com/jeremyhahn/go-qrdb/pkg/watch.Watcher, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.WithAddress	func(addr string) github.com/jeremyhahn/go-qrdb/sdk/go.ClientOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithAdvertiseLogger	var func(l *log/slog.Logger) github.com/jeremyhahn/go-qrdb/pkg/cluster.AdvertiseOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithBarrierAutoUnseal	var func(autoUnseal bool) github.com/jeremyhahn/go-qrdb/pkg/tenant.CreateTenantOption

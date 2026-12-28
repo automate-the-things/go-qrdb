@@ -17,12 +17,14 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
 // HomeAdmission admits operations on the home stores LocalHomes returns. A
@@ -108,8 +110,11 @@ type admittedHomeStore struct {
 	indexes homeIndexDecls
 }
 
-// Compile-time interface check.
-var _ HomeKVStore = (*admittedHomeStore)(nil)
+// Compile-time interface checks.
+var (
+	_ HomeKVStore              = (*admittedHomeStore)(nil)
+	_ kvstore.WatchableKVStore = (*admittedHomeStore)(nil)
+)
 
 // admitted runs op, made under ctx, under one admission of s's tenant (none
 // when LocalHomes has no admission), against the tenant's current home.
@@ -377,6 +382,42 @@ func (s *admittedHomeStore) PutAllIfAllUnchanged(ctx context.Context, guards []k
 		return inner.PutAllIfAllUnchanged(ctx, guards, writes)
 	})
 }
+
+// WatchPrefix implements kvstore.WatchableKVStore. Only opening the watch
+// is an operation on the home: an open watch holds neither the admission nor
+// the home, so it delays no migration and no seal, and the home's close ends
+// it with the reason. A tenant whose home cannot be reached is refused with a
+// *TenantHomeUnavailableError, as resolving its store is.
+func (s *admittedHomeStore) WatchPrefix(ctx context.Context, prefix string, startRevision int64) (watch.Watcher, error) {
+	reached := false
+	w, err := admitted(ctx, s, func(inner HomeKVStore) (watch.Watcher, error) {
+		reached = true
+		watchable, ok := inner.(kvstore.WatchableKVStore)
+		if !ok {
+			return nil, &homeNotWatchableError{tenantID: s.tenantID}
+		}
+		return watchable.WatchPrefix(ctx, prefix, startRevision)
+	})
+	if err == nil || reached || ctx.Err() != nil {
+		return w, err
+	}
+	// A refused index declaration is reported once, to the operation that
+	// applied it, and says nothing of the home's availability.
+	if refused := (*HomeIndexRefusedError)(nil); errors.As(err, &refused) {
+		return nil, err
+	}
+	return nil, &TenantHomeUnavailableError{TenantID: s.tenantID, Err: err}
+}
+
+// homeNotWatchableError refuses a watch on a home store whose opener serves
+// one that cannot be watched. It matches errors.ErrUnsupported.
+type homeNotWatchableError struct{ tenantID string }
+
+func (e *homeNotWatchableError) Error() string {
+	return "tenant: home store of " + strconv.Quote(e.tenantID) + " cannot be watched"
+}
+
+func (e *homeNotWatchableError) Unwrap() error { return errors.ErrUnsupported }
 
 // HasGuardedBatch reports what the tenant's open home store reports (kvstore.GuardedBatchReporter); false when the tenant's
 // entry cannot be resolved.
