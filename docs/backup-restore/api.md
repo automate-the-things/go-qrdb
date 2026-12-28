@@ -20,6 +20,12 @@ gRPC methods.
 The MCP create tool has no `metadata` argument. MCP results are JSON with the
 Go field names, and durations as integer `ns` counts.
 
+The MCP tools `qrdb_backup_create` (`shard_ids`) and `qrdb_backup_restore`
+(`target_shards`) take the shard list as an array of whole numbers from 0 to
+2^53. A value that is not an array, or an array with any other element, is
+refused with an error naming the argument, and nothing is backed up or
+restored. An absent, null or empty list selects all shards.
+
 A REST backup request is cancelled after 60 seconds, and over HTTP/1.1 and
 HTTP/2 the server's 30-second write timeout means one that runs longer than 30
 seconds gets no answer. Use another transport for a backup or restore that

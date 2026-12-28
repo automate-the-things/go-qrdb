@@ -234,15 +234,7 @@ all take it from there; the factory adds the shard's identity, directory and
 members. The Go names that carry the value inside go-qrdb are no public surface
 (row `public-surface-stability`) and need no row text.
 
-**Not built yet:** today each of the three builds its own shard configuration.
-
-| Shard | Settings it takes today |
-|---|---|
-| system shard of `qrdbd`, and shards started through the admin service (`buildShardConfig`, `cmd/qrdbd/start.go`) | all five |
-| system shard of an embedded node (`sdk/go/node/node.go`) | `snapshot_entries`, `compaction_overhead`, `max_in_mem_log_size`; no lease |
-| a database's own shard (`pkg/server/raft_backend_factory.go`) | `snapshot_entries`, `compaction_overhead`; no lease |
-
-On a shard without a lease every `Strong`, `Linearizable` and `LeaseRead` read
+On a shard without a lease (`lease_read: false`) every `Strong`, `Linearizable` and `LeaseRead` read
 takes the heartbeat quorum round. The rest of this section applies to shards that
 have a lease.
 
