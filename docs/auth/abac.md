@@ -171,8 +171,9 @@ spec:
 ### Service subjects
 
 `subjects.services` names service principals. An entry is the service's name,
-the identifier of its record, or its subject identifier
-(`qrdb-service:<name>`). The entry resolves to the service's record in the
+`id:` and the identifier of its record (`id:<identifier>`), or its subject
+identifier (`qrdb-service:<name>`). A name cannot hold a `:`, so an entry
+without one is always a name, also when it reads like an identifier. The entry resolves to the service's record in the
 service's own tenant
 ([service principals](../identity-rbac/api.md#capability-matrix--service-principals)):
 

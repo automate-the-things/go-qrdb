@@ -109,8 +109,8 @@ type SubjectSelector struct {
 	// Roles is the list of role IDs.
 	Roles []string `json:"roles,omitempty" yaml:"roles,omitempty"`
 
-	// Services names service principals, each by its name, its record's
-	// identifier or its subject identifier. An allow applies only to one with
+	// Services names service principals, each by its name, by "id:" and its
+	// record's identifier, or by its subject identifier. An allow applies only to one with
 	// an active record in the policy's own tenant; a deny applies to every
 	// service so named, with a record or without (ServiceResolver).
 	Services []string `json:"services,omitempty" yaml:"services,omitempty"`
