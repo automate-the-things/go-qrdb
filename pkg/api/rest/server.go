@@ -281,7 +281,11 @@ type Server struct {
 	// http3Conn is the UDP socket the HTTP/3 server serves. It is opened
 	// by Start so the bind is checked synchronously, and closed by Stop.
 	http3Conn net.PacketConn
-	host      Host
+	// l4PacketRelay, when set, puts the relay of connections another node
+	// serves beneath the HTTP/3 socket: http3Conn is then an
+	// *l4relay.PacketConn.
+	l4PacketRelay *l4relay.PacketRelay
+	host          Host
 	// caBootstrap supplies the CERTIFICATES /v1/ca/bootstrap serves, or nil
 	// when nothing is configured and the path is left unclaimed.
 	// caBootstrapSources counts the sources configured: two is a refusal at
@@ -1725,6 +1729,18 @@ func (s *Server) Start() error {
 		// shaped like a quic.Listener, which connlimit.QUICListener
 		// satisfies directly.
 		h3Transport := &quicgo.Transport{Conn: h3Conn}
+		if s.l4PacketRelay != nil {
+			relay, relayErr := l4relay.NewPacketConn(h3Conn, h3RelayTarget, *s.l4PacketRelay)
+			if relayErr != nil {
+				_ = h3Conn.Close()
+				_ = ln.Close()
+				s.listener = nil
+				s.http3Conn = nil
+				return &HTTP3StartError{Addr: h3Conn.LocalAddr().String(), Err: relayErr}
+			}
+			h3Conn, s.http3Conn = relay, relay
+			h3Transport = &quicgo.Transport{Conn: relay, ConnectionIDLength: h3RelayIDLength}
+		}
 		h3ln, h3LnErr := h3Transport.Listen(http3.ConfigureTLSConfig(s.tlsConfig), http3QUICConfig(s.webTransportFunc != nil))
 		if h3LnErr != nil {
 			_ = h3Transport.Close()
@@ -1781,6 +1797,16 @@ func (s *Server) Start() error {
 
 	return nil
 }
+
+const (
+	// h3RelayTarget names the HTTP/3 listener in the header of a relay tunnel.
+	h3RelayTarget = "http3"
+	// h3RelayIDLength is the length of the connection ids the HTTP/3 listener
+	// chooses when it has a relay, which tells connections apart by id. The
+	// ids of several nodes meet on one relaying node, so quic-go's own four
+	// bytes are too few.
+	h3RelayIDLength = 8
+)
 
 // http3QUICConfig is the QUIC configuration of the HTTP/3 listener. Without
 // one quic-go's http3.Server accepts 0-RTT, and 0-RTT early data is

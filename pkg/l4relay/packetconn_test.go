@@ -52,9 +52,17 @@ func udpSocket(tb testing.TB, addr string) *net.UDPConn {
 
 func packetConn(tb testing.TB, relay PacketRelay) *PacketConn {
 	tb.Helper()
-	c := NewPacketConn(udpSocket(tb, "127.0.0.1:0"), testTarget, relay)
+	c, err := NewPacketConn(udpSocket(tb, "127.0.0.1:0"), testTarget, relay)
+	require.NoError(tb, err)
 	tb.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+func TestNewPacketConn_RefusesWhatIsNoUDPSocket(t *testing.T) {
+	socket := udpSocket(t, "127.0.0.1:0")
+	_, err := NewPacketConn(struct{ net.PacketConn }{socket}, testTarget, PacketRelay{})
+	require.ErrorIs(t, err, errNotUDP)
+	require.NoError(t, socket.Close(), "the socket stays open")
 }
 
 // scriptedTunnel is the serving node's end of a tunnel, played by the test.
