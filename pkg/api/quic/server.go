@@ -243,6 +243,16 @@ type Server struct {
 	acceptClosingMu sync.Mutex
 	acceptClosing   bool
 
+	// started is set, under acceptClosingMu, once Start has the listener
+	// serving: what Start writes is then visible to ServeLinkStream, which an
+	// embedder's endpoint may call at any time.
+	started bool
+
+	// linkStreams holds the streams ServeLinkStream is serving (key), mapped
+	// to struct{}{}. Their connections are the embedder's and not in conns, so
+	// Stop's close pass resets the streams themselves.
+	linkStreams sync.Map
+
 	// stopping is closed when Stop begins (once, via stopOnce), and ends every
 	// watch stream then in progress. A watch is the one handler that does not
 	// finish on its own -- it runs until its client goes away -- so without
@@ -883,6 +893,10 @@ func (s *Server) Start() error {
 	s.wg.Add(1)
 	go s.acceptLoop()
 
+	s.acceptClosingMu.Lock()
+	s.started = true
+	s.acceptClosingMu.Unlock()
+
 	return nil
 }
 
@@ -1061,6 +1075,13 @@ func (s *Server) Stop() {
 	s.conns.Range(func(key, _ any) bool {
 		if conn, ok := key.(*quicgo.Conn); ok {
 			_ = conn.CloseWithError(stopCloseCode, stopCloseReason)
+		}
+		return true
+	})
+	s.linkStreams.Range(func(key, _ any) bool {
+		if stream, ok := key.(servedStream); ok {
+			stream.CancelWrite(uint64(stopCloseCode))
+			stream.CancelRead(uint64(stopCloseCode))
 		}
 		return true
 	})
