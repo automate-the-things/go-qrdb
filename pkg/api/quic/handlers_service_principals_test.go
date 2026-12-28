@@ -21,7 +21,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -36,8 +36,8 @@ var principalMethods = []string{
 func newPrincipalQUICServer(t *testing.T) (*Server, serviceprincipal.Store) {
 	t.Helper()
 	store, err := serviceprincipal.NewRoutingStore(quicPolicyStores{
-		"acme":   kvstore.NewMemoryKVStore(),
-		"globex": kvstore.NewMemoryKVStore(),
+		"acme":   kvstoretest.NewGuardedMemoryStore(),
+		"globex": kvstoretest.NewGuardedMemoryStore(),
 	})
 	if err != nil {
 		t.Fatal(err)

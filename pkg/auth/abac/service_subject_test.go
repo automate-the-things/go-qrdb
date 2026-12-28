@@ -16,9 +16,11 @@ package abac
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -68,22 +70,19 @@ func TestServiceSubjects(t *testing.T) {
 		matches bool
 	}{
 		{"allow by name", EffectAllow, "billing", service("billing", "acme"), true},
-		{"allow by record id", EffectAllow, "id:id-billing", service("billing", "acme"), true},
+		{"allow by a marked record id", EffectAllow, "id:id-billing", service("billing", "acme"), false},
+		{"deny by a marked record id", EffectDeny, "id:id-billing", service("billing", "acme"), false},
 		{"allow by a bare record id", EffectAllow, "id-billing", service("billing", "acme"), false},
-		{"allow by id for a service of that name", EffectAllow, "id:id-billing", service("id-billing", "acme"), false},
 		{"allow by a name that is another's id", EffectAllow, "id-billing", service("id-billing", "acme"), true},
-		{"deny by id for a service of that name", EffectDeny, "id:id-billing", service("id-billing", "acme"), false},
 		{"allow by subject", EffectAllow, "qrdb-service:billing", service("billing", "acme"), true},
 		{"allow for another service", EffectAllow, "billing", service("retired", "acme"), false},
 		{"allow without a record", EffectAllow, "ghost", service("ghost", "acme"), false},
 		{"allow for a disabled record", EffectAllow, "retired", service("retired", "acme"), false},
 		{"allow for the same name of another tenant", EffectAllow, "billing", service("billing", "other"), false},
-		{"allow by id for another tenant", EffectAllow, "id:id-other", service("billing", "other"), false},
 		{"allow for a user of that name", EffectAllow, "billing", &auth.Identity{Subject: "billing", TenantID: "acme"}, false},
 		{"deny by name", EffectDeny, "billing", service("billing", "acme"), true},
 		{"deny without a record", EffectDeny, "ghost", service("ghost", "acme"), true},
 		{"deny for a disabled record", EffectDeny, "retired", service("retired", "acme"), true},
-		{"deny by a disabled record's id", EffectDeny, "id:id-retired", service("retired", "acme"), true},
 		{"deny for another service", EffectDeny, "retired", service("billing", "acme"), false},
 	}
 	for _, tt := range tests {
@@ -205,5 +204,73 @@ func TestServiceSubjects_ResolverErrorRefuses(t *testing.T) {
 	// A user is no service, so the failing resolver is not asked.
 	if got := authz.Authorize(ctx, &auth.Identity{Subject: "7", TenantID: "acme"}, "kv", "read"); got != nil {
 		t.Fatalf("a user with a failing service resolver = %v, want the inner answer", got)
+	}
+}
+
+// TestServiceSubjects_BeforeActivation: while a member of the cluster does not
+// match by records, an existing policy decides as it did without them.
+func TestServiceSubjects_BeforeActivation(t *testing.T) {
+	inactive := stubServices{err: fmt.Errorf("resolve: %w", &feature.NotActiveError{Feature: "f"})}
+	active := stubServices{records: map[string]ServiceRecord{}}
+	billing := auth.NewServicePrincipal("billing", "acme", nil)
+	user := &auth.Identity{Subject: "7", TenantID: "acme"}
+	everyone := servicePolicy(tenantid.System, EffectAllow)
+	everyone.Spec.Subjects = SubjectSelector{Authenticated: true}
+	tests := []struct {
+		name          string
+		policy        *Policy
+		subject       *auth.Identity
+		target        string
+		before, after bool
+	}{
+		{"allow by subject", servicePolicy("acme", EffectAllow, "qrdb-service:billing"), billing, "acme", true, false},
+		{"allow by name", servicePolicy("acme", EffectAllow, "billing"), billing, "acme", false, false},
+		{"allow by a system policy in another tenant", servicePolicy(tenantid.System, EffectAllow, "qrdb-service:billing"), billing, "other", true, false},
+		{"allow for everyone in another tenant", everyone, billing, "other", true, false},
+		{"allow for a user", servicePolicy("acme", EffectAllow, "7"), user, "acme", true, false},
+		{"deny by subject", servicePolicy("acme", EffectDeny, "qrdb-service:billing"), billing, "acme", true, true},
+		{"deny by name", servicePolicy("acme", EffectDeny, "billing"), billing, "acme", false, true},
+	}
+	for _, tt := range tests {
+		for resolver, want := range map[*stubServices]bool{&inactive: tt.before, &active: tt.after} {
+			inner := answering{}
+			if tt.policy.Spec.Rules[0].Effect == EffectAllow {
+				inner.err = errInner
+			}
+			authz, err := Decorate(inner, WithPolicies([]*Policy{tt.policy}), WithServiceResolver(*resolver))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := authz.Authorize(tenant.WithTenantID(context.Background(), tt.target), tt.subject, "kv", "read")
+			var denied *PolicyDeniedError
+			applied := errors.As(got, &denied)
+			if inner.err != nil {
+				applied = got == nil
+			} else if got != nil && !applied {
+				t.Fatalf("%s: Authorize = %v", tt.name, got)
+			}
+			if applied != want {
+				t.Errorf("%s, active %v: policy applied = %v (%v), want %v", tt.name, resolver == &active, applied, got, want)
+			}
+		}
+	}
+}
+
+// TestServiceSubjects_DenyOutlivesTheRecord: a service whose record is deleted
+// can still call, so the deny that names it stays in force.
+func TestServiceSubjects_DenyOutlivesTheRecord(t *testing.T) {
+	services := stubServices{records: map[string]ServiceRecord{"acme/billing": {ID: "id-billing", Active: true}}}
+	authz, err := Decorate(answering{}, WithPolicies([]*Policy{servicePolicy("acme", EffectDeny, "billing")}), WithServiceResolver(services))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	id := auth.NewServicePrincipal("billing", "acme", nil)
+	for _, state := range []string{"with the record", "after its deletion"} {
+		var denied *PolicyDeniedError
+		if got := authz.Authorize(ctx, id, "kv", "read"); !errors.As(got, &denied) {
+			t.Errorf("%s: Authorize = %v, want PolicyDeniedError", state, got)
+		}
+		delete(services.records, "acme/billing")
 	}
 }

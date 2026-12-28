@@ -29,6 +29,9 @@ const servicePrincipalTenantArg = "Tenant whose service principals are addressed
 
 // servicePrincipalTools returns the qrdb_service_principal_* tools over the
 // tenant service principal store.
+//
+// A required argument that is missing is refused by the store, as on the other
+// transports, so its refusal carries the class the caller branches on.
 func servicePrincipalTools(store serviceprincipal.Store) []serverTool {
 	return []serverTool{
 		{Tool: toolServicePrincipalCreate(), Perm: permission.ServicePrincipalsCreate, Handler: handleServicePrincipalCreate(store)},
@@ -57,11 +60,10 @@ func toolServicePrincipalCreate() mcp.Tool {
 
 func handleServicePrincipalCreate(store serviceprincipal.Store) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		name := mcp.ParseString(req, "name", "")
-		if name == "" {
-			return mcp.NewToolResultError((&RequiredParameterError{Parameter: "name"}).Error()), nil
-		}
-		p, err := store.Create(ctx, &serviceprincipal.CreateRequest{TenantID: mcp.ParseString(req, "tenant_id", ""), Name: name})
+		p, err := store.Create(ctx, &serviceprincipal.CreateRequest{
+			TenantID: mcp.ParseString(req, "tenant_id", ""),
+			Name:     mcp.ParseString(req, "name", ""),
+		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_service_principal_create", Err: err}
 		}
@@ -120,11 +122,7 @@ func toolServicePrincipalDelete() mcp.Tool {
 
 func handleServicePrincipalDelete(store serviceprincipal.Store) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		id := mcp.ParseString(req, "id", "")
-		if id == "" {
-			return mcp.NewToolResultError((&RequiredParameterError{Parameter: "id"}).Error()), nil
-		}
-		if _, err := store.Delete(ctx, id); err != nil {
+		if _, err := store.Delete(ctx, mcp.ParseString(req, "id", "")); err != nil {
 			return nil, &ToolError{Tool: "qrdb_service_principal_delete", Err: err}
 		}
 		return toolJSONResult("qrdb_service_principal_delete", map[string]bool{"deleted": true})
@@ -135,11 +133,7 @@ func handleServicePrincipalDelete(store serviceprincipal.Store) mcpserver.ToolHa
 // the record.
 func servicePrincipalByID(tool string, verb func(context.Context, string) (*serviceprincipal.ServicePrincipal, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		id := mcp.ParseString(req, "id", "")
-		if id == "" {
-			return mcp.NewToolResultError((&RequiredParameterError{Parameter: "id"}).Error()), nil
-		}
-		p, err := verb(ctx, id)
+		p, err := verb(ctx, mcp.ParseString(req, "id", ""))
 		if err != nil {
 			return nil, &ToolError{Tool: tool, Err: err}
 		}

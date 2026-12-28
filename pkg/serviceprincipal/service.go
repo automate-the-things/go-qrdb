@@ -41,12 +41,44 @@ type audited struct {
 }
 
 // WithAudit returns store with every completed create, read, list, disable and
-// delete recorded on logger. A nil logger returns store as it is.
+// delete recorded on logger. With a nil logger no verb can be recorded, so the
+// store it returns refuses each with *AuditRequiredError. A nil store returns
+// nil.
 func WithAudit(store Store, logger audit.AuditLogger) Store {
-	if store == nil || logger == nil {
-		return store
+	switch {
+	case store == nil:
+		return nil
+	case logger == nil:
+		return unaudited{}
 	}
 	return &audited{Store: store, logger: logger}
+}
+
+// unaudited refuses every verb: there is no logger to record it on.
+type unaudited struct{}
+
+func (unaudited) Create(context.Context, *CreateRequest) (*ServicePrincipal, error) {
+	return nil, &AuditRequiredError{}
+}
+
+func (unaudited) Get(context.Context, string) (*ServicePrincipal, error) {
+	return nil, &AuditRequiredError{}
+}
+
+func (unaudited) GetByName(context.Context, string) (*ServicePrincipal, error) {
+	return nil, &AuditRequiredError{}
+}
+
+func (unaudited) List(context.Context, *ListRequest) (*ListResponse, error) {
+	return nil, &AuditRequiredError{}
+}
+
+func (unaudited) Disable(context.Context, string) (*ServicePrincipal, error) {
+	return nil, &AuditRequiredError{}
+}
+
+func (unaudited) Delete(context.Context, string) (*ServicePrincipal, error) {
+	return nil, &AuditRequiredError{}
 }
 
 func (a *audited) Create(ctx context.Context, req *CreateRequest) (*ServicePrincipal, error) {
@@ -116,8 +148,16 @@ func NewSubjectResolver(store Store) abac.ServiceResolver {
 }
 
 // ResolveService reads the record that holds name in tenantID. A name with no
-// record is the zero ServiceRecord; a read that fails is an error.
+// record is the zero ServiceRecord; a read that fails is an error. While the
+// store's feature gate is closed it answers the gate's error and reads nothing:
+// a member without the feature does not match by records, and all members must
+// decide alike.
 func (r subjectResolver) ResolveService(ctx context.Context, tenantID, name string) (abac.ServiceRecord, error) {
+	if s, ok := r.store.(*kvStore); ok && s.gate != nil {
+		if err := s.gate(); err != nil {
+			return abac.ServiceRecord{}, err
+		}
+	}
 	p, err := r.store.GetByName(tenant.WithTenantID(ctx, tenantid.Normalize(tenantID)), name)
 	if err != nil {
 		var notFound *NotFoundError

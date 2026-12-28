@@ -172,11 +172,9 @@ spec:
 
 ### Service subjects
 
-`subjects.services` names service principals. An entry is the service's name,
-`id:` and the identifier of its record (`id:<identifier>`), or its subject
-identifier (`qrdb-service:<name>`). A name cannot hold a `:`, so an entry
-without one is always a name, also when it reads like an identifier. The entry resolves to the service's record in the
-service's own tenant
+`subjects.services` names service principals. An entry is the service's name
+or its subject identifier (`qrdb-service:<name>`). The entry resolves to the
+service's record in the service's own tenant
 ([service principals](../identity-rbac/api.md#capability-matrix--service-principals)):
 
 | The service's record | An `allow` that names it | A `deny` that names it |
@@ -199,7 +197,14 @@ target tenant can admit it. A system-tenant `deny` applies in every tenant.
 
 The record is read on each call, so a create, disable or delete applies from
 the service's next call. A policy that selects its subjects another way
-(`any`, `authenticated`, `match`, `roles`) reads no record.
+(`any`, `authenticated`, `match`, `roles`) reads no record in the service's
+own tenant.
+
+During a rolling upgrade, until every member of the cluster has the feature
+`service-principal-records`, no member matches by records: an entry matches
+only the subject identifier it equals, and a system-tenant `allow` applies in
+every tenant, as before the upgrade. All members change to the rules above
+together, when the feature becomes active.
 
 ### Enabled
 

@@ -14,8 +14,10 @@
 package serviceprincipal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"time"
 
@@ -38,12 +40,15 @@ const (
 	maxNameLength   = 253
 	// writeAttempts bounds the re-reads of a write that lost a race.
 	writeAttempts = 8
+	// settleTimeout bounds the read that tells what a failed write left.
+	settleTimeout = 5 * time.Second
 )
 
 // Store is the service principal store. Every operation reads and writes only
 // the tenant of ctx.
 type Store interface {
-	// Create claims the name in the tenant and writes an active record.
+	// Create claims the name in the tenant and writes an active record, both
+	// or neither.
 	Create(ctx context.Context, req *CreateRequest) (*ServicePrincipal, error)
 	// Get reads a record by identifier.
 	Get(ctx context.Context, id string) (*ServicePrincipal, error)
@@ -53,7 +58,8 @@ type Store interface {
 	List(ctx context.Context, req *ListRequest) (*ListResponse, error)
 	// Disable sets StateDisabled; on a disabled record it changes nothing.
 	Disable(ctx context.Context, id string) (*ServicePrincipal, error)
-	// Delete removes the record for good and returns what it removed.
+	// Delete removes the record and its name for good, both or neither, and
+	// returns what it removed.
 	Delete(ctx context.Context, id string) (*ServicePrincipal, error)
 }
 
@@ -64,9 +70,10 @@ type options struct {
 	gate func() error
 }
 
-// WithFeatureGate refuses a create with active's error until it returns nil:
-// a clustered node writes the record only once every member can read it. A nil
-// active leaves the store open.
+// WithFeatureGate refuses a create, and the resolution of a policy's service
+// subjects (NewSubjectResolver), with active's error until it returns nil: a
+// clustered node writes the record, and matches policies by it, only once every
+// member does. A nil active leaves the store open.
 func WithFeatureGate(active func() error) Option {
 	return func(o *options) { o.gate = active }
 }
@@ -77,12 +84,19 @@ type kvStore struct {
 	options
 }
 
+// atomicStore is what the records need of a store: a swap of one record, and
+// one batch that writes a record and its name together or not at all.
+type atomicStore interface {
+	kvstore.AtomicKVStore
+	kvstore.MultiGuardedBatchKVStore
+}
+
 // NewStore keeps every tenant's records in kv, keyed by tenant.
 func NewStore(kv kvstore.KVStore, opts ...Option) (Store, error) {
 	if kv == nil {
 		return nil, &StoreError{Op: "new", Detail: "kvstore must not be nil"}
 	}
-	if _, ok := kv.(kvstore.AtomicKVStore); !ok {
+	if _, ok := kv.(atomicStore); !ok || !kvstore.HasGuardedBatch(kv) {
 		return nil, ErrStoreNotAtomic
 	}
 	return newStore(func(context.Context, string) (kvstore.KVStore, error) { return kv, nil }, opts), nil
@@ -107,7 +121,7 @@ func newStore(resolve func(context.Context, string) (kvstore.KVStore, error), op
 
 // open returns the caller's tenant and its store. A requested tenant other
 // than the caller's is refused.
-func (s *kvStore) open(ctx context.Context, requested, op string) (string, kvstore.AtomicKVStore, error) {
+func (s *kvStore) open(ctx context.Context, requested, op string) (string, atomicStore, error) {
 	effective, err := tenant.EffectiveTenant(ctx, requested, op+" service principal")
 	if err != nil {
 		return "", nil, err
@@ -116,8 +130,8 @@ func (s *kvStore) open(ctx context.Context, requested, op string) (string, kvsto
 	if err != nil {
 		return "", nil, &StoreError{Op: op, Detail: "resolve tenant store", Err: err}
 	}
-	atomicKV, ok := kv.(kvstore.AtomicKVStore)
-	if !ok {
+	atomicKV, ok := kv.(atomicStore)
+	if !ok || !kvstore.HasGuardedBatch(kv) {
 		return "", nil, ErrStoreNotAtomic
 	}
 	return tenantid.Normalize(effective), atomicKV, nil
@@ -154,37 +168,42 @@ func (s *kvStore) Create(ctx context.Context, req *CreateRequest) (*ServicePrinc
 	if err != nil {
 		return nil, &StoreError{Op: op, Detail: "marshal", Err: err}
 	}
-	nameKey, idBytes := nameKey(tenantID, p.Name), []byte(p.ID)
-	claimed, err := kv.PutIfAbsent(ctx, nameKey, idBytes)
-	if err != nil {
-		// The claim may have been applied before its answer was lost.
-		s.undoCreate(ctx, kv, p, data)
-		return nil, &StoreError{Op: op, Detail: "claim name", Err: err}
+	nameKey, recordKey := nameKey(tenantID, p.Name), primaryKey(tenantID, p.ID)
+	for range writeAttempts {
+		written, err := kv.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: nameKey}, {Key: recordKey}},
+			[]kvstore.KV{{Key: nameKey, Value: []byte(p.ID)}, {Key: recordKey, Value: data}})
+		if err != nil {
+			if stored, settled := settle(ctx, kv, recordKey, err); settled && bytes.Equal(stored, data) {
+				return p, nil
+			}
+			return nil, &StoreError{Op: op, Detail: "write name and record", Err: err}
+		}
+		if written {
+			return p, nil
+		}
+		held, err := kv.Exists(ctx, nameKey)
+		if err != nil {
+			return nil, &StoreError{Op: op, Detail: "name lookup", Err: err}
+		}
+		if held {
+			return nil, &NameTakenError{Name: p.Name, TenantID: tenantID}
+		}
 	}
-	if !claimed {
-		return nil, &NameTakenError{Name: p.Name, TenantID: tenantID}
-	}
-	stored, err := kv.PutIfAbsent(ctx, primaryKey(tenantID, p.ID), data)
-	if err != nil {
-		s.undoCreate(ctx, kv, p, data)
-		return nil, &StoreError{Op: op, Detail: "put record", Err: err}
-	}
-	if !stored {
-		// The generated identifier is held: release only this name claim.
-		_, _ = kv.CompareAndDelete(context.WithoutCancel(ctx), nameKey, idBytes)
-		return nil, &ConflictError{ID: p.ID}
-	}
-	return p, nil
+	return nil, &ConflictError{ID: p.ID}
 }
 
-// undoCreate removes what a failed create may have written, matched by value,
-// the record before the name that guards it.
-func (s *kvStore) undoCreate(ctx context.Context, kv kvstore.AtomicKVStore, p *ServicePrincipal, data []byte) {
-	ctx = context.WithoutCancel(ctx)
-	if _, err := kv.CompareAndDelete(ctx, primaryKey(p.TenantID, p.ID), data); err != nil {
-		return
+// settle reads key after a batch failed with cause, whose writes may have been
+// applied before their answer was lost. It reports false when that cannot be
+// told. The batch is one write, so what key holds tells of all of it.
+func settle(ctx context.Context, kv kvstore.KVStore, key string, cause error) ([]byte, bool) {
+	if errors.Is(cause, kvstore.ErrNotApplied) {
+		return nil, false
 	}
-	_, _ = kv.CompareAndDelete(ctx, nameKey(p.TenantID, p.Name), []byte(p.ID))
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
+	value, err := kv.Get(ctx, key)
+	return value, err == nil
 }
 
 func (s *kvStore) Get(ctx context.Context, id string) (*ServicePrincipal, error) {
@@ -303,14 +322,22 @@ func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 		if err != nil {
 			return nil, err
 		}
-		// The name goes first: an interrupted delete leaves a record a retry
-		// finds, and never a name held by no record.
-		if _, err := kv.CompareAndDelete(ctx, nameKey(tenantID, p.Name), []byte(p.ID)); err != nil {
-			return nil, &StoreError{Op: op, Detail: "release name", Err: err}
-		}
-		deleted, err := kv.CompareAndDelete(ctx, primaryKey(tenantID, id), base)
+		recordKey, nameKey := primaryKey(tenantID, id), nameKey(tenantID, p.Name)
+		holder, err := kv.Get(ctx, nameKey)
 		if err != nil {
-			return nil, &StoreError{Op: op, Detail: "delete record", Err: err}
+			return nil, &StoreError{Op: op, Detail: "name lookup", Err: err}
+		}
+		writes := []kvstore.KV{{Key: recordKey, Delete: true}}
+		if string(holder) == p.ID {
+			writes = append(writes, kvstore.KV{Key: nameKey, Delete: true})
+		}
+		deleted, err := kv.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: recordKey, Value: base}, {Key: nameKey, Value: holder}}, writes)
+		if err != nil {
+			if left, settled := settle(ctx, kv, recordKey, err); settled && left == nil {
+				return p, nil
+			}
+			return nil, &StoreError{Op: op, Detail: "delete name and record", Err: err}
 		}
 		if deleted {
 			return p, nil

@@ -18,9 +18,17 @@ import (
 	"strconv"
 )
 
-// ErrStoreNotAtomic is returned when the backing store cannot claim a name or
-// swap a record in one step.
-var ErrStoreNotAtomic = errors.New("serviceprincipal: store must implement kvstore.AtomicKVStore")
+// ErrStoreNotAtomic is returned when the backing store cannot swap a record
+// in one step, or write a record and its name in one batch.
+var ErrStoreNotAtomic = errors.New("serviceprincipal: store must implement kvstore.AtomicKVStore and kvstore.MultiGuardedBatchKVStore")
+
+// AuditRequiredError is returned by every verb of a store that WithAudit was
+// given no logger for. Nothing was read or written.
+type AuditRequiredError struct{}
+
+func (e *AuditRequiredError) Error() string {
+	return "serviceprincipal: every verb is audited and this node has no audit logger"
+}
 
 // NotFoundError is returned when the caller's tenant holds no service
 // principal of the identifier or name. A principal of another tenant is

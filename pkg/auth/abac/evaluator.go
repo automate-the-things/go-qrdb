@@ -36,12 +36,20 @@ type PolicyEvaluator struct {
 }
 
 // NewPolicyEvaluator creates a new policy evaluator with an empty policy
-// store.
-func NewPolicyEvaluator() *PolicyEvaluator {
-	return &PolicyEvaluator{
+// store. services resolves the service subjects of policies to their records;
+// of several the last one that is not nil is used. Without one no service has
+// a record, so no allow that names a service applies.
+func NewPolicyEvaluator(services ...ServiceResolver) *PolicyEvaluator {
+	e := &PolicyEvaluator{
 		compiler: NewPolicyCompiler(),
 		policies: make(map[string][]*CompiledPolicy),
 	}
+	for _, resolver := range services {
+		if resolver != nil {
+			e.services = resolver
+		}
+	}
+	return e
 }
 
 // AddPolicies compiles the given policies and adds them to the evaluator's
