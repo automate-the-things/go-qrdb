@@ -83,7 +83,7 @@ func newVolumePoolListCmd() *cobra.Command {
 func newVolumePoolGetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <pool>",
-		Short: "Inspect one pool, with one row per node",
+		Short: "Inspect one pool, with one row per node that has reported it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			detail, err := client.VolumePools().GetPool(cmd.Context(), args[0])
@@ -107,7 +107,7 @@ func newVolumePoolCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create <pool>",
 		Short: "Add a pool to the catalog",
-		Long:  "Add a pool to the catalog. The pool is not served until each node maps it in its own configuration and restarts or reloads.",
+		Long:  "Add a pool to the catalog. The pool is not served until each node maps it in its own configuration and restarts.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			capacityBytes, err := parseByteSize(capacity)
@@ -185,7 +185,7 @@ func newVolumePoolDeleteCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <pool>",
 		Short: "Remove a pool from the catalog",
-		Long:  "Remove a pool from the catalog. Refused while any tenant is assigned to it; the error names the tenants. It changes nothing on disk.",
+		Long:  "Remove a pool from the catalog. Refused while any tenant is assigned to it or a tenant move names it as source or destination; the error names up to 100 assigned tenants, or the moving ones. Also refused while an assignment or move record cannot be read. It changes nothing on disk.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return client.VolumePools().DeletePool(cmd.Context(), args[0])
@@ -203,7 +203,7 @@ func newVolumePoolTenantsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "tenants <pool>",
 		Short: "List the tenants assigned to a pool",
-		Long:  "List the tenants assigned to a pool, with each one's reservation and measured use.",
+		Long:  "List the tenants assigned to a pool, with each one's reservation. Measured use is not reported.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			resp, err := client.VolumePools().ListPoolTenants(cmd.Context(), &transport.ListVolumePoolTenantsRequest{
@@ -250,7 +250,7 @@ func newVolumePoolMoveTenantCmd() *cobra.Command {
 		Long: "Start moving a tenant's volume to another pool the tenant is entitled to. The move runs in the " +
 			"background, one replica at a time; follow it with get-move. A move from an encrypted pool to an " +
 			"unencrypted one needs --allow-unencrypted-destination: it drops the tenant's at-rest encryption and " +
-			"is audited (ruling 1234). Requires volume_pools:move.",
+			"is audited. Requires volume_pools:move.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			m, err := client.VolumePools().MoveTenant(cmd.Context(), &transport.MoveVolumePoolTenantRequest{

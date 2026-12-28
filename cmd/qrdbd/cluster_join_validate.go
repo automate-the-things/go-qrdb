@@ -43,7 +43,7 @@ type ClusterJoinRequiresSealError struct{}
 // Error returns a human-readable description.
 func (e *ClusterJoinRequiresSealError) Error() string {
 	return "qrdbd: --cluster-join-enabled requires a seal barrier " +
-		"(--seal-enabled or seal.enabled in YAML); member-side CSR signing " +
+		"(seal.enabled in the --config YAML); member-side CSR signing " +
 		"has no meaning without a barrier to gate the cluster CA key behind"
 }
 
