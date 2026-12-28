@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -70,7 +71,27 @@ type BindingsPlan struct {
 // thumbprint in any form but MTLSBinding's, and *SetSealedError when the plan
 // would write a sealed set.
 func PlanMTLSBindings(ctx context.Context, r Reader, userID uint64, ensure []MTLSBinding, withdraw []string, now time.Time) (*BindingsPlan, error) {
-	p := &bindingsPlanner{r: r, userID: userID, now: now, read: map[string][]byte{}, guarded: map[string]bool{}, planned: map[string]kvstore.KV{}}
+	for {
+		p := &bindingsPlanner{r: r, userID: userID, now: now, read: map[string][]byte{}, guarded: map[string]bool{}, planned: map[string]kvstore.KV{}}
+		plan, err := p.run(ctx, ensure, withdraw)
+		if !errors.Is(err, auth.ErrFactorAlreadyExists) {
+			return plan, err
+		}
+		// The keys were read one after another and no batch will guard a
+		// refusal, so it stands only when all of them held at one time: a
+		// commit in between may have enrolled the account's own factor.
+		moved, readErr := p.moved(ctx)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if !moved {
+			return nil, err
+		}
+	}
+}
+
+// run plans the whole change from the store as p reads it.
+func (p *bindingsPlanner) run(ctx context.Context, ensure []MTLSBinding, withdraw []string) (*BindingsPlan, error) {
 	for _, thumbprint := range withdraw {
 		if err := p.withdraw(ctx, thumbprint); err != nil {
 			return nil, err
@@ -116,6 +137,20 @@ func (p *bindingsPlanner) get(ctx context.Context, key string) ([]byte, error) {
 	}
 	p.read[key] = value
 	return value, nil
+}
+
+// moved reports whether a key the planner read now holds another value.
+func (p *bindingsPlanner) moved(ctx context.Context) (bool, error) {
+	for key, was := range p.read {
+		value, err := p.r.Get(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if !bytes.Equal(value, was) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // guard reads key as get does and guards it on the value the store holds.

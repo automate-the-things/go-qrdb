@@ -447,3 +447,45 @@ func TestPlanMTLSBindings_LosesToAnotherWriter(t *testing.T) {
 		t.Error("the refused batch wrote the factor")
 	}
 }
+
+// commitAfterReader runs commit once, after the reads-th Get.
+type commitAfterReader struct {
+	*kvstoretest.GuardedMemoryStore
+	reads  int
+	commit func()
+}
+
+func (r *commitAfterReader) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := r.GuardedMemoryStore.Get(ctx, key)
+	if r.reads--; r.reads == 0 {
+		r.commit()
+	}
+	return value, err
+}
+
+// Two writers bind one key to one account. Wherever the other's batch lands
+// between this one's reads, the plan is no refusal: it either finds the factor
+// or holds a guard that fails.
+func TestPlanMTLSBindings_SameBindingCommittedBetweenReads(t *testing.T) {
+	landed := 0
+	for reads := 1; ; reads++ {
+		kv := kvstoretest.NewGuardedMemoryStore()
+		committed := false
+		r := &commitAfterReader{GuardedMemoryStore: kv, reads: reads, commit: func() {
+			bind(t, kv, forever("a"))
+			committed = true
+		}}
+		plan := planBindings(t, r, forever("a"))
+		if !committed {
+			break
+		}
+		landed++
+		applied, err := kv.PutAllIfAllUnchanged(context.Background(), plan.Guards, plan.Writes)
+		if err != nil || (applied && len(plan.Writes) != 0) {
+			t.Fatalf("commit after read %d: the second enrollment = %v, %v; want it refused or nothing to write", reads, applied, err)
+		}
+	}
+	if landed < 3 {
+		t.Fatalf("the other commit landed after %d reads, want one per key at least", landed)
+	}
+}
