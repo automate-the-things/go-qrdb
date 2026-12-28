@@ -403,8 +403,9 @@ func TestTunnel_SpliceEndsBothDirections(t *testing.T) {
 		defer close(spliced)
 		splice(accepted, inner)
 	}()
-	require.NoError(t, client.CloseWrite())
+	// Before the end of input, as splice then closes the pipe.
 	require.NoError(t, outer.SetReadDeadline(time.Now().Add(testWait)))
+	require.NoError(t, client.CloseWrite())
 	_, err := outer.Read(make([]byte, 1))
 	require.ErrorIs(t, err, io.EOF)
 	select {

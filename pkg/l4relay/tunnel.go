@@ -17,10 +17,12 @@
 // The tunnel is one node-to-node mTLS connection for each relayed client
 // connection, to the serving node's REST listener, under an ALPN protocol of
 // its own. It begins with one Header; every byte after it is the client's or
-// the serving node's, unchanged.
+// the serving node's, unchanged. For a QUIC listener the bytes are the UDP
+// datagrams of the connection, each in a frame of its own.
 package l4relay
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -29,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"slices"
@@ -52,6 +55,9 @@ const (
 	// headerTimeout bounds the time from accepting a tunnel to having read
 	// its header.
 	headerTimeout = 10 * time.Second
+
+	// datagramBuffer is the size of a tunnel's read and write buffers.
+	datagramBuffer = 32 << 10
 )
 
 var (
@@ -59,6 +65,9 @@ var (
 	errNoHandler   = errors.New("l4relay: no handler for accepted tunnels")
 	errNoPeerCert  = errors.New("no client certificate")
 	errNoClusterCA = errors.New("no cluster CA to verify it against")
+
+	errDatagramSize    = errors.New("l4relay: a datagram too long for its frame")
+	errDatagramAddress = errors.New("l4relay: a tunnelled datagram without a client address")
 )
 
 // headerError reports a header that cannot be sent or was not accepted.
@@ -327,6 +336,98 @@ func (s *Server) checkPeer(ctx context.Context, cs tls.ConnectionState) error {
 		return s.CheckRevocation(ctx, leaf)
 	}
 	return nil
+}
+
+// datagram is one UDP datagram of a client connection. addr is the client's
+// address: where a datagram to the serving node came from, and where one from
+// it goes. It is with each datagram because a QUIC connection may change it.
+type datagram struct {
+	addr netip.AddrPort
+	data []byte
+}
+
+// append encodes d after b: a big-endian uint16 length of the data, a uint8
+// length of the address, the address in netip's binary form, and the data.
+func (d datagram) append(b []byte) ([]byte, error) {
+	addr, err := d.addr.MarshalBinary()
+	if err != nil {
+		return b, fmt.Errorf("l4relay: encode a client address: %w", err)
+	}
+	if len(d.data) > math.MaxUint16 || len(addr) > math.MaxUint8 {
+		return b, errDatagramSize
+	}
+	b = binary.BigEndian.AppendUint16(b, uint16(len(d.data)))
+	b = append(b, byte(len(addr)))
+	b = append(b, addr...)
+	return append(b, d.data...), nil
+}
+
+// readDatagram reads one frame append wrote.
+func readDatagram(r io.Reader) (datagram, error) {
+	var lengths [3]byte
+	if _, err := io.ReadFull(r, lengths[:]); err != nil {
+		return datagram{}, fmt.Errorf("l4relay: read a tunnelled datagram: %w", err)
+	}
+	n := int(lengths[2])
+	body := make([]byte, n+int(binary.BigEndian.Uint16(lengths[:])))
+	if _, err := io.ReadFull(r, body); err != nil {
+		return datagram{}, fmt.Errorf("l4relay: read a tunnelled datagram: %w", err)
+	}
+	d := datagram{data: body[n:]}
+	if err := d.addr.UnmarshalBinary(body[:n]); err != nil || !d.addr.IsValid() {
+		return datagram{}, errDatagramAddress
+	}
+	return d, nil
+}
+
+// exchangeDatagrams writes what arrives on out to the tunnel conn and hands
+// each datagram read from it to receive, until either direction fails or ctx
+// ends. It closes conn.
+func exchangeDatagrams(ctx context.Context, conn net.Conn, out <-chan datagram, receive func(datagram)) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Closing conn is what ends a read or a write in progress.
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer cancel()
+		writeDatagrams(ctx, conn, out)
+	})
+	r := bufio.NewReaderSize(conn, datagramBuffer)
+	for {
+		d, err := readDatagram(r)
+		if err != nil {
+			break
+		}
+		receive(d)
+	}
+	cancel()
+	wg.Wait()
+}
+
+// writeDatagrams writes what arrives on out until a write fails or ctx ends.
+// It gathers what is waiting into one write.
+func writeDatagrams(ctx context.Context, conn net.Conn, out <-chan datagram) {
+	var buf []byte
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case d := <-out:
+			// One that has no frame is lost, as any datagram may be.
+			if framed, err := d.append(buf); err == nil {
+				buf = framed
+			}
+		}
+		if len(out) > 0 && len(buf) < datagramBuffer {
+			continue
+		}
+		if _, err := conn.Write(buf); err != nil {
+			return
+		}
+		buf = buf[:0]
+	}
 }
 
 // splice copies each connection into the other until both directions have
