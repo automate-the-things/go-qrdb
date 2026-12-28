@@ -23,21 +23,34 @@ import (
 	"errors"
 	"log/slog"
 	"math/big"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
 // joinNode builds a node's services over a local host.
 func joinNode(t *testing.T) *lifecycle.Node {
 	t.Helper()
-	host := newLocalHost()
+	return joinNodeOver(t, newLocalHost())
+}
+
+// joinNodeOver builds a node's services over host.
+func joinNodeOver(t *testing.T, host service.AdminHost) *lifecycle.Node {
+	t.Helper()
 	t.Cleanup(func() { _ = host.Close() })
 	hub := watch.NewHub()
 	t.Cleanup(hub.Close)
@@ -137,6 +150,110 @@ func TestStartClusterJoin_EnabledRunsAndBindsTheVerb(t *testing.T) {
 }
 
 // A listener that cannot bind fails the composition with its error.
+// errAddStopped ends an add once clusteredHost has recorded its identity.
+var errAddStopped = errors.New("the test stops the add here")
+
+// founderIdentity is the identity clusteredHost has committed for replica 1.
+var founderIdentity = "spki:" + strings.Repeat("11", 32)
+
+// clusteredHost is a local host that answers as the only member of a cluster
+// with a Raft transport.
+type clusteredHost struct {
+	*backend.LocalBackend
+	added []string
+}
+
+func (h *clusteredHost) NodeIdentity() string { return founderIdentity }
+
+func (h *clusteredHost) SyncGetShardMembership(context.Context, uint64) (*quicraft.Membership, error) {
+	return &quicraft.Membership{
+		Nodes:      map[uint64]string{1: "one.example:1"},
+		Identities: map[uint64]string{1: founderIdentity},
+	}, nil
+}
+
+func (h *clusteredHost) RequestAddNodeWithIdentity(_ context.Context, _, _ uint64, _, identity string, _ uint64, _ ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
+	h.added = append(h.added, identity)
+	return nil, errAddStopped
+}
+
+// The key the listener signed for is the identity member add commits, and the
+// listener knows the committed members: it refuses a joiner that takes the
+// number of one of them.
+func TestStartClusterJoin_MemberAddReadsTheSignedKey(t *testing.T) {
+	ctx := context.Background()
+	host := &clusteredHost{LocalBackend: newLocalHost()}
+	n := joinNodeOver(t, host)
+	n.ClusterCAProv = staticClusterCA(t)
+	j, err := lifecycle.StartClusterJoin(ctx, n, joinConfig(t, true))
+	if err != nil {
+		t.Fatalf("StartClusterJoin: %v", err)
+	}
+	defer j.Stop()
+
+	join := func(addr string, replicaID uint64) (string, error) {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uri, err := url.Parse(spiffe.NodeURI("qrdb.cluster", addr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{URIs: []*url.URL{uri}}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, _, err := n.Admin.(service.ClusterJoinTokenMinter).MintJoinToken(ctx, addr, time.Minute)
+		if err != nil {
+			t.Fatalf("MintJoinToken: %v", err)
+		}
+		leaf, err := clusterenroll.JoinCSR(ctx, &clusterenroll.JoinClientOptions{
+			ServerAddr: j.Addr(), ServerKey: j.PublicKey(), ServerP256Key: j.P256PublicKey(), Token: token, ReplicaID: replicaID,
+		}, csr, uri.String())
+		if err != nil {
+			return "", err
+		}
+		return cluster.MemberIdentityFromPEM(leaf)
+	}
+
+	identity, err := join("two.example:1", 2)
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if err := n.Admin.AddMember(ctx, shard.ShardKV, 2, "two.example:1", ""); !errors.Is(err, errAddStopped) {
+		t.Fatalf("AddMember without an identity = %v, want the add to reach the proposal", err)
+	}
+	if len(host.added) != 1 || host.added[0] != identity {
+		t.Fatalf("proposed identities %v, want the signed key's %q", host.added, identity)
+	}
+
+	var refused *clusterenroll.JoinRefusedError
+	if _, err := join("three.example:1", 1); !errors.As(err, &refused) {
+		t.Fatalf("join under a committed member's number = %v, want *clusterenroll.JoinRefusedError", err)
+	}
+}
+
+// Without a cluster CA key the ledger is bound all the same: the identity an
+// administrator gave is checked against it.
+func TestStartClusterJoin_BindsTheLedgerWithoutACAKey(t *testing.T) {
+	ctx := context.Background()
+	host := &clusteredHost{LocalBackend: newLocalHost()}
+	n := joinNodeOver(t, host)
+	n.ClusterCAProv = nil
+	if _, err := lifecycle.StartClusterJoin(ctx, n, joinConfig(t, false)); err != nil {
+		t.Fatalf("StartClusterJoin: %v", err)
+	}
+	record := `admitted:{"admitted_at":"2026-01-02T03:04:05Z","not_after":"0001-01-01T00:00:00Z","replica_id":2,"identity":"` + founderIdentity + `"}`
+	if err := n.KV.Put(ctx, "__sys:cluster_join_identities/"+spiffe.NodeURI("qrdb.cluster", "two.example:1"), []byte(record)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := n.Admin.AddMember(ctx, shard.ShardKV, 2, "two.example:1", ""); !errors.Is(err, errAddStopped) || len(host.added) != 1 || host.added[0] != founderIdentity {
+		t.Fatalf("AddMember = %v with %v, want the recorded identity proposed", err, host.added)
+	}
+}
+
 func TestStartClusterJoin_BindFailure(t *testing.T) {
 	n := joinNode(t)
 	n.ClusterCAProv = staticClusterCA(t)

@@ -225,3 +225,31 @@ func TestResolveMemberIdentities_MultiNodeSelfMismatchRefused(t *testing.T) {
 	require.ErrorAs(t, err, &mismatch)
 	require.Equal(t, uint64(1), mismatch.ReplicaID)
 }
+
+// A node that joined starts with the members the signing member named with its
+// certificate; what --member-identities names stands beside them.
+func TestResolveMemberIdentities_JoinedNodeNeedsNoList(t *testing.T) {
+	bundle, err := generateCATLS()
+	require.NoError(t, err)
+	self, err := cluster.MemberIdentityFromPEM(bundle.CertPEM)
+	require.NoError(t, err)
+	peerThree := "spki:" + strings.Repeat("3c", 32)
+	f := multiNodeIdentityFlags(t, nil)
+	members := filepath.Join(f.dataDir, "join-members")
+	require.NoError(t, os.WriteFile(members, []byte("2="+peerTwoIdentity+"\n3="+peerThree+"\n"), 0o600))
+
+	ids, err := resolveMemberIdentities(f, bundle)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self, 2: peerTwoIdentity, 3: peerThree}, ids)
+
+	named := "spki:" + strings.Repeat("4d", 32)
+	f.memberIdentities = []string{"2=" + named}
+	ids, err = resolveMemberIdentities(f, bundle)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self, 2: named, 3: peerThree}, ids)
+
+	require.NoError(t, os.WriteFile(members, []byte("2=not-an-identity\n"), 0o600))
+	_, err = resolveMemberIdentities(f, bundle)
+	var formatErr *cluster.MemberIdentityFormatError
+	require.ErrorAs(t, err, &formatErr)
+}

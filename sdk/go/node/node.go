@@ -6236,7 +6236,7 @@ func buildClusteredHost(
 
 // buildClusteredRaftConfigs derives the quicraft host configuration, KV shard
 // configuration and host options from the qrdb config and the initial member
-// set. It performs no I/O.
+// set. It opens no store and no socket.
 //
 // A single-entry members map means the host is built WithoutTransport and has
 // no network at all, which is the precondition for both transport-less Raft
