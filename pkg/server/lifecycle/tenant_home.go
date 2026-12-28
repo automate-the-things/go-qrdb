@@ -358,17 +358,11 @@ func (h *TenantHomes) HomeStore(ctx context.Context, tenantID string) (kvstore.K
 
 // EnsureHome implements tenant.HomeStoreSource. It places the home group
 // and, where the tenant's barrier is unsealed on this node, starts the local
-// replica and waits until the group serves a read. A sealed barrier is not a
-// failure: the replicas start when the tenant is unsealed.
+// replica and waits until it has caught up and the group serves a read. A
+// sealed barrier is not a failure: the replicas start when the tenant is
+// unsealed.
 func (h *TenantHomes) EnsureHome(ctx context.Context, tenantID string) error {
 	if _, err := h.provisioner.ProvisionTenantHome(ctx, tenantID); err != nil {
-		return err
-	}
-	store, err := h.HomeStore(ctx, tenantID)
-	if errors.Is(err, seal.ErrSealed) {
-		return nil
-	}
-	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.readyTimeout)
@@ -376,9 +370,20 @@ func (h *TenantHomes) EnsureHome(ctx context.Context, tenantID string) error {
 	ticker := time.NewTicker(h.readyInterval)
 	defer ticker.Stop()
 	for {
-		_, err := store.Get(ctx, homeReadyProbeKey)
-		if err == nil {
+		store, err := h.HomeStore(ctx, tenantID)
+		if errors.Is(err, seal.ErrSealed) {
 			return nil
+		}
+		// A replica another node's group is still adding catches up in a
+		// moment; any other failure to resolve the store is final.
+		var catchingUp *TenantHomeCatchingUpError
+		if err != nil && !errors.As(err, &catchingUp) {
+			return err
+		}
+		if err == nil {
+			if _, err = store.Get(ctx, homeReadyProbeKey); err == nil {
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():

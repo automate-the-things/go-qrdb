@@ -70,7 +70,7 @@ func TestRaftPromoter_PromoteObserverCarriesItsIdentity(t *testing.T) {
 		return admitted
 	}, raftharness.Bound, 10*time.Millisecond, "observer replica 2 never applied its own admission")
 
-	if err := newRaftPromoter(leader).PromoteObserver(ctx, shardID, 2, c.Addrs[1]); err != nil {
+	if err := newRaftPromoter(leader, nil).PromoteObserver(ctx, shardID, 2, c.Addrs[1]); err != nil {
 		t.Fatalf("PromoteObserver: %v", err)
 	}
 	m, err := leader.SyncGetShardMembership(ctx, shardID)
@@ -93,7 +93,7 @@ func TestRaftPromoter_PromoteObserverCarriesItsIdentity(t *testing.T) {
 // so nothing is proposed and the typed refusal is returned.
 func TestRaftPromoter_PromoteObserverRefusesAnUnknownHost(t *testing.T) {
 	c := raftharness.NewCluster(t, 1)
-	err := newRaftPromoter(c.Hosts[0]).PromoteObserver(context.Background(), 1000, 2, "127.0.0.1:9")
+	err := newRaftPromoter(c.Hosts[0], nil).PromoteObserver(context.Background(), 1000, 2, "127.0.0.1:9")
 	var mie *service.MemberIdentityError
 	var unknown *cluster.MemberIdentityUnknownError
 	if !errors.As(err, &mie) || !errors.As(err, &unknown) || unknown.ReplicaID != 2 {

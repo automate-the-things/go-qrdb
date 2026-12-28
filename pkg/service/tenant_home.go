@@ -40,8 +40,8 @@ func (e *TenantHomeUnplaceableError) Error() string {
 // isolation") -- and returns its
 // placement. It is idempotent: an existing placement is returned unchanged,
 // and concurrent calls for one tenant all return the one placement that
-// committed first (placement.Store.ClaimPlacement), whose caller alone invites
-// its replicas.
+// committed first (placement.Store.ClaimPlacement), whose caller alone
+// delivers the tenant's key to its replicas.
 //
 // The home group is a placement and nothing else. It is not a catalog
 // database, so it counts against no database or raft-group quota and no
@@ -105,7 +105,7 @@ func (s *DatabaseService) ProvisionTenantHome(ctx context.Context, tenantID stri
 		slog.String("tenant", tenantID),
 		slog.Uint64("shard_id", plan.ShardID),
 		slog.Int("rf", plan.RF))
-	s.inviteReplicas(ctx, tenantID, database.TenantHomeName, plan, autoUnseal)
+	s.deliverTenantKey(ctx, tenantID, database.TenantHomeName, plan, autoUnseal)
 	return plan, nil
 }
 

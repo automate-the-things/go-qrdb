@@ -640,8 +640,8 @@ func (s *Store) MarkDropCommitted(ctx context.Context, tenantID, database string
 }
 
 // RemoveReplica drops replicaID from the entry for (target.TenantID,
-// target.Database) and returns the entry as stored afterwards, with RF
-// following the remaining replicas.
+// target.Database) and returns the entry as stored afterwards, with RF and the
+// wanted number of voters following the remaining replicas.
 //
 // Unlike a compare-and-swap against target, it applies to whatever the entry
 // holds when it runs: it records a removal that has already happened
@@ -674,6 +674,9 @@ func (s *Store) RemoveReplica(ctx context.Context, target *Placement, replicaID 
 		next := *p
 		next.Replicas = replicas
 		next.RF = len(replicas)
+		if next.WantedVoters > 1 {
+			next.WantedVoters--
+		}
 		swapped, err := s.CompareAndSwapPlacement(ctx, p, &next)
 		if err != nil {
 			return nil, err

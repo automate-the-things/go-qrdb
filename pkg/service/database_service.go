@@ -273,10 +273,10 @@ func WithLocalNodeID(nodeID string) DatabaseServiceOption {
 	return func(s *DatabaseService) { s.localNodeID = nodeID }
 }
 
-// WithRaftHost sets the Raft membership-change handle used to invite follower
-// replicas immediately after a dedicated-raft (IsolationRaft) database is
-// placed. When nil, the RequestAddNodeWithIdentity step is skipped and the per-node
-// TenantShardReconciler converges the follower start on subsequent ticks.
+// WithRaftHost sets the Raft membership-change handle a scale or a move of a
+// dedicated-raft (IsolationRaft) database uses. A create needs none: the
+// group's leader adds the replicas placement lists (server.
+// TenantShardReconciler).
 func WithRaftHost(h RaftHost) DatabaseServiceOption {
 	return func(s *DatabaseService) { s.raftHost = h }
 }
@@ -315,27 +315,12 @@ func WithScaleLeaderWaitInterval(interval time.Duration) DatabaseServiceOption {
 }
 
 // RaftHost is the narrow Raft membership-change interface needed by
-// DatabaseService to invite follower replicas immediately after a
-// dedicated-raft (IsolationRaft) database is placed.
-//
-// Errors from AddFollowerNode are non-fatal in the create flow: the shard may
-// not yet be running when CreateForTenant executes (TenantShardReconciler
-// materializes it asynchronously). The per-node reconciler retries
-// convergence on subsequent ticks. callers inject it via WithRaftHost or
-// SetRaftHost; when nil the step is silently skipped.
+// DatabaseService to scale a running dedicated-raft (IsolationRaft) group.
+// Creating a database asks nothing of it: one of the placed replicas founds
+// the group, and the group's leader adds the others from the placement entry
+// (server.TenantShardReconciler). Callers inject it via WithRaftHost or
+// SetRaftHost.
 type RaftHost interface {
-	// AddFollowerNode registers a voting replica (replicaID, raftAddr) in
-	// the shard identified by shardID. The call blocks until the config
-	// change commits or ctx is cancelled. An error does not fail database
-	// creation; the follower reconciler and raft retries converge.
-	//
-	// Used ONLY for founding members at create time (CreateForTenant), where
-	// every replica bootstraps together from the group's genesis
-	// configuration and there is no existing quorum to transiently break.
-	// scaleUp (adding a replica to an ALREADY-RUNNING group) deliberately
-	// does NOT use this method -- see AddObserver.
-	AddFollowerNode(ctx context.Context, shardID, replicaID uint64, raftAddr string) error
-
 	// AddObserver registers a NON-VOTING observer (replicaID, raftAddr) in
 	// the shard identified by shardID. The call blocks until the config
 	// change commits or ctx is cancelled. Used exclusively by
@@ -349,13 +334,13 @@ type RaftHost interface {
 	// see the elastic-scaling design doc §B.2/§D.4). The observer is later
 	// promoted to a full voting member by TenantShardReconciler's Promoter,
 	// once it has caught up, on the shard's current leader -- see
-	// TenantShardReconciler.maybePromoteReadyObservers.
+	// TenantShardReconciler.leadGroup.
 	AddObserver(ctx context.Context, shardID, replicaID uint64, raftAddr string) error
 
 	// RemoveFollowerNode evicts a voting replica from the shard identified by
 	// shardID. Blocks until the config change commits or ctx is cancelled.
-	// Used by ScaleForTenant's scale-down path; unlike AddFollowerNode, an
-	// error here fails the whole scale-down call (see selectReplicasToRemove
+	// Used by ScaleForTenant's scale-down path; an error here fails the
+	// whole scale-down call (see selectReplicasToRemove
 	// and ScaleForTenant for the failure-ordering rationale).
 	RemoveFollowerNode(ctx context.Context, shardID, replicaID uint64) error
 
@@ -587,7 +572,7 @@ func deliverTenantKeyToReplicaWithRetry(ctx context.Context, deliverer KeyDistri
 // by the scheduler for scale-up, or explicitly by the caller for a MOVE) so
 // the reconciler's Observer -> ObserverReady -> Active promotion state
 // machine (TenantShardReconciler.maybePromoteToObserverReady /
-// maybePromoteReadyObservers) treats it identically to a scale-up replica.
+// leadGroup) treats it identically to a scale-up replica.
 // An observer is never admitted directly as a voter: doing so can
 // transiently shrink the group's effective voting quorum below what the
 // already-established leader controls, before the new replica has any data
@@ -607,9 +592,9 @@ func deliverTenantKeyToReplicaWithRetry(ctx context.Context, deliverer KeyDistri
 //     (RebalanceService.moveTenantGroupShard) distinguish the two failure
 //     points.
 //   - err: a fatal error from the placement-put or AddObserver. Non-nil err
-//     means the caller must fail the whole operation; unlike keyDeliveryErr,
-//     nothing else in the system retries a config change AddObserver itself
-//     reported as failed.
+//     means the caller must fail the whole operation. The placement lists r
+//     by then, so the group's leader still adds it (TenantShardReconciler.
+//     leadGroup).
 func addObserverReplica(
 	ctx context.Context,
 	raftHost RaftHost,
@@ -2074,8 +2059,8 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 
 	// With a join-attestation gate set, a replica joins a group as a voter
 	// only with an attestation, and placement carries none: a dedicated-raft
-	// group of more than one replica would have its followers founded or
-	// invited around the gate. Refuse it here, before any quota reservation,
+	// group of more than one replica would have its members added around the
+	// gate. Refuse it here, before any quota reservation,
 	// placement or key distribution, so no reconciler starts a founder.
 	if s.joinAttestation != nil && cfg.Backend == database.BackendRaft && cfg.Replicas > 1 {
 		return nil, &cluster.JoinAttestationError{
@@ -2233,17 +2218,16 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 			return nil, placeErr
 		}
 
-		s.inviteReplicas(ctx, tenantID, info.Name, plan, tenantBarrierAutoUnseal)
+		s.deliverTenantKey(ctx, tenantID, info.Name, plan, tenantBarrierAutoUnseal)
 	}
 
 	return &info, nil
 }
 
-// inviteReplicas does the best-effort steps that follow persisting a
-// dedicated-raft placement: shipping the tenant barrier key to the follower
-// replicas and, on the leader, adding them to the group. Neither failure fails
-// the caller; followers reconcile and the reconciler retries.
-func (s *DatabaseService) inviteReplicas(ctx context.Context, tenantID, name string, plan *placement.Placement, autoUnseal bool) {
+// deliverTenantKey ships the tenant barrier key to the other replicas of a
+// dedicated-raft placement once it is persisted. A failure does not fail the
+// caller: each replica pulls the key when it starts.
+func (s *DatabaseService) deliverTenantKey(ctx context.Context, tenantID, name string, plan *placement.Placement, autoUnseal bool) {
 	// Phase 4c-1c: ship an owner-sealed tenant barrier blob to every
 	// follower replica. A platform-custody tenant ships nothing: each node
 	// initializes its own key from the platform's init statement.
@@ -2265,46 +2249,6 @@ func (s *DatabaseService) inviteReplicas(ctx context.Context, tenantID, name str
 				slog.Any("error", deliverErr))
 		}
 	}
-
-	// Phase 4c-1d (leader-side membership invite): after placement is
-	// persisted the local leader calls AddFollowerNode for every follower
-	// replica so the Raft group's initial config change is committed before
-	// TenantShardReconciler starts materializing followers. This is an
-	// optimistic best-effort step — if the dedicated shard is not yet running
-	// (the reconciler materializes it asynchronously) AddFollowerNode returns
-	// an error, which is logged non-fatally; the reconciler and Raft retries
-	// converge. Only the leader node performs this step; followers are
-	// identified as replicas whose NodeID differs from the local node ID.
-	if plan == nil || s.raftHost == nil || s.localNodeID == "" {
-		return
-	}
-	leaderReplica, leaderOK := plan.Leader()
-	if !leaderOK || leaderReplica.NodeID != s.localNodeID {
-		return
-	}
-	for _, replica := range plan.Replicas {
-		if replica.NodeID == s.localNodeID {
-			continue
-		}
-		// With a join-attestation gate set, a follower joins as a voter
-		// only with an attestation, and an invite carries none: refuse
-		// each one rather than add it around the gate.
-		if s.joinAttestation != nil {
-			s.logger.Warn("raft: follower invite refused: join attestation required",
-				slog.String("tenant", tenantID),
-				slog.String("database", name),
-				slog.String("follower_node", replica.NodeID),
-				slog.Any("error", s.joinAttestation.Admit(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr, "", nil)))
-			continue
-		}
-		if addErr := s.raftHost.AddFollowerNode(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr); addErr != nil {
-			s.logger.Warn("raft: AddFollowerNode failed, reconciler will retry",
-				slog.String("tenant", tenantID),
-				slog.String("database", name),
-				slog.String("follower_node", replica.NodeID),
-				slog.Any("error", addErr))
-		}
-	}
 }
 
 // validateRaftTopology enforces that a raft-backed database's requested Raft
@@ -2317,9 +2261,8 @@ func (s *DatabaseService) inviteReplicas(ctx context.Context, tenantID, name str
 //     non-raft) is an incoherent combination with a dedicated Raft backend.
 //   - RaftDistributed requires the placement subsystem (WithPlacementStore +
 //     WithPlacementScheduler) to be wired on this node -- the multi-node
-//     replica placement, tenant-key distribution, and follower-invite
-//     pipeline (see persistPlacement) that actually materializes replicas
-//     across the cluster. Without it the request fails closed with
+//     replica placement and tenant-key distribution (see persistPlacement)
+//     that actually materializes replicas across the cluster. Without it the request fails closed with
 //     RaftDistributedUnavailableError instead of silently collapsing to a
 //     single local replica.
 //   - RaftLocal (and the unset default, which the IsolationRaft branch fills
@@ -3026,7 +2969,7 @@ func scaleInfoFromPlacement(db *database.Database, p *placement.Placement) *data
 // request path, via TenantShardReconciler's Observer -> ObserverReady (self
 // -reported by the replica's own host once caught up) -> Active (performed
 // by the shard's current leader) state machine -- see
-// TenantShardReconciler.maybePromoteToObserverReady/maybePromoteReadyObservers.
+// TenantShardReconciler.maybePromoteToObserverReady/leadGroup.
 //
 // Placement MUST be persisted before key delivery is attempted -- the
 // receiver's placement gate (pkg/clusterkeys/receiver.go) only authorizes a

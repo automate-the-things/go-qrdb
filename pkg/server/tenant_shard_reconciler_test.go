@@ -1982,7 +1982,7 @@ func TestTenantShardReconciler_DroppingPlacement_ObserverNeverPromotedToObserver
 }
 
 // TestTenantShardReconciler_DroppingPlacement_ReadyObserverNeverPromotedToActive
-// is the same guarantee for maybePromoteReadyObservers: a confirmed leader
+// is the same guarantee for leadGroup: a confirmed leader
 // must still refuse to promote an ObserverReady replica of a database that
 // is mid-Drop.
 func TestTenantShardReconciler_DroppingPlacement_ReadyObserverNeverPromotedToActive(t *testing.T) {

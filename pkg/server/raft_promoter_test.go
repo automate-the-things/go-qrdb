@@ -47,7 +47,7 @@ func startLocalRaftShard(t *testing.T, tenantID, db string, shardID uint64) (*Ra
 	if err := svcs.KV.Put(context.Background(), "k", []byte("v")); err != nil {
 		t.Fatalf("KV.Put: %v", err)
 	}
-	return f, newRaftPromoter(host), filepath.Join(dataRoot, "databases", db)
+	return f, newRaftPromoter(host, nil), filepath.Join(dataRoot, "databases", db)
 }
 
 // TestRaftPromoter_LeaderReplicaID_LocalLeader asserts the adapter reports the
@@ -68,7 +68,7 @@ func TestRaftPromoter_LeaderReplicaID_LocalLeader(t *testing.T) {
 // a shard it does not run, rather than reporting a leader or a promotion.
 func TestRaftPromoter_UnknownShard(t *testing.T) {
 	host, _ := newSharedTestHost(t)
-	p := newRaftPromoter(host)
+	p := newRaftPromoter(host, nil)
 
 	if _, ok, err := p.LeaderReplicaID(context.Background(), 4242); err == nil || ok {
 		t.Fatalf("LeaderReplicaID(unknown) = ok %v, err %v; want an error", ok, err)
