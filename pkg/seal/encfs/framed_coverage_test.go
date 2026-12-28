@@ -735,7 +735,7 @@ func TestFramed_OpenReadWriteWriteFaults(t *testing.T) {
 }
 
 func TestBlockCrypto_FrameBounds(t *testing.T) {
-	c, err := newBlockCrypto(make([]byte, dekSize))
+	c, err := newBlockCrypto(defaultAlgorithms(t), make([]byte, dekSize))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +770,7 @@ func TestBlockCrypto_FrameBounds(t *testing.T) {
 			t.Errorf("%s: plaintext %q", tc.name, pt)
 		}
 	}
-	if _, err := newBlockCrypto(make([]byte, dekSize-1)); !errors.Is(err, ErrDEKWrongLength) {
+	if _, err := newBlockCrypto(defaultAlgorithms(t), make([]byte, dekSize-1)); !errors.Is(err, ErrDEKWrongLength) {
 		t.Errorf("short DEK: err = %v, want ErrDEKWrongLength", err)
 	}
 }

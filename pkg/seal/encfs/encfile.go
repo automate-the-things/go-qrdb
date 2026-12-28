@@ -73,7 +73,7 @@ type frameRef struct {
 // configured for sequential writes. The base file MUST be empty; the
 // header is written immediately.
 func newWriteFile(base filesys.File, h *header) (*encryptedFile, error) {
-	crypto, err := newBlockCrypto(h.DEK[:])
+	crypto, err := newBlockCrypto(h.Algorithms, h.DEK[:])
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func newWriteFile(base filesys.File, h *header) (*encryptedFile, error) {
 var beforeCommitRead func()
 
 func newReadFile(base filesys.File, h *header, physicalSize int64, appendLog bool) (*encryptedFile, error) {
-	crypto, err := newBlockCrypto(h.DEK[:])
+	crypto, err := newBlockCrypto(h.Algorithms, h.DEK[:])
 	if err != nil {
 		return nil, err
 	}
@@ -276,8 +276,9 @@ const (
 	commitSlotSize = BlockOverhead + commitPlainSize
 )
 
-// commitAAD is the additional data a commit slot is sealed with. Its length
-// differs from frameAAD's, so a slot never opens as a frame or the reverse.
+// commitAAD is the additional data a commit slot is sealed with, after the
+// algorithm header. Its length differs from frameAAD's, so a slot never opens
+// as a frame or the reverse.
 func commitAAD(slot int64) []byte {
 	return append([]byte("encfs-commit"), byte(slot))
 }
@@ -290,12 +291,12 @@ func (c *blockCrypto) sealCommit(r commitRecord, slot int64) []byte {
 	binary.LittleEndian.PutUint64(pt[8:], uint64(r.count)) // #nosec G115 -- non-negative
 	binary.LittleEndian.PutUint64(pt[16:], uint64(r.end))  // #nosec G115 -- non-negative
 	// #nosec G407 -- the nonce argument MUST be nil: this AEAD is cipher.NewGCMWithRandomNonce (see sealFrame).
-	return c.aead.Seal(nil, nil, pt[:], commitAAD(slot))
+	return c.aead.Seal(nil, nil, pt[:], c.bind(commitAAD(slot)))
 }
 
 // openCommit authenticates the commit slot at index slot.
 func (c *blockCrypto) openCommit(sealed []byte, slot int64) (commitRecord, bool) {
-	pt, err := c.aead.Open(nil, nil, sealed, commitAAD(slot))
+	pt, err := c.aead.Open(nil, nil, sealed, c.bind(commitAAD(slot)))
 	if err != nil || len(pt) != commitPlainSize {
 		return commitRecord{}, false
 	}
