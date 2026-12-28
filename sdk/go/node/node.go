@@ -1099,6 +1099,11 @@ type nodeSealSubsystem struct {
 	// before the opened volumes are closed, mirroring the daemon's shutdown
 	// ordering.
 	perTenantReg pebbleStorage.PerTenantRegistry
+	// nodeID is this node's id as volume reports and tenant barrier statuses
+	// name it, and volumeKeys the injected volume key provider, nil when
+	// volume keys derive from barrier. Both feed the protection reports.
+	nodeID     string
+	volumeKeys volume.KeyProvider
 }
 
 // adoptSealSubsystem installs sub's seal-layer objects on n. Both node
@@ -1116,6 +1121,8 @@ func (n *Node) adoptSealSubsystem(sub *nodeSealSubsystem) {
 	n.openVolumes = sub.openVolumes
 	n.volumePoolRows = sub.volumePoolRows
 	n.perTenantReg = sub.perTenantReg
+	n.nodeID = sub.nodeID
+	n.volumeKeys = sub.volumeKeys
 	if sub.pinBackend != nil {
 		n.sealPINBackend = sub.pinBackend
 	}
@@ -1509,6 +1516,14 @@ type Node struct {
 	openVolumes           *volume.OpenVolumes
 	volumePoolRows        []openedVolumePool
 	perTenantReg          pebbleStorage.PerTenantRegistry
+	// nodeID and volumeKeys are nodeSealSubsystem's: what the protection
+	// reports name this node by, and the injected volume key provider.
+	nodeID     string
+	volumeKeys volume.KeyProvider
+	// raftWAL is the Raft log host writes, kept for its format and its
+	// routes, which the protection reports state. It is set and cleared with
+	// host; host closes it. Nil on a node that runs no sealed Raft host.
+	raftWAL *database.RaftWAL
 	// volumeReporter publishes this node's volume-pool health on a lease
 	// once the data-plane services exist (see startVolumeReporter). Nil
 	// when no volume pool is configured.
@@ -2786,6 +2801,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			// attempt's) snapshot rather than the full node this attempt
 			// stopped.
 			n.host = nil
+			n.raftWAL = nil
 			n.featureGate = nil
 			n.releasePending.Store(false)
 			n.svcNode.Store(preBootSvcNode)
@@ -2863,11 +2879,12 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		systemBarrier = barrier.EpochBarrier()
 	}
 	leaderEvents := server.NewLeaderEvents()
-	host, walMux, err := buildClusteredHost(ctx, pending.cfg, pending.members, createFn, pending.raftMTLS, systemBarrier, leaderEvents, n.logger)
+	host, wal, err := buildClusteredHost(ctx, pending.cfg, pending.members, createFn, pending.raftMTLS, systemBarrier, leaderEvents, n.logger)
 	if err != nil {
 		return &HostCreateError{Err: err}
 	}
 	n.host = host
+	n.raftWAL = wal
 
 	// Build the database manager. lifecycle.BuildServices attaches the
 	// replicated database catalog and opens every database it records, as it
@@ -3039,7 +3056,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			// their own tenant-barrier WAL as on qrdbd.
 			Host:           host,
 			LeaderEvents:   leaderEvents,
-			MultiplexLogDB: walMux,
+			MultiplexLogDB: wal.Multiplex,
 			Manager:        dbManager,
 			ReplicaID:      pending.cfg.Raft.ReplicaID,
 			RaftAddr:       pending.cfg.Raft.RaftAddress,
@@ -3128,6 +3145,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		}
 		_ = host.Close()
 		n.host = nil
+		n.raftWAL = nil
 		if n.tenantHosts != nil {
 			_ = n.tenantHosts.CloseAll()
 			n.tenantHosts = nil
@@ -3180,6 +3198,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		if n.host != nil {
 			_ = n.host.Close()
 			n.host = nil
+			n.raftWAL = nil
 		}
 		// Close per-tenant IsolationVolume Hosts after the main host — mirrors
 		// Node.Close ordering (tenantHosts.CloseAll after host.Close).
@@ -3562,6 +3581,7 @@ func (n *Node) Close() error {
 	if n.host != nil {
 		record(n.host.Close())
 		n.host = nil
+		n.raftWAL = nil
 	}
 	// Close per-tenant IsolationVolume Hosts BEFORE sealing barriers: each
 	// tenant Host holds an open reference to its per-tenant barrier (via the
@@ -4455,8 +4475,10 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	// own observer immediately below.
 	nodeID := strconv.FormatUint(cfg.Raft.ReplicaID, 10)
 	var volumeLifecycleOpts []seal.VolumeLifecycleOption
+	var volumeKeys volume.KeyProvider
 	if nOpts != nil && nOpts.volumeKeyProvider != nil {
-		volumeLifecycleOpts = append(volumeLifecycleOpts, seal.WithVolumeKeyProvider(nOpts.volumeKeyProvider))
+		volumeKeys = nOpts.volumeKeyProvider
+		volumeLifecycleOpts = append(volumeLifecycleOpts, seal.WithVolumeKeyProvider(volumeKeys))
 	}
 
 	// barrierRegistry is declared here, assigned below, so the
@@ -4558,6 +4580,8 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 		openVolumes:       openVolumes,
 		volumePoolRows:    volumePoolRows,
 		perTenantReg:      perTenantReg,
+		nodeID:            nodeID,
+		volumeKeys:        volumeKeys,
 	}, nil
 }
 
@@ -5610,6 +5634,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 			opts = append(opts, embedded.WithVolumeService(volumeSvc))
 		}
 	}
+	if reporter := n.protectionReporter(svcNode); reporter != nil {
+		opts = append(opts, embedded.WithProtectionReporter(reporter))
+	}
 	// Certificates and tenant onboarding, as on every network transport of
 	// the same node: issue/enrol, trust anchors, and tenant create with its
 	// first admin.
@@ -6135,9 +6162,9 @@ func createNodeEngine(backendType database.BackendType, stg storage.Storage, hub
 // The Raft WAL is configured from it by database.NewRaftWAL, exactly as qrdbd
 // configures its own: the multiplex under any system barrier, encrypting or
 // still in plaintext mode, and WithoutEncryption only with seal disabled. The
-// returned multiplex is nil only with seal disabled. Before this node shared
-// that path it always wrote its WAL WithoutEncryption, so an unmarked WAL is
-// judged plaintext, and one found under a barrier is refused with
+// Multiplex of the returned WAL is nil only with seal disabled. Before this
+// node shared that path it always wrote its WAL WithoutEncryption, so an
+// unmarked WAL is judged plaintext, and one found under a barrier is refused with
 // *database.RaftWALFormatError rather than replayed as ciphertext.
 func buildClusteredHost(
 	ctx context.Context,
@@ -6148,7 +6175,7 @@ func buildClusteredHost(
 	systemBarrier *seal.EpochBarrier,
 	events *server.LeaderEvents,
 	log *slog.Logger,
-) (*quicraft.Host, *database.MultiplexLogDB, error) {
+) (*quicraft.Host, *database.RaftWAL, error) {
 	hostCfg, shardCfg, hostOpts, err := buildClusteredRaftConfigs(cfg, members, mtls)
 	if err != nil {
 		return nil, nil, err
@@ -6231,7 +6258,7 @@ func buildClusteredHost(
 		return nil, nil, err
 	}
 
-	return host, wal.Multiplex, nil
+	return host, wal, nil
 }
 
 // buildClusteredRaftConfigs derives the quicraft host configuration, KV shard
