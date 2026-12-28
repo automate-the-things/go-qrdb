@@ -105,6 +105,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -2245,7 +2246,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// An engine that keeps no leases (file, objstore) has nothing to publish
 	// the lease-backed volume-pool health report on.
 	if lifecycle.LocalEngineKeepsLeases(pending.backendType) {
-		n.startVolumeReporter(ctx, svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
+		n.startVolumeReporter(svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
 	}
 
 	// Build the IsolationVolume tenant stack when the caller opted in via
@@ -2269,6 +2270,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 			WatchHub:             n.watchHubOpts,
 			Index:                pending.cfg.Index,
 			TimeSeries:           pending.cfg.TimeSeries,
+			Raft:                 pending.cfg.Raft,
 			VolumeNodeID:         strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 			// Phase 1: Host, Manager, ReplicaID, RaftAddr, SystemTenant,
 			// PlacementStore, MultiplexLogDB are all left zero — IsolationRaft
@@ -2972,7 +2974,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		return &ServicesCreateError{Err: err}
 	}
 	n.svcNode.Store(svcNode)
-	n.startVolumeReporter(ctx, svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
+	n.startVolumeReporter(svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
 
 	// reconciler is started only once the cluster seal monitor is installed;
 	// see below.
@@ -3017,10 +3019,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			PlacementStore: svcNode.PlacementStore,
 			FeatureGate:    n.featureGate,
 			ClusterSealer:  n.clusterSeal,
-			// Dedicated shards snapshot on the system shard's cadence.
-			SnapshotEntries:    pending.cfg.Raft.SnapshotEntries,
-			CompactionOverhead: pending.cfg.Raft.CompactionOverhead,
-			VolumeNodeID:       strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
+			// Tenant shards run with the system shard's raft settings.
+			Raft:         pending.cfg.Raft,
+			VolumeNodeID: strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 		})
 		if tiErr != nil {
 			n.stopTenantMoveWorker()
@@ -3355,7 +3356,11 @@ func (n *Node) stopVolumeReporter() {
 // genuinely needs the data-plane services (MVCC writes, lease grants), so it
 // runs once svcNode exists. A no-op when the node has no volume pool
 // configured, or MVCC/Lease are unavailable.
-func (n *Node) startVolumeReporter(ctx context.Context, svcNode *lifecycle.Node, nodeID string) {
+//
+// The Reporter runs on the node's own lifetime, not on the boot request's
+// ctx: bound to that, it would stop refreshing once the caller's boot ctx
+// ended, and the node's pools would read as unreported a lease later.
+func (n *Node) startVolumeReporter(svcNode *lifecycle.Node, nodeID string) {
 	if n.volumeRegistry == nil || svcNode == nil || svcNode.MVCC == nil || svcNode.Lease == nil {
 		return
 	}
@@ -3365,6 +3370,7 @@ func (n *Node) startVolumeReporter(ctx context.Context, svcNode *lifecycle.Node,
 		return
 	}
 	rows := n.volumePoolRows
+	ctx := n.background()
 	if serr := reporter.Start(ctx, func() volume.NodeReport {
 		return buildNodeReport(ctx, nodeID, rows)
 	}); serr != nil {
@@ -6267,13 +6273,9 @@ func buildClusteredRaftConfigs(
 		hostCfg.TransportConfig.MTLSConfig = mtls
 	}
 
-	shardCfg := quicraftconfig.Config{
-		ShardID:            cfg.Raft.ShardID,
-		ReplicaID:          cfg.Raft.ReplicaID,
-		MaxInMemLogSize:    cfg.Raft.MaxInMemLogSize,
-		SnapshotEntries:    cfg.Raft.SnapshotEntries,
-		CompactionOverhead: cfg.Raft.CompactionOverhead,
-	}
+	shardCfg := shardconfig.FromRaft(cfg.Raft)
+	shardCfg.ShardID = cfg.Raft.ShardID
+	shardCfg.ReplicaID = cfg.Raft.ReplicaID
 	if shardCfg.ShardID == 0 {
 		shardCfg.ShardID = shard.ShardKV
 	}
