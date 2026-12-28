@@ -27,7 +27,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
 const (
@@ -45,7 +45,7 @@ const (
 
 // consolePinWorkflow is the part of the workflow these gates rule on.
 type consolePinWorkflow struct {
-	On          map[string]yaml.Node     `yaml:"on"`
+	On          map[string]any           `yaml:"on"`
 	Permissions map[string]string        `yaml:"permissions"`
 	Concurrency map[string]string        `yaml:"concurrency"`
 	Env         map[string]string        `yaml:"env"`
@@ -55,10 +55,17 @@ type consolePinWorkflow struct {
 // consolePinJob is the part of its job these gates rule on.
 type consolePinJob struct {
 	If              string            `yaml:"if"`
-	Permissions     yaml.Node         `yaml:"permissions"`
+	Permissions     any               `yaml:"permissions"`
 	Env             map[string]string `yaml:"env"`
 	ContinueOnError string            `yaml:"continue-on-error"`
 	Steps           []releaseStep     `yaml:"steps"`
+}
+
+func parseConsolePinWorkflow(src string) (consolePinWorkflow, error) {
+	var wf consolePinWorkflow
+	c := gocodecyaml.New[consolePinWorkflow]()
+	err := c.Unmarshal([]byte(src), &wf)
+	return wf, err
 }
 
 func readConsolePinWorkflow(t *testing.T) string {
@@ -73,26 +80,18 @@ func readConsolePinWorkflow(t *testing.T) string {
 // consolePinTriggerProblems lists where the workflow starts by anything but a
 // dispatch that names one version.
 func consolePinTriggerProblems(src string) []string {
-	var wf consolePinWorkflow
-	if err := yaml.Unmarshal([]byte(src), &wf); err != nil {
+	wf, err := parseConsolePinWorkflow(src)
+	if err != nil {
 		return []string{"does not parse: " + err.Error()}
 	}
 	if got := slices.Sorted(maps.Keys(wf.On)); !slices.Equal(got, []string{"workflow_dispatch"}) {
 		return []string{fmt.Sprintf("is triggered by %q, want workflow_dispatch alone", got)}
 	}
-	var dispatch struct {
-		Inputs map[string]struct {
-			Required bool   `yaml:"required"`
-			Type     string `yaml:"type"`
-			Default  string `yaml:"default"`
-		} `yaml:"inputs"`
-	}
-	node := wf.On["workflow_dispatch"]
-	if err := node.Decode(&dispatch); err != nil {
-		return []string{"workflow_dispatch does not parse: " + err.Error()}
-	}
-	in, ok := dispatch.Inputs["version"]
-	if !ok || len(dispatch.Inputs) != 1 || !in.Required || in.Type != "string" || in.Default != "" {
+	dispatch, _ := wf.On["workflow_dispatch"].(map[string]any)
+	inputs, _ := dispatch["inputs"].(map[string]any)
+	in, _ := inputs["version"].(map[string]any)
+	_, hasDefault := in["default"]
+	if len(inputs) != 1 || in["required"] != true || in["type"] != "string" || hasDefault {
 		return []string{"does not take one required string input, version, without a default"}
 	}
 	return nil
@@ -102,8 +101,8 @@ func consolePinTriggerProblems(src string) []string {
 // that hands its input to the shell through the environment, pins with
 // stage-console.sh and keeps one branch and one pull request.
 func consolePinProblems(src string) []string {
-	var wf consolePinWorkflow
-	if err := yaml.Unmarshal([]byte(src), &wf); err != nil {
+	wf, err := parseConsolePinWorkflow(src)
+	if err != nil {
 		return []string{"does not parse: " + err.Error()}
 	}
 	var p []string
@@ -123,7 +122,7 @@ func consolePinProblems(src string) []string {
 		return append(p, "does not have the one job pin")
 	}
 	need(job.If == "${{ github.ref == 'refs/heads/main' }}", "the job does not run on main only")
-	need(job.Permissions.IsZero(), "the job sets permissions of its own")
+	need(job.Permissions == nil, "the job sets permissions of its own")
 	need(job.ContinueOnError == "", "the job tolerates a failure")
 	need(job.Env["VERSION"] == "${{ inputs.version }}", "the job's env does not set VERSION to the input")
 	need(strings.Count(src, "inputs.") == 1, "the input is read somewhere else than the job's VERSION")
@@ -168,8 +167,8 @@ func consolePinProblems(src string) []string {
 // consolePinScript returns the script of the step called name.
 func consolePinScript(t *testing.T, name string) string {
 	t.Helper()
-	var wf consolePinWorkflow
-	if err := yaml.Unmarshal([]byte(readConsolePinWorkflow(t)), &wf); err != nil {
+	wf, err := parseConsolePinWorkflow(readConsolePinWorkflow(t))
+	if err != nil {
 		t.Fatalf("parse %s: %v", consolePinWorkflowName, err)
 	}
 	for _, s := range wf.Jobs["pin"].Steps {
