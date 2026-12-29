@@ -43,6 +43,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
 	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpcweb"
@@ -365,6 +366,10 @@ type Server struct {
 	// (/v1/cluster/keydelivery and /v1/cluster/nodekey). When nil these
 	// routes are not registered.
 	clusterKeyReceiver ClusterKeyReceiver
+
+	// clusterFormation and clusterIntroduction are the node-to-node service's
+	// handlers (WithClusterNodeService); a nil one's route is not registered.
+	clusterFormation, clusterIntroduction http.HandlerFunc
 
 	// awaitingAdminCredentialProbe controls the awaiting-admin-credential
 	// gate (go-qrdb#548 review item 3). While it reports true, only
@@ -1213,6 +1218,17 @@ func WithAwaitingAdminCredentialProbe(probe awaitingAdminCredentialProbe) Server
 // registered and peer key transport is disabled on this node.
 func WithClusterKeyReceiver(rcv ClusterKeyReceiver) ServerOption {
 	return func(s *Server) { s.clusterKeyReceiver = rcv }
+}
+
+// WithClusterNodeService registers the requests one node of a cluster makes to
+// another, beside the key-delivery routes: formation answers
+// GET /v1/cluster/formation, whether this node is in a cluster, and
+// introduction takes POST /v1/cluster/introduction from a node that waits to
+// be added. Both routes are pre-exempt from the auth middleware, so each
+// handler verifies the caller's node certificate itself. A nil handler's route
+// is not registered.
+func WithClusterNodeService(formation, introduction http.HandlerFunc) ServerOption {
+	return func(s *Server) { s.clusterFormation, s.clusterIntroduction = formation, introduction }
 }
 
 // NewSealedWindowServer builds the REST server for a sealed window: the
@@ -3009,6 +3025,12 @@ func (s *Server) registerRoutes() {
 	}
 	s.publicIf(s.clusterKeyReceiver != nil, http.MethodPost, "/v1/cluster/keydelivery", keyDeliveryH)
 	s.publicIf(s.clusterKeyReceiver != nil, http.MethodGet, "/v1/cluster/nodekey", nodeKeyH)
+
+	// The node-to-node service, exempt like the key-transport endpoints: a
+	// node that waits to be added is no principal of the cluster yet. The
+	// service itself verifies the node certificate on the connection.
+	s.publicIf(s.clusterFormation != nil, http.MethodGet, nodeintro.FormationPath, s.clusterFormation)
+	s.publicIf(s.clusterIntroduction != nil, http.MethodPost, nodeintro.IntroductionPath, s.clusterIntroduction)
 
 	// Barrier lifecycle routes.
 	barrierOn := s.barrierSvc != nil

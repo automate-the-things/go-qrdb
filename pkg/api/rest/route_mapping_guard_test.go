@@ -576,10 +576,12 @@ func TestRouteMappingGuard_ExemptRoutesAreExactlyDeclared(t *testing.T) {
 	// The no-login client verbs come from publicverbs.Table, never from a
 	// list here; the rest are node-plane and first-boot exemptions.
 	public := map[string]struct{}{
-		"GET /v1/ca/bootstrap":         {}, // joining nodes fetch the trust anchor before they hold credentials.
-		"GET /v1/config/initialized":   {}, // first-boot setup wizard checks provisioning state pre-credential.
-		"POST /v1/cluster/keydelivery": {}, // cluster peer plane: self-authorized by node cert + placement table.
-		"GET /v1/cluster/nodekey":      {}, // cluster peer plane: self-authorized by node cert + placement table.
+		"GET /v1/ca/bootstrap":          {}, // joining nodes fetch the trust anchor before they hold credentials.
+		"GET /v1/config/initialized":    {}, // first-boot setup wizard checks provisioning state pre-credential.
+		"POST /v1/cluster/keydelivery":  {}, // cluster peer plane: self-authorized by node cert + placement table.
+		"GET /v1/cluster/nodekey":       {}, // cluster peer plane: self-authorized by node cert + placement table.
+		"GET /v1/cluster/formation":     {}, // node-to-node service: self-authorized by node cert.
+		"POST /v1/cluster/introduction": {}, // node-to-node service: self-authorized by node cert + join ledger.
 	}
 	for _, route := range publicverbs.RESTRoutes() {
 		public[route] = struct{}{}
