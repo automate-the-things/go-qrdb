@@ -816,11 +816,89 @@ func TestRoutedListStrict_LeftBehindRecordFails(t *testing.T) {
 		writeLegacyFactor(t, h.shared, mtlsFactor("left", 3, []byte("c3")))
 		legacy.get = errors.New("transient read failure")
 		assertRefused(t, lister, 1, FactorMigrationRefusal{Key: primaryKey("left"), Err: ErrFactorRecordUnreadable})
+		gone, cancel := context.WithCancel(ctxFor("acme"))
+		cancel()
+		if got, err := lister.ListStrict(gone, 1); !errors.Is(err, context.Canceled) || got != nil {
+			t.Fatalf("ListStrict = %v, %v; want the caller's cancellation alone", strictIDs(got), err)
+		}
 		legacy.list = errors.New("transient list failure")
 		if got, err := lister.ListStrict(ctxFor("acme"), 1); !errors.Is(err, legacy.list) || got != nil {
 			t.Fatalf("ListStrict = %v, %v; want the list failure alone", strictIDs(got), err)
 		}
 	})
+}
+
+// faultingResolver fails the resolution of the tenants fail names, and the
+// existence reads of every store it resolves once exists is set.
+type faultingResolver struct {
+	tenant.StoreResolver
+	fail   func(tenantID string) error
+	exists error
+}
+
+func (r *faultingResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	if r.fail != nil {
+		if err := r.fail(tenantID); err != nil {
+			return nil, err
+		}
+	}
+	kv, err := r.StoreResolver.Resolve(ctx, tenantID)
+	if err != nil || r.exists == nil {
+		return kv, err
+	}
+	return &faultingExistsKV{KVStore: kv, err: r.exists}, nil
+}
+
+// faultingExistsKV fails every existence read.
+type faultingExistsKV struct {
+	kvstore.KVStore
+	err error
+}
+
+func (f *faultingExistsKV) Exists(context.Context, string) (bool, error) { return false, f.err }
+
+// TestRoutedListStrict_OwnerReadFailureFails: a failure to read who owns the
+// user is that failure, not an unresolved owner and not an empty list.
+func TestRoutedListStrict_OwnerReadFailureFails(t *testing.T) {
+	fault := errors.New("transient read failure")
+	for name, arm := range map[string]func(*faultingResolver){
+		"identity index": func(r *faultingResolver) {
+			r.fail = func(id string) error {
+				if id == "acme" {
+					return nil
+				}
+				return fault
+			}
+		},
+		"tenant store": func(r *faultingResolver) {
+			r.fail = func(id string) error {
+				if id == "acme" {
+					return fault
+				}
+				return nil
+			}
+		},
+		"account record": func(r *faultingResolver) { r.exists = fault },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFactorTenantHarness(t, "acme")
+			putAccount(t, h, "acme", 1)
+			res := &faultingResolver{StoreResolver: h.res}
+			svc, err := NewRoutingUserAuthFactorService(RoutingUserAuthFactorServiceConfig{Resolver: res})
+			if err != nil {
+				t.Fatalf("NewRoutingUserAuthFactorService: %v", err)
+			}
+			lister := strictListerFor(t, svc)
+			if _, err := lister.ListStrict(ctxFor("acme"), 1); err != nil {
+				t.Fatalf("ListStrict before the fault: %v", err)
+			}
+			arm(res)
+			got, err := lister.ListStrict(ctxFor("acme"), 1)
+			if !errors.Is(err, fault) || got != nil {
+				t.Fatalf("ListStrict = %v, %v; want the read failure alone", strictIDs(got), err)
+			}
+		})
+	}
 }
 
 // faultingLegacyKV fails the reads, or the listings, of the shared keyspace's
