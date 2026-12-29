@@ -123,7 +123,7 @@ var goldenAdminPermissions = []permission.Permission{
 	permission.RolesUnassign, permission.PermissionsList,
 	permission.GroupsCreate, permission.GroupsRead, permission.GroupsUpdate,
 	permission.GroupsList, permission.GroupsAddMember, permission.GroupsRemoveMember,
-	permission.VlogCreate, permission.VlogExpire, permission.VlogCosign,
+	permission.VlogCreate, permission.VlogExpire, permission.VlogCosign, permission.VlogWatchManage,
 	permission.VlogList, permission.VlogAppend, permission.VlogGet,
 	permission.VlogProof, permission.VlogHead,
 	permission.AdminHealth, permission.AdminStatus, permission.AdminPeers,
