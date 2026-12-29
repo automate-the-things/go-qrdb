@@ -2504,6 +2504,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorConditionFailed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorListChanging	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorMembershipUndecided	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorNotFound	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorOwnerUnresolved	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorRevoked	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrFactorTypeUnsupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrForbidden	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 7
@@ -2718,11 +2719,14 @@ github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.Unwrap	method (*T)(
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorListChangingError.UserID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorMTLS	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "mtls"
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError	type = github.com/jeremyhahn/go-qrdb/pkg/service.FactorMembershipUndecidedError
-github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.Attempts	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.FactorID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorMembershipUndecidedError.UserID	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorOwnerUnresolvedError	type = github.com/jeremyhahn/go-qrdb/pkg/service.FactorOwnerUnresolvedError
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorOwnerUnresolvedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorOwnerUnresolvedError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.FactorOwnerUnresolvedError.UserID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorPIV	const github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactorType = "piv"
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorRevokedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.FactorRevokedError
 github.com/jeremyhahn/go-qrdb/sdk/go.FactorRevokedError.Error	method (*T)() string
