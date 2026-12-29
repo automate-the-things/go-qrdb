@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
@@ -97,6 +98,30 @@ func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) 
 // VlogAddCosignatures stores cosignatures with the checkpoint they cover. Calls the qrdb_vlog_add_cosignatures tool.
 func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
 	return vlogTool[vlogwire.AddCosignaturesResult](t, ctx, "VlogAddCosignatures", "qrdb_vlog_add_cosignatures", req, req == nil)
+}
+
+// VlogWatchCreate starts the node's watch of another log. Calls
+// the qrdb_vlog_watch_create tool.
+func (t *Transport) VlogWatchCreate(ctx context.Context, req *vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+	return vlogTool[vlog.Watch](t, ctx, "VlogWatchCreate", "qrdb_vlog_watch_create", req, req == nil)
+}
+
+// VlogWatchList lists the caller's tenant's watches. Calls
+// the qrdb_vlog_watch_list tool.
+func (t *Transport) VlogWatchList(ctx context.Context, req *vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+	return vlogTool[vlogwire.WatchListResult](t, ctx, "VlogWatchList", "qrdb_vlog_watch_list", req, req == nil)
+}
+
+// VlogWatchDelete ends a watch. Calls
+// the qrdb_vlog_watch_delete tool.
+func (t *Transport) VlogWatchDelete(ctx context.Context, req *vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+	return vlogTool[vlogwire.WatchDeleteResult](t, ctx, "VlogWatchDelete", "qrdb_vlog_watch_delete", req, req == nil)
+}
+
+// VlogCosign cosigns a checkpoint of a watched log. Calls
+// the qrdb_vlog_cosign tool.
+func (t *Transport) VlogCosign(ctx context.Context, req *vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+	return vlogTool[vlogwire.CosignResult](t, ctx, "VlogCosign", "qrdb_vlog_cosign", req, req == nil)
 }
 
 // VlogRotateKey rotates a log's head-signing key. Calls the qrdb_vlog_rotate_key tool.
