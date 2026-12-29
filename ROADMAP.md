@@ -241,6 +241,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-home-catalog** — a strict tenant's database catalog replicated in its home store; placement by opaque database id — [#2725](../../issues/2725), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **tenant-only-backups** — a strict tenant's groups backed up only under its own permission and key — [#2730](../../issues/2730), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **per-replica-tenant-keys** — every serving node holds its own tenant key; no tenant key leaves a node — [#2726](../../issues/2726), [docs/multi-tenancy/](docs/multi-tenancy/) — open
+- **tenant-encryption-choice** — a tenant's store is encrypted by default; the tenant's own administrator turns that off and on again with data in the store, credentials and keys staying sealed; a hardware strategy is a target of `enable-encryption` — [#3744](../../issues/3744), [docs/plans/3744.md](docs/plans/3744.md) — open; slices 1 and 6 wait on nothing
 - **tenant-wal-key-rotation** — a dedicated WAL's key epochs rotate with a purge floor per barrier — [#2731](../../issues/2731), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **index-agreement** — a batch or transaction gets the same answer from its unique indexes on every state machine, and every member holds the same indexes — [#3420](../../issues/3420), [#3422](../../issues/3422), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **tenant-records-home** — the remaining tenant records leave the system shard; the residue test passes — [#2727](../../issues/2727), [docs/multi-tenancy/](docs/multi-tenancy/) — open
@@ -248,6 +249,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-audit-home** — each isolated tenant's audit trail in its home group; no tenant name in platform trail or metrics — [#2729](../../issues/2729), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **store-protection-report** — how each store and pool is protected, as data — [#2720](../../issues/2720) — open
 - **pq-key-delivery** — node and tenant key delivery over ML-KEM and hybrid HPKE suites from the stack's one suite registry — [#2721](../../issues/2721) — open
+- **tenant-usage-record** — what a tenant used of each registered dimension, per hour, in its own store, with a reader in `sdk/go` and no price; consumers go-quicbaas and go-trusted-platform — [#3745](../../issues/3745), [docs/plans/3745.md](docs/plans/3745.md) — open; waits on `tenant-plans`
 - **pq-cluster-pki** — every cluster key and certificate in the configured class, ML-DSA and hybrid included — [#2722](../../issues/2722) — open
 - **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [#2723](../../issues/2723) — open
 - **tenant-dao-opener** — one go-qrdb call opens a DAO in a tenant's own store, resolved on every open, with its indexes registered once; consumers go-xkms and go-quicbaas — [#2732](../../issues/2732), [docs/secondary-indexes/](docs/secondary-indexes/) — open

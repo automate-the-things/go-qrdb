@@ -380,7 +380,13 @@ Making encryption easy to turn off is an anti-pattern:
   and the genuine lifecycle needs — rotate the credential, recover the key,
   restore a backup — are covered by rekey and the Shamir recovery officers.
 
-If a true downgrade is ever required (e.g. migrating off qrdb), the compliant
+A tenant may turn the encryption of its own store off, with data in it: SPEC row
+`tenant-encryption-choice` (planned). It is a deliberate, signed and audited act
+of the tenant's own administrator, never the platform operator's and never a
+Seal Manager toggle, and it is refused for a tenant that may not use the strategy
+`none` (`allowed_barrier_modes`).
+
+If a true downgrade of the node barrier is ever required (e.g. migrating off qrdb), the compliant
 shape is a deliberate, audited, **empty-barrier-only** disable (refused if any
 data exists) plus an explicit background re-encrypt for the data case — never a
 Seal Manager toggle. This is not implemented.
