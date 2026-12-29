@@ -40,3 +40,22 @@ func TestPermissionOptionIsPublished(t *testing.T) {
 		t.Fatalf("option extends %s, want google.protobuf.MethodOptions", got)
 	}
 }
+
+// TestExcludeOptionIsPublished pins the exclude option's full name, field
+// number and value fields the same way.
+func TestExcludeOptionIsPublished(t *testing.T) {
+	xd := qrdbv1.E_Exclude.TypeDescriptor()
+	if xd.FullName() != "qrdb.v1.exclude" || xd.Number() != 51001 {
+		t.Fatalf("option = %s #%d, want qrdb.v1.exclude #51001", xd.FullName(), xd.Number())
+	}
+	if got := xd.ContainingMessage().FullName(); got != "google.protobuf.MethodOptions" {
+		t.Fatalf("option extends %s, want google.protobuf.MethodOptions", got)
+	}
+	fields := xd.Message().Fields()
+	if f := fields.ByName("transports"); f == nil || f.Number() != 1 || !f.IsList() {
+		t.Errorf("transports = %v, want a repeated field #1", f)
+	}
+	if f := fields.ByName("reason"); f == nil || f.Number() != 2 {
+		t.Errorf("reason = %v, want field #2", f)
+	}
+}
