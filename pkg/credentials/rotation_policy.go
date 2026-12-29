@@ -347,7 +347,11 @@ func (s *CredentialService) RotateDue(ctx context.Context, now time.Time) (int, 
 		}
 		done, err := s.rotateIfDue(ctx, name, now)
 		if err != nil {
-			errs = append(errs, &RotationError{Name: name, Cause: err})
+			shown := name
+			if s.CheckNameReserved(name) != nil {
+				shown = withheldName
+			}
+			errs = append(errs, &RotationError{Name: shown, Cause: s.withholdReserved(err, name)})
 			continue
 		}
 		if done {
