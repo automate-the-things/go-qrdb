@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
@@ -1145,6 +1146,10 @@ type AdminService struct {
 	// with that bind.
 	joinToken clusterJoinTokenState
 
+	// memberLedger is the join ledger member add reads and completes
+	// (BindMemberLedger); nil until the node has bound one.
+	memberLedger atomic.Pointer[clusterenroll.MemberLedger]
+
 	// leaderTransferTimeout bounds TransferLeadership's wait for the named
 	// replica to take over; zero means defaultLeaderTransferWaitTimeout.
 	leaderTransferTimeout time.Duration
@@ -1267,8 +1272,9 @@ func (s *AdminService) Peers(_ context.Context) (*PeersInfo, error) {
 // committed.
 //
 // The identity committed with the replica is identity when given, otherwise
-// the one go-quicraft already committed for the replica or its host (see
-// ResolveMemberIdentity). The replica is admitted only on a node that
+// the one go-quicraft already committed for the replica or its host, otherwise
+// the one the join ledger records for the node (see ResolveMemberIdentity and
+// BindMemberLedger). The replica is admitted only on a node that
 // advertises every feature this group uses (admitReplica) -- it is caught up
 // by replaying the group's log, so a node whose binary cannot apply
 // something already active in the log must never be added to it.
@@ -1304,20 +1310,21 @@ func (s *AdminService) addMember(ctx context.Context, shardID, replicaID uint64,
 	if err != nil {
 		return err
 	}
-	resolved, err := ResolveMemberIdentity(ctx, s.host, shardID, replicaID, raftAddr, identity)
+	resolved, err := resolveMemberIdentity(ctx, s.host, s.memberLedger.Load(), shardID, replicaID, raftAddr, identity)
 	if err != nil {
 		return err
 	}
 	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAdd)
 	if !binding.Required || !staleConfiguration(err) {
-		return err
+		return s.recordAdded(ctx, shardID, replicaID, raftAddr, resolved, err)
 	}
 	// The membership changed after admission: admit once more against the
 	// new configuration (a refusal now is the release gap) and retry once.
 	if binding, err = admitReplica(s.host, shardID, raftAddr); err != nil {
 		return err
 	}
-	return s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAdd)
+	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAdd)
+	return s.recordAdded(ctx, shardID, replicaID, raftAddr, resolved, err)
 }
 
 // requestAddBound proposes an add through request bound to binding. A
@@ -1572,20 +1579,21 @@ func (s *AdminService) AddObserverMember(ctx context.Context, shardID, replicaID
 	if err != nil {
 		return err
 	}
-	resolved, err := ResolveMemberIdentity(ctx, s.host, shardID, replicaID, raftAddr, identity)
+	resolved, err := resolveMemberIdentity(ctx, s.host, s.memberLedger.Load(), shardID, replicaID, raftAddr, identity)
 	if err != nil {
 		return err
 	}
 	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAddObserver)
 	if !binding.Required || !staleConfiguration(err) {
-		return err
+		return s.recordAdded(ctx, shardID, replicaID, raftAddr, resolved, err)
 	}
 	// The membership changed after admission: admit once more against the
 	// new configuration (a refusal now is the release gap) and retry once.
 	if binding, err = admitReplica(s.host, shardID, raftAddr); err != nil {
 		return err
 	}
-	return s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAddObserver)
+	err = s.requestAddBound(ctx, shardID, replicaID, raftAddr, resolved, binding, s.requestAddObserver)
+	return s.recordAdded(ctx, shardID, replicaID, raftAddr, resolved, err)
 }
 
 // requestAddObserver proposes the observer addition bound to configChangeID

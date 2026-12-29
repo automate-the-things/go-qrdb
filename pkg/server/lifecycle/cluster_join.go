@@ -107,7 +107,9 @@ func (j *ClusterJoin) Stop() {
 }
 
 // StartClusterJoin composes member-side CSR join on a node, as qrdbd and a
-// clustered sdk/go/node node both do. With a cluster CA key (n.ClusterCAProv)
+// clustered sdk/go/node node both do. It binds the join ledger to the admin
+// service, with or without a cluster CA key, so member add reads and completes
+// the records of the nodes it admits. With a cluster CA key (n.ClusterCAProv)
 // it records the node's own identity as admitted -- on every boot, enabled or
 // not, so a later enable finds every member, founders included, refusing a
 // token minted for its node ID -- and, when enabled, starts the join listener
@@ -121,6 +123,11 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 		logger = slog.Default()
 	}
 	j := &ClusterJoin{node: n, trustDomain: c.TrustDomain}
+	store := newKVStoreAdapter(n.KV, nil)
+	adminSvc, _ := n.Admin.(*service.AdminService)
+	if n.KV != nil {
+		service.BindMemberLedger(n.Admin, clusterenroll.NewMemberLedger(store, c.TrustDomain))
+	}
 	if n.ClusterCAProv == nil {
 		if c.Enabled {
 			logger.Warn("member-side CSR join requested but this node has no cluster CA key (BYO-TLS); " +
@@ -128,7 +135,6 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 		}
 		return j, nil
 	}
-	store := newKVStoreAdapter(n.KV, nil)
 	if err := recordOwnJoinIdentity(ctx, store, c.NodeCertPEM, c.TrustDomain); err != nil {
 		return nil, err
 	}
@@ -137,6 +143,9 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 	}
 	var advertiser clusterenroll.FeatureAdvertiser
 	if a := joinadvertise.New(n.Lease, n.MVCC, n.KV); a != nil {
+		if members := service.CommittedMembers(n.Admin); members != nil {
+			a.WithMembers(members)
+		}
 		advertiser = a
 	}
 	srv, err := clusterenroll.StartJoinServer(n.ClusterCAProv, clusterenroll.JoinServerOptions{
@@ -153,7 +162,7 @@ func StartClusterJoin(ctx context.Context, n *Node, c ClusterJoinConfig) (*Clust
 	j.server, j.store = srv, store
 	// The admin:cluster:join_token verb mints into the store the listener
 	// consumes from: one join-token store per node.
-	if adminSvc, ok := n.Admin.(*service.AdminService); ok {
+	if adminSvc != nil {
 		adminSvc.SetClusterJoinTokenStore(store, c.TrustDomain)
 	}
 	return j, nil
@@ -200,16 +209,10 @@ func (e *JoinIdentityRecordError) Unwrap() error { return e.Err }
 // A leaf with no node SPIFFE URI SAN at all -- an operator-supplied
 // certificate from explicit TLS files (--tls-ca/--tls-cert/--tls-key),
 // signed outside this package's control -- has no identity to record here.
-// That is a known, documented gap: such a node's own identity is never
-// entered into the ledger, so MintJoinToken cannot refuse re-minting a
-// token for whatever node ID an admin later chooses to name it. Closing
-// that gap requires recording the identity at WHATEVER point such a node
-// is admitted to the cluster (e.g. the admin's AddMember call), which no
-// current admission path threads a SPIFFE node URI through -- AddMember
-// takes an spki:<hex> Raft identity, a different namespace entirely (see
-// pkg/cluster/member_identity.go). Closing it needs a decision on which
-// admission call gains a node-URI parameter, which is why it is documented
-// here rather than guessed at.
+// The member add that admits such a node records it instead, under the Raft
+// address it is added at (clusterenroll.MemberLedger). A node that was never
+// added, such as a founder with a certificate like that, stays unrecorded, so
+// MintJoinToken cannot refuse a token for its node ID.
 func recordOwnJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, certPEM []byte, trustDomain string) error {
 	block, _ := pem.Decode(certPEM)
 	if block == nil {
@@ -222,7 +225,7 @@ func recordOwnJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, cer
 	identity, err := spiffe.NodeFromCert(cert, trustDomain)
 	if err != nil {
 		// No node SPIFFE URI SAN (or one for a foreign trust domain): the
-		// documented BYO-TLS gap above. Not an error -- this node's
+		// BYO-TLS case above. Not an error -- this node's
 		// certificate was never going to carry a cluster-join identity.
 		return nil
 	}
