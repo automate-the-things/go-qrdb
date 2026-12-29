@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 //go:build integration
 
 package integration_test
@@ -41,12 +54,13 @@ func buildManifestBinary(t *testing.T, name, release string, lean bool) string {
 }
 
 // manifestNode is one raft-free daemon whose binary a test changes between
-// starts on the same data directory and arguments. The CLI reaches it over
-// REST.
+// starts on the same data directory and arguments.
 type manifestNode struct {
 	*multiProtoNode
-	rest multiProtocol
 }
+
+// manifestProto is the transport these tests reach a node over: REST.
+var manifestProto = multiProtocol{name: "rest", scheme: "https"}
 
 // startManifestNode starts bin with --mode standalone on a new data directory
 // and returns once the CLI is served.
@@ -61,7 +75,6 @@ func startManifestNode(t *testing.T, bin string) *manifestNode {
 			restPort: ports[0],
 			grpcPort: ports[1],
 		},
-		rest: multiProtocol{name: "rest", scheme: "https"},
 	}
 	n.startArgs = append([]string{
 		"start",
@@ -77,7 +90,7 @@ func startManifestNode(t *testing.T, bin string) *manifestNode {
 	initAndUnsealBarrier(t, n.ca, n.restPort, "")
 	waitForAdmin(t, n.ca.Pool, n.restPort, 90*time.Second)
 	n.clientCert, n.clientKey = n.ca.boundAdminCert(t, n.dataDir)
-	waitForCLIProtoReady(t, n.multiProtoNode, n.rest, 60*time.Second)
+	waitForCLIProtoReady(t, n.multiProtoNode, manifestProto, 60*time.Second)
 	return n
 }
 
@@ -88,17 +101,44 @@ func (n *manifestNode) startOn(t *testing.T, bin string) {
 	n.proc = startNode(t, bin, n.startArgs, "[again] ")
 	waitForNodesSelfUnsealed(t, n.ca, n.restPort)
 	waitForAdmin(t, n.ca.Pool, n.restPort, 90*time.Second)
-	waitForCLIProtoReady(t, n.multiProtoNode, n.rest, 60*time.Second)
+	waitForCLIProtoReady(t, n.multiProtoNode, manifestProto, 60*time.Second)
 }
 
 // run runs one CLI command against the node and returns its output.
 func (n *manifestNode) run(t *testing.T, args ...string) string {
 	t.Helper()
-	out, err := runCLIProto(t, n.multiProtoNode, n.rest, args...)
+	return runManifestCLI(t, n.multiProtoNode, args...)
+}
+
+// runManifestCLI runs one CLI command against node and returns its output.
+func runManifestCLI(t *testing.T, node *multiProtoNode, args ...string) string {
+	t.Helper()
+	out, err := runCLIProto(t, node, manifestProto, args...)
 	if err != nil {
 		t.Fatalf("qrdb %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return out
+}
+
+// writeManifestPoint writes the one point of metric through node.
+func writeManifestPoint(t *testing.T, node *multiProtoNode, metric string) {
+	t.Helper()
+	runManifestCLI(t, node, "ts", "write", "--metric", metric, "--value", "42")
+}
+
+// requireManifestPoint requires node to serve the point writeManifestPoint
+// wrote, and no other.
+func requireManifestPoint(t *testing.T, node *multiProtoNode, metric string) {
+	t.Helper()
+	out := runManifestCLI(t, node, "--output", "json", "ts", "query", "--metric", metric,
+		"--start", "0", "--end", strconv.FormatInt(time.Now().UnixNano(), 10))
+	var resp tsQueryResponseJSON
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("ts query output %q: %v", out, err)
+	}
+	if len(resp.Points) != 1 || resp.Points[0].Value != 42 {
+		t.Fatalf("ts query after the refused start = %+v, want the one point written before it", resp.Points)
+	}
 }
 
 // ledgerDataFeatures returns the data features dataDir's activation ledger
@@ -152,7 +192,7 @@ func TestDataManifest_StandaloneRefusesLeanBuild(t *testing.T) {
 	if got := ledgerDataFeatures(t, n.dataDir); len(got) != 0 {
 		t.Fatalf("data features recorded before any write = %v, want none", got)
 	}
-	n.run(t, "ts", "write", "--metric", metric, "--value", "42")
+	writeManifestPoint(t, n.multiProtoNode, metric)
 	if got := ledgerDataFeatures(t, n.dataDir); !slices.Equal(got, []feature.Feature{featuregate.TimeSeriesData}) {
 		t.Fatalf("data features recorded after a time-series write = %v, want %s", got, featuregate.TimeSeriesData)
 	}
@@ -161,28 +201,25 @@ func TestDataManifest_StandaloneRefusesLeanBuild(t *testing.T) {
 	requireLeanBuildRefused(t, lean, n.startArgs)
 
 	n.startOn(t, full)
-	out := n.run(t, "--output", "json", "ts", "query", "--metric", metric,
-		"--start", "0", "--end", strconv.FormatInt(time.Now().UnixNano(), 10))
-	var resp tsQueryResponseJSON
-	if err := json.Unmarshal([]byte(out), &resp); err != nil {
-		t.Fatalf("ts query output %q: %v", out, err)
-	}
-	if len(resp.Points) != 1 || resp.Points[0].Value != 42 {
-		t.Fatalf("ts query after the refused start = %+v, want the one point written before it", resp.Points)
-	}
+	requireManifestPoint(t, n.multiProtoNode, metric)
 }
 
 // TestDataManifest_MemberRefusesLeanBuild proves the same on a member of a
 // three-node cluster, whose ledger records timeseries-data when the cluster
-// activates it: the member's data directory is refused by a build without
-// qrdb_ts, and the member rejoins on the build that has it.
+// activates it: the data directory of a member that holds time-series data is
+// refused by a build without qrdb_ts, and the member rejoins on the build that
+// has it and serves the data.
 func TestDataManifest_MemberRefusesLeanBuild(t *testing.T) {
 	full := buildManifestBinary(t, "qrdbd-manifest-full", upgradeReleaseN, false)
 	lean := buildManifestBinary(t, "qrdbd-manifest-lean", upgradeReleaseN, true)
-	const member = 2
+	const (
+		member = 2
+		metric = "manifest.member"
+	)
 
 	c := startUpgradeCluster(t, []string{full, full, full})
 	awaitActivated(t, c.logs, featuregate.TimeSeriesData)
+	writeManifestPoint(t, c.nodes[member], metric)
 	c.stopNode(t, member)
 	if got := ledgerDataFeatures(t, c.dataDirs[member]); !slices.Contains(got, featuregate.TimeSeriesData) {
 		t.Fatalf("data features the member recorded = %v, want them to hold %s", got, featuregate.TimeSeriesData)
@@ -191,6 +228,7 @@ func TestDataManifest_MemberRefusesLeanBuild(t *testing.T) {
 	requireLeanBuildRefused(t, lean, c.args[member])
 
 	c.restartNode(t, member, full)
+	requireManifestPoint(t, c.nodes[member], metric)
 }
 
 // TestDataManifest_LeanDirectoryUpgrades proves a lean build's data directory,
