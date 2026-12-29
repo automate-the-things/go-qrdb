@@ -490,6 +490,7 @@ lists. An exact count on each of those calls would make a primary-key point
 | How it is counted | a keys-only, count-only range over the generation's data prefix, read **locally** — `MVCCKVServicer.RangeWithConsistency` at `consistency.Eventual` (a stale read of this node's state machine, no Raft round trip) |
 | First request | counts synchronously; a failed count fails the statement and caches nothing |
 | Freshness | served from the cache for `rowEstimateTTL` (10 s); the first request after that starts **one** background recount (detached from the statement, bounded by 30 s) and is served the previous value meanwhile. A failed recount keeps the previous value and is retried a TTL later |
+| Growth between counts | a successful commit through this provider adds the rows it inserted, less those it deleted, to the cached entry in memory. Once they are at least as many as the table was counted with, the estimate includes them; until then the counted value is served unchanged |
 | `TRUNCATE` (through this provider) | the old generation's estimate is dropped and the new generation's is stored as 0 — no count needed |
 | `DROP TABLE` / `DROP DATABASE` (through this provider) | the table's, or the database's, estimates are dropped |
 | Bound | 4,096 entries; past it, a background eviction — never the statement that grew the cache — drops entries unrequested for 60 s first. A `TRUNCATE` or `DROP` issued on another node leaves this node's old entry to that eviction |
@@ -502,12 +503,20 @@ compare-and-swap: every concurrent `INSERT` into a table would conflict on, or
 serialise behind, that one key, turning planner statistics into the table's
 hottest write. It would also have to be kept by every path that changes rows —
 autocommit DML, the buffered transaction commit, `TRUNCATE`'s generation
-change, the reclaim sweeper, non-SQL writers — and a node-local delta would
-not see another node's writes at all. The cache costs the write path nothing;
-its price is a staleness bounded by the TTL and one background count per table
-generation, per node, per TTL — off every statement's path except the first
-lookup of a generation on a node. The planner needs an order of magnitude, and
-a value at most ten seconds old is one.
+change, the reclaim sweeper, non-SQL writers — and a node-local delta alone
+would not see another node's writes at all. The cache costs the write path one
+addition in memory per commit and table; its price is a staleness bounded by
+the TTL and one background count per table generation, per node, per TTL — off
+every statement's path except the first lookup of a generation on a node.
+
+**Why commits add to the estimate.** The planner needs an order of magnitude,
+and a value at most ten seconds old is one for a table of any size — but not
+for a table that was counted empty and is being filled. A join planned while
+its tables count as empty treats a scan of each as free, and repeats those
+scans for every row it joins: a three-way join over a few hundred rows then
+takes minutes instead of milliseconds. The rows a node commits itself are
+known without a count, so they correct the estimate at once; another node's
+rows arrive with the next recount.
 
 **Why not exact.** go-mysql-server's `replaceCountStar` rule answers
 `SELECT COUNT(*)` from `RowCount` when, and only when, it is reported exact.
@@ -541,7 +550,9 @@ resolved. So the provider memoizes, for the duration of one statement:
 - each servicer the registry resolves for the session's (tenant, database);
 - each table definition (`GetTable`, including "no such table");
 - each view definition (`GetView`, including "no such view");
-- the foreign keys naming a parent table (`ReferencingForeignKeys`).
+- the foreign keys naming a parent table (`ReferencingForeignKeys`). A write
+  asks for every table it can reach through a constraint; all of those lookups
+  are answered from one scan of the database's catalog.
 
 | Rule | Why |
 |---|---|
