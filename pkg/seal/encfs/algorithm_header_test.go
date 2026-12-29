@@ -35,7 +35,7 @@ func algorithmsFor(t *testing.T, alg algparams.Header) algorithmHeader {
 	return h
 }
 
-// defaultAlgorithms is the algorithm header every new file carries.
+// defaultAlgorithms is the algorithm header a new file carries by default.
 func defaultAlgorithms(t *testing.T) algorithmHeader {
 	t.Helper()
 	return algorithmsFor(t, algparams.Header{AEAD: algparams.AES256GCM})

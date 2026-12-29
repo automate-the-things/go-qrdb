@@ -16,14 +16,18 @@ package encfs_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
@@ -141,4 +145,127 @@ func TestPebble_SurvivesRestartWithPassphraseBarrier(t *testing.T) {
 	if string(got) != "first boot value" {
 		t.Errorf("boot 2: Get(alpha) = %q, want %q", got, "first boot value")
 	}
+}
+
+// TestPebble_SurvivesRestartUnderNonDefaultAEAD: a store written under an AEAD
+// that is not the default is read after a restart by a file system that writes
+// with the default, from its tables and from its log alike. What that one
+// adds stands beside it, and the mixed directory opens again. In FIPS mode the
+// store is not created.
+func TestPebble_SurvivesRestartUnderNonDefaultAEAD(t *testing.T) {
+	root := t.TempDir()
+	sealDir := filepath.Join(root, "seal")
+	dataDir := filepath.Join(root, "pebble")
+	// boot opens the store under a barrier rebuilt from sealDir, runs fn on it
+	// and shuts both down.
+	boot := func(name string, algorithms algparams.Selection, fn func(db *pebble.DB)) error {
+		barrier, sealStore := bootBarrier(t, sealDir)
+		defer func() {
+			if err := errors.Join(barrier.Seal(), sealStore.Close()); err != nil {
+				t.Errorf("%s: shut the barrier down: %v", name, err)
+			}
+		}()
+		db, err := pebble.Open(dataDir, &pebble.Options{
+			FS: pebblestore.WrapVFS(vfs.Default, func(base filesys.FS) filesys.FS {
+				return encfs.NewSelecting(base, barrier, algorithms)
+			}),
+			DisableAutomaticCompactions: true,
+		})
+		if err != nil {
+			return err
+		}
+		fn(db)
+		return db.Close()
+	}
+	set := func(db *pebble.DB, key string) {
+		t.Helper()
+		if err := db.Set([]byte(key), []byte("value of "+key), pebble.Sync); err != nil {
+			t.Fatalf("Set(%s): %v", key, err)
+		}
+	}
+	flush := func(db *pebble.DB) {
+		t.Helper()
+		if err := db.Flush(); err != nil {
+			t.Fatalf("Flush: %v", err)
+		}
+	}
+	check := func(db *pebble.DB, keys ...string) {
+		t.Helper()
+		for _, key := range keys {
+			got, closer, err := db.Get([]byte(key))
+			if err != nil {
+				t.Fatalf("Get(%s): %v", key, err)
+			}
+			if string(got) != "value of "+key {
+				t.Errorf("Get(%s) = %q", key, got)
+			}
+			_ = closer.Close()
+		}
+	}
+
+	err := boot("first boot", algparams.Selection{AEAD: algparams.ChaCha20Poly1305}, func(db *pebble.DB) {
+		set(db, "in a table")
+		flush(db)
+		set(db, "in the log")
+	})
+	if quicraftseal.FIPSEnabled() {
+		var unsupported *algparams.UnsupportedAlgorithmError
+		if !errors.As(err, &unsupported) || !unsupported.FIPS {
+			t.Fatalf("pebble.Open in FIPS mode: %v, want the FIPS refusal", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("first boot: %v", err)
+	}
+	if got := storedAEADs(t, dataDir); got[".sst"][algparams.ChaCha20Poly1305] != 1 ||
+		got[".log"][algparams.ChaCha20Poly1305] == 0 || got[".sst"][algparams.AES256GCM]+got[".log"][algparams.AES256GCM] != 0 {
+		t.Fatalf("files by type and AEAD after the first boot = %v, want ChaCha20-Poly1305 alone", got)
+	}
+
+	if err := boot("second boot", algparams.Selection{}, func(db *pebble.DB) {
+		check(db, "in a table", "in the log")
+		set(db, "added later")
+		flush(db)
+	}); err != nil {
+		t.Fatalf("second boot: %v", err)
+	}
+	if got := storedAEADs(t, dataDir)[".sst"]; got[algparams.ChaCha20Poly1305] != 1 || got[algparams.AES256GCM] == 0 {
+		t.Fatalf("tables by AEAD after the second boot = %v, want the first one and new ones under the default", got)
+	}
+	if err := boot("third boot", algparams.Selection{}, func(db *pebble.DB) {
+		check(db, "in a table", "in the log", "added later")
+	}); err != nil {
+		t.Fatalf("third boot: %v", err)
+	}
+}
+
+// storedAEADs counts the encrypted files in dir by file name extension and by
+// the AEAD their header names.
+func storedAEADs(t *testing.T, dir string) map[string]map[string]int {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]map[string]int{}
+	for _, path := range files {
+		raw, err := os.ReadFile(path) // #nosec G304 -- test file under t.TempDir
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := encfs.StoredAlgorithms(raw)
+		if errors.Is(err, encfs.ErrInvalidHeader) {
+			continue // not an encrypted file
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		ext := filepath.Ext(path)
+		if out[ext] == nil {
+			out[ext] = map[string]int{}
+		}
+		out[ext][h.AEAD]++
+	}
+	return out
 }

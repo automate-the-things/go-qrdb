@@ -22,6 +22,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 )
 
@@ -643,6 +646,81 @@ func TestFramed_TornHeaderClassification(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFramed_TornHeaderUnderAnotherAEAD: a log torn while it was created under
+// one AEAD opens as an empty log after the selection changed, at every length
+// Create can leave, and takes appends that survive another open. In FIPS mode
+// no log is created under ChaCha20-Poly1305.
+func TestFramed_TornHeaderUnderAnotherAEAD(t *testing.T) {
+	if quicraftseal.FIPSEnabled() {
+		b := newFakeBarrier(t)
+		fsys := &FS{base: filesys.Default, barrier: b, algorithms: algparams.Selection{AEAD: algparams.ChaCha20Poly1305}}
+		var unsupported *algparams.UnsupportedAlgorithmError
+		if _, err := fsys.freshFramedHeader(); !errors.As(err, &unsupported) || !unsupported.FIPS {
+			t.Fatalf("freshFramedHeader in FIPS mode: %v, want the FIPS refusal", err)
+		}
+		return
+	}
+	b := newFakeBarrier(t)
+	for _, tc := range []struct{ created, opened string }{
+		{algparams.ChaCha20Poly1305, algparams.AES256GCM},
+		{algparams.AES256GCM, algparams.ChaCha20Poly1305},
+	} {
+		t.Run(tc.created, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "000003.log")
+			f, err := (&FS{base: filesys.Default, barrier: b, algorithms: algparams.Selection{AEAD: tc.created}}).Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			whole, err := os.ReadFile(path) // #nosec G304 -- test file under t.TempDir
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole[offMagic] = pendingMagic
+			fsys := &FS{base: filesys.Default, barrier: b, algorithms: algparams.Selection{AEAD: tc.opened}}
+			for _, cut := range []int{0, 3, offHeaderSize + 2, offReserved + 4, fixedHeaderSize, len(whole) - 1, len(whole)} {
+				if err := os.WriteFile(path, whole[:cut], 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if got := readAllFile(t, fsys, path); len(got) != 0 {
+					t.Fatalf("cut %d: the torn log reads %d bytes", cut, len(got))
+				}
+				w, err := fsys.OpenReadWrite(path)
+				if err != nil {
+					t.Fatalf("cut %d: OpenReadWrite: %v", cut, err)
+				}
+				if _, err := w.Write([]byte("record")); err != nil {
+					t.Fatalf("cut %d: Write: %v", cut, err)
+				}
+				if err := errors.Join(w.Sync(), w.Close()); err != nil {
+					t.Fatalf("cut %d: %v", cut, err)
+				}
+				if got := readAllFile(t, fsys, path); string(got) != "record" {
+					t.Fatalf("cut %d: read back %q", cut, got)
+				}
+			}
+		})
+	}
+}
+
+// readAllFile returns the contents of the file at path, opened through fsys.
+func readAllFile(t *testing.T, fsys *FS, path string) []byte {
+	t.Helper()
+	f, err := fsys.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	got, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return got
 }
 
 func TestFramed_TornHeaderBarrierFaults(t *testing.T) {

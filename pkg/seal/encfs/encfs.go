@@ -38,7 +38,8 @@
 //	64+N    *     payload       (sequence of encrypted blocks)
 //
 // The algorithm header (pkg/crypto/algparams) names the AEAD the payload is
-// sealed under. New files name AES-256-GCM. An open uses the AEAD the file
+// sealed under. New files name AES-256-GCM unless the FS selects another AEAD
+// (FS.algorithms). An open uses the AEAD the file
 // names and tries no other one. The header's length varies with the names in
 // it; one longer than the 48 bytes is refused. It is stored in the clear, so
 // the wrapped DEK carries a copy, and a header that differs from its copy is
