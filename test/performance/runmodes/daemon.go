@@ -16,7 +16,6 @@ package runmodes
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -33,6 +32,7 @@ import (
 	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
@@ -383,9 +383,11 @@ func (d *Daemon) initBarrier(ctx context.Context, base string) error {
 	if err != nil {
 		return &Error{Step: "init: admin TLS", Err: err}
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs: d.ca.Pool, Certificates: []tls.Certificate{adminTLS}, MinVersion: tls.VersionTLS13,
-	}}}
+	clientTLS, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: d.ca.Pool, Certificate: &adminTLS})
+	if err != nil {
+		return &Error{Step: "init: client TLS", Err: err}
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: clientTLS}}
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -495,10 +497,12 @@ func (d *Daemon) openSQL(ctx context.Context) error {
 	if err != nil {
 		return &Error{Step: "user TLS", Err: err}
 	}
+	clientTLS, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: d.ca.Pool, Certificate: &userTLS})
+	if err != nil {
+		return &Error{Step: "mysql client TLS", Err: err}
+	}
 	tlsName := "runmodes-" + d.cfg.Mode
-	if err := gomysql.RegisterTLSConfig(tlsName, &tls.Config{
-		RootCAs: d.ca.Pool, Certificates: []tls.Certificate{userTLS}, MinVersion: tls.VersionTLS13,
-	}); err != nil {
+	if err := gomysql.RegisterTLSConfig(tlsName, clientTLS); err != nil {
 		return &Error{Step: "mysql TLS", Err: err}
 	}
 	db, err := sql.Open("mysql", fmt.Sprintf("%s@tcp(127.0.0.1:%d)/%s?tls=%s", sqlUser, d.mysql, sqlDatabase, tlsName))

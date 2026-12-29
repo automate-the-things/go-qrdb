@@ -30,7 +30,6 @@
 package main
 
 import (
-	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -47,6 +46,7 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/tlsconfig"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -272,11 +272,11 @@ func (n *node) provision(dataDir string) error {
 	if err != nil {
 		return &benchError{Step: "client TLS", Err: err}
 	}
-	return gomysql.RegisterTLSConfig("sqlpk", &tls.Config{
-		RootCAs:      n.ca.Pool,
-		Certificates: []tls.Certificate{clientTLS},
-		MinVersion:   tls.VersionTLS13,
-	})
+	cfg, err := tlsconfig.Client(tlsconfig.ClientOptions{RootCAs: n.ca.Pool, Certificate: &clientTLS})
+	if err != nil {
+		return &benchError{Step: "client TLS configuration", Err: err}
+	}
+	return gomysql.RegisterTLSConfig("sqlpk", cfg)
 }
 
 // cli runs one qrdb CLI command as the given identity.
