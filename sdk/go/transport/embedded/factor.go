@@ -28,6 +28,9 @@ import (
 
 // MissingUserAuthFactorServiceError is returned by FactorClient when the
 // embedded transport was constructed without WithUserAuthFactorService.
+// LoginClient.BeginLogin returns it too, for a login whose challenge needs the
+// account's factors, when that service is absent or cannot list them strictly
+// (service.StrictUserAuthFactorLister).
 type MissingUserAuthFactorServiceError struct{}
 
 // Error returns a human-readable description.
@@ -55,7 +58,12 @@ type FactorVerifier interface {
 	// argument is the persisted record; verifiers MUST reject revoked
 	// factors (RevokedAt != nil) before performing any cryptographic
 	// work.
-	Verify(ctx context.Context, factor *auth.AuthFactor, challenge transport.VerifyChallenge) error
+	//
+	// For a fido2 factor an accepted proof comes with its usage, whose
+	// SignCount is stored against the factor record handed in; a nil usage
+	// with a nil error refuses the sign-in. For the other types the usage is
+	// not read and may be nil.
+	Verify(ctx context.Context, factor *auth.AuthFactor, challenge transport.VerifyChallenge) (*transport.FactorUsage, error)
 }
 
 // FactorChallenger is an OPTIONAL capability a FactorVerifier may implement
@@ -66,12 +74,18 @@ type FactorVerifier interface {
 // BeginLoginResponse.ChallengeMetadata and persisted in the login session so
 // it can be threaded back into Verify at FinishLogin time.
 //
+// BeginLogin hands the challenger the active factors of the account the hint
+// names (transport.LoginChallengeRequest.Factors), so an authenticator needs no
+// store of its own to list the credentials it will accept. A factor set that
+// could not be read in full fails BeginLogin before the challenger is called,
+// so an empty list is always an answer and never a failed read.
+//
 // This is the migration seam toward a single tenant-aware FactorAuthenticator:
 // once every registered verifier implements both FactorChallenger and
 // TenantFactorVerifier, the three interfaces collapse into one (no lasting
 // shim — see Phase 2 of the unification plan).
 type FactorChallenger interface {
-	BeginChallenge(ctx context.Context, tenantID string, factorType transport.FactorType, hint string) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+	BeginChallenge(ctx context.Context, req transport.LoginChallengeRequest) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
 }
 
 // TenantFactorVerifier is an OPTIONAL tenant-aware verification capability.
@@ -80,13 +94,13 @@ type FactorChallenger interface {
 // principal) instead of Verify, so the verifier can apply per-tenant
 // configuration (e.g. the WebAuthn RP id/origin) during proof verification.
 type TenantFactorVerifier interface {
-	VerifyTenant(ctx context.Context, tenantID string, factor *auth.AuthFactor, challenge transport.VerifyChallenge) error
+	VerifyTenant(ctx context.Context, tenantID string, factor *auth.AuthFactor, challenge transport.VerifyChallenge) (*transport.FactorUsage, error)
 }
 
 // verifyFactor dispatches to the tenant-aware verifier when the registered
 // verifier implements TenantFactorVerifier, otherwise the base Verify.
 // Centralises the tenant-vs-legacy choice for the login + factor paths.
-func verifyFactor(ctx context.Context, tenantID string, v FactorVerifier, factor *auth.AuthFactor, challenge transport.VerifyChallenge) error {
+func verifyFactor(ctx context.Context, tenantID string, v FactorVerifier, factor *auth.AuthFactor, challenge transport.VerifyChallenge) (*transport.FactorUsage, error) {
 	if tv, ok := v.(TenantFactorVerifier); ok {
 		return tv.VerifyTenant(ctx, tenantID, factor, challenge)
 	}
@@ -109,26 +123,47 @@ func (mtlsFactorVerifier) Type() transport.FactorType { return transport.FactorT
 
 // Verify checks the connection's verified peer certificate against the
 // enrolled factor.
-func (mtlsFactorVerifier) Verify(ctx context.Context, factor *auth.AuthFactor, _ transport.VerifyChallenge) error {
+func (mtlsFactorVerifier) Verify(ctx context.Context, factor *auth.AuthFactor, _ transport.VerifyChallenge) (*transport.FactorUsage, error) {
 	if factor == nil {
-		return &MTLSProofError{Reason: "no factor resolved"}
+		return nil, &MTLSProofError{Reason: "no factor resolved"}
 	}
 	if factor.RevokedAt != nil {
-		return &auth.FactorRevokedError{FactorID: factor.ID}
+		return nil, &auth.FactorRevokedError{FactorID: factor.ID}
 	}
 	cert, err := auth.VerifiedPeerCertificate(ctx)
 	if err != nil {
-		return &MTLSProofError{Reason: "no verified peer certificate on the connection: " + err.Error()}
+		return nil, &MTLSProofError{Reason: "no verified peer certificate on the connection: " + err.Error()}
 	}
 	certFP := sha256.Sum256(cert.Raw)
 	if len(factor.Credential) == len(certFP) && subtle.ConstantTimeCompare(factor.Credential, certFP[:]) == 1 {
-		return nil
+		return nil, nil
 	}
 	spkiFP := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	if len(factor.SPKICredential) == len(spkiFP) && subtle.ConstantTimeCompare(factor.SPKICredential, spkiFP[:]) == 1 {
-		return nil
+		return nil, nil
 	}
-	return &MTLSProofError{Reason: "peer certificate does not match the enrolled factor"}
+	return nil, &MTLSProofError{Reason: "peer certificate does not match the enrolled factor"}
+}
+
+// recordPasskeyUsage writes what a verifier read from an accepted fido2 proof
+// onto the factor record it was handed. It is part of the sign-in: any reason
+// the counter is not written refuses it with *transport.FactorVerificationError,
+// because a proof whose counter was not stored could be accepted again.
+func (t *Transport) recordPasskeyUsage(ctx context.Context, factor *auth.AuthFactor, usage *transport.FactorUsage, usedAt time.Time) error {
+	if factor == nil {
+		return &transport.FactorVerificationError{Reason: "no factor resolved"}
+	}
+	if usage == nil {
+		return &transport.FactorVerificationError{FactorID: factor.ID, Reason: "the verifier returned no usage for a fido2 factor"}
+	}
+	recorder, ok := t.userAuthFactorSvc.(service.FactorUsageRecorder)
+	if !ok {
+		return &transport.FactorVerificationError{FactorID: factor.ID, Reason: "the auth factor service cannot record the usage of a fido2 factor"}
+	}
+	if err := recorder.RecordUsage(ctx, factor, usage.SignCount, usedAt); err != nil {
+		return &transport.FactorVerificationError{FactorID: factor.ID, Reason: err.Error()}
+	}
+	return nil
 }
 
 // MTLSProofError reports an mtls login whose connection carries no peer
@@ -360,13 +395,20 @@ func (c *factorClient) Verify(ctx context.Context, userID uint64, challenge tran
 	// verifier must tolerate the empty tenant on this direct path. The
 	// tenant-scoped path is the login ceremony (FinishLogin), which passes
 	// the principal's tenant.
-	if err := verifyFactor(ctx, "", verifier, factor, challenge); err != nil {
+	usage, err := verifyFactor(ctx, "", verifier, factor, challenge)
+	if err != nil {
 		return nil, &transport.FactorVerificationError{FactorID: factor.ID, Reason: err.Error()}
 	}
 
 	now := time.Now().UTC()
-	// Best-effort last-used update; failures are not fatal.
-	_ = c.transport.userAuthFactorSvc.MarkUsed(ctx, factor.ID, now)
+	if factor.Type == auth.AuthFactorFIDO2 {
+		if err := c.transport.recordPasskeyUsage(ctx, factor, usage, now); err != nil {
+			return nil, err
+		}
+	} else {
+		// Best-effort last-used update; failures are not fatal.
+		_ = c.transport.userAuthFactorSvc.MarkUsed(ctx, factor.ID, now)
+	}
 
 	return &transport.FactorVerifyResult{
 		UserID:     factor.UserID,

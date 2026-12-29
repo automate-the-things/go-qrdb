@@ -856,14 +856,14 @@ var _ embedded.FactorVerifier = signedPIVVerifier{}
 
 func (signedPIVVerifier) Type() transport.FactorType { return transport.FactorTypePIV }
 
-func (signedPIVVerifier) Verify(_ context.Context, factor *auth.AuthFactor, ch transport.VerifyChallenge) error {
+func (signedPIVVerifier) Verify(_ context.Context, factor *auth.AuthFactor, ch transport.VerifyChallenge) (*transport.FactorUsage, error) {
 	if factor == nil || factor.RevokedAt != nil {
-		return &auth.InvalidFactorError{Reason: "revoked or nil factor"}
+		return nil, &auth.InvalidFactorError{Reason: "revoked or nil factor"}
 	}
 	if len(ch.Signature) == 0 {
-		return &auth.InvalidFactorError{Reason: "empty signature"}
+		return nil, &auth.InvalidFactorError{Reason: "empty signature"}
 	}
-	return nil
+	return nil, nil
 }
 
 // userListContainsID reports whether users contains an entry with the given ID.

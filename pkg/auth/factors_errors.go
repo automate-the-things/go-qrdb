@@ -87,6 +87,19 @@ func (e *FactorRevokedError) Error() string {
 // Unwrap returns the sentinel error so errors.Is succeeds.
 func (e *FactorRevokedError) Unwrap() error { return ErrFactorRevoked }
 
+// FactorUsageConflictError is returned when a sign-in's usage is not recorded
+// because the factor's signature counter, last use or revocation changed after
+// the verifier was handed the factor. Nothing was written.
+type FactorUsageConflictError struct {
+	// FactorID is the ID of the factor that changed.
+	FactorID string
+}
+
+// Error implements error.
+func (e *FactorUsageConflictError) Error() string {
+	return "auth: factor changed since it was verified: " + e.FactorID
+}
+
 // LastFactorError is returned by Remove when force=false and the factor is
 // the user's last remaining active factor. It unwraps to ErrLastFactor.
 type LastFactorError struct {
@@ -187,14 +200,28 @@ func (e *InvalidFactorError) Unwrap() error { return ErrInvalidFactor }
 // do not exist yet.
 const ReservedMetadataPrefix = "attest_"
 
+// PasskeyMetadataPrefix names the second server-owned AuthFactor.Metadata
+// namespace: the public key, authenticator flags and signature counter a
+// passkey sign-in is verified against. A caller who could set one would be
+// choosing the key their own assertion is checked with, so Add and Rotate
+// refuse every key under it, by the same prefix rule as
+// ReservedMetadataPrefix. service.AttestationRecorder records the keys, on a
+// fido2 factor only.
+const PasskeyMetadataPrefix = "passkey_"
+
+// serverOwnedMetadataPrefixes lists every namespace ValidateMetadata refuses.
+var serverOwnedMetadataPrefixes = [...]string{ReservedMetadataPrefix, PasskeyMetadataPrefix}
+
 // ReservedMetadataKeyError is returned when caller-supplied factor metadata
-// carries a key inside the server-owned namespace. It names both the key and
-// the prefix, so an operator who hits it can tell a forged attestation claim
-// from an ordinary naming collision.
+// carries a key inside a server-owned namespace, or when the recording path is
+// handed one it does not accept. It names both the key and the prefix, so an
+// operator who hits it can tell a forged claim from an ordinary naming
+// collision.
 type ReservedMetadataKeyError struct {
 	// Key is the offending metadata key exactly as the caller supplied it.
 	Key string
-	// Prefix is the reserved namespace the key falls inside.
+	// Prefix is the reserved namespace the key falls inside:
+	// ReservedMetadataPrefix or PasskeyMetadataPrefix.
 	Prefix string
 }
 
@@ -208,7 +235,7 @@ func (e *ReservedMetadataKeyError) Error() string {
 func (e *ReservedMetadataKeyError) Unwrap() error { return ErrReservedMetadata }
 
 // ValidateMetadata returns a *ReservedMetadataKeyError when md carries any key
-// inside ReservedMetadataPrefix. It is the single definition of the rule; the
+// inside ReservedMetadataPrefix or PasskeyMetadataPrefix. It is the single definition of the rule; the
 // service layer calls it on Add and Rotate so every transport inherits it
 // rather than each handler re-implementing it.
 //
@@ -217,9 +244,10 @@ func (e *ReservedMetadataKeyError) Unwrap() error { return ErrReservedMetadata }
 // under a different spelling on any consumer that lower-cases before reading.
 func ValidateMetadata(md map[string]string) error {
 	for k := range md {
-		if len(k) >= len(ReservedMetadataPrefix) &&
-			strings.EqualFold(k[:len(ReservedMetadataPrefix)], ReservedMetadataPrefix) {
-			return &ReservedMetadataKeyError{Key: k, Prefix: ReservedMetadataPrefix}
+		for _, prefix := range serverOwnedMetadataPrefixes {
+			if len(k) >= len(prefix) && strings.EqualFold(k[:len(prefix)], prefix) {
+				return &ReservedMetadataKeyError{Key: k, Prefix: prefix}
+			}
 		}
 	}
 	return nil

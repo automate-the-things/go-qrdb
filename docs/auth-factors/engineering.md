@@ -197,6 +197,18 @@ Storage keys: `so-pin` and `user-pin`, each a JSON-encoded `PINRecord`.
   boundary means `attestation_root` is not reserved. See
   [architecture.md](architecture.md#trust-boundaries) for why this is a trust
   boundary and not a validation nicety.
+- **Factor metadata keys under `auth.PasskeyMetadataPrefix` (`passkey_`) are the
+  second server-owned namespace**, refused on `Add`, `AddConditional` and
+  `Rotate` by the same `auth.ValidateMetadata`; `ReservedMetadataKeyError.Prefix`
+  says which namespace a key fell in. `AddAttested` and `RotateAttested` accept
+  exactly `auth.MetadataPasskeyPublicKey` (COSE key, base64 raw-URL),
+  `auth.MetadataPasskeyFlags` (decimal, 0 to 255) and
+  `auth.MetadataPasskeySignCount` (decimal, 32-bit unsigned), on a `fido2` factor
+  only. Any other key in the namespace, another spelling, or one of the three on
+  another type is a `ReservedMetadataKeyError`; a malformed value is an
+  `InvalidFactorError`. A key may be absent: the recorder does not require all
+  three. No wire handler reaches those two methods. The four constants are
+  re-exported by `sdk/go`.
 - **The server stamps `attest_level=none` on every `Add` and `Rotate`**
   (`auth.Unattested().Stamp`), so a factor that proved nothing is positively
   marked. **A verified attestation is recorded through
@@ -338,7 +350,7 @@ func MigrateFactorsToTenants(ctx, shared kvstore.KVStore, resolver, owners, logg
 |---|---|---|
 | `Add`, `AddAttested` | the tenant that **owns the user id**, via `tenant.IdentityIndex`; a caller that may not reach it is refused with `*tenant.CrossTenantDeniedError` | an enrolment must land where the user lives, or the login that follows — begun under the user's tenant — finds nothing and reports a bad credential |
 | `List`, `HasActiveFactor` | the tenant that owns the user id, via `tenant.OwningTenant`; an unreachable or unindexed id routes to the caller's own tenant and finds nothing | the shared by-id read rule; it discloses nothing about where the id lives |
-| `Get`, `Remove`, `Delete`, `Rotate`, `Relabel`, `MarkUsed` | the **context** tenant | a factor id is issued inside a tenant and only travels back to it; there is no index for it and none is wanted |
+| `Get`, `Remove`, `Delete`, `Rotate`, `Relabel`, `MarkUsed`, `RecordUsage` | the **context** tenant | a factor id is issued inside a tenant and only travels back to it; there is no index for it and none is wanted |
 | `LookupByCredentialKey` | the **context** tenant — the tenant the login was begun under | this is the isolation boundary; nothing downstream re-checks it |
 
 The write path is stricter than the read path on purpose. A write routed to
@@ -530,6 +542,33 @@ instance.
   exported as `sdk.ErrSealed`. An embedded caller recognizes both forms
   through the SDK without importing either internal package.
 
+### What a verification writes back, by factor type
+
+`embedded.FactorVerifier.Verify` and `TenantFactorVerifier.VerifyTenant`
+return a `*transport.FactorUsage` with the accepted proof.
+`LoginClient.FinishLogin` and `FactorClient.Verify` act on it by the type of
+the stored factor:
+
+| Factor type | Usage | Write | A write that fails |
+|---|---|---|---|
+| `fido2` | required | `service.FactorUsageRecorder.RecordUsage`: the signature counter and `LastUsedAt`, in one step | refuses with `*transport.FactorVerificationError` |
+| `mtls`, `piv`, `pkcs11` | not read, may be nil | `MarkUsed`: `LastUsedAt` only | is ignored; the proof stands |
+
+- **`RecordUsage` compares before it writes.** It takes the record the
+  verifier was handed. When the stored signature counter, `LastUsedAt` or
+  revocation has changed since, it writes nothing and returns
+  `*auth.FactorUsageConflictError`. Two logins that verified against the same
+  counter therefore cannot both succeed, and a factor revoked during the
+  ceremony logs nobody in.
+- **A login writes the counter after the proof and the `authMethods` policy,
+  and before the session is issued.** If the issuance then fails, the counter
+  stays written: the authenticator has already moved past it.
+- **There is no fallback to `MarkUsed`.** A verifier that returns no usage for
+  a `fido2` factor, and a factor service without `RecordUsage`, are both
+  refused. Falling back would accept a passkey whose counter nobody checks.
+- **A counter that did not advance is the verifier's refusal.** The transport
+  acts on the error `Verify` returns, not on `FactorUsage.CloneWarning`.
+
 ### `LastUsedAt` is detached with `context.WithoutCancel`
 
 `LoginResolver.Resolve` updates `LastUsedAt` in a goroutine so a returning
@@ -627,7 +666,7 @@ Factor sentinels (`pkg/auth/factors_errors.go`), relevant here:
 
 | Sentinel | Meaning |
 |---|---|
-| `ErrReservedMetadata` | caller-supplied metadata carried a key inside the server-owned `attest_` namespace; carried by `*ReservedMetadataKeyError`, which names the key and the prefix |
+| `ErrReservedMetadata` | caller-supplied metadata carried a key inside the server-owned `attest_` or `passkey_` namespace; carried by `*ReservedMetadataKeyError`, which names the key and the prefix |
 | `ErrInvalidAttestation` | an `AttestationRecorder` call named a level outside `none` / `software` / `hardware`; carried by `*InvalidAttestationError`, which names the level. Never crosses a wire — the recorder is in-process only |
 | `ErrFactorConditionFailed` | a conditional add's condition did not hold; carried by `*FactorConditionFailedError`, which names the user, type, condition kind, expected and current version and, for a type claim, the active factor that holds it. Classified AlreadyExists (409 / `ALREADY_EXISTS`) and carried as the structured refusal `FACTOR_CONDITION_FAILED` in domain `qrdb.v1`; every SDK transport decodes it back into the typed error |
 
@@ -643,6 +682,7 @@ Typed errors carrying payload:
 
 | Type | Payload |
 |---|---|
+| `*auth.FactorUsageConflictError` | `FactorID` of the `fido2` factor that changed between its verification and `RecordUsage`. In-process only: a login or verification reports it as `*transport.FactorVerificationError` |
 | `ErrTPMLocked` | `*LockoutStatus` — hardware lockout with recovery time |
 | `ErrPINInvalidWithStatus` | `*LockoutStatus` — wrong PIN with attempt-counter info |
 | `StoragePersistFailedError` | `Key` plus the wrapped `Cause` |

@@ -126,6 +126,7 @@ var (
 	_ UserAuthFactorServicer = (*routingUserAuthFactorService)(nil)
 	_ ActiveFactorChecker    = (*routingUserAuthFactorService)(nil)
 	_ AttestationRecorder    = (*routingUserAuthFactorService)(nil)
+	_ FactorUsageRecorder    = (*routingUserAuthFactorService)(nil)
 	_ auth.FactorStore       = (*routingUserAuthFactorService)(nil)
 )
 
@@ -504,6 +505,15 @@ func (r *routingUserAuthFactorService) MarkUsed(ctx context.Context, factorID st
 		return err
 	}
 	return svc.MarkUsed(ctx, factorID, ts)
+}
+
+// RecordUsage routes to the context's tenant, as MarkUsed does.
+func (r *routingUserAuthFactorService) RecordUsage(ctx context.Context, seen *auth.AuthFactor, signCount uint32, usedAt time.Time) error {
+	svc, err := r.serviceFor(ctx)
+	if err != nil {
+		return err
+	}
+	return svc.RecordUsage(ctx, seen, signCount, usedAt)
 }
 
 // HasActiveFactor implements ActiveFactorChecker, routed to the tenant that
