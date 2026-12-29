@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog/vlogtest"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
@@ -213,7 +214,7 @@ func TestPrintVlogHashes_EmptyPrintsNothing(t *testing.T) {
 
 func TestNewVlogCmd_RegistersTheVerbs(t *testing.T) {
 	cmd := newVlogCmd()
-	want := []string{"add-cosignatures", "append", "create", "expire", "get", "head", "list", "prove-consistency", "prove-inclusion", "rotate-key", "sign-head"}
+	want := []string{"add-cosignatures", "append", "create", "expire", "get", "head", "list", "prove-consistency", "prove-inclusion", "rotate-key", "sign-head", "watch"}
 	var got []string
 	for _, sub := range cmd.Commands() {
 		got = append(got, sub.Name())
@@ -421,6 +422,75 @@ func TestVlogAddCosignaturesCommand(t *testing.T) {
 	}
 	if _, err := cli.run("table", "add-cosignatures", "--log", "ledger", "--checkpoint", "-"); err == nil {
 		t.Fatal("an empty checkpoint was accepted")
+	}
+}
+
+// TestVlogWatchCommands watches a log, reads the watch before and after the
+// node cosigned for it, and ends it. The key a watch prints is the one the
+// node cosigns with, in the form vlog create takes.
+func TestVlogWatchCommands(t *testing.T) {
+	cli := newVlogCLI(t)
+	log := vlogtest.NewLog(t, "log.example.com/2026", "a", "b", "c")
+	create := []string{"watch", "create", "--origin", log.Origin, "--log-key-name", vlogtest.LogKeyName,
+		"--log-key", base64.StdEncoding.EncodeToString(log.PublicKey()),
+		"--cosigner", "name=node.example.com/pq", "--cosigner", "name=node.example.com/ed,type=ed25519"}
+	created := cli.must(create...)
+	requireContains(t, created, "Origin:       log.example.com/2026\n", "Log key name: "+vlogtest.LogKeyName+"\n", "Last size:    none\n",
+		"Cosigner:     name=node.example.com/pq,type=ml-dsa-44,key=", "Cosigner:     name=node.example.com/ed,type=ed25519,key=")
+	if list := cli.must("watch", "list"); list != created {
+		t.Fatalf("watch list = %q, want what create printed %q", list, created)
+	}
+	var exists *vlog.WatchExistsError
+	if _, err := cli.run("table", create...); !errors.As(err, &exists) {
+		t.Fatalf("a second watch of the log = %v (%T), want *vlog.WatchExistsError", err, err)
+	}
+
+	note := log.Checkpoint(t, 3)
+	signed, err := client.Vlog().VlogCosign(context.Background(), &vlogwire.CosignRequest{Checkpoint: note})
+	if err != nil {
+		t.Fatalf("VlogCosign: %v", err)
+	}
+	requireContains(t, cli.must("watch", "list"), "Last size:    3\n")
+	out, err := cli.run("json", "watch", "list")
+	var list vlogwire.WatchListResult
+	if err != nil || json.Unmarshal([]byte(out), &list) != nil || len(list.Watches) != 1 {
+		t.Fatalf("watch list printed %q: %v", out, err)
+	}
+	vlogtest.VerifyCosigned(t, list.Watches[0], note, signed.Signatures)
+	for _, c := range list.Watches[0].Cosigners {
+		key, err := parseVlogCosigner("party=p,name=" + c.Name + ",type=" + string(c.Type) + ",key=" + base64.StdEncoding.EncodeToString(c.PublicKey))
+		if err != nil || !bytes.Equal(key.PublicKey, c.PublicKey) {
+			t.Fatalf("vlog create does not read the key of %s: %v", c.Name, err)
+		}
+	}
+
+	requireContains(t, cli.must("watch", "delete", "--origin", log.Origin), "Deleted: log.example.com/2026\n")
+	if list := cli.must("watch", "list"); list != "" {
+		t.Fatalf("watch list after the delete = %q, want nothing", list)
+	}
+	var absent *vlog.WatchNotFoundError
+	if _, err := cli.run("table", "watch", "delete", "--origin", log.Origin); !errors.As(err, &absent) {
+		t.Fatalf("a second delete = %v (%T), want *vlog.WatchNotFoundError", err, err)
+	}
+}
+
+// TestVlogWatchCreate_RefusesABadFlag names each value the command refuses
+// before it asks the node.
+func TestVlogWatchCreate_RefusesABadFlag(t *testing.T) {
+	cli := newVlogCLI(t)
+	for _, c := range []struct{ flag, logKey, cosigner string }{
+		{"log-key", "!!", "name=n"},
+		{"log-key", "", "name=n"},
+		{"cosigner", "aGk=", ""},
+		{"cosigner", "aGk=", "type=ed25519"},
+		{"cosigner", "aGk=", "name=n,name=m"},
+		{"cosigner", "aGk=", "name=n,key=aGk="},
+	} {
+		_, err := cli.run("table", "watch", "create", "--origin", "log.example.com", "--log-key-name", "k", "--log-key", c.logKey, "--cosigner", c.cosigner)
+		var bad *InvalidFlagValueError
+		if !errors.As(err, &bad) || bad.Flag != c.flag {
+			t.Errorf("--log-key %q --cosigner %q: err = %v (%T), want *InvalidFlagValueError of %s", c.logKey, c.cosigner, err, err, c.flag)
+		}
 	}
 }
 
