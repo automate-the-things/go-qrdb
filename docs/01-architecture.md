@@ -4,19 +4,18 @@
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
-Copyright 2026 Jeremy Hahn
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This file is part of go-qrdb.
 
-http://www.apache.org/licenses/LICENSE-2.0
+go-qrdb is dual-licensed:
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 ## 1. Overview
@@ -39,6 +38,36 @@ QRDB is the cluster engine and database system of a layered stack
   and embedded transports
 - **go-xkms** and **go-quicbaas** -- the layers above, which program against
   go-qrdb's `sdk/go` and service interfaces
+
+## The stack
+
+go-qrdb is Layer 2, the one database and cluster engine of every deployment. The whole stack is drawn in go-trusted-platform's [Stack Architecture](https://github.com/automate-the-things/go-trusted-platform/blob/main/docs/unified-architecture.md).
+
+```mermaid
+flowchart TB
+    qb["go-quicbaas (Layer 4)<br/>one embedded node per process"]
+    xk["go-xkms (Layer 3)<br/>embedded node, or remote cluster"]
+    clients["Other clients<br/>sdk/go, TypeScript SDK, etcd v3, MySQL / PostgreSQL wire"]
+    qr["go-qrdb (Layer 2)<br/>qrdbd · sdk/go/node · ServiceModule"]
+    raft["go-quicraft (Layer 1)<br/>Raft over QUIC"]
+    enc["go-enclave (Layer 0)<br/>locked memory"]
+
+    qb -->|"embedded: NewStandaloneNode / NewClusteredNode"| qr
+    xk -->|"embedded node, xkms ServiceModule"| qr
+    xk -.->|"or remote: REST / gRPC"| qr
+    clients -->|"unix, gRPC, QUIC, REST, MCP"| qr
+    qr --> raft
+    qr --> enc
+    raft --> enc
+```
+
+| Mode | How | Who uses it |
+|---|---|---|
+| Embedded | `sdk/go/node` (`NewStandaloneNode`, `NewClusteredNode`) starts the full server in the caller's process; `Node.Client()` talks to it over `sdk/go/transport/embedded`. A higher layer mounts its own services with `WithModule` and an `apimodule.ServiceModule` | go-quicbaas (always), go-xkms (`datastore.mode: standalone`) |
+| Remote | `qrdbd`, standalone or a Raft cluster; `sdk.NewClient` over `sdk/go/transport/{unix,grpc,quic,rest,mcp}` | go-xkms (`datastore.mode: remote`), tools, other services |
+| Cluster | Data sharded across Raft groups from go-quicraft, peers over QUIC with mutual TLS | Any of the above |
+
+go-quicbaas embeds go-qrdb only: the go-xkms implementations it composes into go-qrdb's seams cross in-process. Layers above go-quicbaas reach go-qrdb only through the go-quicbaas SDK.
 
 ## 2. Three-Tier Architecture
 

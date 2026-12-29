@@ -14,8 +14,10 @@ toolchain image; the stub answers per tag set from a fixture):
   A7  an embedded file selects the embedding package and its importers
   A8  a package whose external test imports the closure is selected
   A9  build-tag scope: a PR builds with CI_CORE_TAGS plus each tag a
-      //go:build line of a selected package names; the tag set reaches a
-      fixpoint, and the listing under it adds its edges
+      //go:build line names in a selected package or in a package of the
+      module it imports, transitively, test imports included (ci-affected.py
+      v1.1); the tag set reaches a fixpoint, and the listing under it adds
+      its edges
   A10 docs are ignored; a declared non-Go component's files leave the Go
       selection, unless the component is a local `replace` target
   A11 CI_AFFECTED_SELECTION=off, a Makefile without the package variable, an
@@ -45,6 +47,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(HERE)
@@ -273,10 +276,29 @@ env = {"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": ""}
 env["CI_CORE_TAGS"] = " "
 r = run_select(["api/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "nonetag"}, listings=L)
 check(r["scope"] == "full", f"A9 a core tag outside GO_BUILD_TAGS runs everything: {r.get('reason')}")
-# core = sql; api changed: api's files name no scoped tag -> tags stay core.
+# core = sql; ui changed: no file of ui, uiuser or what they import names a
+# scoped tag (util/extra.go and sqlx are outside) -> tags stay core.
 L2 = {"default": BASE, "sql": SQL, "extra,sql": EXTRA}
+r = run_select(["ui/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "sql"}, listings=L2)
+check(r["tags"] == "sql" and pk(r) == {"./ui", "./uiuser"}, f"A9 a selection whose build names no scoped tag keeps the core tags: {r.get('tags')} {r.get('pkgs')}")
+# api changed: api's files name no scoped tag, but api imports store, whose
+# sqlhook.go names extra -> extra joins (v1.1: an import's tags count).
 r = run_select(["api/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "sql"}, listings=L2)
-check(r["tags"] == "sql" and pk(r) == {"./api", "./cmd/server"}, f"A9 api's change keeps the core tags: {r.get('tags')} {r.get('pkgs')}")
+check(r["tags"] == "extra sql" and pk(r) == {"./api", "./cmd/server"}, f"A9 an imported package's //go:build line adds its tag: {r.get('tags')} {r.get('pkgs')}")
+# audit changed: audit's external test imports store -> extra joins.
+r = run_select(["audit/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "sql"}, listings=L2)
+check(r["tags"] == "extra sql" and pk(r) == {"./audit"}, f"A9 a test import's //go:build line adds its tag: {r.get('tags')} {r.get('pkgs')}")
+# A package that names tag my and imports a package constrained to tag db
+# builds with both (go-qrdb #2551: pkg/sql/mysql names qrdb_mysql, its
+# imports qrdb_sql); a tag no file of the build names stays out.
+LM = {"default": BASE + [pkg("db/engine", gofiles=("engine.go",)),
+                         pkg("db/mysql", imports=["db/engine"], gofiles=("mysql.go",))]}
+fm = {"db/engine/engine.go": "//go:build db\n\npackage engine\n",
+      "db/mysql/mysql.go": "//go:build my\n\npackage mysql\n"}
+r = run_select(["db/mysql/mysql.go"], env={"GO_BUILD_TAGS": "db my extra other", "CI_CORE_TAGS": "extra"},
+               listings=LM, extra_files=fm)
+check(r.get("scope") == "scoped" and r["tags"] == "db extra my" and pk(r) == {"./db/mysql"},
+      f"A9 an import's own tag joins the selection's tags: {r.get('scope')} {r.get('tags')} {r.get('pkgs')} {r.get('reason')}")
 # store changed: store/sqlhook.go names extra -> extra joins; the extra listing adds util -> core? no: util imports core,
 # not store, so util stays out; the set settles at sql,extra.
 r = run_select(["store/a.go"], env={"GO_BUILD_TAGS": "sql extra", "CI_CORE_TAGS": "sql"}, listings=L2)
@@ -351,6 +373,35 @@ check(rr.returncode == 1 and "embeds web/dist/index.html" in rr.stdout, "A13 a p
 rr = run_contract(BASE, {"CI_COMPONENTS": "web=^web/"})
 check(rr.returncode == 0, "A13 no embedding: the contract holds")
 
+# A listing that does not end in time is stopped with everything it started,
+# and the failure names the bound and what the tool said last.
+d = make_repo()
+try:
+    cmd = os.path.join(d, "hang")
+    with open(cmd, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\ntrap 'echo removed > cleaned; exit 143' TERM\n"
+                 "echo 'the source copy is slow' >&2\nsleep 60 &\necho $! > child\nwait\n")
+    os.chmod(cmd, 0o755)
+    began = time.monotonic()
+    rr = subprocess.run([sys.executable, "-I", SCRIPT, "contract", "--workdir", d, "--golist-cmd", cmd,
+                         "--golist-timeout", "2"],
+                        capture_output=True, text=True, env=dict(os.environ, CI_COMPONENTS="web=^web/"))
+    took = time.monotonic() - began
+    check(rr.returncode == 1 and "did not end within 2 s" in rr.stdout and "the source copy is slow" in rr.stdout,
+          f"A13 a listing that hangs fails by name with its own output: {rr.returncode} {rr.stdout}")
+    check(took < 25, f"A13 a hung listing is stopped at its bound: {took:.0f} s")
+    check(os.path.exists(os.path.join(d, "cleaned")), "A13 a hung listing gets to clean up")
+    with open(os.path.join(d, "child"), encoding="utf-8") as fh:
+        child = int(fh.read())
+    try:
+        with open(f"/proc/{child}/stat", encoding="utf-8") as fh:
+            alive = fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        alive = False
+    check(not alive, "A13 a hung listing leaves no process behind")
+finally:
+    shutil.rmtree(d)
+
 # A14: the audit against fixtures.
 sys.path.insert(0, TOP)
 import importlib.util  # noqa: E402
@@ -369,7 +420,7 @@ R = "o/m"
 fx = {
     f"/repos/{R}/actions/workflows/ci.yml/runs?event=merge_group&status=failure&created=%3E%3D2026-12-09T04:00:00Z&per_page=100":
         {"workflow_runs": [{"id": 10, "head_sha": "g1", "created_at": "2026-12-10T01:00:00Z"}]},
-    f"/repos/{R}/actions/runs/10/jobs?per_page=100": {"jobs": [{"id": 100, "name": "Devcontainer image [build, test]", "conclusion": "failure"}]},
+    f"/repos/{R}/actions/runs/10/jobs?per_page=30&page=1": {"total_count": 1, "jobs": [{"id": 100, "name": "Devcontainer image [build, test]", "conclusion": "failure"}]},
     f"/repos/{R}/actions/jobs/100/logs": log,
     f"/repos/{R}/compare/main...g1": {"commits": [{"commit": {"message": "feat: a (#5)\n\nbody"}}, {"commit": {"message": "fix: b (#6)"}}]},
     f"/repos/{R}/pulls/5": {"head": {"sha": "h5"}},
@@ -378,8 +429,8 @@ fx = {
         {"workflow_runs": [{"id": 50, "created_at": "2026-12-10T00:10:00Z"}]},
     f"/repos/{R}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=h6&status=success&per_page=20":
         {"workflow_runs": [{"id": 60, "created_at": "2026-12-10T00:20:00Z"}]},
-    f"/repos/{R}/actions/runs/50/jobs?per_page=100": {"jobs": [{"id": 500, "name": "Devcontainer image [build, test]"}]},
-    f"/repos/{R}/actions/runs/60/jobs?per_page=100": {"jobs": [{"id": 600, "name": "Devcontainer image [build, test]"}]},
+    f"/repos/{R}/actions/runs/50/jobs?per_page=30&page=1": {"total_count": 1, "jobs": [{"id": 500, "name": "Devcontainer image [build, test]"}]},
+    f"/repos/{R}/actions/runs/60/jobs?per_page=30&page=1": {"total_count": 1, "jobs": [{"id": 600, "name": "Devcontainer image [build, test]"}]},
     f"/repos/{R}/check-runs/500/annotations?per_page=100": [{"title": "ci-scope", "message": "scoped tests=1/9 tags=- pkgs=./api"}],
     f"/repos/{R}/check-runs/600/annotations?per_page=100": [{"title": "ci-scope", "message": "scoped tests=1/9 tags=- pkgs=./store"}],
 }
@@ -392,6 +443,31 @@ check(ca.audit(ca.Api("x", "", fx2), R, MOD, "2026-12-09T04:00:00Z") == [], "A14
 fx3 = dict(fx)
 fx3[f"/repos/{R}/check-runs/600/annotations?per_page=100"] = []
 check(ca.audit(ca.Api("x", "", fx3), R, MOD, "2026-12-09T04:00:00Z") == [], "A14 a PR run before v1.86.0 (no annotation) tested everything")
+# A run of 31 jobs, of 2 pages: the failing job is on page 2.
+fx5 = dict(fx)
+J10 = f"/repos/{R}/actions/runs/10/jobs?per_page=30&page="
+fx5[J10 + "1"] = {"total_count": 31, "jobs": [{"id": 1000 + i, "name": f"Lint [{i}]", "conclusion": "success"} for i in range(30)]}
+fx5[J10 + "2"] = {"total_count": 31, "jobs": fx[J10 + "1"]["jobs"]}
+found = ca.audit(ca.Api("x", "", fx5), R, MOD, "2026-12-09T04:00:00Z")
+check(sorted(ip for _, ip, _ in found) == [MOD + "/gen", MOD + "/util"], f"A14 a failing job on page 2 of a run's jobs is read: {found}")
+
+
+def audit_error(fixtures):
+    try:
+        ca.audit(ca.Api("x", "", fixtures), R, MOD, "2026-12-09T04:00:00Z")
+    except Exception as e:
+        return str(e)
+    return ""
+
+
+fx6 = dict(fx5)
+fx6[J10 + "2"] = {"total_count": 32, "jobs": fx5[J10 + "2"]["jobs"]}
+err = audit_error(fx6)
+check("page 2 ends at 31 of 32 jobs" in err, f"A14 a page short of total_count is an error: {err}")
+fx7 = dict(fx5)
+del fx7[J10 + "2"]
+err = audit_error(fx7)
+check("no fixture for " + J10 + "2" in err, f"A14 a page that cannot be read is an error: {err}")
 d = tempfile.mkdtemp()
 try:
     fxp = os.path.join(d, "fx.json")

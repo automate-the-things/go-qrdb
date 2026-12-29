@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package main
 
@@ -509,20 +507,22 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 	// set back at boot, a crash past it rolls the set forward
 	// (database.RecoverInterruptedMigration), which also adopts the staged
 	// keyed root key, a Shamir target's wrapped root key before its envelope.
-	sealRec := sealretire.StagedRecords()
-	j.StagedRecords = append(j.StagedRecords, sealRec)
+	sealRecs := sealretire.StagedRecords()
+	j.StagedRecords = append(j.StagedRecords, sealRecs...)
 	if cerr := source.CheckpointMigration(ctx, j); cerr != nil {
 		err = cerr
 		return err
 	}
 	defer func() {
 		if err != nil && !j.Committed() {
-			_ = source.RollbackStagedRecords(ctx, []seal.StagedRecords{sealRec})
+			_ = source.RollbackStagedRecords(ctx, sealRecs)
 		}
 	}()
-	if _, cerr := source.StageMigratedRecords(ctx, target, sealRec); cerr != nil {
-		err = fmt.Errorf("re-encrypt seal store: %w", cerr)
-		return err
+	for _, rec := range sealRecs {
+		if _, cerr := source.StageMigratedRecords(ctx, target, rec); cerr != nil {
+			err = fmt.Errorf("re-encrypt system records %q: %w", rec.Prefix, cerr)
+			return err
+		}
 	}
 
 	// Verify each store round-trip (no data loss). The WAL is verified
@@ -545,9 +545,11 @@ func recodeSystemBarrier(ctx context.Context, source *seal.StorageBarrier, store
 			return err
 		}
 	}
-	if verr := source.VerifyMigratedRecords(ctx, target, sealRec); verr != nil {
-		err = fmt.Errorf("verify re-encrypted seal store: %w", verr)
-		return err
+	for _, rec := range sealRecs {
+		if verr := source.VerifyMigratedRecords(ctx, target, rec); verr != nil {
+			err = fmt.Errorf("verify re-encrypted system records %q: %w", rec.Prefix, verr)
+			return err
+		}
 	}
 
 	// Commit (point of no return): swap dirs, commit the staged snapshots,

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package role
 
@@ -18,6 +17,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -49,7 +49,9 @@ type PermissionInfo struct {
 // registered permissions it matches: a wildcard is how the authorizer
 // matches a name, not a permission, and has no scope of its own to report.
 // The roles are resolved in the context tenant, as ResolvePermissions
-// resolves them.
+// resolves them. The grants those permissions imply are
+// listed too, as Authorize extends them
+// (internal/impliedgrant).
 func EffectivePermissions(ctx context.Context, svc RoleServicer, roleIDs []string) ([]permission.Permission, error) {
 	if svc == nil {
 		return nil, &ServiceRequiredError{}
@@ -58,7 +60,7 @@ func EffectivePermissions(ctx context.Context, svc RoleServicer, roleIDs []strin
 	if err != nil {
 		return nil, err
 	}
-	return permission.ExpandAll(perms), nil
+	return permission.ExpandAll(impliedgrant.With(perms)), nil
 }
 
 // ListOwnPermissions returns the authenticated caller's own effective
@@ -85,17 +87,22 @@ func ListOwnPermissions(ctx context.Context, svc RoleServicer, strict bool) ([]P
 		return nil, auth.ErrUnauthenticated
 	}
 	ctx = tenant.WithTenantID(ctx, identity.TenantID)
-	perms, err := EffectivePermissions(ctx, svc, identity.Roles)
+	// The roles Authorize resolves in the caller's own tenant: those it holds
+	// directly and those a RoleBinding in that tenant gives it. A caller whose
+	// role is held only through a binding lists what that role grants, and
+	// the grants it implies, as Authorize allows them.
+	home := tenantid.Normalize(identity.TenantID)
+	ids := slices.Clone(identity.Roles)
+	for _, b := range identity.RoleBindings {
+		if b.TenantID == home && !slices.Contains(ids, b.RoleID) {
+			ids = append(ids, b.RoleID)
+		}
+	}
+	perms, err := EffectivePermissions(ctx, svc, ids)
 	if err != nil {
 		return nil, err
 	}
 	if tenantid.IsSystem(identity.TenantID) {
-		ids := slices.Clone(identity.Roles)
-		for _, b := range identity.RoleBindings {
-			if b.TenantID == identity.TenantID {
-				ids = append(ids, b.RoleID)
-			}
-		}
 		if grants := StrictSOGrants(strict, ids, identity.TenantID); len(grants) > 0 {
 			perms = append(slices.Clone(perms), grants...)
 			slices.Sort(perms)

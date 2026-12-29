@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package ratelimit
 
@@ -24,8 +23,8 @@ import (
 )
 
 // defaultIdleTTL is how long a per-key bucket may sit unused before the
-// reaper reclaims it, provided it has also refilled to its burst: a bucket
-// is never reclaimed before its policy's refill window (Burst /
+// reaper reclaims it, provided it has also refilled to its burst: the reaper
+// never reclaims a bucket before its policy's refill window (Burst /
 // RatePerSecond) has passed, because a fresh bucket at full burst would
 // then grant its key tokens early. A bucket's memory is therefore held for
 // the longer of idleTTL and that window after its last use, plus one sweep
@@ -40,6 +39,18 @@ const defaultIdleTTL = 10 * time.Minute
 // production node serves.
 const defaultSweepInterval = defaultIdleTTL / 10
 
+// maxKeys is the most keys a limiter holds. The reaper alone bounds memory
+// only by how many keys arrive within idleTTL, and a caller that can forge
+// its key -- the source address of a UDP packet -- can make that any number.
+// At a few hundred bytes a key the bound is in the order of ten megabytes.
+const maxKeys = 1 << 16
+
+// evictWindow is how many cells a new key looks at to find an empty one or,
+// when none is, the bucket to replace. It bounds the work a new key costs,
+// and it is wide enough that one bucket of a flood is nearly always among
+// the cells, so the flood replaces its own buckets and not a drained one.
+const evictWindow = 32
+
 // bucketState is one caller's token bucket at a point in time. It is
 // immutable once constructed: TokenBucketLimiter.Allow replaces it wholesale
 // via atomic.Pointer.CompareAndSwap rather than mutating fields in place, so
@@ -50,21 +61,40 @@ type bucketState struct {
 	lastRefill int64 // UnixNano
 	lastAccess int64 // UnixNano; read only by the reaper
 	// fullAt is when the bucket will have refilled to its burst (UnixNano,
-	// math.MaxInt64 when that lies beyond int64), read only by the reaper:
-	// reclaiming a bucket before then would hand its key a fresh full
-	// bucket early, so it is kept until then however long idleTTL is.
+	// math.MaxInt64 when that lies beyond int64), read by the reaper and by
+	// claim: reclaiming a bucket before then hands its key a fresh full
+	// bucket early, so the reaper keeps it until then however long idleTTL
+	// is, and claim replaces the bucket that is nearest to it.
 	fullAt int64
 }
 
-// TokenBucketLimiter is a lock-free, per-key token-bucket Limiter. Each
-// key's bucket is an *atomic.Pointer[bucketState] stored in a sync.Map;
-// Allow refills and consumes it through a compare-and-swap retry loop, never
-// a mutex -- the same "atomic over unsafe pointers, lock-free preferred"
-// posture the rest of go-qrdb's hot paths take.
+// bucket is one key's entry: its current state and the cell that holds it.
+// key and cell do not change once the bucket is in a cell.
+type bucket struct {
+	key   string
+	cell  uint64
+	state atomic.Pointer[bucketState]
+}
+
+// TokenBucketLimiter is a lock-free, per-key token-bucket Limiter. Allow
+// finds a key's bucket in a sync.Map and refills and consumes it through a
+// compare-and-swap retry loop, never a mutex -- the same "atomic over unsafe
+// pointers, lock-free preferred" posture the rest of go-qrdb's hot paths
+// take.
+//
+// It holds at most 65536 keys. At the bound a new key replaces a bucket that
+// is close to full again, so the key that loses its bucket gains the fewest
+// tokens by starting over at a full burst.
 //
 // The zero value is not usable; construct with NewTokenBucketLimiter.
 type TokenBucketLimiter struct {
-	buckets sync.Map // string -> *atomic.Pointer[bucketState]
+	buckets sync.Map // string -> *bucket
+
+	// cells is what bounds the number of keys: a bucket is in buckets only
+	// while it holds a cell. cursor moves the window claim looks at by one
+	// window per claim, so every cell gets its turn.
+	cells  []atomic.Pointer[bucket]
+	cursor atomic.Uint64
 
 	idleTTL       time.Duration
 	sweepInterval time.Duration
@@ -74,6 +104,11 @@ type TokenBucketLimiter struct {
 	// a test decides exactly when a sweep happens instead of waiting for one.
 	ticks <-chan time.Time
 
+	// reapOnce starts the reaper at the first Allow (startReaper); Close
+	// spends it too, so a limiter closed before it charged anything never
+	// starts one. reaping records that it did, for Close to wait on done.
+	reapOnce  sync.Once
+	reaping   bool
 	stop      chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
@@ -128,11 +163,14 @@ func withClock(now func() time.Time) TokenBucketOption {
 	}
 }
 
-// NewTokenBucketLimiter constructs a TokenBucketLimiter and starts its
-// background idle-bucket reaper. Callers must call Close when the limiter is
-// no longer needed to stop the reaper goroutine.
+// NewTokenBucketLimiter constructs a TokenBucketLimiter. Its background
+// idle-bucket reaper starts at the first Allow, so a limiter that never
+// charges a request -- one built into a middleware whose server refused to
+// start, say -- runs no goroutine. Callers must call Close when the limiter
+// is no longer needed to stop the reaper goroutine (#2632).
 func NewTokenBucketLimiter(opts ...TokenBucketOption) *TokenBucketLimiter {
 	l := &TokenBucketLimiter{
+		cells:         make([]atomic.Pointer[bucket], maxKeys),
 		idleTTL:       defaultIdleTTL,
 		sweepInterval: defaultSweepInterval,
 		clock:         time.Now,
@@ -142,37 +180,108 @@ func NewTokenBucketLimiter(opts ...TokenBucketOption) *TokenBucketLimiter {
 	for _, opt := range opts {
 		opt(l)
 	}
-	go l.reap()
 	return l
+}
+
+// startReaper starts the reaper goroutine. It runs once (reapOnce), at the
+// first Allow, unless Close ran first.
+func (l *TokenBucketLimiter) startReaper() {
+	l.reaping = true
+	go l.reap()
 }
 
 // Allow implements Limiter. It is lock-free: concurrent callers for
 // different keys never contend, and concurrent callers for the SAME key
 // retry their own compare-and-swap rather than blocking on one another.
 func (l *TokenBucketLimiter) Allow(key string, policy Policy) (allowed bool, retryAfter time.Duration) {
-	if policy.RatePerSecond <= 0 || policy.Burst <= 0 {
+	if !policy.valid() {
 		return false, 0
 	}
-
-	slotAny, _ := l.buckets.LoadOrStore(key, new(atomic.Pointer[bucketState]))
-	slot, ok := slotAny.(*atomic.Pointer[bucketState])
-	if !ok {
-		// Every value this package ever stores in l.buckets is a
-		// *atomic.Pointer[bucketState] -- there is no other writer of this
-		// map, so this is a construction-time bug in this package, not a
-		// caller-reachable condition.
-		panic("ratelimit: bucket slot has unexpected type")
-	}
+	l.reapOnce.Do(l.startReaper)
 
 	nowNano := l.clock().UnixNano()
+	var b *bucket
+	if held, ok := l.buckets.Load(key); ok {
+		b = asBucket(held)
+	} else {
+		next, allowed, retryAfter := take(nil, nowNano, policy)
+		if b = l.insert(key, next); b == nil {
+			return allowed, retryAfter
+		}
+	}
 	for {
-		cur := slot.Load()
+		cur := b.state.Load()
 		next, allowed, retryAfter := take(cur, nowNano, policy)
 		// A lost race means another caller committed a newer state first;
 		// the loop recomputes from that state. The decision itself is take's,
 		// so every branch of it is reachable from a single-threaded test.
-		if slot.CompareAndSwap(cur, next) {
+		if b.state.CompareAndSwap(cur, next) {
 			return allowed, retryAfter
+		}
+	}
+}
+
+// asBucket returns a value of l.buckets as the *bucket it is. This package is
+// the map's only writer, so another type is a bug here, not a condition a
+// caller can reach.
+func asBucket(v any) *bucket {
+	b, ok := v.(*bucket)
+	if !ok {
+		panic("ratelimit: bucket entry has unexpected type")
+	}
+	return b
+}
+
+// insert adds a bucket in the given state for key and returns nil, or
+// returns the bucket a concurrent caller added for the same key first.
+func (l *TokenBucketLimiter) insert(key string, state *bucketState) *bucket {
+	b := &bucket{key: key}
+	b.state.Store(state)
+	l.claim(b)
+	if held, loaded := l.buckets.LoadOrStore(key, b); loaded {
+		l.cells[b.cell].CompareAndSwap(b, nil)
+		return asBucket(held)
+	}
+	// Another new key can take b's cell before b is in the map, and its
+	// delete then finds nothing to remove. It takes the cell before it
+	// deletes, so either that delete or this one removes b.
+	if l.cells[b.cell].Load() != b {
+		l.buckets.CompareAndDelete(key, b)
+	}
+	return nil
+}
+
+// claim puts b in a cell: an empty one of the window it looks at or, when
+// none is empty, the cell of the bucket there that refills to its burst
+// first, which leaves the map. Allow calls still in flight on a replaced
+// bucket finish on it and are forgotten with it.
+func (l *TokenBucketLimiter) claim(b *bucket) {
+	size := uint64(len(l.cells))
+	window := min(size, evictWindow)
+	for {
+		start := (l.cursor.Add(1) - 1) * window
+		var victim *bucket
+		var victimFullAt int64
+		for i := range window {
+			b.cell = (start + i) % size
+			held := l.cells[b.cell].Load()
+			if held == nil {
+				if l.cells[b.cell].CompareAndSwap(nil, b) {
+					return
+				}
+				continue
+			}
+			if at := held.state.Load().fullAt; victim == nil || at < victimFullAt {
+				victim, victimFullAt = held, at
+			}
+		}
+		if victim == nil {
+			continue
+		}
+		b.cell = victim.cell
+		if l.cells[b.cell].CompareAndSwap(victim, b) {
+			l.buckets.CompareAndDelete(victim.key, victim)
+			return
 		}
 	}
 }
@@ -210,19 +319,25 @@ func fullAt(tokens float64, nowNano int64, policy Policy) int64 {
 	return nowNano + int64(refill)
 }
 
-// Close stops the background reaper. Safe to call more than once; only the
-// first call has effect.
+// Close stops the background reaper, or keeps one from starting when no
+// Allow has run yet. Safe to call more than once; only the first call has
+// effect.
 func (l *TokenBucketLimiter) Close() error {
 	l.closeOnce.Do(func() {
+		// Spending reapOnce here means an Allow after Close starts no reaper;
+		// reaping is read after it, so it is the reaper's final state.
+		l.reapOnce.Do(func() {})
 		close(l.stop)
-		<-l.done
+		if l.reaping {
+			<-l.done
+		}
 	})
 	return nil
 }
 
 // reap periodically evicts buckets that have not been touched within
-// idleTTL, bounding the memory a caller set that comes and goes (rather than
-// staying constant) consumes. It runs until Close closes l.stop.
+// idleTTL, so a caller set that comes and goes gives its memory back instead
+// of holding it up to maxKeys. It runs until Close closes l.stop.
 func (l *TokenBucketLimiter) reap() {
 	defer close(l.done)
 	ticks := l.ticks
@@ -257,16 +372,10 @@ func (l *TokenBucketLimiter) sweep() {
 	now := l.clock()
 	nowNano, deadline := now.UnixNano(), now.Add(-l.idleTTL).UnixNano()
 	l.buckets.Range(func(key, value any) bool {
-		slot, ok := value.(*atomic.Pointer[bucketState])
-		if !ok {
-			// See the matching guard in Allow: every value this package
-			// stores here has this type, so this cannot happen without a
-			// bug in this file.
-			panic("ratelimit: bucket slot has unexpected type")
-		}
-		cur := slot.Load()
-		if cur != nil && cur.lastAccess < deadline && cur.fullAt <= nowNano {
-			l.buckets.Delete(key)
+		b := asBucket(value)
+		cur := b.state.Load()
+		if cur.lastAccess < deadline && cur.fullAt <= nowNano && l.buckets.CompareAndDelete(key, b) {
+			l.cells[b.cell].CompareAndSwap(b, nil)
 		}
 		return true
 	})

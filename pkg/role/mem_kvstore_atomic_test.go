@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package role
 
@@ -91,6 +90,10 @@ func (m *memKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gua
 // would confuse an absent key with an empty stored value in both directions
 // — the empty-vs-absent hole go-qrdb#555's review found in the adapters. A
 // double that got this wrong would make that regression invisible here.
+// HasGuardedBatch reports the guarded batch below, as the identity index
+// requires of a store before it claims an id in one.
+func (m *memKVStore) HasGuardedBatch() bool { return true }
+
 func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

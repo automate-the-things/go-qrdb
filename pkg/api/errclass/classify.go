@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass
 
@@ -189,10 +188,29 @@ func Classify(err error) Class {
 	if err == nil {
 		return Unclassified
 	}
+	// A wire leaf's cause never answers for it (wireView).
+	err = wireView(err)
+	// A key provider's outcome wraps its own diagnostic cause, and that cause
+	// never answers for the outcome: a row that matches err only because it
+	// matches the outcome (an outage wrapping seal.ErrSealed) is passed over,
+	// so the next row that matches -- an error that wraps the outcome from
+	// outside, or the key provider outcome row itself -- decides.
+	keyed := outermostKeyError(err) != nil
 	for _, r := range rules {
-		if c, ok := r.classify(err); ok {
-			return c
+		c, ok := r.classify(err)
+		if !ok {
+			continue
 		}
+		if keyed && r.name != keyOutcomeRow {
+			// Tried again with every outcome in the chain a leaf: a row
+			// that matches only inside an outcome is passed over, and one
+			// that matches an error wrapping it from outside decides,
+			// whatever the outcome's cause also matches.
+			if c, ok = classifyOutsideKey(r, err); !ok {
+				continue
+			}
+		}
+		return c
 	}
 	return Unclassified
 }

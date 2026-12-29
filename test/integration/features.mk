@@ -1,16 +1,15 @@
-# Copyright 2026 Jeremy Hahn
+# Copyright (c) 2026 Jeremy Hahn
+# Copyright (c) 2026 Automate The Things, LLC
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# This file is part of go-qrdb.
 #
-# http://www.apache.org/licenses/LICENSE-2.0
+# go-qrdb is dual-licensed:
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+#    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+#
+# 2. Commercial License
+#    Contact licensing@automatethethings.com for commercial licensing options.
 
 # ============================================================================
 # Per-feature integration test selection
@@ -26,17 +25,12 @@
 #
 # A feature below with an EMPTY value has not yet earned a non-Docker
 # integration test: `make integration-test-<feature>` then runs zero tests
-# and SAYS SO, rather than silently matching nothing. Two shapes of empty
+# and SAYS SO, rather than silently matching nothing. Three shapes of empty
 # entry, each noted where it is declared:
 #   - desktop-gui: covered by the Playwright suites of the qrdb-console
 #     repository, which is not this Go harness.
 #   - typescript-sdk: covered by `npm test` in sdk/typescript and by the
 #     qrdb-console Playwright suites, not this Go harness.
-#   - coordination: deliberately has no CLI surface (docs/coordination/cli.md),
-#     so there is no CLI command here to select; its conformance coverage is
-#     TestCoordinator_SameOnEveryTransport in sdk/go/conformance/
-#     coordination_parity_test.go, a separate module/suite outside this
-#     Makefile's reach.
 #   - every other empty entry is a real coverage gap. test/integration/COVERAGE.md
 #     is the per-transport accounting; it lists each by name.
 #
@@ -52,7 +46,8 @@
 # and cluster topology/membership remain covered by the key_value and
 # clustering entries below, not duplicated here. metrics_test.go scrapes a raft
 # node's Prometheus /metrics (the default gatherer, the WAL fsync histogram,
-# the authentication requirement). grpc_web_test.go calls QRDBService over
+# the authentication requirement); metrics_tenant_names_test.go checks that no
+# name a tenant gives its data is on it. grpc_web_test.go calls QRDBService over
 # native gRPC and over gRPC-Web on the REST listener side by side and holds
 # every caller to the same status code from both. rest_cors_test.go starts
 # a node with a cors: block and checks the REST preflight headers.
@@ -66,11 +61,15 @@
 # named by any entry's files.
 #
 # A value is a space-separated list of paths relative to test/integration/,
-# e.g. "kv_cli_test.go". Four files declare no top-level Test
+# e.g. "kv_cli_test.go". Eight files declare no top-level Test
 # function and belong to no feature on that account alone -- they are shared
 # helpers, not suites, and nothing in them needs selecting:
-# helpers_test.go, membership_helpers_test.go, multi_protocol_helpers_test.go,
-# replica_forwarding_helpers_test.go.
+# cluster_fault_test.go, helpers_test.go, membership_helpers_test.go,
+# multi_protocol_helpers_test.go, objstore_s3stub_test.go,
+# replica_forwarding_helpers_test.go, replica_forwarding_proxy_test.go,
+# rolling_upgrade_helpers_test.go. main_test.go holds only TestMain, which
+# runs whatever is selected. The clustering and replica_forwarding entries
+# also name helper files that serve that one feature and hold no Test function.
 #
 # full-text-search has no CLI/SDK/transport surface at all (docs/full-text-search
 # /cli.md), so it has no CLI integration test to select (#813, the m651
@@ -83,23 +82,23 @@
 # pattern rule avoids the question entirely by computing the same
 # substitution on both sides: $(INTTEST_$(subst -,_,$*))).
 
-INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go grpc_web_test.go rest_cors_test.go
+INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go metrics_tenant_names_test.go grpc_web_test.go rest_cors_test.go
 INTTEST_attested_caller     :=
-INTTEST_audit               := audit_cli_test.go audit_tenant_confinement_cli_test.go audit_replicated_cluster_test.go
+INTTEST_audit               := audit_cli_test.go audit_tenant_confinement_cli_test.go audit_replicated_cluster_test.go audit_home_cluster_test.go
 INTTEST_auth_factors        := auth_cli_test.go auth_factor_condition_cli_test.go login_no_bearer_cli_test.go
-INTTEST_backup_restore      := backup_cli_test.go backup_restore_test.go backup_destination_cli_test.go
+INTTEST_backup_restore      := backup_cli_test.go backup_restore_test.go backup_destination_cli_test.go backup_raft_database_test.go
 INTTEST_barrier_seal        := barrier_cli_test.go barrier_change_passphrase_cli_test.go barrier_permutations_cli_test.go cluster_seal_cli_test.go cluster_seal_test.go cluster_enable_encryption_test.go cluster_rolling_encryption_test.go enable_encryption_cli_test.go enable_encryption_test.go tenant_barrier_sealed_window_cli_test.go tenant_barrier_restart_cli_test.go fips_kdf_test.go seal_drain_cli_test.go seal_store_sdk_test.go
 INTTEST_ceremony            := officer_ceremony_cli_test.go ceremony_forwarding_test.go ceremony_follower_forward_test.go
 INTTEST_certificate_authority := ca_cli_test.go ca_delegate_cli_test.go clusterca_test.go cluster_ca_anchor_spof_test.go
 INTTEST_capabilities        := cli_multiprotocol_test.go
-INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_state_hash_cli_test.go cluster_test.go drain_test.go rebalance_cli_test.go join_request_cli_test.go join_token_cli_test.go join_p256_cli_test.go leader_transfer_cli_test.go member_record_test.go dynamic_membership_pebble_test.go cluster_founder_grow_cli_test.go rolling_upgrade_helpers_test.go rolling_upgrade_cli_test.go rolling_upgrade_mixed_cli_test.go rolling_upgrade_version_cli_test.go rolling_upgrade_sql_wire_test.go feature_withdraw_cli_test.go
+INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_state_hash_cli_test.go cluster_test.go drain_test.go rebalance_cli_test.go join_request_cli_test.go join_token_cli_test.go join_p256_cli_test.go leader_transfer_cli_test.go member_record_test.go dynamic_membership_pebble_test.go cluster_founder_grow_cli_test.go rolling_upgrade_cli_test.go rolling_upgrade_mixed_cli_test.go rolling_upgrade_version_cli_test.go rolling_upgrade_sql_wire_test.go feature_withdraw_cli_test.go
 # cluster-verification: the in-CI leader SIGKILL-under-load, leader
 # partition and lease-read-after-leader-change tests. The soak itself
 # (`make cluster-proof`) is not this harness and is never selected here.
-INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go upgrade_refuse_test.go
+INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go upgrade_refuse_test.go upgrade_released_cli_test.go
 INTTEST_collections         := collection_cli_test.go
 INTTEST_configuration       :=
-# coordination: SDK-only by design (see the note above); the per-transport
+# coordination: SDK-only by design (docs/coordination/cli.md); the per-transport
 # conformance coverage also lives in sdk/go/conformance/coordination_parity_test.go.
 INTTEST_coordination        := coordination_sdk_test.go
 INTTEST_credentials         := credential_cli_test.go
@@ -108,17 +107,18 @@ INTTEST_deployment          :=
 INTTEST_desktop_gui         :=
 INTTEST_distributed_locks   := lock_cli_test.go
 INTTEST_embeddings          := embedding_cli_test.go
-INTTEST_etcd_compatibility  := etcd_test.go replica_etcd_source_test.go
-INTTEST_firstboot           := init_cli_test.go
+INTTEST_etcd_compatibility  := etcd_test.go etcd_compaction_cycle_test.go replica_etcd_source_test.go
+INTTEST_etcd_range_delete   := etcd_range_delete_test.go
+INTTEST_firstboot           := init_cli_test.go init_retry_test.go
 # full-text-search: no CLI surface; its assertions are pkg/fts unit tests (see the note above).
 INTTEST_full_text_search    :=
-INTTEST_guarded_swap        := feature_gate_cluster_test.go
+INTTEST_guarded_swap        := feature_gate_cluster_test.go write_guard_cluster_test.go
 INTTEST_identity_rbac       := roles_cli_test.go roles_reconcile_all_cli_test.go roles_own_permissions_cli_test.go permission_catalog_cli_test.go role_grant_rule_cli_test.go tenant_agent_role_cli_test.go users_cli_test.go users_pending_cli_test.go invitation_cli_test.go registration_cli_test.go tenant_owner_test.go tenant_owner_cli_test.go identity_hydrator_test.go cert_tenant_agreement_cli_test.go abac_policy_cli_test.go separation_posture_cli_test.go public_health_cli_test.go ca_delegate_policy_cli_test.go unix_peercred_cli_test.go
 INTTEST_key_value           := kv_cli_test.go kv_test.go kv_version_cli_test.go kv_read_permission_test.go kv_restore_cli_test.go kv_restore_default_sm_cli_test.go batch_cli_test.go batch_import_cli_test.go batch_import_session_test.go dao_client_store_cli_test.go
 INTTEST_key_wrapping        := key_wrapping_cli_test.go
 INTTEST_leases              := lease_binding_test.go lease_cli_test.go lease_keepalive_test.go
 # tenant_admin_read_after_create_test.go: TestTenantAdmin_ReadableTheMomentTheCreateAnswers (go-qrdb#1851).
-INTTEST_multi_tenancy       := tenant_cli_test.go tenant_data_root_cli_test.go tenant_deleted_cli_test.go tenant_delete_identity_cli_test.go tenant_delete_credentials_cli_test.go tenant_isolation_cli_test.go tenant_status_cli_test.go isolation_raft_cluster_test.go isolation_raft_dedicated_wal_test.go isolation_raft_rebalance_test.go isolation_raft_scale_test.go isolation_raft_shard_ids_test.go tenant_barrier_init_proof_cli_test.go tenant_barrier_signed_init_cli_test.go strict_home_cluster_test.go tenant_home_test.go tenant_home_dataplane_cli_test.go tenant_undo_reuse_cli_test.go tenant_so_cli_test.go tenant_first_admin_test.go fips_floor_order_test.go tenant_admin_read_after_create_test.go
+INTTEST_multi_tenancy       := tenant_cli_test.go tenant_data_root_cli_test.go tenant_deleted_cli_test.go tenant_delete_identity_cli_test.go tenant_delete_credentials_cli_test.go tenant_isolation_cli_test.go tenant_status_cli_test.go isolation_raft_cluster_test.go isolation_raft_dedicated_wal_test.go isolation_raft_lease_test.go isolation_raft_rebalance_test.go isolation_raft_scale_test.go isolation_raft_shard_ids_test.go tenant_barrier_init_proof_cli_test.go tenant_barrier_signed_init_cli_test.go strict_home_cluster_test.go tenant_home_test.go tenant_home_dataplane_cli_test.go tenant_undo_reuse_cli_test.go tenant_so_cli_test.go tenant_first_admin_test.go fips_floor_order_test.go tenant_admin_read_after_create_test.go trusted_domain_entries_cluster_test.go
 INTTEST_rag                 := rag_cli_test.go
 INTTEST_rate_limit          := client_rate_limit_cli_test.go client_rate_limit_embedded_test.go
 INTTEST_release             :=
@@ -127,8 +127,8 @@ INTTEST_row_locking         := sql_row_lock_test.go
 INTTEST_run_modes           := run_modes_standalone_cli_test.go run_modes_guard_cli_test.go qrdbd_cli_test.go completion_cli_test.go
 INTTEST_secondary_indexes   := index_cli_test.go dao_cluster_test.go
 INTTEST_shamir_custody      := barrier_cli_test.go tenant_barrier_officer_cli_test.go tenant_barrier_shamir_cluster_cli_test.go operator_tls_holder_cli_test.go
-INTTEST_sql                 := sql_alter_rewrite_test.go sql_autoincrement_test.go sql_catalog_enumeration_test.go sql_ddl_test.go sql_engine_tables_cli_test.go sql_pgsql_literals_test.go sql_query_cli_test.go sql_query_tenant_scope_test.go sql_readonly_ddl_test.go sql_test.go entity_bridge_test.go
-INTTEST_sqlite_vfs          := sqlite_vfs_cli_test.go
+INTTEST_sql                 := sql_alter_rewrite_test.go sql_autoincrement_test.go sql_catalog_enumeration_test.go sql_date_range_test.go sql_ddl_test.go sql_engine_tables_cli_test.go sql_pgsql_literals_test.go sql_query_cli_test.go sql_query_tenant_scope_test.go sql_readonly_ddl_test.go sql_test.go entity_bridge_test.go
+INTTEST_sqlite_vfs          := sqlite_vfs_cli_test.go cli_step_timeout_test.go
 INTTEST_storage_engines     := admin_node_compaction_cli_test.go database_objstore_test.go objstore_credentials_cli_test.go objstore_drop_reclaim_test.go objstore_provider_cli_test.go objstore_s3stub_signature_test.go objstore_volume_isolation_cli_test.go sm_storage_file_test.go storage_tuning_cli_test.go
 INTTEST_tenant_dek          := dek_test.go dek_cli_test.go
 INTTEST_time_series         := ts_cli_test.go

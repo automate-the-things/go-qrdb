@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package unix
 
@@ -67,7 +66,7 @@ func TestUnixRT_CreateUser_RefusesFractionalPendingTTL(t *testing.T) {
 		at := time.Unix(1700000000, 0).Add(req.PendingTTL)
 		return &user.User{ID: 1, Username: req.Username, Lifecycle: user.LifecyclePending, PendingExpiresAt: &at}, nil
 	}}
-	tr, cleanup := startAuthServer(t, unixserver.WithUserService(usvc))
+	tr, cleanup := startAuthServer(t, unixserver.WithUserService(usvc), unixserver.WithAdminService(currentAdmin()))
 	defer cleanup()
 
 	for _, ttl := range []string{"500ms", "1ns", "999ms", "1500ms", "1999ms"} {
@@ -92,22 +91,28 @@ func TestUnixRT_CreateUser_RefusesFractionalPendingTTL(t *testing.T) {
 	}
 }
 
-// TestUnixRT_CreateUser_OlderServerRefusesPendingTTL is the rolling-upgrade
-// case. The double is a base-version server: it predates the pending-user TTL
-// (protobuf drops pending_ttl_seconds), so it creates the pending account and
-// never sets an expiry. A TTL-bearing create must fail with
-// *CapabilityUnsupportedError and leave no immortal pending account; a create
-// without a TTL still succeeds.
-func TestUnixRT_CreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
+// currentAdmin is the admin service of a server whose cluster has activated
+// the pending-user TTL: its capability report lists pending-user-ttl.
+func currentAdmin() *mockAdminService {
+	adm := newMockAdminService()
+	adm.activeFeatures = []string{"pending-user-ttl"}
+	return adm
+}
+
+// droppingUserSvc is the user service of a server that predates the
+// pending-user TTL (protobuf drops pending_ttl_seconds): it creates the
+// pending account and never sets an expiry. counts reports the creates it
+// received and the accounts it keeps.
+func droppingUserSvc() (usvc *mockUserSvc, counts func() (creates, live int)) {
 	var mu sync.Mutex
-	live := map[uint64]bool{}
+	accounts := map[uint64]bool{}
 	var nextID uint64
-	usvc := &mockUserSvc{
+	usvc = &mockUserSvc{
 		createFn: func(_ context.Context, req *user.CreateUserRequest) (*user.User, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			nextID++
-			live[nextID] = true
+			accounts[nextID] = true
 			lc := user.LifecycleActive
 			if req.Pending {
 				lc = user.LifecyclePending
@@ -117,10 +122,25 @@ func TestUnixRT_CreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
 		deleteFn: func(_ context.Context, id uint64) error {
 			mu.Lock()
 			defer mu.Unlock()
-			delete(live, id)
+			delete(accounts, id)
 			return nil
 		},
 	}
+	return usvc, func() (int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return int(nextID), len(accounts)
+	}
+}
+
+// TestUnixRT_CreateUser_OlderServerRefusesPendingTTL is the rolling-upgrade
+// case (docs/rolling-upgrades/engineering.md T8, clause (5)). The double is a
+// base-version server: its capability report has no active-feature list and
+// it drops pending_ttl_seconds. A TTL-bearing create is refused with
+// *CapabilityUnsupportedError before it is sent, so no account exists; a
+// create without a TTL still succeeds.
+func TestUnixRT_CreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
+	usvc, counts := droppingUserSvc()
 	tr, cleanup := startAuthServer(t, unixserver.WithUserService(usvc))
 	defer cleanup()
 
@@ -128,19 +148,37 @@ func TestUnixRT_CreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
 		WithoutEmailLoginKey: true, Username: "ttl", Pending: true, PendingTTL: "24h",
 	})
 	var unsupported *transport.CapabilityUnsupportedError
-	if !errors.As(err, &unsupported) {
+	if !errors.As(err, &unsupported) || u != nil {
 		t.Fatalf("CreateUser(pending_ttl=24h) on an older server = %+v, %v; want CapabilityUnsupportedError", u, err)
 	}
-	mu.Lock()
-	n := len(live)
-	mu.Unlock()
-	if n != 0 {
-		t.Fatalf("%d pending account(s) survive with no expiry; want 0", n)
+	if creates, _ := counts(); creates != 0 {
+		t.Fatalf("the older server received %d create(s); want 0: the TTL must not be sent", creates)
 	}
 
 	if _, err := tr.CreateUser(context.Background(), &transport.CreateUserRequest{
 		WithoutEmailLoginKey: true, Username: "nottl", Pending: true,
 	}); err != nil {
 		t.Fatalf("CreateUser without a TTL on an older server: %v", err)
+	}
+}
+
+// TestUnixRT_CreateUser_DroppedPendingTTLUndone keeps the post-response check:
+// a server that lists pending-user-ttl and still answers without an expiry
+// has its unexpiring account deleted, and the create fails with
+// *CapabilityUnsupportedError.
+func TestUnixRT_CreateUser_DroppedPendingTTLUndone(t *testing.T) {
+	usvc, counts := droppingUserSvc()
+	tr, cleanup := startAuthServer(t, unixserver.WithUserService(usvc), unixserver.WithAdminService(currentAdmin()))
+	defer cleanup()
+
+	u, err := tr.CreateUser(context.Background(), &transport.CreateUserRequest{
+		WithoutEmailLoginKey: true, Username: "ttl", Pending: true, PendingTTL: "24h",
+	})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) || u != nil {
+		t.Fatalf("CreateUser(pending_ttl=24h) answered without an expiry = %+v, %v; want CapabilityUnsupportedError", u, err)
+	}
+	if creates, live := counts(); creates != 1 || live != 0 {
+		t.Fatalf("creates=%d live=%d; want the one create sent and undone", creates, live)
 	}
 }

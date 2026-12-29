@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -226,10 +225,11 @@ func TestInit_CLI_PINSources(t *testing.T) {
 //
 // Fixed: WithCeremonyCA (gRPC, QUIC, Unix) plus WithRegisterCeremonyCA (the
 // Unix/gRPC shared qrdbServiceServer registration path) now thread the same
-// ceremony.CeremonyCA pkg/server passes to REST and MCP. Each transport's
-// CeremonyInitialize/handleCeremonyInitialize also fails closed with a typed
-// *CeremonyCANotConfiguredError instead of dereferencing a nil CA if the
-// server option was never applied. ceremonyInitProtocols is therefore back
+// ceremony.CeremonyCA pkg/server passes to REST and MCP. If the server option
+// was never applied, each transport fails closed with a typed error instead of
+// dereferencing a nil CA: gRPC and Unix with *CeremonyCANotConfiguredError,
+// QUIC with *ceremony.AdminCredentialRequiresCAError on the paths that need a
+// CA to sign with. ceremonyInitProtocols is therefore back
 // to the full set, and TestInit_CLI_CeremonyCAGap_GRPCQUICUnix (the former
 // panic reproduction) has been removed in favor of this file's positive
 // per-protocol coverage below.

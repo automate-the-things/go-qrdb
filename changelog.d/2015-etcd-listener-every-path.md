@@ -1,3 +1,0 @@
-Fixed:
-
-- **A database's etcd listener follows its applied etcd setting on every path (#2015).** It used to start only on REST `PATCH /v1/databases/{name}/etcd`. It now starts, moves and stops when a database is created with etcd enabled, when its etcd or protocol setting is updated through any transport (REST, gRPC, QUIC, MCP), when it is disabled or dropped, when the node boots with it open, and when a raft node adopts a setting another node wrote (on its next access to the database). `database.Manager.SetEtcdObserver` carries the setting to the server, which registers at `Start` and unregisters at `Stop`; `rest.WithOnEtcdUpdated` is removed. A standalone node still starts no etcd listener.

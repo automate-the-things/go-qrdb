@@ -1,22 +1,22 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -480,6 +480,34 @@ func TestWatchPoll_CompactedSurfacesTypedError(t *testing.T) {
 
 	if _, ok := <-ch; ok {
 		t.Fatal("expected the channel to close after the terminal response")
+	}
+}
+
+// TestWatchPoll_ToolRefusalEndsTheWatch pins that a poll the watch tool
+// refuses without a code -- an empty key -- ends the watch with one Canceled
+// response naming the refusal: every later poll would be refused the same way.
+func TestWatchPoll_ToolRefusalEndsTheWatch(t *testing.T) {
+	withFastWatchPolling(t)
+
+	tr, cleanup := connectWatchHistoryInProcess(t, &fakeHistory{})
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	ch, err := tr.Watch(ctx, "", transport.WatchOptions{})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	resp, ok := <-ch
+	if !ok {
+		t.Fatal("the refusal was retried until the context ended, want a terminal response")
+	}
+	if !resp.Canceled || !strings.Contains(resp.CancelReason, "key is required") {
+		t.Fatalf("response = %+v, want Canceled naming the refusal", resp)
+	}
+	if extra, ok := <-ch; ok {
+		t.Fatalf("response after the terminal one: %+v", extra)
 	}
 }
 

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -89,31 +88,31 @@ func TestUpdateRaft_StateStorageIsKept(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close() })
 	if _, err := m.Create(DatabaseConfig{
 		Name: "storage", Backend: BackendRaft,
-		Raft: &DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendFile},
+		Raft: &DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendMemory},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// Omitted or restating the recorded store: kept.
 	for _, update := range []*DatabaseRaftConfig{
 		{ClusterMode: RaftNone, RaftAddress: "db.example.com:63002"},
-		{ClusterMode: RaftNone, StateStorage: BackendFile},
+		{ClusterMode: RaftNone, StateStorage: BackendMemory},
 	} {
 		if err := m.UpdateRaft("storage", update); err != nil {
 			t.Fatalf("UpdateRaft(%+v): %v", update, err)
 		}
-		if got := storedRaft(t, m, "storage").StateStorage; got != BackendFile {
-			t.Fatalf("state storage after UpdateRaft(%+v) = %q, want %q", update, got, BackendFile)
+		if got := storedRaft(t, m, "storage").StateStorage; got != BackendMemory {
+			t.Fatalf("state storage after UpdateRaft(%+v) = %q, want %q", update, got, BackendMemory)
 		}
 	}
 	// Naming another store: refused, and the record is untouched.
-	err := m.UpdateRaft("storage", &DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendMemory})
+	err := m.UpdateRaft("storage", &DatabaseRaftConfig{ClusterMode: RaftNone, StateStorage: BackendPebble})
 	var refused *StateStorageUpdateError
 	if !errors.As(err, &refused) || refused.Name != "storage" ||
-		refused.Recorded != BackendFile || refused.Requested != BackendMemory || refused.Error() == "" {
+		refused.Recorded != BackendMemory || refused.Requested != BackendPebble || refused.Error() == "" {
 		t.Fatalf("UpdateRaft changing the state storage = %v, want *StateStorageUpdateError", err)
 	}
-	if got := storedRaft(t, m, "storage").StateStorage; got != BackendFile {
-		t.Fatalf("state storage after a refused update = %q, want %q", got, BackendFile)
+	if got := storedRaft(t, m, "storage").StateStorage; got != BackendMemory {
+		t.Fatalf("state storage after a refused update = %q, want %q", got, BackendMemory)
 	}
 }
 

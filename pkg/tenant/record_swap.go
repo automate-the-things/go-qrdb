@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -56,6 +55,10 @@ type tenantRecordUpdater interface {
 	checkTenantUpdate(ctx context.Context, info *TenantInfo, patch TenantPatch) error
 
 	beginStatusChange(ctx context.Context, tenantID string, from, to Status) (func(error), error)
+
+	// fencePlacementChange moves tenantID's identity fence after an update
+	// moved it off a placement that takes identity claims.
+	fencePlacementChange(ctx context.Context, tenantID string) error
 }
 
 // tenantRecordMutation applies one write to info, the tenant record as
@@ -131,11 +134,18 @@ func swapTenantRecord(ctx context.Context, r tenantRecordReader, swapper tenantR
 // when the committed status no longer permits it, and only a patch that sets
 // the status begins a status audit.
 func updateTenantRecord(ctx context.Context, u tenantRecordUpdater, swapper tenantRecordSwapper, tenantID string, patch TenantPatch) (*TenantInfo, error) {
-	return swapTenantRecord(ctx, u, swapper, tenantID, func(info *TenantInfo) (func(error), error) {
+	// leavesClaims is set by the attempt that reaches the store when the
+	// patch moves the tenant from a placement that takes identity claims to
+	// one that takes none. Each attempt recomputes it from the record it
+	// read.
+	leavesClaims := false
+	info, err := swapTenantRecord(ctx, u, swapper, tenantID, func(info *TenantInfo) (func(error), error) {
+		leavesClaims = false
 		if err := u.checkTenantUpdate(ctx, info, patch); err != nil {
 			return nil, err
 		}
 		fromStatus := info.Status
+		fromIsolation := info.EffectiveIsolationType()
 		if err := applyStatus(info, patch); err != nil {
 			return nil, err
 		}
@@ -150,8 +160,23 @@ func updateTenantRecord(ctx context.Context, u tenantRecordUpdater, swapper tena
 		}
 		applyDescriptive(info, patch)
 		applyRegistrationMode(info, patch.RegistrationMode)
-		return u.beginStatusChange(ctx, tenantID, fromStatus, info.Status)
+		settle, err := u.beginStatusChange(ctx, tenantID, fromStatus, info.Status)
+		if err != nil {
+			return nil, err
+		}
+		leavesClaims = !IAMBehindTenantBarrier(fromIsolation) && IAMBehindTenantBarrier(info.EffectiveIsolationType())
+		return settle, nil
 	})
+	if leavesClaims {
+		// After the commit, and also after a commit error that may have
+		// landed: a create that read the fence under the old placement
+		// passed its placement check before this commit, so moving the
+		// fence now refuses its batch (fencePlacementChange).
+		if ferr := u.fencePlacementChange(ctx, tenantID); ferr != nil {
+			return nil, errors.Join(err, ferr)
+		}
+	}
+	return info, err
 }
 
 // replaceQuotas and replaceEntitlements are UpdateQuotas' and
@@ -320,4 +345,57 @@ func setUsage(resource quota.Resource, value int64) tenantRecordMutation {
 		}
 		return nil, nil
 	}
+}
+
+// errUsageMoved ends a raiseUsage whose counter changed since it was read.
+var errUsageMoved = errors.New("tenant: quota usage changed since it was read")
+
+// raiseUsage sets the counter from the value it was read at to the counted
+// one, and refuses with errUsageMoved when the committed counter is no longer
+// that value: a create or a delete moved it, so the count may be stale.
+func raiseUsage(resource quota.Resource, from, to int64) tenantRecordMutation {
+	set := setUsage(resource, to)
+	return func(info *TenantInfo) (func(error), error) {
+		var current int64
+		if info.Quotas != nil {
+			var err error
+			if current, err = info.Quotas.CurrentUsage(resource); err != nil {
+				return nil, &StoreError{Op: "count-quota-usage", Err: err}
+			}
+		}
+		if current != from {
+			return nil, errUsageMoved
+		}
+		return set(info)
+	}
+}
+
+// usageRecord is the part of a tenant service countUsage needs.
+type usageRecord interface {
+	GetQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource) (int64, error)
+	swapRecord(ctx context.Context, tenantID string, mutate tenantRecordMutation) (*TenantInfo, error)
+}
+
+// countUsage is CountQuotaUsage's write. The counter is read before the
+// count, so an object deleted after it was counted has moved the counter by
+// the time the count is written, and the count is taken again.
+func countUsage(ctx context.Context, r usageRecord, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error {
+	for attempt := 1; attempt <= maxTenantUpdateAttempts; attempt++ {
+		recorded, err := r.GetQuotaUsage(ctx, tenantID, resource)
+		if err != nil {
+			return err
+		}
+		existing, err := count(ctx)
+		if err != nil {
+			return &StoreError{Op: "count-quota-usage", Err: err}
+		}
+		if existing <= recorded {
+			return nil
+		}
+		_, err = r.swapRecord(ctx, tenantID, raiseUsage(resource, recorded, existing))
+		if !errors.Is(err, errUsageMoved) {
+			return err
+		}
+	}
+	return &ConcurrentUpdateError{TenantID: tenantID, Attempts: maxTenantUpdateAttempts}
 }

@@ -1,16 +1,22 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package volume
 
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -23,6 +29,28 @@ import (
 type fakeMVCC struct {
 	*fakeKV
 	leases *fakeLeases
+
+	// writes counts every Put and PutWithLease asked of the store, failed
+	// ones included; failPut, when set, is what they return.
+	writes  atomic.Int64
+	failPut atomic.Pointer[error]
+}
+
+// setFailPut sets (or, with nil, clears) the error a write returns.
+func (m *fakeMVCC) setFailPut(err error) {
+	if err == nil {
+		m.failPut.Store(nil)
+		return
+	}
+	m.failPut.Store(&err)
+}
+
+func (m *fakeMVCC) Put(ctx context.Context, key string, value []byte) error {
+	m.writes.Add(1)
+	if err := m.failPut.Load(); err != nil {
+		return *err
+	}
+	return m.fakeKV.Put(ctx, key, value)
 }
 
 func newFakeMVCC(leases *fakeLeases) *fakeMVCC {

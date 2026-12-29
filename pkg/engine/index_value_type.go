@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package engine
 
@@ -38,4 +37,45 @@ func IndexCreateValueType(opts protocol.IndexCreateOptions) index.IndexValueType
 		return index.IndexValueTypeNumeric
 	}
 	return index.IndexValueTypeString
+}
+
+// IndexCreateTextEncoding returns the text entry encoding an index create
+// command asks for: index.TextEncodingVersion when the command carries the
+// key-order flag (protocol.IndexCreateOptions.KeyOrder), 0 -- the raw value,
+// what every create before the flag built -- otherwise.
+func IndexCreateTextEncoding(opts protocol.IndexCreateOptions) int {
+	if opts.KeyOrder {
+		return index.TextEncodingVersion
+	}
+	return 0
+}
+
+// indexDefinition is an index that reports the definition it was built from
+// (index.StoragePebbleIndex).
+type indexDefinition interface {
+	Config() index.IndexConfig
+}
+
+// hasDefinition reports whether existing reports the definition it was built
+// from; an encoding-only rebuild keeps that definition, so an index that does
+// not report one is never rebuilt by that path
+// (indexdef.TextEncodingUpgrade).
+func hasDefinition(existing index.Index) bool {
+	_, ok := existing.(indexDefinition)
+	return ok
+}
+
+// definitionOf returns the definition existing was built from, the zero
+// config when it does not report one (hasDefinition).
+func definitionOf(existing index.Index) index.IndexConfig {
+	if def, ok := existing.(indexDefinition); ok {
+		return def.Config()
+	}
+	return index.IndexConfig{}
+}
+
+// definitionUnique reports whether cfg defines a unique index, as
+// indexdef.RebuildOptions reads it: a rebuild keeping cfg is unique.
+func definitionUnique(cfg index.IndexConfig) bool {
+	return cfg.Unique || cfg.Type == index.IndexTypeUnique
 }

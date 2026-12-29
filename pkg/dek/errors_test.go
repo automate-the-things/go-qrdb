@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package dek
 
@@ -13,6 +18,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
@@ -42,12 +48,19 @@ func TestErrorsMatchTheirClassAndNameTheirSubject(t *testing.T) {
 		{&LegacyKeyringFormatError{TenantID: "a", Format: 1}, ErrLegacyKeyringFormat, "format 1", false},
 		{&KeyDirNotConfiguredError{}, ErrKeyDirNotConfigured, "software", false},
 		{&KeyWrapFailedError{TenantID: "a", Version: 2, Err: cause}, ErrKeyWrapFailed, "version 2", true},
+		{&InvalidInputError{Op: "CreateKey", Field: "key name", Reason: "is longer than 128 bytes"}, ErrInvalidInput, "key name is longer than 128 bytes", false},
+		{&UnknownKeyError{TenantID: "a", KeyName: "orders"}, ErrUnknownKey, `"orders"`, false},
+		{&KeyExistsError{TenantID: "a", KeyName: "orders"}, ErrKeyExists, `"orders"`, false},
+		{&KeyDisabledError{TenantID: "a", KeyName: "orders", DisabledAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}, ErrKeyDisabled, "2026-01-02T03:04:05Z", false},
+		{&KeyDestroyedError{TenantID: "a", KeyName: "orders"}, ErrKeyDestroyed, `"orders"`, false},
+		{&UnsupportedError{Op: "CreateKey"}, ErrUnsupported, "CreateKey", false},
 	}
 	all := []error{
 		ErrInvalidInput, ErrCrossTenant, ErrMalformedCiphertext, ErrAuthenticationFailed,
 		ErrUnknownVersion, ErrVersionRetired, ErrRetireCurrentVersion, ErrKeyringUnavailable,
 		ErrCorruptKeyring, ErrConcurrentUpdate, ErrCrypto,
 		ErrLegacyKeyringFormat, ErrKeyDirNotConfigured, ErrKeyWrapFailed,
+		ErrUnknownKey, ErrKeyExists, ErrKeyDisabled, ErrKeyDestroyed, ErrUnsupported,
 	}
 	for _, c := range cases {
 		if !strings.Contains(c.err.Error(), c.contains) {

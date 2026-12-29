@@ -1,16 +1,22 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package dek
 
 import (
 	"errors"
 	"strconv"
+	"time"
 )
 
 // Sentinel classes. Every error this package returns matches exactly one of
@@ -54,15 +60,34 @@ var (
 	// reference, or a KEK authentication failure. The cause is
 	// deliberately not distinguished further; see KeyWrapFailedError.
 	ErrKeyWrapFailed = errors.New("dek: key-wrap provider failed")
+	// ErrUnknownKey: the tenant has no named key of that name.
+	ErrUnknownKey = errors.New("dek: unknown named key")
+	// ErrKeyExists: the tenant already has a named key of that name; a
+	// destroyed key keeps its name taken.
+	ErrKeyExists = errors.New("dek: named key already exists")
+	// ErrKeyDisabled: the named key is disabled and refuses encrypt, decrypt
+	// and rotate.
+	ErrKeyDisabled = errors.New("dek: named key is disabled")
+	// ErrKeyDestroyed: the named key's material was destroyed.
+	ErrKeyDestroyed = errors.New("dek: named key is destroyed")
+	// ErrUnsupported: the tenant DEK provider does not implement the
+	// operation (a composer's device without dek.NamedProvider).
+	ErrUnsupported = errors.New("dek: operation not supported by the tenant DEK provider")
 )
 
-// InvalidInputError reports a missing or malformed argument.
+// InvalidInputError reports a missing or malformed argument. Reason, when
+// set, says what is wrong with a supplied value; an empty Reason means the
+// argument was missing.
 type InvalidInputError struct {
-	Op    string
-	Field string
+	Op     string
+	Field  string
+	Reason string
 }
 
 func (e *InvalidInputError) Error() string {
+	if e.Reason != "" {
+		return "dek " + e.Op + ": " + e.Field + " " + e.Reason
+	}
 	return "dek " + e.Op + ": " + e.Field + " is required"
 }
 
@@ -268,6 +293,10 @@ func (e *KeyDirNotConfiguredError) Is(target error) bool { return target == ErrK
 // ID, a bad key reference, and a KEK authentication failure alike --
 // deliberately one answer, the same discipline AuthenticationFailedError
 // holds at the ciphertext layer one level up.
+//
+// Err is the cause, for errors.Is and errors.As. The provider's text is never
+// part of this error's text, which reaches callers: a provider handles the
+// key, and its error may quote what it was given.
 type KeyWrapFailedError struct {
 	TenantID string
 	Version  uint64
@@ -279,8 +308,10 @@ func (e *KeyWrapFailedError) Error() string {
 	if e.Version != 0 {
 		msg += " version " + strconv.FormatUint(e.Version, 10)
 	}
-	if e.Err != nil {
-		msg += ": " + e.Err.Error()
+	// Only a reason this package wrote is shown, never the text of the cause.
+	var own *recordShapeError
+	if errors.As(e.Err, &own) {
+		msg += ": " + own.reason
 	}
 	return msg
 }
@@ -306,3 +337,74 @@ func (e *CryptoError) Is(target error) bool { return target == ErrCrypto }
 
 // Unwrap returns the primitive's error.
 func (e *CryptoError) Unwrap() error { return e.Err }
+
+// UnknownKeyError reports a key name the tenant has never created.
+type UnknownKeyError struct {
+	TenantID string
+	KeyName  string
+}
+
+func (e *UnknownKeyError) Error() string {
+	return "dek: tenant " + strconv.Quote(e.TenantID) + " has no key named " + strconv.Quote(e.KeyName)
+}
+
+// Is matches ErrUnknownKey.
+func (e *UnknownKeyError) Is(target error) bool { return target == ErrUnknownKey }
+
+// KeyExistsError reports a create under a name the tenant already holds. A
+// destroyed key keeps its name, so it is reported here too.
+type KeyExistsError struct {
+	TenantID string
+	KeyName  string
+}
+
+func (e *KeyExistsError) Error() string {
+	return "dek: tenant " + strconv.Quote(e.TenantID) + " already has a key named " + strconv.Quote(e.KeyName)
+}
+
+// Is matches ErrKeyExists.
+func (e *KeyExistsError) Is(target error) bool { return target == ErrKeyExists }
+
+// KeyDisabledError reports an encrypt, decrypt or rotate under a disabled
+// named key. DisabledAt is when the key was disabled.
+type KeyDisabledError struct {
+	TenantID   string
+	KeyName    string
+	DisabledAt time.Time
+}
+
+func (e *KeyDisabledError) Error() string {
+	return "dek: tenant " + strconv.Quote(e.TenantID) + " key " + strconv.Quote(e.KeyName) +
+		" is disabled since " + e.DisabledAt.UTC().Format(time.RFC3339)
+}
+
+// Is matches ErrKeyDisabled.
+func (e *KeyDisabledError) Is(target error) bool { return target == ErrKeyDisabled }
+
+// KeyDestroyedError reports a use of a named key whose material was
+// destroyed.
+type KeyDestroyedError struct {
+	TenantID string
+	KeyName  string
+}
+
+func (e *KeyDestroyedError) Error() string {
+	return "dek: tenant " + strconv.Quote(e.TenantID) + " key " + strconv.Quote(e.KeyName) + " is destroyed"
+}
+
+// Is matches ErrKeyDestroyed.
+func (e *KeyDestroyedError) Is(target error) bool { return target == ErrKeyDestroyed }
+
+// UnsupportedError reports an operation the configured tenant DEK provider
+// does not implement: a composer's dek.Provider that is not also a
+// dek.NamedProvider answers every named-key call with it.
+type UnsupportedError struct {
+	Op string
+}
+
+func (e *UnsupportedError) Error() string {
+	return "dek " + e.Op + ": not supported by the configured tenant DEK provider"
+}
+
+// Is matches ErrUnsupported.
+func (e *UnsupportedError) Is(target error) bool { return target == ErrUnsupported }

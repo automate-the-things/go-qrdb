@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package user
 
 import (
@@ -394,7 +407,7 @@ func TestCreateUser_RefusedClaimReleaseIsAudited(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			kv := &faultKV{memKVStore: newMemKVStore(), failPutPrefix: keyPrefixPrimary, err: putErr}
-			inner, err := tenant.NewIdentityIndex(kv.memKVStore)
+			inner, err := newLiveIdentityIndex(kv.memKVStore)
 			if err != nil {
 				t.Fatalf("tenant.NewIdentityIndex: %v", err)
 			}

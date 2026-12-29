@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -357,6 +362,17 @@ func openWrapped(aead cipher.AEAD, nonce, ciphertext, aad []byte) (*secure.Buffe
 // and works while the barrier is sealed. A missing blob, or one written before
 // holder rosters existed, is ErrHolderRosterMissing.
 func (b *StorageBarrier) loadWrapped(ctx context.Context, domain QuorumDomain) (*wrappedRootKey, *HolderRoster, []byte, error) {
+	if domain == DomainRecovery {
+		// Recovery keys a committed migration replaced open nothing: they
+		// count as absent until they are deleted.
+		replaced, err := b.recoveryKeysReplaced(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if replaced {
+			return nil, nil, nil, ErrHolderRosterMissing
+		}
+	}
 	exists, err := b.base.Exists(ctx, b.wrappedKeyPath(domain))
 	if err != nil {
 		return nil, nil, nil, err

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package middleware
 
@@ -320,11 +319,14 @@ func WithPendingAdminCompleter(c PendingAdminCompleter) Option {
 	return func(m *AuthMiddleware) { m.pendingCompleter = c }
 }
 
-// completePendingAdmin reports whether it ran the completion of tenantID's
-// pending first admin, so the caller reads the account once more, because the certificate on this request is the one that admin was
-// onboarded with, and the lookup that preceded it (u, err) found no account
-// for it or one without a certificate binding. Any other request, and every
-// system tenant one, leaves the record to onboarding's own completion.
+// completePendingAdmin reports whether the caller reads the account once
+// more after the lookup that preceded it (u, err) found no account for this
+// request's certificate, or one without a certificate binding. It does when
+// the certificate is the one tenantID's pending first admin was onboarded
+// with -- having run that admin's completion first -- and when the pending
+// record is already gone, since a completion may have consumed it after the
+// lookup read (go-qrdb#2425). Any other request, and every system tenant one,
+// leaves the record to onboarding's own completion.
 func (m *AuthMiddleware) completePendingAdmin(ctx context.Context, tenantID string, u *user.User, err error) bool {
 	if m.pendingCompleter == nil || m.pendingAdmins == nil || tenantid.IsSystem(tenantID) {
 		return false
@@ -341,7 +343,20 @@ func (m *AuthMiddleware) completePendingAdmin(ctx context.Context, tenantID stri
 		return false
 	}
 	pending, perr := m.pendingAdmins.Get(ctx, tenantID)
-	if perr != nil || pending == nil || pending.Thumbprint != presented {
+	if perr != nil {
+		return false
+	}
+	if pending == nil {
+		// No record now does not mean there was none when the lookup read
+		// the account: a completion that ran in between wrote the account
+		// and its binding before it deleted the record, so the record's
+		// absence, read after the lookup, orders that write before a second
+		// read (go-qrdb#2425). Read once more where the lookup's answer
+		// refuses the certificate -- no account, or an unbound one under
+		// the "required" posture; an unbound account is admitted otherwise.
+		return unf != nil || m.bindingPolicy == auth.MTLSBindingRequired
+	}
+	if pending.Thumbprint != presented {
 		return false
 	}
 	if cerr := m.pendingCompleter.CompletePendingTenantAdminOnce(ctx, tenantID); cerr != nil {
@@ -488,7 +503,7 @@ func (m *AuthMiddleware) grantBootstrapFallback(ctx context.Context, caller *aut
 //
 // The distinction matters wherever a non-nil error is read as "RBAC said no".
 // Both bootstrap fallbacks did exactly that, and an *audit.GateError sent them
-// down a path meant for a genuine denial. so_middleware.go's SO-PIN gate has
+// down a path meant for a genuine denial. so_gate.go's SO-PIN gate has
 // the identical hazard and uses this same predicate for the same reason.
 //
 // THE NARROW AuthFailureAuditUnavailable CLASS, never the wider

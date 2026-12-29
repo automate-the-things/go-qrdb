@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -25,6 +24,7 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
 )
 
@@ -88,8 +88,9 @@ type mcpTenantBarrierStatus struct {
 
 	ClusterSeal *transport.ClusterSeal `json:"cluster_seal,omitempty"`
 
-	KeyFingerprint string                        `json:"key_fingerprint,omitempty"`
-	Nodes          []transport.TenantBarrierNode `json:"nodes,omitempty"`
+	KeyFingerprint string                              `json:"key_fingerprint,omitempty"`
+	Nodes          []transport.TenantBarrierNode       `json:"nodes,omitempty"`
+	KeyProvider    *transport.TenantBarrierKeyProvider `json:"key_provider,omitempty"`
 }
 
 // CreateTenant creates a new tenant by calling the qrdb_tenant_create MCP tool.
@@ -102,6 +103,11 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
+		return nil, err
+	}
+	// A placement policy goes only to a server that lists
+	// serving-set-placement as active: another would drop it.
+	if err := placementsend.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
 		return nil, err
 	}
 
@@ -129,6 +135,7 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		"so_cert_pem":       req.SOCertPEM,
 		"so_chain_pem":      req.SOChainPEM,
 		"so_pin":            string(req.SOPin),
+		"placement_policy":  string(req.PlacementPolicy),
 	} {
 		if value != "" {
 			args[name] = value
@@ -743,6 +750,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		ClusterSeal:     raw.ClusterSeal,
 		KeyFingerprint:  raw.KeyFingerprint,
 		Nodes:           raw.Nodes,
+		KeyProvider:     raw.KeyProvider,
 	}, nil
 }
 

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package sdk
 
@@ -192,6 +191,42 @@ const (
 // NewBarrierKeyProvider returns the default BarrierKeyProvider over a
 // StrategyRegistry. (Aliases pkg/seal.NewBarrierKeyProvider.)
 var NewBarrierKeyProvider = seal.NewBarrierKeyProvider
+
+// BarrierKeyRefusedError is what a BarrierKeyProvider returns when it will not
+// release the barrier key; its Reason stays in the node's log. It matches
+// ErrBarrierKeyRefused under errors.Is. (Aliases pkg/seal.BarrierKeyRefusedError.)
+type BarrierKeyRefusedError = seal.BarrierKeyRefusedError
+
+// BarrierKeyUnavailableError is what a BarrierKeyProvider returns when it
+// cannot answer; the failure it wraps stays in the node's log. It matches
+// ErrBarrierKeyUnavailable under errors.Is. (Aliases
+// pkg/seal.BarrierKeyUnavailableError.)
+type BarrierKeyUnavailableError = seal.BarrierKeyUnavailableError
+
+// ErrBarrierKeyRefused matches a refused release: a barrier init or unseal
+// failure from a provider that would not release the key. (Aliases
+// pkg/seal.ErrBarrierKeyRefused.)
+var ErrBarrierKeyRefused = seal.ErrBarrierKeyRefused
+
+// ErrBarrierKeyUnavailable matches a provider that could not answer. (Aliases
+// pkg/seal.ErrBarrierKeyUnavailable.)
+var ErrBarrierKeyUnavailable = seal.ErrBarrierKeyUnavailable
+
+// BarrierKeyOutcome is what a key provider answered: released, refused or
+// unavailable. (Aliases pkg/seal.BarrierKeyOutcome.)
+type BarrierKeyOutcome = seal.BarrierKeyOutcome
+
+// The BarrierKeyOutcome values. (Aliases pkg/seal.)
+const (
+	BarrierKeyReleased    = seal.BarrierKeyReleased
+	BarrierKeyRefused     = seal.BarrierKeyRefused
+	BarrierKeyUnavailable = seal.BarrierKeyUnavailable
+)
+
+// BarrierKeyOutcomeOf classifies a provider or barrier error as one of the
+// outcomes (nil is a release); ok is false for any other failure. (Aliases
+// pkg/seal.BarrierKeyOutcomeOf.)
+var BarrierKeyOutcomeOf = seal.BarrierKeyOutcomeOf
 
 // SystemBarrierStrategy seals a tenant root key under the already-unsealed
 // system barrier, enabling credential-free system-managed auto-unseal. (Aliases

@@ -1,22 +1,22 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
@@ -128,9 +128,13 @@ func (c *remoteRBACClient) Authorize(ctx context.Context, identity *Identity, re
 }
 
 // ListPermissions resolves the identity's roles through the server's
-// ResolvePermissions endpoint, behind its permissions:resolve guard, then
-// expands wildcard grants into the concrete permissions they cover, sorted
-// by name, each with its declared scope.
+// ResolvePermissions endpoint, behind its permissions:resolve guard, and
+// expands the result as the embedded client does (role.EffectivePermissions):
+// the grants the resolved permissions imply (admin:capabilities with
+// users:create, internal/impliedgrant) are added, as the server's Authorize
+// allows them, and wildcard grants become the concrete permissions they
+// cover. The listing is sorted by name, each permission with its declared
+// scope.
 func (c *remoteRBACClient) ListPermissions(ctx context.Context, identity *Identity) ([]PermissionInfo, error) {
 	if err := validateIdentity(identity); err != nil {
 		return nil, err
@@ -143,7 +147,7 @@ func (c *remoteRBACClient) ListPermissions(ctx context.Context, identity *Identi
 	for i, name := range resp.Permissions {
 		granted[i] = permission.Permission(name)
 	}
-	names := permission.ExpandAll(granted)
+	names := permission.ExpandAll(impliedgrant.With(granted))
 	out := make([]PermissionInfo, len(names))
 	for i, p := range names {
 		info, err := PermissionInfoFromDomain(p)

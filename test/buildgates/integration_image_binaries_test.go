@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package buildgates
 
 import (
@@ -277,6 +290,38 @@ func TestITTagHashesHarnessTags(t *testing.T) {
 	}
 	if c := makeOutput(t, root, "it-hash", "IT_HARNESS_TAGS=codec_json raft"); c != a {
 		t.Errorf("make it-hash is %q then %q for one IT_HARNESS_TAGS value, want one hash", a, c)
+	}
+}
+
+// TestITTagHashesITTags holds the integration image's content tag to the tag
+// set docker-build-it passes as --build-arg IT_TAGS: a command-line IT_TAGS
+// changes what the image compiles, so it must change the image's name too, or
+// docker-build-it reuses an image warmed for another tag set (#2471).
+func TestITTagHashesITTags(t *testing.T) {
+	root := repoRoot(t)
+	plain := makeOutput(t, root, "it-hash")
+	other := makeOutput(t, root, "it-hash", "IT_TAGS=codec_json,integration")
+	if plain == "" || plain == other {
+		t.Errorf("make it-hash gives %q plain and %q under IT_TAGS=codec_json,integration, want two hashes", plain, other)
+	}
+	def := makeOutput(t, root, "--eval=it-tags-probe: ; @echo '$(IT_TAGS)'", "it-tags-probe")
+	if def == "" {
+		t.Fatal("make prints an empty default IT_TAGS")
+	}
+	if same := makeOutput(t, root, "it-hash", "IT_TAGS="+def); same != plain {
+		t.Errorf("make it-hash is %q plain and %q under the default IT_TAGS=%s, want one hash", plain, same, def)
+	}
+}
+
+// TestITTagSeparatesTagLists pins #2513: IT_TAGS and IT_HARNESS_TAGS are
+// separate build arguments, so moving a tag from the end of one list to the
+// start of the other must name a new image.
+func TestITTagSeparatesTagLists(t *testing.T) {
+	root := repoRoot(t)
+	a := makeOutput(t, root, "it-hash", "IT_TAGS=a qrdb_etcd", "IT_HARNESS_TAGS=b")
+	b := makeOutput(t, root, "it-hash", "IT_TAGS=a", "IT_HARNESS_TAGS=qrdb_etcd b")
+	if a == "" || a == b {
+		t.Errorf("make it-hash gives %q and %q when qrdb_etcd moves from IT_TAGS to IT_HARNESS_TAGS, want two hashes", a, b)
 	}
 }
 

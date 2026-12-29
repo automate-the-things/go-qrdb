@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package quic implements the QUIC transport for the QRDB SDK. It
 // communicates with the QRDB native QUIC server using a binary wire
@@ -419,6 +418,10 @@ func (t *Transport) probeHealth(ctx context.Context) error {
 // and an Unauthenticated answer is a typed refusal Connect returns as
 // such. See the identical
 // helper in sdk/go/transport/grpc/transport.go for the full rationale.
+// permissionDeniedStatus is the RequestError.StatusCode of a call the server
+// refused on the caller's permissions.
+const permissionDeniedStatus = int(wire.StatusPermissionDenied)
+
 func reachableButUnauthorized(err error) bool {
 	var reqErr *transport.RequestError
 	if !errors.As(err, &reqErr) {
@@ -859,6 +862,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		RAG:         resp.GetRag(),
 
 		UnencryptedAtRest: resp.GetUnencryptedAtRest(),
+		ActiveFeatures:    resp.GetActiveFeatures(),
 	}, nil
 }
 
@@ -1195,6 +1199,9 @@ func (t *Transport) call(ctx context.Context, method string, payload []byte) ([]
 	if t.send != nil {
 		return t.sendFrame(ctx, method, payload)
 	}
+	if t.conn == nil {
+		return nil, t.notConnected()
+	}
 
 	stream, err := t.conn.OpenStreamSync(ctx)
 	if err != nil {
@@ -1235,6 +1242,12 @@ func (t *Transport) call(ctx context.Context, method string, payload []byte) ([]
 	}
 
 	return respPayload, nil
+}
+
+// notConnected is the refusal of a call or a watch on a transport that has no
+// connection because Connect has not succeeded.
+func (t *Transport) notConnected() error {
+	return &transport.ConnectionError{Address: t.config.Address, Err: &notConnectedError{}}
 }
 
 // sendFrame hands the request frame to the transport's FrameSender and maps

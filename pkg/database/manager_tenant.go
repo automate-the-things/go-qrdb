@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -109,12 +108,18 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 
 	var failures []error
 	recorded := make(map[string]DatabaseMeta, len(metas))
+	// refused names the records validateRecordMeta turned down. An entry this
+	// node holds under such a name is left exactly as it is: a refused
+	// record opens nothing and releases nothing, so it is not taken for the
+	// entry's record having gone.
+	refused := make(map[string]bool)
 	valid := metas[:0:0]
 	for _, meta := range metas {
 		if verr := validateRecordMeta(keyFor(tenantID, meta.Name), meta); verr != nil {
 			m.logger.Warn("database catalog record refused: it names no valid database of the tenant",
 				slog.String("tenant", tenantID), slog.String("error", verr.Error()))
 			failures = append(failures, verr)
+			refused[meta.Name] = true
 			continue
 		}
 		recorded[meta.Name] = meta
@@ -128,6 +133,9 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			return true
 		}
 		meta, ok := recorded[k.name]
+		if !ok && refused[k.name] {
+			return true
+		}
 		if _, rerr := m.reconcile(ctx, cat, k, db, meta, ok); rerr != nil {
 			m.logger.Warn("obsolete database entry not released; it is refused until it is",
 				slog.String("tenant", k.tenant), slog.String("name", k.name),
@@ -143,7 +151,9 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 		// Another node holds it: it is listed as the catalog records it,
 		// and nothing is opened here.
 		if _, held := m.ownerRefusal(key, meta); held {
-			infos = append(infos, remoteInfo(meta))
+			info := remoteInfo(meta)
+			info.Binding = m.describeBinding(meta)
+			infos = append(infos, info)
 			continue
 		}
 		db, oerr := m.openRecord(ctx, key, meta)
@@ -312,7 +322,8 @@ func (m *Manager) DropForTenant(ctx context.Context, name string) error {
 	return m.drop(ctx, keyFor(db.TenantID(), name), db)
 }
 
-// UpdateProtocolForTenant updates protocol config after verifying tenant ownership.
+// UpdateProtocolForTenant is UpdateProtocol after verifying tenant ownership:
+// it sets MySQL and PostgreSQL and ignores protocol.Etcd.
 func (m *Manager) UpdateProtocolForTenant(ctx context.Context, name string, protocol ProtocolConfig) error {
 	db, err := m.GetOwned(name, tenant.FromContext(ctx))
 	if err != nil {

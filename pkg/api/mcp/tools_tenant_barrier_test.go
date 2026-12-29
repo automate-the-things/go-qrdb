@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build codec_json && raft && qrdb_ts && qrdb_vector && qrdb_mysql && qrdb_pgsql && qrdb_etcd
 
@@ -22,8 +21,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -786,6 +787,54 @@ func TestTenantBarrierHandlers_ScopeDenied(t *testing.T) {
 			}
 			if text := resultText(t, result); !strings.Contains(text, "authorization denied") {
 				t.Errorf("expected 'authorization denied' in result, got %q", text)
+			}
+		})
+	}
+}
+
+// keyProviderOutcomes are the two outcomes a key provider can give besides a
+// release, and the key_provider object each must read as on the wire.
+var keyProviderOutcomes = []struct {
+	status tenant.BarrierKeyProviderStatus
+	wire   map[string]any
+}{
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "refused", Custody: "owner", AttemptedAt: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "refused", "custody": "owner", "attempted_at": "2026-12-17T09:30:00Z"},
+	},
+	{
+		status: tenant.BarrierKeyProviderStatus{Outcome: "unavailable", AttemptedAt: time.Date(2026, 12, 17, 9, 31, 0, 0, time.UTC)},
+		wire:   map[string]any{"outcome": "unavailable", "attempted_at": "2026-12-17T09:31:00Z"},
+	},
+}
+
+// TestHandleTenantBarrierStatus_KeyProvider pins that both outcomes of the
+// key provider's last attempt are in the tool result as key_provider, the
+// same as on every other transport.
+func TestHandleTenantBarrierStatus_KeyProvider(t *testing.T) {
+	for _, tc := range keyProviderOutcomes {
+		t.Run(tc.status.Outcome, func(t *testing.T) {
+			kp := tc.status
+			svc := newMockTenantService()
+			svc.barrierStatusFn = func(_ context.Context, id string) (*tenant.TenantBarrierStatus, error) {
+				return &tenant.TenantBarrierStatus{TenantID: id, Sealed: true, Initialized: true, KeyProvider: &kp}, nil
+			}
+			handler := handleTenantBarrierStatus(svc, allowAllTenantScope)
+
+			req := buildCallToolRequest(t, "qrdb_tenant_barrier_status", map[string]any{"tenant_id": "acme"})
+			result, err := handler(context.Background(), req)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result.IsError {
+				t.Fatal("unexpected error result")
+			}
+			var got map[string]any
+			if err := json.Unmarshal([]byte(resultText(t, result)), &got); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if !reflect.DeepEqual(got["key_provider"], tc.wire) {
+				t.Fatalf("key_provider = %#v, want %#v", got["key_provider"], tc.wire)
 			}
 		})
 	}
