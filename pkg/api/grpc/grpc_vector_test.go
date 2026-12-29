@@ -2259,8 +2259,8 @@ func TestStringToProtoIndexType_AllValues(t *testing.T) {
 
 func TestGRPC_Scan_Success(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.store["key1"] = []byte("val1")
-	kvSvc.store["key2"] = []byte("val2")
+	kvSvc.Store["key1"] = []byte("val1")
+	kvSvc.Store["key2"] = []byte("val2")
 	client, cleanup := startTestServer(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
@@ -2275,9 +2275,9 @@ func TestGRPC_Scan_Success(t *testing.T) {
 
 func TestGRPC_Scan_WithPrefix(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.store["app:1"] = []byte("v1")
-	kvSvc.store["app:2"] = []byte("v2")
-	kvSvc.store["other:1"] = []byte("v3")
+	kvSvc.Store["app:1"] = []byte("v1")
+	kvSvc.Store["app:2"] = []byte("v2")
+	kvSvc.Store["other:1"] = []byte("v3")
 	client, cleanup := startTestServer(t, kvSvc, newMockAdminService())
 	defer cleanup()
 

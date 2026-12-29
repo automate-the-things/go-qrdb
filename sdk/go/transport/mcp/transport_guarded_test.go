@@ -144,7 +144,7 @@ func TestMCP_PutIfAbsent_BinaryRoundTrip(t *testing.T) {
 
 func TestMCP_PutIfAbsent_ServiceError(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.putErr = errors.New("proposal failed")
+	kvSvc.PutErr = errors.New("proposal failed")
 	tr, cleanup := connectInProcess(t, kvSvc, newMockAdminService())
 	defer cleanup()
 

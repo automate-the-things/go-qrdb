@@ -54,8 +54,8 @@ func grantOnlyAuthz(perms ...permission.Permission) grantOnlyAuthorizer {
 func seededKVTransport(t *testing.T, authz auth.Authorizer) *Transport {
 	t.Helper()
 	kv := newMockKVService()
-	kv.store["app/k1"] = []byte("v1")
-	kv.store["app/k2"] = []byte("v2")
+	kv.Store["app/k1"] = []byte("v1")
+	kv.Store["app/k2"] = []byte("v2")
 	tr, err := New(kv, &mockAdminService{}, WithAuthMiddleware(authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)))))
 	if err != nil {
 		t.Fatalf("New: %v", err)
