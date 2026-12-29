@@ -550,7 +550,9 @@ resolved. So the provider memoizes, for the duration of one statement:
 - each servicer the registry resolves for the session's (tenant, database);
 - each table definition (`GetTable`, including "no such table");
 - each view definition (`GetView`, including "no such view");
-- the foreign keys naming a parent table (`ReferencingForeignKeys`).
+- the foreign keys naming a parent table (`ReferencingForeignKeys`). A write
+  asks for every table it can reach through a constraint; all of those lookups
+  are answered from one scan of the database's catalog.
 
 | Rule | Why |
 |---|---|
