@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"errors"
 	"maps"
 	"net"
 	"slices"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/builtinmethod"
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
@@ -65,6 +67,37 @@ func unenforcedMethodRuleError(limits *ratelimit.Registry, modules ...apimodule.
 	}
 	return nil
 }
+
+// methodRuleErrorOn is the refusal of a method rule in limits, the registry of
+// a middleware that has a rate limiter when limited is true: the refusal of
+// the rule itself (unenforcedMethodRuleError) or, for rules the listener would
+// take, of a middleware with nothing to enforce them (unlimitedMethodRuleError),
+// as a node refuses them.
+func methodRuleErrorOn(limits *ratelimit.Registry, limited bool, modules []apimodule.ServiceModule) error {
+	if err := unenforcedMethodRuleError(limits, modules...); err != nil {
+		return err
+	}
+	if methods := slices.Sorted(maps.Keys(limits.MethodEntries())); !limited && len(methods) > 0 {
+		return &unlimitedMethodRuleError{refusal: &ratelimit.UnenforcedMethodRuleError{Method: methods[0]}}
+	}
+	return nil
+}
+
+// unlimitedMethodRuleError is the refusal of a method rule on a middleware
+// with rate-limit policies and no rate limiter. It unwraps to the
+// *ratelimit.UnenforcedMethodRuleError naming the method and no listener, as
+// a node's refusal of the same middleware does.
+type unlimitedMethodRuleError struct {
+	refusal *ratelimit.UnenforcedMethodRuleError
+}
+
+func (e *unlimitedMethodRuleError) Error() string {
+	return "mcp: method rule names " + e.refusal.Method +
+		", but the auth middleware has no rate limiter to enforce it; add one (middleware.WithRateLimiter) or remove the rule"
+}
+
+// Unwrap returns the exported refusal for errors.As.
+func (e *unlimitedMethodRuleError) Unwrap() error { return e.refusal }
 
 // moduleMethods returns the full names of the methods modules register
 // through RegisterGRPC and RegisterQUIC that some transport serves, the set a
@@ -134,13 +167,18 @@ func (s *Server) methodRuleVerdict() error {
 	// against it. Every registry installed after NewServer marked the
 	// middleware is frozen (authmw.WithRateLimitPolicies), so the verdict of a
 	// cached registry cannot change. A registry not cached yet is judged on the
-	// modules s serves, as NewServer judged the first.
-	limits := mw.RateLimitPolicies()
+	// modules s serves, as NewServer judged the first. The refusal for want of
+	// a limiter is the exception: it is decided again each time, and a limiter
+	// added to the middleware since lifts it. The opposite cannot happen, as a
+	// marked middleware keeps its limiter while it has a method rule
+	// (authmw.WithRateLimiter).
 	s.methodRuleMu.Lock()
 	defer s.methodRuleMu.Unlock()
-	if limits != s.methodRuleLimits {
+	var unlimited *unlimitedMethodRuleError
+	if mw.RateLimitPolicies() != s.methodRuleLimits || errors.As(s.methodRuleErr, &unlimited) {
+		limits, limited := methodrulecheck.MarkChecked(mw)
 		s.methodRuleLimits = limits
-		s.methodRuleErr = unenforcedMethodRuleError(limits, s.modules...)
+		s.methodRuleErr = methodRuleErrorOn(limits, limited, s.modules)
 	}
 	return s.methodRuleErr
 }
