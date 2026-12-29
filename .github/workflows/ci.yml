@@ -6569,6 +6569,10 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make conformance-test-gorm-$TARGET GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
+      - name: Prune old CI images
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: make ci-image-prune
+
   # Ruling 640: the daily dependency bump. deps-bump.yml has only
   # workflow_dispatch (ci.yml's nightly is the one scheduler, rulings 135,
   # 216(1) and 633), so the nightly schedule run on main dispatches it. A
