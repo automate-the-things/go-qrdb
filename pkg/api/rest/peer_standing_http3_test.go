@@ -143,6 +143,22 @@ func TestServer_PeerConnectionTrackedAndClosed_HTTP3(t *testing.T) {
 	}
 }
 
+// TestServer_Stop_IsNotHeldByAnIdleHTTP3Client pins that Stop waits for
+// HTTP/3 requests and not for HTTP/3 clients: one that keeps its connection
+// open with nothing asked on it does not cost Stop its grace period.
+func TestServer_Stop_IsNotHeldByAnIdleHTTP3Client(t *testing.T) {
+	f := wtMTLSFixture(t)
+	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t))
+	idle := dialH3Peer(t, srv, f, issueWTClientCert(t, f, "t1", "alice"))
+
+	began := time.Now()
+	srv.Stop()
+	if took := time.Since(began); took > restStopGracePeriod/2 {
+		t.Errorf("Stop took %v with only an idle client, want under %v", took, restStopGracePeriod/2)
+	}
+	idle.closedByServer(t)
+}
+
 // TestWebTransport_SessionEndsWhenPeerClosed: closing a peer in the registry
 // ends its open WebTransport session on both sides, and leaves another peer's
 // session working.
