@@ -49,7 +49,8 @@ func checkReservedCredentialPrefixes(prefixes []string) error {
 		if strings.TrimSpace(prefix) == "" {
 			return &ConfigError{Field: reservedPrefixesField, Message: "must not hold an empty prefix"}
 		}
-		if strings.HasPrefix(prefix, kvstore.ReservedPrefixSystem) || strings.HasPrefix(kvstore.ReservedPrefixSystem, prefix) {
+		overlap := min(len(prefix), len(kvstore.ReservedPrefixSystem))
+		if prefix[:overlap] == kvstore.ReservedPrefixSystem[:overlap] {
 			return &ConfigError{
 				Field:   reservedPrefixesField,
 				Message: "prefix " + strconv.Quote(prefix) + " names go-qrdb's own records",
