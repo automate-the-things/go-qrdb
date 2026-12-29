@@ -700,6 +700,8 @@ var requestHandlers = map[string]requestHandler{
 	"CredentialDestroyVersions":          handleCredentialDestroyVersions,
 	"CredentialSetMetadata":              handleCredentialSetMetadata,
 	"CredentialDescribe":                 handleCredentialDescribe,
+	"RewrapCredentialKey":                handleRewrapCredentialKey,
+	"CredentialKeyStatus":                handleCredentialKeyStatus,
 	"IndexCreate":                        handleIndexCreate,
 	"IndexDrop":                          handleIndexDrop,
 	"IndexQuery":                         handleIndexQuery,

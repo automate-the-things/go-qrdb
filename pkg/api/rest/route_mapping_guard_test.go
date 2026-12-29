@@ -503,6 +503,8 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/v1/credentials/submit", permission.CredentialsSubmit},
 		{"POST", "/v1/credentials/store", permission.CredentialsStore},
 		{"GET", "/v1/credentials/strategy", permission.CredentialsStrategy},
+		{"POST", "/v1/credentials/rewrap-key", permission.CredentialsRewrapKey},
+		{"GET", "/v1/credentials/key-status", permission.CredentialsKeyStatus},
 		{"GET", "/v1/credentials", permission.CredentialsList},
 		{"DELETE", "/v1/credentials/dbpass", permission.CredentialsDelete},
 		{"POST", "/v1/credentials/dbpass/rotate", permission.CredentialsRotate},

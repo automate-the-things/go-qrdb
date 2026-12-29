@@ -92,7 +92,7 @@ func TestCredentialSealedValueGolden_Current(t *testing.T) {
 		t.Fatalf("sealedMagic is %q, the golden test's version %d says %q.\n%s",
 			sealedMagic, sealedValueVersion, sealedMagicOf(sealedValueVersion), formatgolden.Advice(sealedValueFormat, sealedValueVersionConst))
 	}
-	ss := &sealedStore{inner: seal.NewMemoryBackend(), key: goldenSealedDataKey()}
+	ss := &sealedStore{inner: seal.NewMemoryBackend(), key: goldenSealedDataKey(), wrapped: true}
 	fresh, err := ss.seal(context.Background(), goldenSealedKey(), []byte(goldenSealedPlain))
 	if err != nil {
 		t.Fatalf("seal: %v", err)
@@ -164,7 +164,7 @@ func TestCredentialSealedValueGolden_Fixtures(t *testing.T) {
 		if err != nil {
 			t.Fatalf("wrap data key: %v", err)
 		}
-		rec, err := json.Marshal(keyringRecord{Strategy: w.Name(), Wrapped: wrapped})
+		rec, err := json.Marshal(keyringRecord{Wrappings: []keyWrapping{{Wrapper: w.Name(), Wrapped: wrapped}}})
 		if err != nil {
 			t.Fatalf("encode data key: %v", err)
 		}

@@ -287,6 +287,8 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"credential.DestroyVersions":          permission.CredentialsDelete,
 	"credential.SetMetadata":              permission.CredentialsStore,
 	"credential.Describe":                 permission.CredentialsListVersions,
+	"credential.RewrapKey":                permission.CredentialsRewrapKey,
+	"credential.KeyStatus":                permission.CredentialsKeyStatus,
 	"credential.RetrieveVersion":          permission.CredentialsRetrieveVersion,
 	"credential.ListVersions":             permission.CredentialsListVersions,
 	"credential.Store":                    permission.CredentialsStore,

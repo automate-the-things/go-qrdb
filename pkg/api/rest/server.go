@@ -3051,6 +3051,8 @@ func (s *Server) registerRoutes() {
 	s.routeIf(credOn, http.MethodPost, "/v1/credentials/store", permission.CredentialsStore, s.handleCredentialStore)
 	s.routeIf(credOn, http.MethodGet, "/v1/credentials/strategy", permission.CredentialsStrategy, s.handleCredentialStrategy)
 	s.routeIf(credOn, http.MethodGet, "/v1/credentials/migration-conflicts", permission.CredentialsList, s.handleCredentialMigrationConflicts)
+	s.routeIf(credOn, http.MethodPost, "/v1/credentials/rewrap-key", permission.CredentialsRewrapKey, s.handleRewrapCredentialKey)
+	s.routeIf(credOn, http.MethodGet, "/v1/credentials/key-status", permission.CredentialsKeyStatus, s.handleCredentialKeyStatus)
 	s.routeIf(credOn, http.MethodGet, "/v1/credentials", permission.CredentialsList, s.handleCredentialList)
 
 	// Credential path-param routes (the handler nil-checks the service).
