@@ -15,8 +15,8 @@ require (
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.7.0-alpha
 	// go-quicraft/test/performance: the newest tag, in lockstep with the root
 	// module's go-quicraft (owner ruling 1978, #2299).
-	github.com/jeremyhahn/go-quicraft/test/performance v1.0.36-alpha
-	github.com/quic-go/quic-go v0.66.0
+	github.com/jeremyhahn/go-quicraft/test/performance v1.0.110-alpha
+	github.com/quic-go/quic-go v0.67.0
 	google.golang.org/grpc v1.85.0
 )
 

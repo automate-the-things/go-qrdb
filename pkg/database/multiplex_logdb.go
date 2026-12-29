@@ -363,6 +363,12 @@ func (m *MultiplexLogDB) GetBootstrap(shardID, replicaID uint64) (logdb.Bootstra
 	return m.routeFor(shardID).GetBootstrap(shardID, replicaID)
 }
 
+// RelocateNode dispatches to the WAL that owns the node's shard, which records
+// the new data directory and snapshot path as one durable record.
+func (m *MultiplexLogDB) RelocateNode(shardID, replicaID uint64, dataDir, snapshotPath string) error {
+	return m.routeFor(shardID).RelocateNode(shardID, replicaID, dataDir, snapshotPath)
+}
+
 // ListNodeInfo aggregates node info across the shared WAL and every dedicated
 // WAL so recovery sees every shard regardless of which WAL persisted it.
 func (m *MultiplexLogDB) ListNodeInfo() ([]logdb.NodeInfo, error) {

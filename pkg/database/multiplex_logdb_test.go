@@ -16,6 +16,7 @@ package database
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -44,9 +45,19 @@ type fakeLogDB struct {
 	nodeInfo    []logdb.NodeInfo
 	nodeInfoErr error
 
+	// relocated records the RelocateNode calls; relocateErr is their answer.
+	relocated   []relocateCall
+	relocateErr error
+
 	// epoch returned by MinLiveEpochForBarrier/MinLiveEpoch (per matching barrier).
 	epoch    uint64
 	epochErr error
+}
+
+// relocateCall is one RelocateNode call a fakeLogDB received.
+type relocateCall struct {
+	shardID, replicaID    uint64
+	dataDir, snapshotPath string
 }
 
 func (f *fakeLogDB) Name() string {
@@ -126,6 +137,14 @@ func (f *fakeLogDB) GetBootstrap(shardID, replicaID uint64) (logdb.Bootstrap, bo
 	return logdb.Bootstrap{}, false, nil
 }
 
+func (f *fakeLogDB) RelocateNode(shardID, replicaID uint64, dataDir, snapshotPath string) error {
+	f.record(shardID)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.relocated = append(f.relocated, relocateCall{shardID, replicaID, dataDir, snapshotPath})
+	return f.relocateErr
+}
+
 func (f *fakeLogDB) ListNodeInfo() ([]logdb.NodeInfo, error) {
 	return f.nodeInfo, f.nodeInfoErr
 }
@@ -178,6 +197,9 @@ func (p *plainFake) NodeRemoved(uint64, uint64) (bool, error)            { retur
 func (p *plainFake) SaveBootstrap(uint64, uint64, logdb.Bootstrap) error { return nil }
 func (p *plainFake) GetBootstrap(uint64, uint64) (logdb.Bootstrap, bool, error) {
 	return logdb.Bootstrap{}, false, nil
+}
+func (p *plainFake) RelocateNode(uint64, uint64, string, string) error {
+	return nil
 }
 func (p *plainFake) ListNodeInfo() ([]logdb.NodeInfo, error) { return nil, nil }
 func (p *plainFake) Close() error                            { return nil }
@@ -544,6 +566,34 @@ func TestMultiplexPerShardDispatch(t *testing.T) {
 	shared.mu.Unlock()
 	if sharedHits != 2 {
 		t.Fatalf("shared WAL hit %d times, want 2", sharedHits)
+	}
+}
+
+// A relocation reaches only the WAL that owns the shard, with its arguments
+// unchanged, and that WAL's refusal reaches the caller.
+func TestMultiplexRelocateNode(t *testing.T) {
+	shared := &fakeLogDB{}
+	ded := &fakeLogDB{relocateErr: logdb.ErrNoBootstrap}
+	m, err := NewMultiplexLogDB(shared, nil)
+	if err != nil {
+		t.Fatalf("NewMultiplexLogDB: %v", err)
+	}
+	if err := m.Register(11, ded, &seal.EpochBarrier{}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := m.RelocateNode(11, 2, "/pool/b", "/pool/b/snap"); !errors.Is(err, logdb.ErrNoBootstrap) {
+		t.Fatalf("RelocateNode on the dedicated shard: got %v, want %v", err, logdb.ErrNoBootstrap)
+	}
+	if err := m.RelocateNode(1, 3, "/pool/c", ""); err != nil {
+		t.Fatalf("RelocateNode on the shared shard: %v", err)
+	}
+
+	if want := []relocateCall{{11, 2, "/pool/b", "/pool/b/snap"}}; !slices.Equal(ded.relocated, want) {
+		t.Fatalf("dedicated WAL relocations = %v, want %v", ded.relocated, want)
+	}
+	if want := []relocateCall{{1, 3, "/pool/c", ""}}; !slices.Equal(shared.relocated, want) {
+		t.Fatalf("shared WAL relocations = %v, want %v", shared.relocated, want)
 	}
 }
 

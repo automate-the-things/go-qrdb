@@ -1535,6 +1535,9 @@ func (fakeLogDBForServer) SaveBootstrap(uint64, uint64, logdblib.Bootstrap) erro
 func (fakeLogDBForServer) GetBootstrap(uint64, uint64) (logdblib.Bootstrap, bool, error) {
 	return logdblib.Bootstrap{}, false, nil
 }
+func (fakeLogDBForServer) RelocateNode(uint64, uint64, string, string) error {
+	return nil
+}
 func (fakeLogDBForServer) ListNodeInfo() ([]logdblib.NodeInfo, error) { return nil, nil }
 func (fakeLogDBForServer) Close() error                               { return nil }
 

@@ -9,17 +9,17 @@ require (
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/google/uuid v1.6.0
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
-	// go-enclave: held at v0.13.6-alpha, the version go-quicraft v1.0.36-alpha
-	// requires, in lockstep with the root module (ruling 1979, #2991).
-	github.com/jeremyhahn/go-enclave v0.13.6-alpha
+	// go-enclave: held at v0.13.24-alpha, the version go-quicraft v1.0.110-alpha
+	// requires, in lockstep with the root module (ruling 1979, #3256).
+	github.com/jeremyhahn/go-enclave v0.13.24-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
 	github.com/jeremyhahn/go-qrdb v0.59.1-alpha
-	// go-quicraft: v1.0.36-alpha, the bump target of #2991, in lockstep with
+	// go-quicraft: v1.0.110-alpha, the bump target of #3256, in lockstep with
 	// the root module (ruling 1979).
-	github.com/jeremyhahn/go-quicraft v1.0.36-alpha
+	github.com/jeremyhahn/go-quicraft v1.0.110-alpha
 	github.com/mark3labs/mcp-go v1.7.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/quic-go/quic-go v0.66.0
+	github.com/quic-go/quic-go v0.67.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/mod v0.43.0
 	golang.org/x/tools v0.53.0
