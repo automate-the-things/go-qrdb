@@ -203,8 +203,8 @@ func TestFinishLogin_FailedIssuanceMarksNoFactorUsed(t *testing.T) {
 	calls := &atomic.Int32{}
 	f, cred, store, resolver := newMarkUsedFixture(t, true, countingVerifier{typ: transport.FactorTypeFIDO2, calls: calls})
 	errIssue := errors.New("session issuance failed")
-	f.issuer.issueFn = func(context.Context, *auth.Identity) (string, time.Time, error) {
-		return "", time.Time{}, errIssue
+	f.issuer.issueFn = func(context.Context, *auth.Identity) (*transport.Session, error) {
+		return nil, errIssue
 	}
 	fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
 	if !errors.Is(err, errIssue) {
@@ -223,4 +223,47 @@ func TestFinishLogin_FailedIssuanceMarksNoFactorUsed(t *testing.T) {
 	if ts := store.lastUsed(t, markUsedFactorID); ts != nil {
 		t.Fatalf("a failed issuance set LastUsedAt to %v", ts)
 	}
+}
+
+// requireMalformedSessionRefused runs a login whose proof verifies, with no
+// usage reported by the verifier, and whose issuer answers a nil error with
+// session. The login must reach issuance and be refused there: no response, no
+// bearer, and the factor's use state is what it was before the login.
+func requireMalformedSessionRefused(t *testing.T, session *transport.Session) {
+	t.Helper()
+	calls := &atomic.Int32{}
+	f, cred, store, resolver := newMarkUsedFixture(t, true, countingVerifier{typ: transport.FactorTypeFIDO2, calls: calls})
+	var issued atomic.Int32
+	f.issuer.issueFn = func(context.Context, *auth.Identity) (*transport.Session, error) {
+		issued.Add(1)
+		return session, nil
+	}
+	fin, err := f.login(t, context.Background(), transport.FactorTypeFIDO2, cred, testLoginProof)
+	f.requireNoSession(t, fin, err)
+	var invalid *auth.InvalidFactorError
+	if !errors.As(err, &invalid) || invalid.Reason != "session issuer returned no session" {
+		t.Fatalf("login err = %T %v, want *auth.InvalidFactorError for the missing session", err, err)
+	}
+	if v, i := calls.Load(), issued.Load(); v != 1 || i != 1 {
+		t.Fatalf("verifier ran %d time(s) and Issue %d, want 1 and 1: the login must reach issuance", v, i)
+	}
+	resolver.Wait()
+	if n := store.calls.Load(); n != 0 {
+		t.Fatalf("a login with no session called MarkUsed %d time(s)", n)
+	}
+	if ts := store.lastUsed(t, markUsedFactorID); ts != nil {
+		t.Fatalf("a login with no session set LastUsedAt to %v", ts)
+	}
+}
+
+// TestLoginClient_FinishLogin_NilSessionRefused: an issuer that answers a nil
+// error with no session ends the login.
+func TestLoginClient_FinishLogin_NilSessionRefused(t *testing.T) {
+	requireMalformedSessionRefused(t, nil)
+}
+
+// TestLoginClient_FinishLogin_EmptyBearerRefused: a session with no bearer is
+// refused whatever its other fields hold.
+func TestLoginClient_FinishLogin_EmptyBearerRefused(t *testing.T) {
+	requireMalformedSessionRefused(t, sessionWithoutBearer())
 }

@@ -38,12 +38,12 @@ func TestSessionClient_ResolveIdentity_Happy(t *testing.T) {
 	tr := newSessionTransport(t, issuer)
 
 	id := &auth.Identity{Subject: "alice", TenantID: "acme", Roles: []string{"User"}}
-	bearer, _, err := issuer.Issue(context.Background(), id)
+	session, err := issuer.Issue(context.Background(), id)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
 
-	got, err := tr.SessionClient().ResolveIdentity(context.Background(), bearer)
+	got, err := tr.SessionClient().ResolveIdentity(context.Background(), session.Bearer)
 	if err != nil {
 		t.Fatalf("ResolveIdentity: %v", err)
 	}
@@ -77,16 +77,16 @@ func TestSessionClient_Revoke_Happy(t *testing.T) {
 	tr := newSessionTransport(t, issuer)
 
 	id := &auth.Identity{Subject: "alice", TenantID: "acme"}
-	bearer, _, err := issuer.Issue(context.Background(), id)
+	session, err := issuer.Issue(context.Background(), id)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
 
 	sc := tr.SessionClient()
-	if err := sc.Revoke(context.Background(), bearer); err != nil {
+	if err := sc.Revoke(context.Background(), session.Bearer); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	_, err = sc.ResolveIdentity(context.Background(), bearer)
+	_, err = sc.ResolveIdentity(context.Background(), session.Bearer)
 	if err == nil {
 		t.Fatal("expected ResolveIdentity to fail after Revoke")
 	}
