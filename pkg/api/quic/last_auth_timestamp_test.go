@@ -55,4 +55,12 @@ func TestUpdateUser_RefusesALastAuthSuffix(t *testing.T) {
 	if updates != 0 {
 		t.Errorf("%d updates reached the service with a suffixed timestamp", updates)
 	}
+
+	payload, err := json.Marshal(updateUserWireRequest{ID: 1, LastAuth: "2026-01-01T00:00:00+01:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.handleUpdateUser(context.Background(), payload); err != nil || updates != 1 {
+		t.Errorf("last_auth without a suffix: %v and %d updates, want no error and 1", err, updates)
+	}
 }

@@ -77,4 +77,12 @@ func TestUserUpdateTool_RefusesALastAuthSuffix(t *testing.T) {
 	if updates != 0 {
 		t.Errorf("%d updates reached the service with a suffixed timestamp", updates)
 	}
+
+	result, err := update(context.Background(), makeReq(map[string]any{"id": "1001", "last_auth": "2026-01-01T00:00:00+01:00"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError || updates != 1 {
+		t.Errorf("last_auth without a suffix: refused %t and %d updates, want false and 1", result.IsError, updates)
+	}
 }
