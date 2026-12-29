@@ -197,6 +197,38 @@ Storage keys: `so-pin` and `user-pin`, each a JSON-encoded `PINRecord`.
   boundary means `attestation_root` is not reserved. See
   [architecture.md](architecture.md#trust-boundaries) for why this is a trust
   boundary and not a validation nicety.
+- **Factor metadata keys under `auth.PasskeyMetadataPrefix` (`passkey_`) are the
+  second server-owned namespace**, refused on `Add`, `AddConditional` and
+  `Rotate` by the same `auth.ValidateMetadata`; `ReservedMetadataKeyError.Prefix`
+  says which namespace a key fell in. `AddAttested` and `RotateAttested` accept
+  exactly `auth.MetadataPasskeyPublicKey` (COSE key, base64 raw-URL),
+  `auth.MetadataPasskeyFlags` (decimal, 0 to 255) and
+  `auth.MetadataPasskeySignCount` (decimal, 32-bit unsigned), on a `fido2` factor
+  only. Any other key in the namespace, another spelling, or one of the three on
+  another type is a `ReservedMetadataKeyError`; a malformed value is an
+  `InvalidFactorError`. A key may be absent: the recorder does not require all
+  three. No wire handler reaches those two methods. The four constants are
+  re-exported by `sdk/go`.
+- **A certificate binding commits with its `mtls` factor.** `pkg/user` plans
+  the factor changes of a user write with `factorrecord.PlanMTLSBindings` and
+  puts the plan's guards and writes in the batch that writes the user record,
+  so neither exists without the other. All enrolments and removals of one write
+  rest on one read of the factor set, guard it once and write it at most once.
+  A missed guard is the same lost race as a changed user record and is retried
+  the same way. The batch needs a `kvstore.MultiGuardedBatchKVStore`; over any
+  other store a write that binds a certificate is refused with
+  `*user.StoreError`. The `remove_cert_binding` audit record names the factors
+  removed with the binding under `removed_factor_ids`.
+- **Expiry is a rule of the read, never a write.**
+  `auth.AuthFactor.ExpiresAt` is set by `PlanMTLSBindings` alone, from the
+  binding's `NotAfter`; `Add` and `Rotate` refuse a factor that carries it.
+  From that instant (`IsExpired(now)`, the instant included) `List` and
+  `ListStrict` leave the factor out, `Get`, `LookupByCredentialKey`,
+  `MarkUsed`, `RecordUsage`, `Remove` and `Delete` return
+  `*auth.FactorNotFoundError`, and `HasActiveFactor`, the last-factor rule and
+  the conditions of `AddConditional` do not count it. `IsActive()` still means
+  "not revoked" only. The record stays stored until the account's next binding
+  write withdraws it, its binding is removed or the user is purged.
 - **The server stamps `attest_level=none` on every `Add` and `Rotate`**
   (`auth.Unattested().Stamp`), so a factor that proved nothing is positively
   marked. **A verified attestation is recorded through
@@ -627,7 +659,7 @@ Factor sentinels (`pkg/auth/factors_errors.go`), relevant here:
 
 | Sentinel | Meaning |
 |---|---|
-| `ErrReservedMetadata` | caller-supplied metadata carried a key inside the server-owned `attest_` namespace; carried by `*ReservedMetadataKeyError`, which names the key and the prefix |
+| `ErrReservedMetadata` | caller-supplied metadata carried a key inside the server-owned `attest_` or `passkey_` namespace; carried by `*ReservedMetadataKeyError`, which names the key and the prefix |
 | `ErrInvalidAttestation` | an `AttestationRecorder` call named a level outside `none` / `software` / `hardware`; carried by `*InvalidAttestationError`, which names the level. Never crosses a wire — the recorder is in-process only |
 | `ErrFactorConditionFailed` | a conditional add's condition did not hold; carried by `*FactorConditionFailedError`, which names the user, type, condition kind, expected and current version and, for a type claim, the active factor that holds it. Classified AlreadyExists (409 / `ALREADY_EXISTS`) and carried as the structured refusal `FACTOR_CONDITION_FAILED` in domain `qrdb.v1`; every SDK transport decodes it back into the typed error |
 

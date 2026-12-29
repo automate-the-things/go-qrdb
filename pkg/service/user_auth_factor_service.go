@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/factorrecord"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -70,11 +72,15 @@ import (
 // keyed by the SHA-256 of the certificate's SubjectPublicKeyInfo, so a
 // certificate renewed with the same keypair still resolves to the factor.
 
-const (
-	userFactorPrimaryPrefix = "__sys:auth/factors/"
-	userFactorByUserPrefix  = "__sys:auth/users/"
-	userFactorByUserSuffix  = "/factors/"
-	userFactorLookupPrefix  = "__sys:auth/lookup/"
+//
+// pkg/auth/factorrecord owns the layout. The prefixes below are cut out of the
+// keys it builds, for the reads here that scan a whole namespace.
+
+var (
+	userFactorPrimaryPrefix = factorrecord.PrimaryKey("")
+	userFactorByUserPrefix  = strings.TrimSuffix(factorrecord.UserIndexPrefix(0), "0/factors/")
+	userFactorLookupPrefix  = strings.TrimSuffix(factorrecord.LookupKey("", nil), "/"+auth.CredentialKeyHex(nil))
+	userFactorSetPrefix     = strings.TrimSuffix(factorrecord.SetKey(0), "0")
 )
 
 // UserAuthFactorServicer is the M14 user-side auth-factor service. It is
@@ -208,13 +214,14 @@ func (e *FactorListChangingError) Error() string {
 func (e *FactorListChangingError) Unwrap() error { return ErrFactorListChanging }
 
 // AttestationRecorder is the trusted-server path for recording what an
-// enrollment ceremony PROVED about a factor. It is the ONE way a value inside
-// the server-owned attest_* metadata namespace is written (go-qrdb#342).
+// enrollment ceremony PROVED about a factor. It is the ONE way an enrollment
+// writes inside the server-owned attest_* and passkey_* metadata namespaces
+// (go-qrdb#342).
 //
 // It is deliberately NOT part of UserAuthFactorServicer. Every network
 // transport -- REST, gRPC, MCP, QUIC, the Unix socket -- reaches the service
 // through a handler that calls Add or Rotate, both of which refuse a
-// caller-supplied attest_* key and stamp auth.Unattested. No handler maps to
+// key under either prefix and stamp auth.Unattested. No handler maps to
 // this interface, so nothing on any wire can reach it; only code running in
 // the process that hosts the service can, and that process is the composer
 // that ran the ceremony and verified the attestation chain. The production
@@ -225,6 +232,13 @@ func (e *FactorListChangingError) Unwrap() error { return ErrFactorListChanging 
 // Both methods refuse caller-supplied attest_* keys in the factor's Metadata
 // just as Add and Rotate do: the typed attestation is the only input, so
 // there is never a second place the same claim could arrive from.
+//
+// Both accept auth.MetadataPasskeyPublicKey, auth.MetadataPasskeyFlags and
+// auth.MetadataPasskeySignCount in the Metadata of a fido2 factor, in the
+// value forms those constants document; a malformed value is an
+// *auth.InvalidFactorError. Any other passkey_* key, another spelling of one
+// of the three, or one of them on another factor type is refused with
+// *auth.ReservedMetadataKeyError.
 type AttestationRecorder interface {
 	// AddAttested persists a new factor for the user, recording attestation
 	// as what the ceremony proved. Returns *auth.InvalidAttestationError when
@@ -357,13 +371,13 @@ func newUserAuthFactorService(cfg UserAuthFactorServiceConfig) (*userAuthFactorS
 // that proved nothing is distinguishable from one written before the field
 // existed (go-qrdb#342).
 func (s *userAuthFactorService) Add(ctx context.Context, userID uint64, factor *auth.AuthFactor) error {
-	_, err := s.add(ctx, userID, factor, auth.Unattested(), nil)
+	_, err := s.add(ctx, userID, factor, auth.Unattested(), nil, callerMetadata)
 	return err
 }
 
 // AddConditional implements UserAuthFactorServicer.
 func (s *userAuthFactorService) AddConditional(ctx context.Context, userID uint64, factor *auth.AuthFactor, cond auth.FactorAddCondition) (uint64, error) {
-	return s.add(ctx, userID, factor, auth.Unattested(), &cond)
+	return s.add(ctx, userID, factor, auth.Unattested(), &cond, callerMetadata)
 }
 
 // AddAttested implements AttestationRecorder.
@@ -371,15 +385,68 @@ func (s *userAuthFactorService) AddAttested(ctx context.Context, userID uint64, 
 	if err := attestation.Validate(); err != nil {
 		return err
 	}
-	_, err := s.add(ctx, userID, factor, attestation, nil)
+	_, err := s.add(ctx, userID, factor, attestation, nil, recordedMetadata)
 	return err
 }
 
-// add is the single write path behind Add and AddAttested. The only
-// difference between the two is the attestation that is stamped; every
-// validation, including the refusal of caller-supplied attest_* keys, is
-// shared so the trusted path cannot drift looser than the wire path.
-func (s *userAuthFactorService) add(ctx context.Context, userID uint64, factor *auth.AuthFactor, attestation auth.VerifiedAttestation, cond *auth.FactorAddCondition) (uint64, error) {
+// metadataRule decides which server-owned metadata keys a write path accepts
+// in the factor it is handed: callerMetadata or recordedMetadata.
+type metadataRule func(factor *auth.AuthFactor) error
+
+// callerMetadata is the rule of Add, AddConditional and Rotate: no key inside
+// a server-owned namespace.
+func callerMetadata(factor *auth.AuthFactor) error {
+	return auth.ValidateMetadata(factor.Metadata)
+}
+
+// recordedMetadata is the rule of AddAttested and RotateAttested:
+// callerMetadata's, except that a fido2 factor may carry the three passkey
+// keys, each well formed. The keys match by exact spelling, so a mixed-case
+// one is refused rather than stored where no reader looks for it.
+func recordedMetadata(factor *auth.AuthFactor) error {
+	if factor.Type != auth.AuthFactorFIDO2 {
+		return callerMetadata(factor)
+	}
+	rest := maps.Clone(factor.Metadata)
+	for _, key := range []string{auth.MetadataPasskeyPublicKey, auth.MetadataPasskeyFlags, auth.MetadataPasskeySignCount} {
+		delete(rest, key)
+	}
+	if err := auth.ValidateMetadata(rest); err != nil {
+		return err
+	}
+	if v, ok := factor.Metadata[auth.MetadataPasskeyPublicKey]; ok && !isRawURLBase64(v) {
+		return &auth.InvalidFactorError{Reason: auth.MetadataPasskeyPublicKey + " is not base64 raw-URL"}
+	}
+	if v, ok := factor.Metadata[auth.MetadataPasskeyFlags]; ok && !isDecimalUint(v, 8) {
+		return &auth.InvalidFactorError{Reason: auth.MetadataPasskeyFlags + " is not a decimal number from 0 to 255"}
+	}
+	if v, ok := factor.Metadata[auth.MetadataPasskeySignCount]; ok && !isDecimalUint(v, 32) {
+		return &auth.InvalidFactorError{Reason: auth.MetadataPasskeySignCount + " is not a decimal 32-bit unsigned number"}
+	}
+	return nil
+}
+
+// isRawURLBase64 reports whether v is the base64 raw-URL encoding of at least
+// one byte. Re-encoding refuses what the decoder lets pass: line breaks and
+// non-zero trailing bits.
+func isRawURLBase64(v string) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(v)
+	return err == nil && len(raw) > 0 && base64.RawURLEncoding.EncodeToString(raw) == v
+}
+
+// isDecimalUint reports whether v is an unsigned number of at most bits bits
+// in its one decimal form: no sign and no leading zero.
+func isDecimalUint(v string, bits int) bool {
+	n, err := strconv.ParseUint(v, 10, bits)
+	return err == nil && strconv.FormatUint(n, 10) == v
+}
+
+// add is the single write path behind Add, AddConditional and AddAttested.
+// AddAttested differs in two things only: the attestation that is stamped, and
+// the rule, which lets it carry the passkey keys. Every other validation,
+// including the refusal of caller-supplied attest_* keys, is shared so the
+// trusted path cannot drift looser than the wire path.
+func (s *userAuthFactorService) add(ctx context.Context, userID uint64, factor *auth.AuthFactor, attestation auth.VerifiedAttestation, cond *auth.FactorAddCondition, rule metadataRule) (uint64, error) {
 	if factor == nil {
 		return 0, &auth.InvalidFactorError{Reason: "factor is nil"}
 	}
@@ -392,14 +459,17 @@ func (s *userAuthFactorService) add(ctx context.Context, userID uint64, factor *
 	if len(factor.Credential) == 0 {
 		return 0, &auth.InvalidFactorError{Reason: "credential blob is empty"}
 	}
-	// The server-owned metadata namespace is refused here, at the service,
+	if factor.ExpiresAt != nil {
+		return 0, &auth.InvalidFactorError{Reason: expiryServerOwned}
+	}
+	// The server-owned metadata namespaces are refused here, at the service,
 	// rather than in each handler: REST, gRPC, MCP, QUIC, the Unix socket
 	// (which registers the gRPC servicer) and the embedded SDK transport all
 	// reach this method, so one check covers every way in and a new transport
 	// inherits it by construction. Refusing rather than stripping is the
 	// point -- a caller who sets an attestation key and receives a success
 	// would reasonably believe it was recorded (go-qrdb#234).
-	if err := auth.ValidateMetadata(factor.Metadata); err != nil {
+	if err := rule(factor); err != nil {
 		return 0, err
 	}
 	if cond != nil {
@@ -436,9 +506,9 @@ func (s *userAuthFactorService) add(ctx context.Context, userID uint64, factor *
 		}
 	}
 
-	// The server, not the caller, says what was proved. ValidateMetadata has
-	// already established the caller supplied nothing in the namespace, so
-	// this never overwrites anything.
+	// The server, not the caller, says what was proved. The rule has already
+	// established the caller supplied no attest_* key, so this never
+	// overwrites anything.
 	factor.Metadata = attestation.Stamp(factor.Metadata)
 
 	data, err := json.Marshal(factor)
@@ -568,7 +638,8 @@ func (s *userAuthFactorService) reservePrimary(ctx context.Context, factor *auth
 // read finds the seal and the enrollment takes its own primary back. A
 // delayed enrollment on another node can therefore never leave a primary
 // behind a purge.
-// List returns the user's factors sorted by registration time.
+// List returns the user's factors sorted by registration time, without the
+// expired ones.
 func (s *userAuthFactorService) List(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error) {
 	if userID == 0 {
 		return nil, &auth.InvalidFactorError{Reason: "userID must be non-zero"}
@@ -595,7 +666,8 @@ func (s *userAuthFactorService) List(ctx context.Context, userID uint64) ([]*aut
 
 // ListStrict returns every factor of userID, active and revoked, in
 // registration order (ties broken by factor id), or an error; see
-// StrictUserAuthFactorLister. It reads the primary records rather than the
+// StrictUserAuthFactorLister. A factor that has expired when the call starts is
+// left out and does not fail it. ListStrict reads the primary records rather than the
 // user's index, then re-reads the set of the user's factor ids: a set that
 // differs from the records read is read again, up to listStrictAttempts
 // times, and then fails with *FactorListChangingError.
@@ -609,6 +681,7 @@ func (s *userAuthFactorService) ListStrict(ctx context.Context, userID uint64) (
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.nowFunc()
 	for range listStrictAttempts {
 		owned, err := s.primaryFactorsOf(ctx, userID)
 		if err != nil {
@@ -621,6 +694,7 @@ func (s *userAuthFactorService) ListStrict(ctx context.Context, userID uint64) (
 		if !sameOwnedIDs(owned, again) {
 			continue
 		}
+		owned = slices.DeleteFunc(owned, func(o ownedPrimary) bool { return o.factor.IsExpired(now) })
 		slices.SortStableFunc(owned, func(a, b ownedPrimary) int {
 			if c := a.factor.RegisteredAt.Compare(b.factor.RegisteredAt); c != 0 {
 				return c
@@ -660,7 +734,8 @@ func sameOwnedIDs(owned []ownedPrimary, ids []string) bool {
 // (index write failed) leaves an orphaned primary that no index entry
 // names, and index corruption could point at another user's factor. For a
 // fail-closed security gate the primaries are the only authoritative set.
-// Any unreadable record errors the call rather than being skipped. The
+// Any unreadable record errors the call rather than being skipped; an expired
+// factor is read and does not count. The
 // full-prefix scan is acceptable because this query guards rare
 // control-plane operations (tenant provisioning), never login resolution.
 func (s *userAuthFactorService) HasActiveFactor(ctx context.Context, userID uint64) (bool, error) {
@@ -674,24 +749,42 @@ func (s *userAuthFactorService) HasActiveFactor(ctx context.Context, userID uint
 	// lands entirely after the answer is computed.
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.nowFunc()
 	keys, err := s.kv.List(ctx, userFactorPrimaryPrefix)
 	if err != nil {
 		return false, err
 	}
 	for _, k := range keys {
-		f, err := s.Get(ctx, strings.TrimPrefix(k, userFactorPrimaryPrefix))
+		f, err := s.readFactor(ctx, strings.TrimPrefix(k, userFactorPrimaryPrefix))
 		if err != nil {
 			return false, err
 		}
-		if f.UserID == userID && f.IsActive() {
+		if f.UserID == userID && f.IsActive() && !f.IsExpired(now) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// Get loads the canonical factor by ID.
+// expiryServerOwned is why an add or a rotation refuses a factor carrying an
+// ExpiresAt: a certificate binding's write is the only thing that sets one.
+const expiryServerOwned = "expires_at is set by the server"
+
+// Get loads the canonical factor by ID. An expired factor is not found, as if
+// its record were absent.
 func (s *userAuthFactorService) Get(ctx context.Context, factorID string) (*auth.AuthFactor, error) {
+	f, err := s.readFactor(ctx, factorID)
+	if err != nil {
+		return nil, err
+	}
+	if f.IsExpired(s.nowFunc()) {
+		return nil, &auth.FactorNotFoundError{FactorID: factorID}
+	}
+	return f, nil
+}
+
+// readFactor loads the stored factor by ID, expired or not.
+func (s *userAuthFactorService) readFactor(ctx context.Context, factorID string) (*auth.AuthFactor, error) {
 	if factorID == "" {
 		return nil, &auth.InvalidFactorError{Reason: "factorID is empty"}
 	}
@@ -746,7 +839,7 @@ func (s *userAuthFactorService) Remove(ctx context.Context, factorID string, for
 	defer s.mu.Unlock()
 
 	if store := s.batchStore(); store != nil {
-		_, err := s.commitRemoval(ctx, store, func() (*factorRemovalPlan, error) {
+		_, err := s.commitRemoval(ctx, store, func() (*factorrecord.Plan, error) {
 			return s.planRevoke(ctx, factorID, force)
 		})
 		return err
@@ -820,13 +913,13 @@ func (s *userAuthFactorService) Delete(ctx context.Context, factorID string, for
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	plan, err := s.commitRemoval(ctx, store, func() (*factorRemovalPlan, error) {
+	plan, err := s.commitRemoval(ctx, store, func() (*factorrecord.Plan, error) {
 		return s.planDelete(ctx, factorID, force)
 	})
 	if err != nil {
 		return err
 	}
-	s.emitDeleted(ctx, plan.factor, force)
+	s.emitDeleted(ctx, plan.Factor, force)
 	return nil
 }
 
@@ -902,7 +995,7 @@ func (s *userAuthFactorService) Purge(ctx context.Context, userID uint64) (int, 
 	purged := 0
 	var errs []error
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
-		plan, err := s.commitRemoval(ctx, store, func() (*factorRemovalPlan, error) {
+		plan, err := s.commitRemoval(ctx, store, func() (*factorrecord.Plan, error) {
 			return s.planDeleteOf(ctx, id, true, userID)
 		})
 		var gone *auth.FactorNotFoundError
@@ -917,7 +1010,7 @@ func (s *userAuthFactorService) Purge(ctx context.Context, userID uint64) (int, 
 			errs = append(errs, err)
 		default:
 			purged++
-			s.emitDeleted(ctx, plan.factor, true)
+			s.emitDeleted(ctx, plan.Factor, true)
 		}
 	}
 	return purged, errors.Join(errs...)
@@ -987,37 +1080,26 @@ func (s *userAuthFactorService) dropUserIndexEntry(ctx context.Context, store fa
 	return err
 }
 
-// factorRemovalPlan is one attempt of Remove or Delete: the batch to propose
-// and what the caller does once it applies.
-type factorRemovalPlan struct {
-	factor *auth.AuthFactor
-	guards []kvstore.Guard
-	writes []kvstore.KV
-	// last reports that the factor was the user's last active one, which a
-	// non-force call has already refused.
-	last bool
-}
-
 // commitRemoval proposes the batch plan builds until one applies, building it
 // again from fresh reads after every refusal, and marks the user inactive once
 // a batch taking out the user's last active factor has applied. It returns the
 // plan that applied.
-func (s *userAuthFactorService) commitRemoval(ctx context.Context, store factorBatchStore, plan func() (*factorRemovalPlan, error)) (*factorRemovalPlan, error) {
+func (s *userAuthFactorService) commitRemoval(ctx context.Context, store factorBatchStore, plan func() (*factorrecord.Plan, error)) (*factorrecord.Plan, error) {
 	var userID uint64
 	for range factorSetCommitAttempts {
 		p, err := plan()
 		if err != nil {
 			return nil, err
 		}
-		userID = p.factor.UserID
-		applied, err := store.PutAllIfAllUnchanged(ctx, p.guards, p.writes)
+		userID = p.Factor.UserID
+		applied, err := store.PutAllIfAllUnchanged(ctx, p.Guards, p.Writes)
 		if err != nil {
 			return nil, err
 		}
 		if !applied {
 			continue
 		}
-		if p.last && s.users != nil {
+		if p.Last && s.users != nil {
 			if err := s.users.SetUserActive(ctx, userID, false); err != nil {
 				return nil, err
 			}
@@ -1032,7 +1114,7 @@ func (s *userAuthFactorService) commitRemoval(ctx context.Context, store factorB
 // writing the set one version later without the factor. It refuses a factor
 // that is absent, revoked, or the user's last active one when force is false.
 // The caller adds the write that retires the factor's own record.
-func (s *userAuthFactorService) planRemoval(ctx context.Context, factorID string, force bool) (*factorRemovalPlan, error) {
+func (s *userAuthFactorService) planRemoval(ctx context.Context, factorID string, force bool) (*factorrecord.Plan, error) {
 	return s.planRemovalOf(ctx, factorID, force, 0)
 }
 
@@ -1040,113 +1122,44 @@ func (s *userAuthFactorService) planRemoval(ctx context.Context, factorID string
 // factor must belong to purgeUser, and a revoked factor or the last active
 // one is removed rather than refused. A purge never reports last, so the
 // user's state is left to the account deletion it is part of.
-func (s *userAuthFactorService) planRemovalOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorRemovalPlan, error) {
-	key := primaryKey(factorID)
-	raw, err := s.getRecord(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) == 0 {
-		return nil, &auth.FactorNotFoundError{FactorID: factorID}
-	}
-	var factor auth.AuthFactor
-	if err := json.Unmarshal(raw, &factor); err != nil {
-		return nil, &auth.InvalidFactorError{Reason: "unmarshal: " + err.Error()}
-	}
-	switch {
-	case purgeUser != 0 && factor.UserID != purgeUser:
-		return nil, &auth.FactorNotFoundError{FactorID: factorID}
-	case purgeUser == 0 && factor.RevokedAt != nil:
-		return nil, &auth.FactorRevokedError{FactorID: factorID}
-	}
-
-	set, setRaw, err := s.readFactorSet(ctx, factor.UserID)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.liveFactorSet(ctx, factor.UserID, set); err != nil {
-		return nil, err
-	}
-	_, counted := set.Active[factorID]
-	last := purgeUser == 0 && counted && len(set.Active) <= 1
-	if last && !force {
-		return nil, &auth.LastFactorError{UserID: factor.UserID, FactorID: factorID}
-	}
-	delete(set.Active, factorID)
-	set.Version++
-	next, err := json.Marshal(set)
-	if err != nil {
-		return nil, &auth.InvalidFactorError{Reason: "marshal factor set: " + err.Error()}
-	}
-	return &factorRemovalPlan{
-		factor: &factor,
-		guards: []kvstore.Guard{
-			{Key: key, Value: raw},
-			{Key: factorSetKey(factor.UserID), Value: setRaw},
-		},
-		writes: []kvstore.KV{{Key: factorSetKey(factor.UserID), Value: next}},
-		last:   last,
-	}, nil
+func (s *userAuthFactorService) planRemovalOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorrecord.Plan, error) {
+	return factorrecord.PlanRemoval(ctx, recordReader{s}, factorID, force, purgeUser, s.nowFunc())
 }
 
 // planRevoke builds the batch that revokes the factor: planRemoval's, writing
 // the record back with RevokedAt set. Its index entries stay, so a revoked
 // factor keeps its credential reserved.
-func (s *userAuthFactorService) planRevoke(ctx context.Context, factorID string, force bool) (*factorRemovalPlan, error) {
+func (s *userAuthFactorService) planRevoke(ctx context.Context, factorID string, force bool) (*factorrecord.Plan, error) {
 	plan, err := s.planRemoval(ctx, factorID, force)
 	if err != nil {
 		return nil, err
 	}
 	now := s.nowFunc()
-	plan.factor.RevokedAt = &now
-	data, err := json.Marshal(plan.factor)
+	plan.Factor.RevokedAt = &now
+	data, err := json.Marshal(plan.Factor)
 	if err != nil {
 		return nil, &auth.InvalidFactorError{Reason: "marshal: " + err.Error()}
 	}
-	plan.writes = append(plan.writes, kvstore.KV{Key: primaryKey(factorID), Value: data})
+	plan.Writes = append(plan.Writes, kvstore.KV{Key: primaryKey(factorID), Value: data})
 	return plan, nil
 }
 
 // planDelete builds the batch that deletes the factor: planRemoval's, deleting
 // the record and every index entry that still names it, each guarded on the
 // value read.
-func (s *userAuthFactorService) planDelete(ctx context.Context, factorID string, force bool) (*factorRemovalPlan, error) {
+func (s *userAuthFactorService) planDelete(ctx context.Context, factorID string, force bool) (*factorrecord.Plan, error) {
 	return s.planDeleteOf(ctx, factorID, force, 0)
 }
 
 // planDeleteOf is planDelete over planRemovalOf.
-func (s *userAuthFactorService) planDeleteOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorRemovalPlan, error) {
-	plan, err := s.planRemovalOf(ctx, factorID, force, purgeUser)
-	if err != nil {
-		return nil, err
-	}
-	plan.writes = append(plan.writes, kvstore.KV{Key: primaryKey(factorID), Delete: true})
-	for _, indexKey := range factorIndexKeys(plan.factor) {
-		value, err := s.getRecord(ctx, indexKey)
-		if err != nil {
-			return nil, err
-		}
-		if len(value) == 0 {
-			value = nil
-		}
-		plan.guards = append(plan.guards, kvstore.Guard{Key: indexKey, Value: value})
-		if string(value) == factorID {
-			plan.writes = append(plan.writes, kvstore.KV{Key: indexKey, Delete: true})
-		}
-	}
-	return plan, nil
+func (s *userAuthFactorService) planDeleteOf(ctx context.Context, factorID string, force bool, purgeUser uint64) (*factorrecord.Plan, error) {
+	return factorrecord.PlanDelete(ctx, recordReader{s}, factorID, force, purgeUser, s.nowFunc())
 }
 
 // factorIndexKeys returns the distinct index keys add writes for f: the user
 // index, the credential lookup and, when f has one, the SPKI lookup.
 func factorIndexKeys(f *auth.AuthFactor) []string {
-	keys := []string{userIndexKey(f.UserID, f.ID), lookupKeyFor(f.Type, f.Credential)}
-	if len(f.SPKICredential) > 0 {
-		if spki := lookupKeyFor(f.Type, f.SPKICredential); spki != keys[1] {
-			keys = append(keys, spki)
-		}
-	}
-	return keys
+	return factorrecord.IndexKeys(f)
 }
 
 // emitDeleted records a committed hard Delete on the audit trail.
@@ -1183,7 +1196,7 @@ func (s *userAuthFactorService) emitDeleted(ctx context.Context, f *auth.AuthFac
 // factor is recorded as auth.Unattested for the same reason Add's is: a
 // rotation is the other way a factor the server never verified is written.
 func (s *userAuthFactorService) Rotate(ctx context.Context, oldID string, newFactor *auth.AuthFactor) error {
-	return s.rotate(ctx, oldID, newFactor, auth.Unattested())
+	return s.rotate(ctx, oldID, newFactor, auth.Unattested(), callerMetadata)
 }
 
 // RotateAttested implements AttestationRecorder.
@@ -1191,11 +1204,11 @@ func (s *userAuthFactorService) RotateAttested(ctx context.Context, oldID string
 	if err := attestation.Validate(); err != nil {
 		return err
 	}
-	return s.rotate(ctx, oldID, newFactor, attestation)
+	return s.rotate(ctx, oldID, newFactor, attestation, recordedMetadata)
 }
 
 // rotate is the single write path behind Rotate and RotateAttested; see add.
-func (s *userAuthFactorService) rotate(ctx context.Context, oldID string, newFactor *auth.AuthFactor, attestation auth.VerifiedAttestation) error {
+func (s *userAuthFactorService) rotate(ctx context.Context, oldID string, newFactor *auth.AuthFactor, attestation auth.VerifiedAttestation, rule metadataRule) error {
 	if newFactor == nil {
 		return &auth.InvalidFactorError{Reason: "newFactor is nil"}
 	}
@@ -1226,9 +1239,12 @@ func (s *userAuthFactorService) rotate(ctx context.Context, oldID string, newFac
 	if len(newFactor.Credential) == 0 {
 		return &auth.InvalidFactorError{Reason: "credential blob is empty"}
 	}
+	if newFactor.ExpiresAt != nil {
+		return &auth.InvalidFactorError{Reason: expiryServerOwned}
+	}
 	// Same rule as Add: rotation is the other way a caller supplies metadata
 	// for a factor the server never verified.
-	if err := auth.ValidateMetadata(newFactor.Metadata); err != nil {
+	if err := rule(newFactor); err != nil {
 		return err
 	}
 	if newFactor.ID == "" {
@@ -1316,6 +1332,7 @@ func (s *userAuthFactorService) commitRotation(ctx context.Context, store factor
 	oldKey := primaryKey(oldID)
 	newKey := primaryKey(newFactor.ID)
 	setKey := factorSetKey(newFactor.UserID)
+	now := s.nowFunc()
 	for range factorSetCommitAttempts {
 		oldRaw, err := s.getRecord(ctx, oldKey)
 		if err != nil {
@@ -1328,6 +1345,9 @@ func (s *userAuthFactorService) commitRotation(ctx context.Context, store factor
 		if err := json.Unmarshal(oldRaw, &old); err != nil {
 			return &auth.InvalidFactorError{Reason: "unmarshal old: " + err.Error()}
 		}
+		if old.IsExpired(now) {
+			return &auth.FactorNotFoundError{FactorID: oldID}
+		}
 		if old.RevokedAt != nil {
 			return &auth.FactorRevokedError{FactorID: oldID}
 		}
@@ -1338,7 +1358,6 @@ func (s *userAuthFactorService) commitRotation(ctx context.Context, store factor
 		if len(taken) > 0 {
 			return &auth.FactorAlreadyExistsError{Type: newFactor.Type, FactorID: newFactor.ID}
 		}
-		now := s.nowFunc()
 		old.RevokedAt = &now
 		oldData, err := json.Marshal(&old)
 		if err != nil {
@@ -1430,11 +1449,13 @@ func (s *userAuthFactorService) MarkUsed(ctx context.Context, factorID string, t
 // and the retry then sees the sealed set or the missing record and refuses,
 // so a stale read can never recreate a purged credential. A sealed set
 // refuses the update outright (*FactorSetSealedError): its user is being
-// deleted. A store without guarded batches cannot be purged, so there the
+// deleted. An expired factor is not found and is never rewritten. A store
+// without guarded batches cannot be purged, so there the
 // write is a plain Put ordered by s.mu. Caller must hold s.mu.
 func (s *userAuthFactorService) updateFactor(ctx context.Context, factorID string, mutate func(*auth.AuthFactor) error) error {
 	store := s.batchStore()
 	key := primaryKey(factorID)
+	now := s.nowFunc()
 	for range factorSetCommitAttempts {
 		raw, err := s.getRecord(ctx, key)
 		if err != nil {
@@ -1446,6 +1467,9 @@ func (s *userAuthFactorService) updateFactor(ctx context.Context, factorID strin
 		var factor auth.AuthFactor
 		if err := json.Unmarshal(raw, &factor); err != nil {
 			return &auth.InvalidFactorError{Reason: "unmarshal: " + err.Error()}
+		}
+		if factor.IsExpired(now) {
+			return &auth.FactorNotFoundError{FactorID: factorID}
 		}
 		set, setRaw, err := s.readFactorSet(ctx, factor.UserID)
 		if err != nil {
@@ -1515,18 +1539,18 @@ func (s *userAuthFactorService) lookupFactorID(ctx context.Context, t auth.AuthF
 
 // primaryKey returns the canonical key for the AuthFactor record.
 func primaryKey(factorID string) string {
-	return userFactorPrimaryPrefix + factorID
+	return factorrecord.PrimaryKey(factorID)
 }
 
 // userIndexPrefix returns the per-user index prefix. Trailing slash makes
 // the prefix a clean range query.
 func userIndexPrefix(userID uint64) string {
-	return userFactorByUserPrefix + strconv.FormatUint(userID, 10) + userFactorByUserSuffix
+	return factorrecord.UserIndexPrefix(userID)
 }
 
 // userIndexKey returns the per-user index key for a single factor.
 func userIndexKey(userID uint64, factorID string) string {
-	return userIndexPrefix(userID) + factorID
+	return factorrecord.UserIndexKey(userID, factorID)
 }
 
 // lookupKeyFor returns the storage key for the (type, credential lookup
@@ -1535,5 +1559,5 @@ func userIndexKey(userID uint64, factorID string) string {
 // fido2. Both forms are hex-encoded inside the storage key to keep the
 // path printable.
 func lookupKeyFor(t auth.AuthFactorType, cred []byte) string {
-	return userFactorLookupPrefix + string(t) + "/" + auth.CredentialKeyHex(cred)
+	return factorrecord.LookupKey(t, cred)
 }
