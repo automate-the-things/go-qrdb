@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
@@ -40,6 +41,13 @@ type LogService interface {
 	AddCosignatures(ctx context.Context, req *AddCosignaturesRequest) (*AddCosignaturesResponse, error)
 	RotateKey(ctx context.Context, req *RotateKeyRequest) (*RotateKeyResponse, error)
 	ExpireBodies(ctx context.Context, req *ExpireBodiesRequest) (*ExpireBodiesResponse, error)
+
+	// CreateWatch, ListWatches, DeleteWatch and Cosign are the node's side
+	// as a cosigner of logs it does not hold.
+	CreateWatch(ctx context.Context, req *CreateWatchRequest) (*vlog.Watch, error)
+	ListWatches(ctx context.Context, req *ListWatchesRequest) ([]vlog.Watch, error)
+	DeleteWatch(ctx context.Context, req *DeleteWatchRequest) error
+	Cosign(ctx context.Context, req *CosignRequest) (*CosignResponse, error)
 }
 
 // LogServiceConfig is what NewLogService composes.
@@ -65,6 +73,14 @@ type LogServiceConfig struct {
 	// or, when nil, the software provider over the log's own sealed
 	// k/<version> record.
 	Signers vlog.HeadSignerProvider
+
+	// Watches is the replicated store that holds the logs this node cosigns
+	// and the last checkpoint it cosigned of each. Nil refuses the watch
+	// methods and Cosign with *SubsystemNotConfiguredError.
+	Watches vlog.WatchStore
+
+	// Clock times the cosignatures; nil is the real clock.
+	Clock clock.Clock
 }
 
 // LogDatabaseLookup resolves the database a verifiable log names, as tenantID
@@ -251,4 +267,39 @@ type ExpireBodiesRequest struct {
 // ExpireBodiesResponse holds the number of bodies removed.
 type ExpireBodiesResponse struct {
 	Expired uint64
+}
+
+// CreateWatchRequest starts a watch of the log Watch.Origin names, for the
+// caller's own tenant when TenantID is empty. The node makes the cosigner
+// keys, so only the Name and Type of each of Watch.Cosigners are read.
+type CreateWatchRequest struct {
+	TenantID string
+	Watch    vlog.Watch
+}
+
+// ListWatchesRequest lists the watches of a tenant.
+type ListWatchesRequest struct {
+	TenantID string
+}
+
+// DeleteWatchRequest ends a tenant's watch of the log of Origin.
+type DeleteWatchRequest struct {
+	TenantID string
+	Origin   string
+}
+
+// CosignRequest hands in Checkpoint, a signed checkpoint of a log the tenant
+// watches. OldSize is the size the caller believes the node cosigned last, 0
+// for none, and Consistency the proof from that size to the checkpoint's.
+type CosignRequest struct {
+	TenantID    string
+	Checkpoint  []byte
+	OldSize     uint64
+	Consistency [][]byte
+}
+
+// CosignResponse holds the node's cosignature lines, to be appended to the
+// checkpoint they are over.
+type CosignResponse struct {
+	Signatures []byte
 }
