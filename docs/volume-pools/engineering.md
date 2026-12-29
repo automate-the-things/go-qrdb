@@ -74,7 +74,12 @@ func DeriveVolumeKey(masterKey []byte, nodeID, pool string) (VolumeKey, error)
 // nothing" is the engine's own lease expiry, not reader-side staleness.
 // Start's first publish is no different from a refresh: when it fails (no
 // system-shard leader during boot) it is logged and retried on the next
-// tick, never abandoned -- a node with no report is never placed on.
+// tick, never abandoned -- a node with no report is never placed on. Start
+// waits for the initial report no longer than the lease TTL.
+//
+// A report that names no pool is written once, without a lease, and not
+// again until the node names a pool: readers treat it like a missing
+// report, so there is nothing to refresh and an idle store stays idle.
 func NewReporter(mvcc MVCCServicer, leases lease.LeaseServicer, nodeID string, opts ...ReporterOption) (*Reporter, error)
 func (r *Reporter) Start(ctx context.Context, build func() NodeReport) error
 func (r *Reporter) Report(ctx context.Context, report NodeReport) error
@@ -127,8 +132,8 @@ type Assignment struct {
 	ReservedBytes int64
 }
 
-// NodeReport is one node's lease-backed health report:
-// __sys:volumepool/nodes/{node}.
+// NodeReport is one node's health report: __sys:volumepool/nodes/{node}.
+// It is lease-backed while it names a pool.
 type NodeReport struct {
 	NodeID     string
 	Pools      map[string]PoolOnNode
@@ -513,7 +518,9 @@ func (b *StorageBarrier) OnSealing(fn func(context.Context) error)
    for which `lifecycle.LocalEngineKeepsLeases` holds. A standalone node on
    the `file` or `objstore` backend composes the plain KV engine, which keeps
    none: it publishes no report, and its pools show `no report` for it. A
-   clustered node always reports.
+   clustered node always reports: every `DefaultReportInterval` while it
+   names a pool, and once at start when it names none. That one report
+   replaces what the node reported before a restart that dropped its pools.
 10. **A pool with assignments cannot be deleted**
     (`*volume.PoolInUseError` naming the tenants, first page), nor can a
     pool a move journal names as source or destination (`*volume.PoolInUseError`
@@ -609,7 +616,7 @@ All in the replicated system namespace, hidden from user list and scan:
 |---|---|---|
 | `__sys:volumepool/pools/{pool}` | `Pool` (JSON) | `CreatePool`, `UpdatePool`, reservation CAS |
 | `__sys:volumepool/assign/{tenant}` | `Assignment` (JSON) | create (put-if-absent), delete |
-| `__sys:volumepool/nodes/{node}` | `NodeReport` (JSON), lease-bound | `volume.Reporter`, refreshed every `DefaultReportInterval` *(5 s)*; lease TTL `DefaultLeaseTTL` *(15 s)* |
+| `__sys:volumepool/nodes/{node}` | `NodeReport` (JSON), lease-bound while it names a pool | `volume.Reporter`, refreshed every `DefaultReportInterval` *(5 s)*; lease TTL `DefaultLeaseTTL` *(15 s)*. A report without pools is written once, unleased |
 | `__sys:volumepool/moves/{tenant}` | `Move` (JSON) | `Catalog.AdmitMove`, the step transitions, `CutOverMove`, `CancelMove`, and the final retire or abort (delete) |
 
 A tenant whose records predate this layout is refused, listed with its

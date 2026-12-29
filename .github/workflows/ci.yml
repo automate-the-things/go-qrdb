@@ -3241,15 +3241,32 @@ jobs:
       # ci_it_image_upload_test.go): a hosted consumer that finds no artifact
       # fails. A hosted run, a run with no CI_REGISTRY or a failed push sets
       # no tag and uploads as before.
+      # #2458: a failed or stalled first upload is tried once more, over what it
+      # left; a second failure fails the job.
       - name: Upload the integration image
+        id: upload_it
+        continue-on-error: true
         if: ${{ steps.registry.outputs.it_tag == '' || needs.preflight.outputs.verdict != 'pr-proven' || ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.integration_paths != 'false') }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        timeout-minutes: 30       # #2458: a slow upload that still moved has taken 23
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
           retention-days: 1
           compression-level: 1
           if-no-files-found: error
+
+      - name: Upload the integration image (retry)
+        if: ${{ steps.upload_it.outcome == 'failure' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        timeout-minutes: 20       # #2458: with the first attempt's 30, inside the job's 90
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image/image.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+          overwrite: true
 
       - name: Tear down
         if: always()
@@ -6506,7 +6523,7 @@ jobs:
     name: Code Review Tests [hosted, python3]
     needs: [preflight]
     if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}   # ruling 214: a draft PR runs no CI
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run (python3 and bash alone)
+    runs-on: ubuntu-latest   # LOCAL (go-qrdb): hosted on every event, a merge_group run included; keep this line when a template copy replaces this file
     timeout-minutes: 15
     permissions:
       contents: read
@@ -6601,6 +6618,9 @@ jobs:
       # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
       - name: Code review workflow tests (v5.22.0)
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      # A scoped round keeps its base, a P0 blocks anywhere, reads survive a slow network (code-review v5.24.0).
+      - name: Code review workflow tests (v5.24.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
