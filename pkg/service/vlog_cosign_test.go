@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -66,21 +67,21 @@ func (p cosignerPair) cosign(t *testing.T, g *fenceGroup, id vlog.LogID, note []
 	return out
 }
 
-// signedLog creates ref with the cosigners ps, appends two entries and signs
-// the head; it returns the checkpoint.
-func signedLog(t *testing.T, svc LogService, ref LogRef, threshold int, ps ...cosignerPair) []byte {
+// signedLog creates ref for ctx's tenant with the cosigners ps, appends two
+// entries and signs the head; it returns the checkpoint.
+func signedLog(t *testing.T, ctx context.Context, svc LogService, ref LogRef, threshold int, ps ...cosignerPair) []byte {
 	t.Helper()
 	req := &CreateLogRequest{LogRef: ref, Origin: "db.example.com/" + ref.Database, SigningKeyType: vlog.SignatureEd25519, CosignThreshold: threshold}
 	for _, p := range ps {
 		req.Cosigners = append(req.Cosigners, p.key)
 	}
-	if _, err := svc.CreateLog(acmeCtx(), req); err != nil {
+	if _, err := svc.CreateLog(ctx, req); err != nil {
 		t.Fatalf("CreateLog: %v", err)
 	}
-	if _, err := svc.Append(acmeCtx(), &AppendRequest{LogRef: ref, Entries: [][]byte{[]byte("a"), []byte("b")}}); err != nil {
+	if _, err := svc.Append(ctx, &AppendRequest{LogRef: ref, Entries: [][]byte{[]byte("a"), []byte("b")}}); err != nil {
 		t.Fatalf("Append: %v", err)
 	}
-	signed, err := svc.SignHead(acmeCtx(), &SignHeadRequest{LogRef: ref})
+	signed, err := svc.SignHead(ctx, &SignHeadRequest{LogRef: ref})
 	if err != nil {
 		t.Fatalf("SignHead: %v", err)
 	}
@@ -105,7 +106,7 @@ func TestVlogCosignatures_SameOnEveryReplica(t *testing.T) {
 	g, peer := newFenceGroup(t), newFenceGroup(t)
 	svc, cmds := newParentGroupLogService(t, g, noDatabases(t), newHSMProvider())
 	w1, w2 := newCosignerPair(t, "w1.example.com"), newCosignerPair(t, "w2.example.com")
-	note := signedLog(t, svc, testLogRef, 2, w1, w2)
+	note := signedLog(t, acmeCtx(), svc, testLogRef, 2, w1, w2)
 
 	first, err := svc.AddCosignatures(acmeCtx(), &AddCosignaturesRequest{LogRef: testLogRef, Checkpoint: w1.cosign(t, g, id, note)})
 	if err != nil {
@@ -150,7 +151,7 @@ func TestVlogCosignatures_BarrierDatabase(t *testing.T) {
 	ref := LogRef{Database: "secure", Log: "events"}
 	id := vlog.LogID{TenantID: "acme", Database: ref.Database, Log: ref.Log}
 	w := newCosignerPair(t, "w1.example.com")
-	note := signedLog(t, svc, ref, 1, w)
+	note := signedLog(t, acmeCtx(), svc, ref, 1, w)
 	resp, err := svc.AddCosignatures(acmeCtx(), &AddCosignaturesRequest{LogRef: ref, Checkpoint: w.cosign(t, g, id, note)})
 	if err != nil || !resp.Report.Cosigned {
 		t.Fatalf("AddCosignatures = %+v, %v; want a cosigned checkpoint", resp, err)
@@ -266,7 +267,7 @@ func TestVlogCosignatures_Refusals(t *testing.T) {
 	g := newFenceGroup(t)
 	svc, cmds := newParentGroupLogService(t, g, noDatabases(t), newHSMProvider())
 	w := newCosignerPair(t, "w1.example.com")
-	note := signedLog(t, svc, testLogRef, 1, w)
+	note := signedLog(t, acmeCtx(), svc, testLogRef, 1, w)
 	proposed := len(*cmds)
 
 	// The cosigner's own line with one base64 digit of its signature changed.
@@ -294,11 +295,55 @@ func TestVlogCosignatures_Refusals(t *testing.T) {
 	if err := add(LogRef{Database: "ledger", Log: "absent"}, note); !errors.As(err, new(*vlog.LogNotFoundError)) {
 		t.Errorf("absent log: err = %v, want LogNotFoundError", err)
 	}
-	if err := add(LogRef{TenantID: "globex", Database: "ledger", Log: "events"}, note); err == nil {
-		t.Error("another tenant's log was accepted")
+	if err := add(LogRef{TenantID: "globex", Database: "ledger", Log: "events"}, note); !errors.As(err, new(*tenant.CrossTenantDeniedError)) {
+		t.Errorf("another tenant's log: err = %v, want CrossTenantDeniedError", err)
 	}
 	if len(*cmds) != proposed {
 		t.Fatalf("refused notes proposed %d commands", len(*cmds)-proposed)
+	}
+}
+
+// TestVlogCosignatures_SecondTenant hands in a note that verifies for acme's
+// log as a caller of globex. Naming acme is refused, a reference without a
+// tenant is globex's own log, and globex's log of the same name, origin and
+// text takes the line without a change to acme's.
+func TestVlogCosignatures_SecondTenant(t *testing.T) {
+	acmeID := vlog.LogID{TenantID: "acme", Database: testLogRef.Database, Log: testLogRef.Log}
+	globexID := acmeID
+	globexID.TenantID = "globex"
+	globex := tenant.WithTenantID(context.Background(), "globex")
+	g := newFenceGroup(t)
+	svc, cmds := newParentGroupLogService(t, g, noDatabases(t), newHSMProvider())
+	w := newCosignerPair(t, "w1.example.com")
+	bare := signedLog(t, acmeCtx(), svc, testLogRef, 1, w)
+	cosigned := w.cosign(t, g, acmeID, bare)
+	proposed := len(*cmds)
+
+	named := testLogRef
+	named.TenantID = "acme"
+	_, err := svc.AddCosignatures(globex, &AddCosignaturesRequest{LogRef: named, Checkpoint: cosigned})
+	if !errors.As(err, new(*tenant.CrossTenantDeniedError)) {
+		t.Fatalf("globex naming acme's log: err = %v, want CrossTenantDeniedError", err)
+	}
+	_, err = svc.AddCosignatures(globex, &AddCosignaturesRequest{LogRef: testLogRef, Checkpoint: cosigned})
+	var absent *vlog.LogNotFoundError
+	if !errors.As(err, &absent) || absent.ID != globexID {
+		t.Fatalf("globex with no log of the name: err = %v, want LogNotFoundError of %v", err, globexID)
+	}
+	if len(*cmds) != proposed {
+		t.Fatalf("refused notes proposed %d commands", len(*cmds)-proposed)
+	}
+
+	own := w.cosign(t, g, globexID, signedLog(t, globex, svc, testLogRef, 1, w))
+	resp, err := svc.AddCosignatures(globex, &AddCosignaturesRequest{LogRef: testLogRef, Checkpoint: own})
+	if err != nil || !resp.Report.Cosigned {
+		t.Fatalf("AddCosignatures to globex's log = %+v, %v; want a cosigned checkpoint", resp, err)
+	}
+	if got := storedCheckpoint(t, g, globexID, 2); !bytes.Equal(got, own) {
+		t.Fatalf("globex's checkpoint = %q, want %q", got, own)
+	}
+	if got := storedCheckpoint(t, g, acmeID, 2); !bytes.Equal(got, bare) {
+		t.Fatalf("acme's checkpoint = %q, want it as signed", got)
 	}
 }
 
@@ -325,7 +370,7 @@ func TestVlogCosignatures_ProposesTheNote(t *testing.T) {
 	g := newFenceGroup(t)
 	svc, cmds := newParentGroupLogService(t, g, noDatabases(t), newHSMProvider())
 	w := newCosignerPair(t, "w1.example.com")
-	note := w.cosign(t, g, id, signedLog(t, svc, testLogRef, 1, w))
+	note := w.cosign(t, g, id, signedLog(t, acmeCtx(), svc, testLogRef, 1, w))
 	if _, err := svc.AddCosignatures(acmeCtx(), &AddCosignaturesRequest{LogRef: testLogRef, Checkpoint: note}); err != nil {
 		t.Fatalf("AddCosignatures: %v", err)
 	}
