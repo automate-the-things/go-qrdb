@@ -124,10 +124,12 @@ func ToTenantEnrollment(resp *pb.TenantEnrollmentResponse) *transport.TenantEnro
 		return nil
 	}
 	out := &transport.TenantEnrollment{
-		TenantID:      resp.GetTenantId(),
-		EKRequired:    resp.GetEkRequired(),
-		EKRequiredSet: resp.GetEkRequiredSet(),
-		UpdatedBy:     resp.GetUpdatedBy(),
+		TenantID:              resp.GetTenantId(),
+		EKRequired:            resp.GetEkRequired(),
+		EKRequiredSet:         resp.GetEkRequiredSet(),
+		EndorsementEnabled:    resp.GetEndorsementEnabled(),
+		EndorsementEnabledSet: resp.GetEndorsementEnabledSet(),
+		UpdatedBy:             resp.GetUpdatedBy(),
 	}
 	if parsed, err := time.Parse(time.RFC3339, resp.GetUpdatedAt()); err == nil {
 		out.UpdatedAt = parsed

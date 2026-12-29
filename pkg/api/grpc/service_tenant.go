@@ -392,10 +392,7 @@ func (s *qrdbServiceServer) TenantSetEnrollment(ctx context.Context, req *pb.Ten
 	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetEnrollment); err != nil {
 		return nil, err
 	}
-	if req.EkRequired == nil {
-		return nil, mapServiceError(enrollpolicy.ErrNoSetting)
-	}
-	cur, err := s.enrollment.SetEKRequired(ctx, req.GetId(), req.GetEkRequired())
+	cur, err := s.enrollment.Set(ctx, req.GetId(), enrollpolicy.Change{EKRequired: req.EkRequired, EndorsementEnabled: req.EndorsementEnabled})
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -425,7 +422,14 @@ func (s *qrdbServiceServer) TenantGetEnrollment(ctx context.Context, req *pb.Ten
 }
 
 func enrollmentToProto(e enrollpolicy.Setting) *pb.TenantEnrollmentResponse {
-	resp := &pb.TenantEnrollmentResponse{TenantId: e.TenantID, EkRequired: e.EKRequired, EkRequiredSet: e.Set, UpdatedBy: e.UpdatedBy}
+	resp := &pb.TenantEnrollmentResponse{
+		TenantId:              e.TenantID,
+		EkRequired:            e.EKRequired,
+		EkRequiredSet:         e.Set,
+		EndorsementEnabled:    e.EndorsementEnabled,
+		EndorsementEnabledSet: e.EndorsementEnabledSet,
+		UpdatedBy:             e.UpdatedBy,
+	}
 	if !e.UpdatedAt.IsZero() {
 		resp.UpdatedAt = e.UpdatedAt.Format(time.RFC3339Nano)
 	}

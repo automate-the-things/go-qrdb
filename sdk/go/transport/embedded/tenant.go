@@ -614,10 +614,11 @@ func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetT
 	if err := t.authorizeTenantRecord(ctx, req.TenantID, permission.TenantsSetEnrollment); err != nil {
 		return nil, err
 	}
-	if req.EKRequired == nil {
+	change := enrollpolicy.Change{EKRequired: req.EKRequired, EndorsementEnabled: req.EndorsementEnabled}
+	if change.Empty() {
 		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: enrollpolicy.ErrNoSetting}
 	}
-	cur, err := t.enrollment.SetEKRequired(ctx, req.TenantID, *req.EKRequired)
+	cur, err := t.enrollment.Set(ctx, req.TenantID, change)
 	if err != nil {
 		return nil, err
 	}
@@ -651,11 +652,13 @@ func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*
 
 func describeEnrollment(s enrollpolicy.Setting) *transport.TenantEnrollment {
 	return &transport.TenantEnrollment{
-		TenantID:      s.TenantID,
-		EKRequired:    s.EKRequired,
-		EKRequiredSet: s.Set,
-		UpdatedAt:     s.UpdatedAt,
-		UpdatedBy:     s.UpdatedBy,
+		TenantID:              s.TenantID,
+		EKRequired:            s.EKRequired,
+		EKRequiredSet:         s.Set,
+		EndorsementEnabled:    s.EndorsementEnabled,
+		EndorsementEnabledSet: s.EndorsementEnabledSet,
+		UpdatedAt:             s.UpdatedAt,
+		UpdatedBy:             s.UpdatedBy,
 	}
 }
 

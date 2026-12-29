@@ -12,15 +12,17 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package enrollpolicy stores and serves a tenant's enrollment IAM settings
-// (SPEC row iam-ek-required, #2165).
+// (SPEC rows iam-ek-required, #2165, and iam-endorsement-enabled, #3295).
 //
-// The one setting today is enrollment.ek_required: whether device enrollment
-// and endorsement in the layers above go-qrdb (go-xkms enroll-01 and
-// endorse-01; go-quicbaas re-exports it) need a TPM endorsement key. It is
-// true until a tenant admin sets it false. go-qrdb stores and serves the
-// setting and checks no EK itself: TPM code is go-xkms's.
+// enrollment.ek_required says whether device enrollment and endorsement in
+// the layers above go-qrdb (go-xkms enroll-01 and endorse-01; go-quicbaas
+// re-exports it) need a TPM endorsement key. It is true until a tenant admin
+// sets it false. enrollment.endorsement_enabled says whether a device may be
+// enrolled by an administrator's endorsement (go-xkms endorse-01). It is
+// false until a tenant admin sets it true. go-qrdb stores and serves the
+// settings, checks no EK and runs no challenge: that code is go-xkms's.
 //
-// The setting is a tenant IAM record. It lives in the KVStore the
+// The settings are one tenant IAM record. It lives in the KVStore the
 // tenant.StoreResolver returns for the tenant, beside the tenant's users and
 // roles: for a strict (barrier-isolated) tenant that is the tenant's home
 // store, so a node outside the tenant's serving set holds no copy of it; for
@@ -51,11 +53,15 @@ import (
 )
 
 const (
-	// SettingEKRequired is the setting's public name.
-	SettingEKRequired = "enrollment.ek_required"
+	// SettingEKRequired and SettingEndorsementEnabled are the settings'
+	// public names.
+	SettingEKRequired         = "enrollment.ek_required"
+	SettingEndorsementEnabled = "enrollment.endorsement_enabled"
 
-	// DefaultEKRequired is the value of a tenant that never set it.
-	DefaultEKRequired = true
+	// DefaultEKRequired and DefaultEndorsementEnabled are the values of a
+	// tenant that never set them.
+	DefaultEKRequired         = true
+	DefaultEndorsementEnabled = false
 
 	// keyPrefix is the record's key prefix in the tenant's store. The tenant
 	// segment that follows it is redundant with the store's own tenant
@@ -71,7 +77,7 @@ const (
 
 	// maxSetAttempts bounds how many times a change re-reads the record after
 	// losing its conditional write. Each lost attempt means another change of
-	// the same tenant's setting committed.
+	// the same tenant's settings committed.
 	maxSetAttempts = 8
 
 	// settleTimeout bounds the outcome record of a change, which is written
@@ -82,10 +88,10 @@ const (
 // ErrInvalidTenantID is returned for an empty tenant id.
 var ErrInvalidTenantID = errors.New("enrollpolicy: tenant id is required")
 
-// ErrNoSetting is a transport's refusal of a change that names no setting.
-var ErrNoSetting = errors.New("enrollpolicy: name a setting to change: ek_required")
+// ErrNoSetting refuses a change that names no setting.
+var ErrNoSetting = errors.New("enrollpolicy: name a setting to change: ek_required or endorsement_enabled")
 
-var errNoEKRequired = errors.New("record has no ek_required")
+var errNoStoredSetting = errors.New("record has neither ek_required nor endorsement_enabled")
 
 // EnrollmentContendedError refuses a change that lost to another writer of
 // the tenant's record on every attempt. Nothing was written: the caller may
@@ -98,26 +104,66 @@ func (e *EnrollmentContendedError) Error() string {
 	return fmt.Sprintf("enrollpolicy: enrollment settings of tenant %q were changed by another writer during every attempt; send the change again", e.TenantID)
 }
 
-// Setting is a tenant's enrollment setting as read back.
+// Setting is a tenant's enrollment settings as read back.
 type Setting struct {
-	// TenantID is the tenant the setting belongs to.
+	// TenantID is the tenant the settings belong to.
 	TenantID string `json:"tenant_id"`
 	// EKRequired is enrollment.ek_required: the stored value, or
 	// DefaultEKRequired when the tenant never set it.
 	EKRequired bool `json:"ek_required"`
-	// Set reports whether the tenant stored a value (false: the default).
+	// Set reports whether the tenant stored EKRequired (false: the default).
 	Set bool `json:"ek_required_set"`
-	// UpdatedAt and UpdatedBy describe the last change; zero when unset.
+	// EndorsementEnabled is enrollment.endorsement_enabled: the stored value,
+	// or DefaultEndorsementEnabled when the tenant never set it.
+	EndorsementEnabled bool `json:"endorsement_enabled"`
+	// EndorsementEnabledSet reports whether the tenant stored
+	// EndorsementEnabled (false: the default).
+	EndorsementEnabledSet bool `json:"endorsement_enabled_set"`
+	// UpdatedAt and UpdatedBy describe the last change of either setting;
+	// zero when neither is set.
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 	UpdatedBy string    `json:"updated_by,omitempty"`
 }
 
-// record is the stored form. EKRequired is a pointer so that a record without
-// it is an unreadable record, not an opt-out nobody made.
+// Change names the settings to store. A nil setting is not named: it stays as
+// it is, and so does whether the tenant stored it.
+type Change struct {
+	EKRequired         *bool
+	EndorsementEnabled *bool
+}
+
+// Empty reports whether the change names no setting.
+func (c Change) Empty() bool { return c.EKRequired == nil && c.EndorsementEnabled == nil }
+
+// record is the stored form. The settings are pointers so that one the tenant
+// never set is absent and reads as its default; a record with neither is an
+// unreadable record, not a tenant that set nothing.
 type record struct {
-	EKRequired *bool     `json:"ek_required"`
-	UpdatedAt  time.Time `json:"updated_at"`
-	UpdatedBy  string    `json:"updated_by,omitempty"`
+	EKRequired         *bool     `json:"ek_required,omitempty"`
+	EndorsementEnabled *bool     `json:"endorsement_enabled,omitempty"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	UpdatedBy          string    `json:"updated_by,omitempty"`
+}
+
+// setting is the record as tenantID's settings, defaults filled in. The zero
+// record is a tenant that never set anything.
+func (r record) setting(tenantID string) Setting {
+	return Setting{
+		TenantID:              tenantID,
+		EKRequired:            valueOr(r.EKRequired, DefaultEKRequired),
+		Set:                   r.EKRequired != nil,
+		EndorsementEnabled:    valueOr(r.EndorsementEnabled, DefaultEndorsementEnabled),
+		EndorsementEnabledSet: r.EndorsementEnabled != nil,
+		UpdatedAt:             r.UpdatedAt,
+		UpdatedBy:             r.UpdatedBy,
+	}
+}
+
+func valueOr(v *bool, def bool) bool {
+	if v == nil {
+		return def
+	}
+	return *v
 }
 
 // TenantLookup is the part of the tenant service this package needs: it
@@ -126,7 +172,7 @@ type TenantLookup interface {
 	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
 }
 
-// Error is an enrollment-setting failure: the operation, the tenant and the
+// Error is an enrollment-settings failure: the operation, the tenant and the
 // cause.
 type Error struct {
 	Op       string
@@ -184,52 +230,65 @@ func NewService(resolver tenant.StoreResolver, tenants TenantLookup, opts ...Opt
 
 func key(tenantID string) string { return keyPrefix + tenantID }
 
-// Get returns the tenant's setting. A tenant that never set it reads
-// DefaultEKRequired with Set false. An unknown tenant, a sealed tenant, an
-// unreadable store and an unreadable record are errors: Get never answers a
-// value it could not read.
+// Get returns the tenant's settings. One the tenant never set reads as its
+// default and as not set. An unknown tenant, a sealed tenant, an unreadable
+// store and an unreadable record are errors: Get never answers a value it
+// could not read.
 func (s *Service) Get(ctx context.Context, tenantID string) (Setting, error) {
 	kv, err := s.storeFor(ctx, "get", tenantID)
 	if err != nil {
 		return Setting{}, err
 	}
 	cur, _, err := read(ctx, kv, "get", tenantID)
-	return cur, err
+	if err != nil {
+		return Setting{}, err
+	}
+	return cur.setting(tenantID), nil
 }
 
 // read reads the tenant's record from kv and returns it with its stored
 // bytes, nil when there is none; op names the caller's operation in an error.
-func read(ctx context.Context, kv kvstore.KVStore, op, tenantID string) (Setting, []byte, error) {
+func read(ctx context.Context, kv kvstore.KVStore, op, tenantID string) (record, []byte, error) {
 	raw, err := kv.Get(ctx, key(tenantID))
 	if err != nil {
-		return Setting{}, nil, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("read record: %w", err)}
+		return record{}, nil, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("read record: %w", err)}
 	}
 	if raw == nil {
-		return Setting{TenantID: tenantID, EKRequired: DefaultEKRequired}, nil, nil
+		return record{}, nil, nil
 	}
 	var rec record
 	err = json.Unmarshal(raw, &rec)
-	if err == nil && rec.EKRequired == nil {
-		err = errNoEKRequired
+	if err == nil && rec.EKRequired == nil && rec.EndorsementEnabled == nil {
+		err = errNoStoredSetting
 	}
 	if err != nil {
-		return Setting{}, nil, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("decode record: %w", err)}
+		return record{}, nil, &Error{Op: op, TenantID: tenantID, Err: fmt.Errorf("decode record: %w", err)}
 	}
-	return Setting{TenantID: tenantID, EKRequired: *rec.EKRequired, Set: true, UpdatedAt: rec.UpdatedAt, UpdatedBy: rec.UpdatedBy}, raw, nil
+	return rec, raw, nil
 }
 
-// SetEKRequired stores enrollment.ek_required for the tenant and audits the
-// change with the previous and new values. It returns the setting as stored.
+// SetEKRequired stores enrollment.ek_required for the tenant, as Set does.
+func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required bool) (Setting, error) {
+	return s.Set(ctx, tenantID, Change{EKRequired: &required})
+}
+
+// Set stores the settings the change names for the tenant, leaves the other
+// as it is, and audits each named setting with its previous and new values.
+// It returns the settings as stored. A change that names none is refused with
+// ErrNoSetting.
 //
 // Each attempt records the change as permitted, commits it over the record it
 // read, and records the outcome. It refuses, writing nothing, when the
-// current record cannot be read, when the permitted record cannot be written
+// current record cannot be read, when a permitted record cannot be written
 // (*audit.GateError) and when the store has no conditional write
 // (kvstore.ErrAtomicWriteUnsupported). A change that loses to another writer
 // is retried on what that writer stored, so a success always names the value
-// it replaced; one that loses every attempt is refused with
-// *EnrollmentContendedError.
-func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required bool) (Setting, error) {
+// it replaced and keeps the setting it does not name; one that loses every
+// attempt is refused with *EnrollmentContendedError.
+func (s *Service) Set(ctx context.Context, tenantID string, change Change) (Setting, error) {
+	if change.Empty() {
+		return Setting{}, ErrNoSetting
+	}
 	kv, err := s.storeFor(ctx, "set", tenantID)
 	if err != nil {
 		return Setting{}, err
@@ -241,6 +300,10 @@ func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required b
 	if !ok {
 		return fail(kvstore.ErrAtomicWriteUnsupported)
 	}
+	var actor, actorTenant string
+	if id := auth.IdentityFromContext(ctx); id != nil {
+		actor, actorTenant = id.Subject, id.TenantID
+	}
 	for range maxSetAttempts {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
@@ -249,26 +312,37 @@ func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required b
 		if err != nil {
 			return Setting{}, err
 		}
-		ev := changeEvent(ctx, prev, required)
-		next := Setting{TenantID: tenantID, EKRequired: required, Set: true, UpdatedAt: s.now().UTC(), UpdatedBy: ev.Actor}
-		raw, err := json.Marshal(record{EKRequired: &required, UpdatedAt: next.UpdatedAt, UpdatedBy: next.UpdatedBy})
+		next := prev.with(change)
+		next.UpdatedAt, next.UpdatedBy = s.now().UTC(), actor
+		raw, err := json.Marshal(next)
 		if err != nil {
 			return fail(fmt.Errorf("encode record: %w", err))
 		}
-		ev.Outcome = audit.OutcomePermitted
-		if err := audit.EmitGated(ctx, s.audit, auditComponent, audit.FailClosed, ev); err != nil {
+		evs := changeEvents(prev.setting(tenantID), change, actor, actorTenant)
+		if err := s.permit(ctx, evs); err != nil {
 			return fail(err)
 		}
 		written, err := writeOver(ctx, store, key(tenantID), prevRaw, raw)
-		s.settle(ctx, ev, written, err)
+		s.settle(ctx, evs, written, err)
 		if err != nil {
 			return fail(fmt.Errorf("write record: %w", err))
 		}
 		if written {
-			return next, nil
+			return next.setting(tenantID), nil
 		}
 	}
 	return fail(&EnrollmentContendedError{TenantID: tenantID})
+}
+
+// with is the record with the settings the change names stored over it.
+func (r record) with(change Change) record {
+	if change.EKRequired != nil {
+		r.EKRequired = change.EKRequired
+	}
+	if change.EndorsementEnabled != nil {
+		r.EndorsementEnabled = change.EndorsementEnabled
+	}
+	return r
 }
 
 // writeOver stores next only while k still holds prev; a nil prev is an
@@ -280,44 +354,69 @@ func writeOver(ctx context.Context, store kvstore.AtomicKVStore, k string, prev,
 	return store.CompareAndSwap(ctx, k, prev, next)
 }
 
-// changeEvent is the audit event of changing prev to required.
-func changeEvent(ctx context.Context, prev Setting, required bool) audit.AuditEvent {
-	var actor, actorTenant string
-	if id := auth.IdentityFromContext(ctx); id != nil {
-		actor, actorTenant = id.Subject, id.TenantID
+// changeEvents are the audit events of applying change to prev: one per
+// setting the change names.
+func changeEvents(prev Setting, change Change, actor, actorTenant string) []audit.AuditEvent {
+	var evs []audit.AuditEvent
+	add := func(setting string, previous, previousSet bool, value *bool) {
+		if value == nil {
+			return
+		}
+		evs = append(evs, audit.AuditEvent{
+			Actor:    actor,
+			TenantID: prev.TenantID,
+			Resource: AuditResource,
+			Action:   AuditActionSet,
+			Attributes: map[string]any{
+				"setting":      setting,
+				"previous":     previous,
+				"previous_set": previousSet,
+				"value":        *value,
+				"actor_tenant": actorTenant,
+			},
+		})
 	}
-	return audit.AuditEvent{
-		Actor:    actor,
-		TenantID: prev.TenantID,
-		Resource: AuditResource,
-		Action:   AuditActionSet,
-		Attributes: map[string]any{
-			"setting":      SettingEKRequired,
-			"previous":     prev.EKRequired,
-			"previous_set": prev.Set,
-			"value":        required,
-			"actor_tenant": actorTenant,
-		},
-	}
+	add(SettingEKRequired, prev.EKRequired, prev.Set, change.EKRequired)
+	add(SettingEndorsementEnabled, prev.EndorsementEnabled, prev.EndorsementEnabledSet, change.EndorsementEnabled)
+	return evs
 }
 
-// settle records the outcome of a permitted change. The write is decided by
-// then, so a record that fails is logged and counted, not returned.
-func (s *Service) settle(ctx context.Context, ev audit.AuditEvent, written bool, err error) {
+// permit records every event as permitted before the write. When one cannot
+// be recorded the change is refused, and the events recorded before it are
+// settled as not written.
+func (s *Service) permit(ctx context.Context, evs []audit.AuditEvent) error {
+	for i, ev := range evs {
+		ev.Outcome = audit.OutcomePermitted
+		if err := audit.EmitGated(ctx, s.audit, auditComponent, audit.FailClosed, ev); err != nil {
+			s.settle(ctx, evs[:i], false, kvstore.ErrNotApplied)
+			return err
+		}
+	}
+	return nil
+}
+
+// settle records the outcome of a permitted change, once per event. The write
+// is decided by then, so a record that fails is logged and counted, not
+// returned.
+func (s *Service) settle(ctx context.Context, evs []audit.AuditEvent, written bool, err error) {
+	var outcome string
 	switch {
 	case errors.Is(err, kvstore.ErrNotApplied):
-		ev.Outcome = audit.OutcomeFailure + ":not-written"
+		outcome = audit.OutcomeFailure + ":not-written"
 	case err != nil:
 		// The store cannot say whether the write committed.
-		ev.Outcome = audit.OutcomeFailure + ":outcome-unknown"
+		outcome = audit.OutcomeFailure + ":outcome-unknown"
 	case !written:
-		ev.Outcome = audit.OutcomeFailure + ":superseded"
+		outcome = audit.OutcomeFailure + ":superseded"
 	default:
-		ev.Outcome = audit.OutcomeSuccess
+		outcome = audit.OutcomeSuccess
 	}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
-	audit.EmitBestEffort(sctx, s.audit, auditComponent, ev)
+	for _, ev := range evs {
+		ev.Outcome = outcome
+		audit.EmitBestEffort(sctx, s.audit, auditComponent, ev)
+	}
 }
 
 // storeFor refuses an empty or unknown tenant and resolves its store.

@@ -433,10 +433,7 @@ func (s *Server) handleTenantSetEnrollment(ctx context.Context, payload []byte) 
 	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetEnrollment); err != nil {
 		return nil, err
 	}
-	if req.EkRequired == nil {
-		return nil, enrollpolicy.ErrNoSetting
-	}
-	cur, err := s.enrollment.SetEKRequired(ctx, req.GetId(), req.GetEkRequired())
+	cur, err := s.enrollment.Set(ctx, req.GetId(), enrollpolicy.Change{EKRequired: req.EkRequired, EndorsementEnabled: req.EndorsementEnabled})
 	if err != nil {
 		return nil, err
 	}
@@ -470,7 +467,14 @@ func (s *Server) handleTenantGetEnrollment(ctx context.Context, payload []byte) 
 }
 
 func marshalEnrollment(e enrollpolicy.Setting) ([]byte, error) {
-	out := &pb.TenantEnrollmentResponse{TenantId: e.TenantID, EkRequired: e.EKRequired, EkRequiredSet: e.Set, UpdatedBy: e.UpdatedBy}
+	out := &pb.TenantEnrollmentResponse{
+		TenantId:              e.TenantID,
+		EkRequired:            e.EKRequired,
+		EkRequiredSet:         e.Set,
+		EndorsementEnabled:    e.EndorsementEnabled,
+		EndorsementEnabledSet: e.EndorsementEnabledSet,
+		UpdatedBy:             e.UpdatedBy,
+	}
 	if !e.UpdatedAt.IsZero() {
 		out.UpdatedAt = e.UpdatedAt.Format(time.RFC3339Nano)
 	}

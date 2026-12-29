@@ -155,8 +155,135 @@ func TestGet_DefaultIsRequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if !got.EKRequired || got.Set || got.TenantID != "acme" {
-		t.Fatalf("default setting = %+v, want ek_required true, not set", got)
+	if got != (Setting{TenantID: "acme", EKRequired: true}) {
+		t.Fatalf("default settings = %+v, want ek_required true and endorsement_enabled false, neither set", got)
+	}
+}
+
+// Every record that names a setting reads: the one it does not name is its
+// default and not set. The first is the form stored before
+// endorsement_enabled existed.
+func TestGet_StoredRecords(t *testing.T) {
+	mem := kvstore.NewMemoryKVStore()
+	svc := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, &recorder{})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, raw string
+		want      Setting
+	}{
+		{"older record", `{"ek_required":false,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`,
+			Setting{TenantID: "acme", Set: true, UpdatedAt: fixed, UpdatedBy: "admin-1"}},
+		{"only endorsement_enabled", `{"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z"}`,
+			Setting{TenantID: "acme", EKRequired: true, EndorsementEnabled: true, EndorsementEnabledSet: true, UpdatedAt: fixed}},
+		{"endorsement_enabled stored false", `{"endorsement_enabled":false,"updated_at":"2026-12-22T10:00:00Z"}`,
+			Setting{TenantID: "acme", EKRequired: true, EndorsementEnabledSet: true, UpdatedAt: fixed}},
+		{"both", `{"ek_required":false,"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z"}`,
+			Setting{TenantID: "acme", Set: true, EndorsementEnabled: true, EndorsementEnabledSet: true, UpdatedAt: fixed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := mem.Put(ctx, key("acme"), []byte(tc.raw)); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := svc.Get(ctx, "acme"); err != nil || got != tc.want {
+				t.Fatalf("Get over %s = %+v, %v, want %+v", tc.raw, got, err, tc.want)
+			}
+		})
+	}
+}
+
+// auditedChange is what one audit record says of a change.
+type auditedChange struct {
+	outcome, setting             string
+	previous, previousSet, value any
+}
+
+func (r *recorder) changes() []auditedChange {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]auditedChange, len(r.events))
+	for i, ev := range r.events {
+		setting, _ := ev.Attributes["setting"].(string)
+		out[i] = auditedChange{ev.Outcome, setting, ev.Attributes["previous"], ev.Attributes["previous_set"], ev.Attributes["value"]}
+	}
+	return out
+}
+
+// A change stores the settings it names, audits each of them, and leaves the
+// other, and whether it was set, as it is.
+func TestSet_ChangesOnlyTheNamedSettings(t *testing.T) {
+	rec := &recorder{}
+	mem := kvstore.NewMemoryKVStore()
+	svc := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, rec)
+	ctx := adminCtx("acme")
+	yes, no := true, false
+	const ek, endorse = SettingEKRequired, SettingEndorsementEnabled
+	for _, step := range []struct {
+		name    string
+		change  Change
+		want    Setting
+		audited []auditedChange // each recorded as permitted, then as a success
+		stored  string
+	}{
+		{"endorsement_enabled first", Change{EndorsementEnabled: &yes},
+			Setting{EKRequired: true, EndorsementEnabled: true, EndorsementEnabledSet: true},
+			[]auditedChange{{setting: endorse, previous: false, previousSet: false, value: true}},
+			`{"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`},
+		{"then ek_required", Change{EKRequired: &no},
+			Setting{Set: true, EndorsementEnabled: true, EndorsementEnabledSet: true},
+			[]auditedChange{{setting: ek, previous: true, previousSet: false, value: false}},
+			`{"ek_required":false,"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`},
+		{"endorsement_enabled off again", Change{EndorsementEnabled: &no},
+			Setting{Set: true, EndorsementEnabledSet: true},
+			[]auditedChange{{setting: endorse, previous: true, previousSet: true, value: false}},
+			`{"ek_required":false,"endorsement_enabled":false,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`},
+		{"both at once", Change{EKRequired: &yes, EndorsementEnabled: &yes},
+			Setting{EKRequired: true, Set: true, EndorsementEnabled: true, EndorsementEnabledSet: true},
+			[]auditedChange{
+				{setting: ek, previous: false, previousSet: true, value: true},
+				{setting: endorse, previous: false, previousSet: true, value: true},
+			},
+			`{"ek_required":true,"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`},
+	} {
+		rec.events = nil
+		step.want.TenantID, step.want.UpdatedAt, step.want.UpdatedBy = "acme", fixed, "admin-1"
+		if got, err := svc.Set(ctx, "acme", step.change); err != nil || got != step.want {
+			t.Fatalf("%s: Set = %+v, %v, want %+v", step.name, got, err, step.want)
+		}
+		if got, err := svc.Get(ctx, "acme"); err != nil || got != step.want {
+			t.Fatalf("%s: read back %+v, %v, want %+v", step.name, got, err, step.want)
+		}
+		if raw, err := mem.Get(ctx, key("acme")); err != nil || string(raw) != step.stored {
+			t.Fatalf("%s: stored %s, %v, want %s", step.name, raw, err, step.stored)
+		}
+		var want []auditedChange
+		for _, outcome := range []string{audit.OutcomePermitted, audit.OutcomeSuccess} {
+			for _, c := range step.audited {
+				c.outcome = outcome
+				want = append(want, c)
+			}
+		}
+		if got := rec.changes(); !slices.Equal(got, want) {
+			t.Fatalf("%s: audited %+v, want %+v", step.name, got, want)
+		}
+		for _, ev := range rec.events {
+			if ev.Actor != "admin-1" || ev.TenantID != "acme" || ev.Action != AuditActionSet || ev.Resource != AuditResource {
+				t.Fatalf("%s: audit event = %+v", step.name, ev)
+			}
+		}
+	}
+}
+
+// A change that names no setting is refused before the tenant is looked up,
+// and nothing is written or recorded.
+func TestSet_NoSettingRefused(t *testing.T) {
+	rec := &recorder{}
+	mem := kvstore.NewMemoryKVStore()
+	svc := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, rec)
+	if _, err := svc.Set(adminCtx("acme"), "acme", Change{}); !errors.Is(err, ErrNoSetting) {
+		t.Fatalf("Set err = %v, want ErrNoSetting", err)
+	}
+	if ok, err := mem.Exists(context.Background(), key("acme")); err != nil || ok || len(rec.events) != 0 {
+		t.Fatalf("a refused set left a record: ok=%v err=%v events=%+v", ok, err, rec.events)
 	}
 }
 
@@ -281,9 +408,9 @@ func TestRefusals(t *testing.T) {
 			t.Fatal("Set over an unreadable record succeeded")
 		}
 	})
-	t.Run("record without ek_required", func(t *testing.T) {
+	t.Run("record without a setting", func(t *testing.T) {
 		t.Cleanup(func() { _ = acme.Delete(ctx, key("acme")) })
-		for _, raw := range []string{`{}`, `null`, `{"ek_required":null}`, `{"updated_by":"admin-1"}`} {
+		for _, raw := range []string{`{}`, `null`, `{"ek_required":null}`, `{"endorsement_enabled":null}`, `{"updated_by":"admin-1"}`} {
 			if err := acme.Put(ctx, key("acme"), []byte(raw)); err != nil {
 				t.Fatal(err)
 			}
@@ -381,6 +508,52 @@ func TestSetEKRequired_AuditFailureRefuses(t *testing.T) {
 	}
 }
 
+// failAfter fails every Emit of a permitted change after the first n.
+type failAfter struct {
+	*recorder
+	n   int
+	err error
+}
+
+func (f *failAfter) Emit(ctx context.Context, ev audit.AuditEvent) error {
+	if ev.Outcome == audit.OutcomePermitted {
+		if f.n == 0 {
+			return f.err
+		}
+		f.n--
+	}
+	return f.recorder.Emit(ctx, ev)
+}
+
+// A change of both settings is refused, and neither is written, when the
+// second cannot be recorded; the first is settled as not written.
+func TestSet_SecondAuditFailureRefusesBoth(t *testing.T) {
+	down := errors.New("audit sink down")
+	mem := kvstore.NewMemoryKVStore()
+	rec := &recorder{}
+	svc, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": mem}}, lookup{"acme": true},
+		WithAuditLogger(&failAfter{recorder: rec, n: 1, err: down}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := adminCtx("acme")
+	required, enabled := false, true
+	var gate *audit.GateError
+	if _, err := svc.Set(ctx, "acme", Change{EKRequired: &required, EndorsementEnabled: &enabled}); !errors.As(err, &gate) || !errors.Is(err, down) {
+		t.Fatalf("Set err = %v, want an *audit.GateError over the sink's error", err)
+	}
+	if ok, err := mem.Exists(ctx, key("acme")); err != nil || ok {
+		t.Fatalf("a refused set wrote a record: ok=%v err=%v", ok, err)
+	}
+	want := []auditedChange{
+		{audit.OutcomePermitted, SettingEKRequired, true, false, false},
+		{audit.OutcomeFailure + ":not-written", SettingEKRequired, true, false, false},
+	}
+	if got := rec.changes(); !slices.Equal(got, want) {
+		t.Fatalf("audited %+v, want %+v", got, want)
+	}
+}
+
 // A setter that loses to another between its read and its write retries on
 // the committed record, so its success names the value it replaced.
 func TestSetEKRequired_LostRaceAuditsCommittedPrevious(t *testing.T) {
@@ -424,6 +597,57 @@ func TestSetEKRequired_LostRaceAuditsCommittedPrevious(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Two administrators change one setting each at the same time: the one that
+// loses its write is decided again on what the other stored, so both succeed
+// and both values are stored.
+func TestSet_TwoWritersOneSettingEach(t *testing.T) {
+	ctx := adminCtx("acme")
+	required, enabled := false, true
+	ek, endorse := Change{EKRequired: &required}, Change{EndorsementEnabled: &enabled}
+	want := Setting{TenantID: "acme", Set: true, EndorsementEnabled: true, EndorsementEnabledSet: true, UpdatedAt: fixed, UpdatedBy: "admin-1"}
+	for _, tc := range []struct {
+		name          string
+		first, second Change // first commits between second's read and write
+	}{{"ek_required first", ek, endorse}, {"endorsement_enabled first", endorse, ek}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := kvstore.NewMemoryKVStore()
+			other := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, &recorder{})
+			var once sync.Once
+			raced := &racedStore{AtomicKVStore: mem, race: func() {
+				once.Do(func() {
+					if _, err := other.Set(ctx, "acme", tc.first); err != nil {
+						t.Errorf("racing set: %v", err)
+					}
+				})
+			}}
+			svc := newSvc(t, map[string]kvstore.KVStore{"acme": raced}, &recorder{})
+			if got, err := svc.Set(ctx, "acme", tc.second); err != nil || got != want {
+				t.Fatalf("Set = %+v, %v, want %+v", got, err, want)
+			}
+			if got, err := other.Get(ctx, "acme"); err != nil || got != want {
+				t.Fatalf("read back %+v, %v, want %+v", got, err, want)
+			}
+		})
+	}
+	t.Run("at once", func(t *testing.T) {
+		for range 50 {
+			svc := newSvc(t, map[string]kvstore.KVStore{"acme": kvstore.NewMemoryKVStore()}, &recorder{})
+			var wg sync.WaitGroup
+			for _, change := range []Change{ek, endorse} {
+				wg.Go(func() {
+					if _, err := svc.Set(ctx, "acme", change); err != nil {
+						t.Errorf("Set: %v", err)
+					}
+				})
+			}
+			wg.Wait()
+			if got, err := svc.Get(ctx, "acme"); err != nil || got != want {
+				t.Fatalf("read back %+v, %v, want %+v", got, err, want)
+			}
+		}
+	})
 }
 
 // Under endless contention the setter gives up with an error, not a blind
