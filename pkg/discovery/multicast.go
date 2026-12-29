@@ -14,6 +14,7 @@
 package discovery
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"encoding/binary"
@@ -268,9 +269,20 @@ type MulticastConfig struct {
 
 	// transport overrides the default UDP transport (for testing).
 	transport multicastTransport
+
+	// algorithms names the MAC of the frames this node sends, HMAC-SHA-256
+	// when it names none. A received frame is checked with the MAC its own
+	// header names.
+	algorithms algparams.Selection
 }
 
-// MulticastDiscovery discovers peers via UDP multicast with HMAC-SHA256 authentication.
+// announcement returns a fresh frame that announces this node.
+func (cfg *MulticastConfig) announcement() ([]byte, error) {
+	return encodeFrame(algparams.Header{MAC: cmp.Or(cfg.algorithms.MAC, algparams.HMACSHA256)},
+		cfg.DeploymentID, cfg.NodeID, cfg.Address, cfg.SharedSecret)
+}
+
+// MulticastDiscovery discovers peers via UDP multicast with HMAC authentication.
 // It periodically announces itself and collects announcements from other peers.
 type MulticastDiscovery struct {
 	cfg       MulticastConfig
@@ -307,7 +319,7 @@ func NewMulticastDiscovery(cfg MulticastConfig) (*MulticastDiscovery, error) {
 	}
 
 	// Trial encode to validate configuration before starting goroutines.
-	if _, encErr := EncodeMulticastMessage(cfg.DeploymentID, cfg.NodeID, cfg.Address, cfg.SharedSecret); encErr != nil {
+	if _, encErr := cfg.announcement(); encErr != nil {
 		return nil, encErr
 	}
 
@@ -567,7 +579,7 @@ func (md *MulticastDiscovery) announceIteration() {
 // sendAnnouncement encodes a fresh announcement with the current timestamp
 // and writes it to the multicast group.
 func (md *MulticastDiscovery) sendAnnouncement() {
-	msg, err := EncodeMulticastMessage(md.cfg.DeploymentID, md.cfg.NodeID, md.cfg.Address, md.cfg.SharedSecret)
+	msg, err := md.cfg.announcement()
 	if err != nil {
 		slog.Warn("multicast announcement encode failed", "error", err)
 		return
