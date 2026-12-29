@@ -83,6 +83,7 @@ func TestClient_CapabilityAccessors_PanicNamingTheMissingInterface(t *testing.T)
 		{"Ceremony", "transport.CeremonyClient", func() { c.Ceremony() }},
 		{"Credentials", "transport.CredentialClient", func() { c.Credentials() }},
 		{"ABACPolicies", "transport.ABACPolicyClient", func() { c.ABACPolicies() }},
+		{"ServicePrincipals", "transport.ServicePrincipalClient", func() { c.ServicePrincipals() }},
 		{"Collections", "transport.CollectionClient", func() { c.Collections() }},
 		{"SealStore", "transport.SealStoreClient", func() { c.SealStore() }},
 		{"AuthFactors", "transport.AuthFactorClient", func() { c.AuthFactors() }},

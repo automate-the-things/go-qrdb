@@ -32,15 +32,24 @@ type PolicyEvaluator struct {
 	mu       sync.RWMutex
 	policies map[string][]*CompiledPolicy
 	count    int
+	services ServiceResolver
 }
 
 // NewPolicyEvaluator creates a new policy evaluator with an empty policy
-// store.
-func NewPolicyEvaluator() *PolicyEvaluator {
-	return &PolicyEvaluator{
+// store. services resolves the service subjects of policies to their records;
+// of several the last one that is not nil is used. Without one no service has
+// a record, so no allow that names a service applies.
+func NewPolicyEvaluator(services ...ServiceResolver) *PolicyEvaluator {
+	e := &PolicyEvaluator{
 		compiler: NewPolicyCompiler(),
 		policies: make(map[string][]*CompiledPolicy),
 	}
+	for _, resolver := range services {
+		if resolver != nil {
+			e.services = resolver
+		}
+	}
+	return e
 }
 
 // AddPolicies compiles the given policies and adds them to the evaluator's
@@ -107,10 +116,16 @@ func (e *PolicyEvaluator) Evaluate(ctx context.Context, req *CheckRequest) (*Che
 }
 
 // EvaluateTenants evaluates an authorization request against the union of
-// the given tenants' policies, in the order given. The decorator uses this
-// to evaluate the TARGET tenant's policies plus the reserved system
-// tenant's platform-wide policies.
-func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, tenantIDs []string) (*CheckResponse, error) {
+// the given tenants' policies, in the order given. The first tenant is the one
+// the call acts in. The decorator uses this to evaluate the TARGET tenant's
+// policies plus the reserved system tenant's platform-wide policies.
+func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest, tenantIDs []string) (*CheckResponse, error) {
+	return e.evaluate(ctx, req, tenantIDs, false)
+}
+
+// evaluate is EvaluateTenants, and with deniesOnly the denies of it alone: no
+// allow is evaluated, so none answers and none reads a service's record.
+func (e *PolicyEvaluator) evaluate(ctx context.Context, req *CheckRequest, tenantIDs []string, deniesOnly bool) (*CheckResponse, error) {
 	startTime := time.Now()
 
 	// Validate request
@@ -123,6 +138,14 @@ func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, 
 	}
 
 	policies := e.applicablePolicies(tenantIDs)
+	var target string
+	if len(tenantIDs) > 0 {
+		target = tenantIDs[0]
+	}
+	service, err := e.serviceOf(ctx, policies, &req.Subject, target)
+	if err != nil {
+		return nil, err
+	}
 
 	baseCtx := EvalContext{
 		Subject:  &req.Subject,
@@ -135,7 +158,7 @@ func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, 
 	// Pass 1: deny rules across ALL applicable policies. An explicit deny
 	// anywhere overrides any allow (deny-overrides combining).
 	for _, policy := range policies {
-		if !e.matchesSubject(policy.SubjectMatcher, &req.Subject) {
+		if !e.matchesSubject(policy.SubjectMatcher, &req.Subject, service.denied) {
 			continue
 		}
 		evalCtx := baseCtx
@@ -156,9 +179,19 @@ func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, 
 		}
 	}
 
-	// Pass 2: allow rules; first match wins.
+	// Pass 2: allow rules; first match wins. byName tells that the policy
+	// applies only because it names the service: its record is then read, when
+	// one of the policy's rules would allow the request.
 	for _, policy := range policies {
-		if !e.matchesSubject(policy.SubjectMatcher, &req.Subject) {
+		if deniesOnly {
+			break
+		}
+		byName := false
+		named := func(entries map[string]bool) bool {
+			byName = service.namedBy(policy.Tenant, entries)
+			return byName
+		}
+		if !service.admittedBy(policy.Tenant) || !e.matchesSubject(policy.SubjectMatcher, &req.Subject, named) {
 			continue
 		}
 		evalCtx := baseCtx
@@ -168,6 +201,9 @@ func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, 
 				continue
 			}
 			if e.evaluateRule(rule, &evalCtx) {
+				if byName && !service.hasActiveRecord(ctx) {
+					break
+				}
 				return &CheckResponse{
 					Allowed:          true,
 					Reason:           "allowed by policy '" + policy.Name + "', rule '" + rule.Name + "'",
@@ -177,6 +213,12 @@ func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, 
 				}, nil
 			}
 		}
+	}
+
+	// A record that could not be read might have allowed the request, and no
+	// other policy does.
+	if service.readErr != nil {
+		return nil, service.readErr
 	}
 
 	// Default deny if no matching allow rule found. MatchedPolicy is empty
@@ -278,7 +320,8 @@ func (e *PolicyEvaluator) validateCapturedVars(capturedVars map[string]string, s
 }
 
 // matchesSubject checks if a subject matches the policy's subject selector.
-func (e *PolicyEvaluator) matchesSubject(matcher *SubjectMatcher, subject *Subject) bool {
+// service decides whether the selector's service entries name the subject.
+func (e *PolicyEvaluator) matchesSubject(matcher *SubjectMatcher, subject *Subject, service func(entries map[string]bool) bool) bool {
 	// If no matcher is defined, match all subjects (policy applies to everyone)
 	if matcher == nil {
 		return true
@@ -341,10 +384,8 @@ func (e *PolicyEvaluator) matchesSubject(matcher *SubjectMatcher, subject *Subje
 	}
 
 	// Match services
-	if len(matcher.Services) > 0 {
-		if _, ok := matcher.Services[subject.ID]; ok {
-			return true
-		}
+	if len(matcher.Services) > 0 && service(matcher.Services) {
+		return true
 	}
 
 	// If we have identity constraints but none matched, return false

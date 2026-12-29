@@ -533,6 +533,54 @@ asserts every other member tenant-only, which is the fail-closed direction: a
 permission added to the family and not listed as an exception is asserted
 tenant-only, so getting a new permission's scope wrong fails a test.
 
+## Service principal records
+
+| Symbol | Where | What |
+|---|---|---|
+| `serviceprincipal.Store` | `pkg/serviceprincipal/store.go` | the record's reads and writes, each in the tenant of the context. `NewRoutingStore` keeps each tenant's records in that tenant's own store; `NewStore` keeps them in one store, keyed by tenant |
+| `serviceprincipal.WithAudit` | `pkg/serviceprincipal/service.go` | the store the API serves: each completed verb is an audit event with the caller's identity. Without an audit logger it refuses every verb with `AuditRequiredError`; an embedder passes one with `server.WithAuditLogger`, and `standalone.NewServer` takes it from `ServerConfig.AuditTrail` |
+| `serviceprincipal.NewSubjectResolver` | `pkg/serviceprincipal/service.go` | the `abac.ServiceResolver` the node's authorizer asks. It reads the store without the audit, because a policy check is not a read by its caller |
+| `lifecycle.BuildServicePrincipals` | `pkg/server/lifecycle/service_principals.go` | builds both forms for a node |
+| `server.WithServicePrincipals` | `pkg/server/server.go` | hands the store to the REST, gRPC, Unix, QUIC and MCP servers; the embedded transport takes it from `embedded.WithServicePrincipals` |
+| `transport.ServicePrincipalClient` | `sdk/go/transport/service_principal_types.go` | the SDK surface, `Client.ServicePrincipals()`, implemented by all six transports |
+
+Invariants:
+
+- **A name and its record are written, and deleted, in one guarded batch**, so
+  an interrupted verb leaves both or neither. A store without
+  `kvstore.MultiGuardedBatchKVStore` is refused with `ErrStoreNotAtomic`.
+- **A write whose answer was lost is not reported as done.** A create reads its
+  own identifier back to tell; a delete cannot tell its own from another
+  caller's, so it returns the store's error. The audit records such a write
+  with the outcome `failure:outcome unknown`.
+- **Only the verbs reach a record.** Both key prefixes are hard-confined on the
+  embedded transport (`pkg/service/hard_confined_keys.go`), so its KV,
+  transaction, batch and watch calls, which audit no principal, are refused.
+- **An identifier is generated and never chosen by the caller.**
+- **A policy's `allow` needs an active record in the policy's tenant; its
+  `deny` needs none** (`pkg/auth/abac/service_subject.go`).
+- **The record is read only where it decides**: once in a call, and only when an
+  `allow` that names the service, in the service's own tenant, has a rule that
+  matches the call. A read that fails refuses such a call unless another `allow`
+  admits it; every other call is answered with the store down. Whether the
+  cluster matches by records is asked first, with `ResolveService` of an empty
+  name, which reads nothing.
+- **No policy's `allow` counts for a delegated caller.** After the denies, the
+  inner authorizer decides from the delegation, so a permission reserved for
+  the system tenant stays refused to a tenant's delegated caller
+  (`Decorator.Authorize`, `pkg/auth/abac/delegation_scope_test.go`).
+- **A create waits for the whole cluster**: it is refused until every member
+  advertises `featuregate.ServicePrincipalRecords`. Policies match by records
+  from the same moment, and by the subject identifier alone before it.
+- **The desktop activates the principal records and nothing else**: its raft
+  node is one process with no transport, so `principalsHost`
+  (`cmd/qrdb/host_adapter.go`) answers for that feature alone. The node's other
+  services keep asking an adapter that gates no feature
+  (`TestEmbeddedServerBinding_GatesNoFeature`).
+
+`sdk/go/conformance/service_principal_test.go` holds the six transports to one
+contract: the verbs, the policy, the second tenant's refusal and the audit.
+
 ## Stored ABAC policies
 
 The stored-policy API keeps ABAC policy documents (`pkg/auth/abac.Policy`) as

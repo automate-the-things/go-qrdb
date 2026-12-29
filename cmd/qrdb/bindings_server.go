@@ -361,8 +361,16 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		SeparationOfDuties: wiring.ResolveStrictSeparation(false),
 		Logger:             slog.Default(),
 	})
+	// The raft node's adapter gates no feature, so the principal store built
+	// with the node refuses every create; the desktop serves this one.
+	if adapter, ok := svcHost.(*hostAdapter); ok && svcErr == nil {
+		svcNode.ServicePrincipals, svcErr = buildServicePrincipals(svcNode, adapter, trail)
+	}
 	if svcErr != nil {
 		hub.Close()
+		if svcNode != nil {
+			_ = svcNode.Stop(context.Background())
+		}
 		b.closeDatabaseManager()
 		if b.sealBarrier != nil {
 			_ = b.sealBarrier.Close()
@@ -413,6 +421,9 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	}
 	if svcNode.Policy != nil {
 		opts = append(opts, embedded.WithPolicyService(svcNode.Policy))
+	}
+	if svcNode.ServicePrincipals.Store != nil {
+		opts = append(opts, embedded.WithServicePrincipals(svcNode.ServicePrincipals.Store))
 	}
 	if svcNode.CertProv != nil {
 		opts = append(opts, embedded.WithCertProvider(svcNode.CertProv))

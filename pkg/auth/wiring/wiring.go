@@ -92,6 +92,10 @@ type AuthorizerConfig struct {
 	// policies (e.g. sdk/go/node's WithABACPolicies option). They compose
 	// with ABACPolicyDir; either being non-empty activates the decorator.
 	ABACPolicies []*abac.Policy
+
+	// ServiceResolver resolves a policy's service subjects to the service
+	// principal record. Nil: no policy allow applies to a service.
+	ServiceResolver abac.ServiceResolver
 }
 
 // ResolveStrictSeparation is the one resolution of the strict
@@ -138,7 +142,8 @@ func buildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, *rbac.RBACAuthorize
 	}
 	rbacAuthz := rbac.New(cfg.RoleService, rbacOpts...)
 
-	authz, err := DecorateABAC(rbacAuthz, cfg.ABACEnabled, cfg.ABACPolicyDir, cfg.ABACPolicies)
+	authz, err := DecorateABAC(rbacAuthz, cfg.ABACEnabled, cfg.ABACPolicyDir, cfg.ABACPolicies,
+		abac.WithServiceResolver(cfg.ServiceResolver))
 	return authz, rbacAuthz, err
 }
 
@@ -148,12 +153,14 @@ func buildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, *rbac.RBACAuthorize
 // policies compose: both may be supplied together. Any load or compile
 // failure is returned directly from pkg/auth/abac — already a typed error
 // (e.g. *abac.PolicyDirError, *abac.PolicyParseError) — so callers fail
-// closed rather than running with a partially applied policy set.
-func DecorateABAC(inner auth.Authorizer, enabled bool, policyDir string, policies []*abac.Policy) (auth.Authorizer, error) {
+// closed rather than running with a partially applied policy set. extra is
+// passed to abac.Decorate as it is.
+func DecorateABAC(inner auth.Authorizer, enabled bool, policyDir string, policies []*abac.Policy, extra ...abac.Option) (auth.Authorizer, error) {
 	if !enabled && len(policies) == 0 {
 		return inner, nil
 	}
-	opts := make([]abac.Option, 0, 2)
+	opts := make([]abac.Option, 0, 2+len(extra))
+	opts = append(opts, extra...)
 	if policyDir != "" {
 		opts = append(opts, abac.WithPolicyDir(policyDir))
 	}
@@ -316,6 +323,10 @@ type AuthMiddlewareConfig struct {
 	ABACEnabled   bool
 	ABACPolicyDir string
 	ABACPolicies  []*abac.Policy
+
+	// ServiceResolver resolves a policy's service subjects. See
+	// AuthorizerConfig.
+	ServiceResolver abac.ServiceResolver
 
 	// AuditLogger, when non-nil, records every authorization decision
 	// (middleware.WithAuditLogger).
@@ -537,6 +548,7 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		ABACEnabled:         cfg.ABACEnabled,
 		ABACPolicyDir:       cfg.ABACPolicyDir,
 		ABACPolicies:        cfg.ABACPolicies,
+		ServiceResolver:     cfg.ServiceResolver,
 	})
 	if err != nil {
 		return nil, err

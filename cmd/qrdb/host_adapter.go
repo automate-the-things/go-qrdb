@@ -21,7 +21,11 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -105,4 +109,33 @@ type bootstrapHostAdapter struct {
 // have started yet.
 func (b *bootstrapHostAdapter) SyncRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
 	return b.StaleRead(ctx, shardID, query)
+}
+
+// principalsHost is the host the desktop's service principal store is built
+// on. Its adapter gates no feature, and a store of a new record form refuses a
+// host that cannot tell; this one answers for that form alone.
+type principalsHost struct {
+	*hostAdapter
+}
+
+// FeatureEnabled reports whether every replica of a group can apply commands
+// that use f, for featuregate.ServicePrincipalRecords only: any other feature
+// is refused. A host with no transport is every replica of its groups. A host
+// with one can have peers on an older binary, and nothing here establishes
+// that it does not, so it is refused.
+func (h principalsHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f == featuregate.ServicePrincipalRecords &&
+		h.hostAdapter != nil && h.Host != nil && h.NodeIdentity() == ""
+}
+
+// buildServicePrincipals builds the service principal store of a desktop raft
+// node over the stores node routes its other identity records through, active
+// where principalsHost says so. The store node was built with stays refused:
+// it asks the adapter.
+func buildServicePrincipals(node *lifecycle.Node, host *hostAdapter, trail audit.AuditLogger) (lifecycle.ServicePrincipals, error) {
+	shared, err := lifecycle.NewGuardedKVStoreAdapter(node.KV, node.Index, node.Transaction)
+	if err != nil {
+		return lifecycle.ServicePrincipals{}, err
+	}
+	return lifecycle.BuildServicePrincipals(node.StoreResolver, shared, principalsHost{hostAdapter: host}, trail)
 }

@@ -32,6 +32,7 @@ type decoratorOptions struct {
 	policyDirs []string
 	policies   []*Policy
 	liveReload bool
+	services   ServiceResolver
 }
 
 // WithPolicyDir loads every YAML policy file directly inside dir at
@@ -90,7 +91,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 		opt(&o)
 	}
 
-	evaluator := NewPolicyEvaluator()
+	evaluator := NewPolicyEvaluator(o.services)
 	for _, dir := range o.policyDirs {
 		policies, err := LoadDir(dir)
 		if err != nil {
@@ -110,7 +111,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 		return inner, nil
 	}
 
-	d := &Decorator{inner: inner}
+	d := &Decorator{inner: inner, services: o.services}
 	d.evaluator.Store(evaluator)
 	return d, nil
 }
@@ -126,6 +127,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 type Decorator struct {
 	inner     auth.Authorizer
 	evaluator atomic.Pointer[PolicyEvaluator]
+	services  ServiceResolver
 }
 
 // Compile-time interface checks.
@@ -158,7 +160,7 @@ type PolicyReloader interface {
 // pointer once per call, so readers never take a lock and never see a
 // half-built policy set.
 func (d *Decorator) Reload(policies []*Policy) error {
-	next := NewPolicyEvaluator()
+	next := NewPolicyEvaluator(d.services)
 	if err := next.AddPolicies(policies...); err != nil {
 		return err
 	}
@@ -171,7 +173,8 @@ func (d *Decorator) Reload(policies []*Policy) error {
 // platform-wide policies, then applies the hybrid decision:
 //
 //   - explicit deny  → *PolicyDeniedError (wraps auth.ErrUnauthorized)
-//   - explicit allow → nil
+//   - explicit allow → nil; for a delegated identity it counts for nothing,
+//     and the inner authorizer decides
 //   - no match       → delegate to the inner authorizer
 //
 // The check subject is built from the identity: Subject/TenantID/Roles map
@@ -239,7 +242,11 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 		tenants = append(tenants, tenantid.System)
 	}
 
-	resp, err := d.evaluator.Load().EvaluateTenants(ctx, req, tenants)
+	// A delegation holds what the inner authorizer finds in it: its tenant,
+	// its scope, the principal's own grants and the scope of the permission
+	// itself. No policy adds to it, so only the denies are evaluated.
+	_, delegated := auth.DelegationOf(identity)
+	resp, err := d.evaluator.Load().evaluate(ctx, req, tenants, delegated)
 	if err != nil {
 		// Fail closed: an evaluation failure must never grant access or
 		// silently bypass the policy layer.

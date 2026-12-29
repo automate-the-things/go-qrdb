@@ -366,6 +366,27 @@ const (
 )
 
 // ---------------------------------------------------------------------------
+// Service principal management permissions
+//
+// A service principal (pkg/serviceprincipal) is the tenant's record of a
+// service that calls qrdb. All five are ScopeSelf (self_scope.go), and the
+// store acts on the caller's own tenant only.
+// ---------------------------------------------------------------------------
+
+const (
+	// ServicePrincipalsCreate grants access to create a service principal.
+	ServicePrincipalsCreate Permission = "service_principals:create"
+	// ServicePrincipalsRead grants access to read a service principal.
+	ServicePrincipalsRead Permission = "service_principals:read"
+	// ServicePrincipalsList grants access to list service principals.
+	ServicePrincipalsList Permission = "service_principals:list"
+	// ServicePrincipalsDisable grants access to disable a service principal.
+	ServicePrincipalsDisable Permission = "service_principals:disable"
+	// ServicePrincipalsDelete grants access to delete a service principal.
+	ServicePrincipalsDelete Permission = "service_principals:delete"
+)
+
+// ---------------------------------------------------------------------------
 // ABAC policy management permissions
 //
 // An ABAC policy (pkg/auth/abac) is a tenant-scoped record stored in qrdb.
@@ -1250,6 +1271,14 @@ var categories = []Category{
 		Permissions: []Permission{
 			GroupsCreate, GroupsRead, GroupsUpdate, GroupsDelete,
 			GroupsList, GroupsAddMember, GroupsRemoveMember,
+		},
+	},
+	{
+		Name:  "Service Principal Management",
+		Group: "Management Services",
+		Permissions: []Permission{
+			ServicePrincipalsCreate, ServicePrincipalsRead, ServicePrincipalsList,
+			ServicePrincipalsDisable, ServicePrincipalsDelete,
 		},
 	},
 	{
