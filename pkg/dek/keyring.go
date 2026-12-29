@@ -89,6 +89,7 @@ package dek
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -107,8 +108,8 @@ import (
 )
 
 const (
-	// Algorithm is the AEAD a new keyring version uses. An existing version
-	// uses the one its record names.
+	// Algorithm is the AEAD a new keyring version uses by default. An existing
+	// version uses the one its record names.
 	Algorithm = algparams.AES256GCM
 
 	// KeySize is the size of every keyring key in bytes.
@@ -298,6 +299,10 @@ type Keyring struct {
 	// keyRefFunc computes the tenant-scoped key reference a new version's
 	// key is wrapped under. Defaults to the tenant ID itself.
 	keyRefFunc func(tenantID string) string
+
+	// algorithms names the AEAD of every NEW version. An existing version
+	// keeps the one its header names.
+	algorithms algparams.Selection
 
 	// softwareProviderMu guards the lazily-constructed, cached "software"
 	// provider instance (and the *os.Root NewSoftwareProvider opens),
@@ -706,7 +711,7 @@ func (k *Keyring) Status(ctx context.Context, tenantID string) (*Status, error) 
 		return nil, err
 	}
 	if rec == nil {
-		return &Status{TenantID: tenantID, Algorithm: Algorithm}, nil
+		return &Status{TenantID: tenantID, Algorithm: k.newVersionAEAD()}, nil
 	}
 	return rec.status(tenantID), nil
 }
@@ -857,11 +862,14 @@ func (k *Keyring) ensureVersion(ctx context.Context, tenantID string, rec *keyri
 	return true, k.addVersion(ctx, tenantID, rec)
 }
 
-// addVersion wraps a fresh random key for the default algorithm under the
+// newVersionAEAD is the AEAD a new keyring version uses.
+func (k *Keyring) newVersionAEAD() string { return cmp.Or(k.algorithms.AEAD, Algorithm) }
+
+// addVersion wraps a fresh random key for the selected algorithm under the
 // configured provider and key reference and appends it as the new current
 // version.
 func (k *Keyring) addVersion(ctx context.Context, tenantID string, rec *keyringRecord) error {
-	header, err := algparams.Header{AEAD: Algorithm}.MarshalBinary()
+	header, err := algparams.Header{AEAD: k.newVersionAEAD()}.MarshalBinary()
 	if err != nil {
 		return &CryptoError{Op: "name algorithm", Err: err}
 	}

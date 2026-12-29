@@ -14,6 +14,7 @@
 package seal
 
 import (
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"crypto/rand"
@@ -21,6 +22,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -132,9 +135,23 @@ type wrappedRootKey struct {
 	Roster     json.RawMessage `json:"roster"`
 }
 
-// wrapHeader is the algorithm header a root key is wrapped under. It names
-// AlgAES256GCM, the algorithm unsealKeyAEAD builds.
-var wrapHeader = algparams.Header{AEAD: algparams.AES256GCM}
+// wrapAlgorithms gives the AEADProvider's number of each AEAD a root key wrap
+// may name.
+var wrapAlgorithms = map[string]SymmetricAlgorithm{
+	algparams.AES256GCM:        AlgAES256GCM,
+	algparams.ChaCha20Poly1305: quicraftseal.AlgChaCha20Poly1305,
+}
+
+// wrapAlgorithm returns the algorithm this barrier wraps a root key with, the
+// one unsealKeyAEAD builds, and the stored form of the header that names it.
+func (b *StorageBarrier) wrapAlgorithm() (SymmetricAlgorithm, []byte, error) {
+	h := algparams.Header{AEAD: cmp.Or(b.algorithms.AEAD, algparams.AES256GCM)}
+	header, err := h.MarshalBinary()
+	if err != nil {
+		return 0, nil, err
+	}
+	return wrapAlgorithms[h.AEAD], header, nil
+}
 
 // algorithm returns the AEAD algorithm the blob's header names. It needs no
 // key. Every refusal is ErrWrappedRootKeyCorrupt; one the header causes also
@@ -156,11 +173,12 @@ func (w *wrappedRootKey) algorithm() (SymmetricAlgorithm, error) {
 		return 0, fmt.Errorf("%w: %w", ErrWrappedRootKeyCorrupt,
 			&algparams.MalformedHeaderError{Reason: "a root key wrap has an AEAD only"})
 	}
-	if header.AEAD != algparams.AES256GCM {
+	alg, ok := wrapAlgorithms[header.AEAD]
+	if !ok {
 		return 0, fmt.Errorf("%w: %w", ErrWrappedRootKeyCorrupt,
 			&algparams.UnsupportedAlgorithmError{Use: "AEAD", Name: header.AEAD})
 	}
-	return AlgAES256GCM, nil
+	return alg, nil
 }
 
 // wrappedKeyPath returns the storage key for domain's wrapped blob.
@@ -187,10 +205,14 @@ func (b *StorageBarrier) wrappedKeyAAD(domain QuorumDomain, rosterDigest, header
 		hex.EncodeToString(rosterDigest) + "|" + hex.EncodeToString(header))
 }
 
-// unsealKeyAEAD constructs the AEAD wrapRootKeyWith takes: the algorithm of
-// wrapHeader under a domain key.
+// unsealKeyAEAD constructs the AEAD wrapRootKeyWith takes: the one
+// wrapAlgorithm names, under a domain key.
 func (b *StorageBarrier) unsealKeyAEAD(unsealKey []byte) (cipher.AEAD, error) {
-	return b.wrapAEAD(AlgAES256GCM, unsealKey)
+	alg, _, err := b.wrapAlgorithm()
+	if err != nil {
+		return nil, err
+	}
+	return b.wrapAEAD(alg, unsealKey)
 }
 
 // wrapAEAD constructs the AEAD of alg under a domain key, honoring an injected
@@ -222,8 +244,9 @@ func newUnsealKey() (*secure.Buffer, error) {
 
 // wrapRootKeyWith AEAD-encrypts rootKey for domain under the AEAD
 // unsealKeyAEAD built from the domain key, binding the given roster and
-// wrapHeader, and returns the serialized blob and the roster digest. Taking the AEAD rather than the key lets the key stay
-// in protected memory while the root key is borrowed. The caller owns rootKey
+// the header of wrapAlgorithm, and returns the serialized blob and the roster
+// digest. Taking the AEAD rather than the key lets the key stay in protected
+// memory while the root key is borrowed. The caller owns rootKey
 // and is responsible for wiping it.
 //
 // The AEAD samples its own nonce and prepends it to the sealed output (see
@@ -238,12 +261,11 @@ func (b *StorageBarrier) wrapRootKeyWith(domain QuorumDomain, aead cipher.AEAD, 
 		return nil, nil, err
 	}
 
-	header, err := wrapHeader.MarshalBinary()
+	alg, header, err := b.wrapAlgorithm()
 	if err != nil {
 		return nil, nil, err
 	}
-	wireLen := AlgAES256GCM.NonceSize()
-	nonce, ciphertext, err := sealWrapped(aead, wireLen, rootKey, b.wrappedKeyAAD(domain, digest, header))
+	nonce, ciphertext, err := sealWrapped(aead, alg.NonceSize(), rootKey, b.wrappedKeyAAD(domain, digest, header))
 	if err != nil {
 		return nil, nil, err
 	}

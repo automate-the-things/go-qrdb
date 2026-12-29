@@ -25,7 +25,14 @@ list still has the stored format it had:
   written on a clustered node while `dek-algorithm-header` is active
   ([tenant-dek](../tenant-dek/engineering.md#the-algorithm-header)).
 
-The wrapped root key carries it ([below](#wrapped-root-key)).
+The wrapped root key carries it ([below](#wrapped-root-key)), and so does the
+credential store ([below](#credential-store)).
+
+Each of these five constructions writes with a `Selection`, whose zero value is
+the defaults, and reads with what the header names. Only the package of a
+construction can set its selection: no option or configuration field does so
+yet, and none may before every member of a cluster is known to read the
+identifiers it can name.
 
 ## Exported surface
 
@@ -35,10 +42,17 @@ The wrapped root key carries it ([below](#wrapped-root-key)).
 package algparams
 
 const (
-	AES256GCM  = "AES-256-GCM"
-	HKDFSHA256 = "HKDF-SHA-256"
-	HMACSHA256 = "HMAC-SHA-256"
+	AES256GCM        = "AES-256-GCM"
+	ChaCha20Poly1305 = "ChaCha20-Poly1305"
+	HKDFSHA256       = "HKDF-SHA-256"
+	HKDFSHA512       = "HKDF-SHA-512"
+	HMACSHA256       = "HMAC-SHA-256"
+	HMACSHA512       = "HMAC-SHA-512"
 )
+
+type Selection struct { // what a construction writes with; an empty field is the default
+	AEAD, KDF, MAC string
+}
 
 type Header struct {
 	AEAD            string
@@ -74,8 +88,8 @@ Integers are big-endian.
 | MAC | 1 + n | the same |
 | parameters | 2 + n | length, then the parameters of the KDF; length 0 without a KDF |
 
-The parameters of `HKDF-SHA-256` are its output length, 4 bytes, from 1 to
-8160. A KDF with costs adds them to its own parameters when it is registered.
+The parameters of `HKDF-SHA-256` and `HKDF-SHA-512` are the output length, 4
+bytes, from 1 to 8160 and from 1 to 16320. A KDF with costs adds them to its own parameters when it is registered.
 
 An identifier is the name the cryptographic agility contract of go-xkms gives
 the algorithm (its section 1), compared exactly. There is no numeric code and
@@ -119,8 +133,10 @@ number of version 2.
 
 ## Credential store
 
-`pkg/credentials/keywrap.go`. The header names an AEAD alone, `AES-256-GCM` for
-what is written; one that names a KDF or a MAC too is malformed. `sealed` is the
+`pkg/credentials/keywrap.go`. The header names an AEAD alone, `AES-256-GCM`
+unless the service's selection names another; one that names a KDF or a MAC too
+is malformed. The selection applies when a data key is created: a stored data
+key keeps its algorithm, for the values written under it too. `sealed` is the
 output of the header's AEAD.
 
 | Record | Stored form | Associated data |
@@ -152,8 +168,8 @@ unsupported algorithm does not.
 
 An identifier is checked before a key is touched, on reading, on writing and
 when a primitive is built. FIPS 140 mode is what go-quicraft's
-`seal.FIPSEnabled` reports, the one predicate of the stack. The three
-registered algorithms are approved.
+`seal.FIPSEnabled` reports, the one predicate of the stack. It refuses
+`ChaCha20-Poly1305`; the other registered algorithms are approved.
 
 ## Tests
 
@@ -173,3 +189,6 @@ registered algorithms are approved.
 | `TestBackupEnvelope_HeaderReadBeforeManifestOpens`, `TestBackupEnvelope_Version1Refused`, `TestBackupRestore_TamperedHeaderRefused` (`pkg/service`) | a backup's header is judged without a key; version 1, and a missing or changed header, restore nothing |
 | `TestAlgorithmHeaderGates_Backup*` (`pkg/server/lifecycle`) | an encrypted backup waits for its feature under every provider; a plaintext backup and a restore do not |
 | `TestDEKKeyring_RecordCarriesHeaderPerVersion`, `TestDEKCiphertext_RefusesFormatsWithoutHeader`, `TestDEKCiphertext_TamperedHeaderFailsOpen` (`pkg/dek`), `TestDEKAlgorithmHeaderGate_ClusteredWaitsForFeature` (`pkg/server/lifecycle`) | the same for the tenant DEK keyring |
+| `TestRegistry_FIPSRefusesChaCha20Poly1305`, `TestChaCha20Poly1305_StoredFrame`, `TestSHA512Primitives` | FIPS 140 mode refuses the one identifier it does not approve; each identifier builds the algorithm it names |
+| `TestNonDefaultKDF_RoundTripsUnderFIPS140Only` (`pkg/crypto/algparams/fipstest`) | the SHA-512 identifiers with FIPS 140-only enforced |
+| `TestSoftwareWrap_NonDefaultRoundTripsAfterReopen` (`pkg/keywrap`), `TestWrappedRootKey_NonDefaultRoundTripsAfterReopen` (`pkg/seal`), `TestBackupEnvelope_NonDefaultRoundTripsAfterReopen` (`pkg/service`), `TestCredentialKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/credentials`), `TestDEKKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/dek`) | what is written with another AEAD is read after a reopen that writes with the default; FIPS 140 mode writes nothing with it |

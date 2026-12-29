@@ -15,6 +15,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"crypto/rand"
@@ -390,6 +391,10 @@ type BackupService struct {
 	// supplies, registered into keyWrap at construction time under its own
 	// ProviderID.
 	keyWrapExtra keywrap.Provider
+
+	// algorithms names the AEAD that seals a new backup's shards and
+	// manifest. A stored backup is opened with the one its header names.
+	algorithms algparams.Selection
 
 	// audit is an optional compliance-grade audit logger. When set, a
 	// backup created with encryption explicitly disabled (EncryptionNone),
@@ -993,7 +998,7 @@ func (s *BackupService) prepareEnvelope(ctx context.Context, opts BackupOptions)
 	}
 	defer secure.Wipe(dek)
 
-	h := algparams.Header{AEAD: algparams.AES256GCM}
+	h := algparams.Header{AEAD: cmp.Or(s.algorithms.AEAD, algparams.AES256GCM)}
 	header, err := h.MarshalBinary()
 	if err != nil {
 		return nil, &BackupCreateError{Err: err}
