@@ -82,7 +82,7 @@ func TestLocalBackend_RecordsDataFeatureOnFirstWrite(t *testing.T) {
 	t.Run("records before the write", func(t *testing.T) {
 		dir := t.TempDir()
 		probe := &ledgerProbeSM{dir: dir}
-		lb := backend.NewLocalBackendWithLedger(probe, dir)
+		lb := backend.NewLocalBackendWithLedger(probe, featuregate.NewDataLedger(dir))
 		t.Cleanup(func() { _ = lb.Close() })
 
 		recorded, err := featuregate.ReadLedger(dir)
@@ -134,7 +134,7 @@ func TestLocalBackend_RecordsDataFeatureOnFirstWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		probe := &ledgerProbeSM{dir: parent}
-		lb := backend.NewLocalBackendWithLedger(probe, dir)
+		lb := backend.NewLocalBackendWithLedger(probe, featuregate.NewDataLedger(dir))
 		t.Cleanup(func() { _ = lb.Close() })
 
 		// A binary without the feature refuses before it reaches the file.

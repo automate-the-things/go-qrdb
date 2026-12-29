@@ -36,7 +36,7 @@ func newLocalHost(eng backend.SMAdapter, dataDir string) *backend.LocalBackend {
 	if dataDir == "" {
 		return backend.NewLocalBackend(eng)
 	}
-	return backend.NewLocalBackendWithLedger(eng, dataDir)
+	return backend.NewLocalBackendWithLedger(eng, featuregate.NewDataLedger(dataDir))
 }
 
 // startFeatureGate refuses -- with *featuregate.UnsupportedFeatureError --

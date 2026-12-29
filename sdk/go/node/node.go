@@ -6019,7 +6019,7 @@ func newLocalHost(smAdapter backend.SMAdapter, dataDir string) *backend.LocalBac
 	if dataDir == "" {
 		return backend.NewLocalBackend(smAdapter)
 	}
-	return backend.NewLocalBackendWithLedger(smAdapter, dataDir)
+	return backend.NewLocalBackendWithLedger(smAdapter, featuregate.NewDataLedger(dataDir))
 }
 
 // newRaftHostAdapter is the service host over a Raft host whose feature gate
