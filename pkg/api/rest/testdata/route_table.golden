@@ -112,6 +112,7 @@ GET /v1/tenants/{id}
 GET /v1/tenants/{id}/barrier/officers
 GET /v1/tenants/{id}/barrier/status
 GET /v1/tenants/{id}/placement-policy
+GET /v1/tenants/{id}/protection
 GET /v1/tenants/{id}/registration
 GET /v1/tenants/{id}/trust-anchors
 GET /v1/tenants/{tenant}/volume-move
@@ -119,6 +120,7 @@ GET /v1/users/factors/list
 GET /v1/users/factors/{id}
 GET /v1/volume-pools/list
 GET /v1/volume-pools/{pool}
+GET /v1/volume-pools/{pool}/protection
 GET /v1/volume-pools/{pool}/tenants
 GET /vector/compact/progress
 GET /vector/get

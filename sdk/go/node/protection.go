@@ -19,7 +19,7 @@ import (
 )
 
 // protectionReporter builds the reporter behind the protection reads of the
-// embedded transport from the objects this node was composed with, or returns
+// embedded transport and of the node's servers from the objects this node was composed with, or returns
 // nil when the node has no barrier to report on. The reporter authorizes
 // nobody: the transport checks its caller first.
 //

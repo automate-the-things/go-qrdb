@@ -67,6 +67,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -155,6 +156,7 @@ type Server struct {
 	groupSvc          group.GroupServicer
 	tenantSvc         tenant.TenantServicer
 	volumeSvc         volume.Service
+	protection        *protection.Reporter
 	backupSvc         service.BackupServicer
 	rebalanceSvc      service.RebalanceServicer
 	authFactorSvc     service.AuthFactorServicer
@@ -844,6 +846,12 @@ func WithTenantService(svc tenant.TenantServicer) ServerOption {
 // ScopeCross (system tenant only).
 func WithVolumeService(svc volume.Service) ServerOption {
 	return func(s *Server) { s.volumeSvc = svc }
+}
+
+// WithProtectionReporter configures the REST server with the node's
+// protection reporter, which answers for a tenant's store and a volume pool.
+func WithProtectionReporter(r *protection.Reporter) ServerOption {
+	return func(s *Server) { s.protection = r }
 }
 
 // WithBackupService attaches a BackupServicer for backup lifecycle operations
@@ -2812,6 +2820,7 @@ func (s *Server) registerRoutes() {
 	s.routeIf(volOn, http.MethodPut, "/v1/volume-pools/{pool}", permission.VolumePoolUpdate, s.handleVolumePoolByName)
 	s.routeIf(volOn, http.MethodDelete, "/v1/volume-pools/{pool}", permission.VolumePoolDelete, s.handleVolumePoolByName)
 	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/{pool}/tenants", permission.VolumePoolRead, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/{pool}/protection", permission.VolumePoolRead, s.handleVolumePoolProtectionReport)
 	// Tenant moves between pools (docs/decisions/volume-pool-tenant-moves.md):
 	// {pool} is the destination pool.
 	s.routeIf(volOn, http.MethodPost, "/v1/volume-pools/{pool}/tenants/{tenant}/move", permission.VolumePoolMove, s.handleVolumePoolMoveTenant)
@@ -2856,6 +2865,9 @@ func (s *Server) registerRoutes() {
 	// ONLY while the middleware reports the tenant's IAM as unreachable
 	// (middleware.IdentityIAMSealed); see authorizeTenantBarrierSealedOp.
 	s.route(http.MethodGet, "/v1/tenants/{id}/barrier/status", permission.IdentityGated, s.handleTenantByID)
+	// protection is gated as barrier/status is: a sealed barrier is one of the
+	// states it reports, so the handler runs the check.
+	s.route(http.MethodGet, "/v1/tenants/{id}/protection", permission.IdentityGated, s.handleTenantProtectionReport)
 	s.route(http.MethodGet, "/v1/tenants/{id}/barrier/officers", permission.TenantBarrierOfficerList, s.handleTenantByID)
 	// barrier/init/{begin,complete} are IdentityGated at the ROUTE level
 	// because their real authorization is conditional and lives in the

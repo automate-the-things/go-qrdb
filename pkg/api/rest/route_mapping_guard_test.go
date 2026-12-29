@@ -405,6 +405,7 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		// sealed-window identity fallback (authorizeTenantBarrierSealedOp /
 		// authorizeTenantBarrierInit).
 		{"GET", "/v1/tenants/t-1/barrier/status", permission.IdentityGated},
+		{"GET", "/v1/tenants/t-1/protection", permission.IdentityGated},
 		{"GET", "/v1/tenants/t-1/barrier/officers", permission.TenantBarrierOfficerList},
 		{"POST", "/v1/tenants/t-1/barrier/init/begin", permission.IdentityGated},
 		{"POST", "/v1/tenants/t-1/barrier/init/complete", permission.IdentityGated},

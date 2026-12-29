@@ -1442,6 +1442,24 @@ service QRDBService {
     }
 
     // -----------------------------------------------------------------------
+    // Protection reports
+    // -----------------------------------------------------------------------
+
+    // TenantProtectionReport reports how a tenant's store is protected, as
+    // the answering node sees it. identity:gated at the interceptor because
+    // the read answers while the tenant's barrier is sealed; the handler
+    // authorizes it as TenantBarrierService.Status, against the named tenant.
+    rpc TenantProtectionReport(TenantProtectionReportRequest) returns (ProtectionReport) {
+        option (qrdb.v1.permission) = "identity:gated";
+    }
+
+    // VolumePoolProtectionReport reports how a volume pool's volumes are
+    // protected on the answering node.
+    rpc VolumePoolProtectionReport(VolumePoolProtectionReportRequest) returns (ProtectionReport) {
+        option (qrdb.v1.permission) = "volume_pools:read";
+    }
+
+    // -----------------------------------------------------------------------
     // Credential operations
     // -----------------------------------------------------------------------
 
@@ -5417,6 +5435,69 @@ message VolumePoolDetail {
 // VolumePoolListResponse lists every pool in the catalog. Not paginated.
 message VolumePoolListResponse {
     repeated VolumePool pools = 1;
+}
+
+// TenantProtectionReportRequest names the tenant whose store is reported.
+message TenantProtectionReportRequest {
+    string tenant_id = 1;
+}
+
+// VolumePoolProtectionReportRequest names the volume pool that is reported.
+message VolumePoolProtectionReportRequest {
+    string pool = 1;
+}
+
+// ProtectionReport is how one subject, a tenant's store or a volume pool, is
+// protected as the answering node sees it. It carries no key material.
+message ProtectionReport {
+    // tenant or volume_pool names the subject; the other is empty.
+    string tenant = 1;
+    string volume_pool = 2;
+    // node_id is the node that computed the report.
+    string node_id = 3;
+    BarrierProtection barrier = 4;
+    // encrypted is whether a volume pool's volumes are encrypted. Absent
+    // means the report does not state it.
+    optional bool encrypted = 5;
+    // volume_cipher is empty while encrypted is true when the cipher is
+    // unknown.
+    string volume_cipher = 6;
+    // raft_log is absent when the report does not state it, never because
+    // the log is plaintext.
+    RaftLogProtection raft_log = 7;
+    // credentials is absent when the report does not state it.
+    CredentialProtection credentials = 8;
+}
+
+// BarrierProtection is how a barrier's key is sealed.
+message BarrierProtection {
+    // scope is "node" or "tenant/<tenant>"; empty for a volume pool no
+    // barrier's key opens.
+    string scope = 1;
+    // strategy is empty when the barrier is not initialized.
+    string strategy = 2;
+    // key_ref is the owner's opaque reference to the key the barrier's key is
+    // sealed under; empty when the owner named none.
+    string key_ref = 3;
+    // custody is who can release the barrier's key: "owner", "platform" or
+    // "none"; empty when the answering node does not know.
+    string custody = 4;
+    // opened_by is what releases a volume pool's key after a restart:
+    // "credential", "provider" or "node".
+    string opened_by = 5;
+}
+
+// RaftLogProtection is how a Raft log is protected on disk.
+message RaftLogProtection {
+    bool encrypted = 1;
+}
+
+// CredentialProtection is where a credential store keeps its values and who
+// can read them.
+message CredentialProtection {
+    string backend = 1;
+    string provider = 2;
+    string custody = 3;
 }
 
 // VolumePoolGetRequest inspects one pool.

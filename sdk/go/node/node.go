@@ -5402,6 +5402,10 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	if n.raftBackend != nil {
 		allOpts = append(allOpts, server.WithRaftBackendFactory(n.raftBackend))
 	}
+	// The reports a request reads are those the node's own client reads.
+	if reporter := n.protectionReporter(svcNode); reporter != nil {
+		allOpts = append(allOpts, server.WithProtectionReporter(reporter))
+	}
 
 	// Build and cache the scoped migration router used by Node.EnableEncryption.
 	// This mirrors what the server builds internally via effectiveEncryptionMigrator,

@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -279,6 +280,12 @@ func WithRegisterTenantBarrierService(svc tenant.TenantServicer) RegisterOption 
 // (docs/volume-pools/api.md) for the registered gRPC service.
 func WithRegisterVolumeService(svc volume.Service) RegisterOption {
 	return func(s *qrdbServiceServer) { s.volumeSvc = svc }
+}
+
+// WithRegisterProtectionReporter attaches the node's protection reporter for
+// the registered gRPC service.
+func WithRegisterProtectionReporter(r *protection.Reporter) RegisterOption {
+	return func(s *qrdbServiceServer) { s.protection = r }
 }
 
 // WithRegisterBackupService attaches a backup management service for the registered gRPC service.

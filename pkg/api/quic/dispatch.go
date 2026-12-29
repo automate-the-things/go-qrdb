@@ -455,6 +455,11 @@ func (s *Server) buildHandlers() {
 	s.handle("volumepool.GetMove", permission.VolumePoolRead, s.handleVolumePoolGetMove)
 	s.handle("volumepool.CancelMove", permission.VolumePoolMove, s.handleVolumePoolCancelMove)
 
+	// Protection reports. A sealed barrier is one of the states a tenant's
+	// report states, so the handler authorizes it as tenant.BarrierStatus.
+	s.handle("tenant.ProtectionReport", permission.IdentityGated, s.handleTenantProtectionReport)
+	s.handle("volumepool.ProtectionReport", permission.VolumePoolRead, s.handleVolumePoolProtectionReport)
+
 	// Credential management
 	credOn := s.credentialSvc != nil
 	s.handleIf(credOn, "credential.Submit", permission.CredentialsSubmit, s.handleCredentialSubmit)
