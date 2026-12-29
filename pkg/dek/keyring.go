@@ -90,6 +90,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -418,15 +419,21 @@ func (k *Keyring) resolveSoftwareProvider() (keywrap.Provider, error) {
 // wrapKeyWrapLookupError renders a keywrap.Lookup (or Provider call)
 // failure for a caller: *KeyDirNotConfiguredError -- a SERVER-side
 // capability gap, never a caller-supplied value the request could fix -- is
-// returned AS ITSELF; every other failure (an unregistered provider ID, the
-// software provider's own KeyAccessError, or an Unwrap authentication
-// failure) collapses into *KeyWrapFailedError, deliberately not
-// distinguished further -- the same discipline AuthenticationFailedError
-// holds one layer up, and service.wrapKeyWrapLookupError holds for backup.
+// returned AS ITSELF, and so is the *feature.NotActiveError of a wrap the
+// cluster does not allow yet, which a retry gets past; every other failure
+// (an unregistered provider ID, the software provider's own KeyAccessError,
+// or an Unwrap authentication failure) collapses into *KeyWrapFailedError,
+// deliberately not distinguished further -- the same discipline
+// AuthenticationFailedError holds one layer up, and
+// service.wrapKeyWrapLookupError holds for backup.
 func wrapKeyWrapLookupError(err error, tenantID string, version uint64) error {
 	var noDir *KeyDirNotConfiguredError
 	if errors.As(err, &noDir) {
 		return noDir
+	}
+	var inactive *feature.NotActiveError
+	if errors.As(err, &inactive) {
+		return inactive
 	}
 	return &KeyWrapFailedError{TenantID: tenantID, Version: version, Err: err}
 }
@@ -469,7 +476,7 @@ func (k *Keyring) wrapKey(ctx context.Context, tenantID string) (wrapped []byte,
 		return nil, "", "", &CryptoError{Op: "read key", Err: err}
 	}
 	if err := wrapErr; err != nil {
-		return nil, "", "", &KeyWrapFailedError{TenantID: tenantID, Err: err}
+		return nil, "", "", wrapKeyWrapLookupError(err, tenantID, 0)
 	}
 	return wrapped, providerID, keyRef, nil
 }
