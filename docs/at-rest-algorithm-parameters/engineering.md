@@ -8,9 +8,19 @@ plan is [plans/2723.md](../plans/2723.md).
 
 ## State
 
-The header and its registry exist (`pkg/crypto/algparams`). No construction
-writes or reads a header yet: every stored format is what it was. The
-constructions take the header one at a time, each in its own change.
+The header and its registry exist (`pkg/crypto/algparams`). The constructions
+take the header one at a time, each in its own change; one that is not in this
+list still has the stored format it had:
+
+- `pkg/keywrap` `SoftwareProvider`: the wrapped key, written on a clustered
+  node while `key-wrap-algorithm-header` is active
+  ([key-wrapping](../key-wrapping/engineering.md)).
+- `pkg/service` backup envelope, version 2: `BackupEnvelope.AlgorithmHeader`
+  names the AEAD of the shards and the manifest and is in the associated data
+  of each. It is read before a key is asked for; version 1 is refused with
+  `*BackupEnvelopeVersionError`. A clustered node creates an encrypted backup
+  only while `backup-algorithm-header` is active, whichever provider wraps its
+  key ([key-wrapping](../key-wrapping/architecture.md#envelope-format)).
 
 The wrapped root key carries it ([below](#wrapped-root-key)).
 
@@ -130,3 +140,7 @@ registered algorithms are approved.
 | `TestWrappedRootKey_RefusesHeaderThatDoesNotFit` (`pkg/seal`) | the headers a wrapped root key does not carry |
 | `TestWrappedRootKey_Version2Refused` (`pkg/seal`) | the form without a header is refused, on an armed node too |
 | `TestWrappedRootKeyGolden_Current`, `TestWrappedRootKeyGolden_Fixtures` (`pkg/seal`) | the bytes of version 3 |
+| `TestSoftwareWrap_HeaderAuthenticated`, `TestSoftwareUnwrap_RefusesHeaderlessBlob` (`pkg/keywrap`) | a wrapped key carries its header, and is refused without it or with a changed one |
+| `TestSoftwareWrap_RefusedBeforeFeatureActive`, `TestAlgorithmHeaderGates_*` (`pkg/server/lifecycle`) | a clustered node waits for the feature, a standalone one does not |
+| `TestBackupEnvelope_HeaderReadBeforeManifestOpens`, `TestBackupEnvelope_Version1Refused`, `TestBackupRestore_TamperedHeaderRefused` (`pkg/service`) | a backup's header is judged without a key; version 1, and a missing or changed header, restore nothing |
+| `TestAlgorithmHeaderGates_Backup*` (`pkg/server/lifecycle`) | an encrypted backup waits for its feature under every provider; a plaintext backup and a restore do not |

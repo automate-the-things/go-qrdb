@@ -16,7 +16,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
@@ -36,6 +35,8 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -152,11 +153,16 @@ type BackupInfo struct {
 // already live: the in-memory registry, or the configured BackupSink. Read
 // back only by RestoreBackup and VerifyBackup.
 type BackupEnvelope struct {
-	// FormatVersion is recorded, not inferred, so a future envelope format
-	// change can still read an old backup correctly. Version 1 is AES-256-GCM
-	// at both layers with AAD binding each shard to this backup's metadata
-	// (see buildShardAAD).
+	// FormatVersion is recorded, not inferred. An envelope of another version
+	// than envelopeFormatVersion is refused with *BackupEnvelopeVersionError.
 	FormatVersion uint32
+
+	// AlgorithmHeader is the stored form of the algorithm header
+	// (pkg/crypto/algparams) naming the AEAD that seals the shards and the
+	// manifest. It is outside the manifest so that it is read before anything
+	// is opened, and it is in the associated data of every shard and of the
+	// manifest, so a changed header opens neither.
+	AlgorithmHeader []byte
 
 	// ProviderID is the keywrap.Provider that wrapped WrappedDEK. Resolved
 	// through the registry at restore time -- a backup never chooses a
@@ -177,9 +183,9 @@ type BackupEnvelope struct {
 	WrappedDEK []byte
 
 	// SealedManifest is this backup's authenticated manifest: FormatVersion,
-	// Algorithm, ProviderID, KeyRef, BackupID, Destination, and the exact
-	// sorted set of shard IDs with a SHA-256 digest of each shard's stored
-	// (ciphertext) bytes, JSON-encoded and sealed with AES-256-GCM under
+	// ProviderID, KeyRef, BackupID, Destination, and the exact sorted set of
+	// shard IDs with a SHA-256 digest of each shard's stored (ciphertext)
+	// bytes, JSON-encoded and sealed with the AEAD AlgorithmHeader names under
 	// this backup's own DEK (never the KEK). RestoreBackup and
 	// DecryptBackupShard authenticate and open it before touching any
 	// shard: a tampered header field, a dropped shard, or a substituted
@@ -197,27 +203,20 @@ type backupManifestShard struct {
 }
 
 // backupManifest is a backup's authenticated header, sealed under its own
-// DEK (see BackupEnvelope.SealedManifest): the envelope format version and
-// algorithm, which KEK provider and key reference wrapped the DEK, the
-// backup's own identity, and the exact sorted set of shards with a
-// per-shard digest. Verified before importing any shard on restore --
+// DEK (see BackupEnvelope.SealedManifest): the envelope format version, which
+// KEK provider and key reference wrapped the DEK, the backup's own identity,
+// and the exact sorted set of shards with a per-shard digest. Verified before importing any shard on restore --
 // authenticating this binds every one of these fields and the shard set
 // together, so none of them can be changed independently of the others
 // without the DEK (go-qrdb security review, backup-encrypt-default #B3).
 type backupManifest struct {
 	FormatVersion uint32                `json:"format_version"`
-	Algorithm     string                `json:"algorithm"`
 	ProviderID    string                `json:"provider_id"`
 	KeyRef        string                `json:"key_ref"`
 	BackupID      string                `json:"backup_id"`
 	Destination   string                `json:"destination"`
 	Shards        []backupManifestShard `json:"shards"` // sorted by ShardID
 }
-
-// manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever
-// records for format version 1: AES-256-GCM at both the DEK-wrap and
-// shard-payload layers, matching envelopeFormatVersion's own doc comment.
-const manifestAlgorithm = "aes-256-gcm"
 
 // RestoreOptions contains parameters for restoring a backup.
 type RestoreOptions struct {
@@ -743,10 +742,11 @@ var validEncryptions = map[EncryptionType]struct{}{
 	EncryptionAES256: {},
 }
 
-// envelopeFormatVersion is the current BackupEnvelope format: AES-256-GCM
-// at both the DEK-wrap and shard-payload layers, with AAD binding each
-// shard to this backup's own metadata (buildShardAAD).
-const envelopeFormatVersion uint32 = 1
+// envelopeFormatVersion is the BackupEnvelope format this build writes, and
+// the only one it reads: the envelope names its AEAD in an algorithm header,
+// and the associated data binds each shard and the manifest to that header and
+// to this backup's own metadata (buildShardAAD, buildManifestAAD).
+const envelopeFormatVersion uint32 = 2
 
 // dekLength is the size, in bytes, of every backup's fresh per-backup
 // data-encrypting key.
@@ -806,17 +806,17 @@ func (s *BackupService) Close() error {
 	return provider.Close()
 }
 
-// buildShardAAD derives the additional authenticated data AES-256-GCM
-// binds a shard's ciphertext to: this backup's ID, destination, the
-// specific shard ID this piece belongs to, and the envelope format
-// version. Each field is length-prefixed so no ambiguity is possible
-// across field boundaries. Recomputed identically at restore time from the
+// buildShardAAD derives the additional authenticated data a shard's
+// ciphertext is bound to: this backup's ID, destination, the specific shard
+// ID this piece belongs to, the envelope format version, and the stored bytes
+// of the envelope's algorithm header. Each field is length-prefixed so no
+// ambiguity is possible across field boundaries. Recomputed identically at restore time from the
 // backup's own trusted metadata -- never read back from the (until
 // authenticated) stored artifact itself -- so a shard swapped in from a
 // different backup, or between two shards of the same backup, fails
 // authentication on Open rather than decrypting into the wrong place
 // silently.
-func buildShardAAD(backupID, destination string, shardID uint64, formatVersion uint32) []byte {
+func buildShardAAD(backupID, destination string, shardID uint64, formatVersion uint32, algorithmHeader []byte) []byte {
 	var buf bytes.Buffer
 	writeLenPrefixed(&buf, []byte(backupID))
 	writeLenPrefixed(&buf, []byte(destination))
@@ -826,6 +826,7 @@ func buildShardAAD(backupID, destination string, shardID uint64, formatVersion u
 	var versionBuf [4]byte
 	binary.BigEndian.PutUint32(versionBuf[:], formatVersion)
 	writeLenPrefixed(&buf, versionBuf[:])
+	writeLenPrefixed(&buf, algorithmHeader)
 	return buf.Bytes()
 }
 
@@ -838,22 +839,12 @@ func writeLenPrefixed(buf *bytes.Buffer, data []byte) {
 	buf.Write(data)
 }
 
-// newShardGCM constructs an AES-256-GCM cipher.AEAD over dek.
-func newShardGCM(dek []byte) (cipher.AEAD, error) {
-	block, err := aes.NewCipher(dek)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCMWithRandomNonce(block)
-}
-
-// encryptShard seals plaintext under gcm, binding it to aad, and returns a
-// fresh 12-byte nonce prepended to the ciphertext.
-// encryptShard seals plaintext under gcm (cipher.NewGCMWithRandomNonce),
-// which samples its own 96-bit nonce and prepends it to the ciphertext --
-// SP 800-38D requires the module to own IV generation.
-func encryptShard(gcm cipher.AEAD, aad, plaintext []byte) ([]byte, error) {
-	return gcm.Seal(nil, nil, plaintext, aad), nil // #nosec G407 -- the AEAD is NewGCMWithRandomNonce (newShardGCM), which draws a fresh random nonce per Seal and prepends it; the nil nonce argument is required, a non-nil one panics
+// encryptShard seals plaintext under aead, binding it to aad. The AEAD of
+// algparams.Header.NewAEAD samples its own nonce and prepends it to the
+// ciphertext -- SP 800-38D requires the module to own IV generation -- so the
+// nonce argument must be empty.
+func encryptShard(aead cipher.AEAD, aad, plaintext []byte) ([]byte, error) {
+	return aead.Seal(nil, nil, plaintext, aad), nil
 }
 
 // decryptShard splits stored into its nonce and ciphertext and opens it
@@ -888,10 +879,11 @@ func shardDigest(stored []byte) string {
 // buildManifestAAD derives the additional authenticated data the backup's
 // manifest is sealed under: a domain-separation label (so a manifest
 // ciphertext can never be mistaken for a shard ciphertext or vice versa),
-// the backup's ID, its destination, and the envelope format version.
-// Recomputed identically at restore time from the backup's own trusted
-// metadata, exactly like buildShardAAD.
-func buildManifestAAD(backupID, destination string, formatVersion uint32) []byte {
+// the backup's ID, its destination, the envelope format version, and the
+// stored bytes of the envelope's algorithm header. Recomputed identically at
+// restore time from the backup's own trusted metadata, exactly like
+// buildShardAAD.
+func buildManifestAAD(backupID, destination string, formatVersion uint32, algorithmHeader []byte) []byte {
 	var buf bytes.Buffer
 	writeLenPrefixed(&buf, []byte("qrdb-backup-manifest"))
 	writeLenPrefixed(&buf, []byte(backupID))
@@ -899,12 +891,13 @@ func buildManifestAAD(backupID, destination string, formatVersion uint32) []byte
 	var versionBuf [4]byte
 	binary.BigEndian.PutUint32(versionBuf[:], formatVersion)
 	writeLenPrefixed(&buf, versionBuf[:])
+	writeLenPrefixed(&buf, algorithmHeader)
 	return buf.Bytes()
 }
 
-// sealManifest JSON-encodes manifest and seals it with AES-256-GCM under
-// gcm (the backup's own DEK), binding it to aad, returning a fresh nonce
-// prepended to the ciphertext -- the same shape encryptShard returns.
+// sealManifest JSON-encodes manifest and seals it under gcm (keyed with the
+// backup's own DEK), binding it to aad, returning a fresh nonce prepended to
+// the ciphertext -- the same shape encryptShard returns.
 func sealManifest(gcm cipher.AEAD, manifest *backupManifest, aad []byte) ([]byte, error) {
 	plain, err := json.Marshal(manifest)
 	if err != nil {
@@ -947,13 +940,14 @@ func buildManifestShards(shardIDs []uint64, shardData map[uint64][]byte) []backu
 // payload, and everything needed to persist the envelope once capture
 // succeeds.
 type envelopeSetup struct {
+	header     []byte // the stored form of the algorithm header
 	gcm        cipher.AEAD
 	providerID string
 	keyRef     string
 	wrappedDEK []byte
 }
 
-// wrapKeyWrapLookupError renders a keywrap.Lookup failure for a caller:
+// wrapKeyWrapLookupError renders a keywrap.Lookup or Wrap failure for a caller:
 // *BackupKeyDirNotConfiguredError -- a SERVER-side capability gap (no
 // --backup-key-dir/WithKeyDir ever configured), never a caller-supplied
 // value the request could fix -- is returned AS ITSELF, not wrapped,
@@ -961,13 +955,19 @@ type envelopeSetup struct {
 // Unimplemented condition it actually is, rather than collapsing into
 // *BackupDecryptionFailedError's InvalidArgument (a wrong key or an
 // unregistered provider ID, both caller-supplied-value problems).
-// Every other Lookup failure (an unregistered provider ID, or the
+// The *feature.NotActiveError of a wrap the cluster does not allow yet is
+// returned as itself too: a retry gets past it.
+// Every other failure (an unregistered provider ID, or the
 // software provider's own KeyDirectoryError) wraps in
 // *BackupDecryptionFailedError exactly as before.
 func wrapKeyWrapLookupError(err error, backupID string) error {
 	var noDir *BackupKeyDirNotConfiguredError
 	if errors.As(err, &noDir) {
 		return noDir
+	}
+	var inactive *feature.NotActiveError
+	if errors.As(err, &inactive) {
+		return inactive
 	}
 	return &BackupDecryptionFailedError{BackupID: backupID, Err: err}
 }
@@ -993,17 +993,23 @@ func (s *BackupService) prepareEnvelope(ctx context.Context, opts BackupOptions)
 	}
 	defer secure.Wipe(dek)
 
-	gcm, err := newShardGCM(dek)
+	h := algparams.Header{AEAD: algparams.AES256GCM}
+	header, err := h.MarshalBinary()
+	if err != nil {
+		return nil, &BackupCreateError{Err: err}
+	}
+	gcm, err := h.NewAEAD(dek)
 	if err != nil {
 		return nil, &BackupCreateError{Err: err}
 	}
 
 	wrappedDEK, err := provider.Wrap(ctx, opts.KeyRef, dek)
 	if err != nil {
-		return nil, &BackupDecryptionFailedError{Err: err}
+		return nil, wrapKeyWrapLookupError(err, "")
 	}
 
 	return &envelopeSetup{
+		header:     header,
 		gcm:        gcm,
 		providerID: providerID,
 		keyRef:     opts.KeyRef,
@@ -1147,7 +1153,7 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 
 		stored := data
 		if envSetup != nil {
-			aad := buildShardAAD(id, opts.Destination, shardID, envelopeFormatVersion)
+			aad := buildShardAAD(id, opts.Destination, shardID, envelopeFormatVersion, envSetup.header)
 			ciphertext, encErr := encryptShard(envSetup.gcm, aad, data)
 			if encErr != nil {
 				info.Status = BackupStatusFailed
@@ -1175,14 +1181,13 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 	if envSetup != nil {
 		manifest := &backupManifest{
 			FormatVersion: envelopeFormatVersion,
-			Algorithm:     manifestAlgorithm,
 			ProviderID:    envSetup.providerID,
 			KeyRef:        envSetup.keyRef,
 			BackupID:      id,
 			Destination:   opts.Destination,
 			Shards:        buildManifestShards(shardIDs, shardData),
 		}
-		manifestAAD := buildManifestAAD(id, opts.Destination, envelopeFormatVersion)
+		manifestAAD := buildManifestAAD(id, opts.Destination, envelopeFormatVersion, envSetup.header)
 		sealedManifest, sealErr := sealManifest(envSetup.gcm, manifest, manifestAAD)
 		if sealErr != nil {
 			info.Status = BackupStatusFailed
@@ -1192,11 +1197,12 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 			return &info, &BackupCreateError{Err: sealErr}
 		}
 		envelope = &BackupEnvelope{
-			FormatVersion:  envelopeFormatVersion,
-			ProviderID:     envSetup.providerID,
-			KeyRef:         envSetup.keyRef,
-			WrappedDEK:     envSetup.wrappedDEK,
-			SealedManifest: sealedManifest,
+			FormatVersion:   envelopeFormatVersion,
+			AlgorithmHeader: envSetup.header,
+			ProviderID:      envSetup.providerID,
+			KeyRef:          envSetup.keyRef,
+			WrappedDEK:      envSetup.wrappedDEK,
+			SealedManifest:  sealedManifest,
 		}
 	}
 
@@ -1335,8 +1341,33 @@ func (s *BackupService) DeleteBackup(ctx context.Context, id string) error {
 	return nil
 }
 
-// resolveDEK resolves entry's key-wrap provider and unwraps its DEK,
-// returning a ready AEAD cipher for decrypting its shards. keyRefOverride,
+// envelopeAlgorithms returns the algorithm header entry's envelope carries. It
+// needs no key, so an envelope this build cannot read is refused before one is
+// asked for: another format version with *BackupEnvelopeVersionError, and a
+// header that is missing, malformed, followed by anything, without an AEAD, or
+// naming an algorithm the build does not have or allow with
+// *BackupDecryptionFailedError around the error of pkg/crypto/algparams.
+func envelopeAlgorithms(entry *backupEntry) (algparams.Header, error) {
+	envelope := entry.envelope
+	if envelope.FormatVersion != envelopeFormatVersion {
+		return algparams.Header{}, &BackupEnvelopeVersionError{BackupID: entry.info.ID, FormatVersion: envelope.FormatVersion}
+	}
+	h, rest, err := algparams.Parse(envelope.AlgorithmHeader)
+	if err == nil && len(rest) != 0 {
+		err = &algparams.MalformedHeaderError{Reason: strconv.Itoa(len(rest)) + " bytes after it"}
+	}
+	if err == nil && h.AEAD == "" {
+		err = &algparams.UnsupportedAlgorithmError{Use: "AEAD"}
+	}
+	if err != nil {
+		return algparams.Header{}, &BackupDecryptionFailedError{BackupID: entry.info.ID, Err: err}
+	}
+	return h, nil
+}
+
+// resolveDEK reads entry's algorithm header (envelopeAlgorithms), resolves its
+// key-wrap provider and unwraps its DEK, returning the AEAD the header names,
+// ready for decrypting its shards. keyRefOverride,
 // when non-empty, is used in place of the envelope's own stored KeyRef --
 // the provider is always the one the envelope names; only the reference is
 // overridable. Returns *BackupDecryptionFailedError on an unregistered
@@ -1346,6 +1377,10 @@ func (s *BackupService) resolveDEK(ctx context.Context, entry *backupEntry, keyR
 	envelope := entry.envelope
 	if envelope == nil {
 		return nil, &BackupDecryptionFailedError{BackupID: entry.info.ID, Err: &keywrap.UnwrapFailedError{}}
+	}
+	h, err := envelopeAlgorithms(entry)
+	if err != nil {
+		return nil, err
 	}
 
 	provider, err := keywrap.Lookup(s.keyWrapRegistry(), envelope.ProviderID)
@@ -1365,18 +1400,14 @@ func (s *BackupService) resolveDEK(ctx context.Context, entry *backupEntry, keyR
 	defer secure.Wipe(dek)
 
 	// Every DEK this package ever mints is exactly dekLength (32) bytes
-	// (prepareEnvelope). aes.NewCipher accepts 16/24/32-byte keys
-	// unconditionally, so a Provider.Unwrap that returns anything other
-	// than 32 bytes -- a buggy or malicious go-xkms-registered hardware
-	// or cloud-KMS provider, since this package never controls what a
-	// REGISTERED provider actually returns -- would otherwise construct
-	// a silently weaker AES-128/192-GCM cipher (or simply the wrong key
-	// material) instead of refusing outright.
+	// (prepareEnvelope). This package never controls what a REGISTERED
+	// provider actually returns, so anything else is refused outright, as
+	// the unwrap failure it is, whatever key lengths the AEAD would take.
 	if len(dek) != dekLength {
 		return nil, &BackupDecryptionFailedError{BackupID: entry.info.ID, Err: &keywrap.UnwrapFailedError{}}
 	}
 
-	gcm, err := newShardGCM(dek)
+	gcm, err := h.NewAEAD(dek)
 	if err != nil {
 		return nil, &BackupDecryptionFailedError{BackupID: entry.info.ID, Err: err}
 	}
@@ -1414,27 +1445,10 @@ func (s *BackupService) resolveManifest(ctx context.Context, entry *backupEntry,
 		return nil, nil, err
 	}
 	envelope := entry.envelope
-	// The envelope names the format version it was written under
-	// (BackupEnvelope.FormatVersion's own doc comment); refusing an
-	// unrecognized one here, before it is used to derive the manifest
-	// AAD, means a future format this build does not understand is a
-	// typed refusal rather than this build's current AAD shape silently
-	// misapplied to bytes a different format produced.
-	if envelope.FormatVersion != envelopeFormatVersion {
-		return nil, nil, &BackupEnvelopeVersionError{BackupID: entry.info.ID, FormatVersion: envelope.FormatVersion}
-	}
-	aad := buildManifestAAD(entry.info.ID, entry.info.Destination, envelope.FormatVersion)
+	aad := buildManifestAAD(entry.info.ID, entry.info.Destination, envelope.FormatVersion, envelope.AlgorithmHeader)
 	manifest, err := openManifest(gcm, envelope.SealedManifest, aad, entry.info.ID)
 	if err != nil {
 		return nil, nil, err
-	}
-	// Likewise the manifest's own recorded algorithm: it is authenticated
-	// (sealed under the backup's DEK), so a value other than this
-	// build's one supported algorithm cannot be a tamper this build
-	// could still safely decrypt under -- it is a format this build does
-	// not implement.
-	if manifest.Algorithm != manifestAlgorithm {
-		return nil, nil, &BackupManifestAlgorithmError{BackupID: entry.info.ID, Algorithm: manifest.Algorithm}
 	}
 	if manifest.BackupID != entry.info.ID || manifest.Destination != entry.info.Destination || manifest.ProviderID != envelope.ProviderID {
 		return nil, nil, &BackupMetadataMismatchError{BackupID: entry.info.ID}
@@ -1481,7 +1495,7 @@ func (s *BackupService) verifyAndDecryptShard(entry *backupEntry, digests map[ui
 	if shardDigest(data) != wantDigest {
 		return nil, &BackupShardIntegrityError{}
 	}
-	aad := buildShardAAD(entry.info.ID, entry.info.Destination, shardID, entry.envelope.FormatVersion)
+	aad := buildShardAAD(entry.info.ID, entry.info.Destination, shardID, entry.envelope.FormatVersion, entry.envelope.AlgorithmHeader)
 	return decryptShard(gcm, aad, data)
 }
 
