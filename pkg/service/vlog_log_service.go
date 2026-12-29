@@ -39,6 +39,7 @@ import (
 type logService struct {
 	route   *logRoute
 	signers vlog.HeadSignerProvider
+	watches *vlog.Watches
 }
 
 var _ LogService = (*logService)(nil)
@@ -58,7 +59,7 @@ func NewLogService(cfg LogServiceConfig) (LogService, error) {
 	if signers == nil {
 		signers = vlog.NewSoftwareHeadSignerProvider(&logKeyReader{route: route})
 	}
-	return &logService{route: route, signers: signers}, nil
+	return &logService{route: route, signers: signers, watches: newWatches(cfg)}, nil
 }
 
 // logKeyReader is the vlog.SigningKeyReader the software provider reads a
