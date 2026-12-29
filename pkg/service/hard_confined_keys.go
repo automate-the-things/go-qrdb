@@ -159,6 +159,13 @@ var hardConfinedMaterialPrefixes = []string{
 // database.KVCatalog writes it through the node's own store, never through
 // the embedded decorators, and its own scans are rooted at this prefix.
 //
+// The records the catalog keeps beside a database's record follow the same
+// rule: its extension, its revision, its name's generation counter, the
+// claim on its root directory, and the mark that a tenant's claims are
+// indexed. KVCatalog writes them in the batch that writes the record. So does
+// its drop record (database.DropRecordKeyPrefix), which names the placement a
+// resumed drop tears down.
+//
 // holds.KeyPrefix holds the hold records: a target is out of service while
 // one stands, and only its source lifts it. One deleted through the embedded
 // KV would lift another source's hold, and one forged would take a target out
@@ -178,8 +185,23 @@ var hardConfinedWholePrefixes = []string{
 	pendingSystemSOConfinedKey,
 	pendingAdminCertConfinedKey,
 	database.CatalogKeyPrefix,
+	catalogExtensionConfinedPrefix,
+	catalogGenerationConfinedPrefix,
+	catalogRevisionConfinedPrefix,
+	database.RootClaimKeyPrefix,
+	database.RootClaimIndexedPrefix,
+	database.DropRecordKeyPrefix,
 	holds.KeyPrefix,
 }
+
+// These duplicate pkg/database's unexported catalogExtensionPrefix,
+// catalogGenerationPrefix and catalogRevisionPrefix;
+// TestHardConfined_CoversEveryRecordTheCatalogWrites fails if they drift.
+const (
+	catalogExtensionConfinedPrefix  = "__sys:dbrecord/"
+	catalogGenerationConfinedPrefix = "__sys:dbgeneration/"
+	catalogRevisionConfinedPrefix   = "__sys:dbrevision/"
+)
 
 // pendingSystemSOConfinedKey is the raw key of the ceremony -> first-boot
 // system SO handoff: tenant.IdentityNamespace(tenantid.System) +

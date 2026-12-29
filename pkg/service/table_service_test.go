@@ -18,14 +18,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -2809,8 +2815,22 @@ func requireLayoutUnsupported(t *testing.T, err error) {
 // operation that would address its keys -- never opened as an empty table,
 // and never with its two indexes sharing incarnation 0's keyspace.
 func TestTableService_LegacyLayout_IsRefusedNeverRead(t *testing.T) {
+	for name, op := range layoutCheckedOps() {
+		t.Run(name, func(t *testing.T) {
+			svc, store := newTestTableService()
+			putLegacyTable(t, store)
+			before := store.executeCallsSnapshot()
+			requireLayoutUnsupported(t, op(svc))
+			assert.Equal(t, before, store.executeCallsSnapshot(), "a refused operation proposes nothing")
+		})
+	}
+}
+
+// layoutCheckedOps is every operation that addresses the keys of table
+// shop/users, each a success on a table of a layout the service reads.
+func layoutCheckedOps() map[string]func(svc *TableService) error {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
-	ops := map[string]func(svc *TableService) error{
+	return map[string]func(svc *TableService) error{
 		"GetTable": func(svc *TableService) error { _, err := svc.GetTable(ctx, "shop", "users"); return err },
 		"TruncateTable": func(svc *TableService) error {
 			_, err := svc.TruncateTable(ctx, "shop", "users", true)
@@ -2829,15 +2849,6 @@ func TestTableService_LegacyLayout_IsRefusedNeverRead(t *testing.T) {
 				Changes: []AlterTableChange{{Action: AlterAddColumn, Column: ColumnDef{Name: "extra", Type: "INT", Nullable: true}}}})
 			return err
 		},
-	}
-	for name, op := range ops {
-		t.Run(name, func(t *testing.T) {
-			svc, store := newTestTableService()
-			putLegacyTable(t, store)
-			before := store.executeCallsSnapshot()
-			requireLayoutUnsupported(t, op(svc))
-			assert.Equal(t, before, store.executeCallsSnapshot(), "a refused operation proposes nothing")
-		})
 	}
 }
 
@@ -2878,6 +2889,162 @@ func TestLegacyTableKeyPrefixes_CoverTheOldLayoutOnly(t *testing.T) {
 	assert.False(t, covered("__tbl:shop:10/row"), "table 10, legacy")
 	assert.False(t, covered("__idx:shop:10:idx/entry"), "table 10, legacy")
 	assert.False(t, covered(TableDataPrefix("shop", 1, 0)+"row"), "current-layout rows are not legacy")
+}
+
+// ---------------------------------------------------------------------------
+// Table layout gate (go-qrdb#3133): dates in microseconds
+// ---------------------------------------------------------------------------
+
+// newGatedTableService is newTestTableService behind a feature state the test
+// switches: active reports whether the cluster feature is active.
+func newGatedTableService(active *atomic.Bool) (*TableService, *fakeCatalogStore) {
+	store := newFakeCatalogStore()
+	seq := NewSequenceService(store, store)
+	return NewTableService(store, store, store, seq,
+		WithReclaimIndex(store, StorePlacementShared, "node-1"),
+		WithTableLayoutGate(TableLayoutGate{Active: active.Load})), store
+}
+
+// createIndexedUsers creates shop/users with the index layoutCheckedOps uses.
+func createIndexedUsers(t *testing.T, svc *TableService) *TableDef {
+	t.Helper()
+	def, err := svc.CreateTable(tenant.WithTenantID(context.Background(), "acme"), &CreateTableRequest{
+		Database: "shop", Name: "users", Columns: testColumns(), PrimaryKey: []PKColumn{{Name: "id"}},
+		Indexes: []TableIndex{{Name: "idx_email", Columns: []IndexCol{{Name: "email"}}}},
+	})
+	require.NoError(t, err)
+	return def
+}
+
+// TestTableService_LayoutGate_ServesBothSidesOfTheActivation proves a table is
+// created in the previous release's layout until the feature is active and in
+// the current one after it, and that each is usable by every operation while
+// its layout is the one in use.
+func TestTableService_LayoutGate_ServesBothSidesOfTheActivation(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		want := TableLayoutNanoseconds
+		if on {
+			want = TableLayoutCurrent
+		}
+		for name, op := range layoutCheckedOps() {
+			t.Run(name+"/active="+strconv.FormatBool(on), func(t *testing.T) {
+				var active atomic.Bool
+				active.Store(on)
+				svc, _ := newGatedTableService(&active)
+				assert.Equal(t, want, createIndexedUsers(t, svc).Layout)
+				require.NoError(t, op(svc))
+			})
+		}
+	}
+}
+
+// TestTableService_LayoutGate_CreateTableWaits proves what CREATE TABLE does
+// with each end of the wait for a pending activation: it creates the table in
+// the layout the wait names, or refuses with nothing stored.
+func TestTableService_LayoutGate_CreateTableWaits(t *testing.T) {
+	untilDone := func(ctx context.Context) (bool, error) {
+		<-ctx.Done()
+		return false, fmt.Errorf("not activated: %w", ctx.Err())
+	}
+	errGate := errors.New("gate refused")
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer cancelExpired()
+	for name, tc := range map[string]struct {
+		ctx    context.Context
+		await  func(ctx context.Context) (bool, error)
+		layout uint32
+		err    error
+		typed  bool
+	}{
+		"activated during the wait":    {ctx: context.Background(), await: func(context.Context) (bool, error) { return true, nil }, layout: TableLayoutCurrent},
+		"a member lacks the feature":   {ctx: context.Background(), await: func(context.Context) (bool, error) { return false, nil }, layout: TableLayoutNanoseconds},
+		"the bound passes":             {ctx: context.Background(), await: untilDone, typed: true},
+		"the caller cancels":           {ctx: cancelled, await: untilDone, err: context.Canceled},
+		"the caller's deadline passes": {ctx: expired, await: untilDone, err: context.DeadlineExceeded},
+		"the gate refuses":             {ctx: context.Background(), await: func(context.Context) (bool, error) { return false, errGate }, err: errGate},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeCatalogStore()
+			svc := NewTableService(store, store, store, NewSequenceService(store, store),
+				WithTableLayoutGate(TableLayoutGate{Active: func() bool { return false }, Await: tc.await}))
+			assert.Equal(t, defaultTableLayoutWait, svc.layoutWait)
+			svc.layoutWait = 20 * time.Millisecond
+			def, err := svc.CreateTable(tenant.WithTenantID(tc.ctx, "acme"), &CreateTableRequest{
+				Database: "shop", Name: "users", Columns: testColumns(), PrimaryKey: []PKColumn{{Name: "id"}},
+			})
+			var notActive *feature.NotActiveError
+			assert.Equal(t, tc.typed, errors.As(err, &notActive))
+			if tc.layout != 0 {
+				require.NoError(t, err)
+				assert.Equal(t, tc.layout, def.Layout)
+				return
+			}
+			require.Error(t, err)
+			if tc.typed {
+				assert.Equal(t, featuregate.SQLDateMicroseconds, notActive.Feature)
+			} else {
+				require.ErrorIs(t, err, tc.err)
+			}
+			assert.Empty(t, store.keysWithPrefix(""), "a refused create stores nothing, not even a table ID")
+		})
+	}
+}
+
+// TestTableService_LayoutGate_RefusesNanosecondTablesOnceActive proves a table
+// of the previous release's layout is refused by every operation from the
+// activation on, and proposes nothing.
+func TestTableService_LayoutGate_RefusesNanosecondTablesOnceActive(t *testing.T) {
+	for name, op := range layoutCheckedOps() {
+		t.Run(name, func(t *testing.T) {
+			var active atomic.Bool
+			svc, store := newGatedTableService(&active)
+			createIndexedUsers(t, svc)
+			active.Store(true)
+			before := store.executeCallsSnapshot()
+
+			var unsupported *TableLayoutUnsupportedError
+			require.ErrorAs(t, op(svc), &unsupported)
+			assert.Equal(t, TableLayoutNanoseconds, unsupported.Layout)
+			assert.Contains(t, unsupported.Error(), "re-create")
+			assert.Equal(t, before, store.executeCallsSnapshot(), "a refused operation proposes nothing")
+		})
+	}
+}
+
+// TestTableService_LayoutGate_AcceptsCurrentTablesWhileInactive covers the
+// member that has not yet read the activation another member acted on: it
+// serves the current table instead of refusing it, and creates its own in the
+// previous layout.
+func TestTableService_LayoutGate_AcceptsCurrentTablesWhileInactive(t *testing.T) {
+	var active atomic.Bool
+	active.Store(true)
+	svc, _ := newGatedTableService(&active)
+	createIndexedUsers(t, svc)
+	active.Store(false)
+	got, err := svc.GetTable(tenant.WithTenantID(context.Background(), "acme"), "shop", "users")
+	require.NoError(t, err)
+	assert.Equal(t, TableLayoutCurrent, got.Layout)
+}
+
+// TestTableService_LayoutGate_NanosecondTableIsDroppedAndRecreated proves the
+// remedy: the refused table drops, its reclaim job names the prefixes it wrote
+// under and not those of v0.20.0 through v0.21.0, and the name is free for a
+// table of the current layout.
+func TestTableService_LayoutGate_NanosecondTableIsDroppedAndRecreated(t *testing.T) {
+	var active atomic.Bool
+	svc, store := newGatedTableService(&active)
+	def := createIndexedUsers(t, svc)
+	active.Store(true)
+
+	require.NoError(t, svc.DropTable(tenant.WithTenantID(context.Background(), "acme"), &DropTableRequest{Database: "shop", Name: "users"}))
+	job, _ := newestReclaimJob(t, store, nil)
+	assert.Equal(t, []string{
+		tableDataPrefixFor("shop", def.TableID, 0),
+		tableIndexGenerationPrefixFor("shop", def.TableID, 0),
+	}, job.KeyPrefixes)
+	assert.Equal(t, TableLayoutCurrent, createIndexedUsers(t, svc).Layout)
 }
 
 // numberedSQLError is an engine error carrying a MySQL error number, the

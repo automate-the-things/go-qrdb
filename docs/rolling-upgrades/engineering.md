@@ -143,7 +143,7 @@ compatibility statement" (module tags; cluster adjacency is this document),
   and the previous identifier, as an ordered list, is how a TLS channel
   negotiates under the standard. The identifiers are opaque byte strings. The
   version is not parsed out of them.
-- **RFC 9000 / RFC 8446** (already indexed). QUIC carries ALPN in the TLS 1.3
+- **RFC 9000 / RFC 9846** (already indexed). QUIC carries ALPN in the TLS 1.3
   handshake, and QUIC connections without an agreed ALPN fail. Replica
   forwarding and the Raft transport inherit this.
 - Non-TLS framing (the enrolment request, the on-behalf assertion, the Raft

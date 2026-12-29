@@ -39,6 +39,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/builtinrule"
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
 	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
@@ -531,7 +532,10 @@ type AwaitingAdminCredentialProbe interface {
 	AwaitingAdminCredential() bool
 }
 
-// ServerOption configures optional Server dependencies.
+// ServerOption configures optional Server dependencies. An option only records
+// its arguments in the option set. It must not open, start or register
+// anything: ResolveCryptoOptions, ResolveTLSConfig and ResolveModules apply the
+// same options again to a throwaway set, so an option runs more than once.
 type ServerOption func(*serverOptions)
 
 // WithTLS configures TLS for REST, gRPC, and MCP servers.
@@ -1673,6 +1677,21 @@ func ResolveTLSConfig(opts ...ServerOption) *tls.Config {
 	return o.tlsConfig
 }
 
+// ResolveModules applies the given ServerOptions to a throwaway option set
+// and returns the capability modules passed via WithModule, in registration
+// order. sdk/go/node uses it to serve the same modules on the embedded
+// transport's in-process connection. It runs every option, not only
+// WithModule, once more than New does (see ServerOption).
+func ResolveModules(opts ...ServerOption) []apimodule.ServiceModule {
+	o := &serverOptions{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(o)
+		}
+	}
+	return o.modules
+}
+
 // New creates a new multi-protocol server orchestrator. kvSvc and adminSvc may
 // be nil when only non-KV services (barrier, cert, auth) are needed; protocol
 // servers propagate their nil-service behaviour to callers as Unimplemented
@@ -1748,8 +1767,8 @@ func (s *Server) wireTenantReplicaHosts() {
 // backend out is checked as the backend it will get. Without authentication
 // there is no entry check to add to, and the service is left as it is.
 // wireSQLiteDropRelease installs on the database service the drop hook that
-// gives back the sqlite_databases slots of a dropped database (row #926). It
-// runs before the provisioning wrapper hides the service's setter, and is a
+// gives back the sqlite_databases slots of a dropped database (row #926) and
+// the slots of its collections. It runs before the provisioning wrapper hides the service's setter, and is a
 // no-op without a database registry or a tenant service.
 func (s *Server) wireSQLiteDropRelease() {
 	if s.opts.dbRegistry == nil {
@@ -1762,10 +1781,16 @@ func (s *Server) wireSQLiteDropRelease() {
 		return
 	}
 	reg := newRESTRegistry(s.opts.dbRegistry, s.opts.barrierRegistry, tenantid.System, s.restRegistryOptions()...)
-	if reg.sqliteAdm == nil {
-		return
+	var hook service.DatabaseDropHook
+	if reg.sqliteAdm != nil {
+		hook = sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService}
 	}
-	db.SetDropHook(sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService})
+	if reg.collectionMeter != nil {
+		hook = collectionDropRelease{meter: reg.collectionMeter, kv: reg.KVService, next: hook}
+	}
+	if hook != nil {
+		db.SetDropHook(hook)
+	}
 }
 
 func (s *Server) wireProvisioningAuthorization() {
@@ -2285,15 +2310,46 @@ func (s *Server) start() error {
 // rule for it takes, whether or not a module registers the same name; any
 // other name with *ratelimit.UnknownMethodError. A valid rule on a node with
 // a listener that does not yet admit through AuthMiddleware.Admit is refused
-// with *ratelimit.UnenforcedMethodRuleError. The rules are frozen as they are
-// checked (ratelimit.Registry.FreezeMethods). With authentication disabled
+// with *ratelimit.UnenforcedMethodRuleError, and so is one on a middleware
+// with no rate limiter, whose admission charges no rule at all
+// (unlimitedMethodRuleError). With authentication disabled
 // there are no rules to check. A method rule on the middleware the MCP
 // listener admits through is refused when the MCP server is built
 // (buildMCP), also before any listener opens.
+//
+// The rules are frozen and pinned to the middleware in one step, before they
+// are checked: admission reads the middleware's registry on every call, so
+// from here on it takes no registry with other method rules
+// (authmw.WithRateLimitPolicies). Only a refusal here unpins them. A Start
+// that fails later leaves them pinned, checked as they are.
 func (s *Server) checkMethodRateLimitRules() error {
-	// The rules are frozen as they are read: admission reads the registry
-	// itself, so a rule added after this check would never be validated.
-	rules := s.opts.authMW.RateLimitPolicies().FreezeMethods()
+	rules, limited, release := methodrulecheck.Hold(s.opts.authMW)
+	if err := s.methodRuleRefusal(rules, limited); err != nil {
+		release()
+		return err
+	}
+	return nil
+}
+
+// unlimitedMethodRuleError is the refusal of a method rule on a middleware
+// built with rate-limit policies and no rate limiter. It unwraps to the
+// *ratelimit.UnenforcedMethodRuleError naming the method and no listener,
+// as no listener enforces the rule.
+type unlimitedMethodRuleError struct {
+	refusal *ratelimit.UnenforcedMethodRuleError
+}
+
+func (e *unlimitedMethodRuleError) Error() string {
+	return "server: method rule names " + e.refusal.Method +
+		", but the auth middleware has no rate limiter, so no listener enforces it; add one (middleware.WithRateLimiter) or remove the rule"
+}
+
+// Unwrap returns the exported refusal for errors.As.
+func (e *unlimitedMethodRuleError) Unwrap() error { return e.refusal }
+
+// methodRuleRefusal is checkMethodRateLimitRules' verdict on rules, the
+// method rules of a middleware that has a rate limiter when limited is true.
+func (s *Server) methodRuleRefusal(rules map[string]ratelimit.Policy, limited bool) error {
 	if len(rules) == 0 {
 		return nil
 	}
@@ -2319,6 +2375,9 @@ func (s *Server) checkMethodRateLimitRules() error {
 			return &ratelimit.UnknownMethodError{Method: method}
 		}
 	}
+	if !limited {
+		return &unlimitedMethodRuleError{refusal: &ratelimit.UnenforcedMethodRuleError{Method: methods[0]}}
+	}
 	if transport, ok := s.methodRuleUnenforcedTransport(); ok {
 		return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(transport)}
 	}
@@ -2333,6 +2392,7 @@ func (s *Server) checkMethodRateLimitRules() error {
 var methodRuleTransports = map[authmw.Transport]bool{
 	authmw.TransportREST: true,
 	authmw.TransportGRPC: true,
+	authmw.TransportQUIC: true,
 	authmw.TransportUnix: true,
 }
 

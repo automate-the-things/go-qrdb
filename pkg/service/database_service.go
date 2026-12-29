@@ -1285,12 +1285,18 @@ func (s *DatabaseService) CreateWithCredentials(ctx context.Context, cfg databas
 // a rollback under the expired context would fail at once and leave the
 // reservations and the half-created database behind). A
 // caller whose own context ended first gets create's error as it is: the
-// deadline that fired was the caller's, not the service's.
+// deadline that fired was the caller's, not the service's. A Shamir create
+// refused for want of share-holder custody also keeps its own error: the node's
+// configuration refused it, not the deadline, and a retry cannot succeed.
 func (s *DatabaseService) boundedCreate(ctx context.Context, name string, create func(context.Context) (*database.DatabaseInfo, error)) (*database.DatabaseInfo, error) {
 	createCtx, cancel := context.WithTimeout(ctx, s.createTimeout)
 	defer cancel()
 	info, err := create(createCtx)
 	if err != nil && ctx.Err() == nil && errors.Is(createCtx.Err(), context.DeadlineExceeded) {
+		var custodyErr *database.ShamirCustodyNotConfiguredError
+		if errors.As(err, &custodyErr) {
+			return nil, err
+		}
 		return nil, &DatabaseCreateTimeoutError{Name: name, Timeout: s.createTimeout, Err: err}
 	}
 	return info, err

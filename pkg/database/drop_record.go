@@ -78,18 +78,12 @@ func (c *KVCatalog) PutDropRecord(ctx context.Context, tenantID, name, databaseI
 		if string(cur) == databaseID {
 			return nil // a resumed drop of this incarnation
 		}
-		data, err := store.Get(ctx, catalogKey)
-		if err != nil {
-			return &CatalogReadError{Key: catalogKey, Err: err}
-		}
-		if data == nil {
-			return &DropRecordSupersededError{TenantID: tenantID, Name: name, DatabaseID: databaseID}
-		}
-		meta, err := decodeCatalogRecord(catalogKey, data)
+		// The id is in the record's extension: the two are read together.
+		rec, err := readCatalogRecord(ctx, store, catalogKey)
 		if err != nil {
 			return err
 		}
-		if meta.ID != databaseID {
+		if rec.data == nil || rec.meta.ID != databaseID {
 			return &DropRecordSupersededError{TenantID: tenantID, Name: name, DatabaseID: databaseID}
 		}
 		var written bool

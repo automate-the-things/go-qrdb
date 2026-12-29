@@ -86,17 +86,20 @@ func TestManager_Create_RecordsTheDatabaseIDInTheCatalog(t *testing.T) {
 	}
 }
 
-// storedIDField returns the id field of the stored bytes of tenantID's
-// database name, and whether the record has the field at all.
-func storedIDField(t *testing.T, system *kvstore.MemoryKVStore, tenantID, name string) (string, bool) {
+// storedIDField returns the id stored for tenantID's database name, and
+// whether one is stored at all. It is in the record's extension: an id in the
+// record itself, which a released binary could not read, fails the test.
+func storedIDField(t *testing.T, system kvstore.KVStore, tenantID, name string) (string, bool) {
 	t.Helper()
-	data, err := system.Get(context.Background(), CatalogKey(tenantID, name))
+	readAsReleased(t, system, tenantID, name)
+	key := catalogExtensionKey(CatalogKey(tenantID, name))
+	data, err := system.Get(context.Background(), key)
 	if err != nil || data == nil {
-		t.Fatalf("stored record of %s/%s: %q, %v", tenantID, name, data, err)
+		t.Fatalf("stored extension of %s/%s: %q, %v", tenantID, name, data, err)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatalf("decode stored record: %v", err)
+		t.Fatalf("decode stored extension: %v", err)
 	}
 	raw, ok := fields["id"]
 	if !ok {
