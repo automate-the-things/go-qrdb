@@ -94,6 +94,7 @@ type testEvent struct {
 	Action  string `json:"Action"`
 	Test    string `json:"Test"`
 	Package string `json:"Package"`
+	Output  string `json:"Output"`
 }
 
 func main() {
@@ -193,7 +194,7 @@ func dumpAllowlist() ([]expectedFailure, error) {
 	var raw strings.Builder
 	dec := json.NewDecoder(strings.NewReader(string(out)))
 	for dec.More() {
-		var ev testEvent2
+		var ev testEvent
 		if err := dec.Decode(&ev); err != nil {
 			return nil, fmt.Errorf("decode go test -json output: %w", err)
 		}
@@ -214,14 +215,6 @@ func dumpAllowlist() ([]expectedFailure, error) {
 	return entries, nil
 }
 
-// testEvent2 is testEvent plus the Output field, used only by dumpAllowlist
-// (runTests never needs Output, so testEvent stays lean for the much larger
-// volume of events it decodes).
-type testEvent2 struct {
-	Action string `json:"Action"`
-	Output string `json:"Output"`
-}
-
 // listTests returns every top-level Test the suite declares, by asking the
 // test binary rather than inferring it from a run.
 //
@@ -237,7 +230,9 @@ func listTests(target string) (map[string]struct{}, error) {
 
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go test -list: %w", err)
+		// go test sends the test binary's own diagnostics to stdout, so the
+		// cause of a server that did not start is in out, not in stderr.
+		return nil, fmt.Errorf("go test -list: %w\n%s", err, out)
 	}
 
 	names := make(map[string]struct{})
@@ -320,9 +315,12 @@ func runTests(target, timeout string, exclude []string) (map[string]outcome, str
 	// the end names the test that aborted the run -- and every test after it
 	// went unreported. Tracking it is what lets the reconciliation say the
 	// run was TRUNCATED rather than silently presenting a partial result as
-	// a complete one. It is derived from the events already being decoded,
-	// so testEvent stays lean (see its doc comment).
+	// a complete one.
 	started := make(map[string]struct{})
+	// logs holds what each unfinished top-level test and its subtests have
+	// printed, and under "" what the test binary printed outside any test. A
+	// failure prints its log, so the run itself says why it is red.
+	logs := make(map[string]*strings.Builder)
 	outcomes := make(map[string]outcome)
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024) // a few upstream tests log large SQL statements
@@ -331,8 +329,19 @@ func runTests(target, timeout string, exclude []string) (map[string]outcome, str
 		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
 			continue // a non-JSON line (should not happen with -json, but never fatal here)
 		}
-		if ev.Test == "" || strings.Contains(ev.Test, "/") {
+		top, _, isSubtest := strings.Cut(ev.Test, "/")
+		if ev.Action == "output" {
+			if logs[top] == nil {
+				logs[top] = &strings.Builder{}
+			}
+			logs[top].WriteString(ev.Output)
+			continue
+		}
+		if top == "" || isSubtest {
 			continue // top-level only — see runTests' doc comment
+		}
+		if ev.Action == "fail" && logs[top] != nil {
+			fmt.Fprintf(os.Stderr, "\n--- output of %s ---\n%s", top, logs[top])
 		}
 		switch ev.Action {
 		case "run":
@@ -340,6 +349,7 @@ func runTests(target, timeout string, exclude []string) (map[string]outcome, str
 		case "pass", "fail", "skip":
 			outcomes[ev.Test] = outcome{Test: ev.Test, Action: ev.Action}
 			delete(started, ev.Test)
+			delete(logs, ev.Test)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -352,6 +362,10 @@ func runTests(target, timeout string, exclude []string) (map[string]outcome, str
 	// process-level failure to even start/build is reported here; the
 	// reconciliation below is what decides success or failure.
 	_ = cmd.Wait()
+
+	if len(outcomes) == 0 && logs[""] != nil {
+		fmt.Fprintf(os.Stderr, "\nno test ran; output of the test binary:\n%s", logs[""])
+	}
 
 	abortedOn := ""
 	for name := range started {
