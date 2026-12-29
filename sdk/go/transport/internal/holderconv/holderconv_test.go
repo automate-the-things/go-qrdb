@@ -83,7 +83,7 @@ func TestParseTime(t *testing.T) {
 func TestRegisterToPB(t *testing.T) {
 	req := &transport.OfficerRegisterRequest{
 		Username: "alice", Role: "so", CSRPEM: "csr-a",
-		EncryptionKEM: "dhkem-p256", EncryptionKey: []byte{9},
+		EncryptionKEM: "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", EncryptionKey: []byte{9},
 		Factors:    []transport.HolderFactorEnrolment{{Name: "fido2"}},
 		Designated: "fido2",
 	}
@@ -92,7 +92,7 @@ func TestRegisterToPB(t *testing.T) {
 		t.Fatalf("RegisterToPB: %v", err)
 	}
 	if out.GetUsername() != "alice" || out.GetRole() != "so" || string(out.GetCsrPem()) != "csr-a" ||
-		out.GetEncryptionKem() != "dhkem-p256" || len(out.GetEncryptionKey()) != 1 ||
+		out.GetEncryptionKem() != "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM" || len(out.GetEncryptionKey()) != 1 ||
 		len(out.GetFactors()) != 1 || out.GetDesignated() != "fido2" {
 		t.Errorf("RegisterToPB = %+v", out)
 	}
@@ -129,9 +129,9 @@ func TestTenantRegisterToPB(t *testing.T) {
 // on both the system and tenant paths; they decode the identical shape.
 func TestRegisterFromPB_And_TenantRegisterFromPB(t *testing.T) {
 	resp := RegisterFromPB(&pb.BarrierOfficerRegisterResponse{
-		CertPem: []byte("cert"), Role: "so", Designated: "mtls", EncryptionKem: "dhkem-p256", Factors: []string{"mtls"},
+		CertPem: []byte("cert"), Role: "so", Designated: "mtls", EncryptionKem: "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", Factors: []string{"mtls"},
 	})
-	if resp.CertPEM != "cert" || resp.Role != "so" || resp.Designated != "mtls" || resp.EncryptionKEM != "dhkem-p256" || len(resp.Factors) != 1 {
+	if resp.CertPEM != "cert" || resp.Role != "so" || resp.Designated != "mtls" || resp.EncryptionKEM != "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM" || len(resp.Factors) != 1 {
 		t.Errorf("RegisterFromPB = %+v", resp)
 	}
 
@@ -154,7 +154,7 @@ func TestStatusesFromPB(t *testing.T) {
 	enrolled := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	out := StatusesFromPB([]*pb.OfficerStatus{{
 		Username: "alice", Role: "so", CertThumbprint: "tp", ShareIndex: 1,
-		Designated: "mtls", Factors: []string{"mtls"}, EncryptionKem: "dhkem-p256",
+		Designated: "mtls", Factors: []string{"mtls"}, EncryptionKem: "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM",
 		EnrolledAt: enrolled.Format(time.RFC3339Nano), ClaimedAt: "", SharePending: true,
 	}})
 	if len(out) != 1 {
@@ -366,7 +366,7 @@ func TestTenantBarrierRosterToPB_Success(t *testing.T) {
 	officers := []transport.OfficerRegisterRequest{
 		{
 			Username: "alice", Role: "so", CSRPEM: "csr-a",
-			EncryptionKEM: "dhkem-p256", EncryptionKey: []byte{1, 2},
+			EncryptionKEM: "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", EncryptionKey: []byte{1, 2},
 			Factors:    []transport.HolderFactorEnrolment{{Name: "fido2", Params: map[string]any{"k": "v"}}},
 			Designated: "fido2",
 		},
@@ -380,7 +380,7 @@ func TestTenantBarrierRosterToPB_Success(t *testing.T) {
 		t.Fatalf("TenantBarrierRosterToPB() = %d entries, want 2", len(out))
 	}
 	if out[0].GetUsername() != "alice" || out[0].GetRole() != "so" || string(out[0].GetCsrPem()) != "csr-a" ||
-		out[0].GetEncryptionKem() != "dhkem-p256" || len(out[0].GetEncryptionKey()) != 2 ||
+		out[0].GetEncryptionKem() != "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM" || len(out[0].GetEncryptionKey()) != 2 ||
 		len(out[0].GetFactors()) != 1 || out[0].GetFactors()[0].GetName() != "fido2" || out[0].GetDesignated() != "fido2" {
 		t.Errorf("TenantBarrierRosterToPB()[0] = %+v", out[0])
 	}
