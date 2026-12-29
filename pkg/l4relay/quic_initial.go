@@ -358,7 +358,7 @@ func newInitialKeys(key, iv, hp []byte) (*initialKeys, error) {
 	return &initialKeys{header: header, aead: aead, iv: iv}, nil
 }
 
-// expandLabel is HKDF-Expand-Label with an empty context (RFC 8446, 7.1).
+// expandLabel is HKDF-Expand-Label with an empty context (RFC 9846, 7.1).
 func expandLabel(secret []byte, label string, n int) ([]byte, error) {
 	label = "tls13 " + label
 	info := make([]byte, 0, 4+len(label))

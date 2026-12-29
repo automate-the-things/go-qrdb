@@ -236,8 +236,8 @@ func TestClientHelloSNI_ReplayIsByteExact(t *testing.T) {
 		})
 	}
 
-	// A TLS server completes the handshake on the replayed bytes.
-	t.Run("a server accepts the replay", func(t *testing.T) {
+	// crypto/tls, as the serving node, parses the replayed hello of a live client.
+	t.Run("a server reads the same name from the replay", func(t *testing.T) {
 		client, server := net.Pipe()
 		defer client.Close()
 		defer server.Close()

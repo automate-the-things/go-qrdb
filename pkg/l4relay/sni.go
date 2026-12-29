@@ -44,7 +44,7 @@ const (
 	maxServerNameBytes = 255
 )
 
-// TLS wire constants (RFC 8446, sections 4 and 5.1; RFC 6066, section 3).
+// TLS wire constants (RFC 9846, sections 4 and 5.1; RFC 6066, section 3).
 const (
 	recordHeaderLen     = 5
 	recordTypeHandshake = 22
@@ -150,7 +150,7 @@ func (h *helloReader) record() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The record version is 3.x in every version of TLS (RFC 8446, 5.1).
+	// The record version is 3.x in every version of TLS (RFC 9846, 5.1).
 	if hdr[0] != recordTypeHandshake || hdr[1] != 3 {
 		return nil, malformed("not a TLS handshake record")
 	}
@@ -206,7 +206,7 @@ func helloBody(msg []byte, limit int) (body []byte, whole bool, err error) {
 	return msg[handshakeHeaderLen : handshakeHeaderLen+n], true, nil
 }
 
-// serverName returns the host name in a ClientHello body (RFC 8446, 4.1.2).
+// serverName returns the host name in a ClientHello body (RFC 9846, 4.2.2).
 func serverName(body []byte) (string, error) {
 	c := cursor{b: body}
 	c.take(2 + 32) // legacy_version, random
