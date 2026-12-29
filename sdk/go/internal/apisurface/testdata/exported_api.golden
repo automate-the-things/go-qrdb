@@ -7630,6 +7630,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.WithMCPServerSealedWindowProbe	var f
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithMCPServerTLS	var func(cfg *crypto/tls.Config) github.com/jeremyhahn/go-qrdb/pkg/api/mcp.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithModule	var func(m github.com/jeremyhahn/go-qrdb/pkg/apimodule.ServiceModule) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithPINBackend	var func(backend github.com/jeremyhahn/go-qrdb/pkg/pin.PINBackend) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
+github.com/jeremyhahn/go-qrdb/sdk/go/server.WithPreHandshakeAdmission	var func(check func(remote net.Addr) error) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithQUICPacketConn	var func(pc net.PacketConn) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithRESTListener	var func(ln net.Listener) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithRESTPacketConn	var func(pc net.PacketConn) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
