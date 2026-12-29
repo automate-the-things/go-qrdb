@@ -92,12 +92,12 @@ func (w *witness) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, err.Error(), http.StatusBadRequest)
 		return
 	}
-	parsed, err := vlog.ParseAddCheckpoint(body)
+	oldSize, consistency, checkpoint, err := vlog.ParseAddCheckpoint(body)
 	if err != nil {
 		http.Error(rw, err.Error(), http.StatusBadRequest)
 		return
 	}
-	res, err := w.VlogCosign(r.Context(), &vlogwire.CosignRequest{Checkpoint: parsed.Checkpoint, OldSize: parsed.OldSize, Consistency: parsed.Consistency})
+	res, err := w.VlogCosign(r.Context(), &vlogwire.CosignRequest{Checkpoint: checkpoint, OldSize: oldSize, Consistency: consistency})
 	var stale *vlog.StaleCheckpointError
 	switch {
 	case errors.As(err, &stale):
