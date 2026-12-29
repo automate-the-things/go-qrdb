@@ -1237,8 +1237,8 @@ self-initialise. Pinned by
   calls `Handle` only for a newer epoch that verified. `Handle` must be
   idempotent.
 - No custody refusal here: a statement naming a platform-sealed strategy
-  verifies like any other. The refusal by `tenant.allow_platform_custody`
-  (SPEC row `tenant-platform-custody` (planned)) is made by the tenant service and the
+  verifies like any other. The refusal by `tenant.allow_system_barrier_keys`
+  (SPEC row `system-barrier-tenant-keys` (planned)) is made by the tenant service and the
   barrier registry, before a statement is claimed and before a key is made or
   opened.
 

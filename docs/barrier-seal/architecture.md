@@ -983,9 +983,9 @@ only transiently during a rolling upgrade. Nothing activates it by hand.
 **Custody is the tenant's choice.** A platform-sealed key — one that
 auto-unseals because the platform holds what wraps it — is not refused under
 any isolation policy. The statement's strategy records the tenant's opt-in,
-so the choice is auditable. Under SPEC row `tenant-platform-custody` (planned),
-a node offers the choice only where its configuration sets
-`tenant.allow_platform_custody`, off by default.
+so the choice is auditable. Under SPEC row `system-barrier-tenant-keys` (planned),
+a node offers the system-managed mode only where its configuration sets
+`tenant.allow_system_barrier_keys`, off by default.
 
 **Shared tenants have no keys of their own.** The shared Raft group is one
 more tenant with its own barrier, which the platform manages. A shared
@@ -1025,7 +1025,7 @@ own tenant.
 | **Passphrase joiner verifier: HPKE from a serving peer.** | An unsealed serving node delivers the tenant-wide verifier to a joining node over the `clusterkeys` HPKE channel. |
 | **KMS `KeyRef`: one tenant-controlled key by default, a per-node template allowed.** | The statement's `KeyRef` names one KMS key the tenant controls, and the tenant grants each node's identity. A provider may resolve `KeyRef` as a per-node template instead. |
 | **One barrier mechanism.** | `BarrierKeyProvider` covers the node barrier, isolated-tenant barriers and database barriers; the system barrier is folded in (§11). |
-| **Auto-unseal is the tenant's choice.** | No isolation policy refuses a platform-sealed key. `Custody` records the tenant's opt-in, and the auditable barrier status shows it. Under SPEC row `tenant-platform-custody` (planned), a node offers the choice only where its configuration sets `tenant.allow_platform_custody`. qrdb ships no native hardware or cloud crypto, only seams; `KeyRef` stays opaque. |
+| **Auto-unseal is the tenant's choice.** | No isolation policy refuses a platform-sealed key. `Custody` records the tenant's opt-in, and the auditable barrier status shows it. Under SPEC row `system-barrier-tenant-keys` (planned), a node offers the system-managed mode only where its configuration sets `tenant.allow_system_barrier_keys`. qrdb ships no native hardware or cloud crypto, only seams; `KeyRef` stays opaque. |
 | **Shared tenants have no keys of their own.** | A shared (`prefix`) tenant's data sits in the shared store under each node's barrier, so **it is readable by the platform**. A tenant that needs confidentiality from the platform chooses an isolated type. A per-tenant envelope scheme for shared tenants is rejected. |
 | **Serving set = the tenant's replica count, a tenant quota.** | The system owner or a system admin sets it through the existing quota and entitlement records; a tenant admin cannot change its own. |
 | **The tenant signs its serving set.** | The tenant signs the set of nodes that may hold its key with the same signer chain as its `InitStatement`; placement adds members only for nodes in that set. For a tenant that chose auto-unseal, the platform signs. Trusting platform placement instead is rejected: placement is platform-controlled, and the platform could otherwise add a member that receives the tenant's statement. |
@@ -1199,8 +1199,9 @@ type BarrierKeyStrategy struct {
 ```
 
 **`Custody` records the tenant's choice** (§9); no isolation policy refuses on
-it. Under SPEC row `tenant-platform-custody` (planned), the node key
-`tenant.allow_platform_custody` does.
+it. Under SPEC row `system-barrier-tenant-keys` (planned), the node key
+`tenant.allow_system_barrier_keys` does, for the system-managed mode
+alone.
 `CustodyOwner` means only the
 barrier's owner can release the key: its passphrase, its shares, or a KMS key
 the tenant controls. A provider declares its own custody as part of its
@@ -1456,10 +1457,11 @@ included, refuses a platform-sealed key.
   (`CustodyPlatform`) is what a tenant that wants auto-unseal chooses, under
   either isolation policy. The `AllowSystemManagedBarrier` entitlement gates
   the choice.
-- Under SPEC row `tenant-platform-custody` (planned), the entitlement is
-  not enough: a node takes, opens and serves a platform-sealed key only where
-  its configuration sets `tenant.allow_platform_custody`, `false` by default.
-  No API changes that key.
+- Under SPEC row `system-barrier-tenant-keys` (planned), the entitlement is
+  not enough: a node takes, opens and serves a tenant key wrapped under its
+  system barrier only where its configuration sets `tenant.allow_system_barrier_keys`, `false` by default.
+  No API changes that key. A key sealed by a device of the node or by a cloud
+  key is not gated by it.
 - The tenant's barrier status shows the custody, so the choice is auditable.
 - qrdb ships no native hardware or cloud crypto, only seams. `KeyRef` is
   opaque to qrdb: an injected strategy (go-xkms) reads it.

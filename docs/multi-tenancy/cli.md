@@ -24,7 +24,7 @@ Creates a tenant **together with its first admin**, or not at all.
 | `--name` | string | — | required; human-readable name |
 | `--isolation-type` | string | `prefix` | `prefix \| barrier \| volume \| raft` |
 | `--pool` | string | the tenant's default pool | for a `volume`/`raft` tenant, place it on this named volume pool instead of its default; the tenant must be entitled to the pool |
-| `--barrier-auto-unseal` | bool | false | for a dedicated-isolation tenant, use **system-managed** auto-unseal instead of the secure self-managed default — **entitlement-gated**; under SPEC row `tenant-platform-custody` (planned) it also needs `tenant.allow_platform_custody` in the node's configuration |
+| `--barrier-auto-unseal` | bool | false | for a dedicated-isolation tenant, use **system-managed** auto-unseal instead of the secure self-managed default — **entitlement-gated**; under SPEC row `system-barrier-tenant-keys` (planned) it also needs `tenant.allow_system_barrier_keys` in the node's configuration |
 | `--admin-username` | string | — | required; the tenant's first admin |
 | `--admin-csr` | string | — | the first admin's PEM certificate signing request: a `prefix` tenant's own CA signs it; for a `barrier`, `volume` or `raft` tenant the cluster CA signs it. A node with no cluster CA (bring-your-own TLS) signs a `--barrier-auto-unseal` tenant's with the tenant's CA and refuses a self-managed one's before creating anything; use `--admin-cert` with `--trust-anchors` there |
 | `--admin-cert` | string | — | the first admin's own PEM certificate, leaf first; must chain to `--trust-anchors` |
@@ -304,10 +304,9 @@ qrdb tenant set-entitlement acme \
 ```
 
 The built-in defaults deny everything above `prefix`. Nothing is granted
-implicitly. Under SPEC row `tenant-platform-custody` (planned),
-`--allow-system-managed-barrier`, and a mode in `--allowed-barrier-modes` whose key
-the platform holds, are refused unless the node's configuration sets
-`tenant.allow_platform_custody`.
+implicitly. Under SPEC row `system-barrier-tenant-keys` (planned),
+`--allow-system-managed-barrier` is refused unless the node's configuration sets
+`tenant.allow_system_barrier_keys`.
 
 ### `qrdb tenant update-quotas <id>`
 

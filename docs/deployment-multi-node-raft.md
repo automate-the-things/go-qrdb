@@ -114,8 +114,8 @@ tenant:
 - `true` (system-managed): tenant barrier is auto-unsealed under the system
   barrier; replicas start automatically after restart. Lower security, higher
   convenience. Requires the `allow_system_managed_barrier` entitlement and,
-  under SPEC row `tenant-platform-custody` (planned),
-  `tenant.allow_platform_custody: true` in the configuration of every node that
+  under SPEC row `system-barrier-tenant-keys` (planned),
+  `tenant.allow_system_barrier_keys: true` in the configuration of every node that
   holds a replica of the tenant.
 
 Both modes are fully supported in multi-node deployments.
