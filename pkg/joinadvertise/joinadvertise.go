@@ -37,6 +37,8 @@ import (
 	"strconv"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
@@ -73,6 +75,9 @@ type Advertiser struct {
 	mvcc  service.MVCCKVServicer
 	kv    KVWriter
 	ttl   time.Duration
+
+	// members reads the committed memberships (WithMembers); nil reads none.
+	members cluster.MembershipReader
 }
 
 // KVWriter is the plain KV write an Advertiser falls back to when the state
@@ -106,6 +111,27 @@ func New(leaseSvc service.LeaseServicer, mvcc service.MVCCKVServicer, kv KVWrite
 	}
 	return nil
 }
+
+// WithMembers makes the Advertiser read committed memberships from members, so
+// the signing member can name the system shard's members to the node it signs
+// for (it asks its clusterenroll.FeatureAdvertiser when that is a
+// cluster.MembershipReader). It returns a.
+func (a *Advertiser) WithMembers(members cluster.MembershipReader) *Advertiser {
+	a.members = members
+	return a
+}
+
+// SyncGetShardMembership implements cluster.MembershipReader over the reader
+// WithMembers gave. Without one it returns nil: no membership is known, and a
+// joiner is then told of no member.
+func (a *Advertiser) SyncGetShardMembership(ctx context.Context, shardID uint64) (*quicraft.Membership, error) {
+	if a.members == nil {
+		return nil, nil
+	}
+	return a.members.SyncGetShardMembership(ctx, shardID)
+}
+
+var _ cluster.MembershipReader = (*Advertiser)(nil)
 
 // AdvertiseJoiner implements clusterenroll.FeatureAdvertiser. features is
 // filtered to the names this binary's own featuregate.Supported() knows --

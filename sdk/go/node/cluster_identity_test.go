@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -213,4 +214,27 @@ func TestBuildClusteredRaftConfigs_TransportlessBadCertificateIsTyped(t *testing
 	var cfgErr *ConfigError
 	require.ErrorAs(t, err, &cfgErr)
 	require.Equal(t, "raft.member_identities", cfgErr.Field)
+}
+
+// A node that joined takes the members the signing member named with its
+// certificate from its data directory, beside raft.member_identities.
+func TestBuildClusteredRaftConfigs_JoinedNodeNeedsNoMemberIdentities(t *testing.T) {
+	der, _ := selfSignedIdentity(t)
+	mtls := &RaftMTLSConfig{Cert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+	self, err := MemberIdentityFromPEM(mtls.Cert)
+	require.NoError(t, err)
+	two, three := "spki:"+strings.Repeat("2b", 32), "spki:"+strings.Repeat("3c", 32)
+	cfg := tuningTestConfig(t)
+	cfg.Raft.RaftAddress, cfg.Raft.ListenAddress = "127.0.0.1:63901", "127.0.0.1:63901"
+	members := filepath.Join(cfg.Raft.DataDir, "join-members")
+	require.NoError(t, os.WriteFile(members, []byte("2="+two+"\n3="+three+"\n"), 0o600))
+
+	_, shardCfg, _, err := buildClusteredRaftConfigs(cfg, threeMembers(), mtls)
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]string{1: self, 2: two, 3: three}, shardCfg.MemberIdentities)
+
+	require.NoError(t, os.WriteFile(members, []byte("2=not-an-identity\n"), 0o600))
+	_, _, _, err = buildClusteredRaftConfigs(cfg, threeMembers(), mtls)
+	var formatErr *cluster.MemberIdentityFormatError
+	require.ErrorAs(t, err, &formatErr)
 }
