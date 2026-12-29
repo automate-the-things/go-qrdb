@@ -131,7 +131,8 @@ type TenantInfo struct {
 	// written before the field existed decodes with it nil.
 	Metadata map[string]string `json:"metadata,omitempty"`
 
-	// Status is the tenant's operational status, StatusActive at create.
+	// Status is the tenant's operational status, StatusActive once created,
+	// or StatusSuspended for a held create (WithCreateSuspended).
 	// Only StatusActive reads as active (Status.IsActive); a record written
 	// before the field existed decodes with it empty and fails closed.
 	Status Status `json:"status,omitempty"`
@@ -178,6 +179,10 @@ type createTenantConfig struct {
 	// record has committed (WithFirstAdmin). CreateTenant refuses a create
 	// with none unless FirstAdminExempt holds (requireFirstAdmin).
 	firstAdmin FirstAdminBinder
+
+	// createSuspended ends the create StatusSuspended instead of
+	// StatusActive (WithCreateSuspended). It needs a firstAdmin.
+	createSuspended bool
 }
 
 // WithIsolationPolicy opts the new tenant into TenantIsolationPolicyStrict
@@ -284,7 +289,9 @@ type TenantServicer interface {
 	// used (barrier isolation is opt-in). Registers barrier-isolated
 	// tenants in the barrier registry and persists metadata. Optional
 	// CreateTenantOptions select the barrier key-management mode (see
-	// WithBarrierAutoUnseal); the default is self-managed.
+	// WithBarrierAutoUnseal); the default is self-managed. They also name
+	// the first admin (WithFirstAdmin) and may hold the tenant, which then
+	// ends the create StatusSuspended (WithCreateSuspended).
 	CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error)
 
 	// GetTenant retrieves tenant metadata by ID.
@@ -998,7 +1005,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	if name == "" {
 		return nil, ErrEmptyTenantName
 	}
-	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
+	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin, cfg.createSuspended); err != nil {
 		return nil, err
 	}
 	if err := validateNewTenantID(ctx, s.store, id); err != nil {
@@ -1232,7 +1239,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		s.reconcileDeferred(ctx, id, unhold())
 		unhold = nil
 	}
-	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate); err != nil {
+	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.endCreate(createEndStatus(cfg.createSuspended))); err != nil {
 		return nil, err
 	}
 
