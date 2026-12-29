@@ -24,6 +24,7 @@ import (
 
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc/codes"
 )
 
 // TestEtcd_NestedTxnSize drives nested transactions against a three-node
@@ -52,18 +53,30 @@ func TestEtcd_NestedTxnSize(t *testing.T) {
 	}
 
 	// The cluster activates transactions a few seconds after it boots; until
-	// then they are refused before any effect.
-	var (
-		resp *clientv3.TxnResponse
-		err  error
-	)
-	if _, err = cli.Put(ctx, "n/seed", "s"); err != nil {
+	// then they are refused before any effect. A node whose disk stalls answers
+	// Unavailable. Each call here writes the same values however often it runs,
+	// so both answers are retried; any other answer is final.
+	settled := func(call func() error) error {
+		var err error
+		pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+			err = call()
+			return err == nil || etcdErrorCode(err) != codes.Unavailable &&
+				!strings.Contains(err.Error(), "activated") && !strings.Contains(err.Error(), "is not active yet")
+		})
+		return err
+	}
+
+	if err := settled(func() error {
+		_, err := cli.Put(ctx, "n/seed", "s")
+		return err
+	}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if !pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+	var resp *clientv3.TxnResponse
+	if err := settled(func() (err error) {
 		resp, err = cli.Txn(ctx).Then(clientv3.OpPut("n/out", "o"), nested(8, "n/in")).Commit()
-		return err == nil || !strings.Contains(err.Error(), "activated") && !strings.Contains(err.Error(), "is not active yet")
-	}) || err != nil {
+		return err
+	}); err != nil {
 		t.Fatalf("nested Txn under the limit: %v", err)
 	}
 	if !resp.Succeeded || len(resp.Responses) != 2 {
@@ -90,7 +103,10 @@ func TestEtcd_NestedTxnSize(t *testing.T) {
 		}
 	}
 
-	_, err = cli.Txn(ctx).Then(clientv3.OpPut("n/refused-out", "o"), nested(128, "n/refused-in")).Commit()
+	err := settled(func() error {
+		_, err := cli.Txn(ctx).Then(clientv3.OpPut("n/refused-out", "o"), nested(128, "n/refused-in")).Commit()
+		return err
+	})
 	if !errors.Is(err, rpctypes.ErrRequestTooLarge) {
 		t.Fatalf("nested Txn over the limit: err = %v, want %v", err, rpctypes.ErrRequestTooLarge)
 	}
