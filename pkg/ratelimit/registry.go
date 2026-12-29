@@ -249,19 +249,23 @@ func (e *BuiltinMethodRuleError) Error() string {
 	return msg + "; declare the rule on its permission " + e.Permission.String() + " instead"
 }
 
-// UnenforcedMethodRuleError is the node's refusal to start on a method rule
-// while one of its enabled listeners does not admit calls through the
-// method-keyed pipeline: the rule would be accepted and then ignored by every
-// call on that listener (#2612). A listener enforces method rules once its
-// adapter admits through AuthMiddleware.Admit (plan 2357, slices 3 to 6).
-// With request authentication disabled no listener admits through the
-// middleware at all, so every method rule is refused with Transport empty
+// UnenforcedMethodRuleError is the refusal to start on a method rule that
+// would be accepted and then charged by no call (#2612). A listener enforces
+// method rules when its adapter admits through AuthMiddleware.Admit (plan
+// 2357), as every listener of a node does. An MCP listener makes the check
+// too, on the middleware and the modules it was given. With request
+// authentication disabled, or no rate limiter on the middleware, no listener
+// enforces a rule, so every method rule is refused with Transport empty
 // (#2632).
 type UnenforcedMethodRuleError struct {
 	// Method is the full method name the rule names.
 	Method string
-	// Transport names the enabled listener that would not enforce it. It is
-	// empty when request authentication is disabled: then no listener does.
+	// Transport names the listener that would not enforce it: an enabled
+	// listener of the node whose adapter does not admit through Admit, or
+	// "mcp" when an MCP listener refuses a rule on a method none of its
+	// modules serves. It is empty when no listener enforces the rule, because
+	// request authentication is disabled or the middleware has no rate
+	// limiter.
 	Transport string
 }
 
