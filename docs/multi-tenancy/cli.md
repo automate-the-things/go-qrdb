@@ -397,6 +397,19 @@ qrdb tenant barrier-init --id secure-co --strategy shamir --threshold 2 --shares
 |---|---|
 | `--id` | string |
 
+### `qrdb tenant protection <tenant-id>`
+
+Reports how the tenant's store is protected, as the answering node sees it:
+the barrier that guards it (`node`, or `tenant/<tenant-id>` when the tenant has
+its own), that barrier's sealing strategy, key reference and custody, whether
+its Raft log is encrypted, and where its credentials are kept. It needs the
+permission of `barrier-status` and, like it, answers while the barrier is
+sealed. A line the node cannot state is left out.
+
+```bash
+qrdb tenant protection secure-co
+```
+
 ### `qrdb tenant barrier-unseal`
 
 The credential unseal. A Shamir tenant barrier refuses it: M of its share

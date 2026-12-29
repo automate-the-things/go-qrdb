@@ -59,6 +59,7 @@ func newTenantCmd() *cobra.Command {
 		newTenantBarrierUnsealCmd(),
 		newTenantBarrierSealCmd(),
 		newTenantBarrierStatusCmd(),
+		newTenantProtectionCmd(),
 		newTenantTrustAnchorsCmd(),
 	)
 
@@ -907,6 +908,64 @@ func printTenantBarrierStatus(status *transport.TenantBarrierStatusResponse) err
 		printClusterSeal(status.ClusterSeal)
 		return nil
 	}
+}
+
+// newTenantProtectionCmd creates the "tenant protection" subcommand. Like
+// barrier-status it answers while the tenant's barrier is sealed.
+func newTenantProtectionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "protection <tenant-id>",
+		Short: "Report how a tenant's store is encrypted and who holds the key",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			report, err := client.Tenants().TenantProtectionReport(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return printProtectionReport(report)
+		},
+	}
+}
+
+// printProtectionReport prints the report on a tenant's store or on a volume
+// pool in the current output format. The text form leaves out what the report
+// does not state, except whether a pool is encrypted: that reads "unknown",
+// so silence is never taken for a yes.
+func printProtectionReport(r *transport.ProtectionReport) error {
+	switch outputFormat {
+	case "json":
+		return printJSON(r)
+	case "yaml":
+		return printYAML(r)
+	}
+	line := func(label, value string) {
+		if value != "" {
+			_, _ = fmt.Fprintf(outputWriter, "%-13s%s\n", label+":", value)
+		}
+	}
+	line("Tenant", r.Tenant)
+	line("Pool", r.VolumePool)
+	line("Node", r.NodeID)
+	if r.VolumePool != "" {
+		encrypted := "unknown"
+		if r.Encrypted != nil {
+			encrypted = strconv.FormatBool(*r.Encrypted)
+		}
+		line("Encrypted", encrypted)
+		line("Cipher", r.VolumeCipher)
+	}
+	line("Barrier", r.Barrier.Scope)
+	line("Strategy", r.Barrier.Strategy)
+	line("Key ref", r.Barrier.KeyRef)
+	line("Custody", r.Barrier.Custody)
+	line("Opened by", r.Barrier.OpenedBy)
+	if r.RaftLog != nil {
+		line("Raft log", "encrypted "+strconv.FormatBool(r.RaftLog.Encrypted))
+	}
+	if c := r.Credentials; c != nil {
+		line("Credentials", fmt.Sprintf("%s (provider %s, custody %s)", c.Backend, c.Provider, c.Custody))
+	}
+	return nil
 }
 
 // printTenant prints a single TenantInfo in the current output format.
