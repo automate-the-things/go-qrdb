@@ -15,6 +15,7 @@ package encfs
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 )
@@ -32,6 +34,10 @@ import (
 type FS struct {
 	base    filesys.FS
 	barrier barrierKEK
+	// algorithms names the AEAD of every NEW file, the default when empty.
+	// An existing file is read, and appended to, under the AEAD its own
+	// header names. Set before the FS is used.
+	algorithms algparams.Selection
 }
 
 // FS implements the optional capabilities by forwarding them to its base.
@@ -78,10 +84,13 @@ func (fs *FS) Create(name string) (filesys.File, error) {
 // fixed-size block layout, which keeps ReadAt arithmetic, for every other.
 func (fs *FS) newFileHeader(name string) (*header, error) {
 	if isAppendLogName(name) {
-		return newFramedHeader(fs.barrier)
+		return fs.freshFramedHeader()
 	}
-	return newHeader(fs.barrier)
+	return newHeaderWithFlags(fs.barrier, 0, fs.newFileAEAD())
 }
+
+// newFileAEAD is the AEAD a new file is sealed under.
+func (fs *FS) newFileAEAD() string { return cmp.Or(fs.algorithms.AEAD, algparams.AES256GCM) }
 
 // isAppendLogName reports whether name is an append-and-sync file: a Pebble
 // write-ahead log (*.log) or MANIFEST (MANIFEST-*). Such a file is Synced
@@ -194,9 +203,11 @@ func (fs *FS) openEncryptedRO(base filesys.File, appendLog bool) (filesys.File, 
 // fresh header for this barrier, the magic, and, wherever the file reaches
 // them, a header size and wrapped-DEK length equal to that fresh header's. A
 // size field of any other in-bounds value is corruption, which refuses (its
-// file may hold synced records). When two fresh headers differ in size the
-// barrier's wrapped-DEK length is not deterministic, so the size a tear cut
-// from cannot be known: that refuses too, rather than guess.
+// file may hold synced records). The size depends on the length of the AEAD's
+// name, and the log may have been created while another AEAD was selected: so
+// a tear is first compared with a header under the AEAD of new files, then
+// with one under each other AEAD this build has, and opens with the one it
+// fits.
 func (fs *FS) tornFramedHeader(base filesys.File, physicalSize int64) (*header, error) {
 	// Inspect the on-disk marker before asking the barrier for anything:
 	// only an empty file or one under the pending marker can be an
@@ -212,11 +223,39 @@ func (fs *FS) tornFramedHeader(base filesys.File, physicalSize int64) (*header, 
 			return nil, nil
 		}
 	}
-	h, err := fs.freshFramedHeader()
+	selected := fs.newFileAEAD()
+	h, err := fs.tornHeaderUnder(selected, base, physicalSize)
+	if h != nil || err != nil {
+		return h, err
+	}
+	for _, aead := range []string{algparams.AES256GCM, algparams.ChaCha20Poly1305} {
+		if aead == selected {
+			continue
+		}
+		h, err := fs.tornHeaderUnder(aead, base, physicalSize)
+		var unsupported *algparams.UnsupportedAlgorithmError
+		if errors.As(err, &unsupported) {
+			// Not allowed in this mode, so no log can be opened under it.
+			continue
+		}
+		if h != nil || err != nil {
+			return h, err
+		}
+	}
+	return nil, nil
+}
+
+// tornHeaderUnder is tornFramedHeader for a log created under aead, once the
+// file is known to be empty or to start with the pending marker. When two
+// fresh headers differ in size the barrier's wrapped-DEK length is not
+// deterministic, so the size a tear cut from cannot be known: that refuses
+// too, rather than guess.
+func (fs *FS) tornHeaderUnder(aead string, base filesys.File, physicalSize int64) (*header, error) {
+	h, err := newHeaderWithFlags(fs.barrier, headerFlagFramed, aead)
 	if err != nil {
 		return nil, err
 	}
-	again, err := fs.freshFramedHeader()
+	again, err := newHeaderWithFlags(fs.barrier, headerFlagFramed, aead)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +346,7 @@ func refuseDamagedFramedStart(base filesys.File, physicalSize int64) error {
 
 // freshFramedHeader is the header of a new append log (WAL or MANIFEST).
 func (fs *FS) freshFramedHeader() (*header, error) {
-	return newFramedHeader(fs.barrier)
+	return newHeaderWithFlags(fs.barrier, headerFlagFramed, fs.newFileAEAD())
 }
 
 // emptyFramedRO opens, read-only and empty, an append log torn inside its

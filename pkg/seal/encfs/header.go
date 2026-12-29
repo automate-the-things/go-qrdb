@@ -143,25 +143,22 @@ func readAlgorithmHeader(reserved []byte) (algorithmHeader, error) {
 	return algorithmHeader{Header: alg, stored: bytes.Clone(reserved[:len(reserved)-len(rest)])}, nil
 }
 
-// newHeader generates a fresh per-file header by sampling a random DEK
-// and wrapping it with the barrier. The returned header has DEK
-// populated for immediate use by the caller.
+// newHeader generates a fresh header under the default AEAD, in the
+// fixed-size block layout.
 func newHeader(barrier barrierKEK) (*header, error) {
-	return newHeaderWithFlags(barrier, 0)
+	return newHeaderWithFlags(barrier, 0, algparams.AES256GCM)
 }
 
-// newFramedHeader is newHeader for the framed, seal-on-sync layout. The
-// layout flag is sealed with the DEK (see wrappedDEKPlaintext), so it is
-// authenticated by the barrier and a flipped header byte refuses the open.
-func newFramedHeader(barrier barrierKEK) (*header, error) {
-	return newHeaderWithFlags(barrier, headerFlagFramed)
-}
-
-func newHeaderWithFlags(barrier barrierKEK, flags uint8) (*header, error) {
+// newHeaderWithFlags generates a fresh per-file header that names aead, by
+// sampling a random DEK and wrapping it with the barrier. The returned header
+// has DEK populated for immediate use by the caller. The layout flag is
+// sealed with the DEK (see wrappedDEKPlaintext), so it is authenticated by
+// the barrier and a flipped header byte refuses the open.
+func newHeaderWithFlags(barrier barrierKEK, flags uint8, aead string) (*header, error) {
 	if barrier == nil {
 		return nil, ErrNilBarrier
 	}
-	alg, err := newAlgorithmHeader(algparams.Header{AEAD: algparams.AES256GCM})
+	alg, err := newAlgorithmHeader(algparams.Header{AEAD: aead})
 	if err != nil {
 		return nil, err
 	}
