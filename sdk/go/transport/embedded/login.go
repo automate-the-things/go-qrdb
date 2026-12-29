@@ -560,6 +560,15 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 			Lifecycle: principal.Lifecycle,
 		}
 	}
+	// So is an account whose tenant is not active (suspended, disabled or
+	// provisioning), with the *authmw.TenantNotActiveError its next request
+	// would get. The system tenant is never gated; a nil authMW enforces
+	// nothing.
+	if c.transport.authMW != nil {
+		if err := c.transport.authMW.AdmitTenant(ctx, principal.TenantID); err != nil {
+			return nil, err
+		}
+	}
 
 	// Charged to the RESOLVED principal, never the caller-supplied
 	// LookupKey/hint: the lookup key is attacker-controlled before any
