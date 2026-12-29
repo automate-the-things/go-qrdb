@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -206,17 +207,9 @@ func TestStandaloneTrail_UnreadableFileRefusesTheBackup(t *testing.T) {
 		text    string
 		want    error
 	}{
-		"no permission": {
-			files: map[string]string{"audit.trail": "active", rotated: "old"},
-			prepare: func(t *testing.T, dir string) {
-				if os.Geteuid() == 0 {
-					t.Skip("root reads a file of any mode")
-				}
-				if err := os.Chmod(filepath.Join(dir, rotated), 0); err != nil {
-					t.Fatal(err)
-				}
-			},
-			text: rotated, want: os.ErrPermission,
+		"link to itself": {
+			files: map[string]string{"audit.trail": "active"}, prepare: link(rotated),
+			text: rotated, want: syscall.ELOOP,
 		},
 		"link to nothing": {
 			files: map[string]string{"audit.trail": "active"}, prepare: link("gone"),
