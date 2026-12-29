@@ -534,7 +534,7 @@ func TestShipperCompactedPastPositionNeedsResync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), progressWait)
 	defer cancel()
 	if err := sh.Run(ctx); !errors.Is(err, ErrResyncRequired) {
 		t.Fatalf("Run = %v, want ErrResyncRequired", err)
