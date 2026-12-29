@@ -344,6 +344,17 @@ func (e *StaleCheckpointError) Error() string {
 	return "vlog: the last cosigned checkpoint has size " + strconv.FormatUint(e.Size, 10)
 }
 
+// UntrustedCheckpointError refuses to cosign a checkpoint of Origin that no
+// trusted key of the log signed.
+type UntrustedCheckpointError struct {
+	Origin string
+	Reason string
+}
+
+func (e *UntrustedCheckpointError) Error() string {
+	return "vlog: untrusted checkpoint of the log " + strconv.Quote(e.Origin) + ": " + e.Reason
+}
+
 // InvalidCosignRequestError refuses a cosign call that is malformed.
 type InvalidCosignRequestError struct {
 	Reason string

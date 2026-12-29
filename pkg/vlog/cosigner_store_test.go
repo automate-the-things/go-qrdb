@@ -184,7 +184,7 @@ func TestWatches_CosignRefusals(t *testing.T) {
 		"root of 31 bytes":      {log.CheckpointOf(t, 4, make([]byte, 31)), 3, proof, isA[*vlog.InvalidCosignRequestError]},
 		"64 hashes":             {log.Checkpoint(t, 4), 3, make([][]byte, 64), isA[*vlog.InvalidCosignRequestError]},
 		"old above new":         {log.Checkpoint(t, 4), 5, nil, isA[*vlog.InvalidCosignRequestError]},
-		"another log's key":     {stranger.Checkpoint(t, 4), 3, proof, isA[*vlog.HeadSignatureError]},
+		"another log's key":     {stranger.Checkpoint(t, 4), 3, proof, isA[*vlog.UntrustedCheckpointError]},
 		"stale size":            {log.Checkpoint(t, 4), 2, log.Consistency(t, 2, 4), isA[*vlog.StaleCheckpointError]},
 		"no proof":              {log.Checkpoint(t, 4), 3, nil, isA[*vlog.CheckpointNotExtendingError]},
 		"fork":                  {fork.Checkpoint(t, 4), 3, fork.Consistency(t, 3, 4), isA[*vlog.CheckpointNotExtendingError]},

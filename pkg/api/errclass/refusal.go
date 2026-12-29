@@ -114,7 +114,8 @@ func vectorRefusal(err error) (string, map[string]string, bool) {
 
 // vlogRefusal encodes the verifiable-log refusals a client rebuilds typed
 // (go-qrdb#912): a create of a log that exists, a second checkpoint at one
-// tree size, and an expiry on a log that does not allow it.
+// tree size, an expiry on a log that does not allow it, and a checkpoint to
+// cosign from another size than the last cosigned one, which the caller needs.
 func vlogRefusal(err error) (string, map[string]string, bool) {
 	if e, ok := errors.AsType[*vlog.LogExistsError](err); ok {
 		return vlog.ReasonLogExists, e.Metadata(), true
@@ -124,6 +125,9 @@ func vlogRefusal(err error) (string, map[string]string, bool) {
 	}
 	if e, ok := errors.AsType[*vlog.ExpireNotAllowedError](err); ok {
 		return vlog.ReasonExpireNotAllowed, e.Metadata(), true
+	}
+	if e, ok := errors.AsType[*vlog.StaleCheckpointError](err); ok {
+		return vlog.ReasonStaleCheckpoint, e.Metadata(), true
 	}
 	return "", nil, false
 }

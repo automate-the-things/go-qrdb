@@ -83,6 +83,12 @@ func TestNamedLogErrors_Error(t *testing.T) {
 		"no checkpoint":      {err: &CheckpointNotFoundError{Size: 6}, want: []string{"no checkpoint", "6"}},
 		"other text":         {err: &CheckpointTextMismatchError{Size: 6}, want: []string{"text", "6"}},
 		"unknown cosigner":   {err: &UnknownCosignerError{Cosigner: "w.example.com"}, want: []string{`"w.example.com"`, "not a cosigner"}},
+		"stale checkpoint":   {err: &StaleCheckpointError{Size: 6}, want: []string{"last cosigned", "6"}},
+		"untrusted":          {err: &UntrustedCheckpointError{Origin: "log.example.com", Reason: "no signature"}, want: []string{`"log.example.com"`, "untrusted", "no signature"}},
+		"cosign request":     {err: &InvalidCosignRequestError{Reason: "64 hashes"}, want: []string{"cosign request", "64 hashes"}},
+		"invalid watch":      {err: &InvalidWatchError{Reason: "no key"}, want: []string{"watch", "no key"}},
+		"watch exists":       {err: &WatchExistsError{Origin: "log.example.com"}, want: []string{`"log.example.com"`, "already watched"}},
+		"watch not found":    {err: &WatchNotFoundError{Origin: "log.example.com"}, want: []string{`"log.example.com"`, "not watched"}},
 		"invalid note":       {err: &InvalidCosignedNoteError{Reason: "no line"}, want: []string{"cosigned note", "no line"}},
 	} {
 		t.Run(name, func(t *testing.T) {
