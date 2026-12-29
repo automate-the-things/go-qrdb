@@ -184,6 +184,15 @@ type FactorMembershipUndecidedError = service.FactorMembershipUndecidedError
 // *FactorMembershipUndecidedError unwraps to.
 var ErrFactorMembershipUndecided = service.ErrFactorMembershipUndecided
 
+// FactorOwnerUnresolvedError is returned by ListStrict when the tenant that
+// holds the user's factors is not resolved for the caller (see
+// service.FactorOwnerUnresolvedError).
+type FactorOwnerUnresolvedError = service.FactorOwnerUnresolvedError
+
+// ErrFactorOwnerUnresolved is the sentinel *FactorOwnerUnresolvedError unwraps
+// to.
+var ErrFactorOwnerUnresolved = service.ErrFactorOwnerUnresolved
+
 // AttestationRecorder is the trusted-server path for recording what an
 // enrollment ceremony PROVED about a factor -- the ONE writer of the
 // server-owned attest_* metadata namespace. The production user auth-factor
