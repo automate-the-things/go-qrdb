@@ -35,6 +35,13 @@ type createRoleWireRequest struct {
 	Name        string   `json:"name"`
 	TenantID    string   `json:"tenantID"`
 	Permissions []string `json:"permissions"`
+
+	// Attributes, DisplayName, Description and Metadata describe the role and
+	// grant nothing. pkg/role states and checks their limits.
+	Attributes  map[string]string `json:"attributes"`
+	DisplayName string            `json:"displayName"`
+	Description string            `json:"description"`
+	Metadata    map[string]string `json:"metadata"`
 }
 
 // getRoleWireRequest is the JSON wire payload for role.Get.
@@ -65,6 +72,14 @@ type updateRoleWireRequest struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Permissions []string `json:"permissions"`
+
+	// Each field below is left alone when absent or null, cleared by an empty
+	// value, and replaced whole by any other. omitempty would drop the empty
+	// value that clears.
+	Attributes  map[string]string `json:"attributes"`
+	DisplayName *string           `json:"displayName"`
+	Description *string           `json:"description"`
+	Metadata    map[string]string `json:"metadata"`
 }
 
 // deleteRoleWireRequest is the JSON wire payload for role.Delete.
@@ -99,6 +114,13 @@ type roleWireResponse struct {
 	// RetiredPermissions are the members of Permissions this build no longer
 	// defines — drift visible before role.ReconcileBuiltIn repairs it.
 	RetiredPermissions []string `json:"retiredPermissions,omitempty"`
+
+	// Attributes, DisplayName, Description and Metadata are as they were
+	// written, and absent from a role that has none.
+	Attributes  map[string]string `json:"attributes,omitempty"`
+	DisplayName string            `json:"displayName,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 // reconcileRolesWireRequest is the JSON wire payload for
@@ -179,6 +201,10 @@ func (s *Server) handleCreateRole(ctx context.Context, payload []byte) ([]byte, 
 		Name:        req.Name,
 		TenantID:    req.TenantID,
 		Permissions: perms,
+		Attributes:  req.Attributes,
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		return nil, err
@@ -493,6 +519,10 @@ func (s *Server) handleUpdateRole(ctx context.Context, payload []byte) ([]byte, 
 		ID:          req.ID,
 		Name:        req.Name,
 		Permissions: perms,
+		Attributes:  req.Attributes,
+		DisplayName: req.DisplayName,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		return nil, err
@@ -713,6 +743,10 @@ func roleToWireResponse(rl *role.Role) *roleWireResponse {
 		CreatedAt:          rl.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:          rl.UpdatedAt.Format(time.RFC3339),
 		RetiredPermissions: permissionsToStrings(rl.RetiredPermissions),
+		Attributes:         rl.Attributes,
+		DisplayName:        rl.DisplayName,
+		Description:        rl.Description,
+		Metadata:           rl.Metadata,
 	}
 }
 
