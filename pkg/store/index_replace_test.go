@@ -137,8 +137,14 @@ func liveRecords(t *testing.T, s *PebbleStateMachine, prefix string) []string {
 // records want, one entry each, and a scan of by_n answers them.
 func assertIndexHolds(t *testing.T, s *PebbleStateMachine, want []string) {
 	t.Helper()
+	assertNamedIndexHolds(t, s, "by_n", want)
+}
+
+// assertNamedIndexHolds is assertIndexHolds for index name.
+func assertNamedIndexHolds(t *testing.T, s *PebbleStateMachine, name string, want []string) {
+	t.Helper()
 	var stored []string
-	for _, entry := range rawIndexEntries(t, s, "by_n") {
+	for _, entry := range rawIndexEntries(t, s, name) {
 		// An entry's key ends with the record's key and its four-byte length.
 		key := entry[0][:len(entry[0])-4]
 		i := slices.IndexFunc(replaceRecords, func(r string) bool { return strings.HasSuffix(key, r) })
@@ -149,18 +155,24 @@ func assertIndexHolds(t *testing.T, s *PebbleStateMachine, want []string) {
 	}
 	slices.Sort(stored)
 	if !slices.Equal(stored, want) {
-		t.Errorf("raw entries of by_n name %q; want %q", stored, want)
+		t.Errorf("raw entries of %s name %q; want %q", name, stored, want)
 	}
-	assertIndexAnswers(t, s, want)
+	assertNamedIndexAnswers(t, s, name, want)
 }
 
 // assertIndexAnswers fails unless a scan of by_n answers exactly the records
 // want.
 func assertIndexAnswers(t *testing.T, s *PebbleStateMachine, want []string) {
 	t.Helper()
-	got, err := s.Lookup(context.Background(), index.IndexScanRequest{IndexName: "by_n"})
+	assertNamedIndexAnswers(t, s, "by_n", want)
+}
+
+// assertNamedIndexAnswers is assertIndexAnswers for index name.
+func assertNamedIndexAnswers(t *testing.T, s *PebbleStateMachine, name string, want []string) {
+	t.Helper()
+	got, err := s.Lookup(context.Background(), index.IndexScanRequest{IndexName: name})
 	if err != nil {
-		t.Fatalf("scan of by_n: %v", err)
+		t.Fatalf("scan of %s: %v", name, err)
 	}
 	var answered []string
 	for _, keys := range got.(map[string][][]byte) {
@@ -170,7 +182,7 @@ func assertIndexAnswers(t *testing.T, s *PebbleStateMachine, want []string) {
 	}
 	slices.Sort(answered)
 	if !slices.Equal(answered, want) {
-		t.Errorf("a scan of by_n answers %q; want %q", answered, want)
+		t.Errorf("a scan of %s answers %q; want %q", name, answered, want)
 	}
 }
 
@@ -398,5 +410,180 @@ func TestIndexReplace_CrashAtEachStep(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestIndexReplace_SharerAfterParentReplacement replaces and drops index "a",
+// whose key range holds the entries of "a:b" and "a:c": both keep an entry
+// for every live record, whether the replacement is committed ahead of its
+// Update in chunks or staged in it. A sharer whose refill fails is withdrawn
+// with its catalog record and leaves no entry, and the other one stays whole.
+// An Update that does not commit leaves every index as it was.
+func TestIndexReplace_SharerAfterParentReplacement(t *testing.T) {
+	ordered := protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Catalog: true}
+	sharers := []string{"a:b", "a:c"}
+	type replacement struct {
+		name string
+		had  protocol.IndexCreateOptions
+		cmd  []byte
+		// parentPuts is the number of the parent's entries backfillPutHook
+		// sees before the first of a sharer's.
+		parentPuts int
+		// drops marks the replacement that leaves no parent.
+		drops bool
+	}
+	replacements := []replacement{
+		{name: "value type", cmd: createCmd("a", "n", protocol.IndexCreateOptions{Numeric: true})},
+		{name: "rescope", had: protocol.IndexCreateOptions{KeyPrefix: "other/"},
+			cmd: createCmd("a", "n", protocol.IndexCreateOptions{Rescope: true, KeyPrefix: "doc/"})},
+		{name: "ordered", cmd: createCmd("a", "n", ordered), parentPuts: 5},
+		{name: "drop", cmd: mustEncode(protocol.EncodeIndexDrop("a")), drops: true},
+	}
+	setUp := func(t *testing.T, s *PebbleStateMachine, r replacement, sharer protocol.IndexCreateOptions) {
+		t.Helper()
+		setUpReplaceStore(t, s, nil)
+		mustApplyApart(t, s, 10, createCmd("a", "n", r.had), createCmd("a:b", "n", sharer), createCmd("a:c", "n", sharer))
+	}
+	// parentAnswers fails unless "a" answers the value of each of want.
+	parentAnswers := func(t *testing.T, s *PebbleStateMachine, want []string) {
+		t.Helper()
+		for _, key := range want {
+			keys, err := s.indexes["a"].Get([]byte(key[len(key)-1:]))
+			if err != nil || !slices.ContainsFunc(keys, func(k []byte) bool { return string(k) == key }) {
+				t.Errorf("a answers %q for the value of %s (%v)", keys, key, err)
+			}
+		}
+	}
+
+	for _, r := range replacements {
+		for _, sharer := range []struct {
+			name string
+			opts protocol.IndexCreateOptions
+		}{{"raw text", protocol.IndexCreateOptions{}}, {"ordered", ordered}} {
+			for _, with := range []struct {
+				name string
+				cmds [][]byte
+			}{
+				{"alone", nil},
+				{"after writes", [][]byte{mustEncode(kv.EncodeDelete([]byte("doc/2"))), replacePut("doc/5")}},
+			} {
+				t.Run(r.name+", "+sharer.name+" sharers, "+with.name, func(t *testing.T) {
+					withChunkKeys(t, 2)
+					fs := vfs.NewMem()
+					s := openReplaceStore(t, fs)
+					setUp(t, s, r, sharer.opts)
+					before := rawIndexEntries(t, s, "a")
+					cmds := append(slices.Clone(with.cmds), r.cmd)
+
+					commit := commitPebbleBatch
+					commitFailed := errors.New("injected commit failure")
+					commitPebbleBatch = func(*pebble.Batch) error { return commitFailed }
+					_, err := applyAll(t, s, 20, cmds...)
+					commitPebbleBatch = commit
+					if !errors.Is(err, commitFailed) {
+						t.Fatalf("Update with a failing commit = %v; want %v", err, commitFailed)
+					}
+					// The undo of committed chunks runs before the next read.
+					if err := s.settleAbandonedBuilds(); err != nil {
+						t.Fatalf("settleAbandonedBuilds: %v", err)
+					}
+					if got := rawIndexEntries(t, s, "a"); !slices.Equal(got, before) {
+						t.Errorf("raw entries after a failed commit = %q; want %q", got, before)
+					}
+					for _, name := range sharers {
+						assertNamedIndexHolds(t, s, name, liveRecords(t, s, ""))
+					}
+
+					mustApply(t, s, 20, cmds...)
+					for _, name := range sharers {
+						assertNamedIndexHolds(t, s, name, liveRecords(t, s, ""))
+					}
+					if _, held := s.indexes["a"]; held == r.drops {
+						t.Errorf("a is published = %v; want %v", held, !r.drops)
+					}
+					if !r.drops {
+						parentAnswers(t, s, liveRecords(t, s, "doc/"))
+					}
+					// The refilled sharers follow the writes after them.
+					mustApply(t, s, 40, mustEncode(kv.EncodeDelete([]byte("doc/1"))), replacePut("doc/2"))
+					for _, name := range sharers {
+						assertNamedIndexHolds(t, s, name, liveRecords(t, s, ""))
+					}
+					if !sharer.opts.Catalog {
+						return
+					}
+					if err := s.Close(context.Background()); err != nil {
+						t.Fatalf("Close: %v", err)
+					}
+					s = openReplaceStore(t, fs)
+					for _, name := range sharers {
+						assertNamedIndexHolds(t, s, name, liveRecords(t, s, ""))
+					}
+				})
+			}
+		}
+
+		for _, chunked := range []bool{true, false} {
+			name := r.name + ", a refill that fails"
+			var cmds [][]byte
+			if !chunked {
+				name += ", after a write"
+				cmds = append(cmds, replacePut("doc/1"))
+			}
+			cmds = append(cmds, r.cmd)
+			t.Run(name, func(t *testing.T) {
+				withChunkKeys(t, 2)
+				fs := vfs.NewMem()
+				s := openReplaceStore(t, fs)
+				setUp(t, s, r, ordered)
+
+				puts := 0
+				backfillPutHook = func([]byte) error {
+					if puts++; puts == r.parentPuts+2 {
+						return errors.New("injected put failure")
+					}
+					return nil
+				}
+				defer func() { backfillPutHook = nil }()
+				mustApply(t, s, 20, cmds...)
+				backfillPutHook = nil
+
+				withdrawn := func(when string, s *PebbleStateMachine) {
+					t.Helper()
+					list, err := s.Lookup(context.Background(), index.IndexListRequest{})
+					if err != nil {
+						t.Fatalf("list %s: %v", when, err)
+					}
+					if names := list.([]string); slices.Contains(names, "a:b") || !slices.Contains(names, "a:c") {
+						t.Errorf("indexes %s = %q; want a:c and no a:b", when, names)
+					}
+					var notFound *index.NotFoundError
+					if _, err := s.Lookup(context.Background(), index.IndexScanRequest{IndexName: "a:b"}); !errors.As(err, &notFound) {
+						t.Errorf("scan of a:b %s = %v; want an index.NotFoundError", when, err)
+					}
+					if record, err := s.BytesLookup(index.CatalogKey("a:b")); err == nil && record != nil {
+						t.Errorf("catalog record of a:b %s = %q; want none", when, record)
+					}
+					if got := rawIndexEntries(t, s, "a:b"); len(got) != 0 {
+						t.Errorf("raw entries of a:b %s = %q; want none", when, got)
+					}
+					assertNamedIndexHolds(t, s, "a:c", liveRecords(t, s, ""))
+				}
+				withdrawn("after the replacement", s)
+				if !r.drops {
+					parentAnswers(t, s, liveRecords(t, s, "doc/"))
+				}
+				if err := s.Close(context.Background()); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				s = openReplaceStore(t, fs)
+				withdrawn("after a reopen", s)
+				// The name is free: a create builds it whole.
+				mustApply(t, s, 40, createCmd("a:b", "n", ordered))
+				for _, name := range sharers {
+					assertNamedIndexHolds(t, s, name, liveRecords(t, s, ""))
+				}
+			})
+		}
 	}
 }
