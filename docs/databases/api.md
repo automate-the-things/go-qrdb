@@ -427,6 +427,10 @@ strings:
 | Add cosignatures | `POST /vlog/cosignatures` | `VlogAddCosignatures` | `vlog.AddCosignatures` | `qrdb_vlog_add_cosignatures` | `AddCosignatures` | `vlog:cosign` |
 | Rotate key | `POST /vlog/key/rotate` | `VlogRotateKey` | `vlog.RotateKey` | `qrdb_vlog_rotate_key` | `RotateKey` | `vlog:sign_head` |
 | Expire bodies | `POST /vlog/expire` | `VlogExpireBodies` | `vlog.ExpireBodies` | `qrdb_vlog_expire_bodies` | `ExpireBodies` | `vlog:expire` |
+| Watch a log | `POST /vlog/watch` | `VlogWatchCreate` | `vlog.WatchCreate` | `qrdb_vlog_watch_create` | `CreateWatch` | `vlog:watch_manage` |
+| List watches | `GET /vlog/watches` | `VlogWatchList` | `vlog.WatchList` | `qrdb_vlog_watch_list` | `ListWatches` | `vlog:watch_manage` |
+| Delete a watch | `POST /vlog/watch/delete` | `VlogWatchDelete` | `vlog.WatchDelete` | `qrdb_vlog_watch_delete` | `DeleteWatch` | `vlog:watch_manage` |
+| Cosign a watched log | `POST /vlog/cosign`, `POST /vlog/add-checkpoint` | `VlogCosign` | `vlog.Cosign` | `qrdb_vlog_cosign` | `Cosign` | `vlog:cosign` |
 
 A log created with `cosigners` and `cosign_threshold` takes the C2SP
 cosignatures of those parties on its checkpoints. Adding them sends the
@@ -439,6 +443,50 @@ carries the same report. With `cosigned` set, the head's `checkpoint` is the
 newest one that meets the threshold among the log's last 1000 checkpoints; when
 none does, it has no checkpoint and the report says `cosigned: false`. `size`
 and `root` stay those of the tree.
+
+A node is also a cosigner for logs kept elsewhere. A watch names such a log by
+its origin, with the log's keys and the names the node cosigns under; the node
+makes one key for each name, and the answer carries the public keys. A watch
+belongs to the caller's tenant, names no database, and is managed under
+`vlog:watch_manage`, which only Admin holds. The node cosigns a checkpoint of a
+watched log when a key of the log signed it and it extends the last checkpoint
+the node cosigned, which it records before it signs. Any other checkpoint is
+refused, so a log cannot get two histories cosigned.
+
+`POST /vlog/add-checkpoint` is the `add-checkpoint` call of the C2SP
+[witness protocol](../reference/c2sp-tlog-witness.md), with
+`https://<node>/vlog` as the submission prefix. Its request and its answers are
+text, not JSON:
+
+```text
+old 20852014
+PlRNCrwHpqhGrupue0L7gxbjbMiKA9temvuZZDDpkaw=
+jrJZDmY8Y7SyJE0MWLpLozkIVMSMZcD5kvuKxPC3swk=
+
+example.com/behind-the-sofa
+20852163
+CsUYapGGPo4dkMgIAUqom/Xajj7h2fB2MPA3j2jxq2I=
+
+— example.com/behind-the-sofa Az3grl...
+```
+
+The first line is the size the node last cosigned, 0 for none; the lines up to
+the empty one are the consistency proof from that size, at most 63; the
+checkpoint follows.
+
+| Status | Meaning |
+|---|---|
+| 200 | the node's cosignature lines, to append to the checkpoint |
+| 400 | the body is malformed, has more than 63 proof lines, or its old size is above the checkpoint's |
+| 403 | no key of the watch signed the checkpoint, or a line of such a key does not verify |
+| 404 | the caller's tenant does not watch the origin |
+| 409 | the old size is not the one last cosigned; the body is that size and a newline, as `text/x.tlog.size` |
+| 413 | the body is over the node's request-body bound |
+| 422 | the checkpoint does not extend the last cosigned one |
+
+The protocol leaves authentication open. Here the caller authenticates as on
+every route and holds `vlog:cosign`; one that does not gets the 401 or 403 of
+`POST /vlog/cosign`. The protocol's `sign-subtree` call is not served.
 
 Rotating the head-signing key is a use of that key, like signing a head, so
 it is gated on `vlog:sign_head`: an Operator rotates, and an Admin is refused.
@@ -473,6 +521,11 @@ base64:
 | `POST /vlog/cosignatures` | `{"log", "checkpoint"}`; `checkpoint` is the signed note with the cosigners' lines |
 | `POST /vlog/key/rotate` | `{"log", "signing_key_type"}`; `signing_key_type` is `ed25519` or `ecdsa-p256-sha256`, and is required |
 | `POST /vlog/expire` | `{"log", "cutoff"}` |
+| `POST /vlog/watch` | `{"origin", "log_key_name", "log_keys", "cosigners"}`; each cosigner is `{"name", "type"}`, its type `ed25519` or `ml-dsa-44`, the default |
+| `GET /vlog/watches` | none; the watches of the caller's tenant |
+| `POST /vlog/watch/delete` | `{"origin"}` |
+| `POST /vlog/cosign` | `{"checkpoint", "old_size", "consistency"}`; `old_size` is the size last cosigned, and `consistency` the proof from it, at most 63 hashes |
+| `POST /vlog/add-checkpoint` | the text body above |
 
 A malformed body is refused 400 with `ReadBodyError`, a missing query
 parameter with `MissingParameterError` and one that is not a decimal unsigned
@@ -480,18 +533,19 @@ integer with `InvalidParameterError`, before the service is reached.
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| Invalid tenant, log name, descriptor, append batch, key type, an empty checkpoint, or a cosignature line that does not verify or is by no cosigner of the log | 400 | `INVALID_ARGUMENT` |
-| Log or checkpoint already exists | 409 | `ALREADY_EXISTS` |
-| Unknown log or key | 404 | `NOT_FOUND` |
+| Invalid tenant, log name, descriptor, append batch, key type, an empty checkpoint, or a cosignature line that does not verify or is by no cosigner of the log; an invalid watch, or a malformed request to cosign | 400 | `INVALID_ARGUMENT` |
+| Log, checkpoint or watch already exists | 409 | `ALREADY_EXISTS` |
+| Unknown log or key, or a log the tenant does not watch | 404 | `NOT_FOUND` |
+| A checkpoint to cosign that no key of the watched log signed | 403 | `PERMISSION_DENIED` |
 | Size or index beyond the tree | 416 | `OUT_OF_RANGE` |
-| Expiry on a log that does not allow it, checkpoint root mismatch, a cosigned note whose text is not the stored checkpoint's, invalid signing key | 409 | `FAILED_PRECONDITION` |
-| Key version conflict | 409 | `ABORTED` |
-| Head signature failure | 500 | `INTERNAL` |
-| Corrupt log table | 500 | `DATA_LOSS` |
+| Expiry on a log that does not allow it, checkpoint root mismatch, a cosigned note whose text is not the stored checkpoint's, a checkpoint to cosign that does not extend the last one (422 on `add-checkpoint`), invalid signing key | 409 | `FAILED_PRECONDITION` |
+| Key version conflict, or a request to cosign from another size than the last cosigned one | 409 | `ABORTED` |
+| Head signature failure, or a watch whose key the node no longer has | 500 | `INTERNAL` |
+| Corrupt log table or watch record | 500 | `DATA_LOSS` |
 | Verifiable logs not compiled in, or no log service on the node | 501 | `UNIMPLEMENTED` |
 | Verifiable-log feature not active on the group | 503 | `UNAVAILABLE` |
 
-Three refusals also carry a structured-refusal reason beside the class, on
+Four refusals also carry a structured-refusal reason beside the class, on
 every transport, and every SDK transport rebuilds the typed `pkg/vlog` error
 from it, so a client matches them with `errors.As` rather than the message:
 
@@ -500,9 +554,11 @@ from it, so a client matches them with `errors.As` rather than the message:
 | Creating a log that already exists | `VLOG_LOG_EXISTS` | `tenant_id`, `database`, `log` | `*vlog.LogExistsError` |
 | A second signed head at a tree size | `VLOG_CHECKPOINT_EXISTS` | `size` | `*vlog.CheckpointExistsError` |
 | Expiry on a log created without `allow_expire_bodies` | `VLOG_EXPIRE_NOT_ALLOWED` | `tenant_id`, `database`, `log` | `*vlog.ExpireNotAllowedError` |
+| A request to cosign from another size than the last cosigned one | `VLOG_STALE_CHECKPOINT` | `size`, the last cosigned one | `*vlog.StaleCheckpointError` |
 
 A missing or malformed metadata field leaves its field zero; the reason alone
-selects the type.
+selects the type. `add-checkpoint` answers a stale size in the protocol's own
+form instead.
 
 ## Verifiable-log head-signing keys
 
@@ -542,7 +598,8 @@ A QUIC request payload and an MCP tool's arguments carry the same fields:
 `allow_expire_bodies` and `signing_key_type` to create; `entries` to append;
 `from` and `limit` to get; `index` and `size` for an inclusion proof; `size1`
 and `size2` for a consistency proof; `signing_key_type` to rotate the key;
-`cutoff` to expire. QUIC payloads and
+`cutoff` to expire. The watch calls and the call to cosign take the fields of
+their REST bodies and no `log`. QUIC payloads and
 every result are JSON, the result shapes those of `sdk/go/transport/vlogwire`; byte
 fields (entry bodies, hashes, roots, signatures, checkpoints, public keys) are
 standard base64 (RFC 4648). A result carries a head key's version and public
