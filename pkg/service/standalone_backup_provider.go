@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -94,7 +95,7 @@ func (u BackupUnit) Name() string {
 
 // BackupFence pauses every write on the node for as long as the returned
 // release is not called. A capture holds it only while it opens one snapshot
-// per unit and records the audit trail offset.
+// per unit and the files of the audit trail.
 type BackupFence interface {
 	Acquire(ctx context.Context) (release func(), err error)
 }
@@ -136,9 +137,12 @@ type StandaloneUnitCapture struct {
 // StandaloneCapture is one consistent point across every captured unit.
 type StandaloneCapture struct {
 	Units []StandaloneUnitCapture
-	// Audit is the audit trail file up to AuditOffset, the byte offset of
-	// the fence point.
-	Audit       []byte
+	// Audit is the audit trail at the fence point: every rotated file the
+	// node still keeps, whole, then the active file up to AuditOffset, each
+	// framed with its name (decodeTrail splits them). It is empty when the
+	// node has no trail or nothing was written to it.
+	Audit []byte
+	// AuditOffset is the size of the active trail file at the fence point.
 	AuditOffset int64
 }
 
@@ -208,8 +212,8 @@ const captureMembershipAttempts = 3
 // their listing and the fence.
 var errUnitsChanged = errors.New("the node's units kept changing during the capture")
 
-// Capture opens one snapshot per unit inside one fence, records the audit
-// trail offset there, releases the fence and reads every unit outside it.
+// Capture opens one snapshot per unit and every file of the audit trail
+// inside one fence, releases the fence and reads them outside it.
 // It checks no permission: the caller must authorise access to every unit
 // it names, and to all of the node's units when units is nil.
 func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
@@ -256,9 +260,10 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (*S
 // the fence and is read once the fence is released.
 type captureCut struct {
 	units []cutUnit
-	// trail is the audit trail file, nil when the node has none, and offset
-	// its size at the cut.
-	trail  *os.File
+	// trail is the audit trail's files, the rotated ones first and the
+	// active one last, nil when the node has none. offset is the active
+	// file's size at the cut.
+	trail  []trailFile
 	offset int64
 }
 
@@ -319,8 +324,11 @@ func (p *LocalUnitProvider) cut(ctx context.Context, units []BackupUnit) (_ *cap
 		}
 		u.snap = snap
 	}
-	if c.trail, c.offset, err = openTrail(p.auditPath); err != nil {
+	if c.trail, err = openTrail(ctx, p.auditPath); err != nil {
 		return nil, err
+	}
+	if n := len(c.trail); n > 0 {
+		c.offset = c.trail[n-1].size
 	}
 	return c, nil
 }
@@ -376,32 +384,308 @@ func cutUnits(srcs []StandaloneUnitSource, units []BackupUnit) ([]cutUnit, error
 	return out, nil
 }
 
-// openTrail opens the audit trail file at path and returns its size, or no
-// file when path is empty or nothing was written there yet. The capture
-// reads the file opened here, so a trail replaced after the cut does not
-// reach the backup.
-func openTrail(path string) (*os.File, int64, error) {
-	if path == "" {
-		return nil, 0, nil
-	}
-	f, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, nil
-	}
-	if err != nil {
-		return nil, 0, fmt.Errorf("open the audit trail: %w", err)
-	}
-	fi, err := f.Stat()
-	if err == nil && !fi.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file", path)
-	}
-	if err != nil {
-		return nil, 0, fmt.Errorf("open the audit trail: %w", errors.Join(err, f.Close()))
-	}
-	return f, fi.Size(), nil
+// trailFile is one file of the audit trail, opened at the cut.
+type trailFile struct {
+	path string
+	// suffix is what a rotated file's name adds between the stem and the
+	// extension of the active file's name, and empty for the active file. A
+	// restore names the file by it, whatever the target calls its trail.
+	suffix string
+	f      *os.File
+	size   int64
 }
 
-// read dumps every unit of the cut and the audit trail up to its offset.
+const (
+	// trailAttempts bounds how often the trail is opened again because it
+	// rotated meanwhile, and trailBackoff is the pause before the second
+	// attempt, doubled after each. Writes are paused while it lasts.
+	trailAttempts = 5
+	trailBackoff  = time.Millisecond
+)
+
+var (
+	// errTrailRotating reports a trail whose files changed while they were
+	// opened.
+	errTrailRotating = errors.New("its files kept changing during the capture")
+	// errTrailNoActive reports a trail with rotated files and no active one:
+	// a rotation between its rename and its reopen, or a deleted log.
+	errTrailNoActive = errors.New("its active file is missing while rotated files remain")
+)
+
+// openTrail opens every file of the audit trail whose active file is at path
+// and records their sizes: the rotated files in name order, then the active
+// one. It returns none when path is empty or nothing was written there yet.
+// The capture reads the files opened here, so a trail rotated, replaced or
+// pruned after the cut does not change the backup. The trail's writer may
+// rotate it meanwhile, since a refused request is audited without passing
+// the fence; the files are then opened again.
+func openTrail(ctx context.Context, path string) (_ []trailFile, err error) {
+	if path == "" {
+		return nil, nil
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open the audit trail %s: %w", path, err)
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	backoff := trailBackoff
+	for attempt := 1; ; attempt++ {
+		files, err := openTrailOnce(root, path)
+		if err == nil {
+			return files, nil
+		}
+		if attempt == trailAttempts || !errors.Is(err, errTrailRotating) && !errors.Is(err, errTrailNoActive) {
+			return nil, fmt.Errorf("open the audit trail %s: %w", path, err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("open the audit trail %s: %w", path, ctx.Err())
+		case <-time.After(backoff):
+		}
+		backoff *= 2
+	}
+}
+
+// openTrailOnce is one attempt of openTrail. A rotation adds a name to the
+// trail's directory, so the files opened are one state of the trail only
+// when the directory lists the same names before and after.
+func openTrailOnce(root *os.Root, path string) ([]trailFile, error) {
+	names, err := trailNames(root, path)
+	if err != nil {
+		return nil, err
+	}
+	files, openErr := openTrailFiles(root, path, names)
+	after, err := trailNames(root, path)
+	switch {
+	case err != nil:
+	case !slices.Equal(names, after):
+		err = errTrailRotating
+	case openErr != nil:
+		err = openErr
+	case len(names) > 0 && names[len(names)-1] != filepath.Base(path):
+		err = errTrailNoActive
+	default:
+		return files, nil
+	}
+	return nil, errors.Join(err, closeTrail(files))
+}
+
+// trailNames lists the names of the trail's files in root: the rotated ones
+// sorted, then the active one when it is there. A rotated file is named as
+// pkg/audit's chain verification recognises it: the active file's stem, a
+// dash and anything, then the active file's extension.
+func trailNames(root *os.Root, path string) ([]string, error) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	entries, err := dir.ReadDir(-1)
+	if err := errors.Join(err, dir.Close()); err != nil {
+		return nil, err
+	}
+	base := filepath.Base(path)
+	stem, ext := splitTrailName(base)
+	var names []string
+	active := false
+	for _, e := range entries {
+		name := e.Name()
+		if name == base {
+			active = true
+		} else if !e.IsDir() && strings.HasPrefix(name, stem+"-") && filepath.Ext(name) == ext {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	if active {
+		names = append(names, base)
+	}
+	return names, nil
+}
+
+// splitTrailName splits the active trail file's name into its stem and its
+// extension; a rotated file's name puts a suffix between the two.
+func splitTrailName(base string) (stem, ext string) {
+	ext = filepath.Ext(base)
+	return strings.TrimSuffix(base, ext), ext
+}
+
+// openTrailFiles opens the named files of the trail in root. On an error it
+// returns the files opened until then, for the caller to close.
+func openTrailFiles(root *os.Root, path string, names []string) ([]trailFile, error) {
+	stem, ext := splitTrailName(filepath.Base(path))
+	files := make([]trailFile, 0, len(names))
+	for _, name := range names {
+		t := trailFile{
+			path:   filepath.Join(filepath.Dir(path), name),
+			suffix: strings.TrimSuffix(strings.TrimPrefix(name, stem), ext),
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			return files, fmt.Errorf("file %s: %w", t.path, err)
+		}
+		t.f = f
+		files = append(files, t)
+		fi, err := f.Stat()
+		if err == nil && !fi.Mode().IsRegular() {
+			err = errors.New("it is not a regular file")
+		}
+		if err != nil {
+			return files, fmt.Errorf("file %s: %w", t.path, err)
+		}
+		files[len(files)-1].size = fi.Size()
+	}
+	return files, nil
+}
+
+// closeTrail closes the trail files.
+func closeTrail(files []trailFile) error {
+	var errs []error
+	for _, t := range files {
+		if err := t.f.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close the audit trail file %s: %w", t.path, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// encodeTrail reads every trail file up to its size at the cut and frames it
+// behind its suffix, the active file last. A trail nothing was written to is
+// empty.
+func encodeTrail(ctx context.Context, files []trailFile) ([]byte, error) {
+	var total int64
+	for _, t := range files {
+		total += t.size + int64(len(t.suffix)) + 2*binary.MaxVarintLen64
+	}
+	if len(files) == 0 || len(files) == 1 && files[0].size == 0 {
+		return nil, nil
+	}
+	buf := make([]byte, 0, total)
+	for _, t := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("read the audit trail file %s: %w", t.path, err)
+		}
+		buf = binary.AppendUvarint(buf, uint64(len(t.suffix)))
+		buf = append(buf, t.suffix...)
+		buf = binary.AppendUvarint(buf, uint64(t.size))
+		start := len(buf)
+		buf = buf[:start+int(t.size)]
+		if _, err := io.ReadFull(t.f, buf[start:]); err != nil {
+			return nil, fmt.Errorf("read the audit trail file %s up to offset %d: %w", t.path, t.size, err)
+		}
+	}
+	return buf, nil
+}
+
+// trailPart is one trail file as a backup holds it.
+type trailPart struct {
+	suffix string
+	data   []byte
+}
+
+// decodeTrail splits what encodeTrail framed. It refuses a trail without its
+// active file last, and a suffix that could name anything but a rotated file
+// in the trail's own directory.
+func decodeTrail(data []byte) ([]trailPart, error) {
+	var parts []trailPart
+	for r := bytes.NewReader(data); r.Len() > 0; {
+		suffix, err := readUvarintBytes(r)
+		if err != nil {
+			return nil, fmt.Errorf("read the name of audit trail file %d: %w", len(parts), err)
+		}
+		content, err := readUvarintBytes(r)
+		if err != nil {
+			return nil, fmt.Errorf("read audit trail file %d: %w", len(parts), err)
+		}
+		if active := r.Len() == 0; active != (len(suffix) == 0) {
+			return nil, fmt.Errorf("audit trail file %d of the backup: the active file is not the last one", len(parts))
+		}
+		if len(suffix) > 0 && (suffix[0] != '-' || bytes.ContainsAny(suffix, "/\\\x00")) {
+			return nil, fmt.Errorf("audit trail file %d of the backup: %q does not name a rotated file", len(parts), suffix)
+		}
+		parts = append(parts, trailPart{suffix: string(suffix), data: content})
+	}
+	return parts, nil
+}
+
+// restoreTrail puts a captured trail back at path, the active file, with its
+// rotated files beside it, so the trail verifies from its first retained
+// record. It runs before the node opens its trail, and refuses a target that
+// already holds one: only an empty active file is replaced. A failed restore
+// removes what it wrote. The retention of a rotated file counts from the
+// restore, which writes it anew.
+func restoreTrail(path string, data []byte) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("restore the audit trail %s: %w", path, err)
+		}
+	}()
+	parts, err := decodeTrail(data)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	base := filepath.Base(path)
+	names, err := trailNames(root, path)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		fi, err := root.Lstat(name)
+		if err != nil {
+			return err
+		}
+		if name != base || !fi.Mode().IsRegular() || fi.Size() > 0 {
+			return fmt.Errorf("the target already holds the trail file %s", name)
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	if len(names) > 0 {
+		if err := root.Remove(base); err != nil {
+			return err
+		}
+	}
+	var written []string
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, name := range written {
+			err = errors.Join(err, root.Remove(name))
+		}
+	}()
+	stem, ext := splitTrailName(base)
+	for _, part := range parts {
+		name := stem + part.suffix + ext
+		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		written = append(written, name)
+		_, err = f.Write(part.data)
+		if err == nil {
+			err = f.Sync()
+		}
+		if err := errors.Join(err, f.Close()); err != nil {
+			return fmt.Errorf("write the trail file %s: %w", name, err)
+		}
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+// read dumps every unit of the cut and the audit trail as it was there.
 func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
 	out := &StandaloneCapture{AuditOffset: c.offset, Units: make([]StandaloneUnitCapture, 0, len(c.units))}
 	for _, u := range c.units {
@@ -411,16 +695,14 @@ func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
 		}
 		out.Units = append(out.Units, StandaloneUnitCapture{Unit: u.src.Unit, Listed: u.listed, Data: encodeUnitParts(storePart, nil, nil, nil)})
 	}
-	if c.offset > 0 {
-		out.Audit = make([]byte, c.offset)
-		if _, err := io.ReadFull(c.trail, out.Audit); err != nil {
-			return nil, fmt.Errorf("read the audit trail up to offset %d: %w", c.offset, err)
-		}
+	var err error
+	if out.Audit, err = encodeTrail(ctx, c.trail); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-// close releases the snapshots and the trail file the cut opened.
+// close releases the snapshots and the trail files the cut opened.
 func (c *captureCut) close() error {
 	var errs []error
 	for _, u := range c.units {
@@ -431,12 +713,7 @@ func (c *captureCut) close() error {
 			errs = append(errs, fmt.Errorf("unit %s: close its snapshot: %w", u.src.Unit.Name(), err))
 		}
 	}
-	if c.trail != nil {
-		if err := c.trail.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close the audit trail: %w", err))
-		}
-	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, closeTrail(c.trail))...)
 }
 
 // unitPrefixes returns the key prefixes a unit's scope covers, in key order
