@@ -396,6 +396,11 @@ type Server struct {
 	// else runs on its behalf (go-qrdb#1197); nil admits every request.
 	clientLimit *clientlimit.Limiter
 
+	// admission decides, before the TLS handshake starts, whether a remote
+	// address may open an HTTP/3 connection; nil admits every address. See
+	// WithPreHandshakeAdmission.
+	admission func(remote net.Addr) error
+
 	// http3Listener is the quic-go listener the HTTP/3 server serves via
 	// ServeListener, wrapped in a connlimit.QUICListener when
 	// maxConnsPerPeer is enabled. http3Transport owns the UDP socket
@@ -453,6 +458,16 @@ func WithMaxConnsPerPeer(n int) ServerOption {
 // applies no limit.
 func WithClientLimiter(l *clientlimit.Limiter) ServerOption {
 	return func(s *Server) { s.clientLimit = l }
+}
+
+// WithPreHandshakeAdmission makes the HTTP/3 listener ask check for every new
+// QUIC connection before the TLS handshake starts. An error refuses the
+// connection: no handshake runs and no certificate is sent. The listener
+// waits for check before it handles its next new connection, so check must
+// return quickly and never block, and it must be safe for concurrent use.
+// The TCP listener does not ask it. Nil, the default, admits every address.
+func WithPreHandshakeAdmission(check func(remote net.Addr) error) ServerOption {
+	return func(s *Server) { s.admission = check }
 }
 
 // resolveMaxBodyBytes returns n if positive, else DefaultMaxBodyBytes.
@@ -1695,6 +1710,18 @@ func (s *Server) Start() error {
 		// shaped like a quic.Listener, which connlimit.QUICListener
 		// satisfies directly.
 		h3Transport := &quicgo.Transport{Conn: h3Conn}
+		if admit := s.admission; admit != nil {
+			// quic-go asks this for a connection's first packet, before it
+			// creates the connection or reads the ClientHello. The
+			// http3.Server.ConnContext below runs only for a connection
+			// already accepted, so it cannot carry the check.
+			h3Transport.ConnContext = func(ctx context.Context, info *quicgo.ClientInfo) (context.Context, error) {
+				if err := admit(info.RemoteAddr); err != nil {
+					return nil, err
+				}
+				return ctx, nil
+			}
+		}
 		h3ln, h3LnErr := h3Transport.Listen(http3.ConfigureTLSConfig(s.tlsConfig), http3QUICConfig(s.webTransportFunc != nil))
 		if h3LnErr != nil {
 			_ = h3Transport.Close()
