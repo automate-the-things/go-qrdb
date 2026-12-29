@@ -70,6 +70,7 @@ var subClientPublicOperations = map[string]struct{}{
 	"LoginClient.ResolveIdentity":   {},
 	"LoginClient.BeginLogin":        {},
 	"LoginClient.FinishLogin":       {},
+	"LoginClient.Refresh":           {},
 	"LoginClient.Logout":            {},
 	"SessionClient.ResolveIdentity": {},
 	"SessionClient.Revoke":          {},
