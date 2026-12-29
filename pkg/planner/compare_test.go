@@ -16,7 +16,9 @@ package planner_test
 import (
 	"math"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/planner"
 )
@@ -160,11 +162,119 @@ func TestCompareValuesIncomparableTypes(t *testing.T) {
 	}
 
 	entity := withBool{Active: true}
-	// bool is neither string nor numeric; compareValues should return 0,
-	// so OpGt should not match.
+	// bool is neither string nor numeric; compareValues reports no
+	// order, so OpGt should not match.
 	pred := planner.Predicate{Field: "Active", Op: planner.OpGt, Value: false}
 	if ev.Matches(entity, []planner.Predicate{pred}) {
 		t.Error("expected no match for incomparable bool type via OpGt")
+	}
+}
+
+// TestCompareValuesOrder covers every comparing operator over times, defined
+// types, and values with no order. A pair with no order matches nothing.
+func TestCompareValuesOrder(t *testing.T) {
+	type status string
+	type point struct{ X int }
+	type record struct {
+		At      time.Time
+		AtPtr   *time.Time
+		NoTime  *time.Time
+		Status  status
+		Text    string
+		Timeout time.Duration
+		Active  bool
+		Point   point
+		NaN     float64
+		Nothing any
+	}
+	ev, err := planner.NewEntityEvaluator(reflect.TypeFor[record]())
+	if err != nil {
+		t.Fatalf("NewEntityEvaluator: %v", err)
+	}
+	at := time.Date(2026, 1, 1, 12, 0, 0, 500, time.UTC)
+	entity := record{
+		At: at, AtPtr: &at, Status: "m", Text: "m", Timeout: time.Second,
+		Active: true, Point: point{X: 1}, NaN: math.NaN(),
+	}
+	// One instant and its neighbours, each written at another offset. As text
+	// "before" sorts after the field and "after" before it.
+	same := at.In(time.FixedZone("east", 9*3600))
+	before := at.Add(-time.Nanosecond).In(time.FixedZone("east", 9*3600))
+	after := at.Add(time.Nanosecond).In(time.FixedZone("west", -9*3600))
+
+	// matches lists the operators under which field and value match.
+	tests := []struct {
+		name    string
+		field   string
+		value   any
+		matches []planner.Op
+	}{
+		{"time, same instant", "At", same, []planner.Op{planner.OpEq, planner.OpGte, planner.OpLte, planner.OpIn, planner.OpBetween}},
+		{"time, earlier value", "At", before, []planner.Op{planner.OpNeq, planner.OpGt, planner.OpGte}},
+		{"time, later value", "At", after, []planner.Op{planner.OpNeq, planner.OpLt, planner.OpLte}},
+		{"time, pointer value", "At", &same, []planner.Op{planner.OpEq, planner.OpGte, planner.OpLte, planner.OpIn, planner.OpBetween}},
+		{"time pointer, same instant", "AtPtr", same, []planner.Op{planner.OpEq, planner.OpGte, planner.OpLte, planner.OpIn, planner.OpBetween}},
+		{"time pointer, earlier value", "AtPtr", before, []planner.Op{planner.OpNeq, planner.OpGt, planner.OpGte}},
+		{"nil time pointer", "NoTime", at, []planner.Op{planner.OpNeq}},
+		{"time and text", "At", at.Format(time.RFC3339Nano), []planner.Op{planner.OpNeq}},
+		{"defined string, equal", "Status", status("m"), []planner.Op{planner.OpEq, planner.OpGte, planner.OpLte, planner.OpIn, planner.OpBetween}},
+		{"defined string, equal string", "Status", "m", []planner.Op{planner.OpEq, planner.OpGte, planner.OpLte, planner.OpIn, planner.OpBetween}},
+		{"defined string, lower value", "Status", status("a"), []planner.Op{planner.OpNeq, planner.OpGt, planner.OpGte}},
+		{"defined string, higher value", "Status", "z", []planner.Op{planner.OpNeq, planner.OpLt, planner.OpLte}},
+		{"string, equal defined string", "Text", status("m"), []planner.Op{planner.OpEq, planner.OpGte, planner.OpLte, planner.OpIn, planner.OpBetween}},
+		{"defined number, equal", "Timeout", time.Second, []planner.Op{planner.OpEq, planner.OpGte, planner.OpLte, planner.OpIn, planner.OpBetween}},
+		{"defined number, lower value", "Timeout", time.Millisecond, []planner.Op{planner.OpNeq, planner.OpGt, planner.OpGte}},
+		{"defined number, higher value", "Timeout", time.Minute, []planner.Op{planner.OpNeq, planner.OpLt, planner.OpLte}},
+		{"bool, equal", "Active", true, []planner.Op{planner.OpEq, planner.OpIn}},
+		{"bool, different", "Active", false, []planner.Op{planner.OpNeq}},
+		{"struct, equal", "Point", point{X: 1}, []planner.Op{planner.OpEq, planner.OpIn}},
+		{"struct, different", "Point", point{X: 2}, []planner.Op{planner.OpNeq}},
+		{"text and number", "Text", 3, []planner.Op{planner.OpNeq}},
+		{"number and text", "Timeout", "3", []planner.Op{planner.OpNeq}},
+		{"NaN field", "NaN", 1, []planner.Op{planner.OpNeq}},
+		{"NaN value", "Timeout", math.NaN(), []planner.Op{planner.OpNeq}},
+		{"nil value", "At", nil, []planner.Op{planner.OpNeq}},
+		{"nil field", "Nothing", 1, []planner.Op{planner.OpNeq}},
+	}
+	ops := []planner.Op{
+		planner.OpEq, planner.OpNeq, planner.OpGt, planner.OpGte,
+		planner.OpLt, planner.OpLte, planner.OpIn, planner.OpBetween,
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, op := range ops {
+				pred := planner.Predicate{
+					Field: tc.field, Op: op, Value: tc.value,
+					ValueEnd: tc.value, Values: []any{tc.value},
+				}
+				want := slices.Contains(tc.matches, op)
+				if got := ev.Matches(entity, []planner.Predicate{pred}); got != want {
+					t.Errorf("op %v = %v, want %v", op, got, want)
+				}
+			}
+		})
+	}
+
+	between := []struct {
+		name     string
+		field    string
+		from, to any
+		want     bool
+	}{
+		{"inside", "At", before, after, true},
+		{"below", "At", after, after.Add(time.Hour), false},
+		{"above", "At", before.Add(-time.Hour), before, false},
+		{"lower bound has no order", "At", "2026", after, false},
+		{"upper bound has no order", "At", before, "2027", false},
+		{"bool", "Active", false, true, false},
+	}
+	for _, tc := range between {
+		t.Run("BETWEEN "+tc.name, func(t *testing.T) {
+			pred := planner.Predicate{Field: tc.field, Op: planner.OpBetween, Value: tc.from, ValueEnd: tc.to}
+			if got := ev.Matches(entity, []planner.Predicate{pred}); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

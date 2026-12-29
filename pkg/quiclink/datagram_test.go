@@ -74,23 +74,21 @@ func connect(t *testing.T, from, to *party) (near, far *Peer) {
 	return near, to.next(t).peer
 }
 
-// echoStream opens a stream from near whose far end returns what it reads, and
-// returns a round trip over it.
-func echoStream(t *testing.T, near, far *Peer) func(data []byte) {
+// echoStream opens a stream from near to a handler of to that returns what it
+// reads, and returns a round trip over it.
+func echoStream(t *testing.T, near *Peer, to *party) func(data []byte) {
 	t.Helper()
-	s, err := near.conn.OpenStreamSync(testContext(t))
+	if err := to.Handle("echo", func(_ *Peer, s *Stream) { _, _ = io.Copy(s, s) }); err != nil {
+		t.Fatal(err)
+	}
+	s, err := near.OpenStream(testContext(t), "echo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDeadline(time.Now().Add(2 * waitFor)); err != nil {
+	deadline := time.Now().Add(2 * waitFor)
+	if err := errors.Join(s.SetReadDeadline(deadline), s.SetWriteDeadline(deadline)); err != nil {
 		t.Fatal(err)
 	}
-	ctx := testContext(t)
-	go func() {
-		if s, err := far.conn.AcceptStream(ctx); err == nil {
-			_, _ = io.Copy(s, s)
-		}
-	}()
 	return func(data []byte) {
 		t.Helper()
 		wrote := make(chan error, 1)
@@ -116,7 +114,7 @@ func TestDatagrams_BothDirectionsBesideStreams(t *testing.T) {
 	dialler, acceptor := newParty(t, ca, "dialler", nil), newParty(t, ca, "acceptor", nil)
 	atDialler, atAcceptor := dialler.collect(), acceptor.collect()
 	near, far := connect(t, dialler, acceptor)
-	roundTrip := echoStream(t, near, far)
+	roundTrip := echoStream(t, near, acceptor)
 
 	for i := range 8 {
 		roundTrip(bytes.Repeat([]byte{byte(i)}, 64<<10))
@@ -171,7 +169,7 @@ func TestDatagrams_WithoutAHandlerAreDropped(t *testing.T) {
 	acceptor := newParty(t, ca, "acceptor", nil, func(c *Config) {
 		c.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	})
-	near, far := connect(t, dialler, acceptor)
+	near, _ := connect(t, dialler, acceptor)
 
 	drop := func(size int) {
 		t.Helper()
@@ -181,7 +179,7 @@ func TestDatagrams_WithoutAHandlerAreDropped(t *testing.T) {
 		log.waitFor(t, fmt.Sprintf("size=%d\n", size))
 	}
 	drop(101)
-	echoStream(t, near, far)([]byte("the stream goes on"))
+	echoStream(t, near, acceptor)([]byte("the stream goes on"))
 
 	// A handler gets what comes in from now on, not what was dropped.
 	got := make(chan received, 1024)
@@ -204,8 +202,8 @@ func TestDatagrams_ASlowHandlerDoesNotStopTheStreams(t *testing.T) {
 		entered <- struct{}{}
 		<-release
 	})
-	near, far := connect(t, dialler, acceptor)
-	roundTrip := echoStream(t, near, far)
+	near, _ := connect(t, dialler, acceptor)
+	roundTrip := echoStream(t, near, acceptor)
 
 	// More than any queue on the way holds.
 	const sent = 1000
@@ -381,7 +379,7 @@ func TestDatagrams_AfterTheConnectionEnded(t *testing.T) {
 			}
 		}
 		<-entered
-		echoStream(t, near, far)([]byte("all came in"))
+		echoStream(t, near, acceptor)([]byte("all came in"))
 		if err := far.Close(); err != nil {
 			t.Fatal(err)
 		}

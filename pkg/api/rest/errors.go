@@ -380,18 +380,7 @@ type FetchResponseError struct {
 
 // Error returns a human-readable description.
 func (e *FetchResponseError) Error() string {
-	return "rest: unexpected status " + httpStatusText(e.StatusCode) + " for " + e.URL
-}
-
-// httpStatusText returns the status code as a string for error messages.
-func httpStatusText(code int) string {
-	// Avoid importing strconv for a trivial conversion.
-	buf := [3]byte{
-		byte('0' + code/100%10),
-		byte('0' + code/10%10),
-		byte('0' + code%10),
-	}
-	return string(buf[:])
+	return "rest: unexpected status " + strconv.Itoa(e.StatusCode) + " for " + e.URL
 }
 
 // ProposeError is returned when a write proposal through the REST API fails.
