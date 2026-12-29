@@ -112,10 +112,11 @@ func (e *StoreRequiredError) Error() string {
 	return "holds: the system store is required"
 }
 
-// StoreError reports an operation the store under Store failed.
+// StoreError reports an operation the store under Store or View failed.
 type StoreError struct {
-	// Op is "put", "get" or "delete".
-	Op  string
+	// Op is "put", "get", "delete", "list" or "watch".
+	Op string
+	// Key is the key, or for "list" and "watch" the prefix.
 	Key string
 	Err error
 }
