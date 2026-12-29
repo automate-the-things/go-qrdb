@@ -62,8 +62,8 @@ func TestDatabaseScoped_Embedded(t *testing.T) {
 		if !errors.As(err, &unsupported) || scoped != nil {
 			t.Fatalf("DatabaseScoped over embedded without a registry = %v, %v; want a refusal", scoped, err)
 		}
-		if len(defaultKV.store) != 0 {
-			t.Fatalf("the default database was touched: %v", defaultKV.store)
+		if len(defaultKV.Store) != 0 {
+			t.Fatalf("the default database was touched: %v", defaultKV.Store)
 		}
 	})
 
@@ -82,10 +82,10 @@ func TestDatabaseScoped_Embedded(t *testing.T) {
 		if err := scoped.KV().Put(ctx, "k", []byte("v")); err != nil {
 			t.Fatalf("scoped Put: %v", err)
 		}
-		if _, ok := defaultKV.store["k"]; ok {
+		if _, ok := defaultKV.Store["k"]; ok {
 			t.Fatal("a write scoped to db2 landed in the default database")
 		}
-		if _, ok := db2.store["k"]; !ok {
+		if _, ok := db2.Store["k"]; !ok {
 			t.Fatal("a write scoped to db2 did not land in db2")
 		}
 	})

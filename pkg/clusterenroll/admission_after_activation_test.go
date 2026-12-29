@@ -23,8 +23,6 @@ package clusterenroll_test
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -32,7 +30,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/url"
 	"slices"
 	"testing"
@@ -49,50 +46,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
-
-// testBarrier is a minimal real-AES seal.EncryptionBarrier, standing in for
-// "the replicated store, already unsealed" every admitted member reads the
-// cluster CA (Key A) through.
-type testBarrier struct{ key []byte }
-
-func newTestBarrier(t *testing.T) *testBarrier {
-	t.Helper()
-	key := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, key); err != nil {
-		t.Fatalf("generate barrier key: %v", err)
-	}
-	return &testBarrier{key: key}
-}
-
-func (b *testBarrier) Encrypt(plaintext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(b.key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, err
-	}
-	// #nosec G407 -- NewGCMWithRandomNonce samples its own nonce; nil is required here.
-	return gcm.Seal(nil, nil, plaintext, nil), nil
-}
-
-func (b *testBarrier) Decrypt(ciphertext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(b.key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, err
-	}
-	return gcm.Open(nil, nil, ciphertext, nil)
-}
-
-func (b *testBarrier) IsSealed() bool { return false }
 
 // mvccAdvertisementStore implements cluster.MembershipStore by reading the
 // SAME raw MVCC-protocol keyspace joinadvertise.Advertiser writes to --
@@ -208,7 +165,7 @@ func TestAdmission_JoinerIsAdmittedWhileAFeatureGateIsActive(t *testing.T) {
 	// --- The joiner CSR-joins through the signing member's HandleJoinRequest,
 	// with joinadvertise.Advertiser wired exactly as pkg/server/lifecycle and
 	// pkg/server wire it in production. ---
-	provider := clusterca.NewProvider(kvstoretest.NewGuardedMemoryStore(), newTestBarrier(t))
+	provider := clusterca.NewProvider(kvstoretest.NewGuardedMemoryStore(), sealtest.NewAEADBarrier(t))
 	if err := provider.Initialize(ctx); err != nil {
 		t.Fatalf("Initialize cluster CA: %v", err)
 	}

@@ -106,7 +106,7 @@ func TestWithDatabase_ResolvesThroughRegistry(t *testing.T) {
 	if err := scoped.Put(ctx, "k", []byte("v")); err != nil {
 		t.Fatalf("scoped Put: %v", err)
 	}
-	if _, ok := defaultKV.store["k"]; ok {
+	if _, ok := defaultKV.Store["k"]; ok {
 		t.Fatal("the scoped write landed in the default database")
 	}
 	if got, _ := reg.stores[tenantid.System+"/ledger"].Get(ctx, "k"); string(got) != "v" {
@@ -136,8 +136,8 @@ func TestWithDatabase_ResolvesThroughRegistry(t *testing.T) {
 	if err := unknown.(*Transport).Put(ctx, "k", []byte("v")); err == nil {
 		t.Fatal("a write to an unknown database succeeded")
 	}
-	if len(defaultKV.store) != 0 {
-		t.Fatalf("the default store was written: %v", defaultKV.store)
+	if len(defaultKV.Store) != 0 {
+		t.Fatalf("the default store was written: %v", defaultKV.Store)
 	}
 }
 
