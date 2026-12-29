@@ -179,6 +179,7 @@ func newVlogCmd() *cobra.Command {
 		newVlogHeadCmd(),
 		newVlogSignHeadCmd(),
 		newVlogAddCosignaturesCmd(),
+		newVlogCosignCmd(),
 		newVlogRotateKeyCmd(),
 		newVlogExpireCmd(),
 		newVlogWatchCmd(),

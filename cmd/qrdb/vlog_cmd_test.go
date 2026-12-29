@@ -21,10 +21,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog/vlogtest"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
@@ -218,7 +223,7 @@ func TestPrintVlogHashes_EmptyPrintsNothing(t *testing.T) {
 
 func TestNewVlogCmd_RegistersTheVerbs(t *testing.T) {
 	cmd := newVlogCmd()
-	want := []string{"add-cosignatures", "append", "create", "expire", "get", "head", "list", "prove-consistency", "prove-inclusion", "rotate-key", "sign-head", "watch"}
+	want := []string{"add-cosignatures", "append", "cosign", "create", "expire", "get", "head", "list", "prove-consistency", "prove-inclusion", "rotate-key", "sign-head", "watch"}
 	var got []string
 	for _, sub := range cmd.Commands() {
 		got = append(got, sub.Name())
@@ -426,6 +431,148 @@ func TestVlogAddCosignaturesCommand(t *testing.T) {
 	}
 	if _, err := cli.run("table", "add-cosignatures", "--log", "ledger", "--checkpoint", "-"); err == nil {
 		t.Fatal("an empty checkpoint was accepted")
+	}
+}
+
+// writeVlogFile writes content to a new file of mode and returns its path.
+func writeVlogFile(t *testing.T, content string, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// newVlogWitness creates and signs the log ledger, which asks threshold of two
+// co-signers. It returns the --cosigner values of the first, a witness over
+// TLS that wants a token, and of the second, which is down.
+func newVlogWitness(t *testing.T, cli *vlogCLI, threshold int) (up, down string) {
+	t.Helper()
+	w, absent := servicetest.NewCosigner(t, "w1.example.com"), servicetest.NewCosigner(t, "w2.example.com")
+	out, err := cli.run("json", "create", "--log", "ledger", "--origin", servicetest.LogOrigin, "--signing-key-type", "ed25519",
+		"--cosigner", cosignerFlag(w.Key), "--cosigner", cosignerFlag(absent.Key), "--cosign-threshold", strconv.Itoa(threshold))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var created vlogwire.CreateResult
+	if err := json.Unmarshal([]byte(out), &created); err != nil || created.Key == nil {
+		t.Fatalf("create printed %q: %v", out, err)
+	}
+	cli.must("append", "--log", "ledger", "--entry", "a")
+	cli.must("sign-head", "--log", "ledger")
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/vlog/add-checkpoint" || r.Header.Get("Authorization") != "Bearer secret" {
+			http.Error(rw, "no", http.StatusUnauthorized)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_, _, checkpoint, err := vlog.ParseAddCheckpoint(body)
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusBadRequest)
+			return
+		}
+		note := w.Cosign(t, servicetest.LogOrigin, vlog.HeadKey{Version: created.Key.Version, PublicKey: created.Key.PublicKey}, checkpoint)
+		_, _ = rw.Write(bytes.TrimPrefix(note, checkpoint))
+	}))
+	t.Cleanup(server.Close)
+	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	return "url=" + server.URL + "/vlog,token-file=" + writeVlogFile(t, "secret\n", 0o600) + ",ca-file=" + writeVlogFile(t, ca, 0o600),
+		"url=" + closed.URL + "/vlog"
+}
+
+// TestVlogCosignCommand: the command stores the lines of the co-signers that
+// answer, prints the cause for one that does not, and fails only when the
+// threshold is not met.
+func TestVlogCosignCommand(t *testing.T) {
+	t.Run("threshold met with one co-signer down", func(t *testing.T) {
+		cli := newVlogCLI(t)
+		up, down := newVlogWitness(t, cli, 1)
+		out := cli.must("cosign", "--log", "ledger", "--cosigner", down, "--cosigner", up)
+		requireContains(t, out, "Checkpoint size: 1", "/vlog stored w1.example.com\n", "/vlog failed: ", "Cosigned:        true (threshold 1)", "Cosigner:        w1.example.com at ")
+		requireContains(t, cli.must("head", "--log", "ledger", "--cosigned"), "Checkpoint size: 1", "Cosigned:        true (threshold 1)")
+	})
+
+	t.Run("one short of the threshold", func(t *testing.T) {
+		cli := newVlogCLI(t)
+		up, down := newVlogWitness(t, cli, 2)
+		for _, format := range []string{"table", "json", "yaml"} {
+			out, err := cli.run(format, "cosign", "--log", "ledger", "--cosigner", up, "--cosigner", down)
+			var short *VlogThresholdNotMetError
+			if !errors.As(err, &short) || short.Log != "ledger" || short.Size != 1 || short.Threshold != 2 {
+				t.Fatalf("%s: err = %v (%T), want *VlogThresholdNotMetError of ledger, size 1, threshold 2", format, err, err)
+			}
+			requireContains(t, short.Error(), `"ledger"`, "size 1", "threshold of 2")
+			requireContains(t, out, "w1.example.com", "refused")
+		}
+		out, _ := cli.run("json", "cosign", "--log", "ledger", "--cosigner", up, "--cosigner", down)
+		var got vlogCosignOutput
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("cosign printed %q: %v", out, err)
+		}
+		if got.Log != "ledger" || got.Size != 1 || got.Report.Cosigned || len(got.Answers) != 2 ||
+			got.Answers[0].Error != "" || strings.Join(got.Answers[0].Stored, ",") != "w1.example.com" ||
+			got.Answers[1].Error == "" || len(got.Answers[1].Stored) != 0 {
+			t.Fatalf("cosign = %+v, want the line of the first co-signer and the cause of the second", got)
+		}
+	})
+
+	t.Run("a log with no checkpoint", func(t *testing.T) {
+		cli := newVlogCLI(t)
+		cli.seed()
+		var none *sdk.VlogNoCheckpointError
+		if _, err := cli.run("table", "cosign", "--log", "ledger", "--cosigner", "url=https://w.example.com"); !errors.As(err, &none) {
+			t.Fatalf("err = %v (%T), want *sdk.VlogNoCheckpointError", err, err)
+		}
+	})
+}
+
+// TestVlogCosign_RefusesACosignerFlag: a value of another form is refused
+// before any co-signer is asked, and no refusal quotes a token.
+func TestVlogCosign_RefusesACosignerFlag(t *testing.T) {
+	const url = "url=https://w.example.com/vlog"
+	secret := writeVlogFile(t, "hunter2", 0o600)
+	cli := newVlogCLI(t)
+	refusal := func(t *testing.T, value string) error {
+		t.Helper()
+		_, err := cli.run("table", "cosign", "--log", "ledger", "--cosigner", value)
+		if err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Fatalf("--cosigner %q: err = %v, want a refusal without the token", value, err)
+		}
+		return err
+	}
+	for _, value := range []string{"", "https://w.example.com", "ca-file=ca.pem", "url=", url + "," + url, url + ",token=hunter2", url + ",token-file="} {
+		var flag *InvalidFlagValueError
+		if err := refusal(t, value); !errors.As(err, &flag) || flag.Flag != "cosigner" {
+			t.Errorf("--cosigner %q: err = %v (%T), want *InvalidFlagValueError", value, err, err)
+		}
+	}
+	for name, path := range map[string]string{
+		"readable by others": writeVlogFile(t, "hunter2", 0o644),
+		"empty":              writeVlogFile(t, " \n", 0o600),
+		"too long":           writeVlogFile(t, strings.Repeat("a", maxVlogTokenBytes+1), 0o600),
+		"a directory":        t.TempDir(),
+		"absent":             secret + ".absent",
+	} {
+		var file *VlogTokenFileError
+		if err := refusal(t, url+",token-file="+path); !errors.As(err, &file) || file.Path != path {
+			t.Errorf("token file %s: err = %v (%T), want *VlogTokenFileError", name, err, err)
+		}
+	}
+	var ca *transport.CAFileReadError
+	if err := refusal(t, url+",ca-file="+secret+".absent"); !errors.As(err, &ca) {
+		t.Errorf("absent CA file: err = %v (%T), want *transport.CAFileReadError", err, err)
+	}
+	var plain *sdk.HTTPCosignerURLError
+	if err := refusal(t, "url=http://w.example.com/vlog,token-file="+secret); !errors.As(err, &plain) {
+		t.Errorf("token without TLS: err = %v (%T), want *sdk.HTTPCosignerURLError", err, err)
 	}
 }
 
