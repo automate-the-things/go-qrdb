@@ -135,7 +135,7 @@ func TestRecord_DecodeRefusesMalformed(t *testing.T) {
 		t.Fatalf("Decode = %+v, want %+v", got, want)
 	}
 
-	// Nothing is checked of the reason, not even that there is one.
+	// A record does not check its reason: Service.Place does.
 	noReason := want
 	noReason.Reason = ""
 	if _, value, err := noReason.Encode(); err != nil {
