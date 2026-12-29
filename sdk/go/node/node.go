@@ -42,6 +42,8 @@
 //
 //   - Server() *server.Server  — the started multi-protocol server.
 //   - Client() *sdk.Client     — an in-process SDK client connected to the node.
+//   - ModuleConn() grpc.ClientConnInterface — an in-process connection to the
+//     modules passed with server.WithModule.
 //   - Close() error             — tears everything down in reverse order.
 //
 // # Seal lifecycle — barrier → unseal → BuildServices
@@ -98,6 +100,7 @@ import (
 	"log/slog"
 
 	"github.com/cockroachdb/pebble/v2/vfs"
+	"google.golang.org/grpc"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
@@ -105,6 +108,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -1428,6 +1432,9 @@ type Node struct {
 
 	srv    atomic.Pointer[server.Server]
 	client atomic.Pointer[sdk.Client]
+	// moduleConn is the in-process connection to the modules of srv, set
+	// and cleared with it.
+	moduleConn atomic.Pointer[embedded.ModuleConn]
 	// featureClient is the node's own in-process client for its feature
 	// gate. It is not gated on the node's seal probe: the gate's
 	// advertisement is node machinery, kept up while the node refuses
@@ -1871,6 +1878,28 @@ func (n *Node) Server() *server.Server { return n.srv.Load() }
 // nil when the node is in the sealed state.
 func (n *Node) Client() *sdk.Client { return n.client.Load() }
 
+// ModuleConn returns the in-process connection to the capability modules the
+// node was given with server.WithModule: a generated gRPC client built on it
+// calls a module as over the network, without a listener. The caller is the
+// identity the call's context carries (auth.WithIdentity), and each call is
+// admitted by the node's AuthMiddleware. Returns nil when the node is in the
+// sealed state or closed.
+func (n *Node) ModuleConn() grpc.ClientConnInterface {
+	if conn := n.moduleConn.Load(); conn != nil {
+		return conn
+	}
+	return nil
+}
+
+// closeModuleConn retracts the in-process module connection and ends the
+// calls on it. It runs before the server stops the modules behind it.
+func (n *Node) closeModuleConn() error {
+	if conn := n.moduleConn.Swap(nil); conn != nil {
+		return conn.Close()
+	}
+	return nil
+}
+
 // Services returns the lifecycle.Node that aggregates all service instances.
 // Embedders that need direct service references (e.g. to wire additional
 // protocol servers) use this accessor. When the node is in the sealed state
@@ -2269,6 +2298,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 			WatchHub:             n.watchHubOpts,
 			Index:                pending.cfg.Index,
 			TimeSeries:           pending.cfg.TimeSeries,
+			Raft:                 pending.cfg.Raft,
 			VolumeNodeID:         strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 			// Phase 1: Host, Manager, ReplicaID, RaftAddr, SystemTenant,
 			// PlacementStore, MultiplexLogDB are all left zero — IsolationRaft
@@ -3017,10 +3047,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			PlacementStore: svcNode.PlacementStore,
 			FeatureGate:    n.featureGate,
 			ClusterSealer:  n.clusterSeal,
-			// Dedicated shards snapshot on the system shard's cadence.
-			SnapshotEntries:    pending.cfg.Raft.SnapshotEntries,
-			CompactionOverhead: pending.cfg.Raft.CompactionOverhead,
-			VolumeNodeID:       strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
+			// Tenant shards run with the system shard's raft settings.
+			Raft:         pending.cfg.Raft,
+			VolumeNodeID: strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
 		})
 		if tiErr != nil {
 			n.stopTenantMoveWorker()
@@ -3485,6 +3514,7 @@ func (n *Node) Close() error {
 	// live-looking handle onto a stopped service graph — the accessors promise
 	// "a value or nil", and after Close the honest answer is nil for all of
 	// them, not just the three with an obvious owner.
+	record(n.closeModuleConn())
 	if client := n.client.Swap(nil); client != nil {
 		record(client.Close())
 	}
@@ -5396,13 +5426,23 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	}
 
 	srv := server.New(serverCfg, svcNode.KV, svcNode.Admin, allOpts...)
-	if err := srv.Start(); err != nil {
+	err = srv.Start()
+	var moduleConn *embedded.ModuleConn
+	if err == nil {
+		// After Start, which hands each module what its services need.
+		moduleConn, err = embedded.NewModuleConn(tp, server.ResolveModules(allOpts...), cfg.Auth.SODualFactor)
+		if err != nil {
+			srv.Stop()
+		}
+	}
+	if err != nil {
 		_ = client.Close()
 		n.client.Store(nil)
 		n.closeFeatureClient()
 		return &ServerCreateError{Err: err}
 	}
 	n.srv.Store(srv)
+	n.moduleConn.Store(moduleConn)
 	wired = true
 	return nil
 }
@@ -6272,13 +6312,9 @@ func buildClusteredRaftConfigs(
 		hostCfg.TransportConfig.MTLSConfig = mtls
 	}
 
-	shardCfg := quicraftconfig.Config{
-		ShardID:            cfg.Raft.ShardID,
-		ReplicaID:          cfg.Raft.ReplicaID,
-		MaxInMemLogSize:    cfg.Raft.MaxInMemLogSize,
-		SnapshotEntries:    cfg.Raft.SnapshotEntries,
-		CompactionOverhead: cfg.Raft.CompactionOverhead,
-	}
+	shardCfg := shardconfig.FromRaft(cfg.Raft)
+	shardCfg.ShardID = cfg.Raft.ShardID
+	shardCfg.ReplicaID = cfg.Raft.ReplicaID
 	if shardCfg.ShardID == 0 {
 		shardCfg.ShardID = shard.ShardKV
 	}

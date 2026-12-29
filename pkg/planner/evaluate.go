@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"reflect"
 	"strings"
+	"time"
 )
 
 // EntityEvaluator evaluates a set of predicates against entity values using
@@ -104,20 +105,25 @@ func (e *EntityEvaluator) matchPredicate(v reflect.Value, pred Predicate) bool {
 		return !equalValues(fieldVal, pred.Value)
 
 	case OpGt:
-		return compareValues(fieldVal, pred.Value) > 0
+		c, ordered := compareValues(fieldVal, pred.Value)
+		return ordered && c > 0
 
 	case OpGte:
-		return compareValues(fieldVal, pred.Value) >= 0
+		c, ordered := compareValues(fieldVal, pred.Value)
+		return ordered && c >= 0
 
 	case OpLt:
-		return compareValues(fieldVal, pred.Value) < 0
+		c, ordered := compareValues(fieldVal, pred.Value)
+		return ordered && c < 0
 
 	case OpLte:
-		return compareValues(fieldVal, pred.Value) <= 0
+		c, ordered := compareValues(fieldVal, pred.Value)
+		return ordered && c <= 0
 
 	case OpBetween:
-		return compareValues(fieldVal, pred.Value) >= 0 &&
-			compareValues(fieldVal, pred.ValueEnd) <= 0
+		lo, loOrdered := compareValues(fieldVal, pred.Value)
+		hi, hiOrdered := compareValues(fieldVal, pred.ValueEnd)
+		return loOrdered && hiOrdered && lo >= 0 && hi <= 0
 
 	case OpPrefix:
 		s, ok1 := fieldVal.(string)
@@ -139,32 +145,58 @@ func (e *EntityEvaluator) matchPredicate(v reflect.Value, pred Predicate) bool {
 	return false
 }
 
-// equalValues reports whether a and b are equal: numbers by value, whatever
-// their types, and everything else by reflect.DeepEqual. NaN equals nothing.
+// equalValues reports whether a and b are equal: numbers, strings and times by
+// value, as compareValues compares them, and everything else by
+// reflect.DeepEqual. NaN equals nothing.
 func equalValues(a, b interface{}) bool {
-	if c, ordered, ok := compareNumbers(a, b); ok {
-		return ordered && c == 0
+	if c, ordered := compareValues(a, b); ordered {
+		return c == 0
+	}
+	if _, _, numbers := compareNumbers(a, b); numbers {
+		return false // NaN
 	}
 	return reflect.DeepEqual(a, b)
 }
 
-// compareValues compares two values of compatible types and returns:
+// compareValues compares two values that have an order and returns:
 //
 //	-1 if a < b
 //	 0 if a == b
 //	+1 if a > b
 //
-// Two strings compare as text and two numbers of any type by value.
-// Incomparable or unrecognized types, and NaN, return 0.
-func compareValues(a, b interface{}) int {
-	as, aIsStr := a.(string)
-	bs, bIsStr := b.(string)
-	if aIsStr && bIsStr {
-		return strings.Compare(as, bs)
+// Two strings compare as text, two numbers by value and two times by instant,
+// whatever their defined types. ordered is false, and the comparison 0, for
+// every other pair: a type with no order such as bool, two values of different
+// kinds, and NaN.
+func compareValues(a, b interface{}) (c int, ordered bool) {
+	if at, ok := timeValue(a); ok {
+		bt, ok := timeValue(b)
+		if !ok {
+			return 0, false
+		}
+		return at.Compare(bt), true
 	}
 
-	c, _, _ := compareNumbers(a, b)
-	return c
+	av, bv := reflect.ValueOf(a), reflect.ValueOf(b)
+	if av.Kind() == reflect.String && bv.Kind() == reflect.String {
+		return strings.Compare(av.String(), bv.String()), true
+	}
+
+	c, ordered, _ = compareNumbers(a, b)
+	return c, ordered
+}
+
+// timeValue returns the time v holds, itself or through a non-nil pointer.
+func timeValue(v interface{}) (time.Time, bool) {
+	switch t := v.(type) {
+	case time.Time:
+		return t, true
+	case *time.Time:
+		if t != nil {
+			return *t, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // compareNumbers compares a and b by value without rounding, so two integers
