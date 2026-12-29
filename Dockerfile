@@ -40,9 +40,12 @@ RUN --mount=type=secret,id=gomodauth \
 # Copy source and build.
 COPY . .
 ARG BUILD_TAGS="codec_json raft qrdb_ts qrdb_vector"
+# The release's version: release.yml passes the tag's, which an -alpha cut may
+# carry above VERSION (release-versioning.md §5); unset, VERSION names it.
+ARG BUILD_VERSION=""
 RUN CGO_ENABLED=1 go build \
     -tags "${BUILD_TAGS}" \
-    -ldflags "-X github.com/jeremyhahn/go-qrdb/pkg/release.version=$(cat VERSION) -X main.buildDate=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+    -ldflags "-X github.com/jeremyhahn/go-qrdb/pkg/release.version=${BUILD_VERSION:-$(cat VERSION)} -X main.buildDate=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
     -o /build/bin/qrdbd \
     ./cmd/qrdbd
 

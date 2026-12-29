@@ -117,6 +117,18 @@ func New(h *quicraft.Host, opts ...Option) *HostAdapter {
 	return a
 }
 
+// WithdrawFeature withdraws f's activation on behalf of this node's
+// system-shard replica (featuregate.Gate.WithdrawDecision) and returns the
+// decision record that stands. A host with no gate -- no transport, so one
+// binary -- has no activation to withdraw and refuses with
+// *featuregate.UngatedError.
+func (a *HostAdapter) WithdrawFeature(ctx context.Context, f feature.Feature) (featuregate.DecisionRecord, error) {
+	if a.gate == nil {
+		return featuregate.DecisionRecord{}, &featuregate.UngatedError{}
+	}
+	return a.gate.WithdrawDecision(ctx, f)
+}
+
 // HealthCheck reports the host's health, degraded when the feature gate has
 // found that the cluster activated a feature this binary lacks: the node
 // cannot take part in the cluster, and a composer that cannot refuse to

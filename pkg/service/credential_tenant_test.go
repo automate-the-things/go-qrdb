@@ -17,6 +17,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -269,16 +270,19 @@ func TestCredentialService_UnboundTenantStoresRefuse(t *testing.T) {
 }
 
 // A tenant with no dedicated barrier (one on the shared system barrier) is
-// refused on every verb.
+// refused on every verb with *NoTenantCredentialStoreError naming it
+// (go-qrdb#2081: a state of the tenant, not a missing node capability).
 func TestCredentialService_SharedBarrierTenantRefuses(t *testing.T) {
 	f := newTenantCredentialFixture(t)
 	ctx := tenant.WithTenantID(context.Background(), "initech")
 	for name, verb := range credentialVerbs {
 		t.Run(name, func(t *testing.T) {
-			var unsupported *CapabilityUnsupportedError
+			var noStore *NoTenantCredentialStoreError
 			err := verb(ctx, f.svc)
-			require.True(t, errors.As(err, &unsupported), "got %v, want *CapabilityUnsupportedError", err)
-			assert.Contains(t, unsupported.Message, `"initech"`)
+			require.True(t, errors.As(err, &noStore), "got %v, want *NoTenantCredentialStoreError", err)
+			assert.Equal(t, "initech", noStore.TenantID)
+			assert.ErrorIs(t, err, credentials.ErrNoTenantBarrier)
+			assert.Contains(t, err.Error(), "dedicated barrier")
 		})
 	}
 }
@@ -464,6 +468,57 @@ func TestCredentialService_RotateDueSkipsASealedTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, rotated)
 	assert.Zero(t, calls)
+}
+
+// sharedBarrierListing lists, beside the registry's own tenants, one tenant
+// with no dedicated barrier: the registry answers it as unknown, so its
+// store resolves to credentials.ErrNoTenantBarrier.
+type sharedBarrierListing struct {
+	*seal.BarrierRegistry
+	shared string
+}
+
+func (l sharedBarrierListing) ListTenants() []string {
+	return append(l.BarrierRegistry.ListTenants(), l.shared)
+}
+
+// TestCredentialService_RotateDueSkipsATenantWithoutBarrier: a tenant with
+// no dedicated barrier keeps no credential store, so the sweep skips it
+// without reporting it, and the other tenants' due policies still rotate
+// (go-qrdb#2081).
+func TestCredentialService_RotateDueSkipsATenantWithoutBarrier(t *testing.T) {
+	f := newTenantCredentialFixture(t, credentials.WithRotationValueSource(
+		func(ctx context.Context, _, _ string) (*secure.Buffer, error) {
+			return secure.NewBufferFromBytes([]byte(tenant.FromContext(ctx) + "-rotated"))
+		}))
+	policy := credentials.RotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 1}
+	for _, ctx := range []context.Context{f.acme, f.globex} {
+		require.NoError(t, f.svc.CredentialStore(ctx, "db-pass", []byte("secret")))
+		require.NoError(t, f.svc.CredentialSetRotationPolicy(ctx, "db-pass", policy))
+	}
+	svc := f.svc.(*CredentialService)
+	// "beta" sorts between acme and globex, so the sweep must go past it.
+	svc.tenants = sharedBarrierListing{BarrierRegistry: f.registry, shared: "beta"}
+	_, err := svc.CredentialList(tenant.WithTenantID(context.Background(), "beta"))
+	require.ErrorIs(t, err, credentials.ErrNoTenantBarrier, "the listed tenant must have no dedicated barrier")
+
+	rotated, err := svc.CredentialRotateDue(context.Background(), time.Now().Add(2*time.Hour))
+	require.NoError(t, err, "a tenant without a dedicated barrier failed the sweep")
+	assert.Equal(t, 2, rotated)
+	assert.Equal(t, "acme-rotated", retrieveTenantCredential(f.acme, t, f.svc, "db-pass"))
+	assert.Equal(t, "globex-rotated", retrieveTenantCredential(f.globex, t, f.svc, "db-pass"))
+}
+
+// TestNoTenantCredentialStoreError_Is: the refusal stores nothing, so it
+// matches ErrNotStored, and it still matches credentials.ErrNoTenantBarrier.
+func TestNoTenantCredentialStoreError_Is(t *testing.T) {
+	err := error(&NoTenantCredentialStoreError{TenantID: "initech"})
+	assert.ErrorIs(t, err, ErrNotStored)
+	assert.ErrorIs(t, err, credentials.ErrNoTenantBarrier)
+	wrapped := fmt.Errorf("list: %w", err)
+	assert.ErrorIs(t, wrapped, ErrNotStored)
+	assert.ErrorIs(t, wrapped, credentials.ErrNoTenantBarrier)
+	assert.NotErrorIs(t, err, credentials.ErrTenantBarrierSealed)
 }
 
 // A tenant whose store cannot be resolved is reported by ID, wrapping the

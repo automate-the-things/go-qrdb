@@ -61,6 +61,7 @@ func (s *sealDisabledBarrierService) BarrierStatus(ctx context.Context) (*Barrie
 		return nil, err
 	}
 	status.InitializedAt = time.Time{}
+	status.SealDisabled = true
 	return status, nil
 }
 

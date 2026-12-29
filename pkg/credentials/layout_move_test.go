@@ -107,7 +107,7 @@ func putLayout(t *testing.T, st Store, name, value string) []string {
 
 func requireValue(t *testing.T, st Store, key, want string) {
 	t.Helper()
-	got, err := st.Get(context.Background(), key)
+	got, err := sealedView(st).Get(context.Background(), key)
 	require.NoError(t, err, key)
 	assert.Equal(t, want, string(got), key)
 }
@@ -635,12 +635,12 @@ func TestMoveLayout_DeletedCredentialNotResurrected(t *testing.T) {
 	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v1")))
 
 	from := &faultyStore{Store: first, op: "delete", key: credentialPrefix + "db"}
-	require.ErrorIs(t, moveLayout(ctx, from, second), errInjected)
+	require.ErrorIs(t, moveLayout(ctx, svc.sealStore(from), svc.sealStore(second)), errInjected)
 	require.NoError(t, svc.BindStore(ctx, second))
 	assert.Equal(t, "v1", retrieveString(t, svc, "db"))
 	require.NoError(t, svc.DeleteCredential(ctx, "db"))
 
-	require.NoError(t, moveLayout(ctx, from, second))
+	require.NoError(t, moveLayout(ctx, svc.sealStore(from), svc.sealStore(second)))
 	_, err := svc.retrieveBytes(ctx, "db")
 	require.ErrorIs(t, err, ErrCredentialNotFound)
 	for _, prefix := range layoutPrefixes {
@@ -712,13 +712,13 @@ func TestMoveLayout_SettledNameFencesLaterSource(t *testing.T) {
 		}
 	}
 
-	require.NoError(t, moveLayout(ctx, a, dest))
+	require.NoError(t, moveLayout(ctx, svc.sealStore(a), svc.sealStore(dest)))
 	require.NoError(t, svc.BindStore(ctx, dest))
 	assert.Equal(t, "from-a", retrieveString(t, svc, "db"))
 	require.NoError(t, svc.DeleteCredential(ctx, "db"))
 
 	var conflict *LayoutConflictError
-	require.ErrorAs(t, moveLayout(ctx, b, dest), &conflict)
+	require.ErrorAs(t, moveLayout(ctx, svc.sealStore(b), svc.sealStore(dest)), &conflict)
 	assert.Equal(t, []string{"db"}, conflict.Names)
 	_, err := svc.retrieveBytes(ctx, "db")
 	require.ErrorIs(t, err, ErrCredentialNotFound)
@@ -881,7 +881,7 @@ func TestBindStoreFrom_CancelledWaitLeavesStoreBound(t *testing.T) {
 	assert.Nil(t, pending, "no move is pending")
 	cur, err := svc.store.current()
 	require.NoError(t, err)
-	assert.Same(t, a, cur, "the old store stays bound")
+	assert.Same(t, a, unsealedStore(cur), "the old store stays bound")
 	require.NoError(t, svc.StoreCredential(ctx, "e", []byte("ve")))
 	assert.Equal(t, "vd", retrieveString(t, svc, "d"))
 	assert.Equal(t, "ve", retrieveString(t, svc, "e"))

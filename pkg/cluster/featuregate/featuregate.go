@@ -346,9 +346,17 @@ const OrderedUniqueCheck feature.Feature = "ordered-unique-check"
 // (docs/secondary-indexes/engineering.md).
 const IndexRescope feature.Feature = "index-rescope"
 
+// CredentialSealedValues is the sealed credential value format: a value under
+// a credential key written as the sealed magic and an AEAD body under the
+// credential data key (pkg/credentials keywrap.go). A binary without it
+// returns that ciphertext to a caller as the credential itself, so until every
+// member advertises this feature the credential service writes values in the
+// plaintext format; it reads both formats at all times.
+const CredentialSealedValues feature.Feature = "credential-sealed-values"
+
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
@@ -372,6 +380,9 @@ const (
 
 	// ActivationPrefix is where activated features are recorded, one
 	// permanent key per feature: "__sys:cluster/features/activated/{feature}".
+	// It is written once the feature's committed-acknowledgement round is
+	// complete (CommittedPrefix): every gate enables a feature from this
+	// key, never from its decision alone.
 	ActivationPrefix = "__sys:cluster/features/activated/"
 	// RecordedPrefix is where each member announces that its activation
 	// ledger holds a feature as prepared, before the cluster may decide
@@ -382,6 +393,20 @@ const (
 	// an older binary: rollback from N+1 to N stays possible until the
 	// decision commits (rolling-upgrades clause (4)).
 	RecordedPrefix = "__sys:cluster/features/recorded/"
+	// CommittedPrefix is where each member acknowledges that its
+	// activation ledger holds a decided feature as committed:
+	// "__sys:cluster/features/committed/{feature}/{replicaID}". A gate
+	// that reads an activated decision writes the committed entry to its
+	// ledger (synced) first and the key second, and enables the feature
+	// -- by the key under ActivationPrefix -- only once every committed
+	// system-shard member's key exists, witnesses included. A member that
+	// was down while the decision committed holds the feature prepared
+	// only; until it restarts on a binary with the feature and
+	// acknowledges, no member enables it, so no entry that needs the
+	// feature reaches a log that member may replay, and its restart on a
+	// binary without the feature is refused from the decision
+	// (CheckActivated).
+	CommittedPrefix = "__sys:cluster/features/committed/"
 	// DecisionPrefix holds the cluster's one decision record per gated
 	// feature: "__sys:cluster/features/decision/{feature}", a
 	// decisionRecord whose State is DecisionActivated or
@@ -393,8 +418,12 @@ const (
 	// next Epoch, once every member that withdrew has left the committed
 	// system-shard membership. An activated record is never rewritten. An
 	// activated decision is the commit point of the feature's activation:
-	// the gate writes the key under ActivationPrefix, and moves its ledger
-	// entry to committed, only after it reads it. A withdrawn decision
+	// a gate moves its ledger entry to committed, and acknowledges so
+	// under CommittedPrefix, only after it reads it, and the key under
+	// ActivationPrefix is written only once every committed system-shard
+	// member has acknowledged. A binary that lacks a feature whose
+	// decision reads activated is refused at startup (CheckActivated)
+	// whether or not that round has completed. A withdrawn decision
 	// makes every member drop its prepared ledger entry and its
 	// RecordedPrefix key; an open one lets the activation run again.
 	DecisionPrefix = "__sys:cluster/features/decision/"
@@ -539,6 +568,12 @@ type Gate struct {
 	// does not implement has no flag and is never enabled.
 	activated map[feature.Feature]*atomic.Bool
 
+	// features is supported as it stood when the gate was built: the
+	// features this binary implements, in supported order. The gate reads
+	// this snapshot, never the package variable, from its own goroutine
+	// and its callers alike; it is not written after New.
+	features []feature.Feature
+
 	// ledgerDir holds the activation ledger; ledgerMu serialises its
 	// writes. A flag in activated is set only after its feature is in the
 	// ledger (recordLedger).
@@ -571,6 +606,12 @@ type Gate struct {
 	fenceStop   chan struct{}
 	fenceWG     sync.WaitGroup
 	view        atomic.Pointer[map[viewKey]cluster.Member]
+	// viewGen counts, per advertisement store, the events apply folded into
+	// view; guarded by mu. reseed installs a store's listing only when no
+	// event of that store was applied while it listed, so an older listing
+	// never replaces a newer event (a withdrawal would otherwise come back
+	// until the next refresh).
+	viewGen map[int]uint64
 
 	// releases maps a system-shard replica ID to the releases recorded
 	// under ReleasePrefix for it, replaced whole by recordRelease. It
@@ -603,6 +644,14 @@ type Gate struct {
 	// lock is taken only on those changes, never by Enabled or Activated.
 	changeMu sync.Mutex
 	changed  chan struct{}
+
+	// waitingOn maps a feature whose committed-acknowledgement round is
+	// incomplete to the members it waits on, as last logged (noteWaiting).
+	waitMu    sync.Mutex
+	waitingOn map[feature.Feature]string
+	// roundPending is set by an activation pass that left a round waiting:
+	// the run loop then polls after roundPoll, not only on the refresh.
+	roundPending atomic.Bool
 
 	runMu   sync.Mutex
 	started bool
@@ -670,6 +719,7 @@ func New(cfg Config) (*Gate, error) {
 		logger:      cfg.Logger,
 		ledgerDir:   cfg.LedgerDir,
 		activated:   make(map[feature.Feature]*atomic.Bool, len(supported)),
+		features:    slices.Clone(supported),
 		fenceStop:   make(chan struct{}),
 		proposeMu:   newCtxLock(),
 	}
@@ -679,7 +729,7 @@ func New(cfg Config) (*Gate, error) {
 	if g.logger == nil {
 		g.logger = slog.Default()
 	}
-	for _, f := range supported {
+	for _, f := range g.features {
 		g.activated[f] = new(atomic.Bool)
 	}
 	empty := map[viewKey]cluster.Member{}
@@ -690,7 +740,12 @@ func New(cfg Config) (*Gate, error) {
 }
 
 // Enabled reports whether feature may be used in shardID's group: one atomic
-// load of the cluster-wide activation flag, nothing else.
+// load of the cluster-wide activation flag, nothing else. The flag is set
+// only from the key under ActivationPrefix, which is written once every
+// committed system-shard member has acknowledged the activated decision
+// (CommittedPrefix): an activated decision alone leaves Enabled false, so a
+// member that was down while the decision committed, and could restart on
+// a binary without the feature, never replays an entry that needs it.
 //
 // It used to also answer true, ahead of cluster-wide activation, for a group
 // whose CURRENT members all happened to advertise the feature (decide,
@@ -1249,8 +1304,15 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 			return false
 		}
 	}
-	for _, f := range supported {
-		if !g.Activated(f) && !g.decide(shardID, f, false) {
+	// A feature decided activated binds admission from the decision on,
+	// through the whole committed round, not only once its activation
+	// record lands: the round can outlast a member down at the decision.
+	decided, err := g.decidedActivated()
+	if err != nil {
+		return ConfigBinding{}, err
+	}
+	for _, f := range g.features {
+		if !g.Activated(f) && !slices.Contains(decided, f) && !g.decide(shardID, f, false) {
 			continue
 		}
 		if !supports(raftAddr, f) {
@@ -1949,9 +2011,24 @@ func (g *Gate) signalChange() {
 // The recorded activated_by is kept for audit, not re-verified: whether it
 // was a member when it wrote the record is not knowable from state that
 // survives the membership change.
+//
+// It also refuses a feature this binary lacks whose decision record reads
+// activated (DecisionPrefix) while no activation key exists yet: the
+// committed-acknowledgement round (CommittedPrefix) waits for this member,
+// and an older binary must not join it. A supported feature with such a
+// decision is committed and acknowledged by the gate's activation pass and
+// enabled once the round completes.
 func (g *Gate) CheckActivated(ctx context.Context, kv ActivationKV) error {
 	features, err := ActivatedFeatures(ctx, kv)
 	if err != nil {
+		return err
+	}
+	if err := decidedUnsupportedIn(ctx, kv, g.features); err != nil {
+		var refusal *UnsupportedFeatureError
+		if errors.As(err, &refusal) {
+			g.refusal.Store(refusal)
+			g.signalChange()
+		}
 		return err
 	}
 	if err := g.adopt(features); err != nil {
@@ -2108,6 +2185,12 @@ func recordedKey(f feature.Feature, id uint64) string {
 	return RecordedPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
 }
 
+// committedKey is member id's acknowledgement that its ledger holds f as
+// committed.
+func committedKey(f feature.Feature, id uint64) string {
+	return CommittedPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
+}
+
 // toldKey is the key RecordTold writes for the joiner with replica id.
 func toldKey(f feature.Feature, id uint64) string {
 	return ToldPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
@@ -2186,7 +2269,7 @@ func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
 	}
 	stores := g.stores.Load()
 	if stores == nil {
-		for _, f := range supported {
+		for _, f := range g.features {
 			if g.Activated(f) {
 				return &StoreError{Op: "list told activations", Err: errNoAdmissionStore}
 			}
@@ -2196,8 +2279,22 @@ func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
 	defer cancel()
 	activated, err := ActivatedFeatures(ctx, stores.kv)
-	if err != nil || len(activated) == 0 {
+	if err != nil {
 		return err
+	}
+	// A candidate must also have been told of a feature decided activated
+	// whose committed round is still open.
+	decided, err := decidedActivatedFeatures(ctx, stores.kv)
+	if err != nil {
+		return err
+	}
+	for _, f := range decided {
+		if !slices.Contains(activated, f) {
+			activated = append(activated, f)
+		}
+	}
+	if len(activated) == 0 {
+		return nil
 	}
 	view, err := g.admissionView(ctx)
 	if err != nil {
@@ -2225,7 +2322,11 @@ func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
 // CheckActivated refuses with *UnsupportedFeatureError when the cluster
 // has activated a feature this binary does not implement. It is the check
 // a node that runs no Gate -- one whose groups cannot hold another binary --
-// still makes at startup.
+// still makes at startup. A feature whose decision record reads activated
+// counts as activated here even before its committed-acknowledgement round
+// completes (CommittedPrefix): the round waits for every member, so a
+// member restarting on a binary without the feature is refused before it
+// could rejoin.
 func CheckActivated(ctx context.Context, kv ActivationKV) error {
 	features, err := ActivatedFeatures(ctx, kv)
 	if err != nil {
@@ -2236,7 +2337,80 @@ func CheckActivated(ctx context.Context, kv ActivationKV) error {
 			return &UnsupportedFeatureError{Feature: f}
 		}
 	}
+	return decidedUnsupported(ctx, kv)
+}
+
+// decidedUnsupported returns *UnsupportedFeatureError for the first
+// feature, in key order, that this binary does not implement and whose
+// decision record reads activated, a *StoreError or
+// *DecisionUnreadableError when such a record cannot be read, and nil
+// otherwise. A withdrawn or open decision refuses nothing.
+func decidedUnsupported(ctx context.Context, kv ActivationKV) error {
+	return decidedUnsupportedIn(ctx, kv, supported)
+}
+
+// decidedUnsupportedIn is decidedUnsupported for a binary that implements
+// features: a Gate passes the snapshot it was built with.
+func decidedUnsupportedIn(ctx context.Context, kv ActivationKV, features []feature.Feature) error {
+	keys, err := kv.ListAll(ctx, DecisionPrefix)
+	if err != nil {
+		return &StoreError{Op: "list decisions", Err: err}
+	}
+	for _, key := range keys {
+		// A key outside DecisionPrefix is no decision record, whatever a
+		// store lists for the prefix.
+		name, ok := strings.CutPrefix(key, DecisionPrefix)
+		f := feature.Feature(name)
+		if !ok || f == "" || slices.Contains(features, f) {
+			continue
+		}
+		rec, _, err := readDecisionValue(ctx, kv, f)
+		if err != nil {
+			return err
+		}
+		if rec.State == DecisionActivated {
+			return &UnsupportedFeatureError{Feature: f}
+		}
+	}
 	return nil
+}
+
+// decidedActivatedFeatures returns the features whose decision record is
+// DecisionActivated, whether or not their activation record has landed.
+// An unreadable decision is an error, never a feature left out.
+func decidedActivatedFeatures(ctx context.Context, kv ActivationKV) ([]feature.Feature, error) {
+	keys, err := kv.ListAll(ctx, DecisionPrefix)
+	if err != nil {
+		return nil, &StoreError{Op: "list decisions", Err: err}
+	}
+	var features []feature.Feature
+	for _, key := range keys {
+		name, ok := strings.CutPrefix(key, DecisionPrefix)
+		if !ok || name == "" {
+			continue
+		}
+		f := feature.Feature(name)
+		rec, _, err := readDecisionValue(ctx, kv, f)
+		if err != nil {
+			return nil, err
+		}
+		if rec.State == DecisionActivated && !slices.Contains(features, f) {
+			features = append(features, f)
+		}
+	}
+	return features, nil
+}
+
+// decidedActivated reads decidedActivatedFeatures from the gate's admission
+// store. A gate with no admission store has read no decision, so nil.
+func (g *Gate) decidedActivated() ([]feature.Feature, error) {
+	stores := g.stores.Load()
+	if stores == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
+	defer cancel()
+	return decidedActivatedFeatures(ctx, stores.kv)
 }
 
 // activationRecord is the value stored under an activation key.
@@ -2377,7 +2551,7 @@ func readDecisionValue(ctx context.Context, kv ActivationKV, f feature.Feature) 
 // prepared ledger entry and its RecordedPrefix key; every other member's
 // gate does the same when it reads the record.
 func (g *Gate) Withdraw(ctx context.Context, f feature.Feature) error {
-	if !slices.Contains(supported, f) {
+	if !slices.Contains(g.features, f) {
 		return &UnknownFeatureError{Feature: f}
 	}
 	stores := g.stores.Load()
@@ -2414,6 +2588,21 @@ func (g *Gate) Withdraw(ctx context.Context, f feature.Feature) error {
 	}
 	g.logger.Info("feature gate: feature withdrawn by this member", "feature", string(f))
 	return g.dropPrepared(ctx, kv, f)
+}
+
+// WithdrawDecision withdraws f as Withdraw does and returns the decision
+// record that stands after it: withdrawn, naming this member among the
+// replicas that withdrew it.
+func (g *Gate) WithdrawDecision(ctx context.Context, f feature.Feature) (DecisionRecord, error) {
+	if err := g.Withdraw(ctx, f); err != nil {
+		return DecisionRecord{}, err
+	}
+	stores := g.stores.Load()
+	if stores == nil {
+		return DecisionRecord{}, &StoreError{Op: "read decision of feature " + string(f), Err: errNoAdmissionStore}
+	}
+	rec, _, err := readDecisionValue(ctx, stores.kv, f)
+	return rec, err
 }
 
 // dropPrepared undoes this member's prepare of a withdrawn f: it deletes
@@ -2620,12 +2809,6 @@ func (g *Gate) withdrawRelease(ctx context.Context, kv ActivationKV, key string)
 	return nil
 }
 
-// sourcedEvent is an advertisement event tagged with the store it came from.
-type sourcedEvent struct {
-	source int
-	event  cluster.MemberEvent
-}
-
 // Start runs the startup check, seeds the advertisement view from every
 // store in adverts -- the feature advertisements, and the member
 // registrations when dynamic membership keeps them -- and starts the
@@ -2670,15 +2853,17 @@ func (g *Gate) Start(ctx context.Context, kv ActivationKV, adverts ...cluster.Me
 	g.activate(ctx, kv)
 	g.stores.Store(&admissionStores{kv: kv, adverts: slices.Clone(adverts)})
 
-	events := make(chan sourcedEvent, 64)
+	// changed wakes the run loop after a follower folded an event into
+	// the view; one pending wake covers any number of events.
+	changed := make(chan struct{}, 1)
 	g.started = true
 	g.cancel = cancel
 	for i, store := range adverts {
 		g.wg.Add(1)
-		go g.follow(runCtx, i, store, watches[i], events)
+		go g.follow(runCtx, i, store, watches[i], changed)
 	}
 	g.wg.Add(1)
-	go g.run(runCtx, kv, adverts, events)
+	go g.run(runCtx, kv, adverts, changed)
 	return nil
 }
 
@@ -2735,12 +2920,12 @@ func (g *Gate) Close() error {
 	return nil
 }
 
-// follow forwards one store's advertisement events, re-subscribing on the
+// follow applies one store's advertisement events, re-subscribing on the
 // refresh interval when its watch is unavailable or ends.
-func (g *Gate) follow(ctx context.Context, source int, store cluster.MembershipStore, ch <-chan cluster.MemberEvent, out chan<- sourcedEvent) {
+func (g *Gate) follow(ctx context.Context, source int, store cluster.MembershipStore, ch <-chan cluster.MemberEvent, changed chan<- struct{}) {
 	defer g.wg.Done()
 	for {
-		if ch != nil && !g.forward(ctx, source, ch, out) {
+		if ch != nil && !g.forward(ctx, source, ch, changed) {
 			return
 		}
 		select {
@@ -2756,9 +2941,20 @@ func (g *Gate) follow(ctx context.Context, source int, store cluster.MembershipS
 	}
 }
 
-// forward relays ch until it closes (true: re-subscribe) or ctx ends
-// (false). It does not rely on the store closing ch when ctx ends.
-func (g *Gate) forward(ctx context.Context, source int, ch <-chan cluster.MemberEvent, out chan<- sourcedEvent) bool {
+// forward folds each event of ch into the view as it arrives, until ch
+// closes (true: re-subscribe) or ctx ends (false), and tells run the view
+// changed. It does not wait for run: an activation pass can hold run for
+// many seconds -- its reads wait on a leader, across a leader change among
+// them -- and a node's withdrawal queued behind it would keep counting in
+// the view all that time (go-qrdb#2365). It does not rely on the store
+// closing ch when ctx ends.
+//
+// Followers of several stores and the run loop's refresh (reseed) thus
+// fold into the view concurrently. Both take g.mu, so they serialize; and
+// reseed installs a listing only when no event of its store was applied
+// while it listed (viewGen), so a refresh never puts back an advertisement
+// an event has withdrawn.
+func (g *Gate) forward(ctx context.Context, source int, ch <-chan cluster.MemberEvent, changed chan<- struct{}) bool {
 	for {
 		select {
 		case <-ctx.Done():
@@ -2767,20 +2963,23 @@ func (g *Gate) forward(ctx context.Context, source int, ch <-chan cluster.Member
 			if !ok {
 				return true
 			}
+			g.apply(source, ev)
 			select {
-			case out <- sourcedEvent{source: source, event: ev}:
-			case <-ctx.Done():
-				return false
+			case changed <- struct{}{}:
+			default: // run has a pass pending already
 			}
 		}
 	}
 }
 
-// run applies advertisement events and refreshes on a timer. Each pass first
+// run re-evaluates the gate whenever a follower changed the view and on a
+// timer, which also refreshes the view from the stores. Each pass first
 // adopts the activations this replica has applied (adoptApplied): the
 // linearizable reads after it wait on a leader, and can take many seconds on
 // a slow disk or across a leader change, while the local read does not.
-func (g *Gate) run(ctx context.Context, kv ActivationKV, adverts []cluster.MembershipStore, events <-chan sourcedEvent) {
+// follow folds the advertisement events into the view; run passes over the
+// activations once per change it reports.
+func (g *Gate) run(ctx context.Context, kv ActivationKV, adverts []cluster.MembershipStore, changed <-chan struct{}) {
 	defer g.wg.Done()
 	ticker := time.NewTicker(g.refresh)
 	defer ticker.Stop()
@@ -2788,8 +2987,10 @@ func (g *Gate) run(ctx context.Context, kv ActivationKV, adverts []cluster.Membe
 		select {
 		case <-ctx.Done():
 			return
-		case ev := <-events:
-			g.apply(ev.source, ev.event)
+		case <-changed:
+			g.adoptApplied(ctx, kv)
+			g.activate(ctx, kv)
+		case <-g.pollRound():
 			g.adoptApplied(ctx, kv)
 			g.activate(ctx, kv)
 		case <-ticker.C:
@@ -2819,6 +3020,10 @@ func (g *Gate) apply(source int, ev cluster.MemberEvent) {
 	for k, m := range current {
 		next[k] = m
 	}
+	if g.viewGen == nil {
+		g.viewGen = make(map[int]uint64)
+	}
+	g.viewGen[source]++
 	key := viewKey{source: source, nodeID: ev.Member.NodeID}
 	switch ev.Type {
 	case cluster.MemberJoined:
@@ -2832,14 +3037,28 @@ func (g *Gate) apply(source int, ev cluster.MemberEvent) {
 	g.replaceLocked(next)
 }
 
-// reseed replaces one store's part of the view with its current records.
+// reseed replaces one store's part of the view with its current records. A
+// list an event of this store overtook -- one apply folded in while the list
+// was read --
+// may predate that event, so it is dropped rather than undo the event; the
+// next refresh lists again.
 func (g *Gate) reseed(ctx context.Context, source int, store cluster.MembershipStore) error {
+	g.mu.Lock()
+	gen := g.viewGen[source]
+	g.mu.Unlock()
 	members, err := store.ListMembers(ctx)
 	if err != nil {
 		return &StoreError{Op: "list advertisements", Err: err}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.viewGen[source] != gen {
+		// An event of this store was applied while it listed: the listing
+		// may predate it, so the view keeps the event and the next refresh
+		// lists again.
+		g.logger.Debug("feature gate: advertisement refresh raced an event; kept the event", "source", source)
+		return nil
+	}
 	current := *g.view.Load()
 	next := make(map[viewKey]cluster.Member, len(current)+len(members))
 	for k, m := range current {
@@ -2881,15 +3100,21 @@ func sameView(a, b map[viewKey]cluster.Member) bool {
 // every system-shard member -- witnesses included -- now supports. The
 // decision record (DecisionPrefix) is the commit point and an activated one
 // is permanent; withdrawn decisions are settled first (settleWithdrawals),
-// and a withdrawn feature stays off and unprepared. A failure is retried on
-// the next refresh.
+// and a withdrawn feature stays off and unprepared. While an activated
+// decision's committed-acknowledgement round is incomplete the feature is
+// not enabled, so each pass runs commit again until every member has
+// acknowledged; while one is, the pass records it in roundPending, and the
+// run loop runs the next pass after roundPoll rather than the refresh. A
+// failure is retried on the next refresh.
 func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 	g.settleWithdrawals(ctx, kv)
-	for _, f := range supported {
+	waiting := false
+	defer func() { g.roundPending.Store(waiting) }()
+	for _, f := range g.features {
 		if g.activated[f].Load() || !g.decide(g.systemShard, f, true) {
 			continue
 		}
-		rec, won, err := g.prepareAndDecide(ctx, kv, f)
+		rec, _, err := g.prepareAndDecide(ctx, kv, f)
 		if err != nil {
 			g.logger.Warn("feature gate: activation not decided; retrying on refresh",
 				"feature", string(f), "error", err)
@@ -2903,7 +3128,9 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 				"feature", string(f))
 			continue
 		}
-		g.commit(ctx, kv, f, rec, won)
+		if g.commit(ctx, kv, f, rec) {
+			waiting = true
+		}
 	}
 }
 
@@ -2954,22 +3181,51 @@ func (g *Gate) prepareAndDecide(ctx context.Context, kv ActivationKV, f feature.
 }
 
 // commit moves f to committed on this node once its decision reads
-// activated: the ledger first (synced), then the activation key every
-// gate adopts from (written by create-if-absent, so a node that commits
-// after a decider crashed between its decision and its activation key
-// writes it), then the feature is enabled here.
-func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, rec *DecisionRecord, won bool) {
+// activated, and enables it once every member has: the ledger first
+// (synced), then this member's acknowledgement under CommittedPrefix,
+// then -- only once every committed system-shard member, replica or
+// witness, has acknowledged (allCommitted) -- the activation key every
+// gate adopts from, then the feature is enabled here. The activation key
+// is written by create-if-absent, so whichever member completes the round
+// writes it, as does a node that commits after another crashed between
+// its acknowledgement and its activation key. Until the round completes
+// Enabled and Activated stay false, no entry that needs f is proposed,
+// and activate runs commit again on each refresh, and sooner (roundPoll)
+// while it reports the round waiting: it returns true then, so a peer's
+// acknowledgement, which wakes no follower, is read within roundPoll.
+//
+// A member that never acknowledges -- one permanently gone, or restarted
+// on a binary without f and refused by CheckActivated -- holds f off on
+// every member, and the activated decision refuses Withdraw. The way out
+// is to remove that member from the system shard: allCommitted counts only
+// committed members, so the round then completes. noteWaiting logs the
+// members the round waits on at Info whenever that set changes.
+func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, rec *DecisionRecord) (waiting bool) {
 	if err := g.recordLedger(f); err != nil {
 		g.logger.Error("feature gate: decided feature not committed in the ledger; "+
 			"this node does not enable it until it commits it",
 			"feature", string(f), "error", err)
 		return
 	}
+	if _, err := kv.PutIfAbsent(ctx, committedKey(f, g.self.ReplicaID), nil); err != nil {
+		g.logger.Warn("feature gate: committed feature not acknowledged; retrying on refresh",
+			"feature", string(f), "error", err)
+		return
+	}
+	missing, ok := g.uncommitted(ctx, kv, f)
+	if !ok {
+		return true
+	}
+	g.noteWaiting(f, missing)
+	if len(missing) > 0 {
+		return true
+	}
 	value, err := json.Marshal(activationRecord{Feature: f, ReplicaID: rec.ReplicaID})
 	if err != nil {
 		return
 	}
-	if _, err := kv.PutIfAbsent(ctx, ActivationPrefix+string(f), value); err != nil {
+	recorded, err := kv.PutIfAbsent(ctx, ActivationPrefix+string(f), value)
+	if err != nil {
 		g.logger.Warn("feature gate: activation not recorded; retrying on refresh",
 			"feature", string(f), "error", err)
 		return
@@ -2978,11 +3234,64 @@ func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, r
 		return // adopted meanwhile, and logged there
 	}
 	g.signalChange()
-	if won {
+	// The member whose write created the activation record reports the
+	// activation, whichever member decided it: under the committed round the
+	// decider acknowledges first and the last member to acknowledge records
+	// it. Every other member reports observing it.
+	if recorded {
 		g.logger.Info("feature gate: feature activated cluster-wide", "feature", string(f))
 	} else {
 		g.logger.Info("feature gate: feature activation observed", "feature", string(f))
 	}
+	return false
+}
+
+// noteWaiting records the members f's committed-acknowledgement round
+// waits on and logs them at Info whenever that set changes, so an operator
+// sees which member holds an activated feature off (see commit for the way
+// out). An empty missing ends the wait, logged once.
+func (g *Gate) noteWaiting(f feature.Feature, missing []uint64) {
+	ids := make([]string, 0, len(missing))
+	for _, id := range missing {
+		ids = append(ids, strconv.FormatUint(id, 10))
+	}
+	now := strings.Join(ids, ",")
+	g.waitMu.Lock()
+	before, was := g.waitingOn[f]
+	if now == "" {
+		delete(g.waitingOn, f)
+	} else {
+		if g.waitingOn == nil {
+			g.waitingOn = make(map[feature.Feature]string)
+		}
+		g.waitingOn[f] = now
+	}
+	g.waitMu.Unlock()
+	switch {
+	case now != "" && now != before:
+		g.logger.Info("feature gate: activated feature stays off until these system-shard members commit it; "+
+			"remove a member that will not return from the system shard",
+			"feature", string(f), "waiting_on", now)
+	case now == "" && was:
+		g.logger.Info("feature gate: every system-shard member committed the feature", "feature", string(f))
+	}
+}
+
+// roundPoll is how soon the run loop runs another activation pass while a
+// committed-acknowledgement round waits: a peer's acknowledgement wakes no
+// follower, so without it the round would complete only on the refresh.
+func (g *Gate) roundPoll() time.Duration {
+	return min(max(g.refresh/5, 50*time.Millisecond), time.Second)
+}
+
+// pollRound returns a channel that fires after roundPoll while an
+// activation round waits on acknowledgements, and nil -- which never fires --
+// otherwise.
+func (g *Gate) pollRound() <-chan time.Time {
+	if !g.roundPending.Load() {
+		return nil
+	}
+	return time.After(g.roundPoll())
 }
 
 // allRecorded reports whether every committed system-shard member, replica
@@ -3009,6 +3318,46 @@ func (g *Gate) allRecorded(ctx context.Context, kv ActivationKV, f feature.Featu
 		}
 	}
 	return g.candidatesTold(ctx, kv, f, members, keys)
+}
+
+// allCommitted reports whether every committed system-shard member,
+// replica or witness, has acknowledged under CommittedPrefix that its
+// ledger holds f as committed. A membership or store read that fails
+// reports false: the feature stays disabled until a later pass.
+func (g *Gate) allCommitted(ctx context.Context, kv ActivationKV, f feature.Feature) bool {
+	missing, ok := g.uncommitted(ctx, kv, f)
+	return ok && len(missing) == 0
+}
+
+// uncommitted returns the committed system-shard members, replicas then
+// witnesses, that have not acknowledged f under CommittedPrefix. ok is false
+// when the membership or the acknowledgements are unreadable, or the system
+// shard has no committed member: the round is then not complete either.
+func (g *Gate) uncommitted(ctx context.Context, kv ActivationKV, f feature.Feature) (missing []uint64, ok bool) {
+	system, err := g.members.GroupMembership(g.systemShard)
+	if err != nil {
+		g.logger.Debug("feature gate: system-shard membership unreadable; the round waits and retries",
+			"feature", string(f), "error", err)
+		return nil, false
+	}
+	members := committedMembers(system)
+	if len(members) == 0 {
+		g.logger.Debug("feature gate: system-shard membership lists no committed member; the round waits and retries",
+			"feature", string(f))
+		return nil, false
+	}
+	keys, err := kv.ListAll(ctx, CommittedPrefix+string(f)+"/")
+	if err != nil {
+		g.logger.Debug("feature gate: commit acknowledgements unreadable; retrying on refresh",
+			"feature", string(f), "error", err)
+		return nil, false
+	}
+	for _, m := range members {
+		if !slices.Contains(keys, committedKey(f, m.id)) {
+			missing = append(missing, m.id)
+		}
+	}
+	return missing, true
 }
 
 // candidatesTold reports whether every enrolled candidate -- a node with a

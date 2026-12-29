@@ -405,7 +405,7 @@ tick.
 | Placement filter on pool health | `pkg/placement` | go-qrdb |
 | Management handlers | `pkg/api/{rest,grpc,quic,mcp,unix}`, `sdk/go/transport/*` | go-qrdb |
 | `qrdb volume-pool` verbs | `cmd/qrdb` | go-qrdb |
-| GUI Pool selector on the tenant create form | `cmd/qrdb/frontend` | go-qrdb |
+| GUI Pool selector on the tenant create form | [qrdb-console](https://github.com/automate-the-things/qrdb-console) | qrdb-console |
 | LUKS2 provider implementing `volume.Lockable`, over go-luks2 | — | **go-xkms** |
 | Any hardware-backed recovery key slot layered onto the LUKS2 provider | — | **go-xkms** |
 

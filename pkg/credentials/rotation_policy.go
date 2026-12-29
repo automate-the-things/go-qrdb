@@ -520,7 +520,7 @@ func (s *CredentialService) claimRotation(ctx context.Context, name string, now 
 		// now: one pass may have spent leases on earlier credentials.
 		acquired := s.now().UTC()
 		p := meta.Policy
-		if p == nil || !p.Enabled || meta.NextRotation.After(now) {
+		if p == nil || !p.Enabled || meta.NextRotation.After(now) || !meta.DeletedAt.IsZero() {
 			return false
 		}
 		if meta.Claim != nil && meta.Claim.Until.After(acquired) {

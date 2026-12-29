@@ -199,6 +199,7 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		"admin.GetReplicaStates":  true,
 		"admin.GetNodeCompaction": true, "admin.SetNodeCompaction": true,
 		"admin.GetStateHashes":    true,
+		"admin.WithdrawFeature":   true,
 		"admin.MintJoinToken":     true,
 		"admin.AddObserverMember": true, "admin.ListPendingJoinRequests": true,
 		"admin.ApproveJoinRequest": true, "admin.RejectJoinRequest": true,

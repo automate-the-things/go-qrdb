@@ -138,7 +138,7 @@ func TestTenantBarrier_SealedRefusesMoveAndMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVStore: %v", err)
 	}
-	if svc, err := parent.ForTenant(ctx, home, tenant); !errors.Is(err, seal.ErrSealed) || svc != nil {
+	if svc, err := parent.ForTenant(ctx, "tenant-a", home, tenant); !errors.Is(err, seal.ErrSealed) || svc != nil {
 		t.Fatalf("ForTenant on a sealed tenant barrier: svc = %v, err = %v, want nil and seal.ErrSealed", svc, err)
 	}
 

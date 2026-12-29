@@ -53,8 +53,19 @@ type releaseJob struct {
 
 // releaseWorkflow is the part of the workflow this gate rules on.
 type releaseWorkflow struct {
-	On   map[string]yaml.Node  `yaml:"on"`
-	Jobs map[string]releaseJob `yaml:"jobs"`
+	On          map[string]yaml.Node  `yaml:"on"`
+	Permissions map[string]string     `yaml:"permissions"`
+	Jobs        map[string]releaseJob `yaml:"jobs"`
+}
+
+// parseReleaseWorkflow is release.yml, parsed.
+func parseReleaseWorkflow(t *testing.T) releaseWorkflow {
+	t.Helper()
+	var wf releaseWorkflow
+	if err := yaml.Unmarshal(readReleaseWorkflow(t), &wf); err != nil {
+		t.Fatalf("parse release.yml: %v", err)
+	}
+	return wf
 }
 
 // releaseAlphaMention matches a literal invocation of the release recipe.
@@ -75,7 +86,7 @@ var releaseGateJobs = []string{"gate", "gate-sweeps", "gate-tags", "coverage", "
 
 // releasePublishNeeds are the jobs publish must need. coverage's legs are
 // reached through coverage-merge, which needs them and fails when one did.
-var releasePublishNeeds = []string{"validate", "gate", "gate-sweeps", "gate-tags", "coverage-merge"}
+var releasePublishNeeds = []string{"validate", "gate", "gate-sweeps", "gate-tags", "coverage-merge", "image"}
 
 // releaseGateCommands is the ci.yml command each gate job must run.
 var releaseGateCommands = map[string][]string{
@@ -336,14 +347,19 @@ func TestTheReleaseGateSeesEachWayTheWorkflowCanDrift(t *testing.T) {
 			"contents: write",
 		},
 		"publish stops needing gate": {
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge]",
-			"needs: [validate, gate-sweeps, gate-tags, coverage-merge]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
+			"needs: [validate, gate-sweeps, gate-tags, coverage-merge, image]",
 			"gate included",
 		},
 		"publish stops needing the coverage merge": {
-			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge]",
-			"needs: [validate, gate, gate-sweeps, gate-tags]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, image]",
 			"coverage-merge included",
+		},
+		"publish stops needing the image": {
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge, image]",
+			"needs: [validate, gate, gate-sweeps, gate-tags, coverage-merge]",
+			"image included",
 		},
 		"publish hardcodes github.com": {
 			"\"${{ github.api_url }}/repos/${{ github.repository }}/releases\"",

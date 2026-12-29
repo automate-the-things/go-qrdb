@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -102,6 +103,100 @@ func TestComposeTmpIsOnDisk(t *testing.T) {
 	}
 	for _, d := range defects {
 		t.Errorf("%s: %s", composeFile, d)
+	}
+}
+
+// composeGocacheNoCopy reports why service's /gocache mount in a compose file
+// would not start as a copy of the image's /gocache, or "" when it does. The
+// integration stage warms the image's /gocache (#2314), and a fresh project's
+// named volume copies it up only without nocopy, so the mount must be a named
+// volume in the long form that states `nocopy: false`: a short form, or a long
+// form without the line, leaves the next edit one word from an empty cache.
+func composeGocacheNoCopy(raw []byte, service string) (string, error) {
+	var doc struct {
+		Services map[string]struct {
+			Volumes []yaml.Node `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return "", err
+	}
+	for _, v := range doc.Services[service].Volumes {
+		switch v.Kind {
+		case yaml.ScalarNode:
+			parts := strings.Split(v.Value, ":")
+			if len(parts) >= 2 && parts[1] == "/gocache" {
+				return "the /gocache mount " + strconv.Quote(v.Value) + " is the short form; use a named volume in the long form with `nocopy: false`", nil
+			}
+		case yaml.MappingNode:
+			var long struct {
+				Type   string `yaml:"type"`
+				Source string `yaml:"source"`
+				Target string `yaml:"target"`
+				Volume struct {
+					NoCopy *bool `yaml:"nocopy"`
+				} `yaml:"volume"`
+			}
+			if err := v.Decode(&long); err != nil {
+				return "", err
+			}
+			if long.Target != "/gocache" {
+				continue
+			}
+			switch {
+			case long.Type != "volume" || long.Source == "":
+				return "the /gocache mount is type " + strconv.Quote(long.Type) + ", not a named volume: it cannot start as the image's /gocache", nil
+			case long.Volume.NoCopy == nil:
+				return "the /gocache volume does not state `nocopy: false`", nil
+			case *long.Volume.NoCopy:
+				return "the /gocache volume sets `nocopy: true`: a fresh volume starts empty, not as the image's warmed /gocache", nil
+			}
+			return "", nil
+		}
+	}
+	return "service " + strconv.Quote(service) + " mounts nothing at /gocache", nil
+}
+
+// TestComposeGocacheCopiesUp holds compose.yaml's integration service to a
+// /gocache volume that copies up the image's warmed cache (#2314).
+func TestComposeGocacheCopiesUp(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), composeFile))
+	if err != nil {
+		t.Fatalf("read %s: %v", composeFile, err)
+	}
+	defect, err := composeGocacheNoCopy(raw, integrationStage)
+	if err != nil {
+		t.Fatalf("parse %s: %v", composeFile, err)
+	}
+	if defect != "" {
+		t.Errorf("%s: service %s: %s", composeFile, integrationStage, defect)
+	}
+}
+
+func TestComposeGocacheNoCopyFixtures(t *testing.T) {
+	const long = "services:\n  integration:\n    volumes:\n      - type: volume\n        source: gocache\n        target: /gocache\n"
+	cases := []struct {
+		name, doc string
+		want      string
+	}{
+		{"long form, nocopy false", long + "        volume:\n          nocopy: false\n", ""},
+		{"long form, nocopy true", long + "        volume:\n          nocopy: true\n", "sets `nocopy: true`"},
+		{"long form, nocopy dropped", long, "does not state `nocopy: false`"},
+		{"short form", "services:\n  integration:\n    volumes: [/tmp, gocache:/gocache]\n", "short form"},
+		{"short nocopy", "services:\n  integration:\n    volumes: [gocache:/gocache:nocopy]\n", "short form"},
+		{"tmpfs", "services:\n  integration:\n    volumes:\n      - type: tmpfs\n        target: /gocache\n", "not a named volume"},
+		{"bind mount", "services:\n  integration:\n    volumes:\n      - type: bind\n        source: ./cache\n        target: /gocache\n", "not a named volume"},
+		{"no mount", "services:\n  integration:\n    volumes: [/tmp]\n", "mounts nothing at /gocache"},
+	}
+	for _, c := range cases {
+		got, err := composeGocacheNoCopy([]byte(c.doc), "integration")
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: defect %q, want one containing %q", c.name, got, c.want)
+		}
 	}
 }
 

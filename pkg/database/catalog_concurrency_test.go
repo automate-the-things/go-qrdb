@@ -344,16 +344,21 @@ func TestManager_GetOwnedSeesSettingsUpdatedThroughAnotherNode(t *testing.T) {
 func TestDatabase_AdoptSettingsKeepsAnUnchangedEntry(t *testing.T) {
 	_, a, _ := newTwoNodes(t)
 	cfg := validMemoryConfig("orders")
-	cfg.Protocol = ProtocolConfig{MySQL: true, Etcd: &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2379", AdvertiseClientURLs: []string{"https://db.example.com:2379"}}}
+	// Create refuses etcd on a non-raft backend, so the memory database is
+	// created without it and the etcd settings arrive the way a replicated
+	// update delivers them: through adoptSettings.
+	cfg.Protocol = ProtocolConfig{MySQL: true}
 	cfg.SQL = &SQLConfig{Concurrency: ConcurrencyPessimistic}
 	db, err := a.CreateForTenant(tenantContext("tenant-a"), cfg)
 	if err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
+	etcd := EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2379", AdvertiseClientURLs: []string{"https://db.example.com:2379"}}
+	db.adoptSettings(ProtocolConfig{MySQL: true, Etcd: &etcd}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
 	before := db.config.Load()
 
-	same := *cfg.Protocol.Etcd
-	same.AdvertiseClientURLs = slices.Clone(cfg.Protocol.Etcd.AdvertiseClientURLs)
+	same := etcd
+	same.AdvertiseClientURLs = slices.Clone(etcd.AdvertiseClientURLs)
 	db.adoptSettings(ProtocolConfig{MySQL: true, Etcd: &same}, &SQLConfig{Concurrency: ConcurrencyPessimistic})
 	if db.config.Load() != before {
 		t.Fatal("equal settings replaced the entry's configuration")

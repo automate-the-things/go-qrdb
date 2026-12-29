@@ -20,7 +20,7 @@ func barrierOf(t *testing.T, svc *CredentialService) *seal.StorageBarrier {
 	t.Helper()
 	st, err := svc.store.current()
 	require.NoError(t, err)
-	b, ok := st.(*seal.StorageBarrier)
+	b, ok := unsealedStore(st).(*seal.StorageBarrier)
 	require.True(t, ok, "store is %T, not a StorageBarrier", st)
 	return b
 }

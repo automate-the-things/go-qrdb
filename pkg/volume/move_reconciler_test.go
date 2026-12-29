@@ -1493,27 +1493,107 @@ func TestMoveReconciler_HardSettleErrorStillCounts(t *testing.T) {
 
 // TestMoveReconciler_TransientSettleBudgetAborts: a settle that keeps
 // failing on leadership-transient errors past the window counts them, so
-// the move still aborts after maxAttempts.
+// the move still aborts after maxAttempts. Each counted attempt is followed
+// by a fresh window: the clock's offset is reset after each count, so the
+// next transient error opens a new window and waits exactly one pass,
+// uncounted, before the window runs out and counts again.
 func TestMoveReconciler_TransientSettleBudgetAborts(t *testing.T) {
 	cat, kv, _ := newAdmittedMove(t)
 	ctx := context.Background()
 	runner := &sealedSettleRunner{node: "n1", err: errTestLeadershipTransient}
 	clock := &moveTestClock{}
-	r := newTestReconciler(t, cat, runner, WithMoveStepAttempts(3),
+	const maxAttempts = 3
+	r := newTestReconciler(t, cat, runner, WithMoveStepAttempts(maxAttempts),
 		WithMoveSettleTransient(isTestLeadershipTransient, 10*time.Second), withMoveReconcilerClock(clock.now))
-	reconcilePasses(t, r, 1)
-	if m := storedMove(t, kv, "acme"); m == nil || !m.StepSettling || m.StepAttempts != 0 || m.Error != transientSettleReason {
-		t.Fatalf("move inside the window = %+v, want n1 settling uncounted", m)
-	}
-	aborted := false
-	for pass := 0; pass < 12 && !aborted; pass++ {
-		clock.offset += 11 * time.Second
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		// A fresh window: one uncounted pass.
 		_ = tick(ctx, r)
 		m := storedMove(t, kv, "acme")
-		aborted = m == nil || m.State == MoveStateAborting
+		if m == nil || m.State != MoveStateCopying || m.StepNode != "n1" || !m.StepSettling ||
+			m.StepAttempts != attempt-1 || m.Error != transientSettleReason {
+			t.Fatalf("window %d: move = %+v, want n1 settling, %d attempts, error %q",
+				attempt, m, attempt-1, transientSettleReason)
+		}
+		// The window runs out: the pass counts.
+		clock.offset = 11 * time.Second
+		_ = tick(ctx, r)
+		clock.offset = 0
+		m = storedMove(t, kv, "acme")
+		if attempt < maxAttempts {
+			if m == nil || m.State != MoveStateCopying || m.StepAttempts != attempt || m.Error == transientSettleReason {
+				t.Fatalf("counted pass %d: move = %+v, want copying with %d attempts and the settle error", attempt, m, attempt)
+			}
+			continue
+		}
+		// The move must still be journaled, Aborting: a deleted journal
+		// would lose the rollback the abort owes the source.
+		if m == nil || m.State != MoveStateAborting {
+			t.Fatalf("move = %+v, want aborting once the transient window ran out maxAttempts times", m)
+		}
 	}
-	if !aborted {
-		t.Fatalf("move = %+v, want aborting once the transient window ran out maxAttempts times", storedMove(t, kv, "acme"))
+}
+
+// TestMoveReconciler_CancelDuringTransientSettleRecordsFail: a cancel
+// honoured while a settle waits, uncounted, for its shard's leader aborts the
+// step, and the step's fail transition is recorded for n1, as a counted
+// failure records it.
+func TestMoveReconciler_CancelDuringTransientSettleRecordsFail(t *testing.T) {
+	cat, kv, _ := newAdmittedMove(t)
+	ctx := context.Background()
+	log := &transitionLog{}
+	runner := &sealedSettleRunner{node: "n1", err: errTestLeadershipTransient}
+	r := newTestReconciler(t, cat, runner, WithMoveTransitionRecorder(log),
+		WithMoveSettleTransient(isTestLeadershipTransient, time.Hour))
+	if err := tick(ctx, r); err != nil {
+		t.Fatalf("tick with a transient settle: %v", err)
+	}
+	if m, err := cat.CancelMove(ctx, "acme"); err != nil || !m.CancelRequested {
+		t.Fatalf("CancelMove = %+v, %v, want the cancel recorded", m, err)
+	}
+	if err := tick(ctx, r); err != nil {
+		t.Fatalf("tick with a transient settle after the cancel: %v", err)
+	}
+	if m := storedMove(t, kv, "acme"); m == nil || m.State != MoveStateAborting {
+		t.Fatalf("move after the cancelled transient settle = %+v, want aborting", m)
+	}
+	assertOneFailTransition(t, log, "n1")
+}
+
+// TestMoveReconciler_CancelDuringSealedSettleRecordsFail: the same for a
+// settle waiting on its tenant's unseal.
+func TestMoveReconciler_CancelDuringSealedSettleRecordsFail(t *testing.T) {
+	cat, kv, _ := newAdmittedMove(t)
+	ctx := context.Background()
+	log := &transitionLog{}
+	runner := &sealedSettleRunner{node: "n1", err: &TenantSealedError{TenantID: "acme"}}
+	r := newTestReconciler(t, cat, runner, WithMoveTransitionRecorder(log))
+	if err := tick(ctx, r); err != nil {
+		t.Fatalf("tick with a sealed settle: %v", err)
+	}
+	if m, err := cat.CancelMove(ctx, "acme"); err != nil || !m.CancelRequested {
+		t.Fatalf("CancelMove = %+v, %v, want the cancel recorded", m, err)
+	}
+	if err := tick(ctx, r); err != nil {
+		t.Fatalf("tick with a sealed settle after the cancel: %v", err)
+	}
+	if m := storedMove(t, kv, "acme"); m == nil || m.State != MoveStateAborting {
+		t.Fatalf("move after the cancelled sealed settle = %+v, want aborting", m)
+	}
+	assertOneFailTransition(t, log, "n1")
+}
+
+// assertOneFailTransition fails t unless log holds exactly one
+// MoveTransitionFail, for node.
+func assertOneFailTransition(t *testing.T, log *transitionLog, node string) {
+	t.Helper()
+	var fails []recordedTransition
+	for _, c := range log.calls {
+		if c.transition == MoveTransitionFail {
+			fails = append(fails, c)
+		}
+	}
+	if len(fails) != 1 || fails[0].node != node {
+		t.Fatalf("fail transitions = %+v, want exactly one for %s", fails, node)
 	}
 }
 

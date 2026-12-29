@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -220,6 +221,17 @@ func WithPromoter(p Promoter) TenantShardReconcilerOption {
 	return func(r *TenantShardReconciler) { r.promoter = p }
 }
 
+// WithReconcilerJoinAttestation makes the reconciler refuse to promote an
+// observer to a voter with *cluster.JoinAttestationError (reason missing),
+// logged and retried each pass. A promotion carries no attestation, and an
+// observer placed before the gate was set would otherwise become a voter
+// around it; with the gate set, a voter is made only through
+// service.AdminService.PromoteMemberAttested. Library-only, as
+// service.WithJoinAttestation is.
+func WithReconcilerJoinAttestation(gate *cluster.JoinAttestationGate) TenantShardReconcilerOption {
+	return func(r *TenantShardReconciler) { r.joinAttestation = gate }
+}
+
 // WithPurgeOnDemotion controls whether the reconciler purges a demoted or
 // deleted shard's on-disk dataDir (via ShardLifecycle.CloseAndPurge) instead
 // of merely stopping it (ShardLifecycle.Close). Defaults to true: closes a
@@ -260,6 +272,10 @@ type TenantShardReconciler struct {
 	joinObserver    JoinObserver
 	promoter        Promoter
 	purgeOnDemotion bool
+	// joinAttestation, when set, refuses every observer -> voter promotion
+	// (WithReconcilerJoinAttestation); an observer already promoted under an
+	// attestation is only recorded Active (committedVoter).
+	joinAttestation *cluster.JoinAttestationGate
 	pollInterval    time.Duration
 	logger          *slog.Logger
 
@@ -556,6 +572,32 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 		if replicas[i].State != placement.ReplicaStateObserverReady {
 			continue
 		}
+		if r.joinAttestation != nil {
+			voter, verr := r.committedVoter(ctx, p.ShardID, replicas[i])
+			if verr != nil {
+				// Not knowing the committed membership is not a missing
+				// attestation: the next pass reads it again.
+				r.logger.Warn("placement reconciler: observer promotion deferred: committed membership read failed",
+					slog.String("tenant", p.TenantID),
+					slog.String("database", p.Database),
+					slog.Uint64("replica_id", replicas[i].ReplicaID),
+					slog.Any("error", verr))
+				continue
+			}
+			if voter {
+				// Already promoted under an attestation (PromoteMemberAttested):
+				// the placement only records the committed vote.
+				replicas[i].State = placement.ReplicaStateActive
+				promoted = append(promoted, replicas[i].ReplicaID)
+				continue
+			}
+			r.logger.Warn("placement reconciler: observer promotion refused: join attestation required",
+				slog.String("tenant", p.TenantID),
+				slog.String("database", p.Database),
+				slog.Uint64("replica_id", replicas[i].ReplicaID),
+				slog.Any("error", r.joinAttestation.Admit(ctx, p.ShardID, replicas[i].ReplicaID, replicas[i].RaftAddr, "", nil)))
+			continue
+		}
 		if err := r.promoter.PromoteObserver(ctx, p.ShardID, replicas[i].ReplicaID, replicas[i].RaftAddr); err != nil {
 			r.logger.Warn("placement reconciler: observer promotion failed, will retry",
 				slog.String("tenant", p.TenantID),
@@ -593,6 +635,36 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 		slog.Any("replica_ids", promoted))
 }
 
+// committedVoterReader is the optional Promoter capability that reads a
+// shard's committed membership (raftPromoter has it).
+type committedVoterReader interface {
+	// CommittedVoter reports whether replicaID is a voter in shardID's
+	// committed membership and, if so, its committed Raft address and
+	// identity.
+	CommittedVoter(ctx context.Context, shardID, replicaID uint64) (raftAddr, identity string, ok bool, err error)
+}
+
+// committedVoter reports whether rep is already a voter of shardID in the
+// committed membership, at its placed Raft address and with a valid member
+// identity: an observer promoted through the join-attestation gate, whose
+// placement entry the gated reconciler may set Active without proposing
+// anything. It reports false when the promoter does not read the committed
+// membership, and the read's error when that read fails.
+func (r *TenantShardReconciler) committedVoter(ctx context.Context, shardID uint64, rep placement.Replica) (bool, error) {
+	reader, ok := r.promoter.(committedVoterReader)
+	if !ok {
+		return false, nil
+	}
+	addr, identity, ok, err := reader.CommittedVoter(ctx, shardID, rep.ReplicaID)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
+	}
+	return addr == rep.RaftAddr && cluster.ValidateMemberIdentity(identity) == nil, nil
+}
+
 // ensureStarted starts the shard for the placement's locally assigned replica
 // when it is not already running and the tenant barrier is ready. If the barrier
 // is absent or sealed the start is deferred without error — it will be retried
@@ -628,6 +700,9 @@ func (r *TenantShardReconciler) ensureStarted(ctx context.Context, p *placement.
 		}
 	}
 
+	if r.refusesFoundingAttach(ctx, p) {
+		return false
+	}
 	if err := r.factory.Attach(ctx, p.TenantID, p.Database); err != nil {
 		r.logger.Warn("placement reconciler: shard start failed",
 			slog.String("tenant", p.TenantID),
@@ -635,6 +710,58 @@ func (r *TenantShardReconciler) ensureStarted(ctx context.Context, p *placement.
 			slog.Any("error", err))
 		return false
 	}
+	return true
+}
+
+// ReplicaRecordReader reports whether this host's Raft log holds the durable
+// record of replicaID of shardID: a replica that started here before. A
+// ShardLifecycle that implements it lets the join-attestation gate tell a
+// restart of an established founding member from a first bootstrap
+// (refusesFoundingAttach).
+type ReplicaRecordReader interface {
+	HasReplicaRecord(shardID, replicaID uint64) bool
+}
+
+// refusesFoundingAttach reports whether the join-attestation gate refuses
+// the first attachment of p's local replica. A founding member of a
+// multi-voter placement attaches with join=false and the full founding
+// membership, admitting every other voter without an attestation, so with
+// the gate set a placement with more than one voter whose shard has not
+// started here is not attached: the gate's refusal is logged instead. A
+// single-voter placement, a local observer (which joins through the
+// leader), a shard already running here and, when the factory reads it
+// (ReplicaRecordReader), a replica whose durable record this host holds
+// (a restart) are unaffected.
+func (r *TenantShardReconciler) refusesFoundingAttach(ctx context.Context, p *placement.Placement) bool {
+	if r.joinAttestation == nil {
+		return false
+	}
+	local, ok := p.ReplicaForNode(r.selfNodeID)
+	if !ok || local.State != placement.ReplicaStateActive {
+		return false
+	}
+	voters := 0
+	for _, rep := range p.Replicas {
+		if rep.State == placement.ReplicaStateActive {
+			voters++
+		}
+	}
+	if voters < 2 {
+		return false
+	}
+	if records, ok := r.factory.(ReplicaRecordReader); ok && records.HasReplicaRecord(p.ShardID, local.ReplicaID) {
+		return false
+	}
+	for _, s := range r.factory.ListStarted() {
+		if s.TenantID == p.TenantID && s.Database == p.Database {
+			return false
+		}
+	}
+	r.logger.Warn("placement reconciler: founding shard start refused: join attestation required",
+		slog.String("tenant", p.TenantID),
+		slog.String("database", p.Database),
+		slog.Uint64("replica_id", local.ReplicaID),
+		slog.Any("error", r.joinAttestation.Admit(ctx, p.ShardID, local.ReplicaID, local.RaftAddr, "", nil)))
 	return true
 }
 

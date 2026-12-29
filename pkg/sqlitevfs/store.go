@@ -1259,12 +1259,15 @@ type rangeReader interface {
 
 // readAhead serves page pgno (at most the truncation floor), when the
 // backend is a rangeReader, from one ranged read of readAheadBytes of pages
-// from pgno on, no further than the floor. The pages it brings back go into
-// snap and the absent ones into holes, so a scan of a file a fresh
-// connection has never read (an integrity check, a full-table query) costs
-// one round trip per batch rather than one per page. ahead is false when no
-// batch was read (another backend, snap full, a batch of one page): the
-// caller reads the page alone.
+// from pgno on, no further than the floor, or, when the read walks the file
+// downward (readsDown), of the readAheadBytes of pages that end at pgno. The
+// pages it brings back go into snap and the absent ones into holes, so a
+// scan of a file a fresh connection has never read costs one round trip per
+// batch rather than one per page in either direction: a full-table query
+// reads its pages upward, and PRAGMA integrity_check visits a b-tree's cells
+// and children last to first, so its pages come downward. ahead is false
+// when no batch was read (another backend, snap full, a batch of one page):
+// the caller reads the page alone.
 func (t *Txn) readAhead(ctx context.Context, pgno uint32) (value []byte, found, ahead bool, err error) {
 	if t.holes[pgno] {
 		return nil, false, true, nil
@@ -1274,16 +1277,21 @@ func (t *Txn) readAhead(ctx context.Context, pgno uint32) (value []byte, found, 
 		return nil, false, false, nil
 	}
 	pageSize := int(t.meta.PageSize)
-	n := min(uint32(readAheadBytes)/t.meta.PageSize, t.floor-pgno+1)
+	batch := uint32(readAheadBytes) / t.meta.PageSize
+	first := pgno
+	if t.readsDown(pgno) {
+		first = pgno - min(batch, pgno) + 1
+	}
+	n := min(batch, t.floor-first+1)
 	if n <= 1 || t.snapBytes+int(n)*pageSize > snapshotCacheBytes {
 		return nil, false, false, nil
 	}
-	start, err := PageKey(t.store.db, pgno)
+	start, err := PageKey(t.store.db, first)
 	if err != nil {
 		return nil, false, true, err
 	}
 	var end []byte
-	if last := pgno + n; last <= pgno {
+	if last := first + n; last <= first {
 		// The batch runs to the last page number there is.
 		prefix, err := PagePrefix(t.store.db)
 		if err != nil {
@@ -1300,8 +1308,8 @@ func (t *Txn) readAhead(ctx context.Context, pgno uint32) (value []byte, found, 
 	present := make(map[uint32]bool, len(keys))
 	for i, key := range keys {
 		p, err := ParsePageKey(t.store.db, key)
-		if err != nil || p < pgno || p-pgno >= n {
-			return nil, false, true, fmt.Errorf("sqlitevfs: read-ahead of %d pages from page %d returned key %q outside them", n, pgno, key)
+		if err != nil || p < first || p-first >= n {
+			return nil, false, true, fmt.Errorf("sqlitevfs: read-ahead of %d pages from page %d returned key %q outside them", n, first, key)
 		}
 		present[p] = true
 		if p == pgno {
@@ -1317,7 +1325,7 @@ func (t *Txn) readAhead(ctx context.Context, pgno uint32) (value []byte, found, 
 		t.snap[p] = values[i]
 		t.snapBytes += pageSize
 	}
-	p := pgno
+	p := first
 	for range n {
 		if !present[p] {
 			if t.holes == nil {
@@ -1328,6 +1336,25 @@ func (t *Txn) readAhead(ctx context.Context, pgno uint32) (value []byte, found, 
 		p++
 	}
 	return value, found, true, nil
+}
+
+// readsDown reports whether a read of page pgno, which the transaction does
+// not hold, walks the file downward: pgno is the floor's last page, or the
+// page above it is one the transaction already holds (buffered, kept in
+// snap, or a known hole), so a batch from pgno on would bring back little
+// it does not have.
+func (t *Txn) readsDown(pgno uint32) bool {
+	if pgno >= t.floor {
+		return true
+	}
+	next := pgno + 1
+	if _, ok := t.dirty[next]; ok {
+		return true
+	}
+	if _, ok := t.snap[next]; ok {
+		return true
+	}
+	return t.holes[next]
 }
 
 // WriteAt buffers a write of p at offset off. The first write to an empty

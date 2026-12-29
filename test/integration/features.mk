@@ -28,10 +28,10 @@
 # integration test: `make integration-test-<feature>` then runs zero tests
 # and SAYS SO, rather than silently matching nothing. Two shapes of empty
 # entry, each noted where it is declared:
-#   - desktop-gui: covered by the TypeScript SDK / Playwright suite
-#     (`make test-e2e`), which is not this Go harness.
+#   - desktop-gui: covered by the Playwright suites of the qrdb-console
+#     repository, which is not this Go harness.
 #   - typescript-sdk: covered by `npm test` in sdk/typescript and by the
-#     frontend Playwright suite, not this Go harness.
+#     qrdb-console Playwright suites, not this Go harness.
 #   - coordination: deliberately has no CLI surface (docs/coordination/cli.md),
 #     so there is no CLI command here to select; its conformance coverage is
 #     TestCoordinator_SameOnEveryTransport in sdk/go/conformance/
@@ -92,7 +92,7 @@ INTTEST_barrier_seal        := barrier_cli_test.go barrier_change_passphrase_cli
 INTTEST_ceremony            := officer_ceremony_cli_test.go ceremony_forwarding_test.go ceremony_follower_forward_test.go
 INTTEST_certificate_authority := ca_cli_test.go ca_delegate_cli_test.go clusterca_test.go cluster_ca_anchor_spof_test.go
 INTTEST_capabilities        := cli_multiprotocol_test.go
-INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_state_hash_cli_test.go cluster_test.go drain_test.go rebalance_cli_test.go join_request_cli_test.go join_token_cli_test.go join_p256_cli_test.go leader_transfer_cli_test.go member_record_test.go dynamic_membership_pebble_test.go cluster_founder_grow_cli_test.go rolling_upgrade_helpers_test.go rolling_upgrade_cli_test.go rolling_upgrade_mixed_cli_test.go rolling_upgrade_version_cli_test.go rolling_upgrade_sql_wire_test.go
+INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_state_hash_cli_test.go cluster_test.go drain_test.go rebalance_cli_test.go join_request_cli_test.go join_token_cli_test.go join_p256_cli_test.go leader_transfer_cli_test.go member_record_test.go dynamic_membership_pebble_test.go cluster_founder_grow_cli_test.go rolling_upgrade_helpers_test.go rolling_upgrade_cli_test.go rolling_upgrade_mixed_cli_test.go rolling_upgrade_version_cli_test.go rolling_upgrade_sql_wire_test.go feature_withdraw_cli_test.go
 # cluster-verification: the in-CI leader SIGKILL-under-load, leader
 # partition and lease-read-after-leader-change tests. The soak itself
 # (`make cluster-proof`) is not this harness and is never selected here.
@@ -108,7 +108,7 @@ INTTEST_deployment          :=
 INTTEST_desktop_gui         :=
 INTTEST_distributed_locks   := lock_cli_test.go
 INTTEST_embeddings          := embedding_cli_test.go
-INTTEST_etcd_compatibility  := etcd_test.go
+INTTEST_etcd_compatibility  := etcd_test.go replica_etcd_source_test.go
 INTTEST_firstboot           := init_cli_test.go
 # full-text-search: no CLI surface; its assertions are pkg/fts unit tests (see the note above).
 INTTEST_full_text_search    :=

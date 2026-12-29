@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -124,7 +125,7 @@ func (s *CredentialService) ensureLayoutMoved(ctx context.Context) error {
 	}
 	rctx, cancel := s.migrationContext(ctx)
 	defer cancel()
-	if err := moveLayout(rctx, s.layoutFrom, to); err != nil {
+	if err := moveLayoutInto(rctx, s.layoutFrom, to, s.backend.Descriptor()); err != nil {
 		var conflict *LayoutConflictError
 		if errors.As(err, &conflict) {
 			// Every other name moved and a conflict does not clear on a
@@ -174,7 +175,15 @@ func layoutSetOf(prefix, key string) (name, enc string) {
 
 // layoutMove identifies one move pass: the source store's identity and a
 // fresh id for this pass.
-type layoutMove struct{ source, id string }
+type layoutMove struct {
+	source, id string
+	// dst is the backend the destination store was opened through: a
+	// credential whose release policy it refuses stays in the source,
+	// and every moved version is recorded under its custody class. A
+	// zero dst (a caller that names no backend) moves the records as
+	// they are.
+	dst BackendDescriptor
+}
 
 // marker is the key of name's move marker for this pass's source store.
 func (m layoutMove) marker(name string) string {
@@ -276,6 +285,16 @@ func newLayoutID() (string, error) {
 // removed at the end; other sources' markers are left alone. Each value
 // read from from is wiped once its write attempt is over.
 func moveLayout(ctx context.Context, from, to Store) error {
+	return moveLayoutInto(ctx, from, to, BackendDescriptor{})
+}
+
+// moveLayoutInto is moveLayout into a store opened through the backend
+// dst describes. A credential whose release-on-evidence policy dst
+// refuses (refuseReleaseOnEvidence) is not copied and stays in from; it
+// is reported in the returned *LayoutConflictError's Refused. Every moved
+// credential's metadata records dst's custody class on its current and
+// every history version.
+func moveLayoutInto(ctx context.Context, from, to Store, dst BackendDescriptor) error {
 	src, err := layoutSourceID(ctx, from)
 	if err != nil {
 		return err
@@ -284,7 +303,7 @@ func moveLayout(ctx context.Context, from, to Store) error {
 	if err != nil {
 		return err
 	}
-	move := layoutMove{source: src, id: id}
+	move := layoutMove{source: src, id: id, dst: dst}
 	sets := map[string]*layoutSet{}
 	var order []string
 	for _, prefix := range layoutPrefixes {
@@ -303,9 +322,15 @@ func moveLayout(ctx context.Context, from, to Store) error {
 			set.keys = append(set.keys, key)
 		}
 	}
-	var conflicts []string
+	var conflicts, refused []string
 	for _, name := range order {
 		moved, err := moveLayoutSet(ctx, from, to, move, sets[name])
+		var custody *ReleaseOnEvidenceCustodyError
+		var unreadable *layoutMetaUnreadableError
+		if errors.As(err, &custody) || errors.As(err, &unreadable) {
+			refused = append(refused, name)
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -342,9 +367,10 @@ func moveLayout(ctx context.Context, from, to Store) error {
 			return err
 		}
 	}
-	if len(conflicts) > 0 {
+	if len(conflicts) > 0 || len(refused) > 0 {
 		sort.Strings(conflicts)
-		return &LayoutConflictError{Names: conflicts}
+		sort.Strings(refused)
+		return &LayoutConflictError{Names: conflicts, Refused: refused}
 	}
 	return nil
 }
@@ -409,6 +435,13 @@ func moveLayoutSet(ctx context.Context, from, to Store, move layoutMove, set *la
 		if err != nil {
 			return false, err
 		}
+		if key == MetaKeyPrefix+set.name {
+			// The metadata is read before any value is copied: the
+			// release policy decides whether the set moves at all.
+			if value, err = layoutCustody(set.name, value, move.dst); err != nil {
+				return false, err
+			}
+		}
 		guards = append(guards, kvstore.Guard{Key: key})
 		writes = append(writes, kvstore.KV{Key: key, Value: value})
 	}
@@ -450,6 +483,57 @@ func moveLayoutSet(ctx context.Context, from, to Store, move layoutMove, set *la
 	}
 	return true, finishLayoutSet(ctx, from, to, move, set)
 }
+
+// layoutCustody checks a moved credential's metadata raw against dst: a
+// release-on-evidence policy dst refuses fails with
+// *ReleaseOnEvidenceCustodyError, and otherwise the metadata is returned
+// with dst's custody class on its current and every history version. raw
+// is returned as it is for a zero or platform dst (a platform store
+// refuses no policy, and the records it is moved from carry the platform
+// class), and wiped when it is replaced. Metadata that does not decode is
+// not moved into a provider's custody: its release policy cannot be read.
+func layoutCustody(name string, raw []byte, dst BackendDescriptor) ([]byte, error) {
+	if dst.Custody == "" || dst.Custody == CustodyPlatform {
+		return raw, nil
+	}
+	var meta credentialMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return nil, &layoutMetaUnreadableError{name: name, cause: err}
+	}
+	if err := refuseReleaseOnEvidence(name, meta.Release, dst); err != nil {
+		return nil, err
+	}
+	changed := meta.Custody.orPlatform() != dst.Custody
+	meta.Custody = dst.Custody
+	for i := range meta.History {
+		if meta.History[i].Custody.orPlatform() != dst.Custody {
+			changed = true
+		}
+		meta.History[i].Custody = dst.Custody
+	}
+	if !changed {
+		return raw, nil
+	}
+	out, err := json.Marshal(&meta)
+	if err != nil {
+		return nil, &OperationError{Op: "move credential store: encode meta of " + name, Cause: err}
+	}
+	clear(raw)
+	return out, nil
+}
+
+// layoutMetaUnreadableError reports moved metadata that does not decode:
+// the credential stays in the source, reported with the refused ones.
+type layoutMetaUnreadableError struct {
+	name  string
+	cause error
+}
+
+func (e *layoutMetaUnreadableError) Error() string {
+	return "credentials: metadata of credential " + e.name + " does not decode: " + e.cause.Error()
+}
+
+func (e *layoutMetaUnreadableError) Unwrap() error { return e.cause }
 
 // carryImportRecords copies the migration import records of a conflicting
 // set from from into to, leaving the source copies in place so the set

@@ -17,6 +17,7 @@ package embedding
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"sync"
 	"sync/atomic"
@@ -79,26 +80,41 @@ func NewCache(capacity int) (*Cache, error) {
 }
 
 // cacheKey returns a 32-character hex string derived from
-// sha256(tenantID + NUL + model + NUL + text). The tenant is part of the key
+// sha256(tenantID + NUL + provider + NUL + model + NUL + text). The tenant is
+// part of the key
 // so one tenant's entries never answer another tenant's lookup: a shared
 // entry would tell tenant B, through the cached flag, that tenant A embedded
-// the same text (ruling 1350: tenant-isolated by default).
+// the same text (ruling 1350: tenant-isolated by default). The provider is
+// part of the key so two providers serving the same model name never answer
+// each other's lookups.
 // Using a fixed-width key keeps map memory predictable.
-func cacheKey(tenantID, model, text string) string {
-	h := sha256.New()
-	h.Write([]byte(tenantID))
-	h.Write([]byte{0x00})
-	h.Write([]byte(model))
-	h.Write([]byte{0x00})
-	h.Write([]byte(text))
-	sum := h.Sum(nil)
+func cacheKey(tenantID, provider, model, text string) string {
+	sum := lengthPrefixedDigest(tenantID, provider, model, text)
 	return hex.EncodeToString(sum[:16]) // 16 bytes → 32 hex chars
 }
 
-// Get returns the cached embedding for (tenantID, model, text) and true if
-// present, or nil and false if not found.
-func (c *Cache) Get(tenantID, model, text string) ([]float32, bool) {
-	k := cacheKey(tenantID, model, text)
+// lengthPrefixedDigest hashes fields with SHA-256, each preceded by its
+// length as a big-endian uint64. Every field is length-prefixed, not
+// separated: a NUL separator lets a field that itself holds a NUL shift bytes
+// into its neighbour, so provider "a\x00b" with model "c" would hash the same
+// as provider "a" with model "b\x00c". Both embedding caches key with it.
+func lengthPrefixedDigest(fields ...string) [sha256.Size]byte {
+	h := sha256.New()
+	var n [8]byte
+	for _, field := range fields {
+		binary.BigEndian.PutUint64(n[:], uint64(len(field)))
+		h.Write(n[:])
+		h.Write([]byte(field))
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+// Get returns the cached embedding for (tenantID, provider, model, text) and
+// true if present, or nil and false if not found.
+func (c *Cache) Get(tenantID, provider, model, text string) ([]float32, bool) {
+	k := cacheKey(tenantID, provider, model, text)
 
 	c.mu.RLock()
 	_, ok := c.items[k]
@@ -127,10 +143,10 @@ func (c *Cache) Get(tenantID, model, text string) ([]float32, bool) {
 	return entry.embedding, true
 }
 
-// Put stores an embedding for (tenantID, model, text), evicting the
+// Put stores an embedding for (tenantID, provider, model, text), evicting the
 // least-recently-used entry if the cache is at capacity.
-func (c *Cache) Put(tenantID, model, text string, embedding []float32) {
-	k := cacheKey(tenantID, model, text)
+func (c *Cache) Put(tenantID, provider, model, text string, embedding []float32) {
+	k := cacheKey(tenantID, provider, model, text)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

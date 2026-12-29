@@ -229,6 +229,11 @@ type anchorsBox struct {
 type trustSnapshot struct {
 	built time.Time
 
+	// readGen is the Invalidate count Refresh loaded before this snapshot's
+	// build began reading: every change announced at or before it is in the
+	// snapshot. An admitted snapshot (admit) keeps the one it edits.
+	readGen uint64
+
 	// err is why this snapshot grants no widening: Key B unreadable, an
 	// installed cluster CA resolver failing (a reseal), or a configuration
 	// change whose rebuild has not landed yet. widened is nil exactly when
@@ -454,12 +459,14 @@ func (p *Pool) Run(ctx context.Context) {
 func (p *Pool) Refresh(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
+	began := time.Now()
 	for {
 		// Read before the build: a change announced while the store is being
 		// read may be missing from it, so it stays unsettled.
 		gen := p.invalidated.Load()
 		prev := p.snapshot.Load()
 		snap := p.build(ctx)
+		snap.readGen = gen
 		if p.snapshot.CompareAndSwap(prev, snap) {
 			if snap.err != nil {
 				return snap.err
@@ -467,6 +474,18 @@ func (p *Pool) Refresh(ctx context.Context) error {
 			if snap.keptAcross != nil {
 				return snap.keptAcross
 			}
+			p.settle(gen)
+			return nil
+		}
+		// Lost to a rebuild that began reading after this call did (so it
+		// saw what the caller committed before calling) and after every
+		// change this pass's gen covers was announced (readGen), and that
+		// published trust read in full: it holds all this rebuild would have
+		// published, so building again would only race the next one. gen is
+		// re-read each pass, so a change announced since an earlier pass is
+		// never settled by a snapshot that began reading before it.
+		if cur := p.snapshot.Load(); cur != nil && cur.err == nil && cur.keptAcross == nil &&
+			cur.readGen >= gen && !cur.built.Before(began) {
 			p.settle(gen)
 			return nil
 		}
@@ -500,6 +519,114 @@ func (p *Pool) Settle(ctx context.Context) error {
 		return nil
 	}
 	return p.Refresh(ctx)
+}
+
+// Admit adds ca -- a login CA this node has just committed, such as the CA
+// a tenant create issued its first admin's certificate under -- to the
+// published snapshot, so this node's next handshake admits a certificate
+// chaining to it without waiting for a rebuild to read it back from
+// storage. It reads nothing and never blocks on the store.
+//
+// Admit only adds what the committed state already holds: the caller
+// committed ca before calling it, so the next rebuild reads the same CA and
+// publishes the same trust in place of this snapshot. It keeps the
+// snapshot's build time, so an admitted CA never outlives the snapshot it
+// joined (snapshotMaxAge), and a rebuild that read the store before the
+// commit loses its CompareAndSwap to Admit and builds again (Refresh).
+// Admit grants nothing while the published snapshot grants no widening
+// (a sealed barrier, an unresolvable cluster CA, a pending rebuild):
+// trust withheld for a reason is not widened by one certificate.
+// VerifyIssuer's per-request issuer-tenant binding applies as before.
+//
+// An edit that adds trust also announces a change (Invalidate), so a
+// rebuild re-reads storage after it: a CA or anchor withdrawn by a delete,
+// rotation or Remove that committed while the edit was in flight leaves
+// trust at that rebuild, and Settle does not report the pool current until
+// it lands.
+//
+// It reports whether ca is in the published snapshot when it returns.
+func (p *Pool) Admit(ca *x509.Certificate) bool {
+	return p.admit([]*x509.Certificate{ca}, true)
+}
+
+// AdmitAnchors is Admit for trust anchors a tenant create (or an anchor
+// add) has just committed to this node's trust-anchor registry, so a
+// bring-your-own-CA admin authenticates on this node the moment the create
+// answers. The anchors join the widened pool only, exactly as build puts
+// them there: they never count as a Key B tenant CA, so they never reach
+// the cluster-CA exemption (isRegisteredKeyBCA). Every rule of Admit
+// applies: nothing is read, nothing is granted without widening, and the
+// next rebuild replaces this snapshot with the same trust read back from
+// storage. A certificate that is not a CA is left out: it can sign no
+// client certificate, and the rest of the batch is admitted without it. It
+// reports whether every CA among anchors is in the published snapshot when
+// it returns, and false when anchors holds no CA.
+func (p *Pool) AdmitAnchors(anchors []*x509.Certificate) bool {
+	return p.admit(anchors, false)
+}
+
+// admit adds cas to the published snapshot's widened pool, and to its Key B
+// CA set when keyB is true. See Admit.
+func (p *Pool) admit(cas []*x509.Certificate, keyB bool) bool {
+	var want []*x509.Certificate
+	for _, ca := range cas {
+		if ca != nil && ca.IsCA {
+			want = append(want, ca)
+		}
+	}
+	if len(want) == 0 {
+		return false
+	}
+	for {
+		prev := p.snapshot.Load()
+		if prev == nil || prev.err != nil || prev.widened == nil || time.Since(prev.built) >= snapshotMaxAge {
+			return false
+		}
+		var add []*x509.Certificate
+		for _, ca := range want {
+			if !containsCert(prev.extra, ca) && !containsCert(add, ca) {
+				add = append(add, ca)
+			}
+		}
+		if len(add) == 0 {
+			return true
+		}
+		next := &trustSnapshot{
+			built:      prev.built,
+			readGen:    prev.readGen,
+			unread:     prev.unread,
+			keptAcross: prev.keptAcross,
+			base:       prev.base,
+			clusterCA:  prev.clusterCA,
+			keyBOnly:   prev.keyBOnly,
+			extra:      append(append(make([]*x509.Certificate, 0, len(prev.extra)+len(add)), prev.extra...), add...),
+		}
+		next.widened = widen(next.base, next.extra)
+		if keyB {
+			next.keyBOnly = x509.NewCertPool()
+			if prev.keyBOnly != nil {
+				next.keyBOnly = prev.keyBOnly.Clone()
+			}
+			for _, ca := range add {
+				next.keyBOnly.AddCert(ca)
+			}
+		}
+		if p.snapshot.CompareAndSwap(prev, next) {
+			// The edit trusts what the caller saw committed; a rebuild
+			// re-reads it, so anything withdrawn meanwhile leaves again.
+			p.Invalidate()
+			return true
+		}
+	}
+}
+
+func containsCert(set []*x509.Certificate, c *x509.Certificate) bool {
+	for _, s := range set {
+		if s.Equal(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // build reads one snapshot. The static pool, the cluster CA, every tenant's

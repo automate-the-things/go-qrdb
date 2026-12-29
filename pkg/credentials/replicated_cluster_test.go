@@ -101,7 +101,7 @@ func startReplicatedCluster(t *testing.T) *replicatedCluster {
 		require.NoError(t, err)
 		home, err := credentials.NewKVStore(homeKV)
 		require.NoError(t, err)
-		tenantSvc, err := svc.ForTenant(ctx, home, newNodeBarrier(t, logger))
+		tenantSvc, err := svc.ForTenant(ctx, "tenant-a", home, newNodeBarrier(t, logger))
 		require.NoError(t, err)
 
 		c.system = append(c.system, svc)

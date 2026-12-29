@@ -30,6 +30,16 @@ type Config struct {
 	// Strategy selects the credential storage strategy.
 	// Valid values are "manual" and "barrier".
 	Strategy string
+
+	// Backend names the registered backend the barrier strategy keeps its
+	// records in (RegisterBackend). Empty selects LocalBackend, the barrier
+	// store itself. A name that is not registered fails construction with
+	// *UnknownBackendError. The manual strategy keeps values in memory and
+	// accepts only the local backend.
+	Backend string
+
+	// BackendOptions are passed to the backend's factory.
+	BackendOptions map[string]string
 }
 
 // DefaultRotationCheckPeriod is the server rotation scheduler's period when

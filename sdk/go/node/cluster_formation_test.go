@@ -597,10 +597,20 @@ func TestRunningCluster_AddReplica_Identity(t *testing.T) {
 		t.Fatal("the leader gates no features")
 	}
 	// unsettled reports what the leader's gate has yet to see, or "" once
-	// it has adopted the guarded-writes activation and admits every founder.
+	// it has adopted every activation and admits every founder.
+	//
+	// The founders run one binary, so their gates go on to activate every
+	// feature it supports, one activation round after another. A candidate
+	// enrolled while a round is still to commit is told of fewer features
+	// than the cluster has activated by its member add, which the gate
+	// refuses (featuregate.UntoldCandidateError: enrol it again). The
+	// subtests judge one refusal each, so they start only once no further
+	// activation can commit.
 	unsettled := func() string {
-		if !gate.Activated(featuregate.GuardedWrites) {
-			return "has not adopted the " + string(featuregate.GuardedWrites) + " activation"
+		for _, f := range featuregate.Supported() {
+			if !gate.Activated(f) {
+				return "has not adopted the " + string(f) + " activation"
+			}
 		}
 		for _, f := range founders {
 			if err := gate.AdmitReplica(shard.ShardKV, f.addr); err != nil {

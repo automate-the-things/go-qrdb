@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
@@ -1132,6 +1133,10 @@ type AdminService struct {
 	leaderWaitTimeout  time.Duration
 	leaderWaitInterval time.Duration
 
+	// joinAttestation, when set, admits a replica to a group only with a
+	// fresh attestation (WithJoinAttestation, AddMemberAttested).
+	joinAttestation *cluster.JoinAttestationGate
+
 	// resultOf, when set (tests only), substitutes the result an add waits
 	// on for its request state (membershipResultOf); nil waits on it.
 	resultOf func(*quicraft.RequestState) membershipResult
@@ -1240,6 +1245,14 @@ func (s *AdminService) Peers(_ context.Context) (*PeersInfo, error) {
 // by replaying the group's log, so a node whose binary cannot apply
 // something already active in the log must never be added to it.
 func (s *AdminService) AddMember(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error {
+	if s.joinAttestation != nil {
+		return s.joinAttestation.Admit(ctx, shardID, replicaID, raftAddr, identity, nil)
+	}
+	return s.addMember(ctx, shardID, replicaID, raftAddr, identity)
+}
+
+// addMember is AddMember past the join-attestation gate.
+func (s *AdminService) addMember(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error {
 	// binding is the system-shard membership release admission compared
 	// against: the add is proposed only on that configuration, so two
 	// concurrent adds of non-adjacent releases cannot both land. Its change
@@ -1407,8 +1420,10 @@ const (
 // closes and the gate's lock is freed. While none is seen it proposes the add
 // again under the same binding, which forces an outcome: success commits it,
 // ErrStaleConfigChange means the membership moved (the next read ends the
-// resolution), and anything else -- a change still pending, no leader,
-// another ambiguous wait -- is retried.
+// resolution), a refused join attestation ends it (an attested join's
+// admission has expired or its leadership changed, and no re-proposal of it
+// can ever be made again: see checkJoinAdmission), and anything else -- a
+// change still pending, no leader, another ambiguous wait -- is retried.
 func (s *AdminService) resolveAdd(a pendingAdd, stop <-chan struct{}) {
 	for {
 		if stopped(stop) || s.addSettled(a, stop) || stopped(stop) {
@@ -1421,7 +1436,7 @@ func (s *AdminService) resolveAdd(a pendingAdd, stop <-chan struct{}) {
 		}
 		cancel()
 		switch {
-		case err == nil, errors.Is(err, quicraft.ErrClosed):
+		case err == nil, errors.Is(err, quicraft.ErrClosed), errors.As(err, new(*cluster.JoinAttestationError)):
 			return
 		case errors.Is(err, quicraft.ErrStaleConfigChange):
 			continue
@@ -1460,16 +1475,42 @@ func (s *AdminService) addSettled(a pendingAdd, stop <-chan struct{}) bool {
 // waits for the result; pending is non-nil when that wait ended with the
 // outcome unknown (awaitAdd).
 func (s *AdminService) requestAdd(ctx context.Context, stop <-chan struct{}, shardID, replicaID uint64, raftAddr, identity string, configChangeID uint64) (<-chan struct{}, error) {
-	propose := func(ctx context.Context) (*quicraft.RequestState, error) {
-		return s.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, raftAddr, identity, configChangeID)
+	admitted := ctx
+	// proposeBound proposes the add; release frees the context the proposal
+	// runs under once its result has arrived. An attested join's admission,
+	// its deadline and its leadership, bounds every proposal of it, a
+	// re-proposal included; an add that is not an attested admission runs
+	// on ctx itself and registers nothing.
+	proposeBound := func(ctx context.Context) (rs *quicraft.RequestState, release context.CancelFunc, err error) {
+		if err := s.checkJoinAdmission(admitted, shardID, replicaID); err != nil {
+			return nil, nil, err
+		}
+		pctx, cancel := joinProposalContext(admitted, ctx)
+		rs, err = s.host.RequestAddNodeWithIdentity(pctx, shardID, replicaID, raftAddr, identity, configChangeID)
+		if err != nil {
+			cancel()
+			return nil, nil, err
+		}
+		return rs, cancel, nil
 	}
-	rs, err := propose(ctx)
+	// A re-proposal (resolveAdd) runs under a context resolveAdd cancels as
+	// soon as that proposal's result arrives; the bound context derived from
+	// it ends with it, so nothing outlives the result.
+	repropose := func(ctx context.Context) (*quicraft.RequestState, error) {
+		rs, _, err := proposeBound(ctx)
+		return rs, err
+	}
+	rs, release, err := proposeBound(ctx)
 	if err != nil {
 		return nil, s.translateMembershipError("add", err)
 	}
+	// awaitAdd waits for this proposal's result before it returns (an
+	// ambiguous outcome is resolved by re-proposals), so the proposal's
+	// context is released here.
 	pending, err := s.awaitAdd(s.membershipResultOf(rs), pendingAdd{
-		shardID: shardID, replicaID: replicaID, configChangeID: configChangeID, repropose: propose,
+		shardID: shardID, replicaID: replicaID, configChangeID: configChangeID, repropose: repropose,
 	}, stop)
+	release()
 	if err != nil {
 		return pending, s.translateMembershipError("add", err)
 	}
@@ -1489,7 +1530,13 @@ func (s *AdminService) requestAdd(ctx context.Context, stop <-chan struct{}, sha
 // ErrStaleConfigChange, and it is admitted once more against the new
 // configuration and retried once, so an observer and a concurrent voter
 // of non-adjacent releases cannot both land.
+// With a join-attestation gate set
+// (WithJoinAttestation) an observer joins the group's log as a voter does,
+// so it is refused as AddMember is: the call carries no attestation.
 func (s *AdminService) AddObserverMember(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error {
+	if s.joinAttestation != nil {
+		return s.joinAttestation.Admit(ctx, shardID, replicaID, raftAddr, identity, nil)
+	}
 	binding, err := admitReplica(s.host, shardID, raftAddr)
 	if err != nil {
 		return err
@@ -1558,7 +1605,24 @@ func (s *AdminService) RemoveMember(ctx context.Context, shardID, replicaID uint
 // proposes an AddNode carrying the observer's own committed address and
 // identity -- go-quicraft applies that as a role change in place, without
 // restarting the replica.
+//
+// With a join-attestation gate set (WithJoinAttestation) promotion is
+// refused with *cluster.JoinAttestationError (reason missing): a voter is
+// admitted only with a fresh attestation, and an observer may predate the
+// gate or come from a path the gate does not see, so PromoteMemberAttested
+// is the only promotion then.
 func (s *AdminService) PromoteMember(ctx context.Context, shardID, replicaID uint64) error {
+	if s.joinAttestation != nil {
+		return s.joinAttestation.Admit(ctx, shardID, replicaID, "", "", nil)
+	}
+	return s.promoteMember(ctx, shardID, replicaID, nil)
+}
+
+// promoteMember promotes replicaID to a voter of shardID. When att is
+// non-nil the gate must first admit it for the observer's own committed
+// identity and Raft address, so an attestation made for another node, or
+// for another address, promotes nothing.
+func (s *AdminService) promoteMember(ctx context.Context, shardID, replicaID uint64, att *cluster.JoinAttestation) error {
 	if err := s.awaitShardLeader(ctx, "promote", shardID); err != nil {
 		return err
 	}
@@ -1574,7 +1638,19 @@ func (s *AdminService) PromoteMember(ctx context.Context, shardID, replicaID uin
 		return &MemberNotObserverError{ShardID: shardID, ReplicaID: replicaID}
 	}
 	identity := m.Identities[replicaID]
+	if att != nil {
+		if ctx, err = s.admitJoin(ctx, shardID, replicaID, addr, identity, att); err != nil {
+			return err
+		}
+		if err := s.checkJoinAdmission(ctx, shardID, replicaID); err != nil {
+			return err
+		}
+	}
 
+	// An attested promotion is proposed under its admission's deadline, so
+	// it cannot outlive the evidence that admitted it.
+	ctx, cancel := joinProposalContext(ctx, ctx)
+	defer cancel()
 	rs, err := s.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, addr, identity, 0)
 	if err != nil {
 		return s.translateMembershipError("promote", err)
@@ -1686,6 +1762,14 @@ func (s *AdminService) StartShard(ctx context.Context, req *StartShardRequest) e
 	// there by hand could hold an ID the claimer gives a database.
 	if req.ShardID >= shard.UserMin {
 		return &UserRangeShardError{ShardID: req.ShardID}
+	}
+	// With a join-attestation gate set, a bootstrap that names other
+	// members starts a voting group whose voters no gate admitted: refuse
+	// it, as addObserverReplica refuses an unattested replica, before any
+	// identity lookup or start. A one-member bootstrap admits no one, and a
+	// join start runs a replica the leader admitted through the gate.
+	if s.joinAttestation != nil && !req.Join && len(req.Members) > 1 {
+		return s.joinAttestation.Admit(ctx, req.ShardID, req.ReplicaID, req.Members[req.ReplicaID], "", nil)
 	}
 	if s.smFactory == nil {
 		return &NoStateMachineFactoryError{}

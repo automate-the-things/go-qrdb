@@ -454,8 +454,15 @@ func (r *MoveReconciler) settleAndRelease(ctx context.Context, settler MoveStepS
 				// uncounted, until the administrator's unseal lets the next
 				// settle attach it and await its catch-up.
 				reason := waitingMoveStepReason(step.Phase, err)
-				if _, waitErr := r.cat.WaitSettleStep(ctx, step.TenantID, step.NodeID, reason); waitErr != nil {
+				m, waitErr := r.cat.WaitSettleStep(ctx, step.TenantID, step.NodeID, reason)
+				if waitErr != nil {
 					return errors.Join(err, waitErr)
+				}
+				if m != nil && m.StepNode != step.NodeID {
+					// Recording the wait honoured a cancel: the step left
+					// this node as a failed settle, as on FailSettleStep.
+					r.recordTransition(ctx, MoveTransitionFail, step.TenantID, step.NodeID, step.Phase)
+					return nil
 				}
 				r.logger.Info("volume: move step settle waits for the tenant's unseal",
 					slog.String("tenant", step.TenantID), slog.String("node", step.NodeID),
@@ -497,7 +504,8 @@ func (r *MoveReconciler) settleAndRelease(ctx context.Context, settler MoveStepS
 // and the window survives this node's restart; once the window has run out
 // the error counts as usual, and the next transient error opens a new one.
 // It also reports true when recording the wait found the step cancelled:
-// the step has left this node, as on the sealed path.
+// the step has left this node, as on the sealed path, and the step's fail
+// transition is recorded.
 func (r *MoveReconciler) settleWaitsOnLeadership(ctx context.Context, step MoveStep, err error) (bool, error) {
 	if r.transient == nil || !r.transient(err) {
 		return false, nil
@@ -507,7 +515,13 @@ func (r *MoveReconciler) settleWaitsOnLeadership(ctx context.Context, step MoveS
 	if waitErr != nil {
 		return false, waitErr
 	}
-	if m == nil || !m.StepSettling || m.StepNode != step.NodeID {
+	if m != nil && m.StepNode != step.NodeID {
+		// Recording the wait honoured a cancel: the step left this node as
+		// a failed settle, as on FailSettleStep.
+		r.recordTransition(ctx, MoveTransitionFail, step.TenantID, step.NodeID, step.Phase)
+		return true, nil
+	}
+	if m == nil || !m.StepSettling {
 		return true, nil
 	}
 	waited := r.now().Sub(m.UpdatedAt)

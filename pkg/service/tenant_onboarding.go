@@ -97,6 +97,11 @@ type OnboardTenantRequest struct {
 	// SOChainPEM holds intermediates for SOCertPEM. Optional.
 	SOChainPEM []byte
 	SOPIN      []byte
+
+	// beforeActivate runs while the created tenant is still provisioning,
+	// after its first admin is bound (bootstrap.TenantProvisionConfig's
+	// BeforeActivate): a tenant import restores its databases there.
+	beforeActivate func(ctx context.Context, info *tenant.TenantInfo) error
 }
 
 // so is the request's SO, or nil when it names none. The PIN is sealed into
@@ -435,6 +440,7 @@ func (s *TenantOnboardingService) OnboardTenant(ctx context.Context, req *Onboar
 		AdminEnrollment: bootstrap.AdminEnrollCert,
 		Exclusive:       true,
 		SO:              soCfg,
+		BeforeActivate:  req.beforeActivate,
 	}, deps)
 	if err != nil {
 		settle(err)

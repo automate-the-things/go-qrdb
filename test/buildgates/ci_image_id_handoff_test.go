@@ -352,16 +352,21 @@ func TestCIImageID_ProducerCanFail(t *testing.T) {
 // pruneIf is the condition of the self-hosted CI image retention step.
 const pruneIf = "${{ always() && runner.environment != 'github-hosted' }}"
 
-// pruneRun matches the retention step's command; group 1 is its bound in hours.
-var pruneRun = regexp.MustCompile(`^scripts/ci-image\.sh prune ([1-9][0-9]*)$`)
+// pruneRun matches the retention step's command: the Makefile's
+// ci-image-prune, which runs the prune under the teardown bound (#2149).
+var pruneRun = regexp.MustCompile(`^make ci-image-prune$`)
+
+// pruneCall is ci-image-prune's prune call; group 1 is its bound in hours.
+var pruneCall = regexp.MustCompile(`scripts/ci-image\.sh prune ([0-9]+)\b`)
 
 // pruneProblems lists every ci.yml job that builds or loads a CI image
 // (scripts/ci-image.sh save or load) on a self-hosted runner without the self-hosted retention step
 // after it (#1597): a pool daemon outlives the job, and each commit's
 // integration image has its own tag, so without it the images accumulate.
-// The step runs `scripts/ci-image.sh prune <hours>`, at most 72, under
-// always() on self-hosted runners, after the job's last save or load.
-func pruneProblems(body []byte) ([]string, error) {
+// The step runs `make ci-image-prune`, whose recipe (in makefile) runs
+// `scripts/ci-image.sh prune <hours>`, at most 72, under always() on
+// self-hosted runners, after the job's last save or load.
+func pruneProblems(body []byte, makefile string) ([]string, error) {
 	var wf digestWorkflow
 	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(body, &wf); err != nil {
 		return nil, err
@@ -372,6 +377,11 @@ func pruneProblems(body []byte) ([]string, error) {
 	}
 	slices.Sort(names)
 	var problems []string
+	if m := pruneCall.FindStringSubmatch(strings.Join(makeRecipe(makefile, "ci-image-prune"), "\n")); m == nil {
+		problems = append(problems, "the Makefile's ci-image-prune runs no scripts/ci-image.sh prune <hours>")
+	} else if h, err := strconv.Atoi(m[1]); err != nil || h < 1 || h > 72 {
+		problems = append(problems, "the Makefile's ci-image-prune prunes at "+m[1]+" h; want a bound of 1 to 72 h")
+	}
 	jobs := 0
 	for _, name := range names {
 		last, pruned := -1, -1
@@ -382,14 +392,10 @@ func pruneProblems(body []byte) ([]string, error) {
 				!strings.Contains(s.If, "runner.environment == 'github-hosted'") {
 				last = i
 			}
-			m := pruneRun.FindStringSubmatch(strings.TrimSpace(s.Run))
-			if m == nil {
+			if !pruneRun.MatchString(strings.TrimSpace(s.Run)) {
 				continue
 			}
 			where := name + "'s step " + strconv.Quote(s.Name)
-			if h, err := strconv.Atoi(m[1]); err != nil || h > 72 {
-				problems = append(problems, where+" prunes at "+m[1]+" h; want a bound of at most 72 h")
-			}
 			if s.If != pruneIf {
 				problems = append(problems, where+" runs under "+strconv.Quote(s.If)+"; want "+pruneIf+
 					": a failed job must prune too, and a hosted VM is discarded")
@@ -402,7 +408,7 @@ func pruneProblems(body []byte) ([]string, error) {
 		}
 		jobs++
 		if pruned < last {
-			problems = append(problems, name+" builds or loads a CI image with no self-hosted `scripts/ci-image.sh prune` step after it: "+
+			problems = append(problems, name+" builds or loads a CI image with no self-hosted `make ci-image-prune` step after it: "+
 				"the pool daemon keeps every image")
 		}
 	}
@@ -413,7 +419,7 @@ func pruneProblems(body []byte) ([]string, error) {
 }
 
 func TestCIImageID_SelfHostedJobsPruneCIImages(t *testing.T) {
-	problems, err := pruneProblems(readCIWorkflowBytes(t))
+	problems, err := pruneProblems(readCIWorkflowBytes(t), readMakefile(t))
 	if err != nil {
 		t.Fatalf("parse ci.yml: %v", err)
 	}
@@ -423,20 +429,23 @@ func TestCIImageID_SelfHostedJobsPruneCIImages(t *testing.T) {
 }
 
 func TestCIImageID_PruneFixture(t *testing.T) {
-	step := "      - name: Prune old CI images\n        if: " + pruneIf + "\n        run: scripts/ci-image.sh prune 24\n"
+	step := "      - name: Prune old CI images\n        if: " + pruneIf + "\n        run: make ci-image-prune\n"
+	const makefile = "ci-image-prune:\n\t@$(int-teardown-run) scripts/ci-image.sh prune 24 || true\n"
 	good := imageIDFixture + step
-	if problems, err := pruneProblems([]byte(good)); err != nil || len(problems) != 0 {
+	if problems, err := pruneProblems([]byte(good), makefile); err != nil || len(problems) != 0 {
 		t.Fatalf("fixture: err=%v problems=%v", err, problems)
 	}
 	load := "      - name: Load the integration image\n"
-	for name, bad := range map[string]string{
-		"no prune":                     imageIDFixture,
-		"a prune that a failure skips": strings.Replace(good, pruneIf, "${{ runner.environment != 'github-hosted' }}", 1),
-		"a prune before the load":      strings.Replace(imageIDFixture, load, step+load, 1),
-		"an unbounded prune":           strings.Replace(good, "prune 24", "prune 9999", 1),
+	for name, bad := range map[string]struct{ body, makefile string }{
+		"no prune":                     {imageIDFixture, makefile},
+		"a prune that a failure skips": {strings.Replace(good, pruneIf, "${{ runner.environment != 'github-hosted' }}", 1), makefile},
+		"a prune before the load":      {strings.Replace(imageIDFixture, load, step+load, 1), makefile},
+		"an unbounded prune":           {good, strings.Replace(makefile, "prune 24", "prune 9999", 1)},
+		"a bare prune step":            {strings.Replace(good, "run: make ci-image-prune", "run: scripts/ci-image.sh prune 24", 1), makefile},
+		"no prune target":              {good, strings.Replace(makefile, "ci-image-prune:", "ci-image-prune-old:", 1)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			problems, err := pruneProblems([]byte(bad))
+			problems, err := pruneProblems([]byte(bad.body), bad.makefile)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}

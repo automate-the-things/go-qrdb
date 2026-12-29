@@ -683,7 +683,7 @@ export const IMPORT_CHUNK_BYTES = 1024 * 1024;
  * The batch import file formats, "auto" first: the fixed protocol list
  * pkg/service ImportFormats holds and the desktop binding reports, so the
  * browser client lists it without a server route (the GUI adds no server
- * API, docs/desktop-gui/api.md). cmd/qrdb's TestImportFormatsParity_TypeScriptSDK
+ * API; see https://github.com/automate-the-things/qrdb-console). cmd/qrdb's TestImportFormatsParity_TypeScriptSDK
  * keeps the two lists equal.
  */
 const IMPORT_FORMATS: readonly string[] = Object.freeze(['auto', 'csv', 'json', 'ndjson', 'yaml', 'archive']);
@@ -3006,6 +3006,8 @@ export class RestClient implements Client {
                     readonly clusterSeal?: ClusterSeal;
                     // The node barrier's cluster migration while one is in progress.
                     readonly clusterMigration?: ClusterMigration;
+                    // True on a node started with seal.enabled: false.
+                    readonly sealDisabled?: boolean;
                 }
                 try {
                     const resp = await this.fetchJSON<BarrierStatusResponse>('/v1/barrier/status',
@@ -3022,6 +3024,7 @@ export class RestClient implements Client {
                         sharesTotal: resp.shamirTotal ?? 0,
                         ...(resp.clusterSeal ? { clusterSeal: resp.clusterSeal } : {}),
                         ...(resp.clusterMigration ? { clusterMigration: resp.clusterMigration } : {}),
+                        ...(resp.sealDisabled === true ? { sealDisabled: true } : {}),
                     };
                 } catch (err: unknown) {
                     if (err instanceof TransportError && err.statusCode === 404) {

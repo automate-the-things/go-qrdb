@@ -77,7 +77,7 @@ func TestPebbleEvaluateCompare_RevisionTargetsFailClosed(t *testing.T) {
 			Key: []byte("cr-key"), Target: protocol.CompareTargetModRevision, Result: 0, ModRevision: 3,
 		}},
 	} {
-		if pebbleEvaluateCompare(s, readBatch(t, s), tc.compare) {
+		if evalPebbleCompare(t, s, readBatch(t, s), tc.compare) {
 			t.Errorf("%s: revision compare admitted on a non-MVCC state machine; it must fail closed", tc.name)
 		}
 	}
@@ -96,13 +96,13 @@ func TestPebbleEvaluateCompare_ValueAndVersionStillWork(t *testing.T) {
 	present := protocol.DecodedCompare{
 		Key: []byte("vv-key"), Target: protocol.CompareTargetVersion, Result: 0, Version: 1,
 	}
-	if !pebbleEvaluateCompare(s, readBatch(t, s), present) {
+	if !evalPebbleCompare(t, s, readBatch(t, s), present) {
 		t.Error("version compare on an existing key should succeed (version 1)")
 	}
 	absent := protocol.DecodedCompare{
 		Key: []byte("vv-missing"), Target: protocol.CompareTargetVersion, Result: 0, Version: 0,
 	}
-	if !pebbleEvaluateCompare(s, readBatch(t, s), absent) {
+	if !evalPebbleCompare(t, s, readBatch(t, s), absent) {
 		t.Error("version compare on a missing key should succeed (version 0)")
 	}
 
@@ -110,13 +110,13 @@ func TestPebbleEvaluateCompare_ValueAndVersionStillWork(t *testing.T) {
 	match := protocol.DecodedCompare{
 		Key: []byte("vv-key"), Target: protocol.CompareTargetValue, Result: 0, Value: []byte("val"),
 	}
-	if !pebbleEvaluateCompare(s, readBatch(t, s), match) {
+	if !evalPebbleCompare(t, s, readBatch(t, s), match) {
 		t.Error("value compare should succeed for the stored value")
 	}
 	mismatch := protocol.DecodedCompare{
 		Key: []byte("vv-key"), Target: protocol.CompareTargetValue, Result: 0, Value: []byte("other"),
 	}
-	if pebbleEvaluateCompare(s, readBatch(t, s), mismatch) {
+	if evalPebbleCompare(t, s, readBatch(t, s), mismatch) {
 		t.Error("value compare should fail for a different value")
 	}
 }
@@ -133,7 +133,7 @@ func TestPebbleEvaluateCompare_DefaultTarget(t *testing.T) {
 		Target: 99, // unknown
 		Result: 0,
 	}
-	if pebbleEvaluateCompare(s, readBatch(t, s), dc) {
+	if evalPebbleCompare(t, s, readBatch(t, s), dc) {
 		t.Fatal("expected false for unknown target")
 	}
 }
@@ -151,7 +151,7 @@ func TestPebbleEvaluateCompare_ValueGreater(t *testing.T) {
 		Result: 1, // Greater
 		Value:  []byte("aaa"),
 	}
-	if !pebbleEvaluateCompare(s, readBatch(t, s), dc) {
+	if !evalPebbleCompare(t, s, readBatch(t, s), dc) {
 		t.Fatal("expected value greater compare to succeed")
 	}
 }
@@ -169,7 +169,7 @@ func TestPebbleEvaluateCompare_ValueLess(t *testing.T) {
 		Result: 2, // Less
 		Value:  []byte("bbb"),
 	}
-	if !pebbleEvaluateCompare(s, readBatch(t, s), dc) {
+	if !evalPebbleCompare(t, s, readBatch(t, s), dc) {
 		t.Fatal("expected value less compare to succeed")
 	}
 }
@@ -186,7 +186,7 @@ func TestPebbleEvaluateCompare_ValueNotEqual(t *testing.T) {
 		Result: 3, // NotEqual
 		Value:  []byte("world"),
 	}
-	if !pebbleEvaluateCompare(s, readBatch(t, s), dc) {
+	if !evalPebbleCompare(t, s, readBatch(t, s), dc) {
 		t.Fatal("expected value not-equal compare to succeed")
 	}
 }
@@ -201,7 +201,7 @@ func TestPebbleEvaluateCompare_NonexistentKeyValueNotEmpty(t *testing.T) {
 		Result: 0, // Equal
 		Value:  []byte("notempty"),
 	}
-	if pebbleEvaluateCompare(s, readBatch(t, s), dc) {
+	if evalPebbleCompare(t, s, readBatch(t, s), dc) {
 		t.Fatal("expected false for nonexistent key with non-empty value compare")
 	}
 }
@@ -219,7 +219,7 @@ func TestPebbleEvaluateCompare_VersionGreater(t *testing.T) {
 		Result:  1, // Greater
 		Version: 0,
 	}
-	if !pebbleEvaluateCompare(s, readBatch(t, s), dc) {
+	if !evalPebbleCompare(t, s, readBatch(t, s), dc) {
 		t.Fatal("expected version greater compare to succeed (1 > 0)")
 	}
 }
@@ -234,7 +234,7 @@ func TestPebbleEvaluateCompare_VersionNonexistent(t *testing.T) {
 		Result:  0, // Equal
 		Version: 0,
 	}
-	if !pebbleEvaluateCompare(s, readBatch(t, s), dc) {
+	if !evalPebbleCompare(t, s, readBatch(t, s), dc) {
 		t.Fatal("expected version equal compare to succeed for nonexistent key (0 == 0)")
 	}
 }

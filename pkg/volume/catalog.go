@@ -79,6 +79,8 @@ type Catalog struct {
 	registry Registry
 	logger   *slog.Logger
 	leaseTTL time.Duration
+	// callTimeout bounds each kv and tx call (DefaultCatalogCallTimeout).
+	callTimeout time.Duration
 
 	// moveAdmission and moveAuditor are the optional post-construction
 	// seams MoveTenant orchestrates through (move_service.go).
@@ -127,10 +129,13 @@ func NewCatalog(kv KVServicer, tx TransactionServicer, registry Registry, opts .
 	if registry == nil {
 		return nil, &InvalidCatalogDependencyError{Reason: "nil Registry"}
 	}
-	c := &Catalog{kv: kv, tx: tx, registry: registry, logger: slog.Default(), leaseTTL: DefaultLeaseTTL}
+	c := &Catalog{registry: registry, logger: slog.Default(), leaseTTL: DefaultLeaseTTL,
+		callTimeout: DefaultCatalogCallTimeout}
 	for _, opt := range opts {
 		opt(c)
 	}
+	c.kv = boundedKV{inner: kv, timeout: c.callTimeout}
+	c.tx = boundedTx{inner: tx, timeout: c.callTimeout}
 	return c, nil
 }
 
