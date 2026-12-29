@@ -90,7 +90,7 @@ func (s *AdminService) recordAdded(ctx context.Context, shardID, replicaID uint6
 	}
 	members, err := s.host.SyncGetShardMembership(ctx, shardID)
 	if err == nil {
-		err = ledger.RecordAdded(ctx, replicaID, raftAddr, identity, members)
+		err = ledger.RecordAdded(ctx, replicaID, raftAddr, identity, cluster.MembersOf(members))
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "member add: the node was added, but the join ledger has no record of it",

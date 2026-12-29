@@ -24,11 +24,9 @@ import (
 	"strconv"
 	"time"
 
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
@@ -166,7 +164,7 @@ func heldElsewhere(shardID, replicaID, holderReplica uint64, holder, nodeURI str
 	if holderReplica != 0 {
 		replicaID = holderReplica
 	}
-	return &cluster.MemberAddressMismatchError{
+	return &memberidentity.AddressMismatchError{
 		ShardID: shardID, ReplicaID: replicaID,
 		Committed: nodeAddress(holder), Address: nodeAddress(nodeURI),
 	}
@@ -183,7 +181,7 @@ func nodeAddress(nodeURI string) string {
 }
 
 // claimLedgerMember gives nodeURI the replica number and the identity, or
-// refuses with *cluster.MemberAddressMismatchError when another node's record
+// refuses with *memberidentity.AddressMismatchError when another node's record
 // holds one of them. The caller holds the node's record, or writes it next:
 // until a record names them, the claims do not stand against anyone.
 func claimLedgerMember(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, replicaID uint64, identity string) error {
@@ -238,16 +236,16 @@ func memberIdentityOfKey(publicKey any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return cluster.MemberIdentityFromCertificate(&x509.Certificate{RawSubjectPublicKeyInfo: der}), nil
+	return memberidentity.FromPublicKeyInfo(der), nil
 }
 
 // checkJoinerAgainstMembers refuses a joiner that contradicts the committed
 // members: its replica number is committed with another identity, or the
 // administrator added a member at its address with another identity.
-func checkJoinerAgainstMembers(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, replicaID uint64, identity string, members *quicraft.Membership) error {
+func checkJoinerAgainstMembers(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, replicaID uint64, identity string, members *memberidentity.Membership) error {
 	if members != nil {
 		if committed := members.Identities[replicaID]; replicaID != 0 && committed != "" && committed != identity {
-			return &cluster.MemberIdentityConflictError{
+			return &memberidentity.ConflictError{
 				ShardID: shard.ShardKV, ReplicaID: replicaID, Committed: committed, Override: identity,
 			}
 		}
@@ -261,7 +259,7 @@ func checkJoinerAgainstMembers(ctx context.Context, store kvstore.AtomicKVStore,
 	if !ok || !rec.addedOnly() || rec.Identity == identity || spentRecord(rec, members) {
 		return nil
 	}
-	return &cluster.MemberIdentityConflictError{
+	return &memberidentity.ConflictError{
 		ShardID: shard.ShardKV, ReplicaID: rec.ReplicaID, Committed: rec.Identity, Override: identity,
 	}
 }
@@ -270,7 +268,7 @@ func checkJoinerAgainstMembers(ctx context.Context, store kvstore.AtomicKVStore,
 // names. go-quicraft never admits a removed number or a removed identity
 // again, so such a record vouches for nobody: the node at that address comes
 // back with a new key.
-func spentRecord(rec admittedRecord, members *quicraft.Membership) bool {
+func spentRecord(rec admittedRecord, members *memberidentity.Membership) bool {
 	if members == nil {
 		return false
 	}
@@ -287,7 +285,7 @@ func spentRecord(rec admittedRecord, members *quicraft.Membership) bool {
 
 // committedMemberIdentities returns the identities m committed for its current
 // voters, observers and witnesses, by replica number.
-func committedMemberIdentities(m *quicraft.Membership) map[uint64]string {
+func committedMemberIdentities(m *memberidentity.Membership) map[uint64]string {
 	if m == nil {
 		return nil
 	}
@@ -303,14 +301,13 @@ func committedMemberIdentities(m *quicraft.Membership) map[uint64]string {
 }
 
 // systemMembership reads the system shard's committed membership from
-// advertiser, or returns nil when it does not read memberships (a
-// cluster.MembershipReader does).
-func systemMembership(ctx context.Context, advertiser FeatureAdvertiser) (*quicraft.Membership, error) {
-	reader, ok := advertiser.(cluster.MembershipReader)
+// advertiser, or returns nil when it is no MemberSource.
+func systemMembership(ctx context.Context, advertiser FeatureAdvertiser) (*memberidentity.Membership, error) {
+	source, ok := advertiser.(MemberSource)
 	if !ok {
 		return nil, nil
 	}
-	return reader.SyncGetShardMembership(ctx, shard.ShardKV)
+	return source.SystemMembers(ctx)
 }
 
 // MemberLedger reads and completes the join ledger for member add. It is the
@@ -319,8 +316,6 @@ type MemberLedger struct {
 	store       kvstore.AtomicKVStore
 	trustDomain string
 }
-
-var _ cluster.IdentityLedger = (*MemberLedger)(nil)
 
 // NewMemberLedger returns the join ledger kept in store for the nodes of
 // trustDomain.
@@ -349,12 +344,12 @@ func (l *MemberLedger) record(ctx context.Context, addr string) (nodeURI string,
 // system shard's committed membership.
 //
 // override is the identity an administrator names for the node, or "". It is
-// refused with *cluster.MemberIdentityConflictError when the ledger records
+// refused with *memberidentity.ConflictError when the ledger records
 // another one, unless that admission has lapsed or its member was removed. A
 // replica number or an identity that is recorded for another address is
-// refused with *cluster.MemberAddressMismatchError. Only the system shard's
+// refused with *memberidentity.AddressMismatchError. Only the system shard's
 // replica numbers are recorded; another shard numbers its replicas itself.
-func (l *MemberLedger) AdmittedIdentity(ctx context.Context, shardID, replicaID uint64, addr, override string, members *quicraft.Membership) (string, error) {
+func (l *MemberLedger) AdmittedIdentity(ctx context.Context, shardID, replicaID uint64, addr, override string, members *memberidentity.Membership) (string, error) {
 	nodeURI, data, ok, err := l.record(ctx, addr)
 	if err != nil || !ok {
 		return "", err
@@ -379,7 +374,7 @@ func (l *MemberLedger) AdmittedIdentity(ctx context.Context, shardID, replicaID 
 		if rec.lapsed() {
 			return "", nil
 		}
-		return "", &cluster.MemberIdentityConflictError{ShardID: shardID, ReplicaID: replicaID, Committed: known, Override: override}
+		return "", &memberidentity.ConflictError{ShardID: shardID, ReplicaID: replicaID, Committed: known, Override: override}
 	}
 	return known, nil
 }
@@ -392,7 +387,7 @@ func (l *MemberLedger) AdmittedIdentity(ctx context.Context, shardID, replicaID 
 // refuses it. A record without an identity (a node's own, written at its boot)
 // is completed. A retired node, and one whose join is still in flight, keep
 // the record they have.
-func (l *MemberLedger) RecordAdded(ctx context.Context, replicaID uint64, addr, identity string, members *quicraft.Membership) error {
+func (l *MemberLedger) RecordAdded(ctx context.Context, replicaID uint64, addr, identity string, members *memberidentity.Membership) error {
 	for range ledgerAttempts {
 		nodeURI, data, ok, err := l.record(ctx, addr)
 		if err != nil || !ok {
@@ -411,7 +406,7 @@ func (l *MemberLedger) RecordAdded(ctx context.Context, replicaID uint64, addr, 
 			case rec.Identity == "", rec.Identity == identity:
 				next = rec
 			case !rec.lapsed() && !spentRecord(rec, members):
-				return &cluster.MemberIdentityConflictError{
+				return &memberidentity.ConflictError{
 					ShardID: shard.ShardKV, ReplicaID: replicaID, Committed: rec.Identity, Override: identity,
 				}
 			}

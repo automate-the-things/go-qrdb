@@ -37,12 +37,13 @@ import (
 	"strconv"
 	"time"
 
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
 // DefaultTTL bounds how long a pre-membership feature advertisement stays
@@ -114,24 +115,27 @@ func New(leaseSvc service.LeaseServicer, mvcc service.MVCCKVServicer, kv KVWrite
 
 // WithMembers makes the Advertiser read committed memberships from members, so
 // the signing member can name the system shard's members to the node it signs
-// for (it asks its clusterenroll.FeatureAdvertiser when that is a
-// cluster.MembershipReader). It returns a.
+// for (SystemMembers). It returns a.
 func (a *Advertiser) WithMembers(members cluster.MembershipReader) *Advertiser {
 	a.members = members
 	return a
 }
 
-// SyncGetShardMembership implements cluster.MembershipReader over the reader
+// SystemMembers implements clusterenroll.MemberSource over the reader
 // WithMembers gave. Without one it returns nil: no membership is known, and a
 // joiner is then told of no member.
-func (a *Advertiser) SyncGetShardMembership(ctx context.Context, shardID uint64) (*quicraft.Membership, error) {
+func (a *Advertiser) SystemMembers(ctx context.Context) (*memberidentity.Membership, error) {
 	if a.members == nil {
 		return nil, nil
 	}
-	return a.members.SyncGetShardMembership(ctx, shardID)
+	m, err := a.members.SyncGetShardMembership(ctx, shard.ShardKV)
+	if err != nil {
+		return nil, err
+	}
+	return cluster.MembersOf(m), nil
 }
 
-var _ cluster.MembershipReader = (*Advertiser)(nil)
+var _ clusterenroll.MemberSource = (*Advertiser)(nil)
 
 // AdvertiseJoiner implements clusterenroll.FeatureAdvertiser. features is
 // filtered to the names this binary's own featuregate.Supported() knows --

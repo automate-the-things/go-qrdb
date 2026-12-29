@@ -25,12 +25,11 @@ import (
 	"testing"
 	"time"
 
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 )
 
 const (
@@ -47,11 +46,11 @@ type fakeMemberSource struct {
 	readErr error
 }
 
-func (f *fakeMemberSource) SyncGetShardMembership(context.Context, uint64) (*quicraft.Membership, error) {
+func (f *fakeMemberSource) SystemMembers(context.Context) (*memberidentity.Membership, error) {
 	if f.readErr != nil {
 		return nil, f.readErr
 	}
-	m := &quicraft.Membership{Nodes: map[uint64]string{}, Identities: f.members}
+	m := &memberidentity.Membership{Nodes: map[uint64]string{}, Identities: f.members}
 	for id := range f.members {
 		m.Nodes[id] = fmt.Sprintf("10.0.1.%d:63001", id)
 	}
@@ -471,7 +470,7 @@ func TestJoinLedger_RemovedMemberIsSpent(t *testing.T) {
 		t.Fatalf("RecordAdded: %v", err)
 	}
 	ledger := NewMemberLedger(store, testTrustDomain)
-	removed := &quicraft.Membership{
+	removed := &memberidentity.Membership{
 		Removed:           map[uint64]struct{}{2: {}},
 		RemovedIdentities: map[uint64]string{2: old},
 	}

@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 )
 
 // fakeMemberships answers SyncGetShardMembership from a fixed table, and
@@ -133,7 +135,7 @@ type fakeLedger struct {
 	calls    int
 }
 
-func (f *fakeLedger) AdmittedIdentity(context.Context, uint64, uint64, string, string, *quicraft.Membership) (string, error) {
+func (f *fakeLedger) AdmittedIdentity(context.Context, uint64, uint64, string, string, *memberidentity.Membership) (string, error) {
 	f.calls++
 	return f.identity, f.err
 }
