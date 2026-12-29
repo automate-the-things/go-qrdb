@@ -1,6 +1,6 @@
 # At-Rest Algorithm Parameters — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-28
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-29
 > Conflicts with this document are defects. Fix them here first.
 
 SPEC row: `at-rest-algorithm-parameters` ([SPEC.md](../SPEC.md), planned). The
@@ -8,43 +8,41 @@ plan is [plans/2723.md](../plans/2723.md).
 
 ## State
 
-The header and its registry exist (`pkg/crypto/algparams`). The constructions
-take the header one at a time, each in its own change; one that is not in this
-list still has the stored format it had:
+The header and its registry exist (`pkg/crypto/algparams`). These constructions
+carry the header; one that is not in this list still has the stored format it
+had:
 
-- `pkg/keywrap` `SoftwareProvider`: the wrapped key, written on a clustered
+- The wrapped key of `pkg/keywrap` `SoftwareProvider`, written on a clustered
   node while `key-wrap-algorithm-header` is active
   ([key-wrapping](../key-wrapping/engineering.md)).
-- `pkg/service` backup envelope, version 2: `BackupEnvelope.AlgorithmHeader`
-  names the AEAD of the shards and the manifest and is in the associated data
-  of each. It is read before a key is asked for; version 1 is refused with
-  `*BackupEnvelopeVersionError`. A clustered node creates an encrypted backup
-  only while `backup-algorithm-header` is active, whichever provider wraps its
-  key ([key-wrapping](../key-wrapping/architecture.md#envelope-format)).
-- `pkg/dek` `Keyring`: each key version, its wrapped key and every ciphertext,
-  written on a clustered node while `dek-algorithm-header` is active
-  ([tenant-dek](../tenant-dek/engineering.md#the-algorithm-header)).
+- The backup envelope of `pkg/service`, version 2:
+  `BackupEnvelope.AlgorithmHeader` names the AEAD of the shards and the
+  manifest and is in the associated data of each. It is read before a key is
+  asked for; version 1 is refused with `*BackupEnvelopeVersionError`. A
+  clustered node creates an encrypted backup only while
+  `backup-algorithm-header` is active, whichever provider wraps its key
+  ([key-wrapping](../key-wrapping/architecture.md#envelope-format)).
+- The `Keyring` of `pkg/dek`: each key version, its wrapped key and every
+  ciphertext, written on a clustered node while `dek-algorithm-header` is
+  active ([tenant-dek](../tenant-dek/engineering.md#the-algorithm-header)).
+- The wrapped root key of `pkg/seal` ([below](#wrapped-root-key)).
+- The credential store of `pkg/credentials` ([below](#credential-store)).
+- The encrypted files and objects of `pkg/seal/encfs`
+  ([below](#encrypted-files-and-objects)).
+- The record-name key of an encrypted `file` store, `pkg/storage/file`
+  ([below](#record-name-key)).
+- The unseal key check value and the root token of `pkg/seal`, and the
+  multicast frame of `pkg/discovery` ([below](#check-values-and-macs)).
+- The volume key of `pkg/volume`, whose header `pkg/seal` keeps
+  ([below](#volume-key)).
 
-The wrapped root key carries it ([below](#wrapped-root-key)), and so does the
-credential store ([below](#credential-store)).
-
-Each of these five constructions writes with a `Selection`, whose zero value is
-the defaults, and reads with what the header names. Only the package of a
-construction can set its selection: no option or configuration field does so
-yet, and none may before every member of a cluster is known to read the
-identifiers it can name.
-
-Encrypted files and objects (`pkg/seal/encfs`) carry the header:
-[Encrypted files and objects](#encrypted-files-and-objects).
-The record-name key of an encrypted `file` store carries it too:
-[Constructions](#constructions).
-
-Taken since: the volume key (see [Volume key](#volume-key)).
-
-Those that have it:
-
-- the unseal key check value, the root token and the discovery frame:
-  [Check values and MACs](#check-values-and-macs).
+Each of these constructions but the encrypted object writes with a `Selection`,
+whose zero value is the defaults, and reads with what the header names. An
+object is always written with the default AEAD. The barrier of `pkg/seal` has
+one selection for its wrapped root key, check value, root token and volume
+keys. Only the package of a construction can set its selection: no option or
+configuration field does so yet, and none may before every member of a cluster
+is known to read the identifiers it can name.
 
 ## Exported surface
 
@@ -111,12 +109,6 @@ A header has one stored form: marshalling a parsed header gives back the bytes
 read. A change of this layout takes a new version byte.
 `TestHeader_GoldenBytes` holds the bytes.
 
-## Constructions
-
-| Construction | Where the header is | What authenticates it |
-|---|---|---|
-| Record-name key of an encrypted `file` store (`pkg/storage/file`) | in front of the key, in `.qrdb-file-names` | it is MACed before the record's key, and the file is read through the encrypting file system |
-
 ## Rules for a construction
 
 - It writes a header with every record, the default algorithms included, and
@@ -129,6 +121,20 @@ read. A change of this layout takes a new version byte.
 - The AEAD of `NewAEAD` draws its own nonce (`NonceSize` is 0) and puts it in
   front of the ciphertext: `nonce (12) || ciphertext || tag (16)`. `Seal` and
   `Open` take a nil nonce.
+
+## Record-name key
+
+`pkg/storage/file/file.go`: the key that names the records of an encrypted
+`file` store. The header is in front of the key, in `.qrdb-file-names`. It is
+MACed before the record's key, and the file is read through the encrypting
+file system.
+
+- The header names a MAC and nothing else, `HMAC-SHA-256` unless the engine's
+  selection names another. The selection applies when the key is made, with the
+  store's first write: a store keeps the MAC of its key.
+- A record's name is the MAC in hex: 64 characters under `HMAC-SHA-256`, 128
+  under `HMAC-SHA-512`. The scan of a store takes both lengths for a record's
+  name.
 
 ## Wrapped root key
 
@@ -186,7 +192,14 @@ unsupported algorithm does not.
 | the wrapped DEK | DEK (32), flags (1), a copy of the algorithm header |
 | associated data of every block, frame and commit slot | the algorithm header, then what the layout binds there |
 
-- A new file names `AES-256-GCM` and no KDF or MAC.
+- A new file names `AES-256-GCM`, unless the file system's selection names
+  another AEAD, and no KDF or MAC. A file is read and extended under the AEAD
+  its own header names. A new object names `AES-256-GCM`.
+- An append log torn while it was created holds less than a header, or a header
+  that was never committed, and opens as an empty log. The header's length
+  depends on the AEAD's name, so the file is compared with a header under each
+  AEAD the build has and allows: a log torn before a change of the selection
+  still opens.
 - The key wrap takes no associated data, so the copy sealed with the DEK is
   what makes the header authentic. An open compares the two before it builds
   the AEAD.
@@ -201,7 +214,10 @@ unsupported algorithm does not.
 
 ## Check values and MACs
 
-Each of the three values starts with its header.
+Each of the three values starts with its header. The table gives the defaults.
+Under the selection of the barrier, or of the discovery configuration, a check
+value names `HKDF-SHA-512` and keeps its 54 bytes, and a root token or a frame
+names `HMAC-SHA-512` and ends with a MAC of 64 bytes.
 
 | Value | Header names | Form |
 |---|---|---|
@@ -223,7 +239,9 @@ Each of the three values starts with its header.
 - **Discovery frame.** The MAC covers every byte before it. A frame without a
   header, or whose header does not name one MAC and nothing else, is refused
   with `*discovery.AuthenticationError`, and the listener drops it. The header
-  leaves room: the longest frame is 329 bytes, and a listener reads 512.
+  leaves room: the longest frame is 329 bytes, or 361 under `HMAC-SHA-512`, and a
+  listener reads 512. Each node checks a frame with the MAC the frame names, so
+  nodes that select different ones find each other.
   Discovery precedes membership, so no cluster feature gates the frame: a node
   from before this form and one with it drop each other's frames, and find each
   other only by another discovery method.
@@ -276,6 +294,10 @@ it in the pool's volume key record (`volume_key_record.go`):
 | Written | at the pool's first unlock, before the key is derived, only if absent |
 | Deleted | with the root key it is sealed under (`DeleteRootKey`, a rolled-back Shamir initialization) |
 
+The record names `HKDF-SHA-256` unless the barrier's selection names another
+KDF. The selection applies when the record is written: a pool that has a record
+keeps its KDF, and so its key.
+
 The record is read at every unlock. One that does not open, has no valid
 header or carries another identity is refused: the pool stays locked, the
 refusal is logged and audited as a failed `volume_unlock`, and the record is
@@ -307,6 +329,12 @@ A volume locked under the `v1` derivation does not open: nothing is migrated.
 | `TestRegistry_FIPSRefusesChaCha20Poly1305`, `TestChaCha20Poly1305_StoredFrame`, `TestSHA512Primitives` | FIPS 140 mode refuses the one identifier it does not approve; each identifier builds the algorithm it names |
 | `TestNonDefaultKDF_RoundTripsUnderFIPS140Only` (`pkg/crypto/algparams/fipstest`) | the SHA-512 identifiers with FIPS 140-only enforced |
 | `TestSoftwareWrap_NonDefaultRoundTripsAfterReopen` (`pkg/keywrap`), `TestWrappedRootKey_NonDefaultRoundTripsAfterReopen` (`pkg/seal`), `TestBackupEnvelope_NonDefaultRoundTripsAfterReopen` (`pkg/service`), `TestCredentialKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/credentials`), `TestDEKKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/dek`) | what is written with another AEAD is read after a reopen that writes with the default; FIPS 140 mode writes nothing with it |
+| `TestPebble_SurvivesRestartUnderNonDefaultAEAD`, `TestFramed_TornHeaderUnderAnotherAEAD` (`pkg/seal/encfs`) | a store written under another AEAD is read, and added to, after a restart that writes with the default; a log torn under one AEAD opens when another is selected; FIPS 140 mode creates no such store |
+| `TestRecordNameKey_NonDefaultMACSurvivesReopen` (`pkg/storage/file`) | a store named under HMAC-SHA-512 is read, listed and added to after a reopen without the selection |
+| `TestUnsealKeyCheck_NonDefaultKDFVerifies` (`pkg/seal`) | a node without a selection verifies a check value of HKDF-SHA-512, from an initialization and from a rekey |
+| `TestRootToken_NonDefaultMAC` (`pkg/seal`) | a root token of HMAC-SHA-512 |
+| `TestVolumeKeyRecord_NonDefaultKDFSurvivesReopen` (`pkg/seal`) | a pool keeps the KDF of its record, whatever is selected later |
+| `TestMulticast_NonDefaultMACRoundTrips` (`pkg/discovery`) | nodes with different MACs find each other, and the longest frame of HMAC-SHA-512 fits a read |
 | `TestHeader_Version1Refused` (`pkg/seal/encfs`) | every open refuses a file or object of version 1, also one relabelled as version 2 |
 | `TestHeader_AlgorithmMismatchWithSealedCopyRefused` (`pkg/seal/encfs`) | a header that differs from the copy sealed with the DEK is refused |
 | `TestObject_HeaderSelectsAEAD` (`pkg/seal/encfs`) | an object opens under the AEAD its header names, and under no other |
