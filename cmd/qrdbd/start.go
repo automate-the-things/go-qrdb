@@ -530,6 +530,9 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 		if err := rejectInlineObjstoreCredentials(cfg); err != nil {
 			return err
 		}
+		if err := checkBackupKeyDir(f, cfg); err != nil {
+			return err
+		}
 		applyConfigToFlags(cmd, f, cfg)
 		if err := checkObjstoreSections(f); err != nil {
 			return err
@@ -811,6 +814,9 @@ func (v *negatedBoolFlag) Type() string { return "bool" }
 // precedence over YAML values.
 func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Config) {
 	f.backupDestination = cfg.Backup.Destination
+	if f.backupKeyDir == "" {
+		f.backupKeyDir = cfg.Backup.KeyDir
+	}
 	if !cmd.Flags().Changed("mode") && cfg.Mode != "" {
 		f.mode = cfg.Mode
 	}

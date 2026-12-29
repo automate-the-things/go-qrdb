@@ -121,3 +121,65 @@ func TestResolveStartFlags_RefusesAnInlineBackupDestinationCredential(t *testing
 	assert.Equal(t, "backup.destination.settings", ve.Field)
 	assert.NotContains(t, err.Error(), value)
 }
+
+// writeBackupConfig writes a start config carrying body under backup.
+func writeBackupConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := writeBindHostConfig(t, `  host: "127.0.0.1"
+  admin_port: 19443`)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	require.NoError(t, err)
+	_, err = f.WriteString("backup:\n" + body)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	return path
+}
+
+func TestBackupKeyDir_FromConfiguration(t *testing.T) {
+	const dir = "/etc/qrdb/backup-keys"
+	tests := []struct {
+		name    string
+		body    string
+		args    []string
+		want    string
+		refused bool
+	}{
+		{name: "configuration alone", body: "  key_dir: " + dir + "\n", want: dir},
+		{name: "flag alone", body: "  key_dir: \"\"\n", args: []string{"--backup-key-dir", dir}, want: dir},
+		{name: "the same directory twice", body: "  key_dir: " + dir + "\n", args: []string{"--backup-key-dir", dir + "/"}, want: dir + "/"},
+		{name: "two directories", body: "  key_dir: " + dir + "\n", args: []string{"--backup-key-dir", "/srv/other-keys"}, refused: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd, f := newStartCmdWithFlags()
+			require.NoError(t, cmd.ParseFlags(append([]string{"--config", writeBackupConfig(t, tt.body)}, tt.args...)))
+			err := resolveStartFlags(cmd, f)
+			if tt.refused {
+				var ve *qrdbconfig.ValidationError
+				require.True(t, errors.As(err, &ve), "resolveStartFlags = %v, want a ValidationError", err)
+				assert.Equal(t, "backup.key_dir", ve.Field)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, f.backupKeyDir)
+		})
+	}
+}
+
+func TestResolveStartFlags_RefusesBackupSchedules(t *testing.T) {
+	list := func(schedule string) string {
+		return "  destination:\n    provider: local\n    settings:\n      path: /var/backups/qrdb\n" +
+			"  schedules:\n    - name: nightly\n      schedule: \"" + schedule + "\"\n      key_ref: k\n"
+	}
+	for schedule, field := range map[string]string{
+		"30 2 * * *": "backup.schedules",
+		"30 2 * *":   "backup.schedules[0].schedule",
+	} {
+		cmd, f := newStartCmdWithFlags()
+		require.NoError(t, cmd.ParseFlags([]string{"--config", writeBackupConfig(t, list(schedule))}))
+		err := resolveStartFlags(cmd, f)
+		var ve *qrdbconfig.ValidationError
+		require.True(t, errors.As(err, &ve), "resolveStartFlags = %v, want a ValidationError", err)
+		assert.Equal(t, field, ve.Field)
+	}
+}
