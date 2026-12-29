@@ -18,7 +18,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // TestPutDropRecord_DelayedDropCannotOverwriteASuccessor replays the
@@ -29,7 +29,7 @@ import (
 // recovery record, and a retry of the successor's drop still resolves it.
 func TestPutDropRecord_DelayedDropCannotOverwriteASuccessor(t *testing.T) {
 	ctx := context.Background()
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestPutDropRecord_DelayedDropCannotOverwriteASuccessor(t *testing.T) {
 // half: a drop record is written only for the incarnation the catalog names.
 func TestPutDropRecord_RefusesAnIDTheCatalogDoesNotCarry(t *testing.T) {
 	ctx := context.Background()
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}

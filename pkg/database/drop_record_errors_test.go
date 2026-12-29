@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 var errDropFault = errors.New("injected catalog store fault")
@@ -15,7 +15,7 @@ var errDropFault = errors.New("injected catalog store fault")
 // dropFaultKV is a MemoryKVStore that fails, or loses, one operation on keys
 // under one prefix, so each store branch of the drop record is reachable.
 type dropFaultKV struct {
-	*kvstore.MemoryKVStore
+	*kvstoretest.GuardedMemoryStore
 	op, prefix string
 	lose       bool // report the conditional write as not applied, no error
 }
@@ -59,7 +59,7 @@ const dropTenant, dropName = "acme", "orders"
 
 func newDropFaultCatalog(t *testing.T) (*KVCatalog, *dropFaultKV) {
 	t.Helper()
-	f := &dropFaultKV{MemoryKVStore: kvstore.NewMemoryKVStore()}
+	f := &dropFaultKV{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
 	cat, err := NewKVCatalog(f, nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
