@@ -220,6 +220,40 @@ func TestServiceSubjects_ResolverErrorRefuses(t *testing.T) {
 	}
 }
 
+// TestServiceSubjects_ImplyingAllow: an allow of users:create, which implies
+// admin:capabilities, decides that report under the same rules: by the active
+// record, with a failed read refusing, and without one where the policy names
+// another service.
+func TestServiceSubjects_ImplyingAllow(t *testing.T) {
+	down := errors.New("store down")
+	active := stubServices{records: map[string]ServiceRecord{"acme/billing": {ID: "id-billing", Active: true}}}
+	tests := []struct {
+		name     string
+		entry    string
+		services stubServices
+		want     error
+	}{
+		{"an active record", "billing", active, nil},
+		{"no record", "billing", stubServices{}, errInner},
+		{"an unreadable record", "billing", stubServices{err: down}, down},
+		{"another service, unreadable", "shipping", stubServices{err: down}, errInner},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := servicePolicy("acme", EffectAllow, tt.entry)
+			policy.Spec.Rules[0].Actions, policy.Spec.Rules[0].Resources = []string{"create"}, []string{"users"}
+			authz, err := Decorate(answering{err: errInner}, WithPolicies([]*Policy{policy}), WithServiceResolver(tt.services))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+			if got := authz.Authorize(ctx, auth.NewServicePrincipal("billing", "acme", nil), "admin", "capabilities"); !errors.Is(got, tt.want) {
+				t.Fatalf("Authorize = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestServiceSubjects_BeforeActivation: while a member of the cluster does not
 // match by records, an existing policy decides as it did without them.
 func TestServiceSubjects_BeforeActivation(t *testing.T) {
