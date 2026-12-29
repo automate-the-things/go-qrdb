@@ -23,31 +23,37 @@ item 9 of the public-release checklist (issue #566, recorded in
 [readiness.md](readiness.md)). The [owner choices](#owner-choices) at the end
 are settled.
 
-## Before the first release candidate
+## Before the production release of version 1
 
-Until the first release candidate is tagged, nothing below binds. APIs, wire
+Until the production release of version 1 (`1.0.0`), which the platform's
+version 1 ships, nothing below binds: a release candidate may still change any
+surface. APIs, wire
 messages, CLI flags, configuration keys and on-disk formats change freely; a
 replaced thing is deleted outright, with no compatibility shim, alias or
 migration path kept for it. Versions are `0.MINOR.PATCH-alpha`: MINOR carries
 breaking changes, PATCH does not move the API (the rule stated in
 [CHANGELOG.md](../../CHANGELOG.md)).
 
-## From the first release candidate on
+## From the production release of version 1 on
 
 The version is `MAJOR.MINOR.PATCH` under
 [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), shared by
 the root module and `sdk/go`, which are tagged in lockstep (see
-[architecture.md](architecture.md)). The promise starts at the first
-release candidate of a version (`X.Y.Z-rc.1`). It holds for every later
-candidate, for the release `X.Y.Z` they lead to and for every later release
-of that MAJOR: a candidate changes no public surface below.
+[architecture.md](architecture.md)). The promise starts at the
+production release of version 1, `1.0.0`, and holds for every later release of
+that MAJOR. A release candidate of version 1 (`1.0.0-rc.N`) may still change or
+break a public surface below.
 
 - **PATCH**: fixes only. No public surface below gains, loses or changes
-  anything, except to close a security defect (named in the CHANGELOG).
+  anything.
 - **MINOR**: additive. New surface may appear; existing surface may be
   deprecated, never removed or changed in meaning.
 - **MAJOR**: may remove deprecated surface and make any other breaking change
   listed under the release's CHANGELOG entry.
+
+One exception holds within a MAJOR: a security fix may break a public surface,
+only when no compatible fix exists. The project owner approves each case, and
+the release notes name the break, the reason and what to use instead.
 
 ### Public surfaces
 
