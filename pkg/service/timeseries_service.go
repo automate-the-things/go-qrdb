@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
@@ -442,7 +443,10 @@ func (s *TimeSeriesService) ListMetricsWithConsistency(ctx context.Context, pref
 }
 
 // translateReadError converts QuicRaft read errors to service-level
-// typed errors.
+// typed errors. A read the store refuses for its arguments (an empty metric,
+// a zero timestamp, a reversed range, an unknown aggregation) is the same
+// *CommandRejectedError a refused write is, so every transport answers it as
+// an invalid argument; statemachine.RefusalKind decides both.
 func (s *TimeSeriesService) translateReadError(err error) error {
 	var nle *quicraft.NotLeaderError
 	if errors.As(err, &nle) {
@@ -451,6 +455,9 @@ func (s *TimeSeriesService) translateReadError(err error) error {
 			LeaderID:      nle.LeaderID,
 			LeaderAddress: nle.LeaderAddress,
 		}
+	}
+	if statemachine.RefusalKind(err) == protocol.AppErrorInvalid {
+		return &CommandRejectedError{Message: err.Error()}
 	}
 	return &ReadError{Err: err}
 }
