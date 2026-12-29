@@ -34,6 +34,9 @@ construction can set its selection: no option or configuration field does so
 yet, and none may before every member of a cluster is known to read the
 identifiers it can name.
 
+Encrypted files and objects (`pkg/seal/encfs`) carry the header:
+[Encrypted files and objects](#encrypted-files-and-objects).
+
 ## Exported surface
 
 `pkg/crypto/algparams`:
@@ -158,6 +161,29 @@ a header are refused with `*MissingHeaderError`. A missing or malformed header
 of a value or a wrapped key also matches `credentials.ErrSealedValueCorrupt`; an
 unsupported algorithm does not.
 
+## Encrypted files and objects
+
+`pkg/seal/encfs`, file format version 2. Files and objects share the header.
+
+| Where | What |
+|---|---|
+| bytes 16 to 63 of the file header | the algorithm header, then zeros |
+| the wrapped DEK | DEK (32), flags (1), a copy of the algorithm header |
+| associated data of every block, frame and commit slot | the algorithm header, then what the layout binds there |
+
+- A new file names `AES-256-GCM` and no KDF or MAC.
+- The key wrap takes no associated data, so the copy sealed with the DEK is
+  what makes the header authentic. An open compares the two before it builds
+  the AEAD.
+- The header's length varies with its identifiers. One longer than 48 bytes is
+  refused with `*MalformedHeaderError`, and so is one followed by a byte that
+  is not zero. The longest header of the three registered algorithms takes 45.
+- Version 1, which named no algorithm, is refused with
+  `encfs.ErrUnsupportedVersion`. Nothing rewrites such a file.
+- A missing, malformed or differing header also matches
+  `encfs.ErrInvalidHeader`. An algorithm the build does not have does not: the
+  file is whole.
+
 ## Refusals
 
 | Error | When |
@@ -192,3 +218,9 @@ when a primitive is built. FIPS 140 mode is what go-quicraft's
 | `TestRegistry_FIPSRefusesChaCha20Poly1305`, `TestChaCha20Poly1305_StoredFrame`, `TestSHA512Primitives` | FIPS 140 mode refuses the one identifier it does not approve; each identifier builds the algorithm it names |
 | `TestNonDefaultKDF_RoundTripsUnderFIPS140Only` (`pkg/crypto/algparams/fipstest`) | the SHA-512 identifiers with FIPS 140-only enforced |
 | `TestSoftwareWrap_NonDefaultRoundTripsAfterReopen` (`pkg/keywrap`), `TestWrappedRootKey_NonDefaultRoundTripsAfterReopen` (`pkg/seal`), `TestBackupEnvelope_NonDefaultRoundTripsAfterReopen` (`pkg/service`), `TestCredentialKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/credentials`), `TestDEKKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/dek`) | what is written with another AEAD is read after a reopen that writes with the default; FIPS 140 mode writes nothing with it |
+| `TestHeader_Version1Refused` (`pkg/seal/encfs`) | every open refuses a file or object of version 1, also one relabelled as version 2 |
+| `TestHeader_AlgorithmMismatchWithSealedCopyRefused` (`pkg/seal/encfs`) | a header that differs from the copy sealed with the DEK is refused |
+| `TestObject_HeaderSelectsAEAD` (`pkg/seal/encfs`) | an object opens under the AEAD its header names, and under no other |
+| `TestFile_BindsAlgorithmHeader` (`pkg/seal/encfs`) | blocks, frames and commit slots bind the header |
+| `TestAlgorithmHeader_FitsReservedBytes` (`pkg/seal/encfs`) | a header that does not fit the reserved bytes is refused |
+| `TestEncfsHeaderGolden_Current`, `TestEncfsHeaderGolden_Fixtures` (`pkg/seal/encfs`) | the bytes of the file header |

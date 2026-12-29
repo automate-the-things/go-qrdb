@@ -201,11 +201,13 @@ func TestHeader_TotalSize_MatchesMarshalLen(t *testing.T) {
 	}
 }
 
+// TestHeader_ReservedZero: the reserved bytes the algorithm header does not
+// take are zero.
 func TestHeader_ReservedZero(t *testing.T) {
 	b := newFakeBarrier(t)
 	h, _ := newHeader(b)
 	raw := h.marshal()
-	for i := offReserved; i < offReserved+lenReserved; i++ {
+	for i := offReserved + len(h.Algorithms.stored); i < offReserved+lenReserved; i++ {
 		if raw[i] != 0 {
 			t.Errorf("reserved byte %d = 0x%x, want 0", i, raw[i])
 		}
@@ -252,7 +254,7 @@ func (b shortDecryptBarrier) Decrypt(ciphertext []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pt[:len(pt)-1], nil
+	return pt[:dekSize-1], nil
 }
 
 func TestHeader_RejectsCorruptDEKLength(t *testing.T) {
