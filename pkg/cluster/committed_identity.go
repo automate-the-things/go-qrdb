@@ -21,6 +21,8 @@ import (
 	"strings"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 )
 
 // MembershipReader reads a shard's COMMITTED membership, linearizably. A
@@ -67,7 +69,23 @@ type IdentityLedger interface {
 	// membership. It refuses an override that contradicts the record with
 	// *MemberIdentityConflictError, and a replica ID or an identity recorded
 	// for another address with *MemberAddressMismatchError.
-	AdmittedIdentity(ctx context.Context, shardID, replicaID uint64, addr, override string, system *quicraft.Membership) (string, error)
+	AdmittedIdentity(ctx context.Context, shardID, replicaID uint64, addr, override string, system *memberidentity.Membership) (string, error)
+}
+
+// MembersOf returns the members m names as the plain value a join ledger
+// takes, or nil for a nil m. It shares m's maps.
+func MembersOf(m *quicraft.Membership) *memberidentity.Membership {
+	if m == nil {
+		return nil
+	}
+	return &memberidentity.Membership{
+		Nodes:             m.Nodes,
+		Observers:         m.Observers,
+		Witnesses:         m.Witnesses,
+		Identities:        m.Identities,
+		Removed:           m.Removed,
+		RemovedIdentities: m.RemovedIdentities,
+	}
 }
 
 // NewIdentityResolver returns a resolver over members. systemShardID is the
@@ -135,7 +153,7 @@ func (r *IdentityResolver) admitted(ctx context.Context, shardID, replicaID uint
 	if err != nil {
 		return "", &MembershipReadError{ShardID: r.systemShard, Err: err}
 	}
-	identity, err := r.ledger.AdmittedIdentity(ctx, shardID, replicaID, addr, override, system)
+	identity, err := r.ledger.AdmittedIdentity(ctx, shardID, replicaID, addr, override, MembersOf(system))
 	if err == nil {
 		return identity, nil
 	}
@@ -203,18 +221,7 @@ func replicaIdentity(shardID uint64, m *quicraft.Membership, replicaID uint64, a
 
 // MemberAddressMismatchError is returned when an add names a replica ID the
 // shard's committed membership already places at a different address.
-type MemberAddressMismatchError struct {
-	ShardID   uint64
-	ReplicaID uint64
-	Committed string
-	Address   string
-}
-
-// Error returns a human-readable description.
-func (e *MemberAddressMismatchError) Error() string {
-	return "cluster: replica " + strconv.FormatUint(e.ReplicaID, 10) + " of shard " + strconv.FormatUint(e.ShardID, 10) +
-		" is committed at " + e.Committed + ", not " + e.Address
-}
+type MemberAddressMismatchError = memberidentity.AddressMismatchError
 
 // hostIdentity returns the identity the system shard committed for the host
 // at addr. Every replica the membership places at addr is consulted: if they
@@ -265,19 +272,7 @@ func (e *MemberIdentityAmbiguousError) Error() string {
 // MemberIdentityConflictError is returned when an operator-supplied identity
 // contradicts the identity the cluster has already committed for the replica
 // (or its host). Committing it would bind a second keypair to one member.
-type MemberIdentityConflictError struct {
-	ShardID   uint64
-	ReplicaID uint64
-	Committed string
-	Override  string
-}
-
-// Error returns a human-readable description.
-func (e *MemberIdentityConflictError) Error() string {
-	return "cluster: identity " + e.Override + " for replica " + strconv.FormatUint(e.ReplicaID, 10) +
-		" of shard " + strconv.FormatUint(e.ShardID, 10) +
-		" contradicts the committed identity " + e.Committed
-}
+type MemberIdentityConflictError = memberidentity.ConflictError
 
 // MemberIdentityUnknownError is returned when a replica is being added to a
 // shard on a host that requires identities, no committed membership names it

@@ -89,8 +89,17 @@ recorded identity. A transport-less host reads nothing and commits none.
 
 The join ledger is `cluster.IdentityLedger`, which the resolver asks when it was
 given one (`IdentityResolver.WithLedger`). `clusterenroll.MemberLedger` is its
-implementation over the replicated store. `lifecycle.StartClusterJoin` binds it
-to the admin service (`AdminService.SetMemberLedger`), with or without a
+implementation over the replicated store. Every node compiles
+`pkg/clusterenroll`, a standalone one too, so it imports neither `pkg/cluster`
+nor go-quicraft: the identity form, the refusals and the members a shard has
+committed are plain types in `pkg/memberidentity`, which `pkg/cluster` gives
+under its own names (`cluster.MemberIdentityConflictError`) and fills from a
+go-quicraft membership (`cluster.MembersOf`). The signing member reads the
+committed members through `clusterenroll.MemberSource`, which
+`joinadvertise.Advertiser` implements.
+
+`lifecycle.StartClusterJoin` binds the ledger
+to the admin service (`service.BindMemberLedger`), with or without a
 cluster CA key on this member; `AddMember` and `AddObserverMember` then read it,
 and record each node they add to the system shard (`RecordAdded`). A record that
 cannot be written after a committed add is logged and does not fail the add:

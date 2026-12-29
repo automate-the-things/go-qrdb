@@ -20,8 +20,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/securefile"
 )
 
@@ -41,7 +41,7 @@ func recordJoinMembers(dataDir string, members map[uint64]string) error {
 		specs = append(specs, fmt.Sprintf("%d=%s", id, identity))
 	}
 	slices.Sort(specs)
-	if _, err := cluster.ParseMemberIdentities(specs); err != nil {
+	if _, err := memberidentity.Parse(specs); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
@@ -66,7 +66,7 @@ func AddJoinedMemberIdentities(dataDir string, identities map[uint64]string) err
 		}
 		return err
 	}
-	joined, err := cluster.ParseMemberIdentities(strings.Split(string(data), "\n"))
+	joined, err := memberidentity.Parse(strings.Split(string(data), "\n"))
 	if err != nil {
 		return err
 	}

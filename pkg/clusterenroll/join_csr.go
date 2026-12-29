@@ -38,9 +38,9 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterca"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/securefile"
 )
@@ -273,6 +273,14 @@ type ActivationSource interface {
 // activation.
 type PendingActivationSource interface {
 	RecordedFeatures(ctx context.Context) ([]string, error)
+}
+
+// MemberSource is implemented by a FeatureAdvertiser that can also read the
+// system shard's committed membership. issueAndAdmit checks the joiner against
+// it and names its members in the reply; a read that fails withholds the leaf.
+// A nil membership means that none is known.
+type MemberSource interface {
+	SystemMembers(ctx context.Context) (*memberidentity.Membership, error)
 }
 
 // withPendingSupported adds to activated the recorded-ahead features the
@@ -616,8 +624,8 @@ func issueAndAdmit(ctx context.Context, provider cakey.Provider, store kvstore.A
 // did not accept, and logs the cause. Only a contradiction is named to the
 // joiner; anything else is a failure to read or write the store.
 func refusedByLedger(ctx context.Context, nodeURI string, replicaID uint64, err error) *JoinResponse {
-	var conflict *cluster.MemberIdentityConflictError
-	var mismatch *cluster.MemberAddressMismatchError
+	var conflict *memberidentity.ConflictError
+	var mismatch *memberidentity.AddressMismatchError
 	if errors.As(err, &conflict) || errors.As(err, &mismatch) {
 		slog.WarnContext(ctx, "member-side CSR join: refused a joiner that contradicts the join ledger",
 			"node_uri", nodeURI, "replica_id", replicaID, "error", err)
