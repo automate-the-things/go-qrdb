@@ -296,8 +296,11 @@ func TestDeleteRole_MarkWriteFailureLeavesTheRoleIntact(t *testing.T) {
 	fkv.putFailAt = fkv.putCount + 1
 	err = svc.DeleteRole(context.Background(), r.ID)
 	var se *StoreError
-	if !errors.As(err, &se) || se.Detail != "mark deleting" {
-		t.Fatalf("DeleteRole = %v, want a mark-deleting *StoreError", err)
+	if !errors.As(err, &se) || se.Op != "delete" || se.Detail != "put primary" {
+		t.Fatalf("DeleteRole = %v, want the *StoreError of the delete's mark", err)
+	}
+	if got := mustGet(t, svc, r.ID); got.Deleting {
+		t.Error("the role is marked Deleting although its mark was not written")
 	}
 }
 
