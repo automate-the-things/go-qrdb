@@ -1645,8 +1645,12 @@ func TestLocalUnitProvider_CaptureIsTheCut(t *testing.T) {
 			if tc.trail {
 				wantTrail = trail
 			}
-			if string(c.Audit) != wantTrail || c.AuditOffset != int64(len(wantTrail)) {
-				t.Errorf("captured trail = %q up to %d, want %q", c.Audit, c.AuditOffset, wantTrail)
+			parts, err := decodeTrail(c.Audit)
+			if err != nil || c.AuditOffset != int64(len(wantTrail)) {
+				t.Errorf("captured trail = %q up to %d, %v; want %q", c.Audit, c.AuditOffset, err, wantTrail)
+			}
+			if tc.trail && (len(parts) != 1 || string(parts[0].data) != wantTrail) || !tc.trail && len(parts) != 0 {
+				t.Errorf("captured trail files = %q, want only %q", parts, wantTrail)
 			}
 			if len(c.Units) != len(tc.wantUnits) {
 				t.Fatalf("captured %d units, want %d", len(c.Units), len(tc.wantUnits))
@@ -1803,11 +1807,11 @@ func TestCaptureCut_ReadRefusesAShortTrail(t *testing.T) {
 	if err := os.WriteFile(path, []byte("trail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, size, err := openTrail(path)
-	if err != nil || size != 5 {
-		t.Fatalf("openTrail = %d, %v; want 5 bytes", size, err)
+	files, err := openTrail(context.Background(), path)
+	if err != nil || len(files) != 1 || files[0].size != 5 {
+		t.Fatalf("openTrail = %v, %v; want one file of 5 bytes", files, err)
 	}
-	c := &captureCut{trail: f, offset: size}
+	c := &captureCut{trail: files, offset: files[0].size}
 	if err := os.Truncate(path, 2); err != nil {
 		t.Fatal(err)
 	}
