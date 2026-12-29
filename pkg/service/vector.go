@@ -1353,6 +1353,10 @@ func (v *vectorService) UpdateNamespace(ctx context.Context, req *UpdateNamespac
 		}
 		return nil, &DimensionMismatchError{Expected: int(info.Dimension), Actual: int(req.Dimension)}
 	}
+	// A namespace created before vector data was recorded has no record yet.
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
+	}
 
 	metadata := convertToStringMap(req.Metadata)
 	now := time.Now().UnixNano()
