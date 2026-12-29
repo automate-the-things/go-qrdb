@@ -288,6 +288,11 @@ type WriteSet struct {
 	implicit     bool
 	uniqueChecks []uniqueCheck
 
+	// rowChanges is the net number of rows the transaction adds to each
+	// table, which a successful commit passes on to the planner's row-count
+	// estimates. See row_estimate.go.
+	rowChanges map[rowEstimateKey]rowChange
+
 	// relationalWriter and nonTransactionalWriter name the first table of
 	// each kind the statement in flight opened for writing; a statement
 	// may not write both (see MixedTransactionalWriteError). Both are

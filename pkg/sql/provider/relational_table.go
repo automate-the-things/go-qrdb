@@ -503,8 +503,7 @@ func (t *RelationalTable) rowEstimate(ctx *sqle.Context) (uint64, error) {
 		return 0, &RelationalMVCCUnavailableError{Table: t.def.Name}
 	}
 	g := t.gen()
-	key := rowEstimateKey{store: t.estimateStore, tableID: t.def.TableID, generation: g.generation}
-	return t.estimates.estimate(providerContext(ctx), key, func(rctx context.Context) (uint64, error) {
+	return t.estimates.estimate(providerContext(ctx), t.estimateKey(g), func(rctx context.Context) (uint64, error) {
 		prefix := []byte(g.dataPrefix)
 		_, count, _, err := t.mvccSvc.RangeWithConsistency(rctx, prefix, prefixEnd(prefix), statsReadOptions, service.WithCountOnly())
 		if err != nil {
@@ -512,6 +511,11 @@ func (t *RelationalTable) rowEstimate(ctx *sqle.Context) (uint64, error) {
 		}
 		return uint64(max(count, 0)), nil
 	})
+}
+
+// estimateKey names generation g of the table in the estimate cache.
+func (t *RelationalTable) estimateKey(g *tableGeneration) rowEstimateKey {
+	return rowEstimateKey{store: t.estimateStore, tableID: t.def.TableID, generation: g.generation}
 }
 
 // averageRowSize returns the encoded size of a synthetic all-zero-value row,
