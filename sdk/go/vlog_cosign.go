@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -165,7 +166,8 @@ func CosignHead(ctx context.Context, log transport.VlogClient, req CosignHeadReq
 		timeout = DefaultCosignTimeout
 	}
 
-	round := cosignRound{log: log, name: req.Log, note: head.Checkpoint, checkpoint: checkpoint}
+	round := cosignRound{log: log, name: req.Log, checkpoint: checkpoint}
+	round.note = round.withLines(logLines(head.Checkpoint, checkpoint, head.Report))
 	type reply struct {
 		index int
 		lines []byte
@@ -182,7 +184,7 @@ func CosignHead(ctx context.Context, log transport.VlogClient, req CosignHeadReq
 	}
 
 	result := &CosignHeadResult{
-		Checkpoint: head.Checkpoint,
+		Checkpoint: round.note,
 		Size:       checkpoint.Size,
 		Answers:    make([]CosignAnswer, len(req.Cosigners)),
 		Report:     *head.Report,
@@ -196,6 +198,23 @@ func CosignHead(ctx context.Context, log transport.VlogClient, req CosignHeadReq
 		result.Answers[r.index] = answer
 	}
 	return result, nil
+}
+
+// logLines returns the signature lines of note without those of the co-signers
+// report names. A co-signer may refuse a checkpoint that carries its own line,
+// so one that was asked before could not be asked again at the same size. The
+// first line is the log's, whatever its key is named.
+func logLines(note []byte, checkpoint *vlog.Checkpoint, report *vlogwire.CosignReport) []byte {
+	var own []byte
+	i := 0
+	for line := range bytes.Lines(note[len(checkpoint.Text)+1:]) {
+		key := checkpoint.Signatures[i].KeyName
+		if i == 0 || !slices.ContainsFunc(report.Cosignatures, func(c vlogwire.Cosignature) bool { return c.Cosigner == key }) {
+			own = append(own, line...)
+		}
+		i++
+	}
+	return own
 }
 
 // cosignRound is one checkpoint on its way to the co-signers and back.
