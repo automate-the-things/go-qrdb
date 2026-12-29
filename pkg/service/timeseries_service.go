@@ -340,7 +340,7 @@ func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest
 // range, is refused here too, before it is proposed.
 func (s *TimeSeriesService) deleteBounds(req *DeleteRequest, compoundKeys bool) (startNs, endNs int64, err error) {
 	if err := req.Validate(); err != nil {
-		return 0, 0, err
+		return 0, 0, &EncodeRequestError{Err: err}
 	}
 	if compoundKeys {
 		startNs, endNs = math.MinInt64, math.MaxInt64
@@ -448,7 +448,7 @@ func (s *TimeSeriesService) ApplyRetention(ctx context.Context, metric string, c
 		return err
 	}
 	if metric == "" {
-		return &timeseries.InvalidMetricError{}
+		return &EncodeRequestError{Err: &timeseries.InvalidMetricError{}}
 	}
 	compoundKeys := s.compoundKeysEnabled()
 	cutoffNs := clampedUnixNano(cutoff)
