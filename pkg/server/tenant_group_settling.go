@@ -24,6 +24,11 @@ import (
 // unsettled.
 const settlePassDelay = 250 * time.Millisecond
 
+// settleQuickPasses is how many passes in a row follow at settlePassDelay
+// while the unsettled groups stay as they are. Together they last as long as a
+// create waits for the voters of its group.
+const settleQuickPasses = 40
+
 // settling reports whether p's group, which has a replica on this node, is
 // still short of what p asks for: it has fewer voters than wanted, a replica
 // that has not caught up, or a promoted local replica that is still to start
@@ -55,14 +60,17 @@ func votersPlaced(p *placement.Placement) int {
 }
 
 // settlePace says when the pass after one that left groups unsettled runs. The
-// wait starts at settlePassDelay and doubles, up to limit, while the groups
-// stay as they are, so a group that waits for a node that is down costs no
-// more passes than the poll does. Once a group moves on the wait is short
-// again.
+// wait is settlePassDelay for the first settleQuickPasses passes: a group that
+// elects its leader or catches up a replica is on its way, but placement does
+// not show it. While the groups stay as they are after that, the wait doubles,
+// up to limit, so a group that waits for a node that is down costs no more
+// passes than the poll does. Once a group moves on the wait is short again.
 type settlePace struct {
 	limit  time.Duration
 	groups string
 	delay  time.Duration
+	// passes counts the passes that left the groups as they are.
+	passes int
 	// next delivers when the pass is due. It is nil when no group is
 	// unsettled.
 	next <-chan time.Time
@@ -76,7 +84,9 @@ func (s *settlePace) after(groups string) {
 		*s = settlePace{limit: s.limit}
 		return
 	case groups != s.groups:
-		s.delay = settlePassDelay
+		s.delay, s.passes = settlePassDelay, 1
+	case s.passes < settleQuickPasses:
+		s.passes++
 	default:
 		s.delay *= 2
 	}

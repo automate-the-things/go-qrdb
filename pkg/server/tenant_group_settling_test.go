@@ -106,20 +106,24 @@ func TestSettlePace(t *testing.T) {
 	s := &settlePace{limit: 3 * settlePassDelay}
 	for i, step := range []struct {
 		groups string
+		passes int
 		want   time.Duration
 	}{
-		{"", 0},
-		{"g1", settlePassDelay},
-		{"g1", 2 * settlePassDelay},
-		{"g1", 3 * settlePassDelay},
-		{"g1", 3 * settlePassDelay},
-		{"g2", settlePassDelay},
-		{"", 0},
-		{"g2", settlePassDelay},
+		{"", 1, 0},
+		{"g1", settleQuickPasses, settlePassDelay},
+		{"g1", 1, 2 * settlePassDelay},
+		{"g1", 1, 3 * settlePassDelay},
+		{"g1", 1, 3 * settlePassDelay},
+		{"g2", settleQuickPasses, settlePassDelay},
+		{"g2", 1, 2 * settlePassDelay},
+		{"", 1, 0},
+		{"g2", settleQuickPasses, settlePassDelay},
 	} {
-		s.after(step.groups)
-		if s.delay != step.want || (s.next != nil) != (step.want > 0) {
-			t.Fatalf("step %d: delay %v, pass due %v; want %v", i, s.delay, s.next != nil, step.want)
+		for range step.passes {
+			s.after(step.groups)
+			if s.delay != step.want || (s.next != nil) != (step.want > 0) {
+				t.Fatalf("step %d: delay %v, pass due %v; want %v", i, s.delay, s.next != nil, step.want)
+			}
 		}
 	}
 	s.after("g2")

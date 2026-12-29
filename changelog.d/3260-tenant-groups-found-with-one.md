@@ -36,3 +36,8 @@ Fixed:
   time. A rebalance move that ran into this waited 5 seconds in vain and then
   removed the leader itself, which left the group without a leader until its
   next election. The leadership is now offered a second time.
+- **A new group gets its voters sooner (#3260).** The nodes checked a new group
+  less and less often while it elected its leader or caught up a replica. A
+  create on a slow disk could then reach its 10 seconds with one voter, and the
+  group could not lose that node. They now check it four times a second for the
+  first 10 seconds of each step.
