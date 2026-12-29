@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -316,6 +315,42 @@ func TestRegistry_TableServicePublishesPlacementAndOrigin(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"placement":"shared"`) || !strings.Contains(string(raw), `"origin":"7"`) {
 		t.Errorf("entry = %s", raw)
+	}
+}
+
+// TestRegistry_TableServiceFollowsTheDateGate proves the registry hands every
+// TableService the node's check of the sql-date-microseconds feature: a table
+// is created in the previous release's layout while it reports false.
+func TestRegistry_TableServiceFollowsTheDateGate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		active func() bool
+		want   uint32
+	}{
+		"inactive": {func() bool { return false }, service.TableLayoutNanoseconds},
+		"active":   {func() bool { return true }, service.TableLayoutCurrent},
+		"no gate":  {nil, service.TableLayoutCurrent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, sys := newLockDataPlane(t, "system")
+			sys.SQLDateMicroseconds = service.TableLayoutGate{Active: tc.active}
+			dbReg := NewDatabaseServiceRegistry("system")
+			dbReg.Register("system", sys)
+			reg := newRESTRegistry(dbReg, nil, tenantid.System, WithSharedSQLDefaultDatabase("shop"))
+			tables, err := reg.TableService("acme", "shop")
+			if err != nil {
+				t.Fatalf("TableService: %v", err)
+			}
+			def, err := tables.CreateTable(tenant.WithTenantID(context.Background(), "acme"), &service.CreateTableRequest{
+				Database: "shop", Name: "t", Columns: []service.ColumnDef{{Name: "d", Type: "DATE"}},
+				PrimaryKey: []service.PKColumn{{Name: "d"}},
+			})
+			if err != nil {
+				t.Fatalf("CreateTable: %v", err)
+			}
+			if def.Layout != tc.want {
+				t.Fatalf("Layout = %d, want %d", def.Layout, tc.want)
+			}
+		})
 	}
 }
 

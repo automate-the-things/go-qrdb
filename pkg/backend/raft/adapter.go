@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package raft provides the HostAdapter that wraps a *quicraft.Host to
 // satisfy the service.Host interface. It adds write-mode dispatch,
@@ -251,6 +250,17 @@ func (a *HostAdapter) RecordDataFeature(shardID uint64, f feature.Feature) error
 	return a.ledger.Record(f)
 }
 
+// AwaitFeature waits while the cluster-wide activation of f is pending and
+// reports whether f is active (see featuregate.Gate.AwaitActivation).
+// Without a feature gate nothing can become active, so it answers at once
+// with what FeatureEnabled reports.
+func (a *HostAdapter) AwaitFeature(ctx context.Context, f feature.Feature) (bool, error) {
+	if a.gate != nil {
+		return a.gate.AwaitActivation(ctx, f)
+	}
+	return a.FeatureEnabled(0, f), nil
+}
+
 // NewWithInner creates a HostAdapter backed by any QuicraftHost. Useful
 // for testing: pass a mock instead of a real *quicraft.Host. The embedded
 // *quicraft.Host is set to nil; callers must not invoke methods promoted
@@ -332,7 +342,9 @@ func (a *HostAdapter) FollowerRead(ctx context.Context, shardID uint64, query in
 // AllowStale flag:
 //
 //   - Linearizable, LeaseRead: SyncRead — linearizable via ReadIndex.
-//   - FollowerRead: ReadIndex on any node (leader or follower).
+//   - FollowerRead: FollowerRead — local read on any node (leader or
+//     follower) once it has applied the commit index it knows; no ReadIndex
+//     round trip, so it can miss newer writes during a partition.
 //   - Eventual: StaleRead — local read without coordination.
 //   - otherwise: AllowStale → StaleRead; else SyncRead.
 //

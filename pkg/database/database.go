@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -99,6 +98,14 @@ type Database struct {
 	// database is published; empty when any node opens it.
 	ownerNode string
 
+	// binding is the read-only binding block Info reports
+	// (Manager.describeBinding). Set once, like ownerNode, before the
+	// database is published; nil where the node describes no bindings.
+	binding *DatabaseBinding
+	// bindingNodes names a raft binding's replica nodes when Info is
+	// served: its placement is written after the database opens, so the
+	// nodes cannot be fixed with binding. Nil for every other binding.
+	bindingNodes func() []string
 	// openRefusal is the refusal the database was registered with instead
 	// of an open store (Manager.registerRefused). Set once, like
 	// incarnation, before the database is published; nil for every
@@ -108,6 +115,19 @@ type Database struct {
 
 // NewDatabase creates a Database from the given config and backend.
 // The database starts in StatusOpen state.
+// storeBackend is the backend the factory opened for db, under the
+// database barrier when one wraps it (layerDatabaseBarrier): the store
+// whose own root (DataRootOwner) and external directories
+// (ExternalDirOwner) Drop removes and the root checks compare. A
+// BarrierBackend reports neither, so read through it they would be lost
+// and a barrier-enabled database's drop would leave its store root.
+func (db *Database) storeBackend() Backend {
+	if b, ok := db.rawBackend.(*BarrierBackend); ok {
+		return b.inner
+	}
+	return db.rawBackend
+}
+
 func NewDatabase(config DatabaseConfig, backend Backend, dataDir string) *Database {
 	db := &Database{
 		rawBackend: backend,
@@ -310,12 +330,13 @@ func (d *Database) ProtocolConfig() ProtocolConfig {
 	return d.config.Load().Protocol
 }
 
-// UpdateProtocol atomically replaces the wire protocol configuration.
+// UpdateProtocol atomically replaces the MySQL and PostgreSQL settings. It
+// keeps the etcd setting, which UpdateEtcd replaces.
 func (d *Database) UpdateProtocol(protocol ProtocolConfig) {
 	for {
 		old := d.config.Load()
 		updated := *old
-		updated.Protocol = protocol
+		updated.Protocol = old.Protocol.withSQLProtocols(protocol)
 		if d.config.CompareAndSwap(old, &updated) {
 			return
 		}
@@ -421,14 +442,6 @@ func sameProtocol(a, b ProtocolConfig) bool {
 		slices.Equal(a.Etcd.AdvertiseClientURLs, b.Etcd.AdvertiseClientURLs))
 }
 
-// sameSQL reports whether a and b are the same SQL settings.
-func sameSQL(a, b *SQLConfig) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
 // updateConnection atomically replaces the connection configuration.
 func (d *Database) updateConnection(conn *DatabaseConnectionConfig) {
 	for {
@@ -439,6 +452,14 @@ func (d *Database) updateConnection(conn *DatabaseConnectionConfig) {
 			return
 		}
 	}
+}
+
+// sameSQL reports whether a and b are the same SQL settings.
+func sameSQL(a, b *SQLConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // reportedStatus returns StatusDropping when a drop is fencing the database
@@ -474,6 +495,14 @@ func (d *Database) Info() DatabaseInfo {
 		Connection:   cfg.Connection,
 		SQL:          cfg.SQL,
 		OwnerNode:    d.ownerNode,
+		Binding:      d.binding,
+	}
+	if d.binding != nil && d.bindingNodes != nil {
+		if nodes := d.bindingNodes(); len(nodes) > 0 {
+			b := *d.binding
+			b.Nodes = nodes
+			info.Binding = &b
+		}
 	}
 	if cfg.Raft != nil {
 		info.ShardID = cfg.Raft.ShardID

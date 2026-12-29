@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package dao
 
@@ -21,7 +20,9 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -323,11 +324,7 @@ func (q *QueryBuilder[E]) fullScanWithFilters() ([]E, error) {
 // an IN predicate, and applies
 // post-filters to the results.
 func (q *QueryBuilder[E]) executeIndexLookup(plan *planner.Plan) ([]E, error) {
-	values := plan.ExactValues // the set of an IN predicate
-	if values == nil {
-		values = []interface{}{plan.ExactValue}
-	}
-	entities, err := q.dao.queryByIndexValues(q.ctx, plan.IndexField, values)
+	entities, err := q.dao.queryByIndexValues(q.ctx, plan.IndexField, lookupValues(plan))
 	if err != nil {
 		return nil, err
 	}
@@ -337,6 +334,15 @@ func (q *QueryBuilder[E]) executeIndexLookup(plan *planner.Plan) ([]E, error) {
 	}
 
 	return entities, nil
+}
+
+// lookupValues returns the values an index lookup plan asks its index for:
+// the set of an IN predicate, or the one value of an equality.
+func lookupValues(plan *planner.Plan) []interface{} {
+	if plan.ExactValues != nil {
+		return plan.ExactValues
+	}
+	return []interface{}{plan.ExactValue}
 }
 
 // executeIndexScan executes a range scan on an index and applies
@@ -414,91 +420,56 @@ func successorBound(v interface{}) string {
 	return fmt.Sprint(v) + "\x00"
 }
 
-// executeIndexIntersection executes multiple sub-plans independently and
-// intersects the resulting entity key sets. Only entities present in ALL
-// sub-plan results are returned.
+// executeIndexIntersection reads the storage keys each sub-plan's index
+// selects and loads the entities whose key is in every one of them. Keys are
+// compared, never entities: two decoded copies of one record need not look
+// alike, and two records may.
 func (q *QueryBuilder[E]) executeIndexIntersection(plan *planner.Plan) ([]E, error) {
 	if len(plan.SubPlans) == 0 {
 		return q.fullScan()
 	}
 
-	// Execute each sub-plan to get entity sets.
-	var sets []map[string]struct{}
-	for _, sub := range plan.SubPlans {
-		var entities []E
-		var err error
-		switch sub.Type {
-		case planner.PlanIndexLookup:
-			entities, err = q.executeIndexLookup(sub)
-		case planner.PlanIndexScan:
-			entities, err = q.executeIndexScan(sub)
-		default:
-			continue
-		}
+	var common [][]byte
+	for i, sub := range plan.SubPlans {
+		keys, err := q.subPlanKeys(sub)
 		if err != nil {
 			return nil, err
 		}
-
-		keySet := make(map[string]struct{}, len(entities))
-		for _, e := range entities {
-			keySet[fmt.Sprintf("%v", any(e))] = struct{}{}
+		if i == 0 {
+			common = keys
+			continue
 		}
-		q.dao.discard(entities...)
-		sets = append(sets, keySet)
-	}
 
-	if len(sets) == 0 {
-		return q.fullScan()
-	}
-
-	// Intersect: start with the smallest set for efficiency.
-	smallest := 0
-	for i := 1; i < len(sets); i++ {
-		if len(sets[i]) < len(sets[smallest]) {
-			smallest = i
+		selected := make(map[string]struct{}, len(keys))
+		for _, k := range keys {
+			selected[string(k)] = struct{}{}
 		}
+		common = slices.DeleteFunc(common, func(k []byte) bool {
+			_, ok := selected[string(k)]
+			return !ok
+		})
 	}
 
-	// Re-execute the first sub-plan to get actual entities (we need the typed values).
-	firstSub := plan.SubPlans[0]
-	var baseEntities []E
-	var err error
-	switch firstSub.Type {
-	case planner.PlanIndexLookup:
-		baseEntities, err = q.executeIndexLookup(firstSub)
-	case planner.PlanIndexScan:
-		baseEntities, err = q.executeIndexScan(firstSub)
-	}
+	entities, err := q.dao.loadEntities(q.ctx, common)
 	if err != nil {
 		return nil, err
 	}
 
-	// Filter to entities present in ALL other sets.
-	var result []E
-	for _, e := range baseEntities {
-		key := fmt.Sprintf("%v", any(e))
-		inAll := true
-		for i, set := range sets {
-			if i == 0 {
-				continue
-			}
-			if _, ok := set[key]; !ok {
-				inAll = false
-				break
-			}
-		}
-		if inAll {
-			result = append(result, e)
-			continue
-		}
-		q.dao.discard(e)
-	}
-
 	if len(plan.PostFilters) > 0 {
-		result = q.applyPostFilters(result, plan.PostFilters)
+		entities = q.applyPostFilters(entities, plan.PostFilters)
 	}
 
-	return result, nil
+	return entities, nil
+}
+
+// subPlanKeys returns the storage keys one sub-plan of an intersection
+// selects. The planner intersects single-field lookups and scans only.
+func (q *QueryBuilder[E]) subPlanKeys(sub *planner.Plan) ([][]byte, error) {
+	if sub.Type == planner.PlanIndexLookup {
+		return q.dao.indexKeys(q.ctx, sub.IndexField, lookupValues(sub))
+	}
+	start, end := scanInterval(sub)
+	return q.dao.scanIndexKeys(q.ctx, sub.IndexField, start, end)
 }
 
 // executeFullScan performs a full entity scan and applies all predicates
@@ -655,6 +626,61 @@ func hasNumericTerms(t reflect.Type) bool {
 	return !pt.Implements(jsonMarshalerType) && !pt.Implements(textMarshalerType)
 }
 
+// isTimeType reports whether t is time.Time or *time.Time. An index over such
+// a field holds the time's JSON text, which does not sort in time order and
+// differs between two offsets of one instant, so no time value is looked up
+// in it.
+func isTimeType(t reflect.Type) bool {
+	return t == reflect.TypeFor[time.Time]() || t == reflect.TypeFor[*time.Time]()
+}
+
+// answersByScan reports whether an index verb asked about values of fieldName
+// must scan the records: the field is an indexed time and a value is a time.
+// Any other value, such as the stored text itself, still goes to the index,
+// and so does every value over a store that refused the indexes.
+func (d *genericDAO[E]) answersByScan(fieldName string, values ...interface{}) bool {
+	if d.indexesUnsupported || !slices.ContainsFunc(values, func(v interface{}) bool {
+		return isTimeType(reflect.TypeOf(v)) && !isNilValue(v)
+	}) {
+		return false
+	}
+	eType := reflect.TypeOf(d.newEntity())
+	if eType.Kind() == reflect.Pointer {
+		eType = eType.Elem()
+	}
+	f, ok := eType.FieldByName(fieldName)
+	return ok && f.Tag.Get("index") != "" && isTimeType(f.Type)
+}
+
+// scanKeys returns the storage keys of the entities that satisfy predicates,
+// reading every record.
+func (d *genericDAO[E]) scanKeys(ctx context.Context, predicates ...planner.Predicate) ([][]byte, error) {
+	evaluator, err := planner.NewEntityEvaluator(reflect.TypeOf(d.newEntity()))
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := d.ensureTimeout(ctx)
+	defer cancel()
+
+	var keys [][]byte
+	err = d.store.Scan(ctx, d.prefixKey(), func(key string, value []byte) error {
+		entity := d.newEntity()
+		if err := d.codec.Unmarshal(value, &entity); err != nil {
+			return nil // skip malformed entities, as fullScan does
+		}
+		if evaluator.Matches(entity, predicates) {
+			keys = append(keys, []byte(key))
+		}
+		d.discard(entity)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
 // buildCatalog constructs a planner.IndexCatalog from the DAO's
 // entity struct tags. Index definitions are derived from struct fields
 // tagged with `index:"true"` or `index:"unique"`, which were already
@@ -707,6 +733,10 @@ func (d *genericDAO[E]) buildCatalog() planner.IndexCatalog {
 			if isNumericKind(f.Type.Kind()) && !hasNumericTerms(f.Type) {
 				continue
 			}
+			// A time field's index holds JSON text (isTimeType).
+			if isTimeType(f.Type) {
+				continue
+			}
 
 			unique := indexTag == "unique"
 			infos = append(infos, planner.IndexInfo{
@@ -730,25 +760,32 @@ func (d *genericDAO[E]) buildCatalog() planner.IndexCatalog {
 			// no per-member value type, so a store builds every member as
 			// text, and text order is not numeric order -- a range plan on
 			// the numeric member would miss "10" from `>= 2`.
+			//
+			// A time member is not served either (isTimeType), so the index is
+			// advertised by the fields before its first one.
 			fieldTypes := make([]string, len(def.Fields))
 			numeric := false
+			served := len(def.Fields)
 			for i, fieldName := range def.Fields {
 				if sf, found := eType.FieldByName(fieldName); found {
 					fieldTypes[i] = sf.Type.Kind().String()
 					numeric = numeric || isNumericKind(sf.Type.Kind())
+					if isTimeType(sf.Type) {
+						served = min(served, i)
+					}
 				} else {
 					fieldTypes[i] = "string"
 				}
 			}
-			if numeric {
+			if numeric || served < min(len(def.Fields), 2) {
 				continue
 			}
 
 			infos = append(infos, planner.IndexInfo{
 				Name:       idxName,
-				FieldNames: def.Fields,
-				Unique:     def.Unique,
-				FieldTypes: fieldTypes,
+				FieldNames: def.Fields[:served],
+				Unique:     def.Unique && served == len(def.Fields),
+				FieldTypes: fieldTypes[:served],
 			})
 		}
 	}

@@ -95,7 +95,12 @@ qrdb vector search --namespace docs --vector 0.1,0.2,0.3 --k 10 --ef-search 400
 qrdb vector search --namespace docs --vector 0.1,0.2,0.3 --k 10 --min-score 0.8
 ```
 
-`--min-score` filters results after the search; it does not make it faster.
+`--min-score` filters results after the search; it does not make it faster. It
+is the lowest `SCORE` a result may have, and a higher score is always more
+similar: for `cosine` the cosine similarity, for `dot_product` the dot product,
+for `euclidean` and `manhattan` 1 / (1 + distance). `--min-score 0` is a bound
+too; leave the flag out for no bound. `--min-score` and `--ef-search` work the
+same on `search`, `search-by-id` and `search-hybrid`.
 
 **Page through a namespace.** Follow the cursor.
 
@@ -152,6 +157,11 @@ JOB=$(qrdb vector rebuild-index --namespace docs --output json | jq -r .job_id)
 qrdb vector rebuild-progress --namespace docs --job-id "$JOB"
 ```
 
+You can keep writing during a rebuild. Searches use the old index until the
+rebuild completes, and the new index then holds the vectors you wrote and not
+the ones you deleted meanwhile. If the rebuild fails, `rebuild-progress` shows
+the error and the old index stays in use.
+
 **Check index health.**
 
 ```bash
@@ -192,13 +202,20 @@ refuses a different `--dimension`.
 namespace and never creates one. Check the name with `vector namespace list`,
 or create the namespace first.
 
+**"namespace not found" on a search.** The namespace does not exist in your
+tenant, so the search is refused instead of returning no results. Check the
+name with `vector namespace list`. An existing namespace without vectors
+answers with an empty result.
+
 **Search results look poor.** In order of likelihood: the metric does not match
 your embeddings (normalized text embeddings want `cosine`); `--ef-search` is too
 low for an HNSW index; or the index needs a rebuild after heavy churn. Try a
 `flat` namespace on a sample to see what exact results look like.
 
-**A search returns fewer than `k` results.** Either the namespace has fewer
-vectors than `k`, or `--min-score` filtered them out.
+**A search returns fewer than `k` results.** Fewer than `k` vectors match the
+metadata filter and `--min-score`. On an `hnsw` namespace the search can also
+have missed some: raise `--ef-search`, or compare with a `flat` namespace,
+which finds every match.
 
 **Searches got slower after mass deletion.** Deleted vectors still occupy index
 space until compaction. Run `vector compact` and poll the operation.
