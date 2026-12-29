@@ -26,6 +26,7 @@ package authtest
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync/atomic"
@@ -155,7 +156,10 @@ type Tenants struct {
 	unseals atomic.Int64
 }
 
-var _ tenant.TenantServicer = (*Tenants)(nil)
+var (
+	_ tenant.TenantServicer               = (*Tenants)(nil)
+	_ tenant.ClusterIsolationPolicyReader = (*Tenants)(nil)
+)
 
 // NewTenants returns a Tenants holding every id in ids. The system tenant is
 // created the way first boot creates it, through tenant.WithInternalCall.
@@ -172,6 +176,26 @@ func NewTenants(t testing.TB, ids ...string) *Tenants {
 		}
 	}
 	return &Tenants{TenantServicer: svc}
+}
+
+// ClusterIsolationPolicy returns the service's cluster-wide isolation floor,
+// so a Tenants is the isolation policy reader a middleware is given in
+// production: the tenant service itself.
+func (s *Tenants) ClusterIsolationPolicy(ctx context.Context) (tenant.ClusterIsolationPolicy, error) {
+	r, ok := s.TenantServicer.(tenant.ClusterIsolationPolicyReader)
+	if !ok {
+		return "", errors.New("authtest: the tenant service serves no isolation floor")
+	}
+	return r.ClusterIsolationPolicy(ctx)
+}
+
+// MakeStrict sets the isolation policy of tenant id to strict.
+func (s *Tenants) MakeStrict(t testing.TB, id string) {
+	t.Helper()
+	ctx := tenant.WithInternalCall(context.Background())
+	if _, err := s.UpdateTenant(ctx, id, tenant.TenantPatch{IsolationPolicy: tenant.TenantIsolationPolicyStrict}); err != nil {
+		t.Fatalf("authtest: make tenant %q strict: %v", id, err)
+	}
 }
 
 // TenantBarrierUnseal admits and counts the unseal.
