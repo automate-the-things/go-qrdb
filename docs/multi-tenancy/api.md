@@ -159,8 +159,9 @@ separately by `X-QRDB-Database` or its per-transport equivalent. Detail:
 `barrier_auto_unseal` selects **system-managed** auto-unseal over the secure
 self-managed default and is **entitlement-gated**; under SPEC row `system-barrier-tenant-keys` (planned)
 it also needs `tenant.allow_system_barrier_keys` in the node's configuration, and
-without that key a grant of `allow_system_managed_barrier` or
-`system_barrier_quota` is refused. `volume_pool` (optional)
+without that key a grant of `allow_system_managed_barrier` and a
+`system_barrier_quota` other than `0`, `-1` included, are refused; `0` clears a
+quota on every node. `volume_pool` (optional)
 names the volume pool a `volume` or `raft` tenant is placed on; empty uses the
 tenant's default pool, the first of its allowed pools. A tenant's location is a
 volume pool resolved on each node; no request or response names a directory.

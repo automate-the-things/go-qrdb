@@ -1168,7 +1168,9 @@ What this buys:
   node's copy. It is protected from the operator's API reach, not from the
   node's own root. The `AllowSystemManagedBarrier` entitlement keeps gating it,
   and under SPEC row `system-barrier-tenant-keys` (planned) it exists only on a node
-  whose configuration sets `tenant.allow_system_barrier_keys`.
+  whose configuration sets `tenant.allow_system_barrier_keys`. The home group of a
+  system-managed tenant then has one replica on each node that sets it, not one
+  on every node of the cluster.
 
 **Raft snapshots and data movement.** Raft already moves state between nodes
 whose node barriers have different keys; every system-shard snapshot does it. The sender reads through its own barrier, the bytes cross node mTLS, and

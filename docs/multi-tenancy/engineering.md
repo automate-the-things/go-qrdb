@@ -1219,7 +1219,9 @@ barrier, system-barrier quota and hardware seal strategies **all denied** until
 an operator grants them. Under SPEC row `system-barrier-tenant-keys` (planned), the
 system-managed barrier and the system-barrier quota can be granted only on a node
 whose configuration sets
-`tenant.allow_system_barrier_keys: true`; the default is `false`. Full reference:
+`tenant.allow_system_barrier_keys: true`; the default is `false`. The home group of
+a system-managed tenant is then asked for with as many replicas as there are
+members that allow it. Full reference:
 [../configuration/](../configuration/).
 
 The database, raft-group and dedicated-WAL limits hold for every database the

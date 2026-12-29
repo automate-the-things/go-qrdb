@@ -1341,7 +1341,8 @@ unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 (the booleans default `false`, the lists empty).
 
 Planned (SPEC row `system-barrier-tenant-keys`): the node key
-`tenant.allow_system_barrier_keys`, default `false`. While it is `false`,
+`tenant.allow_system_barrier_keys`, default `false`, read from the file or from
+`QRDB_TENANT_ALLOW_SYSTEM_BARRIER_KEYS`, with or without a file. While it is `false`,
 `allow_system_managed_barrier` and a `system_barrier_quota` other than `0` are
 refused here and in every grant.
 
