@@ -11,9 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Third coverage-uplift file for the QUIC SDK transport. Adds RPC-error paths
-// for auth, tenant, timeseries, and vector methods that only have closed + success
-// paths currently.
+// Tests of the QUIC SDK transport against a fake wire server: a server error on
+// an auth, tenant, time-series or vector call reaches the caller as a typed error.
 
 package quic
 
@@ -239,8 +238,7 @@ func TestE2E_Collection_ListDocuments_RPCError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// buildTLSConfig error paths (73.7%)
-// CA file read error and cert load error paths.
+// buildTLSConfig: an unreadable CA file or certificate is an error
 // ---------------------------------------------------------------------------
 
 func TestQUIC_BuildTLSConfig_CAParseError(t *testing.T) {
@@ -278,9 +276,7 @@ func writeTmpFile(t *testing.T, data []byte) (string, error) {
 }
 
 // ---------------------------------------------------------------------------
-// CredentialStore — success path (was missing 75.0%)
-// Closed path is covered in transport_closed_test.go, but "not found"
-// is needed too.
+// CredentialStore: a closed transport refuses the call
 // ---------------------------------------------------------------------------
 
 func TestE2E_CredentialStore_Closed(t *testing.T) {
