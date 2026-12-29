@@ -766,6 +766,10 @@ type nodeOptions struct {
 	// which keys the verifier by its Type() (last-write-wins per type).
 	loginFactorVerifiers []embedded.FactorVerifier
 
+	// factorEnrollers holds the composer's per-type enrollers, forwarded to
+	// the embedded transport via embedded.WithFactorEnroller.
+	factorEnrollers []embedded.FactorEnroller
+
 	// identityHydrator assembles the role set and metadata of a logged-in
 	// identity. When non-nil it is forwarded to the embedded transport via
 	// embedded.WithIdentityHydrator; the Subject stays the user id either way.
@@ -992,6 +996,20 @@ func WithLoginFactorVerifier(v embedded.FactorVerifier) NodeOption {
 			return
 		}
 		o.loginFactorVerifiers = append(o.loginFactorVerifiers, v)
+	}
+}
+
+// WithFactorEnroller registers the enroller that verifies a new factor of its
+// Type() before it becomes an account's first factor, forwarded to the
+// embedded transport via embedded.WithFactorEnroller. An invitation is
+// redeemed with a passkey only on a node with a fido2 enroller; go-qrdb ships
+// none. The last registration for a type wins; a nil enroller is ignored.
+func WithFactorEnroller(e embedded.FactorEnroller) NodeOption {
+	return func(o *nodeOptions) {
+		if e == nil {
+			return
+		}
+		o.factorEnrollers = append(o.factorEnrollers, e)
 	}
 }
 
@@ -1549,6 +1567,7 @@ type Node struct {
 	// present) even when these are absent.
 	sessionIssuer        embedded.SessionIssuer
 	loginFactorVerifiers []embedded.FactorVerifier
+	factorEnrollers      []embedded.FactorEnroller
 	identityHydrator     embedded.IdentityHydrator
 
 	// contextBinder carries WithContextBinder to the transport behind Client.
@@ -3774,6 +3793,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		preboundSockets:           server.PreboundSockets(serverOpts...),
 		sessionIssuer:             nOpts.sessionIssuer,
 		loginFactorVerifiers:      nOpts.loginFactorVerifiers,
+		factorEnrollers:           nOpts.factorEnrollers,
 		identityHydrator:          nOpts.identityHydrator,
 		contextBinder:             nOpts.contextBinder,
 		tenantIsolation:           nOpts.tenantIsolation,
@@ -4043,6 +4063,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		preboundSockets:           server.PreboundSockets(serverOpts...),
 		sessionIssuer:             nOpts.sessionIssuer,
 		loginFactorVerifiers:      nOpts.loginFactorVerifiers,
+		factorEnrollers:           nOpts.factorEnrollers,
 		identityHydrator:          nOpts.identityHydrator,
 		contextBinder:             nOpts.contextBinder,
 		tenantIsolation:           nOpts.tenantIsolation,
@@ -5754,6 +5775,9 @@ func (n *Node) buildLoginOpts(svcNode *lifecycle.Node) ([]embedded.Option, error
 	}
 	for _, v := range n.loginFactorVerifiers {
 		opts = append(opts, embedded.WithFactorVerifier(v))
+	}
+	for _, e := range n.factorEnrollers {
+		opts = append(opts, embedded.WithFactorEnroller(e))
 	}
 	if n.identityHydrator != nil {
 		opts = append(opts, embedded.WithIdentityHydrator(n.identityHydrator))

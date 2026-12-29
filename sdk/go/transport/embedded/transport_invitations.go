@@ -14,7 +14,11 @@
 package embedded
 
 import (
+	"bytes"
 	"context"
+	"maps"
+
+	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -89,6 +93,128 @@ func (t *Transport) RedeemInvitation(ctx context.Context, req *transport.RedeemI
 		return nil, err
 	}
 	return enrolledToTransport(enrolled), nil
+}
+
+// invitationFactorRedeemer returns the service and the enroller the two steps
+// below need. Without either the redemption is refused.
+func (t *Transport) invitationFactorRedeemer(method string) (service.InvitationFactorRedeemer, FactorEnroller, error) {
+	svc, ok := t.invitations.(service.InvitationFactorRedeemer)
+	if !ok {
+		return nil, nil, &transport.NotImplementedError{Method: method}
+	}
+	enroller := t.factorEnrollers[transport.FactorTypeFIDO2]
+	if enroller == nil {
+		return nil, nil, &transport.FactorTypeUnsupportedError{Type: string(transport.FactorTypeFIDO2)}
+	}
+	return svc, enroller, nil
+}
+
+// BeginRedeemInvitationWithFactor implements transport.InvitationClient. The
+// token is its caller's only authority, so it passes admitLogin and reads no
+// identity. A challenge is issued only for a redeemable token of a pending
+// account, and nothing is persisted.
+func (t *Transport) BeginRedeemInvitationWithFactor(ctx context.Context, req *transport.BeginRedeemInvitationFactorRequest) (*transport.EnrollmentChallenge, error) {
+	const method = transport.OpBeginRedeemInvitationWithFactor
+	if err := t.admitLogin(method); err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: method, Err: &transport.NilRequestError{}}
+	}
+	svc, enroller, err := t.invitationFactorRedeemer(method)
+	if err != nil {
+		return nil, err
+	}
+	if req.Type != transport.FactorTypeFIDO2 {
+		return nil, &transport.FactorTypeUnsupportedError{Type: string(req.Type)}
+	}
+	ctx = auth.WithRemoteAddr(ctx, "embedded") // as RedeemInvitation
+	subject, err := svc.PrepareInvitationFactor(ctx, &service.PrepareInvitationFactorRequest{
+		TenantID: req.TenantID,
+		Token:    req.Token,
+		Type:     factorTypeToDomain(req.Type),
+	})
+	if err != nil {
+		return nil, err
+	}
+	challenge, metadata, expiresAt, err := enroller.BeginEnrollment(ctx, enrollSubject(req.TenantID, *subject))
+	if err != nil {
+		return nil, err
+	}
+	now := t.nowFunc()
+	if latest := now.Add(loginSessionTTL); expiresAt.IsZero() || expiresAt.After(latest) {
+		expiresAt = latest
+	}
+	session := enrollSession{
+		id:           uuid.NewString(),
+		tenantID:     req.TenantID,
+		factorType:   req.Type,
+		invitationID: subject.InvitationID,
+		userID:       subject.UserID,
+		challenge:    challenge,
+		metadata:     metadata,
+		expiresAt:    expiresAt,
+	}
+	t.enrollSessions.put(session, now)
+	return &transport.EnrollmentChallenge{
+		SessionID:         session.id,
+		Challenge:         bytes.Clone(challenge),
+		ChallengeMetadata: maps.Clone(metadata),
+		ExpiresAt:         expiresAt,
+	}, nil
+}
+
+// RedeemInvitationWithFactor implements transport.InvitationClient. The
+// service checks the token and the account, then asks for the proof: one
+// answer to the challenge the server issued for this invitation, verified by
+// the host's enroller. Every refusal of the proof is the opaque
+// *service.InvitationInvalidError.
+func (t *Transport) RedeemInvitationWithFactor(ctx context.Context, req *transport.RedeemInvitationFactorRequest) (*transport.AuthFactorAddResponse, error) {
+	const method = transport.OpRedeemInvitationWithFactor
+	if err := t.admitLogin(method); err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: method, Err: &transport.NilRequestError{}}
+	}
+	svc, enroller, err := t.invitationFactorRedeemer(method)
+	if err != nil {
+		return nil, err
+	}
+	if req.Factor.SessionID == "" {
+		return nil, &transport.FactorVerificationError{Reason: "enrollment session is empty"}
+	}
+	if len(req.Factor.Response) == 0 {
+		return nil, &transport.FactorVerificationError{Reason: "enrollment response is empty"}
+	}
+	ctx = auth.WithRemoteAddr(ctx, "embedded") // as RedeemInvitation
+	redeemed, err := svc.RedeemInvitationWithFactor(ctx, &service.RedeemInvitationFactorRequest{
+		TenantID: req.TenantID,
+		Token:    req.Token,
+		Enrol: func(ctx context.Context, subject service.InvitationFactorSubject) (*auth.AuthFactor, auth.VerifiedAttestation, error) {
+			session, ok := t.enrollSessions.take(req.Factor.SessionID)
+			if !ok || !t.nowFunc().Before(session.expiresAt) ||
+				session.tenantID != req.TenantID || session.invitationID != subject.InvitationID || session.userID != subject.UserID {
+				return nil, auth.VerifiedAttestation{}, &transport.FactorVerificationError{Reason: "no open enrollment session for this invitation"}
+			}
+			return enroller.VerifyEnrollment(ctx, enrollSubject(req.TenantID, subject), transport.EnrollmentProof{
+				Type:              session.factorType,
+				Challenge:         session.challenge,
+				ChallengeMetadata: session.metadata,
+				Response:          req.Factor.Response,
+				MethodMetadata:    req.Factor.MethodMetadata,
+			})
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &transport.AuthFactorAddResponse{Factor: domainToUserAuthRecord(redeemed.Factor), FactorSetVersion: redeemed.FactorSetVersion}, nil
+}
+
+// enrollSubject names the invited account to the host's enroller.
+func enrollSubject(tenantID string, s service.InvitationFactorSubject) transport.EnrollSubject {
+	return transport.EnrollSubject{TenantID: tenantID, UserID: s.UserID, Username: s.Username}
 }
 
 // Register is the PUBLIC Register verb: a caller with no account asks for

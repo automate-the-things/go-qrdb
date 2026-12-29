@@ -161,6 +161,25 @@ type VerifyChallenge struct {
 	MethodMetadata map[string]string `json:"methodMetadata,omitempty"`
 }
 
+// EnrollSubject is the account a new factor is enrolled for.
+type EnrollSubject struct {
+	TenantID string
+	UserID   uint64
+	Username string
+}
+
+// EnrollmentProof is what a new factor's possession is verified against.
+// Challenge and ChallengeMetadata are the server's own copy of what was
+// issued; Response and MethodMetadata are the caller's. The two maps are never
+// merged, so nothing the caller sends can stand in for a server-issued value.
+type EnrollmentProof struct {
+	Type              FactorType
+	Challenge         []byte
+	ChallengeMetadata map[string]string
+	Response          []byte
+	MethodMetadata    map[string]string
+}
+
 // FactorVerifyResult is the outcome of a successful FactorClient.Verify. It
 // echoes back the resolved factor and the user id so callers don't
 // need a second round-trip to determine who just logged in.

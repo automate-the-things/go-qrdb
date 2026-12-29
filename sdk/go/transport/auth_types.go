@@ -646,6 +646,40 @@ type RedeemInvitationRequest struct {
 	ChainPEM string `json:"chainPEM,omitempty"`
 }
 
+// BeginRedeemInvitationFactorRequest asks for the challenge a first passkey
+// answers, for the account of an invitation. The token is not spent.
+type BeginRedeemInvitationFactorRequest struct {
+	TenantID string     `json:"tenantID"`
+	Token    string     `json:"token"`
+	Type     FactorType `json:"type"`
+}
+
+// EnrollmentChallenge is the challenge a new factor answers. SessionID names
+// the server's own copy of it, which one answer consumes.
+type EnrollmentChallenge struct {
+	SessionID         string            `json:"sessionID"`
+	Challenge         []byte            `json:"challenge"`
+	ChallengeMetadata map[string]string `json:"challengeMetadata,omitempty"`
+	ExpiresAt         time.Time         `json:"expiresAt"`
+}
+
+// EnrollmentResponse answers an EnrollmentChallenge. The challenge is not
+// sent back: the server verifies against its own copy.
+type EnrollmentResponse struct {
+	SessionID      string            `json:"sessionID"`
+	Response       []byte            `json:"response"`
+	MethodMetadata map[string]string `json:"methodMetadata,omitempty"`
+}
+
+// RedeemInvitationFactorRequest redeems an invitation with a first passkey.
+// It carries no factor record, type or attestation: the host's enroller
+// derives them from the verified response.
+type RedeemInvitationFactorRequest struct {
+	TenantID string             `json:"tenantID"`
+	Token    string             `json:"token"`
+	Factor   EnrollmentResponse `json:"factor"`
+}
+
 // RegisterRequest asks for a new account in an open tenant, made with NO
 // credential. It carries no role or permission: the account gets the
 // tenant's built-in user role. CSRPEM is the proof that the registrant holds
