@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -208,6 +209,28 @@ func TestLedger_RecordMergesAndRejectsCorruption(t *testing.T) {
 	var ledgerErr *LedgerError
 	if err := CheckLedger(dir); !errors.As(err, &ledgerErr) {
 		t.Fatalf("CheckLedger on a corrupt ledger = %v, want *LedgerError", err)
+	}
+}
+
+// Several hosts of one node each hold a DataLedger on the node's directory:
+// features they record at the same time are all in the ledger afterwards.
+func TestDataLedger_ConcurrentLedgersOfOneDirectoryLoseNothing(t *testing.T) {
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	errs := make([]error, len(supported))
+	for i, f := range supported {
+		wg.Go(func() { errs[i] = NewDataLedger(dir).Record(f) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := slices.Sorted(slices.Values(supported)); !slices.Equal(got, want) {
+		t.Fatalf("ledger = %v, want %v", got, want)
 	}
 }
 

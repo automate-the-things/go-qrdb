@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	api "github.com/jeremyhahn/go-qrdb/pkg/api"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/interfaces"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
@@ -531,6 +532,19 @@ func (v *vectorService) admit(access func() error) error {
 		return &VectorServiceClosedError{}
 	}
 	return access()
+}
+
+// vectorDataRequired is the check made before a write of vector data -- a
+// namespace or its vectors -- reaches storage: featuregate.VectorData is
+// recorded in the data directory's activation ledger, or active on the
+// cluster, first (dataFeatureRequired). The host asked is the one
+// WithFeatureGates set, else the raft node.
+func (v *vectorService) vectorDataRequired() error {
+	var host any = v.featureGates
+	if v.featureGates == nil {
+		host = v.raftNode
+	}
+	return dataFeatureRequired(host, v.shardID, featuregate.VectorData)
 }
 
 // startBackground runs job on its own goroutine under the service's
@@ -1158,6 +1172,9 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 		}
 		return nil, &NamespaceExistsError{Namespace: req.Namespace}
 	}
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
+	}
 
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": req.Namespace,
@@ -1335,6 +1352,10 @@ func (v *vectorService) UpdateNamespace(ctx context.Context, req *UpdateNamespac
 			v.metrics.operationErrors.With("update_namespace", "dimension_mismatch").Inc()
 		}
 		return nil, &DimensionMismatchError{Expected: int(info.Dimension), Actual: int(req.Dimension)}
+	}
+	// A namespace created before vector data was recorded has no record yet.
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
 	}
 
 	metadata := convertToStringMap(req.Metadata)
@@ -1658,6 +1679,9 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 			v.metrics.operationErrors.With("upsert_vector", "invalid_dimension").Inc()
 		}
 		return nil, &DimensionMismatchError{Expected: int(nsInfo.Dimension), Actual: len(req.Vector)}
+	}
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
 	}
 
 	now := time.Now().UnixNano()
@@ -1986,6 +2010,9 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("batch_upsert", "invalid_dimension").Inc()
 		}
+		return nil, err
+	}
+	if err := v.vectorDataRequired(); err != nil {
 		return nil, err
 	}
 

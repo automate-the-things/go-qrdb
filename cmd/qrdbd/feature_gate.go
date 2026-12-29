@@ -20,12 +20,24 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
+
+// newLocalHost is a standalone node's host over eng. Over a data directory it
+// commits each data feature to the directory's activation ledger before the
+// feature's first write (backend.NewLocalBackendWithLedger); the start-up
+// recording leaves the data features out (featuregate.StartupFeatures).
+func newLocalHost(eng backend.SMAdapter, dataDir string) *backend.LocalBackend {
+	if dataDir == "" {
+		return backend.NewLocalBackend(eng)
+	}
+	return backend.NewLocalBackendWithLedger(eng, dataDir)
+}
 
 // startFeatureGate refuses -- with *featuregate.UnsupportedFeatureError --
 // to run under a cluster that has activated a feature this binary lacks.
