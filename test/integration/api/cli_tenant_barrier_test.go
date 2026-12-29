@@ -379,18 +379,21 @@ func TestCLIMultiProtocolTenantBarrierUnsealRequiresTenantScope(t *testing.T) {
 				t.Fatalf("[%s] tenant create failed: %v", proto, err)
 			}
 
-			// A syntactically valid base64 key so the CLI's own input
-			// validation passes and the request actually reaches the server's
-			// authorization gate.
-			stdout, stderr, err = execCLIWithProtocol(t, cfg, proto,
-				"tenant", "barrier-unseal", "--id", tenantID, "--key", "dGVzdC1rZXk=")
-			if err == nil {
-				t.Fatalf("[%s] expected tenant barrier-unseal to fail for the system-tenant admin identity, "+
-					"got success (stdout: %s)", proto, stdout)
+			// A syntactically valid base64 key, and none at all, as a barrier
+			// with a key reference takes: both pass the CLI's own input
+			// validation, so the request reaches the server's authorization
+			// gate.
+			for _, keyArgs := range [][]string{{"--key", "dGVzdC1rZXk="}, nil} {
+				stdout, stderr, err = execCLIWithProtocol(t, cfg, proto, append([]string{
+					"tenant", "barrier-unseal", "--id", tenantID}, keyArgs...)...)
+				if err == nil {
+					t.Fatalf("[%s] expected tenant barrier-unseal %v to fail for the system-tenant admin identity, "+
+						"got success (stdout: %s)", proto, keyArgs, stdout)
+				}
+				output := strings.ToLower(stdout + stderr + err.Error())
+				assertContains(t, output, "permission",
+					fmt.Sprintf("[%s] tenant barrier-unseal %v denial should report a permission error", proto, keyArgs))
 			}
-			output := strings.ToLower(stdout + stderr + err.Error())
-			assertContains(t, output, "permission",
-				fmt.Sprintf("[%s] tenant barrier-unseal denial should report a permission error", proto))
 		})
 	}
 }
@@ -399,7 +402,8 @@ func TestCLIMultiProtocolTenantBarrierUnsealRequiresTenantScope(t *testing.T) {
 // client-side validation on `tenant barrier-unseal` (cmd/qrdb/tenant.go
 // newTenantBarrierUnsealCmd): both failure modes are detected and reported
 // before any request reaches the server, so they are protocol-independent by
-// construction. The table loop still runs them once per protocol to prove
+// construction. A missing --key is not one of them: the server decides whether
+// the barrier needs a key. The table loop still runs them once per protocol to prove
 // the CLI wiring is consistent across every --server target this repo
 // supports.
 func TestCLIMultiProtocolTenantBarrierUnsealInputValidation(t *testing.T) {
@@ -414,18 +418,8 @@ func TestCLIMultiProtocolTenantBarrierUnsealInputValidation(t *testing.T) {
 
 			tenantID := fmt.Sprintf("unseal-validate-%s-%d", proto, testTimestamp())
 
-			// No --key supplied.
-			stdout, stderr, err := execCLIWithProtocol(t, cfg, proto,
-				"tenant", "barrier-unseal", "--id", tenantID)
-			if err == nil {
-				t.Fatalf("[%s] expected error when --key is not supplied, got success (stdout: %s)",
-					proto, stdout)
-			}
-			assertContains(t, stdout+stderr, "provide --key",
-				fmt.Sprintf("[%s] a missing --key should report the input error", proto))
-
 			// Invalid base64 in --key.
-			stdout, stderr, err = execCLIWithProtocol(t, cfg, proto,
+			stdout, stderr, err := execCLIWithProtocol(t, cfg, proto,
 				"tenant", "barrier-unseal", "--id", tenantID, "--key", "not-valid-base64!!")
 			if err == nil {
 				t.Fatalf("[%s] expected error decoding invalid base64 --key, got success (stdout: %s)", proto, stdout)
