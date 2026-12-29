@@ -14,13 +14,13 @@
 package dao
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/guardvalue"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
@@ -687,17 +687,6 @@ func detectDeterministicCollision(ctx context.Context, store kvstore.KVStore, op
 	return nil
 }
 
-// detectGuardRefusal runs after a refused batch that carried at least one
-// RegisterSaveIfAbsent, RegisterCompareAndSwap or RegisterDeleteIfMatch
-// condition, and returns the *GuardRefusedError Commit reports for it, or
-// nil when the batch carried no such condition, or when every condition
-// reads as holding and a deterministic save's own guard (derivedGuards)
-// reads as failing: that contention alone is reported as
-// kvstore.ErrNotApplied, not as a refused condition. Like
-// detectDeterministicCollision it is best-effort: the refusal is already
-// final, and the read only decides which condition to name. When no read
-// shows a condition failing (a concurrent writer has since restored the
-// record, or a read failed), the error names none.
 // detectGuardRefusal runs after a refused batch, once no collision is
 // confirmed, and returns the *GuardRefusedError Commit reports for it, or
 // nil when the batch carried no RegisterSaveIfAbsent, RegisterCompareAndSwap
@@ -743,10 +732,7 @@ func guardHolds(ctx context.Context, store kvstore.KVStore, g kvstore.Guard) (he
 		}
 		data = nil
 	}
-	if g.Value == nil {
-		return data == nil, true
-	}
-	return data != nil && bytes.Equal(data, g.Value), true
+	return guardvalue.Holds(g.Value, data), true
 }
 
 // Rollback discards all queued operations without applying them, and gives
