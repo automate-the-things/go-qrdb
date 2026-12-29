@@ -6249,6 +6249,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.NodeIdentity	method (*
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ProposeWithMode	method (*T)(ctx context.Context, shardID uint64, cmd []byte, _ github.com/jeremyhahn/go-qrdb/pkg/writemode.Mode) (github.com/jeremyhahn/go-quicraft/pkg/sm.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RaftAddress	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReadWithConsistency	method (*T)(ctx context.Context, shardID uint64, query interface{}, _ github.com/jeremyhahn/go-qrdb/pkg/consistency.ReadOptions) (interface{}, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RecordDataFeature	method (*T)(_ uint64, f github.com/jeremyhahn/go-qrdb/pkg/feature.Feature) error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddNodeWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64, _ ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddObserverWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64, _ ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestLeaderTransfer	method (*T)(_ context.Context, _ uint64, _ uint64) error

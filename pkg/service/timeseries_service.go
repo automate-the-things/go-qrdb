@@ -77,6 +77,9 @@ func (s *TimeSeriesService) Write(ctx context.Context, metric string, value floa
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
+	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
+		return err
+	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
 	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics))
@@ -94,7 +97,8 @@ func (s *TimeSeriesService) Write(ctx context.Context, metric string, value floa
 }
 
 // WriteBatch stores multiple time-series data points atomically through
-// Raft consensus.
+// Raft consensus. Like every write of time-series data, it is refused until
+// featuregate.TimeSeriesData is recorded or active (dataFeatureRequired).
 func (s *TimeSeriesService) WriteBatch(ctx context.Context, points []DataPoint) error {
 	params := make([]protocol.TSWriteParams, len(points))
 	for i, p := range points {
@@ -108,6 +112,9 @@ func (s *TimeSeriesService) WriteBatch(ctx context.Context, points []DataPoint) 
 	cmd, encErr := protocol.EncodeTSWriteBatch(params)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
+	}
+	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
+		return err
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
@@ -238,6 +245,9 @@ func (s *TimeSeriesService) WritePoint(ctx context.Context, point *DataPoint) er
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
+	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
+		return err
+	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
 	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics))
@@ -343,6 +353,9 @@ func (s *TimeSeriesService) SetRetentionPolicy(ctx context.Context, metric strin
 	)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
+	}
+	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
+		return err
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
