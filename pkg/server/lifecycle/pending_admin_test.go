@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
@@ -79,7 +80,7 @@ func discardLog() *slog.Logger {
 // provisioning seams, not a hand-rolled double.
 func newRealUserAndRole(t *testing.T) (user.UserServicer, role.RoleServicer) {
 	t.Helper()
-	store := kvstore.NewMemoryKVStore()
+	store := kvstoretest.NewGuardedMemoryStore()
 	idGen, err := dao.NewSnowflakeGenerator(1)
 	if err != nil {
 		t.Fatalf("NewSnowflakeGenerator: %v", err)
