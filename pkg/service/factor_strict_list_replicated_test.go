@@ -43,10 +43,17 @@ func (sameBinaryHost) FeatureEnabled(uint64, feature.Feature) bool { return true
 // errEnrollmentCommit is the failure commitFailingKV injects.
 var errEnrollmentCommit = errors.New("enrollment commit failed")
 
+// nodeStore is what the store of a node offers the factor service: guarded
+// batches and single-key guards.
+type nodeStore interface {
+	kvstore.MultiGuardedBatchKVStore
+	kvstore.AtomicKVStore
+}
+
 // commitFailingKV fails, once armed, the batch that writes a factor set
 // record: an enrollment gets its primary record and no commit.
 type commitFailingKV struct {
-	kvstore.MultiGuardedBatchKVStore
+	nodeStore
 	armed bool
 }
 
@@ -56,7 +63,7 @@ func (k *commitFailingKV) PutAllIfAllUnchanged(ctx context.Context, guards []kvs
 	}) {
 		return false, errEnrollmentCommit
 	}
-	return k.MultiGuardedBatchKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	return k.nodeStore.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 // replicatedFactorServices starts a 3-replica group on shardID and returns one
@@ -88,7 +95,11 @@ func replicatedFactorServices(t *testing.T, shardID uint64) ([]service.UserAuthF
 		if err != nil {
 			t.Fatalf("NewGuardedKVStoreAdapter(host %d): %v", i, err)
 		}
-		stores[i] = &commitFailingKV{MultiGuardedBatchKVStore: kv}
+		store, ok := kv.(nodeStore)
+		if !ok {
+			t.Fatalf("%T of host %d has no single-key guards", kv, i)
+		}
+		stores[i] = &commitFailingKV{nodeStore: store}
 		svcs[i], err = service.NewUserAuthFactorService(service.UserAuthFactorServiceConfig{KV: stores[i]})
 		if err != nil {
 			t.Fatalf("NewUserAuthFactorService(host %d): %v", i, err)
@@ -123,7 +134,8 @@ func strictList(t *testing.T, svc service.UserAuthFactorServicer) ([]string, err
 
 // TestListStrict_Replicated: in a 3-replica group every host lists the factors
 // another host enrolled and revoked, and every host refuses to answer once an
-// enrollment on one of them has reserved its record and not committed.
+// enrollment on one of them has reserved its record and not committed, or once
+// a record is empty.
 func TestListStrict_Replicated(t *testing.T) {
 	t.Parallel()
 	svcs, stores := replicatedFactorServices(t, 9345)
@@ -155,6 +167,19 @@ func TestListStrict_Replicated(t *testing.T) {
 		}
 		if undecided.UserID != 7 || undecided.FactorID != "reserved" {
 			t.Fatalf("undecided error on host %d = %+v, want user 7, factor reserved", i, undecided)
+		}
+	}
+
+	// A present record that is empty reads back as empty, not as absent.
+	const emptyKey = "__sys:auth/factors/empty"
+	if err := stores[1].Put(ctx, emptyKey, []byte{}); err != nil {
+		t.Fatalf("Put(%s): %v", emptyKey, err)
+	}
+	for i, svc := range svcs {
+		ids, err := strictList(t, svc)
+		empty, ok := errors.AsType[*service.FactorSetDecodeError](err)
+		if !ok || ids != nil || empty.Key != emptyKey {
+			t.Fatalf("ListStrict on host %d = %v, %v; want *FactorSetDecodeError naming %s alone", i, ids, err, emptyKey)
 		}
 	}
 }

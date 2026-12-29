@@ -179,12 +179,18 @@ type StrictUserAuthFactorLister interface {
 	// user's factor set record names it as active. A factor the two records
 	// do not agree on after a bounded number of reads fails the call with
 	// *FactorMembershipUndecidedError; it is never listed and never skipped.
-	// A record that cannot be read or decoded fails the call (a
-	// *FactorSetDecodeError for one that cannot be decoded), and a factor
+	// A record that cannot be read fails the call, one that is empty or
+	// cannot be decoded fails it with *FactorSetDecodeError, and a factor
 	// set that keeps changing during the read fails it with
-	// *FactorListChangingError. The tenant router fails it for a sealed
-	// tenant (tenant.ErrTenantSealed) and for a user of a tenant the caller
-	// may not reach (*tenant.CrossTenantDeniedError).
+	// *FactorListChangingError. A store with no guarded write keeps no
+	// factor set record and fails it with
+	// ErrUserAuthFactorAtomicStoreRequired.
+	//
+	// The tenant router fails it for a sealed tenant
+	// (tenant.ErrTenantSealed), for a user whose owning tenant it cannot
+	// resolve for the caller (*FactorOwnerUnresolvedError), and for a record
+	// the routing migration left in the shared keyspace that names the user
+	// or cannot be read (*FactorMigrationRefusedError).
 	ListStrict(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error)
 }
 
@@ -197,9 +203,9 @@ const listStrictAttempts = 3
 var ErrFactorListChanging = errors.New("service: factor set kept changing during a strict list")
 
 // FactorListChangingError is returned by ListStrict when the user's factor
-// set was still changing on the last of Attempts reads: its record, or the ids
-// of the user's primary records, differed between the start and the end of the
-// read. Nothing was returned; the call may be retried.
+// set was still changing on the last of Attempts reads: its record differed
+// between the start and the end of the read. Nothing was returned; the call
+// may be retried.
 type FactorListChangingError struct {
 	// UserID is the user whose factor set kept changing.
 	UserID uint64
@@ -221,30 +227,52 @@ func (e *FactorListChangingError) Unwrap() error { return ErrFactorListChanging 
 var ErrFactorMembershipUndecided = errors.New("service: factor membership undecided")
 
 // FactorMembershipUndecidedError is returned by ListStrict when the user's
-// factor set record and primary records do not agree on a factor after
-// Attempts reads. Either an unrevoked primary record is not named by the set:
-// the reservation of an enrollment that has not committed or was refused, or a
+// factor set record and primary records still do not agree on a factor on the
+// last read. Either an unrevoked primary record is not named by the set: the
+// reservation of an enrollment that has not committed or was refused, or a
 // committed factor whose set entry is missing, which the call cannot tell
 // apart. Or the set names a factor the user has no primary record of. Nothing
-// was returned.
+// was returned; the call may be retried, and answers once the enrollment has
+// committed or its reservation is gone.
 type FactorMembershipUndecidedError struct {
 	// UserID is the user whose factors were listed.
 	UserID uint64
 	// FactorID is the factor the records do not agree on, the first by id
 	// where there are several.
 	FactorID string
-	// Attempts is how many reads were made.
-	Attempts int
 }
 
 // Error implements error.
 func (e *FactorMembershipUndecidedError) Error() string {
 	return "service: factor " + strconv.Quote(e.FactorID) + " of user " + strconv.FormatUint(e.UserID, 10) +
-		" undecided after " + strconv.Itoa(e.Attempts) + " strict list reads: its record and the factor set record do not agree"
+		" undecided: its record and the factor set record do not agree"
 }
 
 // Unwrap returns the sentinel error so errors.Is succeeds.
 func (e *FactorMembershipUndecidedError) Unwrap() error { return ErrFactorMembershipUndecided }
+
+// ErrFactorOwnerUnresolved is the sentinel *FactorOwnerUnresolvedError unwraps
+// to.
+var ErrFactorOwnerUnresolved = errors.New("service: owner of the auth factors unresolved")
+
+// FactorOwnerUnresolvedError is returned by the tenant router's ListStrict when
+// it cannot resolve, for this caller, the tenant that holds the user's factors:
+// the identity index claims the user for a tenant the caller may not act in, or
+// has no claim on the user and the caller's own tenant holds no account record
+// of it. An empty list would say the user has no factor. The two cases give the
+// same error, so it does not say whether the user exists elsewhere.
+type FactorOwnerUnresolvedError struct {
+	// UserID is the user whose factors were asked for.
+	UserID uint64
+}
+
+// Error implements error.
+func (e *FactorOwnerUnresolvedError) Error() string {
+	return "service: no tenant resolved for the auth factors of user " + strconv.FormatUint(e.UserID, 10)
+}
+
+// Unwrap returns the sentinel error so errors.Is succeeds.
+func (e *FactorOwnerUnresolvedError) Unwrap() error { return ErrFactorOwnerUnresolved }
 
 // AttestationRecorder is the trusted-server path for recording what an
 // enrollment ceremony PROVED about a factor. It is the ONE way a value inside
@@ -301,14 +329,16 @@ type UserStateUpdater interface {
 //
 // The two stores disagree about one thing, and the service is written to
 // tolerate both: a missing key reads back as a typed KeyNotFoundError from
-// KVServicer and as (nil, nil) from kvstore.KVStore. Every read here treats
-// "error or empty" as absent, so neither convention is privileged.
+// KVServicer and as (nil, nil) from kvstore.KVStore. The display reads treat
+// "error or empty" as absent, and the strict ones (getRecord) exactly those two
+// answers, so neither convention is privileged.
 type AuthFactorKV interface {
 	// Put stores value under key.
 	Put(ctx context.Context, key string, value []byte) error
 
 	// Get returns the value stored under key. An absent key may be reported
-	// either as an error or as an empty value; see above.
+	// either as an error or as a nil value; see above. A key stored with an
+	// empty value reads back as an empty value that is not nil.
 	Get(ctx context.Context, key string) ([]byte, error)
 
 	// List returns the keys carrying prefix.
@@ -635,20 +665,27 @@ func (s *userAuthFactorService) List(ctx context.Context, userID uint64) ([]*aut
 // ListStrict returns every factor of userID, active and revoked, in
 // registration order (ties broken by factor id), or an error; see
 // StrictUserAuthFactorLister. It reads the primary records rather than the
-// user's index, between two reads of the user's factor set record, and re-reads
-// the ids of the primaries: every committed membership change moves the set
-// record, so an unchanged one means the primaries belong to that version of the
-// set. The set then decides which of them are committed (undecidedFactor). A
-// read that saw a change, or left a factor undecided, is made again, up to
-// listStrictAttempts times, and the last one's outcome is the error returned:
-// *FactorListChangingError or *FactorMembershipUndecidedError.
+// user's index, between two reads of the user's factor set record: every
+// committed membership change moves the set record, so byte-equal ones mean the
+// primaries belong to that version of the set. The set then decides which of
+// them are committed (undecidedFactor). A read that saw a change, or left a
+// factor undecided, is made again, up to listStrictAttempts times, and the last
+// one's outcome is the error returned: *FactorListChangingError or
+// *FactorMembershipUndecidedError.
+//
+// A store with no guarded write keeps no factor set record, so nothing there
+// says which factors are committed and the call is refused.
 //
 // Like HasActiveFactor it holds the service mutation lock, so this process's
-// own mutations cannot interleave with the read; the re-reads catch the
-// writers it does not order (another node over the same replicated store).
+// own mutations cannot interleave with the read; the second read of the set
+// catches the writers it does not order (another node over the same replicated
+// store).
 func (s *userAuthFactorService) ListStrict(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error) {
 	if userID == 0 {
 		return nil, &auth.InvalidFactorError{Reason: "userID must be non-zero"}
+	}
+	if s.atomicStore() == nil {
+		return nil, ErrUserAuthFactorAtomicStoreRequired
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -662,20 +699,16 @@ func (s *userAuthFactorService) ListStrict(ctx context.Context, userID uint64) (
 		if err != nil {
 			return nil, err
 		}
-		again, err := s.primaryFactorIDsOf(ctx, userID)
-		if err != nil {
-			return nil, err
-		}
 		_, setRawAgain, err := s.readFactorSet(ctx, userID)
 		if err != nil {
 			return nil, err
 		}
-		if !bytes.Equal(setRaw, setRawAgain) || !sameOwnedIDs(owned, again) {
+		if !bytes.Equal(setRaw, setRawAgain) {
 			refusal = &FactorListChangingError{UserID: userID, Attempts: listStrictAttempts}
 			continue
 		}
 		if id, undecided := undecidedFactor(set, owned); undecided {
-			refusal = &FactorMembershipUndecidedError{UserID: userID, FactorID: id, Attempts: listStrictAttempts}
+			refusal = &FactorMembershipUndecidedError{UserID: userID, FactorID: id}
 			continue
 		}
 		slices.SortStableFunc(owned, func(a, b ownedPrimary) int {
@@ -691,24 +724,6 @@ func (s *userAuthFactorService) ListStrict(ctx context.Context, userID uint64) (
 		return out, nil
 	}
 	return nil, refusal
-}
-
-// sameOwnedIDs reports whether owned names exactly the factor ids in ids.
-func sameOwnedIDs(owned []ownedPrimary, ids []string) bool {
-	if len(owned) != len(ids) {
-		return false
-	}
-	set := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		set[id] = struct{}{}
-	}
-	for _, o := range owned {
-		if _, ok := set[o.id]; !ok {
-			return false
-		}
-		delete(set, o.id)
-	}
-	return len(set) == 0
 }
 
 // HasActiveFactor implements ActiveFactorChecker with strict reads over the
@@ -1005,8 +1020,8 @@ type ownedPrimary struct {
 
 // primaryFactorsOf reads every primary factor record and returns those that
 // belong to userID, in key order. Every read is strict: a record that cannot
-// be read fails the call, and one that cannot be decoded fails it with
-// *FactorSetDecodeError; only an absent record is skipped.
+// be read fails the call, and one that is empty or cannot be decoded fails it
+// with *FactorSetDecodeError; only an absent record is skipped.
 func (s *userAuthFactorService) primaryFactorsOf(ctx context.Context, userID uint64) ([]ownedPrimary, error) {
 	keys, err := s.kv.List(ctx, userFactorPrimaryPrefix)
 	if err != nil {
@@ -1018,7 +1033,7 @@ func (s *userAuthFactorService) primaryFactorsOf(ctx context.Context, userID uin
 		if err != nil {
 			return nil, err
 		}
-		if len(raw) == 0 {
+		if raw == nil {
 			continue
 		}
 		f := &auth.AuthFactor{}

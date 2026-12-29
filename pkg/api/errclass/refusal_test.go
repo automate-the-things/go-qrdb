@@ -585,15 +585,16 @@ func TestClassify_factorConditionAndContention(t *testing.T) {
 	}
 }
 
-// TestClassify_strictFactorList: a list that kept changing is worth a retry; a
-// factor whose membership the stored records leave undecided is not.
+// TestClassify_strictFactorList: a list that kept changing and a factor whose
+// enrollment has not committed are worth a retry; an unresolved owner is not.
 func TestClassify_strictFactorList(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		want Class
 	}{
 		{&service.FactorListChangingError{UserID: 1, Attempts: 3}, Aborted},
-		{&service.FactorMembershipUndecidedError{UserID: 1, FactorID: "f", Attempts: 3}, FailedPrecondition},
+		{&service.FactorMembershipUndecidedError{UserID: 1, FactorID: "f"}, Aborted},
+		{&service.FactorOwnerUnresolvedError{UserID: 1}, FailedPrecondition},
 	} {
 		if got := Classify(tc.err); got != tc.want {
 			t.Errorf("Classify(%T) = %v, want %v", tc.err, got, tc.want)
