@@ -284,6 +284,9 @@ func startThreeNodeClusterWithSQL(t *testing.T) *sqlCluster {
 	// commit the feature first, and each node learns of the activation on its
 	// own schedule, which can be after the warmup write.
 	waitForFeatureActive(t, logs, featuregate.ClusterShardIDs, 90*time.Second)
+	// The first SQL write is refused in the same way, with a retryable
+	// serialization failure, on a node whose gate has yet to see sql-data active.
+	waitForFeatureActive(t, logs, featuregate.SQLData, 90*time.Second)
 
 	c.clientCert, c.clientKey = ca.boundAdminCert(t, t.TempDir())
 	return c
