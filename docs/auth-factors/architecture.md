@@ -244,8 +244,11 @@ verification repopulates it, with no separate PIN change. It is zeroed on
   does not permit a login (pending, suspended, locked, disabled, deleting) is
   refused with `*authmw.UserDisabledError` before its proof is verified. A
   factor is marked used (`LastUsedAt`) only after its proof is verified and a
-  session issued; a refused login records no use. There is no "possession
-  established out-of-band" path.
+  session issued; a refused login records no use. An issuer that returns no
+  session, or one with an empty bearer, refuses the login the same way. There is
+  no "possession established out-of-band" path. `LoginClient.Refresh` runs no
+  factor ceremony: it renews a session the host's issuer minted, on the refresh
+  token alone.
 
   | Factor type | Verifier | Proof checked |
   |---|---|---|

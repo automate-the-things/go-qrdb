@@ -1434,7 +1434,9 @@ every decision. The embedded `LoginClient.FinishLogin`
 `permission.UserAuthFactorsLogin` right after resolving the principal and
 before verifying its proof, so repeated guesses against one real account
 are throttled regardless of whether each individual guess's signature
-would fail.
+would fail. `LoginClient.Refresh` verifies no factor, so it charges nothing
+here: the refresh token goes to the host's `SessionIssuer`, which owns the
+session store and any limit on guesses against it.
 
 `BeginLogin` is rate-limited too, under a SEPARATE sentinel
 permission, `permission.LoginBeginAttempt` — deliberately not

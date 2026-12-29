@@ -10119,6 +10119,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.Bearer	field 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.ExpiresAt	field time.Time `json:"expiresAt"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.FactorID	field string `json:"factorID,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.Identity	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.Identity `json:"identity"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.RefreshExpiresAt	field time.Time `json:"refreshExpiresAt,omitzero"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.RefreshToken	field string `json:"refreshToken,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FirstLeaseID	func(ops []github.com/jeremyhahn/go-qrdb/sdk/go/transport.Op) (int64, bool)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FractionalPendingTTLError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FractionalPendingTTLError.Error	method (*T)() string
@@ -10568,6 +10570,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.BeginLogin	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.FinishLogin	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.Logout	method(ctx context.Context, sessionToken string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.Refresh	method(ctx context.Context, refreshToken string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.ResolveIdentity	method(ctx context.Context, sessionToken string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Identity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginProvider	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginProvider.LoginClient	method() github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient
@@ -11307,6 +11310,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret	type []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.MarshalJSON	method (T)() ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.UnmarshalJSON	method (*T)(data []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.Wipe	method (T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session.Bearer	field string `json:"bearer"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session.ExpiresAt	field time.Time `json:"expiresAt"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session.RefreshExpiresAt	field time.Time `json:"refreshExpiresAt,omitzero"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session.RefreshToken	field string `json:"refreshToken,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient.ResolveIdentity	method(ctx context.Context, bearer string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Identity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient.Revoke	method(ctx context.Context, bearer string) error
@@ -12368,7 +12376,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ReplicaForwarder.Forward
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SealProbe	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SealProbe.IsSealed	method() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer	type interface
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Issue	method(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) (bearer string, expiresAt time.Time, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Issue	method(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Refresh	method(ctx context.Context, refreshToken string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Resolve	method(ctx context.Context, bearer string) (*github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Revoke	method(ctx context.Context, bearer string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.TenantFactorVerifier	type interface
