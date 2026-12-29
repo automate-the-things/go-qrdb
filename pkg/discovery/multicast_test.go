@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -90,6 +91,73 @@ func TestMulticast_FrameCarriesHeaderInsideMAC(t *testing.T) {
 	longest, err := EncodeMulticastMessage(7, 9, strings.Repeat("a", maxAddrLen), secret)
 	require.NoError(t, err)
 	require.Less(t, len(longest), readBufferSize, "the longest frame fits the read buffer")
+}
+
+// TestMulticast_NonDefaultMACRoundTrips: a node that announces itself with
+// HMAC-SHA-512 and one with the default find each other, for each checks a
+// frame with the MAC the frame names. The longest frame still fits a read.
+func TestMulticast_NonDefaultMACRoundTrips(t *testing.T) {
+	secret := []byte("key-fips140-min16b")
+	node := func(id uint64, addr, mac string) (*MulticastDiscovery, *fakeTransport) {
+		ft := newFakeTransport()
+		md, err := NewMulticastDiscovery(MulticastConfig{
+			NodeID:           id,
+			Address:          addr,
+			DeploymentID:     7,
+			SharedSecret:     secret,
+			AnnounceInterval: 50 * time.Millisecond,
+			transport:        ft,
+			algorithms:       algparams.Selection{MAC: mac},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = md.Stop() })
+		md.Start()
+		waitForWritten(t, ft, 1, 5*time.Second)
+		return md, ft
+	}
+	selecting, selectingNet := node(1, "10.0.0.1:5000", algparams.HMACSHA512)
+	standard, standardNet := node(2, "10.0.0.2:5000", "")
+
+	frame := selectingNet.Written()[0]
+	h, body, err := algparams.Parse(frame)
+	require.NoError(t, err)
+	require.Equal(t, algparams.Header{MAC: algparams.HMACSHA512}, h)
+	require.Len(t, body, headerSize+len("10.0.0.1:5000")+sha512.Size)
+	signed := frame[:len(frame)-sha512.Size]
+	mac := hmac.New(sha512.New, secret)
+	mac.Write(signed)
+	require.Equal(t, mac.Sum(nil), frame[len(signed):], "the MAC covers the header and every field")
+
+	changed := bytes.Clone(frame)
+	changed[len(signed)-1] ^= 1
+	var auth *AuthenticationError
+	_, _, _, err = DecodeMulticastMessage(changed, secret, 0)
+	require.ErrorAs(t, err, &auth, "a changed address")
+	_, _, _, err = DecodeMulticastMessage(frame[:len(frame)-sha256.Size], secret, 0)
+	require.ErrorAs(t, err, &auth, "a MAC cut to the size of the default one")
+
+	standardNet.Enqueue(frame)
+	selectingNet.Enqueue(standardNet.Written()[0])
+	waitForPeerCount(t, standard, 1, 5*time.Second)
+	waitForPeerCount(t, selecting, 1, 5*time.Second)
+
+	longest, err := encodeFrame(h, 7, 9, strings.Repeat("a", maxAddrLen), secret)
+	require.NoError(t, err)
+	require.Less(t, len(longest), readBufferSize, "the longest frame fits the read buffer")
+}
+
+// A MAC the build does not have stops the node before it announces anything.
+func TestMulticast_UnknownSelectedMACRefused(t *testing.T) {
+	_, err := NewMulticastDiscovery(MulticastConfig{
+		NodeID:       1,
+		Address:      "10.0.0.1:5000",
+		SharedSecret: []byte("key-fips140-min16b"),
+		transport:    newFakeTransport(),
+		algorithms:   algparams.Selection{MAC: "HMAC-SHA-999"},
+	})
+	var unsupported *algparams.UnsupportedAlgorithmError
+	require.ErrorAs(t, err, &unsupported)
+	require.Equal(t, "HMAC-SHA-999", unsupported.Name)
 }
 
 // A sender cannot build a frame under a header that names no MAC.
