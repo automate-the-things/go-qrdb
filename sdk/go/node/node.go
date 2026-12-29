@@ -5318,6 +5318,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	}
 	allOpts = append(allOpts, n.raftTenantClusterOptions(svcNode, cfg, authMW, standalone)...)
 	allOpts = append(allOpts, n.clusterJoin.ServerOptions()...)
+	allOpts = append(allOpts, n.nodeServiceOptions(svcNode, cfg, authMW, auditFailure, standalone)...)
 	if awaitingAdminCredentialProbe != nil {
 		allOpts = append(allOpts, server.WithAwaitingAdminCredentialProbe(awaitingAdminCredentialProbe))
 	}
@@ -6215,6 +6216,10 @@ func buildClusteredHost(
 		_ = host.Close()
 		return nil, nil, err
 	}
+	// Until it is added, a joining node is known to the cluster only by its
+	// introductions; afterwards it publishes its own advertisement.
+	stopIntroducing := introduceWaitingNode(ctx, cfg, members, mtls, host, log)
+	defer stopIntroducing()
 
 	// The host is handed out only once the system shard can serve a
 	// linearizable read: a leader is known AND has committed an entry in its
