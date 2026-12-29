@@ -26,6 +26,7 @@ func TestRefusalMetadata_RoundTrips(t *testing.T) {
 	}{
 		"log exists":         {&LogExistsError{ID: id}, func(md map[string]string) error { return LogExistsFromMetadata(md) }},
 		"checkpoint exists":  {&CheckpointExistsError{Size: 1<<64 - 1}, func(md map[string]string) error { return CheckpointExistsFromMetadata(md) }},
+		"stale checkpoint":   {&StaleCheckpointError{Size: 1<<64 - 1}, func(md map[string]string) error { return StaleCheckpointFromMetadata(md) }},
 		"expire not allowed": {&ExpireNotAllowedError{ID: id}, func(md map[string]string) error { return ExpireNotAllowedFromMetadata(md) }},
 	}
 	for name, c := range cases {
@@ -42,6 +43,9 @@ func TestRefusalMetadata_MissingKeysKeepTheType(t *testing.T) {
 	for _, md := range []map[string]string{nil, {refusalKeySize: "not-a-number"}, {refusalKeySize: "-1"}} {
 		if got := CheckpointExistsFromMetadata(md); got.Size != 0 {
 			t.Errorf("CheckpointExistsFromMetadata(%v) = %+v, want size 0", md, got)
+		}
+		if got := StaleCheckpointFromMetadata(md); got.Size != 0 {
+			t.Errorf("StaleCheckpointFromMetadata(%v) = %+v, want size 0", md, got)
 		}
 		if got := LogExistsFromMetadata(md); got.ID != (LogID{}) {
 			t.Errorf("LogExistsFromMetadata(%v) = %+v, want the zero LogID", md, got)

@@ -369,12 +369,12 @@ func (r *watchRecord) verifyLog(cp *Checkpoint) error {
 	for _, pub := range keys {
 		_, _, found, err := cp.verify(r.LogKeyName, pub)
 		if err != nil {
-			return err
+			return &UntrustedCheckpointError{Origin: r.Origin, Reason: err.Error()}
 		}
 		signed = signed || found
 	}
 	if !signed {
-		return &HeadSignatureError{Reason: "no signature by a trusted key named " + r.LogKeyName}
+		return &UntrustedCheckpointError{Origin: r.Origin, Reason: "no signature by a trusted key named " + strconv.Quote(r.LogKeyName)}
 	}
 	return nil
 }
