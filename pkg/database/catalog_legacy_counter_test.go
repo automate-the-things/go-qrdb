@@ -51,7 +51,7 @@ func TestKVCatalog_CreateAfterALegacyRecordIsDroppedRetries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
-	if err := cat.Create(ctx, DatabaseMeta{Name: "app", Backend: BackendMemory, Incarnation: "new"}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "app", Backend: BackendMemory, Incarnation: "new"}); err != nil {
 		t.Fatalf("Create after the legacy record was dropped = %v, want nil", err)
 	}
 	if !store.dropped {

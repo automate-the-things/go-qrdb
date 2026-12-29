@@ -108,6 +108,7 @@ func TestProposeWithMode_OnlyWALDurableRefusesACondition(t *testing.T) {
 	for where, ctx := range conditionContexts(t) {
 		for _, mode := range []writemode.Mode{writemode.Sync, writemode.Batched, writemode.WALDurable} {
 			host, cmds := recordingHost(sm.Result{})
+			host.syncReadFn = guardsHold(t, WriteGuardFrom(ctx))
 			kv := NewKVService(host, 1)
 			calls := map[string]func() error{
 				"put":    func() error { return kv.PutWithMode(ctx, "k", []byte("v"), mode) },
@@ -145,6 +146,7 @@ func TestProposeWithMode_OnlyWALDurableRefusesACondition(t *testing.T) {
 func TestProposeWithMode_WALDurableCarriesADropFence(t *testing.T) {
 	host, cmds := recordingHost(sm.Result{})
 	ctx := WithWriteGuard(context.Background(), mustDropFenceGuard(t, "acme", "orders"))
+	host.syncReadFn = guardsHold(t, WriteGuardFrom(ctx))
 	if err := NewKVService(host, 1).PutWithMode(ctx, "k", []byte("v"), writemode.WALDurable); err != nil {
 		t.Fatalf("PutWithMode: %v", err)
 	}
@@ -223,7 +225,9 @@ func TestWithWriteGuard_DropFenceIsEvaluatedFirst(t *testing.T) {
 	for _, where := range []string{"after fence", "before fence"} {
 		t.Run(where, func(t *testing.T) {
 			host, cmds := recordingHost(sm.Result{})
-			if err := NewKVService(host, 1).Put(conditionContexts(t)[where], "k", []byte("v")); err != nil {
+			ctx := conditionContexts(t)[where]
+			host.syncReadFn = guardsHold(t, WriteGuardFrom(ctx))
+			if err := NewKVService(host, 1).Put(ctx, "k", []byte("v")); err != nil {
 				t.Fatalf("Put: %v", err)
 			}
 			if len(*cmds) != 1 || (*cmds)[0][0] != protocol.OpGuarded {
@@ -274,7 +278,11 @@ func TestWithWriteGuard_FenceMarkIsLostToACondition(t *testing.T) {
 // failed proposal leave the outcome open and must not match.
 func TestErrNotApplied_MatchesTheRefusalAndNoFault(t *testing.T) {
 	ctx := WithWriteGuard(context.Background(), mustConditionGuard(t, "writer", "1"))
+	// The guard holds when it is read before the proposal, so each outcome
+	// below is the proposal's own.
+	holds := guardsHold(t, WriteGuardFrom(ctx))
 	refusing, _ := recordingHost(sm.Result{Data: protocol.EncodeGuardRefusal([]byte("writer"))})
+	refusing.syncReadFn = holds
 	err := NewKVService(refusing, 1).Put(ctx, "k", []byte("v"))
 	var refused *WriteGuardRefusedError
 	if !errors.As(err, &refused) || refused.Key != "writer" {
@@ -286,9 +294,14 @@ func TestErrNotApplied_MatchesTheRefusalAndNoFault(t *testing.T) {
 
 	fault := errors.New("pebble: write batch failed")
 	readFault := &protocol.GuardReadError{Key: []byte("writer"), Err: fault}
+	failing := func(err error) *mockHost {
+		host := proposeFailureHost(err)
+		host.syncReadFn = holds
+		return host
+	}
 	for name, err := range map[string]error{
-		"guard read fault": NewKVService(proposeFailureHost(readFault), 1).Put(ctx, "k", []byte("v")),
-		"failed proposal":  NewKVService(proposeFailureHost(fault), 1).Put(ctx, "k", []byte("v")),
+		"guard read fault": NewKVService(failing(readFault), 1).Put(ctx, "k", []byte("v")),
+		"failed proposal":  NewKVService(failing(fault), 1).Put(ctx, "k", []byte("v")),
 		"backend fault":    NewBackendKVService(&storageFailureBackend{err: fault}).Put(context.Background(), "k", []byte("v")),
 	} {
 		if !errors.Is(err, fault) {
