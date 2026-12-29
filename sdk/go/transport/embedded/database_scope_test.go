@@ -155,7 +155,7 @@ func TestCloneShared_CoversEveryField(t *testing.T) {
 		"dekSvc", "policySvc", "ceremonySvc", "ceremonyCA", "credentialSvc", "backupSvc", "rebalanceSvc", "embeddingSvc",
 		"ragSvc", "collectionSvc", "logSvc", "logDatabase", "registryDefault", "sealStoreSvc", "tenantSvc", "placement", "volumeSvc", "lockSvc",
 		"authFactorSvc", "auditLogger", "replicatedAudit", "encMigrator", "registry", "rbacAuthz", "authMW", "binder", "userAuthFactorSvc",
-		"loginResolver", "sessionIssuer", "identityHydrator", "loginSessions", "poolManager", "poolStateStore",
+		"loginResolver", "sessionIssuer", "identityHydrator", "loginSessions", "factorEnrollers", "enrollSessions", "poolManager", "poolStateStore",
 		"nowFunc", "standalone", "sealProbe", "awaitingAdminCredentialProbe", "sealStreams", "forwarding"} {
 		copied[n] = true
 	}
@@ -188,6 +188,8 @@ func TestCloneShared_CoversEveryField(t *testing.T) {
 			reflect.NewAt(f.Type(), f.Addr().UnsafePointer()).Elem().Set(reflect.MakeFunc(f.Type(), func([]reflect.Value) []reflect.Value {
 				return nil
 			}))
+		case reflect.Map:
+			reflect.NewAt(f.Type(), f.Addr().UnsafePointer()).Elem().Set(reflect.MakeMap(f.Type()))
 		case reflect.Bool:
 			reflect.NewAt(f.Type(), f.Addr().UnsafePointer()).Elem().SetBool(true)
 		case reflect.String:
@@ -211,6 +213,13 @@ func TestCloneShared_CoversEveryField(t *testing.T) {
 		if orig.Kind() == reflect.Func {
 			if orig.IsNil() != got.IsNil() {
 				t.Errorf("cloneShared dropped field %s", name)
+			}
+			continue
+		}
+		if orig.Kind() == reflect.Map {
+			// Maps do not compare; the clone shares the original's.
+			if orig.Pointer() != got.Pointer() {
+				t.Errorf("cloneShared did not copy field %s", name)
 			}
 			continue
 		}

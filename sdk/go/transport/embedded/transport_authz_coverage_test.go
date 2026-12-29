@@ -169,6 +169,9 @@ var identityGatedOperations = map[string]struct{}{
 // the invitation token is the only authority, matching REST's public
 // POST /invitations/redeem route, gRPC/unix's RegisterPublicGRPCMethods
 // entry, and QUIC's RegisterPublic frame for the same verb.
+//
+// BeginRedeemInvitationWithFactor and RedeemInvitationWithFactor are its
+// embedded-only form: gated alike, the token again the only authority.
 var publicOperations = map[string]struct{}{
 	"Health":                  {},
 	"BarrierInitialize":       {},
@@ -180,6 +183,9 @@ var publicOperations = map[string]struct{}{
 	"CeremonySignCSR":         {},
 	"RedeemInvitation":        {},
 	"Register":                {},
+
+	"BeginRedeemInvitationWithFactor": {},
+	"RedeemInvitationWithFactor":      {},
 }
 
 // lifecycleOperations are request-shaped methods that are not requests:
