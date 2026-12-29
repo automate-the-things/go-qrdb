@@ -222,6 +222,10 @@ func (r *defaultStoreResolver) Resolve(ctx context.Context, tenantID string) (kv
 		return nil, err
 	}
 
+	if note, ok := ctx.Value(resolvedTenantKey{}).(*resolvedTenant); ok {
+		*note = resolvedTenant{created: info.CreatedAt, isolation: info.EffectiveIsolationType()}
+	}
+
 	// Only the isolated modes resolve to a home store. Prefix isolation — and
 	// the legacy empty IsolationType, which EffectiveIsolationType coerces to
 	// IsolationPrefix — resolves to the shared store.
