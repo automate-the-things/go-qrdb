@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -72,6 +71,10 @@ type TenantHostRegistry struct {
 	// watchHubOpts configures every tenant Host's watch hub. See
 	// WithTenantHostWatchHubOptions.
 	watchHubOpts []watch.HubOption
+
+	// raftCfg is the node's "raft" section, whose per-shard settings every
+	// tenant Host's shard runs with. See withTenantHostRaftConfig.
+	raftCfg qrdbconfig.RaftConfig
 
 	mu    sync.Mutex
 	hosts map[string]*tenantHost
@@ -189,6 +192,13 @@ func WithTenantHostTimeSeriesConfig(cfg qrdbconfig.TimeSeriesConfig) TenantHostR
 // at the package defaults, unlimited.
 func WithTenantHostWatchHubOptions(opts ...watch.HubOption) TenantHostRegistryOption {
 	return func(r *TenantHostRegistry) { r.watchHubOpts = opts }
+}
+
+// withTenantHostRaftConfig gives the shard of every tenant Host this registry
+// builds the per-shard settings of the node's "raft" section
+// (shardconfig.FromRaft).
+func withTenantHostRaftConfig(cfg qrdbconfig.RaftConfig) TenantHostRegistryOption {
+	return func(r *TenantHostRegistry) { r.raftCfg = cfg }
 }
 
 // NewTenantHostRegistry creates a registry that builds per-tenant volume Hosts
@@ -358,7 +368,7 @@ func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, hono
 		return nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: err}
 	}
 	defer done()
-	th, err := newTenantHost(ctx, tenantID, dataRoot, tb, r.importSessionCfg, r.indexCfg, r.tsCfg, r.watchHubOpts, r.logger)
+	th, err := newTenantHost(ctx, tenantID, dataRoot, tb, r.importSessionCfg, r.indexCfg, r.tsCfg, r.raftCfg, r.watchHubOpts, r.logger)
 	if err != nil {
 		return nil, err
 	}

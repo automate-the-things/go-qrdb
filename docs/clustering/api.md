@@ -420,7 +420,10 @@ other than `Owner` carries it, the same as `admin:shard_state` and
 { "max_moves": 10, "dry_run": true, "target_balance": 5.0 }
 ```
 
-`max_moves: 0` means no limit; `target_balance: 0` means perfectly balanced.
+`max_moves: 0` means no limit. `target_balance` is a percentage of the mean load
+per node: the plan stops once every node is within it, and `0` means as balanced
+as possible. A value outside 0-100 is refused with
+`*service.InvalidTargetBalanceError`: REST `400`, gRPC `INVALID_ARGUMENT`.
 
 `RebalancePlan`:
 
@@ -441,10 +444,16 @@ other than `Owner` carries it, the same as `admin:shard_state` and
 
 `failures` carries one entry per failed move, in plan order, so its length
 equals `moves_failed`; it is omitted when every move completed. `step` names
-the phase of a dedicated-group move that failed (`dropping`, `leader-routing`,
-`wait-leader`, `find-source`, `add-placement`, `add-observer`, `remove-placement`,
-`remove-node`) and is empty for a generic shard move. gRPC, QUIC and Unix
-carry the same entries as repeated `RebalanceMoveFailure` messages.
+the phase that failed. A dedicated-group move has `dropping`, `volume-move`,
+`leader-routing`, `wait-leader`, `find-source`, `add-placement`, `add-observer`,
+`remove-placement` and `remove-node`; a shared shard's move has `find-source`,
+`wait-leader`, `leader-transfer`, `leader-routing`, `add-observer`, `catch-up`,
+`promote` and `remove-node`. It is empty for a move refused before it started.
+gRPC, QUIC and Unix carry the same entries as repeated `RebalanceMoveFailure`
+messages.
+
+A shared shard's move runs on the shard's leader. On another node the request
+fails with `*service.NotLeaderError`, which REST forwards to the leader.
 
 Executing a plan first reads every database placement, because a move of a
 shard that belongs to a tenant's dedicated Raft group must update that

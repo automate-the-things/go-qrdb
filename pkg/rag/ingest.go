@@ -193,6 +193,10 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 	if err != nil {
 		return nil, &EmbeddingError{Cause: err}
 	}
+	// Checked before anything is written, so a refused reply stores nothing.
+	if err := checkEmbeddings(embedResp, len(texts)); err != nil {
+		return nil, &EmbeddingError{Cause: err}
+	}
 
 	// Ensure the target namespace exists under the caller's tenant before
 	// writing any vectors. The dimension is taken from the first embedding.

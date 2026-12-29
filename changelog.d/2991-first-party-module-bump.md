@@ -1,0 +1,5 @@
+Changed:
+
+- **go-enclave v0.13.6-alpha and go-quicraft v1.0.36-alpha in every module (#2991).** The root module, `sdk/go` with its gorm harness, `test/clusterproof` and the test/performance modules build on these tags. go-enclave stays at the version go-quicraft v1.0.36-alpha requires.
+- **A set Raft log memory limit also counts the entries the log store keeps in memory (go-quicraft v1.0.36-alpha).** `raft.max_in_mem_log_size` and `raft.max_total_in_mem_log_size` counted only the entries not yet saved. A shard whose stored log reaches half of `max_in_mem_log_size` now takes a snapshot so the log can be compacted, also when `snapshot_entries` turns automatic snapshots off. The limits hold the same way on a node with an encryption barrier and on one without. Both stay `0`, no limit, by default. **Upgrade note:** a node that sets a limit reaches it sooner, so raise a limit that was sized for unsaved entries only.
+- **New gauge `quicraft_logdb_memory_bytes`** on `/metrics`: the bytes of Raft log entries the log store holds in memory. When one process runs several Raft hosts, it reads the first host only.

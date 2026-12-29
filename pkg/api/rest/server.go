@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package rest provides the HTTP/2 and HTTP/3 REST API server for QRDB.
 // It delegates all data-plane and control-plane operations to the service
@@ -32,8 +31,10 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -42,6 +43,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpcweb"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
@@ -255,6 +257,10 @@ type Server struct {
 	// embedded web UI (when configured) or 404.
 	router chi.Router
 
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
+
 	// modules are capability modules whose HTTP routes are registered on the chi
 	// router. Set via WithServiceModules by the server orchestrator.
 	modules    []apimodule.ServiceModule
@@ -268,6 +274,9 @@ type Server struct {
 	replicaForwarding *replicaforward.Config
 	replicaForwarder  *restReplicaForwarder
 	http3Server       *http3.Server
+	// http3Serving counts the HTTP/3 requests being answered, so Stop knows
+	// whether closing the server would abort one.
+	http3Serving atomic.Int64
 	// http3Conn is the UDP socket the HTTP/3 server serves. It is opened
 	// by Start so the bind is checked synchronously, and closed by Stop.
 	http3Conn net.PacketConn
@@ -394,6 +403,11 @@ type Server struct {
 	// closed by Stop.
 	http3Listener  connlimit.QUICAcceptor
 	http3Transport *quicgo.Transport
+
+	// peerConns keeps the HTTP/3 listener's open connections, WebTransport's
+	// included, by the peer's client certificate, so a peer that loses
+	// standing can be closed. Nil keeps none.
+	peerConns *peerstanding.Registry
 }
 
 // DefaultMaxBodyBytes is the REST request-body cap applied when no
@@ -455,6 +469,13 @@ func WithGatherer(g prometheus.Gatherer) ServerOption {
 	return func(s *Server) {
 		s.gatherer = g
 	}
+}
+
+// WithPeerStanding tracks every HTTP/1.1 and HTTP/2 connection that presents a
+// client certificate in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
 }
 
 // WithServiceModules registers capability modules whose HTTP routes are attached
@@ -1647,6 +1668,8 @@ func (s *Server) Start() error {
 		})
 	}
 
+	s.server.ConnState = s.peerStanding.ConnState()
+
 	proto := "HTTP"
 	if s.tlsConfig != nil {
 		proto = "HTTPS (HTTP/2+TLS)"
@@ -1690,14 +1713,22 @@ func (s *Server) Start() error {
 
 		s.http3Server = &http3.Server{
 			Addr:       h3Conn.LocalAddr().String(),
-			Handler:    s.server.Handler,
+			Handler:    countServing(&s.http3Serving, s.server.Handler),
 			QUICConfig: http3QUICConfig(s.webTransportFunc != nil),
 		}
-		if len(observers) > 0 {
-			// ConnContext runs once per accepted connection, and the
-			// connection's own context ends when it closes.
+		if peerConns := s.peerConns; len(observers) > 0 || peerConns != nil {
+			// A connection closed for its peer's standing is closed with
+			// the code Stop closes this listener's connections with.
+			stopCode := quicgo.ApplicationErrorCode(http3.ErrCodeNoError)
+			if s.webTransportFunc != nil {
+				stopCode = webTransportStopCode
+			}
+			// ConnContext runs once per accepted connection, before its
+			// first request, and the connection's own context ends when it
+			// closes.
 			s.http3Server.ConnContext = func(ctx context.Context, c *quicgo.Conn) context.Context {
 				context.AfterFunc(c.Context(), observers.Open(apimodule.TransportHTTP3))
+				peerConns.TrackQUIC(c, stopCode, "")
 				return ctx
 			}
 		}
@@ -1880,8 +1911,22 @@ func isWildcardHost(host string) bool {
 	return ip.IsUnspecified()
 }
 
-// Stop gracefully shuts down the REST server. When HTTP/3 is active, it
-// is closed before the HTTP/2+TLS server is shut down.
+// countServing serves next and keeps n at the number of requests in it.
+func countServing(n *atomic.Int64, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		defer n.Add(-1)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// restStopGracePeriod bounds how long Stop waits for the requests HTTP/2 and
+// HTTP/3 have already accepted to be answered.
+const restStopGracePeriod = 5 * time.Second
+
+// Stop gracefully shuts down the REST server: HTTP/2 and, when active, HTTP/3
+// refuse new requests and finish the ones they are answering, together within
+// restStopGracePeriod.
 func (s *Server) Stop() {
 	if s.server == nil {
 		return
@@ -1889,13 +1934,27 @@ func (s *Server) Stop() {
 	if s.replicaForwarder != nil {
 		s.replicaForwarder.close()
 	}
-	// Stop HTTP/3 first, its WebTransport sessions before the server.
+	// Both listeners stop taking requests now and share one bound.
+	ctx, cancel := context.WithTimeout(context.Background(), restStopGracePeriod)
+	defer cancel()
+	http2Stopped := make(chan error, 1)
+	go func() { http2Stopped <- s.server.Shutdown(ctx) }()
+
+	// HTTP/3's WebTransport sessions stop before its server.
 	if s.webTransport != nil {
 		if err := s.webTransport.close(); err != nil {
 			slog.Error("WebTransport server close error", "error", err)
 		}
 	}
 	if s.http3Server != nil {
+		// Close aborts the requests it finds running, so those are answered
+		// first, new ones being refused meanwhile. With none running the
+		// server closes its connections itself, at once.
+		if s.http3Serving.Load() > 0 {
+			if err := s.http3Server.Shutdown(ctx); err != nil {
+				slog.Warn("HTTP/3 server shutdown error", "error", err)
+			}
+		}
 		if err := s.http3Server.Close(); err != nil {
 			slog.Error("HTTP/3 server close error", "error", err)
 		}
@@ -1925,9 +1984,7 @@ func (s *Server) Stop() {
 		}
 		s.http3Conn = nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.server.Shutdown(ctx); err != nil {
+	if err := <-http2Stopped; err != nil {
 		slog.Error("REST server shutdown error", "error", err)
 	}
 	// Start serves the listener on a goroutine, so a Stop that runs before
@@ -2066,13 +2123,29 @@ func (s *Server) publicIf(enabled bool, method, pattern string, h http.HandlerFu
 // publicVerb registers a built-in no-login verb under the REST route
 // publicverbs.Table gives it; the table, not this transport, decides which
 // built-in routes are public. A verb with a RateLimit dimension draws that
-// bucket by caller address before h runs (AuthMiddleware.LimitPublicHTTP).
+// bucket by caller address before h runs (AuthMiddleware.Admit), here rather
+// than in RESTMiddleware because the sealed-window and awaiting-admin gates
+// dispatch such a verb straight to the router.
 func (s *Server) publicVerb(enabled bool, v publicverbs.Verb, h http.HandlerFunc) {
 	method, pattern := publicverbs.RESTRoute(v)
 	if limit := publicverbs.Table[v].RateLimit; limit != "" {
 		serve := h
 		h = func(w http.ResponseWriter, r *http.Request) {
-			if !s.authMW.LimitPublicHTTP(w, r, limit) {
+			source, ok := auth.RemoteAddrFromContext(r.Context())
+			if !ok {
+				source = r.RemoteAddr
+			}
+			if err := s.authMW.Admit(r.Context(), authmw.Call{
+				Method:     method + " " + pattern,
+				Transport:  authmw.TransportREST,
+				Permission: limit,
+				Public:     true,
+				Source:     source,
+			}); err != nil {
+				if delay, limited := authmw.RetryAfter(err); limited {
+					w.Header().Set("Retry-After", strconv.FormatInt(authmw.RetryAfterSeconds(delay), 10))
+				}
+				authmw.WriteJSONError(w, authmw.HTTPStatus(err, http.StatusUnauthorized), err.Error())
 				return
 			}
 			serve(w, r)
@@ -3008,6 +3081,7 @@ func (s *Server) registerRoutes() {
 	s.routeIf(dekOn, http.MethodGet, "/v1/dek/keys", permission.DEKList, s.handleDEKListKeys)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/disable", permission.DEKDisable, s.handleDEKDisableKey)
 	s.routeIf(dekOn, http.MethodPost, "/v1/dek/keys/destroy", permission.DEKDestroy, s.handleDEKDestroyKey)
+	s.routeIf(dekOn, http.MethodPost, "/v1/dek/rewrap-key", permission.DEKRewrapKey, s.handleDEKRewrapKey)
 
 	// ABAC policy routes. Every route acts on the caller's own tenant.
 	policyOn := s.policySvc != nil
