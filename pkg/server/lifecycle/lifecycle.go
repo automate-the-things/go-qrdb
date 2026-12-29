@@ -59,6 +59,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
@@ -795,6 +796,11 @@ type Node struct {
 	// registration mode GetTenantRegistrationMode resolves against. Nil
 	// exactly when Invitations is: it shares its credential path.
 	Registration *service.RegistrationService
+
+	// TenantEnrollment reads and changes the tenants' enrollment settings
+	// (enrollment.ek_required) in the store StoreResolver routes each
+	// tenant to. Nil exactly when StoreResolver is.
+	TenantEnrollment *enrollpolicy.Service
 
 	// StoreResolver maps a tenant ID to the KVStore backing its IAM data.
 	// It is non-nil only when a BarrierRegistry was supplied: barrier-mode
@@ -1675,6 +1681,16 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
 		w.SetDatabaseLister(dbManager)
 		w.SetKeyspaceReclaimer(n.tenantReclaimer(n.KeyspaceReclaim))
+	}
+
+	// The tenants' enrollment settings ride the same StoreResolver: each
+	// tenant's record is in the store that holds its other records.
+	if n.StoreResolver != nil {
+		enrollment, err := enrollpolicy.NewService(n.StoreResolver, n.Tenant, enrollpolicy.WithAuditLogger(infra.AuditLogger))
+		if err != nil {
+			return nil, &UserServiceError{Err: err}
+		}
+		n.TenantEnrollment = enrollment
 	}
 
 	// The tenant DEK keyring rides the StoreResolver both branches above
