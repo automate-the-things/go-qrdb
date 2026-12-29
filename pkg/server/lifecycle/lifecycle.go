@@ -59,6 +59,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
@@ -795,6 +796,11 @@ type Node struct {
 	// registration mode GetTenantRegistrationMode resolves against. Nil
 	// exactly when Invitations is: it shares its credential path.
 	Registration *service.RegistrationService
+
+	// TenantEnrollment reads and changes the tenants' enrollment settings
+	// (enrollment.ek_required) in the store StoreResolver routes each
+	// tenant to. Nil exactly when StoreResolver is.
+	TenantEnrollment *enrollpolicy.Service
 
 	// StoreResolver maps a tenant ID to the KVStore backing its IAM data.
 	// It is non-nil only when a BarrierRegistry was supplied: barrier-mode
@@ -1677,6 +1683,16 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		w.SetKeyspaceReclaimer(n.tenantReclaimer(n.KeyspaceReclaim))
 	}
 
+	// The tenants' enrollment settings ride the same StoreResolver: each
+	// tenant's record is in the store that holds its other records.
+	if n.StoreResolver != nil {
+		enrollment, err := enrollpolicy.NewService(n.StoreResolver, n.Tenant, enrollpolicy.WithAuditLogger(infra.AuditLogger))
+		if err != nil {
+			return nil, &UserServiceError{Err: err}
+		}
+		n.TenantEnrollment = enrollment
+	}
+
 	// The tenant DEK keyring rides the StoreResolver both branches above
 	// build, so it is served whether or not the seal subsystem is enabled.
 	// An injected DEKProvider does not need the resolver, so it is served too.
@@ -1749,6 +1765,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			dbOpts = append(dbOpts, placementOpts...)
 			n.Database = service.NewDatabaseService(dbManager, dbOpts...)
 			wireLogReclaimer(n)
+		}
+		if err := meterCollections(n, log); err != nil {
+			return nil, err
 		}
 		// dbManager.Open warned for the barrier records it can classify
 		// alone; a volume- or raft-isolated tenant's needs the tenant
@@ -2003,6 +2022,37 @@ func buildPolicyService(resolver tenant.StoreResolver) (service.PolicyServicer, 
 		return nil, &PolicyServiceError{Err: err}
 	}
 	return svc, nil
+}
+
+// meterCollections holds the node's own collection service to the tenant's
+// collection limit. The service registry meters the ones it builds itself;
+// this one keys straight into the node's store, where a collection names no
+// tenant, so it counts the creates it makes and no earlier collection.
+func meterCollections(n *Node, log *slog.Logger) error {
+	collections, ok := n.Collection.(*service.CollectionService)
+	if !ok {
+		return nil
+	}
+	provider, ok := n.Tenant.(quota.QuotaProvider)
+	if !ok {
+		return nil
+	}
+	usage, ok := n.Tenant.(service.QuotaUsageRecorder)
+	if !ok {
+		return nil
+	}
+	checker, err := quota.NewService(provider, log)
+	if err != nil {
+		return err
+	}
+	checker.RegisterCounter(quota.ResourceCollections, func(ctx context.Context, tenantID string) (int64, error) {
+		return n.Tenant.GetQuotaUsage(ctx, tenantID, quota.ResourceCollections)
+	})
+	if err := checker.RequireCounters(quota.ResourceCollections); err != nil {
+		return err
+	}
+	collections.WithCollectionQuotaChecker(checker).WithCollectionQuotaUsage(usage, nil)
+	return nil
 }
 
 // buildDatabaseQuotaOpts derives the DatabaseService options that wire the
