@@ -86,7 +86,8 @@ them, on any transport.
 
 ## Capability matrix — per-tenant barrier
 
-Served by `qrdb.v1.TenantBarrierService`.
+Served by `qrdb.v1.TenantBarrierService`, except the protection report, which
+`qrdb.v1.QRDBService` serves.
 
 | Capability | REST | gRPC / Unix (`TenantBarrierService/`) | QUIC | MCP tool | `scp` permission |
 |---|---|---|---|---|---|
@@ -95,6 +96,7 @@ Served by `qrdb.v1.TenantBarrierService`.
 | Signed init begin (statement to sign) | `POST /v1/tenants/{id}/barrier/signed-init/begin` | `SignedInitBegin` | `tenant.BarrierSignedInitBegin` | `qrdb_tenant_barrier_signed_init_begin` | **identity-gated** |
 | Signed init complete (detached signature) | `POST /v1/tenants/{id}/barrier/signed-init/complete` | `SignedInitComplete` | `tenant.BarrierSignedInitComplete` | `qrdb_tenant_barrier_signed_init_complete` | **identity-gated** |
 | Status | `GET /v1/tenants/{id}/barrier/status` | `Status` | `tenant.BarrierStatus` | `qrdb_tenant_barrier_status` | **identity-gated** |
+| Protection report | `GET /v1/tenants/{id}/protection` | `QRDBService/TenantProtectionReport` | `tenant.ProtectionReport` | `qrdb_tenant_protection_report` | **identity-gated** (`tenant_barrier:status`, as Status) |
 | Unseal | `POST /v1/tenants/{id}/barrier/unseal` | `Unseal` | `tenant.BarrierUnseal` | `qrdb_tenant_barrier_unseal` | **identity-gated** |
 | Seal | `POST /v1/tenants/{id}/barrier/seal` | `Seal` | `tenant.BarrierSeal` | `qrdb_tenant_barrier_seal` | `tenant_barrier:seal` |
 | Officer register | `POST /v1/tenants/{id}/barrier/officers` | `OfficerRegister` | `tenant.BarrierOfficerRegister` | `qrdb_tenant_barrier_officer_register` | `tenant_barrier:officer_register` |

@@ -15,6 +15,7 @@ RPCs. The Unix socket serves the same gRPC wire over a UDS.
 |---|---|---|---|---|---|---|
 | List pools | `GET /v1/volume-pools/list` | `VolumePoolList` | `volumepool.List` | `qrdb_volume_pool_list` | `ListPools` | `volume_pools:list` |
 | Inspect a pool | `GET /v1/volume-pools/{pool}` | `VolumePoolGet` | `volumepool.Get` | `qrdb_volume_pool_get` | `GetPool` | `volume_pools:read` |
+| Report a pool's protection | `GET /v1/volume-pools/{pool}/protection` | `VolumePoolProtectionReport` | `volumepool.ProtectionReport` | `qrdb_volume_pool_protection_report` | `VolumePoolProtectionReport` | `volume_pools:read` |
 | Create | `POST /v1/volume-pools` | `VolumePoolCreate` | `volumepool.Create` | `qrdb_volume_pool_create` | `CreatePool` | `volume_pools:create` |
 | Update | `PUT /v1/volume-pools/{pool}` | `VolumePoolUpdate` | `volumepool.Update` | `qrdb_volume_pool_update` | `UpdatePool` | `volume_pools:update` |
 | Delete | `DELETE /v1/volume-pools/{pool}` | `VolumePoolDelete` | `volumepool.Delete` | `qrdb_volume_pool_delete` | `DeletePool` | `volume_pools:delete` |

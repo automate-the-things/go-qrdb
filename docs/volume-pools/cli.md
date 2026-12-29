@@ -55,6 +55,20 @@ qrdb volume-pool get vault
 A node that has not reported within the lease TTL is shown as `no report`,
 never with stale numbers.
 
+## `qrdb volume-pool protection <pool>`
+
+Reports how the pool's volumes are protected on the answering node: whether
+they are encrypted, with which cipher, and what holds and releases the volume
+key. `Encrypted: unknown` means the pool's provider does not say.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `<pool>` | yes | the pool name |
+
+```bash
+qrdb volume-pool protection vault
+```
+
 ## `qrdb volume-pool create <pool>`
 
 Adds a pool to the catalog. The pool is not served until each node maps it in
