@@ -86,9 +86,9 @@ type Feed struct {
 	// keys lists the keys of the standing holds under a prefix.
 	keys   func(ctx context.Context, prefix string) ([]string, error)
 	logger *slog.Logger
-	stream  watch.WatchOption
-	cancel  context.CancelFunc
-	done    chan struct{}
+	stream watch.WatchOption
+	cancel context.CancelFunc
+	done   chan struct{}
 
 	// last is the revision up to which every change was raised, and standing
 	// the holds that stand by what was raised, nil until they were first read.
