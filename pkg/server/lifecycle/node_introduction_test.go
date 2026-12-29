@@ -208,12 +208,11 @@ func TestIntroduceWaitingNode_WithoutAnIdentityDoesNothing(t *testing.T) {
 func TestNodeServiceOptions_WithoutAPieceTheServiceIsOff(t *testing.T) {
 	n := joinNodeOver(t, &clusteredHost{LocalBackend: newLocalHost()})
 	pool := x509.NewCertPool()
-	noKV, noAdmin := *n, *n
-	noKV.KV, noAdmin.Admin = nil, nil
+	noKV, noAdmin := &lifecycle.Node{Admin: n.Admin}, &lifecycle.Node{KV: n.KV}
 	for name, c := range map[string]lifecycle.NodeServiceConfig{
 		"no services":       {ReplicaID: 1, CACertPool: pool},
-		"no store":          {ReplicaID: 1, CACertPool: pool, Services: &noKV},
-		"no membership":     {ReplicaID: 1, CACertPool: pool, Services: &noAdmin},
+		"no store":          {ReplicaID: 1, CACertPool: pool, Services: noKV},
+		"no membership":     {ReplicaID: 1, CACertPool: pool, Services: noAdmin},
 		"no authority":      {ReplicaID: 1, Services: n},
 		"no replica number": {CACertPool: pool, Services: n},
 	} {
