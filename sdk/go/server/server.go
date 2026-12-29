@@ -60,6 +60,17 @@ var WithBarrierKeyProvider = qrdbserver.WithBarrierKeyProvider
 // server's verifiable logs create and sign with their head keys through.
 var WithHeadSignerProvider = qrdbserver.WithHeadSignerProvider
 
+// WithKeyWrapProvider attaches the KeyWrapProvider that wraps the embedded
+// qrdb server's backup keys and tenant data keys. It is registered under its
+// own ProviderID; a backup names that ID in its KeyProviderID, and the tenant
+// data keys use it through node.WithDEKProviderID.
+var WithKeyWrapProvider = qrdbserver.WithKeyWrapProvider
+
+// WithKeyWrapRegistry attaches the KeyWrapRegistry the embedded qrdb server
+// resolves the key-wrap providers of its backups and tenant data keys from,
+// in place of the default one, which holds the software provider.
+var WithKeyWrapRegistry = qrdbserver.WithKeyWrapRegistry
+
 // WithPINBackend attaches a PIN backend to the embedded qrdb server.
 var WithPINBackend = qrdbserver.WithPINBackend
 
