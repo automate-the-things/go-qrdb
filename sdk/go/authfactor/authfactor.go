@@ -50,7 +50,7 @@ const (
 	// FactorPKCS11 is the PKCS#11 / HSM-backed factor name.
 	FactorPKCS11 = "pkcs11"
 
-	// FactorPIV is the PIV smartcard factor name (cross-vendor, NIST SP 800-73-4).
+	// FactorPIV is the PIV smartcard factor name (cross-vendor, NIST SP 800-73-5).
 	FactorPIV = "piv"
 
 	// FactorFIDO2 is the FIDO2 / WebAuthn factor name.
