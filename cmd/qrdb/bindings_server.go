@@ -669,17 +669,18 @@ type embeddedDEKService struct {
 	mu sync.Mutex
 }
 
-// Rotate adds a key version, creating the tenant's key file when this is the
-// first key of a tenant that has none. An existing file is never replaced:
+// Rotate adds a version to the named key keyName, or to the default keyring
+// when keyName is empty, creating the tenant's key file when this is the first
+// key of a tenant that has none. An existing file is never replaced:
 // one of the wrong size or mode is refused with *DEKKeyFileInvalidError. A
 // file missing while the tenant already holds keys is refused with
 // *DEKKeyFileMissingError, since a new one could not unwrap them.
-func (s *embeddedDEKService) Rotate(ctx context.Context, tenantID string) (*dek.Status, error) {
+func (s *embeddedDEKService) Rotate(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Status resolves the caller's own tenant and refuses any other, and a
-	// sealed one, before anything is written.
-	st, err := s.Status(ctx, tenantID)
+	// Status resolves the caller's own tenant and refuses any other, a sealed
+	// one, and a named key that does not exist, before anything is written.
+	st, err := s.Status(ctx, tenantID, keyName)
 	if err != nil {
 		return nil, err
 	}
@@ -694,7 +695,7 @@ func (s *embeddedDEKService) Rotate(ctx context.Context, tenantID string) (*dek.
 	if err := ensureEmbeddedDEKKeyFile(s.dataDir, s.keyDir, st.TenantID, hasKeys); err != nil {
 		return nil, err
 	}
-	return s.DEKServicer.Rotate(ctx, tenantID)
+	return s.DEKServicer.Rotate(ctx, tenantID, keyName)
 }
 
 // ensureEmbeddedDEKKeyFile checks the key file name in keyDir (relative to

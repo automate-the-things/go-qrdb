@@ -210,21 +210,24 @@ func TestEmbeddedServerBinding_DEKRotateKeepsExistingKeyFile(t *testing.T) {
 // A key file of the wrong size or mode is refused and left as it is, and no
 // version is minted.
 func TestEmbeddedServerBinding_DEKRotateRefusesInvalidKeyFile(t *testing.T) {
-	for _, tc := range []struct {
+	type invalidFile struct {
 		name string
 		size int
 		mode fs.FileMode
-	}{
+	}
+	cases := []invalidFile{
 		{"empty", 0, 0o600},
 		{"short", 31, 0o600},
 		{"long", 33, 0o600},
-		{"group readable", 32, 0o640},
-		{"world readable", 32, 0o644},
-	} {
+	}
+	// Windows reports no owner-only mode, so a file cannot have a wrong one.
+	if runtime.GOOS != "windows" {
+		cases = append(cases,
+			invalidFile{"group readable", 32, 0o640},
+			invalidFile{"world readable", 32, 0o644})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.mode != 0o600 && runtime.GOOS == "windows" {
-				t.Skip("Windows reports no owner-only mode")
-			}
 			dataDir := t.TempDir()
 			b := startEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
 			want := bytes.Repeat([]byte{0x5a}, tc.size)
@@ -264,14 +267,15 @@ func TestEmbeddedServerBinding_DEKRotateRefusesInvalidKeyFile(t *testing.T) {
 // named, is not replaced: a new one could not unwrap them.
 func TestEmbeddedServerBinding_DEKRotateRefusesLostKeyFile(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		mint func(b *TenantBinding, esb *EmbeddedServerBinding) error
+		name    string
+		keyName string // the named key mint creates, if any
+		mint    func(b *TenantBinding, esb *EmbeddedServerBinding) error
 	}{
-		{"default keyring", func(b *TenantBinding, _ *EmbeddedServerBinding) error {
+		{"default keyring", "", func(b *TenantBinding, _ *EmbeddedServerBinding) error {
 			_, err := b.DEKRotate("")
 			return err
 		}},
-		{"named key", func(_ *TenantBinding, esb *EmbeddedServerBinding) error {
+		{"named key", "orders", func(_ *TenantBinding, esb *EmbeddedServerBinding) error {
 			_, err := esb.svcNode.DEK.CreateKey(context.Background(), "", "orders")
 			return err
 		}},
@@ -291,10 +295,88 @@ func TestEmbeddedServerBinding_DEKRotateRefusesLostKeyFile(t *testing.T) {
 			if !errors.As(err, &missing) {
 				t.Fatalf("err = %v, want *DEKKeyFileMissingError", err)
 			}
+			if tc.keyName != "" {
+				_, err = rotateNamedDEK(t, b, tc.keyName)
+				missing = nil
+				if !errors.As(err, &missing) {
+					t.Fatalf("rotate %q: err = %v, want *DEKKeyFileMissingError", tc.keyName, err)
+				}
+			}
 			if _, err := os.Stat(systemKeyFile(dataDir)); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("key file after the refusal: %v, want not exist", err)
 			}
 		})
+	}
+}
+
+// rotateNamedDEK rotates the desktop tenant's named key through the embedded
+// client, the path that reaches the server's DEK service.
+func rotateNamedDEK(t *testing.T, b *TenantBinding, keyName string) (*transport.TenantDEKStatusResponse, error) {
+	t.Helper()
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cl.DEK().TenantDEKRotate(context.Background(), &transport.TenantDEKRequest{KeyName: keyName})
+}
+
+// A named key rotates on its own: the default keyring gets no version and the
+// key file stays as it is.
+func TestEmbeddedServerBinding_DEKRotateNamedKey(t *testing.T) {
+	for _, mode := range embeddedDEKModes {
+		t.Run(mode.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			b := startEmbeddedForDEK(t, mode.cfg(dataDir))
+			provisionTenantKEK(t, filepath.Join(dataDir, defaultEmbeddedDEKKeyDir), tenantid.System)
+			want, err := os.ReadFile(systemKeyFile(dataDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cl, err := b.conn.loadClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cl.DEK().TenantDEKCreateKey(context.Background(), &transport.TenantDEKKeyRequest{KeyName: "orders"}); err != nil {
+				t.Fatalf("create key: %v", err)
+			}
+			st, err := rotateNamedDEK(t, b, "orders")
+			if err != nil {
+				t.Fatalf("rotate named key: %v", err)
+			}
+			if st.KeyName != "orders" || st.CurrentVersion != 2 {
+				t.Fatalf("after rotate: key %q current %d, want \"orders\" 2", st.KeyName, st.CurrentVersion)
+			}
+			def, err := b.DEKStatus("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if def.CurrentVersion != 0 {
+				t.Fatalf("rotating a named key left the default keyring at version %d, want 0", def.CurrentVersion)
+			}
+			got, err := os.ReadFile(systemKeyFile(dataDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatal("rotating a named key changed the key file")
+			}
+			assertOnlyKeyFile(t, dataDir)
+		})
+	}
+}
+
+// Rotating a named key that does not exist is refused before any key file is
+// created.
+func TestEmbeddedServerBinding_DEKRotateUnknownNamedKeyCreatesNothing(t *testing.T) {
+	dataDir := t.TempDir()
+	b := startEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+	_, err := rotateNamedDEK(t, b, "orders")
+	var unknown *dek.UnknownKeyError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("err = %v, want *dek.UnknownKeyError", err)
+	}
+	if _, err := os.Stat(systemKeyFile(dataDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("key file after the refusal: %v, want not exist", err)
 	}
 }
 
