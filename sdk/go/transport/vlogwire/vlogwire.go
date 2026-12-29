@@ -117,6 +117,20 @@ type AddCosignaturesResult struct {
 	Report     CosignReport `json:"report"`
 }
 
+// WatchListResult is a tenant's watches in the order of their origins.
+type WatchListResult struct {
+	Watches []vlog.Watch `json:"watches"`
+}
+
+// WatchDeleteResult answers the end of a watch.
+type WatchDeleteResult struct{}
+
+// CosignResult is the node's cosignature lines, to be appended to the
+// checkpoint they are over.
+type CosignResult struct {
+	Signatures []byte `json:"signatures"`
+}
+
 // SignHeadResult is a signed tree head, carrying its signature type, and
 // its checkpoint as a C2SP signed note.
 type SignHeadResult struct {
@@ -188,4 +202,12 @@ func Report(r vlog.CosignReport) CosignReport {
 		out.Cosignatures[i] = Cosignature{Cosigner: c.Cosigner, Timestamp: c.Timestamp}
 	}
 	return out
+}
+
+// WatchList converts a tenant's watches. Watches is never nil.
+func WatchList(ws []vlog.Watch) *WatchListResult {
+	if ws == nil {
+		ws = []vlog.Watch{}
+	}
+	return &WatchListResult{Watches: ws}
 }

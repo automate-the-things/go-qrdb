@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
@@ -167,6 +168,33 @@ func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) 
 // to POST /vlog/cosignatures.
 func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
 	return vlogPost[vlogwire.AddCosignaturesResult](t, ctx, "VlogAddCosignatures", "/vlog/cosignatures", req, req == nil)
+}
+
+// VlogWatchCreate starts the node's watch of another log. Maps
+// to POST /vlog/watch.
+func (t *Transport) VlogWatchCreate(ctx context.Context, req *vlogwire.WatchCreateRequest) (*vlog.Watch, error) {
+	return vlogPost[vlog.Watch](t, ctx, "VlogWatchCreate", "/vlog/watch", req, req == nil)
+}
+
+// VlogWatchList lists the caller's tenant's watches. Maps
+// to GET /vlog/watches.
+func (t *Transport) VlogWatchList(ctx context.Context, req *vlogwire.WatchListRequest) (*vlogwire.WatchListResult, error) {
+	if req == nil {
+		return nil, vlogNilRequest("VlogWatchList")
+	}
+	return vlogGet[vlogwire.WatchListResult](t, ctx, "VlogWatchList", "/vlog/watches", nil)
+}
+
+// VlogWatchDelete ends a watch. Maps
+// to POST /vlog/watch/delete.
+func (t *Transport) VlogWatchDelete(ctx context.Context, req *vlogwire.WatchDeleteRequest) (*vlogwire.WatchDeleteResult, error) {
+	return vlogPost[vlogwire.WatchDeleteResult](t, ctx, "VlogWatchDelete", "/vlog/watch/delete", req, req == nil)
+}
+
+// VlogCosign cosigns a checkpoint of a watched log. Maps
+// to POST /vlog/cosign.
+func (t *Transport) VlogCosign(ctx context.Context, req *vlogwire.CosignRequest) (*vlogwire.CosignResult, error) {
+	return vlogPost[vlogwire.CosignResult](t, ctx, "VlogCosign", "/vlog/cosign", req, req == nil)
 }
 
 // VlogRotateKey rotates a log's head-signing key. Maps to
