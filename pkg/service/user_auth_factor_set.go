@@ -72,11 +72,13 @@ const userFactorSetPrefix = "__sys:auth/factorsets/"
 // reaching the bound takes that many interleaved commits to one user.
 const factorSetCommitAttempts = 64
 
-// ErrUserAuthFactorAtomicStoreRequired is returned by a conditional factor add
-// when the configured store cannot perform a guarded write. Production stores are atomic (a tenant.StoreResolver's stores
-// implement kvstore.AtomicKVStore); this signals a composition that is not,
-// and the call is refused rather than decided by a racy read.
-var ErrUserAuthFactorAtomicStoreRequired = errors.New("service: kv store does not support atomic compare-and-swap; a conditional factor add cannot be decided")
+// ErrUserAuthFactorAtomicStoreRequired is returned by a call that is decided on
+// the user's factor set record (a conditional add, ListStrict, Purge) when the
+// configured store cannot perform a guarded write and so keeps no such record.
+// Production stores are atomic (a tenant.StoreResolver's stores implement
+// kvstore.AtomicKVStore); this signals a composition that is not, and the call
+// is refused rather than decided by a racy read.
+var ErrUserAuthFactorAtomicStoreRequired = errors.New("service: kv store does not support atomic compare-and-swap; a call decided on the user's factor set is refused")
 
 // ErrUserAuthFactorBatchStoreRequired is returned by a hard factor Delete when
 // the configured store cannot apply a multi-guarded batch. The record and its
@@ -242,7 +244,8 @@ func ListAuthFactors(ctx context.Context, svc UserAuthFactorServicer, userID uin
 
 // readFactorSet returns userID's stored factor-set record and the exact bytes
 // it was decoded from, which a commit guards on. raw is nil when no record
-// exists; the set is then version 0 with no committed ids.
+// exists; the set is then version 0 with no committed ids. A record that is
+// present and empty is not absent: it fails with *FactorSetDecodeError.
 func (s *userAuthFactorService) readFactorSet(ctx context.Context, userID uint64) (set *factorSet, raw []byte, err error) {
 	key := factorSetKey(userID)
 	raw, err = s.getRecord(ctx, key)
@@ -250,7 +253,7 @@ func (s *userAuthFactorService) readFactorSet(ctx context.Context, userID uint64
 		return nil, nil, err
 	}
 	set = &factorSet{}
-	if len(raw) == 0 {
+	if raw == nil {
 		return set, nil, nil
 	}
 	if err := json.Unmarshal(raw, set); err != nil {
@@ -262,7 +265,8 @@ func (s *userAuthFactorService) readFactorSet(ctx context.Context, userID uint64
 // getRecord reads key for a factor-set decision. Unlike the display reads,
 // which treat any error as absent, only absence is absence here: the
 // KVServicer's *KeyNotFoundError and kvstore.KVStore's (nil, nil) are the two
-// ways AuthFactorKV reports it, and every other failure fails the decision.
+// ways AuthFactorKV reports it, and every other failure fails the decision. A
+// nil value means absent; a present record that is empty comes back non-nil.
 func (s *userAuthFactorService) getRecord(ctx context.Context, key string) ([]byte, error) {
 	raw, err := s.kv.Get(ctx, key)
 	if _, absent := errors.AsType[*KeyNotFoundError](err); absent {

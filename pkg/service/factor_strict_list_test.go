@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,7 +25,9 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 var (
@@ -100,8 +103,8 @@ func assertUndecided(t *testing.T, got []*auth.AuthFactor, err error, userID uin
 	if !errors.Is(err, ErrFactorMembershipUndecided) {
 		t.Fatalf("err %v does not unwrap to ErrFactorMembershipUndecided", err)
 	}
-	if undecided.UserID != userID || undecided.FactorID != factorID || undecided.Attempts != listStrictAttempts {
-		t.Fatalf("undecided error = %+v, want user %d, factor %q after %d attempts", undecided, userID, factorID, listStrictAttempts)
+	if undecided.UserID != userID || undecided.FactorID != factorID {
+		t.Fatalf("undecided error = %+v, want user %d, factor %q", undecided, userID, factorID)
 	}
 	if got != nil {
 		t.Fatalf("ListStrict returned %v alongside its error", strictIDs(got))
@@ -262,48 +265,112 @@ func TestListStrict_OtherUsersFactorsLeftOut(t *testing.T) {
 	}
 }
 
-// churningKV adds a new primary record for user 7 on every List of the
-// primary prefix: a factor set another writer keeps changing.
-type churningKV struct {
-	*kvstore.MemoryKVStore
-	n int
+// listHookKV runs onList after every listing of the primary records, with the
+// number of that listing, counted from 1: what it changes happens between the
+// listing of the keys and the reads of the records.
+type listHookKV struct {
+	*kvstoretest.GuardedMemoryStore
+	onList func(n int)
+	n      int
 }
 
-func (c *churningKV) List(ctx context.Context, prefix string) ([]string, error) {
-	if prefix == userFactorPrimaryPrefix {
-		c.n++
-		data, err := json.Marshal(fido2Factor("churn-"+strconv.Itoa(c.n), 7, []byte("churn")))
-		if err != nil {
-			return nil, err
-		}
-		if err := c.MemoryKVStore.Put(ctx, primaryKey("churn-"+strconv.Itoa(c.n)), data); err != nil {
-			return nil, err
-		}
+func (h *listHookKV) List(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := h.GuardedMemoryStore.List(ctx, prefix)
+	if h.onList != nil && prefix == userFactorPrimaryPrefix {
+		h.n++
+		h.onList(h.n)
 	}
-	return c.MemoryKVStore.List(ctx, prefix)
+	return keys, err
 }
 
-// TestListStrict_ChangingSetFailsWithTypedError: a factor set that changes
-// between every read of its records and the re-read of its ids fails the call
-// with *FactorListChangingError after the bounded retries.
-func TestListStrict_ChangingSetFailsWithTypedError(t *testing.T) {
-	kv := &churningKV{MemoryKVStore: kvstore.NewMemoryKVStore()}
-	svc := newFactorSetService(t, kv)
+// TestListStrict_ChangeBetweenListAndGetIsSeen: another writer enrolls a factor
+// and deletes the user's only other one between the listing of the primary keys
+// and the reads, so every listed key reads as absent. The user has a factor
+// throughout, and the call never answers that it has none.
+func TestListStrict_ChangeBetweenListAndGetIsSeen(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		changes int // the first listings the other writer follows
+		want    string
+	}{
+		{"in one pass", 1, "f1"},
+		{"in both passes", 2, "f2"},
+		{"in every pass", listStrictAttempts, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := &listHookKV{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+			svc := newFactorSetService(t, kv)
+			other := newFactorSetService(t, kv.GuardedMemoryStore)
+			if err := svc.Add(ctx, 7, fido2Factor("f0", 7, []byte("k0"))); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			kv.onList = func(n int) {
+				if n > tc.changes {
+					return
+				}
+				id := "f" + strconv.Itoa(n)
+				if err := other.Add(ctx, 7, fido2Factor(id, 7, []byte("k-"+id))); err != nil {
+					t.Errorf("Add(%s): %v", id, err)
+				}
+				if err := other.Delete(ctx, "f"+strconv.Itoa(n-1), false); err != nil {
+					t.Errorf("Delete(f%d): %v", n-1, err)
+				}
+			}
+
+			got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
+			if tc.want != "" {
+				if err != nil {
+					t.Fatalf("ListStrict: %v", err)
+				}
+				assertIDs(t, got, tc.want)
+				return
+			}
+			if _, ok := errors.AsType[*FactorListChangingError](err); !ok || got != nil {
+				t.Fatalf("ListStrict = %v, %v; want *FactorListChangingError alone", strictIDs(got), err)
+			}
+		})
+	}
+}
+
+// TestListStrict_EmptyRecordFails: a record that is present and empty is not an
+// absent one. It names nobody, so it may be the user's, and fails the call.
+func TestListStrict_EmptyRecordFails(t *testing.T) {
+	for name, key := range map[string]string{
+		"primary record":    primaryKey("empty"),
+		"factor set record": factorSetKey(7),
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := kvstore.NewMemoryKVStore()
+			if err := kv.Put(context.Background(), key, []byte{}); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			got, err := strictListerFor(t, newFactorSetService(t, kv)).ListStrict(context.Background(), 7)
+			decodeErr, ok := errors.AsType[*FactorSetDecodeError](err)
+			if !ok || got != nil {
+				t.Fatalf("ListStrict = %v, %v; want *FactorSetDecodeError alone", strictIDs(got), err)
+			}
+			if decodeErr.Key != key {
+				t.Fatalf("decode error key = %q, want %q", decodeErr.Key, key)
+			}
+		})
+	}
+}
+
+// TestListStrict_StoreWithoutGuardedWriteFails: a store that cannot perform a
+// guarded write keeps no factor set record, so the call is refused whether or
+// not the user has a factor there.
+func TestListStrict_StoreWithoutGuardedWriteFails(t *testing.T) {
+	svc := newFactorSetService(t, plainFactorKV{AuthFactorKV: kvstore.NewMemoryKVStore()})
 	ctx := context.Background()
 	if err := svc.Add(ctx, 7, fido2Factor("f1", 7, []byte("k1"))); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-
-	got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
-	changing, ok := errors.AsType[*FactorListChangingError](err)
-	if !ok {
-		t.Fatalf("ListStrict = %v, %v; want *FactorListChangingError", factorIDs(got), err)
-	}
-	if !errors.Is(err, ErrFactorListChanging) {
-		t.Fatalf("err %v does not unwrap to ErrFactorListChanging", err)
-	}
-	if changing.UserID != 7 || changing.Attempts != listStrictAttempts {
-		t.Fatalf("changing error = %+v, want user 7 after %d attempts", changing, listStrictAttempts)
+	for _, userID := range []uint64{7, 8} {
+		got, err := strictListerFor(t, svc).ListStrict(ctx, userID)
+		if !errors.Is(err, ErrUserAuthFactorAtomicStoreRequired) || got != nil {
+			t.Fatalf("ListStrict(%d) = %v, %v; want ErrUserAuthFactorAtomicStoreRequired alone", userID, strictIDs(got), err)
+		}
 	}
 }
 
@@ -354,39 +421,89 @@ func TestRoutedListStrict_PerTenantAndSealedFails(t *testing.T) {
 	}
 }
 
-// TestListStrict_UncommittedEnrollmentFails: an enrollment that reserved its
-// primary record and whose factor-set commit failed is neither listed nor
-// skipped; the call fails and names it, while List still answers.
-func TestListStrict_UncommittedEnrollmentFails(t *testing.T) {
-	svc, store := newSetWriteFailingService(t)
-	ctx := context.Background()
-	if err := svc.Add(ctx, 7, mtlsFactor("reserved", 7, []byte("k2"))); !errors.Is(err, store.err) {
-		t.Fatalf("Add = %v, want the failed factor-set write", err)
-	}
-	if _, err := store.Get(ctx, primaryKey("reserved")); err != nil {
-		t.Fatalf("the failed enrollment left no primary record: %v", err)
-	}
-
-	got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
-	assertUndecided(t, got, err, 7, "reserved")
-
-	if _, err := svc.List(ctx, 7); err != nil {
-		t.Fatalf("List: %v", err)
-	}
+// commitHookKV runs onCommit once, before the first batch that writes a factor
+// set record: an enrollment has its primary record then and is not committed.
+type commitHookKV struct {
+	*kvstoretest.GuardedMemoryStore
+	onCommit func()
 }
 
-// TestListStrict_FirstEnrollmentUncommittedFails: a user with no factor set
-// record has no factor, and with a reserved primary beside that is undecided.
-func TestListStrict_FirstEnrollmentUncommittedFails(t *testing.T) {
-	kv := kvstore.NewMemoryKVStore()
-	lister := strictListerFor(t, newFactorSetService(t, kv))
-	if got, err := lister.ListStrict(context.Background(), 7); err != nil || len(got) != 0 {
-		t.Fatalf("ListStrict = %v, %v; want no factor and no error", strictIDs(got), err)
+func (h *commitHookKV) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if hook := h.onCommit; hook != nil && slices.ContainsFunc(writes, func(w kvstore.KV) bool {
+		return strings.HasPrefix(w.Key, userFactorSetPrefix)
+	}) {
+		h.onCommit = nil
+		hook()
 	}
-	putPrimary(t, kv, fido2Factor("reserved", 7, []byte("k1")))
+	return h.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
 
-	got, err := lister.ListStrict(context.Background(), 7)
-	assertUndecided(t, got, err, 7, "reserved")
+// TestListStrict_UncommittedReservationFails: a primary record whose enrollment
+// has not committed is neither listed nor skipped; the call fails and names it.
+// The factor is listed once the enrollment commits and absent once it is
+// refused.
+func TestListStrict_UncommittedReservationFails(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("then committed", func(t *testing.T) {
+		kv := &commitHookKV{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+		lister := strictListerFor(t, newFactorSetService(t, kv.GuardedMemoryStore))
+		if got, err := lister.ListStrict(ctx, 7); err != nil || len(got) != 0 {
+			t.Fatalf("ListStrict = %v, %v; want no factor and no error", strictIDs(got), err)
+		}
+		reserved := false
+		kv.onCommit = func() {
+			reserved = true
+			got, err := lister.ListStrict(ctx, 7)
+			assertUndecided(t, got, err, 7, "f1")
+		}
+		if err := newFactorSetService(t, kv).Add(ctx, 7, mtlsFactor("f1", 7, []byte("k1"))); err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+		if !reserved {
+			t.Fatal("the enrollment committed without a guarded batch; nothing was listed between its two writes")
+		}
+		got, err := lister.ListStrict(ctx, 7)
+		if err != nil {
+			t.Fatalf("ListStrict: %v", err)
+		}
+		assertIDs(t, got, "f1")
+	})
+
+	t.Run("then refused", func(t *testing.T) {
+		kv := &commitHookKV{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+		other := newFactorSetService(t, kv.GuardedMemoryStore)
+		lister := strictListerFor(t, other)
+		kv.onCommit = func() {
+			got, err := lister.ListStrict(ctx, 7)
+			assertUndecided(t, got, err, 7, "loser")
+			if err := other.Add(ctx, 7, registeredAt(mtlsFactor("winner", 7, []byte("k1")), base, 0)); err != nil {
+				t.Errorf("Add(winner): %v", err)
+			}
+		}
+		_, err := newFactorSetService(t, kv).AddConditional(ctx, 7, registeredAt(mtlsFactor("loser", 7, []byte("k2")), base, 1), noActive)
+		if !errors.Is(err, auth.ErrFactorConditionFailed) {
+			t.Fatalf("AddConditional = %v, want auth.ErrFactorConditionFailed", err)
+		}
+		got, err := lister.ListStrict(ctx, 7)
+		if err != nil {
+			t.Fatalf("ListStrict: %v", err)
+		}
+		assertIDs(t, got, "winner")
+	})
+
+	t.Run("commit failed", func(t *testing.T) {
+		svc, store := newSetWriteFailingService(t)
+		if err := svc.Add(ctx, 7, mtlsFactor("reserved", 7, []byte("k2"))); !errors.Is(err, store.err) {
+			t.Fatalf("Add = %v, want the failed factor-set write", err)
+		}
+		got, err := strictListerFor(t, svc).ListStrict(ctx, 7)
+		assertUndecided(t, got, err, 7, "reserved")
+		if _, err := svc.List(ctx, 7); err != nil {
+			t.Fatalf("List: %v", err)
+		}
+	})
 }
 
 // setReadHookKV runs onRead before every read of a factor set record, with the
@@ -443,8 +560,8 @@ func TestListStrict_EnrollmentCommittingDuringTheReadIsListed(t *testing.T) {
 }
 
 // TestListStrict_ChangingSetRecordFails: a factor set record that moves between
-// the two reads of every attempt fails the call with *FactorListChangingError,
-// though the ids of the primary records never change.
+// the two reads of every attempt fails the call with *FactorListChangingError
+// after the bounded retries, though the primary records never change.
 func TestListStrict_ChangingSetRecordFails(t *testing.T) {
 	kv := &setReadHookKV{MemoryKVStore: kvstore.NewMemoryKVStore()}
 	svc := newFactorSetService(t, kv)
@@ -461,6 +578,9 @@ func TestListStrict_ChangingSetRecordFails(t *testing.T) {
 	if !ok {
 		t.Fatalf("ListStrict = %v, %v; want *FactorListChangingError", strictIDs(got), err)
 	}
+	if !errors.Is(err, ErrFactorListChanging) {
+		t.Fatalf("err %v does not unwrap to ErrFactorListChanging", err)
+	}
 	if changing.UserID != 7 || changing.Attempts != listStrictAttempts || kv.n != 2*listStrictAttempts {
 		t.Fatalf("changing error = %+v after %d set reads, want user 7 after %d attempts", changing, kv.n, listStrictAttempts)
 	}
@@ -469,9 +589,10 @@ func TestListStrict_ChangingSetRecordFails(t *testing.T) {
 	}
 }
 
-// TestListStrict_NamedFactorWithoutRecordFails: a factor the set names whose
-// primary record is gone is a factor the listing would miss, so the call fails.
-func TestListStrict_NamedFactorWithoutRecordFails(t *testing.T) {
+// TestListStrict_FactorNamedByTheSetWithNoRecordFails: a factor the set names
+// whose primary record is gone is a factor the listing would miss, so the call
+// fails.
+func TestListStrict_FactorNamedByTheSetWithNoRecordFails(t *testing.T) {
 	kv := kvstore.NewMemoryKVStore()
 	svc := newFactorSetService(t, kv)
 	ctx := context.Background()
@@ -551,23 +672,176 @@ func (f *faultingSetKV) Get(ctx context.Context, key string) ([]byte, error) {
 	return f.MemoryKVStore.Get(ctx, key)
 }
 
-// TestRoutedListStrict_UnreachableOwnerRefused: a caller whose tenant may not
-// reach the tenant that owns the user is refused; an empty list would say the
-// user has no factor.
-func TestRoutedListStrict_UnreachableOwnerRefused(t *testing.T) {
-	h := newFactorTenantHarness(t, "acme", "globex")
-	claimUser(t, ownersFor(t, h), 1, "acme")
-	if err := h.svc.Add(ctxFor("acme"), 1, mtlsFactor("acme-1", 1, []byte("c1"))); err != nil {
-		t.Fatalf("Add: %v", err)
+// putAccount writes the account record of userID into the store of tenantID and
+// no claim in the identity index, as a composition that records none does.
+func putAccount(t *testing.T, h *factorTenantHarness, tenantID string, userID uint64) {
+	t.Helper()
+	kv, err := h.res.Resolve(context.Background(), tenantID)
+	if err != nil {
+		t.Fatalf("Resolve(%s): %v", tenantID, err)
+	}
+	if err := kv.Put(context.Background(), user.PrimaryRecordKey(userID), []byte("{}")); err != nil {
+		t.Fatalf("Put account of user %d: %v", userID, err)
+	}
+}
+
+// TestRoutedListStrict_UnresolvedOwnerFails: a user the index claims for
+// another tenant, and one it does not claim and the caller's tenant holds no
+// account of, fail the call with the same *FactorOwnerUnresolvedError. An empty
+// list would say the user has no factor, and a difference between the two would
+// say which ids live in another tenant.
+func TestRoutedListStrict_UnresolvedOwnerFails(t *testing.T) {
+	// unresolved asks for user 1 from globex and returns the error text.
+	unresolved := func(t *testing.T, h *factorTenantHarness) string {
+		t.Helper()
+		got, err := strictListerFor(t, h.svc).ListStrict(ctxFor("globex"), 1)
+		owner, ok := errors.AsType[*FactorOwnerUnresolvedError](err)
+		if !ok || got != nil {
+			t.Fatalf("ListStrict = %v, %v; want *FactorOwnerUnresolvedError alone", strictIDs(got), err)
+		}
+		if !errors.Is(err, ErrFactorOwnerUnresolved) {
+			t.Fatalf("err %v does not unwrap to ErrFactorOwnerUnresolved", err)
+		}
+		if _, denied := errors.AsType[*tenant.CrossTenantDeniedError](err); denied {
+			t.Fatalf("err %v says the user lives in another tenant", err)
+		}
+		if owner.UserID != 1 {
+			t.Fatalf("unresolved user = %d, want 1", owner.UserID)
+		}
+		return err.Error()
 	}
 
-	got, err := strictListerFor(t, h.svc).ListStrict(ctxFor("globex"), 1)
-	if _, ok := errors.AsType[*tenant.CrossTenantDeniedError](err); !ok {
-		t.Fatalf("ListStrict = %v, %v; want *tenant.CrossTenantDeniedError", strictIDs(got), err)
+	claimed := newFactorTenantHarness(t, "acme", "globex")
+	claimUser(t, ownersFor(t, claimed), 1, "acme")
+	if err := claimed.svc.Add(ctxFor("acme"), 1, mtlsFactor("acme-1", 1, []byte("c1"))); err != nil {
+		t.Fatalf("Add: %v", err)
 	}
-	if got != nil {
-		t.Fatalf("ListStrict returned %v alongside its error", strictIDs(got))
+	elsewhere := unresolved(t, claimed)
+
+	unclaimed := newFactorTenantHarness(t, "acme", "globex")
+	putAccount(t, unclaimed, "acme", 1)
+	if nowhere := unresolved(t, unclaimed); nowhere != elsewhere {
+		t.Fatalf("error of an unclaimed user = %q, of another tenant's user = %q; want the same text", nowhere, elsewhere)
 	}
+
+	// The tenant that holds the account answers without a claim.
+	got, err := strictListerFor(t, unclaimed.svc).ListStrict(ctxFor("acme"), 1)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("ListStrict = %v, %v; want no factor and no error", strictIDs(got), err)
+	}
+	if err := unclaimed.svc.Add(ctxFor("acme"), 1, mtlsFactor("acme-1", 1, []byte("c1"))); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if got, err = strictListerFor(t, unclaimed.svc).ListStrict(ctxFor("acme"), 1); err != nil {
+		t.Fatalf("ListStrict: %v", err)
+	}
+	assertIDs(t, got, "acme-1")
+
+	if _, err := strictListerFor(t, unclaimed.svc).ListStrict(ctxFor("acme"), 0); !errors.Is(err, auth.ErrInvalidFactor) {
+		t.Fatalf("ListStrict(0) = %v, want auth.ErrInvalidFactor", err)
+	}
+}
+
+// TestRoutedListStrict_LeftBehindRecordFails: a factor record the routing
+// migration left in the shared keyspace fails the call for the user it names,
+// and for every user when it cannot be read. One that names another user does
+// not.
+func TestRoutedListStrict_LeftBehindRecordFails(t *testing.T) {
+	setup := func(t *testing.T) (*factorTenantHarness, StrictUserAuthFactorLister) {
+		t.Helper()
+		h := newFactorTenantHarness(t, "acme")
+		claimUser(t, ownersFor(t, h), 1, "acme")
+		putAccount(t, h, "acme", 2)
+		svc, err := NewRoutingUserAuthFactorService(RoutingUserAuthFactorServiceConfig{
+			Resolver: h.res, LegacyStore: h.shared, Logger: discardLogger(),
+		})
+		if err != nil {
+			t.Fatalf("NewRoutingUserAuthFactorService: %v", err)
+		}
+		if err := svc.Add(ctxFor("acme"), 1, mtlsFactor("acme-1", 1, []byte("c1"))); err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+		return h, strictListerFor(t, svc)
+	}
+	assertRefused := func(t *testing.T, lister StrictUserAuthFactorLister, userID uint64, want FactorMigrationRefusal) {
+		t.Helper()
+		got, err := lister.ListStrict(ctxFor("acme"), userID)
+		refused, ok := errors.AsType[*FactorMigrationRefusedError](err)
+		if !ok || got != nil {
+			t.Fatalf("ListStrict(%d) = %v, %v; want *FactorMigrationRefusedError alone", userID, strictIDs(got), err)
+		}
+		if !slices.Equal(refused.Refusals, []FactorMigrationRefusal{want}) {
+			t.Fatalf("refusals = %+v, want only %+v", refused.Refusals, want)
+		}
+	}
+	assertListed := func(t *testing.T, lister StrictUserAuthFactorLister) {
+		t.Helper()
+		got, err := lister.ListStrict(ctxFor("acme"), 1)
+		if err != nil {
+			t.Fatalf("ListStrict: %v", err)
+		}
+		assertIDs(t, got, "acme-1")
+	}
+
+	t.Run("names the user", func(t *testing.T) {
+		h, lister := setup(t)
+		writeLegacyFactor(t, h.shared, mtlsFactor("left", 2, []byte("c2")))
+		want := FactorMigrationRefusal{Key: primaryKey("left"), FactorID: "left", UserID: 2, Err: ErrFactorOwnerUnindexed}
+		assertRefused(t, lister, 2, want)
+		// A claim made after the migration settled does not move the record.
+		claimUser(t, ownersFor(t, h), 2, "acme")
+		assertRefused(t, lister, 2, want)
+		assertListed(t, lister)
+	})
+	for name, value := range map[string][]byte{"cannot be decoded": []byte("{not json"), "is empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			h, lister := setup(t)
+			if err := h.shared.Put(context.Background(), primaryKey("bad"), value); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			assertRefused(t, lister, 1, FactorMigrationRefusal{Key: primaryKey("bad"), Err: ErrFactorRecordUnreadable})
+		})
+	}
+	t.Run("keyspace cannot be read", func(t *testing.T) {
+		h, _ := setup(t)
+		legacy := &faultingLegacyKV{GuardedMemoryStore: h.shared}
+		svc, err := NewRoutingUserAuthFactorService(RoutingUserAuthFactorServiceConfig{
+			Resolver: h.res, LegacyStore: legacy, Logger: discardLogger(),
+		})
+		if err != nil {
+			t.Fatalf("NewRoutingUserAuthFactorService: %v", err)
+		}
+		lister := strictListerFor(t, svc)
+		assertListed(t, lister)
+		writeLegacyFactor(t, h.shared, mtlsFactor("left", 3, []byte("c3")))
+		legacy.get = errors.New("transient read failure")
+		assertRefused(t, lister, 1, FactorMigrationRefusal{Key: primaryKey("left"), Err: ErrFactorRecordUnreadable})
+		legacy.list = errors.New("transient list failure")
+		if got, err := lister.ListStrict(ctxFor("acme"), 1); !errors.Is(err, legacy.list) || got != nil {
+			t.Fatalf("ListStrict = %v, %v; want the list failure alone", strictIDs(got), err)
+		}
+	})
+}
+
+// faultingLegacyKV fails the reads, or the listings, of the shared keyspace's
+// factor records once get, or list, is set.
+type faultingLegacyKV struct {
+	*kvstoretest.GuardedMemoryStore
+	get, list error
+}
+
+func (f *faultingLegacyKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if f.get != nil {
+		return nil, f.get
+	}
+	return f.GuardedMemoryStore.Get(ctx, key)
+}
+
+func (f *faultingLegacyKV) List(ctx context.Context, prefix string) ([]string, error) {
+	if f.list != nil {
+		return nil, f.list
+	}
+	return f.GuardedMemoryStore.List(ctx, prefix)
 }
 
 // TestRoutedListStrict_UncommittedEnrollmentFails: the router hands on the
