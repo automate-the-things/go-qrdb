@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package dek implements the per-tenant data encryption keyring: a versioned
-// set of AES-256-GCM keys that encrypt application data on a tenant's behalf
+// set of AEAD keys that encrypt application data on a tenant's behalf
 // without the key ever leaving the server.
 //
 // # Where the keyring lives
@@ -38,7 +38,7 @@
 //
 // # Every version's key is wrapped under a KEK
 //
-// Each version's own AES-256-GCM key is itself a data-encrypting key (DEK),
+// Each version's own key is itself a data-encrypting key (DEK),
 // wrapped under a key-encrypting key (KEK) through pkg/keywrap's Provider
 // seam -- the same seam the backup feature uses, shaped like pkg/cakey.Provider.
 // NewKeyring resolves "software" (keywrap.SoftwareProvider, confined to a
@@ -52,6 +52,15 @@
 // and the key reference it was wrapped under, so the stored record alone is
 // useless without that provider and reference. See
 // docs/key-wrapping/architecture.md and docs/tenant-dek/architecture.md.
+//
+// # Every version names its algorithm
+//
+// A version's record carries an algorithm header (pkg/crypto/algparams), the
+// default AES-256-GCM included, and so does every ciphertext. The cipher is
+// built from the header that was read; none is assumed. A key-wrap provider
+// takes no associated data, so the header also rides in front of the key
+// inside what the provider wraps, and the two copies are compared when the
+// key is unwrapped. A ciphertext binds its header into the AEAD.
 //
 // # Application keys are not barrier epochs
 //
@@ -71,14 +80,16 @@
 //
 // # Old-format records are refused, not migrated
 //
-// A record written before this package wrapped its keys under a KEK stored
-// its keys in plaintext, under a lower format number. Such a record is
-// refused with *LegacyKeyringFormatError on first read -- never silently
-// read as if it were wrapped, and never migrated in place.
+// A record of a lower format number stored its keys in plaintext (format 1)
+// or named no algorithm for them (format 2). Such a record is refused with
+// *LegacyKeyringFormatError on first read -- never silently read as if it
+// were current, and never migrated in place. A ciphertext of a format without
+// an algorithm header is refused with *MalformedCiphertextError.
 package dek
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -89,15 +100,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 const (
-	// Algorithm is the AEAD every keyring version uses.
-	Algorithm = "AES-256-GCM"
+	// Algorithm is the AEAD a new keyring version uses by default. An existing
+	// version uses the one its record names.
+	Algorithm = algparams.AES256GCM
 
 	// KeySize is the size of every keyring key in bytes.
 	KeySize = 32
@@ -107,14 +120,14 @@ const (
 	// identity stores write into the same namespace.
 	keyringStoreKey = "__sys:dek/keyring"
 
-	// recordFormat is the stored record's schema version. Format 2 wraps
-	// every version's key under a KEK (pkg/keywrap.Provider); a record
-	// written as format 1 (a plaintext key per version) is refused by
-	// read, never migrated -- see legacyRecordFormat.
-	recordFormat = 2
+	// recordFormat is the stored record's schema version. Format 3 wraps
+	// every version's key under a KEK (pkg/keywrap.Provider) and names its
+	// algorithm in a header, stored beside the wrapped key and inside it.
+	recordFormat = 3
 
-	// legacyRecordFormat is the pre-key-wrap record shape: a plaintext key
-	// per version, no provider ID or key reference. read refuses it with
+	// legacyRecordFormat is the oldest earlier record shape: a plaintext key
+	// per version. Format 2 wrapped the key and named no algorithm. read
+	// refuses every format from this one up to recordFormat with
 	// *LegacyKeyringFormatError rather than treating it as corrupt (its
 	// shape is well-formed for what it is) or migrating it silently.
 	legacyRecordFormat = 1
@@ -129,17 +142,20 @@ const (
 //
 //	offset  size  field
 //	0       4     magic "QDEK"
-//	4       1     format (1: default keyring, 2: named key)
+//	4       1     format (3: default keyring, 4: named key)
 //	5       8     key version, big-endian
-//	13      ...   AES-256-GCM output: nonce(12) || ciphertext || tag(16)
+//	13      n     algorithm header (pkg/crypto/algparams), which ends itself
+//	13+n    ...   output of the AEAD it names: nonce(12) || ciphertext || tag(16)
 //
-// The 13-byte header, the tenant ID and the caller's associated data are all
-// bound into the GCM additional data, so neither the version nor the tenant
-// can be changed without failing authentication. A named key's ciphertext
-// (format 2, named.go) also binds the key name, after the tenant ID.
+// Everything before the AEAD output, the tenant ID and the caller's associated
+// data are all bound into the additional data, so neither the version, the
+// algorithm nor the tenant can be changed without failing authentication. A
+// named key's ciphertext (format 4, named.go) also binds the key name, after
+// the tenant ID. Formats 1 and 2 are the same without an algorithm header, and
+// are refused.
 const (
 	ciphertextMagic     = "QDEK"
-	ciphertextFormat    = 1
+	ciphertextFormat    = 3
 	headerVersionOffset = 5
 	headerLen           = 13
 	gcmOverhead         = 12 + 16
@@ -174,7 +190,9 @@ type Rewrapped struct {
 
 // Status describes a tenant's keyring. It never carries key material.
 type Status struct {
-	TenantID  string
+	TenantID string
+	// Algorithm is the AEAD the current version's record names; without a
+	// keyring, the one its first version will use.
 	Algorithm string
 	// Current is the version new encryptions use; 0 means the tenant has no
 	// keyring yet (the first Encrypt or Rotate creates version 1).
@@ -230,9 +248,11 @@ type keyringRecord struct {
 // versionRecord is one stored version. WrappedKey, ProviderID and KeyRef are
 // all cleared once retired -- the wrapped bytes alone are useless without
 // the provider and reference that wrapped them, but retiring destroys all
-// three so none of it lingers in the record.
+// three so none of it lingers in the record. Header stays: it is the algorithm
+// header of the version's key, which names the AEAD and is no key material.
 type versionRecord struct {
 	Version    uint64     `json:"version"`
+	Header     []byte     `json:"header,omitempty"`
 	WrappedKey []byte     `json:"wrapped_key,omitempty"`
 	ProviderID string     `json:"provider_id,omitempty"`
 	KeyRef     string     `json:"key_ref,omitempty"`
@@ -279,6 +299,10 @@ type Keyring struct {
 	// keyRefFunc computes the tenant-scoped key reference a new version's
 	// key is wrapped under. Defaults to the tenant ID itself.
 	keyRefFunc func(tenantID string) string
+
+	// algorithms names the AEAD of every NEW version. An existing version
+	// keeps the one its header names.
+	algorithms algparams.Selection
 
 	// softwareProviderMu guards the lazily-constructed, cached "software"
 	// provider instance (and the *os.Root NewSoftwareProvider opens),
@@ -418,33 +442,39 @@ func (k *Keyring) resolveSoftwareProvider() (keywrap.Provider, error) {
 // wrapKeyWrapLookupError renders a keywrap.Lookup (or Provider call)
 // failure for a caller: *KeyDirNotConfiguredError -- a SERVER-side
 // capability gap, never a caller-supplied value the request could fix -- is
-// returned AS ITSELF; every other failure (an unregistered provider ID, the
-// software provider's own KeyAccessError, or an Unwrap authentication
-// failure) collapses into *KeyWrapFailedError, deliberately not
-// distinguished further -- the same discipline AuthenticationFailedError
-// holds one layer up, and service.wrapKeyWrapLookupError holds for backup.
+// returned AS ITSELF, and so is the *feature.NotActiveError of a wrap the
+// cluster does not allow yet, which a retry gets past; every other failure
+// (an unregistered provider ID, the software provider's own KeyAccessError,
+// or an Unwrap authentication failure) collapses into *KeyWrapFailedError,
+// deliberately not distinguished further -- the same discipline
+// AuthenticationFailedError holds one layer up, and
+// service.wrapKeyWrapLookupError holds for backup.
 func wrapKeyWrapLookupError(err error, tenantID string, version uint64) error {
 	var noDir *KeyDirNotConfiguredError
 	if errors.As(err, &noDir) {
 		return noDir
 	}
+	var inactive *feature.NotActiveError
+	if errors.As(err, &inactive) {
+		return inactive
+	}
 	return &KeyWrapFailedError{TenantID: tenantID, Version: version, Err: err}
 }
 
-// wrapKey generates a fresh random DEK and wraps it under the configured
-// provider and the tenant-scoped key reference WithKeyRef computes,
-// returning the version record fields to store. The plaintext key exists
-// only for the duration of this call and is wiped before returning.
-func (k *Keyring) wrapKey(ctx context.Context, tenantID string) (wrapped []byte, providerID, keyRef string, err error) {
+// wrapKey generates a fresh random DEK and wraps header followed by it under
+// the configured provider and the tenant-scoped key reference WithKeyRef
+// computes, returning the version record fields to store. The plaintext key
+// exists only for the duration of this call and is wiped before returning.
+func (k *Keyring) wrapKey(ctx context.Context, tenantID string, header []byte) (wrapped []byte, providerID, keyRef string, err error) {
 	// The new key is generated into protected memory and handed to the
 	// provider from there, so it never exists on the Go heap.
-	key, err := secure.NewBuffer(KeySize)
+	key, err := secure.NewBuffer(len(header) + KeySize)
 	if err != nil {
 		return nil, "", "", &CryptoError{Op: "protect key", Err: err}
 	}
 	defer key.Destroy()
 	if err := key.WithBytes(func(b []byte) error {
-		_, err := io.ReadFull(k.random, b)
+		_, err := io.ReadFull(k.random, b[copy(b, header):])
 		return err
 	}); err != nil {
 		return nil, "", "", &CryptoError{Op: "generate key", Err: err}
@@ -469,30 +499,47 @@ func (k *Keyring) wrapKey(ctx context.Context, tenantID string) (wrapped []byte,
 		return nil, "", "", &CryptoError{Op: "read key", Err: err}
 	}
 	if err := wrapErr; err != nil {
-		return nil, "", "", &KeyWrapFailedError{TenantID: tenantID, Err: err}
+		return nil, "", "", wrapKeyWrapLookupError(err, tenantID, 0)
 	}
 	return wrapped, providerID, keyRef, nil
 }
 
-// unwrapKey resolves v's provider and unwraps its key, refusing a result
-// that is not exactly KeySize bytes -- a buggy or malicious registered
-// provider returning anything else would otherwise construct a silently
-// weaker cipher, the same guard service.BackupService.resolveDEK holds over
-// provider.Unwrap. The caller wipes the returned key once done.
+// unwrapKey returns v's key (see unwrapVersion). The caller wipes it once
+// done.
 func (k *Keyring) unwrapKey(ctx context.Context, tenantID string, v *versionRecord) ([]byte, error) {
+	plain, err := k.unwrapVersion(ctx, tenantID, v)
+	if err != nil {
+		return nil, err
+	}
+	return plain[len(v.Header):], nil
+}
+
+// unwrapVersion resolves v's provider and unwraps what wrapKey wrapped: v's
+// algorithm header followed by its key. It refuses a result whose header is
+// not the one v's record carries, so a record edited to name another algorithm
+// yields no key, and one that does not then hold exactly KeySize bytes -- a
+// buggy or malicious registered provider returning anything else would
+// otherwise construct a silently weaker cipher, the same guard
+// service.BackupService.resolveDEK holds over provider.Unwrap. The caller
+// wipes the result once done.
+func (k *Keyring) unwrapVersion(ctx context.Context, tenantID string, v *versionRecord) ([]byte, error) {
 	provider, err := keywrap.Lookup(k.keyWrap, v.ProviderID)
 	if err != nil {
 		return nil, wrapKeyWrapLookupError(err, tenantID, v.Version)
 	}
-	key, err := provider.Unwrap(ctx, v.KeyRef, v.WrappedKey)
+	plain, err := provider.Unwrap(ctx, v.KeyRef, v.WrappedKey)
 	if err != nil {
 		return nil, &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: err}
 	}
-	if len(key) != KeySize {
-		secure.Wipe(key)
+	if len(plain) != len(v.Header)+KeySize {
+		secure.Wipe(plain)
 		return nil, &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: &keywrap.UnwrapFailedError{}}
 	}
-	return key, nil
+	if !bytes.HasPrefix(plain, v.Header) {
+		secure.Wipe(plain)
+		return nil, &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: &recordShapeError{reason: "wrapped key and record name different algorithms"}}
+	}
+	return plain, nil
 }
 
 // Encrypt seals plaintext under the tenant's current key version, creating
@@ -518,12 +565,13 @@ func (k *Keyring) Encrypt(ctx context.Context, tenantID string, plaintext, aad [
 			return nil, err
 		}
 	}
-	key, err := k.unwrapKey(ctx, tenantID, rec.find(rec.Current))
+	cur := rec.find(rec.Current)
+	key, err := k.unwrapKey(ctx, tenantID, cur)
 	if err != nil {
 		return nil, err
 	}
 	defer secure.Wipe(key)
-	ct, err := seal(tenantID, rec.Current, key, plaintext, aad)
+	ct, err := seal(tenantID, cur, key, plaintext, aad)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +584,7 @@ func (k *Keyring) Decrypt(ctx context.Context, tenantID string, ciphertext, aad 
 	if tenantID == "" {
 		return nil, &InvalidInputError{Op: "Decrypt", Field: "tenant ID"}
 	}
-	version, err := parseVersion(ciphertext)
+	ct, err := parseCiphertext(ciphertext, "")
 	if err != nil {
 		return nil, err
 	}
@@ -544,11 +592,11 @@ func (k *Keyring) Decrypt(ctx context.Context, tenantID string, ciphertext, aad 
 	if err != nil {
 		return nil, err
 	}
-	plaintext, err := k.open(ctx, tenantID, rec, version, ciphertext, aad)
+	plaintext, err := k.open(ctx, tenantID, rec, ct, aad)
 	if err != nil {
 		return nil, err
 	}
-	return &Opened{Plaintext: plaintext, Version: version}, nil
+	return &Opened{Plaintext: plaintext, Version: ct.version}, nil
 }
 
 // Rewrap re-seals a ciphertext under the tenant's current key version. The
@@ -558,15 +606,16 @@ func (k *Keyring) Rewrap(ctx context.Context, tenantID string, ciphertext, aad [
 	if tenantID == "" {
 		return nil, &InvalidInputError{Op: "Rewrap", Field: "tenant ID"}
 	}
-	from, err := parseVersion(ciphertext)
+	old, err := parseCiphertext(ciphertext, "")
 	if err != nil {
 		return nil, err
 	}
+	from := old.version
 	rec, err := k.loadForUse(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	plaintext, err := k.open(ctx, tenantID, rec, from, ciphertext, aad)
+	plaintext, err := k.open(ctx, tenantID, rec, old, aad)
 	if err != nil {
 		return nil, err
 	}
@@ -574,12 +623,13 @@ func (k *Keyring) Rewrap(ctx context.Context, tenantID string, ciphertext, aad [
 	if from == rec.Current {
 		return &Rewrapped{Ciphertext: ciphertext, FromVersion: from, ToVersion: from}, nil
 	}
-	key, err := k.unwrapKey(ctx, tenantID, rec.find(rec.Current))
+	cur := rec.find(rec.Current)
+	key, err := k.unwrapKey(ctx, tenantID, cur)
 	if err != nil {
 		return nil, err
 	}
 	defer secure.Wipe(key)
-	ct, err := seal(tenantID, rec.Current, key, plaintext, aad)
+	ct, err := seal(tenantID, cur, key, plaintext, aad)
 	if err != nil {
 		return nil, err
 	}
@@ -661,7 +711,7 @@ func (k *Keyring) Status(ctx context.Context, tenantID string) (*Status, error) 
 		return nil, err
 	}
 	if rec == nil {
-		return &Status{TenantID: tenantID, Algorithm: Algorithm}, nil
+		return &Status{TenantID: tenantID, Algorithm: k.newVersionAEAD()}, nil
 	}
 	return rec.status(tenantID), nil
 }
@@ -703,8 +753,8 @@ func (k *Keyring) load(ctx context.Context, tenantID string, store kvstore.KVSto
 }
 
 // read returns the decoded record and the raw bytes it decoded from; both
-// are nil when the tenant has no keyring. A record stored in the pre-
-// key-wrap format is refused with *LegacyKeyringFormatError, checked BEFORE
+// are nil when the tenant has no keyring. A record stored in an earlier
+// format is refused with *LegacyKeyringFormatError, checked BEFORE
 // validate so the refusal names the real reason rather than the generic
 // "unsupported record format" a format mismatch would otherwise report.
 func (k *Keyring) read(ctx context.Context, tenantID string, store kvstore.KVStore) (*keyringRecord, []byte, error) {
@@ -740,7 +790,7 @@ func decodeRecord(tenantID, keyName string, raw []byte) (*keyringRecord, error) 
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return nil, &CorruptKeyringError{TenantID: tenantID, Err: err}
 	}
-	if rec.Format == legacyRecordFormat {
+	if rec.Format >= legacyRecordFormat && rec.Format < recordFormat {
 		return nil, &LegacyKeyringFormatError{TenantID: tenantID, Format: rec.Format}
 	}
 	if rec.Name != keyName {
@@ -812,16 +862,25 @@ func (k *Keyring) ensureVersion(ctx context.Context, tenantID string, rec *keyri
 	return true, k.addVersion(ctx, tenantID, rec)
 }
 
-// addVersion wraps a fresh random key under the configured provider and key
-// reference and appends it as the new current version.
+// newVersionAEAD is the AEAD a new keyring version uses.
+func (k *Keyring) newVersionAEAD() string { return cmp.Or(k.algorithms.AEAD, Algorithm) }
+
+// addVersion wraps a fresh random key for the selected algorithm under the
+// configured provider and key reference and appends it as the new current
+// version.
 func (k *Keyring) addVersion(ctx context.Context, tenantID string, rec *keyringRecord) error {
-	wrapped, providerID, keyRef, err := k.wrapKey(ctx, tenantID)
+	header, err := algparams.Header{AEAD: k.newVersionAEAD()}.MarshalBinary()
+	if err != nil {
+		return &CryptoError{Op: "name algorithm", Err: err}
+	}
+	wrapped, providerID, keyRef, err := k.wrapKey(ctx, tenantID, header)
 	if err != nil {
 		return err
 	}
 	next := rec.Current + 1
 	rec.Versions = append(rec.Versions, versionRecord{
 		Version:    next,
+		Header:     header,
 		WrappedKey: wrapped,
 		ProviderID: providerID,
 		KeyRef:     keyRef,
@@ -857,13 +916,57 @@ func (r *keyringRecord) validate() error {
 				return &recordShapeError{reason: "destroyed key still holds key material"}
 			}
 		}
-		return nil
+		return r.validateHeaders()
 	}
 	cur := r.find(r.Current)
 	if cur == nil || cur.RetiredAt != nil || len(cur.WrappedKey) == 0 || cur.ProviderID == "" || cur.KeyRef == "" {
 		return &recordShapeError{reason: "current version is missing or unusable"}
 	}
+	return r.validateHeaders()
+}
+
+// validateHeaders checks that every version, one without a key included,
+// names an algorithm this build has.
+func (r *keyringRecord) validateHeaders() error {
+	for i := range r.Versions {
+		if _, err := r.Versions[i].algorithm(); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// algorithm returns the algorithm header of the version's key.
+func (v *versionRecord) algorithm() (algparams.Header, error) {
+	h, rest, err := parseHeader(v.Header)
+	if err != nil {
+		return algparams.Header{}, err
+	}
+	if len(rest) != 0 {
+		return algparams.Header{}, &algparams.MalformedHeaderError{Reason: "other bytes follow it in the record"}
+	}
+	return h, nil
+}
+
+// parseHeader reads the algorithm header b starts with and returns it with the
+// bytes that follow it. A keyring key serves an AEAD and nothing else, so a
+// header that names no AEAD, or another algorithm beside it, is refused.
+func parseHeader(b []byte) (algparams.Header, []byte, error) {
+	h, rest, err := algparams.Parse(b)
+	if err != nil {
+		return algparams.Header{}, nil, err
+	}
+	if h != (algparams.Header{AEAD: h.AEAD}) {
+		return algparams.Header{}, nil, &algparams.MalformedHeaderError{Reason: "a tenant key names an AEAD alone"}
+	}
+	return h, rest, nil
+}
+
+// algorithm is the name of the AEAD the current version uses. validate has
+// checked that there is such a version and that its header names one.
+func (r *keyringRecord) algorithm() string {
+	h, _ := r.find(r.Current).algorithm()
+	return h.AEAD
 }
 
 // find returns the version record, or nil.
@@ -876,16 +979,18 @@ func (r *keyringRecord) find(version uint64) *versionRecord {
 	return nil
 }
 
-// open authenticates and decrypts a ciphertext under the named version,
+// open authenticates and decrypts a ciphertext under the version it names,
 // unwrapping that version's key through the configured keywrap.Provider
 // first.
-func (k *Keyring) open(ctx context.Context, tenantID string, rec *keyringRecord, version uint64, ciphertext, aad []byte) ([]byte, error) {
-	return k.openAs(ctx, tenantID, "", rec, version, ciphertext, aad)
+func (k *Keyring) open(ctx context.Context, tenantID string, rec *keyringRecord, ct *parsedCiphertext, aad []byte) ([]byte, error) {
+	return k.openAs(ctx, tenantID, "", rec, ct, aad)
 }
 
 // openAs is open for the record of keyName, whose name the AEAD binds (see
-// bindAAD).
-func (k *Keyring) openAs(ctx context.Context, tenantID, keyName string, rec *keyringRecord, version uint64, ciphertext, aad []byte) ([]byte, error) {
+// bindAAD). A ciphertext that names another algorithm than its key version is
+// refused before the key is unwrapped, so a key only ever serves its own.
+func (k *Keyring) openAs(ctx context.Context, tenantID, keyName string, rec *keyringRecord, ct *parsedCiphertext, aad []byte) ([]byte, error) {
+	version := ct.version
 	v := rec.find(version)
 	if v == nil {
 		return nil, &UnknownVersionError{TenantID: tenantID, Version: version}
@@ -893,25 +998,28 @@ func (k *Keyring) openAs(ctx context.Context, tenantID, keyName string, rec *key
 	if v.RetiredAt != nil {
 		return nil, &VersionRetiredError{TenantID: tenantID, Version: version}
 	}
+	if !bytes.Equal(ct.prefix[headerLen:], v.Header) {
+		return nil, &AuthenticationFailedError{TenantID: tenantID, Version: version, Err: &recordShapeError{reason: "ciphertext and key version name different algorithms"}}
+	}
 	key, err := k.unwrapKey(ctx, tenantID, v)
 	if err != nil {
 		return nil, err
 	}
 	defer secure.Wipe(key)
-	plaintext, err := aesgcm.DecryptWithAAD(key, ciphertext[headerLen:], bindAAD(ciphertext[:headerLen], tenantID, keyName, aad))
+	aead, err := ct.algorithm.NewAEAD(key)
 	if err != nil {
-		var de *aesgcm.DecryptionError
-		if errors.As(err, &de) {
-			return nil, &AuthenticationFailedError{TenantID: tenantID, Version: version, Err: err}
-		}
 		return nil, &CryptoError{Op: "decrypt", Err: err}
+	}
+	plaintext, err := aead.Open(nil, nil, ct.sealed, bindAAD(ct.prefix, tenantID, keyName, aad))
+	if err != nil {
+		return nil, &AuthenticationFailedError{TenantID: tenantID, Version: version, Err: err}
 	}
 	return plaintext, nil
 }
 
 // status projects the record without key material.
 func (r *keyringRecord) status(tenantID string) *Status {
-	st := &Status{TenantID: tenantID, Algorithm: Algorithm, Current: r.Current, KeyName: r.Name, DisabledAt: r.DisabledAt, DestroyedAt: r.DestroyedAt}
+	st := &Status{TenantID: tenantID, Algorithm: r.algorithm(), Current: r.Current, KeyName: r.Name, DisabledAt: r.DisabledAt, DestroyedAt: r.DestroyedAt}
 	st.Versions = make([]VersionInfo, 0, len(r.Versions))
 	for _, v := range r.Versions {
 		st.Versions = append(st.Versions, VersionInfo{
@@ -925,29 +1033,35 @@ func (r *keyringRecord) status(tenantID string) *Status {
 	return st
 }
 
-// seal encrypts plaintext under key and returns header || AEAD output, with
-// the header naming version.
-func seal(tenantID string, version uint64, key, plaintext, aad []byte) ([]byte, error) {
-	return sealAs(tenantID, "", version, key, plaintext, aad)
+// seal encrypts plaintext under key, which is v's, and returns the ciphertext
+// (see the layout above) naming v's version and algorithm.
+func seal(tenantID string, v *versionRecord, key, plaintext, aad []byte) ([]byte, error) {
+	return sealAs(tenantID, "", v, key, plaintext, aad)
 }
 
 // sealAs is seal for the record of keyName: the default keyring's format
 // (ciphertextFormat) when keyName is empty, otherwise a named key's format
 // (namedCiphertextFormat) with the name bound into the AEAD.
-func sealAs(tenantID, keyName string, version uint64, key, plaintext, aad []byte) ([]byte, error) {
-	header := make([]byte, headerLen)
-	copy(header, ciphertextMagic)
-	header[4] = formatFor(keyName)
-	binary.BigEndian.PutUint64(header[headerVersionOffset:], version)
-	out, err := aesgcm.EncryptWithAAD(key, plaintext, bindAAD(header, tenantID, keyName, aad))
+func sealAs(tenantID, keyName string, v *versionRecord, key, plaintext, aad []byte) ([]byte, error) {
+	h, err := v.algorithm()
 	if err != nil {
 		return nil, &CryptoError{Op: "encrypt", Err: err}
 	}
-	return append(header, out...), nil
+	aead, err := h.NewAEAD(key)
+	if err != nil {
+		return nil, &CryptoError{Op: "encrypt", Err: err}
+	}
+	prefix := make([]byte, headerLen, headerLen+len(v.Header)+len(plaintext)+aead.Overhead())
+	copy(prefix, ciphertextMagic)
+	prefix[4] = formatFor(keyName)
+	binary.BigEndian.PutUint64(prefix[headerVersionOffset:], v.Version)
+	prefix = append(prefix, v.Header...)
+	return aead.Seal(prefix, nil, plaintext, bindAAD(prefix, tenantID, keyName, aad)), nil
 }
 
 // boundAAD is the additional data the AEAD authenticates: the ciphertext
-// header, the length-prefixed tenant ID and the caller's associated data.
+// up to the AEAD output, the length-prefixed tenant ID and the caller's
+// associated data.
 func boundAAD(header []byte, tenantID string, aad []byte) []byte {
 	out := make([]byte, 0, len(header)+2+len(tenantID)+len(aad))
 	out = append(out, header...)
@@ -980,27 +1094,60 @@ func formatFor(keyName string) byte {
 	return namedCiphertextFormat
 }
 
-// parseVersion validates the ciphertext header and returns its key version.
-func parseVersion(ciphertext []byte) (uint64, error) {
-	return parseVersionAs(ciphertext, "")
+// parsedCiphertext is a ciphertext split into its parts, which alias it.
+type parsedCiphertext struct {
+	version   uint64
+	algorithm algparams.Header
+	// prefix is everything before the AEAD output; the stored form of
+	// algorithm starts at headerLen.
+	prefix []byte
+	sealed []byte
 }
 
-// parseVersionAs is parseVersion for the record of keyName: a ciphertext of
-// the other domain (a named key's under the default keyring, or the reverse)
-// is refused by its format byte before any key is touched.
-func parseVersionAs(ciphertext []byte, keyName string) (uint64, error) {
+// parseCiphertext splits a ciphertext of keyName's record. A ciphertext of the
+// other domain (a named key's under the default keyring, or the reverse), or
+// of a format without an algorithm header, is refused by its format byte
+// before any key is touched.
+func parseCiphertext(ciphertext []byte, keyName string) (*parsedCiphertext, error) {
 	if len(ciphertext) < headerLen+gcmOverhead {
-		return 0, &MalformedCiphertextError{Reason: "too short"}
+		return nil, &MalformedCiphertextError{Reason: "too short"}
 	}
 	if string(ciphertext[:4]) != ciphertextMagic {
-		return 0, &MalformedCiphertextError{Reason: "not a tenant DEK ciphertext"}
+		return nil, &MalformedCiphertextError{Reason: "not a tenant DEK ciphertext"}
 	}
 	if ciphertext[4] != formatFor(keyName) {
-		return 0, &MalformedCiphertextError{Reason: "unsupported ciphertext format"}
+		return nil, &MalformedCiphertextError{Reason: "unsupported ciphertext format"}
 	}
 	version := binary.BigEndian.Uint64(ciphertext[headerVersionOffset:headerLen])
 	if version == 0 {
-		return 0, &MalformedCiphertextError{Reason: "zero key version"}
+		return nil, &MalformedCiphertextError{Reason: "zero key version"}
 	}
-	return version, nil
+	h, sealed, err := parseHeader(ciphertext[headerLen:])
+	if err != nil {
+		return nil, &ciphertextHeaderError{err: err}
+	}
+	if len(sealed) < gcmOverhead {
+		return nil, &MalformedCiphertextError{Reason: "too short"}
+	}
+	return &parsedCiphertext{
+		version:   version,
+		algorithm: h,
+		prefix:    ciphertext[:len(ciphertext)-len(sealed)],
+		sealed:    sealed,
+	}, nil
 }
+
+// ciphertextHeaderError is a *MalformedCiphertextError that also carries the
+// typed reason its algorithm header was refused for.
+type ciphertextHeaderError struct {
+	err error
+}
+
+func (e *ciphertextHeaderError) malformed() *MalformedCiphertextError {
+	return &MalformedCiphertextError{Reason: e.err.Error()}
+}
+
+func (e *ciphertextHeaderError) Error() string { return e.malformed().Error() }
+
+// Unwrap returns both errors, for errors.Is and errors.As.
+func (e *ciphertextHeaderError) Unwrap() []error { return []error{e.malformed(), e.err} }

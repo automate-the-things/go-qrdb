@@ -43,7 +43,8 @@ const (
 	namedKeyPrefix = "__sys:dek/keys/"
 
 	// namedCiphertextFormat is the ciphertext format byte of a named key.
-	namedCiphertextFormat = 2
+	// Format 2 named no algorithm and is refused.
+	namedCiphertextFormat = 4
 
 	// maxKeyNameLen bounds a key name in bytes.
 	maxKeyNameLen = 128
@@ -53,8 +54,9 @@ const (
 // material: ProviderID and KeyRef name the KEK that wrapped the current
 // version's key, and are empty once the key is destroyed.
 type KeyInfo struct {
-	TenantID  string
-	Name      string
+	TenantID string
+	Name     string
+	// Algorithm is the AEAD the current version's record names.
 	Algorithm string
 	// Current is the version new encryptions use.
 	Current uint64
@@ -316,12 +318,13 @@ func (k *Keyring) EncryptKey(ctx context.Context, tenantID, keyName string, plai
 	if err := usable(tenantID, keyName, rec); err != nil {
 		return nil, err
 	}
-	key, err := k.unwrapKey(ctx, tenantID, rec.find(rec.Current))
+	cur := rec.find(rec.Current)
+	key, err := k.unwrapKey(ctx, tenantID, cur)
 	if err != nil {
 		return nil, err
 	}
 	defer secure.Wipe(key)
-	ct, err := sealAs(tenantID, keyName, rec.Current, key, plaintext, aad)
+	ct, err := sealAs(tenantID, keyName, cur, key, plaintext, aad)
 	if err != nil {
 		return nil, err
 	}
@@ -345,15 +348,15 @@ func (k *Keyring) DecryptKey(ctx context.Context, tenantID, keyName string, ciph
 	if err := usable(tenantID, keyName, rec); err != nil {
 		return nil, err
 	}
-	version, err := parseVersionAs(ciphertext, keyName)
+	ct, err := parseCiphertext(ciphertext, keyName)
 	if err != nil {
 		return nil, err
 	}
-	plaintext, err := k.openAs(ctx, tenantID, keyName, rec, version, ciphertext, aad)
+	plaintext, err := k.openAs(ctx, tenantID, keyName, rec, ct, aad)
 	if err != nil {
 		return nil, err
 	}
-	return &Opened{Plaintext: plaintext, Version: version}, nil
+	return &Opened{Plaintext: plaintext, Version: ct.version}, nil
 }
 
 // info projects a named key's record for ListKeys, without key material.
@@ -361,7 +364,7 @@ func (r *keyringRecord) info(tenantID string) KeyInfo {
 	ki := KeyInfo{
 		TenantID:    tenantID,
 		Name:        r.Name,
-		Algorithm:   Algorithm,
+		Algorithm:   r.algorithm(),
 		Current:     r.Current,
 		DisabledAt:  r.DisabledAt,
 		DestroyedAt: r.DestroyedAt,

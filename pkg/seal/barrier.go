@@ -28,6 +28,7 @@ import (
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -155,6 +156,10 @@ type StorageBarrier struct {
 	barrier   *quicraftseal.Barrier
 	config    BarrierConfig
 	prefOrder []StrategyID
+
+	// algorithms names the AEAD a root key is wrapped with under an unseal or
+	// recovery key (wrapAlgorithm). Set before the barrier is published.
+	algorithms algparams.Selection
 
 	// shamirMu guards config.Shamir -- both the pointer itself (SetShamirConfig
 	// reassigns it) and the ShamirConfig it points to (redistribute's rekey

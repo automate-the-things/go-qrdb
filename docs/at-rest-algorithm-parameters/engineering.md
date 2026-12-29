@@ -1,0 +1,194 @@
+# At-Rest Algorithm Parameters — Engineering Contract
+
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-28
+> Conflicts with this document are defects. Fix them here first.
+
+SPEC row: `at-rest-algorithm-parameters` ([SPEC.md](../SPEC.md), planned). The
+plan is [plans/2723.md](../plans/2723.md).
+
+## State
+
+The header and its registry exist (`pkg/crypto/algparams`). The constructions
+take the header one at a time, each in its own change; one that is not in this
+list still has the stored format it had:
+
+- `pkg/keywrap` `SoftwareProvider`: the wrapped key, written on a clustered
+  node while `key-wrap-algorithm-header` is active
+  ([key-wrapping](../key-wrapping/engineering.md)).
+- `pkg/service` backup envelope, version 2: `BackupEnvelope.AlgorithmHeader`
+  names the AEAD of the shards and the manifest and is in the associated data
+  of each. It is read before a key is asked for; version 1 is refused with
+  `*BackupEnvelopeVersionError`. A clustered node creates an encrypted backup
+  only while `backup-algorithm-header` is active, whichever provider wraps its
+  key ([key-wrapping](../key-wrapping/architecture.md#envelope-format)).
+- `pkg/dek` `Keyring`: each key version, its wrapped key and every ciphertext,
+  written on a clustered node while `dek-algorithm-header` is active
+  ([tenant-dek](../tenant-dek/engineering.md#the-algorithm-header)).
+
+The wrapped root key carries it ([below](#wrapped-root-key)), and so does the
+credential store ([below](#credential-store)).
+
+Each of these five constructions writes with a `Selection`, whose zero value is
+the defaults, and reads with what the header names. Only the package of a
+construction can set its selection: no option or configuration field does so
+yet, and none may before every member of a cluster is known to read the
+identifiers it can name.
+
+## Exported surface
+
+`pkg/crypto/algparams`:
+
+```go
+package algparams
+
+const (
+	AES256GCM        = "AES-256-GCM"
+	ChaCha20Poly1305 = "ChaCha20-Poly1305"
+	HKDFSHA256       = "HKDF-SHA-256"
+	HKDFSHA512       = "HKDF-SHA-512"
+	HMACSHA256       = "HMAC-SHA-256"
+	HMACSHA512       = "HMAC-SHA-512"
+)
+
+type Selection struct { // what a construction writes with; an empty field is the default
+	AEAD, KDF, MAC string
+}
+
+type Header struct {
+	AEAD            string
+	KDF             string
+	MAC             string
+	KDFOutputLength uint32
+}
+
+func Parse(record []byte) (Header, []byte, error) // the header and the bytes after it
+
+func (h Header) MarshalBinary() ([]byte, error)
+func (h Header) NewAEAD(key []byte) (cipher.AEAD, error)
+func (h Header) DeriveKey(secret, salt []byte, info string) ([]byte, error)
+func (h Header) NewMAC(key []byte) (hash.Hash, error)
+
+type MissingHeaderError struct{}
+type MalformedHeaderError struct{ Reason string }
+type UnsupportedAlgorithmError struct {
+	Use, Name string
+	FIPS      bool
+}
+```
+
+## Stored form
+
+Integers are big-endian.
+
+| Field | Bytes | Value |
+|---|---|---|
+| version | 1 | `0x01` |
+| AEAD | 1 + n | length, then the identifier; length 0 where the construction has none |
+| KDF | 1 + n | the same |
+| MAC | 1 + n | the same |
+| parameters | 2 + n | length, then the parameters of the KDF; length 0 without a KDF |
+
+The parameters of `HKDF-SHA-256` and `HKDF-SHA-512` are the output length, 4
+bytes, from 1 to 8160 and from 1 to 16320. A KDF with costs adds them to its own parameters when it is registered.
+
+An identifier is the name the cryptographic agility contract of go-xkms gives
+the algorithm (its section 1), compared exactly. There is no numeric code and
+no alias.
+
+A header has one stored form: marshalling a parsed header gives back the bytes
+read. A change of this layout takes a new version byte.
+`TestHeader_GoldenBytes` holds the bytes.
+
+## Rules for a construction
+
+- It writes a header with every record, the default algorithms included, and
+  builds its primitive from the header it reads. It never assumes an algorithm
+  and never tries a second one.
+- `Parse` authenticates nothing. An AEAD construction puts the header's bytes
+  in the associated data; a derivation puts them in `info`; a MAC takes them
+  before the message. A changed header then gives a failure or a different
+  value, never a weaker reading.
+- The AEAD of `NewAEAD` draws its own nonce (`NonceSize` is 0) and puts it in
+  front of the ciphertext: `nonce (12) || ciphertext || tag (16)`. `Seal` and
+  `Open` take a nil nonce.
+
+## Wrapped root key
+
+`pkg/seal/unsealkey.go`: the root key wrapped under the unseal key or the
+recovery key of a Shamir barrier. The record is JSON, version 3; `header` holds
+the stored form of the header in base64 and takes the place of the algorithm
+number of version 2.
+
+- The associated data is
+  `go-qrdb/seal/wrapped-root-key/v3|<root key path>|<domain>|<roster digest>|<header>`,
+  digest and header in hex.
+- The header names an AEAD and nothing else. One that names a KDF or a MAC, or
+  that has bytes after it, is a `*MalformedHeaderError`.
+- A refusal is `seal.ErrWrappedRootKeyCorrupt` and carries the error of the
+  table below. It is given when the record is read, on a sealed node too,
+  before a share is asked for.
+- Version 2 is refused with `*MissingHeaderError`. Nothing is migrated: a
+  Shamir barrier keyed before version 3 is not unsealed by this build.
+- The record is read by the node that wrote it, so no feature gate holds it.
+
+## Credential store
+
+`pkg/credentials/keywrap.go`. The header names an AEAD alone, `AES-256-GCM`
+unless the service's selection names another; one that names a KDF or a MAC too
+is malformed. The selection applies when a data key is created: a stored data
+key keeps its algorithm, for the values written under it too. `sealed` is the
+output of the header's AEAD.
+
+| Record | Stored form | Associated data |
+|---|---|---|
+| credential value | `"QCK2" \|\| header \|\| sealed` | `"go-qrdb credential value\x00" \|\| header \|\| store key` |
+| data key wrapped by the software strategy | `header \|\| sealed` | `"go-qrdb credential data key\x00" \|\| header` |
+| data key record | JSON: `header`, `strategy`, `wrapped` | none: `wrapped` is `header \|\| data key` wrapped by the strategy |
+
+The record's header is the algorithm values are sealed under with that data
+key. A `KeyWrapper` takes no associated data, so the header is wrapped in front
+of the key, and a record whose header is not the wrapped one is refused with
+`*MalformedHeaderError`. A clustered node writes these forms once
+`credential-sealed-values` and `credential-algorithm-header` are both active,
+and plaintext values until then; a standalone node writes them from the first
+write.
+
+A value with the magic `QCK1` and a data key record or wrapped data key without
+a header are refused with `*MissingHeaderError`. A missing or malformed header
+of a value or a wrapped key also matches `credentials.ErrSealedValueCorrupt`; an
+unsupported algorithm does not.
+
+## Refusals
+
+| Error | When |
+|---|---|
+| `*MissingHeaderError` | the record is empty, or its first byte is not the header version |
+| `*MalformedHeaderError` | the header is cut short, names no algorithm, or its parameters do not fit its KDF |
+| `*UnsupportedAlgorithmError` | the build does not have the algorithm; or, with `FIPS` set, FIPS 140 mode forbids it; or, with an empty `Name`, the header names none for the use asked |
+
+An identifier is checked before a key is touched, on reading, on writing and
+when a primitive is built. FIPS 140 mode is what go-quicraft's
+`seal.FIPSEnabled` reports, the one predicate of the stack. It refuses
+`ChaCha20-Poly1305`; the other registered algorithms are approved.
+
+## Tests
+
+| Test | Holds |
+|---|---|
+| `TestHeader_RoundTripsEveryIdentifier` | every registered identifier is stored and read back |
+| `TestHeader_GoldenBytes` | the stored layout |
+| `TestParse_RefusesMissingTruncatedAndUnknown` | the refusals above, a cut at every byte included |
+| `TestRegistry_RefusesIdentifierTheBuildDisallows` | an algorithm FIPS 140 mode forbids never sees the key |
+| `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
+| `TestWrappedRootKey_HeaderInAssociatedData` (`pkg/seal`) | a wrapped root key does not open under a header it was not sealed with |
+| `TestWrappedRootKey_RefusesHeaderThatDoesNotFit` (`pkg/seal`) | the headers a wrapped root key does not carry |
+| `TestWrappedRootKey_Version2Refused` (`pkg/seal`) | the form without a header is refused, on an armed node too |
+| `TestWrappedRootKeyGolden_Current`, `TestWrappedRootKeyGolden_Fixtures` (`pkg/seal`) | the bytes of version 3 |
+| `TestSoftwareWrap_HeaderAuthenticated`, `TestSoftwareUnwrap_RefusesHeaderlessBlob` (`pkg/keywrap`) | a wrapped key carries its header, and is refused without it or with a changed one |
+| `TestSoftwareWrap_RefusedBeforeFeatureActive`, `TestAlgorithmHeaderGates_*` (`pkg/server/lifecycle`) | a clustered node waits for the feature, a standalone one does not |
+| `TestBackupEnvelope_HeaderReadBeforeManifestOpens`, `TestBackupEnvelope_Version1Refused`, `TestBackupRestore_TamperedHeaderRefused` (`pkg/service`) | a backup's header is judged without a key; version 1, and a missing or changed header, restore nothing |
+| `TestAlgorithmHeaderGates_Backup*` (`pkg/server/lifecycle`) | an encrypted backup waits for its feature under every provider; a plaintext backup and a restore do not |
+| `TestDEKKeyring_RecordCarriesHeaderPerVersion`, `TestDEKCiphertext_RefusesFormatsWithoutHeader`, `TestDEKCiphertext_TamperedHeaderFailsOpen` (`pkg/dek`), `TestDEKAlgorithmHeaderGate_ClusteredWaitsForFeature` (`pkg/server/lifecycle`) | the same for the tenant DEK keyring |
+| `TestRegistry_FIPSRefusesChaCha20Poly1305`, `TestChaCha20Poly1305_StoredFrame`, `TestSHA512Primitives` | FIPS 140 mode refuses the one identifier it does not approve; each identifier builds the algorithm it names |
+| `TestNonDefaultKDF_RoundTripsUnderFIPS140Only` (`pkg/crypto/algparams/fipstest`) | the SHA-512 identifiers with FIPS 140-only enforced |
+| `TestSoftwareWrap_NonDefaultRoundTripsAfterReopen` (`pkg/keywrap`), `TestWrappedRootKey_NonDefaultRoundTripsAfterReopen` (`pkg/seal`), `TestBackupEnvelope_NonDefaultRoundTripsAfterReopen` (`pkg/service`), `TestCredentialKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/credentials`), `TestDEKKeyring_NonDefaultRoundTripsAfterReopen` (`pkg/dek`) | what is written with another AEAD is read after a reopen that writes with the default; FIPS 140 mode writes nothing with it |
