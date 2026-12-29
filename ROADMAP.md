@@ -37,7 +37,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **rag** — chunking, ingestion, semantic retrieval — [docs/rag/](docs/rag/) — done
 - **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
-- **databases** — multi-database lifecycle — [docs/databases/](docs/databases/) — done
 - **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **storage-engines** — file, memory, pebble, namespace and go-objstore backends, selected by configuration — [docs/storage-engines/](docs/storage-engines/) — done
 - **volume-pools** — named volume pools — [docs/volume-pools/](docs/volume-pools/) — done
@@ -145,20 +144,21 @@ The cluster engine and database system for every project in the stack: embedded,
 - **object-storage-credential-handle** — the object-storage credential crosses the seam as the go-enclave protected-memory credential handle; adopts go-objstore#16 — [#1143](../../issues/1143), [docs/storage-engines/](docs/storage-engines/) — done
 - **etcd-watch** — etcd watch with ranges, `prev_kv`, filters, fragments and progress that never runs ahead of delivered events; lease expiry emits deletes — [#2207](../../issues/2207), [docs/etcd-watch/](docs/etcd-watch/) — done
 - **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [#2208](../../issues/2208), [docs/etcd-status/](docs/etcd-status/) — done
-- **etcd-range-delete** — etcd `Range` with `count` and `more` from one read at one revision, compacted and future-revision errors, `RangeStream` unimplemented; `DeleteRange` at one revision; `Put` returns `prev_kv` — [#2206](../../issues/2206), [docs/etcd-range-delete/](docs/etcd-range-delete/) — done
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [#2204](../../issues/2204), [docs/firstboot-seed/](docs/firstboot-seed/) — done
 - **feature-withdraw** — an operator withdraws a prepared, not yet activated cluster feature — [#2123](../../issues/2123), [#2124](../../issues/2124) — done
 - **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559), [docs/credentials/](docs/credentials/) — done
-- **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers — [#2452](../../issues/2452) — done
-- **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn` — [#2452](../../issues/2452), [docs/etcd-compatibility/](docs/etcd-compatibility/) — done
 
 ## Now
 
-- **etcd-compatibility** — per-database etcd v3 endpoints; ships with etcd-txn — [docs/etcd-compatibility/](docs/etcd-compatibility/) — in progress
-- **replica-forwarding** — forward to the replica leader on every transport; for an isolated tenant only inside its serving set — [docs/replica-forwarding/](docs/replica-forwarding/) — in progress
+- **databases** — the multi-database lifecycle is on main; left: the upgrade guide lists every directory that stops a start and says what to check in an export — [#2663](../../issues/2663), [docs/databases/](docs/databases/) — in progress
+- **etcd-range-delete** — etcd `Range` and `DeleteRange` at one revision; left: a read at an earlier revision answers the create revision, version and lease the key had at that revision — [#2452](../../issues/2452), [#2620](../../issues/2620), [docs/etcd-range-delete/](docs/etcd-range-delete/) — in progress
+- **etcd-range-page-memory** — a limited etcd `Range` loads the values of only the keys it answers; left: the selection of a page reads no value — [#2620](../../issues/2620) — in progress
+- **etcd-range-bounds** — a key and `range_end` address the same keys in `Range`, `DeleteRange` and the compares and operations of a `Txn`; left: ranges at the edges answer alike in each, and the size limit counts nested transactions — [#2452](../../issues/2452), [#3617](../../issues/3617), [docs/etcd-compatibility/](docs/etcd-compatibility/) — in progress
+- **etcd-compatibility** — per-database etcd v3 endpoints; ships with etcd-txn — [#2203](../../issues/2203), [#2932](../../issues/2932), [docs/etcd-compatibility/](docs/etcd-compatibility/) — in progress
+- **replica-forwarding** — forward to the replica leader on every transport; for an isolated tenant only inside its serving set — [#2728](../../issues/2728), [#2857](../../issues/2857), [#3248](../../issues/3248), [docs/replica-forwarding/](docs/replica-forwarding/) — in progress
 - **strict-tenant-isolation** — a home store per strict tenant; per-node tenant barrier init; every group confined to the serving set with a dedicated WAL; a tighten-only floor; only the first Admin's public data on the platform before setup — [#683](../../issues/683), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **tenant-isolated-by-default** — every tenant, the system tenant included, in its own isolated store; the prefix type removed — [#1729](../../issues/1729), [docs/multi-tenancy/](docs/multi-tenancy/), [docs/plans/1729.md](docs/plans/1729.md) — open
-- **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#702](../../issues/702), [docs/release/](docs/release/) — in progress
+- **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#916](../../issues/916), [docs/release/](docs/release/) — in progress
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 - **webui-access** — the Access pages run on the shared design system — [#1793](../../issues/1793), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
@@ -222,6 +222,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **sdk-rag-stored-keys** — sdk/go exports the keys and vector IDs a RAG document is stored under; consumer go-quicbaas — [#2802](../../issues/2802), [docs/rag/](docs/rag/) — open
 - **tenant-object-storage** — the tenant object API over go-objstore: objects, buckets, multipart, tags and rules, create-only writes, versions and a retention floor, one catalog and one policy set per tenant in the tenant's own store, bytes sealed under the tenant's data keys unless the embedder turns encryption off — [#2745](../../issues/2745) — open
 - **dao-guarded-unit-of-work** — a DAO unit of work carries guarded create, swap and delete — [#2568](../../issues/2568), [docs/transactions/](docs/transactions/) — open
+- **indexed-writes** — a put or delete of one key moves its index entries in the same commit, through the KV and the MVCC service, with or without a lease — [#3421](../../issues/3421), [docs/plans/3421.md](docs/plans/3421.md) — open
 - **index-key-order** — text index entries are stored in value order — [#2569](../../issues/2569), [docs/secondary-indexes/](docs/secondary-indexes/) — open
 - **barrier-unseal-backend-pin** — the unseal request carries a backend PIN for the program that embeds the node, handed over once the barrier is open; consumer go-xkms — [#3296](../../issues/3296), [docs/barrier-seal/](docs/barrier-seal/) — open
 - **iam-endorsement-enabled** — a per-tenant IAM setting `enrollment.endorsement_enabled`, false by default, beside `enrollment.ek_required`; consumer go-xkms — [#3295](../../issues/3295), [docs/identity-rbac/](docs/identity-rbac/) — open
