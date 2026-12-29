@@ -18,6 +18,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"testing"
+
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 )
 
 // everyHeader returns one header per registered identifier and one that names
@@ -26,7 +28,10 @@ func everyHeader() map[string]Header {
 	headers := map[string]Header{
 		"all three uses": {AEAD: AES256GCM, KDF: HKDFSHA256, MAC: HMACSHA256, KDFOutputLength: 32},
 	}
-	for name := range aeads {
+	for name, e := range aeads {
+		if !e.fipsApproved && quicraftseal.FIPSEnabled() {
+			continue
+		}
 		headers["AEAD "+name] = Header{AEAD: name}
 	}
 	for name, e := range kdfs {
