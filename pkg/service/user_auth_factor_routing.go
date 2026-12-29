@@ -320,13 +320,12 @@ func (r *routingUserAuthFactorService) serviceForOwnerWrite(ctx context.Context,
 // userID for ListStrict, whose empty answer has to mean that the user has no
 // factor.
 //
-// It takes neither of the two rules above. The read rule routes a user it
-// cannot place to the caller's own tenant, which answers with an empty list.
-// The write rule does that for a user the index does not claim, and its refusal
-// of a claimed one tells the caller that the id lives in another tenant. Here
-// both are *FactorOwnerUnresolvedError with the same text. The caller's own
-// tenant answers for an unclaimed user only when it holds that user's account
-// record, as in a composition that records no claims.
+// The read rule above routes a user it cannot place to the caller's own tenant,
+// which answers with an empty list, so this is a rule of its own. A user the
+// index claims for a tenant the caller may not act in, and one it does not
+// claim, are both *FactorOwnerUnresolvedError with the same text. The caller's
+// own tenant answers for an unclaimed user only when it holds that user's
+// account record, as in a composition that records no claims.
 func (r *routingUserAuthFactorService) serviceForStrictList(ctx context.Context, userID uint64) (*userAuthFactorService, error) {
 	if err := r.ensureMigrated(ctx); err != nil {
 		return nil, err
