@@ -18,6 +18,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 )
 
@@ -87,6 +89,68 @@ func TestVectorService_UpdateNamespace_StoragePath(t *testing.T) {
 	}
 	if resp.RequiresRebuild {
 		t.Fatal("a metadata-only update must not require a rebuild")
+	}
+}
+
+// TestVectorService_WritesToANamespaceWaitForVectorData: a namespace created
+// before vector data was recorded has no record, so each later write to it
+// asks for one, and a write that is refused reaches no storage.
+func TestVectorService_WritesToANamespaceWaitForVectorData(t *testing.T) {
+	ctx := context.Background()
+	vec := make([]float32, 128)
+	vec[0] = 1
+	writes := map[string]func(VectorService) error{
+		"update namespace": func(svc VectorService) error {
+			_, err := svc.UpdateNamespace(ctx, &UpdateNamespaceRequest{Namespace: "docs"})
+			return err
+		},
+		"upsert": func(svc VectorService) error {
+			_, err := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "docs", ID: 1, Vector: vec})
+			return err
+		},
+		"batch upsert": func(svc VectorService) error {
+			_, err := svc.BatchUpsert(ctx, &BatchUpsertRequest{Namespace: "docs", Vectors: []*VectorData{{ID: 1, Vector: vec}}})
+			return err
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			stored := 0
+			store := updateNamespaceStore()
+			store.updateNamespaceFn = func(context.Context, string, *vector.NamespaceUpdate) error {
+				stored++
+				return nil
+			}
+			store.upsertVectorFn = func(context.Context, string, *vector.VectorValue) error {
+				stored++
+				return nil
+			}
+			store.batchUpsertVectorsFn = func(context.Context, string, []*vector.VectorValue) error {
+				stored++
+				return nil
+			}
+			gates := &gatedRaftNode{}
+			svc, err := NewVectorService(store, newVecTestLogger(), WithFeatureGates(gates))
+			if err != nil {
+				t.Fatalf("NewVectorService: %v", err)
+			}
+
+			var inactive *feature.NotActiveError
+			if err := write(svc); !errors.As(err, &inactive) || inactive.Feature != featuregate.VectorData {
+				t.Fatalf("write before %s is active = %v, want *feature.NotActiveError naming it", featuregate.VectorData, err)
+			}
+			if stored != 0 {
+				t.Fatalf("a refused write reached storage %d times", stored)
+			}
+
+			gates.enabled = map[feature.Feature]bool{featuregate.VectorData: true}
+			if err := write(svc); err != nil {
+				t.Fatalf("write once %s is active: %v", featuregate.VectorData, err)
+			}
+			if stored != 1 {
+				t.Fatalf("storage writes = %d, want 1", stored)
+			}
+		})
 	}
 }
 
