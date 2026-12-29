@@ -45,6 +45,7 @@ validation error, `CertBindingExpiredError` and store errors.
 |---|---|---|---|---|---|---|
 | Invite a user | `POST /users/invite` | `InviteUser` | `user.Invite` | `qrdb_user_invite` | `InviteUser` | `users:invite` |
 | Redeem an invitation | `POST /invitations/redeem` (public) | `RedeemInvitation` (public method) | `invitation.Redeem` (public frame) | `qrdb_invitation_redeem` on the separate, public `/mcp/enroll` server | `RedeemInvitation` | none — unauthenticated |
+| Redeem an invitation with a passkey | — | — | — | — | `BeginRedeemInvitationWithFactor`, then `RedeemInvitationWithFactor` | none — unauthenticated |
 
 Invite is `ScopeSelfStrict`: it acts on the caller's own tenant, same as
 every certificate-enrolment verb. Redeem is the one capability in this
@@ -696,6 +697,35 @@ not a `FactorChallenger` gets a random 32-byte nonce, and no account is read.
 The four `LoginClient` calls (`BeginLogin`, `FinishLogin`, `ResolveIdentity`
 and `Logout`) run without the node's context binder (`node.WithContextBinder`): a caller who is logging in
 has no identity to bind yet. The sealed-node gate still applies to them.
+
+### Enrolling a first passkey: `embedded.FactorEnroller`
+
+`node.WithFactorEnroller` registers the host's enroller for one factor type.
+`BeginRedeemInvitationWithFactor` and `RedeemInvitationWithFactor` use the one
+for `fido2`; without it both are refused.
+
+```go
+type FactorEnroller interface {
+	Type() transport.FactorType
+	BeginEnrollment(ctx context.Context, subject transport.EnrollSubject) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+	VerifyEnrollment(ctx context.Context, subject transport.EnrollSubject, proof transport.EnrollmentProof) (*auth.AuthFactor, auth.VerifiedAttestation, error)
+}
+
+type EnrollmentProof struct {
+	Type              FactorType
+	Challenge         []byte            // the server's copy
+	ChallengeMetadata map[string]string // the server's copy
+	Response          []byte            // the caller's
+	MethodMetadata    map[string]string // the caller's
+}
+```
+
+`VerifyEnrollment` returns the factor with its credential id and its
+`passkey_` metadata. The node sets the owner and the provenance, and stamps the
+returned attestation. An error refuses the redemption with the opaque answer
+and leaves the token redeemable. See
+[registration.md](registration.md#redeeming-an-invitation-with-a-passkey) for
+the whole flow.
 
 ### Permitted authentication methods
 
