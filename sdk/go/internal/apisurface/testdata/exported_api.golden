@@ -11284,6 +11284,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionProvider	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionProvider.SessionClient	method() github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantEnrollmentRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantEnrollmentRequest.EKRequired	field *bool `json:"ek_required,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantEnrollmentRequest.EndorsementEnabled	field *bool `json:"endorsement_enabled,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantEnrollmentRequest.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest.Policy	field []byte `json:"policy"`
@@ -11699,6 +11700,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDatabaseClient.UpdateDataba
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.EKRequired	field bool `json:"ek_required"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.EKRequiredSet	field bool `json:"ek_required_set"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.EndorsementEnabled	field bool `json:"endorsement_enabled"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.EndorsementEnabledSet	field bool `json:"endorsement_enabled_set"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.UpdatedAt	field time.Time `json:"updated_at,omitzero"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.UpdatedBy	field string `json:"updated_by,omitempty"`

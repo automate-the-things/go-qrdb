@@ -152,16 +152,21 @@ set both on its tenant.
 ## Enrollment settings
 
 A tenant decides whether its devices must have a TPM endorsement key (EK) to
-enroll. They must, until the tenant says otherwise:
+enroll. They must, until the tenant says otherwise. It also decides
+whether an administrator's endorsement may enroll a device. It may not, until
+the tenant turns that on:
 
 ```bash
 qrdb tenant enrollment get acme
 qrdb tenant enrollment set acme --ek-required=false
+qrdb tenant enrollment set acme --endorsement-enabled=true
 ```
 
+A `set` changes only the settings it names.
+
 A tenant's own Admin can do both. Each change is audited with the value it
-replaced. qrdb stores the setting; the service that enrolls the devices
-enforces it.
+replaced. qrdb stores the settings; the service that enrolls the devices
+enforces them.
 
 ## Granting the plan
 
