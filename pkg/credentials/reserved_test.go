@@ -18,6 +18,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -47,7 +48,7 @@ func TestCheckNameReserved(t *testing.T) {
 			t.Errorf("CheckNameReserved(%q) = %v, want reserved = %v", name, err, reserved)
 		}
 		var typed *ReservedCredentialNameError
-		if reserved && (!errors.As(err, &typed) || typed.Name != name) {
+		if reserved && (!errors.As(err, &typed) || typed.Name != name || !strings.Contains(err.Error(), name)) {
 			t.Errorf("CheckNameReserved(%q) = %v, want the name in the typed error", name, err)
 		}
 	}
@@ -63,6 +64,23 @@ func TestReservedName_CoreServesIt(t *testing.T) {
 	got, err := svc.retrieveBytes(ctx, "app/key")
 	require.NoError(t, err)
 	require.Equal(t, "v", string(got))
+}
+
+// A failed scheduled rotation reports a reserved credential without its name,
+// next to the other credential's own report.
+func TestReservedName_FailedDueRotationWithheld(t *testing.T) {
+	svc, _ := newFaultRotationService(t)
+	WithReservedPrefixes("app/")(svc)
+	svc.rotationSource = nil
+	setFaultPolicy(t, svc, "app/key", 3)
+	setFaultPolicy(t, svc, "db", 3)
+
+	n, err := svc.RotateDue(t.Context(), rotationEpoch.Add(2*time.Hour))
+	require.Zero(t, n)
+	require.ErrorIs(t, err, ErrNoRotationValueSource)
+	requireRotationErrorFor(t, err, "db")
+	requireRotationErrorFor(t, err, withheldName)
+	require.NotContains(t, err.Error(), "app/")
 }
 
 func TestReservedWithholdLayoutConflict(t *testing.T) {
