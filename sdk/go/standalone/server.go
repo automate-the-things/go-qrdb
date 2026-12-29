@@ -558,7 +558,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	if config.DataDir == "" {
 		srv.localBackend = backend.NewLocalBackend(sm)
 	} else {
-		srv.localBackend = backend.NewLocalBackendWithLedger(sm, config.DataDir)
+		srv.localBackend = backend.NewLocalBackendWithLedger(sm, featuregate.NewDataLedger(config.DataDir))
 	}
 
 	// Create core services. These are UN-namespaced: no composite (tenant,
