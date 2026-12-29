@@ -810,7 +810,8 @@ when the named replica does.
   and replaces `--dynamic-membership`, which stays opt-in, leader-only and
   quorum-guarded until then. It never goes below the desired size, never removes
   a healthy voter, and removes a silent node only after a wait and only when its
-  replacement has caught up.
+  replacement has caught up. In the system shard it gives a vote only to a node of
+  the system tenant ([plans/3770.md](../plans/3770.md), planned).
 - **Refusing to start a first node in FIPS 140-3 mode.** Rejected. The Noise NK
   suite cannot run there — its X25519 handshake is not an approved
   key-agreement scheme — but nothing about being a first node requires Noise:
