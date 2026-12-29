@@ -2,19 +2,6 @@
 # its reason. unplaced_suites_test.go finds the suites and the jobs, and
 # describes the names. An entry leaves this list when a job runs its suite.
 
-- suite: module sdk/go/gorm/conformance
-  reason: >-
-    `make test-gorm` compiles it and no job runs it (#3288). Measured on
-    2026-10-01 (its README): the node target ran 400 tests, 382 passed,
-    0 failed, 18 skipped. The mysql target failed in every run:
-    TestConcurrentMany2ManyAssociation in all four, TestSelectWithUpdate in
-    three, TestBelongsToAssociation in one. The pgsql target failed in every
-    run: TestMigrateArrayTypeModel in all three,
-    TestConcurrentMany2ManyAssociation in two, TestBelongsToAssociation,
-    TestHasManyAssociation and TestPolymorphicHasManyAssociation in one. The
-    README also says that TestConcurrentMany2ManyAssociation passed on every
-    wire run under pessimistic SQL concurrency, the mode each target now uses.
-
 - suite: module test/performance/etcd-benchmark
   reason: >-
     It holds only benchmarks, behind the `benchmark` tag, that compare etcd with

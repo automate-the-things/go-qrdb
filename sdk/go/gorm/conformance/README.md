@@ -20,12 +20,13 @@ upstream test suite against qrdb, over three surfaces:
 - **pgsql** — [`gorm.io/driver/postgres`](https://gorm.io/driver/postgres)
   over qrdb's PostgreSQL wire protocol server, mTLS-authenticated.
 
-**This is infrastructure, not a gate.** A tracked fraction of the upstream
-suite fails on every target and is expected to — see
-[Observed results](#observed-results) below, where **pgsql** remains the
-weakest target, blocked now on `pg_catalog` introspection rather than on the
-DDL gaps that originally dominated it. The point of this harness is that the
-RED is *precise, tracked, and ratcheted*, not that it is green.
+**It runs at night, not on a pull request.** The `gorm-conformance` job of
+`.github/workflows/ci.yml` runs the **node** and **mysql** targets every
+night; a failure is reported with the other nightly jobs' failures. The
+**pgsql** target is run by hand: `TestMigrateArrayTypeModel` fails on it,
+because the table catalog keeps no declared PostgreSQL type, so an array
+column does not read back as one. Its allowlist entry ends on 2026-12-31, and
+the target fails from that day until the test passes.
 
 ## Why a separate module
 
@@ -39,9 +40,9 @@ module also means:
 
 - `go test ./...` at the repository root never touches it.
 - `make test-sdk` never touches it.
-- `make test`, `make integration-test`, and `make all` never touch it (see
-  the Makefile's "GORM Conformance Suite" section) — a red run here can
-  never fail a build that isn't explicitly asking for it.
+- `make test`, `make integration-test`, and `make all` never touch it. Its own
+  targets are in the Makefile's "GORM conformance suite" section, and the
+  nightly job calls them.
 
 ### Module resolution
 
@@ -75,7 +76,7 @@ sdk/go/gorm/conformance/
   .gitignore              # excludes materialized upstream *_test.go
   GORM_SUITE.lock         # pinned tag, hashes, exclusions, budgets
   sync.go                 # go run sync.go [-clean] — fetch/verify/materialize
-  runner.go               # go run runner.go -target=... — ratchet reconciler
+  runner.go               # go run runner.go -target=... go test ... — ratchet reconciler
   qrdb_tests_test.go      # substitute for upstream tests_test.go
   qrdb_harness_test.go    # qrdbd subprocess lifecycle for mysql/pgsql targets
   qrdb_allowlist_test.go  # typed, compiled ratchet table
@@ -106,9 +107,7 @@ gorm-conformance: RATCHET VIOLATION — see above
 
 and writes a machine-readable copy to
 `coverage/gorm-conformance-<target>.json`. Exit code is non-zero if the
-ratchet finds a violation — see [The ratchet](#the-ratchet). It is non-zero
-today on all three targets: there are real failures outside the allowlist on
-every one of them (see [Observed results](#observed-results)).
+ratchet finds a violation — see [The ratchet](#the-ratchet).
 
 `GORM_QRDB_TARGET` has **no default**. Running `go test -tags
 gormconformance ./...` directly without setting it is a fatal error by
