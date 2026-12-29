@@ -224,6 +224,15 @@ func cosignerKey(name string, fill byte) CosignerKey {
 	return CosignerKey{Name: name, PublicKey: bytes.Repeat([]byte{fill}, 32)}
 }
 
+// cosignerSet returns n cosigners with distinct names and keys.
+func cosignerSet(n int) []CosignerKey {
+	set := make([]CosignerKey, n)
+	for i := range set {
+		set[i] = cosignerKey("witness"+strconv.Itoa(i+1)+".example.com", byte(i+1))
+	}
+	return set
+}
+
 func TestChain_Create_RefusesInvalidCosigners(t *testing.T) {
 	w1, w2 := cosignerKey("witness1.example.com", 1), cosignerKey("witness2.example.com", 2)
 	for name, tc := range map[string]struct {
@@ -241,6 +250,9 @@ func TestChain_Create_RefusesInvalidCosigners(t *testing.T) {
 		"threshold with empty set": {nil, 1},
 		"zero threshold":           {[]CosignerKey{w1, w2}, 0},
 		"negative threshold":       {[]CosignerKey{w1}, -1},
+		// A checkpoint holds 16 signature lines, one of them the log's.
+		"threshold above note capacity": {cosignerSet(16), 16},
+		"17 cosigners threshold 17":     {cosignerSet(17), 17},
 	} {
 		t.Run(name, func(t *testing.T) {
 			desc := testDescriptor(false)
@@ -279,6 +291,25 @@ func TestDescriptor_CosignersRoundTrip(t *testing.T) {
 	desc.CosignThreshold = 2
 	c, stg := NewChain(), memory.NewStorage()
 	if err := c.Create(stg, testLog, desc); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	read, err := ReadDescriptor(stg, testLog)
+	if err != nil {
+		t.Fatalf("ReadDescriptor: %v", err)
+	}
+	if !reflect.DeepEqual(*read, desc) {
+		t.Fatalf("ReadDescriptor = %+v, want %+v", *read, desc)
+	}
+}
+
+// TestChain_Create_AcceptsThresholdAtNoteCapacity: 15 cosigners with
+// threshold 15, the most a checkpoint holds beside the log's own signature,
+// create the log.
+func TestChain_Create_AcceptsThresholdAtNoteCapacity(t *testing.T) {
+	desc := testDescriptor(false)
+	desc.Cosigners, desc.CosignThreshold = cosignerSet(15), 15
+	stg := memory.NewStorage()
+	if err := NewChain().Create(stg, testLog, desc); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	read, err := ReadDescriptor(stg, testLog)
