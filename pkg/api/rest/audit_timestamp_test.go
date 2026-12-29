@@ -77,4 +77,11 @@ func TestUpdateUser_RefusesALastAuthSuffix(t *testing.T) {
 	if updates != 0 {
 		t.Errorf("%d updates reached the service with a suffixed timestamp", updates)
 	}
+
+	rec := httptest.NewRecorder()
+	body := `{"last_auth":"2026-01-01T00:00:00+01:00"}`
+	srv.dispatch(rec, httptest.NewRequest(http.MethodPut, "/users/1001", strings.NewReader(body)))
+	if rec.Code != http.StatusOK || updates != 1 {
+		t.Errorf("last_auth without a suffix: status %d and %d updates, want 200 and 1", rec.Code, updates)
+	}
 }
