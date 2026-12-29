@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/testutil/memdir"
 )
 
@@ -196,13 +197,92 @@ func TestRecordNameKey_HeaderSelectsMAC(t *testing.T) {
 		checkNameKeyRefused[*algparams.MalformedHeaderError](t, dir)
 	})
 	t.Run("TagOfAnotherSize", func(t *testing.T) {
-		if err := checkNameTagSize("HMAC-SHA-256", sha256.Size); err != nil {
-			t.Errorf("a 32-byte tag is refused: %v", err)
+		for _, size := range []int{sha256.Size, sha512.Size} {
+			if err := checkNameTagSize("a MAC", size); err != nil {
+				t.Errorf("a %d-byte tag is refused: %v", size, err)
+			}
 		}
-		if _, ok := errors.AsType[*algparams.MalformedHeaderError](checkNameTagSize("HMAC-SHA-512", sha512.Size)); !ok {
-			t.Error("a 64-byte tag is not refused with *MalformedHeaderError")
+		if _, ok := errors.AsType[*algparams.MalformedHeaderError](checkNameTagSize("a MAC", sha512.Size384)); !ok {
+			t.Error("a 48-byte tag is not refused with *MalformedHeaderError")
 		}
 	})
+}
+
+// TestRecordNameKey_NonDefaultMACSurvivesReopen: a store whose record names
+// are made with a MAC that is not the default is served by an engine opened
+// later, which mints with the default: by key, by List and by an iterator. The
+// stored header says which MAC names a record, for what the later engine
+// writes too.
+func TestRecordNameKey_NonDefaultMACSurvivesReopen(t *testing.T) {
+	dir := memdir.TempDir(t)
+	e := openIdentityEncrypted(t, dir)
+	e.algorithms = algparams.Selection{MAC: algparams.HMACSHA512}
+	if err := e.Set([]byte("a"), []byte("1")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	b := e.Batch()
+	if err := b.Set([]byte("b"), []byte("2")); err != nil {
+		t.Fatalf("batch Set: %v", err)
+	}
+	if err := b.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	stored := readNameKey(t, dir)
+
+	e = openIdentityEncrypted(t, dir)
+	defer e.Close()
+	if err := e.Set([]byte("c"), []byte("3")); err != nil {
+		t.Fatalf("Set after reopen: %v", err)
+	}
+	if !bytes.Equal(readNameKey(t, dir), stored) {
+		t.Fatal("the reopened store has another record-name key file")
+	}
+	h, storeKey, err := algparams.Parse(stored)
+	if want := (algparams.Header{MAC: algparams.HMACSHA512}); err != nil || h != want {
+		t.Fatalf("header = %+v, %v; want %+v", h, err, want)
+	}
+
+	want := map[string]string{"a": "1", "b": "2", "c": "3"}
+	for key, value := range want {
+		mac := hmac.New(sha512.New, storeKey)
+		mac.Write(stored[:len(stored)-len(storeKey)])
+		mac.Write([]byte(key))
+		name := hex.EncodeToString(mac.Sum(nil))
+		if _, err := os.Stat(filepath.Join(e.shardDir(name), name)); err != nil {
+			t.Errorf("no record of %q at its HMAC-SHA-512 name: %v", key, err)
+		}
+		if got, err := e.Get([]byte(key)); err != nil || string(got) != value {
+			t.Errorf("Get(%q) = %q, %v; want %q", key, got, err, value)
+		}
+	}
+	keys, err := e.List(nil)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if got := string(bytes.Join(keys, nil)); got != "abc" {
+		t.Errorf("List = %q, want a, b and c", keys)
+	}
+	it := e.NewIterator(&storage.IteratorOptions{})
+	defer it.Close()
+	seen := 0
+	for ok := it.SeekToFirst(); ok; ok = it.Next() {
+		if key := string(it.Key()); string(it.Value()) != want[key] {
+			t.Errorf("iterator: %q = %q, want %q", key, it.Value(), want[key])
+		}
+		seen++
+	}
+	if err := it.Error(); err != nil || seen != len(want) {
+		t.Errorf("iterator saw %d records, %v; want %d", seen, err, len(want))
+	}
+	if err := e.Delete([]byte("a")); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if ok, err := e.Exists([]byte("a")); err != nil || ok {
+		t.Errorf("Exists after Delete = %t, %v; want false", ok, err)
+	}
 }
 
 // TestRecordNameKey_HeaderlessKeyFileRefused pins that a key file holding the
