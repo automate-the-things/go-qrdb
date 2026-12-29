@@ -25,6 +25,9 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 )
 
@@ -106,6 +109,142 @@ func TestAdminService_AddMember_Identity(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ledgerAdmin is an admin service over clusteredMockHost whose adds commit,
+// with a join ledger bound to store.
+func ledgerAdmin(store kvstore.AtomicKVStore) (*AdminService, *mockHost) {
+	host := clusteredMockHost()
+	commit := func(context.Context, uint64, uint64, string) (*quicraft.RequestState, error) {
+		return newCompletedRequestState(quicraft.RequestResult{}), nil
+	}
+	host.requestAddNodeFn, host.requestAddObserverFn = commit, commit
+	svc := NewAdminService(host).(*AdminService)
+	BindMemberLedger(svc, clusterenroll.NewMemberLedger(store, "test.cluster"))
+	return svc, host
+}
+
+// A node the join ledger vouches for is added without an identity, as a voter
+// and as an observer; a node it does not know still needs one.
+func TestAdminService_AddMember_ReadsTheJoinLedger(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemoryKVStore()
+	if err := clusterenroll.NewMemberLedger(store, "test.cluster").RecordAdded(ctx, 4, "four.example:1", identityNewNode, nil); err != nil {
+		t.Fatalf("RecordAdded: %v", err)
+	}
+	svc, host := ledgerAdmin(store)
+
+	if err := svc.AddMember(ctx, shard.ShardKV, 4, "four.example:1", ""); err != nil {
+		t.Fatalf("AddMember of an admitted node = %v", err)
+	}
+	if err := svc.AddObserverMember(ctx, shard.ShardKV, 4, "four.example:1", ""); err != nil {
+		t.Fatalf("AddObserverMember of an admitted node = %v", err)
+	}
+	want := []string{identityNewNode}
+	if !slices.Equal(host.addedIdentities, want) || !slices.Equal(host.addedObserverIdentities, want) {
+		t.Fatalf("proposed %v and %v, want %v each", host.addedIdentities, host.addedObserverIdentities, want)
+	}
+
+	var mie *MemberIdentityError
+	if err := svc.AddMember(ctx, shard.ShardKV, 5, "five.example:1", ""); !errors.As(err, &mie) || mie.Refusal() != IdentityUnknown {
+		t.Fatalf("AddMember of an unknown node = %v, want a refusal for the missing identity", err)
+	}
+	if err := svc.AddMember(ctx, shard.ShardKV, 4, "four.example:1", identityTwo); !errors.As(err, &mie) || mie.Refusal() != IdentityConflict {
+		t.Fatalf("AddMember with another identity than the recorded one = %v, want a conflict", err)
+	}
+	if len(host.addedIdentities) != 1 {
+		t.Fatalf("a refused add must propose nothing, proposed %v", host.addedIdentities)
+	}
+}
+
+// An add with an identity is recorded once it is committed: the number and the
+// key are then taken, and the same node is added elsewhere without one. An add
+// that fails, or one to another shard, records nothing.
+func TestAdminService_AddMember_RecordsTheAddedNode(t *testing.T) {
+	ctx := context.Background()
+	for name, add := range map[string]func(*AdminService, uint64, uint64, string, string) error{
+		"voter": func(s *AdminService, shardID, replicaID uint64, addr, identity string) error {
+			return s.AddMember(ctx, shardID, replicaID, addr, identity)
+		},
+		"observer": func(s *AdminService, shardID, replicaID uint64, addr, identity string) error {
+			return s.AddObserverMember(ctx, shardID, replicaID, addr, identity)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := kvstore.NewMemoryKVStore()
+			svc, host := ledgerAdmin(store)
+			recorded := func() string {
+				t.Helper()
+				identity, err := clusterenroll.NewMemberLedger(store, "test.cluster").AdmittedIdentity(ctx, shard.ShardKV, 4, "four.example:1", "", nil)
+				if err != nil {
+					t.Fatalf("AdmittedIdentity: %v", err)
+				}
+				return identity
+			}
+
+			if err := add(svc, 77, 1, "four.example:1", identityNewNode); err != nil {
+				t.Fatalf("add to another shard = %v", err)
+			}
+			if got := recorded(); got != "" {
+				t.Fatalf("an add to another shard recorded %q", got)
+			}
+
+			commitVoter, commitObserver := host.requestAddNodeFn, host.requestAddObserverFn
+			refuse := func(context.Context, uint64, uint64, string) (*quicraft.RequestState, error) {
+				return nil, errProposalStopped
+			}
+			host.requestAddNodeFn, host.requestAddObserverFn = refuse, refuse
+			if err := add(svc, shard.ShardKV, 4, "four.example:1", identityNewNode); !errors.Is(err, errProposalStopped) {
+				t.Fatalf("refused add = %v, want the refusal", err)
+			}
+			if got := recorded(); got != "" {
+				t.Fatalf("a refused add recorded %q", got)
+			}
+
+			host.requestAddNodeFn, host.requestAddObserverFn = commitVoter, commitObserver
+			if err := add(svc, shard.ShardKV, 4, "four.example:1", identityNewNode); err != nil {
+				t.Fatalf("add = %v", err)
+			}
+			if got := recorded(); got != identityNewNode {
+				t.Fatalf("recorded identity %q, want %q", got, identityNewNode)
+			}
+			var mismatch *cluster.MemberAddressMismatchError
+			if err := add(svc, shard.ShardKV, 4, "five.example:1", identityTwo); !errors.As(err, &mismatch) {
+				t.Fatalf("add of another node under the recorded number = %v, want *cluster.MemberAddressMismatchError", err)
+			}
+		})
+	}
+}
+
+// failingLedgerStore refuses every write.
+type failingLedgerStore struct{ kvstore.AtomicKVStore }
+
+func (failingLedgerStore) PutIfAbsent(context.Context, string, []byte) (bool, error) {
+	return false, errProposalStopped
+}
+
+// The add is committed before it is recorded, so a ledger that cannot be
+// written does not turn it into a failure.
+func TestAdminService_AddMember_LedgerWriteFailureKeepsTheAdd(t *testing.T) {
+	svc, host := ledgerAdmin(failingLedgerStore{kvstore.NewMemoryKVStore()})
+	if err := svc.AddMember(context.Background(), shard.ShardKV, 4, "four.example:1", identityNewNode); err != nil {
+		t.Fatalf("AddMember = %v, want the committed add to stand", err)
+	}
+	if !slices.Equal(host.addedIdentities, []string{identityNewNode}) {
+		t.Fatalf("proposed %v", host.addedIdentities)
+	}
+}
+
+func TestCommittedMembers_ReadsTheHost(t *testing.T) {
+	svc, host := ledgerAdmin(kvstore.NewMemoryKVStore())
+	m, err := CommittedMembers(svc).SyncGetShardMembership(context.Background(), shard.ShardKV)
+	if err != nil || m != host.memberships[shard.ShardKV] {
+		t.Fatalf("SyncGetShardMembership = %v, %v; want the host's membership", m, err)
+	}
+	if r := CommittedMembers(nil); r != nil {
+		t.Fatalf("CommittedMembers without an admin service = %v, want none", r)
+	}
+	BindMemberLedger(nil, nil) // nothing to bind to
 }
 
 func TestMemberIdentityError_Error(t *testing.T) {

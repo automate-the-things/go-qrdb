@@ -127,6 +127,26 @@ type admittedRecord struct {
 	// for audit only -- a retirement can be logged against the exact
 	// certificate it retires. Never used to look anything up.
 	Serial string `json:"serial,omitempty"`
+
+	// ReplicaID and Identity are the replica number and the member identity
+	// the cluster vouches for (see join_ledger.go). Both are zero in a record
+	// a node wrote about itself.
+	ReplicaID uint64 `json:"replica_id,omitempty"`
+	Identity  string `json:"identity,omitempty"`
+
+	// Added marks a record that member add created: no certificate was
+	// issued through this package for the node.
+	Added bool `json:"added,omitempty"`
+}
+
+// addedOnly reports whether member add is all the record stands for. Such a
+// node was never issued a certificate here, so the record does not refuse it
+// a join token, as an admission does.
+func (r admittedRecord) addedOnly() bool { return r.Added && r.NotAfter.IsZero() }
+
+// lapsed reports whether the certificate the record was made for has expired.
+func (r admittedRecord) lapsed() bool {
+	return !r.NotAfter.IsZero() && !time.Now().Before(r.NotAfter)
 }
 
 // retiredRecord is the JSON envelope a RETIRED joinIdentityPrefix record
@@ -139,13 +159,13 @@ type retiredRecord struct {
 // encodeAdmitted builds the value PromoteJoinIdentityAdmitted and
 // MarkJoinIdentityAdmitted write for a newly (re-)admitted identity.
 func encodeAdmitted(notAfter time.Time, serial string) []byte {
-	// admittedRecord's fields are all JSON-safe (time.Time, string); this
-	// cannot fail for any value this package constructs.
-	data, _ := json.Marshal(admittedRecord{
-		AdmittedAt: time.Now().UTC(),
-		NotAfter:   notAfter.UTC(),
-		Serial:     serial,
-	})
+	return encodeAdmittedRecord(admittedRecord{AdmittedAt: time.Now().UTC(), NotAfter: notAfter.UTC(), Serial: serial})
+}
+
+func encodeAdmittedRecord(rec admittedRecord) []byte {
+	// admittedRecord's fields are all JSON-safe; this cannot fail for any
+	// value this package constructs.
+	data, _ := json.Marshal(rec)
 	return append([]byte(admittedValuePrefix), data...)
 }
 
@@ -208,7 +228,9 @@ const (
 	// NotAfter has passed: eligible to be renewed under the ordinary join
 	// rules, exactly like identityAbsent, EXCEPT that ReserveJoinIdentity
 	// must reclaim it via CompareAndSwap from its exact value rather than
-	// PutIfAbsent (the key is not absent, it holds the lapsed record).
+	// PutIfAbsent (the key is not absent, it holds the lapsed record). A
+	// node that only member add recorded is in this state too: it has never
+	// been issued a certificate here.
 	identityLapsed
 	// identityRetired means an admin has permanently refused this
 	// identity (RetireJoinIdentity): never reclaimed, never lapses.
@@ -238,10 +260,10 @@ func classifyIdentityValue(data []byte) identityState {
 	if !ok {
 		return identityActive
 	}
-	if rec.NotAfter.IsZero() || time.Now().Before(rec.NotAfter) {
-		return identityActive
+	if rec.lapsed() || rec.addedOnly() {
+		return identityLapsed
 	}
-	return identityLapsed
+	return identityActive
 }
 
 // identityBlocksAdmission reports whether state must refuse a new mint or
@@ -533,10 +555,24 @@ func MarkJoinIdentityAdmitted(ctx context.Context, store kvstore.AtomicKVStore, 
 	if err != nil {
 		return &JoinTokenStoreError{Op: "putifabsent", Detail: identityKey, Err: err}
 	}
-	if !stored {
-		slog.InfoContext(ctx, "member-side CSR join: identity already recorded admitted",
-			"node_uri", nodeURI)
+	if stored {
+		return nil
 	}
+	current, err := store.Get(ctx, identityKey)
+	if err != nil {
+		return &JoinTokenStoreError{Op: "get", Detail: identityKey, Err: err}
+	}
+	if rec, ok := parseAdmitted(current); ok && rec.addedOnly() {
+		// member add recorded the node first: its certificate is all that is
+		// missing. The number and the identity stay as they were recorded.
+		rec.NotAfter, rec.Serial = notAfter.UTC(), serial
+		if _, err := store.CompareAndSwap(ctx, identityKey, current, encodeAdmittedRecord(rec)); err != nil {
+			return &JoinTokenStoreError{Op: "compareandswap", Detail: identityKey, Err: err}
+		}
+		return nil
+	}
+	slog.InfoContext(ctx, "member-side CSR join: identity already recorded admitted",
+		"node_uri", nodeURI)
 	return nil
 }
 
@@ -650,10 +686,16 @@ func ReserveJoinIdentity(ctx context.Context, store kvstore.AtomicKVStore, nodeU
 // or finds anything else, leaves the original error as the honest answer
 // -- the outcome is still genuinely unknown.
 func PromoteJoinIdentityAdmitted(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, pending []byte, notAfter time.Time, serial string) error {
+	return promoteJoinRecord(ctx, store, nodeURI, pending, admittedRecord{NotAfter: notAfter, Serial: serial})
+}
+
+// promoteJoinRecord is PromoteJoinIdentityAdmitted for a whole record.
+func promoteJoinRecord(ctx context.Context, store kvstore.AtomicKVStore, nodeURI string, pending []byte, rec admittedRecord) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), promoteReleaseTimeout)
 	defer cancel()
 	identityKey := joinIdentityPrefix + nodeURI
-	admitted := encodeAdmitted(notAfter, serial)
+	rec.AdmittedAt, rec.NotAfter = time.Now().UTC(), rec.NotAfter.UTC()
+	admitted := encodeAdmittedRecord(rec)
 	swapped, err := store.CompareAndSwap(ctx, identityKey, pending, admitted)
 	if err != nil {
 		if current, getErr := store.Get(ctx, identityKey); getErr == nil && bytes.Equal(current, admitted) {
