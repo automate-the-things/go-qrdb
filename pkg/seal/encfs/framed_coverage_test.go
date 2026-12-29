@@ -18,6 +18,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -677,7 +678,7 @@ func TestFramed_TornHeaderUnderAnotherAEAD(t *testing.T) {
 			if err := f.Close(); err != nil {
 				t.Fatal(err)
 			}
-			whole, err := os.ReadFile(path) // #nosec G304 -- test file under t.TempDir
+			whole, err := fs.ReadFile(os.DirFS(dir), "000003.log")
 			if err != nil {
 				t.Fatal(err)
 			}

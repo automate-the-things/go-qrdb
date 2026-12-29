@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -244,13 +245,14 @@ func TestPebble_SurvivesRestartUnderNonDefaultAEAD(t *testing.T) {
 // the AEAD their header names.
 func storedAEADs(t *testing.T, dir string) map[string]map[string]int {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*"))
+	files := os.DirFS(dir)
+	names, err := fs.Glob(files, "*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := map[string]map[string]int{}
-	for _, path := range files {
-		raw, err := os.ReadFile(path) // #nosec G304 -- test file under t.TempDir
+	for _, name := range names {
+		raw, err := fs.ReadFile(files, name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,9 +261,9 @@ func storedAEADs(t *testing.T, dir string) map[string]map[string]int {
 			continue // not an encrypted file
 		}
 		if err != nil {
-			t.Fatalf("%s: %v", path, err)
+			t.Fatalf("%s: %v", name, err)
 		}
-		ext := filepath.Ext(path)
+		ext := filepath.Ext(name)
 		if out[ext] == nil {
 			out[ext] = map[string]int{}
 		}
