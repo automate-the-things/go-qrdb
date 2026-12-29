@@ -2134,11 +2134,10 @@ vet-sdk:
 # check-no-deprecated-credential-retrieve, check-no-alias-language and check-lean-standalone each run
 # a subset of those tests under the same $(GOTEST), so lint-gates runs them through check-action-pins
 # alone and never twice. CI runs lint-gates in the legs LINT_GATES_LEGS, one job each (ci.yml's
-# lint-gates matrix), split by measured time: `buildgates` is check-action-pins, `analyzer` the
-# secure-analyzer self-test, `gates` the rest.
-LINT_GATES_LEGS       := gates buildgates analyzer
-LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace
-LINT_GATES_analyzer   := test-secure-analyzer
+# lint-gates matrix), split by measured time: `buildgates` is check-action-pins, its prebuild trace
+# and the secure-analyzer self-test, `gates` the rest.
+LINT_GATES_LEGS       := gates buildgates
+LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace test-secure-analyzer
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking \
 	check-licence-headers test-licence-headers test-deps-check test-trivy-db \
