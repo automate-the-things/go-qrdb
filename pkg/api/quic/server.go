@@ -50,6 +50,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -106,6 +107,7 @@ type Server struct {
 	ceremonyCA        ceremony.CeremonyCA
 	tenantSvc         tenant.TenantServicer
 	volumeSvc         volume.Service
+	protection        *protection.Reporter
 	backupSvc         service.BackupServicer
 	rebalanceSvc      service.RebalanceServicer
 	embeddingSvc      service.EmbeddingServicer
@@ -650,6 +652,12 @@ func WithTenantService(svc tenant.TenantServicer) ServerOption {
 // management surface (docs/volume-pools/api.md).
 func WithVolumeService(svc volume.Service) ServerOption {
 	return func(s *Server) { s.volumeSvc = svc }
+}
+
+// WithProtectionReporter configures the QUIC server with the node's
+// protection reporter, which answers for a tenant's store and a volume pool.
+func WithProtectionReporter(r *protection.Reporter) ServerOption {
+	return func(s *Server) { s.protection = r }
 }
 
 // WithBackupService configures the QUIC server with a backup management service.

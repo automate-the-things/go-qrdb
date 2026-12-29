@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -307,6 +308,7 @@ type qrdbServiceServer struct {
 	policySvc     service.PolicyServicer
 	tenantSvc     tenant.TenantServicer
 	volumeSvc     volume.Service
+	protection    *protection.Reporter
 	userSvc       user.UserServicer
 	roleSvc       role.RoleServicer
 	groupSvc      group.GroupServicer

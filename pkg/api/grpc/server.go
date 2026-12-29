@@ -54,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -131,6 +132,7 @@ type Server struct {
 	policySvc         service.PolicyServicer
 	tenantSvc         tenant.TenantServicer
 	volumeSvc         volume.Service
+	protection        *protection.Reporter
 	userSvc           user.UserServicer
 	roleSvc           role.RoleServicer
 	groupSvc          group.GroupServicer
@@ -564,6 +566,13 @@ func WithVolumeService(svc volume.Service) ServerOption {
 	return func(s *Server) { s.volumeSvc = svc }
 }
 
+// WithProtectionReporter configures the gRPC server with the node's
+// protection reporter, which answers TenantProtectionReport and
+// VolumePoolProtectionReport.
+func WithProtectionReporter(r *protection.Reporter) ServerOption {
+	return func(s *Server) { s.protection = r }
+}
+
 // WithBackupService configures the gRPC server with a backup management service.
 func WithBackupService(svc service.BackupServicer) ServerOption {
 	return func(s *Server) { s.backupSvc = svc }
@@ -853,6 +862,7 @@ func (s *Server) Start() error {
 		policySvc:         s.policySvc,
 		tenantSvc:         s.tenantSvc,
 		volumeSvc:         s.volumeSvc,
+		protection:        s.protection,
 		userSvc:           s.userSvc,
 		userAuthFactorSvc: s.userAuthFactorSvc,
 		roleSvc:           s.roleSvc,

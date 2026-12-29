@@ -288,6 +288,8 @@ var expectedMethods = []string{
 	"volumepool.MoveTenant",
 	"volumepool.GetMove",
 	"volumepool.CancelMove",
+	"volumepool.ProtectionReport",
+	"tenant.ProtectionReport",
 	"tenant.TrustAnchorAdd",
 	"tenant.TrustAnchorList",
 	"tenant.TrustAnchorRemove",
@@ -308,6 +310,9 @@ func TestBuildHandlers_RegistersAllMethods(t *testing.T) {
 func TestBuildHandlers_MethodCount(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{})
 
+	// 219 = 217 + tenant.ProtectionReport and volumepool.ProtectionReport,
+	// how a tenant's store and a volume pool are protected
+	// (docs/multi-tenancy/api.md, docs/volume-pools/api.md).
 	// 217 = 216 + mvcc.MovePrefix, the atomic prefix move (go-qrdb#926).
 	// 216 = 207 + the nine group.* IAM group methods (go-qrdb#1651).
 	// 207 = 206 + role.ListPermissionCatalog (docs/18 V12).
@@ -403,7 +408,9 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// cluster feature activation (go-qrdb#2124).
 	// 228 = 226 + tenant.SetPlacementPolicy and tenant.GetPlacementPolicy
 	// (go-qrdb#2210).
-	const wantCount = 228
+	// 230 = 228 + tenant.ProtectionReport and volumepool.ProtectionReport
+	// (go-qrdb#2720).
+	const wantCount = 230
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}
@@ -508,7 +515,7 @@ func TestBuildHandlers_CategoryCounts(t *testing.T) {
 		"cert":     8,
 		"barrier":  22,
 		"ceremony": 3,
-		"tenant":   16,
+		"tenant":   17,
 		"sql":      1,
 	}
 

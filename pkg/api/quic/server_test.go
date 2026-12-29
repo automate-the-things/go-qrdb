@@ -324,9 +324,11 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		"volumepool.List": true, "volumepool.Get": true, "volumepool.Create": true,
 		"volumepool.Update": true, "volumepool.Delete": true, "volumepool.ListTenants": true,
 		"volumepool.MoveTenant": true, "volumepool.GetMove": true, "volumepool.CancelMove": true,
-		"tenant.TrustAnchorAdd":    true,
-		"tenant.TrustAnchorList":   true,
-		"tenant.TrustAnchorRemove": true,
+		"volumepool.ProtectionReport": true,
+		"tenant.ProtectionReport":     true,
+		"tenant.TrustAnchorAdd":       true,
+		"tenant.TrustAnchorList":      true,
+		"tenant.TrustAnchorRemove":    true,
 	}
 
 	for method := range srv.handlers {
