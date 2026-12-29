@@ -3940,7 +3940,8 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			return sm.Result{Value: 1}, nil, nil
 		}
 		// What follows clears the entries under the name, and with them those
-		// of any index sharing its key range: a command carrying
+		// of any index sharing its key range, which it refills
+		// (replaceIndex): a command carrying
 		// protocol.IndexCreateOptions.NameRangesRebuild is refused here
 		// instead (go-qrdb#2825).
 		if opts.NameRangesRebuild {
@@ -4049,10 +4050,8 @@ type indexCreate struct {
 // publishIndex publishes idx as c's definition for the rest of the update,
 // whose later writes maintain it in the same batch. The index c replaces is
 // closed only once the update has committed; if the update fails instead,
-// the undo puts c's previous definition back, closes idx and runs dropped
-// (when not nil), which removes what the create built outside the update
-// batch.
-func (s *PebbleStateMachine) publishIndex(c indexCreate, idx *pebbleindex.Index, dropped func()) {
+// the undo puts c's previous definition back and closes idx.
+func (s *PebbleStateMachine) publishIndex(c indexCreate, idx *pebbleindex.Index) {
 	restore := s.indexDefinitionRestore(c.name)
 	s.indexes[c.name] = idx
 	s.indexOwners[c.name] = c.owner
@@ -4079,9 +4078,6 @@ func (s *PebbleStateMachine) publishIndex(c indexCreate, idx *pebbleindex.Index,
 	s.stageIndexChange(func() {
 		restore()
 		_ = idx.Close()
-		if dropped != nil {
-			dropped()
-		}
 	}, retire)
 }
 
