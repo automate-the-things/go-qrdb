@@ -2695,6 +2695,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrPINStorageNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrPINStrategyNotSet	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrPINTooShort	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrPassphraseStrategyNotSoftware	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrPoolNotConfigured	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrPreconditionFailed	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 19
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrQuorumLost	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 28
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrRaft	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 10
@@ -4627,6 +4628,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyReasonCertificateNotValidNow
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyTrust	type = github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Trust
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyTrust.Algorithms	field []github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Algorithm
 github.com/jeremyhahn/go-qrdb/sdk/go.PlacementPolicyTrust.Anchors	embedded github.com/jeremyhahn/go-qrdb/pkg/barrierinit.Anchors
+github.com/jeremyhahn/go-qrdb/sdk/go.PoolsUnresolvedError	type = github.com/jeremyhahn/go-qrdb/pkg/seal.PoolsUnresolvedError
+github.com/jeremyhahn/go-qrdb/sdk/go.PoolsUnresolvedError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.PoolsUnresolvedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.PoolsUnresolvedError.Pools	field []string
+github.com/jeremyhahn/go-qrdb/sdk/go.PoolsUnresolvedError.Unwrap	method (*T)() []error
 github.com/jeremyhahn/go-qrdb/sdk/go.Principal	type = github.com/jeremyhahn/go-qrdb/pkg/auth.Principal
 github.com/jeremyhahn/go-qrdb/sdk/go.Principal.Active	field bool `json:"active"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Principal.Email	field string `json:"email,omitempty"`
