@@ -15,6 +15,7 @@ package seal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"crypto/rand"
@@ -38,6 +39,7 @@ const (
 
 	// UnsealKeyCheckSize is the length of the check value UnsealKeyCheck
 	// returns: the algorithm header naming HKDF-SHA-256 (22), then the digest.
+	// HKDF-SHA-512 has a name of the same length and so gives the same size.
 	UnsealKeyCheckSize = 22 + unsealKeyDigestSize
 
 	// unsealKeyCheckInfo binds the digest's derivation to its purpose, so no
@@ -54,6 +56,16 @@ const (
 // reconstructs against it (ArmShamir).
 func UnsealKeyCheck(unsealKey []byte) ([]byte, error) {
 	return unsealKeyCheck(algparams.Header{KDF: algparams.HKDFSHA256, KDFOutputLength: unsealKeyDigestSize}, unsealKey)
+}
+
+// newUnsealKeyCheck returns the check value of an unseal key this barrier has
+// just made, derived with the selected KDF or, without a selection, as
+// UnsealKeyCheck does.
+func (b *StorageBarrier) newUnsealKeyCheck(unsealKey []byte) ([]byte, error) {
+	return unsealKeyCheck(algparams.Header{
+		KDF:             cmp.Or(b.algorithms.KDF, algparams.HKDFSHA256),
+		KDFOutputLength: unsealKeyDigestSize,
+	}, unsealKey)
 }
 
 // unsealKeyCheck returns the check value of unsealKey under h.
@@ -217,7 +229,7 @@ func (b *StorageBarrier) PrepareShamir(ctx context.Context, policy FactorPolicy)
 	var check []byte
 	if err := key.WithBytes(func(k []byte) error {
 		var cerr error
-		check, cerr = UnsealKeyCheck(k)
+		check, cerr = b.newUnsealKeyCheck(k)
 		return cerr
 	}); err != nil {
 		key.Destroy()

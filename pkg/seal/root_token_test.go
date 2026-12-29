@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"testing"
@@ -35,7 +36,7 @@ func TestRootToken_CarriesHeaderInsideMAC(t *testing.T) {
 	want := algparams.Header{MAC: algparams.HMACSHA256}
 
 	// A minted token starts with the header.
-	minted, err := deriveRootToken(buf)
+	minted, err := deriveRootToken(algparams.Selection{}, buf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +74,42 @@ func TestRootToken_CarriesHeaderInsideMAC(t *testing.T) {
 	}
 }
 
+// TestRootToken_NonDefaultMAC: the token a quorum mints on a barrier that
+// selects HMAC-SHA-512 names it and carries a MAC of its size.
+func TestRootToken_NonDefaultMAC(t *testing.T) {
+	f := newHolderFixture(t, 2, 3)
+	f.b.algorithms = algparams.Selection{MAC: algparams.HMACSHA512}
+	o := f.quorum(DomainUnseal, OpRootToken, "h1", "h2")
+	if o.RootToken == nil {
+		t.Fatalf("no root token at the threshold: %+v", o)
+	}
+	raw, err := hex.DecodeString(o.RootToken.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, mac, err := algparams.Parse(raw)
+	if want := (algparams.Header{MAC: algparams.HMACSHA512}); err != nil || h != want || len(mac) != sha512.Size {
+		t.Fatalf("token header = %+v, a MAC of %d bytes, %v; want %+v and %d", h, len(mac), err, want, sha512.Size)
+	}
+
+	nonce := bytes.Repeat([]byte{9}, rootTokenSize)
+	buf, err := secure.NewBufferFromBytes(rootKeyOf(t, f.b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Destroy()
+	token, err := rootTokenBytes(h, buf, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := raw[:len(raw)-sha512.Size]
+	m := hmac.New(sha512.New, rootKeyOf(t, f.b))
+	m.Write(bytes.Join([][]byte{header, nonce, []byte("go-qrdb/root-token/v2")}, nil))
+	if !bytes.Equal(token, m.Sum(bytes.Clone(header))) {
+		t.Fatal("the token is not the header and the HMAC-SHA-512 over header, nonce and label")
+	}
+}
+
 func TestRootToken_Refusals(t *testing.T) {
 	buf, err := secure.NewBufferFromBytes(bytes.Repeat([]byte{3}, rootTokenSize))
 	if err != nil {
@@ -87,7 +124,7 @@ func TestRootToken_Refusals(t *testing.T) {
 		t.Fatalf("a header without a MAC = %v, want UnsupportedAlgorithmError", err)
 	}
 	buf.Destroy()
-	if _, err := deriveRootToken(buf); !errors.Is(err, ErrRootTokenVerificationFailed) {
+	if _, err := deriveRootToken(algparams.Selection{}, buf); !errors.Is(err, ErrRootTokenVerificationFailed) {
 		t.Fatalf("a destroyed root key = %v, want ErrRootTokenVerificationFailed", err)
 	}
 }

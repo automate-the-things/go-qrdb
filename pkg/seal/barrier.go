@@ -157,8 +157,11 @@ type StorageBarrier struct {
 	config    BarrierConfig
 	prefOrder []StrategyID
 
-	// algorithms names the AEAD a root key is wrapped with under an unseal or
-	// recovery key (wrapAlgorithm). Set before the barrier is published.
+	// algorithms names what this barrier writes new records with: the AEAD a
+	// root key is wrapped with under an unseal or recovery key (wrapAlgorithm),
+	// the KDF of an unseal key's check value and of a new pool's volume key,
+	// and the MAC of a root token. An empty name is the default. What is stored
+	// is read by its own header. Set before the barrier is published.
 	algorithms algparams.Selection
 
 	// shamirMu guards config.Shamir -- both the pointer itself (SetShamirConfig

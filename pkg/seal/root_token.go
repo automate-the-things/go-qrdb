@@ -14,6 +14,7 @@
 package seal
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"io"
@@ -32,20 +33,22 @@ const (
 // RootToken represents a generated root token that proves a quorum of share
 // holders consented. Token is the hex form of an algorithm header and the MAC
 // that header names, keyed with the root key, over the header, a random nonce
-// and a purpose label. The MAC is HMAC-SHA-256.
+// and a purpose label. The MAC is HMAC-SHA-256 unless the barrier selects
+// another.
 type RootToken struct {
 	Token     string    `json:"token"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
 // deriveRootToken mints a root token from the root key an OpRootToken quorum
-// authenticated. The key is read under a borrow and never copied out.
-func deriveRootToken(rootKey *secure.Buffer) (*RootToken, error) {
+// authenticated, with the MAC algorithms names, HMAC-SHA-256 when it names
+// none. The key is read under a borrow and never copied out.
+func deriveRootToken(algorithms algparams.Selection, rootKey *secure.Buffer) (*RootToken, error) {
 	nonce := make([]byte, rootTokenSize)
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	token, err := rootTokenBytes(algparams.Header{MAC: algparams.HMACSHA256}, rootKey, nonce)
+	token, err := rootTokenBytes(algparams.Header{MAC: cmp.Or(algorithms.MAC, algparams.HMACSHA256)}, rootKey, nonce)
 	if err != nil {
 		return nil, ErrRootTokenVerificationFailed
 	}
