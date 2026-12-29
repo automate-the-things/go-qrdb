@@ -348,7 +348,7 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   re-create of one that changes nothing stays a no-op. A re-create that would
   rebuild one — at the ordered encoding, another value type or another key
   scope, or as the first `UniqueStrict` create of a unique index — first
-  clears its range, and would delete the other index's entries
+  clears its range, and the other index's entries
   with it. It is refused as a conflict naming that index, before anything is
   cleared (`index.NameRangeReplaceMessage`), when the command carries
   `protocol.IndexCreateOptions.NameRangesRebuild`, the flag
@@ -362,9 +362,10 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   two engines hold no compound index. The refusal names the least-named
   single-field index sharing the range or, with none, the least-named compound
   index. A create without a flag applies as the release before that flag
-  applies it, so members of both releases keep equal state. A drop has no such
-  refusal, and its effect differs per engine: `MVCCEngine` and the Pebble store
-  clear the range of the dropped index, sharers' entries included, while
+  applies it; on the Pebble store that rebuild also refills the other index
+  (`replaceIndex`, below). A drop has no such refusal, and its effect differs
+  per engine: `MVCCEngine` clears the range of the dropped index, sharers'
+  entries included; the Pebble store clears it and refills the sharers;
   `KVEngine` removes only the catalog record (`dropIndexEntries`) and keeps
   the physical entries until a later create or registration of an index clears
   the range they lie in.
@@ -400,7 +401,16 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   The entries are staged in the apply batch or, when nothing in the `Update`
   stands in the way, committed ahead of it in bounded chunks over a backup of
   the entries they replace, which a failed commit and a reopen after a crash
-  put back. Only the revised form adds behaviour: its first create over an
+  put back. On the Pebble store every create, rebuild and drop also refills
+  the indexes whose key range overlaps the one it clears, each at the
+  definition it holds and from the same records: an index sharing the range
+  of a replaced one is never left published without its entries. Entries of
+  `a` and `a:b` can be the same key, so the store clears the range of the
+  shortest of the names and refills all the indexes under it, the created
+  one first and the others in name order. An index whose own refill fails is
+  withdrawn, its catalog record included, and the error is logged; it answers
+  as an index that does not exist until it is created again. Only the revised
+  form adds behaviour: its first create over an
   ordered index the earlier form built rebuilds it so its definition is
   recorded, and the Pebble state machine always stages the clear and backfill
   of its text create in the apply batch, keeps a later create of that index in
