@@ -82,7 +82,7 @@
 # pattern rule avoids the question entirely by computing the same
 # substitution on both sides: $(INTTEST_$(subst -,_,$*))).
 
-INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go metrics_tenant_names_test.go grpc_web_test.go rest_cors_test.go
+INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go metrics_tenant_names_test.go grpc_web_test.go rest_cors_test.go dpop_uri_test.go
 INTTEST_attested_caller     :=
 INTTEST_audit               := audit_cli_test.go audit_tenant_confinement_cli_test.go audit_replicated_cluster_test.go audit_home_cluster_test.go
 INTTEST_auth_factors        := auth_cli_test.go auth_factor_condition_cli_test.go login_no_bearer_cli_test.go
@@ -109,16 +109,16 @@ INTTEST_distributed_locks   := lock_cli_test.go
 INTTEST_embeddings          := embedding_cli_test.go
 INTTEST_etcd_compatibility  := etcd_test.go etcd_compaction_cycle_test.go replica_etcd_source_test.go
 INTTEST_etcd_range_delete   := etcd_range_delete_test.go
-INTTEST_firstboot           := init_cli_test.go
+INTTEST_firstboot           := init_cli_test.go init_retry_test.go
 # full-text-search: no CLI surface; its assertions are pkg/fts unit tests (see the note above).
 INTTEST_full_text_search    :=
 INTTEST_guarded_swap        := feature_gate_cluster_test.go write_guard_cluster_test.go
-INTTEST_identity_rbac       := roles_cli_test.go roles_reconcile_all_cli_test.go roles_own_permissions_cli_test.go permission_catalog_cli_test.go role_grant_rule_cli_test.go tenant_agent_role_cli_test.go users_cli_test.go users_pending_cli_test.go invitation_cli_test.go registration_cli_test.go tenant_owner_test.go tenant_owner_cli_test.go identity_hydrator_test.go cert_tenant_agreement_cli_test.go abac_policy_cli_test.go separation_posture_cli_test.go public_health_cli_test.go ca_delegate_policy_cli_test.go unix_peercred_cli_test.go
+INTTEST_identity_rbac       := roles_cli_test.go roles_reconcile_all_cli_test.go roles_own_permissions_cli_test.go permission_catalog_cli_test.go role_grant_rule_cli_test.go tenant_agent_role_cli_test.go users_cli_test.go users_pending_cli_test.go invitation_cli_test.go registration_cli_test.go tenant_enrollment_cli_test.go tenant_owner_test.go tenant_owner_cli_test.go identity_hydrator_test.go cert_tenant_agreement_cli_test.go abac_policy_cli_test.go separation_posture_cli_test.go public_health_cli_test.go ca_delegate_policy_cli_test.go unix_peercred_cli_test.go
 INTTEST_key_value           := kv_cli_test.go kv_test.go kv_version_cli_test.go kv_read_permission_test.go kv_restore_cli_test.go kv_restore_default_sm_cli_test.go batch_cli_test.go batch_import_cli_test.go batch_import_session_test.go dao_client_store_cli_test.go
 INTTEST_key_wrapping        := key_wrapping_cli_test.go
 INTTEST_leases              := lease_binding_test.go lease_cli_test.go lease_keepalive_test.go
 # tenant_admin_read_after_create_test.go: TestTenantAdmin_ReadableTheMomentTheCreateAnswers (go-qrdb#1851).
-INTTEST_multi_tenancy       := tenant_cli_test.go tenant_data_root_cli_test.go tenant_deleted_cli_test.go tenant_delete_identity_cli_test.go tenant_delete_credentials_cli_test.go tenant_isolation_cli_test.go tenant_status_cli_test.go isolation_raft_cluster_test.go isolation_raft_dedicated_wal_test.go isolation_raft_lease_test.go isolation_raft_rebalance_test.go isolation_raft_scale_test.go isolation_raft_shard_ids_test.go tenant_barrier_init_proof_cli_test.go tenant_barrier_signed_init_cli_test.go strict_home_cluster_test.go tenant_home_test.go tenant_home_dataplane_cli_test.go tenant_undo_reuse_cli_test.go tenant_so_cli_test.go tenant_first_admin_test.go fips_floor_order_test.go tenant_admin_read_after_create_test.go
+INTTEST_multi_tenancy       := tenant_cli_test.go tenant_data_root_cli_test.go tenant_deleted_cli_test.go tenant_delete_identity_cli_test.go tenant_delete_credentials_cli_test.go tenant_isolation_cli_test.go tenant_status_cli_test.go isolation_raft_cluster_test.go isolation_raft_dedicated_wal_test.go isolation_raft_lease_test.go isolation_raft_rebalance_test.go isolation_raft_scale_test.go isolation_raft_shard_ids_test.go tenant_barrier_init_proof_cli_test.go tenant_barrier_signed_init_cli_test.go strict_home_cluster_test.go tenant_home_test.go tenant_home_dataplane_cli_test.go tenant_undo_reuse_cli_test.go tenant_so_cli_test.go tenant_first_admin_test.go fips_floor_order_test.go tenant_admin_read_after_create_test.go trusted_domain_entries_cluster_test.go
 INTTEST_rag                 := rag_cli_test.go
 INTTEST_rate_limit          := client_rate_limit_cli_test.go client_rate_limit_embedded_test.go
 INTTEST_release             :=
@@ -127,7 +127,7 @@ INTTEST_row_locking         := sql_row_lock_test.go
 INTTEST_run_modes           := run_modes_standalone_cli_test.go run_modes_guard_cli_test.go qrdbd_cli_test.go completion_cli_test.go
 INTTEST_secondary_indexes   := index_cli_test.go dao_cluster_test.go
 INTTEST_shamir_custody      := barrier_cli_test.go tenant_barrier_officer_cli_test.go tenant_barrier_shamir_cluster_cli_test.go operator_tls_holder_cli_test.go
-INTTEST_sql                 := sql_alter_rewrite_test.go sql_autoincrement_test.go sql_catalog_enumeration_test.go sql_ddl_test.go sql_engine_tables_cli_test.go sql_pgsql_literals_test.go sql_query_cli_test.go sql_query_tenant_scope_test.go sql_readonly_ddl_test.go sql_test.go entity_bridge_test.go
+INTTEST_sql                 := sql_alter_rewrite_test.go sql_autoincrement_test.go sql_catalog_enumeration_test.go sql_date_range_test.go sql_ddl_test.go sql_engine_tables_cli_test.go sql_pgsql_literals_test.go sql_query_cli_test.go sql_query_tenant_scope_test.go sql_readonly_ddl_test.go sql_test.go entity_bridge_test.go
 INTTEST_sqlite_vfs          := sqlite_vfs_cli_test.go cli_step_timeout_test.go
 INTTEST_storage_engines     := admin_node_compaction_cli_test.go database_objstore_test.go objstore_credentials_cli_test.go objstore_drop_reclaim_test.go objstore_provider_cli_test.go objstore_s3stub_signature_test.go objstore_volume_isolation_cli_test.go sm_storage_file_test.go storage_tuning_cli_test.go
 INTTEST_tenant_dek          := dek_test.go dek_cli_test.go
