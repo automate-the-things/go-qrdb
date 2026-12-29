@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -606,4 +607,17 @@ func TestAwaitFounderAdmission(t *testing.T) {
 	if waited := time.Since(start); waited >= founderAdmissionBudget {
 		t.Errorf("the wait outlived its cancelled caller by %v", waited)
 	}
+}
+
+// TestAwaitFounderAdmission_EndsWithItsBudget hands the founder out once
+// founderAdmissionBudget has passed, and no earlier, when its release check
+// does not end.
+func TestAwaitFounderAdmission_EndsWithItsBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		awaitFounderAdmission(context.Background(), map[uint64]string{1: "127.0.0.1:1"}, false, make(chan struct{}))
+		if waited := time.Since(start); waited != founderAdmissionBudget {
+			t.Errorf("a founder whose release check does not end waited %v, want %v", waited, founderAdmissionBudget)
+		}
+	})
 }
