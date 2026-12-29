@@ -145,6 +145,46 @@ func TestSQLData_RecordedBeforeTheFirstRow(t *testing.T) {
 	}
 }
 
+// A view, a sequence and an index entry are SQL data too: whichever of them a
+// fresh directory holds first, sql-data is recorded before it is applied.
+func TestSQLData_RecordedBeforeTheFirstOfEachKind(t *testing.T) {
+	writes := map[string]func(context.Context, service.Host) error{
+		"view": func(ctx context.Context, host service.Host) error {
+			_, err := newSQLTables(host).CreateView(ctx, &service.CreateViewRequest{
+				Database: "shop", Name: "recent", SelectStatement: "SELECT 1",
+			})
+			return err
+		},
+		"sequence": func(ctx context.Context, host service.Host) error {
+			mvcc := service.NewMVCCKVService(host, 1)
+			sequences := service.NewSequenceService(mvcc, service.NewTransactionService(host, 1))
+			_, _, err := sequences.Allocate(ctx, "shop", "order_ids", 1)
+			return err
+		},
+		"index entry": func(ctx context.Context, host service.Host) error {
+			entry := service.Op{Type: service.OpPut, Key: []byte("acme/shop/__idx:1:1:a:1"), Value: []byte("v")}
+			_, err := service.NewTransactionService(host, 1).Execute(ctx, nil, []service.Op{entry}, nil)
+			return err
+		},
+	}
+	for kind, write := range writes {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			host, probe := newSQLLedgerHost(t, dir, dir)
+			if sqlRecorded(t, dir) {
+				t.Fatal("sql-data recorded in a fresh directory")
+			}
+			if err := write(context.Background(), host); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if probe.applies.Load() == 0 || probe.unrecorded.Load() != 0 || !sqlRecorded(t, dir) {
+				t.Fatalf("applies %d, unrecorded %d, recorded %v; want every apply after sql-data is recorded",
+					probe.applies.Load(), probe.unrecorded.Load(), sqlRecorded(t, dir))
+			}
+		})
+	}
+}
+
 // A SQL write whose feature cannot be recorded is refused and applies nothing.
 func TestSQLData_FailedRecordRefusesTheWrite(t *testing.T) {
 	parent := t.TempDir()
