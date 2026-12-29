@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Tenant-administration decisions (tenant_admin.go) and the rate-limit
 // half of the bootstrap fallbacks (barrier_bootstrap.go), against the REAL
@@ -25,6 +24,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
@@ -172,6 +172,55 @@ func TestAuthorizeTenantTarget_TenantAdminRefusedOnAnotherTenant(t *testing.T) {
 		if err := m.AuthorizeTenantTarget(ctx, "acme", perm); err != nil {
 			t.Errorf("acme admin %s on acme = %v, want nil", perm, err)
 		}
+	}
+}
+
+// The enrollment setting is a tenant IAM record, not a registry entry: the
+// platform operator reaches another tenant's only under an effective
+// operator-access policy, and the refusal is audited.
+func TestAuthorizeTenantTarget_EnrollmentFollowsIsolationPolicy(t *testing.T) {
+	strict := operatorAccess()
+	strict.tenants["acme"] = tenant.TenantIsolationPolicyStrict
+	strictFloor := operatorAccess()
+	strictFloor.floor = tenant.ClusterIsolationPolicyStrict
+	unreadable := operatorAccess()
+	unreadable.getErr = errors.New("tenant read failed")
+	for name, tc := range map[string]struct {
+		opts   []Option
+		policy tenant.ClusterIsolationPolicy
+		cause  bool
+	}{
+		"tenant strict":     {[]Option{WithIsolationPolicyReader(strict)}, tenant.ClusterIsolationPolicyStrict, false},
+		"floor strict":      {[]Option{WithIsolationPolicyReader(strictFloor)}, tenant.ClusterIsolationPolicyStrict, false},
+		"tenant unreadable": {[]Option{WithIsolationPolicyReader(unreadable)}, "", true},
+		"no reader wired":   {nil, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sink := &mockAuditLogger{}
+			m := builtInMiddleware(t, append(tc.opts, WithAuditLogger(sink))...)
+			err := m.AuthorizeTenantTarget(rootCtx(), "acme", permission.TenantsSetEnrollment)
+			wantIsolationRefusal(t, err, tc.policy, tc.cause)
+			if len(sink.entries) != 1 || sink.entries[0].Result != audit.ResultDenied {
+				t.Fatalf("audit entries = %+v, want one denial", sink.entries)
+			}
+			// The tenant's own Admin is not a cross-tenant caller, and the
+			// registry entry stays the operator's to administer.
+			if err := m.AuthorizeTenantTarget(as(authtest.AdminIdentity("acme", "acme-admin")), "acme", permission.TenantsSetEnrollment); err != nil {
+				t.Fatalf("acme admin on acme = %v, want nil", err)
+			}
+			if err := m.AuthorizeTenantTarget(rootCtx(), "acme", permission.TenantsSetRegistration); err != nil {
+				t.Fatalf("system admin tenants:set_registration on acme = %v, want nil", err)
+			}
+		})
+	}
+	m := builtInMiddleware(t, WithIsolationPolicyReader(strict))
+	if err := m.AuthorizeTenantTarget(rootCtx(), "globex", permission.TenantsSetEnrollment); err != nil {
+		t.Fatalf("system admin on operator-access globex = %v, want nil", err)
+	}
+	var iso *CrossTenantIsolationError
+	err := m.AuthorizeTenantTarget(as(authtest.AdminIdentity("globex", "globex-admin")), "acme", permission.TenantsSetEnrollment)
+	if err == nil || errors.As(err, &iso) {
+		t.Fatalf("globex admin on strict acme = %v, want a plain denial that says nothing of the policy", err)
 	}
 }
 

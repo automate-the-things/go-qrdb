@@ -1,24 +1,21 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package quic
 
 import (
 	"context"
 	"errors"
-
-	quicgo "github.com/quic-go/quic-go"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
@@ -42,11 +39,11 @@ import (
 // The chain verifier v (the auth middleware's, nil without one) is bound
 // with the TLS state, so a handler reading the caller's verified certificate
 // (service.VerifiedClientCertThumbprint) resolves it through the trust pool.
-func withConnectionState(ctx context.Context, conn *quicgo.Conn, v auth.IssuerVerifier) context.Context {
-	tlsState := conn.ConnectionState().TLS
+func withConnectionState(ctx context.Context, peer streamPeer, v auth.IssuerVerifier) context.Context {
+	tlsState := peer.TLSState()
 	ctx = auth.WithTLSState(ctx, &tlsState)
 	ctx = auth.WithPeerChainVerifier(ctx, v)
-	if addr := conn.RemoteAddr(); addr != nil {
+	if addr := peer.RemoteAddr(); addr != nil {
 		ctx = auth.WithRemoteAddr(ctx, addr.String())
 	}
 	return ctx
@@ -54,8 +51,8 @@ func withConnectionState(ctx context.Context, conn *quicgo.Conn, v auth.IssuerVe
 
 // authenticate extracts the TLS peer certificate from the QUIC connection
 // and authenticates the caller via the auth middleware.
-func (s *Server) authenticate(ctx context.Context, conn *quicgo.Conn) (context.Context, error) {
-	tlsState := conn.ConnectionState().TLS
+func (s *Server) authenticate(ctx context.Context, peer streamPeer) (context.Context, error) {
+	tlsState := peer.TLSState()
 	if len(tlsState.PeerCertificates) == 0 {
 		return ctx, &AuthenticationError{Reason: "no client certificate provided"}
 	}
@@ -73,8 +70,8 @@ func (s *Server) authenticate(ctx context.Context, conn *quicgo.Conn) (context.C
 // authenticateOnBehalf authenticates a request a cluster peer forwarded on a
 // caller's behalf: the connection's peer must be a cluster node, and the
 // envelope's assertion must be bound to method and payload.
-func (s *Server) authenticateOnBehalf(ctx context.Context, conn *quicgo.Conn, method string, payload []byte, env *wire.OnBehalf) (context.Context, error) {
-	tlsState := conn.ConnectionState().TLS
+func (s *Server) authenticateOnBehalf(ctx context.Context, peer streamPeer, method string, payload []byte, env *wire.OnBehalf) (context.Context, error) {
+	tlsState := peer.TLSState()
 	ctx = auth.WithTLSState(ctx, &tlsState)
 	authCtx, err := s.authMW.AuthenticateQUICOnBehalf(ctx, method, payload, env.Assertion, env.Signature)
 	if err != nil {

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration
 
@@ -21,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -224,7 +224,7 @@ func TestInstanceAlreadyExistsError_Error(t *testing.T) {
 func TestInstanceAlreadyExistsError_Error_DifferentName(t *testing.T) {
 	e := &InstanceAlreadyExistsError{Name: "otherdb"}
 	msg := e.Error()
-	if !containsStr(msg, "otherdb") {
+	if !strings.Contains(msg, "otherdb") {
 		t.Fatalf("expected name in error, got: %q", msg)
 	}
 }
@@ -255,7 +255,7 @@ func TestInstanceNotFoundError_Error(t *testing.T) {
 func TestInstanceNotFoundError_Error_DifferentName(t *testing.T) {
 	e := &InstanceNotFoundError{Name: "missing-db"}
 	msg := e.Error()
-	if !containsStr(msg, "missing-db") {
+	if !strings.Contains(msg, "missing-db") {
 		t.Fatalf("expected name in error, got: %q", msg)
 	}
 }
@@ -283,7 +283,7 @@ func TestDaemonAlreadyRunningError_Error(t *testing.T) {
 func TestDaemonAlreadyRunningError_Error_DifferentPID(t *testing.T) {
 	e := &DaemonAlreadyRunningError{PID: 42}
 	msg := e.Error()
-	if !containsStr(msg, "42") {
+	if !strings.Contains(msg, "42") {
 		t.Fatalf("expected PID in error message, got: %q", msg)
 	}
 }
@@ -408,7 +408,7 @@ func TestUnknownEngineError_Error(t *testing.T) {
 func TestUnknownEngineError_Error_DifferentEngine(t *testing.T) {
 	e := &UnknownEngineError{Engine: "mongo"}
 	msg := e.Error()
-	if !containsStr(msg, "mongo") {
+	if !strings.Contains(msg, "mongo") {
 		t.Fatalf("expected engine name in error, got: %q", msg)
 	}
 }
@@ -451,7 +451,7 @@ func TestDaemonBinding_Restart_NotRunning_ErrorMessage(t *testing.T) {
 		t.Fatal("expected error")
 	}
 	msg := err.Error()
-	if !containsStr(msg, "daemon start failed") {
+	if !strings.Contains(msg, "daemon start failed") {
 		t.Errorf("expected 'daemon start failed' in error, got: %q", msg)
 	}
 }
@@ -532,22 +532,4 @@ func TestDaemonBinding_ResolveConfigDir_MkdirAllError(t *testing.T) {
 	if dir != "" {
 		t.Errorf("a failed resolve must return no directory, got %q", dir)
 	}
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-// containsStr returns true when s contains substr.
-func containsStr(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(substr) == 0 || findStr(s, substr))
-}
-
-func findStr(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

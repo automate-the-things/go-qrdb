@@ -1,0 +1,3 @@
+Fixed:
+
+- **The daemon's capability report names RAG and locks as they are (#2929).** `qrdb admin capabilities` reported `rag: false` on every `qrdbd` node, including one that serves RAG; it is now `true` in a vector build with an embedding provider configured. `lock` was `true` even when the features it needs were off; it is now `true` only when `transaction`, `lease` and `watch` all are, in the daemon and in an SDK node, standalone and raft. The daemon's report now also follows `mvcc.enabled: false`, `watch.enabled: false` and `lease.enabled: false`, as the documentation says. What the server serves is unchanged.
