@@ -419,7 +419,17 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   The Pebble state machine removes the record on drop and restores the
   recorded indexes on `Open` and `RecoverFromSnapshot`, replacing an instance
   built at another encoding and withdrawing an instance with no record that
-  had one or is ordered, whichever form built it. The
+  had one or is ordered, whichever form built it. `RecoverFromSnapshot` stages
+  the clear of the store, the snapshot's keys and the entries of every index
+  held here that has no record in the snapshot and is not ordered, refilled
+  from the snapshot's records at the definition held, in one batch. A recovery
+  that fails before the commit of that batch changes nothing: the records, the
+  indexes and every handle answer as before. Before the commit it closes every
+  published handle, so a caller that kept one gets `index.ClosedError` and
+  writes no entry into the restored store; after it, fresh instances are
+  published. When the commit or a step after it fails, no index is published
+  and the store refuses every read, `Update`, hash and snapshot with the cause,
+  until a later `RecoverFromSnapshot` or `Open` succeeds. The
   `KVEngine` entity-registration path (`RegisterEntityType`, which
   `sdk.NewEmbeddedKVStore` uses) builds its local indexes at
   `index.TextEncodingVersion`; `index.IndexManager.RegisterIndexes` stays at

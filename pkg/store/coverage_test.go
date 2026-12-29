@@ -2201,8 +2201,13 @@ func TestPebbleStateMachine_PutIfAbsentNotifiesWatchers(t *testing.T) {
 // nothing has no range to delete, and that is a no-op rather than an error.
 func TestPebbleStateMachine_ClearAllOnEmptyDB(t *testing.T) {
 	s := openStore(t)
-	if err := s.clearAll(); err != nil {
-		t.Fatalf("clearAll on an empty database: %v", err)
+	batch := s.db.NewIndexedBatch()
+	defer func() { _ = batch.Close() }()
+	if err := s.stageClearAll(batch); err != nil {
+		t.Fatalf("stageClearAll on an empty database: %v", err)
+	}
+	if !batch.Empty() {
+		t.Errorf("stageClearAll on an empty database staged %d operations; want none", batch.Count())
 	}
 }
 
