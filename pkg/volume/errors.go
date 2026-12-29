@@ -141,11 +141,11 @@ func (e *InvalidVolumeIdentityError) Error() string {
 		strconv.Quote(e.NodeID) + " pool=" + strconv.Quote(e.Pool) + ")"
 }
 
-// VolumeKeyDerivationError is returned by DeriveVolumeKey when the
-// underlying HKDF expansion fails, which happens only for a requested key
-// length HKDF-SHA256 cannot produce. It never happens for this package's
-// fixed 32-byte key length under a non-empty master key; the type exists so
-// the failure is still a typed, auditable error rather than a panic.
+// VolumeKeyDerivationError is returned by DeriveVolumeKey when the algorithm
+// header does not describe a volume key, or names an algorithm this build does
+// not have or does not allow, and when the derivation itself fails. Err says
+// which: *algparams.MalformedHeaderError, *algparams.UnsupportedAlgorithmError
+// or the KDF's own error.
 type VolumeKeyDerivationError struct {
 	NodeID string
 	Pool   string

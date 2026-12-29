@@ -1,0 +1,15 @@
+Changed:
+
+- **An encrypted volume pool records how its key is derived (#2723).** At a
+  pool's first unlock the node writes a small sealed record beside the root
+  key. It names the algorithm and the key length, and both are bound into the
+  derivation. At every later unseal the node reads it; a changed record keeps
+  that pool locked. Back the records up with the root key.
+- **Breaking: volumes encrypted by an earlier release do not open (#2723).**
+  The derivation of the volume key changed and nothing is migrated. Move the
+  tenants off an encrypted pool before the upgrade, or create the pool's
+  volumes again. A pool on a plain directory (`dir`) is not affected, and
+  neither is a pool whose keys come from a key provider of your own.
+- **`volume.DeriveVolumeKey` takes the algorithm header (#2723).** Its second
+  argument is an `algparams.Header`. One that does not describe a 32-byte key
+  is refused with `*volume.VolumeKeyDerivationError`.
