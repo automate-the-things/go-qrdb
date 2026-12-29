@@ -65,7 +65,7 @@ The seed's identity is the hex SHA-256 of the signed payload (`Seed.Digest`). `s
 The row's planned work (#3747, [plans/3747.md](../plans/3747.md)) makes the seed the one signed file a cluster is founded from, to which each product adds its part.
 
 - **Users.** `tenants[].users[]` holds a `username`, optionally an `email`, a `name` and `attributes`, and at most one of `cert_pem` and `csr_pem`. A user with neither is created pending and is invited after the first start. A user's roles are `tenants[].assignments[]`.
-- **Policies.** `tenants[].policies[]` holds go-qrdb's policy documents. Their subjects are named by username and role name and stored as ids.
+- **Policies.** `tenants[].policies[]` holds go-qrdb's policy documents. Their subjects are named by username and role name and stored as ids. A policy sits under the tenant it belongs to; the system tenant has an entry like every tenant.
 - **Settings.** `settings` holds cluster keys of the row `stored-configuration`, by key name, a registered layer's keys included. They are written first.
 - **Parts.** `parts` holds one member for each product above go-qrdb, under the name the product registered with the node (`SeedOptions.Parts`). The product owns the content of its part; go-qrdb owns the file, the signature, the claim, the order and the undo.
 
