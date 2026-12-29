@@ -1727,8 +1727,27 @@ func TestTransferLeadershipAwayFromRemoved_TimesOutWhenTransferNeverCompletes(t 
 	if lte.ShardID != 500 || lte.FromReplicaID != 1 {
 		t.Errorf("LeaderTransferTimeoutError = %+v, want ShardID=500 FromReplicaID=1", lte)
 	}
-	if len(host.transferCalls) != 1 {
-		t.Errorf("expected exactly 1 RequestLeaderTransfer call, got %d", len(host.transferCalls))
+	if len(host.transferCalls) != 2 {
+		t.Errorf("expected 2 RequestLeaderTransfer calls (the request and its one repetition), got %d", len(host.transferCalls))
+	}
+}
+
+// TestTransferLeadershipAwayFromRemoved_AsksAgainAfterARefusal verifies that a
+// transfer the target refused, as a replica that has just been started again
+// does, is asked for once more and then completes within the same wait.
+func TestTransferLeadershipAwayFromRemoved_AsksAgainAfterARefusal(t *testing.T) {
+	t.Parallel()
+
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferRefusals: 1}
+	if err := transferLeadershipAwayFromRemoved(context.Background(), host, nil, nil, transferPlacement(), 500, 1); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := leaderTransferCall{shardID: 500, targetReplicaID: 2}
+	if len(host.transferCalls) != 2 || host.transferCalls[0] != want || host.transferCalls[1] != want {
+		t.Errorf("transferCalls = %+v, want %+v twice", host.transferCalls, want)
+	}
+	if host.leaderID != 2 {
+		t.Errorf("leaderID after transfer = %d, want 2", host.leaderID)
 	}
 }
 

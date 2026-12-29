@@ -31,3 +31,8 @@ Fixed:
   leader in the meantime, as in a rebalance move of the founder's replica, the
   restart left the group without a leader and the move failed. It is now
   left running for as long as it leads.
+- **A move asks again when the new leader is not ready (#3260).** A replica
+  that has just started again as a voter refuses the leadership for a short
+  time. A rebalance move that ran into this waited 5 seconds in vain and then
+  removed the leader itself, which left the group without a leader until its
+  next election. The leadership is now offered a second time.
