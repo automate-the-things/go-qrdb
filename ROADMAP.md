@@ -214,6 +214,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **etcd-txn-requests** — the operations inside an etcd `Txn` answer as etcd's do: absent-key value compares fail, puts honour `ignore_value` and `ignore_lease` — [#2452](../../issues/2452) — open
 - **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
 - **sdk-dek-provider-reexport** — sdk/go names for the tenant DEK provider seam, its results and its typed errors; consumer go-xkms — [#3294](../../issues/3294), [docs/tenant-dek/](docs/tenant-dek/) — open
+- **sdk-key-wrap-reexport** — sdk/go names for the key-wrap provider, its option and errors, and for the errors and head check of the verifiable log; consumer go-xkms — [#3423](../../issues/3423), [docs/key-wrapping/](docs/key-wrapping/) — open
 - **sdk-volume-pool-error-reexport** — sdk/go aliases for the refusal of an isolated tenant on a node with no volume pool; consumer go-xkms — [#3322](../../issues/3322), [docs/volume-pools/](docs/volume-pools/) — open
 - **vector-text-ids** — a vector is named by a text ID the caller chooses, beside the 64-bit number; consumer go-quicbaas — [#3560](../../issues/3560), [docs/vectors/](docs/vectors/) — open
 - **tenant-store-watch** — a change notice on the store the tenant resolver gives, so a layer above watches a tenant's own records without a poll; consumer go-quicbaas — [#3565](../../issues/3565), [docs/watch/](docs/watch/) — open
