@@ -364,6 +364,23 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	}
 	dbObjstoreNode.Store(svcNode)
 
+	// The raft node's adapter gates no feature, so the principal store built
+	// with the node refuses every create; the desktop serves this one.
+	if adapter, ok := svcHost.(*hostAdapter); ok {
+		principals, spErr := buildServicePrincipals(svcNode, adapter, trail)
+		if spErr != nil {
+			hub.Close()
+			_ = svcNode.Stop(context.Background())
+			b.closeDatabaseManager()
+			if b.sealBarrier != nil {
+				_ = b.sealBarrier.Close()
+				b.sealBarrier = nil
+			}
+			return &EmbeddedServerError{Op: "start", Err: spErr}
+		}
+		svcNode.ServicePrincipals = principals
+	}
+
 	kvSvc := svcNode.KV
 	adminSvc := svcNode.Admin
 

@@ -16,11 +16,15 @@
 package main
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/raftadmin"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // ---------------------------------------------------------------------------
@@ -35,8 +39,6 @@ import (
 var (
 	_ service.Host   = (*hostAdapter)(nil)
 	_ raftadmin.Host = (*hostAdapter)(nil)
-
-	_ service.FeatureGatedHost = (*hostAdapter)(nil)
 )
 
 // Verify that *bootstrapHostAdapter satisfies both halves at compile time.
@@ -51,12 +53,60 @@ var (
 // hostAdapter interface satisfaction tests
 // ---------------------------------------------------------------------------
 
-// An adapter with no host establishes nothing about its peers, so it reports no
-// feature active; the running single-process host is covered by
-// TestEmbeddedServerBinding_ServicePrincipals.
-func TestHostAdapter_FeatureEnabledRefusesWithoutAHost(t *testing.T) {
-	if (&hostAdapter{}).FeatureEnabled(1, featuregate.ServicePrincipalRecords) {
-		t.Fatal("an adapter with no host reported a feature active")
+// The desktop's node decides every feature as a host that gates none does: a
+// raft node refuses the pending-user TTL, whose check asks the gate alone, and
+// its adapter reports no feature active, one this build does not have among
+// them. The standalone node is its own whole cluster.
+func TestEmbeddedServerBinding_GatesNoFeature(t *testing.T) {
+	for name, raft := range map[string]bool{"standalone": false, "raft": true} {
+		t.Run(name, func(t *testing.T) {
+			esb := newAuditEmbedded(t)
+			if err := esb.StartEmbedded(&EmbeddedConfig{StorageBackend: "memory", RaftEnabled: raft, DataDir: t.TempDir()}); err != nil {
+				t.Fatalf("StartEmbedded: %v", err)
+			}
+			t.Cleanup(func() { _ = esb.StopEmbedded() })
+
+			users, ok := esb.svcNode.User.(user.PendingTTLGated)
+			if !ok {
+				t.Fatalf("user service %T reports no pending-user TTL gate", esb.svcNode.User)
+			}
+			err := users.PendingTTLActive()
+			var inactive *feature.NotActiveError
+			if refused := errors.As(err, &inactive) && inactive.Feature == featuregate.PendingUserTTL; refused != raft {
+				t.Errorf("pending-user TTL gate = %v, want refused %v", err, raft)
+			}
+			if !raft {
+				return
+			}
+			adapter := &hostAdapter{Host: esb.host}
+			if gated, ok := any(adapter).(service.FeatureGatedHost); ok {
+				t.Errorf("the adapter decides features; one absent from the build is active: %v",
+					gated.FeatureEnabled(defaultShardID, "absent-from-this-build"))
+			}
+			principals := principalsHost{hostAdapter: adapter}
+			for f, want := range map[feature.Feature]bool{
+				featuregate.ServicePrincipalRecords: true,
+				featuregate.PendingUserTTL:          false,
+				"absent-from-this-build":            false,
+			} {
+				if got := principals.FeatureEnabled(defaultShardID, f); got != want {
+					t.Errorf("principal store's host: %s active = %v, want %v", f, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Without a host nothing is established about its peers, and a node with no
+// transaction service has no store to keep the records in.
+func TestPrincipalsHost_RefusesWithoutAHost(t *testing.T) {
+	for name, h := range map[string]principalsHost{"no adapter": {}, "no host": {hostAdapter: &hostAdapter{}}} {
+		if h.FeatureEnabled(defaultShardID, featuregate.ServicePrincipalRecords) {
+			t.Errorf("%s: the principal records are active", name)
+		}
+	}
+	if _, err := buildServicePrincipals(&lifecycle.Node{}, &hostAdapter{}, nil); !errors.Is(err, lifecycle.ErrTransactionServiceRequired) {
+		t.Errorf("build over a node with no transaction service = %v", err)
 	}
 }
 
