@@ -16,6 +16,7 @@ package unix
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -59,15 +60,11 @@ func TestSealStore_EmbeddedOnlyRefusal(t *testing.T) {
 			return err
 		},
 	}
-	if len(calls) != len(transport.EmbeddedOnlyOperations) {
-		t.Fatalf("table covers %d verbs; EmbeddedOnlyOperations lists %d", len(calls), len(transport.EmbeddedOnlyOperations))
+	if verbs := reflect.TypeFor[transport.SealStoreClient]().NumMethod(); len(calls) != verbs {
+		t.Fatalf("table covers %d verbs; SealStoreClient has %d", len(calls), verbs)
 	}
-	for _, op := range transport.EmbeddedOnlyOperations {
+	for op, call := range calls {
 		t.Run(op, func(t *testing.T) {
-			call, ok := calls[op]
-			if !ok {
-				t.Fatalf("no call for %s", op)
-			}
 			err := call()
 			if !errors.Is(err, transport.ErrEmbeddedOnly) {
 				t.Fatalf("%s error = %v; want transport.ErrEmbeddedOnly", op, err)

@@ -107,6 +107,9 @@ func TestEveryCall_RefusalKept(t *testing.T) {
 		"SealStoreStatus": embedded,
 		"EmitAudit":       unserved,
 		"Request":         unserved,
+
+		transport.OpBeginRedeemInvitationWithFactor: embedded,
+		transport.OpRedeemInvitationWithFactor:      embedded,
 	}
 	policy := &transport.SetTenantPlacementPolicyRequest{TenantID: "acme", Policy: []byte(`{"tenant":"acme"}`)}
 
