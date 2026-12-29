@@ -16,9 +16,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tsrange"
 )
 
 // Compile-time interface assertion.
@@ -436,8 +438,14 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		return nil, &transport.ClosedError{}
 	}
 
+	// A server that reads a bound in 1970 or before as no bound does not know
+	// "series", and refuses a delete without "metric".
+	name := "metric"
+	if tsrange.NeedsExactBounds(req.StartNs, req.EndNs) {
+		name = "series"
+	}
 	args := map[string]any{
-		"metric": req.Metric,
+		name: req.Metric,
 	}
 
 	tagsMap := tagsSliceToMap(req.Tags)
@@ -449,11 +457,13 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		args["tags"] = tagsJSON
 	}
 
+	// A JSON number is a float64 to the server and would lose the last digits
+	// of a bound: a string keeps them.
 	if req.StartNs != nil {
-		args["start"] = *req.StartNs
+		args["start"] = strconv.FormatInt(*req.StartNs, 10)
 	}
 	if req.EndNs != nil {
-		args["end"] = *req.EndNs
+		args["end"] = strconv.FormatInt(*req.EndNs, 10)
 	}
 
 	_, callErr := t.callTool(ctx, "qrdb_ts_delete_series", args)

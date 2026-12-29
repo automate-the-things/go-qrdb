@@ -1913,6 +1913,12 @@ func (s *qrdbServiceServer) TSDeleteSeries(ctx context.Context, req *pb.TSDelete
 	return &emptypb.Empty{}, nil
 }
 
+// TSDeleteRange deletes data points as TSDeleteSeries does. A server that reads
+// a bound in 1970 or before as no bound does not have it.
+func (s *qrdbServiceServer) TSDeleteRange(ctx context.Context, req *pb.TSDeleteSeriesRequest) (*emptypb.Empty, error) {
+	return s.TSDeleteSeries(ctx, req)
+}
+
 // TSGetRetention retrieves the retention policy for a metric.
 func (s *qrdbServiceServer) TSGetRetention(ctx context.Context, req *pb.TSGetRetentionRequest) (*pb.TSRetentionPolicyResponse, error) {
 	tsSvc, svcErr := s.tsSvcFor(ctx)

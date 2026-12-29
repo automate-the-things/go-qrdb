@@ -15,7 +15,9 @@ package quic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
@@ -258,6 +260,38 @@ func TestTransport_TSRichQuery_Closed(t *testing.T) {
 	var closedErr *transport.ClosedError
 	if !errors.As(err, &closedErr) {
 		t.Errorf("expected ClosedError, got %T: %v", err, err)
+	}
+}
+
+// TestNewTSDeleteSeriesRequest: a server that decodes the bounds as numbers and
+// reads one in 1970 or before as no bound cannot decode such a delete.
+func TestNewTSDeleteSeriesRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		start, end *int64
+		want       string
+		refused    bool
+	}{
+		{name: "none", want: `{"metric":"m"}`},
+		{name: "start at 0", start: new(int64(0)), want: `{"metric":"m","start_ns":0}`},
+		{name: "after", start: new(int64(1)), end: new(int64(math.MaxInt64)), want: `{"metric":"m","start_ns":1,"end_ns":9223372036854775807}`},
+		{name: "end at 0", end: new(int64(0)), want: `{"metric":"m","end_ns":"0"}`, refused: true},
+		{name: "both before", start: new(int64(-2)), end: new(int64(-1)), want: `{"metric":"m","start_ns":"-2","end_ns":"-1"}`, refused: true},
+		{name: "start before", start: new(int64(-2)), end: new(int64(1)), want: `{"metric":"m","start_ns":"-2","end_ns":"1"}`, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(newTSDeleteSeriesRequest(&transport.TSDeleteRequest{Metric: "m", StartNs: tc.start, EndNs: tc.end}))
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("wire form = %s (%v), want %s", got, err, tc.want)
+			}
+			var older struct {
+				StartNs int64 `json:"start_ns"`
+				EndNs   int64 `json:"end_ns"`
+			}
+			if err := json.Unmarshal(got, &older); (err != nil) != tc.refused {
+				t.Fatalf("an older server decodes it with error %v, want refused = %v", err, tc.refused)
+			}
+		})
 	}
 }
 

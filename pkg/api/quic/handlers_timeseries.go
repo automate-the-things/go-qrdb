@@ -232,12 +232,14 @@ type tsGroupedResultWire struct {
 }
 
 // tsDeleteSeriesWireRequest is the JSON wire payload for ts.DeleteSeries. A
-// bound that is absent is no bound; 0 is a bound.
+// bound that is absent is no bound; 0 is a bound. A bound is a number, or the
+// same number in a string: a client sends an end of 0 or less and a start below
+// 0 as a string, which a server that reads such a bound as no bound refuses.
 type tsDeleteSeriesWireRequest struct {
 	Metric  string            `json:"metric"`
 	Tags    map[string]string `json:"tags,omitempty"`
-	StartNs *int64            `json:"start_ns,omitempty"`
-	EndNs   *int64            `json:"end_ns,omitempty"`
+	StartNs *json.Number      `json:"start_ns,omitempty"`
+	EndNs   *json.Number      `json:"end_ns,omitempty"`
 }
 
 // tsGetRetentionWireRequest is the JSON wire payload for ts.GetRetention.
@@ -415,10 +417,18 @@ func (s *Server) handleTSDeleteSeries(ctx context.Context, payload []byte) ([]by
 		Tags:   req.Tags,
 	}
 	if req.StartNs != nil {
-		delReq.StartTime = time.Unix(0, *req.StartNs)
+		ns, err := req.StartNs.Int64()
+		if err != nil {
+			return nil, &UnmarshalError{Err: err}
+		}
+		delReq.StartTime = time.Unix(0, ns)
 	}
 	if req.EndNs != nil {
-		delReq.EndTime = time.Unix(0, *req.EndNs)
+		ns, err := req.EndNs.Int64()
+		if err != nil {
+			return nil, &UnmarshalError{Err: err}
+		}
+		delReq.EndTime = time.Unix(0, ns)
 	}
 
 	if err := tsSvc.DeleteSeries(ctx, delReq); err != nil {

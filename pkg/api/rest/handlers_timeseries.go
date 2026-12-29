@@ -433,6 +433,8 @@ func (s *Server) handleTSSeries(w http.ResponseWriter, r *http.Request) {
 //   - start_ns: start time in nanoseconds since epoch (optional)
 //   - end_ns: end time in nanoseconds since epoch (optional)
 //   - tags: comma-separated key=value pairs for filtering (optional)
+//
+// A bound may carry its unit, "0ns" (parseDeleteBound).
 func (s *Server) handleTSDeleteSeries(w http.ResponseWriter, r *http.Request, metric string) {
 	ctx := r.Context()
 	tsSvc := s.tsSvcFor(w, ctx)
@@ -475,7 +477,7 @@ func (s *Server) handleTSDeleteSeries(w http.ResponseWriter, r *http.Request, me
 	}
 
 	if q.Has("start_ns") {
-		startNs, err := strconv.ParseInt(q.Get("start_ns"), 10, 64)
+		startNs, err := parseDeleteBound(q.Get("start_ns"))
 		if err != nil {
 			writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: "start_ns", Err: err})
 			return
@@ -484,7 +486,7 @@ func (s *Server) handleTSDeleteSeries(w http.ResponseWriter, r *http.Request, me
 	}
 
 	if q.Has("end_ns") {
-		endNs, err := strconv.ParseInt(q.Get("end_ns"), 10, 64)
+		endNs, err := parseDeleteBound(q.Get("end_ns"))
 		if err != nil {
 			writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: "end_ns", Err: err})
 			return
@@ -855,6 +857,14 @@ type malformedTagError struct {
 // Error returns a human-readable description.
 func (e *malformedTagError) Error() string {
 	return "rest: tag filter is not a list of key=value pairs: " + strconv.Quote(e.Pair)
+}
+
+// parseDeleteBound reads a time bound of a delete: whole nanoseconds since 1970,
+// with or without the unit "ns". An older server reads an end of 0 or less, and
+// a start below 0, as no bound, but it refuses the unit; so a client that needs
+// such a bound kept sends it with the unit.
+func parseDeleteBound(v string) (int64, error) {
+	return strconv.ParseInt(strings.TrimSuffix(v, "ns"), 10, 64)
 }
 
 // parseTSQueryString parses the query string of r. URL.Query drops each pair it

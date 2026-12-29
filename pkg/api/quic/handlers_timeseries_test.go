@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -819,8 +820,8 @@ func TestHandleTSDeleteSeries_Success(t *testing.T) {
 	payload, err := json.Marshal(tsDeleteSeriesWireRequest{
 		Metric:  "cpu.usage",
 		Tags:    map[string]string{"host": "node-1"},
-		StartNs: new(start.UnixNano()),
-		EndNs:   new(end.UnixNano()),
+		StartNs: new(json.Number(strconv.FormatInt(start.UnixNano(), 10))),
+		EndNs:   new(json.Number(strconv.FormatInt(end.UnixNano(), 10))),
 	})
 	if err != nil {
 		t.Fatalf("failed to marshal request: %v", err)
@@ -889,6 +890,54 @@ func TestHandleTSDeleteSeries_ZeroTimestamps(t *testing.T) {
 	}
 	if len(resp) != 0 {
 		t.Errorf("expected empty response, got %d bytes", len(resp))
+	}
+}
+
+// TestHandleTSDeleteSeries_Bounds: a bound is a number, or its digits in a
+// string; anything else is refused before the service is called.
+func TestHandleTSDeleteSeries_Bounds(t *testing.T) {
+	var captured *timeseries.DeleteRequest
+	srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithTimeSeries(&mockTimeSeriesService{
+		deleteSeriesFn: func(_ context.Context, req *timeseries.DeleteRequest) error {
+			captured = req
+			return nil
+		},
+	}))
+	for value, want := range map[string]*time.Time{
+		`0`:     new(time.Unix(0, 0)),
+		`"0"`:   new(time.Unix(0, 0)),
+		`-2`:    new(time.Unix(0, -2)),
+		`"-2"`:  new(time.Unix(0, -2)),
+		`null`:  {},
+		`""`:    nil,
+		`"x"`:   nil,
+		`1.5`:   nil,
+		`"1e3"`: nil,
+		`true`:  nil,
+	} {
+		for _, bound := range []string{"start_ns", "end_ns"} {
+			t.Run(bound+"="+value, func(t *testing.T) {
+				captured = nil
+				_, err := srv.handleTSDeleteSeries(context.Background(), []byte(`{"metric":"m","`+bound+`":`+value+`}`))
+				if want == nil {
+					var refused *UnmarshalError
+					if !errors.As(err, &refused) || captured != nil {
+						t.Fatalf("error = %T (%v) with delete %+v, want an *UnmarshalError and none", err, err, captured)
+					}
+					return
+				}
+				if err != nil || captured == nil {
+					t.Fatalf("handleTSDeleteSeries = %v with delete %+v", err, captured)
+				}
+				got, other := captured.StartTime, captured.EndTime
+				if bound == "end_ns" {
+					got, other = other, got
+				}
+				if !got.Equal(*want) || !other.IsZero() {
+					t.Fatalf("bounds = %v and %v, want %v and none", got, other, *want)
+				}
+			})
+		}
 	}
 }
 

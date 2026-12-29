@@ -177,9 +177,18 @@ it as a number. REST and MCP take names and gRPC has its own enum
 - **A bound the caller gave is never read as no bound.** A missing bound is
   nil, or an absent field, on every transport; any number is a bound, 0 (1970)
   and the times before it included. A marked delete command names both bounds.
-  In a command without the marker an end of 0 means no end, so until the
-  feature is active the service refuses a delete that ends exactly at 0 with
-  `*feature.NotActiveError`.
+  A command without the marker cannot carry an end of 0, and the keys it works
+  on cannot hold an end before it, so until the feature is active the service
+  refuses a delete that ends at 0 or before, and a retention run whose cutoff
+  lies there, with `*feature.NotActiveError`.
+- **A client does not know the wire version of its server.** A server of
+  version 3 reads an end of 0 or less, and a start below 0, as no bound. The
+  SDK transports send such a range in a form that server refuses before its
+  service is called (`sdk/go/transport/internal/tsrange`); the forms are in
+  [api.md](api.md#capability-matrix).
+- **A refusal at apply is an answer.** A committed command that the store
+  refuses, a reversed range for one, is answered with that refusal, and the
+  shard applies the next command.
 - **The key layout changes only behind a feature gate.** `TimeSeriesService`
   marks every write, delete and retention command once the group activates
   `timeseries-compound-keys`; a standalone node marks from its first command.
@@ -243,7 +252,8 @@ it as a number. REST and MCP take names and gRPC has its own enum
 | Barrier sealed | refused | **yes** |
 | Write that would create a metric past `timeseries.max_metrics` | `*service.MetricLimitError` (429 / `RESOURCE_EXHAUSTED`) | **yes** — refused at apply, nothing written |
 | Point key longer than `protocol.MaxClientKeyLength` (65535 bytes: metric, tags and their end marks) | `*protocol.KeyTooLongError` (400 / `INVALID_ARGUMENT`) | **yes** — refused at apply, nothing of the command written |
-| A `TSDeleteSeries` bound that is empty (REST) or no number (REST, MCP) | invalid-argument | **yes** — nothing deleted |
+| A `TSDeleteSeries` bound that is empty (REST) or no number (REST, QUIC, MCP) | invalid-argument | **yes** — nothing deleted |
+| A REST query string that does not decode, or a tag filter that is not `key=value` pairs | 400 | **yes** — the service is not called |
 
 ## Configuration
 
