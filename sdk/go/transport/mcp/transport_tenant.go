@@ -468,6 +468,9 @@ func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetT
 	if req.EKRequired != nil {
 		args["ek_required"] = *req.EKRequired
 	}
+	if req.EndorsementEnabled != nil {
+		args["endorsement_enabled"] = *req.EndorsementEnabled
+	}
 	var out transport.TenantEnrollment
 	if err := t.callTenantSetting(ctx, "SetTenantEnrollment", "qrdb_tenant_set_enrollment", args, &out); err != nil {
 		return nil, err

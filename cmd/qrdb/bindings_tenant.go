@@ -209,7 +209,7 @@ func (b *TenantBinding) SetEnrollment(req *transport.SetTenantEnrollmentRequest)
 		b.logger.Error("SetEnrollment failed", "error", err)
 		return nil, err
 	}
-	b.logger.Debug("SetEnrollment completed", "id", resp.TenantID, "ek_required", resp.EKRequired)
+	b.logger.Debug("SetEnrollment completed", "id", resp.TenantID, "ek_required", resp.EKRequired, "endorsement_enabled", resp.EndorsementEnabled)
 	return resp, nil
 }
 

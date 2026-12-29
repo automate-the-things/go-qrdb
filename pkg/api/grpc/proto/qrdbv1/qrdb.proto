@@ -5606,6 +5606,9 @@ message TenantSetEnrollmentRequest {
     // ek_required says whether device enrollment and endorsement need a TPM
     // endorsement key. Absent leaves the setting as it is.
     optional bool ek_required = 2;
+    // endorsement_enabled says whether a device may be enrolled by an
+    // administrator's endorsement. Absent leaves the setting as it is.
+    optional bool endorsement_enabled = 3;
 }
 
 // TenantGetEnrollmentRequest names the tenant whose enrollment settings are
@@ -5625,6 +5628,12 @@ message TenantEnrollmentResponse {
     // when the tenant never set anything.
     string updated_at  = 4;
     string updated_by  = 5;
+    // endorsement_enabled is the stored value, or false when the tenant never
+    // set it.
+    bool   endorsement_enabled = 6;
+    // endorsement_enabled_set reports whether the tenant stored
+    // endorsement_enabled.
+    bool   endorsement_enabled_set = 7;
 }
 
 // RegisterRequest asks for a new account in an open tenant. It carries no

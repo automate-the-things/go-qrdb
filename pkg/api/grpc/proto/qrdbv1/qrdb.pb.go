@@ -26022,9 +26022,12 @@ type TenantSetEnrollmentRequest struct {
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// ek_required says whether device enrollment and endorsement need a TPM
 	// endorsement key. Absent leaves the setting as it is.
-	EkRequired    *bool `protobuf:"varint,2,opt,name=ek_required,json=ekRequired,proto3,oneof" json:"ek_required,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	EkRequired *bool `protobuf:"varint,2,opt,name=ek_required,json=ekRequired,proto3,oneof" json:"ek_required,omitempty"`
+	// endorsement_enabled says whether a device may be enrolled by an
+	// administrator's endorsement. Absent leaves the setting as it is.
+	EndorsementEnabled *bool `protobuf:"varint,3,opt,name=endorsement_enabled,json=endorsementEnabled,proto3,oneof" json:"endorsement_enabled,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *TenantSetEnrollmentRequest) Reset() {
@@ -26067,6 +26070,13 @@ func (x *TenantSetEnrollmentRequest) GetId() string {
 func (x *TenantSetEnrollmentRequest) GetEkRequired() bool {
 	if x != nil && x.EkRequired != nil {
 		return *x.EkRequired
+	}
+	return false
+}
+
+func (x *TenantSetEnrollmentRequest) GetEndorsementEnabled() bool {
+	if x != nil && x.EndorsementEnabled != nil {
+		return *x.EndorsementEnabled
 	}
 	return false
 }
@@ -26127,10 +26137,16 @@ type TenantEnrollmentResponse struct {
 	EkRequiredSet bool `protobuf:"varint,3,opt,name=ek_required_set,json=ekRequiredSet,proto3" json:"ek_required_set,omitempty"`
 	// updated_at (RFC 3339) and updated_by describe the last change; empty
 	// when the tenant never set anything.
-	UpdatedAt     string `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	UpdatedBy     string `protobuf:"bytes,5,opt,name=updated_by,json=updatedBy,proto3" json:"updated_by,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	UpdatedAt string `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	UpdatedBy string `protobuf:"bytes,5,opt,name=updated_by,json=updatedBy,proto3" json:"updated_by,omitempty"`
+	// endorsement_enabled is the stored value, or false when the tenant never
+	// set it.
+	EndorsementEnabled bool `protobuf:"varint,6,opt,name=endorsement_enabled,json=endorsementEnabled,proto3" json:"endorsement_enabled,omitempty"`
+	// endorsement_enabled_set reports whether the tenant stored
+	// endorsement_enabled.
+	EndorsementEnabledSet bool `protobuf:"varint,7,opt,name=endorsement_enabled_set,json=endorsementEnabledSet,proto3" json:"endorsement_enabled_set,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *TenantEnrollmentResponse) Reset() {
@@ -26196,6 +26212,20 @@ func (x *TenantEnrollmentResponse) GetUpdatedBy() string {
 		return x.UpdatedBy
 	}
 	return ""
+}
+
+func (x *TenantEnrollmentResponse) GetEndorsementEnabled() bool {
+	if x != nil {
+		return x.EndorsementEnabled
+	}
+	return false
+}
+
+func (x *TenantEnrollmentResponse) GetEndorsementEnabledSet() bool {
+	if x != nil {
+		return x.EndorsementEnabledSet
+	}
+	return false
 }
 
 // RegisterRequest asks for a new account in an open tenant. It carries no
@@ -39231,14 +39261,16 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x1aTenantRegistrationResponse\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x12\n" +
 	"\x04mode\x18\x02 \x01(\tR\x04mode\x12\x1c\n" +
-	"\teffective\x18\x03 \x01(\tR\teffective\"b\n" +
+	"\teffective\x18\x03 \x01(\tR\teffective\"\xb0\x01\n" +
 	"\x1aTenantSetEnrollmentRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12$\n" +
 	"\vek_required\x18\x02 \x01(\bH\x00R\n" +
-	"ekRequired\x88\x01\x01B\x0e\n" +
-	"\f_ek_required\",\n" +
+	"ekRequired\x88\x01\x01\x124\n" +
+	"\x13endorsement_enabled\x18\x03 \x01(\bH\x01R\x12endorsementEnabled\x88\x01\x01B\x0e\n" +
+	"\f_ek_requiredB\x16\n" +
+	"\x14_endorsement_enabled\",\n" +
 	"\x1aTenantGetEnrollmentRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\xbe\x01\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xa7\x02\n" +
 	"\x18TenantEnrollmentResponse\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1f\n" +
 	"\vek_required\x18\x02 \x01(\bR\n" +
@@ -39247,7 +39279,9 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\x04 \x01(\tR\tupdatedAt\x12\x1d\n" +
 	"\n" +
-	"updated_by\x18\x05 \x01(\tR\tupdatedBy\"\xc5\x01\n" +
+	"updated_by\x18\x05 \x01(\tR\tupdatedBy\x12/\n" +
+	"\x13endorsement_enabled\x18\x06 \x01(\bR\x12endorsementEnabled\x126\n" +
+	"\x17endorsement_enabled_set\x18\a \x01(\bR\x15endorsementEnabledSet\"\xc5\x01\n" +
 	"\x0fRegisterRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x14\n" +
