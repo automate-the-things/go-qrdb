@@ -36,7 +36,12 @@ case $1 in
     # unless STUB_NO_PRODUCT says the stage left nothing there.
     case $2 in
       *:/src/*) if [ -n "${STUB_NO_PRODUCT:-}" ]; then exit 1; fi; echo product > "$3" ;;
-      *) cat > /dev/null ;;
+      # The source copy: STUB_COPY_HANGS=n, the first n of them never finish.
+      *)
+        echo copy >> "$s/copies"
+        if [ "$(grep -c copy "$s/copies")" -le "${STUB_COPY_HANGS:-0}" ]; then exec sleep 30; fi
+        cat > /dev/null
+        exit "${STUB_COPY_RC:-0}" ;;
     esac ;;
   info) printf '%s\n' "${STUB_NCPU:-}"; exit "${STUB_NCPU_RC:-0}" ;;
   start) ;;
@@ -175,6 +180,48 @@ signalled config TERM
 if [ "$rc" = 143 ] && both_removed; then
   ok "SIGTERM during the configurator removes both"
 else bad "SIGTERM during the configurator removes both (rc=$rc)"; cat "$D/out"; fi
+
+# A source copy the daemon never finishes is cut off and tried once more in a
+# new container; the stage runs there, and both containers are removed.
+stages() { grep '^create ' "$D/state/calls" | grep -o -- '--name p-tc-[0-9]*-[0-9]*' | cut -d' ' -f2; }
+reset
+start=$SECONDS
+run STUB_COPY_HANGS=1 IN_IMAGE_COPY_WAIT=1 STUB_EXIT=7
+first=$(stages | sed -n 1p)
+second=$(stages | sed -n 2p)
+if [ "$rc" = 7 ] && [ $((SECONDS - start)) -lt 20 ] && [ -n "$second" ] && [ "$first" != "$second" ] &&
+  [ "$(stages | wc -l)" = 2 ] && called "^start $second$" && ! called "^start $first$" &&
+  called " --network container:$second " && removed "$first" && removed "$second" && removed "$first-netns" &&
+  grep -q 'the source copy did not finish within 1 s; trying once more' "$D/out" && grep -q 'stage output' "$D/out"; then
+  ok "a hung source copy is tried once more in a new container"
+else bad "a hung source copy is tried once more in a new container (rc=$rc)"; cat "$D/out" "$D/state/calls"; fi
+
+# A copy that hangs both times fails by name; no stage starts, none is left.
+reset
+start=$SECONDS
+run STUB_COPY_HANGS=9 IN_IMAGE_COPY_WAIT=1
+first=$(stages | sed -n 1p)
+second=$(stages | sed -n 2p)
+if [ "$rc" = 124 ] && [ $((SECONDS - start)) -lt 20 ] && [ "$(stages | wc -l)" = 2 ] && ! called '^start ' &&
+  removed "$first" && removed "$second" && grep -q 'within 1 s twice; the stage was not started' "$D/out"; then
+  ok "a source copy that hangs twice fails by name"
+else bad "a source copy that hangs twice fails by name (rc=$rc)"; cat "$D/out" "$D/state/calls"; fi
+
+# A copy the daemon refuses is a failure at once, not tried again.
+reset
+run STUB_COPY_RC=3
+if [ "$rc" = 3 ] && [ "$(stages | wc -l)" = 1 ] && ! called '^start ' && both_removed; then
+  ok "a refused source copy fails at once"
+else bad "a refused source copy fails at once (rc=$rc)"; cat "$D/out"; fi
+
+# The copy's bound is validated before any docker call.
+for v in 0 2m; do
+  reset
+  run IN_IMAGE_COPY_WAIT="$v"
+  if [ "$rc" = 2 ] && [ ! -e "$D/state/calls" ] && grep -q 'IN_IMAGE_COPY_WAIT must be a positive integer' "$D/out"; then
+    ok "IN_IMAGE_COPY_WAIT=$v is refused"
+  else bad "IN_IMAGE_COPY_WAIT=$v is refused (rc=$rc)"; cat "$D/out"; fi
+done
 
 # 8. A bridge stage has its own network: no configurator, no multicast wait.
 reset

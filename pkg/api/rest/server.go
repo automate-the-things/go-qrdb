@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -273,6 +274,9 @@ type Server struct {
 	replicaForwarding *replicaforward.Config
 	replicaForwarder  *restReplicaForwarder
 	http3Server       *http3.Server
+	// http3Serving counts the HTTP/3 requests being answered, so Stop knows
+	// whether closing the server would abort one.
+	http3Serving atomic.Int64
 	// http3Conn is the UDP socket the HTTP/3 server serves. It is opened
 	// by Start so the bind is checked synchronously, and closed by Stop.
 	http3Conn net.PacketConn
@@ -392,6 +396,11 @@ type Server struct {
 	// else runs on its behalf (go-qrdb#1197); nil admits every request.
 	clientLimit *clientlimit.Limiter
 
+	// admission decides, before the TLS handshake starts, whether a remote
+	// address may open an HTTP/3 connection; nil admits every address. See
+	// WithPreHandshakeAdmission.
+	admission func(remote net.Addr) error
+
 	// http3Listener is the quic-go listener the HTTP/3 server serves via
 	// ServeListener, wrapped in a connlimit.QUICListener when
 	// maxConnsPerPeer is enabled. http3Transport owns the UDP socket
@@ -449,6 +458,16 @@ func WithMaxConnsPerPeer(n int) ServerOption {
 // applies no limit.
 func WithClientLimiter(l *clientlimit.Limiter) ServerOption {
 	return func(s *Server) { s.clientLimit = l }
+}
+
+// WithPreHandshakeAdmission makes the HTTP/3 listener ask check for every new
+// QUIC connection before the TLS handshake starts. An error refuses the
+// connection: no handshake runs and no certificate is sent. The listener
+// waits for check before it handles its next new connection, so check must
+// return quickly and never block, and it must be safe for concurrent use.
+// The TCP listener does not ask it. Nil, the default, admits every address.
+func WithPreHandshakeAdmission(check func(remote net.Addr) error) ServerOption {
+	return func(s *Server) { s.admission = check }
 }
 
 // resolveMaxBodyBytes returns n if positive, else DefaultMaxBodyBytes.
@@ -1691,6 +1710,18 @@ func (s *Server) Start() error {
 		// shaped like a quic.Listener, which connlimit.QUICListener
 		// satisfies directly.
 		h3Transport := &quicgo.Transport{Conn: h3Conn}
+		if admit := s.admission; admit != nil {
+			// quic-go asks this for a connection's first packet, before it
+			// creates the connection or reads the ClientHello. The
+			// http3.Server.ConnContext below runs only for a connection
+			// already accepted, so it cannot carry the check.
+			h3Transport.ConnContext = func(ctx context.Context, info *quicgo.ClientInfo) (context.Context, error) {
+				if err := admit(info.RemoteAddr); err != nil {
+					return nil, err
+				}
+				return ctx, nil
+			}
+		}
 		h3ln, h3LnErr := h3Transport.Listen(http3.ConfigureTLSConfig(s.tlsConfig), http3QUICConfig(s.webTransportFunc != nil))
 		if h3LnErr != nil {
 			_ = h3Transport.Close()
@@ -1709,7 +1740,7 @@ func (s *Server) Start() error {
 
 		s.http3Server = &http3.Server{
 			Addr:       h3Conn.LocalAddr().String(),
-			Handler:    s.server.Handler,
+			Handler:    countServing(&s.http3Serving, s.server.Handler),
 			QUICConfig: http3QUICConfig(s.webTransportFunc != nil),
 		}
 		if peerConns := s.peerConns; len(observers) > 0 || peerConns != nil {
@@ -1907,8 +1938,22 @@ func isWildcardHost(host string) bool {
 	return ip.IsUnspecified()
 }
 
-// Stop gracefully shuts down the REST server. When HTTP/3 is active, it
-// is closed before the HTTP/2+TLS server is shut down.
+// countServing serves next and keeps n at the number of requests in it.
+func countServing(n *atomic.Int64, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		defer n.Add(-1)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// restStopGracePeriod bounds how long Stop waits for the requests HTTP/2 and
+// HTTP/3 have already accepted to be answered.
+const restStopGracePeriod = 5 * time.Second
+
+// Stop gracefully shuts down the REST server: HTTP/2 and, when active, HTTP/3
+// refuse new requests and finish the ones they are answering, together within
+// restStopGracePeriod.
 func (s *Server) Stop() {
 	if s.server == nil {
 		return
@@ -1916,13 +1961,27 @@ func (s *Server) Stop() {
 	if s.replicaForwarder != nil {
 		s.replicaForwarder.close()
 	}
-	// Stop HTTP/3 first, its WebTransport sessions before the server.
+	// Both listeners stop taking requests now and share one bound.
+	ctx, cancel := context.WithTimeout(context.Background(), restStopGracePeriod)
+	defer cancel()
+	http2Stopped := make(chan error, 1)
+	go func() { http2Stopped <- s.server.Shutdown(ctx) }()
+
+	// HTTP/3's WebTransport sessions stop before its server.
 	if s.webTransport != nil {
 		if err := s.webTransport.close(); err != nil {
 			slog.Error("WebTransport server close error", "error", err)
 		}
 	}
 	if s.http3Server != nil {
+		// Close aborts the requests it finds running, so those are answered
+		// first, new ones being refused meanwhile. With none running the
+		// server closes its connections itself, at once.
+		if s.http3Serving.Load() > 0 {
+			if err := s.http3Server.Shutdown(ctx); err != nil {
+				slog.Warn("HTTP/3 server shutdown error", "error", err)
+			}
+		}
 		if err := s.http3Server.Close(); err != nil {
 			slog.Error("HTTP/3 server close error", "error", err)
 		}
@@ -1952,9 +2011,7 @@ func (s *Server) Stop() {
 		}
 		s.http3Conn = nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.server.Shutdown(ctx); err != nil {
+	if err := <-http2Stopped; err != nil {
 		slog.Error("REST server shutdown error", "error", err)
 	}
 	// Start serves the listener on a goroutine, so a Stop that runs before
