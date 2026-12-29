@@ -57,8 +57,7 @@ system shard's storage (its Raft log, state machine and KV) is encrypted at
 rest under each node's system barrier ([../barrier-seal/](../barrier-seal/),
 "Transparent at-rest encryption"), and Raft carries it between nodes over the
 mutually authenticated QUIC transport. So every unsealed node reads the same
-records, and no node can read them while it is sealed. No second key is
-layered over the records, and none is carried between nodes. This is the
+records, and no node can read them while it is sealed. This is the
 protection the system shard's other secret-bearing records already have, such
 as the DEK keyring of a prefix tenant ([../tenant-dek/](../tenant-dek/)).
 The data plane holds the records only when its composer names a persistent
@@ -68,6 +67,54 @@ encryption) or `memory` (nothing survives a restart), and the `qrdb` desktop
 embedded mode, which opens plaintext storage and names no backend, bind the
 system seal barrier itself, which encrypts every record it stores on its own
 durable store, as the credential store instead.
+
+**Credential values are also sealed under the store's own data key, and each
+member keeps its own wrapping of that key.** The keyring record
+(`__sys:credential-keys/data`) holds the data key once for each member: its
+replica ID, the name of its `KeyWrapper`, the wrapped key and the time. So
+the members' wrappers need share no key, such as one TPM each. The first
+member that seals a value makes the data key and writes the record with
+put-if-absent, so two members that start together agree on one key. A second
+data key is never made.
+
+**A member with no wrapping it can open takes the data key from another
+member.** This is how a member added later, and one that starts with another
+wrapper, comes to its key. It asks the members of its cluster in turn over the
+cluster key delivery (`POST /v1/cluster/keydelivery`, `pkg/clusterkeys`), the
+path tenant keys travel, and never a second one:
+
+```
+member without the key                       member that has it
+  challenge, sealed to its delivery key  ->    every check of a key delivery,
+                                               caller = client certificate,
+                                               caller in the store's placement
+  wrap with own wrapper, write wrapping  <-    challenge and data key, sealed
+                                               to the caller's delivery key
+```
+
+A member asks for itself alone: the request names no member, and the answer
+goes to the one the certificate names. What travels is the data key sealed to
+the receiver's delivery key, never a wrapping. A member that has no opened key
+answers so and asks nobody in its turn. Each member gets five seconds. While no
+member delivers, reads and writes of credentials on the asking member return
+`ErrDataKeyUnavailable`, and the next call asks again. Members on the default
+wrapper share its key-wrap key, which the store holds, so a new one opens
+another's wrapping without asking and writes its own at its first write.
+
+**Removing a member removes its wrappings.** `RemoveMember` on the system shard
+drops the member's wrapping from the system store and from every tenant's once
+the removal is committed. A store's only wrapping is never dropped, because the
+data key would be lost with it. So the leader first takes the key over from a
+member that alone holds it, and refuses to remove itself while it is that
+member. A shard move or the removal of a replica of another shard changes no
+wrapping: the node stays a member.
+
+**A wrapping is replaced without a window in which no wrapping opens.** A
+rewrap makes the member's new wrapping, opens it again with the new wrapper and
+compares the key, and only then puts it in place of the old one, in one write
+guarded on the record it read. Nothing but that
+member's own wrapping changes, so a rewrap cut short leaves the store
+readable.
 
 **Moving from the barrier store to the data plane.** A node built once on the
 barrier store and then on an encrypting data plane moves its records across
@@ -310,8 +357,8 @@ call order are in [engineering.md](engineering.md#exported-surface). A later cal
 is retried on the next call, and a tenant barrier sealed while it is read
 fails the migration and the store move with `seal.ErrSealed`.
 So a tenant's credential operations land in the same audit trail.
-The `credentials:*` permissions are tenant self-scope
-(`pkg/permission/self_scope.go`): a tenant administrator can grant them inside
+The `credentials:*` permissions, except the two of the data key, are tenant
+self-scope (`pkg/permission/self_scope.go`): a tenant administrator can grant them inside
 the tenant, and a grant never reaches another tenant's store or the platform's.
 A list returns the caller's tenant's names only, and a name may exist in many
 tenants with different values.

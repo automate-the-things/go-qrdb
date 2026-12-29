@@ -155,6 +155,8 @@ var quicToEmbeddedMethod = map[string]string{
 	"credential.DestroyVersions":          "CredentialDestroyVersions",
 	"credential.SetMetadata":              "CredentialSetMetadata",
 	"credential.Describe":                 "CredentialDescribe",
+	"credential.RewrapKey":                "RewrapCredentialKey",
+	"credential.KeyStatus":                "CredentialKeyStatus",
 	"credential.List":                     "CredentialList",
 	"credential.ListVersions":             "CredentialListVersions",
 	"credential.Rotate":                   "CredentialRotate",

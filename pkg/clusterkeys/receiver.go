@@ -80,6 +80,10 @@ type Receiver struct {
 	// admission asks the tenant's placement policy whether this node may hold
 	// the tenant's key, beside the placement-table gate.
 	admission replicaAdmission
+
+	// credentialKeys answers and sends requests for a credential store's data
+	// key (ServeCredentialKeys); nil on a node that does neither.
+	credentialKeys *credentialKeys
 }
 
 // ackResponse is the JSON body for a successful delivery response.
@@ -199,7 +203,8 @@ func NewReceiver(
 //	   attestation (403), before Open, so a refused envelope is not decrypted
 //	   and consumes no replay nonce.
 //	d. keydelivery.Receiver.Open: HPKE decryption + freshness + replay guard.
-//	e. Mode dispatch (map-based) to importSelfManaged.
+//	e. Mode dispatch (map-based) to importSelfManaged; a request for a
+//	   credential data key goes to answerCredentialKey instead.
 func (r *Receiver) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
@@ -310,7 +315,7 @@ func (r *Receiver) Handler() http.HandlerFunc {
 		}
 
 		// --- c: placement gate -------------------------------------------
-		p, err := r.placements.Get(ctx, env.TenantID, env.Database)
+		p, err := r.placementOf(ctx, env.Meta)
 		if err != nil {
 			writeJSONError(w, http.StatusForbidden, "placement gate rejected")
 			r.logger.Warn("clusterkeys: placement lookup failed",
@@ -353,6 +358,13 @@ func (r *Receiver) Handler() http.HandlerFunc {
 			return
 		}
 		defer enclave.Wipe(plaintext)
+
+		// A request for a credential data key is answered with an envelope,
+		// not imported.
+		if env.Mode == keydelivery.ModeCredentialKeyRequest {
+			r.answerCredentialKey(ctx, w, req.TLS.PeerCertificates[0], p, env.Meta, plaintext)
+			return
+		}
 
 		// --- e: mode dispatch (map-based) --------------------------------
 		handler, known := modeHandlers[env.Mode]

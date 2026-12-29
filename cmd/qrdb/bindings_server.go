@@ -287,7 +287,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// initialized on a fresh data dir and unsealed on restart, so the
 	// persistent data-plane store decrypts cleanly across restarts.
 	embeddedBarrier, embeddedRegistry, embeddedCred, embeddedCeremonyDir, embeddedPIN, barrierErr :=
-		initEmbeddedBarrier(dataDir, cfg.SealConfig, trail)
+		initEmbeddedBarrier(dataDir, cfg.SealConfig, trail, shardCfg.ReplicaID)
 	if barrierErr != nil {
 		b.logger.Warn("embedded: seal barrier unavailable, tenant/ceremony services disabled",
 			"error", barrierErr)

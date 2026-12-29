@@ -74,7 +74,7 @@ func newReceiver(t *testing.T, priv *ecdsa.PrivateKey, nodeID string, now time.T
 }
 
 func TestSealOpen_RoundTrip(t *testing.T) {
-	for _, mode := range []Mode{ModeSelfManaged} {
+	for _, mode := range []Mode{ModeSelfManaged, ModeCredentialKeyRequest, ModeCredentialKey} {
 		t.Run(string(mode), func(t *testing.T) {
 			recip := mustP256(t)
 			meta := goodMeta()

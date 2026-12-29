@@ -23,6 +23,8 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | List names | `GET /v1/credentials` | `CredentialList` | `credential.List` | `qrdb_credential_list` | `CredentialList` | `credentials:list` |
 | Active strategy | `GET /v1/credentials/strategy` | `CredentialStrategy` | `credential.Strategy` | `qrdb_credential_strategy` | `CredentialStrategy` | `credentials:strategy` |
 | List migration conflicts | `GET /v1/credentials/migration-conflicts` | `CredentialMigrationConflicts` | `credential.MigrationConflicts` | `qrdb_credential_migration_conflicts` | `CredentialMigrationConflicts` | `credentials:list` |
+| Rewrap the data key | `POST /v1/credentials/rewrap-key` | `RewrapCredentialKey` | `credential.RewrapKey` | `qrdb_credential_rewrap_key` | `RewrapCredentialKey` (`Client.CredentialKeys()`) | `credentials:rewrap_key` |
+| Data key status | `GET /v1/credentials/key-status` | `CredentialKeyStatus` | `credential.KeyStatus` | `qrdb_credential_key_status` | `CredentialKeyStatus` (`Client.CredentialKeys()`) | `credentials:key_status` |
 | Resolve a migration conflict | `POST /v1/credentials/{name}/migration-resolve` | `CredentialResolveMigrationConflict` | `credential.ResolveMigrationConflict` | `qrdb_credential_resolve_migration_conflict` | `CredentialResolveMigrationConflict` | `credentials:rotate` |
 
 **A REST `{name}` is one path segment, escaped once by default.** The
@@ -53,7 +55,15 @@ Without `credentials:rotate` the embedded transport refuses set rotation
 policy, read rotation policy and resolve, and without `credentials:list` the
 conflict list, each with `auth.ErrUnauthorized`.
 
-**Every operation acts on the caller's own store**, chosen from the tenant of
+**The two data-key verbs are for the system tenant alone.** They act on the
+system store and on the store of every tenant with a dedicated barrier, and
+their permissions are cross-tenant scope: a caller of another tenant is
+refused on every transport, whatever its role holds. The rewrap acts on the
+member that serves the call. No request carries a key or a wrapper name: REST
+answers a rewrap body with any field with 400, and the MCP tools take no
+argument. A rewrap that succeeds is 204 over REST.
+
+**Every other operation acts on the caller's own store**, chosen from the tenant of
 the authenticated principal: the platform's store for a system principal, the
 tenant's own store, over its dedicated barrier, for a tenant principal. No
 request field names a tenant, so no caller can reach another tenant's store. A
@@ -61,6 +71,13 @@ tenant's store reports the `barrier` strategy. See
 [architecture.md](architecture.md).
 
 ## Schemas
+
+Data key status. `tenant_id` is absent for the system store; the answer never
+holds a key, wrapped or not:
+
+```json
+{ "wrappings": [ { "replica_id": 1, "wrapper": "software", "created_at": "2026-01-02T03:04:05Z" } ] }
+```
 
 Store / submit:
 

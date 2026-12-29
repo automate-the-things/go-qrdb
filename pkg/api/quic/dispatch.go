@@ -470,6 +470,8 @@ func (s *Server) buildHandlers() {
 	s.handleIf(credOn, "credential.DestroyVersions", permission.CredentialsDelete, s.handleCredentialDestroyVersions)
 	s.handleIf(credOn, "credential.SetMetadata", permission.CredentialsStore, s.handleCredentialSetMetadata)
 	s.handleIf(credOn, "credential.Describe", permission.CredentialsListVersions, s.handleCredentialDescribe)
+	s.handleIf(credOn, "credential.RewrapKey", permission.CredentialsRewrapKey, s.handleRewrapCredentialKey)
+	s.handleIf(credOn, "credential.KeyStatus", permission.CredentialsKeyStatus, s.handleCredentialKeyStatus)
 	s.handleIf(credOn, "credential.Store", permission.CredentialsStore, s.handleCredentialStore)
 	s.handleIf(credOn, "credential.Retrieve", permission.CredentialsRetrieve, s.handleCredentialRetrieve)
 

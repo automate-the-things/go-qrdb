@@ -115,6 +115,8 @@ func TestClusterAdmin_TenantGrantedPermissionsAreDenied(t *testing.T) {
 		// Shard backups hold every tenant's data on the shard.
 		permission.BackupCreate, permission.BackupDelete, permission.BackupList,
 		permission.BackupRead, permission.BackupRestore, permission.BackupVerify,
+		// The node's wrappings of every tenant's credential data key.
+		permission.CredentialsRewrapKey, permission.CredentialsKeyStatus,
 	}
 	roles := authtest.BuiltInRoles(t, tenantid.System, other)
 	authz := rbac.New(roles)

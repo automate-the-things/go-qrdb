@@ -130,10 +130,18 @@ type CredentialService struct {
 	// keyWrapper wraps the data key every credential value is sealed
 	// under (keywrap.go); nil is the default software strategy.
 	keyWrapper KeyWrapper
+	// previousWrapper is the strategy this node used before keyWrapper, or
+	// nil; replicaID is the member whose wrappings the service keeps.
+	previousWrapper KeyWrapper
+	replicaID       uint64
 
 	// sealGate says whether the sealed value format may be written
 	// (SetSealedFormatGate). Never nil; shared with derived services.
 	sealGate *sealedFormatGate
+
+	// deliverer asks another member for a data key this one cannot open
+	// (SetDataKeyDeliverer). Never nil; shared with derived services.
+	deliverer *dataKeyDeliverer
 
 	// testHooks are interleaving seams for this package's tests; every
 	// field is nil in production.
@@ -223,6 +231,7 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 		waiters:     make(map[string][]chan waiterDelivery),
 		now:         time.Now,
 		sealGate:    &sealedFormatGate{},
+		deliverer:   &dataKeyDeliverer{},
 
 		rotationAttemptTimeout: rotationAttemptTimeout,
 	}
@@ -332,13 +341,15 @@ func (s *CredentialService) deriveTenant(tenantID string, home Store, legacy *se
 	}
 	out, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, home, s.logger,
 		WithAuditLogger(s.auditLogger()), WithRotationValueSource(s.rotationSource),
-		WithLegacyStore(legacy), withBackend(s.backend), WithKeyWrapper(s.keyWrapper), WithTenant(tenantID))
+		WithLegacyStore(legacy), withBackend(s.backend), WithKeyWrapper(s.keyWrapper),
+		WithPreviousKeyWrapper(s.previousWrapper), WithReplicaID(s.replicaID), WithTenant(tenantID))
 	if err != nil {
 		return nil, err
 	}
 	out.now = s.now
 	out.rotationAttemptTimeout = s.rotationAttemptTimeout
 	out.sealGate = s.sealGate
+	out.deliverer = s.deliverer
 	if _, done := s.migratedBarriers.Load(legacy); done {
 		out.migrated = true
 		return out, nil
