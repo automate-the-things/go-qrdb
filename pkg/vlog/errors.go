@@ -389,6 +389,28 @@ func (e *WatchNotFoundError) Error() string {
 	return "vlog: the log " + strconv.Quote(e.Origin) + " is not watched"
 }
 
+// WatchRecordError names a watch record the node holds and cannot read. The
+// node cosigns nothing for it; it is deleted by its origin or by Record.
+type WatchRecordError struct {
+	// Origin is the watched log's origin, empty where the record does not
+	// give it.
+	Origin string `json:"origin,omitempty"`
+
+	// Record names the record: the hex SHA-256 of the origin.
+	Record string `json:"record"`
+
+	// Reason says what is wrong with it.
+	Reason string `json:"reason"`
+}
+
+func (e *WatchRecordError) Error() string {
+	name := "record " + e.Record
+	if e.Origin != "" {
+		name = strconv.Quote(e.Origin) + ", " + name
+	}
+	return "vlog: the watch of " + name + ", cannot be read: " + e.Reason
+}
+
 // WatchKeyError is returned when a node cannot cosign a watched log because it
 // has lost a key of the watch, or holds another one in its place. The
 // checkpoint is not at fault, and nothing is recorded for it.

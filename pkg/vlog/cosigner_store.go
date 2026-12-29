@@ -108,6 +108,10 @@ type Watch struct {
 	Signed bool   `json:"signed"`
 	Size   uint64 `json:"size"`
 	Root   []byte `json:"root,omitempty"`
+
+	// Unreadable is set by a list on the entry of a record the node cannot
+	// read. No other field of the entry is set.
+	Unreadable *WatchRecordError `json:"unreadable,omitempty"`
 }
 
 // WatchCosigner is one key a node cosigns a watched log with. Name, Type and
@@ -191,8 +195,13 @@ func decodeWatch(key string, raw []byte) (*watchRecord, error) {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return nil, &CorruptTableError{Key: key, Reason: "watch record: " + err.Error()}
 	}
+	rec.Unreadable = nil
 	if len(rec.Keys) != len(rec.Cosigners) {
 		return nil, &CorruptTableError{Key: key, Reason: "watch record of " + strconv.Quote(rec.Origin) + " has " + strconv.Itoa(len(rec.Keys)) + " keys for " + strconv.Itoa(len(rec.Cosigners)) + " cosigners"}
+	}
+	sum := sha256.Sum256([]byte(rec.Origin))
+	if !strings.HasSuffix(key, "/"+hex.EncodeToString(sum[:])) {
+		return nil, &CorruptTableError{Key: key, Reason: "watch record is of another origin, " + strconv.Quote(rec.Origin)}
 	}
 	return &rec, nil
 }
@@ -299,13 +308,16 @@ func (r *watchRecord) trusted() ([]crypto.PublicKey, error) {
 	return keys, nil
 }
 
-// List returns tenantID's watches in the order of their origins.
+// List returns tenantID's watches in the order of their origins. A record the
+// node cannot read does not hide the others: its entry has only Unreadable
+// set, and stands before them.
 func (s *Watches) List(ctx context.Context, tenantID string) ([]Watch, error) {
 	var out []Watch
 	err := s.store.Scan(ctx, watchTenantPrefix(tenantID), func(key string, value []byte) error {
 		rec, err := decodeWatch(key, value)
 		if err != nil {
-			return err
+			out = append(out, Watch{Unreadable: unreadableWatch(tenantID, key, value, err)})
+			return nil
 		}
 		out = append(out, rec.Watch)
 		return nil
@@ -313,22 +325,61 @@ func (s *Watches) List(ctx context.Context, tenantID string) ([]Watch, error) {
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(out, func(a, b Watch) int { return strings.Compare(a.Origin, b.Origin) })
+	slices.SortStableFunc(out, func(a, b Watch) int { return strings.Compare(a.Origin, b.Origin) })
 	return out, nil
 }
 
-// Delete ends tenantID's watch of origin and removes its software keys.
+// unreadableWatch names the record at key, which did not decode for cause. The
+// origin is given only where the record still has the one its key is made of.
+func unreadableWatch(tenantID, key string, raw []byte, cause error) *WatchRecordError {
+	out := &WatchRecordError{Record: strings.TrimPrefix(key, watchTenantPrefix(tenantID)), Reason: cause.Error()}
+	var corrupt *CorruptTableError
+	if errors.As(cause, &corrupt) {
+		out.Reason = corrupt.Reason
+	}
+	var named struct {
+		Origin string `json:"origin"`
+	}
+	if err := json.Unmarshal(raw, &named); err == nil && watchKeyOf(tenantID, named.Origin) == key {
+		out.Origin = named.Origin
+	}
+	return out
+}
+
+// Delete ends tenantID's watch of origin and removes its software keys. It
+// does not read the record, so one that cannot be read can be removed. Where no
+// log of that origin is watched, origin may be the WatchRecordError.Record of
+// one of the tenant's records.
 func (s *Watches) Delete(ctx context.Context, tenantID, origin string) error {
+	deleted, err := s.deleteRecord(ctx, watchKeyOf(tenantID, origin))
+	if err == nil && !deleted && isWatchRecordName(origin) {
+		deleted, err = s.deleteRecord(ctx, watchTenantPrefix(tenantID)+origin)
+	}
+	if err == nil && !deleted {
+		return &WatchNotFoundError{Origin: origin}
+	}
+	return err
+}
+
+// deleteRecord removes the record at key, and reports false where there is none.
+func (s *Watches) deleteRecord(ctx context.Context, key string) (bool, error) {
 	for {
-		_, raw, err := loadWatch(ctx, s.store, tenantID, origin)
-		if err != nil {
-			return err
+		raw, err := s.store.Get(ctx, key)
+		if err != nil || raw == nil {
+			return false, err
 		}
-		deleted, err := s.store.CompareAndDelete(ctx, watchKeyOf(tenantID, origin), raw)
+		deleted, err := s.store.CompareAndDelete(ctx, key, raw)
 		if err != nil || deleted {
-			return err
+			return deleted, err
 		}
 	}
+}
+
+// isWatchRecordName tells whether name is the last part of a record's key, the
+// lower-case hex of a SHA-256, so nothing else is ever put into a key.
+func isWatchRecordName(name string) bool {
+	sum, err := hex.DecodeString(name)
+	return err == nil && len(sum) == sha256.Size && hex.EncodeToString(sum) == name
 }
 
 // Cosign cosigns note, a checkpoint of a log tenantID watches, and returns the

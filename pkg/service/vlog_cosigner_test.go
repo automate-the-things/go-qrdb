@@ -350,6 +350,42 @@ func TestCosigner_KeepsTenantsApart(t *testing.T) {
 }
 
 // TestCosigner_NeedsAWatchStore refuses each verb on a node without one.
+// TestCosigner_NamesAnUnreadableWatchToItsTenantOnly lists the readable watch
+// beside the record that cannot be read, tells another tenant nothing of
+// either, and removes the record by the name the list gave it.
+func TestCosigner_NamesAnUnreadableWatchToItsTenantOnly(t *testing.T) {
+	store := kvstore.NewMemoryKVStore()
+	svc := newCosignerService(t, store, nil)
+	createWatch(t, svc, vlogtest.NewLog(t, watchedOrigin, "a"))
+	var damaged string
+	if err := store.Scan(context.Background(), "", func(key string, _ []byte) error { damaged = key; return nil }); err != nil || damaged == "" {
+		t.Fatalf("Scan = %q, %v; want the watch record", damaged, err)
+	}
+	createWatch(t, svc, vlogtest.NewLog(t, "other.example.com", "a"))
+	if err := store.Put(context.Background(), damaged, []byte("{")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	globex := tenant.WithTenantID(context.Background(), "globex")
+	if list, err := svc.ListWatches(globex, &ListWatchesRequest{}); err != nil || len(list) != 0 {
+		t.Fatalf("ListWatches by another tenant = %+v, %v; want none", list, err)
+	}
+	list, err := svc.ListWatches(acmeCtx(), &ListWatchesRequest{})
+	if err != nil || len(list) != 2 || list[0].Unreadable == nil || list[1].Origin != "other.example.com" {
+		t.Fatalf("ListWatches = %+v, %v; want the unreadable record and the other watch", list, err)
+	}
+	record := list[0].Unreadable.Record
+	var absent *vlog.WatchNotFoundError
+	if err := svc.DeleteWatch(globex, &DeleteWatchRequest{Origin: record}); !errors.As(err, &absent) {
+		t.Fatalf("DeleteWatch by another tenant = %v, want WatchNotFoundError", err)
+	}
+	if err := svc.DeleteWatch(acmeCtx(), &DeleteWatchRequest{Origin: record}); err != nil {
+		t.Fatalf("DeleteWatch: %v", err)
+	}
+	if list, err := svc.ListWatches(acmeCtx(), &ListWatchesRequest{}); err != nil || len(list) != 1 || list[0].Unreadable != nil {
+		t.Fatalf("ListWatches after the delete = %+v, %v; want the other watch only", list, err)
+	}
+}
+
 func TestCosigner_NeedsAWatchStore(t *testing.T) {
 	svc := newCosignerService(t, nil, nil)
 	var missing *SubsystemNotConfiguredError

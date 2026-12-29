@@ -196,9 +196,10 @@ func TestWatchList_CarriesTheLastSignedCheckpoint(t *testing.T) {
 		Cosigners: []vlog.WatchCosigner{{Name: "n", Type: "ml-dsa-44", PublicKey: []byte("cpk")}},
 	}.Watch()
 	w.Signed, w.Size, w.Root = true, 3, []byte("r")
+	want := []vlog.Watch{{Unreadable: &vlog.WatchRecordError{Record: "00ff", Reason: "why"}}, w}
 	var got WatchListResult
-	if err := json.Unmarshal([]byte(encode(t, WatchList([]vlog.Watch{w}))), &got); err != nil || !reflect.DeepEqual(got.Watches, []vlog.Watch{w}) {
-		t.Fatalf("WatchList round trip = %+v, %v; want %+v", got, err, w)
+	if err := json.Unmarshal([]byte(encode(t, WatchList(want))), &got); err != nil || !reflect.DeepEqual(got.Watches, want) {
+		t.Fatalf("WatchList round trip = %+v, %v; want %+v", got, err, want)
 	}
 }
 

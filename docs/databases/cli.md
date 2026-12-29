@@ -279,6 +279,10 @@ belongs to the caller's tenant, so `--database` does not matter to them.
 cosigned, and each cosigner as `name=NAME,type=TYPE,key=BASE64`. `delete`
 removes the watch and its keys; it is refused when the log is not watched.
 
+A watch record the node cannot read is printed as `Unreadable: RECORD`. `list`
+prints the other watches too, and then fails with the reason. `delete --origin`
+removes such a record by the log's origin or by that `RECORD`.
+
 ## Share-holder verbs (Shamir database barrier)
 
 The same verbs and flags as the tenant forms in
