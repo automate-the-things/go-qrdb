@@ -212,7 +212,7 @@ The query planner supports nine comparison operators:
 | Equality | `=` | `Age = 30` | IndexLookup (cost 1 unique, 10 normal) |
 | Inequality | `!=` | `Status != "inactive"` | FullScan + post-filter |
 | Greater than | `>` | `Price > 100` | IndexScan (cost 50) |
-| Greater or equal | `>=` | `CreatedAt >= 2024-01-01` | IndexScan (cost 50) |
+| Greater or equal | `>=` | `CreatedAt >= 1704067200` | IndexScan (cost 50) |
 | Less than | `<` | `Stock < 10` | IndexScan (cost 50) |
 | Less or equal | `<=` | `Score <= 100` | IndexScan (cost 50) |
 | IN (multi-value) | `IN` | `Role IN ?` with a slice argument | IndexLookup (cost 10) |
@@ -220,6 +220,10 @@ The query planner supports nine comparison operators:
 | Prefix matching | `PREFIX` | `Name PREFIX ?` | IndexScan (cost 50), not on a numeric field |
 
 Every operator but `PREFIX` compares numbers by value, whatever their Go types: `Where("Age = ?", 30)` matches an `int64` field. The comparison is exact, so two integers above 2^53 that differ are never equal. `=`, `!=` and `IN` compare a number with a value that is not one as different.
+
+They compare times as instants and strings as text. Two `time.Time` values are equal when they are the same instant, whatever their offsets, and a type defined as `type Status string` compares like a plain `string`. `>`, `>=`, `<`, `<=` and `BETWEEN` match nothing when the two values have no order: values of different kinds (text against a time field), a type without an order such as a `bool`, or a `NaN`.
+
+A predicate on a `time.Time` or `*time.Time` field is never planned on an index, even when the field is tagged with one: the index holds the time's JSON text, which is not in time order. The query uses an index on another field, or a FullScan, and filters on the time.
 
 Only these nine operators are accepted. `Where` records an unrecognized operator as `*dao.UnsupportedOperatorError`, which the terminal method returns.
 
