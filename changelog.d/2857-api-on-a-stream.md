@@ -1,0 +1,3 @@
+Added:
+
+- **The node API is served on a stream of a QUIC link (#2857).** `server.Server.QUICLinkHandler` returns the handler an embedder registers on its `quiclink.Endpoint` under `wire.ProtocolV3`, and false when the node composes no QUIC API. A caller behind address translation is then served on the connection it dialled, and a node that only dials serves the far side, server-streaming methods of modules included. The caller is the peer's certificate, checked against the trust of the node's own QUIC listener, not the link's. `quic.Server.ServeLinkStream` is the same handler for an embedder that composes the QUIC server itself. Stopping the server ends the streams it serves and leaves the link's connection open.
