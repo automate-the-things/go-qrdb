@@ -95,6 +95,13 @@ var vlogApplyFuncs = map[byte]vlogApplyFunc{
 		}
 		return 0, logs.Checkpoint(r, w, id, size, root, signed)
 	},
+	protocol.VerifiableLogSubtypeAddCosignatures: func(logs *vlog.Chain, r storage.Reader, w vlog.Writer, tenantID string, body []byte) (uint64, error) {
+		id, note, err := protocol.DecodeVerifiableLogAddCosignatures(tenantID, body)
+		if err != nil {
+			return 0, err
+		}
+		return 0, logs.AddCosignatures(r, w, id, note)
+	},
 	protocol.VerifiableLogSubtypeExpireBodies: func(logs *vlog.Chain, _ storage.Reader, w vlog.Writer, tenantID string, body []byte) (uint64, error) {
 		id, cutoff, err := protocol.DecodeVerifiableLogExpireBodies(tenantID, body)
 		if err != nil {

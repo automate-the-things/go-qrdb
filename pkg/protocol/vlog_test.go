@@ -255,6 +255,33 @@ func TestEncodeVerifiableLogCheckpoint_RoundTrips(t *testing.T) {
 	}
 }
 
+func TestEncodeVerifiableLogAddCosignatures_RoundTrips(t *testing.T) {
+	note := []byte("db.example.com/ledger\n7\nq83vEjRWeJA=\n\n— w sig\n")
+	cmd, err := EncodeVerifiableLogAddCosignatures(testLogID, note)
+	if err != nil {
+		t.Fatalf("EncodeVerifiableLogAddCosignatures: %v", err)
+	}
+	if len(cmd) != cap(cmd) {
+		t.Fatalf("len = %d, cap = %d: size precomputed wrongly", len(cmd), cap(cmd))
+	}
+	tenantID, body := splitVerifiableLog(t, cmd, VerifiableLogSubtypeAddCosignatures)
+	id, got, err := DecodeVerifiableLogAddCosignatures(tenantID, body)
+	if err != nil || id != testLogID || !bytes.Equal(got, note) {
+		t.Fatalf("got (%v, %q), %v", id, got, err)
+	}
+
+	var ice *InvalidCommandError
+	if _, err := EncodeVerifiableLogAddCosignatures(testLogID, nil); !errors.As(err, &ice) {
+		t.Fatalf("encode of an empty note = %v, want *InvalidCommandError", err)
+	}
+	if _, _, err := DecodeVerifiableLogAddCosignatures(tenantID, body[:len(body)-len(note)]); !errors.As(err, &ice) {
+		t.Fatalf("decode of an empty note = %v, want *InvalidCommandError", err)
+	}
+	if _, _, err := DecodeVerifiableLogAddCosignatures(tenantID, body[:1]); !errors.As(err, &ice) {
+		t.Fatalf("decode of a truncated name = %v, want *InvalidCommandError", err)
+	}
+}
+
 func TestEncodeVerifiableLogExpireBodies_RoundTrips(t *testing.T) {
 	cmd, err := EncodeVerifiableLogExpireBodies(testLogID, 1<<40)
 	if err != nil {
