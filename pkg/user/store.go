@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/factorrecord"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -1071,26 +1073,28 @@ type certBindingMutator func(u *User) (bindings []CertBinding, changed bool, err
 // because re-reading and re-applying "add T" or "remove T" to the record that
 // actually won is always correct. The bound is small and there is no sleep —
 // re-reading is the only thing that can change the outcome.
-func (s *kvUserStore) mutateCertBindings(ctx context.Context, op string, userID uint64, mutate certBindingMutator) (*User, error) {
+//
+// removed holds the IDs of the factors the commit deleted with their bindings.
+func (s *kvUserStore) mutateCertBindings(ctx context.Context, op string, userID uint64, mutate certBindingMutator) (updated *User, removed []string, err error) {
 	if _, ok := s.store.(kvstore.AtomicKVStore); !ok {
-		return nil, &StoreError{Op: op, Detail: "conditional commit", Err: ErrStoreNotAtomic}
+		return nil, nil, &StoreError{Op: op, Detail: "conditional commit", Err: ErrStoreNotAtomic}
 	}
 	if userID == 0 {
-		return nil, &ValidationError{Field: "id", Reason: "must not be zero"}
+		return nil, nil, &ValidationError{Field: "id", Reason: "must not be zero"}
 	}
 
 	var lastConflict error
 	for attempt := 0; attempt < certBindingMutationAttempts; attempt++ {
 		base, err := s.store.Get(ctx, primaryKey(userID))
 		if err != nil {
-			return nil, &StoreError{Op: op, Detail: "primary lookup", Err: err}
+			return nil, nil, &StoreError{Op: op, Detail: "primary lookup", Err: err}
 		}
 		if base == nil {
-			return nil, &UserNotFoundError{ID: userID}
+			return nil, nil, &UserNotFoundError{ID: userID}
 		}
 		existing := &User{}
 		if uerr := json.Unmarshal(base, existing); uerr != nil {
-			return nil, &StoreError{Op: op, Detail: "unmarshal", Err: uerr}
+			return nil, nil, &StoreError{Op: op, Detail: "unmarshal", Err: uerr}
 		}
 
 		// A record whose deletion has BEGUN accepts no binding write in either
@@ -1103,7 +1107,7 @@ func (s *kvUserStore) mutateCertBindings(ctx context.Context, op string, userID 
 		// updateUserAt refuses it too; checking here as well keeps the refusal
 		// a guaranteed no-op and gives it before the mutator runs.
 		if existing.Lifecycle.Terminal() {
-			return nil, &LifecycleTransitionError{
+			return nil, nil, &LifecycleTransitionError{
 				ID:   existing.ID,
 				From: existing.Lifecycle,
 				To:   existing.Lifecycle,
@@ -1112,22 +1116,22 @@ func (s *kvUserStore) mutateCertBindings(ctx context.Context, op string, userID 
 
 		bindings, changed, merr := mutate(existing)
 		if merr != nil {
-			return nil, merr
+			return nil, nil, merr
 		}
 		if !changed {
-			return existing, nil
+			return existing, nil, nil
 		}
 
 		// updateUserAt judges the bootstrap-admin guard against base, the same
 		// record this mutator saw, and refreshes the admin's deadline metric
 		// once the change commits.
-		updated, uerr := s.updateUserAt(ctx, &UpdateUserRequest{ID: userID, CertBindings: bindings}, base)
+		updated, removed, uerr := s.commitUpdate(ctx, &UpdateUserRequest{ID: userID, CertBindings: bindings}, base)
 		if uerr == nil {
-			return updated, nil
+			return updated, removed, nil
 		}
 		var lost *ConcurrentUpdateError
 		if !errors.As(uerr, &lost) {
-			return nil, uerr
+			return nil, nil, uerr
 		}
 		lastConflict = uerr
 	}
@@ -1135,13 +1139,16 @@ func (s *kvUserStore) mutateCertBindings(ctx context.Context, op string, userID 
 	// Exhausted the bound. Report the conflict rather than pretending: an
 	// operator withdrawing a compromised key must never read a success that
 	// did not happen.
-	return nil, lastConflict
+	return nil, nil, lastConflict
 }
 
 // AddCertBinding binds an mTLS certificate's SPKI thumbprint to the user and
 // refreshes the secondary index so UserByCertThumbprint resolves it. A
 // notAfterUnix > 0 sets the binding's expiry; otherwise the binding never
-// expires. Returns the updated user.
+// expires. The commit that writes the binding also writes the account's mtls
+// factor for the key, with the same expiry; another account's or a revoked
+// factor under the key refuses both with *auth.FactorAlreadyExistsError.
+// Returns the updated user.
 func (s *kvUserStore) AddCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*User, error) {
 	if thumbprint == "" {
 		return nil, &ValidationError{Field: "thumbprint", Reason: "must not be empty"}
@@ -1163,7 +1170,7 @@ func (s *kvUserStore) AddCertBinding(ctx context.Context, userID uint64, thumbpr
 		}
 	}
 
-	updated, err := s.mutateCertBindings(ctx, "add_cert_binding", userID, func(u *User) ([]CertBinding, bool, error) {
+	updated, _, err := s.mutateCertBindings(ctx, "add_cert_binding", userID, func(u *User) ([]CertBinding, bool, error) {
 		// A thumbprint resolves to exactly one identity within a tenant. Reject
 		// binding a thumbprint that is already bound to a different user in the
 		// same tenant — silently overwriting it would let a caller hijack
@@ -1233,7 +1240,9 @@ func (s *kvUserStore) AddCertBinding(ctx context.Context, userID uint64, thumbpr
 // RemoveCertBinding withdraws the binding for thumbprint from the user: the
 // record entry goes, the tenant-scoped SPKI index entry goes, and the legacy
 // un-scoped entry goes with it, so neither lookup path resolves the key and a
-// certificate issued for it no longer authenticates as this account.
+// certificate issued for it no longer authenticates as this account. The
+// account's mtls factor for the key goes in the same commit, whatever its
+// state, even when it is the account's last factor.
 //
 // It is the counterpart of AddCertBinding and the only way to unenroll a key.
 // Certificate revocation is a DIFFERENT operation on a different object:
@@ -1261,7 +1270,7 @@ func (s *kvUserStore) RemoveCertBinding(ctx context.Context, userID uint64, thum
 		return nil, &ValidationError{Field: "thumbprint", Reason: "must not be empty"}
 	}
 
-	updated, err := s.mutateCertBindings(ctx, "remove_cert_binding", userID, func(u *User) ([]CertBinding, bool, error) {
+	updated, removed, err := s.mutateCertBindings(ctx, "remove_cert_binding", userID, func(u *User) ([]CertBinding, bool, error) {
 		next := make([]CertBinding, 0, len(u.CertBindings))
 		found := false
 		for _, b := range u.CertBindings {
@@ -1293,6 +1302,7 @@ func (s *kvUserStore) RemoveCertBinding(ctx context.Context, userID uint64, thum
 		"thumbprint":           thumbprint,
 		"bindings_remaining":   len(updated.CertBindings),
 		"last_binding_removed": len(updated.CertBindings) == 0,
+		"removed_factor_ids":   removed,
 	})
 	return updated, nil
 }
@@ -1365,7 +1375,14 @@ func (s *kvUserStore) UpdateUser(ctx context.Context, req *UpdateUserRequest) (*
 //
 // req.ID must equal the record encoded in base; UpdateUser and the
 // cert-binding verbs are the only callers and both read base by that id.
-func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, base []byte) (updated *User, retErr error) {
+func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, base []byte) (*User, error) {
+	updated, _, err := s.commitUpdate(ctx, req, base)
+	return updated, err
+}
+
+// commitUpdate is updateUserAt, returning also the ID of each mtls factor the
+// commit deleted with its certificate binding.
+func (s *kvUserStore) commitUpdate(ctx context.Context, req *UpdateUserRequest, base []byte) (updated *User, removed []string, retErr error) {
 	// The identity sets are validated FIRST, before any index key is claimed or
 	// released. They are pure functions of the request, so a request that
 	// cannot produce a valid record must be refused while the store is still
@@ -1378,7 +1395,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 	// probable undo is a bad trade when the check costs nothing.
 	existing := &User{}
 	if uerr := json.Unmarshal(base, existing); uerr != nil {
-		return nil, &StoreError{Op: "update", Detail: "unmarshal", Err: uerr}
+		return nil, nil, &StoreError{Op: "update", Detail: "unmarshal", Err: uerr}
 	}
 	// The record as committed, before this request touches it. The fields
 	// below are replaced rather than edited in place, so a shallow copy stays
@@ -1389,14 +1406,14 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 	// already holds may stay even if the vocabulary no longer knows it.
 	authMethods, aerr := normalizeAuthMethods(req.AuthMethods, existing.AuthMethods, s.knownMethod)
 	if aerr != nil {
-		return nil, aerr
+		return nil, nil, aerr
 	}
 
 	// Role bindings depend on the record's tenant, so they are checked here,
 	// once it is decoded, and still before the first index mutation.
 	roleBindings, rberr := NormalizeRoleBindings(existing.ID, existing.TenantID, req.RoleBindings)
 	if rberr != nil {
-		return nil, rberr
+		return nil, nil, rberr
 	}
 
 	// The lifecycle transition is checked here, immediately after the decode and
@@ -1412,7 +1429,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 	if req.Lifecycle != "" {
 		before := existing.Lifecycle
 		if lerr := applyLifecycle(existing, req.Lifecycle); lerr != nil {
-			return nil, lerr
+			return nil, nil, lerr
 		}
 		lifecycleChanged = existing.Lifecycle != before
 	}
@@ -1427,7 +1444,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 	// how a partially completed deletion is retried); anything that would CHANGE
 	// the record is not.
 	if existing.Lifecycle.Terminal() && !onlyReassertsLifecycle(req) {
-		return nil, &LifecycleTransitionError{
+		return nil, nil, &LifecycleTransitionError{
 			ID:   existing.ID,
 			From: existing.Lifecycle,
 			To:   existing.Lifecycle,
@@ -1451,7 +1468,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			next.CertBindings = req.CertBindings
 		}
 		if gerr := s.guardBootstrapAdmin(&prior, &next); gerr != nil {
-			return nil, gerr
+			return nil, nil, gerr
 		}
 	}
 
@@ -1476,8 +1493,15 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			next.Attributes = req.Attributes
 		}
 		if gerr := req.Guard(&prior, &next); gerr != nil {
-			return nil, gerr
+			return nil, nil, gerr
 		}
+	}
+
+	// The mtls factors follow the bindings, and are planned here because every
+	// refusal the plan can return must come before the first index mutation.
+	factors, ferr := s.planBindingFactors(ctx, &prior, req.CertBindings)
+	if ferr != nil {
+		return nil, nil, ferr
 	}
 
 	idBytes := encodeID(existing.ID)
@@ -1624,7 +1648,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		newKey := usernameIndexKey(existing.TenantID, req.Username)
 		holder, cerr := s.claimOrHolder(ctx, newKey, idBytes)
 		if cerr != nil {
-			return nil, &StoreError{Op: "update", Detail: "claim username index", Err: cerr}
+			return nil, nil, &StoreError{Op: "update", Detail: "claim username index", Err: cerr}
 		}
 		// A key already held by THIS user is not a duplicate. Two updates
 		// racing the same user to the same new handle both find it taken by
@@ -1636,9 +1660,9 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		_, other, oerr := heldByOther(holder, existing.ID)
 		switch {
 		case oerr != nil:
-			return nil, &StoreError{Op: "update", Detail: "read username index owner", Err: oerr}
+			return nil, nil, &StoreError{Op: "update", Detail: "read username index owner", Err: oerr}
 		case other:
-			return nil, &UsernameExistsError{Username: req.Username, TenantID: existing.TenantID}
+			return nil, nil, &UsernameExistsError{Username: req.Username, TenantID: existing.TenantID}
 		case holder == nil:
 			claimedKeys = append(claimedKeys, newKey)
 		}
@@ -1651,7 +1675,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		// on to lose its CAS anyway — so the eviction is pure collateral damage.
 		removed, err := s.releaseHandle(ctx, oldKey, idBytes)
 		if err != nil {
-			return nil, &StoreError{Op: "update", Detail: "delete old username index", Err: err}
+			return nil, nil, &StoreError{Op: "update", Detail: "delete old username index", Err: err}
 		}
 		if removed {
 			releasedKeys = append(releasedKeys, oldKey)
@@ -1674,15 +1698,15 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		newKey := emailIndexKey(existing.TenantID, newEmail)
 		holder, cerr := s.claimOrHolder(ctx, newKey, idBytes)
 		if cerr != nil {
-			return nil, &StoreError{Op: "update", Detail: "claim email index", Err: cerr}
+			return nil, nil, &StoreError{Op: "update", Detail: "claim email index", Err: cerr}
 		}
 		// Self-owned is not a duplicate — see the username branch above.
 		_, other, oerr := heldByOther(holder, existing.ID)
 		switch {
 		case oerr != nil:
-			return nil, &StoreError{Op: "update", Detail: "read email index owner", Err: oerr}
+			return nil, nil, &StoreError{Op: "update", Detail: "read email index owner", Err: oerr}
 		case other:
-			return nil, &EmailExistsError{Email: newEmail, TenantID: existing.TenantID}
+			return nil, nil, &EmailExistsError{Email: newEmail, TenantID: existing.TenantID}
 		case holder == nil:
 			claimedKeys = append(claimedKeys, newKey)
 		}
@@ -1693,7 +1717,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			// matters more here, because this is the login key.
 			removed, err := s.releaseHandle(ctx, oldKey, idBytes)
 			if err != nil {
-				return nil, &StoreError{Op: "update", Detail: "delete old email index", Err: err}
+				return nil, nil, &StoreError{Op: "update", Detail: "delete old email index", Err: err}
 			}
 			if removed {
 				releasedKeys = append(releasedKeys, oldKey)
@@ -1769,7 +1793,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			}
 			removed, err := s.releaseHandle(ctx, scoped, idBytes)
 			if err != nil {
-				return nil, &StoreError{Op: "update", Detail: "delete old cert index", Err: err}
+				return nil, nil, &StoreError{Op: "update", Detail: "delete old cert index", Err: err}
 			}
 			if removed {
 				releasedKeys = append(releasedKeys, scoped)
@@ -1783,7 +1807,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			legacy := legacyCertThumbprintIndexKey(b.Thumbprint)
 			removed, err := s.releaseHandle(ctx, legacy, idBytes)
 			if err != nil {
-				return nil, &StoreError{Op: "update", Detail: "delete legacy cert index", Err: err}
+				return nil, nil, &StoreError{Op: "update", Detail: "delete legacy cert index", Err: err}
 			}
 			// Only when THIS call removed it. After migration the legacy key is
 			// normally absent, and recording it here would have the rollback
@@ -1814,15 +1838,15 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			// users cannot both take one because each read it as absent.
 			holder, cerr := s.claimOrHolder(ctx, key, idBytes)
 			if cerr != nil {
-				return nil, &StoreError{Op: "update", Detail: "claim cert index", Err: cerr}
+				return nil, nil, &StoreError{Op: "update", Detail: "claim cert index", Err: cerr}
 			}
 			if holder != nil {
 				boundID, other, oerr := heldByOther(holder, existing.ID)
 				if oerr != nil {
-					return nil, &StoreError{Op: "update", Detail: "read cert index owner", Err: oerr}
+					return nil, nil, &StoreError{Op: "update", Detail: "read cert index owner", Err: oerr}
 				}
 				if other {
-					return nil, &CertBindingConflictError{
+					return nil, nil, &CertBindingConflictError{
 						Thumbprint:   b.Thumbprint,
 						BoundUserID:  boundID,
 						TargetUserID: existing.ID,
@@ -1851,7 +1875,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 
 	data, err := json.Marshal(existing)
 	if err != nil {
-		return nil, &StoreError{Op: "update", Detail: "marshal", Err: err}
+		return nil, nil, &StoreError{Op: "update", Detail: "marshal", Err: err}
 	}
 
 	// COMMIT conditionally on the version this call read. Losing the swap means
@@ -1860,9 +1884,18 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 	// unconditional Put here is what let both racers keep their claimed indexes.
 	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
 	if !ok {
-		return nil, &StoreError{Op: "update", Detail: "conditional commit", Err: ErrStoreNotAtomic}
+		return nil, nil, &StoreError{Op: "update", Detail: "conditional commit", Err: ErrStoreNotAtomic}
 	}
-	swapped, serr := atomicStore.CompareAndSwap(ctx, primaryKey(existing.ID), base, data)
+	var swapped bool
+	var serr error
+	if factors == nil {
+		swapped, serr = atomicStore.CompareAndSwap(ctx, primaryKey(existing.ID), base, data)
+	} else {
+		// One batch, so the record never lists a binding whose factor is
+		// missing or the reverse. A factor guard that fails refuses the batch
+		// and is a lost swap like any other.
+		swapped, serr = factors.commit(ctx, kvstore.Guard{Key: primaryKey(existing.ID), Value: base}, kvstore.KV{Key: primaryKey(existing.ID), Value: data})
+	}
 	switch {
 	case serr != nil:
 		// AMBIGUOUS, not failed. CompareAndSwap's contract says a non-nil error
@@ -1884,7 +1917,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			// Genuinely undecidable. Compensation stands down; the residue — a
 			// handle claimed by a record that may not have adopted it — is
 			// reconcilable, whereas a reverted commit is data loss.
-			return nil, &CommitOutcomeUnknownError{ID: existing.ID, Err: serr}
+			return nil, nil, &CommitOutcomeUnknownError{ID: existing.ID, Err: serr}
 		case bytes.Equal(actual, data):
 			// It landed. The indexes already match, so this is the success it
 			// was — and it FALLS THROUGH to the audit path below rather than
@@ -1895,14 +1928,17 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		case bytes.Equal(actual, base):
 			// It did not land, and nothing else has moved: a definite failure,
 			// so the full compensation is correct and safe.
-			return nil, &StoreError{Op: "update", Detail: "put primary", Err: serr}
+			return nil, nil, &StoreError{Op: "update", Detail: "put primary", Err: serr}
 		default:
 			// Someone else committed. Release only what we claimed; the winner
 			// owns the handles it retired.
-			return nil, &ConcurrentUpdateError{ID: existing.ID}
+			return nil, nil, &ConcurrentUpdateError{ID: existing.ID}
 		}
 	case !swapped:
-		return nil, &ConcurrentUpdateError{ID: existing.ID}
+		return nil, nil, &ConcurrentUpdateError{ID: existing.ID}
+	}
+	if factors != nil {
+		removed = factors.removedIDs()
 	}
 
 	s.emitAudit(ctx, "update", existing.ID, map[string]any{
@@ -1929,7 +1965,135 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		s.observeBootstrapAdmin(nil)
 	}
 
-	return existing, nil
+	return existing, removed, nil
+}
+
+// bindingFactors is the factor side of a certificate-binding write and the
+// store that commits it together with the user record.
+type bindingFactors struct {
+	store kvstore.MultiGuardedBatchKVStore
+	plan  *factorrecord.BindingsPlan
+}
+
+// commit applies the user record's guard and write and the plan's in one batch.
+func (b *bindingFactors) commit(ctx context.Context, guard kvstore.Guard, write kvstore.KV) (bool, error) {
+	return b.store.PutAllIfAllUnchanged(ctx,
+		append([]kvstore.Guard{guard}, b.plan.Guards...),
+		append([]kvstore.KV{write}, b.plan.Writes...))
+}
+
+// removedIDs returns the ID of each factor the plan deletes.
+func (b *bindingFactors) removedIDs() []string {
+	ids := make([]string, 0, len(b.plan.Removed))
+	for _, f := range b.plan.Removed {
+		ids = append(ids, f.ID)
+	}
+	return ids
+}
+
+// planBindingFactors plans the mtls factors for a write of next over the
+// bindings of prior, the committed record. It returns nil when next is nil or
+// no factor is concerned. A store that cannot commit the plan in one batch with
+// the user record refuses the write: a binding without its factor cannot sign
+// in, and a factor without its binding must not.
+func (s *kvUserStore) planBindingFactors(ctx context.Context, prior *User, next []CertBinding) (*bindingFactors, error) {
+	if next == nil {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	ensure, withdraw := bindingFactorChanges(prior.CertBindings, next, now)
+	if len(ensure)+len(withdraw) == 0 {
+		return nil, nil
+	}
+	plan, err := factorrecord.PlanMTLSBindings(ctx, s.store, prior.ID, ensure, withdraw, now)
+	switch {
+	case errors.Is(err, auth.ErrFactorAlreadyExists):
+		if cerr := s.certBindingConflict(ctx, prior, ensure); cerr != nil {
+			return nil, cerr
+		}
+		return nil, err
+	case errors.Is(err, factorrecord.ErrSetSealed):
+		return nil, err
+	case err != nil:
+		return nil, &StoreError{Op: "update", Detail: "plan mtls factors", Err: err}
+	case plan == nil:
+		return nil, nil
+	}
+	guarded, ok := s.store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok {
+		return nil, &StoreError{Op: "update", Detail: "a certificate binding requires a kvstore.MultiGuardedBatchKVStore"}
+	}
+	return &bindingFactors{store: guarded, plan: plan}, nil
+}
+
+// certBindingConflict reports a binding that another account of u's tenant
+// already holds: the caller then learns whose binding it is, which the refused
+// factor alone does not say. It returns nil when the index names no such account.
+func (s *kvUserStore) certBindingConflict(ctx context.Context, u *User, bindings []factorrecord.MTLSBinding) error {
+	for _, b := range bindings {
+		holder, err := s.store.Get(ctx, certThumbprintIndexKey(u.TenantID, b.Thumbprint))
+		if err != nil {
+			return &StoreError{Op: "update", Detail: "read cert index", Err: err}
+		}
+		if holder == nil {
+			continue
+		}
+		boundID, other, err := heldByOther(holder, u.ID)
+		if err != nil {
+			return &StoreError{Op: "update", Detail: "read cert index owner", Err: err}
+		}
+		if other {
+			return &CertBindingConflictError{Thumbprint: b.Thumbprint, BoundUserID: boundID, TargetUserID: u.ID}
+		}
+	}
+	return nil
+}
+
+// bindingFactorChanges compares the bindings of a record with the ones about to
+// replace them. ensure holds each live binding that is new or changed; withdraw
+// holds each thumbprint that is dropped or whose binding has expired at now. An
+// unchanged live binding is in neither.
+func bindingFactorChanges(prior, next []CertBinding, now time.Time) (ensure []factorrecord.MTLSBinding, withdraw []string) {
+	held, before := bindingsByKey(prior)
+	order, after := bindingsByKey(next)
+	for _, thumbprint := range order {
+		b := after[thumbprint]
+		was, kept := before[thumbprint]
+		switch {
+		case b.IsExpired(now):
+			withdraw = append(withdraw, thumbprint)
+		case !kept || was.Kind != b.Kind || !was.NotAfter.Equal(b.NotAfter):
+			ensure = append(ensure, factorrecord.MTLSBinding{Thumbprint: thumbprint, NotAfter: b.NotAfter})
+		}
+	}
+	for _, thumbprint := range held {
+		if _, kept := after[thumbprint]; !kept {
+			withdraw = append(withdraw, thumbprint)
+		}
+	}
+	return ensure, withdraw
+}
+
+// bindingsByKey indexes the bindings that name a key by thumbprint, and lists
+// the thumbprints in the order they first appear. Of several entries for one
+// thumbprint it keeps the one that lasts longest, the one HasCertBinding admits
+// the key by. A thumbprint in any but the canonical encoding matches no key.
+func bindingsByKey(bindings []CertBinding) (order []string, byKey map[string]CertBinding) {
+	byKey = make(map[string]CertBinding, len(bindings))
+	for _, b := range bindings {
+		digest, err := base64.RawURLEncoding.DecodeString(b.Thumbprint)
+		if err != nil || len(digest) != spkiThumbprintLen || base64.RawURLEncoding.EncodeToString(digest) != b.Thumbprint {
+			continue
+		}
+		held, dup := byKey[b.Thumbprint]
+		if !dup {
+			order = append(order, b.Thumbprint)
+		} else if held.NotAfter.IsZero() || (!b.NotAfter.IsZero() && !b.NotAfter.After(held.NotAfter)) {
+			continue
+		}
+		byKey[b.Thumbprint] = b
+	}
+	return order, byKey
 }
 
 // DeleteUser removes a user by ID. System users cannot be deleted.

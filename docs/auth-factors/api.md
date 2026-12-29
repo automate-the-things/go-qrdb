@@ -58,6 +58,33 @@ The response is `{ "status": "deleted" }` (gRPC / Unix
 - An index entry that names a different factor is left alone: `Delete` frees
   only what this factor claimed.
 
+### A certificate binding and its `mtls` factor
+
+An account bound to a client certificate holds one `mtls` factor for the bound
+key, written by the server with the binding. No separate `Add` is needed, and
+`mtls` login works for an account certified by an invitation, a registration,
+a certificate enrolment or a direct binding alike.
+
+| Property | Value |
+|---|---|
+| `id` | `mtls-` + the binding's thumbprint |
+| `credential`, `spki_credential` | SHA-256 of the certificate's SubjectPublicKeyInfo, not of the certificate: a certificate renewed over the same key keeps its factor |
+| end of validity | the binding's `not_after`; none when the binding has none |
+
+- **Binding and factor are one commit.** Adding, renewing, replacing or
+  removing a binding changes the factor in the same write, or changes nothing.
+- **A key another account of the tenant holds as a factor cannot be bound.**
+  The binding is refused with `ErrFactorAlreadyExists` and not written.
+- **An `mtls` factor the account enrolled itself for that key is taken over**
+  by the binding: it gets the binding's end of validity and goes with it.
+- **A factor past its end of validity is absent.** `List`, `Get`, `Remove`,
+  `Delete` and login answer as if it did not exist, from that instant on. It
+  does not count as an active factor, so it does not keep another factor from
+  being the user's last one. The binding itself stays listed on the user,
+  expired. Binding the key again with a later end brings the factor back.
+- **Only a binding gives a factor an end.** `Add` and `Rotate` take none, and
+  the factor a call returns does not show it on the wire.
+
 ### Conditional add — the one-time claim and the expected version
 
 `Add` takes two optional conditions. With either set, the factor is enrolled
@@ -323,8 +350,11 @@ Enrolment data is stored as an **opaque blob**. qrdb never parses it.
 
 ### The `attest_*` metadata namespace is server-owned
 
-`metadata` is free-form with one exception: **any key beginning `attest_` is
-refused on `Add` and on `Rotate`, over every transport.**
+`metadata` is free-form with two exceptions: **any key beginning `attest_` or
+`passkey_` is refused on `Add` and on `Rotate`, over every transport.** This
+section is about `attest_*`; the refusal of `passkey_*` follows the same rules
+and is described under
+[the `passkey_*` namespace](#the-passkey_-metadata-namespace-is-server-owned).
 
 Those keys record what an enrolment ceremony actually *proved* about an
 authenticator — `hardware` only when an attestation chain verified against
@@ -371,6 +401,33 @@ The namespace is refused as *input* and always written as *output*:
   (`none`, `software`, `hardware`) with `ErrInvalidAttestation` before
   anything is written. The typed attestation is the only input.
 
+### The `passkey_*` metadata namespace is server-owned
+
+A passkey sign-in is verified against three values on the `fido2` factor:
+
+| Key | Value |
+|---|---|
+| `passkey_public_key` | the credential's COSE public key, base64 raw-URL without padding |
+| `passkey_flags` | the flags byte of the authenticator data at enrolment, decimal, 0 to 255 |
+| `passkey_sign_count` | the authenticator's signature counter, decimal, 32-bit unsigned |
+
+A caller who could set one would be choosing the key their own sign-in is
+checked with, so `Add` (with or without a condition) and `Rotate` refuse every
+key beginning `passkey_`, in any letter case, over every transport. The error is
+the one of an `attest_*` key and names the prefix `passkey_`.
+
+The host that ran the enrolment ceremony records them, in process, through
+`AddAttested` / `RotateAttested`:
+
+- The three keys are accepted in `metadata` on a `fido2` factor only. On another
+  factor type they are refused with `ErrReservedMetadata`, as is any other key
+  beginning `passkey_` and any other spelling of the three.
+- A value that is not in the form of the table is refused with
+  `ErrInvalidFactor` before anything is written.
+
+Each factor holds its own three values: a second passkey on the account does not
+change the first. They are returned with the rest of `metadata` on a read.
+
 ## Every call is scoped to the caller's tenant
 
 The user-side factor surface is per-tenant IAM, and the tenant is the store the
@@ -410,7 +467,7 @@ call is routed to rather than anything in the request:
 | Conditional add on a server composed over a store without compare-and-swap (never a production store) | 500 | `INTERNAL` — `ErrUserAuthFactorAtomicStoreRequired` |
 | Delete on a server composed over a store without a multi-key guarded batch (never a production store) | 500 | `INTERNAL` — `ErrUserAuthFactorBatchStoreRequired` |
 | Unknown factor type or method | 400 | `INVALID_ARGUMENT` |
-| Metadata key inside the server-owned `attest_*` namespace | 400 | `INVALID_ARGUMENT` — `ErrReservedMetadata` |
+| Metadata key inside the server-owned `attest_*` or `passkey_*` namespace | 400 | `INVALID_ARGUMENT` — `ErrReservedMetadata` |
 | Login tuple resolves to no factor | 404 | `NOT_FOUND` — `*auth.FactorNotFoundError` |
 | PIN shorter than 6 characters | 400 | `INVALID_ARGUMENT` — `pin.ErrPINTooShort` |
 | PIN does not verify | 401 | `UNAUTHENTICATED` — `pin.ErrPINInvalid` |

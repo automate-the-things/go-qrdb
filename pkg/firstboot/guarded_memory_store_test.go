@@ -24,18 +24,25 @@ import (
 // guardedMemoryKVStore adds kvstore.MultiGuardedBatchKVStore to the real
 // in-memory store, so the System promotion -- which writes the sentinel and
 // the record in one guarded batch and refuses a store that cannot -- runs
-// against the real user store in these tests. Batches serialise on batchMu
-// against each other; the tests using it are single-goroutine, so no plain
-// write can interleave with a batch.
+// against the real user store in these tests. A batch and a read of one key
+// exclude each other on batchMu, so no read sees half a batch; a plain write
+// takes no part in it.
 type guardedMemoryKVStore struct {
 	*kvstore.MemoryKVStore
-	batchMu sync.Mutex
+	batchMu sync.RWMutex
 }
 
 var _ kvstore.MultiGuardedBatchKVStore = (*guardedMemoryKVStore)(nil)
 
 func newGuardedMemoryKVStore() *guardedMemoryKVStore {
 	return &guardedMemoryKVStore{MemoryKVStore: kvstore.NewMemoryKVStore()}
+}
+
+// Get implements kvstore.KVStore.
+func (s *guardedMemoryKVStore) Get(ctx context.Context, key string) ([]byte, error) {
+	s.batchMu.RLock()
+	defer s.batchMu.RUnlock()
+	return s.MemoryKVStore.Get(ctx, key)
 }
 
 // PutAllIfUnchanged implements kvstore.GuardedBatchKVStore through
@@ -61,7 +68,7 @@ func (s *guardedMemoryKVStore) PutAllIfAllUnchanged(ctx context.Context, guards 
 			}
 			continue
 		}
-		v, err := s.Get(ctx, g.Key)
+		v, err := s.MemoryKVStore.Get(ctx, g.Key)
 		if err != nil {
 			return false, err
 		}
@@ -70,6 +77,12 @@ func (s *guardedMemoryKVStore) PutAllIfAllUnchanged(ctx context.Context, guards 
 		}
 	}
 	for _, w := range writes {
+		if w.Delete {
+			if err := s.Delete(ctx, w.Key); err != nil {
+				return false, err
+			}
+			continue
+		}
 		if err := s.Put(ctx, w.Key, w.Value); err != nil {
 			return false, err
 		}

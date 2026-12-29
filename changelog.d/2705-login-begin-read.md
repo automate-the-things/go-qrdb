@@ -1,0 +1,6 @@
+Changed:
+
+- **BREAKING: a login challenger receives the account's factors (#2705).** `embedded.FactorChallenger.BeginChallenge` takes one `transport.LoginChallengeRequest` (`TenantID`, `Type`, `Hint`, `Factors`). `Factors` holds the active factors of the login's type of the account the hint names, by email address or username. It is empty when no account answers the hint, when the account may not authenticate and when it has no such factor; a read that fails refuses `BeginLogin`.
+- **BREAKING: the embedded login holds an account to its `authMethods` policy (#2705).** `LoginClient.FinishLogin` refuses a method the policy does not list with `AuthMethodNotPermittedError`, after the proof verified and before a session is issued. A `fido2` factor logs in by the method `webauthn`. A transport without a user service refuses with `*embedded.MissingUserServiceError`.
+- **`pkcs11` is a built-in authentication method (#2705).** An `authMethods` policy can name it on every node, and `sdk.BuiltinAuthMethods()` lists it.
+- **The login calls run without the context binder (#2705).** `BeginLogin`, `FinishLogin`, `ResolveIdentity` and `Logout` of the embedded `LoginClient` no longer call the binder of `node.WithContextBinder`, which has no identity to bind before a login. The sealed-node gate still applies.

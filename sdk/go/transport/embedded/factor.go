@@ -28,6 +28,9 @@ import (
 
 // MissingUserAuthFactorServiceError is returned by FactorClient when the
 // embedded transport was constructed without WithUserAuthFactorService.
+// LoginClient.BeginLogin returns it too, for a login whose challenge needs the
+// account's factors, when that service is absent or cannot list them strictly
+// (service.StrictUserAuthFactorLister).
 type MissingUserAuthFactorServiceError struct{}
 
 // Error returns a human-readable description.
@@ -66,12 +69,18 @@ type FactorVerifier interface {
 // BeginLoginResponse.ChallengeMetadata and persisted in the login session so
 // it can be threaded back into Verify at FinishLogin time.
 //
+// BeginLogin hands the challenger the active factors of the account the hint
+// names (transport.LoginChallengeRequest.Factors), so an authenticator needs no
+// store of its own to list the credentials it will accept. A factor set that
+// could not be read in full fails BeginLogin before the challenger is called,
+// so an empty list is always an answer and never a failed read.
+//
 // This is the migration seam toward a single tenant-aware FactorAuthenticator:
 // once every registered verifier implements both FactorChallenger and
 // TenantFactorVerifier, the three interfaces collapse into one (no lasting
 // shim — see Phase 2 of the unification plan).
 type FactorChallenger interface {
-	BeginChallenge(ctx context.Context, tenantID string, factorType transport.FactorType, hint string) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+	BeginChallenge(ctx context.Context, req transport.LoginChallengeRequest) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
 }
 
 // TenantFactorVerifier is an OPTIONAL tenant-aware verification capability.
