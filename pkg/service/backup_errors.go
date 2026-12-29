@@ -283,22 +283,6 @@ func (e *BackupEnvelopeVersionError) Error() string {
 		strconv.FormatUint(uint64(e.FormatVersion), 10) + " is not supported by this build"
 }
 
-// BackupManifestAlgorithmError is returned when a backup's authenticated
-// manifest names an Algorithm this build does not implement. The manifest
-// is sealed under the backup's own DEK, so a value other than this
-// build's one supported algorithm cannot be explained as tampering this
-// build could still safely decrypt under -- it names a format this build
-// does not know how to read.
-type BackupManifestAlgorithmError struct {
-	BackupID  string
-	Algorithm string
-}
-
-// Error returns a human-readable description.
-func (e *BackupManifestAlgorithmError) Error() string {
-	return "service: backup " + e.BackupID + "'s manifest names unsupported algorithm " + e.Algorithm
-}
-
 // BackupKeyDirNotConfiguredError is returned when the built-in "software"
 // key-wrap provider is resolved but no key directory was ever configured
 // for it (BackupServiceOption WithKeyDir, or lifecycle.Infra.KeyDir).

@@ -35,7 +35,7 @@ func (r *addrReader) Read(p []byte) (int, error) {
 }
 
 // addrProvider is a key-wrap provider that records where the key it was
-// handed lives, and the bytes of it.
+// handed lives, behind the algorithm header, and all the bytes it was handed.
 type addrProvider struct {
 	at  *byte
 	key []byte
@@ -44,8 +44,8 @@ type addrProvider struct {
 func (p *addrProvider) ProviderID() string { return keywrap.SoftwareProviderID }
 
 func (p *addrProvider) Wrap(_ context.Context, _ string, dek []byte) ([]byte, error) {
-	if len(dek) > 0 {
-		p.at = &dek[0]
+	if len(dek) >= KeySize {
+		p.at = &dek[len(dek)-KeySize]
 	}
 	p.key = append([]byte(nil), dek...)
 	return append([]byte(nil), dek...), nil
@@ -74,15 +74,16 @@ func TestWrapKeyGeneratesAndWrapsInTheSameProtectedBuffer(t *testing.T) {
 	k.random = reader
 	k.keyWrap = registryOf(t, provider)
 
-	wrapped, providerID, keyRef, err := k.wrapKey(context.Background(), "acme")
+	wrapped, providerID, keyRef, err := k.wrapKey(context.Background(), "acme", defaultHeader())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if reader.at == nil || reader.at != provider.at {
 		t.Fatalf("key generated at %p but wrapped from %p: it was copied between the two", reader.at, provider.at)
 	}
-	if len(provider.key) != KeySize || bytes.Equal(provider.key, make([]byte, KeySize)) {
-		t.Fatalf("the provider was handed %d bytes of %v, want a %d-byte non-zero key", len(provider.key), provider.key, KeySize)
+	key, ok := bytes.CutPrefix(provider.key, defaultHeader())
+	if !ok || len(key) != KeySize || bytes.Equal(key, make([]byte, KeySize)) {
+		t.Fatalf("the provider was handed %d bytes of %v, want the algorithm header and a %d-byte non-zero key", len(provider.key), provider.key, KeySize)
 	}
 	if !bytes.Equal(wrapped, provider.key) || providerID != keywrap.SoftwareProviderID || keyRef != "acme" {
 		t.Fatalf("wrapKey = (%x, %q, %q), want the provider's output under software/acme", wrapped, providerID, keyRef)
@@ -139,7 +140,7 @@ func TestWrapKeyToleratesAProviderThatAllocatesProtectedMemory(t *testing.T) {
 		// A guard violation Goexits this goroutine; the deferred close still
 		// unblocks the wait, and stop reports it.
 		defer close(done)
-		_, _, _, err := k.wrapKey(context.Background(), "acme")
+		_, _, _, err := k.wrapKey(context.Background(), "acme", defaultHeader())
 		done <- err
 	}()
 	select {

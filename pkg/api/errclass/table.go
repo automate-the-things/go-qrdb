@@ -942,7 +942,6 @@ var backupRules = []rule{
 	// version/algorithm this build does not implement -- a format this
 	// build cannot read, never a tamper this build could safely decode.
 	as(&service.BackupEnvelopeVersionError{}, InvalidArgument),
-	as(&service.BackupManifestAlgorithmError{}, InvalidArgument),
 	// The artifact is not in a restorable state; retrying the same restore
 	// will not change that.
 	as(&service.BackupChecksumMismatchError{}, FailedPrecondition),
@@ -1394,7 +1393,7 @@ var dekRules = []rule{
 	is(dek.ErrCorruptKeyring, DataLoss),
 	is(dek.ErrConcurrentUpdate, Aborted),
 	is(dek.ErrCrypto, Internal),
-	// A record written before key wrapping existed is refused outright,
+	// A record in an earlier format is refused outright,
 	// never migrated -- the same DataLoss class as a genuinely corrupt
 	// record, since either way the stored record is not usable as is.
 	is(dek.ErrLegacyKeyringFormat, DataLoss),

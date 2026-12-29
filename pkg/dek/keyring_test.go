@@ -429,7 +429,7 @@ func TestStatusNeverCarriesKeyMaterial(t *testing.T) {
 	// regression that adds one. ProviderID/KeyRef are metadata, not key
 	// material, and are expected on the status.
 	if len(st.Versions) != 1 || st.Versions[0].Version != 1 || st.Versions[0].ProviderID != "software" ||
-		st.Versions[0].KeyRef != "acme" || len(rec.Versions[0].WrappedKey) != KeySize {
+		st.Versions[0].KeyRef != "acme" || len(rec.Versions[0].WrappedKey) != len(defaultHeader())+KeySize {
 		t.Fatalf("status = %+v", st)
 	}
 }
