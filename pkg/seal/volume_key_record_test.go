@@ -1,0 +1,388 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package seal
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
+)
+
+const volumeKeyRecordTestRoot = "test/root-key"
+
+// newVolumeKeyRecordBarrier returns a barrier over backend. Over the storage
+// of an earlier barrier it is that barrier after a restart, still sealed.
+func newVolumeKeyRecordBarrier(t *testing.T, backend StorageBackend) *StorageBarrier {
+	t.Helper()
+	b, err := NewStorageBarrier(testLogger(), backend,
+		BarrierConfig{RootKeyPath: volumeKeyRecordTestRoot}, testSoftwareStrategy(t))
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	return b
+}
+
+// volumeKeyRecords returns the paths of the records backend holds.
+func volumeKeyRecords(t *testing.T, backend StorageBackend) []string {
+	t.Helper()
+	paths, err := backend.List(context.Background(), volumeKeyRecordTestRoot+volumeKeyRecordSuffix)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	return paths
+}
+
+// mustVolumeKey returns the key the default provider gives for a pool.
+func mustVolumeKey(t *testing.T, b *StorageBarrier, nodeID, pool string) volume.VolumeKey {
+	t.Helper()
+	key, err := (&softwareVolumeKeyProvider{system: b}).VolumeKey(context.Background(), nodeID, pool, pool)
+	if err != nil {
+		t.Fatalf("VolumeKey(%q, %q): %v", nodeID, pool, err)
+	}
+	return key
+}
+
+// refusedVolumeKey requires the default provider to refuse a pool with a
+// volumeKeyRecordError naming it, and returns the error.
+func refusedVolumeKey(t *testing.T, b *StorageBarrier, nodeID, pool string) error {
+	t.Helper()
+	key, err := (&softwareVolumeKeyProvider{system: b}).VolumeKey(context.Background(), nodeID, pool, pool)
+	var target *volumeKeyRecordError
+	if !errors.As(err, &target) {
+		t.Fatalf("VolumeKey(%q, %q) = %v, want *volumeKeyRecordError", nodeID, pool, err)
+	}
+	if target.Pool != pool || !strings.Contains(err.Error(), pool) {
+		t.Fatalf("error %q does not name pool %q", err, pool)
+	}
+	if key != (volume.VolumeKey{}) {
+		t.Fatal("a refused record still gave a key")
+	}
+	return err
+}
+
+// TestVolumeKeyRecord_ReadBackAfterReopen: the first unlock writes the pool's
+// record beside the root key, sealed; after a restart the same record is read,
+// not written again, and gives the same key.
+func TestVolumeKeyRecord_ReadBackAfterReopen(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	backend := NewMemoryBackend()
+	b := newVolumeKeyRecordBarrier(t, backend)
+	creds := initBarrier(t, b)
+	// A name with a path in it: pool names are free text.
+	const pool = "fast/../bulk"
+
+	if got := volumeKeyRecords(t, backend); len(got) != 0 {
+		t.Fatalf("records before the first unlock: %v", got)
+	}
+	first := mustVolumeKey(t, b, "node-1", pool)
+	paths := volumeKeyRecords(t, backend)
+	if len(paths) != 1 {
+		t.Fatalf("records after the first unlock: %v, want one", paths)
+	}
+	if name := strings.TrimPrefix(paths[0], volumeKeyRecordTestRoot); strings.Contains(name, "/") {
+		t.Fatalf("record path %q is not a sibling of the root key", paths[0])
+	}
+	stored, err := backend.Get(ctx, paths[0])
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if bytes.Contains(stored, []byte(algparams.HKDFSHA256)) || bytes.Contains(stored, []byte(pool)) {
+		t.Fatal("the record is stored in the clear")
+	}
+	plain, err := b.Get(ctx, paths[0])
+	if err != nil {
+		t.Fatalf("open the record: %v", err)
+	}
+	header, bound, err := algparams.Parse(plain)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if want := (algparams.Header{KDF: algparams.HKDFSHA256, KDFOutputLength: 32}); header != want {
+		t.Fatalf("recorded header = %+v, want %+v", header, want)
+	}
+	if string(bound) != "node-1\x00"+pool {
+		t.Fatalf("record is bound to %q", bound)
+	}
+
+	if err := b.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	reopened := newVolumeKeyRecordBarrier(t, backend)
+	if err := reopened.Unseal(ctx, creds); err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+	if again := mustVolumeKey(t, reopened, "node-1", pool); again != first {
+		t.Fatal("the reopened barrier derives another key for the same pool")
+	}
+	after, err := backend.Get(ctx, paths[0])
+	if err != nil {
+		t.Fatalf("Get after reopening: %v", err)
+	}
+	if !bytes.Equal(stored, after) {
+		t.Fatal("reopening rewrote the record")
+	}
+
+	// Another pool and another node have records of their own.
+	mustVolumeKey(t, reopened, "node-1", "other")
+	mustVolumeKey(t, reopened, "node-2", pool)
+	if got := volumeKeyRecords(t, backend); len(got) != 3 {
+		t.Fatalf("records = %v, want three", got)
+	}
+}
+
+// TestVolumeKeyRecord_TamperedRecordRefused changes the stored record between
+// two unseals: that pool stays locked and its record stays as it is, and the
+// other pool of the node opens.
+func TestVolumeKeyRecord_TamperedRecordRefused(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	flip := func(at func(n int) int) func([]byte) []byte {
+		return func(stored []byte) []byte {
+			stored[at(len(stored))] ^= 0x01
+			return stored
+		}
+	}
+	for name, tamper := range map[string]func([]byte) []byte{
+		"first byte":  flip(func(int) int { return 0 }),
+		"middle byte": flip(func(n int) int { return n / 2 }),
+		"last byte":   flip(func(n int) int { return n - 1 }),
+		"cut short":   func(stored []byte) []byte { return stored[:len(stored)-1] },
+		"emptied":     func([]byte) []byte { return []byte{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend := NewMemoryBackend()
+			b := newVolumeKeyRecordBarrier(t, backend)
+			creds := initBarrier(t, b)
+			mustVolumeKey(t, b, "node-1", "fast")
+			path := volumeKeyRecords(t, backend)[0]
+			if err := b.Seal(); err != nil {
+				t.Fatalf("Seal: %v", err)
+			}
+
+			stored, err := backend.Get(ctx, path)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			tampered := tamper(stored)
+			if err := backend.Put(ctx, path, tampered); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+
+			rec := &recorder{}
+			vl := NewVolumeLifecycle(b, "node-1", testLogger())
+			for _, pool := range []string{"fast", "bulk"} {
+				if err := vl.Track(pool, &fakeLockable{name: pool, rec: rec}); err != nil {
+					t.Fatalf("Track(%q): %v", pool, err)
+				}
+			}
+			if err := b.Unseal(ctx, creds); err != nil {
+				t.Fatalf("Unseal: %v", err)
+			}
+			if got := rec.all(); len(got) != 1 || got[0] != "unlock:bulk" {
+				t.Fatalf("events = %v, want only the untouched pool unlocked", got)
+			}
+			refusedVolumeKey(t, b, "node-1", "fast")
+			after, err := backend.Get(ctx, path)
+			if err != nil {
+				t.Fatalf("Get after the refusal: %v", err)
+			}
+			if !bytes.Equal(after, tampered) {
+				t.Fatal("the refused record was replaced")
+			}
+		})
+	}
+}
+
+// TestVolumeKeyRecord_ContentRefused: a record the barrier opens is still
+// refused when its header does not describe a volume key, or when it was
+// written for another node or pool. That the recorded output length is what
+// refuses also shows the key is derived with the recorded header.
+func TestVolumeKeyRecord_ContentRefused(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	record := func(t *testing.T, h algparams.Header, identity string) []byte {
+		t.Helper()
+		out, err := h.MarshalBinary()
+		if err != nil {
+			t.Fatalf("MarshalBinary: %v", err)
+		}
+		return append(out, identity...)
+	}
+	short := defaultVolumeKeyHeader()
+	short.KDFOutputLength--
+	const identity = "node-1\x00fast"
+
+	b := newVolumeKeyRecordBarrier(t, NewMemoryBackend())
+	initBarrier(t, b)
+	put := func(t *testing.T, content []byte) {
+		t.Helper()
+		if err := b.Put(ctx, b.volumeKeyRecordPath(identity), content); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+
+	t.Run("no header", func(t *testing.T) {
+		put(t, []byte(identity))
+		var target *algparams.MissingHeaderError
+		if err := refusedVolumeKey(t, b, "node-1", "fast"); !errors.As(err, &target) {
+			t.Fatalf("error = %v, want *algparams.MissingHeaderError", err)
+		}
+	})
+	for name, other := range map[string]string{
+		"another pool": "node-1\x00bulk",
+		"another node": "node-2\x00fast",
+		"no identity":  "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			put(t, record(t, defaultVolumeKeyHeader(), other))
+			if err := refusedVolumeKey(t, b, "node-1", "fast"); !errors.Is(err, errVolumeKeyRecordIdentity) {
+				t.Fatalf("error = %v, want errVolumeKeyRecordIdentity", err)
+			}
+		})
+	}
+	t.Run("another key length", func(t *testing.T) {
+		put(t, record(t, short, identity))
+		_, err := (&softwareVolumeKeyProvider{system: b}).VolumeKey(ctx, "node-1", "fast", "fast")
+		var target *volume.VolumeKeyDerivationError
+		var malformed *algparams.MalformedHeaderError
+		if !errors.As(err, &target) || !errors.As(err, &malformed) {
+			t.Fatalf("error = %v, want *volume.VolumeKeyDerivationError wrapping *algparams.MalformedHeaderError", err)
+		}
+	})
+}
+
+// TestVolumeKeyRecord_StorageFault: a store that cannot say whether the record
+// exists, or cannot keep a new one, gives no key.
+func TestVolumeKeyRecord_StorageFault(t *testing.T) {
+	parallelUnderFIPS(t)
+	backend := newFailingBackend()
+	b := newVolumeKeyRecordBarrier(t, backend)
+	initBarrier(t, b)
+
+	backend.existErr = errStorageInject
+	if err := refusedVolumeKey(t, b, "node-1", "fast"); !errors.Is(err, errStorageInject) {
+		t.Fatalf("error = %v, want the storage fault", err)
+	}
+	backend.existErr, backend.putErr = nil, errStorageInject
+	if err := refusedVolumeKey(t, b, "node-1", "fast"); !errors.Is(err, errStorageInject) {
+		t.Fatalf("error = %v, want the storage fault", err)
+	}
+	backend.putErr = nil
+	if got := volumeKeyRecords(t, backend); len(got) != 0 {
+		t.Fatalf("records after the faults: %v", got)
+	}
+}
+
+// TestVolumeKeyRecord_RolledBackInitialization: an initialization whose share
+// distribution fails has unlocked the pools already, so it has written their
+// records under a root key that the rollback then discards. The records go
+// too, and the initialization after the restart unlocks the pool.
+func TestVolumeKeyRecord_RolledBackInitialization(t *testing.T) {
+	ctx := context.Background()
+	b, backend, dist := newUninitializedShamirBarrier(t, 2, 3)
+	rec := &recorder{}
+	track := func(b *StorageBarrier) {
+		t.Helper()
+		if err := NewVolumeLifecycle(b, "node-1", testLogger()).Track("fast", &fakeLockable{name: "fast", rec: rec}); err != nil {
+			t.Fatalf("Track: %v", err)
+		}
+	}
+	unlocks := func() int {
+		n := 0
+		for _, event := range rec.all() {
+			if event == "unlock:fast" {
+				n++
+			}
+		}
+		return n
+	}
+	track(b)
+	dist.mu.Lock()
+	dist.failNext = errStorageInject
+	dist.mu.Unlock()
+	if _, err := b.InitializeShamir(ctx, ""); !errors.Is(err, errStorageInject) {
+		t.Fatalf("InitializeShamir with a failing distributor = %v, want %v", err, errStorageInject)
+	}
+	if got := unlocks(); got != 1 {
+		t.Fatalf("the failed initialization unlocked the pool %d times, want once", got)
+	}
+	left, err := backend.List(ctx, b.config.RootKeyPath+volumeKeyRecordSuffix)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("records after the rollback: %v, %v", left, err)
+	}
+
+	shamirStrategy, err := NewShamirStrategy(2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewStorageBarrier(testLogger(), backend, b.config, shamirStrategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.SetCeremonyDistributor(dist)
+	restarted.SetHolderVerifier(newTestVerifier())
+	track(restarted)
+	if _, err := restarted.InitializeShamir(ctx, ""); err != nil {
+		t.Fatalf("InitializeShamir after the restart: %v", err)
+	}
+	if got := unlocks(); got != 2 {
+		t.Fatalf("the pool was unlocked %d times in all, want twice", got)
+	}
+}
+
+// TestVolumeKeyRecord_DeletedWithTheRootKey: deleting the root key deletes the
+// records sealed under it, so that the next root key at the same path starts
+// with none, and leaves the records of a root key beside it alone.
+func TestVolumeKeyRecord_DeletedWithTheRootKey(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	backend := newFailingBackend()
+	b := newVolumeKeyRecordBarrier(t, backend)
+	initBarrier(t, b)
+	mustVolumeKey(t, b, "node-1", "fast")
+	mustVolumeKey(t, b, "node-1", "bulk")
+	const neighbour = volumeKeyRecordTestRoot + ".staging" + volumeKeyRecordSuffix + "0"
+	if err := backend.Put(ctx, neighbour, []byte("x")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	backend.listErr = errStorageInject
+	if err := b.DeleteRootKey(ctx); !errors.Is(err, errStorageInject) {
+		t.Fatalf("DeleteRootKey with a failing list = %v, want the storage fault", err)
+	}
+	backend.listErr = nil
+	if err := b.DeleteRootKey(ctx); err != nil {
+		t.Fatalf("DeleteRootKey: %v", err)
+	}
+	if got := volumeKeyRecords(t, backend); len(got) != 0 {
+		t.Fatalf("records after DeleteRootKey: %v", got)
+	}
+	if kept, err := backend.Exists(ctx, neighbour); err != nil || !kept {
+		t.Fatalf("the neighbour's record: exists = %v, %v", kept, err)
+	}
+
+	// A new root key at the same path: its first unlock writes a new record.
+	next := newVolumeKeyRecordBarrier(t, backend)
+	if err := backend.Delete(ctx, next.metadataPath()); err != nil {
+		t.Fatalf("Delete metadata: %v", err)
+	}
+	initBarrier(t, next)
+	mustVolumeKey(t, next, "node-1", "fast")
+}
