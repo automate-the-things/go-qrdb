@@ -314,6 +314,7 @@ POST /vector/search/hybrid
 POST /vector/search/metadata
 POST /vector/search/similar
 POST /vector/upsert
+POST /vlog/add-checkpoint
 POST /vlog/append
 POST /vlog/cosign
 POST /vlog/cosignatures

@@ -18,6 +18,7 @@ package vlog_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"reflect"
 	"testing"
@@ -203,6 +204,108 @@ func TestWatches_CosignRefusals(t *testing.T) {
 	}
 	if after, err := watches.List(ctx, "acme"); err != nil || !reflect.DeepEqual(after, before) {
 		t.Fatalf("record after the refusals = %+v, %v; want %+v", after, err, before)
+	}
+}
+
+// TestWatches_LostKey: a provider that no longer has a key of the watch, or
+// has another one, is not reported as an unknown log or a refused checkpoint,
+// and the record does not move. Any other failure keeps its type.
+func TestWatches_LostKey(t *testing.T) {
+	ctx := context.Background()
+	log := vlogtest.NewLog(t, watchedOrigin, "a", "b", "c")
+	outage := errors.New("provider unreachable")
+	other, err := vlog.GenerateSigningKey(vlog.SignatureEd25519, 1)
+	if err != nil {
+		t.Fatalf("GenerateSigningKey: %v", err)
+	}
+	for name, c := range map[string]struct {
+		key  *vlog.SigningKey
+		err  error
+		lost bool
+	}{
+		"no key":      {nil, &vlog.KeyNotFoundError{Version: 1}, true},
+		"bad key":     {&vlog.SigningKey{Version: 1, PKCS8: []byte("x")}, nil, true},
+		"another key": {&other, nil, true},
+		"outage":      {nil, outage, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := kvstore.NewMemoryKVStore()
+			if _, err := newWatches(store).Create(ctx, "acme", log.Watch(vlog.WatchCosigner{Name: "node.example.com", Type: vlog.SignatureEd25519})); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			watches := vlog.NewWatches(store, vlog.NewSoftwareHeadSignerProvider(keyReader{c.key, c.err}), time.Now)
+			_, err := watches.Cosign(ctx, "acme", log.Checkpoint(t, 3), 0, nil)
+			if isA[*vlog.WatchKeyError](err) != c.lost || isA[*vlog.KeyNotFoundError](err) || isA[*vlog.InvalidSigningKeyError](err) || errors.Is(err, outage) == c.lost {
+				t.Fatalf("Cosign = %v (%T), want a WatchKeyError: %t", err, err, c.lost)
+			}
+			if list, err := watches.List(ctx, "acme"); err != nil || len(list) != 1 || list[0].Signed {
+				t.Fatalf("List = %+v, %v; want the watch with nothing signed", list, err)
+			}
+		})
+	}
+}
+
+// keyReader answers every read with one key or error.
+type keyReader struct {
+	key *vlog.SigningKey
+	err error
+}
+
+func (r keyReader) ReadSigningKey(context.Context, vlog.LogID, uint32) (*vlog.SigningKey, error) {
+	return r.key, r.err
+}
+
+// TestWatches_CorruptRecord: a record that does not decode is a fault of the
+// table, not a request the caller can correct.
+func TestWatches_CorruptRecord(t *testing.T) {
+	ctx := context.Background()
+	log := vlogtest.NewLog(t, watchedOrigin, "a")
+	store := kvstore.NewMemoryKVStore()
+	watches := newWatches(store)
+	if _, err := watches.Create(ctx, "acme", log.Watch(vlog.WatchCosigner{Name: "node.example.com"})); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	var key string
+	if err := store.Scan(ctx, "", func(k string, _ []byte) error { key = k; return nil }); err != nil || key == "" {
+		t.Fatalf("Scan = %q, %v; want the record", key, err)
+	}
+	for _, record := range []string{"{", `{"cosigners":[{"name":"node.example.com"}]}`} {
+		if err := store.Put(ctx, key, []byte(record)); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		_, cosignErr := watches.Cosign(ctx, "acme", log.Checkpoint(t, 1), 0, nil)
+		_, listErr := watches.List(ctx, "acme")
+		for _, err := range []error{cosignErr, listErr} {
+			if !isA[*vlog.CorruptTableError](err) || isA[*vlog.InvalidWatchError](err) {
+				t.Fatalf("record %q = %v (%T), want CorruptTableError", record, err, err)
+			}
+		}
+	}
+}
+
+// TestParseAddCheckpoint reads the example form of c2sp.org/tlog-witness; the
+// checkpoint, which has an empty line of its own, is kept byte for byte.
+func TestParseAddCheckpoint(t *testing.T) {
+	const checkpoint = "example.com/log\n9\nroot\n\n\u2014 key sig\n"
+	hash := bytes.Repeat([]byte{0xff}, 32)
+	line := base64.StdEncoding.EncodeToString(hash) + "\n"
+	for body, want := range map[string]struct {
+		old    uint64
+		hashes [][]byte
+	}{
+		"old 0\n\n":                    {0, nil},
+		"old 18446744073709551615\n\n": {1<<64 - 1, nil},
+		"old 7\n" + line + line + "\n": {7, [][]byte{hash, hash}},
+	} {
+		old, hashes, note, err := vlog.ParseAddCheckpoint([]byte(body + checkpoint))
+		if err != nil || old != want.old || !reflect.DeepEqual(hashes, want.hashes) || string(note) != checkpoint {
+			t.Errorf("ParseAddCheckpoint(%q) = %d, %x, %q, %v", body, old, hashes, note, err)
+		}
+	}
+	for _, body := range []string{"", "\n\n", "old 1\n", "old 01\n\n", "old -1\n\n", "new 1\n\n", "old 1\nAA==\n\n"} {
+		if _, _, _, err := vlog.ParseAddCheckpoint([]byte(body)); !isA[*vlog.InvalidCosignRequestError](err) {
+			t.Errorf("ParseAddCheckpoint(%q) = %v, want InvalidCosignRequestError", body, err)
+		}
 	}
 }
 

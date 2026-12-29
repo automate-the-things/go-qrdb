@@ -89,6 +89,7 @@ func TestNamedLogErrors_Error(t *testing.T) {
 		"invalid watch":      {err: &InvalidWatchError{Reason: "no key"}, want: []string{"watch", "no key"}},
 		"watch exists":       {err: &WatchExistsError{Origin: "log.example.com"}, want: []string{`"log.example.com"`, "already watched"}},
 		"watch not found":    {err: &WatchNotFoundError{Origin: "log.example.com"}, want: []string{`"log.example.com"`, "not watched"}},
+		"watch key":          {err: &WatchKeyError{Origin: "log.example.com", Cosigner: "node.example.com", Reason: "no key"}, want: []string{`"log.example.com"`, `"node.example.com"`, "no key"}},
 		"invalid note":       {err: &InvalidCosignedNoteError{Reason: "no line"}, want: []string{"cosigned note", "no line"}},
 	} {
 		t.Run(name, func(t *testing.T) {
