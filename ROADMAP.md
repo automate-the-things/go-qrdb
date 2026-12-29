@@ -147,6 +147,9 @@ The cluster engine and database system for every project in the stack: embedded,
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [#2204](../../issues/2204), [docs/firstboot-seed/](docs/firstboot-seed/) — done
 - **feature-withdraw** — an operator withdraws a prepared, not yet activated cluster feature — [#2123](../../issues/2123), [#2124](../../issues/2124) — done
 - **secret-resolution-status** — `ConfigProcessor.Process` reports a per-reference outcome (path, resolved, error) and never a value; consumer go-quicbaas — [#2559](../../issues/2559), [docs/credentials/](docs/credentials/) — done
+- **credential-reserved-names** — a program that hosts a node keeps credential name prefixes for itself, on every transport; consumer go-xkms — [#3338](../../issues/3338), [docs/credentials/](docs/credentials/) — done
+- **sdk-dek-provider-reexport** — sdk/go names for the tenant DEK provider seam, its results and its typed errors; consumer go-xkms — [#3294](../../issues/3294), [docs/tenant-dek/](docs/tenant-dek/) — done
+- **sdk-volume-pool-error-reexport** — sdk/go aliases for the refusal of an isolated tenant on a node with no volume pool; consumer go-xkms — [#3322](../../issues/3322), [docs/volume-pools/](docs/volume-pools/) — done
 
 ## Now
 
@@ -213,9 +216,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **idp-role-mapping** — tenant identity provider claim mappings set a federated user's roles through one bind call; groups and per-user role bindings are removed — [#2404](../../issues/2404), [docs/identity-rbac/](docs/identity-rbac/) — open
 - **etcd-txn-requests** — the operations inside an etcd `Txn` answer as etcd's do: absent-key value compares fail, puts honour `ignore_value` and `ignore_lease` — [#2452](../../issues/2452) — open
 - **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
-- **sdk-dek-provider-reexport** — sdk/go names for the tenant DEK provider seam, its results and its typed errors; consumer go-xkms — [#3294](../../issues/3294), [docs/tenant-dek/](docs/tenant-dek/) — open
 - **sdk-key-wrap-reexport** — sdk/go names for the key-wrap provider, its option and errors, and for the errors and head check of the verifiable log; consumer go-xkms — [#3423](../../issues/3423), [docs/key-wrapping/](docs/key-wrapping/) — open
-- **sdk-volume-pool-error-reexport** — sdk/go aliases for the refusal of an isolated tenant on a node with no volume pool; consumer go-xkms — [#3322](../../issues/3322), [docs/volume-pools/](docs/volume-pools/) — open
 - **vector-text-ids** — a vector is named by a text ID the caller chooses, beside the 64-bit number; consumer go-quicbaas — [#3560](../../issues/3560), [docs/vectors/](docs/vectors/) — open
 - **tenant-store-watch** — a change notice on the store the tenant resolver gives, so a layer above watches a tenant's own records without a poll; consumer go-quicbaas — [#3565](../../issues/3565), [docs/watch/](docs/watch/) — open
 - **vector-index-ivf-pq** — a namespace can be created with the index type `ivf_pq`; consumer go-quicbaas — [#3561](../../issues/3561), [docs/vectors/](docs/vectors/) — open
@@ -229,7 +230,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **iam-ek-required** — a per-tenant IAM setting `enrollment.ek_required`, true by default, read and set on every transport; consumer go-xkms — [#2165](../../issues/2165), [docs/identity-rbac/](docs/identity-rbac/) — open
 - **unified-login-ceremony** — one unauthenticated sign-in ceremony and one sign-up ceremony run by go-qrdb with no caller identity: the ceremony owns the pre-login read, the session issuer returns and renews a refresh credential, an invitation is redeemed with a first factor, and sign-up is a two-step registration ceremony; consumers go-xkms and go-quicbaas — [#2705](../../issues/2705), [#2706](../../issues/2706), [#2707](../../issues/2707), [#2708](../../issues/2708) — open
 - **credential-key-wraps** — each member of a cluster wraps the credential store's data key with its own hardware, and a wrapping can be replaced; consumer go-xkms — [#3337](../../issues/3337), [docs/credentials/](docs/credentials/) — open
-- **credential-reserved-names** — a program that hosts a node keeps credential name prefixes for itself, on every transport; consumer go-xkms — [#3338](../../issues/3338), [docs/credentials/](docs/credentials/) — open
 - **second-factor-ceremony** — a second factor (`totp`, `recovery-code`) is asked for after the first proof and never instead of it: the sign-in ceremony gains the step, and replay and lockout are kept on the factor record; consumer go-xkms — [#2760](../../issues/2760), [docs/auth-factors/](docs/auth-factors/) — open
 - **browser-sign-in** — the browser's session (token in memory, bound by DPoP; renewal in a cookie scripts cannot read) and go-qrdb's sign-in screens as one released package every console signs in through (company ruling 2229); consumers qrdb-console, go-xkms — [#3196](../../issues/3196) — blocked: `unified-login-ceremony`, `second-factor-ceremony`
 - **pre-handshake-admission** — an embedder's admission check asked for every new QUIC connection before the handshake; consumer go-quicbaas — [#3335](../../issues/3335) — open; the Raft listener waits on go-quicraft `pre-handshake-admission`
