@@ -19,7 +19,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/protectionconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
 )
 
 // TenantProtectionReport reports how a tenant's store is protected.
@@ -53,5 +53,5 @@ func (t *Transport) protectionReport(ctx context.Context, op, method string, req
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
 		return nil, &transport.RequestError{Method: op, Err: err}
 	}
-	return protectionconv.FromProto(&resp), nil
+	return tenantconv.ToProtectionReport(&resp), nil
 }
