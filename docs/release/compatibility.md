@@ -95,7 +95,7 @@ its fixtures:
 | DEK named key and named ciphertext | `dek.recordFormat`, `dek.namedCiphertextFormat` | `dek-named-key.v3.json`, `dek-named-ciphertext.v4.bin` |
 | Delegation grant certificate extension | `delegation.Version` | `delegation-grant.v1.der` |
 | Encrypted filesystem header | `encfs.headerVersion` | `encfs-header.v1.bin` (names no algorithm; refused), `encfs-header.v2.bin` |
-| File store layout and journal | `file.formatVersion` | `file-store.v4.tar`, `file-journal.v1.bin` |
+| File store layout and journal | `file.formatVersion` | `file-store.v5.tar`, `file-store-encrypted.v5.tar`, `file-journal.v1.bin` |
 | Numeric index term | `index.NumericEncodingVersion` | `numeric-index-term.v1.bin` |
 | Text index term | `index.TextEncodingVersion` | `text-index-term.v1.bin` |
 | Object store layout, LSM and journal | `objstore.formatVersion`, `objstore.lsmFormatVersion` | `objstore-layout.v2.tar`, `objstore-lsm.v3.tar`, `objstore-journal.v1.bin` |

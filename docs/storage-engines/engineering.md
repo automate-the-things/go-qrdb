@@ -404,7 +404,8 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
 - **File engine**: a hashed, flat, content-addressed layout — each key's
   record is named by the hex SHA-256 digest of the key (in an encrypted
   store, the hex HMAC-SHA-256, [RFC 2104](https://www.rfc-editor.org/rfc/rfc2104),
-  under the store's record-name key), sharded two levels
+  of the record-name key's algorithm header and the key, under the store's
+  record-name key), sharded two levels
   deep (two hex characters per level), holding `[keyLen:4 BE][key][value]` —
   with atomic temp-file + rename + fsync writes, every `MkdirAll`-created
   directory's parent fsynced too, and an all-or-nothing commit journal
@@ -421,14 +422,15 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
   `Delete` removes only the record, never its (fixed, bounded) shard
   directories, for the reason that doc gives: concurrent per-key workers
   (the `fast` state machine's write-through) make pruning them on a
-  point-in-time emptiness check a race. The format version is 4
+  point-in-time emptiness check a race. The format version is 5
   (`formatVersion`, `pkg/storage/file/file.go`). `New` refuses a non-empty data
   directory lacking a matching format-version marker
   (`FormatMarkerMissingError`, `FormatVersionMismatchError`), or one whose
   marker records the other at-rest posture (`AtRestMismatchError`). With an
   enabled encryptor every record, the journal and the record-name key
-  (`.qrdb-file-names`) are written through the barrier's encrypting file
-  system; the marker (`4/encrypted`) is the one plaintext file. The layout has
+  (`.qrdb-file-names`, an algorithm header naming the MAC and then the key) are
+  written through the barrier's encrypting file
+  system; the marker (`5/encrypted`) is the one plaintext file. The layout has
   no key-length or path-depth dependency at all; the global key-length cap (`protocol.MaxClientKeyLength`, 65,535
   bytes) is a client-input policy enforced before and at Apply, independent
   of any particular backend's constraints.
