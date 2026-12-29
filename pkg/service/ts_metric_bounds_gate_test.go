@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
 // boundsGatedHost is a clustered host on which every feature but
@@ -138,6 +139,102 @@ func TestTimeSeriesService_DeleteEndOfZero(t *testing.T) {
 	}
 	if !bytes.Equal(proposed, want) {
 		t.Fatalf("DeleteSeries proposed %x, want %x", proposed, want)
+	}
+}
+
+// TestTimeSeriesService_RangesTheOldKeysCannotHold: the previous keys order a
+// time before 1970 after every later one, so a range that reaches across 1970
+// selects other points than it names. Until the feature is active such a
+// delete or retention is refused, and nothing is proposed.
+func TestTimeSeriesService_RangesTheOldKeysCannotHold(t *testing.T) {
+	proposals := 0
+	inner := &mockHost{
+		syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			proposals++
+			return sm.Result{Value: 1}, nil
+		},
+	}
+	at := func(ns int64) time.Time { return time.Unix(0, ns) }
+	var none time.Time
+	remove := func(start, end time.Time) func(TimeSeriesServicer) error {
+		return func(svc TimeSeriesServicer) error {
+			return svc.DeleteSeries(context.Background(), &DeleteRequest{Metric: "disk", StartTime: start, EndTime: end})
+		}
+	}
+	retain := func(cutoff time.Time) func(TimeSeriesServicer) error {
+		return func(svc TimeSeriesServicer) error {
+			return svc.ApplyRetention(context.Background(), "disk", cutoff)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		call    func(TimeSeriesServicer) error
+		refused bool
+	}{
+		{name: "no start, end before 1970", call: remove(none, at(-2)), refused: true},
+		{name: "no start, end one before 1970", call: remove(none, at(-1)), refused: true},
+		{name: "start before 1970, no end", call: remove(at(-5), none), refused: true},
+		{name: "start before and end after 1970", call: remove(at(-5), at(5)), refused: true},
+		{name: "end one before 1970", call: remove(at(-5), at(-1)), refused: true},
+		{name: "start before every point time", call: remove(time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC), at(5)), refused: true},
+		{name: "both before 1970", call: remove(at(-5), at(-2))},
+		{name: "both after 1970", call: remove(at(2), at(5))},
+		{name: "end at the last point time", call: remove(at(2), at(math.MaxInt64))},
+		{name: "no bounds", call: remove(none, none)},
+		{name: "cutoff before 1970", call: retain(at(-1)), refused: true},
+		{name: "cutoff before every point time", call: retain(time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC)), refused: true},
+		{name: "cutoff at 1970", call: retain(at(0))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proposals = 0
+			err := tc.call(NewTimeSeriesService(&boundsGatedHost{mockHost: inner}, 7))
+			var notActive *feature.NotActiveError
+			if refused := errors.As(err, &notActive); refused != tc.refused || (!refused && err != nil) {
+				t.Fatalf("not active: %v, want refused %v", err, tc.refused)
+			}
+			if want := map[bool]int{true: 0, false: 1}[tc.refused]; proposals != want {
+				t.Fatalf("not active: %d proposals, want %d", proposals, want)
+			}
+			if err := tc.call(NewTimeSeriesService(&boundsGatedHost{mockHost: inner, active: true}, 7)); err != nil {
+				t.Fatalf("active: %v", err)
+			}
+		})
+	}
+}
+
+// TestTimeSeriesService_ReversedRange_IsRefused: a range whose end lies before
+// its start, and a request without a metric, are the caller's fault and are
+// never proposed, whether or not the feature is active.
+func TestTimeSeriesService_ReversedRange_IsRefused(t *testing.T) {
+	proposals := 0
+	inner := &mockHost{
+		syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			proposals++
+			return sm.Result{Value: 1}, nil
+		},
+	}
+	ctx := context.Background()
+	for _, active := range []bool{false, true} {
+		svc := NewTimeSeriesService(&boundsGatedHost{mockHost: inner, active: active}, 7)
+		for _, end := range []int64{0, 4, -1} {
+			err := svc.DeleteSeries(ctx, &DeleteRequest{Metric: "disk", StartTime: time.Unix(0, 5), EndTime: time.Unix(0, end)})
+			var reversed *timeseries.InvalidTimeRangeError
+			if !errors.As(err, &reversed) {
+				t.Errorf("active %v, end %d: %v, want *timeseries.InvalidTimeRangeError", active, end, err)
+			}
+		}
+		for name, err := range map[string]error{
+			"DeleteSeries":   svc.DeleteSeries(ctx, &DeleteRequest{}),
+			"ApplyRetention": svc.ApplyRetention(ctx, "", time.Unix(0, 5)),
+		} {
+			var invalid *timeseries.InvalidMetricError
+			if !errors.As(err, &invalid) {
+				t.Errorf("active %v: %s without a metric: %v, want *timeseries.InvalidMetricError", active, name, err)
+			}
+		}
+	}
+	if proposals != 0 {
+		t.Errorf("%d commands were proposed, want none", proposals)
 	}
 }
 
