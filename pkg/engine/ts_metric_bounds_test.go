@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -229,6 +230,79 @@ func TestMVCCEngine_TSDeleteSeries_ZeroIsABound(t *testing.T) {
 			}
 			if !slices.Equal(left, tc.want) {
 				t.Fatalf("points left at %v ns, want %v", left, tc.want)
+			}
+		})
+	}
+}
+
+// gatedTSHost is a tsApplyHost in a group in which no feature is active.
+type gatedTSHost struct{ tsApplyHost }
+
+func (h *gatedTSHost) FeatureEnabled(uint64, feature.Feature) bool { return false }
+
+// TestMVCCEngine_TSDelete_BeforeTheGate_KeepsLaterPoints: while the previous keys
+// are in use, a delete that ends before 1970 removes no later point, whether
+// it is refused or served.
+func TestMVCCEngine_TSDelete_BeforeTheGate_KeepsLaterPoints(t *testing.T) {
+	ctx := context.Background()
+	state := newTSEngine(t)
+	svc := service.NewTimeSeriesService(&gatedTSHost{tsApplyHost{state: state}}, 1)
+	for ns := int64(-4); ns <= 2; ns++ {
+		if err := svc.Write(ctx, "m", 1, time.Unix(0, ns), nil); err != nil {
+			t.Fatalf("Write at %d ns: %v", ns, err)
+		}
+	}
+	var notActive *feature.NotActiveError
+	if err := svc.DeleteSeries(ctx, &service.DeleteRequest{Metric: "m", EndTime: time.Unix(0, -2)}); !errors.As(err, &notActive) {
+		t.Errorf("DeleteSeries without a start = %v, want *feature.NotActiveError", err)
+	}
+	if err := svc.DeleteSeries(ctx, &service.DeleteRequest{Metric: "m", StartTime: time.Unix(0, -4), EndTime: time.Unix(0, -3)}); err != nil {
+		t.Errorf("DeleteSeries before 1970: %v", err)
+	}
+	var left []int64
+	for ns := int64(-4); ns <= 2; ns++ {
+		got, err := state.Lookup(ctx, service.TSQueryRequest{Metric: "m", Start: time.Unix(0, ns), End: time.Unix(0, ns), PreviousKeys: true})
+		if err != nil {
+			t.Fatalf("query at %d ns: %v", ns, err)
+		}
+		if len(got.([]timeseries.DataPoint)) > 0 {
+			left = append(left, ns)
+		}
+	}
+	// The previous keys cannot be read at -1 ns alone: that range ends at 1970.
+	if want := []int64{-2, 0, 1, 2}; !slices.Equal(left, want) {
+		t.Errorf("points left at %v ns, want %v", left, want)
+	}
+}
+
+// TestMVCCEngine_TSRefusedCommand_NextApplies: a committed command whose range is
+// reversed, or that names no metric, is answered as invalid input, and the
+// command after it applies.
+func TestMVCCEngine_TSRefusedCommand_NextApplies(t *testing.T) {
+	for name, cmd := range map[string][]byte{
+		"marked delete, end of zero": mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 0, nil, true)),
+		"marked delete, reversed":    mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 4, nil, true)),
+		"unmarked delete, reversed":  mustEncode(protocol.EncodeTSDeleteSeries("m", 5, 4, nil)),
+		"delete without a metric":    mustEncode(protocol.EncodeTSDeleteSeries("", 1, 2, nil, true)),
+		"retention without a metric": mustEncode(protocol.EncodeTSApplyRetention("", 5, true)),
+		"write without a metric":     protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("", 5, 1, nil)), 0, true),
+		"point without a metric":     protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWritePoint("", 5, 1, nil)), 0, true),
+		"batch without a metric": protocol.AppendTSMetricCap(
+			mustEncode(protocol.EncodeTSWriteBatch([]protocol.TSWriteParams{{Timestamp: 5, Value: 1}})), 0, true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := newTSEngine(t)
+			next := protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("n", 5, 1, nil)), 0, true)
+			results := make([]sm.Result, 2)
+			err := state.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: cmd}, {Index: 2, Cmd: next}}, results)
+			if err != nil {
+				t.Fatalf("Update = %v, want the refusal in the result", err)
+			}
+			if _, kind, ok := protocol.DecodeAppErrorKind(results[0].Data); !ok || kind != protocol.AppErrorInvalid {
+				t.Errorf("result = %+v (kind %d), want a refusal as invalid input", results[0], kind)
+			}
+			if results[1].Value != 1 {
+				t.Errorf("next command = %+v, want 1", results[1])
 			}
 		})
 	}

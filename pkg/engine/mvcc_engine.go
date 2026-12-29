@@ -4906,7 +4906,7 @@ func (e *MVCCEngine) handleTSWrite(_ *mvcc.Store, _ *lease.Lessor, batch storage
 	// The metric cap is admitted against the apply batch, so a metric an
 	// earlier entry of the same batch introduced already counts.
 	if err := timeseries.AdmitMetrics(batch, []string{params.Metric}, params.MaxMetrics); err != nil {
-		if refusal, ok := tsWriteRefusal(err); ok {
+		if refusal, ok := tsRefusal(err); ok {
 			return refusal, nil, nil
 		}
 		return sm.Result{}, nil, err
@@ -4914,7 +4914,7 @@ func (e *MVCCEngine) handleTSWrite(_ *mvcc.Store, _ *lease.Lessor, batch storage
 
 	ts := timeseries.SelectKeys(e.ts, params.CompoundKeys)
 	if err := ts.Write(batch, params.Metric, params.Value, tsTimestampFromNano(params.Timestamp), params.Tags); err != nil {
-		if refusal, ok := tsWriteRefusal(err); ok {
+		if refusal, ok := tsRefusal(err); ok {
 			return refusal, nil, nil
 		}
 		return sm.Result{}, nil, err
@@ -4936,7 +4936,7 @@ func (e *MVCCEngine) handleTSWriteBatch(_ *mvcc.Store, _ *lease.Lessor, batch st
 		return sm.Result{}, nil, err
 	}
 	if err := timeseries.AdmitMetrics(batch, TSBatchMetrics(params), maxMetrics); err != nil {
-		if refusal, ok := tsWriteRefusal(err); ok {
+		if refusal, ok := tsRefusal(err); ok {
 			return refusal, nil, nil
 		}
 		return sm.Result{}, nil, err
@@ -4954,7 +4954,7 @@ func (e *MVCCEngine) handleTSWriteBatch(_ *mvcc.Store, _ *lease.Lessor, batch st
 
 	ts := timeseries.SelectKeys(e.ts, len(params) > 0 && params[0].CompoundKeys)
 	if err := ts.WriteBatch(batch, points); err != nil {
-		if refusal, ok := tsWriteRefusal(err); ok {
+		if refusal, ok := tsRefusal(err); ok {
 			return refusal, nil, nil
 		}
 		return sm.Result{}, nil, err
@@ -4977,7 +4977,7 @@ func (e *MVCCEngine) handleTSWritePoint(_ *mvcc.Store, _ *lease.Lessor, batch st
 	}
 
 	if err := timeseries.AdmitMetrics(batch, []string{params.Metric}, params.MaxMetrics); err != nil {
-		if refusal, ok := tsWriteRefusal(err); ok {
+		if refusal, ok := tsRefusal(err); ok {
 			return refusal, nil, nil
 		}
 		return sm.Result{}, nil, err
@@ -4990,7 +4990,7 @@ func (e *MVCCEngine) handleTSWritePoint(_ *mvcc.Store, _ *lease.Lessor, batch st
 		Tags:      params.Tags,
 	}
 	if err := timeseries.SelectKeys(e.ts, params.CompoundKeys).WritePoint(batch, dp); err != nil {
-		if refusal, ok := tsWriteRefusal(err); ok {
+		if refusal, ok := tsRefusal(err); ok {
 			return refusal, nil, nil
 		}
 		return sm.Result{}, nil, err
@@ -5028,6 +5028,9 @@ func (e *MVCCEngine) handleTSDeleteSeries(_ *mvcc.Store, _ *lease.Lessor, batch 
 	// A command without the compound-keys marker is applied as every release
 	// before the marker applied it, so members of both kinds agree.
 	if err := timeseries.SelectKeys(e.ts, compoundKeys).DeleteSeries(batch, req); err != nil {
+		if refusal, ok := tsRefusal(err); ok {
+			return refusal, nil, nil
+		}
 		return sm.Result{}, nil, err
 	}
 
@@ -5054,6 +5057,9 @@ func (e *MVCCEngine) handleTSSetRetention(_ *mvcc.Store, _ *lease.Lessor, batch 
 	}
 
 	if err := e.ts.SetRetentionPolicy(batch, params.Metric, policy); err != nil {
+		if refusal, ok := tsRefusal(err); ok {
+			return refusal, nil, nil
+		}
 		return sm.Result{}, nil, err
 	}
 
@@ -5079,6 +5085,9 @@ func (e *MVCCEngine) handleTSApplyRetention(_ *mvcc.Store, _ *lease.Lessor, batc
 
 	ts := timeseries.SelectKeys(e.ts, compoundKeys)
 	if err := ts.ApplyRetention(batch, params.Metric, tsTimestampFromNano(params.CutoffNs)); err != nil {
+		if refusal, ok := tsRefusal(err); ok {
+			return refusal, nil, nil
+		}
 		return sm.Result{}, nil, err
 	}
 
