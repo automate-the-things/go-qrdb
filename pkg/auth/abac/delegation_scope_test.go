@@ -41,10 +41,21 @@ func (activeService) ResolveService(context.Context, string, string) (abac.Servi
 	return abac.ServiceRecord{ID: "id-billing", Active: true}, nil
 }
 
-// delegated is what a policy's allow gives a caller that holds a delegation of
-// acme with the given scope and asks for kv action in target. inner answers what
-// no policy may.
-func delegated(t *testing.T, inner auth.Authorizer, selector abac.SubjectSelector, scope, target, action string) error {
+// scopePrincipal is granted kv:get, kv:put and backup:verify, which only an
+// identity of the system tenant may exercise, and users:create, which implies
+// admin:capabilities.
+const scopePrincipal = "abac-scope-test"
+
+func init() {
+	permission.RegisterRoleGrant(scopePrincipal,
+		permission.KVGet, permission.KVPut, permission.BackupVerify, permission.UsersCreate)
+}
+
+// delegated is the answer to a caller that holds a delegation of acme with the
+// one permission scope and asks for perm in target, whose only policy applies
+// effect to selector for the permission in the rule. The identity carries its
+// effective permissions as the auth middleware sets them.
+func delegated(t *testing.T, inner auth.Authorizer, selector abac.SubjectSelector, effect abac.Effect, rule, scope, target string, perm permission.Permission) error {
 	t.Helper()
 	policy := &abac.Policy{
 		APIVersion: "abac.quicbaas.io/v1",
@@ -52,7 +63,11 @@ func delegated(t *testing.T, inner auth.Authorizer, selector abac.SubjectSelecto
 		Metadata:   abac.PolicyMetadata{Name: "p", Tenant: target},
 		Spec: abac.PolicySpec{
 			Subjects: selector,
-			Rules:    []abac.Rule{{Name: "r", Effect: abac.EffectAllow, Actions: []string{"get", "delete"}, Resources: []string{"kv"}}},
+			Rules: []abac.Rule{{
+				Name: "r", Effect: effect,
+				Actions:   []string{permission.Action(permission.Permission(rule))},
+				Resources: []string{permission.Resource(permission.Permission(rule))},
+			}},
 		},
 	}
 	authz, err := abac.Decorate(inner, abac.WithPolicies([]*abac.Policy{policy}), abac.WithServiceResolver(activeService{}))
@@ -60,54 +75,82 @@ func delegated(t *testing.T, inner auth.Authorizer, selector abac.SubjectSelecto
 		t.Fatal(err)
 	}
 	id := authtest.NewDelegation(t, delegation.Grant{Tenant: "acme", Principal: scopePrincipal, Scope: []string{scope}}).Identity(t)
-	return authz.Authorize(tenant.WithTenantID(context.Background(), target), id, "kv", action)
+	if permission.HasRoleGrant(scopePrincipal, permission.Permission(scope)) {
+		id.ScopePermissions = []string{scope}
+	}
+	return authz.Authorize(tenant.WithTenantID(context.Background(), target), id, permission.Resource(perm), permission.Action(perm))
 }
 
-// scopePrincipal is granted kv:get and kv:put.
-const scopePrincipal = "abac-scope-test"
-
-func init() {
-	permission.RegisterRoleGrant(scopePrincipal, permission.KVGet, permission.KVPut)
+// selectors are the ways a policy selects the delegated caller.
+var selectors = map[string]abac.SubjectSelector{
+	"by service":        {Services: []string{scopePrincipal}},
+	"any authenticated": {Authenticated: true},
 }
 
-// A policy's allow does not reach beyond the scope of a delegation.
-func TestAllowStaysInsideTheDelegationScope(t *testing.T) {
-	for name, selector := range map[string]abac.SubjectSelector{
-		"by service":        {Services: []string{scopePrincipal}},
-		"any authenticated": {Authenticated: true},
-	} {
-		for scope, want := range map[string]error{"kv:get": nil, "kv:put": errInnerRefused} {
+// A policy's allow gives a delegated caller nothing: the inner authorizer
+// answers, also for an operation the delegation names.
+func TestDelegation_AllowDoesNotAnswer(t *testing.T) {
+	for name, selector := range selectors {
+		for _, scope := range []string{"kv:get", "kv:put", "kv:delete", "kv:*"} {
 			t.Run(name+" scope "+scope, func(t *testing.T) {
-				if got := delegated(t, refusing{}, selector, scope, "acme", "get"); !errors.Is(got, want) {
-					t.Fatalf("Authorize = %v, want %v", got, want)
+				err := delegated(t, refusing{}, selector, abac.EffectAllow, "kv:get", scope, "acme", permission.KVGet)
+				if !errors.Is(err, errInnerRefused) {
+					t.Fatalf("Authorize = %v, want the inner authorizer's %v", err, errInnerRefused)
 				}
 			})
 		}
 	}
 }
 
-// A scope confers only what the principal itself is granted: an allow of an
-// operation the scope names and the principal does not hold answers nothing.
-func TestAllowStaysInsideThePrincipalsGrants(t *testing.T) {
-	for scope, action := range map[string]string{"kv:delete": "delete", "kv:*": "get"} {
-		if err := delegated(t, refusing{}, abac.SubjectSelector{Authenticated: true}, scope, "acme", action); !errors.Is(err, errInnerRefused) {
-			t.Errorf("scope %s, operation %s = %v, want %v", scope, action, err, errInnerRefused)
+// Over the node's RBAC authorizer, a delegated caller is allowed the permission
+// its delegation gives it, and refused one that only the system tenant may
+// exercise, although the scope and the principal's grants both hold it and a
+// policy allows it.
+func TestDelegation_RBACDecidesUnderAnAllow(t *testing.T) {
+	inner := rbac.New(authtest.BuiltInRoles(t, "acme", "globex"))
+	for name, selector := range selectors {
+		t.Run(name, func(t *testing.T) {
+			if err := delegated(t, inner, selector, abac.EffectAllow, "kv:get", "kv:get", "acme", permission.KVGet); err != nil {
+				t.Errorf("kv:get in the delegating tenant = %v, want it allowed", err)
+			}
+			var denied *rbac.PermissionDeniedError
+			if err := delegated(t, inner, selector, abac.EffectAllow, "backup:verify", "backup:verify", "acme", permission.BackupVerify); !errors.As(err, &denied) {
+				t.Errorf("backup:verify = %v, want *rbac.PermissionDeniedError", err)
+			}
+			for _, target := range []string{"globex", tenantid.System} {
+				denied = nil
+				if err := delegated(t, inner, selector, abac.EffectAllow, "kv:get", "kv:get", target, permission.KVGet); !errors.As(err, &denied) {
+					t.Errorf("kv:get in %s = %v, want *rbac.PermissionDeniedError", target, err)
+				}
+			}
+		})
+	}
+}
+
+// An allow of a permission that implies the requested one gives a delegated
+// caller nothing either.
+func TestDelegation_ImplyingAllowDoesNotAnswer(t *testing.T) {
+	for name, selector := range selectors {
+		for _, scope := range []string{"users:create", "kv:delete"} {
+			t.Run(name+" scope "+scope, func(t *testing.T) {
+				err := delegated(t, refusing{}, selector, abac.EffectAllow, "users:create", scope, "acme", permission.AdminCapabilities)
+				if !errors.Is(err, errInnerRefused) {
+					t.Fatalf("Authorize = %v, want the inner authorizer's %v", err, errInnerRefused)
+				}
+			})
 		}
 	}
 }
 
-// No policy admits a delegated caller to another tenant than the one that
-// issued the delegation: the node's RBAC authorizer refuses it there.
-func TestAllowStaysInTheDelegatingTenant(t *testing.T) {
-	selector := abac.SubjectSelector{Authenticated: true}
-	inner := rbac.New(authtest.BuiltInRoles(t, "acme", "globex"))
-	if err := delegated(t, inner, selector, "kv:get", "acme", "get"); err != nil {
-		t.Fatalf("in the delegating tenant = %v, want it allowed", err)
-	}
-	for _, target := range []string{"globex", tenantid.System} {
-		var denied *rbac.PermissionDeniedError
-		if err := delegated(t, inner, selector, "kv:get", target, "get"); !errors.As(err, &denied) {
-			t.Errorf("in %s = %v, want *rbac.PermissionDeniedError", target, err)
-		}
+// A deny refuses a delegated caller what RBAC grants it.
+func TestDelegation_DenyWins(t *testing.T) {
+	inner := rbac.New(authtest.BuiltInRoles(t, "acme"))
+	for name, selector := range selectors {
+		t.Run(name, func(t *testing.T) {
+			var denied *abac.PolicyDeniedError
+			if err := delegated(t, inner, selector, abac.EffectDeny, "kv:get", "kv:get", "acme", permission.KVGet); !errors.As(err, &denied) {
+				t.Fatalf("Authorize = %v, want *abac.PolicyDeniedError", err)
+			}
+		})
 	}
 }
