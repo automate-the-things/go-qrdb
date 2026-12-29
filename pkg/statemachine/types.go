@@ -119,9 +119,10 @@ type TimeSeriesStore interface {
 
 	// DeleteSeries deletes time-series data matching the given criteria.
 	// startNs and endNs are nanosecond timestamps bounding the range, both
-	// included. A delete without a start has math.MinInt64 and one without
-	// an end math.MaxInt64; a group with a member from before the
-	// timeseries-compound-keys feature sends 0 for either.
+	// included, and startNs is never after endNs; 0 is 1970, never a missing
+	// bound. A delete without an end has math.MaxInt64 and one without a
+	// start math.MinInt64. While a member of the group predates the
+	// timeseries-compound-keys feature, a delete without a start begins at 0.
 	DeleteSeries(metric string, startNs, endNs int64, tags map[string]string) error
 
 	// SetRetentionPolicy configures the retention policy for a metric.

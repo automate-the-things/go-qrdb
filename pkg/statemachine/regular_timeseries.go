@@ -110,18 +110,7 @@ func (r *RegularStateMachine) handleTSDeleteSeries(payload []byte, revision uint
 		return sm.Result{}, &ServiceNotConfiguredError{Service: "timeseries"}
 	}
 
-	// The compound-keys marker chooses the built-in engine's keys; a
-	// configured TimeSeriesStore lays out its own.
-	p, _, err := protocol.DecodeTSDeleteSeries(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "ts delete series: " + err.Error()}
-	}
-
-	if err := r.tsStore.DeleteSeries(p.Metric, p.StartNs, p.EndNs, p.Tags); err != nil {
-		return sm.Result{}, &StorageError{Op: "ts-delete-series", Inner: err}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyTSDelete(r.tsStore, payload, revision)
 }
 
 // handleTSSetRetention decodes a Time-Series SetRetention command and
