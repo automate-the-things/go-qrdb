@@ -97,18 +97,16 @@ func TestEveryCall_RefusalKept(t *testing.T) {
 		return errors.As(err, &e)
 	}
 	refusedLocally := map[string]func(error) bool{
-		"Watch":                      noStream,
-		"WatchPrefix":                noStream,
-		"SealStoreDelete":            embedded,
-		"SealStoreGet":               embedded,
-		"SealStoreList":              embedded,
-		"SealStorePut":               embedded,
-		"SealStoreReseal":            embedded,
-		"SealStoreStatus":            embedded,
-		"TenantProtectionReport":     embedded,
-		"VolumePoolProtectionReport": embedded,
-		"EmitAudit":                  unserved,
-		"Request":                    unserved,
+		"Watch":           noStream,
+		"WatchPrefix":     noStream,
+		"SealStoreDelete": embedded,
+		"SealStoreGet":    embedded,
+		"SealStoreList":   embedded,
+		"SealStorePut":    embedded,
+		"SealStoreReseal": embedded,
+		"SealStoreStatus": embedded,
+		"EmitAudit":       unserved,
+		"Request":         unserved,
 	}
 	policy := &transport.SetTenantPlacementPolicyRequest{TenantID: "acme", Policy: []byte(`{"tenant":"acme"}`)}
 

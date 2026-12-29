@@ -14,18 +14,50 @@ package rest
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/url"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/protectionconv"
 )
 
-// TenantProtectionReport is not served over this transport; it returns
-// *transport.EmbeddedOnlyError without network I/O.
-func (t *Transport) TenantProtectionReport(context.Context, string) (*transport.ProtectionReport, error) {
-	return nil, transport.RefuseEmbeddedOnly("rest", "TenantProtectionReport")
+// TenantProtectionReport reports how a tenant's store is protected. Maps to
+// GET /v1/tenants/{id}/protection.
+func (t *Transport) TenantProtectionReport(ctx context.Context, tenantID string) (*transport.ProtectionReport, error) {
+	return t.protectionReport(ctx, "TenantProtectionReport", "/v1/tenants/"+url.PathEscape(tenantID)+"/protection")
 }
 
-// VolumePoolProtectionReport is not served over this transport; it returns
-// *transport.EmbeddedOnlyError without network I/O.
-func (t *Transport) VolumePoolProtectionReport(context.Context, string) (*transport.ProtectionReport, error) {
-	return nil, transport.RefuseEmbeddedOnly("rest", "VolumePoolProtectionReport")
+// VolumePoolProtectionReport reports how a pool's volumes are protected on the
+// answering node. Maps to GET /v1/volume-pools/{pool}/protection.
+func (t *Transport) VolumePoolProtectionReport(ctx context.Context, pool string) (*transport.ProtectionReport, error) {
+	return t.protectionReport(ctx, "VolumePoolProtectionReport", "/v1/volume-pools/"+url.PathEscape(pool)+"/protection")
+}
+
+// protectionReport reads the report at path; op names the read in an error.
+func (t *Transport) protectionReport(ctx context.Context, op, path string) (*transport.ProtectionReport, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, t.baseURL+path, nil)
+	if err != nil {
+		return nil, &transport.RequestError{Method: op, Err: err}
+	}
+	resp, err := t.client.Do(httpReq)
+	if err != nil {
+		return nil, &transport.RequestError{Method: op, Err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, t.decodeErrorResponse(op, resp)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, &transport.RequestError{Method: op, Err: err}
+	}
+	report, err := protectionconv.FromJSON(body)
+	if err != nil {
+		return nil, &transport.RequestError{Method: op, Err: &jsonDecodeError{Err: err}}
+	}
+	return report, nil
 }

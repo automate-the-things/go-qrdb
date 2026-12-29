@@ -15,17 +15,32 @@ package unix
 import (
 	"context"
 
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/protectionconv"
 )
 
-// TenantProtectionReport is not served over this transport; it returns
-// *transport.EmbeddedOnlyError without network I/O.
-func (t *Transport) TenantProtectionReport(context.Context, string) (*transport.ProtectionReport, error) {
-	return nil, transport.RefuseEmbeddedOnly("unix", "TenantProtectionReport")
+// TenantProtectionReport reports how a tenant's store is protected.
+func (t *Transport) TenantProtectionReport(ctx context.Context, tenantID string) (*transport.ProtectionReport, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	resp, err := t.client.TenantProtectionReport(ctx, &pb.TenantProtectionReportRequest{TenantId: tenantID})
+	if err != nil {
+		return nil, mapGRPCError("TenantProtectionReport", err)
+	}
+	return protectionconv.FromProto(resp), nil
 }
 
-// VolumePoolProtectionReport is not served over this transport; it returns
-// *transport.EmbeddedOnlyError without network I/O.
-func (t *Transport) VolumePoolProtectionReport(context.Context, string) (*transport.ProtectionReport, error) {
-	return nil, transport.RefuseEmbeddedOnly("unix", "VolumePoolProtectionReport")
+// VolumePoolProtectionReport reports how a pool's volumes are protected on the
+// answering node.
+func (t *Transport) VolumePoolProtectionReport(ctx context.Context, pool string) (*transport.ProtectionReport, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	resp, err := t.client.VolumePoolProtectionReport(ctx, &pb.VolumePoolProtectionReportRequest{Pool: pool})
+	if err != nil {
+		return nil, mapGRPCError("VolumePoolProtectionReport", err)
+	}
+	return protectionconv.FromProto(resp), nil
 }
