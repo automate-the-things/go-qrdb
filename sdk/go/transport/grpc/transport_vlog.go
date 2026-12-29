@@ -82,7 +82,7 @@ func (t *Transport) VlogProveConsistency(ctx context.Context, req *vlogwire.Cons
 }
 
 // VlogHead returns a log's head.
-func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
@@ -95,6 +95,14 @@ func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) 
 		return nil, &transport.ClosedError{}
 	}
 	return t.vlog().SignHead(ctx, req)
+}
+
+// VlogAddCosignatures stores cosignatures with the checkpoint they cover.
+func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.vlog().AddCosignatures(ctx, req)
 }
 
 // VlogRotateKey rotates a log's head-signing key.

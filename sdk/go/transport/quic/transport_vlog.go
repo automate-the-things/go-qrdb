@@ -34,6 +34,7 @@ const (
 	methodVlogProveConsistency = "vlog.ProveConsistency"
 	methodVlogHead             = "vlog.Head"
 	methodVlogSignHead         = "vlog.SignHead"
+	methodVlogAddCosignatures  = "vlog.AddCosignatures"
 	methodVlogRotateKey        = "vlog.RotateKey"
 	methodVlogExpireBodies     = "vlog.ExpireBodies"
 )
@@ -103,13 +104,19 @@ func (t *Transport) VlogProveConsistency(ctx context.Context, req *vlogwire.Cons
 }
 
 // VlogHead returns a log's head via the QUIC vlog.Head method.
-func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	return vlogCall[vlogwire.Head](t, ctx, "VlogHead", methodVlogHead, req, req == nil)
 }
 
 // VlogSignHead signs a log's head via the QUIC vlog.SignHead method.
 func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.SignHeadResult, error) {
 	return vlogCall[vlogwire.SignHeadResult](t, ctx, "VlogSignHead", methodVlogSignHead, req, req == nil)
+}
+
+// VlogAddCosignatures stores cosignatures with the checkpoint they cover via
+// the QUIC vlog.AddCosignatures method.
+func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	return vlogCall[vlogwire.AddCosignaturesResult](t, ctx, "VlogAddCosignatures", methodVlogAddCosignatures, req, req == nil)
 }
 
 // VlogRotateKey rotates a log's head-signing key via the QUIC vlog.RotateKey

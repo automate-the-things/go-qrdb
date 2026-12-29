@@ -1654,7 +1654,7 @@ func TestLogService_ProveConsistency_Refusals(t *testing.T) {
 
 func TestLogService_Head_ReadsTheHead(t *testing.T) {
 	svc := newTestLogService(t, readHost(func(interface{}) (interface{}, error) {
-		return &vlog.Head{Size: 6, Root: []byte{9}}, nil
+		return &vlog.CosignedHead{Head: vlog.Head{Size: 6, Root: []byte{9}}}, nil
 	}), nil)
 	resp, err := svc.Head(acmeCtx(), &HeadRequest{LogRef: testLogRef})
 	if err != nil || resp.Head.Size != 6 || !bytes.Equal(resp.Head.Root, []byte{9}) {

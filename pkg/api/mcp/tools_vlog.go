@@ -20,6 +20,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -45,6 +46,7 @@ func vlogTools(svc service.LogService) []serverTool {
 		{Tool: toolVlogProveConsistency(), Perm: permission.VlogProof, Handler: handleVlogProveConsistency(svc)},
 		{Tool: toolVlogHead(), Perm: permission.VlogHead, Handler: handleVlogHead(svc)},
 		{Tool: toolVlogSignHead(), Perm: permission.VlogSignHead, Handler: handleVlogSignHead(svc)},
+		{Tool: toolVlogAddCosignatures(), Perm: permission.VlogCosign, Handler: handleVlogAddCosignatures(svc)},
 		{Tool: toolVlogRotateKey(), Perm: permission.VlogSignHead, Handler: handleVlogRotateKey(svc)},
 		{Tool: toolVlogExpireBodies(), Perm: permission.VlogExpire, Handler: handleVlogExpireBodies(svc)},
 	}
@@ -94,13 +96,34 @@ func toolVlogCreate() mcp.Tool {
 		mcp.WithArray("verifier_keys", mcp.WithStringItems(), mcp.Description("Optional keys a checkpoint's signature is checked against, opaque to the server.")),
 		mcp.WithBoolean("allow_expire_bodies", mcp.Description("Permit qrdb_vlog_expire_bodies on the log. Fixed at creation.")),
 		mcp.WithString("signing_key_type", mcp.Description("Optional first head-signing key type: ed25519 or ecdsa-p256-sha256. Without one the log has no key and qrdb_vlog_sign_head refuses it.")),
+		mcp.WithArray("cosigners", mcp.Description("Optional co-signer keys whose cosignatures a checkpoint counts."), mcp.Items(map[string]any{
+			"type":     "object",
+			"required": []string{"name", "type", "party", "public_key"},
+			"properties": map[string]any{
+				"name":       map[string]any{"type": "string", "description": "The cosigner name its signature lines carry."},
+				"type":       map[string]any{"type": "string", "description": "ed25519 or ml-dsa-44."},
+				"party":      map[string]any{"type": "string", "description": "Who holds the key. The threshold counts parties."},
+				"public_key": map[string]any{"type": "string", "description": "The public key, base64-encoded (RFC 4648)."},
+			},
+		})),
+		mcp.WithNumber("cosign_threshold", mcp.Description("How many parties must cosign a checkpoint, each with every key it has.")),
 	)
+}
+
+// vlogCosignersArgs is the co-signer part of a create call.
+type vlogCosignersArgs struct {
+	Cosigners       []vlog.CosignerKey `json:"cosigners"`
+	CosignThreshold int                `json:"cosign_threshold"`
 }
 
 func handleVlogCreate(svc service.LogService) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		verifierKeys, err := stringListArg(req, "verifier_keys")
 		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		var cosign vlogCosignersArgs
+		if err := wire.DecodeArgs(req.GetArguments(), &cosign); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return vlogCall(ctx, req, "qrdb_vlog_create", func(ref service.LogRef) (*vlogwire.CreateResult, error) {
@@ -110,6 +133,8 @@ func handleVlogCreate(svc service.LogService) mcpserver.ToolHandlerFunc {
 				VerifierKeys:      verifierKeys,
 				AllowExpireBodies: mcp.ParseBoolean(req, "allow_expire_bodies", false),
 				SigningKeyType:    vlog.SignatureType(mcp.ParseString(req, "signing_key_type", "")),
+				Cosigners:         cosign.Cosigners,
+				CosignThreshold:   cosign.CosignThreshold,
 			})
 			if err != nil {
 				return nil, err
@@ -252,17 +277,19 @@ func handleVlogProveConsistency(svc service.LogService) mcpserver.ToolHandlerFun
 }
 
 func toolVlogHead() mcp.Tool {
-	return vlogTool("qrdb_vlog_head", "Report a verifiable log's current tree head and its latest checkpoint.")
+	return vlogTool("qrdb_vlog_head", "Report a verifiable log's current tree head and its latest checkpoint, with the co-signers whose cosignatures it carries.",
+		mcp.WithBoolean("cosigned", mcp.Description("Answer the newest checkpoint that meets the log's cosign threshold instead of the latest one.")),
+	)
 }
 
 func handleVlogHead(svc service.LogService) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return vlogCall(ctx, req, "qrdb_vlog_head", func(ref service.LogRef) (*vlogwire.Head, error) {
-			resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: ref})
+			resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: ref, Cosigned: mcp.ParseBoolean(req, "cosigned", false)})
 			if err != nil {
 				return nil, err
 			}
-			return vlogwire.HeadOf(resp.Head), nil
+			return vlogwire.HeadOf(resp.Head, resp.Report), nil
 		})
 	}
 }
@@ -279,6 +306,33 @@ func handleVlogSignHead(svc service.LogService) mcpserver.ToolHandlerFunc {
 				return nil, err
 			}
 			return &vlogwire.SignHeadResult{Head: resp.Head, Checkpoint: resp.Checkpoint}, nil
+		})
+	}
+}
+
+func toolVlogAddCosignatures() mcp.Tool {
+	return vlogTool("qrdb_vlog_add_cosignatures",
+		"Add the cosignature lines of a checkpoint to the one the log stores at its size. A line counts only when it verifies under a co-signer key of the log.",
+		mcp.WithString("checkpoint", mcp.Required(), mcp.Description("The log's checkpoint with the cosignature lines, a C2SP signed note, base64-encoded (RFC 4648).")),
+	)
+}
+
+func handleVlogAddCosignatures(svc service.LogService) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		encoded, present := req.GetArguments()["checkpoint"].(string)
+		if !present {
+			return mcp.NewToolResultError((&RequiredParameterError{Parameter: "checkpoint"}).Error()), nil
+		}
+		checkpoint, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return mcp.NewToolResultError((&ValueDecodeError{Field: "checkpoint", Err: err}).Error()), nil
+		}
+		return vlogCall(ctx, req, "qrdb_vlog_add_cosignatures", func(ref service.LogRef) (*vlogwire.AddCosignaturesResult, error) {
+			resp, err := svc.AddCosignatures(ctx, &service.AddCosignaturesRequest{LogRef: ref, Checkpoint: checkpoint})
+			if err != nil {
+				return nil, err
+			}
+			return &vlogwire.AddCosignaturesResult{Checkpoint: resp.Checkpoint, Report: vlogwire.Report(resp.Report)}, nil
 		})
 	}
 }

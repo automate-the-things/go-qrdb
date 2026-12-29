@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -299,6 +300,74 @@ func TestVlogCosignatures_Refusals(t *testing.T) {
 	}
 	if len(*cmds) != proposed {
 		t.Fatalf("refused notes proposed %d commands", len(*cmds)-proposed)
+	}
+}
+
+// TestVlogCosignatures_SecondTenantRefused has a caller of another tenant
+// hand a valid cosignature to acme's log: by naming acme, and under its own
+// tenant, where no such log exists. Neither reaches acme's checkpoint.
+func TestVlogCosignatures_SecondTenantRefused(t *testing.T) {
+	id := vlog.LogID{TenantID: "acme", Database: testLogRef.Database, Log: testLogRef.Log}
+	g := newFenceGroup(t)
+	svc, cmds := newParentGroupLogService(t, g, noDatabases(t), newHSMProvider())
+	w := newCosignerPair(t, "w1.example.com")
+	note := signedLog(t, svc, testLogRef, 1, w)
+	cosigned := w.cosign(t, g, id, note)
+	proposed := len(*cmds)
+	globex := tenant.WithTenantID(context.Background(), "globex")
+
+	named := testLogRef
+	named.TenantID = "acme"
+	_, err := svc.AddCosignatures(globex, &AddCosignaturesRequest{LogRef: named, Checkpoint: cosigned})
+	if !errors.As(err, new(*tenant.CrossTenantDeniedError)) {
+		t.Errorf("naming acme: err = %v, want CrossTenantDeniedError", err)
+	}
+	unnamed := testLogRef
+	unnamed.TenantID = ""
+	_, err = svc.AddCosignatures(globex, &AddCosignaturesRequest{LogRef: unnamed, Checkpoint: cosigned})
+	if !errors.As(err, new(*vlog.LogNotFoundError)) {
+		t.Errorf("under globex: err = %v, want LogNotFoundError", err)
+	}
+	if len(*cmds) != proposed {
+		t.Errorf("a second tenant's caller proposed %d commands", len(*cmds)-proposed)
+	}
+	if got := storedCheckpoint(t, g, id, 2); !bytes.Equal(got, note) {
+		t.Errorf("acme's checkpoint = %q, want it unchanged", got)
+	}
+}
+
+// TestVlogHead_ReportsTheCosignatures reads a head through the service before
+// and after its cosigner signs, as the latest and as the cosigned one.
+func TestVlogHead_ReportsTheCosignatures(t *testing.T) {
+	id := vlog.LogID{TenantID: "acme", Database: testLogRef.Database, Log: testLogRef.Log}
+	g := newFenceGroup(t)
+	svc, _ := newParentGroupLogService(t, g, noDatabases(t), newHSMProvider())
+	w := newCosignerPair(t, "w1.example.com")
+	note := signedLog(t, svc, testLogRef, 1, w)
+
+	head := func(cosigned bool) *HeadResponse {
+		t.Helper()
+		resp, err := svc.Head(acmeCtx(), &HeadRequest{LogRef: testLogRef, Cosigned: cosigned})
+		if err != nil {
+			t.Fatalf("Head, cosigned %v: %v", cosigned, err)
+		}
+		return resp
+	}
+	if h := head(false); !bytes.Equal(h.Head.Checkpoint, note) || h.Report == nil || h.Report.Cosigned || h.Report.Threshold != 1 {
+		t.Fatalf("head = %+v, report %+v; want the bare checkpoint, short of 1", h.Head, h.Report)
+	}
+	if h := head(true); h.Head.Checkpoint != nil {
+		t.Fatalf("cosigned head = %+v, want no checkpoint yet", h.Head)
+	}
+	added, err := svc.AddCosignatures(acmeCtx(), &AddCosignaturesRequest{LogRef: testLogRef, Checkpoint: w.cosign(t, g, id, note)})
+	if err != nil {
+		t.Fatalf("AddCosignatures: %v", err)
+	}
+	for _, cosigned := range []bool{false, true} {
+		h := head(cosigned)
+		if !bytes.Equal(h.Head.Checkpoint, added.Checkpoint) || h.Report == nil || !reflect.DeepEqual(*h.Report, added.Report) {
+			t.Fatalf("head, cosigned %v = %+v, report %+v; want what AddCosignatures answered", cosigned, h.Head, h.Report)
+		}
 	}
 }
 

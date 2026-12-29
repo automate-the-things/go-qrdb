@@ -862,11 +862,11 @@ func (s *logService) Head(ctx context.Context, req *HeadRequest) (*HeadResponse,
 	if err != nil {
 		return nil, err
 	}
-	head, err := logRead[*vlog.Head](ctx, s.route, id, vlog.HeadRequest{ID: id})
+	head, err := logRead[*vlog.CosignedHead](ctx, s.route, id, vlog.CosignedHeadRequest{ID: id, Cosigned: req.Cosigned})
 	if err != nil {
 		return nil, err
 	}
-	return &HeadResponse{Head: *head}, nil
+	return &HeadResponse{Head: head.Head, Report: head.Report}, nil
 }
 
 // SignHead signs the log's current head with the provider's signer for the

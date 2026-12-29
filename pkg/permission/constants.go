@@ -239,6 +239,10 @@ const (
 	// follows keys:sign: an Operator permission, never an Admin one, and
 	// declared in DutyCryptoUse.
 	VlogSignHead Permission = "vlog:sign_head"
+	// VlogCosign grants access to hand a verifiable log the cosignatures of
+	// its configured cosigners. It uses no key of the server's: each line is
+	// verified, and the permission bounds who may ask for that work.
+	VlogCosign Permission = "vlog:cosign"
 )
 
 // ---------------------------------------------------------------------------
@@ -1211,7 +1215,7 @@ var categories = []Category{
 		Group: "Data Services",
 		Permissions: []Permission{
 			VlogCreate, VlogList, VlogAppend, VlogGet,
-			VlogProof, VlogHead, VlogExpire, VlogSignHead,
+			VlogProof, VlogHead, VlogExpire, VlogSignHead, VlogCosign,
 		},
 	},
 	{

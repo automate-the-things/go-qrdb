@@ -17,8 +17,11 @@ package servicetest
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/x509"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
@@ -82,6 +85,46 @@ func SeedSignedLog(t testing.TB, svc service.LogService, tenantID, database, log
 		t.Fatalf("servicetest: append to %s: %v", log, err)
 	}
 	return *created.Key
+}
+
+// Cosigner is an Ed25519 co-signer: Key is what a log's descriptor records of
+// it.
+type Cosigner struct {
+	Key     vlog.CosignerKey
+	private ed25519.PrivateKey
+}
+
+// NewCosigner returns a co-signer with a fresh key, its own party.
+func NewCosigner(t testing.TB, name string) Cosigner {
+	t.Helper()
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("servicetest: generate the key of %s: %v", name, err)
+	}
+	return Cosigner{
+		Key:     vlog.CosignerKey{Name: name, Type: vlog.SignatureEd25519, Party: name, PublicKey: pub},
+		private: private,
+	}
+}
+
+// Cosign returns checkpoint, which the log's key signed for origin, with the
+// co-signer's line added.
+func (c Cosigner) Cosign(t testing.TB, origin string, key vlog.HeadKey, checkpoint []byte) []byte {
+	t.Helper()
+	parsed, err := vlog.ParseCheckpoint(checkpoint)
+	if err != nil {
+		t.Fatalf("servicetest: parse checkpoint: %v", err)
+	}
+	cosigner, err := vlog.NewCosigner(c.Key.Name, c.private,
+		vlog.Descriptor{Origin: origin, Keys: []vlog.HeadKey{key}}, parsed.Signatures[0].KeyName)
+	if err != nil {
+		t.Fatalf("servicetest: cosigner %s: %v", c.Key.Name, err)
+	}
+	cosigned, err := cosigner.Sign(checkpoint, nil, time.Now())
+	if err != nil {
+		t.Fatalf("servicetest: cosign as %s: %v", c.Key.Name, err)
+	}
+	return cosigned
 }
 
 // RequireHeadSignedBy fails t unless checkpoint, a C2SP signed note, is a

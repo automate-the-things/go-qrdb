@@ -1125,6 +1125,8 @@ func requestLogID(req Request) (LogID, bool) {
 	switch q := req.(type) {
 	case HeadRequest:
 		return q.ID, true
+	case CosignedHeadRequest:
+		return q.ID, true
 	case GetRequest:
 		return q.ID, true
 	case InclusionRequest:

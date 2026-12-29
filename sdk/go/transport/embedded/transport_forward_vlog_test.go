@@ -35,11 +35,15 @@ func TestForwardingScope_NamespaceAndVlogVerbsRunLocallyFirst(t *testing.T) {
 	}
 
 	calls := map[string]func() error{
+		"VlogAddCosignatures": func() error {
+			_, err := fs.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
+			return err
+		},
 		"VlogAppend":       func() error { _, err := fs.VlogAppend(ctx, &vlogwire.AppendRequest{}); return err },
 		"VlogCreate":       func() error { _, err := fs.VlogCreate(ctx, &vlogwire.CreateRequest{}); return err },
 		"VlogExpireBodies": func() error { _, err := fs.VlogExpireBodies(ctx, &vlogwire.ExpireRequest{}); return err },
 		"VlogGet":          func() error { _, err := fs.VlogGet(ctx, &vlogwire.GetRequest{}); return err },
-		"VlogHead":         func() error { _, err := fs.VlogHead(ctx, &vlogwire.LogRequest{}); return err },
+		"VlogHead":         func() error { _, err := fs.VlogHead(ctx, &vlogwire.HeadRequest{}); return err },
 		"VlogList":         func() error { _, err := fs.VlogList(ctx, &vlogwire.ListRequest{}); return err },
 		"VlogProveConsistency": func() error {
 			_, err := fs.VlogProveConsistency(ctx, &vlogwire.ConsistencyRequest{})
