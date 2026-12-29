@@ -1561,6 +1561,120 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DBStorageCreateError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.DBStorageCreateError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.DBStorageCreateError.Name	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.DBStorageCreateError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKAuthenticationFailedError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.AuthenticationFailedError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKAuthenticationFailedError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKAuthenticationFailedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKAuthenticationFailedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKAuthenticationFailedError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKAuthenticationFailedError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKAuthenticationFailedError.Version	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKConcurrentUpdateError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.ConcurrentUpdateError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKConcurrentUpdateError.Attempts	field int
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKConcurrentUpdateError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKConcurrentUpdateError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKConcurrentUpdateError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKInvalidInputError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.InvalidInputError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKInvalidInputError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKInvalidInputError.Field	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKInvalidInputError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKInvalidInputError.Op	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKInvalidInputError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDestroyedError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.KeyDestroyedError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDestroyedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDestroyedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDestroyedError.KeyName	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDestroyedError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDisabledError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.KeyDisabledError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDisabledError.DisabledAt	field time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDisabledError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDisabledError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDisabledError.KeyName	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyDisabledError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyExistsError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.KeyExistsError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyExistsError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyExistsError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyExistsError.KeyName	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyExistsError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo	type = github.com/jeremyhahn/go-qrdb/pkg/dek.KeyInfo
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo.Algorithm	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo.CreatedAt	field time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo.Current	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo.DestroyedAt	field *time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo.DisabledAt	field *time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo.KeyRef	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo.ProviderID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyInfo.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyRewrapper	type = github.com/jeremyhahn/go-qrdb/pkg/dek.KeyRewrapper
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKKeyRewrapper.RewrapKey	method(ctx context.Context, tenantID string, keyName string, version uint64) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Status, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKMalformedCiphertextError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.MalformedCiphertextError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKMalformedCiphertextError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKMalformedCiphertextError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKMalformedCiphertextError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKNamedProvider	type = github.com/jeremyhahn/go-qrdb/pkg/dek.NamedProvider
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKNamedProvider.CreateKey	method(ctx context.Context, tenantID string, keyName string) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Status, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKNamedProvider.DecryptKey	method(ctx context.Context, tenantID string, keyName string, ciphertext []byte, aad []byte) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Opened, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKNamedProvider.DestroyKey	method(ctx context.Context, tenantID string, keyName string) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Status, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKNamedProvider.DisableKey	method(ctx context.Context, tenantID string, keyName string) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Status, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKNamedProvider.EncryptKey	method(ctx context.Context, tenantID string, keyName string, plaintext []byte, aad []byte) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Sealed, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKNamedProvider.KeyStatus	method(ctx context.Context, tenantID string, keyName string) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Status, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKNamedProvider.ListKeys	method(ctx context.Context, tenantID string) ([]github.com/jeremyhahn/go-qrdb/pkg/dek.KeyInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKNamedProvider.RotateKey	method(ctx context.Context, tenantID string, keyName string) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Status, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKOpened	type = github.com/jeremyhahn/go-qrdb/pkg/dek.Opened
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKOpened.Plaintext	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKOpened.Version	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKProvider	type = github.com/jeremyhahn/go-qrdb/pkg/dek.Provider
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKProvider.Decrypt	method(ctx context.Context, tenantID string, ciphertext []byte, aad []byte) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Opened, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKProvider.Encrypt	method(ctx context.Context, tenantID string, plaintext []byte, aad []byte) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Sealed, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKProvider.Retire	method(ctx context.Context, tenantID string, version uint64) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Status, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKProvider.Rewrap	method(ctx context.Context, tenantID string, ciphertext []byte, aad []byte) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Rewrapped, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKProvider.Rotate	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Status, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKProvider.Status	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/dek.Status, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKRetireCurrentVersionError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.RetireCurrentVersionError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKRetireCurrentVersionError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKRetireCurrentVersionError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKRetireCurrentVersionError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKRetireCurrentVersionError.Version	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKRewrapped	type = github.com/jeremyhahn/go-qrdb/pkg/dek.Rewrapped
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKRewrapped.Ciphertext	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKRewrapped.FromVersion	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKRewrapped.ToVersion	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKSealed	type = github.com/jeremyhahn/go-qrdb/pkg/dek.Sealed
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKSealed.Ciphertext	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKSealed.Version	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKStatus	type = github.com/jeremyhahn/go-qrdb/pkg/dek.Status
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKStatus.Algorithm	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKStatus.Current	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKStatus.DestroyedAt	field *time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKStatus.DisabledAt	field *time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKStatus.KeyName	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKStatus.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKStatus.Versions	field []github.com/jeremyhahn/go-qrdb/pkg/dek.VersionInfo
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownKeyError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.UnknownKeyError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownKeyError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownKeyError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownKeyError.KeyName	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownKeyError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownVersionError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.UnknownVersionError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownVersionError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownVersionError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownVersionError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnknownVersionError.Version	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnsupportedError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.UnsupportedError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnsupportedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnsupportedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKUnsupportedError.Op	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionInfo	type = github.com/jeremyhahn/go-qrdb/pkg/dek.VersionInfo
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionInfo.CreatedAt	field time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionInfo.KeyRef	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionInfo.ProviderID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionInfo.RetiredAt	field *time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionInfo.Version	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionRetiredError	type = github.com/jeremyhahn/go-qrdb/pkg/dek.VersionRetiredError
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionRetiredError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionRetiredError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionRetiredError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.DEKVersionRetiredError.Version	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.DNSDiscoveryConfig	type = github.com/jeremyhahn/go-qrdb/pkg/database.DNSDiscoveryConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.DNSDiscoveryConfig.Domain	field string `yaml:"domain"        json:"domain"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DNSDiscoveryConfig.LookupTimeout	field string `yaml:"lookupTimeout" json:"lookupTimeout,omitempty"`
@@ -2644,6 +2758,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrValidation	const github.com/jeremyhahn/g
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionDestroyed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionExpired	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionNotFound	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrWriterClassRefused	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrorAlreadyExists	var func(op string, resource string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrorCircuitOpen	var func(op string, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrorCode	type = github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode
@@ -5997,6 +6112,32 @@ github.com/jeremyhahn/go-qrdb/sdk/go.WriteMode.IsSynchronous	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.WriteMode.RequiresQuorum	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.WriteMode.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.WriteMode.Validate	method (T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClass	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClassAPI	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class = "api"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClassController	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class = "controller"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClassDescriptor	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class = "descriptor"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterClassSeed	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class = "seed"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOp	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOpCreate	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op = "create"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOpDelete	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op = "delete"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOpPrune	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op = "prune"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOpUpdate	const github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op = "update"
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOwnerReference	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.OwnerReference
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOwnerReference.Kind	field string `json:"kind"`
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterOwnerReference.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRecord	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.Record
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRecord.Class	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.Class `json:"class"`
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRecord.Owner	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.OwnerReference `json:"owner,omitzero"`
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRecord.Validate	method (T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/writerclass.RefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.As	method (*T)(target any) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Held	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.Record
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Is	method (*T)(target error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Kind	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Op	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.Op
+github.com/jeremyhahn/go-qrdb/sdk/go.WriterRefusedError.Writer	field github.com/jeremyhahn/go-qrdb/pkg/writerclass.Record
 github.com/jeremyhahn/go-qrdb/sdk/go/authfactor.AuthFactorClient	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorClient
 github.com/jeremyhahn/go-qrdb/sdk/go/authfactor.AuthFactorClient.ChallengeFactor	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ChallengeFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ChallengeFactorResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/authfactor.AuthFactorClient.EnrollFactor	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollFactorResponse, error)
@@ -6796,6 +6937,39 @@ github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Path	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Version	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.E_Permission	var *google.golang.org/protobuf/runtime/protoimpl.ExtensionInfo
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.File_qrdb_v1_permission_proto	var google.golang.org/protobuf/reflect/protoreflect.FileDescriptor
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Config
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Accept	field bool
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Authorize	field func(ctx context.Context, peer *github.com/jeremyhahn/go-qrdb/pkg/quiclink.Peer, chain []*crypto/x509.Certificate) error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Logger	field *log/slog.Logger
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.PacketConn	field net.PacketConn
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.TLS	field *github.com/jeremyhahn/go-qrdb/pkg/tlsconfig.QUICEndpoint
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.ConfigError
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError.Field	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Endpoint
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Addr	method (*T)() net.Addr
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Close	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Dial	method (*T)(ctx context.Context, addr string) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Peer, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.EndpointClosedError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.EndpointClosedError
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.EndpointClosedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.New	var func(cfg github.com/jeremyhahn/go-qrdb/pkg/quiclink.Config) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Endpoint, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Peer
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.Close	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.Context	method (*T)() context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.RemoteAddr	method (*T)() net.Addr
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.TLS	method (*T)() crypto/tls.ConnectionState
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.PeerRefusedError
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError.Addr	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError.Remote	field bool
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerUnreachableError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.PeerUnreachableError
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerUnreachableError.Addr	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerUnreachableError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerUnreachableError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerUnreachableError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ConfigProcessor	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ConfigProcessor
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ConfigProcessor.Process	method (*T)(ctx context.Context, cfgPtr any) (*github.com/jeremyhahn/go-qrdb/pkg/secret.ProcessResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.CredentialResolverFromServicer	var func(svc github.com/jeremyhahn/go-qrdb/pkg/secret.CredentialRetriever) *github.com/jeremyhahn/go-qrdb/pkg/secret.CredentialResolver
@@ -7456,6 +7630,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.WithMCPServerSealedWindowProbe	var f
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithMCPServerTLS	var func(cfg *crypto/tls.Config) github.com/jeremyhahn/go-qrdb/pkg/api/mcp.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithModule	var func(m github.com/jeremyhahn/go-qrdb/pkg/apimodule.ServiceModule) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithPINBackend	var func(backend github.com/jeremyhahn/go-qrdb/pkg/pin.PINBackend) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
+github.com/jeremyhahn/go-qrdb/sdk/go/server.WithPreHandshakeAdmission	var func(check func(remote net.Addr) error) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithQUICPacketConn	var func(pc net.PacketConn) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithRESTListener	var func(ln net.Listener) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithRESTPacketConn	var func(pc net.PacketConn) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
