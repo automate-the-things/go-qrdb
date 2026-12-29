@@ -26,3 +26,8 @@ Fixed:
   the home group's placement entry that timed out undid the whole create. The
   start of the home group is now tried again within the 30 seconds a create
   waits for it.
+- **A promoted replica that leads its group is not restarted (#3260).** A
+  replica starts again as a voter after its promotion. When it had become the
+  leader in the meantime, as in a rebalance move of the founder's replica, the
+  restart left the group without a leader and the move failed. It is now
+  left running for as long as it leads.

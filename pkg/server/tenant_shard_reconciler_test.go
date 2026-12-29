@@ -459,6 +459,45 @@ func TestTenantShardReconciler_RestartsPromotedObserver(t *testing.T) {
 	}
 }
 
+// TestTenantShardReconciler_KeepsPromotedLeaderRunning: a promoted replica that
+// leads its group is not restarted until another replica leads, or none is
+// known to.
+func TestTenantShardReconciler_KeepsPromotedLeaderRunning(t *testing.T) {
+	for name, after := range map[string]*fakePromoter{
+		"another replica leads": {leaderID: 2, leaderOK: true},
+		"no leader is known":    {},
+		"leader read fails":     {leaderID: 1, leaderOK: true, leaderErr: errors.New("no such shard")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			factory := newFakeShardLifecycle()
+			r, _ := newTestReconciler(t, factory, nil, placement1("acme", "orders", 1001))
+			ctx := context.Background()
+			r.ReconcileOnce(ctx)
+			factory.setStartedAsObserver("acme", "orders", true)
+			closed := func() int {
+				factory.mu.Lock()
+				defer factory.mu.Unlock()
+				return len(factory.closed)
+			}
+
+			r.promoter = &fakePromoter{leaderID: 1, leaderOK: true}
+			r.ReconcileOnce(ctx)
+			if n := closed(); n != 0 {
+				t.Fatalf("the leader was stopped %d times, want it left running", n)
+			}
+
+			r.promoter = after
+			r.ReconcileOnce(ctx)
+			if n := closed(); n != 1 {
+				t.Fatalf("closed = %d, want the replica restarted once it does not lead", n)
+			}
+			if !factory.isStarted("acme", "orders") {
+				t.Fatal("the promoted replica must be running after its restart")
+			}
+		})
+	}
+}
+
 // TestTenantShardReconciler_SetMoveHoldNilClears: a nil hold clears the hold.
 func TestTenantShardReconciler_SetMoveHoldNilClears(t *testing.T) {
 	r := &TenantShardReconciler{}

@@ -432,6 +432,11 @@ func (r *TenantShardReconciler) closeDemoted(tenantID, db string) error {
 // its log and committed membership from the shared host's LogDB — the
 // no-data-loss restart path.
 //
+// A replica that already leads its group is left running: Raft made it a voter
+// in place, and a restart would take the leader from requests that were just
+// routed to it, such as the rebalance MOVE that handed it the leadership. A
+// later pass restarts it once another replica leads.
+//
 // Close (never CloseAndPurge) is deliberate: this replica remains a member
 // and its on-disk state is the whole point of the restart.
 func (r *TenantShardReconciler) maybeRestartPromotedLocal(ctx context.Context, p *placement.Placement) {
@@ -441,6 +446,11 @@ func (r *TenantShardReconciler) maybeRestartPromotedLocal(ctx context.Context, p
 	}
 	if !r.factory.StartedAsObserver(p.TenantID, p.Database) {
 		return
+	}
+	if r.promoter != nil {
+		if leader, known, err := r.promoter.LeaderReplicaID(ctx, p.ShardID); err == nil && known && leader == local.ReplicaID {
+			return
+		}
 	}
 	r.logger.Info("placement reconciler: restarting promoted local replica as voting member",
 		slog.String("tenant", p.TenantID),
