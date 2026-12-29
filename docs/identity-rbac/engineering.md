@@ -558,8 +558,13 @@ Invariants:
   transaction, batch and watch calls, which audit no principal, are refused.
 - **An identifier is generated and never chosen by the caller.**
 - **A policy's `allow` needs an active record in the policy's tenant; its
-  `deny` needs none.** A record that cannot be read refuses the call
-  (`pkg/auth/abac/service_subject.go`).
+  `deny` needs none** (`pkg/auth/abac/service_subject.go`).
+- **The record is read only where it decides**: once in a call, and only when an
+  `allow` that names the service, in the service's own tenant, has a rule that
+  matches the call. A read that fails refuses such a call unless another `allow`
+  admits it; every other call is answered with the store down. Whether the
+  cluster matches by records is asked first, with `ResolveService` of an empty
+  name, which reads nothing.
 - **No policy's `allow` counts for a delegated caller.** After the denies, the
   inner authorizer decides from the delegation, so a permission reserved for
   the system tenant stays refused to a tenant's delegated caller

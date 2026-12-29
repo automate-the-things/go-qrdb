@@ -247,8 +247,10 @@ func TestFeatureGate(t *testing.T) {
 	}
 	// A member that does not have the feature active does not match by records.
 	r := NewSubjectResolver(s)
-	if _, err := r.ResolveService(in("acme"), "acme", "a"); !errors.Is(err, inactive) {
-		t.Fatalf("ResolveService before activation = %v, want the gate's error", err)
+	for _, name := range []string{"a", ""} {
+		if _, err := r.ResolveService(in("acme"), "acme", name); !errors.Is(err, inactive) {
+			t.Fatalf("ResolveService(%q) before activation = %v, want the gate's error", name, err)
+		}
 	}
 	gate = nil
 	p := mustCreate(t, s, in("acme"), "a")
@@ -724,6 +726,28 @@ func TestSubjectResolver(t *testing.T) {
 	kv.get = func(string) error { return errDown }
 	if _, err := r.ResolveService(in("acme"), "acme", "a"); !errors.Is(err, errDown) {
 		t.Fatalf("ResolveService with the store down = %v, want its error", err)
+	}
+}
+
+// openerDown is a tenant.StoreResolver that opens no tenant's store.
+type openerDown struct{ tenant.StoreResolver }
+
+func (openerDown) Resolve(context.Context, string) (kvstore.KVStore, error) {
+	return nil, errDown
+}
+
+// An empty name asks whether records decide, which reads and opens no store.
+func TestSubjectResolver_EmptyNameReadsNothing(t *testing.T) {
+	s, err := NewRoutingStore(openerDown{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewSubjectResolver(s)
+	if got, err := r.ResolveService(in("acme"), "acme", ""); err != nil || got != (abac.ServiceRecord{}) {
+		t.Fatalf("ResolveService with no name = %+v, %v, want the zero record", got, err)
+	}
+	if _, err := r.ResolveService(in("acme"), "acme", "a"); !errors.Is(err, errDown) {
+		t.Fatalf("ResolveService of a name = %v, want the opener's error", err)
 	}
 }
 

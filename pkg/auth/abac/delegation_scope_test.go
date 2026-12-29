@@ -41,6 +41,18 @@ func (activeService) ResolveService(context.Context, string, string) (abac.Servi
 	return abac.ServiceRecord{ID: "id-billing", Active: true}, nil
 }
 
+var errStoreDown = errors.New("store down")
+
+// unreadable is a resolver whose store fails every read.
+type unreadable struct{}
+
+func (unreadable) ResolveService(_ context.Context, _, name string) (abac.ServiceRecord, error) {
+	if name == "" {
+		return abac.ServiceRecord{}, nil
+	}
+	return abac.ServiceRecord{}, errStoreDown
+}
+
 // scopePrincipal is granted kv:get, kv:put and backup:verify, which only an
 // identity of the system tenant may exercise, and users:create, which implies
 // admin:capabilities.
@@ -152,5 +164,31 @@ func TestDelegation_DenyWins(t *testing.T) {
 				t.Fatalf("Authorize = %v, want *abac.PolicyDeniedError", err)
 			}
 		})
+	}
+}
+
+// No allow counts for a delegated caller, so no record is read for one: with
+// the store down it is answered as without the policy.
+func TestDelegation_ReadsNoRecord(t *testing.T) {
+	policy := &abac.Policy{
+		APIVersion: "abac.quicbaas.io/v1",
+		Kind:       "Policy",
+		Metadata:   abac.PolicyMetadata{Name: "p", Tenant: "acme"},
+		Spec: abac.PolicySpec{
+			Subjects: abac.SubjectSelector{Services: []string{scopePrincipal}},
+			Rules:    []abac.Rule{{Name: "r", Effect: abac.EffectAllow, Actions: []string{"get"}, Resources: []string{"kv"}}},
+		},
+	}
+	authz, err := abac.Decorate(refusing{}, abac.WithPolicies([]*abac.Policy{policy}), abac.WithServiceResolver(unreadable{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	id := authtest.NewDelegation(t, delegation.Grant{Tenant: "acme", Principal: scopePrincipal, Scope: []string{"kv:get"}}).Identity(t)
+	if err := authz.Authorize(ctx, id, "kv", "get"); !errors.Is(err, errInnerRefused) {
+		t.Fatalf("a delegated call = %v, want the inner authorizer's %v", err, errInnerRefused)
+	}
+	if err := authz.Authorize(ctx, auth.NewServicePrincipal(scopePrincipal, "acme", nil), "kv", "get"); !errors.Is(err, errStoreDown) {
+		t.Fatalf("the service's own call = %v, want the store's %v", err, errStoreDown)
 	}
 }

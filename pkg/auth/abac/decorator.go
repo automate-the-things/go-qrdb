@@ -242,20 +242,18 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 		tenants = append(tenants, tenantid.System)
 	}
 
-	resp, err := d.evaluator.Load().EvaluateTenants(ctx, req, tenants)
+	// A delegation holds what the inner authorizer finds in it: its tenant,
+	// its scope, the principal's own grants and the scope of the permission
+	// itself. No policy adds to it, so only the denies are evaluated.
+	_, delegated := auth.DelegationOf(identity)
+	resp, err := d.evaluator.Load().evaluate(ctx, req, tenants, delegated)
 	if err != nil {
 		// Fail closed: an evaluation failure must never grant access or
 		// silently bypass the policy layer.
 		return &EvaluationError{Err: err}
 	}
 
-	_, delegated := auth.DelegationOf(identity)
 	switch {
-	case resp.Allowed && delegated:
-		// A delegation holds what the inner authorizer finds in it: its
-		// tenant, its scope, the principal's own grants and the scope of the
-		// permission itself. No policy adds to it.
-		return d.inner.Authorize(ctx, identity, resource, action)
 	case resp.Allowed:
 		return nil
 	case resp.MatchedPolicy != "":
