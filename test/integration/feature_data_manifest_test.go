@@ -1,0 +1,214 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
+)
+
+// manifestLeanTag is the build tag the lean daemon is built without.
+const manifestLeanTag = "qrdb_ts"
+
+// buildManifestBinary builds qrdbd stamped release, without manifestLeanTag
+// when lean is set.
+func buildManifestBinary(t *testing.T, name, release string, lean bool) string {
+	t.Helper()
+	tags := strings.Fields(qrdbdharness.DefaultBuildTags)
+	if lean {
+		tags = slices.DeleteFunc(tags, func(tag string) bool { return tag == manifestLeanTag })
+	}
+	bin, err := qrdbdharness.BuildBinary(qrdbdharness.DaemonPackage,
+		qrdbdharness.WithBuildTags(strings.Join(tags, " ")),
+		qrdbdharness.WithBinaryName(name),
+		qrdbdharness.WithReleaseVersion(release))
+	if err != nil {
+		t.Fatalf("build %s: %v", name, err)
+	}
+	return bin
+}
+
+// manifestNode is one raft-free daemon whose binary a test changes between
+// starts on the same data directory and arguments. The CLI reaches it over
+// REST.
+type manifestNode struct {
+	*multiProtoNode
+	rest multiProtocol
+}
+
+// startManifestNode starts bin with --mode standalone on a new data directory
+// and returns once the CLI is served.
+func startManifestNode(t *testing.T, bin string) *manifestNode {
+	t.Helper()
+	ports := allocateTCPPorts(t, 2)
+	n := &manifestNode{
+		multiProtoNode: &multiProtoNode{
+			cli:      buildCLIBinary(t),
+			ca:       generateTestCA(t),
+			dataDir:  t.TempDir(),
+			restPort: ports[0],
+			grpcPort: ports[1],
+		},
+		rest: multiProtocol{name: "rest", scheme: "https"},
+	}
+	n.startArgs = append([]string{
+		"start",
+		"--config", writeNoneSealConfig(t),
+		"--mode", "standalone",
+		"--data-dir", n.dataDir,
+		"--admin-port", fmt.Sprintf("%d", n.restPort),
+		"--grpc-port", fmt.Sprintf("%d", n.grpcPort),
+	}, n.ca.tlsFlags(t)...)
+
+	n.proc = startNode(t, bin, n.startArgs, "[first] ")
+	waitForBarrierStatusReachable(t, n.ca, n.restPort, 90*time.Second)
+	initAndUnsealBarrier(t, n.ca, n.restPort, "")
+	waitForAdmin(t, n.ca.Pool, n.restPort, 90*time.Second)
+	n.clientCert, n.clientKey = n.ca.boundAdminCert(t, n.dataDir)
+	waitForCLIProtoReady(t, n.multiProtoNode, n.rest, 60*time.Second)
+	return n
+}
+
+// startOn starts the stopped node again on bin and returns once the CLI is
+// served.
+func (n *manifestNode) startOn(t *testing.T, bin string) {
+	t.Helper()
+	n.proc = startNode(t, bin, n.startArgs, "[again] ")
+	waitForNodesSelfUnsealed(t, n.ca, n.restPort)
+	waitForAdmin(t, n.ca.Pool, n.restPort, 90*time.Second)
+	waitForCLIProtoReady(t, n.multiProtoNode, n.rest, 60*time.Second)
+}
+
+// run runs one CLI command against the node and returns its output.
+func (n *manifestNode) run(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := runCLIProto(t, n.multiProtoNode, n.rest, args...)
+	if err != nil {
+		t.Fatalf("qrdb %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+// ledgerDataFeatures returns the data features dataDir's activation ledger
+// records.
+func ledgerDataFeatures(t *testing.T, dataDir string) []feature.Feature {
+	t.Helper()
+	recorded, err := featuregate.ReadLedger(dataDir)
+	if err != nil {
+		t.Fatalf("read the feature ledger: %v", err)
+	}
+	return slices.DeleteFunc(recorded, func(f feature.Feature) bool { return !featuregate.IsDataFeature(f) })
+}
+
+// requireLeanBuildRefused runs the lean daemon with args and requires it to
+// exit non-zero, naming the feature it lacks and the tag that builds it.
+func requireLeanBuildRefused(t *testing.T, lean string, args []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, lean, args...)
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("lean build still running after 90s, want a refused start; output tail:\n%s", standaloneBackTail(out))
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("lean build: err = %v, want a non-zero exit; output tail:\n%s", err, standaloneBackTail(out))
+	}
+	for _, want := range []string{
+		"has activated feature " + string(featuregate.TimeSeriesData) + ", which this binary was built without",
+		"built with the tag " + manifestLeanTag,
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("lean build exited %d without %q; output tail:\n%s", exitErr.ExitCode(), want, standaloneBackTail(out))
+		}
+	}
+}
+
+// TestDataManifest_StandaloneRefusesLeanBuild proves a raft-free node's data
+// directory records timeseries-data with its first time-series write and not
+// before, that a build without qrdb_ts then refuses the directory, naming the
+// feature, and that the build that has it starts there again and serves the
+// data.
+func TestDataManifest_StandaloneRefusesLeanBuild(t *testing.T) {
+	full := buildManifestBinary(t, "qrdbd-manifest-full", upgradeReleaseN, false)
+	lean := buildManifestBinary(t, "qrdbd-manifest-lean", upgradeReleaseN, true)
+	const metric = "manifest.standalone"
+
+	n := startManifestNode(t, full)
+	if got := ledgerDataFeatures(t, n.dataDir); len(got) != 0 {
+		t.Fatalf("data features recorded before any write = %v, want none", got)
+	}
+	n.run(t, "ts", "write", "--metric", metric, "--value", "42")
+	if got := ledgerDataFeatures(t, n.dataDir); !slices.Equal(got, []feature.Feature{featuregate.TimeSeriesData}) {
+		t.Fatalf("data features recorded after a time-series write = %v, want %s", got, featuregate.TimeSeriesData)
+	}
+	stopNode(t, n.proc, 10*time.Second)
+
+	requireLeanBuildRefused(t, lean, n.startArgs)
+
+	n.startOn(t, full)
+	out := n.run(t, "--output", "json", "ts", "query", "--metric", metric,
+		"--start", "0", "--end", strconv.FormatInt(time.Now().UnixNano(), 10))
+	var resp tsQueryResponseJSON
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("ts query output %q: %v", out, err)
+	}
+	if len(resp.Points) != 1 || resp.Points[0].Value != 42 {
+		t.Fatalf("ts query after the refused start = %+v, want the one point written before it", resp.Points)
+	}
+}
+
+// TestDataManifest_MemberRefusesLeanBuild proves the same on a member of a
+// three-node cluster, whose ledger records timeseries-data when the cluster
+// activates it: the member's data directory is refused by a build without
+// qrdb_ts, and the member rejoins on the build that has it.
+func TestDataManifest_MemberRefusesLeanBuild(t *testing.T) {
+	full := buildManifestBinary(t, "qrdbd-manifest-full", upgradeReleaseN, false)
+	lean := buildManifestBinary(t, "qrdbd-manifest-lean", upgradeReleaseN, true)
+	const member = 2
+
+	c := startUpgradeCluster(t, []string{full, full, full})
+	awaitActivated(t, c.logs, featuregate.TimeSeriesData)
+	c.stopNode(t, member)
+	if got := ledgerDataFeatures(t, c.dataDirs[member]); !slices.Contains(got, featuregate.TimeSeriesData) {
+		t.Fatalf("data features the member recorded = %v, want them to hold %s", got, featuregate.TimeSeriesData)
+	}
+
+	requireLeanBuildRefused(t, lean, c.args[member])
+
+	c.restartNode(t, member, full)
+}
+
+// TestDataManifest_LeanDirectoryUpgrades proves a lean build's data directory,
+// which holds no data feature, starts on the next release's lean build with
+// its data. Both releases are this source, stamped with adjacent versions.
+func TestDataManifest_LeanDirectoryUpgrades(t *testing.T) {
+	lean := buildManifestBinary(t, "qrdbd-manifest-lean", upgradeReleaseN, true)
+	next := buildManifestBinary(t, "qrdbd-manifest-lean-next", upgradeReleaseNext, true)
+
+	n := startManifestNode(t, lean)
+	n.run(t, "kv", "put", "manifest-key", "kept")
+	stopNode(t, n.proc, 10*time.Second)
+	if got := ledgerDataFeatures(t, n.dataDir); len(got) != 0 {
+		t.Fatalf("data features a lean node recorded = %v, want none", got)
+	}
+
+	n.startOn(t, next)
+	if out := n.run(t, "kv", "get", "manifest-key"); !strings.Contains(out, "kept") {
+		t.Fatalf("kv get on the next release's lean build = %q, want the value written before the upgrade", out)
+	}
+}
