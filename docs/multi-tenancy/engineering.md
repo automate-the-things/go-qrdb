@@ -1703,10 +1703,9 @@ Store key:
   No test over the whole permission registry asserts it yet. The `ScopeSelf`
   tests in `pkg/auth/rbac` and the `CrossTenantDeniedError` tests in
   `pkg/user`, `pkg/role` and `pkg/service` cover it piecemeal.
-- **Operator access is recorded twice.** An operator-access decision on a
-  tenant's identity records is written to the platform trail and to the
-  tenant's own trail before the operation runs. If either write fails, the
-  decision is refused, whatever the audit failure policy says.
+- **The operator has no access to a tenant's identity records**, whatever the
+  tenant's policy (#3764). A refused attempt is recorded in the platform trail
+  with the principal and the tenant named.
 - **The first admin is bound to the creation CSR's key** (`pkg/initproof`).
   - A self-managed tenant's init is accepted only with a fresh signature,
     bound to the TLS exporter, by the key whose SPKI the pending first admin

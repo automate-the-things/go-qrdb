@@ -947,13 +947,17 @@ tenant keeps only what it cannot do without.
    connections.** It relays the still-encrypted connection, at layer 4, to a
    node that serves the tenant. The serving node terminates TLS and
    authenticates the client itself.
-5. **A cluster-wide floor decides the platform operator's reach, and a tenant
-   may raise it for itself.**
-   - Under `strict`, the operator has no access to tenant records.
-   - Under `operator-access`, named, audited, platform-only permissions reach
-     tenant identity records.
-   - **Tenant databases and data are never accessible across tenants, in
-     either mode, by anyone.**
+5. **The platform operator has no access to a tenant's records, whatever the
+   floor or the tenant's policy says** (the project owner's decision, company
+   ruling 2387; [plan 3764](../plans/3764.md)).
+   - No permission, setting or policy reaches a tenant's accounts, roles,
+     factors or policies from the system tenant. A tenant that wants help gives
+     that person an account of its own.
+   - A policy of the system tenant can deny in another tenant and never allow
+     there.
+   - `strict`, set for the cluster or by a tenant for itself, adds to a tenant's
+     protection. It is not what keeps the operator out.
+   - The operator's access to a tenant's databases and data is none as well.
 
 ### Vocabulary
 
@@ -1211,9 +1215,8 @@ by-id operations never cross tenants:
 - **Role-id capture becomes impossible by construction.** The index's claims
   exist to stop one tenant redirecting another tenant's by-id routing. With no
   shared routing table, there is nothing to redirect.
-- **Under `operator-access`, an operator names the tenant explicitly**
-  (`qrdb users get --tenant acme <id>`). The id is resolved in that tenant's
-  store, on that tenant's serving set.
+- **No caller names another tenant.** An operator who has an account in a
+  tenant signs in there as that account.
 
 The design removes `tenant.IdentityIndex`, `tenant.OwningTenant` and the
 system-namespace index records. An isolated tenant already keeps no index
