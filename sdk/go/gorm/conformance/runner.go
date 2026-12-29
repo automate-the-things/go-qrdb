@@ -43,11 +43,13 @@
 // is reported and treated the same as a stale pass — an entry matching
 // nothing is just as much a lie as one matching a test that now passes.
 //
-// Usage (see the Makefile's conformance-test-gorm-* targets):
+// Usage (see the Makefile's conformance-test-gorm-* targets), with the test
+// command to reconcile after the flags:
 //
-//	go run runner.go -target=node
-//	go run runner.go -target=mysql
-//	go run runner.go -target=pgsql
+//	go run runner.go -target=node go test -tags "$(GORM_TAGS)" -timeout 20m ./...
+//
+// The command stands in the recipe, not here, so that a reader of the recipe
+// sees which tests it runs. This program adds the flags each step needs.
 package main
 
 import (
@@ -99,11 +101,14 @@ type testEvent struct {
 
 func main() {
 	target := flag.String("target", "", "qrdb target: node, mysql, or pgsql")
-	timeout := flag.String("timeout", "20m", "go test -timeout value for the reconciled run")
 	flag.Parse()
+	suite := flag.Args()
 
 	if *target != "node" && *target != "mysql" && *target != "pgsql" {
 		fatalf("-target must be one of node, mysql, pgsql (got %q)", *target)
+	}
+	if len(suite) < 3 || suite[0] != "go" || suite[1] != "test" {
+		fatalf("the go test command to reconcile must follow the flags (got %q)", suite)
 	}
 
 	moduleDir, err := os.Getwd()
@@ -120,18 +125,18 @@ func main() {
 		fatalf("GORM_SUITE.lock: budgets has no entry for target %q", *target)
 	}
 
-	allEntries, err := dumpAllowlist()
+	allEntries, err := dumpAllowlist(suite)
 	if err != nil {
 		fatalf("dump allowlist: %v", err)
 	}
 	entries := forTarget(allEntries, *target)
 
-	declared, err := listTests(*target)
+	declared, err := listTests(suite, *target)
 	if err != nil {
 		fatalf("list tests: %v", err)
 	}
 
-	outcomes, _, err := runTests(*target, *timeout, abortingTests(entries))
+	outcomes, _, err := runTests(suite, *target, abortingTests(entries))
 	if err != nil {
 		fatalf("run tests: %v", err)
 	}
@@ -166,6 +171,12 @@ func loadLock(path string) (*lockFile, error) {
 	return &lock, nil
 }
 
+// goTest returns the suite's `go test` command with flags added.
+func goTest(suite []string, flags ...string) *exec.Cmd {
+	args := append([]string{"test"}, flags...)
+	return exec.Command(suite[0], append(args, suite[2:]...)...)
+}
+
 // dumpAllowlist execs the gormconformance test binary with
 // GORM_QRDB_DUMP_ALLOWLIST=1 and parses the JSON array it prints — the
 // compiled table in qrdb_allowlist_test.go, read out of the one process
@@ -176,8 +187,8 @@ func loadLock(path string) (*lockFile, error) {
 // -json, `go test` only echoes a passing test binary's stdout in verbose
 // mode, and dumpAllowlistAndExit exits 0 (a "pass") before any Test*
 // function — let alone -v's "=== RUN" machinery — ever runs.
-func dumpAllowlist() ([]expectedFailure, error) {
-	cmd := exec.Command("go", "test", "-tags", "gormconformance qrdb_sql", "-json", "-count=1", "./...")
+func dumpAllowlist(suite []string) ([]expectedFailure, error) {
+	cmd := goTest(suite, "-json", "-count=1")
 	cmd.Env = append(os.Environ(), dumpAllowlistEnvVar+"=1")
 	out, err := cmd.Output()
 	if err != nil {
@@ -223,8 +234,8 @@ func dumpAllowlist() ([]expectedFailure, error) {
 // observable at all. Without it, a run truncated by a panic reports every
 // test after the panic as a missing entry, which reads as 35 stale entries
 // when the truth is one aborted process.
-func listTests(target string) (map[string]struct{}, error) {
-	cmd := exec.Command("go", "test", "-tags", "gormconformance qrdb_sql", "-list", ".*", "./...")
+func listTests(suite []string, target string) (map[string]struct{}, error) {
+	cmd := goTest(suite, "-list", ".*")
 	cmd.Env = append(os.Environ(), targetEnvVar+"="+target)
 	cmd.Stderr = os.Stderr
 
@@ -285,19 +296,18 @@ type outcome struct {
 	Action string // "pass", "fail", or "skip"
 }
 
-// runTests execs `go test -tags gormconformance -json` with
+// runTests execs the suite's `go test` with -json and
 // GORM_QRDB_TARGET=target and streams its output, returning the terminal
 // outcome of every TOP-LEVEL Test (no "/" in the name) it reported. Output
 // is streamed rather than buffered whole so a hung test still surfaces
 // partial progress if the run is killed externally.
-func runTests(target, timeout string, exclude []string) (map[string]outcome, string, error) {
-	args := []string{"test", "-tags", "gormconformance qrdb_sql", "-json", "-count=1", "-timeout", timeout}
+func runTests(suite []string, target string, exclude []string) (map[string]outcome, string, error) {
+	args := []string{"-json", "-count=1"}
 	if len(exclude) > 0 {
 		args = append(args, "-skip", "^("+strings.Join(exclude, "|")+")$")
 	}
-	args = append(args, "./...")
 
-	cmd := exec.Command("go", args...)
+	cmd := goTest(suite, args...)
 	cmd.Env = append(os.Environ(), targetEnvVar+"="+target)
 
 	stdout, err := cmd.StdoutPipe()
