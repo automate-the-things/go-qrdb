@@ -460,7 +460,7 @@ server ignored the filter, and the SDK returns
   the server picks one, and the server refuses with alert 120 when none match.
   The identifiers are opaque: no version is parsed out of them.
 - **[RFC 9000](../reference/rfc9000.txt)** and
-  **[RFC 8446](../reference/rfc8446.txt)** carry ALPN in the TLS 1.3 handshake of
+  **[RFC 9846](../reference/rfc9846.txt)** carry ALPN in the TLS 1.3 handshake of
   a QUIC connection.
 
 Code that speaks the previous release's wire is allowed only behind a version
