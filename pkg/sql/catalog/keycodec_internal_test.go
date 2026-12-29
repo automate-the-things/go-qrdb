@@ -29,7 +29,7 @@ import (
 // every key-encodable column type, covering every branch of
 // encodeKeyComponent and decodeKeyComponent.
 func TestKeyCodec_AllSupportedTypes(t *testing.T) {
-	now := time.Now().UTC().Round(0)
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	cases := []struct {
 		name    string
 		sqlType string
