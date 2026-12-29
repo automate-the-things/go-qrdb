@@ -2059,19 +2059,19 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return timeseries.SelectKeys(s.ts.View(rd), !q.PreviousKeys).Query(q.Metric, q.Start, q.End, q.Opts...)
+		return timeseries.SelectKeys(s.ts.View(rd), false).Query(q.Metric, q.Start, q.End, q.Opts...)
 
 	case timeseries.TSAggregateRequest:
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return timeseries.SelectKeys(s.ts.View(rd), !q.PreviousKeys).Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
+		return timeseries.SelectKeys(s.ts.View(rd), false).Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
 
 	case timeseries.TSRichQueryRequest:
 		if s.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return timeseries.SelectKeys(s.ts.View(rd), !q.PreviousKeys).QueryRich(q.Request)
+		return timeseries.SelectKeys(s.ts.View(rd), false).QueryRich(q.Request)
 
 	case timeseries.TSGetRetentionRequest:
 		if s.ts == nil {

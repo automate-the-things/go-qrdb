@@ -238,45 +238,19 @@ func TestTimeSeriesService_ReversedRange_IsRefused(t *testing.T) {
 	}
 }
 
-// TestTimeSeriesService_WriteAndReadKeysFollowTheGate: writes carry the marker
-// and reads ask for the compound keys at the same moment, so a read finds what
-// the group writes.
-func TestTimeSeriesService_WriteAndReadKeysFollowTheGate(t *testing.T) {
-	var (
-		proposed []byte
-		previous bool
-	)
+// TestTimeSeriesService_WriteKeysFollowTheGate: a write carries the marker once
+// the feature is active in the group, and at once on a host that gates nothing.
+func TestTimeSeriesService_WriteKeysFollowTheGate(t *testing.T) {
+	var proposed []byte
 	inner := &mockHost{
 		syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
 			proposed = bytes.Clone(cmd)
 			return sm.Result{Value: 1}, nil
 		},
 	}
-	answer := func(query any) (any, error) {
-		switch q := query.(type) {
-		case TSQueryRequest:
-			previous = q.PreviousKeys
-			return []DataPoint{}, nil
-		case TSAggregateRequest:
-			previous = q.PreviousKeys
-			return []AggResult{}, nil
-		case TSRichQueryRequest:
-			previous = q.PreviousKeys
-			return &QueryResult{}, nil
-		default:
-			t.Errorf("unexpected query %T", query)
-			return nil, nil
-		}
-	}
-	inner.syncReadFn = func(_ context.Context, _ uint64, query any) (any, error) { return answer(query) }
-	inner.readWithConsistencyFn = func(_ context.Context, _ uint64, query any, _ consistency.ReadOptions) (any, error) {
-		return answer(query)
-	}
 
 	ctx := context.Background()
 	at := time.Unix(0, 1700000000000000000)
-	rich := &QueryRequest{Metric: "disk", StartTime: at, EndTime: at.Add(1)}
-	var opts consistency.ReadOptions
 	for _, tc := range []struct {
 		name   string
 		host   Host
@@ -312,31 +286,6 @@ func TestTimeSeriesService_WriteAndReadKeysFollowTheGate(t *testing.T) {
 				}
 				if params.CompoundKeys != tc.marked {
 					t.Errorf("%s proposed marker %v, want %v", name, params.CompoundKeys, tc.marked)
-				}
-			}
-			for name, read := range map[string]func() error{
-				"Query": func() error { _, err := svc.Query(ctx, "disk", at, at); return err },
-				"QueryWithConsistency": func() error {
-					_, err := svc.QueryWithConsistency(ctx, "disk", at, at, opts)
-					return err
-				},
-				"Aggregate": func() error { _, err := svc.Aggregate(ctx, "disk", at, at, AggSum, 0); return err },
-				"AggregateWithConsistency": func() error {
-					_, err := svc.AggregateWithConsistency(ctx, "disk", at, at, AggSum, 0, opts)
-					return err
-				},
-				"QueryRich": func() error { _, err := svc.QueryRich(ctx, rich); return err },
-				"QueryRichWithConsistency": func() error {
-					_, err := svc.QueryRichWithConsistency(ctx, rich, opts)
-					return err
-				},
-			} {
-				previous = tc.marked
-				if err := read(); err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
-				if previous == tc.marked {
-					t.Errorf("%s asked for the previous keys: %v, want %v", name, previous, !tc.marked)
 				}
 			}
 		})

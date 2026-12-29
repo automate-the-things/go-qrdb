@@ -196,14 +196,16 @@ it as a number. REST and MCP take names and gRPC has its own enum
   applied by the rules of the binaries before it: the previous layout, other
   metrics in a delete's or a sweep's key range removed too, and a delete's
   default end taken from the applying replica's clock. So an old and a new
-  member treat one command alike. A read carries `PreviousKeys` until the
-  feature is active, and then builds its keys in the previous layout.
+  member treat one command alike.
 - **A store never goes back to the previous layout.** The first marked write,
   delete or retention command stores a layout record under `ts:` (the key
   prefix of an empty metric name, which no point can have). Once it is there,
-  a command without the marker and a read with `PreviousKeys` use the new
-  layout too, so a command proposed before the switch and ordered after it adds
-  no point that no read returns.
+  a command without the marker uses the new layout too, so a command proposed
+  before the switch and ordered after it adds no point that no read returns.
+- **A read takes its layout from the same record**, never from what the serving
+  node knows of the feature: nodes learn of an activation at different times,
+  and two linearizable reads at one applied index must agree. Until the first
+  marked command is applied, reads return the points of the previous layout.
 - **Time-series keys live under reserved prefixes** (`ts:`, `idx:metric:`,
   `idx:tag:`, `retention:`) and are granted **no** enumeration escape — the
   subsystem reads through `pkg/timeseries`, never through KV enumeration.
@@ -354,7 +356,8 @@ func (s *Storage) Close() error
 Other facts:
 
 - Only the state machines call `SelectKeys` with `false`: for a command without
-  the `timeseries-compound-keys` marker and for a read with `PreviousKeys`.
+  the `timeseries-compound-keys` marker and for every read, which then follows
+  the layout record.
 - A standalone embedder that wants a directory-backed store uses the SDK
   (`NewTimeSeriesStorageWithDir`, and
   `NewTimeSeriesStorageWithEncryptor`, which takes an
@@ -398,7 +401,8 @@ Shipped:
    whose key is too long. The key bytes, each read, delete and retention path,
    and the change from the previous layout are tested in
    `pkg/timeseries/layout_test.go` and `metric_bounds_test.go`, the unmarked
-   command in `ts_metric_bounds_test.go` of `pkg/engine` and `pkg/store`.
+   command and reads by members that disagree on the gate
+   in `ts_metric_bounds_test.go` of `pkg/engine` and `pkg/store`.
 
 Not yet tested:
 
