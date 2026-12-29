@@ -287,6 +287,32 @@ func TestReadCosignedHead_NoCheckpoint(t *testing.T) {
 	}
 }
 
+// TestReadCosignedHead_StopsAtTheScanBound puts bare checkpoints after a
+// cosigned one: it is found as the last one the read may look at, and no more
+// once one further checkpoint is ahead of it.
+func TestReadCosignedHead_StopsAtTheScanBound(t *testing.T) {
+	l := newCosignLog(t)
+	w, k := newTestCosigner(t, l, "w1.example.com")
+	c := newCosignedLog(t, l, 1, k)
+	if err := c.add(signAt(t, w, c.note, 0)); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	const cosignedAt = 6
+	for later := uint64(1); later <= MaxCosignedHeadScan; later++ {
+		if later == MaxCosignedHeadScan {
+			if h := c.readCosignedHead(t, true); h.CheckpointSize != cosignedAt || !h.Report.Cosigned {
+				t.Fatalf("head with %d later checkpoints = %+v, want the cosigned one", later-1, h)
+			}
+		}
+		if err := l.stg.Set(checkpointKey(testLog, cosignedAt+later), c.note); err != nil {
+			t.Fatalf("Set: %v", err)
+		}
+	}
+	if h := c.readCosignedHead(t, true); h.Checkpoint != nil || h.Report == nil || h.Report.Cosigned {
+		t.Fatalf("head with %d later checkpoints = %+v, want none cosigned", MaxCosignedHeadScan, h)
+	}
+}
+
 // TestReadCosignedHead_DamagedRecords checks that a stored checkpoint that no
 // longer verifies, parses or is keyed as one fails the read.
 func TestReadCosignedHead_DamagedRecords(t *testing.T) {
