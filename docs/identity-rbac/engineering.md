@@ -572,6 +572,11 @@ Invariants:
 - **A create waits for the whole cluster**: it is refused until every member
   advertises `featuregate.ServicePrincipalRecords`. Policies match by records
   from the same moment, and by the subject identifier alone before it.
+- **The desktop activates the principal records and nothing else**: its raft
+  node is one process with no transport, so `principalsHost`
+  (`cmd/qrdb/host_adapter.go`) answers for that feature alone. The node's other
+  services keep asking an adapter that gates no feature
+  (`TestEmbeddedServerBinding_GatesNoFeature`).
 
 `sdk/go/conformance/service_principal_test.go` holds the six transports to one
 contract: the verbs, the policy, the second tenant's refusal and the audit.
