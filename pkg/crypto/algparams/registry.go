@@ -18,8 +18,12 @@ import (
 	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"hash"
+
+	"golang.org/x/crypto/chacha20poly1305"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 
@@ -27,12 +31,26 @@ import (
 )
 
 // Algorithm identifiers: the names the cryptographic agility contract gives
-// the algorithms, compared exactly. These three are the defaults.
+// the algorithms, compared exactly. AES256GCM, HKDFSHA256 and HMACSHA256 are
+// the defaults. ChaCha20Poly1305 is refused while FIPS 140 mode is in effect.
 const (
-	AES256GCM  = "AES-256-GCM"
-	HKDFSHA256 = "HKDF-SHA-256"
-	HMACSHA256 = "HMAC-SHA-256"
+	AES256GCM        = "AES-256-GCM"
+	ChaCha20Poly1305 = "ChaCha20-Poly1305"
+	HKDFSHA256       = "HKDF-SHA-256"
+	HKDFSHA512       = "HKDF-SHA-512"
+	HMACSHA256       = "HMAC-SHA-256"
+	HMACSHA512       = "HMAC-SHA-512"
 )
+
+// Selection names the algorithms a construction writes with. An empty field
+// is the default of that use, so the zero value selects the defaults, and a
+// construction ignores the uses it does not have. It decides nothing on
+// reading: a record is opened with the algorithms its own header names.
+type Selection struct {
+	AEAD string
+	KDF  string
+	MAC  string
+}
 
 // The uses an algorithm is named for, as UnsupportedAlgorithmError.Use reports
 // them.
@@ -64,23 +82,34 @@ type macFunc func(key []byte) hash.Hash
 
 var (
 	aeads = map[string]entry[aeadFunc]{
-		AES256GCM: {fipsApproved: true, primitive: newAES256GCM},
+		AES256GCM:        {fipsApproved: true, primitive: newAES256GCM},
+		ChaCha20Poly1305: {primitive: newChaCha20Poly1305},
 	}
 	kdfs = map[string]entry[kdfPrimitive]{
-		HKDFSHA256: {fipsApproved: true, primitive: kdfPrimitive{
-			// RFC 5869, section 2.3: at most 255 blocks of the hash.
-			maxOutput: 255 * sha256.Size,
-			derive: func(secret, salt []byte, info string, length int) ([]byte, error) {
-				return hkdf.Key(sha256.New, secret, salt, info, length)
-			},
-		}},
+		HKDFSHA256: {fipsApproved: true, primitive: hkdfPrimitive(sha256.New, sha256.Size)},
+		HKDFSHA512: {fipsApproved: true, primitive: hkdfPrimitive(sha512.New, sha512.Size)},
 	}
 	macs = map[string]entry[macFunc]{
 		HMACSHA256: {fipsApproved: true, primitive: func(key []byte) hash.Hash {
 			return hmac.New(sha256.New, key)
 		}},
+		HMACSHA512: {fipsApproved: true, primitive: func(key []byte) hash.Hash {
+			return hmac.New(sha512.New, key)
+		}},
 	}
 )
+
+// hkdfPrimitive is HKDF over the hash newHash builds, whose output is size
+// bytes.
+func hkdfPrimitive(newHash func() hash.Hash, size uint32) kdfPrimitive {
+	return kdfPrimitive{
+		// RFC 5869, section 2.3: at most 255 blocks of the hash.
+		maxOutput: 255 * size,
+		derive: func(secret, salt []byte, info string, length int) ([]byte, error) {
+			return hkdf.Key(newHash, secret, salt, info, length)
+		},
+	}
+}
 
 // lookup returns the primitive registered under name, or
 // *UnsupportedAlgorithmError when there is none or the build does not allow it.
@@ -106,6 +135,49 @@ func newAES256GCM(key []byte) (cipher.AEAD, error) {
 		return nil, &aesgcm.CipherError{Op: "create cipher", Err: err}
 	}
 	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func newChaCha20Poly1305(key []byte) (cipher.AEAD, error) {
+	if len(key) != chacha20poly1305.KeySize {
+		return nil, &aesgcm.InvalidKeyLengthError{Expected: chacha20poly1305.KeySize, Actual: len(key)}
+	}
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return nil, &aesgcm.CipherError{Op: "create cipher", Err: err}
+	}
+	return randomNonceAEAD{aead}, nil
+}
+
+// randomNonceAEAD gives an AEAD that takes its nonce from the caller the frame
+// of cipher.NewGCMWithRandomNonce: Seal draws the nonce and puts it in front of
+// the ciphertext, Open reads it there, and both take a nil nonce. Neither works
+// in place: dst must not overlap the input.
+type randomNonceAEAD struct {
+	inner cipher.AEAD
+}
+
+func (a randomNonceAEAD) NonceSize() int { return 0 }
+
+func (a randomNonceAEAD) Overhead() int { return a.inner.NonceSize() + a.inner.Overhead() }
+
+func (a randomNonceAEAD) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
+	if len(nonce) != 0 {
+		panic("algparams: a nonce was given to an AEAD that draws its own")
+	}
+	drawn := make([]byte, a.inner.NonceSize())
+	_, _ = rand.Read(drawn) // It never fails: the program ends when the system has no randomness.
+	return a.inner.Seal(append(dst, drawn...), drawn, plaintext, additionalData)
+}
+
+func (a randomNonceAEAD) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error) {
+	if len(nonce) != 0 {
+		panic("algparams: a nonce was given to an AEAD that reads its own")
+	}
+	size := a.inner.NonceSize()
+	if len(ciphertext) < a.Overhead() {
+		return nil, &aesgcm.DataTooShortError{MinSize: a.Overhead(), ActualSize: len(ciphertext)}
+	}
+	return a.inner.Open(dst, ciphertext[:size], ciphertext[size:], additionalData)
 }
 
 // NewAEAD returns the AEAD the header names, keyed with key. The algorithm is
