@@ -212,6 +212,35 @@ func TestCosignHead_AsksEachCosignerAndHandsTheLinesIn(t *testing.T) {
 	}
 }
 
+// TestCosignHead_AgainAtTheSameHead asks a co-signer whose line the log already
+// has: after a round that fell short, the caller runs the same request again.
+func TestCosignHead_AgainAtTheSameHead(t *testing.T) {
+	near, far := newWitness(t, "near.example.com"), newWitness(t, "far.example.org")
+	log := newCosignedLog(t, 2, near, far)
+	req := sdk.CosignHeadRequest{Log: cosignLog, Cosigners: []sdk.VlogCosignTarget{{Name: "near", Cosigner: near}}}
+	first, err := sdk.CosignHead(context.Background(), log, req)
+	if err != nil || first.Answers[0].Err != nil || first.Report.Cosigned || len(first.Report.Cosignatures) != 1 {
+		t.Fatalf("CosignHead = %+v, %v; want one line, short of the threshold", first, err)
+	}
+
+	req.Cosigners = append(req.Cosigners, sdk.VlogCosignTarget{Name: "far", Cosigner: far})
+	again, err := sdk.CosignHead(context.Background(), log, req)
+	if err != nil {
+		t.Fatalf("CosignHead again: %v", err)
+	}
+	for _, answer := range again.Answers {
+		if answer.Err != nil || len(answer.Stored) != 1 {
+			t.Errorf("answer = %+v, want its line stored", answer)
+		}
+	}
+	if !again.Report.Cosigned || len(again.Report.Cosignatures) != 2 {
+		t.Errorf("report = %+v, want it cosigned by both", again.Report)
+	}
+	if !bytes.Equal(again.Checkpoint, first.Checkpoint) {
+		t.Errorf("the second round sent\n%s\nwant what the first one sent\n%s", again.Checkpoint, first.Checkpoint)
+	}
+}
+
 func TestCosignHead_OneCosignerDownIsReported(t *testing.T) {
 	up, other := newWitness(t, "up.example.com"), newWitness(t, "other.example.com")
 	stranger := newWitness(t, "stranger.example.com")
