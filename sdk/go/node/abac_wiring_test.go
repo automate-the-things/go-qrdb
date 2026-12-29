@@ -24,8 +24,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -99,12 +102,35 @@ func TestEmbeddedNode_ABACDecoratesRBAC(t *testing.T) {
 		"unmatched request must delegate to RBAC")
 }
 
+// TestEmbeddedNode_ABACServiceSubjects proves that the node's policies
+// resolve a service to the node's own service principal records: an allow
+// applies from the record's creation until it is disabled.
+func TestEmbeddedNode_ABACServiceSubjects(t *testing.T) {
+	policy := abacGuardrailPolicy()
+	policy.Spec.Subjects = abac.SubjectSelector{Services: []string{"billing"}}
+	n := newMemoryNode(t, []server.ServerOption{server.WithAuditLogger(audit.NewRingBuffer(64))}, WithABACPolicies([]*abac.Policy{policy}))
+	store := n.Services().ServicePrincipals.Store
+	require.NotNil(t, store)
+	ctx := tenant.WithTenantID(context.Background(), tenantid.System)
+	service := auth.NewServicePrincipal("billing", tenantid.System, nil)
+
+	require.Error(t, n.authorizer.Authorize(ctx, service, "keys", "export"), "a service without a record")
+	p, err := store.Create(ctx, &serviceprincipal.CreateRequest{Name: "billing"})
+	require.NoError(t, err)
+	require.NoError(t, n.authorizer.Authorize(ctx, service, "keys", "export"))
+	_, err = store.Disable(ctx, p.ID)
+	require.NoError(t, err)
+	require.Error(t, n.authorizer.Authorize(ctx, service, "keys", "export"), "a disabled service")
+	var denied *abac.PolicyDeniedError
+	require.ErrorAs(t, n.authorizer.Authorize(ctx, service, "keys", "destroy"), &denied, "a deny on a disabled service")
+}
+
 // TestNodeDecorateABAC_Unconfigured verifies the pass-through path: a node
 // without ABAC options hands back the inner authorizer unchanged.
 func TestNodeDecorateABAC_Unconfigured(t *testing.T) {
 	n := &Node{}
 	inner := &auth.NoopAuthorizer{}
-	got, err := n.decorateABAC(inner)
+	got, err := n.decorateABAC(inner, nil)
 	require.NoError(t, err)
 	assert.Same(t, auth.Authorizer(inner), got)
 }
@@ -113,7 +139,7 @@ func TestNodeDecorateABAC_Unconfigured(t *testing.T) {
 // unreadable policy dir surfaces as *ABACWiringError.
 func TestNodeDecorateABAC_BadPolicyDir(t *testing.T) {
 	n := &Node{abacPolicyDir: filepath.Join(t.TempDir(), "missing")}
-	_, err := n.decorateABAC(&auth.NoopAuthorizer{})
+	_, err := n.decorateABAC(&auth.NoopAuthorizer{}, nil)
 	require.Error(t, err)
 	var wireErr *ABACWiringError
 	require.True(t, errors.As(err, &wireErr))
@@ -127,7 +153,7 @@ func TestNodeDecorateABAC_InvalidPolicy(t *testing.T) {
 	bad := &abac.Policy{APIVersion: "abac.qrdb.io/v1", Kind: abac.PolicyKind,
 		Metadata: abac.PolicyMetadata{Name: "bad", Tenant: "t1"}} // no rules
 	n := &Node{abacPolicies: []*abac.Policy{bad}}
-	_, err := n.decorateABAC(&auth.NoopAuthorizer{})
+	_, err := n.decorateABAC(&auth.NoopAuthorizer{}, nil)
 	require.Error(t, err)
 	var wireErr *ABACWiringError
 	require.True(t, errors.As(err, &wireErr))

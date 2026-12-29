@@ -406,6 +406,9 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	if svcNode.Policy != nil {
 		opts = append(opts, embedded.WithPolicyService(svcNode.Policy))
 	}
+	if svcNode.ServicePrincipals.Store != nil {
+		opts = append(opts, embedded.WithServicePrincipals(svcNode.ServicePrincipals.Store))
+	}
 	if svcNode.CertProv != nil {
 		opts = append(opts, embedded.WithCertProvider(svcNode.CertProv))
 	}

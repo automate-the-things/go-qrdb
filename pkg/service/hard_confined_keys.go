@@ -169,6 +169,12 @@ var hardConfinedMaterialPrefixes = []string{
 // KV would lift another source's hold, and one forged would take a target out
 // of service, so the whole prefix is refused. holds.Store reaches it through
 // the node's own store, never through the embedded decorators.
+//
+// The service principal records and their name index decide which policies
+// admit a service, and each change of one is audited with its caller. One read
+// or written through the embedded KV would pass both the
+// service_principals:* authorization and the audit, so both prefixes are
+// refused. serviceprincipal.Store reaches them through the node's own store.
 var hardConfinedWholePrefixes = []string{
 	InternalKeyPrefixSystem + "credentials/",
 	credentials.MigrationClaimPrefix,
@@ -189,7 +195,16 @@ var hardConfinedWholePrefixes = []string{
 	database.RootClaimKeyPrefix,
 	database.RootClaimIndexedPrefix,
 	holds.KeyPrefix,
+	servicePrincipalConfinedPrefix,
+	servicePrincipalIndexConfinedPrefix,
 }
+
+// These hold every key pkg/serviceprincipal writes to its store;
+// TestHardConfined_CoversEveryServicePrincipalKey fails if they drift.
+const (
+	servicePrincipalConfinedPrefix      = "__sys:service_principals/"
+	servicePrincipalIndexConfinedPrefix = "__sys:service_principal_idx/"
+)
 
 // These duplicate pkg/database's unexported catalogExtensionPrefix,
 // catalogGenerationPrefix and catalogRevisionPrefix;

@@ -18,6 +18,7 @@ package main
 import (
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/raftadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -34,6 +35,8 @@ import (
 var (
 	_ service.Host   = (*hostAdapter)(nil)
 	_ raftadmin.Host = (*hostAdapter)(nil)
+
+	_ service.FeatureGatedHost = (*hostAdapter)(nil)
 )
 
 // Verify that *bootstrapHostAdapter satisfies both halves at compile time.
@@ -47,6 +50,15 @@ var (
 // ---------------------------------------------------------------------------
 // hostAdapter interface satisfaction tests
 // ---------------------------------------------------------------------------
+
+// An adapter with no host establishes nothing about its peers, so it reports no
+// feature active; the running single-process host is covered by
+// TestEmbeddedServerBinding_ServicePrincipals.
+func TestHostAdapter_FeatureEnabledRefusesWithoutAHost(t *testing.T) {
+	if (&hostAdapter{}).FeatureEnabled(1, featuregate.ServicePrincipalRecords) {
+		t.Fatal("an adapter with no host reported a feature active")
+	}
+}
 
 // ---------------------------------------------------------------------------
 // resolveStorageSM tests
