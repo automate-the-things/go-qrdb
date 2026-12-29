@@ -19,9 +19,11 @@ package file
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -142,6 +144,11 @@ type Engine struct {
 	// applying one batch in parallel cannot each mint a different key.
 	nameKey   atomic.Pointer[nameKey]
 	nameKeyMu sync.Mutex
+
+	// algorithms names the MAC of a record-name key this engine mints, the
+	// default when empty. A key the store already holds is used under the MAC
+	// its own header names. Set before the engine's first write.
+	algorithms algparams.Selection
 
 	// syncs times every fsync the engine issues on its write path (see
 	// timedSync). Nil, in an Engine built by hand, times nothing.
@@ -275,11 +282,13 @@ const (
 	keyHeaderLen = 4
 
 	// hashHexLen is the length of a hex-encoded SHA-256 digest or
-	// HMAC-SHA-256 tag, and so the exact length of every record's filename.
-	// Used to recognise a record file during a directory walk without reading
-	// it, so a record-name MAC with a tag of another size is refused
+	// HMAC-SHA-256 tag, and hashHexLen512 that of an HMAC-SHA-512 tag: the
+	// two lengths a record's filename can have (isRecordNameLen). Used to
+	// recognise a record file during a directory walk without reading it, so
+	// a record-name MAC with a tag of another size is refused
 	// (checkNameTagSize).
-	hashHexLen = sha256.Size * 2
+	hashHexLen    = sha256.Size * 2
+	hashHexLen512 = sha512.Size * 2
 )
 
 // Encryptor layers at-rest encryption over the file system the engine reads
@@ -642,9 +651,9 @@ type nameKey struct {
 	key    []byte
 }
 
-// newNameKey returns key under the header of the default MAC.
-func newNameKey(key []byte) (*nameKey, error) {
-	h := algparams.Header{MAC: algparams.HMACSHA256}
+// newNameKey returns key under a header that names mac.
+func newNameKey(mac string, key []byte) (*nameKey, error) {
+	h := algparams.Header{MAC: mac}
 	stored, err := h.MarshalBinary()
 	if err != nil {
 		return nil, err
@@ -678,15 +687,22 @@ func parseNameKey(path string, data []byte) (*nameKey, error) {
 	return &nameKey{header: h, stored: data[:len(data)-len(key)], key: key}, nil
 }
 
-// checkNameTagSize refuses a MAC whose tag, in hex, does not have the length
-// of a record name (hashHexLen): a directory walk would pass its records over.
+// checkNameTagSize refuses a MAC whose tag, in hex, does not have a length of
+// a record name (isRecordNameLen): a directory walk would pass its records
+// over.
 func checkNameTagSize(mac string, size int) error {
-	if hex.EncodedLen(size) == hashHexLen {
+	if isRecordNameLen(hex.EncodedLen(size)) {
 		return nil
 	}
 	return &algparams.MalformedHeaderError{
-		Reason: fmt.Sprintf("%s has a tag of %d bytes, a record name takes %d", mac, size, hex.DecodedLen(hashHexLen)),
+		Reason: fmt.Sprintf("%s has a tag of %d bytes, a record name takes %d or %d",
+			mac, size, hex.DecodedLen(hashHexLen), hex.DecodedLen(hashHexLen512)),
 	}
+}
+
+// isRecordNameLen reports whether a record's filename can have n characters.
+func isRecordNameLen(n int) bool {
+	return n == hashHexLen || n == hashHexLen512
 }
 
 // marshal returns the contents of the record-name key file: the header, then
@@ -736,7 +752,7 @@ func (e *Engine) recordNameKey(create bool) (*nameKey, error) {
 		if _, err := io.ReadFull(rand.Reader, key); err != nil {
 			return nil, err
 		}
-		if k, err = newNameKey(key); err != nil {
+		if k, err = newNameKey(cmp.Or(e.algorithms.MAC, algparams.HMACSHA256), key); err != nil {
 			return nil, err
 		}
 		if err := e.writeDurable(e.fs, path, tmpNamesPrefix, k.marshal()); err != nil {
@@ -778,14 +794,14 @@ func decodeRecord(path string, record []byte) (key, value []byte, err error) {
 }
 
 // isHashFileName reports whether name has the exact shape of a record
-// filename: a lowercase hex SHA-256 digest. Every other file this engine
+// filename: a lowercase hex digest or tag (isRecordNameLen). Every other file this engine
 // places under its root or a shard directory — the format marker, the
 // commit journal, and either one's in-flight temp files — has a different
 // shape, so this single check is what separates "a key's record" from
 // "engine bookkeeping" during a directory walk, without needing to name
 // every bookkeeping file here.
 func isHashFileName(name string) bool {
-	if len(name) != hashHexLen {
+	if !isRecordNameLen(len(name)) {
 		return false
 	}
 	for i := 0; i < len(name); i++ {

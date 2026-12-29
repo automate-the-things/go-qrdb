@@ -102,7 +102,7 @@ func TestFileStoreGolden_Current(t *testing.T) {
 				t.Fatalf("New: %v", err)
 			}
 			if g.nameKey != nil {
-				k, err := newNameKey(g.nameKey)
+				k, err := newNameKey(algparams.HMACSHA256, g.nameKey)
 				if err != nil {
 					t.Fatalf("newNameKey: %v", err)
 				}
