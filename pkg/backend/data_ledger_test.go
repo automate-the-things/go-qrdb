@@ -16,9 +16,11 @@ package backend_test
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -87,11 +89,18 @@ func TestLocalBackend_RecordsDataFeatureOnFirstWrite(t *testing.T) {
 		if err != nil || len(recorded) != 0 {
 			t.Fatalf("fresh directory: recorded %v, err %v; want none", recorded, err)
 		}
-		if !lb.FeatureEnabled(1, f) {
-			t.Fatalf("FeatureEnabled(%s) = false; a single process serves every feature", f)
+		// Its one group is this process, so it gates no feature; a service
+		// that asks a host which features are on must read it as such.
+		if _, gated := any(lb).(service.FeatureGatedHost); gated {
+			t.Fatal("LocalBackend is a FeatureGatedHost; a single process gates nothing")
+		}
+		// A write the service cannot encode never reaches the host, so it
+		// leaves no record either.
+		if err := service.NewTimeSeriesService(lb, 1).Write(context.Background(), strings.Repeat("m", math.MaxUint16+1), 1, time.Unix(1, 0), nil); err == nil {
+			t.Fatal("a metric name past the wire limit was encoded")
 		}
 		if recorded, _ = featuregate.ReadLedger(dir); len(recorded) != 0 {
-			t.Fatalf("FeatureEnabled recorded %v; asking must record nothing", recorded)
+			t.Fatalf("a write that was never proposed recorded %v", recorded)
 		}
 
 		err = write(lb)

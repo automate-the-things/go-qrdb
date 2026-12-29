@@ -267,7 +267,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 			return &EmbeddedServerError{Op: "start", Err: err}
 		}
 		smFactory, shardCfg = createFn, baseShardCfg
-		svcHost = &hostAdapter{Host: host}
+		svcHost = &hostAdapter{Host: host, ledger: featuregate.NewDataLedger(dataDir)}
 		b.host = host
 	} else {
 		lb, err := b.startLocalNode(cfg, hub)
@@ -910,7 +910,9 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 		return nil, &UnknownEngineError{Engine: engineType}
 	}
 
-	return backend.NewLocalBackend(sm), nil
+	// The data directory's activation ledger records each data feature before
+	// the feature's first write.
+	return backend.NewLocalBackendWithLedger(sm, dataDir), nil
 }
 
 // localBackendType maps the binding's storage backend name onto the database

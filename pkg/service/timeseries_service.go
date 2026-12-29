@@ -72,12 +72,12 @@ func NewTimeSeriesService(host Host, shardID uint64, opts ...TimeSeriesServiceOp
 
 // Write stores a single time-series data point through Raft consensus.
 func (s *TimeSeriesService) Write(ctx context.Context, metric string, value float64, timestamp time.Time, tags map[string]string) error {
-	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
-		return err
-	}
 	cmd, encErr := protocol.EncodeTSWrite(metric, timestamp.UnixNano(), value, tags)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
+	}
+	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
+		return err
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
@@ -99,9 +99,6 @@ func (s *TimeSeriesService) Write(ctx context.Context, metric string, value floa
 // Raft consensus. Like every write of time-series data, it is refused until
 // featuregate.TimeSeriesData is recorded or active (dataFeatureRequired).
 func (s *TimeSeriesService) WriteBatch(ctx context.Context, points []DataPoint) error {
-	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
-		return err
-	}
 	params := make([]protocol.TSWriteParams, len(points))
 	for i, p := range points {
 		params[i] = protocol.TSWriteParams{
@@ -114,6 +111,9 @@ func (s *TimeSeriesService) WriteBatch(ctx context.Context, points []DataPoint) 
 	cmd, encErr := protocol.EncodeTSWriteBatch(params)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
+	}
+	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
+		return err
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
@@ -240,12 +240,12 @@ func (s *TimeSeriesService) AggregateWithConsistency(ctx context.Context, metric
 
 // WritePoint stores a single validated data point through Raft consensus.
 func (s *TimeSeriesService) WritePoint(ctx context.Context, point *DataPoint) error {
-	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
-		return err
-	}
 	cmd, encErr := protocol.EncodeTSWritePoint(point.Metric, point.Timestamp.UnixNano(), point.Value, point.Tags)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
+	}
+	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
+		return err
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
@@ -344,9 +344,6 @@ func (s *TimeSeriesService) GetRetentionPolicy(metric string) (*RetentionPolicy,
 // SetRetentionPolicy sets the retention policy for a metric through
 // Raft consensus.
 func (s *TimeSeriesService) SetRetentionPolicy(ctx context.Context, metric string, policy *RetentionPolicy) error {
-	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
-		return err
-	}
 	cmd, encErr := protocol.EncodeTSSetRetention(
 		metric,
 		int64(policy.Duration),
@@ -355,6 +352,9 @@ func (s *TimeSeriesService) SetRetentionPolicy(ctx context.Context, metric strin
 	)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
+	}
+	if err := dataFeatureRequired(s.host, s.shardID, featuregate.TimeSeriesData); err != nil {
+		return err
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
