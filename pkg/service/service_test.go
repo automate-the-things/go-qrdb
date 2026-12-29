@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -18,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +31,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/raftadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -145,7 +147,7 @@ func (m *mockHost) SyncRead(ctx context.Context, shardID uint64, query interface
 	return nil, nil
 }
 
-func (m *mockHost) RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error) {
+func (m *mockHost) RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, _ ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
 	m.addedIdentities = append(m.addedIdentities, identity)
 	m.addedReplicaIDs = append(m.addedReplicaIDs, replicaID)
 	if m.requestAddNodeFn != nil {
@@ -154,7 +156,7 @@ func (m *mockHost) RequestAddNodeWithIdentity(ctx context.Context, shardID, repl
 	return nil, nil
 }
 
-func (m *mockHost) RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error) {
+func (m *mockHost) RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, _ ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
 	m.addedObserverIdentities = append(m.addedObserverIdentities, identity)
 	m.addedObserverReplicaIDs = append(m.addedObserverReplicaIDs, replicaID)
 	if m.requestAddObserverFn != nil {
@@ -2551,6 +2553,52 @@ func TestAdminService_Capabilities_ProfileCarriesWireVersion(t *testing.T) {
 				if caps.Mode != mode {
 					t.Fatalf("Mode = %q, want %q", caps.Mode, mode)
 				}
+			}
+		})
+	}
+}
+
+// gatedMockHost is a mockHost that gates features: FeatureEnabled reports
+// exactly the features in on.
+type gatedMockHost struct {
+	*mockHost
+	on map[feature.Feature]bool
+}
+
+func (h *gatedMockHost) FeatureEnabled(_ uint64, f feature.Feature) bool { return h.on[f] }
+
+// TestAdminService_Capabilities_ActiveFeaturesFollowTheHost pins Q5 (b) of
+// docs/rolling-upgrades/engineering.md: the report lists a gated feature
+// only when the host enables it, and a host that gates nothing (a
+// standalone node) lists every feature of the build, with or without a
+// pinned profile.
+func TestAdminService_Capabilities_ActiveFeaturesFollowTheHost(t *testing.T) {
+	profile := WithCapabilityProfile(capabilities.Capabilities{Mode: capabilities.ModeRaft})
+	for name, opts := range map[string][]AdminServiceOption{"global": nil, "profile": {profile}} {
+		t.Run(name, func(t *testing.T) {
+			gated := NewAdminService(&gatedMockHost{mockHost: &mockHost{}, on: map[feature.Feature]bool{featuregate.PendingUserTTL: true}}, opts...)
+			caps, err := gated.Capabilities(context.Background())
+			if err != nil {
+				t.Fatalf("Capabilities: %v", err)
+			}
+			if want := []string{string(featuregate.PendingUserTTL)}; !slices.Equal(caps.ActiveFeatures, want) {
+				t.Fatalf("gated host ActiveFeatures = %v, want %v", caps.ActiveFeatures, want)
+			}
+			none := NewAdminService(&gatedMockHost{mockHost: &mockHost{}}, opts...)
+			caps, err = none.Capabilities(context.Background())
+			if err != nil {
+				t.Fatalf("Capabilities: %v", err)
+			}
+			if caps.ActiveFeatures == nil || len(caps.ActiveFeatures) != 0 {
+				t.Fatalf("nothing activated: ActiveFeatures = %#v, want empty and non-nil", caps.ActiveFeatures)
+			}
+			plain := NewAdminService(&mockHost{}, opts...)
+			caps, err = plain.Capabilities(context.Background())
+			if err != nil {
+				t.Fatalf("Capabilities: %v", err)
+			}
+			if want := featuregate.SupportedNames(); !slices.Equal(caps.ActiveFeatures, want) {
+				t.Fatalf("ungated host ActiveFeatures = %v, want %v", caps.ActiveFeatures, want)
 			}
 		})
 	}

@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
@@ -495,10 +508,13 @@ func TestWebTransportLibrary_OpenStreamAtPeerLimitDoesNotDeadlock(t *testing.T) 
 	p := dialWTRawPeer(t, srv, pool, wtRawPeerOptions{
 		flowControl: true, initialMaxStreamsBidi: 0, streamWindow: 1, maxIncomingStreams: 2 * maxCapsules,
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 3*wtContractTimeout)
-	defer cancel()
 	// Raise the limit one stream at a time; each new stream shows the
 	// handler reached the limit before, so a WT_STREAMS_BLOCKED was queued.
+	// Each step has its own wtContractTimeout: a step that sees neither a
+	// stream nor the handler's end is the deadlock, while a slow run (the
+	// race detector on a loaded runner) that keeps making progress is not.
+	step := time.NewTimer(wtContractTimeout)
+	defer step.Stop()
 	for limit := uint64(1); limit <= 2*maxCapsules; limit++ {
 		// The OpenStream that fills the queue runs right after the one
 		// that opened the last stream taken below, so the session's close
@@ -513,6 +529,7 @@ func TestWebTransportLibrary_OpenStreamAtPeerLimitDoesNotDeadlock(t *testing.T) 
 			}
 			break
 		}
+		step.Reset(wtContractTimeout)
 		select {
 		case str := <-p.bidi:
 			str.CancelRead(0)
@@ -520,11 +537,13 @@ func TestWebTransportLibrary_OpenStreamAtPeerLimitDoesNotDeadlock(t *testing.T) 
 			continue
 		case err := <-ended:
 			ended <- err
-		case <-ctx.Done():
+		case <-step.C:
 			t.Fatalf("at limit %d no stream came and OpenStream never returned: the session is deadlocked", limit)
 		}
 		break
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*wtContractTimeout)
+	defer cancel()
 	select {
 	case err := <-ended:
 		if wtStreamLimitReached(err) || err == nil {

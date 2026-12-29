@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package raftadmin defines the Raft-admin half of a qrdb node host: the
 // membership, snapshot, shard lifecycle, leadership and node-host
@@ -54,13 +53,13 @@ type Host interface {
 	// RequestAddNodeWithIdentity requests adding a replica to a shard
 	// together with the node identity go-quicraft commits for it. A host
 	// with a transport refuses an empty identity for a new member.
-	RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error)
+	RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error)
 
 	// RequestAddObserverWithIdentity requests adding a replica to a shard
 	// as a non-voting observer, together with the node identity go-quicraft
 	// commits for it. See service.AdminService.PromoteMember for turning
 	// the observer into a voter later.
-	RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error)
+	RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error)
 
 	// SyncGetShardMembership returns a shard's committed membership,
 	// including the member identities go-quicraft committed.

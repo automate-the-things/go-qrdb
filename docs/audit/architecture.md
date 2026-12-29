@@ -479,13 +479,24 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
   below.
 - `tenant.TenantService.ReplicatedAuditEnabled` — resolves that entitlement,
   with the system tenant handled separately (see "Platform events" below).
-- `service.SystemShardAuditResolver` — names the `(Host, shardID)` that
-  serves a tenant's chain. Every tenant that is not dedicated-isolation, and
-  an unregistered tenant id, resolves to the system shard; a
-  dedicated-isolation tenant (volume/raft) is refused with
-  `*service.DedicatedTenantAuditNotSupportedError` rather than silently
-  guessing, because that tenant's chain belongs on its own dedicated host,
-  which this resolver does not reach.
+- `service.AuditShardResolver` — names the `(Host, shardID)` that serves a
+  tenant's chain. In a cluster `lifecycle.BuildServices` binds
+  `homeAuditResolver` (`pkg/server/lifecycle/audit_home.go`): the system
+  tenant, a shared (`prefix`) tenant and an unregistered tenant id resolve to
+  the system shard; an isolated tenant (`barrier`, `volume`, `raft`) resolves
+  to its home group, so its trail is in that group's state machine, WAL and
+  snapshots, under the tenant's own barrier. An isolated tenant whose home
+  cannot serve is refused, never sent to the system shard: a sealed barrier
+  with `tenant.ErrTenantSealed`, a home still joining on this node with
+  `*lifecycle.TenantHomeCatchingUpError`, an absent one with
+  `*service.BarrierStoreUnavailableError`. The `tenant.onboard` event emitted
+  before a tenant is created names an id with no record yet, so that one event
+  is in the system shard. Nothing moves a trail: events an earlier binary
+  appended for a barrier tenant stay in the system shard, and the tenant's
+  chain in its home group starts at its own first event. A standalone node
+  binds `service.SystemShardAuditResolver`, which keeps a barrier tenant's
+  trail in the system shard and refuses a volume or raft tenant with
+  `*service.DedicatedTenantAuditNotSupportedError`.
 - `service.ReplicatedLogger` — the `audit.AuditLogger` that actually encodes
   and proposes `protocol.OpAuditAppend` from an ordinary `Emit` call (and
   answers `Query`/`VerifyTenantChain` by reading back through
@@ -500,7 +511,7 @@ What proposes `OpAuditAppend`, and how a caller reads back what it proposed:
 - `lifecycle.BuildServices` wires `OptInAuditLogger(ReplicatedLogger(...))`
   into every composition's `audit.NewAggregateLogger` fan-out alongside the
   node-local sink, and exposes it separately as `Node.ReplicatedAudit` for the read API
-  below. The isolation and entitlement lookups it binds `SystemShardAuditResolver`
+  below. The isolation and entitlement lookups it binds `homeAuditResolver`
   and `OptInAuditLogger` to are resolved LAZILY against `Node.Tenant`, because
   the resolver is constructed before `Node.Tenant` is populated later in the
   same call -- see `pkg/server/lifecycle/audit_replicated.go`.

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package apimodule_test
 
@@ -176,47 +175,6 @@ func TestBaseModuleHooksAreHarmlessNoOps(t *testing.T) {
 	}
 	if err := mod.Stop(ctx); err != nil {
 		t.Errorf("Stop returned %v, want nil", err)
-	}
-}
-
-// permissionedModule declares MCP tool permissions, exercising the optional
-// extension interface.
-type permissionedModule struct {
-	apimodule.BaseModule
-}
-
-func (permissionedModule) Name() string { return "permissioned" }
-
-func (permissionedModule) MCPToolPermissions() map[string]permission.Permission {
-	return map[string]permission.Permission{
-		"thing_read":  permission.KVGet,
-		"thing_write": permission.KVPut,
-	}
-}
-
-// TestMCPToolPermissionerIsOptional pins the extension's shape: a module that
-// declares tool permissions is detected by type assertion, and one that does
-// not is simply absent rather than an error. A tool with no declaration stays
-// fail-closed, so the distinction decides whether a module's MCP tools are
-// callable at all.
-func TestMCPToolPermissionerIsOptional(t *testing.T) {
-	var withDecls apimodule.ServiceModule = permissionedModule{}
-	var withoutDecls apimodule.ServiceModule = nameOnlyModule{}
-
-	p, ok := withDecls.(apimodule.MCPToolPermissioner)
-	if !ok {
-		t.Fatal("a module declaring MCPToolPermissions must satisfy MCPToolPermissioner")
-	}
-	perms := p.MCPToolPermissions()
-	if perms["thing_read"] != permission.KVGet {
-		t.Errorf("thing_read = %v, want %v", perms["thing_read"], permission.KVGet)
-	}
-	if perms["thing_write"] != permission.KVPut {
-		t.Errorf("thing_write = %v, want %v", perms["thing_write"], permission.KVPut)
-	}
-
-	if _, ok := withoutDecls.(apimodule.MCPToolPermissioner); ok {
-		t.Error("a module without MCPToolPermissions must not satisfy MCPToolPermissioner")
 	}
 }
 

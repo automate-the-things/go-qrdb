@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -83,7 +82,9 @@ type TableDef struct {
 	SchemaVersion uint32 `json:"schema_version"`
 
 	// Layout is the physical key layout this table's rows and index entries
-	// were written under. CreateTable records TableLayoutCurrent; a record
+	// were written under. CreateTable records TableLayoutCurrent, or
+	// TableLayoutNanoseconds while the cluster still holds a member of the
+	// previous release (see WithTableLayoutGate); a record
 	// without one was written by v0.20.0 through v0.21.0, before rows and
 	// index entries carried a generation or an index incarnation, and is
 	// refused rather than read (see TableLayoutUnsupportedError).

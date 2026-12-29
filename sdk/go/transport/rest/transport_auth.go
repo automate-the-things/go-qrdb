@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -26,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/pendingttl"
 )
 
 // Compile-time interface assertions.
@@ -127,9 +127,22 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 	if _, err := req.PendingTTLDuration(); err != nil {
 		return nil, &transport.RequestError{Method: "CreateUser", Err: err}
 	}
+	// A TTL goes only to a server that lists pending-user-ttl as active.
+	if err := pendingttl.Require(ctx, req, t.Capabilities, http.StatusForbidden); err != nil {
+		return nil, err
+	}
 
+	// A zero TTL ("0s") is no expiry, like an omitted one: it goes as no
+	// field at all, never as a string an older server would drop.
+	// A nil request is sent as before, for the server to refuse.
+	body := req
+	if ttl := pendingttl.Wire(req); req != nil && ttl != req.PendingTTL {
+		trimmed := *req
+		trimmed.PendingTTL = ttl
+		body = &trimmed
+	}
 	var user transport.User
-	if err := t.postJSONDecode(ctx, "CreateUser", "/users", req, &user); err != nil {
+	if err := t.postJSONDecode(ctx, "CreateUser", "/users", body, &user); err != nil {
 		return nil, err
 	}
 	// An older server ignores pending_ttl: undo its immortal account.

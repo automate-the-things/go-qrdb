@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -22,6 +21,7 @@ package integration_test
 // answer.
 
 import (
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -161,7 +161,18 @@ func TestReplicaForwarding(t *testing.T) {
 		})
 	}
 
+	// The replica's node may lead the system and tenant groups too; the
+	// non-replica authorizes every request against them before it refuses,
+	// so wait for each to elect another leader. The database's own group
+	// has no other replica and stays down.
+	var led []uint64
+	for _, id := range c.ledBy(t, replica) {
+		if id != shard {
+			led = append(led, id)
+		}
+	}
 	c.stop(t, replica)
+	c.waitForLeaders(t, led)
 	for _, tr := range fwdTransports {
 		t.Run(tr.name()+"/with the replica down the non-replica refuses with the replica set", func(t *testing.T) {
 			// A forward already bound for the replica as it died fails with the
@@ -216,9 +227,15 @@ func TestReplicaForwarding_KillTheLeader(t *testing.T) {
 	}
 	killed := strconv.FormatUint(p.leaderRID, 10)
 	t.Logf("killing leader node %d (replica %s)", p.leader+1, killed)
+	// The node leads more than the database: the system and tenant groups
+	// every request is authorized against may be its too, and a request
+	// made before they elect another leader is unavailable however the
+	// forward goes. Wait for each, not only the database, before the puts.
+	led := c.ledBy(t, p.leader)
 	c.stop(t, p.leader)
 	after := c.placementOf(t, shard, 2)
-	t.Logf("new leader node %d (replica %d)", after.leader+1, after.leaderRID)
+	c.waitForLeaders(t, led)
+	t.Logf("new leader node %d (replica %d); shards %v led by the killed node have new leaders", after.leader+1, after.leaderRID, led)
 
 	for _, tr := range fwdTransports {
 		t.Run(tr.name(), func(t *testing.T) {
@@ -232,5 +249,37 @@ func TestReplicaForwarding_KillTheLeader(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFwdActivationPending: the tenant create in startFwdClusterWith retries
+// the two feature-activation refusals and the wait for an undone create's
+// cleanup that the guarded-writes one can leave behind (go-qrdb#2524, #2949),
+// and nothing else.
+func TestFwdActivationPending(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"guarded writes not active (#2524)", http.StatusServiceUnavailable,
+			`{"error":"bootstrap: tenant record creation failed: barrierinit: claim init record: barrierinit: guarded writes are not active on this cluster"}`, true},
+		{"per-node-barrier-keys not active", http.StatusServiceUnavailable,
+			`{"error":"featuregate: cluster feature \"per-node-barrier-keys\" is not active yet: every node must run a release that supports it"}`, true},
+		{"undone create awaiting cleanup (#2949)", http.StatusServiceUnavailable,
+			`{"error":"bootstrap: tenant record creation failed: tenant: id fwd-t1 was undone and awaits cleanup by 127.0.0.1:7001, 127.0.0.1:7003; retry"}`, true},
+		{"undone create text on a 409", http.StatusConflict,
+			`{"error":"tenant: id fwd-t1 was undone and awaits cleanup by 127.0.0.1:7001; retry"}`, false},
+		{"other 503", http.StatusServiceUnavailable, `{"error":"barrier is sealed"}`, false},
+		{"guarded writes text on a 500", http.StatusInternalServerError,
+			`{"error":"barrierinit: guarded writes are not active on this cluster"}`, false},
+		{"created", http.StatusCreated, `{}`, false},
+		{"conflict", http.StatusConflict, `{"error":"tenant already exists"}`, false},
+	}
+	for _, tc := range cases {
+		if got := fwdActivationPending(tc.status, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: fwdActivationPending(%d, %s) = %v; want %v", tc.name, tc.status, tc.body, got, tc.want)
+		}
 	}
 }

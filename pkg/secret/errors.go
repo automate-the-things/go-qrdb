@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package secret provides a shared secret-reference resolver for resolving
 // URI-addressed secrets (e.g. "credential://db-password") to their plaintext
@@ -46,6 +45,12 @@ var errNullReference = errors.New("null is not a secret reference")
 // success but returns no SecretValue, which the SecretResolver contract forbids.
 var errNilResolvedValue = errors.New("resolver reported success with no value")
 
+// unexported sentinel that stands in for a resolver's own error in a
+// ReferenceOutcome. A resolver may put anything in its error, credential
+// material included, so ConfigProcessor keeps the original only in
+// ProcessResult.Errors.
+var errResolverDetailWithheld = errors.New("resolver error withheld from the outcome; ProcessResult.Errors holds it")
+
 // ErrNilSystemCredentialService is returned by a tenant-scoped
 // CredentialRetrieveFunc when no system credential service was supplied to
 // NewTenantScopedCredentialRetrieve: a system-scope request has no store to
@@ -72,12 +77,16 @@ var ErrTenantScopedRetrieveUnavailable = errors.New("secret: tenant-scoped crede
 // invalid — for example when the name portion after stripping the scheme prefix
 // is empty.
 type InvalidSecretURIError struct {
-	// Raw is the original unresolved reference string.
+	// Raw is the original unresolved reference string. It is empty in the
+	// category a ReferenceOutcome carries, which withholds the reference.
 	Raw string
 }
 
 // Error implements the error interface.
 func (e *InvalidSecretURIError) Error() string {
+	if e.Raw == "" {
+		return "secret: invalid secret reference"
+	}
 	return "secret: invalid secret reference: " + e.Raw
 }
 
@@ -87,12 +96,16 @@ type SecretNotFoundError struct {
 	// Scheme is the URI scheme of the resolver that reported the miss.
 	Scheme string
 
-	// Name is the credential name that was not found.
+	// Name is the credential name that was not found. It is empty in the
+	// category a ReferenceOutcome carries, which withholds the name.
 	Name string
 }
 
 // Error implements the error interface.
 func (e *SecretNotFoundError) Error() string {
+	if e.Name == "" {
+		return "secret: " + e.Scheme + ": not found"
+	}
 	return "secret: " + e.Scheme + ": not found: " + e.Name
 }
 
@@ -111,6 +124,9 @@ type ResolutionFailedError struct {
 
 // Error implements the error interface.
 func (e *ResolutionFailedError) Error() string {
+	if e.Raw == "" {
+		return "secret: " + e.Scheme + ": resolution failed: " + e.Err.Error()
+	}
 	return "secret: " + e.Scheme + ": resolution failed for " + e.Raw + ": " + e.Err.Error()
 }
 
@@ -214,9 +230,12 @@ func (e *UnresolvableTargetError) Error() string {
 	return "secret: processor: protected target must reference a resolvable secret at " + e.Path
 }
 
-// UnwritableTargetError is recorded by ConfigProcessor.Process when a
-// SecretValue holding a known reference is reachable but cannot be written to
-// — a value stored in an interface the walk cannot set, for example. The
+// UnwritableTargetError is recorded by ConfigProcessor.Process when a target
+// holding a known reference — a SecretValue or a plain string — is reachable
+// but cannot be written to
+// — a value stored in an interface the walk cannot set, for example, or any
+// reference in a map entry whose key does not equal itself (a NaN), which
+// can be neither looked up nor written back. The
 // reference is reported rather than silently skipped, so a fail-closed walk can
 // never mistake an unresolvable target for a resolved one.
 type UnwritableTargetError struct {
@@ -226,7 +245,7 @@ type UnwritableTargetError struct {
 
 // Error implements the error interface.
 func (e *UnwritableTargetError) Error() string {
-	return "secret: processor: protected target cannot be written at " + e.Path
+	return "secret: processor: secret reference target cannot be written at " + e.Path
 }
 
 // SecretValueDecodeError is returned when a configuration node cannot be

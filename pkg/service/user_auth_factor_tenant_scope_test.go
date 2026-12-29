@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -46,7 +45,7 @@ import (
 // resolver, plus the shared store beneath it so a test can assert on physical
 // keys.
 type factorTenantHarness struct {
-	shared  *kvstore.MemoryKVStore
+	shared  *kvstoretest.GuardedMemoryStore
 	tenants tenant.TenantServicer
 	res     tenant.StoreResolver
 	svc     UserAuthFactorServicer
@@ -56,7 +55,7 @@ type factorTenantHarness struct {
 // tenants.
 func newFactorTenantHarness(t *testing.T, tenantIDs ...string) *factorTenantHarness {
 	t.Helper()
-	shared := kvstore.NewMemoryKVStore()
+	shared := kvstoretest.NewGuardedMemoryStore()
 	tenants, err := tenant.NewKVTenantService(shared, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
@@ -327,6 +326,12 @@ func (sealedResolver) Resolve(context.Context, string) (kvstore.KVStore, error) 
 	return nil, tenant.ErrTenantSealed
 }
 
+// InHome makes sealedResolver a tenant.HomeLocator, which the identity index
+// requires (go-qrdb#1787), and refuses as Resolve does.
+func (sealedResolver) InHome(context.Context, string) (bool, error) {
+	return false, tenant.ErrTenantSealed
+}
+
 // TestRoutedFactorServiceFailsClosedOnSealedTenant asserts a resolver refusal
 // reaches the caller on every verb rather than being folded into a not-found
 // or, worse, a "no active factor" a security gate would read as permission to
@@ -595,19 +600,18 @@ func TestRoutedFactorZeroUserIDReachesTheStoresValidation(t *testing.T) {
 	}
 }
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // spkiMtlsFactor builds an mtls factor carrying both the legacy
 // SHA-256(cert) credential and the renewal-stable SPKI credential.
@@ -798,19 +802,18 @@ func TestGet_roundTripsSPKICredential(t *testing.T) {
 	}
 }
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // TableService's UserSequencer half -- the service side of PostgreSQL's
 // CREATE SEQUENCE / nextval() / DROP SEQUENCE -- had no unit coverage. Its
@@ -932,18 +935,17 @@ func TestUserSequenceName_IsPrefixed(t *testing.T) {
 }
 
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // interposingStore runs before once, just ahead of the first guarded batch
 // that writes a factor primary: the point where a writer has read the record

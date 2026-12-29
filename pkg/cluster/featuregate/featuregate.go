@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package featuregate decides when a Raft group may be sent a command that
 // only newer binaries can apply.
@@ -78,6 +77,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
@@ -168,6 +168,15 @@ const TransactionReads feature.Feature = "transaction-reads"
 // different transaction than its peers, so a transaction using it is proposed
 // only once every replica of the group can apply it.
 const EtcdTxn feature.Feature = "etcd-txn"
+
+// EtcdTxnReadOptions is protocol.OpFlagReadOptions in the extended
+// transaction format: a Txn read's limit, keys-only and count-only, and the
+// open upper bound of a read or ranged delete, applied by the engine so the
+// reply cap is charged on the answer the client asked for. A replica built
+// before it refuses the flagged op as unknown while its peers apply it, so a
+// transaction using it is proposed only once every replica of the group can
+// apply it.
+const EtcdTxnReadOptions feature.Feature = "etcd-txn-read-options"
 
 // AuditAppend is protocol.OpAuditAppend: a deterministic, apply-time-assigned
 // append (or retention prune) to a tenant's replicated audit hash chain. A
@@ -346,6 +355,69 @@ const OrderedUniqueCheck feature.Feature = "ordered-unique-check"
 // (docs/secondary-indexes/engineering.md).
 const IndexRescope feature.Feature = "index-rescope"
 
+// IndexKeyOrder is the value-ordered text entry encoding of OpIndexCreate
+// (index.TextEncodingVersion): a command carrying the
+// protocol.IndexCreateOptions.KeyOrder flag builds, or rebuilds from its
+// records, a text index whose entries sort by value. A binary from before it
+// refuses the flag, and writes text entries as the raw value, so until every
+// member of the group advertises this feature the create is proposed without
+// the flag and every replica keeps the raw encoding
+// (docs/secondary-indexes/engineering.md).
+const IndexKeyOrder feature.Feature = "index-key-order"
+
+// IndexKeyOrderRecord is the revised form of a key-order OpIndexCreate: a
+// command carrying the protocol.IndexCreateOptions.KeyOrderRecord flag
+// rebuilds an index only one way to the ordered encoding, keeping its
+// definition, builds ordered entries only with their catalog record, and on
+// the Pebble state machine stages the rebuild with that record in the apply
+// batch. A binary from before it refuses the flag, and applies a key-order
+// create by the earlier rules, so until every member of the group advertises
+// this feature the create is proposed without the flag and every replica
+// applies those rules (docs/secondary-indexes/engineering.md).
+const IndexKeyOrderRecord feature.Feature = "index-key-order-record"
+
+// IndexKeyOrderUnique is the revision of the revised key-order create that
+// refuses a unique text create over records holding a value twice: a command
+// carrying the protocol.IndexCreateOptions.KeyOrderUnique flag with
+// KeyOrderRecord is refused as an application conflict there, where the
+// release that introduced KeyOrderRecord skips the second record. A binary
+// from before it refuses the flag, so until every member of the group
+// advertises this feature the create is proposed without the flag and every
+// replica skips duplicates alike (docs/secondary-indexes/engineering.md).
+const IndexKeyOrderUnique feature.Feature = "index-key-order-unique"
+
+// IndexUniqueStrict is the strict unique form of a revised OpIndexCreate: a
+// command carrying the protocol.IndexCreateOptions.UniqueStrict flag refuses
+// a unique value-ordered create whose records already hold two equal
+// values, and fails its backfill rather than skip an entry a unique
+// violation refuses. A binary from before it refuses the flag, and its
+// revised create skips the violating entry and commits the index without
+// it, so until every member of the group advertises this feature the create
+// is proposed without the flag and every replica applies those rules
+// (docs/secondary-indexes/engineering.md).
+const IndexUniqueStrict feature.Feature = "index-unique-strict"
+
+// IndexNameRanges is the index create that refuses a new index whose entries
+// would share a key range with an index the shard holds, an index "a" beside
+// an index "a:b" (go-qrdb#2753): a command carrying the
+// protocol.IndexCreateOptions.NameRanges flag is refused as an application
+// conflict there, where a release before it creates the index. A binary from
+// before it refuses the flag, so until every member of the group advertises
+// this feature the create is proposed without the flag and every replica
+// applies it alike (docs/secondary-indexes/engineering.md).
+const IndexNameRanges feature.Feature = "index-name-ranges"
+
+// IndexNameRangesRebuild is the index create that refuses to rebuild an index
+// the shard holds while another held index shares its key range
+// (go-qrdb#2825): a command carrying the
+// protocol.IndexCreateOptions.NameRangesRebuild flag is refused as an
+// application conflict there, where a release before it, one that has
+// IndexNameRanges included, rebuilds the index and clears the other's entries.
+// A binary from before it refuses the flag, so until every member of the
+// group advertises this feature the create is proposed without the flag and
+// every replica rebuilds alike (docs/secondary-indexes/engineering.md).
+const IndexNameRangesRebuild feature.Feature = "index-name-ranges-rebuild"
+
 // CredentialSealedValues is the sealed credential value format: a value under
 // a credential key written as the sealed magic and an AEAD body under the
 // credential data key (pkg/credentials keywrap.go). A binary without it
@@ -354,9 +426,33 @@ const IndexRescope feature.Feature = "index-rescope"
 // plaintext format; it reads both formats at all times.
 const CredentialSealedValues feature.Feature = "credential-sealed-values"
 
+// SQLDateMicroseconds is SQL row format version 2, and the table layout that
+// carries it (service.TableLayoutCurrent): a DATE, DATETIME or TIMESTAMP
+// counted in microseconds rather than nanoseconds, in rows, primary keys and
+// index entries. A binary from before it refuses such a table, so until every
+// member advertises this feature tables are created and written in the
+// previous release's layout; once it is active a table of that layout is
+// refused until it is dropped and created again (docs/sql/engineering.md).
+const SQLDateMicroseconds feature.Feature = "sql-date-microseconds"
+
+// ServingSetPlacement is a tenant's signed placement policy: the record under
+// "__sys:cluster/placement-policy/<tenant>" (see pkg/placementpolicy) naming
+// the nodes that may hold the tenant's Raft groups. It adds no Raft command --
+// the record rides the existing guarded write -- but a node that predates it
+// neither reads the policy nor refuses a node outside it, so it would place a
+// replica the policy forbids. Like PerNodeBarrierKeys it is enforced per node,
+// so a policy is accepted only once every member supports it
+// (docs/plans/2210.md). It is not in supported yet: a binary advertises it
+// only once it enforces the policy on every placement path and delivery
+// (docs/SPEC.md row serving-set-placement), since a node that advertised it
+// without enforcing would let the gate activate it, and commit it to a
+// standalone ledger, while still placing replicas outside the signed set.
+const ServingSetPlacement feature.Feature = "serving-set-placement"
+
 // supported lists the features this binary implements. A new feature is
-// added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues}
+// added here, and to nothing else in this package; the feature of a build
+// tag is appended by a file under that tag (data_features.go).
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
@@ -369,6 +465,23 @@ func SupportedNames() []string {
 	names := make([]string, len(supported))
 	for i, f := range supported {
 		names[i] = string(f)
+	}
+	return names
+}
+
+// ActiveNames returns the names of the features this binary implements that
+// enabled reports on, in Supported order: the capability report's
+// activeFeatures (docs/rolling-upgrades/engineering.md, Q5). enabled is the
+// host's FeatureEnabled; a nil enabled is a host that gates nothing, a
+// standalone node, which may use every feature of its build at once, so
+// every supported feature is active. It commits them to its ledger before
+// its shards start (StartupFeatures), a data feature at its first write.
+func ActiveNames(enabled func(feature.Feature) bool) []string {
+	names := make([]string, 0, len(supported))
+	for _, f := range supported {
+		if enabled == nil || enabled(f) {
+			names = append(names, string(f))
+		}
 	}
 	return names
 }
@@ -545,6 +658,12 @@ type Config struct {
 	// ledger (LedgerFile). The gate records a feature there before it
 	// enables it; empty records nothing (a gate with no data directory).
 	LedgerDir string
+
+	// JoinAttestation, when set, makes AdmitReplica and AdmitReplicaAt
+	// refuse a replica whose node has no fresh, passing attestation (SPEC
+	// row ephemeral-replica-join), before any other check. Nil asks for no
+	// attestation.
+	JoinAttestation *joinattest.Gate
 }
 
 // viewKey identifies one advertisement: the store it came from and the node
@@ -560,9 +679,13 @@ type viewKey struct {
 type Gate struct {
 	self        Self
 	systemShard uint64
-	members     MembershipSource
-	refresh     time.Duration
-	logger      *slog.Logger
+
+	// attest is Config.JoinAttestation: nil admits without attestation.
+	attest *joinattest.Gate
+
+	members MembershipSource
+	refresh time.Duration
+	logger  *slog.Logger
 
 	// activated holds one flag per supported feature; a feature this binary
 	// does not implement has no flag and is never enabled.
@@ -718,6 +841,7 @@ func New(cfg Config) (*Gate, error) {
 		refresh:     cfg.RefreshInterval,
 		logger:      cfg.Logger,
 		ledgerDir:   cfg.LedgerDir,
+		attest:      cfg.JoinAttestation,
 		activated:   make(map[feature.Feature]*atomic.Bool, len(supported)),
 		features:    slices.Clone(supported),
 		fenceStop:   make(chan struct{}),
@@ -870,6 +994,18 @@ func (g *Gate) Supports(raftAddr string, feature feature.Feature) bool {
 func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error {
 	_, err := g.AdmitReplicaAt(shardID, raftAddr)
 	return err
+}
+
+// admitAttested refuses, with a *joinattest.RefusedError, a replica of
+// shardID on raftAddr whose node has no fresh, passing attestation, when the
+// gate was configured with Config.JoinAttestation. It runs before every
+// other admission check, so an unattested node is never compared, bound or
+// told anything.
+func (g *Gate) admitAttested(shardID uint64, raftAddr string) error {
+	if g.attest == nil {
+		return nil
+	}
+	return g.attest.Admit(context.Background(), joinattest.Candidate{ShardID: shardID, RaftAddr: raftAddr})
 }
 
 // ConfigBinding is the system-shard configuration an admission verdict holds
@@ -1275,6 +1411,9 @@ func parseIntents(keys []string) []releaseIntent {
 // change index is a different counter) or when no membership was compared
 // (the node itself).
 func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, error) {
+	if err := g.admitAttested(shardID, raftAddr); err != nil {
+		return ConfigBinding{}, err
+	}
 	binding, err := g.admitRelease(shardID, raftAddr)
 	if err != nil {
 		return ConfigBinding{}, err
@@ -1976,6 +2115,63 @@ func (g *Gate) WaitActivated(ctx context.Context, features ...feature.Feature) e
 			return &NotActivatedError{Missing: missing, Cause: ctx.Err()}
 		}
 	}
+}
+
+// awaitRecheck is how often AwaitActivation looks again for a member that
+// cannot run the feature: such a member's record can arrive during the wait.
+const awaitRecheck = 250 * time.Millisecond
+
+// AwaitActivation waits for f, as WaitActivated does, but only while its
+// activation is pending. It returns true once f is active, and false without
+// waiting any longer when the cluster is known not to activate it now: a
+// committed member's live record does not name f, a member withdrew f to roll
+// back, or this gate only admits releases and activates nothing. A member
+// with no live record, and a decision that cannot be read, are not known and
+// keep the wait going. When ctx ends first it returns *NotActivatedError,
+// which unwraps to the context's error.
+func (g *Gate) AwaitActivation(ctx context.Context, f feature.Feature) (bool, error) {
+	for {
+		if !g.Activated(f) && g.activationBlocked(ctx, f) {
+			return false, nil
+		}
+		step, cancel := context.WithTimeout(ctx, awaitRecheck)
+		err := g.WaitActivated(step, f)
+		cancel()
+		if err == nil {
+			return true, nil
+		}
+		var pending *NotActivatedError
+		if !errors.As(err, &pending) {
+			return false, err
+		}
+		if cause := ctx.Err(); cause != nil {
+			return false, &NotActivatedError{Missing: pending.Missing, Cause: cause}
+		}
+	}
+}
+
+// activationBlocked reports whether f is known not to activate while the
+// cluster stays as it is; see AwaitActivation.
+func (g *Gate) activationBlocked(ctx context.Context, f feature.Feature) bool {
+	if g.unleased.Load() {
+		return true
+	}
+	if system, err := g.members.GroupMembership(g.systemShard); err == nil {
+		view := *g.view.Load()
+		for _, m := range committedMembers(system) {
+			recs := liveRecords(view, m.id, m.addr)
+			names := func(rec cluster.Member) bool { return slices.Contains(rec.Features, string(f)) }
+			if m.id != g.self.ReplicaID && len(recs) > 0 && !slices.ContainsFunc(recs, names) {
+				return true
+			}
+		}
+	}
+	stores := g.stores.Load()
+	if stores == nil {
+		return false
+	}
+	rec, _, err := readDecision(ctx, stores.kv, f)
+	return err == nil && rec.State == DecisionWithdrawn
 }
 
 // changeSignal returns the channel the next activation change closes.

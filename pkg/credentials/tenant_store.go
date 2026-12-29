@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package credentials
 
 import (
@@ -63,7 +76,24 @@ type TenantBarriers interface {
 //     the tenant has none), unsealed (ErrTenantBarrierSealed);
 //   - its store lives in its own home store from homes
 //     (ErrTenantHomesUnbound, *TenantHomeStoreError), under its own barrier,
-//     through system.ForTenant.
+//     built as system.ForTenant builds it.
+//
+// Unlike ForTenant, it does not migrate the tenant barrier's old
+// credentials/ records on the way: the returned store migrates on the first
+// operation that needs it, and that operation owns the migration's error.
+// Where the migration falls depends on the operation:
+//
+//   - the four lifecycle mutations (SoftDeleteCredential,
+//     UndeleteCredential, DestroyCredentialVersions, SetCredentialMetadata)
+//     run their strategy, lifecycle-gate and input checks first, so a call
+//     those checks refuse writes nothing; a failed migration then returns
+//     an *OperationError with Op "migrate" and applies nothing;
+//   - StoreCredential and DescribeCredential migrate before they validate
+//     the name, so an invalid name on a tenant with records pending still
+//     migrates them; their failed migration is likewise an *OperationError
+//     with Op "migrate";
+//   - ListMigrationConflicts and ResolveMigrationConflict call migrateLocked
+//     directly and return its errors unwrapped.
 //
 // A tenant never falls back to the system store.
 func TenantStore(
@@ -103,7 +133,7 @@ func TenantStore(
 	if err != nil {
 		return nil, &TenantHomeStoreError{TenantID: tenantID, Err: err}
 	}
-	return system.ForTenant(ctx, tenantID, home, tb.Barrier())
+	return system.deriveTenant(tenantID, home, tb.Barrier())
 }
 
 // barriersUnbound reports whether barriers is nil, including a nil

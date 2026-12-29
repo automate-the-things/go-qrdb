@@ -83,7 +83,11 @@ from a reading of its sources; and the result of go-qrdb's contract tests
    control was negotiated. A stream past the bound is reset with
    WT_BUFFERED_STREAM_REJECTED and its stream credit returned; the session
    stays up. A stream past a negotiated WT_MAX_STREAMS limit still closes the
-   session with WT_FLOW_CONTROL_ERROR.
+   session with WT_FLOW_CONTROL_ERROR. The server adds the session to its
+   session manager before it sends the 200, and starts the session's CONNECT
+   stream loops after: a stream opened as soon as the peer reads the 200
+   reaches this queue, not patch 2's buffer, whose cap of 16 refused the rest
+   (`TestServerSessionEstablishedWhenResponseSent`).
    Upstream: none found (tracker read to #393); PRs #382 and #385 merged,
    upstream's bound by stream credit, as under patch 2. v0.14.0: absent. Run
    against v0.14.0: `TestWebTransportLibrary_AcceptQueueBounded` fails;

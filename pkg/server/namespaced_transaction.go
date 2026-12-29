@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -53,6 +52,11 @@ type namespacedTransactionService struct {
 	dbGuard
 	inner  service.TransactionServicer
 	prefix string
+
+	// leases decides which leases an op may attach: the namespace's own
+	// (see namespacedMVCCService.requireOwnedLease). With none, no lease
+	// can be attached.
+	leases leaseOwnership
 }
 
 // Compile-time interface check.
@@ -152,6 +156,18 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 		if isRangeOp(op) {
 			op.Key = prefixStartBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixEndBytes(op.RangeEnd, s.prefix)
+			if succ := prefixSuccessor(s.prefix); op.OpenEnd && succ != nil {
+				// An open end is every key from Key on: inside the
+				// namespace, every key of it from Key on. A literal range
+				// end, a single 0x00 byte included, is prefixed as it is.
+				op.RangeEnd = succ
+				op.OpenEnd = false
+			} else if op.OpenEnd {
+				op.RangeEnd = []byte{0}
+			}
+			// The store sees the namespaced keys: a SQLite database's keys
+			// are this prefix, then "sqlite/".
+			op.SQLiteNamespace = []byte(s.prefix)
 		} else {
 			op.Key = prefixKeyBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixBytes(op.RangeEnd, s.prefix)
@@ -159,6 +175,55 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 		out[i] = op
 	}
 	return out
+}
+
+// leaseRefusalError is a lease ownership refusal raised before anything is
+// proposed: it unwraps to its cause (a *service.LeaseNotFoundError, or the
+// lookup's own failure) and matches
+// service.ErrNotStored, so the quota wrapper above gives its reservation back.
+type leaseRefusalError struct{ err error }
+
+func (e leaseRefusalError) Error() string { return e.err.Error() }
+
+// Unwrap returns the refusal's cause.
+func (e leaseRefusalError) Unwrap() error { return e.err }
+
+// Is reports the refusal as proven not stored.
+func (e leaseRefusalError) Is(target error) bool { return target == service.ErrNotStored }
+
+// requireOwnedLeases refuses ops when a put in them, or in a nested
+// transaction's branches, names a lease this namespace does not own. The
+// engine checks only that a lease exists on the shard, so without this a
+// transaction could attach a key to another database's lease, which
+// PutWithLease and MovePrefix refuse.
+func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.Type == service.OpTxn {
+				if op.Txn == nil {
+					continue
+				}
+				if err := s.requireOwnedLeases(ctx, op.Txn.Success, op.Txn.Failure); err != nil {
+					return err
+				}
+				continue
+			}
+			if op.Type != service.OpPut || op.LeaseID == 0 {
+				continue
+			}
+			if s.leases == nil {
+				return leaseRefusalError{err: &service.LeaseNotFoundError{LeaseID: op.LeaseID}}
+			}
+			// Every failure of the check -- a lease not found, or a lookup
+			// that timed out or failed -- comes before anything is proposed,
+			// so it is proven not stored and the quota wrapper gives its
+			// reservation back; the cause is kept.
+			if err := s.leases.requireOwned(ctx, op.LeaseID); err != nil {
+				return leaseRefusalError{err: err}
+			}
+		}
+	}
+	return nil
 }
 
 // stripResponse returns a copy of resp with key-value keys stripped from each
@@ -184,6 +249,9 @@ func (s *namespacedTransactionService) stripResponse(resp *service.TransactionRe
 // Execute evaluates the prefixed compares and applies the prefixed operations
 // atomically.
 func (s *namespacedTransactionService) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+		return nil, err
+	}
 	ctx = s.scope(ctx)
 	prefixedCompares, err := s.prefixCompares(compares)
 	if err != nil {
@@ -204,6 +272,9 @@ func (s *namespacedTransactionService) Execute(ctx context.Context, compares []s
 // ExecuteWithMode evaluates the prefixed compares and applies the prefixed
 // operations atomically with the specified write durability.
 func (s *namespacedTransactionService) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+		return nil, err
+	}
 	ctx = s.scope(ctx)
 	prefixedCompares, err := s.prefixCompares(compares)
 	if err != nil {

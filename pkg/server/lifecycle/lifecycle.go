@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package lifecycle provides shared service construction for qrdbd daemon
 // and embedded GUI modes. BuildServices accepts already-initialised
@@ -39,6 +38,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -66,6 +66,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -529,6 +530,21 @@ type Infra struct {
 	// first Encrypt/Rotate) without disabling the keyring service itself.
 	DEKKeyDir string
 
+	// DEKProviderID is the keywrap.Provider ID the software tenant DEK
+	// keyring wraps every new version's key under (dek.WithProviderID). The
+	// provider must be reachable through KeyWrapRegistry or KeyWrapProvider,
+	// or be the built-in "software" one. Empty keeps the built-in
+	// "software" provider. Existing versions keep the provider they were
+	// wrapped under. Ignored when DEKProvider is set.
+	DEKProviderID string
+
+	// DEKKeyRef maps a tenant ID to the key reference the software tenant
+	// DEK keyring wraps that tenant's new versions under (dek.WithKeyRef).
+	// It must return a reference the DEKProviderID provider resolves. Nil
+	// keeps the tenant ID itself as the reference. Ignored when DEKProvider
+	// is set.
+	DEKKeyRef func(tenantID string) string
+
 	// ClusterSealer makes node, tenant and database seals reach every node
 	// once the cluster has activated cluster-seal, and lets an unseal clear
 	// a cluster seal record. A composer passes a clusterseal.Deferred here
@@ -605,6 +621,9 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// sqlDateMicroseconds decides whether SQL tables are created in the
+	// current table layout (see sqlDateGate). Set by BuildServices.
+	sqlDateMicroseconds service.TableLayoutGate
 	// dbManager is the node's database manager, which the catalog watch
 	// (StartCatalogWatch) drives; nil until BuildServices sets it.
 	dbManager *database.Manager
@@ -612,6 +631,21 @@ type Node struct {
 	// becomes readable here, so its pass finds that tenant's records (see
 	// StartCatalogWatch); nil without a barrier registry.
 	tenantUnsealed tenantUnsealNotifier
+	// homeBackend and homeDataDir are the node's storage backend and data
+	// directory, with which AttachLocalTenantHomes opens each isolated
+	// tenant's standalone home; set by BuildServices.
+	homeBackend database.BackendType
+	homeDataDir string
+	// homeMaxIndexes is the node's secondary-index cap (index.max_indexes),
+	// which each standalone home's index service enforces as a Raft
+	// tenant's does; set by BuildServices.
+	homeMaxIndexes int
+	// homeStorage is the node's storage section, with which each standalone
+	// home opens; recorded through internal/homestorage before
+	// AttachLocalTenantHomes.
+	homeStorage qrdbconfig.StorageConfig
+	// localHomes opens the standalone homes; set by AttachLocalTenantHomes.
+	localHomes *LocalTenantHomes
 
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
@@ -736,6 +770,11 @@ type Node struct {
 	// (pkg/barrierinit) every tenant barrier init claims its owner's
 	// statement through. Nil exactly when Tenant is.
 	BarrierInit *BarrierInit
+
+	// PlacementPolicy is the tenants' signed placement policies
+	// (pkg/placementpolicy) every transport sets and reads them through, and
+	// tenant create checks a submitted one with. Nil exactly when Tenant is.
+	PlacementPolicy *placementpolicy.Service
 
 	// CertEnrollment is the certificate issue/enrol and trust-anchor service
 	// every transport delegates to; TenantOnboarding the tenant-create one.
@@ -968,7 +1007,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		log = slog.Default()
 	}
 
-	n := &Node{}
+	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host)}
 
 	// Wire the cluster-wide replicated audit sink (phase 2,
 	// docs/audit/architecture.md#cluster-wide-replicated-trail). The
@@ -980,15 +1019,22 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// composition has one at all -- is already set, so the lookups pick it
 	// up automatically with no restart.
 	//
-	// The replicated audit logger and the verifiable-log service share one
-	// resolver, so a barrier tenant's audit instance (system/audit) is
-	// written and read in its home group, under its barrier (n.logGroups,
-	// attached with the home groups): a sealed tenant barrier refuses its
-	// audit appends and reads as it refuses its other writes. Prefix,
-	// system and unregistered tenants keep the system shard.
+	// The replicated audit logger and the verifiable-log service's audit
+	// route share one resolver, so an isolated tenant's audit instance
+	// (system/audit) is written and read in its home group, under its barrier
+	// (n.logGroups, attached with the home groups): a sealed tenant barrier
+	// refuses its audit appends and reads as it refuses its other writes.
+	// Prefix, system and unregistered tenants keep the system shard, and so
+	// does a barrier tenant of a standalone node, which has no home groups.
+	// logResolver routes a tenant's other logs.
 	n.logGroups = &logGroups{host: infra.Host}
 	logResolver := service.NewSystemShardLogResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)
-	auditResolver := service.NewSystemShardAuditResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n})
+	auditResolver := &homeAuditResolver{
+		host:      infra.Host,
+		shardID:   shard.ShardKV,
+		isolation: &nodeAuditIsolationLookup{node: n},
+		groups:    n.logGroups,
+	}
 	n.ReplicatedAudit = service.NewOptInAuditLogger(
 		service.NewReplicatedLogger(auditResolver),
 		&nodeAuditEntitlementLookup{node: n},
@@ -1115,7 +1161,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
-	userIDGen, err := dao.NewSnowflakeGenerator(resolveReplicaID(infra.ReplicaID))
+	userIDGen, err := nodeUserIDGenerator(infra)
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}
@@ -1133,6 +1179,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.AuditLogger != nil {
 		userOpts = append(userOpts, user.WithAuditLogger(infra.AuditLogger))
 	}
+	// Bound to the tenant service once that is built, below.
+	iamQuota := &identityQuota{}
+	userOpts = append(userOpts, user.WithQuota(iamQuota))
 	userSvc, err := user.NewStore(authStore, userIDGen, userOpts...)
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
@@ -1147,7 +1196,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &RoleServiceError{Err: err}
 	}
-	roleSvc, err := role.NewStore(authStore, role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
+	roleSvc, err := role.NewStore(authStore, role.WithQuota(iamQuota), role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
 	if err != nil {
 		return nil, &RoleServiceError{Err: err}
 	}
@@ -1183,6 +1232,8 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 	n.dbManager = dbManager
+	n.homeBackend, n.homeDataDir = infra.Backend, infra.DataDir
+	n.homeMaxIndexes = infra.Index.MaxIndexes
 	// An isolated tenant's catalog records live in its home, which the
 	// system catalog does not list: the catalog pass asks every tenant with
 	// a barrier here for its records, and re-runs when one unseals.
@@ -1482,6 +1533,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				return nil, &UserServiceError{Err: err}
 			}
 			n.StoreResolver = resolver
+			// The host seeder writes an isolated tenant's roles to its home
+			// store through the same resolver.
+			if n.hostRoleSeeder != nil {
+				n.hostRoleSeeder.resolver = resolver
+			}
 			if werr := wireIdentityTeardown(n.Tenant, resolver, infra.AuditLogger); werr != nil {
 				return nil, &UserServiceError{Err: werr}
 			}
@@ -1505,7 +1561,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			if err != nil {
 				return nil, &RoleServiceError{Err: err}
 			}
-			routedRoles, err := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
+			routedRoles, err := role.NewRoutingService(resolver, role.WithQuota(iamQuota), role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 			if err != nil {
 				return nil, &RoleServiceError{Err: err}
 			}
@@ -1589,7 +1645,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if rgerr != nil {
 			return nil, &RoleServiceError{Err: rgerr}
 		}
-		routedRoles, roerr := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
+		routedRoles, roerr := role.NewRoutingService(resolver, role.WithQuota(iamQuota), role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 		if roerr != nil {
 			return nil, &RoleServiceError{Err: roerr}
 		}
@@ -1601,6 +1657,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		}
 	}
 
+	if err := iamQuota.bind(n.Tenant, log); err != nil {
+		return nil, &UserServiceError{Err: err}
+	}
+
 	// DELETE TENANT teardown (go-qrdb#413). The tenant service is built above
 	// in both branches -- barrier-backed when the seal subsystem is on,
 	// KV-backed when it is off -- and both need the same three seams, because
@@ -1610,17 +1670,18 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	//
 	// The reclaimer is the SAME service DROP DATABASE uses. A tenant's
 	// keyspace and a database's are the same shapes of key over different
-	// scopes, so there is one walk, not two.
+	// scopes, so there is one walk, not two. A tenant's also releases the
+	// cluster's records about it (tenantRecordReclaimer).
 	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
 		w.SetDatabaseLister(dbManager)
-		w.SetKeyspaceReclaimer(n.KeyspaceReclaim)
+		w.SetKeyspaceReclaimer(n.tenantReclaimer(n.KeyspaceReclaim))
 	}
 
 	// The tenant DEK keyring rides the StoreResolver both branches above
 	// build, so it is served whether or not the seal subsystem is enabled.
 	// An injected DEKProvider does not need the resolver, so it is served too.
 	if n.StoreResolver != nil || infra.DEKProvider != nil {
-		dekSvc, err := buildDEKService(infra.DEKProvider, n.StoreResolver, infra.KeyWrapRegistry, infra.KeyWrapProvider, infra.DEKKeyDir)
+		dekSvc, err := buildDEKService(n.StoreResolver, infra)
 		if err != nil {
 			return nil, err
 		}
@@ -1646,7 +1707,15 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		dbManager.SetLocalNode(id)
 	}
 	homes, _ := n.StoreResolver.(database.CatalogHomes)
-	catalog, err := database.NewKVCatalog(newKVStoreAdapter(n.KV, n.Index), homes)
+	// The system store is the guarded adapter, so a create numbers and
+	// publishes its record in one guarded batch (invariant D3,
+	// docs/plans/923.md): no reader ever sees a record whose generation is
+	// not yet settled. n.Transaction is built above, unconditionally.
+	catalogStore, err := newCatalogStore(n.KV, n.Index, n.Transaction)
+	if err != nil {
+		return nil, &DatabaseCatalogError{Err: err}
+	}
+	catalog, err := database.NewKVCatalog(catalogStore, homes)
 	if err != nil {
 		return nil, &DatabaseCatalogError{Err: err}
 	}
@@ -1670,13 +1739,19 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// before provisioning a tenant-scoped database. System-tenant creates
 	// short-circuit ahead of both checks.
 	if n.Tenant != nil {
-		dbOpts := buildDatabaseQuotaOpts(n.Tenant, log)
+		dbOpts, err := buildDatabaseQuotaOpts(n.Tenant, infra.SealBarrier != nil, log)
+		if err != nil {
+			return nil, err
+		}
 		if len(dbOpts) > 0 {
 			// Rebuild with both the quota/entitlement options and the placement
 			// options so neither set is dropped when the tenant service exists.
 			dbOpts = append(dbOpts, placementOpts...)
 			n.Database = service.NewDatabaseService(dbManager, dbOpts...)
 			wireLogReclaimer(n)
+		}
+		if err := meterCollections(n, log); err != nil {
+			return nil, err
 		}
 		// dbManager.Open warned for the barrier records it can classify
 		// alone; a volume- or raft-isolated tenant's needs the tenant
@@ -1798,9 +1873,6 @@ func infraClock(infra Infra) clock.Clock {
 	return infra.Clock
 }
 
-// buildDEKService builds the tenant DEK service. A non-nil provider is the
-// composer's dek.Provider seam and is served as is; otherwise the software
-// dek.Keyring is built over resolver.
 // buildLogService builds the verifiable-log service over the audit resolver
 // and the node's databases with the composer's head-signer provider; a nil
 // provider is the software default. It returns a nil service and no error when
@@ -1878,27 +1950,43 @@ func wireTenantLogsCloser(svc tenant.TenantServicer, logs service.LogService) {
 	w.SetTenantRuntimeCloser(&tenantLogsCloser{prior: g.TenantRuntimeCloser(), logs: forgetter})
 }
 
-func buildDEKService(provider dek.Provider, resolver tenant.StoreResolver, keyWrapRegistry keywrap.Registry, keyWrapProvider keywrap.Provider, keyDir string) (service.DEKServicer, error) {
-	if provider != nil {
-		svc, err := service.NewDEKService(provider)
+// buildDEKService builds the tenant DEK service. A non-nil infra.DEKProvider
+// is the composer's dek.Provider seam and is served as is; otherwise the
+// software dek.Keyring is built over resolver, wrapping under the key-wrap
+// registry or provider, key directory, provider ID and key reference infra
+// carries.
+func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKServicer, error) {
+	if infra.DEKProvider != nil {
+		// A composer's device holds its own keys: the key directory, the
+		// key-wrap provider ID and the key reference configure the software
+		// keyring only, so none of them reaches the device.
+		svc, err := service.NewDEKService(infra.DEKProvider)
 		if err != nil {
 			return nil, &DEKServiceError{Err: err}
 		}
 		return svc, nil
 	}
 	opts := []dek.KeyringOption{}
-	if keyWrapRegistry != nil {
+	if infra.KeyWrapRegistry != nil {
 		// A shared registry is already populated with whatever extras its
 		// composer (or the Backup service, built just above, which
 		// applies KeyWrapProvider to this SAME registry first) wants --
 		// registering KeyWrapProvider into it a second time here would
 		// collide. WithKeyWrapProvider's own doc comment reserves it for
 		// "no registry of its own"; a shared registry already covers it.
-		opts = append(opts, dek.WithKeyWrapRegistry(keyWrapRegistry))
-	} else if keyWrapProvider != nil {
-		opts = append(opts, dek.WithKeyWrapProvider(keyWrapProvider))
+		opts = append(opts, dek.WithKeyWrapRegistry(infra.KeyWrapRegistry))
+	} else if infra.KeyWrapProvider != nil {
+		opts = append(opts, dek.WithKeyWrapProvider(infra.KeyWrapProvider))
 	}
-	opts = append(opts, dek.WithKeyDir(keyDir))
+	opts = append(opts, dek.WithKeyDir(infra.DEKKeyDir))
+	// Unset, the keyring keeps its defaults: the built-in "software"
+	// provider, and the tenant ID as the key reference.
+	if infra.DEKProviderID != "" {
+		opts = append(opts, dek.WithProviderID(infra.DEKProviderID))
+	}
+	if infra.DEKKeyRef != nil {
+		opts = append(opts, dek.WithKeyRef(infra.DEKKeyRef))
+	}
 	keyring, err := dek.NewKeyring(resolver, opts...)
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
@@ -1920,51 +2008,172 @@ func buildPolicyService(resolver tenant.StoreResolver) (service.PolicyServicer, 
 	return svc, nil
 }
 
-// buildDatabaseQuotaOpts derives the DatabaseService options that wire the
-// tenant service's quota and entitlement enforcement. Returns nil when the
-// tenant service is not a QuotaProvider (no enforcement possible).
-func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, log *slog.Logger) []service.DatabaseServiceOption {
-	provider, ok := tenantSvc.(quota.QuotaProvider)
+// meterCollections holds the node's own collection service to the tenant's
+// collection limit. The service registry meters the ones it builds itself;
+// this one keys straight into the node's store, where a collection names no
+// tenant, so it counts the creates it makes and no earlier collection.
+func meterCollections(n *Node, log *slog.Logger) error {
+	collections, ok := n.Collection.(*service.CollectionService)
 	if !ok {
 		return nil
 	}
-	quotaSvc, err := quota.NewService(provider, log)
-	if err != nil {
+	provider, ok := n.Tenant.(quota.QuotaProvider)
+	if !ok {
 		return nil
 	}
+	usage, ok := n.Tenant.(service.QuotaUsageRecorder)
+	if !ok {
+		return nil
+	}
+	checker, err := quota.NewService(provider, log)
+	if err != nil {
+		return err
+	}
+	checker.RegisterCounter(quota.ResourceCollections, func(ctx context.Context, tenantID string) (int64, error) {
+		return n.Tenant.GetQuotaUsage(ctx, tenantID, quota.ResourceCollections)
+	})
+	if err := checker.RequireCounters(quota.ResourceCollections); err != nil {
+		return err
+	}
+	collections.WithCollectionQuotaChecker(checker).WithCollectionQuotaUsage(usage, nil)
+	return nil
+}
+
+// buildDatabaseQuotaOpts derives the DatabaseService options that wire the
+// tenant service's quota and entitlement enforcement. Returns nil when the
+// tenant service is not a QuotaProvider (no enforcement possible).
+//
+// entitlements also holds creates to the tenant's plan. A node without a seal
+// passes false: it enforces the numeric limits only.
+func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, entitlements bool, log *slog.Logger) ([]service.DatabaseServiceOption, error) {
+	provider, ok := tenantSvc.(quota.QuotaProvider)
+	if !ok {
+		return nil, nil
+	}
+	quotaSvc, err := quota.NewService(provider, log)
+	if err != nil {
+		return nil, err
+	}
 	// Current-usage counters read the persisted per-tenant usage record.
-	quotaSvc.RegisterCounter(quota.ResourceDatabases, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceDatabases)
-	})
-	quotaSvc.RegisterCounter(quota.ResourceRaftGroups, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceRaftGroups)
-	})
-	quotaSvc.RegisterCounter(quota.ResourceTotalReplicas, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas)
-	})
-	quotaSvc.RegisterCounter(quota.ResourceSQLiteDatabases, func(ctx context.Context, tenantID string) (int64, error) {
-		return tenantSvc.GetQuotaUsage(ctx, tenantID, quota.ResourceSQLiteDatabases)
-	})
+	for _, resource := range []quota.Resource{
+		quota.ResourceDatabases,
+		quota.ResourceRaftGroups,
+		quota.ResourceTotalReplicas,
+		quota.ResourceDedicatedWALGroups,
+		quota.ResourceSQLiteDatabases,
+	} {
+		quotaSvc.RegisterCounter(resource, func(ctx context.Context, tenantID string) (int64, error) {
+			return tenantSvc.GetQuotaUsage(ctx, tenantID, resource)
+		})
+	}
 	// ResourceReplicasPerGroup is a per-group cap evaluated against a zero
 	// current usage; the counter always reports zero so a CheckN reduces to
 	// "requested replicas <= MaxReplicasPerGroup".
 	quotaSvc.RegisterCounter(quota.ResourceReplicasPerGroup, func(ctx context.Context, tenantID string) (int64, error) {
 		return 0, nil
 	})
+	if err := quotaSvc.RequireCounters(service.DatabaseQuotaResources()...); err != nil {
+		return nil, err
+	}
 	opts := []service.DatabaseServiceOption{service.WithQuotaChecker(quotaSvc)}
-	if ec, ok := tenantSvc.(quota.EntitlementChecker); ok {
+	if ec, ok := tenantSvc.(quota.EntitlementChecker); ok && entitlements {
 		opts = append(opts, service.WithEntitlementChecker(ec))
 	}
 	// Route IsolationVolume database storage under the tenant's DataRoot.
 	if lookup, ok := tenantSvc.(service.TenantInfoLookup); ok {
 		opts = append(opts, service.WithTenantInfoLookup(lookup))
 	}
-	// Record per-database raft-group usage so MaxRaftGroups is enforced for each
-	// dedicated-raft (IsolationRaft) database.
+	// Record per-database usage, so the database, raft-group, replica and
+	// dedicated-WAL limits hold.
 	if rec, ok := tenantSvc.(service.QuotaUsageRecorder); ok {
 		opts = append(opts, service.WithQuotaUsageRecorder(rec))
 	}
-	return opts
+	return opts, nil
+}
+
+// identityQuota holds a tenant's users and roles to their limits. The stores
+// that use it are built before the tenant service, so it enforces from bind on.
+type identityQuota struct {
+	checker quota.Checker
+	usage   service.QuotaUsageRecorder
+}
+
+// IdentityQuotaOptions returns the store options that hold the tenants of
+// tenantSvc to their user and role limits.
+func IdentityQuotaOptions(tenantSvc tenant.TenantServicer, log *slog.Logger) (user.Option, role.Option, error) {
+	q := &identityQuota{}
+	if err := q.bind(tenantSvc, log); err != nil {
+		return nil, nil, err
+	}
+	return user.WithQuota(q), role.WithQuota(q), nil
+}
+
+// bind sets the tenant service whose records hold the limits and the usage.
+// One that reports no quotas leaves users and roles unmetered.
+func (q *identityQuota) bind(tenantSvc tenant.TenantServicer, log *slog.Logger) error {
+	provider, ok := tenantSvc.(quota.QuotaProvider)
+	if !ok {
+		return nil
+	}
+	quotaSvc, err := quota.NewService(provider, log)
+	if err != nil {
+		return err
+	}
+	for _, resource := range []quota.Resource{quota.ResourceUsers, quota.ResourceRoles} {
+		quotaSvc.RegisterCounter(resource, func(ctx context.Context, tenantID string) (int64, error) {
+			return tenantSvc.GetQuotaUsage(ctx, tenantID, resource)
+		})
+	}
+	if err := quotaSvc.RequireCounters(quota.ResourceUsers, quota.ResourceRoles); err != nil {
+		return err
+	}
+	q.checker, q.usage = quotaSvc, tenantSvc
+	return nil
+}
+
+// Reserve takes one unit of resource from tenantID's quota. The objects the
+// tenant already holds are counted first, and the limit is checked again in
+// the swap of the tenant record, so concurrent creates cannot share a slot.
+func (q *identityQuota) Reserve(ctx context.Context, tenantID string, resource quota.Resource, held func(context.Context) (int64, error)) error {
+	if q.checker == nil {
+		return nil
+	}
+	err := q.reserve(ctx, tenantID, resource, held)
+	if exceeded, ok := errors.AsType[*tenant.QuotaExceededError](err); ok {
+		return &quota.ExceededError{TenantID: tenantID, Resource: resource, Current: exceeded.Current, Limit: exceeded.Limit}
+	}
+	// A tenant without a record, as the system tenant on a node without a
+	// seal, has nowhere to set a limit.
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (q *identityQuota) reserve(ctx context.Context, tenantID string, resource quota.Resource, held func(context.Context) (int64, error)) error {
+	if counter, ok := q.usage.(interface {
+		CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error
+	}); ok {
+		if err := counter.CountQuotaUsage(ctx, tenantID, resource, held); err != nil {
+			return err
+		}
+	}
+	if err := q.checker.Check(ctx, tenantID, resource); err != nil {
+		return err
+	}
+	_, err := q.usage.IncrementQuotaUsage(ctx, tenantID, resource, 1)
+	return err
+}
+
+// Release gives one unit back, under a context detached from the caller's: a
+// create that failed because its deadline expired still returns its slot.
+func (q *identityQuota) Release(ctx context.Context, tenantID string, resource quota.Resource) {
+	if q.usage == nil {
+		return
+	}
+	rctx, cancel := database.DropRollbackContext(ctx)
+	defer cancel()
+	_, _ = q.usage.DecrementQuotaUsage(rctx, tenantID, resource, 1)
 }
 
 // credentialServiceOptions binds the barrier registry, when the node has one,
@@ -2354,7 +2563,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		barrierInit := newBarrierInit(n.KV, infraClock(infra))
 		perNodeKeys := perNodeBarrierKeysRequired(infra.Host)
 		tenantOpts = append(tenantOpts,
-			tenant.WithPerNodeBarrierKeysGate(perNodeKeys),
+			tenant.WithPerNodeBarrierKeysGate(isolatedTenantRequired(infra.Host, perNodeKeys)),
 			tenant.WithBarrierInitBook(barrierInit.book(perNodeKeys)))
 		// Tenant metadata (TenantInfo) is replicated cluster state: back it with
 		// the REPLICATED system shard via the KV service — exactly like the
@@ -2375,7 +2584,9 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		n.hostRoleSeeder.tenants = tenantSvcInst
 		barrierInit.selfInit = tenantSvcInst
 		barrierInit.tenants = tenantSvcInst
+		barrierInit.members = infra.Host
 		n.BarrierInit = barrierInit
+		n.PlacementPolicy = barrierInit.placementPolicies(infra.Host, servingSetPlacementRequired(infra.Host), n.tenantCA)
 
 		// One-time, non-fatal compatibility migration: older builds persisted
 		// TenantInfo to the node-local seal store. Copy any such records that are
@@ -2505,7 +2716,10 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 	// The anchor every node verifies a tenant barrier's epoch-1 init statement
 	// against is the first admin onboarding records.
 	if n.BarrierInit != nil {
-		onboardingDeps.BarrierAnchors = n.BarrierInit.Anchors
+		onboardingDeps.BarrierAnchors = onboardingPins{Pins: n.BarrierInit.Anchors, kv: n.BarrierInit.KV}
+	}
+	if n.PlacementPolicy != nil {
+		onboardingDeps.PlacementPolicies = n.PlacementPolicy
 	}
 	// The resolver routes isolated tenants to their home stores, so it is
 	// also what provisions one; its source is attached once the data plane
@@ -2667,6 +2881,16 @@ func resolveReplicaID(id uint64) uint64 {
 		return 1
 	}
 	return id
+}
+
+// nodeUserIDGenerator is the generator BuildServices' user stores share: the
+// process's one generator for the node's replica id (useridgen.For), the one
+// every other user store in the process (cmd/qrdbd's bootstrap stores) takes
+// too, so they all draw from one sequence. Two Snowflake generators seeded
+// with the same replica id each start at zero and repeat each other's ids
+// within a millisecond (go-qrdb#2608).
+func nodeUserIDGenerator(infra Infra) (dao.IDGenerator, error) {
+	return useridgen.For(resolveReplicaID(infra.ReplicaID))
 }
 
 // moveJournalReplicaRefusal is the placement store's replica-add fence

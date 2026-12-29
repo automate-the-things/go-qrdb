@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package file provides a file-backed storage engine with a flat,
 // content-addressed on-disk layout: each key's file is named by a
@@ -50,8 +49,9 @@ var (
 	_ storage.Storage = (*Engine)(nil)
 	_ storage.Syncer  = (*Engine)(nil)
 
-	_ storage.Exclusive  = (*Engine)(nil)
-	_ storage.ReadWriter = lockedView{}
+	_ storage.Exclusive      = (*Engine)(nil)
+	_ storage.PendingSettler = (*Engine)(nil)
+	_ storage.ReadWriter     = lockedView{}
 )
 
 // Engine is a file-based storage engine with a hashed, flat on-disk layout.
@@ -466,6 +466,18 @@ func (e *Engine) unlockWrites(err error) error {
 	err = e.unlockFiles(err)
 	e.lease.Release()
 	return err
+}
+
+// SettlePending implements storage.PendingSettler: it finishes the commit a
+// failed batch left journaled (commitBufferedOps keeps the journal when its
+// apply fails), as the next write would before it is admitted (lockWrites).
+// A nil error means no journal is left; an error means the commit is still
+// pending.
+func (e *Engine) SettlePending() error {
+	if err := e.lockWrites(); err != nil {
+		return err
+	}
+	return e.unlockWrites(nil)
 }
 
 // unlockFiles releases what lockFiles took and returns err, or the unlock's
@@ -977,8 +989,7 @@ func (e *Engine) DeleteRange(start, end []byte) (err error) {
 	return e.deleteRange(start, end)
 }
 
-// deleteRange is DeleteRange without the write lock, for callers that already
-// hold it: a batch commit and open-time recovery.
+// deleteRange is DeleteRange without the write lock, which the caller holds.
 func (e *Engine) deleteRange(start, end []byte) error {
 	if e.closed.Load() {
 		return &storage.ClosedError{}

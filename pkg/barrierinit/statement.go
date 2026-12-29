@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package barrierinit is the barrier owner's signed init statement: what every
 // node serving an isolated barrier initialises its own key from, so that no
@@ -41,12 +40,12 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // messageContext domain-separates the signed encoding from every other
@@ -316,91 +315,19 @@ func Verify(s InitStatement, a Anchors) error {
 	if err := s.wellFormed(true); err != nil {
 		return err
 	}
-	at := a.At
-	if at.IsZero() {
-		at = time.Now()
+	err := CheckSigner(Signed{
+		Epoch:       s.Epoch,
+		IssuedAt:    s.IssuedAt,
+		SPKI:        s.SignerSPKI,
+		Certificate: s.SignerCertificate,
+		Message:     s.Message(),
+		Signature:   s.Signature,
+	}, a)
+	var refused *SignerError
+	if errors.As(err, &refused) {
+		return s.refuse(refused.Reason, refused.Err)
 	}
-	if s.issued().After(at) {
-		return s.refuse(ReasonIssuedInFuture, nil)
-	}
-	parsed, err := x509.ParsePKIXPublicKey(s.SignerSPKI)
-	if err != nil {
-		return s.refuse(ReasonMalformedKey, err)
-	}
-	signer := certifiedSigned
-	switch {
-	case s.Epoch == 1 && len(s.SignerCertificate) > 0:
-		// A certified epoch 1 is the platform's, signing for an owner who
-		// chose platform custody: only the cluster CA vouches for it.
-		if a.Platform == nil {
-			return s.refuse(ReasonNoAnchor, nil)
-		}
-		a.CA = nil
-	case s.Epoch == 1:
-		signer = firstAdminSigned
-	}
-	if err := signer(s, a, parsed); err != nil {
-		return err
-	}
-	if !mtls.VerifyNonceSignature(parsed, s.Message(), s.Signature) {
-		return s.refuse(ReasonBadSignature, nil)
-	}
-	return nil
-}
-
-// firstAdminSigned checks that the signing key is the pending first admin's.
-func firstAdminSigned(s InitStatement, a Anchors, pub crypto.PublicKey) error {
-	if a.FirstAdmin == "" {
-		return s.refuse(ReasonNoAnchor, nil)
-	}
-	tp, err := user.PublicKeySPKIThumbprint(pub)
-	if err != nil {
-		return s.refuse(ReasonMalformedKey, err)
-	}
-	if tp != a.FirstAdmin {
-		return s.refuse(ReasonWrongSigner, nil)
-	}
-	return nil
-}
-
-// certifiedSigned checks that the signing key is the subject of a client
-// certificate that was valid at the statement's issue time and chained then to
-// the owner's CA, or to the cluster CA when the owner chose platform custody.
-func certifiedSigned(s InitStatement, a Anchors, _ crypto.PublicKey) error {
-	if a.CA == nil && a.Platform == nil {
-		return s.refuse(ReasonNoAnchor, nil)
-	}
-	if len(s.SignerCertificate) == 0 {
-		return s.refuse(ReasonUntrustedCertificate, nil)
-	}
-	cert, err := x509.ParseCertificate(s.SignerCertificate)
-	if err != nil {
-		return s.refuse(ReasonUntrustedCertificate, err)
-	}
-	issued := s.issued()
-	if issued.Before(cert.NotBefore) || issued.After(cert.NotAfter) {
-		return s.refuse(ReasonNotValidAtIssue, nil)
-	}
-	var chainErr error
-	for _, roots := range []*x509.CertPool{a.CA, a.Platform} {
-		if roots == nil {
-			continue
-		}
-		if _, chainErr = cert.Verify(x509.VerifyOptions{
-			Roots:       roots,
-			CurrentTime: issued,
-			KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		}); chainErr == nil {
-			break
-		}
-	}
-	if chainErr != nil {
-		return s.refuse(ReasonUntrustedCertificate, chainErr)
-	}
-	if !bytes.Equal(cert.RawSubjectPublicKeyInfo, s.SignerSPKI) {
-		return s.refuse(ReasonWrongSigner, nil)
-	}
-	return nil
+	return err
 }
 
 // wellFormed checks every field's presence and size; signed also requires a
@@ -484,11 +411,6 @@ func (s InitStatement) Matches(e Expect) error {
 		return s.refuse(ReasonMismatch, nil)
 	}
 	return nil
-}
-
-// issued is the statement's signed issue time.
-func (s InitStatement) issued() time.Time {
-	return time.Unix(s.IssuedAt, 0)
 }
 
 func (s InitStatement) refuse(reason Reason, err error) *InitStatementError {

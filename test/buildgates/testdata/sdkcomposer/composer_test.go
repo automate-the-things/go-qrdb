@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package composer
 
@@ -150,5 +149,51 @@ func TestWebTransportErrorsAreNamed(t *testing.T) {
 	}
 	if _, _, ok := WebTransportStreamErrorCode(errors.New("other")); ok {
 		t.Fatal("WebTransportStreamErrorCode read a code out of a non-stream error")
+	}
+}
+
+func TestKeyProviderFailuresAreTyped(t *testing.T) {
+	ctx := context.Background()
+	req := sdk.BarrierKeyRequest{Barrier: "tenant/acme", KeyRef: "kms://acme"}
+
+	_, err := AttestedKeys{Refuse: true}.BarrierStrategy(ctx, req)
+	var refused *sdk.BarrierKeyRefusedError
+	if !errors.As(err, &refused) || refused.Barrier != req.Barrier {
+		t.Fatalf("refusal = %v; want a *BarrierKeyRefusedError for %s", err, req.Barrier)
+	}
+	if got, ok := sdk.BarrierKeyOutcomeOf(err); !ok || got != sdk.BarrierKeyRefused {
+		t.Fatalf("BarrierKeyOutcomeOf(refusal) = %q, %v; want refused", got, ok)
+	}
+
+	down := errors.New("hsm unreachable")
+	_, err = AttestedKeys{Down: down}.BarrierStrategy(ctx, req)
+	var unavailable *sdk.BarrierKeyUnavailableError
+	if !errors.As(err, &unavailable) || !errors.Is(err, down) {
+		t.Fatalf("outage = %v; want a *BarrierKeyUnavailableError wrapping the cause", err)
+	}
+	if got, ok := sdk.BarrierKeyOutcomeOf(err); !ok || got != sdk.BarrierKeyUnavailable {
+		t.Fatalf("BarrierKeyOutcomeOf(outage) = %q, %v; want unavailable", got, ok)
+	}
+
+	// What a node answers a barrier init or unseal with carries the outcome
+	// only; the sentinels still name it.
+	for _, tc := range []struct {
+		err  error
+		want sdk.BarrierKeyOutcome
+	}{
+		{fmt.Errorf("init: %w", &sdk.BarrierKeyRefusedError{Barrier: req.Barrier}), sdk.BarrierKeyRefused},
+		{fmt.Errorf("unseal: %w", &sdk.BarrierKeyUnavailableError{Barrier: req.Barrier}), sdk.BarrierKeyUnavailable},
+		{errors.New("other"), ""},
+	} {
+		if got := BarrierKeyFailure(tc.err); got != tc.want {
+			t.Fatalf("BarrierKeyFailure(%v) = %q; want %q", tc.err, got, tc.want)
+		}
+	}
+	if _, ok := sdk.BarrierKeyOutcomeOf(nil); !ok {
+		t.Fatal("BarrierKeyOutcomeOf(nil) is not an outcome; want released")
+	}
+	if !errors.Is(&sdk.BarrierKeyRefusedError{}, sdk.ErrBarrierKeyRefused) ||
+		!errors.Is(&sdk.BarrierKeyUnavailableError{}, sdk.ErrBarrierKeyUnavailable) {
+		t.Fatal("the typed failures do not match their sentinels")
 	}
 }

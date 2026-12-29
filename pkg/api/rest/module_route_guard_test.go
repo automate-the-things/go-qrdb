@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -166,6 +165,29 @@ func TestModuleRouteGuard_UncoveredDirectRouteStillFailsDefaultDeny(t *testing.T
 	msg, ok := got.(string)
 	if !ok || !strings.Contains(msg, "DEFAULT-DENY") || !strings.Contains(msg, "/v1/bare/unpermissioned") {
 		t.Fatalf("construction panicked with %#v, want the default-deny assertion naming the route", got)
+	}
+}
+
+// TestModuleRouteGuard_DirectRouteWithTrailingSlashFailsDefaultDeny: a
+// direct route differing from a protected built-in only by a trailing slash
+// is a different route to chi, served by the module's handler, so the
+// built-in's permission does not cover it (go-qrdb#2597 finding 1).
+func TestModuleRouteGuard_DirectRouteWithTrailingSlashFailsDefaultDeny(t *testing.T) {
+	for name, register := range map[string]func(r *apimodule.HTTPRegistrar){
+		"Get":        func(r *apimodule.HTTPRegistrar) { r.Get("/status/", noopHandler) },
+		"HandleFunc": func(r *apimodule.HTTPRegistrar) { r.HandleFunc("/status/", noopHandler) },
+		// chi upper-cases a method; the claim keeps the module's spelling,
+		// which must still be held to exact coverage (go-qrdb#2597 P0).
+		"MethodFunc lower case": func(r *apimodule.HTTPRegistrar) { r.MethodFunc("get", "/status/", noopHandler) },
+		"Method mixed case":     func(r *apimodule.HTTPRegistrar) { r.Method("Get", "/status/", http.HandlerFunc(noopHandler)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := constructPanic(t, &httpModule{name: "slash", register: register})
+			msg, ok := got.(string)
+			if !ok || !strings.Contains(msg, "DEFAULT-DENY") || !strings.Contains(msg, "GET /status/") {
+				t.Fatalf("construction panicked with %#v, want the default-deny assertion naming GET /status/", got)
+			}
+		})
 	}
 }
 

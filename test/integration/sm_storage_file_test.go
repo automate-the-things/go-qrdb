@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -119,23 +117,32 @@ func TestRaftSMOverFileStorage_ServesAndSurvivesRestart(t *testing.T) {
 
 // TestRaftSMOverFileStorage_SealedLeavesNoPlaintextOnDisk is the at-rest
 // acceptance for file replica storage: a sealed 3-node raft group running
-// --sm disk --sm-storage file applies a write on every replica, and no file
-// under any replica's state machine directory holds the key or the value in
-// the clear -- each replica's record files go through the barrier's
+// --sm disk --sm-storage file applies a write on every replica; after a
+// graceful stop of every node, so the walk reads only what stays on disk, no
+// file under any replica's state machine directory holds the key or the value
+// in the clear -- each replica's record files go through the barrier's
 // encrypting filesystem exactly as a standalone file store's do.
 func TestRaftSMOverFileStorage_SealedLeavesNoPlaintextOnDisk(t *testing.T) {
 	const (
 		key   = "sealed-sm-file-sentinel-key"
 		value = "sealed-sm-file-sentinel-value"
 	)
-	adminPorts, dataDirs, ca := startThreeNodeCluster(t, "disk", "--sm-storage", "file")
+	adminPorts, dataDirs, ca, logs := startThreeNodeClusterLogged(t, "disk", "--sm-storage", "file")
 	leader := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
 	httpPut(t, ca, leader, key, []byte(value))
 
 	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	for i, port := range adminPorts {
+	for _, port := range adminPorts {
 		awaitLocalValue(t, client, port, key, value, 60*time.Second)
+	}
 
+	// A running replica creates and renames its own temporary journal files;
+	// stop every node so the walk reads only what stays on disk.
+	for i := range logs {
+		stopNode(t, logs[i].cmd, 30*time.Second)
+	}
+
+	for i := range dataDirs {
 		smDir := filepath.Join(dataDirs[i], "sm")
 		files := 0
 		err := filepath.WalkDir(smDir, func(p string, d fs.DirEntry, walkErr error) error {

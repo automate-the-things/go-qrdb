@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package memory
 
@@ -23,10 +22,20 @@ import (
 	"github.com/tidwall/btree"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/internal/boundediter"
 )
 
 // Compile-time interface assertion.
 var _ storage.Storage = (*MemoryStorage)(nil)
+
+// boundedIteration marks MemoryStorage's iterators as lazy under an
+// unexported field name, so the mark adds nothing to its public API.
+type boundedIteration = boundediter.Marker
+
+// The mark is read only at run time (boundediter.Marked asserts an
+// unexported method on the store), which the unused linter cannot see; this
+// selects the embedded field at compile time so the mark counts as used.
+var _ = func(s *MemoryStorage) boundedIteration { return s.boundedIteration }
 
 // entry is a key-value pair stored in the btree.
 type entry struct {
@@ -46,6 +55,10 @@ func entryLess(a, b entry) bool {
 // Thread safety: reads are guarded by RLock, writes by Lock on the RWMutex.
 // The closed flag uses atomic.Bool for lock-free state checking.
 type MemoryStorage struct {
+	// Its iterators step through the key space lazily
+	// (storage.IteratesBounded).
+	boundedIteration
+
 	tree   *btree.BTreeG[entry]
 	mu     sync.RWMutex
 	closed atomic.Bool

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -31,6 +30,7 @@ import (
 // find a directory whose removal failed. DropTenantRecords then removes the
 // records the boot path restores from.
 func TestReleaseTenant_ThenDropRecords_KeepsTheBytesUntilTheCallerDecides(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	allocator, _ := reg.volumeResources()
@@ -88,6 +88,7 @@ func TestReleaseTenant_ThenDropRecords_KeepsTheBytesUntilTheCallerDecides(t *tes
 // exactly the one directory RequireInsideLocalPool resolves; a tenant with
 // no Assignment reports no candidates (nil, nil) rather than an error.
 func TestTenantDataRootCandidates_NamesTheResolvedAssignment(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 
@@ -139,6 +140,7 @@ func TestTenantDataRootCandidates_WithoutAPoolReturnsError(t *testing.T) {
 // of state the registry can hold for it -- the in-memory barrier and the
 // catalog Assignment -- and back to none.
 func TestHasTenantState_TracksEveryHoldingOfAnId(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 
@@ -175,6 +177,7 @@ func TestHasTenantState_TracksEveryHoldingOfAnId(t *testing.T) {
 // store, so sealing the system barrier must not hide it -- the answer rests
 // on the catalog, which HasTenantState consults regardless of seal state.
 func TestHasTenantState_SealedSystemBarrierStillSeesTheAssignment(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg, _ := newPooledTestRegistry(t)
 	reserveTestVolumeTenant(t, reg, "acme")

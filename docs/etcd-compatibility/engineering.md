@@ -118,6 +118,7 @@ records to etcd `mvccpb.KeyValue` and builds the etcd response header.
 | `Compact` to a revision already compacted, or above the current one | `ErrGRPCCompacted` / `ErrGRPCFutureRev`; nothing changes | **yes** |
 | Barrier sealed | requests refused | **yes** |
 | The state machine keeps no MVCC revision history (the default `pebble`) | the server refuses to start (`etcd.RevisionHistoryRequiredError`); a `Put` that reaches one is `FailedPrecondition`, never revision 0 | **yes** |
+| The database has no transaction service (no stock composition; an embedder's own service registry) | the server refuses to start (`service.CapabilityUnsupportedError`): a put or delete is never answered from a separate read | **yes** |
 
 **Streams end when their database stops serving.** A `Watch` or
 `LeaseKeepAlive` stream is guarded by its database (`etcd.StreamGuard`): the

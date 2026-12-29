@@ -48,9 +48,10 @@ type Session struct {
 	applicationProtocol string
 	flowControlEnabled  bool
 
-	ctx      context.Context
-	closeMx  sync.Mutex
-	closeErr error // not nil once the session is closed
+	ctx       context.Context
+	ctxCancel context.CancelFunc // run by the CONNECT stream loops as they end
+	closeMx   sync.Mutex
+	closeErr  error // not nil once the session is closed
 
 	capsuleQueueMx      sync.Mutex
 	capsuleQueue        []capsule
@@ -82,6 +83,23 @@ func newSession(
 	applicationProtocol string,
 	fc sessionFlowControl,
 ) *Session {
+	c := newUnstartedSession(ctx, sessionID, conn, str, applicationProtocol, fc)
+	c.start()
+	return c
+}
+
+// newUnstartedSession returns a session whose CONNECT stream loops do not run
+// yet: it accepts the peer's streams, and queues capsules, until start. The
+// server adds it to the session manager before the 200 is sent, when writes
+// to the stream still fail.
+func newUnstartedSession(
+	ctx context.Context,
+	sessionID sessionID,
+	conn *quic.Conn,
+	str http3Stream,
+	applicationProtocol string,
+	fc sessionFlowControl,
+) *Session {
 	ctx, ctxCancel := context.WithCancel(ctx)
 	c := &Session{
 		sessionID:           sessionID,
@@ -90,6 +108,7 @@ func newSession(
 		applicationProtocol: applicationProtocol,
 		flowControlEnabled:  fc.Enabled,
 		ctx:                 ctx,
+		ctxCancel:           ctxCancel,
 		capsuleQueueUpdated: make(chan struct{}, 1),
 	}
 	if fc.Enabled {
@@ -134,16 +153,20 @@ func newSession(
 		c.outgoingDataFC,
 		c.queueCapsule,
 	)
-
-	go func() {
-		defer ctxCancel()
-		c.readFromConnectStream()
-	}()
-	go func() {
-		defer ctxCancel()
-		c.writeToConnectStream()
-	}()
 	return c
+}
+
+// start runs the session's CONNECT stream reader and writer; the session's
+// context ends when either does.
+func (s *Session) start() {
+	go func() {
+		defer s.ctxCancel()
+		s.readFromConnectStream()
+	}()
+	go func() {
+		defer s.ctxCancel()
+		s.writeToConnectStream()
+	}()
 }
 
 func (s *Session) readFromConnectStream() {

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package sdk
 
@@ -220,9 +219,18 @@ func (a *kvStoreAdapter) PutAllIfUnchanged(ctx context.Context, guardKey string,
 // can remove one key and write others in the same atomic step a move/rename
 // needs. See PutIfAbsent for why the capability type-assertion cannot fail
 // in practice and what it reports when it does.
+//
+// The capability is HasGuardedBatch's, checked before anything is sent: an
+// embedded transport built without a transaction service has
+// ExecuteTransaction but not the batch, and is refused here with
+// kvstore.ErrAtomicWriteUnsupported (which pkg/dao reports as
+// *AtomicBatchUnsupportedError) instead of with the transport's own
+// missing-service error. A remote transport cannot know before it asks: a
+// capability refusal from ExecuteTransaction (a node whose /tx answers 501,
+// say) is returned as *kvstore.GuardedBatchUnsupportedError wrapping it.
 func (a *kvStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	tx, ok := a.kv.(transport.TransactionClient)
-	if !ok {
+	if !ok || !a.HasGuardedBatch() {
 		return false, kvstore.ErrAtomicWriteUnsupported
 	}
 
@@ -284,6 +292,16 @@ func (a *kvStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 
 	resp, err := tx.ExecuteTransaction(ctx, &transport.TransactionRequest{Compares: compares, SuccessOps: ops})
 	if err != nil {
+		// A capability refusal (a remote node without a transaction service:
+		// REST answering 501, an MCP server without the qrdb_tx_execute tool;
+		// or a transport that cannot carry the batch's keys or values)
+		// wrote nothing and says the batch cannot run here: report it as
+		// kvstore.GuardedBatchUnsupportedError, which pkg/dao turns into
+		// *AtomicBatchUnsupportedError, keeping the refusal as its cause.
+		var unsupported *transport.CapabilityUnsupportedError
+		if errors.As(err, &unsupported) {
+			return false, &kvstore.GuardedBatchUnsupportedError{Err: err}
+		}
 		return false, err
 	}
 	return resp.Succeeded, nil

@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -47,6 +45,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -323,6 +322,14 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	createVolumePoolREST(t, sysClient, leaderPort, "default")
 	waitForVolumePoolReady(t, sysClient, leaderPort, "default", len(dataDirs), 60*time.Second)
 
+	// Each node learns of a feature's activation on its own, and the barrier
+	// init goes to every node: one that has not learned of these two yet
+	// refuses it, whatever the node that took the tenant create knows
+	// (go-qrdb#3014).
+	for _, f := range []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys} {
+		waitForFeatureActive(t, logs, f, 90*time.Second)
+	}
+
 	// The passphrase tenant: its first admin initializes the barrier as
 	// passphrase through the leader alone. The CLI sends the init to every
 	// node serving the barrier, and the home group forms once they hold their
@@ -357,8 +364,9 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	// A tenant's barrier is migrated under tenant_barrier:enable_encryption
 	// for THAT tenant (go-qrdb#791): the system root, outside the tenant, is
 	// refused before anything else is decided.
-	if b, s := iraftAPIPost(t, sysClient,
+	if b, s := postRetryingRetryable(t, sysClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/enable-encryption", leaderPort),
+		retryableCreateWindow,
 		map[string]interface{}{"tenant_id": tenantID, "strategy": "passphrase", "passphrase": []byte(tenantPass)},
 	); s != http.StatusForbidden {
 		t.Fatalf("system-root tenant enable-encryption: status %d, want 403; body: %s", s, b)
@@ -399,14 +407,16 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	// tenant's barrier is migrated under tenant_barrier:enable_encryption for
 	// THAT tenant (go-qrdb#791): the system root, outside the tenant, is
 	// refused, and the tenant's own identity holding the permission migrates.
-	if b, s := iraftAPIPost(t, sysClient,
+	if b, s := postRetryingRetryable(t, sysClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/enable-encryption", leaderPort),
+		retryableCreateWindow,
 		map[string]interface{}{"tenant_id": migTenantID, "strategy": "passphrase", "passphrase": []byte(tenantPass)},
 	); s != http.StatusForbidden {
 		t.Fatalf("system-root tenant enable-encryption: status %d, want 403; body: %s", s, b)
 	}
-	if b, s := iraftAPIPost(t, migTenantClient,
+	if b, s := postRetryingRetryable(t, migTenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/enable-encryption", leaderPort),
+		retryableCreateWindow,
 		map[string]interface{}{"tenant_id": migTenantID, "strategy": "passphrase", "passphrase": []byte(tenantPass)},
 	); s != http.StatusOK && s != http.StatusAccepted {
 		t.Fatalf("tenant enable-encryption: status %d, body: %s", s, b)
@@ -426,7 +436,18 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 			return ok && strategy == "passphrase" && !sealed
 		},
 		untouched: func(i int) error {
-			if strategy, _, ok := tenantBarrierStatusJSON(t, migTenantClient, adminPorts[i], migTenantID); !ok || strategy != "none" {
+			// The status read is polled: while another replica recycles
+			// its shard, a node answers 503 for a moment (the tenant's
+			// home store or IAM shard is between owners), which says
+			// nothing about this node's barrier (go-qrdb#2416). Only an
+			// answer is judged, and it must be none.
+			var strategy string
+			var ok bool
+			pollUntil(30*time.Second, 250*time.Millisecond, func() bool {
+				strategy, _, ok = tenantBarrierStatusJSON(t, migTenantClient, adminPorts[i], migTenantID)
+				return ok
+			})
+			if !ok || strategy != "none" {
 				return fmt.Errorf("tenant barrier strategy %q (ok=%v), want none", strategy, ok)
 			}
 			return nil
@@ -452,10 +473,15 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	// Cluster sealing (docs/barrier-seal): the tenant's own admin seals its
 	// barrier through ONE node, a follower, and the seal reaches every
 	// replica. Each replica is then unsealed with the tenant's passphrase on
-	// that replica; the first unseal clears the cluster record.
+	// that replica; the first unseal clears the cluster record. The seal and
+	// each unseal retry the server's typed retry (503/504): a replica answers
+	// it for a moment while the tenant's IAM shard is closed and reopened
+	// around the seal, and a one-shot request made the test flaky
+	// (go-qrdb#2416).
 	sealIdx := (adminPortIndex(t, adminPorts, newLeaderPort) + 1) % 3
-	if b, s := iraftAPIPost(t, tenantClient,
+	if b, s := postRetryingRetryable(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/tenants/%s/barrier/seal", adminPorts[sealIdx], tenantID),
+		retryableCreateWindow,
 		map[string]interface{}{},
 	); s != http.StatusOK && s != http.StatusNoContent {
 		t.Fatalf("tenant barrier seal via node %d: status %d, body: %s", sealIdx+1, s, b)
@@ -473,8 +499,9 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	}
 	t.Logf("tenant seal through node %d reached every replica", sealIdx+1)
 	for i := range 3 {
-		if b, s := iraftAPIPost(t, tenantClient,
+		if b, s := postRetryingRetryable(t, tenantClient,
 			fmt.Sprintf("https://127.0.0.1:%d/v1/tenants/%s/barrier/unseal", adminPorts[i], tenantID),
+			retryableCreateWindow,
 			map[string]interface{}{"key": []byte(tenantPass)},
 		); s != http.StatusOK && s != http.StatusNoContent {
 			t.Fatalf("node %d tenant unseal: status %d, body: %s", i+1, s, b)
@@ -588,8 +615,9 @@ func onboardRaftTenantDBAdmin(t *testing.T, ca *testCA, sysClient *http.Client, 
 // tenant behind tenantClient and writes seed through it.
 func createSeededRF3Database(t *testing.T, tenantClient *http.Client, leaderPort int, dbName string, seed map[string]string) {
 	t.Helper()
-	if b, s := iraftAPIPost(t, tenantClient,
+	if b, s := postRetryingRetryable(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
+		retryableCreateWindow,
 		map[string]interface{}{"name": dbName, "backend": "pebble", "replicas": 3},
 	); s != http.StatusCreated && s != http.StatusOK {
 		t.Fatalf("create database %s: status %d, body: %s", dbName, s, b)
@@ -627,7 +655,8 @@ func assertTenantData(t *testing.T, tenantClient *http.Client, port int, dbName 
 // fanOutPassphraseBarrierInit initializes tenantID's barrier as passphrase
 // with the real CLI, as the first admin, through the node on adminPort, and
 // asserts the CLI reports the init accepted by the node on every one of
-// raftPorts.
+// raftPorts. It sends the init again while a node refuses it only because
+// per-node-barrier-keys has not activated there yet.
 func fanOutPassphraseBarrierInit(t *testing.T, cli string, adminPort int, caPath string, certPEM, keyPEM []byte, tenantID, passphrase string, raftPorts []int) {
 	t.Helper()
 	dir := t.TempDir()
@@ -638,17 +667,92 @@ func fanOutPassphraseBarrierInit(t *testing.T, cli string, adminPort int, caPath
 	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runCLI(t, cli,
-		"--server", fmt.Sprintf("https://127.0.0.1:%d", adminPort),
-		"--ca-file", caPath, "--cert-file", certPath, "--key-file", keyPath, "--timeout", "60s",
-		"tenant", "barrier-init", "--id", tenantID, "--strategy", "passphrase", "--passphrase", passphrase)
-	if err != nil {
-		t.Fatalf("tenant barrier-init through node on %d: %v\noutput: %s", adminPort, err, out)
-	}
-	for _, port := range raftPorts {
-		if want := fmt.Sprintf("127.0.0.1:%d: OK", port); !strings.Contains(out, want) {
-			t.Fatalf("tenant barrier-init output lacks %q:\n%s", want, out)
+	initialized := make(map[int]bool, len(raftPorts))
+	var out string
+	if !pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+		var err error
+		out, err = runCLI(t, cli,
+			"--server", fmt.Sprintf("https://127.0.0.1:%d", adminPort),
+			"--ca-file", caPath, "--cert-file", certPath, "--key-file", keyPath, "--timeout", "60s",
+			"tenant", "barrier-init", "--id", tenantID, "--strategy", "passphrase", "--passphrase", passphrase)
+		pending, readErr := readBarrierInitFanOut(out, raftPorts, initialized)
+		if readErr != nil {
+			t.Fatalf("tenant barrier-init through node on %d: %v (CLI: %v)\noutput: %s", adminPort, readErr, err, out)
 		}
+		return !pending
+	}) {
+		t.Fatalf("per-node-barrier-keys is still not active on every node\noutput: %s", out)
+	}
+}
+
+// readBarrierInitFanOut reads one tenant barrier-init's answer from the node
+// on each of raftPorts, and records in initialized the nodes that accepted it.
+// It reports pending while a node refused only because per-node-barrier-keys
+// has not activated on it yet: a refusal made before any side effect, so the
+// init may be sent again. A node that accepted an earlier one then answers that
+// it is already initialized. Every other answer, or none, is an error.
+func readBarrierInitFanOut(out string, raftPorts []int, initialized map[int]bool) (pending bool, err error) {
+	for _, port := range raftPorts {
+		node := fmt.Sprintf("127.0.0.1:%d: ", port)
+		var answer string
+		for line := range strings.Lines(out) {
+			if rest, ok := strings.CutPrefix(line, node); ok {
+				answer = strings.TrimSpace(rest)
+				break
+			}
+		}
+		refusal, refused := strings.CutPrefix(answer, "refused: ")
+		switch {
+		case answer == "OK":
+			initialized[port] = true
+		case refused && initialized[port] && strings.Contains(refusal, "barrier already initialized"):
+		case refused && !initialized[port] && strings.Contains(refusal, `cluster feature "per-node-barrier-keys" is not active yet`):
+			pending = true
+		default:
+			return false, fmt.Errorf("node on %d did not accept the init: %q", port, answer)
+		}
+	}
+	return pending, nil
+}
+
+// TestReadBarrierInitFanOut proves, without a cluster, that only the
+// per-node-barrier-keys activation refusal is retried.
+func TestReadBarrierInitFanOut(t *testing.T) {
+	const (
+		notActive = `refused: featuregate: cluster feature "per-node-barrier-keys" is not active yet: every node must run a release that supports it`
+		already   = "refused: qrdb/seal: barrier already initialized"
+	)
+	cases := []struct {
+		name        string
+		first       string
+		second      string
+		initialized bool
+		pending     bool
+		wantErr     bool
+	}{
+		{name: "accepted", first: "OK", second: "OK"},
+		{name: "not active on one node", first: "OK", second: notActive, pending: true},
+		{name: "retry after the first node accepted", first: already, second: "OK", initialized: true},
+		{name: "initialized by someone else", first: already, second: "OK", wantErr: true},
+		{name: "another feature", first: "OK", second: `refused: cluster feature "cluster-shard-ids" is not active yet`, wantErr: true},
+		{name: "another refusal beside a pending one", first: notActive, second: "refused: permission denied", wantErr: true},
+		{name: "no answer", first: "OK", second: "", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := "127.0.0.1:7001: " + tc.first + "\n"
+			if tc.second != "" {
+				out += "127.0.0.1:7002: " + tc.second + "\n"
+			}
+			initialized := map[int]bool{7001: tc.initialized}
+			pending, err := readBarrierInitFanOut(out, []int{7001, 7002}, initialized)
+			if pending != tc.pending || (err != nil) != tc.wantErr {
+				t.Fatalf("readBarrierInitFanOut = %v, %v, want pending %v, error %v", pending, err, tc.pending, tc.wantErr)
+			}
+			if tc.first == "OK" && !initialized[7001] {
+				t.Error("an accepted init was not recorded")
+			}
+		})
 	}
 }
 

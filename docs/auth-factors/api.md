@@ -125,6 +125,25 @@ Every SDK client decodes the reason back into
 is distinguished from a duplicate credential (`ErrFactorAlreadyExists`, the
 same class) by the reason, never by the message.
 
+### `ListStrict` — every factor or an error (in process only)
+
+`List` is the display read: it walks the user's index and skips what it cannot
+read, so a factor the index does not name, a record that cannot be read or
+decoded, or an entry whose record is gone is left out rather than failing the
+call. A caller that must know it saw every factor (an account-deletion or
+migration step, a composer deciding on the whole set) asserts the user
+auth-factor servicer to `sdk.StrictUserAuthFactorLister` and calls
+`ListStrict(ctx, userID)`. It returns every factor of the user, active and
+revoked, in registration order, or an error: it reads the primary records, so a
+factor the index does not name is included; a record that cannot be read fails
+the call, one that cannot be decoded fails it with `*FactorSetDecodeError`, a
+user owned by a sealed tenant fails it with `ErrTenantSealed`, and a factor set
+that changes between the read of its records and a re-read of its ids on every
+one of a bounded number of tries fails it with `*FactorListChangingError`
+(`errors.Is(err, sdk.ErrFactorListChanging)`). The service and its tenant
+router implement it, including the servicer an embedded node returns from
+`UserAuthFactorService()`. It has no wire call.
+
 ## Capability matrix — ceremony custodian factors (`Client.AuthFactors()`)
 
 Every REST route below spells its path segment `{factor}`, and the segment

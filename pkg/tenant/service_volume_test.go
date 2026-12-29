@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -88,6 +87,71 @@ func TestCreateTenant_Volume_AllocatesDataRootAndBarrier(t *testing.T) {
 	if !tb.IsSealed() {
 		t.Error("self-managed volume tenant barrier must be sealed after create (tenant admin initializes it)")
 	}
+}
+
+// reserveRefusingAllocator is the real volume catalog with Reserve refused.
+type reserveRefusingAllocator struct {
+	volume.Allocator
+	err error
+}
+
+func (r *reserveRefusingAllocator) Reserve(context.Context, string, string, string, int64) (*volume.Assignment, error) {
+	return nil, r.err
+}
+
+// TestCreateTenant_Volume_PoolRefusals covers each refusal a volume create
+// meets before its barrier exists: no pool entitled to default to, a named
+// pool the tenant is not entitled to, and a reservation the catalog refuses.
+// Each leaves no record, so the id stays free.
+func TestCreateTenant_Volume_PoolRefusals(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("no entitled pool to default to", func(t *testing.T) {
+		store := seal.NewMemoryBackend()
+		reg := newTestBarrierRegistry(t)
+		ents := volumeEntitlements()
+		ents.AllowedVolumePools = nil
+		svc, err := NewTenantService(store, reg, testLogger(),
+			WithDefaultEntitlements(ents), WithVolumeAllocator(volumeAllocatorFor(t, reg)))
+		if err != nil {
+			t.Fatalf("NewTenantService: %v", err)
+		}
+		var ent *quota.EntitlementError
+		if _, err := svc.CreateTenant(ctx, "vtenant", "V", IsolationVolume, testFirstAdmin()); !errors.As(err, &ent) || ent.Feature != "volume_pool:<none>" {
+			t.Fatalf("CreateTenant with no entitled pool = %v, want EntitlementError volume_pool:<none>", err)
+		}
+		if _, err := svc.GetTenant(ctx, "vtenant"); !errors.Is(err, ErrTenantNotFound) {
+			t.Fatalf("GetTenant after the refusal = %v, want ErrTenantNotFound", err)
+		}
+	})
+
+	t.Run("named pool not entitled", func(t *testing.T) {
+		svc, _ := newVolumeService(t)
+		var ent *quota.EntitlementError
+		if _, err := svc.CreateTenant(ctx, "vtenant", "V", IsolationVolume, WithVolumePool("elsewhere"), testFirstAdmin()); !errors.As(err, &ent) || ent.Feature != "volume_pool:elsewhere" {
+			t.Fatalf("CreateTenant on an unentitled pool = %v, want EntitlementError volume_pool:elsewhere", err)
+		}
+		if _, err := svc.GetTenant(ctx, "vtenant"); !errors.Is(err, ErrTenantNotFound) {
+			t.Fatalf("GetTenant after the refusal = %v, want ErrTenantNotFound", err)
+		}
+	})
+
+	t.Run("reservation refused", func(t *testing.T) {
+		svc, reg := newVolumeService(t)
+		refusal := errors.New("pool full")
+		svc.volumeAllocator = &reserveRefusingAllocator{Allocator: svc.volumeAllocator, err: refusal}
+		_, err := svc.CreateTenant(ctx, "vtenant", "V", IsolationVolume, testFirstAdmin())
+		var reserveErr *VolumePoolReserveError
+		if !errors.As(err, &reserveErr) || reserveErr.TenantID != "vtenant" || reserveErr.Pool != "default" || !errors.Is(err, refusal) {
+			t.Fatalf("CreateTenant over a refused reservation = %v, want VolumePoolReserveError(vtenant, default) wrapping the refusal", err)
+		}
+		if _, err := reg.GetTenant("vtenant"); err == nil {
+			t.Fatal("a barrier was registered over a refused reservation")
+		}
+		if _, err := svc.GetTenant(ctx, "vtenant"); !errors.Is(err, ErrTenantNotFound) {
+			t.Fatalf("GetTenant after the refusal = %v, want ErrTenantNotFound", err)
+		}
+	})
 }
 
 // TestCreateTenant_Volume_SystemManaged_AutoUnsealed verifies that an opt-in
