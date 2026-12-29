@@ -15,7 +15,9 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
@@ -323,6 +325,92 @@ func TestUpdateTenantQuotas_Success(t *testing.T) {
 	}
 	if resp.Tenant.Quotas == nil || resp.Tenant.Quotas.MaxSQLiteDatabases != 3 {
 		t.Errorf("MaxSQLiteDatabases: got %+v, want 3", resp.Tenant.Quotas)
+	}
+}
+
+// distinctTenantQuotas returns quotas in which every field holds its own
+// non-zero value, so a field that is dropped or swapped on the way shows.
+func distinctTenantQuotas(t *testing.T) transport.TenantQuotas {
+	t.Helper()
+	var q transport.TenantQuotas
+	v := reflect.ValueOf(&q).Elem()
+	for i := range v.NumField() {
+		if !v.Field(i).CanInt() {
+			t.Fatalf("TenantQuotas.%s is no integer: give it a value here", v.Type().Field(i).Name)
+		}
+		v.Field(i).SetInt(int64(i) + 1)
+	}
+	return q
+}
+
+// jsonObject returns v as the JSON object it is sent as.
+func jsonObject(t *testing.T, v any) map[string]any {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal %T: %v", v, err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("unmarshal %T: %v", v, err)
+	}
+	return out
+}
+
+// The tool reads a missing number as 0, so a limit the transport does not
+// send is stored as 0. The service double answers with the quotas it was
+// given: every limit must reach it and come back.
+func TestUpdateTenantQuotas_EveryLimitRoundTrips(t *testing.T) {
+	svc := newMockTenantSvc()
+	tr, cleanup := connectTenantInProcess(t, svc)
+	defer cleanup()
+
+	want := distinctTenantQuotas(t)
+	want.SystemBarrierQuota = 1 << 30
+	want.MaxDedicatedWALGroups = -1
+	resp, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
+		TenantID: "acme", Quotas: want,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTenantQuotas: %v", err)
+	}
+	if resp.Tenant.Quotas == nil {
+		t.Fatal("the answer carries no quotas")
+	}
+	if got := *resp.Tenant.Quotas; got != want {
+		t.Errorf("quotas after the round trip:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// The arguments sent are compared with the JSON form of the quota type, so a
+// field added to the type later fails here until the transport sends it.
+func TestUpdateTenantQuotas_SendsEveryQuotaField(t *testing.T) {
+	rec := &lifecycleToolRecorder{reply: `{"id":"acme"}`}
+	tr := connectToolRecorder(t, rec, "qrdb_tenant_update_quotas")
+
+	quotas := distinctTenantQuotas(t)
+	if _, err := tr.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
+		TenantID: "acme", Quotas: quotas,
+	}); err != nil {
+		t.Fatalf("UpdateTenantQuotas: %v", err)
+	}
+
+	_, sent := rec.last()
+	got := jsonObject(t, sent)
+	if got["id"] != "acme" {
+		t.Errorf("id: got %v, want acme", got["id"])
+	}
+	delete(got, "id")
+	want := jsonObject(t, quotas)
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("argument %s: got %v, want %v", name, got[name], value)
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			t.Errorf("argument %s is no field of the quota type", name)
+		}
 	}
 }
 
