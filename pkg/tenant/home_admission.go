@@ -263,9 +263,6 @@ func permanentIndexRefusal(err error) bool {
 	return errors.Is(err, kvstore.ErrIndexUnsupported) || errors.As(err, &refused) || errors.As(err, &unique)
 }
 
-// homeUnavailable reports whether err is a failure of the home's
-// availability rather than a refusal of the declaration: a sealed or
-// closing home, a stale store, or the caller's context.
 // HomeIndexRefusedError reports an index declaration on an admitted home
 // store that the home refused permanently when the declaration reached it.
 // The declaration is dropped: it is reported once, to the operation that
