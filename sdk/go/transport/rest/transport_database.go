@@ -31,10 +31,18 @@ var _ transport.DatabaseClient = (*Transport)(nil)
 // ---------------------------------------------------------------------------
 
 // CreateDatabase creates a new database with the specified engine and storage
-// backend. Maps to POST /v1/databases with a JSON request body.
+// backend. Maps to POST /v1/databases with a JSON request body, which has no
+// mode and no connection: a request that sets either is refused with a
+// *transport.ConfigError naming the field, and nothing is sent.
 func (t *Transport) CreateDatabase(ctx context.Context, req transport.CreateDatabaseRequest) (*transport.DatabaseInfo, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if req.Mode != "" {
+		return nil, &transport.ConfigError{Field: "mode", Reason: "the REST create request does not carry it"}
+	}
+	if req.Connection != nil {
+		return nil, &transport.ConfigError{Field: "connection", Reason: "the REST create request does not carry it"}
 	}
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {

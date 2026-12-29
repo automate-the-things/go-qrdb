@@ -76,12 +76,12 @@ func TestDatabaseRoutes_SystemTenantGetsNotFoundForAnotherTenantsDatabase(t *tes
 			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"vault"`) || !strings.Contains(rec.Body.String(), `"sysdb"`) {
 				t.Errorf("GET /v1/databases/list = %d %s; want the caller's sysdb and not acme's vault", rec.Code, rec.Body.String())
 			}
-			// A create carries no tenant field at all (the caller's tenant comes
-			// from the authenticated context, never the body), so naming one
+			// The tenant a create names is discarded (the caller's tenant comes
+			// from the authenticated context, never the body), so naming acme
 			// here never makes the database acme's.
 			rec = httptest.NewRecorder()
 			srv.server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/databases",
-				strings.NewReader(`{"name":"smuggled","backend":"memory"}`)))
+				strings.NewReader(`{"tenantId":"acme","name":"smuggled","backend":"memory"}`)))
 			if info, err := fx.Service.Get("smuggled"); err == nil && !database.OwnedBy(info.TenantID, tenantid.System) {
 				t.Errorf("create naming tenant acme made %+v, want a database the system tenant owns", info)
 			}
