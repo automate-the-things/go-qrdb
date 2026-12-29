@@ -18,6 +18,7 @@ package embedded_test
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"testing"
 	"time"
 
@@ -160,5 +161,56 @@ func TestFinishLogin_PasskeyWithoutUsageRefused(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, finished.Bearer)
 		require.Equal(t, "8", h.storedFactor(t, "alice-key").Metadata[auth.MetadataPasskeySignCount])
+	})
+}
+
+// refusingIssuer is a host session store that issues nothing while err is set.
+type refusingIssuer struct {
+	hostedIssuer
+	err error
+}
+
+func (i *refusingIssuer) Issue(ctx context.Context, id *auth.Identity) (string, time.Time, error) {
+	if i.err != nil {
+		return "", time.Time{}, i.err
+	}
+	return i.hostedIssuer.Issue(ctx, id)
+}
+
+// TestFinishLogin_IssuanceFailureKeepsCommittedUsage: a login that fails at the
+// session issuer has consumed its assertion, so the counter stays recorded.
+func TestFinishLogin_IssuanceFailureKeepsCommittedUsage(t *testing.T) {
+	passkeys := &usageVerifier{hostedVerifier: hostedVerifier{typ: transport.FactorTypeFIDO2}}
+	issuer := &refusingIssuer{hostedIssuer: hostedIssuer{sessions: map[string]*auth.Identity{}}}
+	opts := []node.NodeOption{node.WithLoginFactorVerifier(passkeys), node.WithSessionIssuer(issuer)}
+	forEachLoginHost(t, opts, func(t *testing.T, h *loginHost) {
+		id := h.account(t, loginTenant, "alice")
+		key := h.enrollPasskey(t, id, "alice-key", "7")
+		before := issuer.issuedCount()
+
+		issuer.err = errors.New("session store unavailable")
+		passkeys.answer = answerUsage(&transport.FactorUsage{SignCount: 8})
+		started := time.Now()
+		finished, err := h.login(t, loginTenant, transport.FactorTypeFIDO2, key)
+		require.ErrorIs(t, err, issuer.err)
+		require.Nil(t, finished)
+		require.Equal(t, before, issuer.issuedCount())
+		stored := h.storedFactor(t, "alice-key")
+		require.Equal(t, "8", stored.Metadata[auth.MetadataPasskeySignCount])
+		require.NotNil(t, stored.LastUsedAt)
+		require.False(t, stored.LastUsedAt.Before(started), "last use %v was not written by this login", stored.LastUsedAt)
+
+		// The next assertion is verified against the counter the failed login left.
+		issuer.err = nil
+		var seen string
+		passkeys.answer = func(_ context.Context, factor *auth.AuthFactor) (*transport.FactorUsage, error) {
+			seen = factor.Metadata[auth.MetadataPasskeySignCount]
+			return &transport.FactorUsage{SignCount: 9}, nil
+		}
+		finished, err = h.login(t, loginTenant, transport.FactorTypeFIDO2, key)
+		require.NoError(t, err)
+		require.NotEmpty(t, finished.Bearer)
+		require.Equal(t, "8", seen)
+		require.Equal(t, "9", h.storedFactor(t, "alice-key").Metadata[auth.MetadataPasskeySignCount])
 	})
 }
