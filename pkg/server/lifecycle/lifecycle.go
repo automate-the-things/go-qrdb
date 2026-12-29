@@ -2534,7 +2534,7 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		perNodeKeys := perNodeBarrierKeysRequired(infra.Host)
 		tenantOpts = append(tenantOpts,
 			tenant.WithPerNodeBarrierKeysGate(isolatedTenantRequired(infra.Host, perNodeKeys)),
-			tenant.WithBarrierInitBook(barrierInit.book(perNodeKeys)))
+			tenant.WithBarrierInitBook(gateUnsealCheck(barrierInit.book(perNodeKeys), infra.Host)))
 		// Tenant metadata (TenantInfo) is replicated cluster state: back it with
 		// the REPLICATED system shard via the KV service — exactly like the
 		// user, role, and placement stores — so a tenant created on one node is

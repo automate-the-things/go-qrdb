@@ -41,6 +41,11 @@ The record-name key of an encrypted `file` store carries it too:
 
 Taken since: the volume key (see [Volume key](#volume-key)).
 
+Those that have it:
+
+- the unseal key check value, the root token and the discovery frame:
+  [Check values and MACs](#check-values-and-macs).
+
 ## Exported surface
 
 `pkg/crypto/algparams`:
@@ -194,6 +199,46 @@ unsupported algorithm does not.
   `encfs.ErrInvalidHeader`. An algorithm the build does not have does not: the
   file is whole.
 
+## Check values and MACs
+
+Each of the three values starts with its header.
+
+| Value | Header names | Form |
+|---|---|---|
+| unseal key check value (`seal.UnsealKeyCheck`) | `HKDF-SHA-256`, output length 32 | header (22), digest (32): 54 bytes, `seal.UnsealKeyCheckSize` |
+| root token (`seal.RootToken.Token`) | `HMAC-SHA-256` | hex of header (18), MAC (32) |
+| multicast discovery frame | `HMAC-SHA-256` | header (18), deployment id (8), node id (8), timestamp (8), address length (2), address, MAC (32); integers after the header little-endian |
+
+- **Check value.** The digest is derived from the unseal key with no salt and
+  `info` = `qrdb/seal/unseal-key-check/v2`, then the header's bytes. A node
+  that takes its first key from its holders' quorum derives the digest with the
+  KDF the check value names. `ArmShamir` refuses a check value without a header
+  (`*MissingHeaderError`); one whose header names an AEAD or a MAC, no KDF, or
+  an output length other than 32 (`*MalformedHeaderError`), since a shorter
+  digest would let a wrong key pass more easily; and one with a digest of
+  another length (`*seal.InvalidUnsealKeyCheckError`).
+- **Root token.** The MAC is keyed with the root key and covers the header, a
+  random nonce and the label `go-qrdb/root-token/v2`. No token is stored or
+  read back.
+- **Discovery frame.** The MAC covers every byte before it. A frame without a
+  header, or whose header does not name one MAC and nothing else, is refused
+  with `*discovery.AuthenticationError`, and the listener drops it. The header
+  leaves room: the longest frame is 329 bytes, and a listener reads 512.
+  Discovery precedes membership, so no cluster feature gates the frame: a node
+  from before this form and one with it drop each other's frames, and find each
+  other only by another discovery method.
+
+The check value is replicated in the owner's signed init statement
+([barrier-seal](../barrier-seal/architecture.md)). A member from before this
+form refuses it, so a cluster claims a Shamir statement, and prepares one for
+signing, only once `unseal-check-algorithm-header` is active on every member.
+Until then both are refused with `*feature.NotActiveError`, nothing is recorded
+and the node keeps its prepared split. A standalone node gates nothing. No
+other statement carries a check value, and none is gated by this feature.
+
+There is no migration. A check value of the form without a header is refused,
+so a node that is still to take its first key from such a statement cannot.
+
 ## Refusals
 
 | Error | When |
@@ -275,3 +320,9 @@ A volume locked under the `v1` derivation does not open: nothing is migrated.
 | `TestVolumeKeyRecord_TamperedRecordRefused` (`pkg/seal`) | a changed record keeps its pool locked, and only that pool |
 | `TestVolumeKeyRecord_ContentRefused` (`pkg/seal`) | a record of another node or pool, or without a fitting header |
 | `TestVolumeKeyRecord_RolledBackInitialization` (`pkg/seal`) | a rolled-back initialization leaves no record behind |
+| `TestUnsealKeyCheck_CarriesHeaderAndBindsIt` (`pkg/seal`) | the check value's form, and that the header is in the derivation |
+| `TestArmShamir_RefusesCheckWithoutHeader` (`pkg/seal`) | the refusals of a check value |
+| `TestRootToken_CarriesHeaderInsideMAC` (`pkg/seal`) | the token's form, and that the MAC covers the header |
+| `TestMulticast_FrameCarriesHeaderInsideMAC` (`pkg/discovery`) | the frame's form, that the MAC covers the header, and the longest frame |
+| `TestMulticast_HeaderlessFrameDropped` (`pkg/discovery`) | a listener drops a frame without a header |
+| `TestGateUnsealCheck_RefusesAShamirStatementBeforeActivation` (`pkg/server/lifecycle`) | the feature gate, for Shamir statements alone |

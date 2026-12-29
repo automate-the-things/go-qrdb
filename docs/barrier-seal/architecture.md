@@ -1270,7 +1270,9 @@ carries its `SignerCertificate`, whose SPKI must equal `SignerSPKI`.
 
 - **Shamir:** `UnsealKeyCheck` is an HKDF-SHA256 check value of a 256-bit
   unseal key. Its input is high-entropy, so it reveals nothing worth guessing
-  at, and it can be replicated.
+  at, and it can be replicated. It starts with the header that names its
+  algorithm
+  ([at-rest-algorithm-parameters](../at-rest-algorithm-parameters/engineering.md#check-values-and-macs)).
 - **Passphrase:** a check value would be an offline-guessing oracle, so the
   statement carries the salt only (§6).
 
