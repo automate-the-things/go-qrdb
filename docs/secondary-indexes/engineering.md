@@ -455,6 +455,16 @@ and leaves nothing behind.
   single-field indexes are advertised to the planner with their `FieldType`;
   a compound index with a numeric member is not advertised, because
   `EntityIndex` has no per-member value type.
+- **No time value is looked up in a single-field index.** `pkg/dao.isTimeType` marks
+  `time.Time` and `*time.Time` fields, whose index holds JSON text that is not
+  in time order. `buildCatalog` does not advertise them, and `answersByScan`
+  sends an index verb given a time value to `scanKeys`, which filters the
+  records with the planner's evaluator. A store that refused the indexes still
+  answers the verb with `kvstore.ErrIndexUnsupported`.
+  `TestDAO_IndexedTimeAnswersAsFullScan` asks every operator of an
+  indexed time field and of an unindexed one holding the same value. The
+  compound verbs (`QueryByCompoundIndex`, `ScanByCompoundIndex`) do not scan:
+  they pass a time to the store as text.
 - **A consumed range predicate is answered exactly by the scan.** The planner
   does not post-filter the predicate a scan plan consumes, so
   `planner.Plan.RangeStartExclusive` (`>`) and `RangeEndExclusive` (`<`) are
@@ -672,7 +682,7 @@ accepted; any other is `*dao.UnsupportedOperatorError`.
 | Equality | `=` | `Age = 30` | IndexLookup (cost 1 unique, 10 normal) |
 | Inequality | `!=` | `Status != "inactive"` | FullScan + post-filter |
 | Greater than | `>` | `Price > 100` | IndexScan (cost 50) |
-| Greater or equal | `>=` | `CreatedAt >= 2024-01-01` | IndexScan (cost 50) |
+| Greater or equal | `>=` | `CreatedAt >= 1704067200` | IndexScan (cost 50) |
 | Less than | `<` | `Stock < 10` | IndexScan (cost 50) |
 | Less or equal | `<=` | `Score <= 100` | IndexScan (cost 50) |
 | IN (multi-value) | `IN` | `Role IN ?` with a slice argument | IndexLookup (cost 10) |
@@ -692,8 +702,19 @@ name; when a `json` name equals another field's Go name, the Go name wins.
 
 Every operator but `PREFIX` compares numbers by value, whatever their Go types,
 and exactly: two different integers above 2^53 are never equal. `=`, `!=` and
-`IN` treat a number and a non-number as different. They compare values of other
-types by `reflect.DeepEqual`, so pass a value of the field's type.
+`IN` treat a number and a non-number as different.
+
+They compare times as instants and strings as text. Two `time.Time` values are
+equal when they are the same instant, whatever their offsets, and a type defined
+as `type Status string` compares like a plain `string`. `>`, `>=`, `<`, `<=` and
+`BETWEEN` match nothing when the two values have no order: values of different
+kinds (text against a time field), a type without an order such as a `bool`, or
+a `NaN`.
+
+A predicate on a `time.Time` or `*time.Time` field is never planned on an index,
+even when the field is tagged with one: the index holds the time's JSON text,
+which is not in time order. The query uses an index on another field, or a full
+scan, and filters on the time.
 
 ### Execution
 

@@ -322,6 +322,12 @@ tag `A` or `C`.
 **An `IN` filter on an indexed field returns nothing.** The planner sends `IN`
 to the index without its list of values. Run one `=` query per value instead.
 
+**A query on an indexed time field is still slow.** A `time.Time` field is not
+served from its index: the index holds the time as text, which is not in time
+order. The query reads the records and filters them. Filter on another indexed
+field as well, or store the time as an integer, such as Unix seconds, and index
+that.
+
 **Creating a unique index failed.** The existing data already violates
 uniqueness. Find and fix the duplicates first — the index refuses to be created
 over data it could not enforce. A refused create leaves an index of the same
