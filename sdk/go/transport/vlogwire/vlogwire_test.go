@@ -16,6 +16,7 @@ package vlogwire
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -183,6 +184,21 @@ func TestSignHead_CheckpointIsTheNoteUnchanged(t *testing.T) {
 func TestExpire_CarriesTheCount(t *testing.T) {
 	if s := encode(t, &ExpireResult{Expired: 4}); s != `{"expired":4}` {
 		t.Fatalf("Expire = %s", s)
+	}
+}
+
+func TestWatchList_CarriesTheLastSignedCheckpoint(t *testing.T) {
+	if s := encode(t, WatchList(nil)); s != `{"watches":[]}` {
+		t.Fatalf("WatchList of none = %s", s)
+	}
+	w := WatchCreateRequest{
+		Origin: "o", LogKeyName: "k", LogKeys: [][]byte{[]byte("pk")},
+		Cosigners: []vlog.WatchCosigner{{Name: "n", Type: "ml-dsa-44", PublicKey: []byte("cpk")}},
+	}.Watch()
+	w.Signed, w.Size, w.Root = true, 3, []byte("r")
+	var got WatchListResult
+	if err := json.Unmarshal([]byte(encode(t, WatchList([]vlog.Watch{w}))), &got); err != nil || !reflect.DeepEqual(got.Watches, []vlog.Watch{w}) {
+		t.Fatalf("WatchList round trip = %+v, %v; want %+v", got, err, w)
 	}
 }
 

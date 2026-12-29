@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
@@ -77,6 +78,30 @@ func vlogCalls(ctx context.Context, c transport.VlogClient, nilReq bool) map[str
 		_, err = c.VlogAddCosignatures(ctx, nil)
 	}
 	out["VlogAddCosignatures"] = err
+	if !nilReq {
+		_, err = c.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{})
+	} else {
+		_, err = c.VlogWatchCreate(ctx, nil)
+	}
+	out["VlogWatchCreate"] = err
+	if !nilReq {
+		_, err = c.VlogWatchList(ctx, &vlogwire.WatchListRequest{})
+	} else {
+		_, err = c.VlogWatchList(ctx, nil)
+	}
+	out["VlogWatchList"] = err
+	if !nilReq {
+		_, err = c.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{})
+	} else {
+		_, err = c.VlogWatchDelete(ctx, nil)
+	}
+	out["VlogWatchDelete"] = err
+	if !nilReq {
+		_, err = c.VlogCosign(ctx, &vlogwire.CosignRequest{})
+	} else {
+		_, err = c.VlogCosign(ctx, nil)
+	}
+	out["VlogCosign"] = err
 	if !nilReq {
 		_, err = c.VlogRotateKey(ctx, &vlogwire.RotateKeyRequest{Log: log, SigningKeyType: "ed25519"})
 	} else {
@@ -199,6 +224,22 @@ func (f failingLogService) RotateKey(context.Context, *service.RotateKeyRequest)
 }
 
 func (f failingLogService) ExpireBodies(context.Context, *service.ExpireBodiesRequest) (*service.ExpireBodiesResponse, error) {
+	return nil, f.err
+}
+
+func (f failingLogService) CreateWatch(context.Context, *service.CreateWatchRequest) (*vlog.Watch, error) {
+	return nil, f.err
+}
+
+func (f failingLogService) ListWatches(context.Context, *service.ListWatchesRequest) ([]vlog.Watch, error) {
+	return nil, f.err
+}
+
+func (f failingLogService) DeleteWatch(context.Context, *service.DeleteWatchRequest) error {
+	return f.err
+}
+
+func (f failingLogService) Cosign(context.Context, *service.CosignRequest) (*service.CosignResponse, error) {
 	return nil, f.err
 }
 

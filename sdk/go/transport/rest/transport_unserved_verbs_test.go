@@ -114,6 +114,22 @@ func restJSONVerbs(rt *Transport) map[string]jsonVerb {
 			r, err := rt.VlogSignHead(ctx, &vlogwire.LogRequest{Log: "audit"})
 			return r != nil, err
 		}},
+		"VlogWatchCreate": {http.MethodPost, "/vlog/watch", func() (bool, error) {
+			r, err := rt.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{})
+			return r != nil, err
+		}},
+		"VlogWatchList": {http.MethodGet, "/vlog/watches", func() (bool, error) {
+			r, err := rt.VlogWatchList(ctx, &vlogwire.WatchListRequest{})
+			return r != nil, err
+		}},
+		"VlogWatchDelete": {http.MethodPost, "/vlog/watch/delete", func() (bool, error) {
+			r, err := rt.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{})
+			return r != nil, err
+		}},
+		"VlogCosign": {http.MethodPost, "/vlog/cosign", func() (bool, error) {
+			r, err := rt.VlogCosign(ctx, &vlogwire.CosignRequest{})
+			return r != nil, err
+		}},
 		"VlogAddCosignatures": {http.MethodPost, "/vlog/cosignatures", func() (bool, error) {
 			r, err := rt.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
 			return r != nil, err
@@ -222,6 +238,10 @@ func TestRESTVlog_RefusesANilRequest(t *testing.T) {
 		"VlogHead":             func() error { _, err := rt.VlogHead(ctx, nil); return err },
 		"VlogSignHead":         func() error { _, err := rt.VlogSignHead(ctx, nil); return err },
 		"VlogAddCosignatures":  func() error { _, err := rt.VlogAddCosignatures(ctx, nil); return err },
+		"VlogWatchCreate":      func() error { _, err := rt.VlogWatchCreate(ctx, nil); return err },
+		"VlogWatchList":        func() error { _, err := rt.VlogWatchList(ctx, nil); return err },
+		"VlogWatchDelete":      func() error { _, err := rt.VlogWatchDelete(ctx, nil); return err },
+		"VlogCosign":           func() error { _, err := rt.VlogCosign(ctx, nil); return err },
 		"VlogRotateKey":        func() error { _, err := rt.VlogRotateKey(ctx, nil); return err },
 		"VlogExpireBodies":     func() error { _, err := rt.VlogExpireBodies(ctx, nil); return err },
 	}

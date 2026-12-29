@@ -169,6 +169,31 @@ func (f *fakeVlogService) ExpireBodies(ctx context.Context, req *service.ExpireB
 	return &service.ExpireBodiesResponse{Expired: req.Cutoff}, nil
 }
 
+func (f *fakeVlogService) CreateWatch(ctx context.Context, req *service.CreateWatchRequest) (*vlog.Watch, error) {
+	if err := f.enter(ctx, service.LogRef{TenantID: req.TenantID}, "create a watch"); err != nil {
+		return nil, err
+	}
+	return &req.Watch, nil
+}
+
+func (f *fakeVlogService) ListWatches(ctx context.Context, req *service.ListWatchesRequest) ([]vlog.Watch, error) {
+	if err := f.enter(ctx, service.LogRef{TenantID: req.TenantID}, "list watches"); err != nil {
+		return nil, err
+	}
+	return []vlog.Watch{{Origin: "log.example.com", Signed: true, Size: 7, Root: []byte("root")}}, nil
+}
+
+func (f *fakeVlogService) DeleteWatch(ctx context.Context, req *service.DeleteWatchRequest) error {
+	return f.enter(ctx, service.LogRef{TenantID: req.TenantID}, "delete a watch")
+}
+
+func (f *fakeVlogService) Cosign(ctx context.Context, req *service.CosignRequest) (*service.CosignResponse, error) {
+	if err := f.enter(ctx, service.LogRef{TenantID: req.TenantID}, "cosign a checkpoint"); err != nil {
+		return nil, err
+	}
+	return &service.CosignResponse{Signatures: append([]byte("signed "), req.Checkpoint...)}, nil
+}
+
 // vlogFixture is one started MCP server serving the log tools over svc, with
 // an acme Admin as the caller until as() rebinds it.
 type vlogFixture struct {
@@ -248,6 +273,10 @@ var vlogToolArgs = map[string]map[string]any{
 	"qrdb_vlog_add_cosignatures":  {"log": "l", "checkpoint": "bm90ZQ=="},
 	"qrdb_vlog_rotate_key":        {"log": "l", "signing_key_type": "ecdsa-p256-sha256"},
 	"qrdb_vlog_expire_bodies":     {"log": "l", "cutoff": 2},
+	"qrdb_vlog_watch_create":      {"origin": "log.example.com", "log_key_name": "log.example.com/key", "log_keys": []any{"cGs="}, "cosigners": []any{map[string]any{"name": "node.example.com"}}},
+	"qrdb_vlog_watch_list":        {},
+	"qrdb_vlog_watch_delete":      {"origin": "log.example.com"},
+	"qrdb_vlog_cosign":            {"checkpoint": "bm90ZQ==", "old_size": 3, "consistency": []any{"aA=="}},
 }
 
 func roleIdentity(tenantID, roleName string) *auth.Identity {
@@ -262,8 +291,8 @@ func TestVlogTools_RoleMatrix(t *testing.T) {
 	f := newVlogFixture(t)
 	reads := []string{"qrdb_vlog_list", "qrdb_vlog_get", "qrdb_vlog_prove_inclusion", "qrdb_vlog_prove_consistency", "qrdb_vlog_head"}
 	admit := map[string][]string{
-		role.RoleNameAdmin:    append([]string{"qrdb_vlog_create", "qrdb_vlog_append", "qrdb_vlog_expire_bodies", "qrdb_vlog_add_cosignatures"}, reads...),
-		role.RoleNameOperator: append([]string{"qrdb_vlog_append", "qrdb_vlog_sign_head", "qrdb_vlog_rotate_key", "qrdb_vlog_add_cosignatures"}, reads...),
+		role.RoleNameAdmin:    append([]string{"qrdb_vlog_create", "qrdb_vlog_append", "qrdb_vlog_expire_bodies", "qrdb_vlog_add_cosignatures", "qrdb_vlog_cosign", "qrdb_vlog_watch_create", "qrdb_vlog_watch_list", "qrdb_vlog_watch_delete"}, reads...),
+		role.RoleNameOperator: append([]string{"qrdb_vlog_append", "qrdb_vlog_sign_head", "qrdb_vlog_rotate_key", "qrdb_vlog_add_cosignatures", "qrdb_vlog_cosign"}, reads...),
 		role.RoleNameUser:     append([]string{"qrdb_vlog_append"}, reads...),
 		role.RoleNameAuditor:  reads,
 	}
@@ -306,8 +335,16 @@ func TestVlogTools_NameNoTenant(t *testing.T) {
 		}
 		wantOK(t, caller+" "+tool+" with a stray tenant_id", f.call(t, tool, stray))
 		ref, _, _ := f.svc.seen()
-		if ref.TenantID != "" || ref.Database != tenant.DefaultDatabase {
-			t.Errorf("%s ref = %+v, want no tenant in the session's database", tool, ref)
+		want := service.LogRef{Database: tenant.DefaultDatabase, Log: "l"}
+		switch {
+		case tool == "qrdb_vlog_list":
+			want.Log = ""
+		case tool == "qrdb_vlog_cosign", strings.HasPrefix(tool, "qrdb_vlog_watch_"):
+			// A watch belongs to the tenant, not to a log or a database of it.
+			want = service.LogRef{}
+		}
+		if ref != want {
+			t.Errorf("%s ref = %+v, want %+v: the caller's tenant is the empty one", tool, ref, want)
 		}
 	}
 }

@@ -18,6 +18,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
@@ -136,6 +138,31 @@ func (f *fakeLogService) ExpireBodies(ctx context.Context, req *service.ExpireBo
 	return &service.ExpireBodiesResponse{Expired: req.Cutoff}, nil
 }
 
+func (f *fakeLogService) CreateWatch(ctx context.Context, req *service.CreateWatchRequest) (*vlog.Watch, error) {
+	if err := f.enter(ctx, service.LogRef{TenantID: req.TenantID}, "create a watch"); err != nil {
+		return nil, err
+	}
+	return &req.Watch, nil
+}
+
+func (f *fakeLogService) ListWatches(ctx context.Context, req *service.ListWatchesRequest) ([]vlog.Watch, error) {
+	if err := f.enter(ctx, service.LogRef{TenantID: req.TenantID}, "list watches"); err != nil {
+		return nil, err
+	}
+	return []vlog.Watch{{Origin: "log.example.com", Signed: true, Size: 7, Root: []byte("root")}}, nil
+}
+
+func (f *fakeLogService) DeleteWatch(ctx context.Context, req *service.DeleteWatchRequest) error {
+	return f.enter(ctx, service.LogRef{TenantID: req.TenantID}, "delete a watch")
+}
+
+func (f *fakeLogService) Cosign(ctx context.Context, req *service.CosignRequest) (*service.CosignResponse, error) {
+	if err := f.enter(ctx, service.LogRef{TenantID: req.TenantID}, "cosign a checkpoint"); err != nil {
+		return nil, err
+	}
+	return &service.CosignResponse{Signatures: append([]byte("signed "), req.Checkpoint...)}, nil
+}
+
 // vlogCtx is a call from subject in tenant acme, database ledger.
 func vlogCtx() context.Context {
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
@@ -178,6 +205,10 @@ var vlogMethods = []struct {
 	{"vlog.AddCosignatures", "vlog:cosign"},
 	{"vlog.RotateKey", "vlog:sign_head"},
 	{"vlog.ExpireBodies", "vlog:expire"},
+	{"vlog.WatchCreate", "vlog:watch_manage"},
+	{"vlog.WatchList", "vlog:watch_manage"},
+	{"vlog.WatchDelete", "vlog:watch_manage"},
+	{"vlog.Cosign", "vlog:cosign"},
 }
 
 func TestVlogMethods_GatedOnTheMatrixPermission(t *testing.T) {
@@ -214,8 +245,8 @@ func TestVlogMethods_UnservedWithoutALogService(t *testing.T) {
 // path, Auditor only reads.
 func TestVlogMethods_RoleMatrix(t *testing.T) {
 	admit := map[string]map[string]bool{
-		role.RoleNameAdmin:    {"vlog.Create": true, "vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true, "vlog.ExpireBodies": true, "vlog.AddCosignatures": true},
-		role.RoleNameOperator: {"vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true, "vlog.SignHead": true, "vlog.RotateKey": true, "vlog.AddCosignatures": true},
+		role.RoleNameAdmin:    {"vlog.Create": true, "vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true, "vlog.ExpireBodies": true, "vlog.AddCosignatures": true, "vlog.Cosign": true, "vlog.WatchCreate": true, "vlog.WatchList": true, "vlog.WatchDelete": true},
+		role.RoleNameOperator: {"vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true, "vlog.SignHead": true, "vlog.RotateKey": true, "vlog.AddCosignatures": true, "vlog.Cosign": true},
 		role.RoleNameUser:     {"vlog.List": true, "vlog.Append": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true},
 		role.RoleNameAuditor:  {"vlog.List": true, "vlog.Get": true, "vlog.ProveInclusion": true, "vlog.ProveConsistency": true, "vlog.Head": true},
 	}
@@ -378,6 +409,43 @@ func TestVlogHandlers_CarryTheServiceResults(t *testing.T) {
 			t.Fatalf("expire result = %+v, ref %+v", res, svc.ref)
 		}
 	})
+	t.Run("watch create carries the log and its cosigners", func(t *testing.T) {
+		out, err := vlogCall(t, srv, ctx, "vlog.WatchCreate", []byte(`{"origin":"log.example.com","log_key_name":"k","log_keys":["cGs="],"cosigners":[{"name":"node.example.com"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got vlog.Watch
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		want := vlog.Watch{Origin: "log.example.com", LogKeyName: "k", LogKeys: [][]byte{[]byte("pk")}, Cosigners: []vlog.WatchCosigner{{Name: "node.example.com"}}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("watch = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("watch list carries the last signed checkpoint", func(t *testing.T) {
+		out, err := vlogCall(t, srv, ctx, "vlog.WatchList", []byte(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res vlogwire.WatchListResult
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Watches) != 1 || !res.Watches[0].Signed || res.Watches[0].Size != 7 || string(res.Watches[0].Root) != "root" {
+			t.Fatalf("watches = %+v", res.Watches)
+		}
+	})
+	t.Run("cosign answers the lines", func(t *testing.T) {
+		out, err := vlogCall(t, srv, ctx, "vlog.Cosign", []byte(`{"checkpoint":"bm90ZQ=="}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res vlogwire.CosignResult
+		if err := json.Unmarshal(out, &res); err != nil || string(res.Signatures) != "signed note" {
+			t.Fatalf("cosign result = %+v (%v)", res, err)
+		}
+	})
 }
 
 func TestVlogHandlers_MalformedPayloadIsInvalidArgument(t *testing.T) {
@@ -402,8 +470,16 @@ func TestVlogHandlers_NameNoTenant(t *testing.T) {
 		if _, err := vlogCall(t, srv, vlogCtx(), m.method, []byte(`{"tenant_id":"globex","log":"l"}`)); err != nil {
 			t.Fatalf("%s with a stray tenant_id = %v, want it ignored", m.method, err)
 		}
-		if svc.ref.TenantID != "" || svc.ref.Database != "ledger" {
-			t.Errorf("%s service saw tenant %q database %q, want the caller's tenant and database ledger", m.method, svc.ref.TenantID, svc.ref.Database)
+		want := service.LogRef{Database: "ledger", Log: "l"}
+		switch {
+		case m.method == "vlog.List":
+			want.Log = ""
+		case m.method == "vlog.Cosign", strings.HasPrefix(m.method, "vlog.Watch"):
+			// A watch belongs to the tenant, not to a log or a database of it.
+			want = service.LogRef{}
+		}
+		if svc.ref != want {
+			t.Errorf("%s service saw %+v, want %+v: the caller's tenant is the empty one", m.method, svc.ref, want)
 		}
 	}
 }
