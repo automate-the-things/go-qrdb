@@ -126,6 +126,8 @@ func startDataRootTenantNode(t *testing.T, bin, cli, logPrefix string) (adminPor
 	adminCertPath, adminKeyPath := ca.boundAdminCert(t, dataDir)
 	sysConnArgs = restConnArgs(ca, adminCertPath, adminKeyPath, adminPort)
 	createVolumePoolCLI(t, cli, sysConnArgs, "default")
+	waitForReportedRaftTenantFeatures(t,
+		mtlsHTTPClientFromFiles(t, ca, adminCertPath, adminKeyPath, 15*time.Second), adminPort)
 	return adminPort, volumePoolDir, ca, sysConnArgs
 }
 

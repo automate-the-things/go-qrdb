@@ -391,19 +391,29 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded, behi
 	return c
 }
 
-// waitForFeatures waits until every node reports each of features active. It
-// asks each node's own capability report, which answers from the feature gate
-// that refuses the create; waitForFeatureActive cannot serve here, because an
-// embedded node's gate logs to this process's default logger, not to a log of
-// its own.
+// waitForFeatures waits until every node reports each of features active.
 func (c *fwdCluster) waitForFeatures(t *testing.T, timeout time.Duration, features ...feature.Feature) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	ports := make([]int, len(c.nodes))
 	for i, n := range c.nodes {
+		ports[i] = n.admin
+	}
+	waitForReportedFeatures(t, c.sys, ports, timeout, features...)
+}
+
+// waitForReportedFeatures waits until the node behind every admin port reports
+// each of features active. It asks each node's own capability report, which
+// answers from the feature gate that refuses the create; waitForFeatureActive
+// cannot serve where a node's log is not captured, or where an embedded node's
+// gate logs to this process's default logger.
+func waitForReportedFeatures(t *testing.T, client *http.Client, adminPorts []int, timeout time.Duration, features ...feature.Feature) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for i, port := range adminPorts {
 		var body []byte
 		var st int
 		if !pollUntil(time.Until(deadline), 200*time.Millisecond, func() bool {
-			body, st = iraftAPIGetTolerant(t, c.sys, fmt.Sprintf("https://127.0.0.1:%d/capabilities", n.admin))
+			body, st = iraftAPIGetTolerant(t, client, fmt.Sprintf("https://127.0.0.1:%d/capabilities", port))
 			if st != http.StatusOK {
 				return false
 			}
