@@ -153,6 +153,15 @@ func TestChecksReportBrokenClients(t *testing.T) {
 		{name: "loses the stored value", check: checkRoundTrip,
 			rule: brokenClient{get: answerGet("acme", &transport.TenantEnrollment{TenantID: "acme", EKRequired: true}, nil)}, want: "read back"},
 
+		{name: "refuses a set of one setting", check: checkOneSettingAtATime,
+			rule: brokenClient{set: refuseSet}, want: "set of both: "},
+		{name: "drops endorsement_enabled", check: checkOneSettingAtATime,
+			rule: brokenClient{set: answerSet("acme")}, want: "set of both answered"},
+		{name: "cannot read both settings", check: checkOneSettingAtATime,
+			rule: brokenClient{get: answerGet("acme", nil, errBroken)}, want: "read after a set of both"},
+		{name: "reads one setting only", check: checkOneSettingAtATime,
+			rule: brokenClient{get: answerGet("acme", storedOptOut("acme"), nil)}, want: "after a set of both read"},
+
 		{name: "sets without the service", check: checkNotConfigured, bare: true,
 			rule: brokenClient{set: answerSet("acme")}, want: "set without the service"},
 		{name: "reads without the service", check: checkNotConfigured, bare: true,

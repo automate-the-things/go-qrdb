@@ -76,7 +76,7 @@ func TestTenantEnrollmentCmd_SetThenGet(t *testing.T) {
 	run := runTenantEnrollmentCmd(t)
 
 	out, err := run("table", "get", "acme")
-	if err != nil || !strings.Contains(out, "true (default)") || strings.Contains(out, "Updated") {
+	if err != nil || !strings.Contains(out, "true (default)") || !strings.Contains(out, "false (default)") || strings.Contains(out, "Updated") {
 		t.Fatalf("get before a set = %v, %q; want the default and no update", err, out)
 	}
 	for _, value := range []string{"false", "true"} {
@@ -87,6 +87,18 @@ func TestTenantEnrollmentCmd_SetThenGet(t *testing.T) {
 			t.Fatalf("get after set %s = %v, %q; want the stored value and when it was set", value, err, out)
 		}
 	}
+	// ek_required is stored true by now, and a set of the other leaves it.
+	for _, value := range []string{"true", "false"} {
+		want := "Endorsement enabled:  " + value + " (stored)"
+		for _, args := range [][]string{{"set", "acme", "--endorsement-enabled=" + value}, {"get", "acme"}} {
+			if out, err = run("table", args...); err != nil || !strings.Contains(out, want) || !strings.Contains(out, "EK required:          true (stored)") {
+				t.Fatalf("%v = %v, %q; want %q and ek_required as it was", args, err, out, want)
+			}
+		}
+	}
+	if out, err = run("table", "set", "acme", "--ek-required=true", "--endorsement-enabled=true"); err != nil || strings.Count(out, "true (stored)") != 2 {
+		t.Fatalf("set of both = %v, %q; want both stored", err, out)
+	}
 	if out, err = run("yaml", "get", "acme"); err != nil || !strings.Contains(out, "acme") {
 		t.Fatalf("yaml get = %v, %q; want acme's settings", err, out)
 	}
@@ -95,7 +107,7 @@ func TestTenantEnrollmentCmd_SetThenGet(t *testing.T) {
 		t.Fatalf("json get: %v", err)
 	}
 	var got transport.TenantEnrollment
-	if err := json.Unmarshal([]byte(out), &got); err != nil || got.TenantID != "acme" || !got.EKRequired || !got.EKRequiredSet || got.UpdatedAt.IsZero() {
+	if err := json.Unmarshal([]byte(out), &got); err != nil || got.TenantID != "acme" || !got.EKRequired || !got.EKRequiredSet || !got.EndorsementEnabled || !got.EndorsementEnabledSet || got.UpdatedAt.IsZero() {
 		t.Fatalf("json get = %+v, %v; want acme's stored settings", got, err)
 	}
 }
@@ -103,8 +115,8 @@ func TestTenantEnrollmentCmd_SetThenGet(t *testing.T) {
 func TestTenantEnrollmentCmd_Refusals(t *testing.T) {
 	run := runTenantEnrollmentCmd(t)
 
-	if out, err := run("table", "set", "acme"); err == nil || !strings.Contains(err.Error(), ekRequiredFlag) {
-		t.Errorf("a set that names no setting = %v, %q; want a refusal that names the flag", err, out)
+	if out, err := run("table", "set", "acme"); err == nil || !strings.Contains(err.Error(), ekRequiredFlag) || !strings.Contains(err.Error(), endorsementEnabledFlag) {
+		t.Errorf("a set that names no setting = %v, %q; want a refusal that names both flags", err, out)
 	}
 	if out, err := run("table", "set", "nosuchtenant", "--ek-required=false"); err == nil {
 		t.Errorf("a set of an unknown tenant printed %q, want an error", out)

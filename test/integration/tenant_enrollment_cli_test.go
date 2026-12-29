@@ -14,15 +14,17 @@
 //go:build integration
 
 // tenant_enrollment_cli_test.go drives `qrdb tenant enrollment get|set`
-// (#2165) end to end through the real qrdb and qrdbd binaries, on every
+// (#2165, #3295) end to end through the real qrdb and qrdbd binaries, on every
 // transport:
 //
 //   - TestTenantEnrollment_CLI_StandaloneAndRaft: on a standalone and on a
-//     raft node, the default, a round trip, the refusals, an operator's change
-//     to another tenant, and the audit record of every change.
+//     raft node, the defaults, a round trip of each setting that leaves the
+//     other, the refusals, an operator's change to another tenant, and the
+//     audit record of every change.
 //   - TestTenantEnrollment_Cluster_StrictTenant: on three nodes under a strict
-//     floor, a barrier and a raft tenant's change made on one node reads back
-//     on every node, every change is in the tenant's replicated trail, and the
+//     floor, two writers on two nodes change one setting each of a barrier
+//     and a raft tenant at once, both changes read back on every node, every
+//     change is in the tenant's replicated trail, and the
 //     operator is refused both the read and the change.
 //
 // That no copy of an isolated tenant's settings is in the system shard is
@@ -37,6 +39,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,11 +51,39 @@ import (
 // enrollmentWindow bounds the wait for a change to reach another node.
 const enrollmentWindow = 60 * time.Second
 
-// enrollmentChange is one audited change: the value it replaced and the one
-// it stored.
+// enrollmentChange is one audited change of a setting: the value it replaced
+// and the one it stored.
 type enrollmentChange struct {
+	setting         string
 	previous, value bool
 }
+
+// bySetting orders changes by setting and keeps each setting's own order: two
+// settings changed at once have no order between them.
+func bySetting(changes []enrollmentChange) []enrollmentChange {
+	slices.SortStableFunc(changes, func(a, b enrollmentChange) int { return strings.Compare(a.setting, b.setting) })
+	return changes
+}
+
+// enrollmentState is a tenant's two settings, and whether each is stored.
+type enrollmentState struct {
+	ekRequired, ekRequiredSet                 bool
+	endorsementEnabled, endorsementEnabledSet bool
+}
+
+// defaultEnrollment is the state of a tenant that has stored nothing.
+var defaultEnrollment = enrollmentState{
+	ekRequired:         enrollpolicy.DefaultEKRequired,
+	endorsementEnabled: enrollpolicy.DefaultEndorsementEnabled,
+}
+
+func enrollmentStateOf(got transport.TenantEnrollment) enrollmentState {
+	return enrollmentState{got.EKRequired, got.EKRequiredSet, got.EndorsementEnabled, got.EndorsementEnabledSet}
+}
+
+func ekRequiredArg(value bool) string { return fmt.Sprintf("--ek-required=%t", value) }
+
+func endorsementEnabledArg(value bool) string { return fmt.Sprintf("--endorsement-enabled=%t", value) }
 
 // runEnrollmentCLI runs `qrdb tenant enrollment args` over proto and decodes
 // the settings it prints.
@@ -66,33 +97,33 @@ func runEnrollmentCLI(t *testing.T, node *multiProtoNode, conn []string, args ..
 	return got, out, err
 }
 
-// setEnrollmentCLI sets tenantID's ek_required and fails unless the answer is
-// the settings as stored.
-func setEnrollmentCLI(t *testing.T, node *multiProtoNode, proto multiProtocol, conn []string, tenantID string, required bool) {
+// setEnrollmentCLI sets the settings args name and fails unless the answer is
+// want, as stored.
+func setEnrollmentCLI(t *testing.T, node *multiProtoNode, proto multiProtocol, conn []string, tenantID string, want enrollmentState, args ...string) {
 	t.Helper()
-	got, out, err := runEnrollmentCLI(t, node, conn, "set", tenantID, fmt.Sprintf("--ek-required=%t", required))
+	got, out, err := runEnrollmentCLI(t, node, conn, append([]string{"set", tenantID}, args...)...)
 	if err != nil {
-		t.Fatalf("[%s] tenant enrollment set %s %t: %v\noutput: %s", proto.name, tenantID, required, err, out)
+		t.Fatalf("[%s] tenant enrollment set %s %v: %v\noutput: %s", proto.name, tenantID, args, err, out)
 	}
-	if got.TenantID != tenantID || got.EKRequired != required || !got.EKRequiredSet || got.UpdatedAt.IsZero() || got.UpdatedBy == "" {
-		t.Fatalf("[%s] tenant enrollment set %s %t answered %+v, want the settings as stored", proto.name, tenantID, required, got)
+	if got.TenantID != tenantID || enrollmentStateOf(got) != want || got.UpdatedAt.IsZero() || got.UpdatedBy == "" {
+		t.Fatalf("[%s] tenant enrollment set %s %v answered %+v, want %+v as stored", proto.name, tenantID, args, got, want)
 	}
 }
 
-// requireEnrollmentCLI fails unless tenantID's settings read back as wanted.
-func requireEnrollmentCLI(t *testing.T, node *multiProtoNode, proto multiProtocol, conn []string, tenantID string, required, stored bool) {
+// requireEnrollmentCLI fails unless tenantID's settings read back as want.
+func requireEnrollmentCLI(t *testing.T, node *multiProtoNode, proto multiProtocol, conn []string, tenantID string, want enrollmentState) {
 	t.Helper()
 	got, out, err := runEnrollmentCLI(t, node, conn, "get", tenantID)
 	if err != nil {
 		t.Fatalf("[%s] tenant enrollment get %s: %v\noutput: %s", proto.name, tenantID, err, out)
 	}
-	if got.TenantID != tenantID || got.EKRequired != required || got.EKRequiredSet != stored {
-		t.Fatalf("[%s] tenant enrollment get %s = %+v, want ek_required %t, stored %t", proto.name, tenantID, got, required, stored)
+	if got.TenantID != tenantID || enrollmentStateOf(got) != want {
+		t.Fatalf("[%s] tenant enrollment get %s = %+v, want %+v", proto.name, tenantID, got, want)
 	}
 }
 
 // enrollmentChanges answers the changes of tenantID's settings the audit
-// trail records as succeeded, oldest first; extra adds query flags.
+// trail records as succeeded, by setting and then oldest first; extra adds query flags.
 func enrollmentChanges(t *testing.T, node *multiProtoNode, conn []string, tenantID string, extra ...string) ([]enrollmentChange, string, error) {
 	t.Helper()
 	args := append([]string{"--output", "json", "audit", "query",
@@ -114,12 +145,13 @@ func enrollmentChanges(t *testing.T, node *multiProtoNode, conn []string, tenant
 		// gRPC answers attributes as strings, the other transports as JSON.
 		previous, errPrevious := strconv.ParseBool(fmt.Sprint(ev.Attributes["previous"]))
 		value, errValue := strconv.ParseBool(fmt.Sprint(ev.Attributes["value"]))
+		setting := fmt.Sprint(ev.Attributes["setting"])
 		if errPrevious != nil || errValue != nil || ev.Resource != enrollpolicy.AuditResource || ev.Actor == "" {
 			t.Fatalf("audit record of %s's change lacks its actor, resource, previous or new value: %+v", tenantID, ev)
 		}
-		changes = append(changes, enrollmentChange{previous: previous, value: value})
+		changes = append(changes, enrollmentChange{setting: setting, previous: previous, value: value})
 	}
-	return changes, out, nil
+	return bySetting(changes), out, nil
 }
 
 func TestTenantEnrollment_CLI_StandaloneAndRaft(t *testing.T) {
@@ -158,39 +190,56 @@ func testTenantEnrollmentOverProtocol(t *testing.T, node *multiProtoNode, proto 
 	otherAdmin := tenantAdminConn(t, node, proto, other)
 	system := node.cliArgsFor(proto)
 
-	// A new tenant needs the endorsement key and has stored nothing.
-	requireEnrollmentCLI(t, node, proto, admin, tenantID, enrollpolicy.DefaultEKRequired, false)
+	// A new tenant needs the endorsement key, has endorsement off and has
+	// stored nothing.
+	state := defaultEnrollment
+	requireEnrollmentCLI(t, node, proto, admin, tenantID, state)
 
-	// The tenant's Admin changes it both ways and reads each change back.
-	for _, required := range []bool{false, true, false} {
-		setEnrollmentCLI(t, node, proto, admin, tenantID, required)
-		requireEnrollmentCLI(t, node, proto, admin, tenantID, required, true)
+	// The tenant's Admin changes each setting both ways, one at a time, and
+	// reads each change back beside the other setting as it was.
+	for _, value := range []bool{false, true, false} {
+		state.ekRequired, state.ekRequiredSet = value, true
+		setEnrollmentCLI(t, node, proto, admin, tenantID, state, ekRequiredArg(value))
+		requireEnrollmentCLI(t, node, proto, admin, tenantID, state)
+
+		state.endorsementEnabled, state.endorsementEnabledSet = !value, true
+		setEnrollmentCLI(t, node, proto, admin, tenantID, state, endorsementEnabledArg(!value))
+		requireEnrollmentCLI(t, node, proto, admin, tenantID, state)
 	}
 
 	// A set that names no setting is refused.
-	if out, err := runQRDB(t, node.cli, admin, "tenant", "enrollment", "set", tenantID); err == nil || !strings.Contains(out, "ek-required") {
-		t.Fatalf("[%s] a set naming no setting: err=%v output=%s, want a refusal naming --ek-required", proto.name, err, out)
+	if out, err := runQRDB(t, node.cli, admin, "tenant", "enrollment", "set", tenantID); err == nil ||
+		!strings.Contains(out, "ek-required") || !strings.Contains(out, "endorsement-enabled") {
+		t.Fatalf("[%s] a set naming no setting: err=%v output=%s, want a refusal naming both flags", proto.name, err, out)
 	}
 
-	// Another tenant's Admin neither reads nor changes it.
+	// Another tenant's Admin neither reads nor changes them.
 	assertCrossTenantIAMForbidden(t, node, proto, otherAdmin, "", "tenant", "enrollment", "get", tenantID)
-	assertCrossTenantIAMForbidden(t, node, proto, otherAdmin, "", "tenant", "enrollment", "set", tenantID, "--ek-required=true")
+	assertCrossTenantIAMForbidden(t, node, proto, otherAdmin, "", "tenant", "enrollment", "set", tenantID, ekRequiredArg(true))
+	assertCrossTenantIAMForbidden(t, node, proto, otherAdmin, "", "tenant", "enrollment", "set", tenantID, endorsementEnabledArg(false))
 
 	// tenants:read reads the settings and does not change them.
 	certPath, keyPath := provisionTenantIdentity(t, node, tenantID, "enr-reader-"+suffix, []string{"admin:health", "tenants:read"})
 	reader := tenantCLIArgsForProto(node, proto, certPath, keyPath)
-	requireEnrollmentCLI(t, node, proto, reader, tenantID, false, true)
-	assertCrossTenantIAMForbidden(t, node, proto, reader, "", "tenant", "enrollment", "set", tenantID, "--ek-required=true")
-	requireEnrollmentCLI(t, node, proto, admin, tenantID, false, true)
+	requireEnrollmentCLI(t, node, proto, reader, tenantID, state)
+	assertCrossTenantIAMForbidden(t, node, proto, reader, "", "tenant", "enrollment", "set", tenantID, ekRequiredArg(true))
+	assertCrossTenantIAMForbidden(t, node, proto, reader, "", "tenant", "enrollment", "set", tenantID, endorsementEnabledArg(false))
+	requireEnrollmentCLI(t, node, proto, admin, tenantID, state)
 
-	// The operator holds the cross permission, and this tenant admits it.
-	setEnrollmentCLI(t, node, proto, system, tenantID, true)
-	requireEnrollmentCLI(t, node, proto, admin, tenantID, true, true)
-	requireEnrollmentCLI(t, node, proto, otherAdmin, other, enrollpolicy.DefaultEKRequired, false)
+	// The operator holds the cross permission, and this tenant admits it. One
+	// set names both settings.
+	state.ekRequired, state.endorsementEnabled = true, false
+	setEnrollmentCLI(t, node, proto, system, tenantID, state, ekRequiredArg(true), endorsementEnabledArg(false))
+	requireEnrollmentCLI(t, node, proto, admin, tenantID, state)
+	requireEnrollmentCLI(t, node, proto, otherAdmin, other, defaultEnrollment)
 
 	// Each change that was made is recorded with the value it replaced, and no
 	// refused one is.
-	want := []enrollmentChange{{true, false}, {false, true}, {true, false}, {false, true}}
+	ek, endorsement := enrollpolicy.SettingEKRequired, enrollpolicy.SettingEndorsementEnabled
+	want := bySetting([]enrollmentChange{
+		{ek, true, false}, {ek, false, true}, {ek, true, false}, {ek, false, true},
+		{endorsement, false, true}, {endorsement, true, false}, {endorsement, false, true}, {endorsement, true, false},
+	})
 	got, out, err := enrollmentChanges(t, node, admin, tenantID)
 	if err != nil {
 		t.Fatalf("[%s] audit query: %v\noutput: %s", proto.name, err, out)
@@ -237,15 +286,38 @@ func TestTenantEnrollment_Cluster_StrictTenant(t *testing.T) {
 				awaitTenantAdminID(t, n.restPort, tenantID, client)
 			}
 
-			// Each transport changes the settings on the next node.
+			for _, n := range nodes {
+				requireEnrollmentCLI(t, n, setup, tenantCLIArgsForProto(n, setup, cred.certPath, cred.keyPath), tenantID, defaultEnrollment)
+			}
+
+			// On each transport two writers, on two nodes, change one setting
+			// each at once. Both succeed, and neither undoes the other.
 			var want []enrollmentChange
-			current := enrollpolicy.DefaultEKRequired
+			state := defaultEnrollment
 			for i, proto := range multiProtocols {
-				writer := nodes[i%len(nodes)]
-				next := !current
-				setEnrollmentCLI(t, writer, proto, tenantCLIArgsForProto(writer, proto, cred.certPath, cred.keyPath), tenantID, next)
-				want = append(want, enrollmentChange{previous: current, value: next})
-				current = next
+				writer, second := nodes[i%len(nodes)], nodes[(i+1)%len(nodes)]
+				next := enrollmentState{!state.ekRequired, true, !state.endorsementEnabled, true}
+				want = append(want,
+					enrollmentChange{enrollpolicy.SettingEKRequired, state.ekRequired, next.ekRequired},
+					enrollmentChange{enrollpolicy.SettingEndorsementEnabled, state.endorsementEnabled, next.endorsementEnabled})
+				state = next
+
+				var wg sync.WaitGroup
+				for _, w := range []struct {
+					node *multiProtoNode
+					arg  string
+				}{{writer, ekRequiredArg(next.ekRequired)}, {second, endorsementEnabledArg(next.endorsementEnabled)}} {
+					conn := tenantCLIArgsForProto(w.node, proto, cred.certPath, cred.keyPath)
+					wg.Go(func() {
+						if _, out, err := runEnrollmentCLI(t, w.node, conn, "set", tenantID, w.arg); err != nil {
+							t.Errorf("[%s] set %s beside a set of the other setting: %v\noutput: %s", proto.name, w.arg, err, out)
+						}
+					})
+				}
+				wg.Wait()
+				if t.Failed() {
+					return
+				}
 
 				for j, reader := range nodes {
 					conn := tenantCLIArgsForProto(reader, proto, cred.certPath, cred.keyPath)
@@ -254,10 +326,10 @@ func TestTenantEnrollment_Cluster_StrictTenant(t *testing.T) {
 					var err error
 					if !pollUntil(enrollmentWindow, 250*time.Millisecond, func() bool {
 						got, out, err = runEnrollmentCLI(t, reader, conn, "get", tenantID)
-						return err == nil && got.EKRequired == current && got.EKRequiredSet
+						return err == nil && enrollmentStateOf(got) == state
 					}) {
-						t.Fatalf("[%s] node %d does not read back the change made on node %d: %+v, %v\noutput: %s",
-							proto.name, j+1, i%len(nodes)+1, got, err, out)
+						t.Fatalf("[%s] node %d does not read back the changes made on nodes %d and %d: %+v, %v, want %+v\noutput: %s",
+							proto.name, j+1, i%len(nodes)+1, (i+1)%len(nodes)+1, got, err, state, out)
 					}
 				}
 
@@ -265,7 +337,8 @@ func TestTenantEnrollment_Cluster_StrictTenant(t *testing.T) {
 				system := writer.cliArgsFor(proto)
 				for _, args := range [][]string{
 					{"tenant", "enrollment", "get", tenantID},
-					{"tenant", "enrollment", "set", tenantID, fmt.Sprintf("--ek-required=%t", !current)},
+					{"tenant", "enrollment", "set", tenantID, ekRequiredArg(!state.ekRequired)},
+					{"tenant", "enrollment", "set", tenantID, endorsementEnabledArg(!state.endorsementEnabled)},
 				} {
 					out, err := runQRDB(t, writer.cli, system, args...)
 					if err == nil || !strings.Contains(out, "isolation policy is strict") {
@@ -273,6 +346,8 @@ func TestTenantEnrollment_Cluster_StrictTenant(t *testing.T) {
 					}
 				}
 			}
+
+			want = bySetting(want)
 
 			// Every node reads every change, and only those, from the
 			// tenant's replicated trail.
