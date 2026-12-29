@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -61,14 +60,15 @@ type JoinRequestReviewer interface {
 
 // ClusterJoinRequestReviewUnsupportedError is returned by a transport
 // binding when its configured AdminServicer does not implement
-// JoinRequestReviewer. The real AdminService always does; this is reached
-// only by a test double or an alternate AdminServicer implementation that
-// has not grown the methods.
+// JoinRequestReviewer, for a join-request review call, or
+// ObserverMemberAdder, for an add-observer call. The real AdminService always
+// implements both; this is reached only by a test double or an alternate
+// AdminServicer implementation that has not grown the methods.
 type ClusterJoinRequestReviewUnsupportedError struct{}
 
 // Error returns a human-readable description.
 func (e *ClusterJoinRequestReviewUnsupportedError) Error() string {
-	return "service: this admin service does not support reviewing join requests"
+	return "service: this admin service does not support reviewing join requests or adding an observer"
 }
 
 // approverIdentity reports the deciding operator's identity for the audit

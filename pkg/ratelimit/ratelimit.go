@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package ratelimit is the single general-purpose request-throttling engine
 // for go-qrdb's middleware core (go-qrdb#201).
@@ -44,6 +43,14 @@
 // protocol fact to derive from -- it is a capacity decision an operation's
 // owner takes deliberately, one permission at a time, by calling
 // Registry.Register.
+//
+// A TokenBucketLimiter holds a bounded number of keys, 65536, however many
+// different ones it is asked about, so a flood of forged source addresses
+// costs a fixed amount of memory. At the bound no request is refused for it:
+// a new key takes the place of a bucket that is close to full again, picked
+// from a few of those held. The key that lost its bucket starts over at a full
+// burst when it returns, which can only admit more than its Policy says, never
+// less.
 //
 // Genuinely distinct limiters are out of scope and stay where they are: an
 // ACME per-tenant issuance quota and an SDN per-peer packet shaper enforce

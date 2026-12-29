@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -18,9 +17,11 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
+	"github.com/jeremyhahn/go-qrdb/internal/indexpagewire"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -49,6 +50,11 @@ const (
 	// ReasonBarrierUnsealFailed names seal.ErrUnsealFailed: the strategy could not unseal the root key for a reason other than a refused credential.
 	ReasonBarrierUnsealFailed = "BARRIER_UNSEAL_FAILED"
 )
+
+// reasonSealStateUnconfirmed is the reason a node refuses with while it cannot
+// confirm the cluster seal state. pkg/replicaforward names it for the servers;
+// that package imports this one, so the client side spells it again.
+const reasonSealStateUnconfirmed = "SEAL_STATE_UNCONFIRMED"
 
 // barrierRefusal pairs a barrier sentinel with the reason that carries it.
 type barrierRefusal struct {
@@ -145,11 +151,23 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	ReasonPlacementPolicyEpochConflict:  PlacementPolicyEpochConflictFromMetadata,
 	ReasonPlacementPolicyTooFewNodes:    PlacementPolicyTooFewNodesFromMetadata,
 	ReasonPlacementPolicyTenantMismatch: PlacementPolicyTenantMismatchFromMetadata,
+	reasonSealStateUnconfirmed: func(map[string]string) error {
+		return &clusterseal.SealStateUnconfirmedError{}
+	},
 	barrierkeywire.ReasonRefused: func(md map[string]string) error {
 		return &seal.BarrierKeyRefusedError{Barrier: barrierkeywire.Barrier(md)}
 	},
 	barrierkeywire.ReasonUnavailable: func(md map[string]string) error {
 		return &seal.BarrierKeyUnavailableError{Barrier: barrierkeywire.Barrier(md)}
+	},
+	indexpagewire.ReasonLimit: func(md map[string]string) error {
+		return indexpagewire.Limit(md)
+	},
+	indexpagewire.ReasonInvalidPosition: func(md map[string]string) error {
+		return indexpagewire.InvalidPosition(md)
+	},
+	indexpagewire.ReasonUnsupported: func(md map[string]string) error {
+		return indexpagewire.Unsupported(md)
 	},
 }
 

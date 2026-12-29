@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -68,6 +73,7 @@ func requireStored(t *testing.T, base StorageBackend, key string, want bool) {
 // A migration whose root-key commit fails leaves the source on its old key,
 // so it keeps the recovery keys that open it.
 func TestAdoptMigratedRootKey_FailedCommitKeepsRecoveryKeys(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib, base := newNoneBarrierWithRecoveryKeys(t)
 
@@ -85,6 +91,7 @@ func TestAdoptMigratedRootKey_FailedCommitKeepsRecoveryKeys(t *testing.T) {
 // A commit that lands but whose recovery-key delete fails (or never runs)
 // leaves the keys unusable, and the next read deletes them.
 func TestAdoptMigratedRootKey_DeleteAfterCommitFailsLeavesKeysUnusable(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib, base := newNoneBarrierWithRecoveryKeys(t)
 
@@ -122,6 +129,7 @@ func TestAdoptMigratedRootKey_DeleteAfterCommitFailsLeavesKeysUnusable(t *testin
 // unchanged: the recovery keys still open it, and the next unseal removes
 // the marker and keeps them.
 func TestUnseal_SettlesUncommittedRecoveryDeletionMarker(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, _, base := newNoneBarrierWithRecoveryKeys(t)
 	require.NoError(t, src.markRecoveryDeletionPending(ctx, StrategyNone, StrategyPassphrase))
@@ -141,6 +149,7 @@ func TestUnseal_SettlesUncommittedRecoveryDeletionMarker(t *testing.T) {
 // A crash after the commit but before the delete: the next unseal deletes
 // the replaced recovery keys before anything can rewrite the canonical blob.
 func TestUnseal_SettlesCommittedRecoveryDeletionMarker(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib, base := newNoneBarrierWithRecoveryKeys(t)
 	base.failDel.Store(true)
@@ -158,6 +167,7 @@ func TestUnseal_SettlesCommittedRecoveryDeletionMarker(t *testing.T) {
 // A marker that cannot be decoded fails closed: the recovery keys count as
 // replaced.
 func TestRecoveryKeysReplaced_CorruptMarkerFailsClosed(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, _, base := newNoneBarrierWithRecoveryKeys(t)
 	require.NoError(t, base.Put(ctx, src.recoveryDeletionPendingPath(), []byte("{not json")))
@@ -171,6 +181,7 @@ func TestRecoveryKeysReplaced_CorruptMarkerFailsClosed(t *testing.T) {
 // put a superseded root key back over the barrier now serving the migrated
 // one. The same target may be adopted again (a retry).
 func TestAdoptMigratedRootKey_SecondTargetIsRefused(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := t.Context()
 	src, sib := newAdoptingPassphraseMigration(t)
 	other, err := src.MintKeyedSibling(ctx, ".other", NewDeferredSoftwareStrategy(), MustCredentials(ctx, []byte("other")))

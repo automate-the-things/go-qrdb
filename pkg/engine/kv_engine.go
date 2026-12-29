@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package engine
 
@@ -23,6 +22,7 @@ import (
 	"iter"
 	"log/slog"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -342,6 +342,7 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 //   - index.IndexScanRequest: range index scan
 //   - index.IndexPageRequest: one bounded page of an index (*index.Page)
 //   - index.IndexListRequest: list all index names
+//   - index.IndexDefinitionRequest: the owner and value type of the named index
 //
 // All other types return InvalidQueryError. While the engine's index set is
 // not known to match storage (restoreErr), every index query, scan, page and
@@ -349,7 +350,7 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
 	switch query.(type) {
 	case index.IndexQueryRequest, index.IndexScanRequest, index.IndexPageRequest, index.IndexListRequest,
-		index.CompoundIndexQueryRequest, index.CompoundIndexScanRequest:
+		index.IndexDefinitionRequest, index.CompoundIndexQueryRequest, index.CompoundIndexScanRequest:
 		// An index create, drop or registration changes the index maps
 		// under indexMu: an index read holds it for reading to its end.
 		e.indexMu.RLock()
@@ -385,6 +386,12 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 
 	case index.IndexListRequest:
 		return e.lookupIndexList()
+
+	case index.IndexDefinitionRequest:
+		if _, ok := e.indexes[q.IndexName]; !ok {
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		return index.IndexDefinition{Owner: e.indexOwners[q.IndexName], ValueType: e.indexValueTypes[q.IndexName]}, nil
 
 	case index.CompoundIndexQueryRequest:
 		return e.lookupCompoundIndexQuery(q)
@@ -1171,6 +1178,15 @@ func (e *KVEngine) handleIndexCreate(payload []byte) (sm.Result, error) {
 			definitionUnique(definitionOf(existing)) && !e.indexUniqueStrict[name]
 		if sameDefinition && !adopt && !tighten && !indexdef.TextEncodingUpgrade(existing, hasDefinition(existing), opts) {
 			return sm.Result{}, nil
+		}
+		// What follows clears the entries under the name, and with them those
+		// of any index sharing its key range: a command carrying
+		// protocol.IndexCreateOptions.NameRangesRebuild is refused here
+		// instead (go-qrdb#2825).
+		if opts.NameRangesRebuild {
+			if reason, refused := e.rebuildClearsOther(name); refused {
+				return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, reason)}, nil
+			}
 		}
 		if sameDefinition {
 			fieldName = e.indexFields[name]
@@ -2305,6 +2321,24 @@ func pageOverlapError(name string, others ...iter.Seq[string]) error {
 // one extends the other past a colon (pageOverlapError).
 func indexNamesOverlap(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+":") || strings.HasPrefix(b, a+":")
+}
+
+// rebuildClearsOther reports whether a rebuild of the held index name would
+// clear entries of another live index, and the reason it is refused then. A
+// compound index keeps its entries under the same prefix per name, so one
+// named name itself shares the range too. The reason is applied state: it
+// names the least-named single-field index sharing the range or, with none,
+// the least-named compound index. The caller holds e.indexMu.
+func (e *KVEngine) rebuildClearsOther(name string) (string, bool) {
+	if other, collides := index.NameRangeCollision(name, e.indexes); collides {
+		return index.NameRangeReplaceMessage(name, other), true
+	}
+	for _, other := range slices.Sorted(maps.Keys(e.compoundIndexes)) {
+		if indexNamesOverlap(name, other) {
+			return fmt.Sprintf("rebuilding index %q would clear entries of compound index %q, which shares its key range: drop index %q and create it under another name, where neither name is the other extended by ':'", name, other, name), true
+		}
+	}
+	return "", false
 }
 
 // namesExcept yields the keys of m other than name.

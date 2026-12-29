@@ -1,15 +1,15 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package methodrulecheck
 
@@ -44,5 +44,35 @@ func TestMarkChecked(t *testing.T) {
 	}
 	if got != "mw" {
 		t.Fatalf("the marking function was handed %v, want mw", got)
+	}
+}
+
+// TestHold: with no holding function installed Hold panics rather than leave
+// the checked rules unpinned; once installed it hands the middleware to it and
+// returns its answer.
+func TestHold(t *testing.T) {
+	saved := hold
+	t.Cleanup(func() { hold = saved })
+
+	hold = nil
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("Hold with no holding function installed did not panic")
+			}
+		}()
+		Hold("mw")
+	}()
+
+	var got any
+	released := false
+	SetHold(func(mw any) (map[string]ratelimit.Policy, bool, func()) {
+		got = mw
+		return map[string]ratelimit.Policy{"/a.B/C": {RatePerSecond: 1, Burst: 1}}, true, func() { released = true }
+	})
+	rules, limited, release := Hold("mw")
+	release()
+	if got != "mw" || len(rules) != 1 || !limited || !released {
+		t.Fatalf("Hold handed on %v and returned %v, %v, released %v", got, rules, limited, released)
 	}
 }

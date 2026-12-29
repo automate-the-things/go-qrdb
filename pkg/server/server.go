@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package server provides the multi-protocol server orchestrator for QRDB.
 // It manages the lifecycle of REST, gRPC, Unix socket, MCP, MySQL,
@@ -40,6 +39,8 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/builtinrule"
 	"github.com/jeremyhahn/go-qrdb/internal/mcpstart"
+	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	quicapi "github.com/jeremyhahn/go-qrdb/pkg/api/quic"
@@ -294,6 +295,8 @@ type serverOptions struct {
 	// modules are capability modules a higher layer (e.g. go-xkms) registers via
 	// WithModule. Each is exposed across every transport by the start* methods.
 	modules []apimodule.ServiceModule
+	// peerStanding is WithPeerStanding's registry; nil tracks nothing.
+	peerStanding *peerstanding.Registry
 	// grpcWeb is WithGRPCWeb's gRPC-Web configuration, replacing the
 	// configuration file's server.grpc_web; nil when it was not given.
 	grpcWeb *config.GRPCWebConfig
@@ -496,6 +499,11 @@ type serverOptions struct {
 	quicPacketConn net.PacketConn
 	mcpListener    net.Listener
 
+	// preHandshakeAdmission is asked by every QUIC listener this server
+	// starts before a new connection's TLS handshake; nil admits every
+	// address. See WithPreHandshakeAdmission.
+	preHandshakeAdmission func(remote net.Addr) error
+
 	// grpcMaxConcurrentStreams carries an embedder's explicit opt-in into the
 	// TCP gRPC and Unix socket servers' per-connection stream cap; see
 	// WithGRPCMaxConcurrentStreams. Zero leaves each server's own default.
@@ -533,7 +541,10 @@ type AwaitingAdminCredentialProbe interface {
 	AwaitingAdminCredential() bool
 }
 
-// ServerOption configures optional Server dependencies.
+// ServerOption configures optional Server dependencies. An option only records
+// its arguments in the option set. It must not open, start or register
+// anything: ResolveCryptoOptions, ResolveTLSConfig and ResolveModules apply the
+// same options again to a throwaway set, so an option runs more than once.
 type ServerOption func(*serverOptions)
 
 // WithTLS configures TLS for REST, gRPC, and MCP servers.
@@ -567,6 +578,16 @@ func WithModule(m apimodule.ServiceModule) ServerOption {
 			}
 		}
 		o.modules = append(o.modules, m)
+	}
+}
+
+// WithPeerStanding tracks every connection of the REST (HTTP/1.1 and HTTP/2),
+// MCP, gRPC and Unix socket listeners that presents a client certificate in r,
+// so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(o *serverOptions) {
+		o.peerStanding = r
 	}
 }
 
@@ -612,7 +633,7 @@ func WithLeaderForwarding(resolver rest.LeaderAdminResolver) ServerOption {
 // The HTTP/3 socket is still bound by the server, on ln's host and port,
 // unless WithRESTPacketConn supplies it too.
 // WithVersion sets the build version the REST GET /status reports: the
-// value the server binary's --version flag prints.
+// value `qrdbd version` prints.
 func WithVersion(version string) ServerOption {
 	return func(o *serverOptions) {
 		o.version = version
@@ -659,6 +680,25 @@ func WithQUICPacketConn(pc net.PacketConn) ServerOption {
 func WithMCPListener(ln net.Listener) ServerOption {
 	return func(o *serverOptions) {
 		o.mcpListener = ln
+	}
+}
+
+// WithPreHandshakeAdmission makes the server ask check for every new QUIC
+// connection before the TLS handshake starts, on REST over HTTP/3 and on the
+// native QUIC API, and on the sealed-window listener when ServeSealedWindow
+// is given the option. An error refuses the connection: no handshake runs and
+// no certificate is sent, and the client sees a refused connection without
+// the error's text. Nil, the default, admits every address.
+//
+// check sees only the remote address, and the client has not yet proved that
+// it receives packets there: a sender can forge it. A listener waits for
+// check before it handles its next new connection, and the listeners ask at
+// the same time, so check must return quickly, never block, and be safe for
+// concurrent use. The TCP listeners and the cluster's own Raft transport do
+// not ask it.
+func WithPreHandshakeAdmission(check func(remote net.Addr) error) ServerOption {
+	return func(o *serverOptions) {
+		o.preHandshakeAdmission = check
 	}
 }
 
@@ -1674,6 +1714,21 @@ func ResolveTLSConfig(opts ...ServerOption) *tls.Config {
 	return o.tlsConfig
 }
 
+// ResolveModules applies the given ServerOptions to a throwaway option set
+// and returns the capability modules passed via WithModule, in registration
+// order. sdk/go/node uses it to serve the same modules on the embedded
+// transport's in-process connection. It runs every option, not only
+// WithModule, once more than New does (see ServerOption).
+func ResolveModules(opts ...ServerOption) []apimodule.ServiceModule {
+	o := &serverOptions{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(o)
+		}
+	}
+	return o.modules
+}
+
 // New creates a new multi-protocol server orchestrator. kvSvc and adminSvc may
 // be nil when only non-KV services (barrier, cert, auth) are needed; protocol
 // servers propagate their nil-service behaviour to callers as Unimplemented
@@ -1749,8 +1804,8 @@ func (s *Server) wireTenantReplicaHosts() {
 // backend out is checked as the backend it will get. Without authentication
 // there is no entry check to add to, and the service is left as it is.
 // wireSQLiteDropRelease installs on the database service the drop hook that
-// gives back the sqlite_databases slots of a dropped database (row #926). It
-// runs before the provisioning wrapper hides the service's setter, and is a
+// gives back the sqlite_databases slots of a dropped database (row #926) and
+// the slots of its collections. It runs before the provisioning wrapper hides the service's setter, and is a
 // no-op without a database registry or a tenant service.
 func (s *Server) wireSQLiteDropRelease() {
 	if s.opts.dbRegistry == nil {
@@ -1763,10 +1818,16 @@ func (s *Server) wireSQLiteDropRelease() {
 		return
 	}
 	reg := newRESTRegistry(s.opts.dbRegistry, s.opts.barrierRegistry, tenantid.System, s.restRegistryOptions()...)
-	if reg.sqliteAdm == nil {
-		return
+	var hook service.DatabaseDropHook
+	if reg.sqliteAdm != nil {
+		hook = sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService}
 	}
-	db.SetDropHook(sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService})
+	if reg.collectionMeter != nil {
+		hook = collectionDropRelease{meter: reg.collectionMeter, kv: reg.KVService, next: hook}
+	}
+	if hook != nil {
+		db.SetDropHook(hook)
+	}
 }
 
 func (s *Server) wireProvisioningAuthorization() {
@@ -2282,15 +2343,46 @@ func (s *Server) start() error {
 // rule for it takes, whether or not a module registers the same name; any
 // other name with *ratelimit.UnknownMethodError. A valid rule on a node with
 // a listener that does not yet admit through AuthMiddleware.Admit is refused
-// with *ratelimit.UnenforcedMethodRuleError. The rules are frozen as they are
-// checked (ratelimit.Registry.FreezeMethods). With authentication disabled
+// with *ratelimit.UnenforcedMethodRuleError, and so is one on a middleware
+// with no rate limiter, whose admission charges no rule at all
+// (unlimitedMethodRuleError). With authentication disabled
 // there are no rules to check. A method rule on the middleware the MCP
 // listener admits through is refused when the MCP server is built
 // (buildMCP), also before any listener opens.
+//
+// The rules are frozen and pinned to the middleware in one step, before they
+// are checked: admission reads the middleware's registry on every call, so
+// from here on it takes no registry with other method rules
+// (authmw.WithRateLimitPolicies). Only a refusal here unpins them. A Start
+// that fails later leaves them pinned, checked as they are.
 func (s *Server) checkMethodRateLimitRules() error {
-	// The rules are frozen as they are read: admission reads the registry
-	// itself, so a rule added after this check would never be validated.
-	rules := s.opts.authMW.RateLimitPolicies().FreezeMethods()
+	rules, limited, release := methodrulecheck.Hold(s.opts.authMW)
+	if err := s.methodRuleRefusal(rules, limited); err != nil {
+		release()
+		return err
+	}
+	return nil
+}
+
+// unlimitedMethodRuleError is the refusal of a method rule on a middleware
+// built with rate-limit policies and no rate limiter. It unwraps to the
+// *ratelimit.UnenforcedMethodRuleError naming the method and no listener,
+// as no listener enforces the rule.
+type unlimitedMethodRuleError struct {
+	refusal *ratelimit.UnenforcedMethodRuleError
+}
+
+func (e *unlimitedMethodRuleError) Error() string {
+	return "server: method rule names " + e.refusal.Method +
+		", but the auth middleware has no rate limiter, so no listener enforces it; add one (middleware.WithRateLimiter) or remove the rule"
+}
+
+// Unwrap returns the exported refusal for errors.As.
+func (e *unlimitedMethodRuleError) Unwrap() error { return e.refusal }
+
+// methodRuleRefusal is checkMethodRateLimitRules' verdict on rules, the
+// method rules of a middleware that has a rate limiter when limited is true.
+func (s *Server) methodRuleRefusal(rules map[string]ratelimit.Policy, limited bool) error {
 	if len(rules) == 0 {
 		return nil
 	}
@@ -2316,6 +2408,9 @@ func (s *Server) checkMethodRateLimitRules() error {
 			return &ratelimit.UnknownMethodError{Method: method}
 		}
 	}
+	if !limited {
+		return &unlimitedMethodRuleError{refusal: &ratelimit.UnenforcedMethodRuleError{Method: methods[0]}}
+	}
 	if transport, ok := s.methodRuleUnenforcedTransport(); ok {
 		return &ratelimit.UnenforcedMethodRuleError{Method: methods[0], Transport: string(transport)}
 	}
@@ -2327,7 +2422,12 @@ func (s *Server) checkMethodRateLimitRules() error {
 // adapter joins this set in the slice that wires it (plan 2357, slices 3 to
 // 6); until then a method rule on a node with that listener enabled is
 // refused at start rather than accepted and ignored (#2612).
-var methodRuleTransports = map[authmw.Transport]bool{}
+var methodRuleTransports = map[authmw.Transport]bool{
+	authmw.TransportREST: true,
+	authmw.TransportGRPC: true,
+	authmw.TransportQUIC: true,
+	authmw.TransportUnix: true,
+}
 
 // methodRuleUnenforcedTransport names the first enabled listener, in start
 // order, that does not enforce method rules.
@@ -2561,6 +2661,7 @@ func (s *Server) startREST() error {
 		rest.WithMaxBodyBytes(int64(s.config.Transport.ResolvedMaxMessageBytes())),
 		rest.WithMaxConnsPerPeer(s.config.Transport.ResolvedMaxConnsPerPeer()),
 		rest.WithClientLimiter(s.clientLimit),
+		rest.WithPreHandshakeAdmission(s.opts.preHandshakeAdmission),
 		rest.WithVersion(s.opts.version),
 	)
 	if s.opts.restListener != nil {
@@ -2770,6 +2871,9 @@ func (s *Server) startREST() error {
 
 	if len(s.opts.modules) > 0 {
 		restOpts = append(restOpts, rest.WithServiceModules(s.opts.modules))
+	}
+	if s.opts.peerStanding != nil {
+		restOpts = append(restOpts, rest.WithPeerStanding(s.opts.peerStanding))
 	}
 	if s.opts.webTransportSet {
 		restOpts = append(restOpts, rest.WithWebTransportHandler(s.opts.webTransportPath, s.opts.webTransportHandler))
@@ -3078,6 +3182,9 @@ func (s *Server) startGRPC() error {
 	if len(s.opts.modules) > 0 {
 		grpcOpts = append(grpcOpts, grpcapi.WithServiceModules(s.opts.modules))
 	}
+	if s.opts.peerStanding != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithPeerStanding(s.opts.peerStanding))
+	}
 
 	s.grpcSrv = grpcapi.NewServer(s.kvSvc, s.adminSvc, addr, grpcOpts...)
 	s.grpcWebBackend.Store(s.grpcSrv)
@@ -3106,6 +3213,7 @@ func (s *Server) startQUIC() error {
 		quicapi.WithMaxStreamsPerConn(s.config.Transport.ResolvedMaxStreamsPerConn()),
 		quicapi.WithMaxConnsPerPeer(s.config.Transport.ResolvedMaxConnsPerPeer()),
 		quicapi.WithClientLimiter(s.clientLimit),
+		quicapi.WithPreHandshakeAdmission(s.opts.preHandshakeAdmission),
 	)
 	if s.opts.quicPacketConn != nil {
 		quicOpts = append(quicOpts, quicapi.WithPacketConn(newLifetimePacketConn(s.opts.quicPacketConn)))
@@ -3443,6 +3551,9 @@ func (s *Server) startUnix() error {
 	if len(s.opts.modules) > 0 {
 		unixOpts = append(unixOpts, unixapi.WithServiceModules(s.opts.modules))
 	}
+	if s.opts.peerStanding != nil {
+		unixOpts = append(unixOpts, unixapi.WithPeerStanding(s.opts.peerStanding))
+	}
 
 	s.unixSrv = unixapi.NewServer(s.kvSvc, s.adminSvc, s.config.Unix.SocketPath, unixOpts...)
 
@@ -3640,6 +3751,9 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 
 	if len(s.opts.modules) > 0 {
 		mcpOpts = append(mcpOpts, mcpapi.WithServiceModules(s.opts.modules))
+	}
+	if s.opts.peerStanding != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithPeerStanding(s.opts.peerStanding))
 	}
 	mcpOpts = append(mcpOpts, s.opts.mcpServerOpts...)
 
