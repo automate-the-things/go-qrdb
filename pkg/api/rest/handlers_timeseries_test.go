@@ -508,6 +508,20 @@ func TestHandleTSDeleteSeries_ServiceError(t *testing.T) {
 	assertStatus(t, rec, http.StatusInternalServerError)
 }
 
+// TestParseDeleteBound: a bound may carry the unit ns, and no other.
+func TestParseDeleteBound(t *testing.T) {
+	for v, want := range map[string]int64{"0": 0, "0ns": 0, "-2": -2, "-2ns": -2, "7ns": 7} {
+		if got, err := parseDeleteBound(v); err != nil || got != want {
+			t.Errorf("parseDeleteBound(%q) = %d, %v, want %d", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"", "ns", "1ms", "1s", "1nsns", "1 ns", "1.5ns"} {
+		if got, err := parseDeleteBound(v); err == nil {
+			t.Errorf("parseDeleteBound(%q) = %d, want an error", v, got)
+		}
+	}
+}
+
 func TestHandleTSDeleteSeries_InvalidStartNs(t *testing.T) {
 	srv := newTSServer(&tsMock{})
 

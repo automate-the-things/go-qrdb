@@ -459,8 +459,10 @@ func toolTSDeleteSeries() mcp.Tool {
 	return mcp.NewTool("qrdb_ts_delete_series",
 		mcp.WithDescription("Delete time-series data points matching the specified metric, tags, and optional time range."),
 		mcp.WithString("metric",
-			mcp.Required(),
-			mcp.Description("The metric name to delete data for."),
+			mcp.Description("The metric name to delete data for. Required, unless series is given."),
+		),
+		mcp.WithString("series",
+			mcp.Description("The metric name to delete data for, in place of metric. Use it when end is 0 or less or start is below 0: a server that cannot keep such a bound does not know this argument and refuses the call."),
 		),
 		mcp.WithString("tags",
 			mcp.Description(`Optional JSON object of tag filters. Only data points matching all tags are deleted. When empty, all series for the metric are deleted. Example: {"host":"web-01"}.`),
@@ -482,7 +484,13 @@ func handleTSDeleteSeries(tsSvc service.TimeSeriesServicer) mcpserver.ToolHandle
 		if rerr != nil {
 			return nil, rerr
 		}
-		metric := mcp.ParseString(req, "metric", "")
+		metric, series := mcp.ParseString(req, "metric", ""), mcp.ParseString(req, "series", "")
+		if metric != "" && series != "" {
+			return mcp.NewToolResultError("metric and series name the same thing: give one of them"), nil
+		}
+		if metric == "" {
+			metric = series
+		}
 		if metric == "" {
 			return mcp.NewToolResultError("metric is required"), nil
 		}

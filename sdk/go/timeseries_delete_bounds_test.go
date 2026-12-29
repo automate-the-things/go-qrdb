@@ -20,18 +20,27 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	quicapi "github.com/jeremyhahn/go-qrdb/pkg/api/quic"
 	restapi "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
@@ -239,6 +248,139 @@ func TestTimeSeriesDelete_BoundsAround1970(t *testing.T) {
 					}
 					if !slices.Equal(left, tc.left) {
 						t.Fatalf("points left at %v ns, want %v", left, tc.left)
+					}
+				})
+			}
+		})
+	}
+}
+
+// olderGRPC is a server of wire version 3: it has no TSDeleteRange, and
+// deleted counts the deletes it accepts.
+type olderGRPC struct {
+	pb.UnimplementedQRDBServiceServer
+	deleted *atomic.Int64
+}
+
+func (olderGRPC) Health(context.Context, *emptypb.Empty) (*pb.HealthResponse, error) {
+	return &pb.HealthResponse{Status: "ok"}, nil
+}
+
+func (s olderGRPC) TSDeleteSeries(context.Context, *pb.TSDeleteSeriesRequest) (*emptypb.Empty, error) {
+	s.deleted.Add(1)
+	return &emptypb.Empty{}, nil
+}
+
+// serveOlderGRPC serves olderGRPC on lis.
+func serveOlderGRPC(t *testing.T, lis net.Listener, server *tls.Config, deleted *atomic.Int64) {
+	t.Helper()
+	desc := pb.QRDBService_ServiceDesc
+	desc.Methods = slices.DeleteFunc(slices.Clone(desc.Methods), func(m grpc.MethodDesc) bool {
+		return m.MethodName == "TSDeleteRange"
+	})
+	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(server)))
+	srv.RegisterService(&desc, olderGRPC{deleted: deleted})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+}
+
+// olderServers returns, by name, a function that connects an SDK transport to
+// a server that reads the bounds of a delete as wire version 3 did. The QUIC
+// form is held by a test in the package of that transport.
+func olderServers() map[string]func(t *testing.T, deleted *atomic.Int64) (tsClient, error) {
+	return map[string]func(t *testing.T, deleted *atomic.Int64) (tsClient, error){
+		"rest": func(t *testing.T, deleted *atomic.Int64) (tsClient, error) {
+			server, client := loopbackTLS(t)
+			hs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					for _, bound := range []string{"start_ns", "end_ns"} {
+						if v := r.URL.Query().Get(bound); v != "" {
+							if _, err := strconv.ParseInt(v, 10, 64); err != nil {
+								http.Error(w, `{"error":"invalid bound"}`, http.StatusBadRequest)
+								return
+							}
+						}
+					}
+					deleted.Add(1)
+				}
+				_, _ = w.Write([]byte(`{"status":"ok"}`))
+			}))
+			hs.TLS = server
+			hs.StartTLS()
+			t.Cleanup(hs.Close)
+			return rest.New(transport.WithAddress(hs.URL), transport.WithTLSConfig(client))
+		},
+		"grpc": func(t *testing.T, deleted *atomic.Int64) (tsClient, error) {
+			server, client := loopbackTLS(t)
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			serveOlderGRPC(t, lis, server, deleted)
+			return grpctransport.New(transport.WithAddress(lis.Addr().String()), transport.WithTLSConfig(client))
+		},
+		"unix": func(t *testing.T, deleted *atomic.Int64) (tsClient, error) {
+			server, client := loopbackTLS(t)
+			dir, err := os.MkdirTemp("", "ts")
+			if err != nil {
+				t.Fatalf("create the socket directory: %v", err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			path := filepath.Join(dir, "s.sock")
+			lis, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			serveOlderGRPC(t, lis, server, deleted)
+			return unixtransport.New(transport.WithAddress(path), transport.WithTLSConfig(client))
+		},
+		"mcp": func(_ *testing.T, deleted *atomic.Int64) (tsClient, error) {
+			srv := mcpserver.NewMCPServer("older", "3")
+			srv.AddTool(mcp.NewTool("qrdb_ts_delete_series"), func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				if mcp.ParseString(req, "metric", "") == "" {
+					return mcp.NewToolResultError("metric is required"), nil
+				}
+				deleted.Add(1)
+				return mcp.NewToolResultText("ok"), nil
+			})
+			return mcptransport.NewInProcess(srv)
+		},
+	}
+}
+
+// TestTimeSeriesDelete_OlderServer: a server that reads a bound in 1970 or
+// before as no bound refuses such a delete and deletes nothing. Every other
+// delete still works there.
+func TestTimeSeriesDelete_OlderServer(t *testing.T) {
+	for name, open := range olderServers() {
+		t.Run(name, func(t *testing.T) {
+			deleted := new(atomic.Int64)
+			client, err := open(t, deleted)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			if err := client.Connect(context.Background()); err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			for _, tc := range []struct {
+				name       string
+				start, end *int64
+				refused    bool
+			}{
+				{name: "end at 0", end: new(int64(0)), refused: true},
+				{name: "end before", end: new(int64(-2)), refused: true},
+				{name: "start before", start: new(int64(-2)), refused: true},
+				{name: "both at 0", start: new(int64(0)), end: new(int64(0)), refused: true},
+				{name: "start at 0", start: new(int64(0))},
+				{name: "after", start: new(int64(1)), end: new(int64(2))},
+				{name: "none"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					before := deleted.Load()
+					_, err := client.TSDeleteSeries(context.Background(), &transport.TSDeleteRequest{Metric: "m", StartNs: tc.start, EndNs: tc.end})
+					if got := deleted.Load() != before; got == tc.refused || (err != nil) != tc.refused {
+						t.Fatalf("the server deleted = %v with error %v, want refused = %v", got, err, tc.refused)
 					}
 				})
 			}

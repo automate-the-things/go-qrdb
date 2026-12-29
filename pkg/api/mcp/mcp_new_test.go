@@ -3361,6 +3361,34 @@ func TestHandleTSDeleteSeries_Bounds(t *testing.T) {
 	}
 }
 
+// TestHandleTSDeleteSeries_Series: series names the metric in place of metric,
+// and a call that gives both is refused.
+func TestHandleTSDeleteSeries_Series(t *testing.T) {
+	var captured *timeseries.DeleteRequest
+	handler := handleTSDeleteSeries(&mockTimeSeriesService{
+		deleteSeriesFn: func(_ context.Context, req *timeseries.DeleteRequest) error {
+			captured = req
+			return nil
+		},
+	})
+	result, err := handler(context.Background(), makeReq(map[string]any{"series": "cpu", "end": "0"}))
+	if err != nil || result.IsError {
+		t.Fatalf("a delete by series = %+v, %v", result, err)
+	}
+	if captured == nil || captured.Metric != "cpu" || !captured.EndTime.Equal(time.Unix(0, 0)) {
+		t.Fatalf("delete = %+v, want metric cpu with an end of 0", captured)
+	}
+
+	captured = nil
+	result, err = handler(context.Background(), makeReq(map[string]any{"metric": "cpu", "series": "mem"}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.IsError || captured != nil {
+		t.Fatalf("a delete with metric and series = %+v with delete %+v, want a refusal", result, captured)
+	}
+}
+
 func TestHandleTSDeleteSeries_WithTags(t *testing.T) {
 	var captured *timeseries.DeleteRequest
 	svc := &mockTimeSeriesService{

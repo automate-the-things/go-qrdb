@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tsrange"
 )
 
 // ---------------------------------------------------------------------------
@@ -423,11 +424,17 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		}
 		params.Set("tags", tags)
 	}
+	// A server that reads a bound in 1970 or before as no bound takes digits
+	// only, and refuses a bound with its unit.
+	unit := ""
+	if tsrange.NeedsExactBounds(req.StartNs, req.EndNs) {
+		unit = "ns"
+	}
 	if req.StartNs != nil {
-		params.Set("start_ns", strconv.FormatInt(*req.StartNs, 10))
+		params.Set("start_ns", strconv.FormatInt(*req.StartNs, 10)+unit)
 	}
 	if req.EndNs != nil {
-		params.Set("end_ns", strconv.FormatInt(*req.EndNs, 10))
+		params.Set("end_ns", strconv.FormatInt(*req.EndNs, 10)+unit)
 	}
 	if encoded := params.Encode(); encoded != "" {
 		reqURL += "?" + encoded

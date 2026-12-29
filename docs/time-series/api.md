@@ -17,10 +17,16 @@ requires a `qrdb_ts` build.
 | Query raw points | `GET /ts/query` | `TSQuery` | `ts.Query` | `qrdb_ts_query` | `TSQuery` | `timeseries:query` | `ts query` |
 | Aggregate | `GET /ts/aggregate` | `TSAggregate` | `ts.Aggregate` | `qrdb_ts_aggregate` | `TSAggregate` | `timeseries:aggregate` | `ts aggregate` |
 | Rich query | `POST /ts/query-rich` | `TSRichQuery` | `ts.RichQuery` | `qrdb_ts_rich_query` | `TSRichQuery` | `timeseries:rich_query` | — |
-| Delete series | `DELETE /ts/series/{metric}` | `TSDeleteSeries` | `ts.DeleteSeries` | `qrdb_ts_delete_series` | `TSDeleteSeries` | `timeseries:delete_series` | — |
+| Delete series | `DELETE /ts/series/{metric}` | `TSDeleteSeries`, `TSDeleteRange` | `ts.DeleteSeries` | `qrdb_ts_delete_series` | `TSDeleteSeries` | `timeseries:delete_series` | — |
 | Get retention | `GET /ts/series/{metric}/retention` | `TSGetRetention` | `ts.GetRetention` | `qrdb_ts_get_retention_policy` | `TSGetRetention` | `timeseries:get_retention` | — |
 | Set retention | `PUT /ts/series/{metric}/retention` | `TSSetRetention` | `ts.SetRetention` | `qrdb_ts_set_retention_policy` | `TSSetRetention` | `timeseries:set_retention` | — |
 | List metrics | `GET /ts/metrics` | `TSListMetrics` | `ts.ListMetrics` | `qrdb_ts_list_metrics` | `TSListMetrics` | `timeseries:list_metrics` | — |
+
+A delete with a start below 0, or an end of 0 or less, has its own request form:
+`TSDeleteRange` on gRPC, `end_ns=0ns` on REST, the bound as a JSON string on
+QUIC, `series` in place of `metric` on MCP. A server of wire version 3 reads
+such a bound as no bound; it refuses this form and deletes nothing. The SDKs
+choose the form themselves. A current server takes either form.
 
 All ten capabilities are present on all six transports. **Six have no CLI verb**
 (marked `—`) — a CLI coverage gap recorded in [cli.md](cli.md), not a transport
