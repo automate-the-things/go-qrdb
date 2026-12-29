@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# in-toolchain-template: v5. Run a command in the toolchain image against a copy of the checkout.
+# in-toolchain-template: v10. Run a command in the toolchain image against a copy of the checkout.
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
@@ -64,9 +64,17 @@ if [ -z "$cpus" ]; then
     *) cpus=$(((quota + period - 1) / period)) ;;
   esac
 fi
-case $cpus in
-  "" | 0 | *[!0-9]*) echo "IN_IMAGE_CPUS must be a positive integer: $cpus" >&2; exit 2 ;;
-esac
+require_cpu_count() {
+  if ! [[ $2 =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "$1 must be a positive integer from 1 to 999999: $2" >&2
+    exit 2
+  fi
+}
+require_cpu_count IN_IMAGE_CPUS "$cpus"
+# A runner with no CPU quota would otherwise give one stage every core.
+cpus_max=${IN_IMAGE_CPUS_MAX:-8}
+require_cpu_count IN_IMAGE_CPUS_MAX "$cpus_max"
+if [ "$cpus" -gt "$cpus_max" ]; then cpus=$cpus_max; fi
 memory=${IN_IMAGE_MEMORY:-}
 if [ -z "$memory" ]; then
   limit=max
@@ -97,9 +105,11 @@ case /$copy_out/ in
   //) ;;
   /[/.]* | *//* | */../* | */./*) echo "IN_IMAGE_COPY_OUT must be a relative path inside the checkout: $copy_out" >&2; exit 2 ;;
 esac
-cgroup_parent=${CI_CGROUP_PARENT:-}
-if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ ^[A-Za-z0-9][A-Za-z0-9_.@:/-]*$ ]]; then
-  echo "CI_CGROUP_PARENT must be a cgroup name such as ci.slice, or empty: $cgroup_parent" >&2
+# The host's CI slice bounds all stages together; set it empty for no parent.
+cgroup_parent=${CI_CGROUP_PARENT-ci.slice}
+cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$'
+if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ $cgroup_parent_re ]]; then
+  echo "CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $cgroup_parent" >&2
   exit 2
 fi
 # CUSTOMIZE (go-qrdb) begin: the multicast configurator and the job label.
@@ -159,7 +169,7 @@ args=(
   --init
   --cap-drop ALL
   --security-opt no-new-privileges:true
-  --pids-limit 4096
+  --pids-limit 16384
   --memory "$memory"
   --memory-swap "$memory"
   --ulimit memlock=67108864:67108864

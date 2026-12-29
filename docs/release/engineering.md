@@ -359,41 +359,41 @@ the runner's disk": the preinstalled .NET, Android, GHC and CodeQL trees it
 never uses, and any preloaded image), which leaves room for the image tars
 and the stage's build.
 Each job then runs each stage in a toolchain container through
-`scripts/in-toolchain-image.sh`. That container
-holds the job's CPU bound: the job container's cgroup
-`cpu.max`, rounded up (`nproc` with no quota; `IN_IMAGE_CPUS` overrides),
-becomes `--cpus N`, `GOMAXPROCS=N` and `GOFLAGS=-p=N`, never a hardcoded
-number (4 on a hosted runner; `test/buildgates/ci_runners_test.go` fails on a
-count written into a workflow), and its memory bound: the job container's
-cgroup `memory.max`, or with no limit, as on a hosted runner VM, the host's
-memory less 2 GiB for the runner and the daemon (about 13g; 8g when
-`/proc/meminfo` cannot say; `IN_IMAGE_MEMORY` overrides), becomes `--memory`
-and `--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
-(default empty) places it under a shared host's slice; a hosted runner sets
-none. `IN_IMAGE_COPY_OUT`, a path inside the checkout, is copied out of the
-stage's container once it exits, which is how a coverage leg hands its
-profile to the upload. The copy of the checkout into the container has
-`IN_IMAGE_COPY_WAIT` seconds (default 240): a shared daemon can accept it and
-never finish it, so past the bound it is tried once more in a new container,
-and a second time out fails the stage by name. The jobs also need the `preflight` job: on a docs-only pull
-request, one whose every changed file matches `DOCS_ONLY_PATTERN` (markdown,
-or under `docs/`), `lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed, and
-`image` is skipped with the unit-suite jobs and `test-typescript`, the code
-tier. On such a run, a
-pull request, `docker-build` builds and uploads the toolchain image alone
-and pushes nothing (architecture.md, "CI tiers").
-`preflight` is never docs-only off a pull request or under
-`ci:full`. The script copies the checkout into the container rather than
-bind-mounting it, so the stage's writes stay off the runner's tree. Its files sit where a host's do:
+`scripts/in-toolchain-image.sh`. That container holds the job's CPU bound: the
+job container's cgroup `cpu.max`, rounded up (`nproc` with no quota;
+`IN_IMAGE_CPUS` overrides) and never above `IN_IMAGE_CPUS_MAX` (default 8),
+becomes `--cpus N`, `GOMAXPROCS=N` and `GOFLAGS=-p=N`, never a hardcoded number
+(4 on a hosted runner; `test/buildgates/ci_runners_test.go` fails on a count
+written into a workflow), and its memory bound: the job container's cgroup
+`memory.max`, or with no limit, as on a hosted runner VM, the host's memory
+less 2 GiB for the runner and the daemon (about 13g; 8g when `/proc/meminfo`
+cannot say; `IN_IMAGE_MEMORY` overrides), becomes `--memory` and
+`--memory-swap`, so the stage cannot swap the runner. `CI_CGROUP_PARENT`
+(default `ci.slice`) is its cgroup parent, so a shared host's CI slice bounds
+all stages together; set empty, the stage has none. `IN_IMAGE_COPY_OUT`, a path
+inside the checkout, is copied out of the stage's container once it exits,
+which is how a coverage leg hands its profile to the upload. The copy of the
+checkout into the container has `IN_IMAGE_COPY_WAIT` seconds (default 240): a
+shared daemon can accept it and never finish it, so past the bound it is tried
+once more in a new container, and a second time out fails the stage by name.
+The jobs also need the `preflight` job: on a docs-only pull request, one whose
+every changed file matches `DOCS_ONLY_PATTERN` (markdown, or under `docs/`),
+`lint` runs lint and deps-check and `lint-gates` the lint gates, both succeed,
+and `image` is skipped with the unit-suite jobs and `test-typescript`, the code
+tier. On such a run, a pull request, `docker-build` builds and uploads the
+toolchain image alone and pushes nothing (architecture.md, "CI tiers").
+`preflight` is never docs-only off a pull request or under `ci:full`. The
+script copies the checkout into the container rather than bind-mounting it, so
+the stage's writes stay off the runner's tree. Its files sit where a host's do:
 `/tmp`, which holds `HOME`, go's `$WORK` and every `t.TempDir`, is on the
 container's own layer, not a size-capped tmpfs that a full `make test` fills,
 and `/dev/shm` is 2 GiB, not Docker's 64 MiB. Build and test run with no
 network: the container's own namespace has only loopback, which a one-shot
-`--rm` container joining it once the stage has started (granted `NET_ADMIN`
-and nothing else) marks multicast-capable and routes `224.0.0.0/4` over before
-it exits. The configurator signals its own progress on a marker volume the
-stage mounts read-only: it writes `started` when it runs and `ready` once the
-route is in place, and the stage's command waits for `ready` and the route,
+`--rm` container joining it once the stage has started (granted `NET_ADMIN` and
+nothing else) marks multicast-capable and routes `224.0.0.0/4` over before it
+exits. The configurator signals its own progress on a marker volume the stage
+mounts read-only: it writes `started` when it runs and `ready` once the route
+is in place, and the stage's command waits for `ready` and the route,
 `MULTICAST_WAIT` seconds at most (default 60) counted from `started`, not from
 the stage's own start. A loaded daemon can take minutes to start the
 configurator, and a clock counting that wait ran out before the route existed
@@ -401,17 +401,18 @@ configurator, and a clock counting that wait ran out before the route existed
 configurator once (`ip route replace` makes the retry safe) and on a second
 failure exits, removing the stage and the marker volume, and on a clock of its
 own, `MULTICAST_START_WAIT` seconds (default 240: two configurator runs, each
-allowed 120 s to start on a loaded daemon) from the stage's start, past which it exits 1, so
-a stage whose script died before the configurator ran does not wait forever. So the multicast discovery tests join their group as
-they do on a host, nothing leaves the namespace, and no container holds the
-namespace but the stage: the holder it replaced slept until the script's EXIT
-trap removed it, and every job killed first left one running. The script
-traps `INT`, `TERM` and `HUP` as well as `EXIT`, and labels both containers
+allowed 120 s to start on a loaded daemon) from the stage's start, past which
+it exits 1, so a stage whose script died before the configurator ran does not
+wait forever. So the multicast discovery tests join their group as they do on a
+host, nothing leaves the namespace, and no container holds the namespace but
+the stage: the holder it replaced slept until the script's EXIT trap removed
+it, and every job killed first left one running. The script traps `INT`, `TERM`
+and `HUP` as well as `EXIT`, and labels both containers
 `qrdb.ci.job=<GITHUB_RUN_ID>-<GITHUB_JOB>`, so a sweep tells a job's leftover
 from a live one without guessing by age; `make test-in-toolchain-image` proves
-each signal path on a stub `docker`. `make security`, full tier only, and `make deps-check`, every run, run on the bridge network, because
-govulncheck reads the vulnerability database and deps-check asks the module
-proxy.
+each signal path on a stub `docker`. `make security`, full tier only, and `make
+deps-check`, every run, run on the bridge network, because govulncheck reads
+the vulnerability database and deps-check asks the module proxy.
 
 **The Docker integration stack has one network namespace and, by default, no
 network** (`test/integration/api/docker-compose.yml`, run by
