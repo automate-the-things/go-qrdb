@@ -384,7 +384,8 @@ A tenant may turn the encryption of its own store off, with data in it: SPEC row
 `tenant-encryption-choice` (planned). It is a deliberate, signed and audited act
 of the tenant's own administrator, never the platform operator's and never a
 Seal Manager toggle, and it is refused for a tenant that may not use the strategy
-`none` (`allowed_barrier_modes`).
+`none`: its effective `allowed_barrier_modes`, its own or else the deployment's
+default, is not empty and leaves `none` out.
 
 If a true downgrade of the node barrier is ever required (e.g. migrating off qrdb), the compliant
 shape is a deliberate, audited, **empty-barrier-only** disable (refused if any

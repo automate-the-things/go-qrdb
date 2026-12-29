@@ -1897,10 +1897,13 @@ Open question: SNI as the passthrough routing input.
   any transport, not only from qrdb's built-in tenant routes.
 - **`quota.Entitlements.AllowedBarrierModes` restricts which seal strategies
   a tenant may pick.** Unset, it allows the software strategies (`none`,
-  `passphrase`, `shamir`); a hardware strategy must be granted. A deployment
-  that must keep every tenant's store encrypted names its allowed strategies
-  without `none`. That also refuses a tenant that asks to turn the encryption of
-  its store off later (SPEC row `tenant-encryption-choice`, planned).
+  `passphrase`, `shamir`); a hardware strategy must be granted. A tenant's
+  own entitlements replace the deployment's defaults, so a deployment that must
+  keep every tenant's store encrypted leaves `none` out of a list that is not
+  empty in both. That also refuses a tenant that asks to turn the encryption of
+  its store off later (SPEC row `tenant-encryption-choice`, planned). It changes
+  no store that is already unencrypted: that one is encrypted with
+  `enable-encryption`.
 
 ## What this feature deliberately does not do
 
