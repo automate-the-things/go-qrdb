@@ -39,8 +39,9 @@ import (
 
 const (
 	// ExporterLabel is the RFC 5705 / RFC 9846 exporter label both ends of the
-	// connection derive the binding with. The "EXPORTER-" prefix is the one
-	// RFC 5705 section 4 reserves for application-defined labels.
+	// connection derive the binding with. It begins with "EXPORTER", as
+	// RFC 5705 section 4 asks of a label, so that it never meets a label TLS
+	// uses itself.
 	ExporterLabel = "EXPORTER-qrdb-tenant-barrier-init"
 
 	// ExporterLength is the number of exporter bytes the proof covers.
