@@ -231,15 +231,22 @@ tenant's own store, on a standalone and on a Raft node.
   `sdk.AtomicKVStore` is refused with `sdk.ErrKVAtomicWriteUnsupported` before
   anything is written. The stores a node resolves all have it.
 - **It registers the entity type's tagged and compound indexes once.** The
-  definitions that were registered are recorded in the same store, at
-  `~dao/{epoch}.indexes/{entityType}`, so a later open proposes nothing,
+  definition of each is recorded in the same store, at
+  `~dao/{epoch}.indexes/{indexName}`, so a later open proposes nothing,
   whichever resolver, process or node it comes through. Concurrent first opens
-  in one process register once. An open with other definitions, such as another
-  `DAOWithDatabase` name, registers those too, and one that changes an index's
-  definition replaces that index.
-- **It records only what the store applied.** Each open probes its indexes with
-  an empty scan. A definition that failed, that a home refused after accepting
-  it, or whose index has been dropped since is registered again. A refusal of
+  in one process register once.
+- **The first definition of an index stays.** An engine that has an index takes
+  a create of the same name as done, whatever field or uniqueness it declares.
+  So an open records a definition only where there is none, with a compare,
+  before it asks the store for the index, and never changes or withdraws it: of
+  two nodes that open with different definitions at once, one is refused before
+  its definition reaches the store. An index name another entity type has taken
+  is refused the same way. Another `DAOWithDatabase` name is another index over
+  the same records.
+- **A recorded definition is no proof of an index.** Each open probes its
+  indexes with an empty scan. A definition that failed, that a home refused
+  after accepting it, or whose index has been dropped since is registered
+  again, and the open fails for as long as the store refuses it. A refusal of
   another caller's definition does not fail the open; that caller's next
   operation on the home reports it.
 - **A store that keeps no index is served without one.** The DAO's `Find`

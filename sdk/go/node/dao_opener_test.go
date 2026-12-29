@@ -60,6 +60,46 @@ func requireOpenerServesTenants(ctx context.Context, t *testing.T, n *Node, tena
 	}
 }
 
+// uniqueMember is indexedMember with a team of its own for each member.
+type uniqueMember struct {
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
+	Team string `json:"team" index:"unique"`
+}
+
+func (m *uniqueMember) EntityID() uint64      { return m.ID }
+func (m *uniqueMember) SetEntityID(id uint64) { m.ID = id }
+
+// requireUniqueChangeRefused opens an entity type whose index is in use as not
+// unique with the index made unique. The store would keep the index it has, so
+// an open that succeeded would promise what nothing enforces.
+func requireUniqueChangeRefused(ctx context.Context, t *testing.T, n *Node, tenants ...string) {
+	t.Helper()
+	for _, id := range tenants {
+		resolver := n.Services().StoreResolver
+		plain, err := sdk.OpenTenantDAO(ctx, resolver, id, "crew", newIndexedMember)
+		require.NoError(t, err)
+		require.NoError(t, plain.Save(ctx, &indexedMember{Name: "ada", Team: "alpha"}))
+
+		_, err = sdk.OpenTenantDAO(ctx, resolver, id, "crew", func() *uniqueMember { return &uniqueMember{} })
+		require.ErrorContains(t, err, "crew.Team", "tenant %s", id)
+		require.NotErrorIs(t, err, sdk.ErrTenantStoreSealed)
+
+		plain, err = sdk.OpenTenantDAO(ctx, resolver, id, "crew", newIndexedMember)
+		require.NoError(t, err)
+		require.NoError(t, plain.Save(ctx, &indexedMember{Name: "grace", Team: "alpha"}))
+		found, err := plain.QueryByIndex(ctx, "Team", "alpha")
+		require.NoError(t, err)
+		require.Len(t, found, 2)
+
+		// Declared unique from the first open, the index is enforced.
+		unique, err := sdk.OpenTenantDAO(ctx, resolver, id, "roster", func() *uniqueMember { return &uniqueMember{} })
+		require.NoError(t, err)
+		require.NoError(t, unique.Save(ctx, &uniqueMember{Name: "ada", Team: "alpha"}))
+		require.Error(t, unique.Save(ctx, &uniqueMember{Name: "grace", Team: "alpha"}))
+	}
+}
+
 // requireSealedTenantRefused seals tenantID's barrier and opens again.
 func requireSealedTenantRefused(ctx context.Context, t *testing.T, n *Node, tenantID string) {
 	t.Helper()
@@ -75,6 +115,7 @@ func TestOpenTenantDAO_StandaloneSharedStore(t *testing.T) {
 	ctx := context.Background()
 	n := newSharedTenantNode(ctx, t)
 	requireOpenerServesTenants(ctx, t, n, tenantid.System, "acme", "globex")
+	requireUniqueChangeRefused(ctx, t, n, tenantid.System, "acme")
 
 	require.NoError(t, n.Services().Tenant.DeleteTenant(ctx, "acme"))
 	_, err := sdk.OpenTenantDAO(ctx, n.Services().StoreResolver, "acme", "member", newIndexedMember)
@@ -94,6 +135,7 @@ func TestOpenTenantDAO_StandaloneIsolatedTenant(t *testing.T) {
 	require.NoError(t, err)
 
 	requireOpenerServesTenants(ctx, t, n, tenantid.System, "acme")
+	requireUniqueChangeRefused(ctx, t, n, "acme")
 	requireSealedTenantRefused(ctx, t, n, "acme")
 }
 
@@ -154,6 +196,7 @@ func TestOpenTenantDAO_Raft(t *testing.T) {
 
 	tenants := []string{tenantid.System, "acme"}
 	requireOpenerServesTenants(ctx, t, n, tenants...)
+	requireUniqueChangeRefused(ctx, t, n, tenants...)
 
 	const opens = 100
 	for _, id := range tenants {
