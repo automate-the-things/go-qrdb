@@ -12,10 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package holds keeps the replicated records that say "this source holds
-// this target, for this reason" (docs/SPEC.md, row holds). It stores them and
-// decides nothing: which kinds of target and which sources exist, and who may
-// act as a source, is not checked here.
+// Package holds is the one hold mechanism for every kind of target
+// (docs/SPEC.md, row holds). A hold is a replicated record that says "this
+// source holds this target, for this reason" (Record), kept in the system
+// tenant's store (Store). The embedder registers the kinds of target, the
+// sources and who may act as each source (Registry); this package names none
+// of them. A source places a hold and lifts its own, and each call is audited
+// (Service). Record and Store check only that a record is well formed: who may
+// place or lift a hold is checked by Service.
 package holds
 
 import (
@@ -52,8 +56,8 @@ type ID struct {
 // Record is one hold.
 type Record struct {
 	ID
-	// Reason is the text of the reason the source gave. It is stored as
-	// given; nothing is checked of it here.
+	// Reason is the text of the reason the source gave. Service.Place checks
+	// it; Encode and Decode do not.
 	Reason string `json:"reason"`
 	// RequestedBy is who asked the source for the hold.
 	RequestedBy string `json:"requested_by"`
@@ -187,14 +191,15 @@ var (
 	errKeyMismatch  = errors.New("the record names another hold than its key")
 )
 
-// InvalidFieldError reports a field of a hold that is empty or is not UTF-8.
+// InvalidFieldError reports a field of a hold that is empty or is not UTF-8,
+// or a reason that is too long.
 type InvalidFieldError struct {
 	// Field is the field's stored name.
 	Field string
 }
 
 func (e *InvalidFieldError) Error() string {
-	return "holds: " + e.Field + " is empty or is not UTF-8 text"
+	return "holds: " + e.Field + " is empty, too long or not UTF-8 text"
 }
 
 // MalformedKeyError reports a key that no hold has.
