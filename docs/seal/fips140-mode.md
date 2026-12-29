@@ -380,10 +380,10 @@ under `-race`. The KDF cost is the mode's contract.
   panics rather than returning an error, so no error check can catch it.
 - **Use an approved KEM where the KEM is incidental.** A holder's separate
   envelope key uses `keydelivery.KEMP256`, or P-384 where the test needs a KEM
-  other than the device's. Where the KEM is the subject
-  (`TestSuite_RoundTripEveryKEM`, `TestRegisterOfficer_EnvelopeKEMs`), the
-  X25519 and hybrid cases skip under `fips140=only`, naming the refusing error
-  type in the skip reason.
+  other than the device's. Where the KEM is the subject, the two X25519 suites
+  cannot run under `fips140=only`: `TestRegisterOfficer_EnvelopeKEMs` asserts
+  their refusal, and `TestSuite_RoundTripEveryKEM` skips them, naming the
+  refusal in the skip reason.
 - **A test of a live join listener pins both suites' keys.** A normal runtime
   negotiates Noise and a `fips140=only` runtime selects P-256.
   `forceNoiseAvailable` (`pkg/clusterenroll`) simulates both values of the
@@ -434,7 +434,7 @@ count: read `--- SKIP` here as *unreachable code*, not *hidden red*.
 | `TestParseCSR_RefusesWhatItCannotIssueFor`'s `1024-bit RSA` case (`pkg/cert`), `TestParseAnchors_RefusesWeakRSA` (`pkg/trustanchor`) | `rsa.GenerateKey(.., 1024)` itself refuses under `fips140=only` | The full non-FIPS suite |
 | `TestParsePrivateKeyBlock_RefusesUnknownTypesAndWeakKeys`'s weak-key case (`pkg/cert`) | Same RSA-1024 generation refusal | The full non-FIPS suite |
 | `TestParseAnchors_RefusesSHA1Signature` (`pkg/trustanchor`) | `crypto/sha1` **panics** (not an error return) when `x509.CreateCertificate` is asked to sign with `SHA1WithRSA`, so the fixture cannot be built at all | The full non-FIPS suite |
-| `TestRegisterOfficer_EnvelopeKEMs`'s X25519 and X25519 + ML-KEM-768 cases (`pkg/ceremony`), `TestSuite_RoundTripEveryKEM`'s same two cases (`pkg/keydelivery`) | The KEM under test is itself refused by `keydelivery.LookupSuite`, which is exactly the behaviour `TestLookupSuite_FIPSModeRefusesX25519Suites` already covers directly | `TestLookupSuite_FIPSModeRefusesX25519Suites`, plus the full non-FIPS suite |
+| `TestSuite_RoundTripEveryKEM`'s X25519 and X25519 + ML-KEM-768 cases (`pkg/keydelivery`) | The KEM under test is itself refused by `keydelivery.LookupSuite`, which is exactly the behaviour `TestLookupSuite_FIPSModeRefusesX25519Suites` already covers directly | `TestLookupSuite_FIPSModeRefusesX25519Suites`, plus the full non-FIPS suite |
 
 Where the X25519 path is itself under test, the test asserts the
 refusal rather than skipping. Under `fips140=only` it passes only if the
@@ -443,6 +443,7 @@ refusal is the documented typed error, and any other result fails it:
 | Test | What it asserts under `fips140=only` |
 |---|---|
 | `TestNewDecrypter_DHKEMOpensThroughTheDevice`'s X25519 case, `TestNewDecrypter_HybridOpensThroughTheDevice`, and the hybrid key-shape cases of `TestNewDecrypter_Refusals` (`pkg/keydelivery`) | `LookupSuite` and `NewDecrypter` both return `*SuiteNotApprovedError` |
+| `TestRegisterOfficer_EnvelopeKEMs`'s X25519 and X25519 + ML-KEM-768 cases (`pkg/ceremony`) | `LookupSuite` returns `*SuiteNotApprovedError`, so no holder can hold such a key |
 | `TestParseSignerPEM`'s `x25519_cannot_sign` subtest (`pkg/authfactors/mtls`) | an RFC 8410 PKCS#8 X25519 key built from fixed bytes is refused as `*authfactors.EnrollmentInvalidError`, because the module refuses to parse it; elsewhere it is refused as `*UnsupportedSignerError` |
 | The `noise-nk` subtests of `TestJoinCSR_DeviceHeldKeyJoinsThroughTheSDK` and `TestJoinCSR_RefusedTokenIsAJoinRefusedError` (`sdk/go/clusterenroll`) | `JoinCSR` pinned to a Noise key alone returns `*NoiseFIPSUnavailableError` before it dials; their `p256` subtests join (or are refused the bad token) in both modes |
 
