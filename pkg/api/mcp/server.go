@@ -173,7 +173,8 @@ type Server struct {
 	// rule and WithAuthMiddleware refuses a built server: a server allowed
 	// once stays allowed. A rule-free registry may still replace a ruled one;
 	// methodRuleVerdict checks that replacement once, as it is first seen,
-	// and the refusal is lifted. A middleware handed to a Server NewServer
+	// and the refusal is lifted. A limiter added to a middleware refused for
+	// having none lifts that refusal too. A middleware handed to a Server NewServer
 	// never built is checked where the refusal is read (#2636).
 	methodRuleMW     *authmw.AuthMiddleware
 	methodRuleLimits *ratelimit.Registry
@@ -842,8 +843,9 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	// frozen; from here on the middleware takes no registry carrying a method
 	// rule, so a server allowed now is never refused later (#2636).
 	s.methodRuleMW = s.authMW
-	s.methodRuleLimits = methodrulecheck.MarkChecked(s.authMW)
-	s.methodRuleErr = unenforcedMethodRuleError(s.methodRuleLimits, s.modules...)
+	limits, limited := methodrulecheck.MarkChecked(s.authMW)
+	s.methodRuleLimits = limits
+	s.methodRuleErr = methodRuleErrorOn(limits, limited, s.modules)
 	if s.sealedWindowDispatch != nil {
 		s.sealedPath = NewSealedWindowServer(s.addr, s.barrierSvc, s.ceremonySvc, s.credentialSvc, s.sealedWindowDispatch, func(sealed *Server) {
 			// What the sealed tools themselves read, as this server's
