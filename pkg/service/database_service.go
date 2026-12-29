@@ -783,6 +783,13 @@ const (
 	// transfer to complete before giving up.
 	defaultLeaderTransferWaitTimeout = 5 * time.Second
 
+	// defaultLeaderTransferRetryAfter is how long
+	// transferLeadershipAwayFromRemoved waits for a requested transfer
+	// before it asks once more. Raft gives a transfer up after one election
+	// timeout, so by then the first one is over, and the second still has as
+	// long before the wait ends.
+	defaultLeaderTransferRetryAfter = defaultLeaderTransferWaitTimeout / 2
+
 	// defaultLeaseCheckpointBeforeTransferTimeout bounds how long
 	// transferLeadershipAwayFromRemoved waits for the group's leases to be
 	// checkpointed before it asks for the transfer regardless.
@@ -829,6 +836,11 @@ const (
 // is best-effort and bounded by defaultLeaseCheckpointBeforeTransferTimeout: a
 // failure is logged and the transfer goes ahead, leaving the leases where the
 // periodic checkpoints put them. A nil host skips it.
+//
+// A target that has just been started again, as a promoted replica is, refuses
+// the leadership for one election timeout: it cannot know whether a leader
+// still counts on it for a read lease. So a transfer that has not happened
+// after defaultLeaderTransferRetryAfter is asked for once more.
 func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, host Host, logger *slog.Logger, before *placement.Placement, shardID, replicaID uint64) error {
 	leaderID, ok, err := raftHost.LeaderReplicaID(ctx, shardID)
 	if err != nil || !ok || leaderID != replicaID {
@@ -852,8 +864,17 @@ func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, h
 		return terr
 	}
 
+	retryAt := time.Now().Add(defaultLeaderTransferRetryAfter)
+	retried := false
 	return awaitLeaderTransfer(ctx,
-		func() (uint64, bool, error) { return raftHost.LeaderReplicaID(ctx, shardID) },
+		func() (uint64, bool, error) {
+			id, ok, err := raftHost.LeaderReplicaID(ctx, shardID)
+			if err == nil && ok && id == replicaID && !retried && time.Now().After(retryAt) {
+				retried = true
+				err = raftHost.RequestLeaderTransfer(ctx, shardID, target)
+			}
+			return id, ok, err
+		},
 		func(id uint64) bool { return id != replicaID },
 		&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: replicaID, Timeout: defaultLeaderTransferWaitTimeout})
 }

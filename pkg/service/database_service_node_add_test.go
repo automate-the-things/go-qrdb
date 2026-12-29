@@ -54,6 +54,10 @@ type fakeRaftHost struct {
 	transferErr   error
 	transferNoop  bool
 
+	// transferRefusals is how many of the first transfer requests have no
+	// effect, as when the target has just been started again.
+	transferRefusals int
+
 	// onObserver/onRemove, when non-nil, are invoked before recording
 	// each call -- used by ordering tests to interleave a shared step log
 	// with the key-distributor and placement-store fakes.
@@ -77,7 +81,7 @@ func (f *fakeRaftHost) RequestLeaderTransfer(_ context.Context, shardID, targetR
 	if f.transferErr != nil {
 		return f.transferErr
 	}
-	if !f.transferNoop {
+	if !f.transferNoop && len(f.transferCalls) > f.transferRefusals {
 		f.leaderID = targetReplicaID
 	}
 	return nil
