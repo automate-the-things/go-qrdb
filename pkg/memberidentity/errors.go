@@ -13,10 +13,26 @@
 
 package memberidentity
 
-import "strconv"
+import (
+	"errors"
+	"strconv"
+)
 
-// The texts begin with "cluster:" because these are the errors administrators
-// know as pkg/cluster's, on every transport.
+// The refusals the Raft engine has for a number or an identity, with its
+// texts. pkg/service adds the engine's own errors to them, so its callers match
+// quicraft.ErrNodeRemoved, quicraft.ErrRemovedMemberIdentity and
+// quicraft.ErrZeroReplicaID.
+var (
+	// ErrReplicaRemoved refuses a replica number the shard has removed.
+	ErrReplicaRemoved = errors.New("raft: node was previously removed")
+	// ErrIdentityRemoved refuses an identity the shard has removed.
+	ErrIdentityRemoved = errors.New("raft: node identity belongs to a replica this shard has removed")
+	// ErrZeroReplicaID refuses the replica number 0, which names no replica.
+	ErrZeroReplicaID = errors.New("raft: replica ID must be non-zero")
+)
+
+// The texts below begin with "cluster:" because these are the errors
+// administrators know as pkg/cluster's, on every transport.
 
 // ParseError is returned when a member-identity specification is not
 // "replicaID=identity" with a non-zero replica ID, or names a replica a second
