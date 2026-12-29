@@ -143,16 +143,26 @@ unrevoked one is when the set names it as active. An unrevoked record the set
 does not name may be an enrollment still in progress or one that was refused,
 and a factor the set names may have no record. Such a user is read again, a
 bounded number of times, and then the call fails; the factor is neither listed
-nor skipped.
+nor skipped. One read is the factor set record, the primary records, and the
+factor set record again; it stands only when the exact bytes of the factor set
+record are the same both times.
+
+The tenant router answers from the tenant the identity index claims the user
+for, when the caller may act in it. With no claim, the caller's own tenant
+answers, and only if it holds the user's account record. In every other case the
+owner is unresolved: a user of another tenant and a user that does not exist get
+the same error with the same text, where `List` answers both with an empty list.
 
 | The call fails when | Error | Class |
 |---|---|---|
 | A record cannot be read | the store's error | that error's |
-| A record cannot be decoded | `*service.FactorSetDecodeError` | none |
-| The factor set record and the primary records do not agree on a factor | `*sdk.FactorMembershipUndecidedError` (`errors.Is(err, sdk.ErrFactorMembershipUndecided)`), naming the user and the factor | `FailedPrecondition` |
+| A record is empty or cannot be decoded | `*service.FactorSetDecodeError` | none |
+| The store has no guarded write, and so keeps no factor set record (never a production store) | `service.ErrUserAuthFactorAtomicStoreRequired` | none |
+| The factor set record and the primary records do not agree on a factor on the last read | `*sdk.FactorMembershipUndecidedError` (`errors.Is(err, sdk.ErrFactorMembershipUndecided)`), naming the user and the factor | `Aborted`; retry |
 | The factor set is still changing on the last read | `*sdk.FactorListChangingError` (`errors.Is(err, sdk.ErrFactorListChanging)`) | `Aborted`; retry |
 | The tenant that owns the user is sealed | `ErrTenantSealed` | `Unavailable` |
-| The caller's tenant may not reach the tenant that owns the user | `*tenant.CrossTenantDeniedError`; `List` answers this caller with an empty list | `PermissionDenied` |
+| The tenant that owns the user is not resolved for the caller | `*sdk.FactorOwnerUnresolvedError` (`errors.Is(err, sdk.ErrFactorOwnerUnresolved)`), naming the user | `FailedPrecondition` |
+| The routing migration left a record in the shared keyspace that names the user or cannot be read | `*service.FactorMigrationRefusedError`, naming each such record | `FailedPrecondition` |
 
 The service and its tenant router implement it, including the servicer an
 embedded node returns from `UserAuthFactorService()`. It has no wire call.
