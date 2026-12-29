@@ -22,19 +22,21 @@ import (
 )
 
 // TestEmbeddedOnlyOperations_MatchSealStoreClient pins the named exclusion
-// to the SealStoreClient method set: a new seal-store verb cannot reach a
-// remote transport without being listed (ruling 1234).
+// to the SealStoreClient method set and the two steps of a redemption with a
+// factor: a new seal-store verb cannot reach a remote transport without being
+// listed.
 func TestEmbeddedOnlyOperations_MatchSealStoreClient(t *testing.T) {
 	iface := reflect.TypeOf((*SealStoreClient)(nil)).Elem()
-	methods := make([]string, 0, iface.NumMethod())
+	methods := make([]string, 0, iface.NumMethod()+2)
 	for i := 0; i < iface.NumMethod(); i++ {
 		methods = append(methods, iface.Method(i).Name)
 	}
+	methods = append(methods, "BeginRedeemInvitationWithFactor", "RedeemInvitationWithFactor")
 	listed := append([]string(nil), EmbeddedOnlyOperations...)
 	sort.Strings(methods)
 	sort.Strings(listed)
 	if !reflect.DeepEqual(methods, listed) {
-		t.Fatalf("SealStoreClient methods %v != EmbeddedOnlyOperations %v", methods, listed)
+		t.Fatalf("SealStoreClient methods and the factor redemption %v != EmbeddedOnlyOperations %v", methods, listed)
 	}
 	for _, op := range listed {
 		if !IsEmbeddedOnly(op) {

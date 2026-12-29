@@ -641,9 +641,10 @@ func TestMethodMappingGuard_QUICPermissionsHaveGRPCCounterparts(t *testing.T) {
 	}
 }
 
-// namesSealStore reports whether name, lowercased with non-letters removed,
-// contains "sealstore".
-func namesSealStore(name string) bool {
+// namesEmbeddedOnly reports whether name, lowercased with non-letters removed,
+// names an embedded-only operation: a seal-store verb, or the redemption of an
+// invitation with a factor.
+func namesEmbeddedOnly(name string) bool {
 	letters := make([]byte, 0, len(name))
 	for i := 0; i < len(name); i++ {
 		c := name[i]
@@ -654,22 +655,23 @@ func namesSealStore(name string) bool {
 			letters = append(letters, c)
 		}
 	}
-	return strings.Contains(string(letters), "sealstore")
+	return strings.Contains(string(letters), "sealstore") ||
+		strings.Contains(string(letters), "invitation") && strings.Contains(string(letters), "factor")
 }
 
-// TestMethodMappingGuard_NoEmbeddedOnlyMethods: the seal-store verbs are
-// embedded-only (ruling 1234, transport.EmbeddedOnlyOperations), so no QUIC
+// TestMethodMappingGuard_NoEmbeddedOnlyMethods: the operations of
+// transport.EmbeddedOnlyOperations are embedded-only, so no QUIC
 // method serves or authorizes them.
 func TestMethodMappingGuard_NoEmbeddedOnlyMethods(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{})
 	for method := range srv.handlers {
-		if namesSealStore(method) {
-			t.Errorf("QUIC method %q serves an embedded-only seal-store verb (%v)", method, transport.EmbeddedOnlyOperations)
+		if namesEmbeddedOnly(method) {
+			t.Errorf("QUIC method %q serves an embedded-only operation (%v)", method, transport.EmbeddedOnlyOperations)
 		}
 	}
 	for method := range expectedMethodPerms {
-		if namesSealStore(method) {
-			t.Errorf("expectedMethodPerms lists embedded-only seal-store method %q", method)
+		if namesEmbeddedOnly(method) {
+			t.Errorf("expectedMethodPerms lists embedded-only method %q", method)
 		}
 	}
 }

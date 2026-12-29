@@ -631,9 +631,10 @@ func TestRouteMappingGuard_ExemptRoutesAreExactlyDeclared(t *testing.T) {
 	}
 }
 
-// namesSealStore reports whether name, lowercased with non-letters removed,
-// contains "sealstore".
-func namesSealStore(name string) bool {
+// namesEmbeddedOnly reports whether name, lowercased with non-letters removed,
+// names an embedded-only operation: a seal-store verb, or the redemption of an
+// invitation with a factor.
+func namesEmbeddedOnly(name string) bool {
 	letters := make([]byte, 0, len(name))
 	for i := 0; i < len(name); i++ {
 		c := name[i]
@@ -644,17 +645,18 @@ func namesSealStore(name string) bool {
 			letters = append(letters, c)
 		}
 	}
-	return strings.Contains(string(letters), "sealstore")
+	return strings.Contains(string(letters), "sealstore") ||
+		strings.Contains(string(letters), "invitation") && strings.Contains(string(letters), "factor")
 }
 
-// TestRouteMappingGuard_NoEmbeddedOnlyRoutes: the seal-store verbs are
-// embedded-only (ruling 1234, transport.EmbeddedOnlyOperations), so no REST
+// TestRouteMappingGuard_NoEmbeddedOnlyRoutes: the operations of
+// transport.EmbeddedOnlyOperations are embedded-only, so no REST
 // route serves them and the permission registry names none.
 func TestRouteMappingGuard_NoEmbeddedOnlyRoutes(t *testing.T) {
 	srv := newFullyWiredGuardServer(t)
 	err := chi.Walk(srv.router, func(method, routePattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		if namesSealStore(routePattern) {
-			t.Errorf("REST route %s %s serves an embedded-only seal-store verb (%v)", method, routePattern, transport.EmbeddedOnlyOperations)
+		if namesEmbeddedOnly(routePattern) {
+			t.Errorf("REST route %s %s serves an embedded-only operation (%v)", method, routePattern, transport.EmbeddedOnlyOperations)
 		}
 		return nil
 	})
