@@ -1569,7 +1569,7 @@ Store key:
 |---|---|---|---|---|---|
 | Tenant record: isolation, plan, usage, volume pool, auto-unseal | `__sys:tenants/{id}` (`metadataPrefix`, `pkg/tenant/service.go`) | SYS | `TenantService.CreateTenant`, `UpdateQuotas`, `UpdateEntitlements`, usage counters | `pkg/server/rest_registry.go` (every request), `pkg/tenant/store_resolver.go`, `pkg/server/tenant_infra.go` (boot), `quota.Reconciler` | **Yes**, minus the identity-object counters |
 | Tombstone | `__sys:tenants-deleted/{id}` (`tombstonePrefix`, `pkg/tenant/tombstone.go`) | SYS | `TenantService.fence` | `TenantService.CreateTenant`, `pkg/tenant/store_resolver.go`, `pkg/tenant/deleted_tenants.go` | **Yes** |
-| Placement | `__sys:placement/{t}/{dbid}` (`PlacementPrefix`, `pkg/placement/store.go`); `dbid` is the opaque id in the database's catalog record, the home group's is `database.TenantHomeID` | SYS | `pkg/service/database_service.go` | `pkg/server/tenant_shard_reconciler.go`, `pkg/clusterkeys/receiver.go`, `pkg/server/raft_backend_factory.go` | **Yes**, with opaque database ids (S5) |
+| Placement | `__sys:placement/{t}/{dbid}` (`PlacementPrefix`, `pkg/placement/store.go`); `dbid` is the opaque id stored beside the database's catalog record (`__sys:dbrecord/`), the home group's is `database.TenantHomeID` | SYS | `pkg/service/database_service.go` | `pkg/server/tenant_shard_reconciler.go`, `pkg/clusterkeys/receiver.go`, `pkg/server/raft_backend_factory.go` | **Yes**, with opaque database ids (S5) |
 | Volume-pool assignment | `__sys:volumepool/assign/{id}` (`AssignmentKeyPrefix`, `pkg/volume/catalog.go`) | SYS | `pkg/volume` catalog | `pkg/volume` catalog, `seal.BarrierRegistry` | **Yes** |
 | Tenant barrier posture (auto-unseal) | `__registry:tenant_posture/{id}` (`tenantBarrierPostureStorePrefix`, `pkg/seal/barrier_registry.go`) | SEAL | `BarrierRegistry.persistTenantBarrierPosture` | `loadTenantBarrierPosture`, `RestoreVolumeTenants` | Node-level; stays |
 | Sealed tenant root key and its sibling records | `tenant/{id}/root-key*` (`tenantBarrierConfig`, `pkg/seal/barrier_registry.go`; `pkg/seal/unsealkey.go`, `pkg/seal/migrate.go`, `pkg/seal/recovery.go`) | TB | `StorageBarrier` | `StorageBarrier` | Node-level; becomes the per-replica blob |
@@ -1831,7 +1831,8 @@ Strict isolation requires these additions:
 - **Placement keyed by database id (built).** Placement is keyed
   `__sys:placement/{tenant}/{dbid}` (`placement.PlacementPrefix`). `dbid` is
   an opaque, never-reused id (128 random bits, hex; `database.NewDatabaseID`)
-  allocated when the database is created and stored in its catalog record
+  allocated when the database is created and stored in the extension
+  beside its catalog record (`__sys:dbrecord/`)
   (`DatabaseMeta.ID`), so the name ↔ id mapping lives in the tenant's
   catalog. A database that each node provisions at boot is the exception:
   its id is its name, the same on every node, and its record leaves the
