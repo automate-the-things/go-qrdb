@@ -11,10 +11,6 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package holds is the one hold mechanism for every kind of target: a source
-// holds a target, and the target is active only while no hold on it stands.
-// The embedder names the kinds of target and the sources; this package names
-// none of them.
 package holds
 
 import (
