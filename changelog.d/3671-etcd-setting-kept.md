@@ -1,0 +1,3 @@
+Fixed:
+
+- **A database setting just updated is no longer put back by an older catalog read (#3671).** After an update of a database's etcd, MySQL, PostgreSQL or SQL setting, the node that made it could return to the setting from before the update, when a lookup, a list or the catalog watch had read the database's record before the update wrote it: the etcd listener just started then stopped, with a success answer already given. A node now takes a changed setting from its catalog record only if no update was made on that node since the record was read. A setting written through another node is still followed.
