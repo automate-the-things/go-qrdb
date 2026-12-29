@@ -3439,6 +3439,17 @@ message VlogWatch {
     bool signed = 5;
     uint64 size = 6;
     bytes root = 7;
+    // unreadable is set, alone, on the entry of a record the node cannot read.
+    VlogWatchRecordError unreadable = 8;
+}
+
+// VlogWatchRecordError names a watch record the node cannot read.
+message VlogWatchRecordError {
+    // origin is empty where the record does not give it.
+    string origin = 1;
+    // record is the hex SHA-256 of the origin. A delete takes it as an origin.
+    string record = 2;
+    string reason = 3;
 }
 
 // VlogWatchCreateRequest starts a watch. The node makes the cosigner keys.

@@ -274,6 +274,9 @@ func watch(w *pb.VlogWatch) vlog.Watch {
 	for _, c := range w.GetCosigners() {
 		out.Cosigners = append(out.Cosigners, vlog.WatchCosigner{Name: c.GetName(), Type: vlog.SignatureType(c.GetType()), PublicKey: c.GetPublicKey()})
 	}
+	if u := w.GetUnreadable(); u != nil {
+		out.Unreadable = &vlog.WatchRecordError{Origin: u.GetOrigin(), Record: u.GetRecord(), Reason: u.GetReason()}
+	}
 	return out
 }
 

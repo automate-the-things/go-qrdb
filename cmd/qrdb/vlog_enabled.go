@@ -18,6 +18,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -582,6 +583,10 @@ func parseVlogWatchCosigner(value string) (vlog.WatchCosigner, error) {
 // printVlogWatch writes a watch. A cosigner's line has its name, type and key
 // in the form vlog create --cosigner reads.
 func printVlogWatch(w *vlog.Watch) {
+	if w.Unreadable != nil {
+		_, _ = fmt.Fprintf(outputWriter, "Unreadable:   %s\n", w.Unreadable.Record)
+		return
+	}
 	last := "none"
 	if w.Signed {
 		last = strconv.FormatUint(w.Size, 10)
@@ -645,17 +650,24 @@ func newVlogWatchListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
 		Short: "List the watched logs, the last size cosigned for each, and the node's keys",
+		Long:  "List the watched logs, the last size cosigned for each, and the node's keys. A watch record the node cannot read is named after the others are listed, and the command then fails; \"watch delete\" removes it.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			resp, err := client.Vlog().VlogWatchList(cmd.Context(), &vlogwire.WatchListRequest{})
 			if err != nil {
 				return err
 			}
-			return printVlogResult(resp, func() {
+			err = printVlogResult(resp, func() {
 				for i := range resp.Watches {
 					printVlogWatch(&resp.Watches[i])
 				}
 			})
+			for i := range resp.Watches {
+				if u := resp.Watches[i].Unreadable; u != nil {
+					err = errors.Join(err, u)
+				}
+			}
+			return err
 		},
 	}
 }
@@ -678,7 +690,7 @@ func newVlogWatchDeleteCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&origin, "origin", "", "Origin line of the log's checkpoints (required)")
+	cmd.Flags().StringVar(&origin, "origin", "", "Origin line of the log's checkpoints, or the record \"watch list\" names as unreadable (required)")
 	_ = cmd.MarkFlagRequired("origin")
 
 	return cmd

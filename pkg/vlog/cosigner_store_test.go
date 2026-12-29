@@ -18,7 +18,9 @@ package vlog_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"reflect"
 	"testing"
@@ -273,13 +275,61 @@ func TestWatches_CorruptRecord(t *testing.T) {
 		if err := store.Put(ctx, key, []byte(record)); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
-		_, cosignErr := watches.Cosign(ctx, "acme", log.Checkpoint(t, 1), 0, nil)
-		_, listErr := watches.List(ctx, "acme")
-		for _, err := range []error{cosignErr, listErr} {
-			if !isA[*vlog.CorruptTableError](err) || isA[*vlog.InvalidWatchError](err) {
-				t.Fatalf("record %q = %v (%T), want CorruptTableError", record, err, err)
-			}
+		_, err := watches.Cosign(ctx, "acme", log.Checkpoint(t, 1), 0, nil)
+		if !isA[*vlog.CorruptTableError](err) || isA[*vlog.InvalidWatchError](err) {
+			t.Fatalf("record %q = %v (%T), want CorruptTableError", record, err, err)
 		}
+	}
+}
+
+// TestWatches_UnreadableRecordIsNamedAndDeleted: a record that does not decode
+// hides no other watch from a list, and is removed by the origin it is of or by
+// the name the list gives it, by its own tenant only.
+func TestWatches_UnreadableRecordIsNamedAndDeleted(t *testing.T) {
+	ctx := context.Background()
+	bad, good := vlogtest.NewLog(t, watchedOrigin), vlogtest.NewLog(t, "a.example.com")
+	sum := sha256.Sum256([]byte(bad.Origin))
+	record := hex.EncodeToString(sum[:])
+	for name, tc := range map[string]struct{ raw, origin, remove string }{
+		"not JSON, by its origin":    {"{", "", bad.Origin},
+		"not JSON, by its record":    {"{", "", record},
+		"no keys, by its origin":     {`{"origin":"` + bad.Origin + `","cosigners":[{"name":"n"}]}`, bad.Origin, bad.Origin},
+		"another origin, by record":  {`{"origin":"a.example.com"}`, "", record},
+		"no origin at all":           {`{}`, "", bad.Origin},
+		"an entry of a list, stored": {`{"unreadable":{"record":"x","reason":"y"},"cosigners":[{}]}`, "", record},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := kvstore.NewMemoryKVStore()
+			watches := newWatches(store)
+			for _, l := range []*vlogtest.Log{bad, good} {
+				if _, err := watches.Create(ctx, "acme", l.Watch(vlog.WatchCosigner{Name: "node.example.com"})); err != nil {
+					t.Fatalf("Create: %v", err)
+				}
+			}
+			if err := store.Put(ctx, "__sys:vlog_watch/acme/"+record, []byte(tc.raw)); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			list, err := watches.List(ctx, "acme")
+			if err != nil || len(list) != 2 || list[1].Origin != good.Origin || list[1].Unreadable != nil {
+				t.Fatalf("List = %+v, %v; want the unreadable record, then the other watch", list, err)
+			}
+			got := list[0].Unreadable
+			if got == nil || got.Record != record || got.Origin != tc.origin || got.Reason == "" || list[0].Origin != "" {
+				t.Fatalf("entry = %+v, %+v; want record %s of origin %q", list[0], got, record, tc.origin)
+			}
+			if err := watches.Delete(ctx, "globex", tc.remove); !isA[*vlog.WatchNotFoundError](err) {
+				t.Fatalf("Delete by another tenant = %v, want WatchNotFoundError", err)
+			}
+			if err := watches.Delete(ctx, "acme", tc.remove); err != nil {
+				t.Fatalf("Delete: %v", err)
+			}
+			if err := watches.Delete(ctx, "acme", tc.remove); !isA[*vlog.WatchNotFoundError](err) {
+				t.Fatalf("second Delete = %v, want WatchNotFoundError", err)
+			}
+			if list, err = watches.List(ctx, "acme"); err != nil || len(list) != 1 || list[0].Origin != good.Origin {
+				t.Fatalf("List after Delete = %+v, %v; want the other watch only", list, err)
+			}
+		})
 	}
 }
 

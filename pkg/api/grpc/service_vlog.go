@@ -335,6 +335,9 @@ func vlogWatchToProto(w vlog.Watch) *pb.VlogWatch {
 	for _, c := range w.Cosigners {
 		out.Cosigners = append(out.Cosigners, &pb.VlogWatchCosigner{Name: c.Name, Type: string(c.Type), PublicKey: c.PublicKey})
 	}
+	if u := w.Unreadable; u != nil {
+		out.Unreadable = &pb.VlogWatchRecordError{Origin: u.Origin, Record: u.Record, Reason: u.Reason}
+	}
 	return out
 }
 

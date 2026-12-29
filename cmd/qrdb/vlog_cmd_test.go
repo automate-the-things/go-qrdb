@@ -28,6 +28,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog/vlogtest"
@@ -47,7 +48,16 @@ type vlogCLI struct {
 func newVlogCLI(t *testing.T) *vlogCLI {
 	t.Helper()
 
-	tr, err := embedded.New(newMockKVService(), newMockAdminService(), embedded.WithLogService(servicetest.NewLogService(t)))
+	oldClient, oldWriter, oldFormat := client, outputWriter, outputFormat
+	t.Cleanup(func() { client, outputWriter, outputFormat = oldClient, oldWriter, oldFormat })
+	client = vlogClientOver(t, servicetest.NewLogService(t))
+	return &vlogCLI{t: t}
+}
+
+// vlogClientOver returns a client connected to an embedded transport over logs.
+func vlogClientOver(t *testing.T, logs service.LogService) *sdk.Client {
+	t.Helper()
+	tr, err := embedded.New(newMockKVService(), newMockAdminService(), embedded.WithLogService(logs))
 	if err != nil {
 		t.Fatalf("embedded.New: %v", err)
 	}
@@ -58,14 +68,8 @@ func newVlogCLI(t *testing.T) *vlogCLI {
 	if err := cl.Connect(context.Background()); err != nil {
 		t.Fatalf("client.Connect: %v", err)
 	}
-
-	oldClient, oldWriter, oldFormat := client, outputWriter, outputFormat
-	t.Cleanup(func() {
-		_ = cl.Close()
-		client, outputWriter, outputFormat = oldClient, oldWriter, oldFormat
-	})
-	client = cl
-	return &vlogCLI{t: t}
+	t.Cleanup(func() { _ = cl.Close() })
+	return cl
 }
 
 // run executes one qrdb vlog invocation in the given output format and
@@ -472,6 +476,28 @@ func TestVlogWatchCommands(t *testing.T) {
 	if _, err := cli.run("table", "watch", "delete", "--origin", log.Origin); !errors.As(err, &absent) {
 		t.Fatalf("a second delete = %v (%T), want *vlog.WatchNotFoundError", err, err)
 	}
+}
+
+// TestVlogWatchList_NamesAnUnreadableWatch prints the readable watch and the
+// record that cannot be read, in every format, and then fails with its error.
+func TestVlogWatchList_NamesAnUnreadableWatch(t *testing.T) {
+	cli := newVlogCLI(t)
+	client = vlogClientOver(t, unreadableWatches{})
+	for _, format := range []string{"table", "json", "yaml"} {
+		out, err := cli.run(format, "watch", "list")
+		var unreadable *vlog.WatchRecordError
+		if !errors.As(err, &unreadable) || unreadable.Record != "00ff" {
+			t.Fatalf("%s: watch list = %v (%T), want *vlog.WatchRecordError of 00ff", format, err, err)
+		}
+		requireContains(t, out, "00ff", "log.example.com/2026")
+	}
+}
+
+// unreadableWatches lists one readable watch and one record that is not.
+type unreadableWatches struct{ service.LogService }
+
+func (unreadableWatches) ListWatches(context.Context, *service.ListWatchesRequest) ([]vlog.Watch, error) {
+	return []vlog.Watch{{Unreadable: &vlog.WatchRecordError{Record: "00ff", Reason: "why"}}, {Origin: "log.example.com/2026"}}, nil
 }
 
 // TestVlogWatchCreate_RefusesABadFlag names each value the command refuses

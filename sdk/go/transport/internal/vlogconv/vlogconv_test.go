@@ -144,7 +144,9 @@ func (f *fakeClient) VlogWatchCreate(_ context.Context, in *pb.VlogWatchCreateRe
 }
 
 func (f *fakeClient) VlogWatchList(_ context.Context, in *pb.VlogWatchListRequest, _ ...grpc.CallOption) (*pb.VlogWatchListResponse, error) {
-	r, err := f.answer(in, &pb.VlogWatchListResponse{Watches: []*pb.VlogWatch{fakeWatch()}})
+	r, err := f.answer(in, &pb.VlogWatchListResponse{Watches: []*pb.VlogWatch{
+		{Unreadable: &pb.VlogWatchRecordError{Origin: "u", Record: "00ff", Reason: "why"}}, fakeWatch(),
+	}})
 	return as[pb.VlogWatchListResponse](r), err
 }
 
@@ -310,7 +312,8 @@ func TestCaller_ConvertsEveryRequestAndResult(t *testing.T) {
 		t.Fatalf("WatchCreate sent %+v", in)
 	}
 	watches, err := c.WatchList(ctx, &vlogwire.WatchListRequest{})
-	if err != nil || !reflect.DeepEqual(watches.Watches, []vlog.Watch{wantWatch}) {
+	unreadable := vlog.Watch{Unreadable: &vlog.WatchRecordError{Origin: "u", Record: "00ff", Reason: "why"}}
+	if err != nil || !reflect.DeepEqual(watches.Watches, []vlog.Watch{unreadable, wantWatch}) {
 		t.Fatalf("WatchList = %+v, %v", watches, err)
 	}
 	if _, err := c.WatchDelete(ctx, &vlogwire.WatchDeleteRequest{Origin: "o"}); err != nil {

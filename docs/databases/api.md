@@ -522,8 +522,8 @@ base64:
 | `POST /vlog/key/rotate` | `{"log", "signing_key_type"}`; `signing_key_type` is `ed25519` or `ecdsa-p256-sha256`, and is required |
 | `POST /vlog/expire` | `{"log", "cutoff"}` |
 | `POST /vlog/watch` | `{"origin", "log_key_name", "log_keys", "cosigners"}`; each cosigner is `{"name", "type"}`, its type `ed25519` or `ml-dsa-44`, the default |
-| `GET /vlog/watches` | none; the watches of the caller's tenant |
-| `POST /vlog/watch/delete` | `{"origin"}` |
+| `GET /vlog/watches` | none; the watches of the caller's tenant. A record the node cannot read is an entry with `unreadable`, `{"origin", "record", "reason"}`, set |
+| `POST /vlog/watch/delete` | `{"origin"}`, or the `record` of an unreadable entry in its place |
 | `POST /vlog/cosign` | `{"checkpoint", "old_size", "consistency"}`; `old_size` is the size last cosigned, and `consistency` the proof from it, at most 63 hashes |
 | `POST /vlog/add-checkpoint` | the text body above |
 
