@@ -217,10 +217,16 @@ func TestChain_Create_RefusesInvalidDescriptor(t *testing.T) {
 	}
 }
 
-// cosignerKey returns a cosigner record named name whose 32-byte key is
-// fill repeated.
+// cosignerKey returns an Ed25519 cosigner record named name, held by a party
+// of the same name, whose 32-byte key is fill repeated.
 func cosignerKey(name string, fill byte) CosignerKey {
-	return CosignerKey{Name: name, PublicKey: bytes.Repeat([]byte{fill}, 32)}
+	return CosignerKey{Name: name, Type: SignatureEd25519, Party: name, PublicKey: bytes.Repeat([]byte{fill}, 32)}
+}
+
+// withParty returns k held by party.
+func withParty(k CosignerKey, party string) CosignerKey {
+	k.Party = party
+	return k
 }
 
 // cosignerSet returns n cosigners with distinct names and keys.
@@ -228,6 +234,15 @@ func cosignerSet(n int) []CosignerKey {
 	set := make([]CosignerKey, n)
 	for i := range set {
 		set[i] = cosignerKey("witness"+strconv.Itoa(i+1)+".example.com", byte(i+1))
+	}
+	return set
+}
+
+// onePartySet returns n cosigner keys held by one party.
+func onePartySet(n int) []CosignerKey {
+	set := cosignerSet(n)
+	for i := range set {
+		set[i].Party = "witness.example.com"
 	}
 	return set
 }
@@ -242,8 +257,13 @@ func TestChain_Create_RefusesInvalidCosigners(t *testing.T) {
 		"empty name":               {[]CosignerKey{cosignerKey("", 1)}, 1},
 		"name over 255 bytes":      {[]CosignerKey{cosignerKey(strings.Repeat("w", 256), 1)}, 1},
 		"duplicate name":           {[]CosignerKey{w1, cosignerKey(w1.Name, 3)}, 1},
-		"short key":                {[]CosignerKey{{Name: "w", PublicKey: make([]byte, 31)}}, 1},
-		"no key":                   {[]CosignerKey{{Name: "w"}}, 1},
+		"short key":                {[]CosignerKey{{Name: "w", Type: SignatureEd25519, Party: "w", PublicKey: make([]byte, 31)}}, 1},
+		"no key":                   {[]CosignerKey{{Name: "w", Type: SignatureEd25519, Party: "w"}}, 1},
+		"Ed25519 key as ML-DSA-44": {[]CosignerKey{{Name: "w", Type: "ml-dsa-44", Party: "w", PublicKey: make([]byte, 32)}}, 1},
+		"ML-DSA-44 key as Ed25519": {[]CosignerKey{{Name: "w", Type: SignatureEd25519, Party: "w", PublicKey: make([]byte, 1312)}}, 1},
+		"no party":                 {[]CosignerKey{withParty(w1, "")}, 1},
+		"invalid party":            {[]CosignerKey{withParty(w1, "a b")}, 1},
+		"threshold above parties":  {[]CosignerKey{withParty(w1, "p"), withParty(w2, "p")}, 2},
 		"shared key":               {[]CosignerKey{w1, cosignerKey("witness3.example.com", 1)}, 1},
 		"threshold above set":      {[]CosignerKey{w1, w2}, 3},
 		"threshold with empty set": {nil, 1},
@@ -252,6 +272,7 @@ func TestChain_Create_RefusesInvalidCosigners(t *testing.T) {
 		// A checkpoint holds 16 signature lines, one of them the log's.
 		"threshold above note capacity": {cosignerSet(16), 16},
 		"17 cosigners threshold 17":     {cosignerSet(17), 17},
+		"one party with 16 keys":        {onePartySet(16), 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			desc := testDescriptor(false)
@@ -265,6 +286,33 @@ func TestChain_Create_RefusesInvalidCosigners(t *testing.T) {
 				t.Fatalf("a refused Create staged records:\n%s", got)
 			}
 		})
+	}
+}
+
+// TestDescriptor_CosignerWithNoTypeRefused checks that a cosigner key that
+// names no type, or one tlog-cosignature defines no cosignature for, is
+// refused, in a descriptor as in its stored form.
+func TestDescriptor_CosignerWithNoTypeRefused(t *testing.T) {
+	for _, typ := range []SignatureType{"", "ML-DSA-44", SignatureECDSAP256SHA256} {
+		desc := testDescriptor(false)
+		k := cosignerKey("witness.example.com", 1)
+		k.Type = typ
+		desc.Cosigners, desc.CosignThreshold = []CosignerKey{k}, 1
+		var ide *InvalidDescriptorError
+		if err := NewChain().Create(memory.NewStorage(), testLog, desc); !errors.As(err, &ide) || !strings.Contains(ide.Reason, "key type") {
+			t.Fatalf("type %q: Create() = %v, want *InvalidDescriptorError for the key type", typ, err)
+		}
+	}
+
+	stored := []byte(`{"origin":"db.example.com/acme/certs","hash":"sha256","verifier_keys":["key-1"],` +
+		`"cosigners":[{"name":"w","party":"w","public_key":"` + strings.Repeat("A", 43) + `="}],"cosign_threshold":1}`)
+	var desc Descriptor
+	if err := json.Unmarshal(stored, &desc); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	var ide *InvalidDescriptorError
+	if err := desc.validate(); !errors.As(err, &ide) || !strings.Contains(ide.Reason, "key type") {
+		t.Fatalf("validate() = %v, want *InvalidDescriptorError for the key type", err)
 	}
 }
 
@@ -286,7 +334,10 @@ func TestDescriptor_CosignersRoundTrip(t *testing.T) {
 	}
 
 	desc := testDescriptor(false)
-	desc.Cosigners = []CosignerKey{cosignerKey("witness1.example.com", 1), cosignerKey("witness2.example.com", 2)}
+	desc.Cosigners = []CosignerKey{
+		cosignerKey("witness1.example.com", 1),
+		{Name: "witness2.example.com", Type: "ml-dsa-44", Party: "p2.example.com", PublicKey: bytes.Repeat([]byte{2}, 1312)},
+	}
 	desc.CosignThreshold = 2
 	c, stg := NewChain(), memory.NewStorage()
 	if err := c.Create(stg, testLog, desc); err != nil {

@@ -297,6 +297,11 @@ type Server struct {
 	// clientLimit admits each request by client address before anything
 	// else runs on its behalf (go-qrdb#1197); nil admits every request.
 	clientLimit *clientlimit.Limiter
+
+	// admission decides, before the TLS handshake starts, whether a remote
+	// address may open a connection; nil admits every address. See
+	// WithPreHandshakeAdmission.
+	admission func(remote net.Addr) error
 }
 
 // DefaultMaxPayloadBytes is the per-request-frame payload cap applied when
@@ -358,6 +363,16 @@ func WithMaxConnsPerPeer(n int) ServerOption {
 // shares the same Limiter. Nil, the default, applies no limit.
 func WithClientLimiter(l *clientlimit.Limiter) ServerOption {
 	return func(s *Server) { s.clientLimit = l }
+}
+
+// WithPreHandshakeAdmission makes the listener ask check for every new QUIC
+// connection before the TLS handshake starts. An error refuses the
+// connection: no handshake runs and no certificate is sent. The listener
+// waits for check before it handles its next new connection, so check must
+// return quickly and never block, and it must be safe for concurrent use.
+// Nil, the default, admits every address.
+func WithPreHandshakeAdmission(check func(remote net.Addr) error) ServerOption {
+	return func(s *Server) { s.admission = check }
 }
 
 // resolveMaxPayloadBytes returns n if positive, else DefaultMaxPayloadBytes.
@@ -842,6 +857,16 @@ func (s *Server) Start() error {
 		return &StartError{Addr: s.addr, Err: err}
 	}
 	tr := &quicgo.Transport{Conn: udpConn}
+	if admit := s.admission; admit != nil {
+		// quic-go asks this for a connection's first packet, before it
+		// creates the connection or reads the ClientHello.
+		tr.ConnContext = func(ctx context.Context, info *quicgo.ClientInfo) (context.Context, error) {
+			if err := admit(info.RemoteAddr); err != nil {
+				return nil, err
+			}
+			return ctx, nil
+		}
+	}
 	ln, err := tr.Listen(tlsCfg, quicCfg)
 	if err != nil {
 		_ = tr.Close()
