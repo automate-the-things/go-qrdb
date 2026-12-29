@@ -3986,6 +3986,9 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 // is built first; auto-unseal is attempted; if still sealed a node in sealed
 // state is returned and Unseal completes the clustered boot.
 //
+// A layer that issues the certificates of the cluster's nodes itself records
+// each node it admits with RecordNodeAdmission.
+//
 // serverOpts are forwarded verbatim to server.New.
 func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[uint64]string, serverOpts []server.ServerOption, nodeOpts ...NodeOption) (_ *Node, err error) {
 	// A constructor that fails owns the sockets its caller handed over and
