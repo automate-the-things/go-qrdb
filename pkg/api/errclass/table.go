@@ -1393,7 +1393,7 @@ var dekRules = []rule{
 	is(dek.ErrCorruptKeyring, DataLoss),
 	is(dek.ErrConcurrentUpdate, Aborted),
 	is(dek.ErrCrypto, Internal),
-	// A record written before key wrapping existed is refused outright,
+	// A record in an earlier format is refused outright,
 	// never migrated -- the same DataLoss class as a genuinely corrupt
 	// record, since either way the stored record is not usable as is.
 	is(dek.ErrLegacyKeyringFormat, DataLoss),

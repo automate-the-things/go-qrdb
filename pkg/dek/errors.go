@@ -48,9 +48,9 @@ var (
 	ErrConcurrentUpdate = errors.New("dek: keyring update lost to concurrent writers")
 	// ErrCrypto: a cryptographic primitive failed (entropy, cipher setup).
 	ErrCrypto = errors.New("dek: cryptographic failure")
-	// ErrLegacyKeyringFormat: the stored record predates key-wrap
-	// integration (a plaintext key per version, no provider ID or key
-	// reference) and is refused outright, never migrated.
+	// ErrLegacyKeyringFormat: the stored record is of an earlier format
+	// (a plaintext key per version, or a wrapped one without an algorithm
+	// header) and is refused outright, never migrated.
 	ErrLegacyKeyringFormat = errors.New("dek: legacy keyring record format refused")
 	// ErrKeyDirNotConfigured: the built-in "software" key-wrap provider
 	// was resolved but no key directory was ever configured for it.
@@ -258,9 +258,9 @@ func (e *StoreError) Error() string {
 // Unwrap returns the store error.
 func (e *StoreError) Unwrap() error { return e.Err }
 
-// LegacyKeyringFormatError reports a stored record in the pre-key-wrap
-// format: a plaintext key per version, not a wrapped one with a provider ID
-// and key reference. Refused outright -- see this package's own doc
+// LegacyKeyringFormatError reports a stored record in an earlier format: a
+// plaintext key per version (format 1), or a wrapped one that names no
+// algorithm (format 2). Refused outright -- see this package's own doc
 // comment, "Old-format records are refused, not migrated".
 type LegacyKeyringFormatError struct {
 	TenantID string
@@ -269,7 +269,7 @@ type LegacyKeyringFormatError struct {
 
 func (e *LegacyKeyringFormatError) Error() string {
 	return "dek: keyring record for tenant " + strconv.Quote(e.TenantID) +
-		" is in the pre-key-wrap format (format " + strconv.Itoa(e.Format) + ") and is refused, not migrated"
+		" is in an earlier format (format " + strconv.Itoa(e.Format) + ") and is refused, not migrated"
 }
 
 // Is matches ErrLegacyKeyringFormat.

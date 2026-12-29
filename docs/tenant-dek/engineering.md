@@ -1,13 +1,13 @@
 # Tenant DEK Keyring — Engineering
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 ## Packages
 
 | Package | Role |
 |---|---|
-| `pkg/dek` | `Keyring`: versions, the stored record, the AEAD, the KEK wrap/unwrap seam, typed errors. Depends on `pkg/kvstore`, `pkg/crypto/aesgcm`, `pkg/secure` and `pkg/keywrap`. |
+| `pkg/dek` | `Keyring`: versions, the stored record, the AEAD, the KEK wrap/unwrap seam, typed errors. Depends on `pkg/kvstore`, `pkg/crypto/algparams`, `pkg/secure` and `pkg/keywrap`. |
 | `pkg/service` | `DEKServicer` / `DEKService`: the one place tenant scoping is decided, shared by every transport. |
 | `pkg/api/dekwire` | Keyring results to wire shapes. |
 | `pkg/api/errclass` | The error classification every transport renders. |
@@ -47,8 +47,12 @@ if infra.DEKKeyRef != nil {
 }
 keyring, err := dek.NewKeyring(resolver, opts...)
 // ...
-return service.NewDEKService(keyring)
+return service.NewDEKService(dekProviderFor(infra.Host, keyring))
 ```
+
+`dekProviderFor` holds back, on a clustered node, every operation that writes a
+wrapped key or a ciphertext until each member has the cluster feature
+`dek-algorithm-header`; see [The algorithm header](#the-algorithm-header).
 
 `WithKeyWrapProvider` is skipped when a shared registry is also supplied:
 the registry's composer is responsible for populating it (see
@@ -107,24 +111,55 @@ the seam. See [extension-seams](../release/extension-seams.md).
 ## The stored record
 
 Key `__sys:dek/keyring` inside the tenant's resolved store. JSON (format
-2 — a version's key is wrapped, never plaintext):
+3 — a version's key is wrapped, never plaintext, and each version names its
+algorithm):
 
 ```json
-{"format":2,"current":3,"versions":[
-  {"version":1,"created_at":"...","retired_at":"..."},
-  {"version":2,"wrapped_key":"<base64>","provider_id":"software","key_ref":"acme","created_at":"..."},
-  {"version":3,"wrapped_key":"<base64>","provider_id":"software","key_ref":"acme","created_at":"..."}]}
+{"format":3,"current":3,"versions":[
+  {"version":1,"header":"<base64>","created_at":"...","retired_at":"..."},
+  {"version":2,"header":"<base64>","wrapped_key":"<base64>","provider_id":"software","key_ref":"acme","created_at":"..."},
+  {"version":3,"header":"<base64>","wrapped_key":"<base64>","provider_id":"software","key_ref":"acme","created_at":"..."}]}
 ```
 
-A retired version keeps its number and timestamps and loses its wrapped
-key, provider ID and key reference. On read, a record whose format is
-unknown, which has no versions, or whose current version has no usable
-wrapped key (missing wrapped bytes, provider ID or key reference) is
-refused as `ErrCorruptKeyring` rather than used. A record in format 1
-(a plaintext key per version) is refused
-as `ErrLegacyKeyringFormat` instead, checked before the generic corruption
-check so the refusal names the real reason; see
+A retired version keeps its number, header and timestamps and loses its
+wrapped key, provider ID and key reference. On read, a record whose format is
+unknown, which has no versions, which has a version without a usable header,
+or whose current version has no usable wrapped key (missing wrapped bytes,
+provider ID or key reference) is refused as `ErrCorruptKeyring` rather than
+used. A record in format 1 (a plaintext key per version) or format 2 (no
+algorithm header) is refused as `ErrLegacyKeyringFormat` instead, checked
+before the generic corruption check so the refusal names the real reason; see
 [architecture.md](architecture.md#key-wrapping).
+
+### The algorithm header
+
+`header` is the stored form of `algparams.Header`
+([at-rest-algorithm-parameters](../at-rest-algorithm-parameters/engineering.md)).
+It names the AEAD of the version, and nothing else in the keyring chooses one:
+
+- **In the record.** The cipher of a version is built from its header, and
+  `Status.Algorithm` is the AEAD in the header of the current version.
+- **Inside the wrapped key.** The provider wraps `header || key`, because
+  `keywrap.Provider` takes no associated data. After unwrapping, a header that
+  differs from the record's is refused as `ErrKeyWrapFailed`: a changed record
+  cannot put a key under another algorithm. The provider so receives more than
+  the 32 bytes of the key, and must accept a plaintext of any length.
+- **In every ciphertext.** The header follows the key version, before the
+  nonce, and is part of the additional data. A ciphertext whose header does not
+  parse is `ErrMalformedCiphertext`; one whose header differs from the
+  version's is `ErrAuthenticationFailed`, before a key is unwrapped.
+
+Ciphertexts are format 3 (default keyring) and format 4 (named keys). Formats 1
+and 2, which had no header, are `ErrMalformedCiphertext`. Nothing is migrated.
+
+The header has no fixed length. No reader assumes one: the length is what
+`algparams.Parse` consumed.
+
+On a clustered node `Encrypt`, `Rewrap`, `Rotate`, `CreateKey`, `RotateKey`,
+`EncryptKey` and `RewrapKey` are refused with `*feature.NotActiveError` until
+`dek-algorithm-header` is active. Reading, `Retire`, `DisableKey` and
+`DestroyKey` are not held back: they make no new header. A standalone node and
+an injected `DEKProvider` have no such wait.
 
 ## Concurrency
 
@@ -224,7 +259,10 @@ which is retired with the tenant before its barrier is destroyed.
 | Barrier wrapping, sealed refusal, reclaim on delete | `pkg/server/lifecycle/dek_test.go` |
 | Concurrent rotations lose no version | `pkg/dek` |
 | Every version's key is wrapped (never plaintext) under the configured provider/key reference, default and configured | `pkg/dek` |
-| A format-1 record (plaintext key per version) is refused, not migrated | `pkg/dek` |
+| A record in format 1 or 2 is refused, not migrated | `pkg/dek` |
+| Each version, its wrapped key and each ciphertext carry the algorithm header; a changed or missing one is refused | `pkg/dek` (`algorithm_header_test.go`); `test/integration/dek_test.go` |
+| The stored bytes of record and ciphertexts | `pkg/dek` (golden fixtures) |
+| A clustered node writes only once `dek-algorithm-header` is active | `pkg/server/lifecycle` |
 | The built-in "software" provider with no key directory configured refuses minting a key | `pkg/dek` |
 | A go-xkms-shaped hardware/cloud-KMS provider double round-trips through the SAME registry seam backup uses | `pkg/dek` |
 | Backup and the DEK keyring share one injected key-wrap registry/provider with no collision | `pkg/server/lifecycle` |
