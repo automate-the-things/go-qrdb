@@ -1344,6 +1344,8 @@ var tenantRules = []rule{
 
 // credentialRules are the named-credential conditions.
 var credentialRules = []rule{
+	// The hosting program keeps the name for itself; no permission opens it.
+	is(credentials.ErrReservedCredentialName, PermissionDenied),
 	is(credentials.ErrCredentialNotFound, NotFound),
 	// A soft-deleted credential exists and keeps its versions; reads are
 	// refused until it is undeleted or stored again.

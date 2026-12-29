@@ -5964,6 +5964,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.AutoUnsealAvaila
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.Backend	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendDescriptor
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.BindStore	method (*T)(ctx context.Context, st github.com/jeremyhahn/go-qrdb/pkg/credentials.Store) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.BindStoreFrom	method (*T)(ctx context.Context, st github.com/jeremyhahn/go-qrdb/pkg/credentials.Store, from github.com/jeremyhahn/go-qrdb/pkg/credentials.Store) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.CheckNameReserved	method (*T)(name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.CreateCredential	method (*T)(ctx context.Context, name string, value []byte, opts github.com/jeremyhahn/go-qrdb/pkg/credentials.CreateOptions) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.DeleteCredential	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.DescribeCredential	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialInfo, error)
@@ -6785,6 +6786,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.MintDelegation	method (*T)(ctx co
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ModuleConn	method (*T)() google.golang.org/grpc.ClientConnInterface
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.RebalanceService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.RebalanceServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Refusal	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ReservedCredentials	method (*T)(prefix string) (*github.com/jeremyhahn/go-qrdb/sdk/go/node.ReservedCredentials, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Server	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/server.Server
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ServiceContext	method (*T)(ctx context.Context) (context.Context, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Services	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle.Node
@@ -6806,6 +6808,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig.Cert	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig.Certificate	field *crypto/tls.Certificate
 github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig.Key	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ReplicaStorageFactory	type func(shardID uint64, replicaID uint64, dir string, dataPlaneFS github.com/jeremyhahn/go-qrdb/pkg/filesys.FS) (github.com/jeremyhahn/go-qrdb/pkg/storage.Storage, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.ReservedCredentials	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/node.ReservedCredentials.Delete	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/node.ReservedCredentials.Retrieve	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.ReservedCredentials.Rotate	method (*T)(ctx context.Context, name string, opts github.com/jeremyhahn/go-qrdb/pkg/credentials.RotateOptions) (*github.com/jeremyhahn/go-qrdb/pkg/credentials.RotateResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.ReservedCredentials.Store	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError.Reason	field string
@@ -6890,6 +6897,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithRateLimitPolicies	func(policies *g
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithRateLimiter	func(l github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithRegistrationGate	func(g github.com/jeremyhahn/go-qrdb/pkg/service.RegistrationGate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithReplicaStorageFactory	func(f github.com/jeremyhahn/go-qrdb/sdk/go/node.ReplicaStorageFactory) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithReservedCredentialPrefixes	func(prefixes ...string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithSealPassphrase	func(passphrase []byte) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithSealStrategy	func(strategy github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithServicePrincipal	func(name string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
