@@ -394,7 +394,8 @@ func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 
 	var toDelete [][]byte
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
-		if !previous && !keys.holds(iter.Key()) {
+		key := iter.Key()
+		if !previous && !keys.holds(key) {
 			continue
 		}
 		if len(req.Tags) > 0 {
@@ -410,7 +411,7 @@ func (s *Storage) DeleteSeries(batch storage.Batch, req *DeleteRequest) error {
 				continue
 			}
 		}
-		toDelete = append(toDelete, cloneKey(iter.Key()))
+		toDelete = append(toDelete, cloneKey(key))
 	}
 	if err := iter.Error(); err != nil {
 		return &ReadError{Err: err}
@@ -522,10 +523,11 @@ func (s *Storage) ApplyRetention(batch storage.Batch, metric string, cutoff time
 
 	var toDelete [][]byte
 	for ok := iter.SeekToFirst(); ok && iter.Valid() && len(toDelete) < MaxRetentionDeletesPerApply; ok = iter.Next() {
-		if !previous && !keys.holds(iter.Key()) {
+		key := iter.Key()
+		if !previous && !keys.holds(key) {
 			continue
 		}
-		toDelete = append(toDelete, cloneKey(iter.Key()))
+		toDelete = append(toDelete, cloneKey(key))
 	}
 	if err := iter.Error(); err != nil {
 		return &ReadError{Err: err}

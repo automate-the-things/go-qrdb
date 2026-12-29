@@ -167,8 +167,12 @@ func (r pointRange) holds(key []byte) bool {
 // hexadecimal digits of its tag hash, and none of these can be part of the
 // zero bytes that end the metric in lower: such a key is at least nine bytes
 // longer than lower and its last byte is not zero.
+//
+// An empty key is none: an iterator returns one when its store is sealed or
+// closed during the copy. It is not valid after that, so the caller's loop ends
+// and the caller finds the cause on Error.
 func isCompoundPointKey(key, lower []byte) bool {
-	return len(key) == len(lower) || key[len(key)-1] == 0
+	return len(key) == len(lower) || (len(key) > 0 && key[len(key)-1] == 0)
 }
 
 // closedPointRange covers metric from start to end, both included.
