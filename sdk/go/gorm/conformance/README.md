@@ -236,6 +236,21 @@ in-suite against about 1 s. That widens the window in which their
 assertion to the second fails. In isolation the same tests take 0.27 s
 pessimistic against 0.18 s optimistic.
 
+### mysql — 379 / 3 / 18 (2026-12-29), not yet green
+
+One whole run of `make conformance-test-gorm-mysql`, with other test work on
+the same four CPUs, reported `ran=400 passed=379 unexpected-fail=3
+skipped=18`. The failures were `TestUpdateBelongsTo`,
+`TestUpdateMany2ManyAssociations` and `TestSelectWithUpdate`, all of them the
+comparison to the second described below. Single `INSERT` and `UPDATE`
+statements took 200-900 ms in that run. An earlier run, stopped before its
+end, failed the same way in four other tests; its data directory was on a disk
+that needed about 66 ms for one synchronous 4 KiB write. The run counted here
+used a disk that needed about 2 ms, so the disk alone does not explain it.
+
+Not measured yet: the mysql target with nothing beside it, and the pgsql
+target since 2026-10-01.
+
 ### Wire targets — 2026-10-01
 
 The wire targets had not reached a run since `users create` began requiring
