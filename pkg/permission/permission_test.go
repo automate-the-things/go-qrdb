@@ -643,7 +643,10 @@ func TestAll_TotalCount(t *testing.T) {
 	//   (ScopeSelf; row dek-named-lifecycle, #2560) = 440 total.
 	// + 1 dek:rewrap-key, the guarded replacement of a key's wrapping
 	//   (ScopeSelf; row dek-named-lifecycle, #2560) = 441 total.
-	const expectedTotal = 441
+	// + 5 service_principals perms (create, read, list, disable, delete),
+	//   granted like their users:* counterparts (ScopeSelf; row
+	//   service-principals, #3011) = 446 total.
+	const expectedTotal = 446
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

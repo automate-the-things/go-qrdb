@@ -221,6 +221,20 @@ Deleting a role is the Security Officer's: the built-in `so` role carries
 `roles:delete` and the Admin role does not, so an Admin that creates and
 updates roles is refused their delete with permission denied (HTTP 403).
 
+**Give a service a record that a policy can name.**
+
+```go
+p, err := client.ServicePrincipals().CreateServicePrincipal(ctx,
+    &transport.CreateServicePrincipalRequest{Name: "billing"})
+```
+
+An ABAC policy whose `subjects.services` lists `billing` now applies to the
+service of that name in your tenant. An `allow` that names a service needs its
+active record: without one, or once you disable or delete it, the `allow` stops
+applying. A `deny` that names it keeps applying either way. If you already have
+policies that allow a service by name, create its record in the policy's tenant
+to keep them working. See [abac.md](../auth/abac.md#service-subjects).
+
 **Store an ABAC policy and read it back.**
 
 ```bash

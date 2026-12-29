@@ -269,6 +269,57 @@ own tenant unless the caller is of the system tenant, as the role verbs do.
 The built-in `so` role holds every `groups:*` verb, `admin` all but
 `groups:delete`, and `auditor` `groups:list` and `groups:read`.
 
+## Capability matrix — service principals
+
+A service principal (`pkg/serviceprincipal`) is the record of a service in one
+tenant: a name, a state and a generated identifier. The subjects of an ABAC
+policy resolve a service to it ([service
+subjects](../auth/abac.md#service-subjects)). It carries no credential, and
+grants nothing by itself.
+
+| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.ServicePrincipals()`) | `scp` permission |
+|---|---|---|---|---|---|---|
+| Create | `POST /service-principals` (201) | `CreateServicePrincipal` | `serviceprincipal.Create` | `qrdb_service_principal_create` | `CreateServicePrincipal` | `service_principals:create` |
+| Get by ID | `GET /service-principals/{id}` | `GetServicePrincipal` | `serviceprincipal.Get` | `qrdb_service_principal_get` | `GetServicePrincipal` | `service_principals:read` |
+| List | `GET /service-principals/list?tenantID=&page=&pageSize=` | `ListServicePrincipals` | `serviceprincipal.List` | `qrdb_service_principal_list` | `ListServicePrincipals` | `service_principals:list` |
+| Disable | `POST /service-principals/{id}/disable` | `DisableServicePrincipal` | `serviceprincipal.Disable` | `qrdb_service_principal_disable` | `DisableServicePrincipal` | `service_principals:disable` |
+| Delete | `DELETE /service-principals/{id}` (204) | `DeleteServicePrincipal` | `serviceprincipal.Delete` | `qrdb_service_principal_delete` | `DeleteServicePrincipal` | `service_principals:delete` |
+
+The JSON body of a service principal is `{"id", "tenantId", "kind", "name",
+"state", "createdAt", "updatedAt"}`. `kind` is always `svc`; `state` is
+`active` or `disabled`. A create takes `{"name", "tenantId"}`; a list answers
+`{"servicePrincipals", "total", "hasMore"}`, 50 to a page unless `pageSize`
+asks for up to 1000.
+
+- **The caller's own tenant, only.** A tenant in the request is optional and,
+  when set, must be the caller's own, a system-tenant caller included. An
+  identifier of another tenant's record is reported as not found.
+- **A name** is 1 to 253 letters, digits, `.`, `_` and `-`, and not `.` or
+  `..`. It is unique in its tenant while the record exists.
+- **Disable** is final and answers the record; on a disabled record it changes
+  nothing. A disabled service matches no `allow` of a policy; every `deny`
+  that names it still applies.
+- **Delete** removes the record for good. A later record of the same name has
+  a new identifier.
+- **Each verb is audited** with the caller, as `service_principal.create`,
+  `.read`, `.list`, `.disable` or `.delete`, beside the `auth.authorize`
+  record every call leaves, a refused one included. A node with no audit
+  logger refuses every verb as unimplemented.
+- **A write the store failed may still stand.** The caller gets the error and
+  the audit record says `failure:outcome unknown`. Read the record to see what
+  is stored; a record that is gone may be another caller's delete.
+
+| Condition | REST | gRPC / Unix |
+|---|---|---|
+| Name or identifier not usable | 400 | `INVALID_ARGUMENT` |
+| A tenant other than the caller's own | 403 | `PERMISSION_DENIED` |
+| The tenant holds no record of the identifier | 404 | `NOT_FOUND` |
+| Create of a name the tenant already holds | 409 | `ALREADY_EXISTS` |
+| Disable or delete lost to concurrent writes (retry) | 409 | `ABORTED` |
+
+QUIC and MCP report the same error class as gRPC. On a cluster, create is
+refused until every member supports the record.
+
 ## Capability matrix — stored ABAC policies
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.ABACPolicies()`) | `scp` permission |

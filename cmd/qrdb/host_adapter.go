@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -30,6 +31,15 @@ import (
 // queries that the bare quicraft.Host does not provide.
 type hostAdapter struct {
 	*quicraft.Host
+}
+
+// FeatureEnabled reports whether every replica of shardID's group can apply
+// commands that use f. A host with no transport is every replica of its groups,
+// so this binary is the only one that applies its log; a host with a transport
+// can have peers on an older binary, and nothing here establishes that it does
+// not, so it is refused.
+func (a *hostAdapter) FeatureEnabled(_ uint64, _ feature.Feature) bool {
+	return a.Host != nil && a.Host.NodeIdentity() == ""
 }
 
 // ProposeWithMode proposes a write with the specified durability guarantee.

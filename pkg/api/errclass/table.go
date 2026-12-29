@@ -60,6 +60,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -1086,6 +1087,14 @@ var identityRules = []rule{
 	as(&role.GrantExceedsHolderError{}, PermissionDenied),
 	as(&role.TenantAgentBuiltInRoleError{}, PermissionDenied),
 	as(&role.ValidationError{}, InvalidArgument),
+	// Service principals map like users.
+	as(&serviceprincipal.NotFoundError{}, NotFound),
+	as(&serviceprincipal.NameTakenError{}, AlreadyExists),
+	as(&serviceprincipal.ValidationError{}, InvalidArgument),
+	as(&serviceprincipal.ConflictError{}, Aborted),
+	// Every verb is audited and the node was composed without an audit
+	// logger: it cannot serve the verb as composed.
+	as(&serviceprincipal.AuditRequiredError{}, Unimplemented),
 	// IAM groups map like their role equivalents.
 	as(&group.GroupNotFoundError{}, NotFound),
 	as(&group.GroupNameTakenError{}, AlreadyExists),

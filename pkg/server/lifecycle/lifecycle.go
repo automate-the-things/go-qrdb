@@ -697,6 +697,10 @@ type Node struct {
 	// its tenant, and its members (recorded on the user record) hold them.
 	Group group.GroupServicer
 
+	// ServicePrincipals is the service principal record store and the policy
+	// resolver over it (go-qrdb#3011).
+	ServicePrincipals ServicePrincipals
+
 	// Security services. All are nil when no SealBarrier was provided.
 	Barrier    service.BarrierServicer
 	Ceremony   service.CeremonyServicer
@@ -1845,6 +1849,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		return nil, &GroupServiceError{Err: err}
 	}
 	n.Group = groupSvc
+	n.ServicePrincipals, err = BuildServicePrincipals(iamResolver, authStore, infra.Host, infra.AuditLogger)
+	if err != nil {
+		return nil, err
+	}
 
 	if !infra.SealEnabled && infra.SealBarrier == nil {
 		log.Warn("qrdb/seal: seal disabled; at-rest data is stored in plaintext",

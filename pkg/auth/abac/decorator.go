@@ -32,6 +32,7 @@ type decoratorOptions struct {
 	policyDirs []string
 	policies   []*Policy
 	liveReload bool
+	services   ServiceResolver
 }
 
 // WithPolicyDir loads every YAML policy file directly inside dir at
@@ -90,7 +91,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 		opt(&o)
 	}
 
-	evaluator := NewPolicyEvaluator()
+	evaluator := NewPolicyEvaluator(o.services)
 	for _, dir := range o.policyDirs {
 		policies, err := LoadDir(dir)
 		if err != nil {
@@ -110,7 +111,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 		return inner, nil
 	}
 
-	d := &Decorator{inner: inner}
+	d := &Decorator{inner: inner, services: o.services}
 	d.evaluator.Store(evaluator)
 	return d, nil
 }
@@ -126,6 +127,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 type Decorator struct {
 	inner     auth.Authorizer
 	evaluator atomic.Pointer[PolicyEvaluator]
+	services  ServiceResolver
 }
 
 // Compile-time interface checks.
@@ -158,7 +160,7 @@ type PolicyReloader interface {
 // pointer once per call, so readers never take a lock and never see a
 // half-built policy set.
 func (d *Decorator) Reload(policies []*Policy) error {
-	next := NewPolicyEvaluator()
+	next := NewPolicyEvaluator(d.services)
 	if err := next.AddPolicies(policies...); err != nil {
 		return err
 	}
@@ -171,7 +173,9 @@ func (d *Decorator) Reload(policies []*Policy) error {
 // platform-wide policies, then applies the hybrid decision:
 //
 //   - explicit deny  → *PolicyDeniedError (wraps auth.ErrUnauthorized)
-//   - explicit allow → nil
+//   - explicit allow → nil; for a delegated identity only in the delegating
+//     tenant and within its scope and its principal's own grants, outside
+//     which the inner authorizer decides
 //   - no match       → delegate to the inner authorizer
 //
 // The check subject is built from the identity: Subject/TenantID/Roles map
@@ -247,8 +251,13 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 	}
 
 	switch {
-	case resp.Allowed:
+	case resp.Allowed && withinDelegation(identity, target, resource, action):
 		return nil
+	case resp.Allowed:
+		// The operation is outside the delegation: its tenant, its scope or
+		// the principal's own grants. No policy widens it: the inner
+		// authorizer answers without the policy, and refuses it.
+		return d.inner.Authorize(ctx, identity, resource, action)
 	case resp.MatchedPolicy != "":
 		return &PolicyDeniedError{
 			Policy:   resp.MatchedPolicy,
@@ -316,4 +325,26 @@ func stringMapToAttributes(m map[string]string) map[string]interface{} {
 		out[k] = v
 	}
 	return out
+}
+
+// withinDelegation reports whether a policy's allow may answer for identity in
+// target: always for one that holds no delegation. For one that does, only in
+// the tenant that issued the delegation, and only for an operation its
+// effective permissions hold: the entries of the scope the principal itself is
+// granted, read now, as the auth middleware computes them for the identity.
+func withinDelegation(identity *auth.Identity, target, resource, action string) bool {
+	d, delegated := auth.DelegationOf(identity)
+	if !delegated {
+		return true
+	}
+	if tenantid.Normalize(identity.TenantID) != tenantid.Normalize(target) {
+		return false
+	}
+	held := make(map[permission.Permission]struct{}, len(d.Scope))
+	for _, s := range d.Scope {
+		if p := permission.Permission(s); permission.HasRoleGrant(d.Principal, p) {
+			held[p] = struct{}{}
+		}
+	}
+	return permission.Granted(held, permission.Permission(resource+":"+action))
 }
