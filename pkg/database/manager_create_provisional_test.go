@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -19,7 +19,7 @@ import (
 // catalog: what one creates, the other reads through the catalog alone.
 func newProvisionalPeers(t *testing.T) (creator, peer *Manager, cat *KVCatalog) {
 	t.Helper()
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	require.NoError(t, err)
 	creator = NewManager(nil, t.TempDir(), WithKeyspaceReclaimer(&spyReclaimer{}))
 	creator.SetCatalog(cat)
@@ -239,7 +239,7 @@ func listDirs(t *testing.T, root string) []string {
 // provisional record a drop reclaimed, and whose name a successor then
 // re-created in the same directories, fails without removing them.
 func TestManager_Create_ReclaimedCreateKeepsSuccessorDirs(t *testing.T) {
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	require.NoError(t, err)
 	base := t.TempDir()
 	creator := NewManager(nil, base, WithKeyspaceReclaimer(&spyReclaimer{}))
@@ -311,7 +311,7 @@ func TestManager_Provision_PeerFindsRecordMidCreate(t *testing.T) {
 // A node restarting on the catalog its earlier run provisioned into opens
 // the recorded database again rather than failing with AlreadyExistsError.
 func TestManager_Provision_RestartFindsRecord(t *testing.T) {
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	require.NoError(t, err)
 	cfg := DatabaseConfig{Name: "system", Backend: BackendMemory}
 

@@ -79,7 +79,7 @@ func TestManager_UnresolvableRootsAreRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := DatabaseMeta{TenantID: "acme", Name: "other", Incarnation: "inc-9", Backend: BackendPebble, DataDir: loop}
+	other := DatabaseMeta{ID: "db-other", TenantID: "acme", Name: "other", Incarnation: "inc-9", Backend: BackendPebble, DataDir: loop}
 	if err := cat.Create(ctx, other); err != nil {
 		t.Fatal(err)
 	}
