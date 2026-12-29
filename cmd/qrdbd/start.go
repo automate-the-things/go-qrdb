@@ -3309,7 +3309,7 @@ func runStart(f *startFlags) (err error) {
 			}
 			serverOpts = append(serverOpts, raftTenants.ServerOptions()...)
 			if tenantSvcInst != nil {
-				serverOpts = append(serverOpts, server.WithTenantService(tenantSvcInst))
+				serverOpts = append(serverOpts, tenantServerOptions(tenantSvcInst, mgmtResult.storeResolver)...)
 				// The structurally-privileged system tenant is created earlier in
 				// startup by pkg/firstboot.Initialize (called from
 				// bootstrapUserRoleStores). No additional CreateTenant call is
@@ -4544,6 +4544,18 @@ func resolveMemberIdentities(f *startFlags, bundle *TLSBundle) (map[uint64]strin
 // ---------------------------------------------------------------------------
 // Auth bootstrap
 // ---------------------------------------------------------------------------
+
+// tenantServerOptions gives the server the tenant service and the resolver of
+// the tenants' own stores, which the check before an isolation change asks for
+// the records of a tenant's DAOs. The auth-factor services this resolver would
+// otherwise have the server build are the ones startup builds from it and
+// hands over itself.
+func tenantServerOptions(svc tenant.TenantServicer, stores tenant.StoreResolver) []server.ServerOption {
+	return []server.ServerOption{
+		server.WithTenantService(svc),
+		server.WithTenantStoreResolver(stores),
+	}
+}
 
 // mgmtBootstrapResult holds the user and role stores created unconditionally
 // during startup, independent of whether auth enforcement is enabled.
