@@ -14,6 +14,7 @@
 package keywrap
 
 import (
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"io"
@@ -56,7 +57,7 @@ var newAEAD = algparams.Header.NewAEAD
 
 // SoftwareProvider is qrdb's built-in Provider: it wraps and unwraps with
 // an operator-supplied 32-byte key read from a key file, using
-// AES-256-GCM from the Go standard library.
+// AES-256-GCM from the Go standard library unless another AEAD is selected.
 //
 // A wrapped key starts with an algorithm header (pkg/crypto/algparams) that
 // names the AEAD. Unwrap builds the AEAD from the header it reads, and the
@@ -84,6 +85,9 @@ type SoftwareProvider struct {
 	root   *os.Root
 	dir    string // server-log detail only; never returned to a caller
 	closed atomic.Bool
+
+	// algorithms names the AEAD Wrap writes with. Unwrap follows the header.
+	algorithms algparams.Selection
 }
 
 // Compile-time interface check.
@@ -118,14 +122,15 @@ func (p *SoftwareProvider) Close() error {
 	return p.root.Close()
 }
 
-// Wrap encrypts dek with AES-256-GCM under the 32-byte key named by keyRef
-// (a bare file name inside this provider's configured key directory) and
-// returns header || nonce (12) || ciphertext || tag (16). The AEAD draws its
+// Wrap encrypts dek with the selected AEAD, AES-256-GCM by default, under the
+// 32-byte key named by keyRef (a bare file name inside this provider's
+// configured key directory) and returns
+// header || nonce (12) || ciphertext || tag (16). The AEAD draws its
 // own nonce: SP 800-38D requires the module to own IV generation, and
 // GODEBUG=fips140=only refuses any construction that lets the caller supply
 // one.
 func (p *SoftwareProvider) Wrap(ctx context.Context, keyRef string, dek []byte) ([]byte, error) {
-	h := algparams.Header{AEAD: algparams.AES256GCM}
+	h := algparams.Header{AEAD: cmp.Or(p.algorithms.AEAD, algparams.AES256GCM)}
 	header, err := h.MarshalBinary()
 	if err != nil {
 		return nil, &WrapFailedError{Err: err}

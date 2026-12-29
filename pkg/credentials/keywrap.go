@@ -15,6 +15,7 @@ package credentials
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -87,8 +88,14 @@ var (
 	ErrSealedValueCorrupt = errors.New("credentials: sealed credential value does not open")
 )
 
-// defaultAlgorithms is the header of what this package writes: AES-256-GCM.
+// defaultAlgorithms is the header of what this package writes unless a
+// Selection names another AEAD: AES-256-GCM.
 var defaultAlgorithms = algparams.Header{AEAD: algparams.AES256GCM}
+
+// writeHeader is the header of what this package writes under sel.
+func writeHeader(sel algparams.Selection) algparams.Header {
+	return algparams.Header{AEAD: cmp.Or(sel.AEAD, defaultAlgorithms.AEAD)}
+}
 
 // KeyWrapper is a key-wrap strategy: it wraps and unwraps the credential
 // store's data key. The software strategy (NewSoftwareKeyWrapper) is the
@@ -117,11 +124,19 @@ func WithKeyWrapper(w KeyWrapper) Option {
 	return func(s *CredentialService) { s.keyWrapper = w }
 }
 
+// withAlgorithms sets what a new data key is used under and what the default
+// software strategy wraps it with. An existing data key keeps its own.
+func withAlgorithms(sel algparams.Selection) Option {
+	return func(s *CredentialService) { s.algorithms = sel }
+}
+
 // softwareKeyWrapper wraps the data key under a 32-byte key-encryption key,
-// with the AEAD the wrapped key's algorithm header names (AES-256-GCM).
+// with the AEAD the wrapped key's algorithm header names: AES-256-GCM unless
+// algorithms selects another.
 type softwareKeyWrapper struct {
-	name string
-	kek  []byte
+	name       string
+	kek        []byte
+	algorithms algparams.Selection
 }
 
 // NewSoftwareKeyWrapper returns the software key-wrap strategy over a
@@ -140,7 +155,7 @@ func newSoftwareKeyWrapper(name string, kek []byte) (*softwareKeyWrapper, error)
 func (w *softwareKeyWrapper) Name() string { return w.name }
 
 func (w *softwareKeyWrapper) WrapKey(_ context.Context, dataKey []byte) ([]byte, error) {
-	return sealWithHeader(defaultAlgorithms, w.kek, dataKey, wrapAADPrefix, "")
+	return sealWithHeader(writeHeader(w.algorithms), w.kek, dataKey, wrapAADPrefix, "")
 }
 
 func (w *softwareKeyWrapper) UnwrapKey(_ context.Context, wrapped []byte) ([]byte, error) {
@@ -263,6 +278,10 @@ type sealedStore struct {
 	// active reports whether the sealed format may be written; nil means
 	// always. Until it reports true, values are written in plaintext.
 	active func() bool
+	// algorithms names the AEAD a data key is created for and, under the
+	// default software strategy, wrapped with. A stored data key keeps the
+	// algorithm its record names, for the values written under it too.
+	algorithms algparams.Selection
 
 	mu sync.Mutex
 	// key is the unwrapped data key; nil until loaded.
@@ -280,7 +299,7 @@ func (s *CredentialService) sealStore(st Store) Store {
 	if _, ok := st.(*sealedStore); ok {
 		return st
 	}
-	return &sealedStore{inner: st, wrapper: s.keyWrapper, active: s.sealedFormatActive}
+	return &sealedStore{inner: st, wrapper: s.keyWrapper, active: s.sealedFormatActive, algorithms: s.algorithms}
 }
 
 // sealedFormatGate holds the check that says whether the sealed value format
@@ -360,7 +379,7 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) (*storeKey, err
 		if _, err := rand.Read(key); err != nil {
 			return nil, err
 		}
-		rec, err := newKeyringRecord(ctx, wrapper, defaultAlgorithms, key)
+		rec, err := newKeyringRecord(ctx, wrapper, writeHeader(ss.algorithms), key)
 		secure.Wipe(key)
 		if err != nil {
 			return nil, err
@@ -477,6 +496,7 @@ func (ss *sealedStore) keyWrapper(ctx context.Context, create bool) (KeyWrapper,
 	if err != nil {
 		return nil, &OperationError{Op: "read key-wrap key", Cause: err}
 	}
+	w.algorithms = ss.algorithms
 	return w, nil
 }
 
