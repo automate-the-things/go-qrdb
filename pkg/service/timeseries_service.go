@@ -156,11 +156,12 @@ func gatedCommandCap(host Host, shardID uint64, n int) uint32 {
 const timeSeriesCompoundKeys feature.Feature = "timeseries-compound-keys"
 
 // compoundKeysEnabled reports whether a write, delete or retention command
-// proposed to this shard carries the compound-keys marker, and whether a read
-// of it uses the compound keys: once every replica of the group applies the
-// marker, and not before, because a replica from before it would refuse the
-// write or delete other points than its peers. A host that gates nothing
-// (standalone, embedded) runs one binary and uses them at once.
+// proposed to this shard carries the compound-keys marker: once every replica
+// of the group applies the marker, and not before, because a replica from
+// before it would refuse the write or delete other points than its peers. A
+// host that gates nothing (standalone, embedded) runs one binary and marks at
+// once. A read carries no choice of keys: this is the view of one node, and
+// the shard's own state decides (timeseries.SelectKeys).
 func (s *TimeSeriesService) compoundKeysEnabled() bool {
 	gated, ok := s.host.(FeatureGatedHost)
 	return !ok || gated.FeatureEnabled(s.shardID, timeSeriesCompoundKeys)
@@ -173,8 +174,6 @@ func (s *TimeSeriesService) Query(ctx context.Context, metric string, start, end
 		Start:  start,
 		End:    end,
 		Opts:   opts,
-
-		PreviousKeys: !s.compoundKeysEnabled(),
 	})
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -195,8 +194,6 @@ func (s *TimeSeriesService) QueryWithConsistency(ctx context.Context, metric str
 		Start:  start,
 		End:    end,
 		Opts:   opts,
-
-		PreviousKeys: !s.compoundKeysEnabled(),
 	}, ropts)
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -218,8 +215,6 @@ func (s *TimeSeriesService) Aggregate(ctx context.Context, metric string, start,
 		End:      end,
 		Func:     fn,
 		Interval: interval,
-
-		PreviousKeys: !s.compoundKeysEnabled(),
 	})
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -241,8 +236,6 @@ func (s *TimeSeriesService) AggregateWithConsistency(ctx context.Context, metric
 		End:      end,
 		Func:     fn,
 		Interval: interval,
-
-		PreviousKeys: !s.compoundKeysEnabled(),
 	}, ropts)
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -281,8 +274,7 @@ func (s *TimeSeriesService) WritePoint(ctx context.Context, point *DataPoint) er
 // downsampling, and grouping through linearizable read.
 func (s *TimeSeriesService) QueryRich(ctx context.Context, req *QueryRequest) (*QueryResult, error) {
 	result, err := s.host.SyncRead(ctx, s.shardID, TSRichQueryRequest{
-		Request:      req,
-		PreviousKeys: !s.compoundKeysEnabled(),
+		Request: req,
 	})
 	if err != nil {
 		return nil, s.translateReadError(err)
@@ -299,8 +291,7 @@ func (s *TimeSeriesService) QueryRich(ctx context.Context, req *QueryRequest) (*
 // read-consistency level.
 func (s *TimeSeriesService) QueryRichWithConsistency(ctx context.Context, req *QueryRequest, ropts consistency.ReadOptions) (*QueryResult, error) {
 	result, err := s.host.ReadWithConsistency(ctx, s.shardID, TSRichQueryRequest{
-		Request:      req,
-		PreviousKeys: !s.compoundKeysEnabled(),
+		Request: req,
 	}, ropts)
 	if err != nil {
 		return nil, s.translateReadError(err)

@@ -1069,19 +1069,19 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if e.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return timeseries.SelectKeys(e.ts.View(r), !q.PreviousKeys).Query(q.Metric, q.Start, q.End, q.Opts...)
+		return timeseries.SelectKeys(e.ts.View(r), false).Query(q.Metric, q.Start, q.End, q.Opts...)
 
 	case service.TSAggregateRequest:
 		if e.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return timeseries.SelectKeys(e.ts.View(r), !q.PreviousKeys).Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
+		return timeseries.SelectKeys(e.ts.View(r), false).Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
 
 	case service.TSRichQueryRequest:
 		if e.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return timeseries.SelectKeys(e.ts.View(r), !q.PreviousKeys).QueryRich(q.Request)
+		return timeseries.SelectKeys(e.ts.View(r), false).QueryRich(q.Request)
 
 	case service.TSGetRetentionRequest:
 		if e.ts == nil {

@@ -154,8 +154,9 @@ activated cluster-wide` or `feature gate: feature activation observed` for
 **Older points are gone after an upgrade.** A new version stores points under
 new keys and does not convert the old ones. Points written before the change
 are no longer returned by queries, and no delete or retention policy removes
-them; they go when you drop their database. In a cluster the change happens
-when `timeseries-compound-keys` is activated, as above. If you need the old
+them; they go when you drop their database. The change happens with the
+first write, delete or retention run after the upgrade; in a cluster, with the
+first one after `timeseries-compound-keys` is activated, as above. If you need the old
 points, query them before you upgrade and write them again afterwards.
 
 **Time-series keys do not show up in `kv list`.** By design — `ts:`,

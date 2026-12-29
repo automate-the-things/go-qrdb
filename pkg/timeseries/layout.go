@@ -41,8 +41,10 @@ var layoutRecordKey = metricKeyPrefix("")
 // false, writes, deletes, retention and reads use the keys and the delete
 // rules of the previous release, unless the store they work on has already
 // left them. A state machine passes false for a replicated command without
-// the compound-keys marker and for a read made while the group's gate is
-// closed.
+// the compound-keys marker and for every read: the first marked command
+// stores the record that the store has left them, so all reads at one applied
+// index use the same keys, whatever the node that serves them knows of the
+// group's gate.
 func SelectKeys(s *Storage, compound bool) *Storage {
 	view := *s
 	view.previousKeys = !compound

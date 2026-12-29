@@ -88,7 +88,7 @@ func TestMVCCEngine_TSCompoundKeys(t *testing.T) {
 				}
 				for metric, want := range map[string]int{"disk": 0, "disk:0": side.remain} {
 					got, err := eng.Lookup(context.Background(), service.TSQueryRequest{
-						Metric: metric, Start: at.Add(-time.Hour), End: at.Add(time.Hour), PreviousKeys: !side.marked,
+						Metric: metric, Start: at.Add(-time.Hour), End: at.Add(time.Hour),
 					})
 					if err != nil {
 						t.Fatalf("query %s: %v", metric, err)
@@ -156,20 +156,19 @@ func TestMVCCEngine_TSWrite_CompoundKeys(t *testing.T) {
 					return got
 				}
 				points, ok := lookup(service.TSQueryRequest{
-					Metric: "m", Start: at, End: at, PreviousKeys: !side.marked,
+					Metric: "m", Start: at, End: at,
 				}).([]timeseries.DataPoint)
 				if !ok || int64(len(points)) != side.count {
 					t.Errorf("query = %+v, want %d points", points, side.count)
 				}
 				agg, ok := lookup(service.TSAggregateRequest{
-					Metric: "m", Start: at, End: at, Func: timeseries.AggSum, PreviousKeys: !side.marked,
+					Metric: "m", Start: at, End: at, Func: timeseries.AggSum,
 				}).([]timeseries.AggResult)
 				if !ok || len(agg) != 1 || agg[0].Value != side.sum {
 					t.Errorf("aggregate = %+v, want the sum %v", agg, side.sum)
 				}
 				rich, ok := lookup(service.TSRichQueryRequest{
-					Request:      &timeseries.QueryRequest{Metric: "m", StartTime: at, EndTime: at.Add(1)},
-					PreviousKeys: !side.marked,
+					Request: &timeseries.QueryRequest{Metric: "m", StartTime: at, EndTime: at.Add(1)},
 				}).(*timeseries.QueryResult)
 				if !ok || int64(len(rich.Points)) != side.count {
 					t.Errorf("rich query = %+v, want %d points", rich, side.count)
@@ -235,6 +234,68 @@ func TestMVCCEngine_TSDeleteSeries_ZeroIsABound(t *testing.T) {
 	}
 }
 
+// tsMemberHost is one member's view of a group: members share the applied state
+// and differ in whether they have seen the feature become active.
+type tsMemberHost struct {
+	*tsApplyHost
+	active bool
+}
+
+func (h *tsMemberHost) FeatureEnabled(uint64, feature.Feature) bool { return h.active }
+
+func (h *tsMemberHost) SyncRead(ctx context.Context, _ uint64, query any) (any, error) {
+	return h.state.Lookup(ctx, query)
+}
+
+// TestMVCCEngine_TSRead_KeysFollowTheAppliedState: members that disagree
+// on whether the feature is active answer every read alike at one applied
+// index. The keys change with the first command that carries the marker.
+func TestMVCCEngine_TSRead_KeysFollowTheAppliedState(t *testing.T) {
+	ctx := context.Background()
+	group := &tsApplyHost{state: newTSEngine(t)}
+	behind := service.NewTimeSeriesService(&tsMemberHost{tsApplyHost: group}, 1)
+	ahead := service.NewTimeSeriesService(&tsMemberHost{tsApplyHost: group, active: true}, 1)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	check := func(when string, want ...float64) {
+		t.Helper()
+		for member, svc := range map[string]service.TimeSeriesServicer{"behind": behind, "ahead": ahead} {
+			points, err := svc.Query(ctx, "m", at, at.Add(time.Minute))
+			if err != nil {
+				t.Fatalf("%s: %s: Query: %v", when, member, err)
+			}
+			rich, err := svc.QueryRich(ctx, &service.QueryRequest{Metric: "m", StartTime: at, EndTime: at.Add(time.Minute)})
+			if err != nil {
+				t.Fatalf("%s: %s: QueryRich: %v", when, member, err)
+			}
+			agg, err := svc.Aggregate(ctx, "m", at, at.Add(time.Minute), timeseries.AggSum, time.Hour)
+			if err != nil {
+				t.Fatalf("%s: %s: Aggregate: %v", when, member, err)
+			}
+			var sum float64
+			for _, v := range want {
+				sum += v
+			}
+			if len(points) != len(want) || len(rich.Points) != len(want) || len(agg) != 1 || agg[0].Value != sum {
+				t.Errorf("%s: %s: query %+v, rich query %+v, aggregate %+v, want the values %v", when, member, points, rich.Points, agg, want)
+			}
+		}
+	}
+
+	if err := behind.Write(ctx, "m", 1, at, nil); err != nil {
+		t.Fatalf("Write without the marker: %v", err)
+	}
+	check("before the first marked command", 1)
+	if err := ahead.Write(ctx, "m", 2, at.Add(time.Second), nil); err != nil {
+		t.Fatalf("Write with the marker: %v", err)
+	}
+	check("after the first marked command", 2)
+	if err := behind.Write(ctx, "m", 4, at.Add(2*time.Second), nil); err != nil {
+		t.Fatalf("second Write without the marker: %v", err)
+	}
+	check("after a late command without the marker", 2, 4)
+}
+
 // gatedTSHost is a tsApplyHost in a group in which no feature is active.
 type gatedTSHost struct{ tsApplyHost }
 
@@ -261,7 +322,7 @@ func TestMVCCEngine_TSDelete_BeforeTheGate_KeepsLaterPoints(t *testing.T) {
 	}
 	var left []int64
 	for ns := int64(-4); ns <= 2; ns++ {
-		got, err := state.Lookup(ctx, service.TSQueryRequest{Metric: "m", Start: time.Unix(0, ns), End: time.Unix(0, ns), PreviousKeys: true})
+		got, err := state.Lookup(ctx, service.TSQueryRequest{Metric: "m", Start: time.Unix(0, ns), End: time.Unix(0, ns)})
 		if err != nil {
 			t.Fatalf("query at %d ns: %v", ns, err)
 		}
