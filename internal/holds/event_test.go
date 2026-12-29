@@ -111,7 +111,7 @@ func hold(target, source string) holds.ID {
 func place(t *testing.T, s *holds.Store, id holds.ID, want bool) {
 	t.Helper()
 	stored, err := s.PutIfAbsent(context.Background(), holds.Record{
-		ID: id, Reason: "unpaid", RequestedBy: "alice", PlacedAt: time.Unix(1700000000, 0).UTC(),
+		ID: id, Reason: "unpaid", RequestedBy: "alice", RequestedByTenant: "ops", PlacedAt: time.Unix(1700000000, 0).UTC(),
 	})
 	if err != nil || stored != want {
 		t.Fatalf("PutIfAbsent(%+v) = %v, %v, want %v", id, stored, err, want)

@@ -68,22 +68,23 @@ func onlySubject(subject string) ActRule {
 }
 
 func as(subject string) context.Context {
-	return auth.WithIdentity(context.Background(), &auth.Identity{Subject: subject})
+	return auth.WithIdentity(context.Background(), &auth.Identity{Subject: subject, TenantID: "ops"})
 }
 
 // newTestService returns a service with the kind "tenant" and the sources
-// "billing", whose rule allows ada, and "abuse", whose rule allows bob.
+// "billing", whose rule allows ada and whose reasons are "unpaid" and "other",
+// and "abuse", whose rule allows bob and whose reason is "spam".
 func newTestService(t *testing.T, kv kvstore.AtomicKVStore, sink audit.AuditLogger, policy audit.FailurePolicy) *Service {
 	t.Helper()
 	reg := NewRegistry()
 	if err := errors.Join(
 		reg.RegisterKind("tenant"),
-		reg.RegisterSource("billing", onlySubject("ada")),
-		reg.RegisterSource("abuse", onlySubject("bob")),
+		reg.RegisterSource("billing", onlySubject("ada"), "unpaid", "other"),
+		reg.RegisterSource("abuse", onlySubject("bob"), "spam"),
 	); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	s, err := NewService(reg, newTestStore(t, kv), sink, policy)
+	s, err := NewService(reg, newTestStore(t, kv), &member{kv: kv}, sink, policy)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -117,13 +118,16 @@ func requireEvents(t *testing.T, ring *audit.RingBuffer, seen int, want ...audit
 }
 
 func placeEvent(outcome string, extra map[string]any) audit.AuditEvent {
-	attrs := map[string]any{"kind": "tenant", "target": "acme", "source": "billing", "reason": "unpaid"}
+	attrs := map[string]any{
+		"kind": "tenant", "target": "acme", "source": "billing", "reason": "unpaid", "reference": "",
+		"actor_tenant": "ops",
+	}
 	maps.Copy(attrs, extra)
 	return audit.AuditEvent{Actor: "ada", Action: "hold.place", Outcome: outcome, Attributes: attrs}
 }
 
 func liftEvent(outcome string, extra map[string]any) audit.AuditEvent {
-	attrs := map[string]any{"kind": "tenant", "target": "acme", "source": "billing"}
+	attrs := map[string]any{"kind": "tenant", "target": "acme", "source": "billing", "actor_tenant": "ops"}
 	maps.Copy(attrs, extra)
 	return audit.AuditEvent{Actor: "ada", Action: "hold.lift", Outcome: outcome, Attributes: attrs}
 }
@@ -138,7 +142,7 @@ func TestService_PlacesAndLiftsOnce(t *testing.T) {
 	did, didNot := map[string]any{"changed": true}, map[string]any{"changed": false}
 
 	before := time.Now()
-	changed, err := s.Place(ctx, id, "unpaid")
+	changed, err := s.Place(ctx, id, "unpaid", "")
 	requireChange(t, "Place", changed, err, true)
 	placed, ok, err := s.store.Get(ctx, id)
 	if err != nil || !ok {
@@ -153,7 +157,7 @@ func TestService_PlacesAndLiftsOnce(t *testing.T) {
 	seen := requireEvents(t, ring, 0,
 		placeEvent(audit.OutcomePermitted, nil), placeEvent(audit.OutcomeSuccess, did))
 
-	changed, err = s.Place(ctx, id, "other")
+	changed, err = s.Place(ctx, id, "other", "")
 	requireChange(t, "a second Place", changed, err, false)
 	requireHold(t, s.store, placed)
 	other := map[string]any{"reason": "other"}
@@ -178,13 +182,13 @@ func TestService_SourceLiftsOnlyItsOwn(t *testing.T) {
 	s := newTestService(t, kvstore.NewMemoryKVStore(), nil, audit.FailClosed)
 	billing := ID{Kind: "tenant", Target: "acme", Source: "billing"}
 	abuse := ID{Kind: "tenant", Target: "acme", Source: "abuse"}
-	changed, err := s.Place(as("ada"), billing, "unpaid")
+	changed, err := s.Place(as("ada"), billing, "unpaid", "")
 	requireChange(t, "Place for billing", changed, err, true)
 
 	// abuse holds nothing yet: lifting its own leaves billing's.
 	changed, err = s.Lift(as("bob"), abuse)
 	requireChange(t, "Lift of no hold", changed, err, false)
-	changed, err = s.Place(as("bob"), abuse, "spam")
+	changed, err = s.Place(as("bob"), abuse, "spam", "")
 	requireChange(t, "Place for abuse", changed, err, true)
 
 	var notSource *NotSourceError
@@ -228,7 +232,7 @@ func TestService_RefusesBeforeTheStore(t *testing.T) {
 			s := newTestService(t, kv, ring, audit.FailClosed)
 			mustPut(t, s.store, testRecord("tenant", "acme", "billing"))
 			kv.calls = 0
-			if changed, err := s.Place(tc.ctx, tc.id, "unpaid"); changed || !tc.want(err) {
+			if changed, err := s.Place(tc.ctx, tc.id, "unpaid", ""); changed || !tc.want(err) {
 				t.Errorf("Place = %v, %v, want the typed refusal", changed, err)
 			}
 			if changed, err := s.Lift(tc.ctx, tc.id); changed || !tc.want(err) {
@@ -242,34 +246,111 @@ func TestService_RefusesBeforeTheStore(t *testing.T) {
 	}
 }
 
-// A reason that is missing, too long or not text is refused before the audit
-// trail and the store; the longest one allowed is stored as given.
-func TestService_PlaceChecksTheReason(t *testing.T) {
+// A reason the source did not register is refused before the audit trail and
+// the store, whoever else registered it.
+func TestService_PlaceRefusesAnUnregisteredReason(t *testing.T) {
 	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
 	ring := audit.NewRingBuffer(4)
 	kv := &countingKV{AtomicKVStore: kvstore.NewMemoryKVStore()}
 	s := newTestService(t, kv, ring, audit.FailClosed)
-	for name, reason := range map[string]string{
-		"empty":     "",
-		"too long":  strings.Repeat("x", maxReasonLen+1),
-		"not UTF-8": "unpaid\xff",
+	for name, reason := range map[string]Reason{
+		"unknown":          "legal",
+		"empty":            "",
+		"another source's": "spam",
+		"free text":        "did not pay",
+		"another spelling": "Unpaid",
 	} {
-		var invalid *InvalidFieldError
-		if changed, err := s.Place(as("ada"), id, reason); changed || !errors.As(err, &invalid) || invalid.Field != "reason" {
-			t.Errorf("%s: Place = %v, %v, want an InvalidFieldError of the reason", name, changed, err)
+		var refused *UnregisteredError
+		changed, err := s.Place(as("ada"), id, reason, "")
+		if changed || !errors.As(err, &refused) || *refused != (UnregisteredError{RoleReason, string(reason)}) {
+			t.Errorf("%s: Place = %v, %v, want an UnregisteredError of the reason", name, changed, err)
 		}
+	}
+
+	// A caller that may not act as the source does not learn its reasons.
+	var notSource *NotSourceError
+	if changed, err := s.Place(as("bob"), id, "legal", ""); changed || !errors.As(err, &notSource) {
+		t.Errorf("Place by another caller = %v, %v, want a NotSourceError", changed, err)
 	}
 	if kv.calls != 0 {
 		t.Errorf("a refused reason reached the store %d times", kv.calls)
 	}
 	requireEvents(t, ring, 0)
+}
 
-	longest := strings.Repeat("x", maxReasonLen)
-	changed, err := s.Place(as("ada"), id, longest)
-	requireChange(t, "Place with the longest reason", changed, err, true)
-	if got, ok, err := s.store.Get(context.Background(), id); !ok || err != nil || got.Reason != longest {
-		t.Fatalf("Get = %v, %v, want the hold with its reason unchanged", ok, err)
+// The reference is stored and audited as given; one that is too long or not
+// text is refused before the audit trail and the store.
+func TestService_PlaceChecksTheReference(t *testing.T) {
+	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
+	ring := audit.NewRingBuffer(4)
+	kv := &countingKV{AtomicKVStore: kvstore.NewMemoryKVStore()}
+	s := newTestService(t, kv, ring, audit.FailClosed)
+	for name, reference := range map[string]string{
+		"too long":  strings.Repeat("x", maxReferenceLen+1),
+		"not UTF-8": "ticket\xff",
+	} {
+		var invalid *InvalidFieldError
+		changed, err := s.Place(as("ada"), id, "unpaid", reference)
+		if changed || !errors.As(err, &invalid) || invalid.Field != "reference" {
+			t.Errorf("%s: Place = %v, %v, want an InvalidFieldError of the reference", name, changed, err)
+		}
 	}
+	if kv.calls != 0 {
+		t.Errorf("a refused reference reached the store %d times", kv.calls)
+	}
+	requireEvents(t, ring, 0)
+
+	const reference = "Ticket 7: <überfällig>"
+	changed, err := s.Place(as("ada"), id, "unpaid", reference)
+	requireChange(t, "Place with a reference", changed, err, true)
+	if got, ok, err := s.store.Get(context.Background(), id); !ok || err != nil || got.Reference != reference {
+		t.Fatalf("Get = %+v, %v, %v, want the hold with its reference unchanged", got, ok, err)
+	}
+	requireEvents(t, ring, 0,
+		placeEvent(audit.OutcomePermitted, map[string]any{"reference": reference}),
+		placeEvent(audit.OutcomeSuccess, map[string]any{"reference": reference, "changed": true}))
+}
+
+// The same subject in two tenants is two callers, and the trail tells them
+// apart.
+func TestService_RecordNamesTheCallersTenant(t *testing.T) {
+	for _, tenant := range []string{"ops", "globex"} {
+		t.Run(tenant, func(t *testing.T) {
+			ring := audit.NewRingBuffer(8)
+			s := newTestService(t, kvstore.NewMemoryKVStore(), ring, audit.FailClosed)
+			ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "ada", TenantID: tenant})
+			id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
+			by, did := map[string]any{"actor_tenant": tenant}, map[string]any{"actor_tenant": tenant, "changed": true}
+
+			changed, err := s.Place(ctx, id, "unpaid", "")
+			requireChange(t, "Place", changed, err, true)
+			got, ok, err := s.store.Get(ctx, id)
+			if !ok || err != nil || got.RequestedBy != "ada" || got.RequestedByTenant != tenant {
+				t.Fatalf("Get = %+v, %v, %v, want a hold asked for by ada of %s", got, ok, err, tenant)
+			}
+			changed, err = s.Lift(ctx, id)
+			requireChange(t, "Lift", changed, err, true)
+			requireEvents(t, ring, 0,
+				placeEvent(audit.OutcomePermitted, by), placeEvent(audit.OutcomeSuccess, did),
+				liftEvent(audit.OutcomePermitted, by), liftEvent(audit.OutcomeSuccess, did))
+		})
+	}
+
+	t.Run("an identity without a tenant is refused", func(t *testing.T) {
+		ring := audit.NewRingBuffer(4)
+		kv := &countingKV{AtomicKVStore: kvstore.NewMemoryKVStore()}
+		s := newTestService(t, kv, ring, audit.FailClosed)
+		ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "ada"})
+		var invalid *InvalidFieldError
+		changed, err := s.Place(ctx, ID{Kind: "tenant", Target: "acme", Source: "billing"}, "unpaid", "")
+		if changed || !errors.As(err, &invalid) || invalid.Field != "requested_by_tenant" {
+			t.Errorf("Place = %v, %v, want an InvalidFieldError of the tenant", changed, err)
+		}
+		if kv.calls != 0 {
+			t.Errorf("the refused call reached the store %d times", kv.calls)
+		}
+		requireEvents(t, ring, 0)
+	})
 }
 
 // A standing record that no longer reads still stands: placing over it changes
@@ -282,11 +363,11 @@ func TestService_AnUnreadableHoldStandsUntilLifted(t *testing.T) {
 	if err := kv.Put(ctx, mustKey(t, id), []byte("{}")); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	changed, err := s.Place(ctx, id, "unpaid")
+	changed, err := s.Place(ctx, id, "unpaid", "")
 	requireChange(t, "Place over an unreadable hold", changed, err, false)
 	changed, err = s.Lift(ctx, id)
 	requireChange(t, "Lift of an unreadable hold", changed, err, true)
-	changed, err = s.Place(ctx, id, "unpaid")
+	changed, err = s.Place(ctx, id, "unpaid", "")
 	requireChange(t, "Place after the Lift", changed, err, true)
 }
 
@@ -300,7 +381,7 @@ func TestService_AuditGateFollowsThePolicy(t *testing.T) {
 	var gate *audit.GateError
 
 	closed := newTestService(t, kvstore.NewMemoryKVStore(), sink, audit.FailClosed)
-	if changed, err := closed.Place(ctx, id, "unpaid"); changed || !errors.As(err, &gate) || !errors.Is(err, sinkErr) {
+	if changed, err := closed.Place(ctx, id, "unpaid", ""); changed || !errors.As(err, &gate) || !errors.Is(err, sinkErr) {
 		t.Fatalf("fail-closed Place = %v, %v, want a GateError", changed, err)
 	}
 	if _, ok, err := closed.store.Get(ctx, id); ok || err != nil {
@@ -314,7 +395,7 @@ func TestService_AuditGateFollowsThePolicy(t *testing.T) {
 	requireHold(t, closed.store, standing)
 
 	open := newTestService(t, kvstore.NewMemoryKVStore(), sink, audit.FailOpen)
-	changed, err := open.Place(ctx, id, "unpaid")
+	changed, err := open.Place(ctx, id, "unpaid", "")
 	requireChange(t, "fail-open Place", changed, err, true)
 	changed, err = open.Lift(ctx, id)
 	requireChange(t, "fail-open Lift", changed, err, true)
@@ -327,7 +408,7 @@ func TestService_RecordsAStoreFailure(t *testing.T) {
 	kv := &faultyKV{AtomicKVStore: kvstore.NewMemoryKVStore(), putErr: fault, getErr: fault}
 	s := newTestService(t, kv, ring, audit.FailClosed)
 	id := ID{Kind: "tenant", Target: "acme", Source: "billing"}
-	if changed, err := s.Place(as("ada"), id, "unpaid"); changed || !errors.Is(err, fault) {
+	if changed, err := s.Place(as("ada"), id, "unpaid", ""); changed || !errors.Is(err, fault) {
 		t.Fatalf("Place = %v, %v, want the store's error", changed, err)
 	}
 	if changed, err := s.Lift(as("ada"), id); changed || !errors.Is(err, fault) {
@@ -387,13 +468,17 @@ func (c *contextSink) Emit(ctx context.Context, ev audit.AuditEvent) error {
 	return c.AuditLogger.Emit(ctx, ev)
 }
 
-func TestNewService_RequiresRegistryAndStore(t *testing.T) {
+func TestNewService_RequiresRegistryAndStores(t *testing.T) {
 	var noRegistry *RegistryRequiredError
-	if _, err := NewService(nil, &Store{}, nil, audit.FailClosed); !errors.As(err, &noRegistry) || noRegistry.Error() == "" {
+	if _, err := NewService(nil, &Store{}, &member{}, nil, audit.FailClosed); !errors.As(err, &noRegistry) || noRegistry.Error() == "" {
 		t.Errorf("NewService without a registry error = %v, want a RegistryRequiredError", err)
 	}
 	var noStore *StoreRequiredError
-	if _, err := NewService(NewRegistry(), nil, nil, audit.FailClosed); !errors.As(err, &noStore) {
+	if _, err := NewService(NewRegistry(), nil, &member{}, nil, audit.FailClosed); !errors.As(err, &noStore) {
 		t.Errorf("NewService without a store error = %v, want a StoreRequiredError", err)
+	}
+	noStore = nil
+	if _, err := NewService(NewRegistry(), &Store{}, nil, nil, audit.FailClosed); !errors.As(err, &noStore) {
+		t.Errorf("NewService without the member's own copy error = %v, want a StoreRequiredError", err)
 	}
 }
