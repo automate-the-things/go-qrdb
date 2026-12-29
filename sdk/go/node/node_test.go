@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -1312,7 +1313,7 @@ func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
 			kv := &releaseHistoryKV{keys: map[string]bool{featuregate.ReleasePrefix + "1/" + tc.last: true}}
 			n := gatedNode(t, kv, embedded.WithLeaseService(noLeases{}))
 			n.svcNode.Store(&lifecycle.Node{KV: kv, Admin: struct{ service.AdminServicer }{},
-				Rebalance: struct{ service.RebalanceServicer }{}, User: struct{ user.UserServicer }{}})
+				Rebalance: struct{ service.RebalanceServicer }{}, User: struct{ user.UserServicer }{}, Holds: &holds.Service{}})
 			var factors service.AuthFactorServicer = struct{ service.AuthFactorServicer }{}
 			n.authFactorSvc.Store(&factors)
 			var login service.UserAuthFactorServicer = struct{ service.UserAuthFactorServicer }{}
@@ -1332,6 +1333,7 @@ func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
 			// accessor, the factor services included, is closed alike.
 			assert.Nil(t, n.RebalanceService(), "RebalanceService before release admission")
 			assert.Nil(t, n.UserService(), "UserService before release admission")
+			assert.Nil(t, n.HoldService(), "HoldService before release admission")
 			assert.Nil(t, n.AuthFactorService(), "AuthFactorService before release admission")
 			assert.Nil(t, n.UserAuthFactorService(), "UserAuthFactorService before release admission")
 
@@ -1344,6 +1346,7 @@ func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
 				assert.NotNil(t, n.AdminService())
 				assert.NotNil(t, n.RebalanceService())
 				assert.NotNil(t, n.UserService())
+				assert.NotNil(t, n.HoldService())
 				assert.NotNil(t, n.AuthFactorService())
 				assert.NotNil(t, n.UserAuthFactorService())
 				return
@@ -1354,6 +1357,7 @@ func TestNode_DataPlaneAccessorsClosedUntilReleaseAdmission(t *testing.T) {
 			assert.Nil(t, n.AdminService())
 			assert.Nil(t, n.RebalanceService())
 			assert.Nil(t, n.UserService())
+			assert.Nil(t, n.HoldService())
 			assert.Nil(t, n.AuthFactorService())
 			assert.Nil(t, n.UserAuthFactorService())
 		})

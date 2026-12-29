@@ -1,0 +1,3 @@
+Added:
+
+- **An embedder can hold its own kinds of target (#2859).** It registers the kinds and the sources, each source with its rule of who may act as it and the reasons it may give, in a registry from `sdk.NewHoldRegistry`, and passes it to the node with `node.WithHoldRegistry`; a node built without the option has an empty registry of its own. `(*node.Node).HoldService` returns the node's hold service, which places and lifts holds, answers whether a target is held, lists the holds by target and by source, and hands out listeners that get an event for each hold placed or lifted. The types and errors are in `sdk/go` under names that start with `Hold`.

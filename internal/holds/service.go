@@ -15,6 +15,7 @@ package holds
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -39,69 +40,159 @@ const auditComponent = "holds"
 // after the store answered and so does not ride on the request's budget.
 const auditSettleTimeout = 5 * time.Second
 
-// maxReasonLen bounds a reason, in bytes: it is replicated to every member and
-// repeated in both audit records of the call.
-const maxReasonLen = 1024
-
-// Service places and lifts holds. It asks the registry whether the hold may
-// exist and whether the caller may act as its source before it reads or
-// writes anything, and it audits each call it lets through. There is no call
-// that lifts another source's hold, or every hold on a target.
+// Service is one member's holds: it places and lifts them, answers which stand
+// and hands out their events.
+//
+// Before a placing or a lifting reads or writes anything, the service asks the
+// registry whether the hold may exist and whether the caller may act as its
+// source, and it audits each call it lets through. There is no call that lifts
+// another source's hold, or every hold on a target.
+//
+// The questions are answered from this member's own copy of the store, for any
+// kind and source, registered or not, and for any caller: the caller of the
+// service decides who may ask.
 type Service struct {
 	registry *Registry
 	store    *Store
+	view     *View
+	feed     *Feed
 	audit    audit.AuditLogger
 	policy   audit.FailurePolicy
 }
 
-// NewService returns the service over registry and store. It records to
-// logger under policy: with audit.FailClosed, a call whose record cannot be
-// written is refused and changes nothing. A nil logger records nothing.
-func NewService(registry *Registry, store *Store, logger audit.AuditLogger, policy audit.FailurePolicy) (*Service, error) {
+// NewService returns the service over registry, store and local, this member's
+// own copy of what store writes. It records to logger under policy: with
+// audit.FailClosed, a call whose record cannot be written is refused and
+// changes nothing. A nil logger records nothing. Follow starts its cache and
+// its events.
+func NewService(registry *Registry, store *Store, local LocalReader, logger audit.AuditLogger, policy audit.FailurePolicy) (*Service, error) {
 	if registry == nil {
 		return nil, &RegistryRequiredError{}
 	}
 	if store == nil {
 		return nil, &StoreRequiredError{}
 	}
-	return &Service{registry: registry, store: store, audit: logger, policy: policy}, nil
+	view, err := NewView(local)
+	if err != nil {
+		return nil, err
+	}
+	// The feed lists this member's own copy too: it raises what this member
+	// applies, and must start on one that is cut off from the leader.
+	feed, err := newFeed(local.ListStale, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{registry: registry, store: store, view: view, feed: feed, audit: logger, policy: policy}, nil
 }
 
-// Place holds id's target for id's source, for reason. The record names the
-// identity on ctx as who asked, and the present time. It reports whether it
-// placed the hold: one that stands already is a success that changes nothing,
-// and keeps its own reason, requester and time. The standing record is not
-// read, so one that no longer decodes stands too, until its source lifts it.
+// Follow makes s follow the holds as this member applies them, until ctx ends:
+// its answers are cached (View.Follow) and its listeners get their events.
+// done closes once ctx has ended and both have stopped, and the listeners have
+// ended. Call it once. w and onRecovered are those of View.Follow.
 //
-// It refuses an unregistered kind or source (*UnregisteredError), a caller
-// that may not act as the source (*NotSourceError), an empty or malformed
-// field or a reason over 1024 bytes (*InvalidFieldError) and, under
+// An error says that the answers are not cached: each is then read from the
+// local store. The events do not depend on that. A watch for them that does
+// not open is tried again until it does, and until then none is raised.
+//
+// It is not a method of Service, which an embedder is handed: the node calls
+// it, not the embedder.
+func Follow(ctx context.Context, s *Service, w WatchPrefixer, onRecovered func(func()) (stop func())) (done <-chan struct{}, err error) {
+	viewDone, err := s.view.Follow(ctx, w, onRecovered)
+
+	s.feed.watches = w
+	watcher, feedErr := s.feed.resync(ctx)
+	if feedErr != nil {
+		s.feed.logger.Warn("holds: opening the watch on the hold records failed; will retry",
+			slog.Any("error", feedErr))
+	}
+	go s.feed.run(ctx, watcher)
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-s.feed.done
+		if viewDone != nil {
+			<-viewDone
+		}
+	}()
+	return stopped, err
+}
+
+// Registry returns the kinds and sources the service knows. A name registered
+// there is known to the service's next call.
+func (s *Service) Registry() *Registry { return s.registry }
+
+// IsHeld reports whether at least one hold on the target stands, and the
+// source of each, as View.IsHeld does: on an error the target must be taken as
+// held.
+func (s *Service) IsHeld(ctx context.Context, kind, target string) (held bool, sources []string, err error) {
+	return s.view.IsHeld(ctx, kind, target)
+}
+
+// ByTarget lists the holds that stand on one target, in key order.
+func (s *Service) ByTarget(ctx context.Context, kind, target string) ([]Record, error) {
+	return s.view.ByTarget(ctx, kind, target)
+}
+
+// BySource lists the holds one source has placed, on every target, in key
+// order. It reads the key of every hold, so it is not for a hot path.
+func (s *Service) BySource(ctx context.Context, source string) ([]Record, error) {
+	return s.view.BySource(ctx, source)
+}
+
+// Listen adds a listener, which is handed every hold placed or lifted from now
+// on, as this member applies it. Before the member follows its holds the
+// listener waits: it gets the changes applied once it does. After the member
+// has stopped, it has ended.
+func (s *Service) Listen() *Listener { return s.feed.Listen() }
+
+// Place holds id's target for id's source, for reason, one of those the source
+// registered. The reference is text of the source's own, such as a ticket, or
+// empty. The record names the identity on ctx and its tenant as who asked, and
+// the present time. It reports whether it placed the hold: one that stands
+// already is a success that changes nothing, and keeps its own reason,
+// reference, requester and time. The standing record is not read, so one that
+// no longer decodes stands too, until its source lifts it.
+//
+// It refuses an unregistered kind or source, and a reason the source did not
+// register (*UnregisteredError), a caller that may not act as the source
+// (*NotSourceError), an empty or malformed field, an identity without a tenant
+// or a reference over 1024 bytes (*InvalidFieldError) and, under
 // audit.FailClosed, a call that cannot be audited (*audit.GateError); a
 // refusal writes no hold. After a *StoreError it is not known whether the hold
 // stands: placing it again is safe.
-func (s *Service) Place(ctx context.Context, id ID, reason string) (bool, error) {
+func (s *Service) Place(ctx context.Context, id ID, reason Reason, reference string) (bool, error) {
 	caller, err := s.authorize(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	if err := checkReason(reason); err != nil {
+	if err := s.registry.checkReason(id.Source, reason); err != nil {
 		return false, err
 	}
-	r := Record{ID: id, Reason: reason, RequestedBy: caller.Subject, PlacedAt: time.Now().UTC()}
+	r := Record{
+		ID:                id,
+		Reason:            reason,
+		Reference:         reference,
+		RequestedBy:       caller.Subject,
+		RequestedByTenant: caller.TenantID,
+		PlacedAt:          time.Now().UTC(),
+	}
 	if _, _, err := r.Encode(); err != nil {
 		return false, err
 	}
 	return s.audited(ctx, func() audit.AuditEvent {
 		ev := holdEvent(ActionPlace, caller, id)
-		ev.Attributes["reason"] = reason
+		ev.Attributes["reason"] = string(reason)
+		ev.Attributes["reference"] = reference
 		return ev
 	}, func() (bool, error) { return s.store.PutIfAbsent(ctx, r) })
 }
 
 // Lift removes the hold of id's source on id's target, and no other source's.
 // It reports whether it lifted one: where none stands, it is a success that
-// changes nothing. It refuses what Place refuses, but for the reason, which it
-// does not take.
+// changes nothing. It refuses what Place refuses, but for the reason and the
+// reference, which it does not take, and the caller's tenant, which it only
+// audits.
 func (s *Service) Lift(ctx context.Context, id ID) (bool, error) {
 	caller, err := s.authorize(ctx, id)
 	if err != nil {
@@ -113,15 +204,6 @@ func (s *Service) Lift(ctx context.Context, id ID) (bool, error) {
 	return s.audited(ctx, func() audit.AuditEvent {
 		return holdEvent(ActionLift, caller, id)
 	}, func() (bool, error) { return s.store.Remove(ctx, id) })
-}
-
-// checkReason refuses a reason that is empty, is not UTF-8 or is over
-// maxReasonLen.
-func checkReason(reason string) error {
-	if len(reason) > maxReasonLen {
-		return &InvalidFieldError{Field: "reason"}
-	}
-	return checkField("reason", reason)
 }
 
 // authorize returns the identity on ctx once id's kind and source are
@@ -170,17 +252,18 @@ func (s *Service) audited(ctx context.Context, newEvent func() audit.AuditEvent,
 }
 
 // holdEvent renders the event of action on the hold id names, without an
-// outcome. It carries no tenant: the record is the platform's, whatever the
-// kind of target.
+// outcome. The caller's tenant is an attribute, and the event has no tenant of
+// its own: the record is the platform's, whatever the kind of target.
 func holdEvent(action string, caller *auth.Identity, id ID) audit.AuditEvent {
 	return audit.AuditEvent{
 		Actor:    caller.Subject,
 		Resource: auditResource,
 		Action:   action,
 		Attributes: map[string]any{
-			"kind":   id.Kind,
-			"target": id.Target,
-			"source": id.Source,
+			"kind":         id.Kind,
+			"target":       id.Target,
+			"source":       id.Source,
+			"actor_tenant": caller.TenantID,
 		},
 	}
 }
