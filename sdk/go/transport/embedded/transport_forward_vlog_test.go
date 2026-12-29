@@ -51,6 +51,10 @@ func TestForwardingScope_NamespaceAndVlogVerbsRunLocallyFirst(t *testing.T) {
 		},
 		"VlogProveInclusion": func() error { _, err := fs.VlogProveInclusion(ctx, &vlogwire.InclusionRequest{}); return err },
 		"VlogRotateKey":      func() error { _, err := fs.VlogRotateKey(ctx, &vlogwire.RotateKeyRequest{}); return err },
+		"VlogWatchCreate":    func() error { _, err := fs.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{}); return err },
+		"VlogWatchList":      func() error { _, err := fs.VlogWatchList(ctx, &vlogwire.WatchListRequest{}); return err },
+		"VlogWatchDelete":    func() error { _, err := fs.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{}); return err },
+		"VlogCosign":         func() error { _, err := fs.VlogCosign(ctx, &vlogwire.CosignRequest{}); return err },
 		"VlogSignHead":       func() error { _, err := fs.VlogSignHead(ctx, &vlogwire.LogRequest{}); return err },
 	}
 	for name, call := range calls {

@@ -63,6 +63,10 @@ func calls(ctx context.Context, c transport.VlogClient, nilReq bool) map[string]
 		_, out["VlogAddCosignatures"] = c.VlogAddCosignatures(ctx, nil)
 		_, out["VlogRotateKey"] = c.VlogRotateKey(ctx, nil)
 		_, out["VlogExpireBodies"] = c.VlogExpireBodies(ctx, nil)
+		_, out["VlogWatchCreate"] = c.VlogWatchCreate(ctx, nil)
+		_, out["VlogWatchList"] = c.VlogWatchList(ctx, nil)
+		_, out["VlogWatchDelete"] = c.VlogWatchDelete(ctx, nil)
+		_, out["VlogCosign"] = c.VlogCosign(ctx, nil)
 		return out
 	}
 	_, out["VlogCreate"] = c.VlogCreate(ctx, &vlogwire.CreateRequest{Log: "l"})
@@ -76,5 +80,9 @@ func calls(ctx context.Context, c transport.VlogClient, nilReq bool) map[string]
 	_, out["VlogAddCosignatures"] = c.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{Log: "l"})
 	_, out["VlogRotateKey"] = c.VlogRotateKey(ctx, &vlogwire.RotateKeyRequest{Log: "l"})
 	_, out["VlogExpireBodies"] = c.VlogExpireBodies(ctx, &vlogwire.ExpireRequest{Log: "l"})
+	_, out["VlogWatchCreate"] = c.VlogWatchCreate(ctx, &vlogwire.WatchCreateRequest{Origin: "o"})
+	_, out["VlogWatchList"] = c.VlogWatchList(ctx, &vlogwire.WatchListRequest{})
+	_, out["VlogWatchDelete"] = c.VlogWatchDelete(ctx, &vlogwire.WatchDeleteRequest{Origin: "o"})
+	_, out["VlogCosign"] = c.VlogCosign(ctx, &vlogwire.CosignRequest{Checkpoint: []byte("note")})
 	return out
 }
