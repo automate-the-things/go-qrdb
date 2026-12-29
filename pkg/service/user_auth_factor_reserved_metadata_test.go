@@ -480,6 +480,24 @@ func passkeyMetadata() map[string]string {
 	}
 }
 
+// TestAddConditional_PasskeyKeyRefused: a conditional add is a caller's add. A
+// fido2 factor and a condition that holds give it no way into the namespace.
+func TestAddConditional_PasskeyKeyRefused(t *testing.T) {
+	for key, value := range passkeyMetadata() {
+		t.Run(key, func(t *testing.T) {
+			svc, kv := newTestUserAuthFactorService(t, nil)
+			factor := fido2Factor("f1", 7, []byte("cred-1"))
+			factor.Metadata = map[string]string{key: value}
+
+			_, err := svc.AddConditional(context.Background(), 7, factor, auth.FactorAddCondition{NoActiveOfType: true})
+			assertPrefixRejected(t, err, key, auth.PasskeyMetadataPrefix)
+			if n := len(kv.store); n != 0 {
+				t.Errorf("%d KV entries after a refused AddConditional, want 0", n)
+			}
+		})
+	}
+}
+
 // TestAddAttested_PasskeyKeysFido2Only: the recorder is the one path into the
 // passkey namespace, and it takes exactly the three keys, in their one form,
 // on the one factor type a passkey is. Every refusal is of AddAttested and of
