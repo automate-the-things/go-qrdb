@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
 
 	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
+	"github.com/jeremyhahn/go-qrdb/internal/watchrev"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -40,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/syncwatch"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -716,6 +718,9 @@ func (f *RaftBackendFactory) stopTenantShards(tenantID string, sb *seal.StorageB
 
 	var errs []error
 	for _, rs := range stopping {
+		// The seal is why the shard's watches end, and they end with it even
+		// when the shard fails to stop.
+		watchrev.CloseHub(rs.hub, tenant.ErrTenantSealed)
 		if err := f.stopShard(rs); err != nil {
 			errs = append(errs, err)
 		}
@@ -1914,7 +1919,8 @@ func (f *RaftBackendFactory) CloseAll() error {
 	return errors.Join(errs...)
 }
 
-// stopShard cancels the shard's lease sweeper, stops it on the shared host, and
+// stopShard cancels the shard's lease sweeper, stops it on the shared host, ends
+// the watches open on it (a shard that fails to stop keeps them), and
 // — for a per-tenant-KEY WAL shard (4d Option C) — unregisters and closes the
 // dedicated WAL. Closing releases the WAL's file handles; the actual crypto-shred
 // of the tenant DEKs is performed by the tenant barrier purge on tenant delete,
@@ -1927,6 +1933,8 @@ func (f *RaftBackendFactory) stopShard(rs *raftShard) error {
 	if err := f.host.StopShard(rs.shardID); err != nil {
 		return &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "stop-shard", Err: err}
 	}
+	// Nothing publishes to the hub again: a shard started later has its own.
+	watchrev.CloseHub(rs.hub, &watch.HubClosedError{})
 	if rs.dedicatedWAL != nil && f.walMux != nil {
 		if detached, ok := f.walMux.Unregister(rs.shardID); ok && detached != nil {
 			if err := detached.Close(); err != nil {

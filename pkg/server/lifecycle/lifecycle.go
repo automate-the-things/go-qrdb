@@ -1157,7 +1157,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// committing a
 	// system-tenant create atomically once kvstore.ProbeGuardedBatch confirms
 	// the state machine can evaluate the batch.
-	authStore, err := NewGuardedKVStoreAdapter(n.KV, n.Index, n.Transaction)
+	//
+	// WATCHABLE: a shared tenant's store is this one behind its prefix, so the
+	// watch it offers is this store's, tied to the system barrier.
+	authStore, err := newWatchableKVStoreAdapter(n.KV, n.Index, n.Transaction, n.Watch, newWatchSealGate(infra))
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
 	}

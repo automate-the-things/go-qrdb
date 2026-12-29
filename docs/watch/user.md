@@ -70,6 +70,36 @@ qrdb --timeout 0 watch app/config/myservice | while read -r _; do
 done
 ```
 
+**Watch one tenant's store from Go.** A program that embeds qrdb and holds a
+`sdk.TenantStoreResolver` watches the tenant's own keys, and no other tenant's:
+
+```go
+store, err := resolver.Resolve(ctx, tenantID)
+if err != nil {
+	return err
+}
+watchable, ok := store.(sdk.WatchableKVStore)
+if !ok {
+	return errors.ErrUnsupported
+}
+var next int64 // 0 watches live; a revision you recorded resumes there
+w, err := watchable.WatchPrefix(ctx, "policies/", next)
+if err != nil {
+	return err
+}
+defer w.Close()
+for resp := range w.Events() {
+	for _, ev := range resp.Events {
+		apply(ev)
+		next = ev.Kv.ModRevision + 1
+	}
+}
+return w.Err()
+```
+
+When the watch ends, open it again with the `next` it left, to go on without
+missing a change. `w.Err()` matches `sdk.ErrTenantStoreSealed` when the tenant was sealed.
+
 ## Troubleshooting
 
 **The command exits immediately with "required start revision has been compacted".**

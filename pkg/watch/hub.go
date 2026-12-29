@@ -56,6 +56,9 @@ type Hub struct {
 	idSeq      atomic.Uint64
 	watchCount atomic.Uint64
 	closed     atomic.Bool
+	// closeCause is why the hub was closed, nil for a plain Close; see
+	// closeWith. Stored before closed is set.
+	closeCause atomic.Pointer[error]
 
 	// notified is the highest revision every change of which, at or below
 	// it, has been handed to the hub's watchers (MarkNotified). A progress
@@ -253,7 +256,7 @@ func NewHub(opts ...HubOption) *Hub {
 // Returns an error if the hub is closed.
 func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watcher, error) {
 	if h.closed.Load() {
-		return nil, &HubClosedError{}
+		return nil, h.closedErr()
 	}
 
 	wo := ApplyWatchOptions(opts)
@@ -288,6 +291,11 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	sh := h.getShard([]byte(key))
 	h.pubMu.RLock()
 	sh.mu.Lock()
+	if h.closed.Load() {
+		sh.mu.Unlock()
+		h.pubMu.RUnlock()
+		return nil, h.refuseClosed(w)
+	}
 	keyStr := key
 	w.createdRevision = h.notified.Load()
 	sh.exactWatches[keyStr] = append(sh.exactWatches[keyStr], w)
@@ -321,7 +329,7 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 // matching the given prefix. Returns an error if the hub is closed.
 func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOption) (Watcher, error) {
 	if h.closed.Load() {
-		return nil, &HubClosedError{}
+		return nil, h.closedErr()
 	}
 
 	wo := ApplyWatchOptions(opts)
@@ -351,6 +359,11 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 	sh := h.getShard(w.key)
 	h.pubMu.RLock()
 	sh.mu.Lock()
+	if h.closed.Load() {
+		sh.mu.Unlock()
+		h.pubMu.RUnlock()
+		return nil, h.refuseClosed(w)
+	}
 	w.createdRevision = h.notified.Load()
 	sh.prefixWatches = append(sh.prefixWatches, w)
 	// Counted under pubMu, so a Publish that finds no watcher registered
@@ -687,24 +700,42 @@ func (h *Hub) WatchCount() uint64 {
 // Close cancels all active watchers and prevents new watchers from
 // being created. After Close returns, all watcher event channels will
 // be closed.
-func (h *Hub) Close() {
+func (h *Hub) Close() { h.closeWith(nil) }
+
+// closeWith is Close with a reason: a watch still open ends with cause in its
+// Err, and a watch asked for afterwards is refused with it. A nil cause leaves
+// Err nil, and refuses with HubClosedError. The first close decides. Package
+// lifecycle and package server call it through internal/watchrev.
+func (h *Hub) closeWith(cause error) {
+	if h.closed.Load() {
+		return
+	}
+	if cause != nil {
+		h.closeCause.CompareAndSwap(nil, &cause)
+	}
 	if !h.closed.CompareAndSwap(false, true) {
 		return
 	}
 
+	end := func(w *watcher) {
+		if cause != nil {
+			w.setErr(cause)
+		}
+		w.cancel()
+	}
 	for i := range h.shards {
 		sh := h.shards[i]
 		sh.mu.Lock()
 
 		for _, watchers := range sh.exactWatches {
 			for _, w := range watchers {
-				w.cancel()
+				end(w)
 			}
 		}
 		sh.exactWatches = make(map[string][]*watcher)
 
 		for _, w := range sh.prefixWatches {
-			w.cancel()
+			end(w)
 		}
 		sh.prefixWatches = sh.prefixWatches[:0]
 
@@ -712,6 +743,27 @@ func (h *Hub) Close() {
 	}
 
 	h.watchCount.Store(0)
+}
+
+// closedErr is what a closed hub refuses a watch with.
+func (h *Hub) closedErr() error {
+	if cause := h.closeCause.Load(); cause != nil {
+		return *cause
+	}
+	return &HubClosedError{}
+}
+
+// refuseClosed releases a watcher that found the hub closed when it came to
+// register, and returns the refusal. Closing sets closed before it takes a
+// shard's lock, so a watcher that registers under that lock with closed unset
+// is one the close will still find; one that sees it set must not register,
+// for nothing would ever end it.
+func (h *Hub) refuseClosed(w *watcher) error {
+	w.cancel()
+	if w.holdsSlot {
+		h.limit.release()
+	}
+	return h.closedErr()
 }
 
 // ---------------------------------------------------------------------------
