@@ -48,8 +48,9 @@ func TestSoftwareProvider_FIFOKeyRefRefusedWithoutBlocking(t *testing.T) {
 		err error
 	}
 	done := make(chan result, 1)
+	wrapped := append(wrapHeader(t), make([]byte, 28)...)
 	go func() {
-		dek, err := p.Unwrap(context.Background(), "fifo", make([]byte, 28))
+		dek, err := p.Unwrap(context.Background(), "fifo", wrapped)
 		done <- result{dek: dek, err: err}
 	}()
 

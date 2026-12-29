@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 )
 
 // newTestProvider returns a SoftwareProvider confined to a fresh directory
@@ -47,6 +49,16 @@ func writeKeyFile(t *testing.T, dir, name string, n int, fill byte) string {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	return name
+}
+
+// wrapHeader is the algorithm header every wrapped key starts with.
+func wrapHeader(t *testing.T) []byte {
+	t.Helper()
+	header, err := algparams.Header{AEAD: algparams.AES256GCM}.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+	return header
 }
 
 func TestSoftwareProvider_ProviderID(t *testing.T) {
@@ -123,7 +135,7 @@ func TestSoftwareProvider_RefusesLongKeyFile(t *testing.T) {
 	p, dir := newTestProvider(t)
 	keyName := writeKeyFile(t, dir, "backup.key", 33, 0x04)
 
-	_, err := p.Unwrap(context.Background(), keyName, make([]byte, 28))
+	_, err := p.Unwrap(context.Background(), keyName, append(wrapHeader(t), make([]byte, 28)...))
 	var accessErr *KeyAccessError
 	if !errors.As(err, &accessErr) {
 		t.Fatalf("Unwrap err = %v, want *KeyAccessError", err)
@@ -187,7 +199,7 @@ func TestSoftwareProvider_UnwrapWithTruncatedPayloadFails(t *testing.T) {
 	p, dir := newTestProvider(t)
 	keyName := writeKeyFile(t, dir, "backup.key", 32, 0x40)
 
-	_, err := p.Unwrap(context.Background(), keyName, []byte{0x01, 0x02})
+	_, err := p.Unwrap(context.Background(), keyName, append(wrapHeader(t), 0x01, 0x02))
 	var unwrapErr *UnwrapFailedError
 	if !errors.As(err, &unwrapErr) {
 		t.Fatalf("Unwrap with truncated payload err = %v, want *UnwrapFailedError", err)
@@ -245,13 +257,13 @@ func TestSoftwareProvider_RefusesDirectoryAsKeyRef(t *testing.T) {
 	}
 }
 
-func TestSoftwareProvider_GCMConstructionFailureIsWrapped(t *testing.T) {
+func TestSoftwareProvider_AEADConstructionFailureIsWrapped(t *testing.T) {
 	p, dir := newTestProvider(t)
 	keyName := writeKeyFile(t, dir, "backup.key", 32, 0x92)
 
-	prev := newGCM
-	newGCM = func(key []byte) (cipher.AEAD, error) { return nil, errors.New("boom") }
-	t.Cleanup(func() { newGCM = prev })
+	prev := newAEAD
+	newAEAD = func(algparams.Header, []byte) (cipher.AEAD, error) { return nil, errors.New("boom") }
+	t.Cleanup(func() { newAEAD = prev })
 
 	_, err := p.Wrap(context.Background(), keyName, make([]byte, 32))
 	var wrapErr *WrapFailedError
