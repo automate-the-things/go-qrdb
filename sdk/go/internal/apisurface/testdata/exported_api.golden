@@ -3523,6 +3523,35 @@ github.com/jeremyhahn/go-qrdb/sdk/go.KeyNotFoundError.KeyNotFound	method (*T)() 
 github.com/jeremyhahn/go-qrdb/sdk/go.KeyValue	type = github.com/jeremyhahn/go-qrdb/pkg/database.KeyValue
 github.com/jeremyhahn/go-qrdb/sdk/go.KeyValue.Key	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.KeyValue.Value	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProvider	type = github.com/jeremyhahn/go-qrdb/pkg/keywrap.Provider
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProvider.ProviderID	method() string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProvider.Unwrap	method(ctx context.Context, keyRef string, wrapped []byte) (dek []byte, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProvider.Wrap	method(ctx context.Context, keyRef string, dek []byte) (wrapped []byte, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderAlreadyRegisteredError	type = github.com/jeremyhahn/go-qrdb/pkg/keywrap.ProviderAlreadyRegisteredError
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderAlreadyRegisteredError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderAlreadyRegisteredError.ID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderClosedError	type = github.com/jeremyhahn/go-qrdb/pkg/keywrap.ProviderClosedError
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderClosedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderClosedError.ProviderID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderFactory	type = github.com/jeremyhahn/go-qrdb/pkg/keywrap.ProviderFactory
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderNotRegisteredError	type = github.com/jeremyhahn/go-qrdb/pkg/keywrap.ProviderNotRegisteredError
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderNotRegisteredError.Available	field []string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderNotRegisteredError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderNotRegisteredError.ID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderRegisterError	type = github.com/jeremyhahn/go-qrdb/pkg/keywrap.ProviderRegisterError
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderRegisterError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapProviderRegisterError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapRegistry	type = github.com/jeremyhahn/go-qrdb/pkg/keywrap.Registry
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapRegistry.ListAvailable	method() []string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapRegistry.LookupFactory	method(id string) (github.com/jeremyhahn/go-qrdb/pkg/keywrap.ProviderFactory, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapRegistry.Register	method(id string, factory github.com/jeremyhahn/go-qrdb/pkg/keywrap.ProviderFactory) error
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapRegistry.Unregister	method(id string)
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapUnwrapFailedError	type = github.com/jeremyhahn/go-qrdb/pkg/keywrap.UnwrapFailedError
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapUnwrapFailedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapWrapFailedError	type = github.com/jeremyhahn/go-qrdb/pkg/keywrap.WrapFailedError
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapWrapFailedError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapWrapFailedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapWrapFailedError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapper	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper
 github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapper.Name	method() string
 github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapper.UnwrapKey	method(ctx context.Context, wrapped []byte) ([]byte, error)
@@ -3993,6 +4022,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NewInvocationCounter	var func(enabled bool,
 github.com/jeremyhahn/go-qrdb/sdk/go.NewJoinAttestationGate	var func(v github.com/jeremyhahn/go-qrdb/pkg/joinattest.Verifier, maxAge time.Duration, opts ...github.com/jeremyhahn/go-qrdb/pkg/joinattest.Option) (*github.com/jeremyhahn/go-qrdb/pkg/joinattest.Gate, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewKVService	var func(host github.com/jeremyhahn/go-qrdb/pkg/service.Host, shardID uint64, opts ...github.com/jeremyhahn/go-qrdb/pkg/service.KVServiceOption) github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer
 github.com/jeremyhahn/go-qrdb/sdk/go.NewKVStoreAdapter	func(kv github.com/jeremyhahn/go-qrdb/sdk/go/transport.KVClient, index github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexClient) (github.com/jeremyhahn/go-qrdb/sdk/go.KVStore, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.NewKeyWrapRegistry	var func() *github.com/jeremyhahn/go-qrdb/pkg/keywrap.DefaultRegistry
 github.com/jeremyhahn/go-qrdb/sdk/go.NewLMStudioEmbeddingProvider	var func(config github.com/jeremyhahn/go-qrdb/pkg/embedding.LMStudioConfig) (*github.com/jeremyhahn/go-qrdb/pkg/embedding.LMStudioProvider, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewLocker	var func(txSvc github.com/jeremyhahn/go-qrdb/pkg/lock.TransactionServicer, leaseSvc github.com/jeremyhahn/go-qrdb/pkg/lock.LeaseServicer, watchSvc github.com/jeremyhahn/go-qrdb/pkg/lock.WatchServicer, kvSvc github.com/jeremyhahn/go-qrdb/pkg/lock.MVCCKVServicer, logger *log/slog.Logger, opts ...github.com/jeremyhahn/go-qrdb/pkg/lock.Option) (*github.com/jeremyhahn/go-qrdb/pkg/lock.Service, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewLogger	var func(config github.com/jeremyhahn/go-qrdb/pkg/logger.LogConfig) (*github.com/jeremyhahn/go-qrdb/pkg/logger.Logger, error)
@@ -6013,6 +6043,26 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.UndeleteCredenti
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.InvalidDescriptorError
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogExistsError	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.LogExistsError
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogExistsError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogExistsError.ID	field github.com/jeremyhahn/go-qrdb/pkg/vlog.LogID
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogExistsError.Metadata	method (*T)() map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogID	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.LogID
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogID.Database	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogID.Log	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogID.String	method (T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogID.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogID.Validate	method (T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogNotFoundError	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.LogNotFoundError
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogNotFoundError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLogNotFoundError.ID	field github.com/jeremyhahn/go-qrdb/pkg/vlog.LogID
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogSignedHead	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.SignedHead
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogSignedHead.KeyVersion	field uint32 `json:"key_version"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogSignedHead.Root	field []byte `json:"root"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogSignedHead.Signature	field []byte `json:"signature"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogSignedHead.SignatureType	field github.com/jeremyhahn/go-qrdb/pkg/vlog.SignatureType `json:"signature_type"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogSignedHead.Size	field uint64 `json:"size"`
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogVerifyHead	var func(pub crypto.PublicKey, origin string, h github.com/jeremyhahn/go-qrdb/pkg/vlog.SignedHead) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Volume	type = github.com/jeremyhahn/go-qrdb/pkg/volume.Volume
 github.com/jeremyhahn/go-qrdb/sdk/go.Volume.Close	method(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Volume.Health	method(ctx context.Context) github.com/jeremyhahn/go-qrdb/pkg/volume.Health
@@ -7641,6 +7691,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.WithGRPCListener	var func(ln net.Lis
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithGRPCMaxConcurrentStreams	var func(n uint32) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithGRPCWeb	var func(cfg github.com/jeremyhahn/go-qrdb/pkg/config.GRPCWebConfig) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithHeadSignerProvider	var func(p github.com/jeremyhahn/go-qrdb/pkg/vlog.HeadSignerProvider) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
+github.com/jeremyhahn/go-qrdb/sdk/go/server.WithKeyWrapProvider	var func(p github.com/jeremyhahn/go-qrdb/pkg/keywrap.Provider) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
+github.com/jeremyhahn/go-qrdb/sdk/go/server.WithKeyWrapRegistry	var func(reg github.com/jeremyhahn/go-qrdb/pkg/keywrap.Registry) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithMCPListener	var func(ln net.Listener) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithMCPMaxConnections	var func(n int) github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption
 github.com/jeremyhahn/go-qrdb/sdk/go/server.WithMCPServerAuthMiddleware	var func(mw *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.AuthMiddleware) github.com/jeremyhahn/go-qrdb/pkg/api/mcp.ServerOption

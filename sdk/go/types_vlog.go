@@ -54,6 +54,26 @@ type HeadKey = vlog.HeadKey
 // VlogInvalidDescriptorError reports a log descriptor the service refuses. (Aliases pkg/vlog.InvalidDescriptorError.)
 type VlogInvalidDescriptorError = vlog.InvalidDescriptorError
 
+// VlogLogID names one log: its tenant, its database and its name in that
+// database. (Aliases pkg/vlog.LogID.)
+type VlogLogID = vlog.LogID
+
+// VlogLogExistsError reports the creation of a log that already exists.
+// (Aliases pkg/vlog.LogExistsError.)
+type VlogLogExistsError = vlog.LogExistsError
+
+// VlogLogNotFoundError reports an operation on a log that was never created.
+// (Aliases pkg/vlog.LogNotFoundError.)
+type VlogLogNotFoundError = vlog.LogNotFoundError
+
+// VlogSignedHead is a log's tree head with its signature and the version of
+// the head-signing key that made it. (Aliases pkg/vlog.SignedHead.)
+type VlogSignedHead = vlog.SignedHead
+
+// VlogVerifyHead checks a signed head of the log with the given origin
+// against a public key. (Aliases pkg/vlog.VerifyHead.)
+var VlogVerifyHead = vlog.VerifyHead
+
 // HeadSignatureType names a head-signing key's algorithm. (Aliases
 // pkg/vlog.SignatureType.)
 type HeadSignatureType = vlog.SignatureType
