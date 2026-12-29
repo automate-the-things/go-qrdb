@@ -846,6 +846,78 @@ func TestOpenDAO_ProcessesWithOtherDefinitionsAgree(t *testing.T) {
 	require.Error(t, openNumber())
 }
 
+// overtakenStore lets another process write first: before runs once, ahead of
+// the first PutIfAbsent of a key that contains at. When reclaimed is set, the
+// other's value is gone again by the time the lost write is looked into.
+type overtakenStore struct {
+	*registeringStore
+	at        string
+	before    func()
+	reclaimed bool
+}
+
+func (s *overtakenStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if s.at == "" || !strings.Contains(key, s.at) {
+		return s.registeringStore.PutIfAbsent(ctx, key, value)
+	}
+	s.at = ""
+	if s.reclaimed {
+		return false, nil
+	}
+	s.before()
+	return s.registeringStore.PutIfAbsent(ctx, key, value)
+}
+
+// An open that another process overtakes, between its read of a key and its
+// write, goes by what the other wrote.
+func TestOpenDAO_OvertakenByAnotherProcess(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		at        string
+		number    bool // the other process has the other definition
+		reclaimed bool
+		check     func(t *testing.T, err error)
+	}{
+		{name: "epoch", at: "~dao/epoch/", check: func(t *testing.T, err error) { require.NoError(t, err) }},
+		{name: "same definition", at: ".indexes/", check: func(t *testing.T, err error) { require.NoError(t, err) }},
+		{name: "other definition", at: ".indexes/", number: true, check: func(t *testing.T, err error) {
+			require.ErrorContains(t, err, "rank.Rank")
+		}},
+		{name: "epoch reclaimed", at: "~dao/epoch/", reclaimed: true, check: func(t *testing.T, err error) {
+			require.ErrorIs(t, err, ErrTenantNotFound)
+		}},
+		{name: "definition reclaimed", at: ".indexes/", reclaimed: true, check: func(t *testing.T, err error) {
+			require.ErrorIs(t, err, ErrTenantNotFound)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newRegisteringStore()
+			// The turns are kept by tenant id: two ids over one store are two
+			// processes.
+			other := func() {
+				var err error
+				if tc.number {
+					_, err = OpenDAO(ctx, &foreignResolver{store: store}, "process-b", "rank", func() *rankNumber { return &rankNumber{} })
+				} else {
+					_, err = OpenDAO(ctx, &foreignResolver{store: store}, "process-b", "rank", func() *rankText { return &rankText{} })
+				}
+				require.NoError(t, err)
+			}
+			overtaken := &overtakenStore{registeringStore: store, at: tc.at, before: other, reclaimed: tc.reclaimed}
+			_, err := OpenDAO(ctx, &foreignResolver{store: overtaken}, "process-a", "rank", func() *rankText { return &rankText{} })
+			tc.check(t, err)
+			require.Empty(t, overtaken.at, "the open was never overtaken")
+			if tc.reclaimed {
+				assert.Zero(t, store.registrations(), "an index was proposed without its definition recorded")
+				return
+			}
+			_, ei := store.index(t, "rank.Rank")
+			assert.Equal(t, tc.number, ei.Numeric, "the store has not the recorded definition's index")
+		})
+	}
+}
+
 func TestOpenDAO_DroppedIndexIsRegisteredAgain(t *testing.T) {
 	shared, _, resolver := newOpenerFixture(t)
 	openItems(t, resolver, "acme")
