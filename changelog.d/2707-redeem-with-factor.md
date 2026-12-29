@@ -1,0 +1,4 @@
+Added:
+
+- **An invitation can be redeemed with a first passkey, in-process (#2707).** `InvitationClient` has two new methods, `BeginRedeemInvitationWithFactor` and `RedeemInvitationWithFactor`. The first issues a challenge for a redeemable token; the second verifies the answer and activates the pending account with the passkey as its first `fido2` factor, in one guarded batch and without a certificate. The host verifies the passkey: it registers an `embedded.FactorEnroller` with `node.WithFactorEnroller`, and a node without one refuses both calls. Only the embedded transport serves them; every remote SDK transport refuses with `*transport.EmbeddedOnlyError`. Code that implements `transport.InvitationClient` itself must add the two methods.
+- **The audit trail records `factor.enroll` (#2707)**: the first passkey of an invited account, gated before the invitation token is spent.

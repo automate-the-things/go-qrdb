@@ -26,6 +26,7 @@ callers are:
 | Admin create (`POST /users`, gRPC `CreateUser`, QUIC `user.Create`, MCP `qrdb_user_create`) | `users:create` | no |
 | `InvitationService.InviteUser`: pending account plus a token | `users:invite` | no |
 | `RedeemInvitation`: activates the pending account, creates none | the token | yes (`publicverbs.VerbInvitationRedeem`) |
+| `RedeemInvitationWithFactor`: activates the pending account with a first passkey, creates none | the token | embedded transport only |
 | firstboot admin, tenant provisioning, pending tenant-admin completion | internal | n/a |
 
 ### Dependencies
@@ -171,6 +172,61 @@ checked first.
 Each product's own setting is then removed in its repository, with no
 compatibility layer. go-xkms keeps WebAuthn credential registration, which
 is about factors and is a separate thing.
+
+## Redeeming an invitation with a passkey
+
+An invited user can activate their account with a passkey instead of a
+certificate (#2707). Two methods of `transport.InvitationClient` do it, beside
+`RedeemInvitation`:
+
+1. `BeginRedeemInvitationWithFactor` checks the token and the account and
+   returns a challenge (`transport.EnrollmentChallenge`). It writes nothing
+   and spends nothing.
+2. `RedeemInvitationWithFactor` takes the token again and the answer to that
+   challenge, and records the passkey as the account's first `fido2` factor in
+   the same guarded batch that activates the account. No certificate is issued.
+
+**Embedded only.** Both are in `transport.EmbeddedOnlyOperations`: no network
+transport serves them, and a remote SDK client refuses them with
+`*transport.EmbeddedOnlyError` before any I/O. The caller is the host that
+embeds the node and runs the ceremony with the user's browser. The token is
+the authority, so neither runs the node's context binder and neither checks a
+permission; the sealed-node gate applies. Any type other than `fido2` is
+`*transport.FactorTypeUnsupportedError`.
+
+**The host verifies the passkey.** go-qrdb ships no WebAuthn code. The host
+registers an `embedded.FactorEnroller` with `node.WithFactorEnroller`:
+`BeginEnrollment` issues the challenge, `VerifyEnrollment` verifies the answer
+and returns the factor to store and what the ceremony proved about its key. A
+node without one refuses both calls with `*transport.FactorTypeUnsupportedError`.
+`VerifyEnrollment` gets a `transport.EnrollmentProof`, which keeps two sources
+apart: `Challenge` and `ChallengeMetadata` are the server's own copy of what it
+issued, `Response` and `MethodMetadata` are what the caller sent. They are
+never merged, so a caller's key cannot replace a server-issued value. The
+server's copy lives in the memory of the node that issued it, for five minutes
+at most, and one answer consumes it, right or wrong.
+
+**What refuses.** A bad, expired, used or other tenant's token, an account that
+is not pending or may not be activated by an invitation, an account that has an
+active passkey, a passkey some account already has, a key-pinned invitation and
+a failed proof all get the one opaque answer of `RedeemInvitation`
+(`*service.InvitationInvalidError`). Every check is made before the token is
+spent, so those refusals leave it redeemable. After that only the final write
+can fail: one that loses to a concurrent change of the account or its factors,
+or that the store refuses, writes nothing but has spent the token, and the user
+is then invited again.
+
+**Factors not yet in their tenant.** A node that still holds factor records in
+the old common keyspace places them in their tenants before it decides that a
+passkey is new. When it cannot place them all, because a tenant that owns some
+is sealed or cannot be read, the redemption is refused with
+`*service.FactorMigrationRefusedError` and the token stays redeemable.
+
+**An unknown outcome.** When the store cannot say whether the batch was
+committed, the node reads the result back. If it still cannot tell, the call
+returns `*user.CommitOutcomeUnknownError`. The token is spent. Read the account:
+if it is active, the passkey is its first factor; if it is still pending, invite
+the user again.
 
 ## Open questions
 
