@@ -236,20 +236,33 @@ in-suite against about 1 s. That widens the window in which their
 assertion to the second fails. In isolation the same tests take 0.27 s
 pessimistic against 0.18 s optimistic.
 
-### mysql — 379 / 3 / 18 (2026-12-29), not yet green
+### mysql — 381 / 1 / 18 (2026-12-29), not yet green
 
-One whole run of `make conformance-test-gorm-mysql`, with other test work on
-the same four CPUs, reported `ran=400 passed=379 unexpected-fail=3
-skipped=18`. The failures were `TestUpdateBelongsTo`,
-`TestUpdateMany2ManyAssociations` and `TestSelectWithUpdate`, all of them the
-comparison to the second described below. Single `INSERT` and `UPDATE`
-statements took 200-900 ms in that run. An earlier run, stopped before its
-end, failed the same way in four other tests; its data directory was on a disk
-that needed about 66 ms for one synchronous 4 KiB write. The run counted here
-used a disk that needed about 2 ms, so the disk alone does not explain it.
+`make conformance-test-gorm-mysql`, run alone, reported `ran=400 passed=381
+unexpected-fail=1 skipped=18`. A second whole run failed the same one test,
+`TestSelectWithUpdate`: it creates a user, saves it, reads it back and updates
+it, and requires the first and the last `updated_at` to be equal to the second.
+The server returns exactly the times it was sent; late in the suite those
+statements take about 2 s.
 
-Not measured yet: the mysql target with nothing beside it, and the pgsql
-target since 2026-10-01.
+A run before it had 379 / 3 / 18. `TestUpdateBelongsTo` and
+`TestUpdateMany2ManyAssociations` have passed since a write reads the
+catalog's foreign keys once per statement, not once for each table it can
+reach.
+
+The remaining time is the block cache of the raft state machines. They open
+Pebble with its built-in 8 MB cache, and `storage.cache_size` does not reach
+them (`docs/storage-engines/engineering.md`). In a CPU profile of the server
+over five rounds of the update tests at the end of the suite, 39 % was spent
+reading, decrypting and decompressing the same table blocks again. A trial
+build with a 128 MB cache passed every test of the suite:
+
+| block cache | `TestSelectWithUpdate`, five rounds | whole suite, sum of test times |
+|---|---|---|
+| 8 MB (as built) | 1.87-2.40 s | 253 s |
+| 128 MB (trial) | 0.56-0.69 s | 157 s |
+
+Not measured: the pgsql target since 2026-10-01.
 
 ### Wire targets — 2026-10-01
 
