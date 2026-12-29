@@ -133,6 +133,12 @@ its own — the query must match a contiguous prefix starting at the first field
 at `B`, so only the `A` prefix is used and `C` is filtered afterwards. Either
 add an index on `(A, C)` or accept the post-filter.
 
+**A query on an indexed time field is still slow.** A `time.Time` field is not
+served from its index: the index holds the time as text, which is not in time
+order. The query reads the records and filters them. Filter on another indexed
+field as well, or store the time as an integer, such as Unix seconds, and index
+that.
+
 **Creating a unique index failed.** The existing data already violates
 uniqueness. Find and fix the duplicates first — the index refuses to be created
 over data it could not enforce. A refused create leaves an index of the same
