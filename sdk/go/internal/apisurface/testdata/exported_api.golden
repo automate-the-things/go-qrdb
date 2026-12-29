@@ -2987,6 +2987,85 @@ github.com/jeremyhahn/go-qrdb/sdk/go.HealthStatus	type = github.com/jeremyhahn/g
 github.com/jeremyhahn/go-qrdb/sdk/go.HealthStatus.DiagnosticsDropped	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.HealthStatus.Leader	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.HealthStatus.Status	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldActRule	type = github.com/jeremyhahn/go-qrdb/internal/holds.ActRule
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldAlreadyRegisteredError	type = github.com/jeremyhahn/go-qrdb/internal/holds.AlreadyRegisteredError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldAlreadyRegisteredError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldAlreadyRegisteredError.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldAlreadyRegisteredError.Role	field github.com/jeremyhahn/go-qrdb/internal/holds.NameRole
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldChange	type = github.com/jeremyhahn/go-qrdb/internal/holds.Change
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldChange.String	method (T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldEvent	type = github.com/jeremyhahn/go-qrdb/internal/holds.Event
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldEvent.Change	field github.com/jeremyhahn/go-qrdb/internal/holds.Change
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldEvent.ID	embedded github.com/jeremyhahn/go-qrdb/internal/holds.ID
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldEvent.Key	method (T)() (string, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldID	type = github.com/jeremyhahn/go-qrdb/internal/holds.ID
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldID.Key	method (T)() (string, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldID.Kind	field string `json:"kind"`
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldID.Source	field string `json:"source"`
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldID.Target	field string `json:"target"`
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldInvalidFieldError	type = github.com/jeremyhahn/go-qrdb/internal/holds.InvalidFieldError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldInvalidFieldError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldInvalidFieldError.Field	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldLifted	const github.com/jeremyhahn/go-qrdb/internal/holds.Change = 2
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldListener	type = github.com/jeremyhahn/go-qrdb/internal/holds.Listener
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldListener.Next	method (*T)(ctx context.Context) (github.com/jeremyhahn/go-qrdb/internal/holds.Event, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldListener.Remove	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldListenerEndedError	type = github.com/jeremyhahn/go-qrdb/internal/holds.ListenerEndedError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldListenerEndedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMalformedNameError	type = github.com/jeremyhahn/go-qrdb/internal/holds.MalformedNameError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMalformedNameError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMalformedNameError.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMalformedNameError.Role	field github.com/jeremyhahn/go-qrdb/internal/holds.NameRole
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMalformedRecordError	type = github.com/jeremyhahn/go-qrdb/internal/holds.MalformedRecordError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMalformedRecordError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMalformedRecordError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMalformedRecordError.Key	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMalformedRecordError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMissingReasonError	type = github.com/jeremyhahn/go-qrdb/internal/holds.MissingReasonError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMissingReasonError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMissingReasonError.Source	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMissingRuleError	type = github.com/jeremyhahn/go-qrdb/internal/holds.MissingRuleError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMissingRuleError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldMissingRuleError.Source	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldNotSourceError	type = github.com/jeremyhahn/go-qrdb/internal/holds.NotSourceError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldNotSourceError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldNotSourceError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldNotSourceError.Source	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldNotSourceError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldPlaced	const github.com/jeremyhahn/go-qrdb/internal/holds.Change = 1
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldReason	type = github.com/jeremyhahn/go-qrdb/internal/holds.Reason
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRecord	type = github.com/jeremyhahn/go-qrdb/internal/holds.Record
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRecord.Encode	method (T)() (key string, value []byte, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRecord.ID	embedded github.com/jeremyhahn/go-qrdb/internal/holds.ID
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRecord.Key	method (T)() (string, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRecord.PlacedAt	field time.Time `json:"placed_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRecord.Reason	field github.com/jeremyhahn/go-qrdb/internal/holds.Reason `json:"reason"`
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRecord.Reference	field string `json:"reference,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRecord.RequestedBy	field string `json:"requested_by"`
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRecord.RequestedByTenant	field string `json:"requested_by_tenant"`
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRegistry	type = github.com/jeremyhahn/go-qrdb/internal/holds.Registry
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRegistry.Check	method (*T)(kind string, source string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRegistry.MayAct	method (*T)(ctx context.Context, source string, id *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRegistry.RegisterKind	method (*T)(kind string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldRegistry.RegisterSource	method (*T)(source string, rule github.com/jeremyhahn/go-qrdb/internal/holds.ActRule, reasons ...github.com/jeremyhahn/go-qrdb/internal/holds.Reason) error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldService	type = github.com/jeremyhahn/go-qrdb/internal/holds.Service
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldService.BySource	method (*T)(ctx context.Context, source string) ([]github.com/jeremyhahn/go-qrdb/internal/holds.Record, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldService.ByTarget	method (*T)(ctx context.Context, kind string, target string) ([]github.com/jeremyhahn/go-qrdb/internal/holds.Record, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldService.IsHeld	method (*T)(ctx context.Context, kind string, target string) (held bool, sources []string, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldService.Lift	method (*T)(ctx context.Context, id github.com/jeremyhahn/go-qrdb/internal/holds.ID) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldService.Listen	method (*T)() *github.com/jeremyhahn/go-qrdb/internal/holds.Listener
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldService.Place	method (*T)(ctx context.Context, id github.com/jeremyhahn/go-qrdb/internal/holds.ID, reason github.com/jeremyhahn/go-qrdb/internal/holds.Reason, reference string) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldService.Registry	method (*T)() *github.com/jeremyhahn/go-qrdb/internal/holds.Registry
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldStoreError	type = github.com/jeremyhahn/go-qrdb/internal/holds.StoreError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldStoreError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldStoreError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldStoreError.Key	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldStoreError.Op	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldStoreError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldUnregisteredError	type = github.com/jeremyhahn/go-qrdb/internal/holds.UnregisteredError
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldUnregisteredError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldUnregisteredError.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HoldUnregisteredError.Role	field github.com/jeremyhahn/go-qrdb/internal/holds.NameRole
 github.com/jeremyhahn/go-qrdb/sdk/go.HoldsSystemRole	func(ctx context.Context, svc github.com/jeremyhahn/go-qrdb/sdk/go.RoleNameResolver, tenantID string, roleIDs []string, roleName string) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Host	type = github.com/jeremyhahn/go-qrdb/pkg/service.Host
 github.com/jeremyhahn/go-qrdb/sdk/go.Host.Close	method() error
@@ -3867,6 +3946,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NewErrorf	var func(code github.com/jeremyha
 github.com/jeremyhahn/go-qrdb/sdk/go.NewFactorRegistry	var func() *github.com/jeremyhahn/go-qrdb/pkg/authfactors.FactorRegistry
 github.com/jeremyhahn/go-qrdb/sdk/go.NewFieldHashGenerator	var func(fieldName string) *github.com/jeremyhahn/go-qrdb/pkg/dao.FieldHashGenerator
 github.com/jeremyhahn/go-qrdb/sdk/go.NewHealthChecker	var func() *github.com/jeremyhahn/go-qrdb/pkg/health.Checker
+github.com/jeremyhahn/go-qrdb/sdk/go.NewHoldRegistry	var func() *github.com/jeremyhahn/go-qrdb/internal/holds.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInitChallengeBook	var func(clk github.com/jeremyhahn/go-qrdb/pkg/clock.Clock, limit int) *github.com/jeremyhahn/go-qrdb/pkg/initproof.Book
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInviteStore	func(store github.com/jeremyhahn/go-qrdb/pkg/kvstore.KVStore) (*github.com/jeremyhahn/go-qrdb/sdk/go.InviteDAOStore, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInvocationCounter	var func(enabled bool, limit int64, rotationThreshold float64) *github.com/jeremyhahn/go-quicraft/pkg/seal.InMemoryInvocationCounter
@@ -6637,6 +6717,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.DelegatedContext	method (*T)(ctx 
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.EnableEncryption	method (*T)(ctx context.Context, scope github.com/jeremyhahn/go-qrdb/pkg/service.BarrierScope, opts github.com/jeremyhahn/go-qrdb/pkg/seal.MigrationOptions) error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.FirstBoot	method (*T)(ctx context.Context, deps github.com/jeremyhahn/go-qrdb/pkg/firstboot.Dependencies) (*github.com/jeremyhahn/go-qrdb/pkg/firstboot.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.FirstBootWithCeremony	method (*T)(ctx context.Context, store github.com/jeremyhahn/go-qrdb/pkg/firstboot.PendingAdminCertStore, caBundlePEM []byte, timeout time.Duration, deps github.com/jeremyhahn/go-qrdb/pkg/firstboot.Dependencies) (*github.com/jeremyhahn/go-qrdb/pkg/firstboot.Result, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.HoldService	method (*T)() *github.com/jeremyhahn/go-qrdb/internal/holds.Service
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.IsSealed	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.IssuerVerifier	method (*T)() (github.com/jeremyhahn/go-qrdb/pkg/auth.IssuerVerifier, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.KVService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer
@@ -6729,6 +6810,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDefaultTenantEntitlements	func(ent
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithEmbeddedCaller	func(cert crypto/tls.Certificate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHTTP3	func(enabled bool) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHeadSignerProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/vlog.HeadSignerProvider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHoldRegistry	func(registry *github.com/jeremyhahn/go-qrdb/internal/holds.Registry) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHolderActLimiter	func(l github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithIdentityHydrator	func(h github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.IdentityHydrator) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithInvitationRedeemLimiter	func(l github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -7162,6 +7244,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.EmbeddingConfig	field
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Encryptor	field *github.com/jeremyhahn/go-qrdb/pkg/atrest.Encryptor
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.FactorRegistry	field *github.com/jeremyhahn/go-qrdb/pkg/authfactors.FactorRegistry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.HeadSignerProvider	field github.com/jeremyhahn/go-qrdb/pkg/vlog.HeadSignerProvider
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.HoldRegistry	field *github.com/jeremyhahn/go-qrdb/internal/holds.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.HolderActLimiter	field github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Host	field github.com/jeremyhahn/go-qrdb/pkg/service.AdminHost
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ImportSession	field github.com/jeremyhahn/go-qrdb/pkg/config.ImportSessionConfig
@@ -7221,6 +7304,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Database	field github.
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.DatabaseServices	method (*T)(name string, shardID uint64) *github.com/jeremyhahn/go-qrdb/pkg/server.DatabaseServices
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Embedding	field github.com/jeremyhahn/go-qrdb/pkg/service.EmbeddingServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Group	field github.com/jeremyhahn/go-qrdb/pkg/group.GroupServicer
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Holds	field *github.com/jeremyhahn/go-qrdb/internal/holds.Service
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Index	field github.com/jeremyhahn/go-qrdb/pkg/service.IndexServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Invitations	field github.com/jeremyhahn/go-qrdb/pkg/service.InvitationServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.KV	field github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer
