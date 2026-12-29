@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -26,6 +27,9 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -37,6 +41,17 @@ type MissingLoginResolverError struct{}
 // Error returns a human-readable description.
 func (e *MissingLoginResolverError) Error() string {
 	return "embedded: login resolver is not configured"
+}
+
+// MissingUserServiceError is returned by LoginClient when the embedded
+// transport was constructed without WithUserService: FinishLogin cannot decide
+// the account's authentication-method policy without it, and BeginLogin cannot
+// resolve the hint of a login whose challenge needs the account's factors.
+type MissingUserServiceError struct{}
+
+// Error returns a human-readable description.
+func (e *MissingUserServiceError) Error() string {
+	return "embedded: user service is not configured"
 }
 
 // MissingSessionIssuerError is returned when LoginClient.FinishLogin or
@@ -270,8 +285,7 @@ func mergeLoginMetadata(stored, req map[string]string) map[string]string {
 // ResolveIdentity returns the identity bound to the given session
 // token. Delegates to the configured SessionIssuer.
 func (c *loginClient) ResolveIdentity(ctx context.Context, sessionToken string) (*transport.Identity, error) {
-	ctx, err := c.transport.admit(ctx, "LoginClient.ResolveIdentity")
-	if err != nil {
+	if err := c.transport.admitLogin("LoginClient.ResolveIdentity"); err != nil {
 		return nil, err
 	}
 	if c.transport.sessionIssuer == nil {
@@ -289,8 +303,7 @@ func (c *loginClient) ResolveIdentity(ctx context.Context, sessionToken string) 
 
 // BeginLogin opens a login attempt and returns a server-issued nonce.
 func (c *loginClient) BeginLogin(ctx context.Context, req transport.BeginLoginRequest) (*transport.BeginLoginResponse, error) {
-	ctx, err := c.transport.admit(ctx, "LoginClient.BeginLogin")
-	if err != nil {
+	if err := c.transport.admitLogin("LoginClient.BeginLogin"); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -333,11 +346,20 @@ func (c *loginClient) BeginLogin(ctx context.Context, req transport.BeginLoginRe
 	// it; otherwise fall back to a generic random server nonce.
 	if v := c.transport.factorVerifier(req.Type); v != nil {
 		if ch, ok := v.(FactorChallenger); ok {
-			c, meta, exp, err := ch.BeginChallenge(ctx, req.TenantID, req.Type, req.Hint)
+			factors, err := c.challengeFactors(ctx, req)
 			if err != nil {
 				return nil, err
 			}
-			challenge, metadata = c, meta
+			issued, meta, exp, err := ch.BeginChallenge(ctx, transport.LoginChallengeRequest{
+				TenantID: req.TenantID,
+				Type:     req.Type,
+				Hint:     req.Hint,
+				Factors:  factors,
+			})
+			if err != nil {
+				return nil, err
+			}
+			challenge, metadata = issued, meta
 			if !exp.IsZero() {
 				expiresAt = exp
 			}
@@ -368,12 +390,99 @@ func (c *loginClient) BeginLogin(ctx context.Context, req transport.BeginLoginRe
 	}, nil
 }
 
+// challengeFactors returns the active factors of req.Type the account req.Hint
+// names holds in req.TenantID, for the challenger of that type.
+//
+// The list is empty in exactly these cases: no hint, a hint that names no
+// account, an account that may not authenticate, no active factor of the type.
+// Every other outcome is an error, returned as it is: an account or a factor
+// set that could not be read must never look like an account without factors.
+// For the same reason the listing is the strict one, which fails on a record it
+// cannot read or decode instead of leaving it out.
+func (c *loginClient) challengeFactors(ctx context.Context, req transport.BeginLoginRequest) ([]transport.Factor, error) {
+	if req.Hint == "" {
+		return nil, nil
+	}
+	// Both services are checked before the first read, so a transport that is
+	// missing one refuses every hint alike.
+	users := c.transport.userSvc
+	if users == nil {
+		return nil, &MissingUserServiceError{}
+	}
+	lister, ok := c.transport.userAuthFactorSvc.(service.StrictUserAuthFactorLister)
+	if !ok {
+		return nil, &MissingUserAuthFactorServiceError{}
+	}
+
+	// The login's own tenant, never one the caller's context carries: the
+	// endpoint is unauthenticated. An empty one binds the system tenant, as
+	// it does in FinishLogin.
+	tctx := sdk.ContextWithTenant(ctx, req.TenantID)
+	tenantID := tenant.FromContext(tctx)
+	account, err := users.GetUserByEmail(tctx, tenantID, req.Hint)
+	var notFound *user.UserNotFoundError
+	if errors.As(err, &notFound) {
+		account, err = users.GetUserByUsername(tctx, tenantID, req.Hint)
+	}
+	if errors.As(err, &notFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !account.CanAuthenticate() {
+		return nil, nil
+	}
+
+	enrolled, err := lister.ListStrict(tctx, account.ID)
+	if err != nil {
+		return nil, err
+	}
+	want := factorTypeToDomain(req.Type)
+	var out []transport.Factor
+	for _, f := range enrolled {
+		if f.IsActive() && f.Type == want {
+			out = append(out, factorToTransport(f))
+		}
+	}
+	return out, nil
+}
+
+// loginAuthMethods maps a login factor type to the method token an account's
+// authentication-method policy (user.User.AuthMethods) names it by.
+var loginAuthMethods = map[transport.FactorType]string{
+	transport.FactorTypeMTLS:   auth.MethodMTLS,
+	transport.FactorTypePIV:    auth.MethodPIV,
+	transport.FactorTypeFIDO2:  auth.MethodWebAuthn,
+	transport.FactorTypePKCS11: auth.MethodPKCS11,
+}
+
+// checkLoginMethod refuses the login of the account userID when its
+// authentication-method policy does not permit the method factorType is
+// presented through. It is the rule the auth middleware applies to a request
+// (authmw.CheckAuthMethod), so *authmw.AuthMethodNotPermittedError is the
+// refusal of both. An account that cannot be read refuses the login with that
+// error: the policy is then unknown, not empty.
+func (c *loginClient) checkLoginMethod(ctx context.Context, userID uint64, factorType transport.FactorType) error {
+	if c.transport.userSvc == nil {
+		return &MissingUserServiceError{}
+	}
+	account, err := c.transport.userSvc.GetUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if account == nil {
+		return &user.UserNotFoundError{ID: userID}
+	}
+	return authmw.CheckAuthMethod(account, loginAuthMethods[factorType])
+}
+
 // FinishLogin consumes the open login attempt, resolves the (Type,
-// LookupKey) tuple to a user, mints a bearer, and returns the resolved
+// LookupKey) tuple to a user, verifies the proof, holds the account to its
+// authentication-method policy, mints a bearer, and returns the resolved
 // identity.
 func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLoginRequest) (*transport.FinishLoginResponse, error) {
-	ctx, err := c.transport.admit(ctx, "LoginClient.FinishLogin")
-	if err != nil {
+	if err := c.transport.admitLogin("LoginClient.FinishLogin"); err != nil {
 		return nil, err
 	}
 	if c.transport.loginResolver == nil {
@@ -451,6 +560,15 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 			Lifecycle: principal.Lifecycle,
 		}
 	}
+	// So is an account whose tenant is not active (suspended, disabled or
+	// provisioning), with the *authmw.TenantNotActiveError its next request
+	// would get. The system tenant is never gated; a nil authMW enforces
+	// nothing.
+	if c.transport.authMW != nil {
+		if err := c.transport.authMW.AdmitTenant(ctx, principal.TenantID); err != nil {
+			return nil, err
+		}
+	}
 
 	// Charged to the RESOLVED principal, never the caller-supplied
 	// LookupKey/hint: the lookup key is attacker-controlled before any
@@ -488,8 +606,22 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 		Signature:      req.Signature,
 		MethodMetadata: mergeLoginMetadata(entry.metadata, req.MethodMetadata),
 	}
-	if vErr := verifyFactor(ctx, tenantID, verifier, factor, vc); vErr != nil {
+	usage, vErr := verifyFactor(ctx, tenantID, verifier, factor, vc)
+	if vErr != nil {
 		return nil, &transport.FactorVerificationError{FactorID: fid, Reason: vErr.Error()}
+	}
+	// The policy is decided after the proof, so its refusal, which names what
+	// the account permits, reaches only a caller who holds the credential.
+	if err := c.checkLoginMethod(resolveCtx, principal.ID, req.Type); err != nil {
+		return nil, err
+	}
+	// A passkey's counter is written before the session exists, on the tenant
+	// the factor was resolved in. It stays written when the login fails after
+	// this point: the assertion was consumed and must not verify again.
+	if domainType == auth.AuthFactorFIDO2 {
+		if err := c.transport.recordPasskeyUsage(resolveCtx, factor, usage, c.transport.nowFunc().UTC()); err != nil {
+			return nil, err
+		}
 	}
 
 	hydrator := c.transport.identityHydrator
@@ -519,7 +651,10 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 	// The factor is marked used only now, after its proof was verified and
 	// a session issued: a refused login records no use (#1803). Resolved
 	// on the same tenant as the factor, so the tenant-routed store finds it.
-	c.transport.loginResolver.MarkUsed(resolveCtx, fid)
+	// A passkey's last use was written with its counter above.
+	if domainType != auth.AuthFactorFIDO2 {
+		c.transport.loginResolver.MarkUsed(resolveCtx, fid)
+	}
 
 	resp := &transport.FinishLoginResponse{
 		Bearer:    bearer,
@@ -534,8 +669,7 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 
 // Logout invalidates the given bearer.
 func (c *loginClient) Logout(ctx context.Context, sessionToken string) error {
-	ctx, err := c.transport.admit(ctx, "LoginClient.Logout")
-	if err != nil {
+	if err := c.transport.admitLogin("LoginClient.Logout"); err != nil {
 		return err
 	}
 	if c.transport.sessionIssuer == nil {

@@ -182,14 +182,14 @@ type fakePIVVerifier struct{}
 
 func (fakePIVVerifier) Type() transport.FactorType { return transport.FactorTypePIV }
 
-func (fakePIVVerifier) Verify(_ context.Context, factor *auth.AuthFactor, ch transport.VerifyChallenge) error {
+func (fakePIVVerifier) Verify(_ context.Context, factor *auth.AuthFactor, ch transport.VerifyChallenge) (*transport.FactorUsage, error) {
 	if factor == nil || factor.RevokedAt != nil {
-		return &auth.InvalidFactorError{Reason: "revoked or nil factor"}
+		return nil, &auth.InvalidFactorError{Reason: "revoked or nil factor"}
 	}
 	if len(ch.Signature) == 0 {
-		return &auth.InvalidFactorError{Reason: "empty signature"}
+		return nil, &auth.InvalidFactorError{Reason: "empty signature"}
 	}
-	return nil
+	return nil, nil
 }
 
 // TestBuildEmbeddedOpts_WiresFunctionalLoginCeremony proves the end-to-end

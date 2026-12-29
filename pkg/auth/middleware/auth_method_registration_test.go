@@ -54,7 +54,7 @@ func TestAuthMiddleware_VocabularyIsItsOwnChain(t *testing.T) {
 	if without.IsAuthMethod("oauth") {
 		t.Fatal("a middleware without oauth in its chain knows it: the vocabulary leaked between instances")
 	}
-	if want := []string{auth.MethodMTLS, "oauth", auth.MethodPIV, auth.MethodWebAuthn}; !slices.Equal(withOAuth.AuthMethods(), want) {
+	if want := []string{auth.MethodMTLS, "oauth", auth.MethodPIV, auth.MethodPKCS11, auth.MethodWebAuthn}; !slices.Equal(withOAuth.AuthMethods(), want) {
 		t.Errorf("AuthMethods() = %v, want %v", withOAuth.AuthMethods(), want)
 	}
 	for _, builtin := range auth.BuiltinAuthMethods() {

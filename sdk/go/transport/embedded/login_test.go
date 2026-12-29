@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -102,11 +103,26 @@ func (m *memUserLookup) LookupUser(_ context.Context, userID uint64) (*auth.Prin
 	return p, nil
 }
 
+// lookupUserService is the user service of a transport whose resolver reads
+// lookup: it answers GetUser with the same account, which states no
+// authentication-method policy. It reads lookup at call time, so a test that
+// swaps a principal swaps the account with it.
+func lookupUserService(lookup *memUserLookup) *mockUserServicer {
+	return &mockUserServicer{getUserFn: func(_ context.Context, id uint64) (*user.User, error) {
+		p := lookup.principals[id]
+		if p == nil {
+			return nil, &user.UserNotFoundError{ID: id}
+		}
+		return &user.User{ID: id, Username: p.Username, TenantID: p.TenantID, Lifecycle: user.LifecycleActive}, nil
+	}}
+}
+
 func newLoginTestTransport(t *testing.T, factorSvc *memUserAuthFactorService, lookup *memUserLookup, issuer SessionIssuer) *Transport {
 	t.Helper()
 	resolver := auth.NewLoginResolver(factorSvc, lookup)
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(factorSvc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(issuer),
 		WithRoleService(newLoginRoleStore(t)),
@@ -502,6 +518,7 @@ func TestLoginClient_FinishLogin_WithCustomHydrator(t *testing.T) {
 	resolver := auth.NewLoginResolver(svc, lookup)
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
 		WithRoleService(newLoginRoleStore(t)),
@@ -550,6 +567,7 @@ func finishLoginAs(t *testing.T, userID uint64, principal *auth.Principal, opts 
 	opts = append([]Option{
 		WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(auth.NewLoginResolver(svc, lookup)),
 		WithSessionIssuer(newMemSessionIssuer()),
 		WithRoleService(newLoginRoleStore(t)),
@@ -619,6 +637,7 @@ func loginTransportWithVerifier(t *testing.T, factorSvc *memUserAuthFactorServic
 	resolver := auth.NewLoginResolver(factorSvc, lookup)
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(factorSvc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(issuer),
 		WithRoleService(newLoginRoleStore(t)),
@@ -791,11 +810,17 @@ func TestLoginClient_FinishLogin_ScopesResolutionToSessionTenant(t *testing.T) {
 	cred := []byte("cred-tenant-a")
 	factor := &auth.AuthFactor{ID: "f-a", UserID: 1, Type: auth.AuthFactorFIDO2, Credential: cred}
 	store.enroll("tenant-a", factor)
+	factorSvc := newMemUserAuthFactorService()
+	if err := factorSvc.Add(context.Background(), 1, factor); err != nil {
+		t.Fatalf("Add factor: %v", err)
+	}
 	lookup := &memUserLookup{principals: map[uint64]*auth.Principal{
 		1: {ID: 1, Username: "alice", TenantID: "tenant-a", Roles: []string{"User"}, Active: true},
 	}}
 	resolver := auth.NewLoginResolver(store, lookup)
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
+		WithUserAuthFactorService(factorSvc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
 		WithRoleService(newLoginRoleStore(t)),
@@ -845,6 +870,7 @@ func TestLoginClient_FinishLogin_DeniesCrossTenantResolution(t *testing.T) {
 	}}
 	resolver := auth.NewLoginResolver(store, lookup)
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
 		WithRoleService(newLoginRoleStore(t)),
@@ -901,6 +927,7 @@ func TestLoginClient_FinishLogin_RateLimitsRepeatedAttemptsOnTheResolvedPrincipa
 
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
 		WithRoleService(newLoginRoleStore(t)),
@@ -961,6 +988,7 @@ func TestLoginClient_BeginLogin_RateLimitsTenantWideChallengeIssuance(t *testing
 
 	tr, err := New(newMockKVService(), &mockAdminService{}, WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(newMemSessionIssuer()),
 		WithRoleService(newLoginRoleStore(t)),
