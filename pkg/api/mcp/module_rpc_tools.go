@@ -200,6 +200,7 @@ func (r *moduleToolRegistrar) deriveTool(fullMethod string, impl any, md grpc.Me
 		Tool:    mcp.NewToolWithRawSchema(name, "Calls "+fullMethod+" of module "+r.module.Name()+".", schema),
 		Perm:    perm,
 		Handler: moduleRPCToolHandler(fullMethod, method.Input(), impl, md),
+		Method:  fullMethod,
 	}
 }
 

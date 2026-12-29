@@ -2342,13 +2342,14 @@ func (s *Server) start() error {
 // protobuf file declares is refused with *ratelimit.BuiltinMethodRuleError, naming the permission a
 // rule for it takes, whether or not a module registers the same name; any
 // other name with *ratelimit.UnknownMethodError. A valid rule on a node with
-// a listener that does not yet admit through AuthMiddleware.Admit is refused
+// a listener that does not admit through AuthMiddleware.Admit is refused
 // with *ratelimit.UnenforcedMethodRuleError, and so is one on a middleware
 // with no rate limiter, whose admission charges no rule at all
 // (unlimitedMethodRuleError). With authentication disabled
-// there are no rules to check. A method rule on the middleware the MCP
-// listener admits through is refused when the MCP server is built
-// (buildMCP), also before any listener opens.
+// there are no rules to check. The rules on the middleware the MCP listener
+// admits through, which an option may replace, are checked against the
+// modules that listener serves when the MCP server is built (buildMCP), also
+// before any listener opens.
 //
 // The rules are frozen and pinned to the middleware in one step, before they
 // are checked: admission reads the middleware's registry on every call, so
@@ -2418,15 +2419,16 @@ func (s *Server) methodRuleRefusal(rules map[string]ratelimit.Policy, limited bo
 }
 
 // methodRuleTransports are the transports whose adapter admits every call
-// through AuthMiddleware.Admit, and so charges a method rule's bucket. Each
-// adapter joins this set in the slice that wires it (plan 2357, slices 3 to
-// 6); until then a method rule on a node with that listener enabled is
-// refused at start rather than accepted and ignored (#2612).
+// through AuthMiddleware.Admit, and so charges a method rule's bucket: every
+// listener a node has (plan 2357, slices 3 to 6). A method rule on a node with
+// an enabled listener missing here is refused at start rather than accepted
+// and ignored (#2612).
 var methodRuleTransports = map[authmw.Transport]bool{
 	authmw.TransportREST: true,
 	authmw.TransportGRPC: true,
 	authmw.TransportQUIC: true,
 	authmw.TransportUnix: true,
+	authmw.TransportMCP:  true,
 }
 
 // methodRuleUnenforcedTransport names the first enabled listener, in start
@@ -3568,7 +3570,7 @@ func (s *Server) startUnix() error {
 // buildMCP builds the MCP server with its configured options, the embedder's
 // (WithMCPServerOptions) last, once per Start and before any listener opens,
 // and refuses a method rate-limit rule on the middleware it will admit
-// through: MCP never charges one. On that refusal the server releases the
+// through that names no method the MCP server's modules register. On that refusal the server releases the
 // listener it was handed and the node starts nothing (#2632). It also refuses
 // a listener handed through WithMCPServerOptions that an MCP server this
 // Server stopped has closed (refuseClosedMCPListener). startMCP starts the

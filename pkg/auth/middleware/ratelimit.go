@@ -34,15 +34,15 @@ import (
 // ratelimit.NewTokenBucketLimiter is the production implementation; tests
 // and embedders needing different semantics may supply any ratelimit.Limiter.
 //
-// Once a node has accepted m's method rules, applying a nil limiter panics
-// when there are any: the node would go on serving with rules nothing
-// enforces.
+// Once a node has accepted m's method rules, or an MCP listener has checked
+// them, applying a nil limiter panics while there are any: the node or the
+// listener would go on serving with rules nothing enforces.
 func WithRateLimiter(l ratelimit.Limiter) Option {
 	return func(m *AuthMiddleware) {
 		m.limitsMu.Lock()
 		defer m.limitsMu.Unlock()
-		if l == nil && m.methodRuleHolds > 0 && len(m.limits.Load().MethodEntries()) > 0 {
-			panic("ratelimit: the rate limiter was removed from a middleware whose method rules a node enforces")
+		if l == nil && (m.methodRulesChecked || m.methodRuleHolds > 0) && len(m.limits.Load().MethodEntries()) > 0 {
+			panic("ratelimit: the rate limiter was removed from a middleware whose method rules a node or an MCP listener checked")
 		}
 		m.limiter = l
 	}
@@ -64,12 +64,19 @@ func WithRateLimiter(l ratelimit.Limiter) Option {
 //     registry stays. The rules stay fixed for the life of m: a node that
 //     accepted them and then stopped, or failed to start for another reason,
 //     does not free them, and every node sharing m checks and enforces the
-//     same ones. Only a start that refuses the rules themselves leaves m open
+//     same ones. Only a node whose own check refuses the rules leaves m open
 //     to corrected ones. Other rules take a new middleware.
-//   - An MCP listener: the replacement must carry no method rule; one that
-//     does panics. MCP never charges a method rule, and a server built on m,
-//     which an embedder may already hold, cannot be refused after the fact:
-//     mcp-go hands it a notification before any check runs (#2636).
+//   - An MCP listener: the replacement must carry no method rule, not even one
+//     the listener checked; one that does panics, and the checked registry
+//     stays. The listener enforces the rules it checked as it was built, and a
+//     server built on m, which an embedder may already hold, cannot be refused
+//     after the fact: mcp-go hands it a notification before any check runs
+//     (#2636). A replacement with no method rule ends the checked ones.
+//   - Both, as on a node that serves MCP through m: both conditions hold. If
+//     the node checked a method rule, no replacement meets both, so every one
+//     panics and the checked registry stays. If it checked none, the
+//     replacement may change the permission policies and must carry no method
+//     rule.
 //
 // Once either has checked them, a replacement's method rules are frozen as it
 // is installed (ratelimit.Registry.FreezeMethods), so none is added to it
@@ -92,16 +99,17 @@ func WithRateLimitPolicies(policies *ratelimit.Registry) Option {
 }
 
 // markMethodRulesChecked marks m's method rules checked, freezes the registry
-// it holds and returns that registry, in one step under limitsMu: no
-// registry WithRateLimitPolicies installs can fall between the freeze and
-// the mark (#2636).
-func markMethodRulesChecked(m *AuthMiddleware) *ratelimit.Registry {
+// it holds and returns that registry and whether m has a limiter to enforce
+// it, in one step under limitsMu: no registry WithRateLimitPolicies installs
+// can fall between the freeze and the mark (#2636), and WithRateLimiter does
+// not remove a limiter reported here from under a method rule.
+func markMethodRulesChecked(m *AuthMiddleware) (limits *ratelimit.Registry, limited bool) {
 	m.limitsMu.Lock()
 	defer m.limitsMu.Unlock()
 	m.methodRulesChecked = true
-	limits := m.limits.Load()
+	limits = m.limits.Load()
 	limits.FreezeMethods()
-	return limits
+	return limits, m.limiter != nil
 }
 
 // holdMethodRules freezes the method rules of the registry m holds and pins
@@ -130,10 +138,10 @@ func init() {
 		}
 		return holdMethodRules(m)
 	})
-	methodrulecheck.SetMarkChecked(func(mw any) *ratelimit.Registry {
+	methodrulecheck.SetMarkChecked(func(mw any) (*ratelimit.Registry, bool) {
 		m, ok := mw.(*AuthMiddleware)
 		if !ok || m == nil {
-			return nil
+			return nil, false
 		}
 		return markMethodRulesChecked(m)
 	})
