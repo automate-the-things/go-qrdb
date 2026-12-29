@@ -76,7 +76,7 @@ live.
 | Vector storage and k-NN | `pkg/vector` — see [../vectors/](../vectors/) | go-qrdb |
 | Chunk text and metadata storage | `service.ScopedRAGStore` (`pkg/service/rag_scope.go`) over the database's KV store — see [../key-value/](../key-value/) | go-qrdb |
 | Orchestration, fusion, generation | — | **the services layer**, not qrdb |
-| SDK surface | `sdk/go/transport` (`RAGClient`) | go-qrdb |
+| SDK surface | `sdk/go/transport` (`RAGClient`), `sdk/go/types_rag.go` (stored names) | go-qrdb |
 
 ## Chunking strategies
 

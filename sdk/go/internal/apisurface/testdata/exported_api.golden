@@ -4777,6 +4777,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxVectorDims	field int64 `json:"max
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SetCurrentUsage	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/quota.Resource, v int64) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SystemBarrierBytesRemaining	method (*T)() int64
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SystemBarrierQuota	field int64 `json:"system_barrier_quota"`
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkKey	func(ctx context.Context, namespace string, documentID string, chunk int) string
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkKeyPrefix	func(ctx context.Context, namespace string, documentID string) string
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkNumber	func(ctx context.Context, namespace string, documentID string, key string) (int, bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkVectorID	func(namespace string, documentID string, chunk int) uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGDocumentKey	func(ctx context.Context, namespace string, documentID string) string
 github.com/jeremyhahn/go-qrdb/sdk/go.RBACAuthorizer	type = github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.RBACAuthorizer
 github.com/jeremyhahn/go-qrdb/sdk/go.RBACAuthorizer.Authorize	method (*T)(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, resource string, action string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RBACAuthorizer.Invalidate	method (*T)(tenantID string, subject string)
