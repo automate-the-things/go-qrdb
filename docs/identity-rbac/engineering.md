@@ -560,6 +560,10 @@ Invariants:
 - **A policy's `allow` needs an active record in the policy's tenant; its
   `deny` needs none.** A record that cannot be read refuses the call
   (`pkg/auth/abac/service_subject.go`).
+- **No policy's `allow` counts for a delegated caller.** After the denies, the
+  inner authorizer decides from the delegation, so a permission reserved for
+  the system tenant stays refused to a tenant's delegated caller
+  (`Decorator.Authorize`, `pkg/auth/abac/delegation_scope_test.go`).
 - **A create waits for the whole cluster**: it is refused until every member
   advertises `featuregate.ServicePrincipalRecords`. Policies match by records
   from the same moment, and by the subject identifier alone before it.

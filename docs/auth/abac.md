@@ -17,9 +17,8 @@ ABAC with the wrapped (RBAC) authorizer:
    (wraps `auth.ErrUnauthorized`, names the policy and rule). ABAC deny
    overrides an RBAC allow.
 2. **Explicit ALLOW match** → allow immediately. ABAC can grant beyond RBAC,
-   but not beyond a tenant delegation: a delegated caller is allowed only what
-   its certificate's scope names and its principal is itself granted, in the
-   delegating tenant. Outside that the allow does not count and RBAC decides.
+   but not beyond a tenant delegation: for a delegated caller an allow does
+   not count, and RBAC decides from the delegation's own scope.
 3. **No rule matched** → delegate to the inner authorizer. RBAC decides.
 
 With zero policies configured (and `WithLiveReload` not supplied), `Decorate`
