@@ -1216,7 +1216,10 @@ tenant:
 **The built-in defaults are deliberately conservative**: 5 databases, 1 GiB,
 `prefix` isolation only, and dedicated raft, volume storage, system-managed
 barrier, system-barrier quota and hardware seal strategies **all denied** until
-an operator grants them. Full reference:
+an operator grants them. Under SPEC row `tenant-platform-custody` (planned), the
+system-managed barrier, the system-barrier quota and any strategy whose key the
+platform holds can be granted only on a node whose configuration sets
+`tenant.allow_platform_custody: true`; the default is `false`. Full reference:
 [../configuration/](../configuration/).
 
 The database, raft-group and dedicated-WAL limits hold for every database the

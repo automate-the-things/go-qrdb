@@ -110,6 +110,8 @@ An operator grants or denies the entitlement per tenant, or sets a deployment-wi
 
 The built-in default is `false` (deny) — a tenant must be explicitly entitled before it can opt into system-managed auto-unseal.
 
+Under SPEC row `tenant-platform-custody` (planned), the entitlement can be granted, per tenant or as the deployment default, only where the node's configuration sets `tenant.allow_platform_custody: true`. That key is `false` by default, is read at start, and is changed by no API.
+
 ### Choosing the mode at tenant creation
 
 The mode is selected on the create call and cannot be changed afterward without recreating the tenant.

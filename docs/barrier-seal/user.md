@@ -431,7 +431,9 @@ carried between nodes. A Shamir key is the exception (below).
   unavailable until every node runs a release with the
   `per-node-barrier-keys` feature, which activates on its own once they all
   do; retry after the rollout. A standalone node is not affected.
-- Whether a tenant's key auto-unseals stays the tenant's choice. A `prefix`
+- Whether a tenant's key auto-unseals stays the tenant's choice, among what the
+  node allows: under SPEC row `tenant-platform-custody` (planned), auto-unseal
+  needs `tenant.allow_platform_custody: true` in the node's configuration. A `prefix`
   tenant has no key of its own: its data is under the platform's barrier and
   readable by the platform; choose an isolated type to keep data from the
   platform.

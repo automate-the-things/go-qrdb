@@ -1340,6 +1340,11 @@ unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 `allow_sqlite_vfs` (the tenant may create sqlite-vfs databases)
 (the booleans default `false`, the lists empty).
 
+Planned (SPEC row `tenant-platform-custody`): the node key
+`tenant.allow_platform_custody`, default `false`. While it is `false`,
+`allow_system_managed_barrier`, a `system_barrier_quota` other than `0` and a
+barrier mode whose key the platform holds are refused here and in every grant.
+
 **Vector namespace creation and the cluster isolation-policy floor**
 ([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):
 

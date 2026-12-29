@@ -497,7 +497,9 @@ include a tier is refused without consulting counters at all.
 - **Permissive defaults.** Rejected: the built-in entitlement defaults are
   conservative — prefix-only isolation, with dedicated raft, volume storage,
   system-managed barrier and hardware seal strategies **all denied** until an
-  operator grants them.
+  operator grants them. Under SPEC row `tenant-platform-custody` (planned), what
+  puts a tenant's key in platform custody can be granted only on a node whose
+  configuration sets `tenant.allow_platform_custody`.
 - **Changing isolation in place.** Rejected while the tenant holds data.
 - **A shared cluster-wide tenant key.** Rejected for the strategies a node can
   key itself (`none`, `passphrase`, `shamir`); see the per-node key design
@@ -1164,7 +1166,9 @@ What this buys:
 - **A system-managed tenant is strictly weaker, as today.** Its replica keys
   are wrapped under node keys, so whoever controls a node's root controls that
   node's copy. It is protected from the operator's API reach, not from the
-  node's own root. The `AllowSystemManagedBarrier` entitlement keeps gating it.
+  node's own root. The `AllowSystemManagedBarrier` entitlement keeps gating it,
+  and under SPEC row `tenant-platform-custody` (planned) it exists only on a node
+  whose configuration sets `tenant.allow_platform_custody`.
 
 **Raft snapshots and data movement.** Raft already moves state between nodes
 whose node barriers have different keys; every system-shard snapshot does it. The sender reads through its own barrier, the bytes cross node mTLS, and

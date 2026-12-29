@@ -157,7 +157,11 @@ separately by `X-QRDB-Database` or its per-transport equivalent. Detail:
 
 `isolation_type`: `prefix` (default) · `barrier` · `volume` · `raft`.
 `barrier_auto_unseal` selects **system-managed** auto-unseal over the secure
-self-managed default and is **entitlement-gated**. `volume_pool` (optional)
+self-managed default and is **entitlement-gated**; under SPEC row `tenant-platform-custody` (planned)
+it also needs `tenant.allow_platform_custody` in the node's configuration, and
+without that key a grant that leads to platform custody (`allow_system_managed_barrier`,
+`system_barrier_quota`, a mode in `allowed_barrier_modes` whose key the platform
+holds) is refused. `volume_pool` (optional)
 names the volume pool a `volume` or `raft` tenant is placed on; empty uses the
 tenant's default pool, the first of its allowed pools. A tenant's location is a
 volume pool resolved on each node; no request or response names a directory.
