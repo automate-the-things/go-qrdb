@@ -14,6 +14,7 @@
 package seal
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -49,7 +50,7 @@ func (e *volumeKeyRecordError) Error() string {
 func (e *volumeKeyRecordError) Unwrap() error { return e.Err }
 
 // defaultVolumeKeyHeader names the algorithms a new pool's volume key is
-// derived with.
+// derived with when the barrier selects no other KDF.
 func defaultVolumeKeyHeader() algparams.Header {
 	return algparams.Header{
 		KDF:             algparams.HKDFSHA256,
@@ -59,8 +60,8 @@ func defaultVolumeKeyHeader() algparams.Header {
 
 // volumeKeyHeader returns the algorithm header the volume key of pool on
 // nodeID is derived with, from the record beside the root key. At the pool's
-// first unlock there is no record: it is written then, with the default
-// header, and read back before any key is derived, so no volume is ever
+// first unlock there is no record: it is written then, with the selected KDF
+// or the default one, and read back before any key is derived, so no volume is ever
 // encrypted under a key whose header is not stored.
 //
 // The record is the header followed by nodeID and pool, sealed by the barrier.
@@ -84,7 +85,9 @@ func (b *StorageBarrier) readOrCreateVolumeKeyRecord(ctx context.Context, nodeID
 		return algparams.Header{}, err
 	}
 	if !exists {
-		record, err := defaultVolumeKeyHeader().MarshalBinary()
+		selected := defaultVolumeKeyHeader()
+		selected.KDF = cmp.Or(b.algorithms.KDF, selected.KDF)
+		record, err := selected.MarshalBinary()
 		if err != nil {
 			return algparams.Header{}, err
 		}

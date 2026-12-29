@@ -147,6 +147,65 @@ func TestVolumeKeyRecord_ReadBackAfterReopen(t *testing.T) {
 	}
 }
 
+// TestVolumeKeyRecord_NonDefaultKDFSurvivesReopen: the record of a pool first
+// unlocked under HKDF-SHA-512 gives the same key after a restart without that
+// selection. A pool first unlocked then is recorded with the default, and
+// selecting HKDF-SHA-512 again changes neither.
+func TestVolumeKeyRecord_NonDefaultKDFSurvivesReopen(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	backend := NewMemoryBackend()
+	selected := algparams.Selection{KDF: algparams.HKDFSHA512}
+	recorded := func(b *StorageBarrier, pool string) string {
+		t.Helper()
+		plain, err := b.Get(ctx, b.volumeKeyRecordPath("node-1\x00"+pool))
+		if err != nil {
+			t.Fatalf("open the record of %q: %v", pool, err)
+		}
+		h, _, err := algparams.Parse(plain)
+		if want := (algparams.Header{KDF: h.KDF, KDFOutputLength: 32}); err != nil || h != want {
+			t.Fatalf("recorded header = %+v, %v; want one KDF of 32 bytes", h, err)
+		}
+		return h.KDF
+	}
+
+	b := newVolumeKeyRecordBarrier(t, backend)
+	b.algorithms = selected
+	creds := initBarrier(t, b)
+	fast := mustVolumeKey(t, b, "node-1", "fast")
+	if got := recorded(b, "fast"); got != algparams.HKDFSHA512 {
+		t.Fatalf("recorded KDF = %q, want %q", got, algparams.HKDFSHA512)
+	}
+	reopen := func(algorithms algparams.Selection) {
+		t.Helper()
+		if err := b.Seal(); err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+		b = newVolumeKeyRecordBarrier(t, backend)
+		b.algorithms = algorithms
+		if err := b.Unseal(ctx, creds); err != nil {
+			t.Fatalf("Unseal: %v", err)
+		}
+	}
+
+	reopen(algparams.Selection{})
+	if mustVolumeKey(t, b, "node-1", "fast") != fast {
+		t.Fatal("the reopened barrier derives another key for the same pool")
+	}
+	bulk := mustVolumeKey(t, b, "node-1", "bulk")
+	if got := recorded(b, "bulk"); got != algparams.HKDFSHA256 {
+		t.Fatalf("recorded KDF = %q, want %q", got, algparams.HKDFSHA256)
+	}
+
+	reopen(selected)
+	if mustVolumeKey(t, b, "node-1", "fast") != fast || mustVolumeKey(t, b, "node-1", "bulk") != bulk {
+		t.Fatal("a selection changed the key of a pool that has a record")
+	}
+	if a, c := recorded(b, "fast"), recorded(b, "bulk"); a != algparams.HKDFSHA512 || c != algparams.HKDFSHA256 {
+		t.Fatalf("recorded KDFs = %q, %q: a record was rewritten", a, c)
+	}
+}
+
 // TestVolumeKeyRecord_TamperedRecordRefused changes the stored record between
 // two unseals: that pool stays locked and its record stays as it is, and the
 // other pool of the node opens.

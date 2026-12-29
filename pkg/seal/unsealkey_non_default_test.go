@@ -77,6 +77,67 @@ func TestWrappedRootKey_NonDefaultRoundTripsAfterReopen(t *testing.T) {
 	}
 }
 
+// TestUnsealKeyCheck_NonDefaultKDFVerifies: a node that selects no KDF of its
+// own is armed with a check value another node derived with HKDF-SHA-512, at
+// initialization and at a rekey. It refuses a quorum of another share set and
+// is keyed by the right one.
+func TestUnsealKeyCheck_NonDefaultKDFVerifies(t *testing.T) {
+	ctx := context.Background()
+	f := &holderFixture{
+		t:        t,
+		b:        newShamirNode(t, NewMemoryBackend(), 2, 3),
+		dist:     newCaptureDistributor(holderNames(3)...),
+		verifier: newTestVerifier(),
+	}
+	f.b.algorithms = algparams.Selection{KDF: algparams.HKDFSHA512}
+	f.b.SetCeremonyDistributor(f.dist)
+	f.b.SetHolderVerifier(f.verifier)
+
+	verify := func(t *testing.T) {
+		t.Helper()
+		h, digest, err := algparams.Parse(f.params.UnsealKeyCheck)
+		want := algparams.Header{KDF: algparams.HKDFSHA512, KDFOutputLength: unsealKeyDigestSize}
+		if err != nil || h != want || len(digest) != unsealKeyDigestSize {
+			t.Fatalf("header = %+v with a digest of %d bytes, %v; want %+v", h, len(digest), err, want)
+		}
+		if len(f.params.UnsealKeyCheck) != UnsealKeyCheckSize {
+			t.Fatalf("check value is %d bytes, want %d", len(f.params.UnsealKeyCheck), UnsealKeyCheckSize)
+		}
+
+		n := newArmedNode(t, f)
+		other := newHolderFixture(t, 2, 3)
+		if _, err := n.submit("h1", other.dist.share(DomainUnseal, "h1")); err != nil {
+			t.Fatal(err)
+		}
+		var mismatch *UnsealKeyCheckMismatchError
+		if _, err := n.submit("h2", other.dist.share(DomainUnseal, "h2")); !errors.As(err, &mismatch) || n.keyed() {
+			t.Fatalf("wrong share set = %v, keyed %t; want UnsealKeyCheckMismatchError", err, n.keyed())
+		}
+		if _, err := n.submit("h1", f.dist.share(DomainUnseal, "h1")); err != nil {
+			t.Fatal(err)
+		}
+		if o, err := n.submit("h3", f.dist.share(DomainUnseal, "h3")); err != nil || !o.Complete || n.b.IsSealed() {
+			t.Fatalf("right share set = %+v, %v; sealed %t", o, err, n.b.IsSealed())
+		}
+	}
+
+	var err error
+	if f.params, err = f.b.InitializeShamir(ctx, ""); err != nil {
+		t.Fatalf("InitializeShamir: %v", err)
+	}
+	t.Run("initialization", verify)
+
+	if _, err := f.b.StartRekey(ctx, DomainUnseal, RekeyParams{}); err != nil {
+		t.Fatalf("StartRekey: %v", err)
+	}
+	o := f.quorum(DomainUnseal, OpRekey, holderNames(3)[:2]...)
+	if !o.Complete || o.Rekey == nil || bytes.Equal(o.Rekey.UnsealKeyCheck, f.params.UnsealKeyCheck) {
+		t.Fatalf("rekey = %+v, want a new check value", o)
+	}
+	f.params = o.Rekey
+	t.Run("rekey", verify)
+}
+
 // TestReopenKeyed_KeepsAlgorithmSelection: the barrier that replaces this one
 // after an encryption migration wraps its root key with the same AEAD.
 func TestReopenKeyed_KeepsAlgorithmSelection(t *testing.T) {
