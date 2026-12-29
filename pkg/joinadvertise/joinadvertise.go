@@ -47,11 +47,12 @@ import (
 )
 
 // DefaultTTL bounds how long a pre-membership feature advertisement stays
-// live before it must either be replaced by the node's own advertisement
-// (once it is a member and running) or lapse. It matches the operator's
-// usual window to run member add after a join -- generous enough for that by
-// hand, short enough that an add that never happens does not leave a
-// permanent, unused record behind.
+// live before it must be renewed by the waiting node's next introduction, be
+// replaced by the node's own advertisement (once it is a member and running)
+// or lapse. It matches the operator's usual window to run member add after a
+// join, for a node that is not started before it is added, and is short
+// enough that an add that never happens does not leave a permanent, unused
+// record behind.
 const DefaultTTL = 15 * time.Minute
 
 // Advertiser implements clusterenroll.FeatureAdvertiser over a node's own
@@ -67,10 +68,11 @@ const DefaultTTL = 15 * time.Minute
 // which services are wired: production always wires both lease and MVCC
 // services, whatever the state machine type.
 //
-// It writes exactly once per join (a lease grant plus one PutWithLease, or
-// one Put, never a keepalive loop): the record is a stopgap for the window before the
-// joined node is added and starts advertising for itself, not a thing the
-// signing member keeps alive on the joiner's behalf forever.
+// Each call writes once (a lease grant plus one PutWithLease, or one Put,
+// never a keepalive loop): at the join, and at every introduction of a node
+// that waits to be added. A new call for the same node moves the record to its
+// own lease, so it stays live as long as the node introduces itself and
+// lapses after that.
 type Advertiser struct {
 	lease service.LeaseServicer
 	mvcc  service.MVCCKVServicer

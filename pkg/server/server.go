@@ -479,6 +479,10 @@ type serverOptions struct {
 	// /v1/cluster/nodekey endpoints. When nil the routes are not registered.
 	clusterKeyReceiver rest.ClusterKeyReceiver
 
+	// clusterFormation and clusterIntroduction answer the node-to-node
+	// service's requests; see WithClusterNodeService.
+	clusterFormation, clusterIntroduction http.HandlerFunc
+
 	// clusterJoinProvider, clusterJoinStore and clusterJoinTrustDomain
 	// configure the member-side /v1/enroll/join route (SPKI/Direct CSR
 	// join), the plain-HTTPS twin of the Noise_NK listener
@@ -1052,6 +1056,14 @@ func WithBootstrapCABundle(bundle func(ctx context.Context) ([]byte, error)) Ser
 // routes are omitted (single-node or non-clustered deployments).
 func WithClusterKeyReceiver(rcv rest.ClusterKeyReceiver) ServerOption {
 	return func(o *serverOptions) { o.clusterKeyReceiver = rcv }
+}
+
+// WithClusterNodeService serves the node-to-node service on the REST server,
+// the listener that serves the cluster's key delivery: GET
+// /v1/cluster/formation and POST /v1/cluster/introduction. See
+// rest.WithClusterNodeService.
+func WithClusterNodeService(formation, introduction http.HandlerFunc) ServerOption {
+	return func(o *serverOptions) { o.clusterFormation, o.clusterIntroduction = formation, introduction }
 }
 
 // WithClusterJoin enables the /v1/enroll/join route on the REST server: the
@@ -2871,6 +2883,7 @@ func (s *Server) startREST() error {
 	if s.opts.clusterKeyReceiver != nil {
 		restOpts = append(restOpts, rest.WithClusterKeyReceiver(s.opts.clusterKeyReceiver))
 	}
+	restOpts = append(restOpts, rest.WithClusterNodeService(s.opts.clusterFormation, s.opts.clusterIntroduction))
 
 	if len(s.opts.modules) > 0 {
 		restOpts = append(restOpts, rest.WithServiceModules(s.opts.modules))

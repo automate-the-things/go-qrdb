@@ -172,6 +172,35 @@ func TestAdvertiseJoiner_WritesALeaseBackedRecordSupportsReads(t *testing.T) {
 	}
 }
 
+// TestAdvertiseJoiner_ASecondCallRenews: the record of a node that waits
+// outlives the lease of its first advertisement.
+func TestAdvertiseJoiner_ASecondCallRenews(t *testing.T) {
+	leaseSvc, mvccSvc := newTestServices(t)
+	a := joinadvertise.New(leaseSvc, mvccSvc, nil)
+	ctx := context.Background()
+	advertise := func() int64 {
+		t.Helper()
+		if err := a.AdvertiseJoiner(ctx, 4, "10.0.0.4:63001", nil, ""); err != nil {
+			t.Fatalf("AdvertiseJoiner: %v", err)
+		}
+		kv, err := mvccSvc.GetRevision(ctx, featuregate.AdvertisementPrefix+"4")
+		if err != nil {
+			t.Fatalf("GetRevision: %v", err)
+		}
+		return kv.LeaseID
+	}
+	first, second := advertise(), advertise()
+	if first == 0 || second == 0 || first == second {
+		t.Fatalf("leases %d and %d, want a new lease for each call", first, second)
+	}
+	if err := leaseSvc.Revoke(ctx, first); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if _, err := mvccSvc.GetRevision(ctx, featuregate.AdvertisementPrefix+"4"); err != nil {
+		t.Fatalf("the renewed record ended with its first lease: %v", err)
+	}
+}
+
 func TestAdvertiseJoiner_DropsUnknownFeatureNames(t *testing.T) {
 	leaseSvc, mvccSvc := newTestServices(t)
 	a := joinadvertise.New(leaseSvc, mvccSvc, nil)

@@ -2063,6 +2063,11 @@ func runStart(f *startFlags) (err error) {
 				rnode = host
 				nodeCloser = host
 			}
+			stopIntroducing := func() {}
+			if host != nil {
+				stopIntroducing = introduceWaitingNode(sigCtx, f, host, bundle)
+			}
+			defer stopIntroducing()
 
 			// SIGHUP triggers manual TLS certificate reload (for scripted rotation).
 			sighupCh := make(chan os.Signal, 1)
@@ -2416,6 +2421,8 @@ func runStart(f *startFlags) (err error) {
 			var gateCloser io.Closer = nopCloser{}
 			advertising := false
 			if host != nil {
+				// The node publishes its own advertisement from here on.
+				stopIntroducing()
 				gateCloser, advertising, err = startFeatureGate(bootCtx, featureGate, svcNode, rnode, nodeSeal)
 				if err != nil {
 					_ = shutdownNode(nodeCloser)
@@ -3353,6 +3360,18 @@ func runStart(f *startFlags) (err error) {
 			// so this route is deliberately never a member of the
 			// sealed-window allowlist.
 			serverOpts = append(serverOpts, clusterJoin.ServerOptions()...)
+			if host != nil {
+				serverOpts = append(serverOpts, lifecycle.NodeServiceOptions(lifecycle.NodeServiceConfig{
+					Services:    svcNode,
+					ReplicaID:   f.replicaID,
+					TrustDomain: f.clusterTrustDomain,
+					CACertPool:  bundle.CACertPool,
+					Revocation:  ckRevocation,
+					Audit:       complianceAudit,
+					AuditPolicy: auditPolicy,
+					Logger:      slog.Default(),
+				})...)
+			}
 			if svcNode.Embedding != nil {
 				serverOpts = append(serverOpts, server.WithEmbedding(svcNode.Embedding))
 			}
