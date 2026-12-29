@@ -6491,6 +6491,84 @@ jobs:
           scripts/cluster-proof-ci.sh down "$CLUSTERPROOF_CI_DIR"
           rm -f "$RUNNER_TEMP/gomodauth.env"
 
+  # The upstream GORM suite against QRDB (sdk/go/gorm/conformance/README.md), at
+  # night: too long for a pull request. The pgsql target is not here: its README
+  # says which test it fails and until when that is allowed. The suite compares
+  # times to the second, so each leg has a hosted runner of its own. The network
+  # is for the suite's own modules and its pinned tarball.
+  gorm-conformance:
+    name: GORM conformance (${{ matrix.target }})
+    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !github.event.pull_request.draft }}   # ruling 214
+    needs: [preflight, toolchain]
+    runs-on: ubuntu-latest   # hosted: never part of a merge_group run
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - node
+          - mysql
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Download the toolchain image
+        id: download_toolchain
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+
+      - name: Download the toolchain image (retry)
+        if: ${{ steps.download_toolchain.outcome == 'failure' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Load the toolchain image
+        env:
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
+        run: |
+          scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
+          echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
+
+      - name: make conformance-test-gorm-${{ matrix.target }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+          TARGET: ${{ matrix.target }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make conformance-test-gorm-$TARGET GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
   # Ruling 640: the daily dependency bump. deps-bump.yml has only
   # workflow_dispatch (ci.yml's nightly is the one scheduler, rulings 135,
   # 216(1) and 633), so the nightly schedule run on main dispatches it. A
@@ -7423,7 +7501,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, lint-sweeps, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, gorm-conformance, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64; #2694: lint-sweeps
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
