@@ -1013,20 +1013,23 @@ func TestMVCCStateMachine_TSWritePoint_InvalidPayload(t *testing.T) {
 
 func TestMVCCStateMachine_TSWritePoint_StoreError(t *testing.T) {
 	s := openTestMVCCWithTS(t)
-	ctx := context.Background()
 
-	// WritePoint validates via DataPoint.Validate(). An empty metric triggers
-	// an InvalidMetricError from the underlying timeseries storage.
+	// WritePoint validates via DataPoint.Validate(). An empty metric is refused
+	// in the result: an error of Update would stop the shard.
 	entries := []sm.Entry{tsWritePointEntry(1, "", time.Now().UTC().UnixNano(), 1.0, nil)}
-	results := make([]sm.Result, len(entries))
-	err := s.Update(ctx, entries, results)
-	if err == nil {
-		t.Fatal("expected error from empty metric, got nil")
-	}
+	requireTSRefusal(t, s, entries)
+}
 
-	var ime *timeseries.InvalidMetricError
-	if !errors.As(err, &ime) {
-		t.Fatalf("expected *timeseries.InvalidMetricError, got %T: %v", err, err)
+// requireTSRefusal applies entries, whose first command the store refuses, and
+// checks that the refusal is in the result as invalid input.
+func requireTSRefusal(t *testing.T, s *MVCCStateMachine, entries []sm.Entry) {
+	t.Helper()
+	results := make([]sm.Result, len(entries))
+	if err := s.Update(context.Background(), entries, results); err != nil {
+		t.Fatalf("Update = %v, want the refusal in the result", err)
+	}
+	if _, kind, ok := protocol.DecodeAppErrorKind(results[0].Data); !ok || kind != protocol.AppErrorInvalid {
+		t.Fatalf("result = %+v (kind %d), want a refusal as invalid input", results[0], kind)
 	}
 }
 
@@ -1169,20 +1172,9 @@ func TestMVCCStateMachine_TSDeleteSeries_InvalidPayload(t *testing.T) {
 
 func TestMVCCStateMachine_TSDeleteSeries_StoreError(t *testing.T) {
 	s := openTestMVCCWithTS(t)
-	ctx := context.Background()
 
 	// DeleteRequest.Validate() rejects an empty metric with InvalidMetricError.
-	entries := []sm.Entry{tsDeleteSeriesEntry(1, "", 0, 0, nil)}
-	results := make([]sm.Result, len(entries))
-	err := s.Update(ctx, entries, results)
-	if err == nil {
-		t.Fatal("expected error from empty metric delete, got nil")
-	}
-
-	var ime *timeseries.InvalidMetricError
-	if !errors.As(err, &ime) {
-		t.Fatalf("expected *timeseries.InvalidMetricError, got %T: %v", err, err)
-	}
+	requireTSRefusal(t, s, []sm.Entry{tsDeleteSeriesEntry(1, "", 0, 0, nil)})
 }
 
 // ---------------------------------------------------------------------------

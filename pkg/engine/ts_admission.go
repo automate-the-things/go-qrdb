@@ -36,16 +36,20 @@ func MetricLimitResult(err error) (sm.Result, bool) {
 	return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitMetrics, limit.Max)}, true
 }
 
-// tsWriteRefusal reports whether err is a time-series write refused on its
-// own merits, by the metric cap or for a point key that is too long, and the
-// application result that carries the refusal. Both are decided before the
-// write stages anything.
-func tsWriteRefusal(err error) (sm.Result, bool) {
-	var tooLong *protocol.KeyTooLongError
-	if errors.As(err, &tooLong) {
-		return statemachine.RefusalResult(err), true
+// tsRefusal reports whether err is a time-series command refused on its own
+// merits, by the metric cap or as invalid input (a reversed range, no metric,
+// a point key that is too long), and the application result that carries the
+// refusal. Each is decided from the command and committed state before
+// anything is staged, so every replica refuses the same entry; any other
+// error is a fault of this replica.
+func tsRefusal(err error) (sm.Result, bool) {
+	if refusal, ok := MetricLimitResult(err); ok {
+		return refusal, true
 	}
-	return MetricLimitResult(err)
+	if statemachine.RefusalKind(err) != protocol.AppErrorInvalid {
+		return sm.Result{}, false
+	}
+	return statemachine.RefusalResult(err), true
 }
 
 // TSBatchMetrics returns the metric name of every point in points, the
