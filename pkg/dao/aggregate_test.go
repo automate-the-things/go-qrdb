@@ -228,7 +228,7 @@ func TestAggregate_EmptyDataset(t *testing.T) {
 
 // TestAggregate_MixedFunctions proves any mix of functions in one call returns,
 // for each, the value it returns when asked alone. The one-field case is the
-// example in docs/16-query-planner.md, "DAO aggregations".
+// example in docs/secondary-indexes/engineering.md, "DAO aggregations".
 func TestAggregate_MixedFunctions(t *testing.T) {
 	d := newSalaryDAO(t)
 	ctx := context.Background()
