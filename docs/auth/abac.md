@@ -182,7 +182,7 @@ service's record in the service's own tenant
 | Active, in the policy's tenant | applies | applies |
 | Disabled | does not apply | applies |
 | None, or in another tenant than the policy's | does not apply | applies |
-| Cannot be read | the call is refused | the call is refused |
+| Cannot be read | the call is refused, unless another `allow` admits it | applies |
 
 So a policy written before service principals had records keeps every `deny`
 that names a service, and **each `allow` that names a service stops applying
@@ -195,10 +195,10 @@ In a tenant other than the service's own, no `allow` of a system-tenant policy
 applies to it, however the policy selects its subjects: only a policy of the
 target tenant can admit it. A system-tenant `deny` applies in every tenant.
 
-The record is read on each call, so a create, disable or delete applies from
-the service's next call. A policy that selects its subjects another way
-(`any`, `authenticated`, `match`, `roles`) reads no record in the service's
-own tenant.
+The record is read on each call that an `allow` naming the service would admit,
+so a create, disable or delete applies from the service's next call. No other
+call reads it: not one that a policy denies, nor one whose policies name only
+other services or other operations, nor one a delegated caller makes.
 
 During a rolling upgrade, until every member of the cluster has the feature
 `service-principal-records`, no member matches by records: an entry matches

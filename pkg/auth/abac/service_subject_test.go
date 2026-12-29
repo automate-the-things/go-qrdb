@@ -25,12 +25,25 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
+// stubServices answers from records, or with err for every read. reads, when
+// set, counts them.
 type stubServices struct {
 	records map[string]ServiceRecord
 	err     error
+	reads   *int
 }
 
 func (s stubServices) ResolveService(_ context.Context, tenantID, name string) (ServiceRecord, error) {
+	var inactive *feature.NotActiveError
+	if errors.As(s.err, &inactive) {
+		return ServiceRecord{}, s.err
+	}
+	if name == "" {
+		return ServiceRecord{}, nil
+	}
+	if s.reads != nil {
+		*s.reads++
+	}
 	return s.records[tenantID+"/"+name], s.err
 }
 
@@ -273,4 +286,83 @@ func TestServiceSubjects_DenyOutlivesTheRecord(t *testing.T) {
 		}
 		delete(services.records, "acme/billing")
 	}
+}
+
+// TestServiceSubjects_ReadOnlyWhereItDecides: the record is read, once, only
+// for a request that a policy naming the service in its own tenant would allow.
+// Every other request is decided with the store down as without the policy.
+func TestServiceSubjects_ReadOnlyWhereItDecides(t *testing.T) {
+	down := errors.New("store down")
+	billing := auth.NewServicePrincipal("billing", "acme", nil)
+	everyone := servicePolicy("acme", EffectAllow)
+	everyone.Spec.Subjects = SubjectSelector{Authenticated: true}
+	byRole := servicePolicy("acme", EffectAllow, "billing")
+	byRole.Spec.Subjects.Roles = []string{"reader"}
+	named := servicePolicy("acme", EffectAllow, "billing")
+	refused := servicePolicy("acme", EffectDeny, "billing")
+	tests := []struct {
+		name     string
+		policies []*Policy
+		action   string
+		want     error
+		denied   bool
+		reads    int
+	}{
+		{name: "an allow of another service", policies: []*Policy{servicePolicy("acme", EffectAllow, "shipping")}, want: errInner},
+		{name: "a deny of another service", policies: []*Policy{servicePolicy("acme", EffectDeny, "shipping")}, want: errInner},
+		{name: "an allow of another operation", policies: []*Policy{named}, action: "write", want: errInner},
+		{name: "an allow in another tenant than the service's", policies: []*Policy{servicePolicy(tenantid.System, EffectAllow, "billing")}, want: errInner},
+		{name: "a deny by name", policies: []*Policy{refused}, denied: true},
+		{name: "a deny beside an allow", policies: []*Policy{named, refused}, denied: true},
+		{name: "an allow the service matches by its role too", policies: []*Policy{byRole}},
+		{name: "an allow by name", policies: []*Policy{named}, want: down, reads: 1},
+		{name: "two allows by name", policies: []*Policy{named, servicePolicy("acme", EffectAllow, "qrdb-service:billing")}, want: down, reads: 1},
+		{name: "an allow by name before one for everyone", policies: []*Policy{named, everyone}, reads: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reads := 0
+			authz, err := Decorate(answering{err: errInner}, WithPolicies(tt.policies), WithServiceResolver(stubServices{err: down, reads: &reads}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, action := *billing, tt.action
+			id.Roles = []string{"reader"}
+			if action == "" {
+				action = "read"
+			}
+			got := authz.Authorize(tenant.WithTenantID(context.Background(), "acme"), &id, "kv", action)
+			var denied *PolicyDeniedError
+			if errors.As(got, &denied) != tt.denied || !tt.denied && !errors.Is(got, tt.want) {
+				t.Errorf("Authorize = %v, want %v, denied %v", got, tt.want, tt.denied)
+			}
+			if reads != tt.reads {
+				t.Errorf("the record was read %d times, want %d", reads, tt.reads)
+			}
+		})
+	}
+}
+
+// TestServiceSubjects_ActivationWithoutARead: whether the cluster matches by
+// records is asked with no name. A failure to tell refuses the call.
+func TestServiceSubjects_ActivationWithoutARead(t *testing.T) {
+	down := errors.New("gate down")
+	authz, err := Decorate(answering{}, WithPolicies([]*Policy{servicePolicy("acme", EffectDeny, "billing")}), WithServiceResolver(gateDown{down}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	if got := authz.Authorize(ctx, auth.NewServicePrincipal("billing", "acme", nil), "kv", "read"); !errors.Is(got, down) {
+		t.Fatalf("Authorize = %v, want the gate's error", got)
+	}
+}
+
+// gateDown cannot tell whether the cluster matches by records.
+type gateDown struct{ err error }
+
+func (g gateDown) ResolveService(_ context.Context, _, name string) (ServiceRecord, error) {
+	if name == "" {
+		return ServiceRecord{}, g.err
+	}
+	return ServiceRecord{ID: "id-" + name, Active: true}, nil
 }

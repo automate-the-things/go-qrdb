@@ -120,6 +120,12 @@ func (e *PolicyEvaluator) Evaluate(ctx context.Context, req *CheckRequest) (*Che
 // the call acts in. The decorator uses this to evaluate the TARGET tenant's
 // policies plus the reserved system tenant's platform-wide policies.
 func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest, tenantIDs []string) (*CheckResponse, error) {
+	return e.evaluate(ctx, req, tenantIDs, false)
+}
+
+// evaluate is EvaluateTenants, and with deniesOnly the denies of it alone: no
+// allow is evaluated, so none answers and none reads a service's record.
+func (e *PolicyEvaluator) evaluate(ctx context.Context, req *CheckRequest, tenantIDs []string, deniesOnly bool) (*CheckResponse, error) {
 	startTime := time.Now()
 
 	// Validate request
@@ -136,7 +142,7 @@ func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest
 	if len(tenantIDs) > 0 {
 		target = tenantIDs[0]
 	}
-	service, err := e.resolveService(ctx, policies, &req.Subject, target)
+	service, err := e.serviceOf(ctx, policies, &req.Subject, target)
 	if err != nil {
 		return nil, err
 	}
@@ -173,10 +179,19 @@ func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest
 		}
 	}
 
-	// Pass 2: allow rules; first match wins.
+	// Pass 2: allow rules; first match wins. byName tells that the policy
+	// applies only because it names the service: its record is then read, when
+	// one of the policy's rules would allow the request.
 	for _, policy := range policies {
-		if !service.admittedBy(policy.Tenant) ||
-			!e.matchesSubject(policy.SubjectMatcher, &req.Subject, service.allowedBy(policy.Tenant)) {
+		if deniesOnly {
+			break
+		}
+		byName := false
+		named := func(entries map[string]bool) bool {
+			byName = service.namedBy(policy.Tenant, entries)
+			return byName
+		}
+		if !service.admittedBy(policy.Tenant) || !e.matchesSubject(policy.SubjectMatcher, &req.Subject, named) {
 			continue
 		}
 		evalCtx := baseCtx
@@ -186,6 +201,9 @@ func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest
 				continue
 			}
 			if e.evaluateRule(rule, &evalCtx) {
+				if byName && !service.hasActiveRecord(ctx) {
+					break
+				}
 				return &CheckResponse{
 					Allowed:          true,
 					Reason:           "allowed by policy '" + policy.Name + "', rule '" + rule.Name + "'",
@@ -195,6 +213,12 @@ func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest
 				}, nil
 			}
 		}
+	}
+
+	// A record that could not be read might have allowed the request, and no
+	// other policy does.
+	if service.readErr != nil {
+		return nil, service.readErr
 	}
 
 	// Default deny if no matching allow rule found. MatchedPolicy is empty

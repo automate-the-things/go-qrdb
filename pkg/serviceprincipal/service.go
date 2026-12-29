@@ -159,12 +159,15 @@ func NewSubjectResolver(store Store) abac.ServiceResolver {
 // record is the zero ServiceRecord; a read that fails is an error. While the
 // store's feature gate is closed it answers the gate's error and reads nothing:
 // a member without the feature does not match by records, and all members must
-// decide alike.
+// decide alike. An empty name asks the gate alone.
 func (r subjectResolver) ResolveService(ctx context.Context, tenantID, name string) (abac.ServiceRecord, error) {
 	if s, ok := r.store.(*kvStore); ok && s.gate != nil {
 		if err := s.gate(); err != nil {
 			return abac.ServiceRecord{}, err
 		}
+	}
+	if name == "" {
+		return abac.ServiceRecord{}, nil
 	}
 	p, err := r.store.GetByName(tenant.WithTenantID(ctx, tenantid.Normalize(tenantID)), name)
 	if err != nil {
