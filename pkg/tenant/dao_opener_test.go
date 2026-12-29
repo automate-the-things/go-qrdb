@@ -89,7 +89,7 @@ type registeringStore struct {
 
 // runOnce runs *hook when key is an epoch's, and clears it first.
 func (s *registeringStore) runOnce(hook *func(), key string) {
-	if !strings.HasSuffix(key, daoEpochKey) {
+	if !strings.Contains(key, daoEpochPrefix) {
 		return
 	}
 	s.mu.Lock()
@@ -225,6 +225,28 @@ type uncomparableStore struct {
 	_ []int
 }
 
+// batchStore takes guarded batches and applies none.
+type batchStore struct{ kvstore.KVStore }
+
+func (*batchStore) PutAllIfUnchanged(context.Context, string, []byte, []kvstore.KV) (bool, error) {
+	return false, nil
+}
+
+func (*batchStore) PutAllIfAllUnchanged(context.Context, []kvstore.Guard, []kvstore.KV) (bool, error) {
+	return false, nil
+}
+
+// storeWrappingResolver wraps the store of each resolution anew.
+type storeWrappingResolver struct{ StoreResolver }
+
+func (r *storeWrappingResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	store, err := r.StoreResolver.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return uncomparableStore{AtomicKVStore: store.(kvstore.AtomicKVStore)}, nil
+}
+
 // plainStore offers no optional capability.
 type plainStore struct{ kvstore.KVStore }
 
@@ -243,6 +265,19 @@ func newOpenerFixture(t *testing.T) (*registeringStore, *TenantService, StoreRes
 		require.NoError(t, err)
 	}
 	return shared, svc, newLocalHomedResolver(t, shared, reg, svc)
+}
+
+// newKVOpenerFixture is newOpenerFixture over the tenant service of a node
+// without a seal, with the prefix tenant acme.
+func newKVOpenerFixture(t *testing.T) (*registeringStore, TenantServicer, StoreResolver) {
+	t.Helper()
+	svc := undoneKVService(t, kvstore.NewMemoryKVStore(), "node-a", rosterOf("node-a"))
+	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	require.NoError(t, err)
+	shared := newRegisteringStore()
+	resolver, err := NewStoreResolver(shared, nil, svc)
+	require.NoError(t, err)
+	return shared, svc, resolver
 }
 
 func openItems(t *testing.T, resolver StoreResolver, tenantID string, opts ...dao.Option) dao.GenericDAO[*openerItem] {
@@ -290,16 +325,12 @@ func TestOpenDAO_AnyResolverOverTheStoreRegistersNothingMore(t *testing.T) {
 	shared, svc, resolver := newOpenerFixture(t)
 	second, err := NewStoreResolver(shared, nil, svc)
 	require.NoError(t, err)
-	acme, err := resolver.Resolve(context.Background(), "acme")
-	require.NoError(t, err)
-	atomicAcme, ok := acme.(kvstore.AtomicKVStore)
-	require.True(t, ok)
 
 	openItems(t, resolver, "acme")
 	for name, r := range map[string]StoreResolver{
 		"second resolver":      second,
 		"wrapping resolver":    wrappingResolver{StoreResolver: resolver},
-		"store not comparable": &foreignResolver{store: uncomparableStore{AtomicKVStore: atomicAcme}},
+		"store not comparable": &storeWrappingResolver{resolver},
 	} {
 		openItems(t, r, "acme")
 		assert.Equal(t, registrationsPerOpen, shared.registrations(), name)
@@ -340,7 +371,7 @@ func TestOpenDAO_StoreWithoutCompareIsRefused(t *testing.T) {
 func TestOpenDAO_KeepsTheStoresCapabilities(t *testing.T) {
 	full, err := kvstore.NewNamespacedKVStore(newRegisteringStore(), "x/")
 	require.NoError(t, err)
-	wrapped := newDAOStore(full, nil)
+	wrapped := newDAOStore(full, nil, nil)
 	_, fullAtomic := full.(kvstore.AtomicKVStore)
 	_, wrappedAtomic := wrapped.(kvstore.AtomicKVStore)
 	assert.Equal(t, fullAtomic, wrappedAtomic)
@@ -349,7 +380,7 @@ func TestOpenDAO_KeepsTheStoresCapabilities(t *testing.T) {
 	assert.Equal(t, fullBatch, wrappedBatch)
 	assert.Equal(t, kvstore.HasGuardedBatch(full), kvstore.HasGuardedBatch(wrapped))
 
-	plain := newDAOStore(plainStore{full}, nil)
+	plain := newDAOStore(plainStore{full}, nil, nil)
 	_, ok := plain.(kvstore.AtomicKVStore)
 	assert.False(t, ok, "a store that cannot compare was offered as one that can")
 	_, ok = plain.(kvstore.MultiGuardedBatchKVStore)
@@ -415,31 +446,131 @@ func TestOpenDAO_DeletedTenantIsRefused(t *testing.T) {
 	assert.Empty(t, daoTurns.turns, "something is remembered after the opens ended")
 }
 
-// An undone id is created again on the same confined shared store. A DAO the
-// earlier tenant's caller kept must reach none of the new tenant's records.
+// An undone id is created again with no reclaimer attached, so the earlier
+// tenant's keys are all still in the store. The two tenants have no record in
+// common, and a DAO the earlier one's caller kept answers nothing.
 func TestOpenDAO_ReusedIDIsAnotherKeyspace(t *testing.T) {
+	for name, build := range map[string]func(*testing.T) (*registeringStore, TenantServicer, StoreResolver){
+		"tenant service": func(t *testing.T) (*registeringStore, TenantServicer, StoreResolver) {
+			return newOpenerFixture(t)
+		},
+		"key-value tenant service": newKVOpenerFixture,
+	} {
+		t.Run(name, func(t *testing.T) {
+			shared, svc, resolver := build(t)
+			ctx := context.Background()
+			old := openItems(t, resolver, "acme")
+			require.NoError(t, old.Save(ctx, &openerItem{ID: 7, Title: "old", State: "ready"}))
+			before := shared.registrations()
+
+			require.NoError(t, svc.(CreateUndoer).UndoCreateTenant(ctx, "acme"))
+			_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+			require.NoError(t, err)
+			successor := openItems(t, resolver, "acme")
+			assert.Equal(t, before+registrationsPerOpen, shared.registrations(), "the new tenant inherited the undone one's registration")
+			n, err := successor.Count(ctx)
+			require.NoError(t, err)
+			assert.Zero(t, n, "the new tenant's DAO holds the undone one's records")
+			holds, err := DAOsHoldRecords(ctx, resolver, "acme")
+			require.NoError(t, err)
+			assert.False(t, holds, "the undone tenant's records were taken for the new one's")
+
+			require.NoError(t, successor.Save(ctx, &openerItem{ID: 7, Title: "new", State: "ready"}))
+			_, err = old.Get(ctx, 7)
+			require.ErrorIs(t, err, ErrTenantNotFound)
+			_, err = old.Count(ctx)
+			require.ErrorIs(t, err, ErrTenantNotFound)
+			_, err = old.Find(ctx).Where("State = ?", "ready").Execute()
+			require.ErrorIs(t, err, ErrTenantNotFound)
+			require.ErrorIs(t, old.Save(ctx, &openerItem{ID: 7, Title: "stale"}), ErrTenantNotFound)
+			require.ErrorIs(t, old.Delete(ctx, &openerItem{ID: 7}), ErrTenantNotFound)
+			got, err := successor.Get(ctx, 7)
+			require.NoError(t, err)
+			assert.Equal(t, "new", got.Title, "the old DAO reached the successor's record")
+		})
+	}
+}
+
+// Records written under an id no tenant record names are not those of a
+// tenant created under it later.
+func TestOpenDAO_UnregisteredIDIsNoTenantsKeyspace(t *testing.T) {
+	_, svc, resolver := newOpenerFixture(t)
+	ctx := context.Background()
+	before := openItems(t, resolver, "initech")
+	require.NoError(t, before.Save(ctx, &openerItem{ID: 1}))
+	n, err := openItems(t, resolver, "initech").Count(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, n)
+
+	_, err = svc.CreateTenant(ctx, "initech", "Initech", IsolationPrefix, testFirstAdmin())
+	require.NoError(t, err)
+	n, err = openItems(t, resolver, "initech").Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	require.ErrorIs(t, before.Save(ctx, &openerItem{ID: 2}), ErrTenantNotFound)
+}
+
+// Every operation a DAO's store has is refused once the id is another
+// tenant's, so none reaches the store by a way that does not ask.
+func TestOpenDAO_NoOperationOutlivesTheTenant(t *testing.T) {
 	shared, svc, resolver := newOpenerFixture(t)
 	ctx := context.Background()
-	old := openItems(t, resolver, "acme")
-	require.NoError(t, old.Save(ctx, &openerItem{ID: 7, Title: "old"}))
-	before := shared.registrations()
+	acme, opened, err := resolveTenant(ctx, resolver, "acme")
+	require.NoError(t, err)
+	store := newDAOStore(acme, &daoTenant{resolver: resolver, tenantID: "acme", opened: opened}, nil)
+	atomicStore := store.(kvstore.AtomicKVStore)
+	batches := newDAOStore(&batchStore{KVStore: acme}, &daoTenant{resolver: resolver, tenantID: "acme", opened: opened}, nil).(kvstore.MultiGuardedBatchKVStore)
+	k, v := "item/1", []byte("{}")
+	writes := []kvstore.KV{{Key: k, Value: v}}
+	ops := map[string]func() error{
+		"Put":                  func() error { return store.Put(ctx, k, v) },
+		"Get":                  func() error { _, err := store.Get(ctx, k); return err },
+		"Delete":               func() error { return store.Delete(ctx, k) },
+		"Scan":                 func() error { return store.Scan(ctx, "", func(string, []byte) error { return nil }) },
+		"List":                 func() error { _, err := store.List(ctx, ""); return err },
+		"Exists":               func() error { _, err := store.Exists(ctx, k); return err },
+		"QueryIndex":           func() error { _, err := store.QueryIndex(ctx, "i", v); return err },
+		"ScanIndex":            func() error { _, err := store.ScanIndex(ctx, "i", nil, nil); return err },
+		"QueryCompoundIndex":   func() error { _, err := store.QueryCompoundIndex(ctx, "i", nil); return err },
+		"ScanCompoundIndex":    func() error { _, err := store.ScanCompoundIndex(ctx, "i", nil, nil, nil); return err },
+		"PutIfAbsent":          func() error { _, err := atomicStore.PutIfAbsent(ctx, k, v); return err },
+		"CompareAndDelete":     func() error { _, err := atomicStore.CompareAndDelete(ctx, k, v); return err },
+		"CompareAndSwap":       func() error { _, err := atomicStore.CompareAndSwap(ctx, k, v, v); return err },
+		"PutAllIfUnchanged":    func() error { _, err := batches.PutAllIfUnchanged(ctx, k, v, writes); return err },
+		"PutAllIfAllUnchanged": func() error { _, err := batches.PutAllIfAllUnchanged(ctx, nil, writes); return err },
+	}
+	for name, op := range ops {
+		assert.NotErrorIs(t, op(), ErrTenantNotFound, "%s before the removal", name)
+	}
 
 	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
-	shared.reclaim(t, IdentityNamespace("acme"))
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
 	require.NoError(t, err)
-	successor := openItems(t, resolver, "acme")
-	assert.Equal(t, before+registrationsPerOpen, shared.registrations(), "the new tenant inherited the undone one's registration")
+	before, err := shared.List(ctx, "")
+	require.NoError(t, err)
+	for name, op := range ops {
+		assert.ErrorIs(t, op(), ErrTenantNotFound, name)
+	}
+	after, err := shared.List(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
 
-	require.NoError(t, successor.Save(ctx, &openerItem{ID: 7, Title: "new"}))
-	n, err := old.Count(ctx)
+// A DAO stays on the store it was opened on, so it is refused once the
+// tenant's records belong in another.
+func TestOpenDAO_IsRefusedAfterAnIsolationChange(t *testing.T) {
+	f := newHomeFixture(t)
+	ctx := context.Background()
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	f.router.SetHomeStoreSource(newFakeHomeSource())
+	d := openItems(t, f.resolver, "vault")
+	f.svc.SetTenantDataProbe(&fakeDataProbe{})
+	_, err := f.svc.UpdateTenant(ctx, "vault", TenantPatch{IsolationType: IsolationPrefix})
 	require.NoError(t, err)
-	assert.Zero(t, n, "the old DAO reads the successor's records")
-	require.NoError(t, old.Save(ctx, &openerItem{ID: 7, Title: "stale"}))
-	require.NoError(t, old.Delete(ctx, &openerItem{ID: 7}))
-	got, err := successor.Get(ctx, 7)
-	require.NoError(t, err)
-	assert.Equal(t, "new", got.Title, "the old DAO wrote over the successor's record")
+
+	require.ErrorIs(t, d.Save(ctx, &openerItem{ID: 1}), ErrConcurrentUpdate)
+	_, err = d.Count(ctx)
+	require.ErrorIs(t, err, ErrConcurrentUpdate)
 }
 
 // An undone create that overtakes an open leaves the open nothing: neither the

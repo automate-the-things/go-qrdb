@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"sync"
 	"time"
 
@@ -32,21 +33,26 @@ import (
 // databases live beside them, at "{database}/", so the first segment holds a
 // character no database name may contain.
 //
-//	~dao/epoch                        the keyspace's epoch
+//	~dao/epoch/{incarnation}          the epoch of that incarnation
 //	~dao/{epoch}/{entityType}/{id}    the records
 //	~dao/{epoch}.indexes/{entityType} the index definitions registered
 //
-// The epoch is drawn at random by the first open and reclaimed with the rest
-// of the tenant's keyspace. A tenant created again under the same id draws
-// another, so a DAO opened for the earlier tenant names none of its keys. An
-// open the removal overtakes may write its epoch after the reclaim: it is then
-// refused (stillCurrent), so a successor that finds the epoch is alone in
-// using it. The key is left there, since the successor may already have
-// records under it.
+// The epoch is drawn at random by the incarnation's first open. A tenant
+// created again under the same id is another incarnation and draws another
+// epoch, whether or not the earlier one's keyspace was reclaimed.
 const (
-	daoKeyspace = "~dao/"
-	daoEpochKey = daoKeyspace + "epoch"
+	daoKeyspace    = "~dao/"
+	daoEpochPrefix = daoKeyspace + "epoch/"
 )
+
+// daoEpochKey returns the key of the epoch of the tenant created at created.
+// An id without a tenant record has a zero time, and an epoch of its own.
+func daoEpochKey(created time.Time) string {
+	if created.IsZero() {
+		return daoEpochPrefix + "0"
+	}
+	return daoEpochPrefix + strconv.FormatInt(created.UnixNano(), 10)
+}
 
 func daoRecordsPrefix(epoch string) string { return daoKeyspace + epoch + "/" }
 
@@ -70,9 +76,14 @@ var errDAOIndexesContended = errors.New("the entity type's indexes are being reg
 // other store ever answers for it.
 //
 // The records live in a keyspace of their own in that store, apart from the
-// tenant's databases and identity records. A DAO kept past an undone create
-// never reaches a tenant created later under the same id, and an open that such
-// an undo overtakes is refused.
+// tenant's databases and identity records. They belong to the tenant's
+// incarnation: a tenant created again under the same id starts with none, even
+// while the earlier one's are still in the store.
+//
+// Each operation of the DAO asks the resolver again. Once the tenant is
+// removed it is refused as Resolve refuses the id, or with ErrTenantNotFound
+// when another tenant has the id. Once the tenant's isolation has changed it
+// is refused with ErrConcurrentUpdate: open the DAO again.
 //
 // The store must implement kvstore.AtomicKVStore. Without a compare, two
 // processes could each open a keyspace of their own, so any other store is
@@ -88,7 +99,10 @@ var errDAOIndexesContended = errors.New("the entity type's indexes are being reg
 //
 // OpenDAO checks no permission of a caller: like Resolve, it trusts tenantID.
 // An id Resolve serves without a tenant record is served here too, and a
-// tenant created under it later finds those records.
+// tenant created under it later has none of those records. The incarnation is
+// known from the resolver NewStoreResolver returns, also when another one is
+// wrapped around it: a resolver that does not ask it serves every tenant as an
+// id without a record.
 func OpenDAO[E dao.Entity](
 	ctx context.Context,
 	resolver StoreResolver,
@@ -116,7 +130,7 @@ func openDAO[E dao.Entity](
 	newEntity func() E,
 	opts []dao.Option,
 ) (dao.GenericDAO[E], error) {
-	store, created, err := resolveTenant(ctx, resolver, tenantID)
+	store, opened, err := resolveTenant(ctx, resolver, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -126,11 +140,12 @@ func openDAO[E dao.Entity](
 	}
 	ctx = withOwnIndexRefusals(ctx)
 	keyspace := &daoKeyspaceStore{KVStore: store, atomicStore: atomicStore, tenantID: tenantID}
-	epoch, err := keyspace.openEpoch(ctx)
+	epoch, err := keyspace.openEpoch(ctx, daoEpochKey(opened.created))
 	if err != nil {
 		return nil, err
 	}
-	if err := stillCurrent(ctx, resolver, tenantID, created); err != nil {
+	tenant := &daoTenant{resolver: resolver, tenantID: tenantID, opened: opened}
+	if err := tenant.current(ctx); err != nil {
 		return nil, err
 	}
 	records, err := kvstore.NewNamespacedKVStore(store, daoRecordsPrefix(epoch))
@@ -141,35 +156,50 @@ func openDAO[E dao.Entity](
 	register := func(entityType string, defs []kvstore.EntityIndex) error {
 		return indexes.register(ctx, entityType, defs)
 	}
-	return dao.New(newDAOStore(records, register), entityType, newEntity, opts...)
+	return dao.New(newDAOStore(records, tenant, register), entityType, newEntity, opts...)
 }
 
-// resolvedTenantKey is the context key of the *time.Time in which the default
-// resolver notes when the tenant whose record it routed by was created. It
-// passes through a resolver wrapped around the default one.
+// resolvedTenantKey is the context key of the *resolvedTenant in which the
+// default resolver notes the tenant whose record it routed by. It passes
+// through a resolver wrapped around the default one.
 type resolvedTenantKey struct{}
 
-// resolveTenant resolves tenantID's store, and reports when the tenant it was
-// resolved for was created: zero when the resolver read no tenant record.
-func resolveTenant(ctx context.Context, resolver StoreResolver, tenantID string) (kvstore.KVStore, time.Time, error) {
-	var created time.Time
-	store, err := resolver.Resolve(context.WithValue(ctx, resolvedTenantKey{}, &created), tenantID)
-	return store, created, err
+// resolvedTenant is what a tenant's record said when its store was resolved.
+// It is zero when the resolver read no tenant record.
+type resolvedTenant struct {
+	created   time.Time
+	isolation IsolationType
 }
 
-// stillCurrent refuses an open whose tenant, created at created, was removed
-// after its store was resolved. It is asked once the open holds its epoch. A
-// removal deletes the tenant's record before it reclaims the keyspace, so a
-// tenant still current here held the epoch before any reclaim, which will
-// take it. A tenant that is not may hold one written since, or its
-// successor's.
-func stillCurrent(ctx context.Context, resolver StoreResolver, tenantID string, created time.Time) error {
-	_, now, err := resolveTenant(ctx, resolver, tenantID)
-	if err != nil {
+// resolveTenant resolves tenantID's store and the tenant it was resolved for.
+func resolveTenant(ctx context.Context, resolver StoreResolver, tenantID string) (kvstore.KVStore, resolvedTenant, error) {
+	var tenant resolvedTenant
+	store, err := resolver.Resolve(context.WithValue(ctx, resolvedTenantKey{}, &tenant), tenantID)
+	return store, tenant, err
+}
+
+// errDAOIsolationChanged is returned by a DAO opened before its tenant's
+// isolation changed.
+var errDAOIsolationChanged = fmt.Errorf("the tenant's isolation changed since the DAO was opened: %w", ErrConcurrentUpdate)
+
+// daoTenant is the tenant a DAO was opened for.
+type daoTenant struct {
+	resolver StoreResolver
+	tenantID string
+	opened   resolvedTenant
+}
+
+// current refuses when the tenant the DAO was opened for no longer has the id,
+// cannot be reached, or keeps its records in another store by now.
+func (t *daoTenant) current(ctx context.Context) error {
+	_, now, err := resolveTenant(ctx, t.resolver, t.tenantID)
+	switch {
+	case err != nil:
 		return err
-	}
-	if !created.IsZero() && !now.Equal(created) {
+	case !now.created.Equal(t.opened.created):
 		return ErrTenantNotFound
+	case now.isolation != t.opened.isolation:
+		return errDAOIsolationChanged
 	}
 	return nil
 }
@@ -178,13 +208,13 @@ func stillCurrent(ctx context.Context, resolver StoreResolver, tenantID string, 
 // through OpenDAO. An isolation change moves the tenant to another store and
 // would leave such records behind.
 func DAOsHoldRecords(ctx context.Context, resolver StoreResolver, tenantID string) (bool, error) {
-	store, err := resolver.Resolve(ctx, tenantID)
+	store, tenant, err := resolveTenant(ctx, resolver, tenantID)
 	if err != nil {
 		return false, err
 	}
 	ctx = withOwnIndexRefusals(ctx)
 	keyspace := &daoKeyspaceStore{KVStore: store, tenantID: tenantID}
-	epoch, err := keyspace.read(ctx, daoEpochKey)
+	epoch, err := keyspace.read(ctx, daoEpochKey(tenant.created))
 	if err != nil || len(epoch) == 0 {
 		return false, err
 	}
@@ -241,9 +271,9 @@ func (s *daoKeyspaceStore) unavailable(err error) error {
 	return &TenantHomeUnavailableError{TenantID: s.tenantID, Err: err}
 }
 
-// openEpoch returns the keyspace's epoch, drawing it when there is none.
-func (s *daoKeyspaceStore) openEpoch(ctx context.Context) (string, error) {
-	epoch, err := s.read(ctx, daoEpochKey)
+// openEpoch returns the epoch under key, drawing it when there is none.
+func (s *daoKeyspaceStore) openEpoch(ctx context.Context, key string) (string, error) {
+	epoch, err := s.read(ctx, key)
 	if err != nil || len(epoch) > 0 {
 		return string(epoch), err
 	}
@@ -252,15 +282,15 @@ func (s *daoKeyspaceStore) openEpoch(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer done()
-	epoch, err = s.read(ctx, daoEpochKey)
+	epoch, err = s.read(ctx, key)
 	if err != nil || len(epoch) > 0 {
 		return string(epoch), err
 	}
 	drawn := rand.Text()
-	if swapped, err := s.swap(ctx, daoEpochKey, nil, []byte(drawn)); err != nil || swapped {
+	if swapped, err := s.swap(ctx, key, nil, []byte(drawn)); err != nil || swapped {
 		return drawn, err
 	}
-	epoch, err = s.read(ctx, daoEpochKey)
+	epoch, err = s.read(ctx, key)
 	if err == nil && len(epoch) == 0 {
 		err = ErrTenantNotFound // reclaimed since: the tenant is being removed
 	}
@@ -455,10 +485,22 @@ func (t *daoTurnstile) take(ctx context.Context, key string) (done func(), err e
 	}
 }
 
-// daoStore is the records' store with its index registration replaced.
+// daoStore is the records' store as one DAO uses it: every operation is
+// refused once the DAO's tenant is no longer current, and index registration
+// is replaced.
 type daoStore struct {
-	kvstore.KVStore
+	records  kvstore.KVStore
+	tenant   *daoTenant
 	register func(entityType string, indexes []kvstore.EntityIndex) error
+}
+
+// daoAsk runs op while the DAO's tenant is current.
+func daoAsk[T any](ctx context.Context, tenant *daoTenant, op func() (T, error)) (T, error) {
+	if err := tenant.current(ctx); err != nil {
+		var none T
+		return none, err
+	}
+	return op()
 }
 
 // RegisterEntityIndexes implements kvstore.KVStore.
@@ -466,60 +508,132 @@ func (s *daoStore) RegisterEntityIndexes(entityType string, indexes []kvstore.En
 	return s.register(entityType, indexes)
 }
 
-// newDAOStore replaces store's index registration with register and keeps the
-// optional capabilities a DAO looks for: it offers exactly those store has.
-func newDAOStore(store kvstore.KVStore, register func(string, []kvstore.EntityIndex) error) kvstore.KVStore {
-	base := &daoStore{KVStore: store, register: register}
-	atomicStore, isAtomic := store.(kvstore.AtomicKVStore)
-	batchStore, isBatch := store.(kvstore.MultiGuardedBatchKVStore)
+// Put implements kvstore.KVStore.
+func (s *daoStore) Put(ctx context.Context, key string, value []byte) error {
+	if err := s.tenant.current(ctx); err != nil {
+		return err
+	}
+	return s.records.Put(ctx, key, value)
+}
+
+// Get implements kvstore.KVStore.
+func (s *daoStore) Get(ctx context.Context, key string) ([]byte, error) {
+	return daoAsk(ctx, s.tenant, func() ([]byte, error) { return s.records.Get(ctx, key) })
+}
+
+// Delete implements kvstore.KVStore.
+func (s *daoStore) Delete(ctx context.Context, key string) error {
+	if err := s.tenant.current(ctx); err != nil {
+		return err
+	}
+	return s.records.Delete(ctx, key)
+}
+
+// Scan implements kvstore.KVStore.
+func (s *daoStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	if err := s.tenant.current(ctx); err != nil {
+		return err
+	}
+	return s.records.Scan(ctx, prefix, fn)
+}
+
+// List implements kvstore.KVStore.
+func (s *daoStore) List(ctx context.Context, prefix string) ([]string, error) {
+	return daoAsk(ctx, s.tenant, func() ([]string, error) { return s.records.List(ctx, prefix) })
+}
+
+// Exists implements kvstore.KVStore.
+func (s *daoStore) Exists(ctx context.Context, key string) (bool, error) {
+	return daoAsk(ctx, s.tenant, func() (bool, error) { return s.records.Exists(ctx, key) })
+}
+
+// QueryIndex implements kvstore.KVStore.
+func (s *daoStore) QueryIndex(ctx context.Context, indexName string, value []byte) ([][]byte, error) {
+	return daoAsk(ctx, s.tenant, func() ([][]byte, error) { return s.records.QueryIndex(ctx, indexName, value) })
+}
+
+// ScanIndex implements kvstore.KVStore.
+func (s *daoStore) ScanIndex(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error) {
+	return daoAsk(ctx, s.tenant, func() (map[string][][]byte, error) {
+		return s.records.ScanIndex(ctx, indexName, start, end)
+	})
+}
+
+// QueryCompoundIndex implements kvstore.KVStore.
+func (s *daoStore) QueryCompoundIndex(ctx context.Context, indexName string, values [][]byte) ([][]byte, error) {
+	return daoAsk(ctx, s.tenant, func() ([][]byte, error) {
+		return s.records.QueryCompoundIndex(ctx, indexName, values)
+	})
+}
+
+// ScanCompoundIndex implements kvstore.KVStore.
+func (s *daoStore) ScanCompoundIndex(ctx context.Context, indexName string, prefixValues [][]byte, rangeStart, rangeEnd []byte) (map[string][][]byte, error) {
+	return daoAsk(ctx, s.tenant, func() (map[string][][]byte, error) {
+		return s.records.ScanCompoundIndex(ctx, indexName, prefixValues, rangeStart, rangeEnd)
+	})
+}
+
+// newDAOStore returns records as a DAO opened for tenant uses it, with the
+// optional capabilities a DAO looks for: it offers exactly those records has.
+func newDAOStore(records kvstore.KVStore, tenant *daoTenant, register func(string, []kvstore.EntityIndex) error) kvstore.KVStore {
+	base := &daoStore{records: records, tenant: tenant, register: register}
+	atomicStore, isAtomic := records.(kvstore.AtomicKVStore)
+	batchStore, isBatch := records.(kvstore.MultiGuardedBatchKVStore)
+	atomicOps, batchOps := daoAtomicOps{atomicStore, tenant}, daoBatchOps{batchStore, tenant}
 	switch {
 	case isAtomic && isBatch:
 		return &struct {
 			*daoStore
 			daoAtomicOps
 			daoBatchOps
-		}{base, daoAtomicOps{atomicStore}, daoBatchOps{batchStore}}
+		}{base, atomicOps, batchOps}
 	case isAtomic:
 		return &struct {
 			*daoStore
 			daoAtomicOps
-		}{base, daoAtomicOps{atomicStore}}
+		}{base, atomicOps}
 	case isBatch:
 		return &struct {
 			*daoStore
 			daoBatchOps
-		}{base, daoBatchOps{batchStore}}
+		}{base, batchOps}
 	default:
 		return base
 	}
 }
 
-// daoAtomicOps forwards what kvstore.AtomicKVStore adds to a KVStore.
-type daoAtomicOps struct{ atomicStore kvstore.AtomicKVStore }
+// daoAtomicOps is what kvstore.AtomicKVStore adds to a daoStore.
+type daoAtomicOps struct {
+	atomicStore kvstore.AtomicKVStore
+	owner       *daoTenant
+}
 
 func (o daoAtomicOps) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	return o.atomicStore.PutIfAbsent(ctx, key, value)
+	return daoAsk(ctx, o.owner, func() (bool, error) { return o.atomicStore.PutIfAbsent(ctx, key, value) })
 }
 
 func (o daoAtomicOps) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	return o.atomicStore.CompareAndDelete(ctx, key, expected)
+	return daoAsk(ctx, o.owner, func() (bool, error) { return o.atomicStore.CompareAndDelete(ctx, key, expected) })
 }
 
 func (o daoAtomicOps) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	return o.atomicStore.CompareAndSwap(ctx, key, expected, next)
+	return daoAsk(ctx, o.owner, func() (bool, error) { return o.atomicStore.CompareAndSwap(ctx, key, expected, next) })
 }
 
-// daoBatchOps forwards what kvstore.MultiGuardedBatchKVStore adds to a KVStore.
+// daoBatchOps is what kvstore.MultiGuardedBatchKVStore adds to a daoStore.
 type daoBatchOps struct {
 	batchStore kvstore.MultiGuardedBatchKVStore
+	owner      *daoTenant
 }
 
 func (o daoBatchOps) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
-	return o.batchStore.PutAllIfUnchanged(ctx, guardKey, guardValue, writes)
+	return daoAsk(ctx, o.owner, func() (bool, error) {
+		return o.batchStore.PutAllIfUnchanged(ctx, guardKey, guardValue, writes)
+	})
 }
 
 func (o daoBatchOps) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
-	return o.batchStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	return daoAsk(ctx, o.owner, func() (bool, error) { return o.batchStore.PutAllIfAllUnchanged(ctx, guards, writes) })
 }
 
 // HasGuardedBatch implements kvstore.GuardedBatchReporter.

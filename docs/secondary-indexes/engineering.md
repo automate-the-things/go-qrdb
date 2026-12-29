@@ -215,12 +215,17 @@ tenant's own store, on a standalone and on a Raft node.
   store under `~dao/{epoch}/{entityType}/{id}`. No database name can contain
   `~`, so creating or dropping a database of any name leaves them alone. They
   count as tenant data: an isolation change is refused while one exists.
-- **A reused tenant id is another keyspace.** The first open draws a random
-  epoch and stores it at `~dao/epoch`; the tenant's removal reclaims it. A DAO
-  kept from the removed tenant reaches none of its successor's records. An open
-  that an undone create overtakes is refused, with `*sdk.TenantDeletedError` or
-  `sdk.ErrTenantMissing`: once it holds the epoch, it checks that the tenant it
-  resolved the store for is still the current one.
+- **A reused tenant id is another keyspace.** The first open for a tenant draws
+  a random epoch and stores it at `~dao/epoch/{incarnation}`, where the
+  incarnation is the creation time in the tenant's record. A tenant created
+  again under the same id has its own, whether or not a reclaimer removed the
+  earlier one's keys, and an id served without a tenant record has one that no
+  tenant takes over.
+- **An open DAO asks for its tenant on every operation.** Each one resolves the
+  tenant again first, which is one more read. Once the tenant is removed, the
+  DAO is refused with `*sdk.TenantDeletedError`, or with `sdk.ErrTenantMissing`
+  when another tenant has the id. It stays on the store it was opened on, so it
+  is refused as well once the tenant's isolation has changed: open it again.
 - **It needs a store that can compare.** Two processes could otherwise each
   draw an epoch, and one would lose sight of its records. A store without
   `sdk.AtomicKVStore` is refused with `sdk.ErrKVAtomicWriteUnsupported` before
@@ -241,9 +246,6 @@ tenant's own store, on a standalone and on a Raft node.
   scans it and returns the same records.
 - **It checks no caller permission.** Like `Resolve`, it trusts the tenant id
   it is given.
-
-An open DAO stays on the store it was opened on: open again after the tenant's
-isolation changes.
 
 ## Invariants
 

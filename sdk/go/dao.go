@@ -111,9 +111,10 @@ func NewDAOTransactional[E dao.Entity](store KVStore, entityType string, newEnti
 //
 // The entity type's tagged indexes are registered once in that store, so
 // opening a DAO per request proposes nothing after the first. The records are
-// apart from the tenant's databases: read them through this opener too. Open
-// again rather than keep the DAO across an isolation change: it stays on the
-// store it was opened on.
+// apart from the tenant's databases: read them through this opener too. Every
+// operation of the DAO checks that its tenant still has the id and the
+// isolation it was opened with, and is refused otherwise: open it again after
+// an isolation change.
 func OpenTenantDAO[E dao.Entity](ctx context.Context, resolver TenantStoreResolver, tenantID, entityType string, newEntity func() E, opts ...DAOOption) (GenericDAO[E], error) {
 	return tenant.OpenDAO(ctx, resolver, tenantID, entityType, newEntity, opts...)
 }
