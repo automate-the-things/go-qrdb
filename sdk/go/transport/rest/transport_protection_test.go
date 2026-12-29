@@ -17,24 +17,29 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/protectiontest"
+	restserver "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume/volumetest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// TestProtectionReport_EmbeddedOnlyRefusal: a transport that was never dialled
-// refuses both protection reads by name, without network I/O.
-func TestProtectionReport_EmbeddedOnlyRefusal(t *testing.T) {
-	tr := &Transport{}
-	refused := func(got *transport.ProtectionReport, err error, op string) {
-		t.Helper()
-		require.Nil(t, got)
-		require.ErrorIs(t, err, transport.ErrEmbeddedOnly)
-		var refusal *transport.EmbeddedOnlyError
-		require.ErrorAs(t, err, &refusal)
-		require.Equal(t, op, refusal.Operation)
-		require.Equal(t, "rest", refusal.Transport)
-	}
-	got, err := tr.TenantProtectionReport(t.Context(), "acme")
-	refused(got, err, "TenantProtectionReport")
-	got, err = tr.VolumePoolProtectionReport(t.Context(), "fast")
-	refused(got, err, "VolumePoolProtectionReport")
+// TestProtectionReport_RoundTrip: both reads arrive whole from the real
+// server; an absent subject is an error, and so is a closed transport.
+func TestProtectionReport_RoundTrip(t *testing.T) {
+	reporter, _ := protectiontest.NewReporter(t)
+	serverTLS, roots := generateRoundTripTLSConfig(t)
+	srv := restserver.NewServer(nil, roundTripAdminStub{}, "127.0.0.1:0", restserver.WithProtectionReporter(reporter),
+		restserver.WithVolumeService(&volumetest.Service{T: t}), restserver.WithTLS(serverTLS))
+	require.NoError(t, srv.Start())
+	defer srv.Stop()
+	tr := newRoundTripClient(t, "https://"+srv.Addr(), roots)
+
+	require.NoError(t, protectiontest.CheckClient(t.Context(), tr))
+
+	require.NoError(t, tr.Close())
+	var closed *transport.ClosedError
+	_, err := tr.TenantProtectionReport(t.Context(), protectiontest.Tenant)
+	require.ErrorAs(t, err, &closed)
+	_, err = tr.VolumePoolProtectionReport(t.Context(), protectiontest.Pool)
+	require.ErrorAs(t, err, &closed)
 }
