@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -192,6 +193,9 @@ type vlogRoute struct {
 	name, method, target, body, service string
 }
 
+// vlogProofLine is the base64 of 32 zero bytes, a hash of a consistency proof.
+const vlogProofLine = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
 var vlogRoutes = []vlogRoute{
 	{"create", http.MethodPost, "/vlog/log", `{"log":"audit","origin":"db.example.com/audit","signing_key_type":"ed25519"}`, "CreateLog"},
 	{"list", http.MethodGet, "/vlog/logs", "", "ListLogs"},
@@ -208,6 +212,7 @@ var vlogRoutes = []vlogRoute{
 	{"watch-list", http.MethodGet, "/vlog/watches", "", "ListWatches"},
 	{"watch-delete", http.MethodPost, "/vlog/watch/delete", `{"origin":"log.example.com"}`, "DeleteWatch"},
 	{"cosign", http.MethodPost, "/vlog/cosign", `{"checkpoint":"bm90ZQ==","old_size":3,"consistency":["aA=="]}`, "Cosign"},
+	{"add-checkpoint", http.MethodPost, "/vlog/add-checkpoint", "old 3\n" + vlogProofLine + "\n\nnote", "Cosign"},
 }
 
 // vlogRESTGrants is each built-in role's vlog grants: Admin is refused
@@ -216,13 +221,13 @@ var vlogRESTGrants = map[string]map[string]bool{
 	role.RoleNameAdmin: {
 		"create": true, "list": true, "append": true, "get": true,
 		"inclusion": true, "consistency": true, "head": true, "expire": true,
-		"add-cosignatures": true, "cosign": true,
+		"add-cosignatures": true, "cosign": true, "add-checkpoint": true,
 		"watch-create": true, "watch-list": true, "watch-delete": true,
 	},
 	role.RoleNameOperator: {
 		"list": true, "append": true, "get": true,
 		"inclusion": true, "consistency": true, "head": true, "sign-head": true,
-		"rotate-key": true, "add-cosignatures": true, "cosign": true,
+		"rotate-key": true, "add-cosignatures": true, "cosign": true, "add-checkpoint": true,
 	},
 	role.RoleNameUser: {
 		"list": true, "append": true, "get": true,
@@ -297,7 +302,7 @@ func TestVlogRoutes_AuthorizeEveryBuiltInRole(t *testing.T) {
 				switch {
 				case rt.name == "list":
 					want.Log = ""
-				case rt.name == "cosign", strings.HasPrefix(rt.name, "watch-"):
+				case rt.name == "cosign", rt.name == "add-checkpoint", strings.HasPrefix(rt.name, "watch-"):
 					// A watch belongs to the tenant, not to a log or a database of it.
 					want = service.LogRef{}
 				}
@@ -434,6 +439,14 @@ func TestVlogRoutes_TranslateRequests(t *testing.T) {
 			var res vlogwire.CosignResult
 			if err := json.Unmarshal([]byte(body), &res); err != nil || string(res.Signatures) != "signed note" {
 				t.Fatalf("cosign result = %+v (%v)", res, err)
+			}
+		}},
+		{"add-checkpoint", func(t *testing.T, req any, body string) {
+			if r := req.(*service.CosignRequest); string(r.Checkpoint) != "note" || r.OldSize != 3 || len(r.Consistency) != 1 || !bytes.Equal(r.Consistency[0], make([]byte, 32)) {
+				t.Fatalf("request = %+v", r)
+			}
+			if body != "signed note" {
+				t.Fatalf("add-checkpoint answered %q, want the signature lines alone", body)
 			}
 		}},
 	}

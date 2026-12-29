@@ -19,8 +19,10 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strconv"
@@ -42,6 +44,40 @@ const WatchDatabase = "__sys:vlog_watch"
 // MaxConsistencyProof is the most hashes a consistency proof handed to a
 // cosigner may have (c2sp.org/tlog-witness, add-checkpoint).
 const MaxConsistencyProof = 63
+
+// ParseAddCheckpoint parses the body of an add-checkpoint request
+// (c2sp.org/tlog-witness): an old size line, the consistency proof's hashes in
+// base64, one per line, an empty line, and the checkpoint. It refuses a body of
+// another form with an InvalidCosignRequestError and leaves what the request
+// asks for, the length of the proof included, to Watches.Cosign.
+func ParseAddCheckpoint(body []byte) (oldSize uint64, consistency [][]byte, checkpoint []byte, err error) {
+	malformed := func(reason string) (uint64, [][]byte, []byte, error) {
+		return 0, nil, nil, &InvalidCosignRequestError{Reason: reason}
+	}
+	head, checkpoint, ok := bytes.Cut(body, []byte("\n\n"))
+	if !ok {
+		return malformed("no empty line before the checkpoint")
+	}
+	first, proofLines, hasProof := strings.Cut(string(head), "\n")
+	digits, ok := strings.CutPrefix(first, "old ")
+	oldSize, err = strconv.ParseUint(digits, 10, 64)
+	if !ok || err != nil || strconv.FormatUint(oldSize, 10) != digits {
+		return malformed("the first line is not an old size")
+	}
+	if !hasProof {
+		return oldSize, nil, checkpoint, nil
+	}
+	for line := range strings.SplitSeq(proofLines, "\n") {
+		// The decoder skips a carriage return, so only a line equal to the
+		// hash's own encoding is canonical.
+		hash, err := decodeCanonicalBase64(line)
+		if err != nil || len(hash) != sha256.Size || base64.StdEncoding.EncodeToString(hash) != line {
+			return malformed("consistency proof line " + strconv.Itoa(len(consistency)+1) + " is not a hash in base64")
+		}
+		consistency = append(consistency, hash)
+	}
+	return oldSize, consistency, checkpoint, nil
+}
 
 // WatchStore is the replicated store the watch records are kept in. Get
 // answers nil for a key that holds nothing, and each conditional write returns
@@ -144,17 +180,19 @@ func loadWatch(ctx context.Context, store WatchStore, tenantID, origin string) (
 	if raw == nil {
 		return nil, nil, &WatchNotFoundError{Origin: origin}
 	}
-	rec, err := decodeWatch(raw)
+	rec, err := decodeWatch(watchKeyOf(tenantID, origin), raw)
 	return rec, raw, err
 }
 
-func decodeWatch(raw []byte) (*watchRecord, error) {
+// decodeWatch decodes a watch record. One that does not decode is the node's
+// fault, and never an answer about the request that read it.
+func decodeWatch(key string, raw []byte) (*watchRecord, error) {
 	var rec watchRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return nil, &TableReadError{Err: err}
+		return nil, &CorruptTableError{Key: key, Reason: "watch record: " + err.Error()}
 	}
 	if len(rec.Keys) != len(rec.Cosigners) {
-		return nil, &TableReadError{Err: &InvalidWatchError{Reason: "the record has " + strconv.Itoa(len(rec.Keys)) + " keys for " + strconv.Itoa(len(rec.Cosigners)) + " cosigners"}}
+		return nil, &CorruptTableError{Key: key, Reason: "watch record of " + strconv.Quote(rec.Origin) + " has " + strconv.Itoa(len(rec.Keys)) + " keys for " + strconv.Itoa(len(rec.Cosigners)) + " cosigners"}
 	}
 	return &rec, nil
 }
@@ -264,8 +302,8 @@ func (r *watchRecord) trusted() ([]crypto.PublicKey, error) {
 // List returns tenantID's watches in the order of their origins.
 func (s *Watches) List(ctx context.Context, tenantID string) ([]Watch, error) {
 	var out []Watch
-	err := s.store.Scan(ctx, watchTenantPrefix(tenantID), func(_ string, value []byte) error {
-		rec, err := decodeWatch(value)
+	err := s.store.Scan(ctx, watchTenantPrefix(tenantID), func(key string, value []byte) error {
+		rec, err := decodeWatch(key, value)
 		if err != nil {
 			return err
 		}
@@ -412,18 +450,33 @@ func (s *Watches) openSigners(ctx context.Context, tenantID string, rec *watchRe
 			TenantID: tenantID, Database: WatchDatabase, Log: rec.Origin, KeyRef: rec.Keys[i].Ref, KeyVersion: uint32(i) + FirstKeyVersion,
 		})
 		if err != nil {
-			return nil, err
+			return nil, watchKeyError(rec.Origin, c.Name, err)
 		}
 		cosigner, err := newCosignerKey(c.Name, contextSigner{ctx: ctx, signer: signer})
 		if err != nil {
-			return nil, err
+			return nil, watchKeyError(rec.Origin, c.Name, err)
 		}
 		if !bytes.Equal(cosigner.publicKey, c.PublicKey) {
-			return nil, &InvalidSigningKeyError{Reason: "the provider's key is not the one cosigner " + c.Name + " records"}
+			return nil, &WatchKeyError{Origin: rec.Origin, Cosigner: c.Name, Reason: "the provider's key is not the recorded one"}
 		}
 		out = append(out, cosigner)
 	}
 	return out, nil
+}
+
+// watchKeyError tells a key the node has lost from an answer about the log: a
+// missing key would read as an unknown log, and an unusable one as a refused
+// checkpoint. Any other failure to open a key, such as a sealed or unreachable
+// provider, keeps its own type.
+func watchKeyError(origin, cosigner string, err error) error {
+	var (
+		missing *KeyNotFoundError
+		invalid *InvalidSigningKeyError
+	)
+	if errors.As(err, &missing) || errors.As(err, &invalid) {
+		return &WatchKeyError{Origin: origin, Cosigner: cosigner, Reason: err.Error()}
+	}
+	return err
 }
 
 // contextSigner is a HeadSigner as the crypto.Signer a Cosigner signs with,

@@ -2654,6 +2654,7 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodGet, "/vlog/watches", permission.VlogWatchManage, s.handleVlogWatchList)
 	s.route(http.MethodPost, "/vlog/watch/delete", permission.VlogWatchManage, s.handleVlogWatchDelete)
 	s.route(http.MethodPost, "/vlog/cosign", permission.VlogCosign, s.handleVlogCosign)
+	s.route(http.MethodPost, "/vlog/add-checkpoint", permission.VlogCosign, s.handleVlogAddCheckpoint)
 	s.route(http.MethodPost, "/vlog/key/rotate", permission.VlogSignHead, s.handleVlogRotateKey)
 	s.route(http.MethodPost, "/vlog/expire", permission.VlogExpire, s.handleVlogExpireBodies)
 

@@ -389,6 +389,19 @@ func (e *WatchNotFoundError) Error() string {
 	return "vlog: the log " + strconv.Quote(e.Origin) + " is not watched"
 }
 
+// WatchKeyError is returned when a node cannot cosign a watched log because it
+// has lost a key of the watch, or holds another one in its place. The
+// checkpoint is not at fault, and nothing is recorded for it.
+type WatchKeyError struct {
+	Origin   string
+	Cosigner string
+	Reason   string
+}
+
+func (e *WatchKeyError) Error() string {
+	return "vlog: the key of the cosigner " + strconv.Quote(e.Cosigner) + " of the watched log " + strconv.Quote(e.Origin) + " cannot sign: " + e.Reason
+}
+
 // CheckpointNotFoundError is returned when cosignatures are added for a tree
 // size the log holds no checkpoint of: only a checkpoint the log signed is
 // cosigned.
