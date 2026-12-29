@@ -16,12 +16,14 @@
 package tests_test
 
 import (
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -78,6 +80,20 @@ const (
 	// certificate is a separate, ordinary tenant-scoped identity and is the
 	// only one openMySQL/openPgSQL ever use.
 	adminCommonName = "admin"
+
+	// sealedTimeout bounds the wait for a new node to answer at all. It
+	// answers sealed: the Raft node host starts only after initialize.
+	sealedTimeout = 90 * time.Second
+
+	// initTimeout bounds the one `qrdb init` call. The ceremony derives keys,
+	// so on a loaded machine it runs well past provisionTimeout, and it takes
+	// effect once: a call that gives up early cannot be repeated.
+	initTimeout = "90s"
+
+	// tenantAdminCommonName is the first admin of the GORM tenant, which
+	// `tenant create` enrols with it. It grants the GORM identity its role and
+	// opens no SQL connection.
+	tenantAdminCommonName = "gorm-admin"
 
 	// nodeHostTimeout bounds the wait for qrdbd's Raft node host to
 	// materialize its host.id file.
@@ -246,8 +262,8 @@ func (s *wireServer) stop() {
 
 // startWireServer builds qrdbd and the qrdb CLI, mints a CA and the three leaf
 // certificates the run needs, starts a single-node qrdbd with both wire
-// protocol servers enabled, waits for it to elect a leader, provisions the
-// tenant the GORM identity authenticates into, and registers the TLS config
+// protocol servers enabled, initializes it, waits for it to elect a leader,
+// provisions the tenant the GORM identity authenticates into, and registers the TLS config
 // the mysql DSN refers to.
 //
 // The daemon is built with qrdbdharness.DefaultBuildTags, which includes
@@ -357,11 +373,19 @@ func startWireServer(tgt target) (*wireServer, error) {
 	}
 	srv.daemon = daemon
 
-	if err := qrdbdharness.WaitForNodeHost(dataDir, nodeHostTimeout); err != nil {
+	if err := daemon.WaitForHTTPUp(srv.adminURL("/health"), ca.Pool, nil, sealedTimeout); err != nil {
+		srv.stop()
+		return nil, &wireServerError{Op: "wait for the sealed node", Err: err}
+	}
+	if err := srv.initialize(cliBin, admin); err != nil {
+		srv.stop()
+		return nil, err
+	}
+	if err := daemon.WaitForNodeHost(dataDir, nodeHostTimeout); err != nil {
 		srv.stop()
 		return nil, &wireServerError{Op: "wait for node host", Err: err}
 	}
-	if err := qrdbdharness.WaitForHTTPOK(srv.adminURL("/health"), ca.Pool, nil, healthTimeout); err != nil {
+	if err := daemon.WaitForHTTPOK(srv.adminURL("/health"), ca.Pool, nil, healthTimeout); err != nil {
 		srv.stop()
 		return nil, &wireServerError{Op: "wait for /health", Err: err}
 	}
@@ -370,7 +394,7 @@ func startWireServer(tgt target) (*wireServer, error) {
 		srv.stop()
 		return nil, &wireServerError{Op: "load admin certificate", Err: err}
 	}
-	if err := qrdbdharness.WaitForLeader(srv.adminURL("/status"), ca.Pool, &adminCert, leaderTimeout); err != nil {
+	if err := daemon.WaitForLeader(srv.adminURL("/status"), ca.Pool, &adminCert, leaderTimeout); err != nil {
 		srv.stop()
 		return nil, &wireServerError{Op: "wait for leader", Err: err}
 	}
@@ -402,6 +426,25 @@ func (s *wireServer) adminURL(path string) string {
 	return "https://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(s.adminPort)) + path
 }
 
+// initialize runs `qrdb init`, the one system bootstrap of a new node. A node
+// boots sealed and starts neither Raft nor a wire listener before it. The call
+// binds the harness's own admin certificate, issued by the CA the node was
+// started with, as the bootstrap admin, so no credential is generated.
+func (s *wireServer) initialize(cli string, admin *qrdbdharness.KeyPair) error {
+	verb := []string{"--timeout", initTimeout, "init", "--barrier-strategy", "none", "--admin-cert", admin.CertPath}
+	for _, flag := range []string{"--so-pin-file", "--user-pin-file"} {
+		path := filepath.Join(s.workDir, flag[len("--"):])
+		if err := os.WriteFile(path, []byte(rand.Text()), 0o600); err != nil {
+			return &wireServerError{Op: "write " + flag, Err: err}
+		}
+		verb = append(verb, flag, path)
+	}
+	if out, err := s.runCLI(cli, admin, verb...); err != nil {
+		return &provisionError{Op: "init", Output: out, Err: err}
+	}
+	return nil
+}
+
 // provision creates the tenant and database the GORM wire sessions resolve
 // through, driving the shipped `qrdb` CLI over REST — the same route an
 // operator would take, and the one test/integration's tenant and database
@@ -424,25 +467,48 @@ func (s *wireServer) adminURL(path string) string {
 //     identity in turn needs a role and a user record, because every qrdb
 //     transport is default-deny — see grantProvisioningRole.
 func (s *wireServer) provision(cli string, admin *qrdbdharness.KeyPair) error {
+	// The node was started with this run's certificates, so it holds no CA key
+	// to sign a request with: the first admin brings its own certificate, and
+	// the CA that issued it becomes the tenant's trust anchor.
+	tenantAdmin, err := s.ca.Issue(s.workDir, qrdbdharness.WithSubject(tenantAdminCommonName, sqlTenant))
+	if err != nil {
+		return &wireServerError{Op: "issue tenant admin certificate", Err: err}
+	}
 	if out, err := s.runCLI(cli, admin,
-		"tenant", "create", "--id", sqlTenant, "--name", tenantDisplayName); err != nil {
+		"tenant", "create", "--id", sqlTenant, "--name", tenantDisplayName,
+		"--admin-username", tenantAdminCommonName,
+		"--admin-cert", tenantAdmin.CertPath,
+		"--trust-anchors", s.ca.CertPath); err != nil {
 		return &provisionError{Op: "tenant create " + sqlTenant, Output: out, Err: err}
 	}
 
-	roleID, err := s.grantProvisioningRole(cli, admin)
+	roleID, err := s.grantProvisioningRole(cli, tenantAdmin)
 	if err != nil {
 		return err
 	}
 	// The gorm identity authenticates by its mTLS certificate alone, so it is
-	// a certificate-only user with no email login key.
-	if out, err := s.runCLI(cli, admin, "users", "create",
+	// a certificate-only user with no email login key. Under the default
+	// auth.mtls_binding_policy a certificate authenticates as its account only
+	// once it is enrolled there.
+	out, err := s.runCLI(cli, tenantAdmin, "--output", "json", "users", "create",
 		"--username", sqlUser, "--tenant-id", sqlTenant, "--roles", roleID,
-		"--without-email-login-key"); err != nil {
+		"--without-email-login-key")
+	if err != nil {
 		return &provisionError{Op: "users create " + sqlUser, Output: out, Err: err}
+	}
+	var user struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(out), &user); err != nil {
+		return &provisionError{Op: "decode users create JSON", Output: out, Err: err}
+	}
+	if out, err := s.runCLI(cli, tenantAdmin, "users", "cert-binding", "add",
+		user.ID, "--cert", s.client.CertPath); err != nil {
+		return &provisionError{Op: "users cert-binding add " + sqlUser, Output: out, Err: err}
 	}
 
 	if out, err := s.runCLI(cli, s.client, "database", "create", sqlDatabase,
-		"--engine", "kv", "--backend", "pebble", "--sql-concurrency", sqlConcurrency); err != nil {
+		"--backend", "pebble", "--sql-concurrency", sqlConcurrency); err != nil {
 		return &provisionError{Op: "database create " + sqlDatabase, Output: out, Err: err}
 	}
 	if out, err := s.runCLI(cli, s.client, "database", "update-protocol", sqlDatabase,
@@ -463,8 +529,8 @@ func (s *wireServer) provision(cli string, admin *qrdbdharness.KeyPair) error {
 // is deliberately the minimum the two provisioning calls need; the SQL wire
 // path itself resolves services through the tenant, not through a per-
 // statement permission check, so no data-plane permission is granted here.
-func (s *wireServer) grantProvisioningRole(cli string, admin *qrdbdharness.KeyPair) (string, error) {
-	out, err := s.runCLI(cli, admin, "--output", "json", "roles", "create",
+func (s *wireServer) grantProvisioningRole(cli string, tenantAdmin *qrdbdharness.KeyPair) (string, error) {
+	out, err := s.runCLI(cli, tenantAdmin, "--output", "json", "roles", "create",
 		"--name", provisioningRoleName,
 		"--tenant-id", sqlTenant,
 		"--permissions", provisioningPermissions)
