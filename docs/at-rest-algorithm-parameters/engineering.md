@@ -114,6 +114,31 @@ number of version 2.
   Shamir barrier keyed before version 3 is not unsealed by this build.
 - The record is read by the node that wrote it, so no feature gate holds it.
 
+## Credential store
+
+`pkg/credentials/keywrap.go`. The header names an AEAD alone, `AES-256-GCM` for
+what is written; one that names a KDF or a MAC too is malformed. `sealed` is the
+output of the header's AEAD.
+
+| Record | Stored form | Associated data |
+|---|---|---|
+| credential value | `"QCK2" \|\| header \|\| sealed` | `"go-qrdb credential value\x00" \|\| header \|\| store key` |
+| data key wrapped by the software strategy | `header \|\| sealed` | `"go-qrdb credential data key\x00" \|\| header` |
+| data key record | JSON: `header`, `strategy`, `wrapped` | none: `wrapped` is `header \|\| data key` wrapped by the strategy |
+
+The record's header is the algorithm values are sealed under with that data
+key. A `KeyWrapper` takes no associated data, so the header is wrapped in front
+of the key, and a record whose header is not the wrapped one is refused with
+`*MalformedHeaderError`. A clustered node writes these forms once
+`credential-sealed-values` and `credential-algorithm-header` are both active,
+and plaintext values until then; a standalone node writes them from the first
+write.
+
+A value with the magic `QCK1` and a data key record or wrapped data key without
+a header are refused with `*MissingHeaderError`. A missing or malformed header
+of a value or a wrapped key also matches `credentials.ErrSealedValueCorrupt`; an
+unsupported algorithm does not.
+
 ## Refusals
 
 | Error | When |

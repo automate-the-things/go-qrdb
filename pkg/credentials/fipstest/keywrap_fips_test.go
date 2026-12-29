@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -40,10 +41,10 @@ import (
 // the system prefix, and a sealed value starts with the sealed magic.
 const (
 	valueKeyPrefix = "__sys:credentials/"
-	sealedMagic    = "QCK1"
+	sealedMagic    = "QCK2"
 	keySize        = 32
-	// A sealed value shorter than a 12-byte nonce and a 16-byte tag.
-	shortSealedSize = 12 + 16 - 1
+	// A 12-byte nonce and a 16-byte tag.
+	sealOverhead = 12 + 16
 )
 
 // The go:debug line above runs this package's tests in FIPS 140-only mode,
@@ -89,25 +90,38 @@ func TestKeyWrap_RoundTripsUnderFIPS140Only(t *testing.T) {
 	assert.True(t, same, "the value opens under FIPS 140-only")
 }
 
-// A data key wrapped before the FIPS nonce change, by cipher.NewGCM under
-// a caller-chosen nonce, still unwraps: the layout (12-byte nonce,
-// ciphertext, 16-byte tag) is unchanged. The vector was sealed by that code.
-func TestKeyWrap_OpensTheEarlierNonceLayout(t *testing.T) {
+// A data key wrapped without an algorithm header is refused as such, whichever
+// way its nonce was chosen: the vector was sealed by cipher.NewGCM under a
+// caller-chosen nonce, in the layout (12-byte nonce, ciphertext, 16-byte tag)
+// that opened before the header.
+func TestKeyWrap_RefusesTheEarlierNonceLayout(t *testing.T) {
+	ctx := context.Background()
 	kek := make([]byte, keySize)
 	for i := range kek {
 		kek[i] = byte(i)
 	}
-	sealed, err := hex.DecodeString("6f6c642d6e6f6e63652d31328b7b8c2e9c6dce1d7388801ecd81af074bd142640b71d8d8b07c471d24b7d6dad26546da05ac8ddfff7ac70b286ba614")
+	earlier, err := hex.DecodeString("6f6c642d6e6f6e63652d31328b7b8c2e9c6dce1d7388801ecd81af074bd142640b71d8d8b07c471d24b7d6dad26546da05ac8ddfff7ac70b286ba614")
 	require.NoError(t, err)
 	w, err := credentials.NewSoftwareKeyWrapper(kek)
 	require.NoError(t, err)
-	got, err := w.UnwrapKey(context.Background(), sealed)
-	require.NoError(t, err)
-	assert.Equal(t, "data key sealed by cipher.NewGCM", string(got))
+	got, err := w.UnwrapKey(ctx, earlier)
+	var missing *algparams.MissingHeaderError
+	require.ErrorAs(t, err, &missing)
+	require.ErrorIs(t, err, credentials.ErrSealedValueCorrupt)
+	assert.Nil(t, got)
 
-	sealed[len(sealed)-1] ^= 1
-	_, err = w.UnwrapKey(context.Background(), sealed)
-	require.ErrorIs(t, err, credentials.ErrSealedValueCorrupt, "a changed tag does not open")
-	_, err = w.UnwrapKey(context.Background(), sealed[:shortSealedSize])
+	// Put behind a header, the earlier layout does not open either: its
+	// associated data name no algorithm.
+	dataKey := bytes.Repeat([]byte{9}, keySize)
+	wrapped, err := w.WrapKey(ctx, dataKey)
+	require.NoError(t, err)
+	header := wrapped[:len(wrapped)-sealOverhead-len(dataKey)]
+	_, err = w.UnwrapKey(ctx, append(bytes.Clone(header), earlier...))
+	require.ErrorIs(t, err, credentials.ErrSealedValueCorrupt)
+
+	_, err = w.UnwrapKey(ctx, wrapped[:len(header)+sealOverhead-1])
 	require.ErrorIs(t, err, credentials.ErrSealedValueCorrupt, "a short value does not open")
+	wrapped[len(wrapped)-1] ^= 1
+	_, err = w.UnwrapKey(ctx, wrapped)
+	require.ErrorIs(t, err, credentials.ErrSealedValueCorrupt, "a changed tag does not open")
 }
