@@ -359,6 +359,14 @@ downgrade to a binary that lacks one of them is refused. The data features are
 left out because a standalone directory that never held such data must still
 start on a build without the tag.
 
+Every other start without a clustered Raft host reads the ledger too, before
+`lifecycle.ClaimRunMode` makes the first write under the directory: `qrdbd`
+(`cmd/qrdbd/start.go`), the Go SDK's in-process server
+(`sdk/go/standalone/server.go`) and the desktop application's embedded server
+(`cmd/qrdb/bindings_server.go`). A ledger that cannot be read refuses the start
+as well. A refused start leaves the directory as it was. Tested by
+`TestStandaloneStart_RefusesUnsupportedLedgerFeature` in each of the three.
+
 ### A round that cannot finish
 
 An activated decision cannot be withdrawn. If a member never acknowledges it,
