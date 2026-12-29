@@ -20,6 +20,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -101,6 +102,8 @@ func GenerateSigningKey(t SignatureType, version uint32) (SigningKey, error) {
 		_, key, err = ed25519.GenerateKey(rand.Reader)
 	case SignatureECDSAP256SHA256:
 		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case signatureMLDSA44:
+		key, err = mldsa.GenerateKey(mldsa.MLDSA44())
 	default:
 		return SigningKey{}, &UnsupportedKeyTypeError{Type: string(t)}
 	}
@@ -111,7 +114,8 @@ func GenerateSigningKey(t SignatureType, version uint32) (SigningKey, error) {
 }
 
 // NewSigningKey encodes key as the record at version. A key that is neither
-// Ed25519 nor ECDSA P-256 is refused with an *UnsupportedKeyTypeError.
+// Ed25519, ECDSA P-256 nor ML-DSA-44 is refused with an
+// *UnsupportedKeyTypeError.
 func NewSigningKey(version uint32, key crypto.Signer) (SigningKey, error) {
 	if version == 0 {
 		return SigningKey{}, &InvalidSigningKeyError{Reason: "key version 0"}
@@ -146,8 +150,12 @@ func (k SigningKey) Signer() (crypto.Signer, SignatureType, error) {
 	return key, t, nil
 }
 
-// signatureTypeOf maps a private key to the signature type it signs with.
+// signatureTypeOf maps a private key to the signature type it signs with. An
+// ML-DSA-44 key is a cosigner's: publicSignatureType refuses it for a head.
 func signatureTypeOf(key crypto.Signer) (SignatureType, error) {
+	if pub, ok := key.Public().(*mldsa.PublicKey); ok && pub != nil && pub.Parameters() == mldsa.MLDSA44() {
+		return signatureMLDSA44, nil
+	}
 	return publicSignatureType(key.Public())
 }
 

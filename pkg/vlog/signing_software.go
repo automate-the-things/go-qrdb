@@ -85,7 +85,11 @@ func NewSoftwareHeadSigner(name string, k SigningKey) (HeadSigner, error) {
 	if err != nil {
 		return nil, err
 	}
-	hash, err := KeyHash(name, key.Public())
+	keyHash := KeyHash
+	if t == signatureMLDSA44 {
+		keyHash = CosignatureKeyHash
+	}
+	hash, err := keyHash(name, key.Public())
 	if err != nil {
 		return nil, err
 	}
@@ -98,12 +102,13 @@ func (s *softwareSigner) KeyVersion() uint32           { return s.version }
 func (s *softwareSigner) SignatureType() SignatureType { return s.typ }
 func (s *softwareSigner) Public() crypto.PublicKey     { return s.key.Public() }
 
-// Sign signs msg: Ed25519 over the message itself, ECDSA over its SHA-256.
+// Sign signs msg: Ed25519 and ML-DSA-44 over the message itself, ECDSA over its
+// SHA-256.
 func (s *softwareSigner) Sign(ctx context.Context, msg []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.typ == SignatureEd25519 {
+	if s.typ == SignatureEd25519 || s.typ == signatureMLDSA44 {
 		return s.key.Sign(nil, msg, crypto.Hash(0))
 	}
 	digest := sha256.Sum256(msg)
