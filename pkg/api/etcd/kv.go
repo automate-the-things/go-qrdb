@@ -371,6 +371,9 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 // on a lease, a range op at a past revision, and a put with ignore_value or
 // ignore_lease.
 //
+// A request over maxTxnCommandSize, its nested txns included, is refused with
+// rpctypes.ErrGRPCRequestTooLarge before any of it is translated.
+//
 // Keys and range ends map through etcdRangeBounds from the store's key floor
 // (keyFloor), as Range and DeleteRange map them: a compare, range or delete
 // over the empty intersection below it reads as an absent key, and a put
@@ -380,14 +383,17 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 		return nil, rpctypes.ErrGRPCTooManyOps
 	}
 	floor := s.keyFloor()
+	if txnCommandSize(req, floor) > maxTxnCommandSize {
+		return nil, rpctypes.ErrGRPCRequestTooLarge
+	}
 	compares, holds, err := txnCompares(req.Compare, floor)
 	if err != nil {
 		return nil, err
 	}
 	success, failure, resp, err := s.executeTxn(ctx, req, compares, holds, floor, true)
 	if success == nil {
-		// Refused before executing: a malformed request, an over-size one,
-		// or a write to a store without revision history.
+		// Refused before executing: a malformed request, or a write to a
+		// store without revision history.
 		return nil, err
 	}
 	if readOptionsInactive(err) && (success.shaped || failure.shaped) {
@@ -456,9 +462,6 @@ func (s *kvServer) executeTxn(ctx context.Context, req *pb.TxnRequest, compares 
 	if (success.writes || failure.writes) && !keepsRevisionHistory(s.mvccSvc) {
 		return nil, nil, nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
 	}
-	if txnCommandSize(compares, success.ops, failure.ops) > maxTxnCommandSize {
-		return nil, nil, nil, rpctypes.ErrGRPCRequestTooLarge
-	}
 	if !holds {
 		resp, err = s.txSvc.Execute(ctx, nil, failure.ops, nil)
 		if resp != nil {
@@ -477,23 +480,94 @@ const maxTxnCommandSize = int(quicraftproto.MaxEntrySize) - 64<<10
 
 // txnOverheadBytes bounds what the transaction command adds to a compare's
 // or an op's keys and values: its type, target, result, revisions, lease and
-// the length prefixes of its fields.
+// the length prefixes of its fields. A nested transaction is an op of its own
+// and adds as much to what its compares and branches add.
 const txnOverheadBytes = 64
 
-// txnCommandSize is the size the transaction command of compares and ops
-// grows to once encoded, counted before anything is encoded, so an
-// over-limit transaction is refused without its frames ever being built.
-func txnCommandSize(compares []service.Compare, branches ...[]service.Op) int {
-	n := 0
-	for _, c := range compares {
-		n += len(c.Key) + len(c.RangeEnd) + len(c.Value) + txnOverheadBytes
+// txnCommandSize is the size the transaction command of req grows to once
+// encoded, with every compare and op of both branches and of every nested
+// transaction, each with the key and range end it carries from floor. It is
+// counted on the request itself, before any of it is translated, and stops at
+// the first compare or op that takes it past maxTxnCommandSize: what an
+// over-limit request costs does not grow with what it would expand to.
+func txnCommandSize(req *pb.TxnRequest, floor []byte) int {
+	return addTxnSize(0, req, floor, 0)
+}
+
+// addTxnSize adds to n the size of req, a transaction nested depth
+// transactions deep, and returns as soon as n is past maxTxnCommandSize. It
+// does not descend below the levels txnBranchAt accepts: a request nested
+// deeper is refused there, before anything is proposed.
+func addTxnSize(n int, req *pb.TxnRequest, floor []byte, depth int) int {
+	for _, c := range req.GetCompare() {
+		if n += txnCompareSize(c, floor); n > maxTxnCommandSize {
+			return n
+		}
 	}
-	for _, ops := range branches {
+	for _, ops := range [...][]*pb.RequestOp{req.GetSuccess(), req.GetFailure()} {
 		for _, op := range ops {
-			n += len(op.Key) + len(op.RangeEnd) + len(op.Value) + txnOverheadBytes
+			n += txnOpSize(op, floor)
+			if nested := op.GetRequestTxn(); nested != nil && n <= maxTxnCommandSize && depth+1 < protocol.MaxTxnDepth {
+				n = addTxnSize(n, nested, floor, depth+1)
+			}
+			if n > maxTxnCommandSize {
+				return n
+			}
 		}
 	}
 	return n
+}
+
+// txnCompareSize is what c adds to the transaction command: the service
+// compares txnCompares translates it to. A value compare is two, the second
+// (version > 0) without the value.
+func txnCompareSize(c *pb.Compare, floor []byte) int {
+	start, end, none := etcdRangeBounds(c.GetKey(), c.GetRangeEnd(), floor)
+	if none {
+		// Settled before the proposal; a nested transaction may carry
+		// neverHoldsCompare for it.
+		return txnOverheadBytes
+	}
+	n := len(start) + len(end) + txnOverheadBytes
+	if c.GetTarget() == pb.Compare_VALUE {
+		return 2*n + len(c.GetValue())
+	}
+	return n
+}
+
+// txnOpSize is what op adds to the transaction command: the service ops
+// txnBranchAt translates it to, a nested transaction without its compares and
+// branches.
+func txnOpSize(op *pb.RequestOp, floor []byte) int {
+	switch o := op.GetRequest().(type) {
+	case *pb.RequestOp_RequestRange:
+		return txnBoundsSize(o.RequestRange.GetKey(), o.RequestRange.GetRangeEnd(), floor)
+	case *pb.RequestOp_RequestPut:
+		r := o.RequestPut
+		n := len(r.GetKey()) + len(r.GetValue()) + txnOverheadBytes
+		if r.GetPrevKv() {
+			// The get of the key that precedes the put.
+			n += len(r.GetKey()) + txnOverheadBytes
+		}
+		return n
+	case *pb.RequestOp_RequestDeleteRange:
+		return txnBoundsSize(o.RequestDeleteRange.GetKey(), o.RequestDeleteRange.GetRangeEnd(), floor)
+	}
+	return txnOverheadBytes
+}
+
+// txnBoundsSize is what a read or delete of key and rangeEnd adds to the
+// transaction command: nothing over the empty intersection, which is not
+// sent, and one byte of range end for an open end, which is sent as a flag.
+func txnBoundsSize(key, rangeEnd, floor []byte) int {
+	start, end, open, none := txnRangeBounds(key, rangeEnd, floor)
+	switch {
+	case none:
+		return 0
+	case open:
+		return len(start) + 1 + txnOverheadBytes
+	}
+	return len(start) + len(end) + txnOverheadBytes
 }
 
 // txnCompares translates etcd compares to the transaction service's. A
