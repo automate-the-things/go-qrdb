@@ -292,8 +292,6 @@ var outsideGate = map[string]string{
 	// #2155: the standalone suite on arm64 is not a required check; it
 	// runs on the full tier, under integration-standalone's own if:.
 	arm64IntegrationJob: arm64IntegrationIf,
-	// #3288: the upstream GORM suite runs at night and gates no pull request.
-	"gorm-conformance": "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !github.event.pull_request.draft }}",
 }
 
 // arm64IntegrationIf is integration-standalone-arm64's if:, integration-standalone's
@@ -353,7 +351,7 @@ var (
 	webTierJobs          = []string{"test-typescript"}
 	codeTierJobs         = []string{"image", "lint-sweeps", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
-	nightlyTierJobs      = []string{"soak"}
+	nightlyTierJobs      = []string{"soak", "gorm-conformance"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}
 )
 
