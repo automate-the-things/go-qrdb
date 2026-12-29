@@ -52,11 +52,15 @@ func unservedCalls(tr *Transport) map[string]func() (bool, error) {
 			return r != nil, err
 		},
 		"VlogHead": func() (bool, error) {
-			r, err := tr.VlogHead(ctx, &vlogwire.LogRequest{})
+			r, err := tr.VlogHead(ctx, &vlogwire.HeadRequest{})
 			return r != nil, err
 		},
 		"VlogSignHead": func() (bool, error) {
 			r, err := tr.VlogSignHead(ctx, &vlogwire.LogRequest{})
+			return r != nil, err
+		},
+		"VlogAddCosignatures": func() (bool, error) {
+			r, err := tr.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
 			return r != nil, err
 		},
 		"VlogRotateKey": func() (bool, error) {

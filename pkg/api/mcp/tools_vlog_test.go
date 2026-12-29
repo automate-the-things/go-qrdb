@@ -245,6 +245,7 @@ var vlogToolArgs = map[string]map[string]any{
 	"qrdb_vlog_prove_consistency": {"log": "l", "size1": 2, "size2": 4},
 	"qrdb_vlog_head":              {"log": "l"},
 	"qrdb_vlog_sign_head":         {"log": "l"},
+	"qrdb_vlog_add_cosignatures":  {"log": "l", "checkpoint": "bm90ZQ=="},
 	"qrdb_vlog_rotate_key":        {"log": "l", "signing_key_type": "ecdsa-p256-sha256"},
 	"qrdb_vlog_expire_bodies":     {"log": "l", "cutoff": 2},
 }
@@ -261,8 +262,8 @@ func TestVlogTools_RoleMatrix(t *testing.T) {
 	f := newVlogFixture(t)
 	reads := []string{"qrdb_vlog_list", "qrdb_vlog_get", "qrdb_vlog_prove_inclusion", "qrdb_vlog_prove_consistency", "qrdb_vlog_head"}
 	admit := map[string][]string{
-		role.RoleNameAdmin:    append([]string{"qrdb_vlog_create", "qrdb_vlog_append", "qrdb_vlog_expire_bodies"}, reads...),
-		role.RoleNameOperator: append([]string{"qrdb_vlog_append", "qrdb_vlog_sign_head", "qrdb_vlog_rotate_key"}, reads...),
+		role.RoleNameAdmin:    append([]string{"qrdb_vlog_create", "qrdb_vlog_append", "qrdb_vlog_expire_bodies", "qrdb_vlog_add_cosignatures"}, reads...),
+		role.RoleNameOperator: append([]string{"qrdb_vlog_append", "qrdb_vlog_sign_head", "qrdb_vlog_rotate_key", "qrdb_vlog_add_cosignatures"}, reads...),
 		role.RoleNameUser:     append([]string{"qrdb_vlog_append"}, reads...),
 		role.RoleNameAuditor:  reads,
 	}
@@ -405,6 +406,13 @@ func TestVlogTools_CarryTheServiceResults(t *testing.T) {
 		t.Fatalf("sign head = %+v", signed)
 	}
 
+	var cosigned vlogwire.AddCosignaturesResult
+	res, err = vlogHandle(ctx, handleVlogAddCosignatures(svc), map[string]any{"log": "l", "checkpoint": "bm90ZQ=="})
+	vlogDecode(t, res, err, &cosigned)
+	if string(cosigned.Checkpoint) != "note" || cosigned.Report.Cosignatures == nil {
+		t.Fatalf("add cosignatures = %+v", cosigned)
+	}
+
 	var rotated vlogwire.RotateKeyResult
 	res, err = vlogHandle(ctx, handleVlogRotateKey(svc), map[string]any{"log": "l", "signing_key_type": "ecdsa-p256-sha256"})
 	vlogDecode(t, res, err, &rotated)
@@ -439,6 +447,7 @@ func TestVlogTools_RefuseBadArguments(t *testing.T) {
 		"missing entries":    {handleVlogAppend(svc), map[string]any{"log": "l"}, &RequiredParameterError{Parameter: "entries"}},
 		"entries not a list": {handleVlogAppend(svc), map[string]any{"log": "l", "entries": "aGk="}, &ToolArgumentError{Argument: "entries", Reason: "must be an array of strings"}},
 		"entry not a string": {handleVlogAppend(svc), map[string]any{"log": "l", "entries": []any{1}}, &ToolArgumentError{Argument: "entries", Reason: "must be an array of strings"}},
+		"missing checkpoint": {handleVlogAddCosignatures(svc), map[string]any{"log": "l"}, &RequiredParameterError{Parameter: "checkpoint"}},
 		"verifier keys":      {handleVlogCreate(svc), map[string]any{"log": "l", "verifier_keys": "vk"}, &ToolArgumentError{Argument: "verifier_keys", Reason: "must be an array of strings"}},
 	} {
 		res, err := vlogHandle(ctx, c.h, c.args)
@@ -456,6 +465,21 @@ func TestVlogTools_RefuseBadArguments(t *testing.T) {
 	want := (&ValueDecodeError{Field: "entries", Err: decodeErr}).Error()
 	if err != nil || res == nil || !res.IsError || res.Content[0].(mcpgo.TextContent).Text != want {
 		t.Fatalf("bad base64: res=%+v err=%v, want %q", res, err, want)
+	}
+	res, err = vlogHandle(ctx, handleVlogAddCosignatures(svc), map[string]any{"log": "l", "checkpoint": "!!"})
+	want = (&ValueDecodeError{Field: "checkpoint", Err: decodeErr}).Error()
+	if err != nil || res == nil || !res.IsError || res.Content[0].(mcpgo.TextContent).Text != want {
+		t.Fatalf("bad checkpoint: res=%+v err=%v, want %q", res, err, want)
+	}
+	for name, args := range map[string]map[string]any{
+		"cosigners not a list":     {"log": "l", "origin": "o", "cosigners": "w1"},
+		"cosigner key not base64":  {"log": "l", "origin": "o", "cosigners": []any{map[string]any{"public_key": "!!"}}},
+		"threshold not a number":   {"log": "l", "origin": "o", "cosign_threshold": "two"},
+		"threshold not an integer": {"log": "l", "origin": "o", "cosign_threshold": 1.5},
+	} {
+		if res, err := vlogHandle(ctx, handleVlogCreate(svc), args); err != nil || res == nil || !res.IsError {
+			t.Errorf("%s: res=%+v err=%v, want a tool error result", name, res, err)
+		}
 	}
 	if _, _, calls := svc.seen(); calls != 0 {
 		t.Fatalf("a refused argument reached the service %d times", calls)

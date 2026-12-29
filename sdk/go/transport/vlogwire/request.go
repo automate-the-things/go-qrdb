@@ -20,19 +20,23 @@ import "github.com/jeremyhahn/go-qrdb/pkg/vlog"
 // SDK's VlogClient. Each names a log within the request's database, in the
 // caller's own tenant: no request names a tenant.
 
-// LogRequest names a log: the head and sign-head request.
+// LogRequest names a log: the sign-head request.
 type LogRequest struct {
 	Log string `json:"log"`
 }
 
 // CreateRequest creates a log. SigningKeyType is empty for a log with no
-// head-signing key.
+// head-signing key. Cosigners are the keys whose cosignatures the log accepts
+// and CosignThreshold the number of their parties that make a checkpoint
+// cosigned; a log without cosigners names neither.
 type CreateRequest struct {
 	Log               string             `json:"log"`
 	Origin            string             `json:"origin,omitempty"`
 	VerifierKeys      []string           `json:"verifier_keys,omitempty"`
 	AllowExpireBodies bool               `json:"allow_expire_bodies,omitempty"`
 	SigningKeyType    vlog.SignatureType `json:"signing_key_type,omitempty"`
+	Cosigners         []vlog.CosignerKey `json:"cosigners,omitempty"`
+	CosignThreshold   int                `json:"cosign_threshold,omitempty"`
 }
 
 // ListRequest lists the logs of the request's database.
@@ -66,6 +70,20 @@ type ConsistencyRequest struct {
 	Log   string `json:"log"`
 	Size1 uint64 `json:"size1"`
 	Size2 uint64 `json:"size2"`
+}
+
+// HeadRequest reads a log's head. Cosigned asks for the newest checkpoint that
+// meets the log's cosigner threshold in place of the latest one.
+type HeadRequest struct {
+	Log      string `json:"log"`
+	Cosigned bool   `json:"cosigned,omitempty"`
+}
+
+// AddCosignaturesRequest hands a log cosignatures of one checkpoint:
+// Checkpoint is the checkpoint's signed note with the cosigners' lines.
+type AddCosignaturesRequest struct {
+	Log        string `json:"log"`
+	Checkpoint []byte `json:"checkpoint"`
 }
 
 // RotateKeyRequest rotates a log's head-signing key to a new key of

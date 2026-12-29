@@ -290,6 +290,7 @@ var quicToEmbeddedMethod = map[string]string{
 	"vector.SearchSimilar":                "SearchSimilar",
 	"vector.UpdateMetadata":               "UpdateMetadata",
 	"vector.Upsert":                       "UpsertVector",
+	"vlog.AddCosignatures":                "VlogAddCosignatures",
 	"vlog.Append":                         "VlogAppend",
 	"vlog.Create":                         "VlogCreate",
 	"vlog.ExpireBodies":                   "VlogExpireBodies",

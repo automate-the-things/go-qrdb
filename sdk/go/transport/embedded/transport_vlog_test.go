@@ -61,7 +61,7 @@ func TestVlog_EveryMethodRoundTripsThroughTheService(t *testing.T) {
 		t.Fatalf("VlogList = %+v, %v; want [ledger]", list, err)
 	}
 
-	head, err := tr.VlogHead(ctx, &vlogwire.LogRequest{Log: "ledger"})
+	head, err := tr.VlogHead(ctx, &vlogwire.HeadRequest{Log: "ledger"})
 	if err != nil || head.Size != 3 || len(head.Root) == 0 {
 		t.Fatalf("VlogHead = %+v, %v; want size 3 with a root", head, err)
 	}
@@ -107,7 +107,7 @@ func TestVlog_EveryMethodRoundTripsThroughTheService(t *testing.T) {
 
 func TestVlog_ServiceErrorsKeepTheirType(t *testing.T) {
 	tr, ctx := vlogTransport(t)
-	_, err := tr.VlogHead(ctx, &vlogwire.LogRequest{Log: "absent"})
+	_, err := tr.VlogHead(ctx, &vlogwire.HeadRequest{Log: "absent"})
 	var nf *vlog.LogNotFoundError
 	if !errors.As(err, &nf) {
 		t.Fatalf("VlogHead of an absent log: err = %v (%T), want *vlog.LogNotFoundError", err, err)

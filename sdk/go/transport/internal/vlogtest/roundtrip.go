@@ -38,7 +38,8 @@ func NewService(t *testing.T) service.LogService {
 // Run drives a log through every VlogClient method against a server over a
 // service from NewService, in the default database: create with a key,
 // append, read, list, both proofs, sign and verify the checkpoint, rotate
-// the key and verify under the new one, expire bodies, and an absent log.
+// the key and verify under the new one, expire bodies, cosign a checkpoint,
+// and an absent log.
 func Run(t *testing.T, c transport.VlogClient) {
 	t.Helper()
 	ctx := context.Background()
@@ -57,7 +58,7 @@ func Run(t *testing.T, c transport.VlogClient) {
 	if err != nil || *first != (vlogwire.AppendResult{FirstIndex: 0, Count: 1}) {
 		t.Fatalf("VlogAppend = %+v, %v; want first 0, count 1", first, err)
 	}
-	head1, err := c.VlogHead(ctx, &vlogwire.LogRequest{Log: "ledger"})
+	head1, err := c.VlogHead(ctx, &vlogwire.HeadRequest{Log: "ledger"})
 	if err != nil || head1.Size != 1 {
 		t.Fatalf("VlogHead = %+v, %v; want size 1", head1, err)
 	}
@@ -77,7 +78,7 @@ func Run(t *testing.T, c transport.VlogClient) {
 		t.Fatalf("VlogList = %+v, %v; want [ledger]", list, err)
 	}
 
-	head, err := c.VlogHead(ctx, &vlogwire.LogRequest{Log: "ledger"})
+	head, err := c.VlogHead(ctx, &vlogwire.HeadRequest{Log: "ledger"})
 	if err != nil || head.Size != 3 || len(head.Root) == 0 {
 		t.Fatalf("VlogHead = %+v, %v; want size 3 with a root", head, err)
 	}
@@ -152,7 +153,9 @@ func Run(t *testing.T, c transport.VlogClient) {
 		t.Fatalf("VlogExpireBodies on a log without expiry: err = %v (%T), want *vlog.ExpireNotAllowedError naming %+v", err, err, plainID)
 	}
 
-	_, missing := c.VlogHead(ctx, &vlogwire.LogRequest{Log: "absent"})
+	runCosign(ctx, t, c)
+
+	_, missing := c.VlogHead(ctx, &vlogwire.HeadRequest{Log: "absent"})
 	if knf := (*transport.KeyNotFoundError)(nil); !errors.As(missing, &knf) {
 		t.Fatalf("VlogHead of an absent log: err = %v (%T), want *transport.KeyNotFoundError", missing, missing)
 	}
@@ -160,6 +163,10 @@ func Run(t *testing.T, c transport.VlogClient) {
 	// returns: the state machine catches it, not a pre-proposal check, and
 	// the refusal must not reach the caller as a generic one.
 	writes := map[string]func() error{
+		"VlogAddCosignatures": func() error {
+			_, err := c.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{Log: "absent", Checkpoint: resigned.Checkpoint})
+			return err
+		},
 		"VlogAppend": func() error {
 			_, err := c.VlogAppend(ctx, &vlogwire.AppendRequest{Log: "absent", Entries: [][]byte{[]byte("x")}})
 			return err

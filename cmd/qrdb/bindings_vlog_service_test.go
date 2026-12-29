@@ -37,12 +37,15 @@ func newTestVlogBinding(t *testing.T) *VlogBinding {
 // TestVlogBinding_Lifecycle drives a log through every VlogBinding method.
 func TestVlogBinding_Lifecycle(t *testing.T) {
 	b := newTestVlogBinding(t)
+	w := servicetest.NewCosigner(t, "w1.example.com")
 
 	created, err := b.Create("", &vlogwire.CreateRequest{
 		Log:               "events",
 		Origin:            "example.com/events",
 		AllowExpireBodies: true,
 		SigningKeyType:    vlog.SignatureEd25519,
+		Cosigners:         []vlog.CosignerKey{w.Key},
+		CosignThreshold:   1,
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -66,7 +69,7 @@ func TestVlogBinding_Lifecycle(t *testing.T) {
 		t.Fatalf("Get = %+v, %v; want entries b, c", got, err)
 	}
 
-	head, err := b.Head("", &vlogwire.LogRequest{Log: "events"})
+	head, err := b.Head("", &vlogwire.HeadRequest{Log: "events"})
 	if err != nil || head.Size != 3 || len(head.Root) == 0 {
 		t.Fatalf("Head = %+v, %v; want size 3 with a root", head, err)
 	}
@@ -86,6 +89,12 @@ func TestVlogBinding_Lifecycle(t *testing.T) {
 		t.Fatalf("SignHead = %+v, %v; want a signed head of size 3 and a checkpoint", signed, err)
 	}
 
+	cosigned := w.Cosign(t, "example.com/events", vlog.HeadKey{Version: created.Key.Version, PublicKey: created.Key.PublicKey}, signed.Checkpoint)
+	added, err := b.AddCosignatures("", &vlogwire.AddCosignaturesRequest{Log: "events", Checkpoint: cosigned})
+	if err != nil || !bytes.Equal(added.Checkpoint, cosigned) || !added.Report.Cosigned {
+		t.Fatalf("AddCosignatures = %+v, %v; want the cosigned checkpoint", added, err)
+	}
+
 	rotated, err := b.RotateKey("", &vlogwire.RotateKeyRequest{Log: "events", SigningKeyType: vlog.SignatureEd25519})
 	if err != nil || rotated.Key.Version <= created.Key.Version {
 		t.Fatalf("RotateKey = %+v, %v; want a version above %d", rotated, err, created.Key.Version)
@@ -101,7 +110,7 @@ func TestVlogBinding_Lifecycle(t *testing.T) {
 // does not exist.
 func TestVlogBinding_ServiceError(t *testing.T) {
 	b := newTestVlogBinding(t)
-	if _, err := b.Head("", &vlogwire.LogRequest{Log: "missing"}); err == nil {
+	if _, err := b.Head("", &vlogwire.HeadRequest{Log: "missing"}); err == nil {
 		t.Fatal("Head of a missing log succeeded")
 	}
 }

@@ -95,6 +95,21 @@ func vlogQueryUint(w http.ResponseWriter, r *http.Request, param string, require
 	return v, true
 }
 
+// vlogQueryBool parses the optional named query parameter, writing 400 when it
+// is malformed. An absent one is false.
+func vlogQueryBool(w http.ResponseWriter, r *http.Request, param string) (value, ok bool) {
+	raw := r.URL.Query().Get(param)
+	if raw == "" {
+		return false, true
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: param, Err: err})
+		return false, false
+	}
+	return v, true
+}
+
 // handleVlogCreate creates a verifiable log.
 func (s *Server) handleVlogCreate(w http.ResponseWriter, r *http.Request) {
 	logSvc := s.logService(w)
@@ -113,6 +128,8 @@ func (s *Server) handleVlogCreate(w http.ResponseWriter, r *http.Request) {
 		VerifierKeys:      req.VerifierKeys,
 		AllowExpireBodies: req.AllowExpireBodies,
 		SigningKeyType:    req.SigningKeyType,
+		Cosigners:         req.Cosigners,
+		CosignThreshold:   req.CosignThreshold,
 	})
 	if err != nil {
 		s.writeVlogError(w, r, body, err)
@@ -249,13 +266,17 @@ func (s *Server) handleVlogHead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	cosigned, ok := vlogQueryBool(w, r, "cosigned")
+	if !ok {
+		return
+	}
 	ctx := r.Context()
-	resp, err := logSvc.Head(ctx, &service.HeadRequest{LogRef: vlogRef(ctx, log)})
+	resp, err := logSvc.Head(ctx, &service.HeadRequest{LogRef: vlogRef(ctx, log), Cosigned: cosigned})
 	if err != nil {
 		s.writeVlogError(w, r, nil, err)
 		return
 	}
-	writeJSON(w, vlogwire.HeadOf(resp.Head))
+	writeJSON(w, vlogwire.HeadOf(resp.Head, resp.Report))
 }
 
 // handleVlogSignHead signs a verifiable log's current head.
@@ -276,6 +297,27 @@ func (s *Server) handleVlogSignHead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, &vlogwire.SignHeadResult{Head: resp.Head, Checkpoint: resp.Checkpoint})
+}
+
+// handleVlogAddCosignatures stores the signature lines of a log's configured
+// cosigners with the checkpoint they cover.
+func (s *Server) handleVlogAddCosignatures(w http.ResponseWriter, r *http.Request) {
+	logSvc := s.logService(w)
+	if logSvc == nil {
+		return
+	}
+	var req vlogwire.AddCosignaturesRequest
+	body, ok := s.decodeVlogBody(w, r, &req)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	resp, err := logSvc.AddCosignatures(ctx, &service.AddCosignaturesRequest{LogRef: vlogRef(ctx, req.Log), Checkpoint: req.Checkpoint})
+	if err != nil {
+		s.writeVlogError(w, r, body, err)
+		return
+	}
+	writeJSON(w, &vlogwire.AddCosignaturesResult{Checkpoint: resp.Checkpoint, Report: vlogwire.Report(resp.Report)})
 }
 
 // handleVlogRotateKey appends a new head key of the named type to a log's

@@ -200,15 +200,19 @@ type ConsistencyResponse struct {
 	Hashes [][]byte
 }
 
-// HeadRequest reads a log's head.
+// HeadRequest reads a log's head. Cosigned asks for the newest checkpoint
+// that meets the log's cosigner threshold in place of the latest one.
 type HeadRequest struct {
 	LogRef
+	Cosigned bool
 }
 
 // HeadResponse holds the head: size, root, the lowest unexpired index and
-// the latest checkpoint.
+// the checkpoint asked for with the cosignature lines stored with it. Report
+// is what those lines amount to, nil for a log with no cosigners.
 type HeadResponse struct {
-	Head vlog.Head
+	Head   vlog.Head
+	Report *vlog.CosignReport
 }
 
 // SignHeadRequest signs the log's current head.

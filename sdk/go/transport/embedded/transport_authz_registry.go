@@ -189,6 +189,7 @@ var operationPermissions = map[string]permission.Permission{
 	"VlogProveConsistency": permission.VlogProof,
 	"VlogHead":             permission.VlogHead,
 	"VlogSignHead":         permission.VlogSignHead,
+	"VlogAddCosignatures":  permission.VlogCosign,
 	"VlogRotateKey":        permission.VlogSignHead,
 	"VlogExpireBodies":     permission.VlogExpire,
 

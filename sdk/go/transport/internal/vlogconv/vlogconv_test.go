@@ -81,7 +81,7 @@ func (f *fakeClient) VlogProveConsistency(_ context.Context, in *pb.VlogProveCon
 }
 
 func (f *fakeClient) VlogHead(_ context.Context, in *pb.VlogHeadRequest, _ ...grpc.CallOption) (*pb.VlogHeadResponse, error) {
-	r, err := f.answer(in, &pb.VlogHeadResponse{Size: 3, Root: []byte("r"), BodiesFrom: 1, Checkpoint: []byte("cp"), CheckpointSize: 2})
+	r, err := f.answer(in, &pb.VlogHeadResponse{Size: 3, Root: []byte("r"), BodiesFrom: 1, Checkpoint: []byte("cp"), CheckpointSize: 2, Report: fakeReport()})
 	return as[pb.VlogHeadResponse](r), err
 }
 
@@ -91,6 +91,25 @@ func (f *fakeClient) VlogSignHead(_ context.Context, in *pb.VlogSignHeadRequest,
 		Checkpoint: []byte("note"),
 	})
 	return as[pb.VlogSignHeadResponse](r), err
+}
+
+func (f *fakeClient) VlogAddCosignatures(_ context.Context, in *pb.VlogAddCosignaturesRequest, _ ...grpc.CallOption) (*pb.VlogAddCosignaturesResponse, error) {
+	r, err := f.answer(in, &pb.VlogAddCosignaturesResponse{Checkpoint: in.GetCheckpoint(), Report: fakeReport()})
+	return as[pb.VlogAddCosignaturesResponse](r), err
+}
+
+// fakeReport is the report the fake client answers, and wantReport what the
+// caller makes of it.
+func fakeReport() *pb.VlogCosignReport {
+	return &pb.VlogCosignReport{
+		Size: 2, Root: []byte("r2"), Threshold: 1, Cosigned: true,
+		Cosignatures: []*pb.VlogCosignature{{Cosigner: "w1", Timestamp: 7}},
+	}
+}
+
+var wantReport = vlogwire.CosignReport{
+	Size: 2, Root: []byte("r2"), Threshold: 1, Cosigned: true,
+	Cosignatures: []vlogwire.Cosignature{{Cosigner: "w1", Timestamp: 7}},
 }
 
 func (f *fakeClient) VlogRotateKey(_ context.Context, in *pb.VlogRotateKeyRequest, _ ...grpc.CallOption) (*pb.VlogRotateKeyResponse, error) {
@@ -135,6 +154,7 @@ func calls(c Caller, nilReq bool) map[string]error {
 		_, out["VlogProveConsistency"] = c.ProveConsistency(ctx, nil)
 		_, out["VlogHead"] = c.Head(ctx, nil)
 		_, out["VlogSignHead"] = c.SignHead(ctx, nil)
+		_, out["VlogAddCosignatures"] = c.AddCosignatures(ctx, nil)
 		_, out["VlogRotateKey"] = c.RotateKey(ctx, nil)
 		_, out["VlogExpireBodies"] = c.ExpireBodies(ctx, nil)
 		return out
@@ -145,8 +165,9 @@ func calls(c Caller, nilReq bool) map[string]error {
 	_, out["VlogGet"] = c.Get(ctx, &vlogwire.GetRequest{Log: "l"})
 	_, out["VlogProveInclusion"] = c.ProveInclusion(ctx, &vlogwire.InclusionRequest{Log: "l"})
 	_, out["VlogProveConsistency"] = c.ProveConsistency(ctx, &vlogwire.ConsistencyRequest{Log: "l"})
-	_, out["VlogHead"] = c.Head(ctx, &vlogwire.LogRequest{Log: "l"})
+	_, out["VlogHead"] = c.Head(ctx, &vlogwire.HeadRequest{Log: "l"})
 	_, out["VlogSignHead"] = c.SignHead(ctx, &vlogwire.LogRequest{Log: "l"})
+	_, out["VlogAddCosignatures"] = c.AddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{Log: "l"})
 	_, out["VlogRotateKey"] = c.RotateKey(ctx, &vlogwire.RotateKeyRequest{Log: "l"})
 	_, out["VlogExpireBodies"] = c.ExpireBodies(ctx, &vlogwire.ExpireRequest{Log: "l"})
 	return out
@@ -198,10 +219,21 @@ func TestCaller_ConvertsEveryRequestAndResult(t *testing.T) {
 		t.Fatalf("ProveConsistency = %+v, %v", cons, err)
 	}
 
-	head, err := c.Head(ctx, &vlogwire.LogRequest{Log: "l"})
-	wantHead := &vlogwire.Head{Size: 3, Root: []byte("r"), BodiesFrom: 1, Checkpoint: []byte("cp"), CheckpointSize: 2}
+	head, err := c.Head(ctx, &vlogwire.HeadRequest{Log: "l", Cosigned: true})
+	wantHead := &vlogwire.Head{Size: 3, Root: []byte("r"), BodiesFrom: 1, Checkpoint: []byte("cp"), CheckpointSize: 2, Report: &wantReport}
 	if err != nil || !reflect.DeepEqual(head, wantHead) {
 		t.Fatalf("Head = %+v, %v", head, err)
+	}
+	if in := f.last.(*pb.VlogHeadRequest); in.GetLog() != "l" || !in.GetCosigned() {
+		t.Fatalf("Head sent %+v", in)
+	}
+
+	added, err := c.AddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{Log: "l", Checkpoint: []byte("note")})
+	if err != nil || !reflect.DeepEqual(added, &vlogwire.AddCosignaturesResult{Checkpoint: []byte("note"), Report: wantReport}) {
+		t.Fatalf("AddCosignatures = %+v, %v", added, err)
+	}
+	if in := f.last.(*pb.VlogAddCosignaturesRequest); in.GetLog() != "l" {
+		t.Fatalf("AddCosignatures sent %+v", in)
 	}
 
 	signed, err := c.SignHead(ctx, &vlogwire.LogRequest{Log: "l"})
