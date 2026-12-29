@@ -1,6 +1,6 @@
 # At-Rest Algorithm Parameters — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-28
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-29
 > Conflicts with this document are defects. Fix them here first.
 
 SPEC row: `at-rest-algorithm-parameters` ([SPEC.md](../SPEC.md), planned). The
@@ -102,6 +102,7 @@ registered algorithms are approved.
 |---|---|
 | `TestHeader_RoundTripsEveryIdentifier` | every registered identifier is stored and read back |
 | `TestHeader_GoldenBytes` | the stored layout |
+| `TestHeader_CarriesContractNames` | every registered identifier is a name of the agility contract, stored as text; a numeric code is refused |
 | `TestParse_RefusesMissingTruncatedAndUnknown` | the refusals above, a cut at every byte included |
 | `TestRegistry_RefusesIdentifierTheBuildDisallows` | an algorithm FIPS 140 mode forbids never sees the key |
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
