@@ -229,3 +229,45 @@ func TestFactorExpiry_ReadLeavesFactorStored(t *testing.T) {
 	h.wantListed(c, cert.ID)
 	h.wantActive(c, true)
 }
+
+// A rotation reads the time more than once. A factor that expires between two
+// of those reads is refused as absent, and nothing is replaced.
+func TestFactorExpiry_FactorExpiresDuringRotation(t *testing.T) {
+	const maxReads = 20
+	for before := range maxReads {
+		h := newExpiryHarness(t)
+		start := h.clock
+		notAfter := time.Unix(start.Add(time.Hour).Unix(), 0).UTC()
+		a, cert := h.bound("a", notAfter)
+		reads := 0
+		h.svc.nowFunc = func() time.Time {
+			reads++
+			if reads > before {
+				return notAfter
+			}
+			return start
+		}
+		next := mtlsFactor("next", a, []byte("next"))
+		next.SPKICredential = []byte("spki-next")
+		err := h.svc.Rotate(t.Context(), cert.ID, next)
+		if err == nil {
+			if before < 2 {
+				t.Fatalf("Rotate succeeded with the factor expired at time read %d", before+1)
+			}
+			h.svc.nowFunc = func() time.Time { return start }
+			old, err := h.svc.Get(t.Context(), cert.ID)
+			if err != nil || old.RevokedAt == nil {
+				t.Fatalf("the rotated factor = %+v, %v, want it revoked", old, err)
+			}
+			h.wantStored(next, true)
+			return
+		}
+		var notFound *auth.FactorNotFoundError
+		if !errors.As(err, &notFound) || notFound.FactorID != cert.ID {
+			t.Fatalf("Rotate, expired at time read %d = %v, want *auth.FactorNotFoundError for %s", before+1, err, cert.ID)
+		}
+		h.wantStored(cert, true)
+		h.wantStored(next, false)
+	}
+	t.Fatalf("Rotate still refused with %d time reads before the expiry", maxReads)
+}
