@@ -344,8 +344,13 @@ func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest
 // timestamp. In an unmarked command, 0 stands for a missing bound. A missing
 // start then means 1970, which is what a start of 0 asks for, but a missing
 // end means no end, so an end of exactly 0 is refused until the feature is
-// active.
+// active, and so is every other range the previous keys cannot hold
+// (previousKeysHold). A request no replica would accept, such as a reversed
+// range, is refused here too, before it is proposed.
 func (s *TimeSeriesService) deleteBounds(req *DeleteRequest, compoundKeys bool) (startNs, endNs int64, err error) {
+	if err := req.Validate(); err != nil {
+		return 0, 0, err
+	}
 	if compoundKeys {
 		startNs, endNs = math.MinInt64, math.MaxInt64
 	}
@@ -354,11 +359,24 @@ func (s *TimeSeriesService) deleteBounds(req *DeleteRequest, compoundKeys bool) 
 	}
 	if !req.EndTime.IsZero() {
 		endNs = clampedUnixNano(req.EndTime)
-		if endNs == 0 && !compoundKeys {
-			return 0, 0, &feature.NotActiveError{Feature: timeSeriesCompoundKeys, ShardID: s.shardID}
-		}
+	}
+	if !compoundKeys && !previousKeysHold(startNs, endNs, !req.EndTime.IsZero()) {
+		return 0, 0, &feature.NotActiveError{Feature: timeSeriesCompoundKeys, ShardID: s.shardID}
 	}
 	return startNs, endNs, nil
+}
+
+// previousKeysHold reports whether an unmarked delete from startNs to endNs,
+// or to no end without bounded, removes the points of that range and no
+// others. The previous keys hold a timestamp as an unsigned number, which puts
+// every time before 1970 after every later one, and the scan ends at the
+// timestamp after endNs. So a range must lie on one side of 1970 together with
+// that timestamp, and one before 1970 must have an end.
+func previousKeysHold(startNs, endNs int64, bounded bool) bool {
+	if startNs < 0 {
+		return bounded && endNs < -1
+	}
+	return !bounded || endNs > 0
 }
 
 // clampedUnixNano returns t in nanoseconds, or the nearest timestamp a point
@@ -431,11 +449,22 @@ func (s *TimeSeriesService) checkTimeSeriesRetentionEnabled() error {
 // consensus, so every replica deletes the identical set of points. Refused
 // with *feature.NotActiveError until every replica of the group can
 // apply protocol.OpTSApplyRetention (see checkTimeSeriesRetentionEnabled).
+// A cutoff before 1970 is refused the same way until the compound keys are in
+// use: the previous keys put such a time after every later one, so the sweep
+// would delete every point since 1970.
 func (s *TimeSeriesService) ApplyRetention(ctx context.Context, metric string, cutoff time.Time) error {
 	if err := s.checkTimeSeriesRetentionEnabled(); err != nil {
 		return err
 	}
-	cmd, encErr := protocol.EncodeTSApplyRetention(metric, cutoff.UnixNano(), s.compoundKeysEnabled())
+	if metric == "" {
+		return &timeseries.InvalidMetricError{}
+	}
+	compoundKeys := s.compoundKeysEnabled()
+	cutoffNs := clampedUnixNano(cutoff)
+	if cutoffNs < 0 && !compoundKeys {
+		return &feature.NotActiveError{Feature: timeSeriesCompoundKeys, ShardID: s.shardID}
+	}
+	cmd, encErr := protocol.EncodeTSApplyRetention(metric, cutoffNs, compoundKeys)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
