@@ -33,7 +33,12 @@ users, err := dao.Find(ctx).Where("Email = ?", "alice@example.com").Execute()
 
 In a tenant's own store, open the DAO with `sdk.OpenTenantDAO`, on every
 request if you like: it registers the indexes once and proposes nothing after
-that. Its records are kept apart from the tenant's databases, so read them back
+that. An index keeps the definition it was first registered with: an open whose
+struct tags say something else, such as `unique` on a field first indexed
+without it, is refused. `sdk.DAOWithDatabase` with a new name registers another
+index over the same records.
+
+The DAO's records are kept apart from the tenant's databases, so read them back
 through `sdk.OpenTenantDAO` too. The tenant's store needs an atomic
 compare-and-swap, which every store a qrdb node serves has; the open refuses a
 store without one with `sdk.ErrKVAtomicWriteUnsupported`.

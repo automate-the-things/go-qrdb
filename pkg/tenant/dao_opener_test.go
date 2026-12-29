@@ -772,41 +772,78 @@ func TestOpenDAO_AnotherCallersRefusalIsLeftForThem(t *testing.T) {
 	reported("data probe")
 }
 
-func TestOpenDAO_ChangedDefinitionIsRegisteredEachTime(t *testing.T) {
+func TestOpenDAO_ChangedDefinitionIsRefused(t *testing.T) {
 	shared, _, resolver := newOpenerFixture(t)
 	ctx := context.Background()
-	openText := func() {
-		t.Helper()
-		_, err := OpenDAO(ctx, resolver, "acme", "rank", func() *rankText { return &rankText{} })
-		require.NoError(t, err)
+	openText := func(opts ...dao.Option) error {
+		_, err := OpenDAO(ctx, resolver, "acme", "rank", func() *rankText { return &rankText{} }, opts...)
+		return err
 	}
-	openNumber := func() {
-		t.Helper()
-		_, err := OpenDAO(ctx, resolver, "acme", "rank", func() *rankNumber { return &rankNumber{} })
-		require.NoError(t, err)
+	openNumber := func(opts ...dao.Option) error {
+		_, err := OpenDAO(ctx, resolver, "acme", "rank", func() *rankNumber { return &rankNumber{} }, opts...)
+		return err
 	}
-	for i, numeric := range []bool{true, false, true} {
-		if numeric {
-			openNumber()
-			openNumber()
-		} else {
-			openText()
-			openText()
-		}
-		_, ei := shared.index(t, "rank.Rank")
-		assert.Equal(t, numeric, ei.Numeric, "open %d left the other definition's index", i)
-		assert.Equal(t, i+1, shared.registrations())
-	}
+	require.NoError(t, openText())
+	require.ErrorContains(t, openNumber(), "rank.Rank")
+	_, ei := shared.index(t, "rank.Rank")
+	assert.False(t, ei.Numeric, "the refused definition replaced the index")
+	assert.Equal(t, 1, shared.registrations(), "a refused definition was proposed")
+	require.NoError(t, openText())
 
-	// A replacement that fails leaves neither definition recorded.
+	// Another database name is another index.
+	require.NoError(t, openNumber(dao.WithDatabase("db")))
+	require.Error(t, openText(dao.WithDatabase("db")))
+	assert.Equal(t, 2, shared.registrations())
+
+	// A definition whose registration failed may have reached the store, so it
+	// stays the only one, and is registered again.
 	noLeader := errors.New("no leader")
 	shared.failWith(noLeader)
-	_, err := OpenDAO(ctx, resolver, "acme", "rank", func() *rankText { return &rankText{} })
-	require.ErrorIs(t, err, noLeader)
+	require.ErrorIs(t, openText(dao.WithDatabase("other")), noLeader)
 	shared.failWith(nil)
 	before := shared.registrations()
-	openNumber()
+	require.Error(t, openNumber(dao.WithDatabase("other")))
+	assert.Equal(t, before, shared.registrations())
+	require.NoError(t, openText(dao.WithDatabase("other")))
 	assert.Equal(t, before+1, shared.registrations())
+}
+
+// Two processes open the entity type with different definitions. They share
+// the store and nothing else, so neither waits for the other's turn. Whatever
+// the order, the store ends with the index the record names, and an open with
+// the other definition is refused.
+func TestOpenDAO_ProcessesWithOtherDefinitionsAgree(t *testing.T) {
+	ctx := context.Background()
+	store := newRegisteringStore()
+	store.entered, store.release = make(chan struct{}, 2), make(chan struct{})
+	r := &foreignResolver{store: store}
+	// The turns are kept by tenant id: two ids over one store are two processes.
+	openText := func() error {
+		_, err := OpenDAO(ctx, r, "process-a", "rank", func() *rankText { return &rankText{} })
+		return err
+	}
+	openNumber := func() error {
+		_, err := OpenDAO(ctx, r, "process-b", "rank", func() *rankNumber { return &rankNumber{} })
+		return err
+	}
+	text, number := make(chan error, 1), make(chan error, 1)
+	go func() { text <- openText() }()
+	<-store.entered // the text index is on its way to the store
+	go func() { number <- openNumber() }()
+	select {
+	case <-store.entered: // both are
+	case err := <-number:
+		require.Error(t, err)
+		number <- err
+	}
+	close(store.release)
+	require.NoError(t, <-text)
+	require.Error(t, <-number, "both processes got the index they asked for")
+
+	_, ei := store.index(t, "rank.Rank")
+	assert.False(t, ei.Numeric, "the store has the refused definition's index")
+	require.NoError(t, openText())
+	require.Error(t, openNumber())
 }
 
 func TestOpenDAO_DroppedIndexIsRegisteredAgain(t *testing.T) {
@@ -883,7 +920,7 @@ func TestOpenDAO_FindOnABarrierStoreWithoutIndexes(t *testing.T) {
 	}
 }
 
-func TestOpenDAO_UnsupportedIndexesWriteNothing(t *testing.T) {
+func TestOpenDAO_UnsupportedIndexesAreRecordedOnce(t *testing.T) {
 	shared, _, resolver := newOpenerFixture(t)
 	shared.failWith(kvstore.ErrIndexUnsupported)
 	openItems(t, resolver, "acme")
@@ -893,7 +930,7 @@ func TestOpenDAO_UnsupportedIndexesWriteNothing(t *testing.T) {
 	after, err := shared.List(context.Background(), "")
 	require.NoError(t, err)
 	assert.ElementsMatch(t, before, after)
-	assert.Len(t, after, 1, "only the epoch is stored")
+	assert.Len(t, after, 4, "only the epoch and the definitions of the three indexes are stored")
 }
 
 func TestDAOsHoldRecords(t *testing.T) {

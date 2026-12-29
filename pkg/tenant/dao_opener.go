@@ -14,12 +14,12 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"strconv"
 	"sync"
 	"time"
@@ -33,9 +33,9 @@ import (
 // databases live beside them, at "{database}/", so the first segment holds a
 // character no database name may contain.
 //
-//	~dao/epoch/{incarnation}          the epoch of that incarnation
-//	~dao/{epoch}/{entityType}/{id}    the records
-//	~dao/{epoch}.indexes/{entityType} the index definitions registered
+//	~dao/epoch/{incarnation}         the epoch of that incarnation
+//	~dao/{epoch}/{entityType}/{id}   the records
+//	~dao/{epoch}.indexes/{indexName} the definition that index has
 //
 // The epoch is drawn at random by the incarnation's first open. A tenant
 // created again under the same id is another incarnation and draws another
@@ -56,17 +56,9 @@ func daoEpochKey(created time.Time) string {
 
 func daoRecordsPrefix(epoch string) string { return daoKeyspace + epoch + "/" }
 
-func daoIndexesKey(epoch, entityType string) string {
-	return daoKeyspace + epoch + ".indexes/" + entityType
+func daoIndexKey(epoch, indexName string) string {
+	return daoKeyspace + epoch + ".indexes/" + indexName
 }
-
-// daoRegisterAttempts bounds how often one open registers again because
-// another node registered other definitions of the entity type meanwhile.
-const daoRegisterAttempts = 8
-
-// errDAOIndexesContended is returned when every attempt met another
-// registration of the same entity type.
-var errDAOIndexesContended = errors.New("the entity type's indexes are being registered with other definitions")
 
 // OpenDAO opens a GenericDAO for entityType in tenantID's own store.
 //
@@ -90,12 +82,16 @@ var errDAOIndexesContended = errors.New("the entity type's indexes are being reg
 // refused with kvstore.ErrAtomicWriteUnsupported before anything is written.
 //
 // The entity type's tagged and compound indexes are registered with the store
-// once: the definitions registered are recorded beside the records, and an
-// open that finds its own there proposes nothing, whichever process or
-// resolver registered them. The record goes when the tenant's keyspace is
-// reclaimed. Other definitions, or an index that is gone, are registered
-// again. A store that keeps no index is asked on each open, which writes
-// nothing, and the DAO's Find scans it for the same records.
+// once. The definition of each is recorded beside the records before the store
+// is asked for the index, and an open that finds its own there, and the index,
+// writes nothing, whichever process or resolver registered it. The first
+// definition of an index stays: an open with another one, such as a unique
+// index where a non-unique one was registered, is refused before the store is
+// asked. Under another dao.WithDatabase name it is another index over the same
+// records.
+// The definitions go when the tenant's keyspace is reclaimed. An index that is
+// gone is registered again. A store that keeps no index is asked on each open,
+// and the DAO's Find scans it for the same records.
 //
 // OpenDAO checks no permission of a caller: like Resolve, it trusts tenantID.
 // An id Resolve serves without a tenant record is served here too, and a
@@ -305,23 +301,68 @@ type daoIndexes struct {
 	epoch    string
 }
 
-// daoDefinitions maps an index name to the definition registered under it.
-type daoDefinitions map[string]string
+// daoIndexClaim is an index and the definition an open has for it.
+type daoIndexClaim struct {
+	index      *kvstore.EntityIndex
+	name       string // the index's name within the records
+	key        string // where the definition is recorded
+	definition []byte
+}
 
-// register registers indexes unless the store already serves these same
-// definitions. Concurrent opens in this process take turns, so first opens
-// propose once.
-func (r *daoIndexes) register(ctx context.Context, entityType string, indexes []kvstore.EntityIndex) error {
-	want := make(daoDefinitions, len(indexes))
+// daoIndexDefinition is the recorded form of an index's definition. The name
+// is in its key.
+type daoIndexDefinition struct {
+	Prefix        string   `json:"prefix"`
+	Fields        []string `json:"fields"`
+	Unique        bool     `json:"unique,omitempty"`
+	Sparse        bool     `json:"sparse,omitempty"`
+	CaseSensitive bool     `json:"case_sensitive,omitempty"`
+	Numeric       bool     `json:"numeric,omitempty"`
+}
+
+// claims returns what this open has to record for indexes.
+func (r *daoIndexes) claims(entityType string, indexes []kvstore.EntityIndex) ([]daoIndexClaim, error) {
+	claims := make([]daoIndexClaim, len(indexes))
 	for i := range indexes {
-		want[indexes[i].ResolvedName(entityType)] = fmt.Sprintf("%#v", indexes[i])
+		ei := &indexes[i]
+		def := daoIndexDefinition{
+			Prefix:        ei.ResolvedPrefix(entityType),
+			Fields:        ei.JSONFieldNames,
+			Unique:        ei.Unique,
+			Sparse:        ei.Sparse,
+			CaseSensitive: ei.CaseSensitive,
+			Numeric:       ei.Numeric,
+		}
+		if !ei.IsCompound() {
+			def.Fields = []string{ei.JSONFieldName}
+		}
+		raw, err := json.Marshal(def)
+		if err != nil {
+			return nil, err
+		}
+		name := ei.ResolvedName(entityType)
+		claims[i] = daoIndexClaim{index: ei, name: name, key: daoIndexKey(r.epoch, name), definition: raw}
 	}
-	key := daoIndexesKey(r.epoch, entityType)
-	_, have, err := r.definitions(ctx, key)
+	return claims, nil
+}
+
+// register registers indexes unless the store already serves them.
+//
+// An engine takes the name of an index it has as that index, whatever else the
+// declaration says. So a definition is recorded before it is proposed, only
+// where none is, and never changed or withdrawn: a proposal whose outcome is
+// unknown may still reach the store. Whichever process proposes an index, it
+// is the recorded one.
+//
+// Concurrent opens in this process take turns, so first opens propose once.
+func (r *daoIndexes) register(ctx context.Context, entityType string, indexes []kvstore.EntityIndex) error {
+	claims, err := r.claims(entityType, indexes)
 	if err != nil {
 		return err
 	}
-	if r.serves(ctx, have, want, entityType, indexes) {
+	if missing, err := r.unrecorded(ctx, claims); err != nil {
+		return err
+	} else if len(missing) == 0 && r.probe(ctx, claims) == nil {
 		return nil
 	}
 
@@ -330,114 +371,94 @@ func (r *daoIndexes) register(ctx context.Context, entityType string, indexes []
 		return err
 	}
 	defer done()
-	for range daoRegisterAttempts {
-		raw, have, err := r.definitions(ctx, key)
-		if err != nil {
+	missing, err := r.unrecorded(ctx, claims)
+	if err != nil {
+		return err
+	}
+	if len(missing) == 0 && r.probe(ctx, claims) == nil {
+		return nil
+	}
+	for i := range missing {
+		if err := r.record(ctx, &missing[i]); err != nil {
 			return err
-		}
-		if r.serves(ctx, have, want, entityType, indexes) {
-			return nil
-		}
-		// A definition about to be replaced is struck first, so a failure
-		// part-way leaves none recorded that the store no longer serves.
-		kept := maps.Clone(have)
-		maps.DeleteFunc(kept, func(name, def string) bool {
-			next, replaced := want[name]
-			return replaced && next != def
-		})
-		if len(kept) != len(have) {
-			var swapped bool
-			if raw, swapped, err = r.record(ctx, key, raw, kept); err != nil {
-				return err
-			}
-			if !swapped {
-				continue
-			}
-		}
-		if err := r.records.RegisterEntityIndexes(entityType, indexes); err != nil {
-			return err
-		}
-		// A home may take the declaration only with its next operation, and
-		// report a refusal of it to another caller's. These probes ask for the
-		// refusals of this registration, which are nobody else's.
-		probeCtx := withOwnIndexRefusals(ctx, r.storeNames(entityType, indexes)...)
-		for i := range indexes {
-			if err := r.probe(probeCtx, entityType, &indexes[i]); err != nil {
-				return err
-			}
-		}
-		maps.Copy(kept, want)
-		_, swapped, err := r.record(ctx, key, raw, kept)
-		if err != nil {
-			return err
-		}
-		if swapped {
-			return nil
 		}
 	}
-	return errDAOIndexesContended
+	if err := r.records.RegisterEntityIndexes(entityType, indexes); err != nil {
+		return err
+	}
+	// A home may take the declaration only with its next operation, and
+	// report a refusal of it to another caller's. These probes ask for the
+	// refusals of this registration, which are nobody else's.
+	return r.probe(withOwnIndexRefusals(ctx, r.storeNames(claims)...), claims)
 }
 
-// storeNames returns the names the tenant's store knows indexes under.
-func (r *daoIndexes) storeNames(entityType string, indexes []kvstore.EntityIndex) []string {
-	names := make([]string, len(indexes))
-	for i := range indexes {
-		names[i] = daoRecordsPrefix(r.epoch) + indexes[i].ResolvedName(entityType)
+// storeNames returns the names the tenant's store knows the indexes under.
+func (r *daoIndexes) storeNames(claims []daoIndexClaim) []string {
+	names := make([]string, len(claims))
+	for i := range claims {
+		names[i] = daoRecordsPrefix(r.epoch) + claims[i].name
 	}
 	return names
 }
 
-// definitions reads the definitions recorded under key, and their encoding.
-func (r *daoIndexes) definitions(ctx context.Context, key string) ([]byte, daoDefinitions, error) {
-	raw, err := r.keyspace.read(ctx, key)
-	if err != nil {
-		return nil, nil, err
-	}
-	have := daoDefinitions{}
-	if raw != nil {
-		if err := json.Unmarshal(raw, &have); err != nil {
-			return nil, nil, fmt.Errorf("decode the registered index definitions: %w", err)
+// unrecorded returns the claims whose index has no recorded definition, and
+// refuses when one has another.
+func (r *daoIndexes) unrecorded(ctx context.Context, claims []daoIndexClaim) ([]daoIndexClaim, error) {
+	var missing []daoIndexClaim
+	for i := range claims {
+		recorded, err := r.keyspace.read(ctx, claims[i].key)
+		switch {
+		case err != nil:
+			return nil, err
+		case recorded == nil:
+			missing = append(missing, claims[i])
+		case !bytes.Equal(recorded, claims[i].definition):
+			return nil, claims[i].conflict(recorded)
 		}
 	}
-	return raw, have, nil
+	return missing, nil
 }
 
-// record replaces the encoding prev under key with defs.
-func (r *daoIndexes) record(ctx context.Context, key string, prev []byte, defs daoDefinitions) ([]byte, bool, error) {
-	next, err := json.Marshal(defs)
-	if err != nil {
-		return nil, false, err
-	}
-	swapped, err := r.keyspace.swap(ctx, key, prev, next)
-	return next, swapped, err
-}
-
-// serves reports whether every wanted definition is the one recorded, and its
-// index still exists.
-func (r *daoIndexes) serves(ctx context.Context, have, want daoDefinitions, entityType string, indexes []kvstore.EntityIndex) bool {
-	for name, def := range want {
-		if have[name] != def {
-			return false
-		}
-	}
-	for i := range indexes {
-		if r.probe(ctx, entityType, &indexes[i]) != nil {
-			return false
-		}
-	}
-	return true
-}
-
-// probe returns an error when the store has no such index. It scans an empty
-// interval, whose bounds a numeric index accepts too.
-func (r *daoIndexes) probe(ctx context.Context, entityType string, ei *kvstore.EntityIndex) error {
-	name, bound := ei.ResolvedName(entityType), []byte("0")
-	if ei.IsCompound() {
-		_, err := r.records.ScanCompoundIndex(ctx, name, nil, bound, bound)
+// record records the claim's definition unless another process has recorded
+// one, and refuses when that is another definition.
+func (r *daoIndexes) record(ctx context.Context, claim *daoIndexClaim) error {
+	if swapped, err := r.keyspace.swap(ctx, claim.key, nil, claim.definition); err != nil || swapped {
 		return err
 	}
-	_, err := r.records.ScanIndex(ctx, name, bound, bound)
-	return err
+	recorded, err := r.keyspace.read(ctx, claim.key)
+	switch {
+	case err != nil:
+		return err
+	case recorded == nil:
+		return ErrTenantNotFound // reclaimed since: the tenant is being removed
+	case !bytes.Equal(recorded, claim.definition):
+		return claim.conflict(recorded)
+	}
+	return nil
+}
+
+// conflict is the refusal of a definition other than the recorded one.
+func (c *daoIndexClaim) conflict(recorded []byte) error {
+	return fmt.Errorf("index %q keeps the definition it was first registered with: registered %s, now %s",
+		c.name, recorded, c.definition)
+}
+
+// probe returns an error when the store lacks one of the indexes. It scans an
+// empty interval, whose bounds a numeric index accepts too.
+func (r *daoIndexes) probe(ctx context.Context, claims []daoIndexClaim) error {
+	bound := []byte("0")
+	for i := range claims {
+		var err error
+		if claims[i].index.IsCompound() {
+			_, err = r.records.ScanCompoundIndex(ctx, claims[i].name, nil, bound, bound)
+		} else {
+			_, err = r.records.ScanIndex(ctx, claims[i].name, bound, bound)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // daoTurns serialises the writes of concurrent opens for one tenant.
