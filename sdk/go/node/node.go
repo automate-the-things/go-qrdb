@@ -2300,7 +2300,8 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 			TimeSeries:           pending.cfg.TimeSeries,
 			Raft:                 pending.cfg.Raft,
 			VolumeNodeID:         strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
-			// Phase 1: Host, Manager, ReplicaID, RaftAddr, SystemTenant,
+			Manager:              n.dbManager,
+			// Phase 1: Host, ReplicaID, RaftAddr, SystemTenant,
 			// PlacementStore, MultiplexLogDB are all left zero — IsolationRaft
 			// is not wired in the embedded standalone node yet (Phase 2).
 		})

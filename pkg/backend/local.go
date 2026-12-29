@@ -85,20 +85,13 @@ func NewLocalBackendWithLedger(sm SMAdapter, ledgerDir string) *LocalBackend {
 	return b
 }
 
-// FeatureEnabled reports true for every feature: every replica of a
-// LocalBackend's one group is this process, so it can apply every command
-// of its build. A data feature is answered true as well, so a reader that
-// lists the active features records nothing; a write of one records it
-// first through RecordDataFeature.
-func (b *LocalBackend) FeatureEnabled(uint64, feature.Feature) bool {
-	return true
-}
-
 // RecordDataFeature commits the data feature f to the activation ledger of
 // the backend's data directory and returns once the record is durable; a
 // service calls it before the first write of f's data, and refuses the write
 // with the error it returns. After the first success it returns at once. A
-// backend over no data directory records nothing and returns nil.
+// backend over no data directory records nothing and returns nil. A
+// LocalBackend has no FeatureEnabled: its one group is this process, and a
+// service reads a host that gates nothing by what the build supports.
 func (b *LocalBackend) RecordDataFeature(_ uint64, f feature.Feature) error {
 	if b.ledger == nil {
 		return nil

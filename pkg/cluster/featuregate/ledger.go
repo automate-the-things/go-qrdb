@@ -157,14 +157,20 @@ func RecordCommitted(dir string, features ...feature.Feature) error {
 // directory in its activation ledger, each the first time its data is
 // written: the seam of a node without a feature gate (SPEC row
 // feature-data-manifest). A gated node records a feature when its cluster
-// activates it instead. Record serialises its RecordCommitted calls on the
-// directory, so a DataLedger is the directory's one writer while the node
-// runs; it is safe for concurrent use.
+// activates it instead. Every DataLedger of the process serialises its
+// RecordCommitted calls with the others' (dataLedgerMu), so several hosts of
+// one node -- its system shard's and its tenants' -- may each hold one on the
+// node's directory; it is safe for concurrent use.
 type DataLedger struct {
 	dir      string
-	mu       sync.Mutex
 	recorded sync.Map // feature.Feature -> struct{}, durable in the ledger
 }
+
+// dataLedgerMu serialises the ledger writes of every DataLedger: a record
+// reads the file, adds its feature and replaces it, so two at once on one
+// directory would lose one of them. A feature is recorded once per DataLedger,
+// so the lock is not on a write path.
+var dataLedgerMu sync.Mutex
 
 // NewDataLedger returns the DataLedger of the data directory dir.
 func NewDataLedger(dir string) *DataLedger {
@@ -185,8 +191,8 @@ func (l *DataLedger) Record(f feature.Feature) error {
 	if !slices.Contains(supported, f) {
 		return &UnsupportedFeatureError{Feature: f}
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	dataLedgerMu.Lock()
+	defer dataLedgerMu.Unlock()
 	if _, ok := l.recorded.Load(f); ok {
 		return nil
 	}

@@ -1144,9 +1144,6 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 		}
 		return nil, err
 	}
-	if err := v.vectorDataRequired(); err != nil {
-		return nil, err
-	}
 
 	// Enforce strict tenant isolation before acquiring any locks.
 	if err := v.validateTenantCreate(ctx); err != nil {
@@ -1174,6 +1171,9 @@ func (v *vectorService) CreateNamespace(ctx context.Context, req *CreateNamespac
 			v.metrics.operationErrors.With("create_namespace", "already_exists").Inc()
 		}
 		return nil, &NamespaceExistsError{Namespace: req.Namespace}
+	}
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
 	}
 
 	v.logger.WithFields(map[string]interface{}{
@@ -1639,9 +1639,6 @@ func (v *vectorService) UpsertVector(ctx context.Context, req *UpsertVectorReque
 		}
 		return nil, err
 	}
-	if err := v.vectorDataRequired(); err != nil {
-		return nil, err
-	}
 
 	scoped := scopedFromContext(ctx, req.Namespace)
 
@@ -1678,6 +1675,9 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 			v.metrics.operationErrors.With("upsert_vector", "invalid_dimension").Inc()
 		}
 		return nil, &DimensionMismatchError{Expected: int(nsInfo.Dimension), Actual: len(req.Vector)}
+	}
+	if err := v.vectorDataRequired(); err != nil {
+		return nil, err
 	}
 
 	now := time.Now().UnixNano()
@@ -1973,9 +1973,6 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		}
 		return nil, err
 	}
-	if err := v.vectorDataRequired(); err != nil {
-		return nil, err
-	}
 
 	scoped := scopedFromContext(ctx, req.Namespace)
 
@@ -2009,6 +2006,9 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("batch_upsert", "invalid_dimension").Inc()
 		}
+		return nil, err
+	}
+	if err := v.vectorDataRequired(); err != nil {
 		return nil, err
 	}
 
