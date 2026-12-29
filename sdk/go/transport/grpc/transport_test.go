@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -40,9 +39,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
-	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
+	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -50,173 +48,10 @@ import (
 // Mock services
 // ---------------------------------------------------------------------------
 
-type mockKVService struct {
-	store   map[string][]byte
-	putErr  error
-	getErr  error
-	delErr  error
-	listErr error
-	scanErr error
-}
+// mockKVService is the in-memory KV service the transport tests share.
+type mockKVService = servicetest.KVService
 
-func newMockKVService() *mockKVService {
-	return &mockKVService{store: make(map[string][]byte)}
-}
-
-func (m *mockKVService) Put(_ context.Context, key string, value []byte) error {
-	if m.putErr != nil {
-		return m.putErr
-	}
-	m.store[key] = value
-	return nil
-}
-
-func (m *mockKVService) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
-	if m.putErr != nil {
-		return false, m.putErr
-	}
-	if _, exists := m.store[key]; exists {
-		return false, nil
-	}
-	m.store[key] = value
-	return true, nil
-}
-
-// CompareAndDelete mirrors PutIfAbsent's guard on the release side:
-// it removes the key only when the stored value still equals expected.
-func (m *mockKVService) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
-	current, ok := m.store[key]
-	if !ok {
-		return false, nil
-	}
-	if !bytes.Equal(current, expected) {
-		return false, nil
-	}
-	delete(m.store, key)
-	return true, nil
-}
-
-func (m *mockKVService) Get(_ context.Context, key string) ([]byte, error) {
-	if m.getErr != nil {
-		return nil, m.getErr
-	}
-	v, ok := m.store[key]
-	if !ok {
-		return nil, &service.KeyNotFoundError{Key: key}
-	}
-	return v, nil
-}
-
-func (m *mockKVService) Delete(_ context.Context, key string) error {
-	if m.delErr != nil {
-		return m.delErr
-	}
-	delete(m.store, key)
-	return nil
-}
-
-func (m *mockKVService) List(_ context.Context, prefix string) ([]string, error) {
-	if m.listErr != nil {
-		return nil, m.listErr
-	}
-	var keys []string
-	for k := range m.store {
-		if prefix == "" || strings.HasPrefix(k, prefix) {
-			keys = append(keys, k)
-		}
-	}
-	return keys, nil
-}
-
-func (m *mockKVService) Scan(_ context.Context, prefix string) (map[string][]byte, error) {
-	if m.scanErr != nil {
-		return nil, m.scanErr
-	}
-	result := make(map[string][]byte)
-	for k, v := range m.store {
-		if prefix == "" || strings.HasPrefix(k, prefix) {
-			result[k] = v
-		}
-	}
-	return result, nil
-}
-
-func (m *mockKVService) PutEntity(ctx context.Context, req *service.PutEntityRequest) (*service.PutEntityResponse, error) {
-	key := string(req.EntityType) + "/" + req.ID
-	if err := m.Put(ctx, key, req.Data); err != nil {
-		return nil, err
-	}
-	return &service.PutEntityResponse{Version: 1, Revision: 1}, nil
-}
-
-func (m *mockKVService) GetEntity(ctx context.Context, req *service.GetEntityRequest) (*service.GetEntityResponse, error) {
-	key := string(req.EntityType) + "/" + req.ID
-	data, err := m.Get(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	return &service.GetEntityResponse{Data: data, Version: 1, Revision: 1}, nil
-}
-
-func (m *mockKVService) DeleteEntity(ctx context.Context, req *service.DeleteEntityRequest) (*service.DeleteEntityResponse, error) {
-	key := string(req.EntityType) + "/" + req.ID
-	if err := m.Delete(ctx, key); err != nil {
-		return nil, err
-	}
-	return &service.DeleteEntityResponse{Deleted: true, Revision: 1}, nil
-}
-
-func (m *mockKVService) ListEntities(ctx context.Context, req *service.ListEntitiesRequest) (*service.ListEntitiesResponse, error) {
-	prefix := string(req.EntityType) + "/"
-	keys, err := m.List(ctx, prefix)
-	if err != nil {
-		return nil, err
-	}
-	stripped := make([]string, 0, len(keys))
-	for _, k := range keys {
-		stripped = append(stripped, strings.TrimPrefix(k, prefix))
-	}
-	return &service.ListEntitiesResponse{Keys: stripped, TotalCount: int64(len(stripped))}, nil
-}
-
-func (m *mockKVService) GetStale(ctx context.Context, key string) ([]byte, error) {
-	return m.Get(ctx, key)
-}
-
-func (m *mockKVService) ListStale(ctx context.Context, prefix string) ([]string, error) {
-	return m.List(ctx, prefix)
-}
-
-func (m *mockKVService) ScanStale(ctx context.Context, prefix string) (map[string][]byte, error) {
-	return m.Scan(ctx, prefix)
-}
-func (m *mockKVService) PutWithMode(ctx context.Context, key string, value []byte, _ writemode.Mode) error {
-	return m.Put(ctx, key, value)
-}
-
-func (m *mockKVService) DeleteWithMode(ctx context.Context, key string, _ writemode.Mode) error {
-	return m.Delete(ctx, key)
-}
-
-func (m *mockKVService) GetWithConsistency(ctx context.Context, key string, _ consistency.ReadOptions) ([]byte, error) {
-	return m.Get(ctx, key)
-}
-
-func (m *mockKVService) ListWithConsistency(ctx context.Context, prefix string, _ consistency.ReadOptions) ([]string, error) {
-	return m.List(ctx, prefix)
-}
-
-func (m *mockKVService) ScanWithConsistency(ctx context.Context, prefix string, _ consistency.ReadOptions) (map[string][]byte, error) {
-	return m.Scan(ctx, prefix)
-}
-
-func (m *mockKVService) ExistsWithConsistency(ctx context.Context, key string, _ consistency.ReadOptions) (bool, error) {
-	_, err := m.Get(ctx, key)
-	if err != nil {
-		return false, nil
-	}
-	return true, nil
-}
+func newMockKVService() *mockKVService { return servicetest.NewKVService() }
 
 type mockAdminService struct {
 	// rag is what Capabilities reports as RAG.
@@ -864,7 +699,7 @@ func TestList(t *testing.T) {
 
 func TestList_ServiceError(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.listErr = &service.ReadError{Err: errors.New("read failed")}
+	kvSvc.ListErr = &service.ReadError{Err: errors.New("read failed")}
 	tr, cleanup := connectTransport(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
@@ -880,7 +715,7 @@ func TestList_ServiceError(t *testing.T) {
 
 func TestPut_ServiceError(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.putErr = &service.ProposeError{Err: errors.New("write failed")}
+	kvSvc.PutErr = &service.ProposeError{Err: errors.New("write failed")}
 	tr, cleanup := connectTransport(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
@@ -896,7 +731,7 @@ func TestPut_ServiceError(t *testing.T) {
 
 func TestDelete_ServiceError(t *testing.T) {
 	kvSvc := newMockKVService()
-	kvSvc.delErr = &service.ProposeError{Err: errors.New("delete failed")}
+	kvSvc.DeleteErr = &service.ProposeError{Err: errors.New("delete failed")}
 	tr, cleanup := connectTransport(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
@@ -1671,32 +1506,6 @@ func TestGetTopology_ServiceError(t *testing.T) {
 	if !errors.As(err, &reqErr) {
 		t.Fatalf("expected *transport.RequestError, got %T: %v", err, err)
 	}
-}
-
-// CompareAndSwap applies the guard for real, against the same map the other
-// verbs use. It returned an unconditional (false, nil) until go-qrdb#121 gave
-// the transports this verb, and a canned answer is worse than no double here:
-// (false, nil) is precisely what a LOST swap looks like, so a client that
-// dropped the request on the floor, or a server handler wired to the wrong
-// field, would have produced an identical result and the test could not have
-// failed.
-func (m *mockKVService) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
-	current, ok := m.store[key]
-	if !ok {
-		// An absent key is left absent: a swap is not a create.
-		return false, nil
-	}
-	if !bytes.Equal(current, expected) {
-		return false, nil
-	}
-	m.store[key] = next
-	return true, nil
-}
-
-// ListAll mirrors List on this double: it applies no internal-key guard,
-// so the filtered and unfiltered enumerations are the same call.
-func (m *mockKVService) ListAll(a0 context.Context, prefix string) ([]string, error) {
-	return m.List(a0, prefix)
 }
 
 // TestAddMember_CarriesIdentity pins that the operator-supplied member

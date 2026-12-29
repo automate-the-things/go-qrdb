@@ -34,12 +34,12 @@ import (
 // ignores the metadata serves the read as EVENTUAL.
 func TestGRPC_FollowerReadMetadata_ReachesKVService(t *testing.T) {
 	kv := newMockKVService()
-	kv.store["k"] = []byte("v")
+	kv.Store["k"] = []byte("v")
 	var (
 		mu  sync.Mutex
 		got []consistency.ReadOptions
 	)
-	kv.onGetWithConsistency = func(opts consistency.ReadOptions) {
+	kv.OnGetWithConsistency = func(opts consistency.ReadOptions) {
 		mu.Lock()
 		defer mu.Unlock()
 		got = append(got, opts)
