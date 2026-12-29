@@ -109,11 +109,12 @@ func rewrapTarget(tenantID, keyName string, version uint64, rec *keyringRecord) 
 	return v, nil
 }
 
-// replaceWrapping unwraps v's key as v records it and wraps it under the
-// configured provider and key reference, updating v only once both have
-// succeeded. A destination the record cannot name is refused before any
-// provider is called: JSON replaces bytes that are not UTF-8, so the stored
-// reference would no longer be the one the key was wrapped under.
+// replaceWrapping unwraps v's key as v records it and wraps it, behind the
+// same algorithm header, under the configured provider and key reference,
+// updating v only once both have succeeded. A destination the record cannot
+// name is refused before any provider is called: JSON replaces bytes that are
+// not UTF-8, so the stored reference would no longer be the one the key was
+// wrapped under.
 func (k *Keyring) replaceWrapping(ctx context.Context, tenantID string, v *versionRecord) error {
 	keyRef := k.keyRefFunc(tenantID)
 	var reason string
@@ -128,18 +129,18 @@ func (k *Keyring) replaceWrapping(ctx context.Context, tenantID string, v *versi
 	if reason != "" {
 		return &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: &recordShapeError{reason: reason}}
 	}
-	key, err := k.unwrapKey(ctx, tenantID, v)
+	plain, err := k.unwrapVersion(ctx, tenantID, v)
 	if err != nil {
 		return err
 	}
-	defer secure.Wipe(key)
+	defer secure.Wipe(plain)
 	provider, err := keywrap.Lookup(k.keyWrap, k.providerID)
 	if err != nil {
 		return wrapKeyWrapLookupError(err, tenantID, v.Version)
 	}
-	wrapped, err := provider.Wrap(ctx, keyRef, key)
+	wrapped, err := provider.Wrap(ctx, keyRef, plain)
 	if err != nil {
-		return &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: err}
+		return wrapKeyWrapLookupError(err, tenantID, v.Version)
 	}
 	// This overwrites the only copy of the key, so a provider that returns
 	// nothing must not be recorded.

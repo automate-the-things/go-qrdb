@@ -36,12 +36,24 @@ func TestCredentialSealedFormatRequired_PlaintextOnAnUngatedCluster(t *testing.T
 }
 
 func TestCredentialSealedFormatRequired_FollowsTheGate(t *testing.T) {
-	before := gatedHost{enabled: map[feature.Feature]bool{featuregate.TenantUndo: true}}
-	if CredentialSealedFormatRequired(before)() {
-		t.Fatalf("sealed format active before %s is, want plaintext", featuregate.CredentialSealedValues)
+	for _, enabled := range [][]feature.Feature{
+		{featuregate.TenantUndo},
+		{featuregate.CredentialSealedValues},
+		{featuregate.CredentialAlgorithmHeader},
+	} {
+		if CredentialSealedFormatRequired(gatedHostWith(enabled...))() {
+			t.Fatalf("sealed format active with only %v, want plaintext", enabled)
+		}
 	}
-	after := gatedHost{enabled: map[feature.Feature]bool{featuregate.CredentialSealedValues: true}}
-	if !CredentialSealedFormatRequired(after)() {
-		t.Fatalf("sealed format inactive after %s activated", featuregate.CredentialSealedValues)
+	if !CredentialSealedFormatRequired(gatedHostWith(featuregate.CredentialSealedValues, featuregate.CredentialAlgorithmHeader))() {
+		t.Fatalf("sealed format inactive after %s and %s activated", featuregate.CredentialSealedValues, featuregate.CredentialAlgorithmHeader)
 	}
+}
+
+func gatedHostWith(enabled ...feature.Feature) gatedHost {
+	h := gatedHost{enabled: make(map[feature.Feature]bool, len(enabled))}
+	for _, f := range enabled {
+		h.enabled[f] = true
+	}
+	return h
 }

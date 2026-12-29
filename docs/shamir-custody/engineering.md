@@ -178,8 +178,10 @@ authenticates submissions against.
    holder enrolled since the last distribution joins.
 2. A fresh 256-bit domain key is generated straight into protected memory
    (`secure.Buffer`). It wraps the root key (AES-256-GCM) with associated data
-   `go-qrdb/seal/wrapped-root-key/v2|<RootKeyPath>|<domain>|<roster digest>`,
-   and the blob stores the roster bytes in clear.
+   `go-qrdb/seal/wrapped-root-key/v3|<RootKeyPath>|<domain>|<roster digest>|<algorithm header>`,
+   and the blob stores the roster bytes and the
+   [algorithm header](../at-rest-algorithm-parameters/engineering.md#wrapped-root-key)
+   in clear.
 3. `Distribute` is handed the key buffer and borrows it only to split it. It
    HPKE-seals share *i* to the holder with share index *i*, into a **staged**
    set. The envelope header — version, KEM, scope, domain, holder, share
@@ -510,6 +512,7 @@ per domain may be open (`ErrQuorumRoundInProgress`).
 |---|---|
 | `ErrHolderVerifierNotConfigured` | no verifier installed; every submission refused |
 | `ErrHolderRosterMissing` | the domain has no roster-bearing blob |
+| `ErrWrappedRootKeyCorrupt` | the blob is damaged, or its version or algorithm header is not one this build reads |
 | `ErrQuorumRoundNotOpen` | a `rekey` submission with no rekey started |
 | `ErrQuorumRoundInProgress` | a second rekey started on a domain |
 | `ErrShamirQuorumExpired` | the round's TTL elapsed |

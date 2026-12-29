@@ -1119,8 +1119,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.BackupSink != nil {
 		backupOpts = append(backupOpts, service.WithBackupSink(infra.BackupSink))
 	}
-	if infra.KeyWrapRegistry != nil {
-		backupOpts = append(backupOpts, service.WithKeyWrapRegistry(infra.KeyWrapRegistry))
+	backupKeyWrap, releaseBackupKeyWrap := backupKeyWrapRegistryFor(infra.Host, infra.KeyWrapRegistry, infra.KeyDir)
+	n.addCloser(releaseBackupKeyWrap)
+	if backupKeyWrap != nil {
+		backupOpts = append(backupOpts, service.WithKeyWrapRegistry(backupKeyWrap))
 	}
 	if infra.KeyWrapProvider != nil {
 		backupOpts = append(backupOpts, service.WithKeyWrapProvider(infra.KeyWrapProvider))
@@ -1681,7 +1683,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// build, so it is served whether or not the seal subsystem is enabled.
 	// An injected DEKProvider does not need the resolver, so it is served too.
 	if n.StoreResolver != nil || infra.DEKProvider != nil {
-		dekSvc, err := buildDEKService(n.StoreResolver, infra)
+		dekKeyWrap, releaseDEKKeyWrap := keyWrapRegistryFor(infra.Host, infra.KeyWrapRegistry, infra.DEKKeyDir)
+		n.addCloser(releaseDEKKeyWrap)
+		dekSvc, err := buildDEKService(n.StoreResolver, infra, dekKeyWrap)
 		if err != nil {
 			return nil, err
 		}
@@ -1954,8 +1958,9 @@ func wireTenantLogsCloser(svc tenant.TenantServicer, logs service.LogService) {
 // is the composer's dek.Provider seam and is served as is; otherwise the
 // software dek.Keyring is built over resolver, wrapping under the key-wrap
 // registry or provider, key directory, provider ID and key reference infra
-// carries.
-func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKServicer, error) {
+// carries, behind the activation check of dekProviderFor. keyWrap is infra's
+// key-wrap registry as keyWrapRegistryFor returns it for the DEK key directory.
+func buildDEKService(resolver tenant.StoreResolver, infra Infra, keyWrap keywrap.Registry) (service.DEKServicer, error) {
 	if infra.DEKProvider != nil {
 		// A composer's device holds its own keys: the key directory, the
 		// key-wrap provider ID and the key reference configure the software
@@ -1967,15 +1972,14 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKSer
 		return svc, nil
 	}
 	opts := []dek.KeyringOption{}
-	if infra.KeyWrapRegistry != nil {
-		// A shared registry is already populated with whatever extras its
-		// composer (or the Backup service, built just above, which
-		// applies KeyWrapProvider to this SAME registry first) wants --
-		// registering KeyWrapProvider into it a second time here would
-		// collide. WithKeyWrapProvider's own doc comment reserves it for
-		// "no registry of its own"; a shared registry already covers it.
-		opts = append(opts, dek.WithKeyWrapRegistry(infra.KeyWrapRegistry))
-	} else if infra.KeyWrapProvider != nil {
+	if keyWrap != nil {
+		opts = append(opts, dek.WithKeyWrapRegistry(keyWrap))
+	}
+	// A shared registry is already populated with whatever extras its
+	// composer (or the Backup service, built just above, which applies
+	// KeyWrapProvider to this SAME registry first) wants -- registering
+	// KeyWrapProvider into it a second time here would collide.
+	if infra.KeyWrapRegistry == nil && infra.KeyWrapProvider != nil {
 		opts = append(opts, dek.WithKeyWrapProvider(infra.KeyWrapProvider))
 	}
 	opts = append(opts, dek.WithKeyDir(infra.DEKKeyDir))
@@ -1991,7 +1995,7 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKSer
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}
-	svc, err := service.NewDEKService(keyring)
+	svc, err := service.NewDEKService(dekProviderFor(infra.Host, keyring))
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}

@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 )
 
@@ -514,7 +515,7 @@ func TestRewrapKey_ReturnsNoKeyMaterial(t *testing.T) {
 	if len(kekOld.seen) != 1 || len(kekNew.seen) != 1 || !bytes.Equal(kekOld.seen[0], kekNew.seen[0]) {
 		t.Fatal("the new provider was not handed the key the old one wrapped")
 	}
-	for what, secret := range map[string][]byte{"raw key": kekNew.seen[0], "old wrapped key": before, "new wrapped key": after} {
+	for what, secret := range map[string][]byte{"raw key": kekNew.seen[0][len(defaultHeader()):], "old wrapped key": before, "new wrapped key": after} {
 		for where, out := range map[string][]byte{"status": statusJSON, "error": []byte(failed.Error())} {
 			if bytes.Contains(out, secret) || bytes.Contains(out, []byte(base64.StdEncoding.EncodeToString(secret))) {
 				t.Errorf("the %s carries the %s: %s", where, what, out)
@@ -527,7 +528,7 @@ func TestRewrapKey_ReturnsNoKeyMaterial(t *testing.T) {
 		t.Fatalf("keys unwrapped = %d, want 2", len(unwrapped))
 	}
 	for i, key := range unwrapped {
-		if !bytes.Equal(key, make([]byte, KeySize)) {
+		if len(key) != len(defaultHeader())+KeySize || !bytes.Equal(key, make([]byte, len(key))) {
 			t.Errorf("unwrapped key %d was not wiped", i)
 		}
 	}
@@ -559,7 +560,7 @@ func TestRewrapKey_AProviderThatWrapsInPlaceKeepsTheKey(t *testing.T) {
 	if _, err := k.RewrapKey(context.Background(), "acme", "", 1); err != nil {
 		t.Fatalf("RewrapKey: %v", err)
 	}
-	if v := storedRecord(t, stores, "acme", "").Versions[0]; bytes.Equal(v.WrappedKey, make([]byte, KeySize)) {
+	if v := storedRecord(t, stores, "acme", "").Versions[0]; bytes.Equal(v.WrappedKey, make([]byte, len(v.WrappedKey))) {
 		t.Error("the stored wrapping was wiped with the key buffer")
 	}
 	assertOpens(t, k, "", sealed, "before")
@@ -726,6 +727,33 @@ func TestRewrapKey_RefusesADestinationTheRecordCannotHold(t *testing.T) {
 	}
 }
 
+// TestWrap_NotActiveIsReturnedAsItself: a wrap the cluster does not allow yet
+// is no wrapping failure. It reaches the caller as the refusal it is, and the
+// stored record stays as it was.
+func TestWrap_NotActiveIsReturnedAsItself(t *testing.T) {
+	ctx := context.Background()
+	stores, kek := newTenantStores(), &recordingKEK{id: "kek"}
+	k := kekKeyring(t, stores, kek)
+	sealed := mustEncryptUnder(t, k, "", "kept")
+	before := bytes.Clone(rawRecord(t, stores, "acme", ""))
+	refusal := &feature.NotActiveError{Feature: "a-feature"}
+	kek.wrapErr = refusal
+
+	for name, call := range map[string]func() error{
+		"rotate":    func() error { _, err := k.Rotate(ctx, "acme"); return err },
+		"rewrap":    func() error { _, err := k.RewrapKey(ctx, "acme", "", 1); return err },
+		"first use": func() error { _, err := k.Encrypt(ctx, "globex", []byte("v"), nil); return err },
+	} {
+		if err := call(); err != error(refusal) {
+			t.Errorf("%s: err = %T (%v), want the *feature.NotActiveError itself", name, err, err)
+		}
+	}
+	if !bytes.Equal(before, rawRecord(t, stores, "acme", "")) {
+		t.Fatal("a refused wrap changed the record")
+	}
+	assertOpens(t, k, "", sealed, "kept")
+}
+
 // leakError is a provider error whose text holds the key it was handed.
 type leakError struct{ key []byte }
 
@@ -796,12 +824,13 @@ func TestKeyWrapFailedError_TextOmitsTheProvidersError(t *testing.T) {
 			if !errors.As(err, &failed) || !errors.As(err, &cause) || !errors.Is(err, errKEKDown) || !errors.Is(err, ErrKeyWrapFailed) {
 				t.Fatalf("err = %T, want *KeyWrapFailedError that keeps the provider's error as its cause", err)
 			}
-			if len(kek.leaked) != KeySize {
-				t.Fatalf("the provider error held %d key bytes, want %d", len(kek.leaked), KeySize)
+			if want := len(defaultHeader()) + KeySize; len(kek.leaked) != want {
+				t.Fatalf("the provider error held %d key bytes, want %d", len(kek.leaked), want)
 			}
+			key := kek.leaked[len(defaultHeader()):]
 			for form, secret := range map[string]string{
-				"raw":    string(kek.leaked),
-				"hex":    hex.EncodeToString(kek.leaked),
+				"raw":    string(key),
+				"hex":    hex.EncodeToString(key),
 				"base64": base64.StdEncoding.EncodeToString(kek.leaked),
 				"text":   "rejected input",
 			} {

@@ -435,6 +435,16 @@ const CredentialSealedValues feature.Feature = "credential-sealed-values"
 // refused until it is dropped and created again (docs/sql/engineering.md).
 const SQLDateMicroseconds feature.Feature = "sql-date-microseconds"
 
+// CredentialAlgorithmHeader is the algorithm header in the credential store's
+// records: a sealed credential value ("QCK2") and the wrapped credential data
+// key name the algorithm they are sealed with (pkg/crypto/algparams,
+// pkg/credentials keywrap.go). A binary without it does not know the value's
+// magic and returns the sealed bytes to a caller as the credential itself, so
+// until every member advertises this feature and CredentialSealedValues the
+// credential service writes values in the plaintext format
+// (docs/at-rest-algorithm-parameters/engineering.md).
+const CredentialAlgorithmHeader feature.Feature = "credential-algorithm-header"
+
 // ServingSetPlacement is a tenant's signed placement policy: the record under
 // "__sys:cluster/placement-policy/<tenant>" (see pkg/placementpolicy) naming
 // the nodes that may hold the tenant's Raft groups. It adds no Raft command --
@@ -449,10 +459,34 @@ const SQLDateMicroseconds feature.Feature = "sql-date-microseconds"
 // standalone ledger, while still placing replicas outside the signed set.
 const ServingSetPlacement feature.Feature = "serving-set-placement"
 
+// KeyWrapAlgorithmHeader is the wrapped-key form that starts with an algorithm
+// header (pkg/crypto/algparams): what keywrap.SoftwareProvider writes, in a
+// backup's envelope and a tenant's DEK keyring. A binary from before it cannot
+// unwrap such a key, so until every member advertises this feature the
+// provider wraps none and the write is refused with *feature.NotActiveError
+// (docs/key-wrapping/engineering.md).
+const KeyWrapAlgorithmHeader feature.Feature = "key-wrap-algorithm-header"
+
+// BackupAlgorithmHeader is version 2 of the backup envelope, which names the
+// AEAD of the backup's shards and manifest in an algorithm header
+// (pkg/crypto/algparams) that is read before anything is opened. A binary from
+// before it cannot restore such a backup, so until every member advertises
+// this feature an encrypted backup is refused with *feature.NotActiveError
+// (docs/at-rest-algorithm-parameters/engineering.md).
+const BackupAlgorithmHeader feature.Feature = "backup-algorithm-header"
+
+// DEKAlgorithmHeader is the form of a tenant's DEK keyring record and of the
+// ciphertexts made under it in which each names its algorithm in a header
+// (pkg/crypto/algparams). A binary from before it reads neither, so until every
+// member advertises this feature the software keyring creates no key version
+// and encrypts nothing, and the call is refused with *feature.NotActiveError
+// (docs/tenant-dek/engineering.md).
+const DEKAlgorithmHeader feature.Feature = "dek-algorithm-header"
+
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyWrapAlgorithmHeader, BackupAlgorithmHeader, CredentialAlgorithmHeader, DEKAlgorithmHeader}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
