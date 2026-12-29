@@ -121,7 +121,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
 		return nil, err
 	}
-	if err := validateReservedTenantID(ctx, id); err != nil {
+	if err := validateNewTenantID(ctx, s.store, id); err != nil {
 		return nil, err
 	}
 	// The commit below must be atomic against the tombstone; see
