@@ -1157,6 +1157,20 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Coordinator.CompareAndSwap	method (*T)(ctx 
 github.com/jeremyhahn/go-qrdb/sdk/go.Coordinator.Get	method (*T)(ctx context.Context, key string) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Coordinator.Put	method (*T)(ctx context.Context, key string, val []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Coordinator.Watch	method (*T)(ctx context.Context, prefix string) (github.com/jeremyhahn/go-qrdb/sdk/go.WatchStream, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignAnswer	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignAnswer.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignAnswer.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignAnswer.Stored	field []string
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHead	func(ctx context.Context, log github.com/jeremyhahn/go-qrdb/sdk/go/transport.VlogClient, req github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadRequest.Cosigners	field []github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignTarget
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadRequest.Log	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadRequest.Timeout	field time.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadResult	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadResult.Answers	field []github.com/jeremyhahn/go-qrdb/sdk/go.CosignAnswer
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadResult.Checkpoint	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadResult.Report	field github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignReport
+github.com/jeremyhahn/go-qrdb/sdk/go.CosignHeadResult.Size	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateExclusive	var func(path string, data []byte, perm os.FileMode) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateGroupRequest	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateGroupRequest
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateGroupRequest.Description	field string `json:"description,omitempty"`
@@ -2214,6 +2228,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Decide	type func(current []byte, exists boo
 github.com/jeremyhahn/go-qrdb/sdk/go.DecodeMCPErrorPayload	var func(structured any) (*github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire.ErrorPayload, bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.DecorateAuthorizer	var func(inner github.com/jeremyhahn/go-qrdb/pkg/auth.Authorizer, opts ...github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Option) (github.com/jeremyhahn/go-qrdb/pkg/auth.Authorizer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultConstantBackoff	var func() *github.com/jeremyhahn/go-qrdb/pkg/retry.ConstantBackoff
+github.com/jeremyhahn/go-qrdb/sdk/go.DefaultCosignTimeout	const time.Duration = 30000000000
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultDaemonConfig	var func() *github.com/jeremyhahn/go-qrdb/pkg/config.Config
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultEmbeddingConfig	var func() github.com/jeremyhahn/go-qrdb/pkg/embedding.Config
 github.com/jeremyhahn/go-qrdb/sdk/go.DefaultEmbeddingProviderConfig	var func() *github.com/jeremyhahn/go-qrdb/pkg/embedding.ProviderConfig
@@ -3037,6 +3052,16 @@ github.com/jeremyhahn/go-qrdb/sdk/go.HNSWStats.Dimensions	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.HNSWStats.MaxLayer	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.HNSWStats.NodeCount	field int64
 github.com/jeremyhahn/go-qrdb/sdk/go.HTTPAuthorizationFromContext	var func(ctx context.Context) string
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosigner	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosigner.VlogCosign	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosignerConfig	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosignerConfig.TLS	field *crypto/tls.Config
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosignerConfig.Token	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosignerConfig.URL	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosignerURLError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosignerURLError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosignerURLError.Host	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosignerURLError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.HasPermissionRoleGrant	var func(role string, p github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.HeadKey	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.HeadKey
 github.com/jeremyhahn/go-qrdb/sdk/go.HeadKey.Public	method (T)() (crypto.PublicKey, error)
@@ -3981,6 +4006,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NewError	var func(code github.com/jeremyhah
 github.com/jeremyhahn/go-qrdb/sdk/go.NewErrorf	var func(code github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode, op string, format string, args ...any) *github.com/jeremyhahn/go-qrdb/pkg/errors.QRDBError
 github.com/jeremyhahn/go-qrdb/sdk/go.NewFactorRegistry	var func() *github.com/jeremyhahn/go-qrdb/pkg/authfactors.FactorRegistry
 github.com/jeremyhahn/go-qrdb/sdk/go.NewFieldHashGenerator	var func(fieldName string) *github.com/jeremyhahn/go-qrdb/pkg/dao.FieldHashGenerator
+github.com/jeremyhahn/go-qrdb/sdk/go.NewHTTPCosigner	func(cfg github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosignerConfig) (*github.com/jeremyhahn/go-qrdb/sdk/go.HTTPCosigner, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewHealthChecker	var func() *github.com/jeremyhahn/go-qrdb/pkg/health.Checker
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInitChallengeBook	var func(clk github.com/jeremyhahn/go-qrdb/pkg/clock.Clock, limit int) *github.com/jeremyhahn/go-qrdb/pkg/initproof.Book
 github.com/jeremyhahn/go-qrdb/sdk/go.NewInviteStore	func(store github.com/jeremyhahn/go-qrdb/pkg/kvstore.KVStore) (*github.com/jeremyhahn/go-qrdb/sdk/go.InviteDAOStore, error)
@@ -5995,9 +6021,29 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.StoreCredential	
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.Strategy	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SubmitCredential	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.UndeleteCredential	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignTarget	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignTarget.Cosigner	field github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosigner
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignTarget.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosigner	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosigner.VlogCosign	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.CosignResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerAnswerError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerAnswerError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerAnswerError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogCosignerAnswerError.Status	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.InvalidDescriptorError
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLineRefusedError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLineRefusedError.Err	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLineRefusedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLineRefusedError.Key	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogLineRefusedError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogNoCheckpointError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogNoCheckpointError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogNoCheckpointError.Log	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogNoCosignersError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogNoCosignersError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.VlogNoCosignersError.Log	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.Volume	type = github.com/jeremyhahn/go-qrdb/pkg/volume.Volume
 github.com/jeremyhahn/go-qrdb/sdk/go.Volume.Close	method(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Volume.Health	method(ctx context.Context) github.com/jeremyhahn/go-qrdb/pkg/volume.Health
