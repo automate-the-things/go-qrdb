@@ -12,8 +12,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package tenantconv converts protobuf tenant messages into the
-// transport-neutral tenant types. It is shared by the gRPC and Unix
-// (gRPC-over-UDS) transports, which exchange the SAME protobuf types, so the
+// transport-neutral tenant types. It is shared by the gRPC, Unix
+// (gRPC-over-UDS) and QUIC transports, which exchange the SAME protobuf types, so the
 // conversion lives in exactly one place instead of being duplicated per
 // transport. It is internal: only the transport implementations may import it.
 package tenantconv

@@ -17,7 +17,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/protectionconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
 )
 
 // TenantProtectionReport reports how a tenant's store is protected.
@@ -29,7 +29,7 @@ func (t *Transport) TenantProtectionReport(ctx context.Context, tenantID string)
 	if err != nil {
 		return nil, mapGRPCError("TenantProtectionReport", err)
 	}
-	return protectionconv.FromProto(resp), nil
+	return tenantconv.ToProtectionReport(resp), nil
 }
 
 // VolumePoolProtectionReport reports how a pool's volumes are protected on the
@@ -42,5 +42,5 @@ func (t *Transport) VolumePoolProtectionReport(ctx context.Context, pool string)
 	if err != nil {
 		return nil, mapGRPCError("VolumePoolProtectionReport", err)
 	}
-	return protectionconv.FromProto(resp), nil
+	return tenantconv.ToProtectionReport(resp), nil
 }
