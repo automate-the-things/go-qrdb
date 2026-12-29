@@ -16,9 +16,11 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,19 +31,45 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
-// failRecovery recovers s from the first half of snap, which fails after
-// storage was cleared.
+// errRecoveryCommit is the failure failRecovery and refuseRecovery give the
+// commit of a snapshot recovery.
+var errRecoveryCommit = errors.New("injected commit failure")
+
+// failRecovery recovers s from snap with a commit that reaches storage and
+// reports a failure, so storage holds the snapshot and no index is published.
 func failRecovery(t *testing.T, s *PebbleStateMachine, snap []byte) {
 	t.Helper()
-	if err := s.RecoverFromSnapshot(context.Background(), bytes.NewReader(snap[:len(snap)/2]), nil); err == nil {
-		t.Fatal("RecoverFromSnapshot of a cut snapshot = nil; want an error")
+	recoverWithCommit(t, s, snap, func(b *pebble.Batch) error {
+		if err := b.Commit(pebble.Sync); err != nil {
+			t.Errorf("commit of the recovery: %v", err)
+		}
+		return errRecoveryCommit
+	})
+}
+
+// refuseRecovery recovers s from snap with a commit storage refuses, so it
+// holds the data from before and no index is published.
+func refuseRecovery(t *testing.T, s *PebbleStateMachine, snap []byte) {
+	t.Helper()
+	recoverWithCommit(t, s, snap, func(*pebble.Batch) error { return errRecoveryCommit })
+}
+
+// recoverWithCommit recovers s from snap through commit, whose failure the
+// recovery must return.
+func recoverWithCommit(t *testing.T, s *PebbleStateMachine, snap []byte, commit func(*pebble.Batch) error) {
+	t.Helper()
+	real := commitPebbleBatch
+	commitPebbleBatch = commit
+	defer func() { commitPebbleBatch = real }()
+	if err := s.RecoverFromSnapshot(context.Background(), bytes.NewReader(snap), nil); !errors.Is(err, errRecoveryCommit) {
+		t.Fatalf("RecoverFromSnapshot over a failed commit = %v; want %v", err, errRecoveryCommit)
 	}
 }
 
 // TestPebbleStateMachine_FailedRecoveryServesNothing checks that between a
-// snapshot recovery that failed after clearing storage and the retry that
-// succeeds, the store refuses every read, Update, snapshot and hash rather
-// than answering from the cleared storage, and that the retry serves the
+// snapshot recovery that failed at its commit and the retry that succeeds,
+// the store refuses every read, Update, snapshot and hash, naming the
+// failure, rather than answering with no index published, and that the retry serves the
 // snapshot's records and indexes again.
 func TestPebbleStateMachine_FailedRecoveryServesNothing(t *testing.T) {
 	s, _ := replaceLockSetup(t)
@@ -73,7 +101,7 @@ func TestPebbleStateMachine_FailedRecoveryServesNothing(t *testing.T) {
 	}
 	failRecovery(t, s, snap)
 	for name, call := range calls {
-		if err := call(); err == nil || !strings.Contains(err.Error(), "snapshot recovery did not complete") {
+		if err := call(); !errors.Is(err, errRecoveryCommit) || !strings.Contains(err.Error(), "snapshot recovery did not complete") {
 			t.Errorf("%s after the failed recovery = %v; want it refused until a recovery succeeds", name, err)
 		}
 	}
@@ -150,8 +178,10 @@ func TestPebbleStateMachine_ReopenAfterFailedRecoveryRebindsLegacyIndexes(t *tes
 	if _, err := applyAll(t, s, 30, putCmd("member/99", `{"badge":"99","team":"t"}`)); err != nil {
 		t.Fatalf("Update after the reopen: %v", err)
 	}
-	if got := indexKeys(t, s.indexes["a:b"], "t"); len(got) != 1 || got[0] != "member/99" {
-		t.Errorf("a:b after a put on the reopened store = %q; want [member/99]", got)
+	// The create indexed the snapshot's records, which the failed recovery
+	// had committed.
+	if got := indexKeys(t, s.indexes["a:b"], "t"); len(got) != replaceLockMembers+1 || !slices.Contains(got, "member/99") {
+		t.Errorf("a:b after a put on the reopened store = %q; want member/99 and the snapshot's %d members", got, replaceLockMembers)
 	}
 	if err := s.RecoverFromSnapshot(context.Background(), bytes.NewReader(snap), nil); err != nil {
 		t.Fatalf("RecoverFromSnapshot after the reopen: %v", err)
@@ -161,7 +191,7 @@ func TestPebbleStateMachine_ReopenAfterFailedRecoveryRebindsLegacyIndexes(t *tes
 
 // TestPebbleStateMachine_ReplayAfterFailedRecoveryKeepsRecordsFromBeforeAnIndex
 // checks that a log replayed from its start, after a snapshot recovery
-// failed on cleared storage and the instance was reopened, reaches the
+// failed once it had committed and the instance was reopened, reaches the
 // records it reached first: two puts of one value from before a unique
 // index existed are both kept, and the index binds from its create on.
 func TestPebbleStateMachine_ReplayAfterFailedRecoveryKeepsRecordsFromBeforeAnIndex(t *testing.T) {
@@ -217,6 +247,28 @@ func TestPebbleStateMachine_ReopenRebindsLegacyIndexes(t *testing.T) {
 	}
 	if s.indexes["a"] == old {
 		t.Error("a is still served by the handle of the closed database")
+	}
+	wantReplaceLockEntries(t, s, "after the reopen")
+}
+
+// TestPebbleStateMachine_ReopenAfterRefusedRecoveryKeepsLegacyIndexes checks
+// that a store reopened after a snapshot recovery whose commit storage
+// refused resumes over the data it held, with the indexes the recovery
+// withdrew: the log replays no create, so an index without a catalog record
+// would otherwise be lost to this replica alone.
+func TestPebbleStateMachine_ReopenAfterRefusedRecoveryKeepsLegacyIndexes(t *testing.T) {
+	s, _ := replaceLockSetup(t)
+	old := s.indexes["a"]
+	refuseRecovery(t, s, snapshotOf(t, s))
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if applied, err := s.Open(context.Background(), "sm", nil); err != nil || applied == 0 {
+		t.Fatalf("Open again = %d, %v; want it to resume", applied, err)
+	}
+	var closed *index.ClosedError
+	if _, err := old.GetAll(); !errors.As(err, &closed) {
+		t.Errorf("GetAll on the handle from before = %v; want index.ClosedError", err)
 	}
 	wantReplaceLockEntries(t, s, "after the reopen")
 }

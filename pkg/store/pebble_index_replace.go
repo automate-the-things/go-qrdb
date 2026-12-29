@@ -17,6 +17,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
 
@@ -125,11 +126,7 @@ func (s *PebbleStateMachine) replaceIndex(batch *pebble.Batch, adm *pebbleStorag
 		members = append(members, m)
 	}
 	for _, sharer := range sharers {
-		m, err := s.newRangeMember(indexCreate{
-			name: sharer, fieldName: s.indexFields[sharer], owner: s.indexOwners[sharer], scope: s.indexScopes[sharer],
-			valueType: s.indexValueTypes[sharer], cfg: s.indexConfigs[sharer],
-			keyOrderRecord: s.indexKeyOrderRecord[sharer], uniqueStrict: s.indexUniqueStrict[sharer],
-		})
+		m, err := s.newRangeMember(s.heldDefinition(sharer))
 		if err != nil {
 			return nil, err
 		}
@@ -206,19 +203,138 @@ func (s *PebbleStateMachine) replaceIndex(batch *pebble.Batch, adm *pebbleStorag
 // and refilled without the other, and the refill of "a" reaches the rest of
 // its range, "a:c" included.
 func (s *PebbleStateMachine) rangeSharers(name string) (root string, sharers []string) {
+	return sharersAmong(s.indexes, name)
+}
+
+// sharersAmong is rangeSharers with the names of indexes as the published
+// ones.
+func sharersAmong[V any](indexes map[string]V, name string) (root string, sharers []string) {
 	root = name
-	for other := range s.indexes {
+	for other := range indexes {
 		if len(other) < len(root) && replaceRangesOverlap(other, name) {
 			root = other
 		}
 	}
-	for other := range s.indexes {
+	for other := range indexes {
 		if other != name && replaceRangesOverlap(other, root) {
 			sharers = append(sharers, other)
 		}
 	}
 	slices.Sort(sharers)
 	return root, sharers
+}
+
+// heldDefinition returns the definition of the index published under name.
+func (s *PebbleStateMachine) heldDefinition(name string) indexCreate {
+	return indexCreate{
+		name: name, fieldName: s.indexFields[name], owner: s.indexOwners[name], scope: s.indexScopes[name],
+		valueType: s.indexValueTypes[name], cfg: s.indexConfigs[name],
+		keyOrderRecord: s.indexKeyOrderRecord[name], uniqueStrict: s.indexUniqueStrict[name],
+	}
+}
+
+// heldDefinitions returns, in name order, the definitions of the published
+// indexes a snapshot recovery may have to fill again, or, after one that
+// failed once it had withdrawn them, of those published before it. An index
+// with no recorded configuration cannot be opened again, so it is left out.
+func (s *PebbleStateMachine) heldDefinitions() []indexCreate {
+	if s.recoveryErr != nil {
+		return s.withdrawn
+	}
+	var defs []indexCreate
+	for name := range s.indexes {
+		if _, defined := s.indexConfigs[name]; defined {
+			defs = append(defs, s.heldDefinition(name))
+		}
+	}
+	slices.SortFunc(defs, func(a, b indexCreate) int { return strings.Compare(a.name, b.name) })
+	return defs
+}
+
+// withdrawIndexes closes and forgets every published index, keeping its
+// definition (withdrawn), and has the store refuse every call (recoveryErr).
+// A snapshot recovery runs it right before its commit: the handles callers
+// hold belong to the data the commit replaces.
+func (s *PebbleStateMachine) withdrawIndexes() {
+	s.withdrawn = s.heldDefinitions()
+	s.recoveryErr = &recoveryIncompleteError{}
+	for name, idx := range s.indexes {
+		_ = idx.Close()
+		s.forgetIndex(name)
+	}
+}
+
+// refillUnrecorded stages in batch, which holds the snapshot a recovery
+// installs, the entries of the indexes the store holds (heldDefinitions)
+// that the snapshot's catalog does not record, and returns their
+// definitions. The snapshot carries the entries of the replica that sent it,
+// which may have held such an index at another definition, so each is
+// refilled from the snapshot's records at the definition held here. The
+// refill clears the whole key range and so covers every index sharing it
+// (rangeSharers), the recorded ones at the definition the snapshot records.
+//
+// An index that stores ordered text always has a record, so one without was
+// dropped by the snapshot's log and is not kept. Nothing is kept, or staged,
+// for a snapshot whose catalog does not decode: restoreIndexes refuses it
+// once it is installed.
+func (s *PebbleStateMachine) refillUnrecorded(batch *pebble.Batch, adm *pebbleStorage.Admission) ([]indexCreate, error) {
+	recorded, err := recordedIndexes(batch)
+	var undecodable *indexRecordError
+	if errors.As(err, &undecodable) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defs := make(map[string]indexCreate, len(recorded))
+	for _, c := range recorded {
+		defs[c.name] = c
+	}
+	var kept []indexCreate
+	for _, c := range s.heldDefinitions() {
+		if _, ok := defs[c.name]; !ok && !c.cfg.OrdersText() {
+			kept = append(kept, c)
+		}
+	}
+	for _, c := range kept {
+		defs[c.name] = c
+	}
+	refilled := make(map[string]bool)
+	for _, c := range kept {
+		root, sharers := sharersAmong(defs, c.name)
+		if refilled[root] {
+			continue
+		}
+		refilled[root] = true
+		names := append(sharers, c.name)
+		slices.Sort(names)
+		if err := s.refillDefinitions(batch, adm, root, names, defs); err != nil {
+			return nil, err
+		}
+	}
+	return kept, nil
+}
+
+// refillDefinitions stages in batch the clear of root's key range and the
+// entries of the indexes names, at their definitions in defs. It publishes
+// none of them, and the failure of any fails it.
+func (s *PebbleStateMachine) refillDefinitions(batch *pebble.Batch, adm *pebbleStorage.Admission, root string, names []string, defs map[string]indexCreate) error {
+	members := make([]rangeMember, 0, len(names))
+	defer func() {
+		for _, m := range members {
+			_ = m.idx.Close()
+		}
+	}()
+	for _, name := range names {
+		m, err := s.newRangeMember(defs[name])
+		if err != nil {
+			return err
+		}
+		m.strict, m.uniqueStrict = true, m.create.uniqueStrict
+		members = append(members, m)
+	}
+	_, err := s.refillInBatch(batch, adm, root, members)
+	return err
 }
 
 // newRangeMember opens the index c defines, which replaces the one published

@@ -24,7 +24,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,19 +207,19 @@ type PebbleStateMachine struct {
 	// clearAbandonedBuilds puts the replaced entries back (replaceLocks).
 	replacing replaceLocks
 
-	// recoveryHeld names the indexes a snapshot recovery that failed after
-	// clearing storage left held (holdRecoveryRanges): their old handles
-	// would read the cleared range, so direct calls to them stay refused
-	// until a recovery installs a snapshot and restores the indexes, or a
-	// reopen rebuilds them from storage. Guarded by mu.
-	recoveryHeld []string
+	// recoveryErr is set from the point a snapshot recovery withdraws the
+	// indexes to commit (withdrawIndexes) until one succeeds or a reopen
+	// rebuilds the state from storage. Storage may then hold the old data or
+	// the snapshot's while no index is published, so every read, hash,
+	// snapshot and Update of the store is refused with it. Guarded by mu.
+	recoveryErr *recoveryIncompleteError
 
-	// recoveryFailed is set from the clear of a snapshot recovery until one
-	// succeeds or a reopen rebuilds the state from storage: storage then
-	// holds neither the old state nor the snapshot's, so every read, hash,
-	// snapshot and Update of the store is refused
-	// (recoveryIncompleteError). Guarded by mu.
-	recoveryFailed bool
+	// withdrawn holds, while recoveryErr is set, the definitions of the
+	// indexes the store published before (heldDefinitions). The catalog does
+	// not record all of them: the next recovery refills those it does not,
+	// and a reopen that resumes the old data binds them to it again. Guarded
+	// by mu.
+	withdrawn []indexCreate
 
 	// applyingDropped names the indexes the update in progress dropped,
 	// in applyingDroppedBatch, its batch (droppedInUpdate); set and cleared
@@ -654,13 +653,21 @@ func (p *gatePass) Done() {
 }
 
 // recoveryIncompleteError refuses a read or an Update of a store whose last
-// snapshot recovery failed after it cleared the data (recoveryFailed). A
-// recovery that succeeds, or a reopen, ends the refusal.
-type recoveryIncompleteError struct{}
-
-func (*recoveryIncompleteError) Error() string {
-	return "qrdb/store: a snapshot recovery did not complete; the store serves nothing until one succeeds"
+// snapshot recovery failed, with Err, at its commit or after it
+// (recoveryErr). A recovery that succeeds, or a reopen, ends the refusal.
+type recoveryIncompleteError struct {
+	Err error
 }
+
+func (e *recoveryIncompleteError) Error() string {
+	msg := "qrdb/store: a snapshot recovery did not complete; the store serves nothing until one succeeds"
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *recoveryIncompleteError) Unwrap() error { return e.Err }
 
 // indexReplacingError refuses a direct call to index Name while an
 // in-place replacement holds its key range emptied or partly rebuilt: one
@@ -924,7 +931,8 @@ func openSealedSnapshot(snapshotCtx interface{}, current *pebble.DB) (*sealedSna
 }
 
 // recoverClearedHook, when set by a test, runs after snapshot recovery has
-// cleared the old data and before it commits the replacement.
+// cleared the old data, or staged its clear, and before it commits the
+// replacement.
 var recoverClearedHook func()
 
 // tsRefusalResult answers a time-series write that tsStage refused: a
@@ -1040,11 +1048,11 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 	// in, not lost until it is created again (go-qrdb#2601). An index
 	// without a record that this instance kept from before a Close is bound
 	// to the database just opened, unless the log replays from its start
-	// (nothing applied, as after a snapshot recovery that failed once
-	// storage was cleared): then the replay creates it again.
+	// (nothing applied, as after a snapshot recovery that failed once the
+	// snapshot was committed): then the replay creates it again.
 	err = s.rebindIndexes(lastApplied == 0)
 	if err == nil {
-		err = s.restoreIndexes()
+		err = s.restoreIndexes(nil)
 	}
 	if err != nil {
 		s.seals.Close()
@@ -1063,13 +1071,11 @@ func (s *PebbleStateMachine) Open(_ context.Context, initialDir string, _ <-chan
 	// A fresh index build left unpublished by a crash or a close mid-update
 	// still holds the chunks it committed; they are cleared before any
 	// update, hash or snapshot reads storage. The scan below records them
-	// again from their markers, and holds their names again. The names a
-	// failed snapshot recovery held are released too: the indexes are
-	// rebuilt from this storage, and no handle from before reads it.
+	// again from their markers, and holds their names again. A failed
+	// snapshot recovery's refusal ends: the indexes are rebuilt from this
+	// storage, and every handle from before is closed.
 	s.forgetAbandonedBuilds()
-	s.releaseNames(s.recoveryHeld)
-	s.recoveryHeld = nil
-	s.recoveryFailed = false
+	s.recoveryErr, s.withdrawn = nil, nil
 	if recoverBuildsHook != nil {
 		recoverBuildsHook()
 	}
@@ -1711,8 +1717,8 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	if s.db == nil {
 		return &NotOpenError{}
 	}
-	if s.recoveryFailed {
-		return &recoveryIncompleteError{}
+	if s.recoveryErr != nil {
+		return s.recoveryErr
 	}
 	if s.resyncErr != nil {
 		return fmt.Errorf("pebble: update refused until the store is reopened or recovered from a snapshot: %w", s.resyncErr)
@@ -1902,9 +1908,9 @@ func (s *PebbleStateMachine) Lookup(_ context.Context, query interface{}) (inter
 		s.mu.RUnlock()
 		return nil, &NotOpenError{}
 	}
-	if s.recoveryFailed {
+	if err := s.recoveryErr; err != nil {
 		s.mu.RUnlock()
-		return nil, &recoveryIncompleteError{}
+		return nil, err
 	}
 	adm, err := s.seals.Admit()
 	if err != nil {
@@ -2325,8 +2331,8 @@ func (s *PebbleStateMachine) BytesLookup(key []byte) ([]byte, error) {
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
-	if s.recoveryFailed {
-		return nil, &recoveryIncompleteError{}
+	if s.recoveryErr != nil {
+		return nil, s.recoveryErr
 	}
 	adm, err := s.seals.Admit()
 	if err != nil {
@@ -2368,8 +2374,8 @@ func (s *PebbleStateMachine) PrepareSnapshot() (interface{}, error) {
 	if s.db == nil {
 		return nil, &NotOpenError{}
 	}
-	if s.recoveryFailed {
-		return nil, &recoveryIncompleteError{}
+	if s.recoveryErr != nil {
+		return nil, s.recoveryErr
 	}
 	return newSealedSnapshot(s.db, s.seals)
 }
@@ -2457,6 +2463,11 @@ func (s *PebbleStateMachine) SaveSnapshot(_ context.Context, snapshotCtx interfa
 
 // RecoverFromSnapshot restores the database state from the reader, replacing
 // all existing data. Reads the same wire format written by SaveSnapshot.
+//
+// The data, and the entries of the indexes the snapshot does not record, are
+// replaced in one commit. A recovery that fails before it changes nothing;
+// one that fails at it or after it leaves the store refusing every call with
+// the failure until a recovery or a reopen succeeds.
 func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, stopper <-chan struct{}) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2477,84 +2488,100 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 	}
 	defer adm.Done()
 
-	// Every index's range is held from before the clear until the indexes
-	// are restored: a direct call made on a handle of an index before the
-	// recovery would otherwise read the cleared range, or write into it a
-	// key the snapshot never held. The hold waits for the calls in flight.
-	held, fresh := s.holdRecoveryRanges()
+	// Every index's range is held from before the clear is staged until the
+	// indexes are restored: a direct call made meanwhile on a handle of an
+	// index would write into the old data a key the staged clear may not
+	// cover. The hold waits for the calls in flight.
+	held, fresh := s.holdIndexRanges()
 
-	// Clear all existing data.
-	if err := s.clearAll(); err != nil {
-		// Nothing was cleared: the names this recovery held are released,
-		// and those held before (an abandoned build's, or a failed
-		// recovery's) stay held.
+	// The clear and the snapshot's keys are one batch. Until it commits
+	// nothing has changed: a recovery that fails before then leaves the
+	// data, the indexes and every handle as they were, and an abandoned
+	// build recorded with its name held.
+	batch := s.db.NewIndexedBatch()
+	defer func() { _ = batch.Close() }()
+	kept, err := s.stageSnapshot(batch, adm, r, stopper)
+	if err != nil {
 		s.releaseNames(fresh)
-		return &SnapshotError{Op: "recover", Err: err}
+		return err
 	}
-	// The clear took every abandoned build's chunks and marker with it; a
-	// range still recorded would delete the recovered index of its name.
-	// Its name, held since the build was abandoned, stays held with the
-	// others. A recovery that fails from here on has left the ranges
-	// cleared under the old handles, so it keeps every name held
-	// (recoveryHeld) until a later recovery restores the indexes; one that
-	// succeeds releases them all.
-	held = append(held, s.dropAbandonedBuilds()...)
-	// The store's own reads and Updates are refused with the direct calls
-	// (recoveryFailed): they would answer from, or build on, storage that
-	// holds neither the old state nor the snapshot's.
-	s.recoveryFailed = true
-	defer func() {
-		if s.recoveryFailed {
-			s.recoveryHeld = held
-		} else {
-			s.releaseRecoveryRanges(held)
-		}
-	}()
+
+	// From here on the old handles are closed and refuse for good, so every
+	// name is released whatever the outcome. The batch clears each abandoned
+	// build's chunks and marker, or, when it does not commit, a reopen finds
+	// them; the store serves nothing until then (recoveryErr).
+	s.withdrawIndexes()
+	defer s.releaseNames(append(held, s.dropAbandonedBuilds()...))
+	if err := s.installSnapshot(batch, adm, kept); err != nil {
+		s.recoveryErr.Err = err
+		return err
+	}
+
+	// The lessor and the index set are the ones the snapshot defines, so an
+	// earlier Update's failed rollback (resyncLogs) no longer stands.
+	s.resyncErr, s.recoveryErr, s.withdrawn = nil, nil, nil
+	return nil
+}
+
+// stageSnapshot stages in batch the clear of the store's data, the snapshot
+// r carries and the entries of the indexes the store holds that the snapshot
+// does not record, whose definitions it returns (refillUnrecorded). It
+// changes nothing but batch.
+func (s *PebbleStateMachine) stageSnapshot(batch *pebble.Batch, adm *pebbleStorage.Admission, r io.Reader, stopper <-chan struct{}) ([]indexCreate, error) {
+	if err := s.stageClearAll(batch); err != nil {
+		return nil, &SnapshotError{Op: "recover", Err: err}
+	}
 	if recoverClearedHook != nil {
 		recoverClearedHook()
 	}
 
 	var count uint32
 	if err := binary.Read(r, binary.LittleEndian, &count); err != nil {
-		return &SnapshotError{Op: "recover", Err: err}
+		return nil, &SnapshotError{Op: "recover", Err: err}
 	}
-
-	batch := s.db.NewBatch()
-	defer func() { _ = batch.Close() }()
-
 	for i := uint32(0); i < count; i++ {
 		select {
 		case <-stopper:
-			return context.Canceled
+			return nil, context.Canceled
 		default:
 		}
 
 		var keyLen uint32
 		if err := binary.Read(r, binary.LittleEndian, &keyLen); err != nil {
-			return &SnapshotError{Op: "recover", Err: err}
+			return nil, &SnapshotError{Op: "recover", Err: err}
 		}
 		key := make([]byte, keyLen)
 		if _, err := io.ReadFull(r, key); err != nil {
-			return &SnapshotError{Op: "recover", Err: err}
+			return nil, &SnapshotError{Op: "recover", Err: err}
 		}
 
 		var valLen uint32
 		if err := binary.Read(r, binary.LittleEndian, &valLen); err != nil {
-			return &SnapshotError{Op: "recover", Err: err}
+			return nil, &SnapshotError{Op: "recover", Err: err}
 		}
 		val := make([]byte, valLen)
 		if _, err := io.ReadFull(r, val); err != nil {
-			return &SnapshotError{Op: "recover", Err: err}
+			return nil, &SnapshotError{Op: "recover", Err: err}
 		}
 
-		if err := batch.Set(key, val, pebble.Sync); err != nil {
-			return &SnapshotError{Op: "recover", Err: err}
+		if err := batch.Set(key, val, nil); err != nil {
+			return nil, &SnapshotError{Op: "recover", Err: err}
 		}
 	}
 
+	kept, err := s.refillUnrecorded(batch, adm)
+	if err != nil {
+		return nil, &SnapshotError{Op: "recover", Err: err}
+	}
+	return kept, nil
+}
+
+// installSnapshot commits batch, which stageSnapshot filled, and rebuilds
+// from it the state the store keeps in memory, the indexes last.
+func (s *PebbleStateMachine) installSnapshot(batch *pebble.Batch, adm *pebbleStorage.Admission, kept []indexCreate) error {
 	// The recovery's lease is already held; admitting again here could be
-	// refused by a seal that closed the gate after the delete.
-	if err := batch.Commit(pebble.Sync); err != nil {
+	// refused by a seal that closed the gate after the clear was staged.
+	if err := commitPebbleBatch(batch); err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
 
@@ -2572,32 +2599,21 @@ func (s *PebbleStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader,
 	}
 
 	// The snapshot carried the index catalog with the entries it defines:
-	// an index instance this replica built at another text encoding is
-	// replaced by the recorded definition (go-qrdb#2601).
-	if err := s.restoreIndexes(); err != nil {
+	// the recorded definitions replace those this replica held, at the text
+	// encoding their entries have (go-qrdb#2601).
+	if err := s.restoreIndexes(kept); err != nil {
 		return &SnapshotError{Op: "recover", Err: err}
 	}
-
-	// The lessor and the index set are the ones the snapshot defines, so an
-	// earlier Update's failed rollback (resyncLogs) no longer stands.
-	s.resyncErr = nil
-	s.recoveryFailed = false
 	return nil
 }
 
-// holdRecoveryRanges holds, for a snapshot recovery, the name of every
-// index the store publishes and every name a failed recovery left held,
-// waiting for the direct calls in flight in their ranges. It returns them
-// all, and those of them no hold held before (fresh). The CALLER MUST HOLD
-// s.mu for writing.
-func (s *PebbleStateMachine) holdRecoveryRanges() (names, fresh []string) {
-	names = slices.Clone(s.recoveryHeld)
+// holdIndexRanges holds, for a snapshot recovery, the name of every index
+// the store publishes, waiting for the direct calls in flight in their
+// ranges. It returns them all, and those of them no hold held before
+// (fresh). The CALLER MUST HOLD s.mu for writing.
+func (s *PebbleStateMachine) holdIndexRanges() (names, fresh []string) {
 	for name := range s.indexes {
-		if !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
-	for _, name := range names {
+		names = append(names, name)
 		if s.replacing.hold(name) {
 			fresh = append(fresh, name)
 		}
@@ -2605,16 +2621,9 @@ func (s *PebbleStateMachine) holdRecoveryRanges() (names, fresh []string) {
 	return names, fresh
 }
 
-// releaseRecoveryRanges releases names, which holdRecoveryRanges held,
-// and forgets the names a failed recovery left held: the caller's names
-// include them. The CALLER MUST HOLD s.mu for writing.
-func (s *PebbleStateMachine) releaseRecoveryRanges(names []string) {
-	s.releaseNames(names)
-	s.recoveryHeld = nil
-}
-
-// clearAll removes all entries from the database using a range deletion.
-func (s *PebbleStateMachine) clearAll() error {
+// stageClearAll stages in batch one range deletion over every entry of the
+// database.
+func (s *PebbleStateMachine) stageClearAll(batch *pebble.Batch) error {
 	iter, err := s.db.NewIter(nil)
 	if err != nil {
 		return err
@@ -2639,7 +2648,7 @@ func (s *PebbleStateMachine) clearAll() error {
 		return err
 	}
 
-	return s.db.DeleteRange(firstKey, lastKey, pebble.Sync)
+	return batch.DeleteRange(firstKey, lastKey, nil)
 }
 
 // Close releases all resources held by the PebbleDB store.
@@ -2672,8 +2681,8 @@ func (s *PebbleStateMachine) GetHash() (uint64, error) {
 	if s.db == nil {
 		return 0, &NotOpenError{}
 	}
-	if s.recoveryFailed {
-		return 0, &recoveryIncompleteError{}
+	if s.recoveryErr != nil {
+		return 0, s.recoveryErr
 	}
 	release, err := admit(s.seals)
 	if err != nil {
@@ -4429,38 +4438,23 @@ func deleteCatalogRecord(batch *pebble.Batch, name string) error {
 // than its stored entries (go-qrdb#2601). Each recorded definition replaces
 // the instance held under its name; an instance whose index stores ordered
 // text entries but has no record is withdrawn, since the storage it reads no
-// longer defines it. Other instances -- built by creates that predate the
-// record -- are kept, as before the record existed.
-func (s *PebbleStateMachine) restoreIndexes() error {
-	start, end := index.CatalogRange()
-	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+// longer defines it. Open keeps the other instances, built by creates
+// the catalog does not record; a snapshot recovery, which has withdrawn every
+// instance, names those of them it refilled (kept, refillUnrecorded).
+//
+// Every index is opened before the first is published, so a failure
+// publishes none.
+func (s *PebbleStateMachine) restoreIndexes(kept []indexCreate) error {
+	defs, err := recordedIndexes(s.db)
 	if err != nil {
 		return err
 	}
-	type restored struct {
-		name, fieldName string
-		opts            protocol.IndexCreateOptions
-	}
-	var defs []restored
-	for iter.First(); iter.Valid(); iter.Next() {
-		name, fieldName, opts, err := protocol.DecodeIndexCreateOpts(iter.Value())
-		if err != nil {
-			_ = iter.Close()
-			return err
-		}
-		defs = append(defs, restored{name: name, fieldName: fieldName, opts: opts})
-	}
-	if err := iter.Error(); err != nil {
-		_ = iter.Close()
-		return err
-	}
-	if err := iter.Close(); err != nil {
-		return err
-	}
-
 	recorded := make(map[string]bool, len(defs))
-	for _, d := range defs {
-		recorded[d.name] = true
+	for _, c := range defs {
+		recorded[c.name] = true
+	}
+	if err := s.publishDefinitions(append(defs, kept...)); err != nil {
+		return err
 	}
 	for name, idx := range s.indexes {
 		if recorded[name] || index.TextEncodingOf(idx) != index.TextEncodingVersion {
@@ -4469,38 +4463,70 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 		_ = idx.Close()
 		s.forgetIndex(name)
 	}
-	for _, d := range defs {
-		valueType := engine.IndexCreateValueType(d.opts)
-		cfg := pebbleIndexConfig(d.name, d.opts)
-		idx, err := pebbleindex.NewWithConfig(s.db, d.name, cfg, pebbleindex.WithGate(indexGate{w: s.seals, s: s, name: d.name}))
+	return nil
+}
+
+// publishDefinitions opens an index over the database for each of defs and
+// publishes them, each in place of the one held under its name. When one
+// does not open it publishes none.
+func (s *PebbleStateMachine) publishDefinitions(defs []indexCreate) error {
+	members := make([]rangeMember, 0, len(defs))
+	for _, c := range defs {
+		m, err := s.newRangeMember(c)
 		if err != nil {
+			for _, opened := range members {
+				_ = opened.idx.Close()
+			}
 			return err
 		}
-		if old, ok := s.indexes[d.name]; ok {
-			_ = old.Close()
-		}
-		s.indexes[d.name] = idx
-		s.indexOwners[d.name] = d.opts.Owner
-		s.indexFields[d.name] = d.fieldName
-		s.indexScopes[d.name] = engine.ComposeIndexScope(d.name, d.opts.KeyPrefix)
-		s.indexValueTypes[d.name] = valueType
-		s.indexConfigs[d.name] = cfg
-		// The flag covers text indexes only (pebbleHandleIndexCreate).
-		if d.opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric {
-			s.indexKeyOrderRecord[d.name] = true
-		} else {
-			delete(s.indexKeyOrderRecord, d.name)
-		}
-		// A strict create recorded the flag with its definition
-		// (pebbleHandleIndexCreate).
-		if d.opts.KeyOrderRecord && d.opts.KeyOrder && d.opts.Unique && d.opts.UniqueStrict && valueType != index.IndexValueTypeNumeric {
-			s.indexUniqueStrict[d.name] = true
-		} else {
-			delete(s.indexUniqueStrict, d.name)
-		}
+		members = append(members, m)
+	}
+	for _, m := range members {
+		s.publishIndex(m.create, m.idx)
 	}
 	s.applyingIndexes = nil
 	return nil
+}
+
+// indexRecordError reports an index catalog record that does not decode.
+type indexRecordError struct {
+	Name string
+	Err  error
+}
+
+func (e *indexRecordError) Error() string {
+	return "pebble: index catalog record of " + strconv.Quote(e.Name) + ": " + e.Err.Error()
+}
+
+func (e *indexRecordError) Unwrap() error { return e.Err }
+
+// recordedIndexes returns, in name order, the definitions the index catalog
+// in src records (pebbleHandleIndexCreate). A record that does not decode is
+// an *indexRecordError.
+func recordedIndexes(src pebble.Reader) ([]indexCreate, error) {
+	start, end := index.CatalogRange()
+	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = iter.Close() }()
+	var defs []indexCreate
+	for iter.First(); iter.Valid(); iter.Next() {
+		name, fieldName, opts, err := protocol.DecodeIndexCreateOpts(iter.Value())
+		if err != nil {
+			return nil, &indexRecordError{Name: string(iter.Key()[len(start):]), Err: err}
+		}
+		valueType := engine.IndexCreateValueType(opts)
+		// The flags cover text indexes only, and a strict create recorded
+		// its own with its definition (pebbleHandleIndexCreate).
+		revised := opts.KeyOrderRecord && valueType != index.IndexValueTypeNumeric
+		defs = append(defs, indexCreate{
+			name: name, fieldName: fieldName, owner: opts.Owner, scope: engine.ComposeIndexScope(name, opts.KeyPrefix),
+			valueType: valueType, cfg: pebbleIndexConfig(name, opts),
+			keyOrderRecord: revised, uniqueStrict: revised && opts.KeyOrder && opts.Unique && opts.UniqueStrict,
+		})
+	}
+	return defs, iter.Error()
 }
 
 // rebindIndexes replaces each index this instance kept from before a Close by
@@ -4512,8 +4538,10 @@ func (s *PebbleStateMachine) restoreIndexes() error {
 // configuration cannot be bound again; it is closed and forgotten until it is
 // created again. So is every index when the log replays from its start
 // (replay): one kept would constrain the entries from before its create,
-// refusing a put that was accepted when it was first applied. The CALLER
-// MUST HOLD s.mu for writing.
+// refusing a put that was accepted when it was first applied. The indexes a
+// snapshot recovery withdrew and whose commit storage then refused
+// (withdrawn) are bound again the same way: the log resumes over the data
+// they were built from. The CALLER MUST HOLD s.mu for writing.
 func (s *PebbleStateMachine) rebindIndexes(replay bool) error {
 	for name, old := range s.indexes {
 		if _, ok := old.(*pebbleindex.Index); !ok {
@@ -4533,7 +4561,10 @@ func (s *PebbleStateMachine) rebindIndexes(replay bool) error {
 		s.indexes[name] = idx
 	}
 	s.applyingIndexes = nil
-	return nil
+	if replay {
+		return nil
+	}
+	return s.publishDefinitions(s.withdrawn)
 }
 
 // backfillIndex populates idx from every currently-stored key within scope
