@@ -21,6 +21,9 @@ list still has the stored format it had:
   `*BackupEnvelopeVersionError`. A clustered node creates an encrypted backup
   only while `backup-algorithm-header` is active, whichever provider wraps its
   key ([key-wrapping](../key-wrapping/architecture.md#envelope-format)).
+- `pkg/dek` `Keyring`: each key version, its wrapped key and every ciphertext,
+  written on a clustered node while `dek-algorithm-header` is active
+  ([tenant-dek](../tenant-dek/engineering.md#the-algorithm-header)).
 
 The wrapped root key carries it ([below](#wrapped-root-key)).
 
@@ -169,3 +172,4 @@ registered algorithms are approved.
 | `TestSoftwareWrap_RefusedBeforeFeatureActive`, `TestAlgorithmHeaderGates_*` (`pkg/server/lifecycle`) | a clustered node waits for the feature, a standalone one does not |
 | `TestBackupEnvelope_HeaderReadBeforeManifestOpens`, `TestBackupEnvelope_Version1Refused`, `TestBackupRestore_TamperedHeaderRefused` (`pkg/service`) | a backup's header is judged without a key; version 1, and a missing or changed header, restore nothing |
 | `TestAlgorithmHeaderGates_Backup*` (`pkg/server/lifecycle`) | an encrypted backup waits for its feature under every provider; a plaintext backup and a restore do not |
+| `TestDEKKeyring_RecordCarriesHeaderPerVersion`, `TestDEKCiphertext_RefusesFormatsWithoutHeader`, `TestDEKCiphertext_TamperedHeaderFailsOpen` (`pkg/dek`), `TestDEKAlgorithmHeaderGate_ClusteredWaitsForFeature` (`pkg/server/lifecycle`) | the same for the tenant DEK keyring |

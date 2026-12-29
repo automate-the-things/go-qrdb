@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 A per-tenant, versioned keyring of AES-256-GCM data encryption keys. A caller
@@ -128,7 +128,8 @@ same discipline `*AuthenticationFailedError` holds one layer up. Its text
 never includes the provider's own error text, which could quote the key; the
 cause stays reachable in process through `errors.Is` and `errors.As`.
 
-**A record that stores a version's key in plaintext is refused** with a
+**A record in an earlier format is refused** — one that stores a version's key
+in plaintext, or one that does not name each version's algorithm — with a
 typed error, `*dek.LegacyKeyringFormatError`, on every verb that reads it:
 never treated as merely corrupt, and never migrated.
 
@@ -137,17 +138,18 @@ never treated as merely corrupt, and never migrated.
 Opaque to callers. Internally:
 
 ```
-"QDEK" (4) | format 0x01 (1) | key version, big-endian (8) | nonce (12) | ciphertext | tag (16)
+"QDEK" (4) | format 0x03 (1) | key version, big-endian (8) | algorithm header | nonce (12) | ciphertext | tag (16)
 ```
 
-The GCM additional data is the 13-byte header, the length-prefixed tenant ID
-and the caller's associated data. Changing the version, the tenant or the AAD
-fails authentication.
+The [algorithm header](engineering.md#the-algorithm-header) names the AEAD. The
+additional data is everything before the nonce, the length-prefixed tenant ID
+and the caller's associated data. Changing the version, the algorithm header,
+the tenant or the AAD fails authentication.
 
-A named key's ciphertext (below) has the same layout with format `0x02`, and
+A named key's ciphertext (below) has the same layout with format `0x04`, and
 its additional data also carries the length-prefixed key name after the
-tenant ID. The default keyring refuses a format-2 ciphertext and a named key
-refuses a format-1 one as malformed; forcing the format byte to match still
+tenant ID. The default keyring refuses a format-4 ciphertext and a named key
+refuses a format-3 one as malformed; forcing the format byte to match still
 fails authentication, because the name is bound.
 
 ### Named keys
