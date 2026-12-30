@@ -47,7 +47,9 @@ var (
 //
 // The caller is the peer's certificate, authenticated as on the listener: the
 // link's own verification of it does not count, so a certificate the
-// listener's trust does not reach is refused here too.
+// listener's trust does not reach is refused here too. The certificate needs
+// the client-authentication key usage at either end of the connection, also
+// when the node dialled and the peer was the TLS server.
 //
 // A stream is served between the server's Start and its Stop, and is reset
 // before and after. Stop waits for a stream in progress as it does for a
@@ -86,12 +88,24 @@ func (s *Server) admitLinkStream(stream servedStream) bool {
 // is bound: every request then asks it, as on a connection the trust pool's
 // handshake accepted. None is also what a listener that verifies no client
 // certificate gives, and no chain authenticates no one.
+//
+// Without a chain verifier, a configuration with VerifyPeerCertificate,
+// VerifyConnection or GetConfigForClient gives none either: the hook may refuse
+// a certificate ClientCAs accepts, or choose another pool, and it cannot be
+// asked here, since it belongs to a handshake on the listener.
+//
+// The certificate must carry the client-authentication key usage also when the
+// node dialled and the peer was the TLS server: on the stream the peer is the
+// caller, and the listener takes no caller without it.
 func (s *Server) listenerChains(state *tls.ConnectionState) [][]*x509.Certificate {
 	if len(state.PeerCertificates) == 0 || s.chainVerifier() != nil {
 		return nil
 	}
 	// Verify reads nil roots as the system's; the listener names its own.
 	if s.tlsConfig.ClientAuth < tls.VerifyClientCertIfGiven || s.tlsConfig.ClientCAs == nil {
+		return nil
+	}
+	if s.tlsConfig.VerifyPeerCertificate != nil || s.tlsConfig.VerifyConnection != nil || s.tlsConfig.GetConfigForClient != nil {
 		return nil
 	}
 	intermediates := x509.NewCertPool()

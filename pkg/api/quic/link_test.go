@@ -436,6 +436,31 @@ func TestServeLinkStream_CallerIsThePeersVerifiedCertificate(t *testing.T) {
 		}
 	})
 
+	t.Run("a listener whose own hook decides authenticates no one", func(t *testing.T) {
+		refused := errors.New("refused by the listener's hook")
+		for _, tc := range []struct {
+			name string
+			edit func(*tls.Config)
+		}{
+			{"VerifyPeerCertificate", func(c *tls.Config) {
+				c.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error { return refused }
+			}},
+			{"VerifyConnection", func(c *tls.Config) {
+				c.VerifyConnection = func(tls.ConnectionState) error { return refused }
+			}},
+			{"GetConfigForClient", func(c *tls.Config) {
+				c.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, refused }
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// The static pool alone would accept the certificate.
+				if got := call(t, start(t, tc.edit, nil).srv, nodeCA, alice); got.status != wire.StatusUnauthenticated {
+					t.Fatalf("status = %s, payload %q, want Unauthenticated", wire.StatusName(got.status), got.payload)
+				}
+			})
+		}
+	})
+
 	t.Run("the listener's chain verifier decides when one is bound", func(t *testing.T) {
 		trusting := &poolVerifier{roots: nodeCA.pool}
 		if got := call(t, start(t, nil, trusting).srv, nodeCA, alice); got.status != wire.StatusOK || string(got.payload) != caller {
