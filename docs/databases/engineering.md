@@ -305,10 +305,11 @@ must hold, at the entry's own log position, for it to apply:
   that does not implement the interface have every replica in this
   process and always send guarded writes.
 - **A guard that is not a drop fence is enforced or refused, never dropped.**
-  `writemode.WALDurable` answers before the state machine has evaluated the
-  guard, and `BackendKVService` has no command for a guard to ride on, so
-  both refuse such a write with `service.CapabilityUnsupportedError` before
-  they store anything. A drop fence behaves on both as it always did.
+  Every write mode carries it: `writemode.WALDurable` is served exactly like
+  `Sync`, so the caller gets the state machine's result, and with it the
+  refusal. `BackendKVService` has no command for a guard to ride on, so it
+  refuses such a write with `service.CapabilityUnsupportedError` before it
+  stores anything. A drop fence does not make it refuse a write.
 - **`FastStateMachine` remembers an absent guard key.** A database with no
   incarnation of its own is live while its marker is absent, so every write
   to it would otherwise read storage for the marker; the first miss is

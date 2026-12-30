@@ -25,7 +25,7 @@ const (
 	// WriteSync commits through full Raft quorum consensus.
 	WriteSync WriteMode = iota
 
-	// WriteWALDurable writes to the local WAL only.
+	// WriteWALDurable is served exactly like WriteSync (see writemode).
 	WriteWALDurable
 
 	// WriteBatched batches writes for throughput optimization.

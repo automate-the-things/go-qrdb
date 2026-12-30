@@ -765,6 +765,65 @@ func TestInProcess_CloseEndsCalls(t *testing.T) {
 	})
 }
 
+// TestInProcess_UnaryAnswerAfterTheCallEnded: a call that ended while its
+// handler ran fails as it does over a listener, also when the handler then
+// answers without an error, and the caller's reply stays as it was.
+func TestInProcess_UnaryAnswerAfterTheCallEnded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		withContext func(context.Context) (context.Context, context.CancelFunc)
+		end         func(*embedded.ModuleConn, context.CancelFunc)
+		want        codes.Code
+		closed      bool
+	}{
+		"canceled": {
+			withContext: context.WithCancel,
+			end:         func(_ *embedded.ModuleConn, cancel context.CancelFunc) { cancel() },
+			want:        codes.Canceled,
+		},
+		"deadline exceeded": {
+			withContext: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(ctx, 50*time.Millisecond)
+			},
+			end:  func(*embedded.ModuleConn, context.CancelFunc) {},
+			want: codes.DeadlineExceeded,
+		},
+		"connection closed": {
+			withContext: context.WithCancel,
+			end:         func(c *embedded.ModuleConn, _ context.CancelFunc) { _ = c.Close() },
+			want:        codes.Unavailable,
+			closed:      true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			started := make(chan struct{})
+			conn := readerConn(t, probeGet(func(ctx context.Context, _ *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+				close(started)
+				<-ctx.Done()
+				return wrapperspb.String("late"), nil
+			}))
+			ctx, cancel := tc.withContext(as(t.Context(), inprocReader))
+			defer cancel()
+			reply := wrapperspb.String("before")
+			result := make(chan error, 1)
+			go func() {
+				result <- conn.Invoke(ctx, moduletest.GetMethod, wrapperspb.String(""), reply)
+			}()
+			await(t, started, "the handler to start")
+			tc.end(conn, cancel)
+
+			err := <-result
+			wantCode(t, err, tc.want)
+			var closed *transport.ClosedError
+			if errors.As(err, &closed) != tc.closed {
+				t.Errorf("Invoke = %v, over *transport.ClosedError: want %t", err, tc.closed)
+			}
+			if got := reply.GetValue(); got != "before" {
+				t.Errorf("reply = %q after a failed call, want it unchanged", got)
+			}
+		})
+	}
+}
+
 // sealedProbe is a node whose barrier is sealed.
 type sealedProbe struct{}
 

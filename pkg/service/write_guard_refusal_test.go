@@ -101,40 +101,36 @@ func TestPropose_FeatureOffRefusesAConditionOnEveryVerb(t *testing.T) {
 	}
 }
 
-// In WAL-durable mode the caller is answered before the state machine has
-// evaluated a guard, so a condition is refused there; the modes that wait for
-// the result carry it.
-func TestProposeWithMode_OnlyWALDurableRefusesACondition(t *testing.T) {
+// Every write mode waits for the state machine's result, so each carries a
+// condition in the write's own command and reports a refusal of it.
+func TestProposeWithMode_EveryModeCarriesACondition(t *testing.T) {
+	refusal := sm.Result{Data: protocol.EncodeGuardRefusal([]byte("writer"))}
 	for where, ctx := range conditionContexts(t) {
 		for _, mode := range []writemode.Mode{writemode.Sync, writemode.Batched, writemode.WALDurable} {
-			host, cmds := recordingHost(sm.Result{})
-			kv := NewKVService(host, 1)
-			calls := map[string]func() error{
-				"put":    func() error { return kv.PutWithMode(ctx, "k", []byte("v"), mode) },
-				"delete": func() error { return kv.DeleteWithMode(ctx, "k", mode) },
-				"batch": func() error {
-					_, err := NewBatchService(host, 1).ExecuteWithMode(ctx, []Op{{Type: OpDelete, Key: []byte("k")}}, mode)
+			for verb, call := range map[string]func(Host) error{
+				"put":    func(h Host) error { return NewKVService(h, 1).PutWithMode(ctx, "k", []byte("v"), mode) },
+				"delete": func(h Host) error { return NewKVService(h, 1).DeleteWithMode(ctx, "k", mode) },
+				"mvcc put": func(h Host) error {
+					return NewMVCCKVService(h, 1).PutWithMode(ctx, "k", []byte("v"), mode)
+				},
+				"mvcc delete": func(h Host) error { return NewMVCCKVService(h, 1).DeleteWithMode(ctx, "k", mode) },
+				"batch": func(h Host) error {
+					_, err := NewBatchService(h, 1).ExecuteWithMode(ctx, []Op{{Type: OpDelete, Key: []byte("k")}}, mode)
 					return err
 				},
-			}
-			for verb, call := range calls {
+			} {
 				t.Run(where+"/"+mode.String()+"/"+verb, func(t *testing.T) {
-					*cmds = nil
-					err := call()
-					if mode != writemode.WALDurable {
-						if err != nil || len(*cmds) != 1 || (*cmds)[0][0] != protocol.OpGuarded {
-							t.Fatalf("error %v, proposed %x, want one OpGuarded command", err, *cmds)
-						}
-						return
+					host, cmds := recordingHost(sm.Result{})
+					if err := call(host); err != nil || len(*cmds) != 1 || (*cmds)[0][0] != protocol.OpGuarded {
+						t.Fatalf("error %v, proposed %x, want one OpGuarded command", err, *cmds)
 					}
-					var unsupported *CapabilityUnsupportedError
-					if !errors.As(err, &unsupported) {
-						t.Fatalf("error = %v (%T), want *CapabilityUnsupportedError", err, err)
+					refusing, _ := recordingHost(refusal)
+					err := call(refusing)
+					var refused *WriteGuardRefusedError
+					if !errors.As(err, &refused) || refused.Key != "writer" {
+						t.Fatalf("error = %v (%T), want *WriteGuardRefusedError for writer", err, err)
 					}
 					assertProvenRefusal(t, err)
-					if len(*cmds) != 0 {
-						t.Fatalf("a refused write was proposed: %x", *cmds)
-					}
 				})
 			}
 		}
