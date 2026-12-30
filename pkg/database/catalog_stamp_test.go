@@ -65,16 +65,17 @@ func (noIndexes) ScanCompoundIndex(context.Context, string, [][]byte, []byte, []
 }
 
 // faultyBatchStore is a guarded store whose reads and batches fail with the
-// errors set on it.
+// errors set on it. With getErrKey set, only reads of that key fail.
 type faultyBatchStore struct {
 	*kvstoretest.GuardedMemoryStore
+	getErrKey                 string
 	getErr, swapErr, batchErr error
 	refuse                    bool
 	onGet                     func()
 }
 
 func (s *faultyBatchStore) Get(ctx context.Context, key string) ([]byte, error) {
-	if s.getErr != nil {
+	if s.getErr != nil && (s.getErrKey == "" || s.getErrKey == key) {
 		return nil, s.getErr
 	}
 	value, err := s.GuardedMemoryStore.Get(ctx, key)
@@ -142,7 +143,8 @@ func TestKVCatalog_FencedCreateComparesTheStamp(t *testing.T) {
 	for name, open := range stores {
 		t.Run(name, func(t *testing.T) {
 			cat, store, other := open()
-			orders := DatabaseMeta{Name: "orders", TenantID: "acme"}
+			orders := DatabaseMeta{Name: "orders", TenantID: "acme", Incarnation: "inc-orders"}
+			stock := DatabaseMeta{Name: "stock", TenantID: "acme", Incarnation: "inc-stock"}
 			under := func(stamp kvstore.Guard) context.Context { return WithCatalogGuard(ctx, stamp) }
 
 			requireSuperseded(t, cat.Create(under(olderStamp), orders)) // no stamp yet
@@ -155,17 +157,22 @@ func TestKVCatalog_FencedCreateComparesTheStamp(t *testing.T) {
 			require.ErrorAs(t, cat.Create(under(olderStamp), orders), &exists)
 
 			require.NoError(t, cat.StampProvision(ctx, "acme", newerStamp))
-			before := storeSnapshot(t, store)
-			requireSuperseded(t, cat.Create(under(olderStamp), DatabaseMeta{Name: "stock", TenantID: "acme"}))
-			requireSuperseded(t, cat.Create(under(olderStamp), orders))
+			before, otherBefore := storeSnapshot(t, store), storeSnapshot(t, other)
+			requireSuperseded(t, cat.Create(under(olderStamp), stock))
 			assert.Equal(t, before, storeSnapshot(t, store))
+			assert.Equal(t, otherBefore, storeSnapshot(t, other), "a refused create left a root claim")
+			replaced := orders
+			replaced.Incarnation = "inc-orders-again"
+			requireSuperseded(t, cat.Create(under(olderStamp), replaced))
+			assert.Equal(t, before, storeSnapshot(t, store))
+			assert.Equal(t, otherBefore, storeSnapshot(t, other), "a refused create left a root claim")
 
-			require.NoError(t, cat.Create(under(newerStamp), DatabaseMeta{Name: "stock", TenantID: "acme"}))
-			require.NoError(t, cat.Create(ctx, DatabaseMeta{Name: "unfenced", TenantID: "acme"}))
+			require.NoError(t, cat.Create(under(newerStamp), stock))
+			require.NoError(t, cat.Create(ctx, DatabaseMeta{Name: "unfenced", TenantID: "acme", Incarnation: "inc-unfenced"}))
 			metas, err := cat.ListTenant(ctx, "acme")
 			require.NoError(t, err)
 			assert.Len(t, metas, 3)
-			assert.Empty(t, storeSnapshot(t, other), "the stamp is kept where the records are")
+			assert.NotContains(t, storeSnapshot(t, other), olderStamp.Key, "the stamp is kept where the records are")
 		})
 	}
 }
@@ -294,11 +301,14 @@ func TestKVCatalog_FencedCreateRefusedWithoutGuardedBatch(t *testing.T) {
 	}
 
 	t.Run("store without the capability", func(t *testing.T) {
-		cat, system := newTestCatalog(t, nil)
+		system := noBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+		cat := stampedCatalog(t, system, nil)
 		requireUnavailable(t, cat.StampProvision(ctx, "acme", olderStamp))
 		requireUnavailable(t, cat.Create(WithCatalogGuard(ctx, olderStamp), DatabaseMeta{Name: "orders", TenantID: "acme"}))
 		assert.Empty(t, storeSnapshot(t, system))
-		require.NoError(t, cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme"}), "an unfenced create needs no batch")
+		var unsupported *kvstore.GuardedBatchUnsupportedError
+		require.ErrorAs(t, cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme"}), &unsupported,
+			"an unfenced create is not refused for a fence")
 	})
 
 	t.Run("store that refuses the batch", func(t *testing.T) {
@@ -345,7 +355,7 @@ func TestKVCatalog_StampAndFencedCreateFailuresAreTyped(t *testing.T) {
 	err = open(&faultyBatchStore{batchErr: fault}).Create(WithCatalogGuard(ctx, olderStamp), orders)
 	require.ErrorAs(t, err, &write)
 	require.ErrorIs(t, err, fault)
-	err = open(&faultyBatchStore{refuse: true, getErr: fault}).Create(WithCatalogGuard(ctx, olderStamp), orders)
+	err = open(&faultyBatchStore{refuse: true, getErr: fault, getErrKey: olderStamp.Key}).Create(WithCatalogGuard(ctx, olderStamp), orders)
 	require.ErrorAs(t, err, &read)
 	require.ErrorIs(t, err, fault)
 

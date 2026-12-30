@@ -321,6 +321,10 @@ func (s *steppedStore) CompareAndDelete(ctx context.Context, key string, expecte
 	return s.late.CompareAndDelete(ctx, key, expected)
 }
 
+func (s *steppedStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
 func (s *steppedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if err := s.node.step(); err != nil {
 		return false, err
