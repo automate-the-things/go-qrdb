@@ -21,6 +21,7 @@ import (
 	vectorstorage "github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // newRestartVectorStorage opens a PebbleDB-backed vector store at dir.
@@ -178,4 +179,38 @@ func TestWithClusterIsolationPolicyReader_OperatorAccess(t *testing.T) {
 			tc.check(t, err)
 		})
 	}
+}
+
+// mockRaftNode implements interfaces.RaftNode for testing.
+//
+// It carries no build constraint: it needs nothing raft-only, and untagged
+// test files use it as well as raft-tagged ones.
+//
+// It returns a real sm.Result rather than the nil it used to return. A real
+// state machine always answers with one, and the caller now READS that answer
+// to find an encoded refusal (go-qrdb#129), so a double that returns nil no
+// longer stands in for the thing it doubles: it exercises only the
+// unreadable-result path and never the success path it was written for.
+type mockRaftNode struct {
+	syncProposeFn func(ctx context.Context, shardID uint64, data []byte) error
+
+	// result overrides what SyncPropose returns on success. Zero value means
+	// an ordinary empty sm.Result, i.e. applied with nothing to report.
+	result interface{}
+	// resultSet distinguishes "no override" from an override to a nil or
+	// otherwise zero-valued result, which is exactly what the fail-closed
+	// path has to be tested with.
+	resultSet bool
+}
+
+func (m *mockRaftNode) SyncPropose(ctx context.Context, shardID uint64, data []byte) (interface{}, error) {
+	if m.syncProposeFn != nil {
+		if err := m.syncProposeFn(ctx, shardID, data); err != nil {
+			return nil, err
+		}
+	}
+	if m.resultSet {
+		return m.result, nil
+	}
+	return sm.Result{}, nil
 }
