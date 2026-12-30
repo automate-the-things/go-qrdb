@@ -28,13 +28,14 @@ import (
 // refuses the other.
 //
 // MethodMTLS, the token the built-in mTLS authenticator reports, is declared
-// beside that authenticator in mtls.go. The two below name ceremonies qrdb
-// does not run itself; a composing host runs them and enforces the policy
-// through CheckAuthMethod.
+// beside that authenticator in mtls.go. The three below name login ceremonies.
+// The embedded login client enforces the policy for each of them once the
+// host's verifier has accepted the proof; a host that runs a ceremony of its
+// own enforces it through CheckAuthMethod.
 //
-// A method is a WAY IN, not an enrolled factor. AuthFactorPIV and
-// AuthFactorFIDO2 record what an account has enrolled, and the policy is kept
-// separate from them on purpose (see user.User.AuthMethods). That is also why
+// A method is a WAY IN, not an enrolled factor. AuthFactorPIV, AuthFactorFIDO2
+// and AuthFactorPKCS11 record what an account has enrolled, and the policy is
+// kept separate from them on purpose (see user.User.AuthMethods). That is why
 // there is no "fido2" method: a FIDO2 authenticator is presented through the
 // WebAuthn ceremony, so MethodWebAuthn is its one spelling.
 const (
@@ -46,6 +47,11 @@ const (
 
 	// MethodWebAuthn is the token for a WebAuthn (FIDO2 authenticator) login.
 	MethodWebAuthn = "webauthn"
+
+	// MethodPKCS11 is the token for a login with a key held in a PKCS#11
+	// token. It is distinct from MethodPIV and MethodMTLS, so a policy can
+	// permit one without the others.
+	MethodPKCS11 = "pkcs11"
 )
 
 // builtinAuthMethods are the method tokens qrdb defines. A node's full
@@ -58,6 +64,7 @@ var builtinAuthMethods = map[string]struct{}{
 	MethodMTLS:     {},
 	MethodPIV:      {},
 	MethodWebAuthn: {},
+	MethodPKCS11:   {},
 }
 
 // CanonicalAuthMethod is the form in which method names are stored and

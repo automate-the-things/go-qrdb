@@ -75,6 +75,23 @@ const (
 	MetadataAttestAAGUID = ReservedMetadataPrefix + "aaguid"
 )
 
+// Keys inside PasskeyMetadataPrefix: what a passkey sign-in is verified
+// against. They are recorded on a fido2 factor by service.AttestationRecorder
+// from the enrollment ceremony's result, and refused everywhere else.
+const (
+	// MetadataPasskeyPublicKey holds the credential's COSE public key, as
+	// base64 raw-URL (RFC 4648 section 5, no padding).
+	MetadataPasskeyPublicKey = PasskeyMetadataPrefix + "public_key"
+
+	// MetadataPasskeyFlags holds the flags byte of the authenticator data
+	// seen at enrollment, as a decimal number from 0 to 255.
+	MetadataPasskeyFlags = PasskeyMetadataPrefix + "flags"
+
+	// MetadataPasskeySignCount holds the authenticator's signature counter,
+	// as a decimal 32-bit unsigned number.
+	MetadataPasskeySignCount = PasskeyMetadataPrefix + "sign_count"
+)
+
 // ErrInvalidAttestation is returned when a VerifiedAttestation handed to the
 // trusted recording path does not describe a defined level. Callers match it
 // with errors.Is; the payload is on *InvalidAttestationError.
@@ -134,9 +151,9 @@ func (a VerifiedAttestation) Validate() error {
 }
 
 // Stamp writes the attestation into md under the reserved keys and returns
-// the map, allocating one when md is nil. It is the ONLY writer of those keys
-// in this codebase; ValidateMetadata has already established that md carries
-// none of them, so Stamp never overwrites a caller's value -- the two together
+// the map, allocating one when md is nil. It is the ONLY writer of the
+// MetadataAttest* keys in this codebase; the service has already established
+// that md carries none of them, so Stamp never overwrites a caller's value -- the two together
 // are the rule that the server-owned namespace is written by the server only.
 //
 // MetadataAttestAAGUID is set only when a model was attested; an absent key,
