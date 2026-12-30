@@ -155,7 +155,7 @@ records for the name are deleted. Resolve returns 204 on REST and
 | Caller's tenant has no dedicated barrier (`prefix` isolation) | 409 | `FAILED_PRECONDITION` — `NoTenantCredentialStoreError` |
 | Enumeration on a strategy that cannot | 501 | `UNIMPLEMENTED` — `ErrEnumerationNotSupported` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
-| A system-store name the hosting program reserves, whatever permission the caller holds | 403 | `PERMISSION_DENIED` — `ReservedCredentialNameError` |
+| A system-store name the hosting program reserves, or the name of a service principal's secret, whatever permission the caller holds | 403 | `PERMISSION_DENIED` — `ReservedCredentialNameError` |
 
 **The blocking read is deliberate.** Returning an empty value would let a boot
 continue with no credential at all, which is exactly the failure the `manual`
@@ -174,7 +174,7 @@ In the system store every credential verb, on every transport and the embedded
 one, then refuses a name under `host/` with `ReservedCredentialNameError`
 (matching `ErrReservedCredentialName`), a permission denial. The answer is the
 same whether or not the credential exists. The credential list and the list of
-migration conflicts leave such names out. A tenant's store reserves nothing: a
+migration conflicts leave such names out. A tenant's store does not reserve them: a
 tenant may use the same name for a credential of its own.
 
 The program itself works through an in-process handle that no transport serves:

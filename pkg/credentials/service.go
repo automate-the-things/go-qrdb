@@ -41,6 +41,11 @@ const (
 	StagedKeyPrefix  = "__sys:credential-staged/"
 )
 
+// ServicePrincipalNamePrefix starts the name of a credential that holds the
+// secret of a service principal's client credential (pkg/serviceprincipal).
+// Every store reserves it (CheckNameReserved).
+const ServicePrincipalNamePrefix = "__sys:service-principal/"
+
 // CredentialService manages named credentials using a configurable strategy.
 // The manual strategy stores credentials in-memory with blocking retrieval
 // semantics. The barrier strategy delegates to a seal.StorageBarrier for
@@ -132,7 +137,8 @@ type CredentialService struct {
 	keyWrapper KeyWrapper
 
 	// reserved are the name prefixes the hosting program keeps for itself
-	// (WithReservedPrefixes). A derived tenant service has none.
+	// (WithReservedPrefixes), beside ServicePrincipalNamePrefix. A derived
+	// tenant service has none.
 	reserved []string
 
 	// sealGate says whether the sealed value format may be written
