@@ -193,7 +193,7 @@ func TestStaleEpochWriteIsRefusedAndReplicaUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, progressWait)
 	defer cancel()
 	if err := sh2.Run(runCtx); !errors.As(err, &fe) || fe.Op != "ship" || fe.Epoch != 1 || fe.Current != 2 {
 		t.Fatalf("Run against the promoted replica = %v, want ship FenceError", err)
@@ -282,7 +282,7 @@ func TestPromoteEpochSurvivesRestart(t *testing.T) {
 	}
 	want[srcPrefix+"w"] = "x"
 	src.put(srcPrefix+"k9", "late")
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, progressWait)
 	defer cancel()
 	if err := sh2.Run(runCtx); !errors.Is(err, ErrFenced) {
 		t.Fatalf("Run after restart = %v, want ErrFenced", err)

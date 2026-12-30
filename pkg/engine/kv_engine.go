@@ -342,6 +342,7 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 //   - index.IndexScanRequest: range index scan
 //   - index.IndexPageRequest: one bounded page of an index (*index.Page)
 //   - index.IndexListRequest: list all index names
+//   - index.IndexDefinitionRequest: the owner and value type of the named index
 //
 // All other types return InvalidQueryError. While the engine's index set is
 // not known to match storage (restoreErr), every index query, scan, page and
@@ -349,7 +350,7 @@ func (e *KVEngine) handleGuarded(payload []byte) (sm.Result, error) {
 func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
 	switch query.(type) {
 	case index.IndexQueryRequest, index.IndexScanRequest, index.IndexPageRequest, index.IndexListRequest,
-		index.CompoundIndexQueryRequest, index.CompoundIndexScanRequest:
+		index.IndexDefinitionRequest, index.CompoundIndexQueryRequest, index.CompoundIndexScanRequest:
 		// An index create, drop or registration changes the index maps
 		// under indexMu: an index read holds it for reading to its end.
 		e.indexMu.RLock()
@@ -385,6 +386,12 @@ func (e *KVEngine) Lookup(_ context.Context, query interface{}) (interface{}, er
 
 	case index.IndexListRequest:
 		return e.lookupIndexList()
+
+	case index.IndexDefinitionRequest:
+		if _, ok := e.indexes[q.IndexName]; !ok {
+			return nil, &index.NotFoundError{Name: q.IndexName}
+		}
+		return index.IndexDefinition{Owner: e.indexOwners[q.IndexName], ValueType: e.indexValueTypes[q.IndexName]}, nil
 
 	case index.CompoundIndexQueryRequest:
 		return e.lookupCompoundIndexQuery(q)
@@ -440,15 +447,16 @@ func (e *KVEngine) buildHandlers() map[byte]kvHandler {
 // opcodes are absent and will trigger UnsupportedOperationError.
 func (e *KVEngine) buildExtHandlers() map[byte]extHandler {
 	return map[byte]extHandler{
-		protocol.OpIndexCreate:      e.handleIndexCreate,
-		protocol.OpIndexDrop:        e.handleIndexDrop,
-		protocol.OpBatch:            e.handleBatch,
-		protocol.OpDeleteRange:      e.handleDeleteRange,
-		protocol.OpCompareAndDelete: e.handleCompareAndDelete,
-		protocol.OpCompareAndSwap:   e.handleCompareAndSwap,
-		protocol.OpTransaction:      e.handleTransaction,
-		protocol.OpGuarded:          e.handleGuarded,
-		protocol.OpImportStage:      e.handleImportStage,
+		protocol.OpIndexCreate:        e.handleIndexCreate,
+		protocol.OpIndexDrop:          e.handleIndexDrop,
+		protocol.OpBatch:              e.handleBatch,
+		protocol.OpDeleteRange:        e.handleDeleteRange,
+		protocol.OpCompareAndDelete:   e.handleCompareAndDelete,
+		protocol.OpCompareAndSwap:     e.handleCompareAndSwap,
+		protocol.OpSwapErasingHistory: e.handleSwapErasingHistory,
+		protocol.OpTransaction:        e.handleTransaction,
+		protocol.OpGuarded:            e.handleGuarded,
+		protocol.OpImportStage:        e.handleImportStage,
 
 		// Vector engine: the file/objstore backends compose KVEngine (no
 		// MVCC), and "every engine on every backend" includes them
@@ -787,6 +795,19 @@ func (e *KVEngine) handleCompareAndSwap(payload []byte) (sm.Result, error) {
 	}
 
 	return sm.Result{Value: protocol.ResultSwapped}, nil
+}
+
+// handleSwapErasingHistory applies an OpSwapErasingHistory entry. This engine
+// keeps no revisions, so once the key is accepted it is the plain swap.
+func (e *KVEngine) handleSwapErasingHistory(payload []byte) (sm.Result, error) {
+	res, refused, err := statemachine.SwapErasingHistoryRefusal(payload)
+	if err != nil {
+		return sm.Result{Value: 1}, err
+	}
+	if refused {
+		return res, nil
+	}
+	return e.handleCompareAndSwap(payload)
 }
 
 // handleTransaction applies an etcd-style compare-and-execute transaction over
