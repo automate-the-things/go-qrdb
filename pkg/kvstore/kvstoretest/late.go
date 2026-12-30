@@ -164,6 +164,11 @@ func (s *LateStore) CompareAndDelete(ctx context.Context, key string, expected [
 	})
 }
 
+// PutAllIfUnchanged implements kvstore.GuardedBatchKVStore.
+func (s *LateStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
 // PutAllIfAllUnchanged implements kvstore.MultiGuardedBatchKVStore.
 func (s *LateStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	guards, writes = slices.Clone(guards), slices.Clone(writes)
