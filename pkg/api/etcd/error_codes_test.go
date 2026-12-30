@@ -191,9 +191,10 @@ func TestErrorCodes_OtherTransientFaultIsUnavailable(t *testing.T) {
 
 func TestErrorCodes_UnknownFaultStaysInternal(t *testing.T) {
 	t.Parallel()
+	// A put, one keeping its key's value included, and a delete run as a Txn.
 	prefix := map[string]string{
 		"put":                   "txn",
-		"put keeping the value": "put",
+		"put keeping the value": "txn",
 		"delete":                "txn",
 	}
 	for call, err := range etcdCalls(context.Background(), errors.New("disk gone")) {
