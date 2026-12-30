@@ -1,6 +1,6 @@
 # Tenant DEK Keyring — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-30
 > Conflicts with this document are defects. Fix them here first.
 
 Encrypt your application's data under your tenant's own key without ever
@@ -63,6 +63,57 @@ ciphertexts are, so the procedure is yours:
 The current version cannot be retired. A ciphertext under a retired version
 is refused (409 / `FAILED_PRECONDITION`) from then on.
 
+## Named keys
+
+Beside its default keyring, your tenant can hold keys with names, for example
+one per application. Create one, then pass its name as `KeyName`:
+
+```go
+key, err := dekc.TenantDEKCreateKey(ctx, &transport.TenantDEKKeyRequest{KeyName: "billing"})
+
+enc, err := dekc.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{
+	KeyName: "billing", Plaintext: secret, AAD: aad,
+})
+dec, err := dekc.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{
+	KeyName: "billing", Ciphertext: enc.Ciphertext, AAD: aad,
+})
+```
+
+Store the name with the ciphertext: a ciphertext opens only under the key that
+sealed it. Status and rotate take `KeyName` too, and `TenantDEKListKeys` lists
+your tenant's named keys. Retire and rewrap act on the default keyring only.
+
+Two calls end a key's life, and neither can be undone:
+
+- `TenantDEKDisableKey`: encrypt, decrypt and rotate under the name are refused
+  from then on (409 / `FAILED_PRECONDITION`).
+- `TenantDEKDestroyKey`: the key itself is removed, so nothing sealed under it
+  can be decrypted again. The name stays taken.
+
+## Replace a wrapped key
+
+Each version's key is stored wrapped under a key-encrypting key (KEK). When the
+operator moves to a newer KEK, new versions use it at once, and old versions
+stay under the old one until you replace their wrapping. To withdraw the old
+KEK:
+
+1. Read the status of the default keyring and of every named key. Each version
+   that is not retired names its `ProviderID` and `KeyRef`.
+2. Replace the wrapping of each version still under the old KEK:
+   ```go
+   st, err := dekc.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{
+   	KeyName: "billing", // empty for the default keyring
+   	Version: 1,
+   })
+   ```
+3. Read the status again. Withdraw the old KEK once no version names it.
+
+The key does not change, so stored ciphertexts still decrypt and need no
+rewrite. If the record changed while the call ran, nothing is written and the
+call is refused (409 / `ABORTED`): read the status and call again if it is
+still needed. A snapshot or backup taken before the replacement still needs the
+old KEK.
+
 ## What to expect
 
 - **Your tenant only.** Naming another tenant is refused, even for a
@@ -91,4 +142,7 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
 
 `dek:encrypt` and `dek:decrypt` for applications (built-in User and Operator
 roles); `dek:rewrap` and `dek:status` for the built-in Admin and Operator
-roles; `dek:rotate` and `dek:retire` for the built-in Admin role only. See [engineering.md](engineering.md#permissions).
+roles; `dek:rotate` and `dek:retire` for the built-in Admin role only. For
+named keys, `dek:list` for Admin and Operator, and `dek:create`, `dek:disable`
+and `dek:destroy` for Admin only. `dek:rewrap-key`, which replaces a wrapped
+key, is for Admin only. See [engineering.md](engineering.md#permissions).
