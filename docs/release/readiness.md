@@ -1,6 +1,6 @@
 # Release — Public release readiness
 
-> **Status: INFORMATIVE** · Scope: go-qrdb · Last verified: 2026-11-24
+> **Status: INFORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-29
 > An evidence record; [architecture.md](architecture.md) is normative.
 
 <!--
@@ -19,23 +19,16 @@ go-qrdb is dual-licensed:
 -->
 
 The evidence audit of the public-release checklist: the SPEC row
-`release-readiness` in [docs/SPEC.md](../SPEC.md), tracked by issue #566.
-Issue #566 is a checklist, not work; this page records, item by item,
-whether the item is met today, the evidence for that state, and the next
-action. [architecture.md](architecture.md) describes what a release is and
-how it is cut; this page says how far the tree is from the first public one.
+`release-readiness` in [docs/SPEC.md](../SPEC.md), tracked by issue #3721,
+which takes the place of #566. This page records, item by item, whether the
+item is met today, the evidence for that state, and the next action.
+[architecture.md](architecture.md) describes what a release is and how it is
+cut; this page says how far the tree is from the first public one.
 
-Audited on 2026-11-12 against `main` at `e8b579229d`, VERSION
-`0.58.0-alpha`; re-audited on 2026-11-23 against the row #566 branch
-(base `5dc90e44f3`), VERSION `0.58.0-alpha`; re-checked on 2026-11-23
-against the row #566 tip `116f361dcc` (base `e0faf70e32`), VERSION
-`0.58.0-alpha`, and on 2026-11-24 against the row #566 tip `22d15ca325`
-(the main merge of 2026-11-24), VERSION `0.58.0-alpha`: the go.mod and
-sdk/go/go.mod pins, VERSION, CHANGELOG `[Unreleased]`, the eight
-`.github/workflows/` files, `deps-bump.yml` and `scans.yml` included,
-with their jobs and `runs-on` values (item 11, the codex and the qwen
-review jobs included), and the compatibility.md status are as recorded below, so every state
-stands.
+Audited on 2026-12-29 against `main` at `4345e6e3f4`, VERSION
+`0.59.1-alpha`. Every state, version, workflow file and gate result below is
+that commit's. The audit read the tree; it did not read issues, repository
+variables, secrets or earlier CI runs.
 
 States:
 
@@ -47,29 +40,110 @@ States:
 
 ## Checklist
 
-| # | Item (issue #566) | State | Evidence | Next action |
+| # | Item | State | Evidence | Next action |
 |---|---|---|---|---|
-| 1 | Every other Public release milestone issue closed or moved out | not met | The open SPEC rows marked planned in [docs/SPEC.md](../SPEC.md) belong to the milestone; this row is one of them. | Close or re-milestone each open issue of the milestone; re-audit when only #566 remains. |
-| 2 | VERSION bumped and a CHANGELOG fragment | not met | [VERSION](../../VERSION) reads `0.58.0-alpha`, a pre-release; [CHANGELOG.md](../../CHANGELOG.md) has an `[Unreleased]` section and no release-candidate entry. | At the cut, set VERSION to the RC version and move `[Unreleased]` under it (`make release-alpha` path, see [architecture.md](architecture.md#who-creates-a-tag)). |
-| 3 | No consumer pin decreased | met | Every in-house pin in [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod) is at or above the version the previous release used (go-codec v1.5.1-alpha, go-enclave v0.12.0-alpha, go-objstore v0.9.1-alpha, go-quicraft v0.24.3-alpha, go-truststrap v0.7.1-alpha). | Re-check at the cut: diff both go.mod files against the last tag; no line may go down. |
-| 4 | Upstream go-codec at an RC or public release | waits on a lower project | [go.mod](../../go.mod): `go-codec v1.5.1-alpha`. | Needs a go-codec RC tag, then a bump lane. |
-| 5 | Upstream go-enclave at an RC or public release | waits on a lower project | [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod): `go-enclave v0.12.0-alpha` (#1654). | Needs a go-enclave RC tag, then a bump lane. |
-| 6 | Upstream go-objstore at an RC or public release | waits on a lower project | [go.mod](../../go.mod): `go-objstore v0.9.1-alpha`. | Needs a go-objstore RC tag, then a bump lane. |
-| 7 | Upstream go-quicraft at an RC or public release | waits on a lower project | [go.mod](../../go.mod): `go-quicraft v0.24.3-alpha`. | Needs a go-quicraft RC tag, then a bump lane. |
-| 8 | Upstream go-truststrap at an RC or public release | waits on a lower project | [go.mod](../../go.mod): `go-truststrap v0.7.1-alpha`. | Needs a go-truststrap RC tag, then a bump lane. |
-| 9 | Compatibility policy acknowledged | met | [compatibility.md](compatibility.md) is normative and adopts [choices A to G](compatibility.md#owner-choices) as recommended; [CHANGELOG.md](../../CHANGELOG.md) states the pre-1.0 rule and links it. | None; re-check at the cut. |
-| 10 | No lab addresses, fleet hostnames or owner paths in tracked files, by a gate | not met | `make check-public-releasable`: exit 2 (make; the script exits 1). It fails closed: no fleet pattern file was readable (`$PUBLIC_RELEASE_PATTERNS_FILE` unset, no handbook or XDG copy), so it scanned nothing. `make check-publication-bound`: exit 0, 291 feature-folder files, this one included, under `docs/*/` publishable. `make release-alpha` requires `check-public-releasable` (Makefile release-alpha rule; test/buildgates/release_alpha_prereqs_test.go), so no tag is cut from an unscanned tree. | Run `make check-public-releasable` with the pattern file present (see [user.md](user.md)) and fix every hit; then mark met. |
-| 11 | No internal-only workflow files | not met | `.github/workflows/` holds eight files. Kept as is (every job on `ubuntu-latest`): `batch.yml`, `deps-bump.yml`, `nightly.yml`, `release-lockstep.yml`, `release.yml`, `scans.yml`. Kept with a public runner: `ci.yml`. Its `preflight` job runs on a self-hosted runner for a push or a same-repository PR on GitHub (`vars.CI_PREFLIGHT_RUNS_ON`) and on `ubuntu-latest` otherwise, and picks the run's runners from the repository's hosted share and self-hosted pool counts (repository variables); a fork's PR, or a count that is unset or 0, sends every leg hosted. The hosted test and coverage legs `coverage`, `coverage-merge`, `coverage-fts`, `test-clusterproof`, `test-tags`, `test-sdk` and `fips` are pinned to `ubuntu-latest`, as are `test-typescript`, `clusterproof-soak`, `deps-bump-dispatch` and `signatures`; the self-hosted legs `docker-build`, `lint`, `lint-gates`, `image`, `integration-features`, `integration-standalone` and `soak` run on the preflight's Docker runner and `ci-gate` on its Docker-free runner, each a self-hosted runner or `ubuntu-latest` as the preflight chose. Not yet public: `code-review.yml`, whose `scope` and `gate` jobs run on `ubuntu-latest` but whose codex review job (`review`, with a `lab-string-ok:` waiver) and qwen review job (`review-opencode`) each run on a self-hosted runner with no hosted fallback. | Decide `code-review.yml`: give the codex and qwen review jobs a hosted fallback for a fork with no fleet, or remove the file before the flip; record why the `ci.yml` self-hosted legs stay; then mark met. |
-| 12 | sdk/go tagged in lockstep with the root module | met | `.github/workflows/release-lockstep.yml` triggers on `v*`, `sdk/go/v*` and `sdk/**/v*` tags and fails a root `vX.Y.Z` pushed without `sdk/go/vX.Y.Z`; `make check-tag-lockstep` runs the same check before the atomic push; `release.yml` audits the lockstep tags. | Confirm at the first RC that `sdk/go/v<version>` is pushed atomically with `v<version>`. |
+| 1 | Every other Public release milestone issue closed or moved out | not met | [docs/SPEC.md](../SPEC.md) has 95 rows marked planned, this row among them. | Close or re-milestone each open issue of the milestone; re-audit when only #3721 remains. |
+| 2 | VERSION bumped and a CHANGELOG fragment | not met | [VERSION](../../VERSION) reads `0.59.1-alpha`, a pre-release, and the newest released heading of [CHANGELOG.md](../../CHANGELOG.md) is the same version. There is no release-candidate entry; `changelog.d/` holds 134 fragments for the next release. | At the cut, set VERSION to the RC version and move the fragments and `[Unreleased]` under it (see [architecture.md](architecture.md#who-creates-a-tag) and [user.md](user.md)). |
+| 3 | No consumer pin decreased | met | Compared with `9a41947e5e`, the commit that set VERSION to `0.59.1-alpha`, no version in [go.mod](../../go.mod) or [sdk/go/go.mod](../../sdk/go/go.mod) went down. In-house: go-enclave v0.12.0-alpha → v0.13.6-alpha and go-quicraft v0.24.3-alpha → v1.0.36-alpha; go-codec v1.5.1-alpha, go-objstore v0.9.2-alpha and go-truststrap v0.7.1-alpha are unchanged. | Re-check at the cut: diff both go.mod files against the last tag; no line may go down. |
+| 4 | Upstream go-codec at an RC or public release | waits on a lower project | [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod): `go-codec v1.5.1-alpha`. | Needs a go-codec RC tag, then a bump lane. |
+| 5 | Upstream go-enclave at an RC or public release | waits on a lower project | [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod): `go-enclave v0.13.6-alpha`, held at the version go-quicraft requires (#2991). | Needs a go-enclave RC tag, then a bump lane. |
+| 6 | Upstream go-objstore at an RC or public release | waits on a lower project | [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod): `go-objstore v0.9.2-alpha`. | Needs a go-objstore RC tag, then a bump lane. |
+| 7 | Upstream go-quicraft at an RC or public release | waits on a lower project | [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod): `go-quicraft v1.0.36-alpha`. The major version is 1, but the tag is still a pre-release. | Needs a go-quicraft RC tag, then a bump lane. |
+| 8 | Upstream go-truststrap at an RC or public release | waits on a lower project | [go.mod](../../go.mod), and [sdk/go/go.mod](../../sdk/go/go.mod) as an indirect requirement: `go-truststrap v0.7.1-alpha`. | Needs a go-truststrap RC tag, then a bump lane. |
+| 9 | Compatibility policy acknowledged | met | [compatibility.md](compatibility.md) is normative and adopts [choices A to G](compatibility.md#owner-choices) as recommended; [CHANGELOG.md](../../CHANGELOG.md) links it. | None; re-check at the cut. |
+| 10 | No lab addresses, fleet hostnames or owner paths in tracked files, by a gate | not met | The scan has not been run on this commit: `make check-public-releasable` found no pattern file and failed closed. `make release-alpha` requires that target, so a hand cut cannot skip it. In CI, `ci.yml`'s `preflight` runs it only when the secret `PUBLIC_RELEASE_PATTERNS` is set; without it the step prints a warning and passes. | Run `make check-public-releasable` with the pattern file present (see [user.md](user.md)) and fix every hit; then mark met. |
+| 11 | No internal-only workflow files | not met | `.github/workflows/` holds 18 workflow files: 15 hosted, 1 hosted with a self-hosted option (`ci.yml`) and 2 with jobs that only a self-hosted runner can take (`code-review.yml`, `code-review-claude.yml`). See [Workflow files](#workflow-files). | See [Not met today](#not-met-today). |
+| 12 | sdk/go tagged in lockstep with the root module | met | `release-lockstep.yml` runs `make check-tag-lockstep` on tag pushes; `make release-alpha` requires the same target before its atomic push; `release.yml` audits the lockstep tags in `validate`; `release-on-push.yml` pushes the root and nested tags in one atomic push. The audited clone holds no tags, so the published tags themselves were not checked. | Confirm at the first RC that `sdk/go/v<version>` is pushed atomically with `v<version>`. |
+
+## Workflow files
+
+Whether each job can run in a public repository that has none of the
+project's own runners, read from the `runs-on` values.
+
+| File | Class | Jobs and runners |
+|---|---|---|
+| `automerge.yml` | hosted | `restart-held`: `ubuntu-latest`. |
+| `batch.yml` | hosted | `fuzz`, `race-full`, `soak`, `bench`: `ubuntu-latest`. |
+| `ci-budget.yml` | hosted | `measure`, `report`: `ubuntu-latest`; `failure-issue` calls `failure-issue.yml`. |
+| `ci.yml` | hosted, with a self-hosted option | See [ci.yml](#ciyml). |
+| `code-review-claude.yml` | self-hosted only, for the review | `review-claude`: a self-hosted runner labelled `claude`, no hosted fallback. `wait`, `finish`: `ubuntu-latest`. |
+| `code-review-on-ci.yml` | hosted | `rerun`: `ubuntu-latest`. |
+| `code-review.yml` | self-hosted only, for the reviews | `review` (label `codex`) and `review-opencode` (label `qwen`): self-hosted, no hosted fallback. `review-status`, `queue`: `ubuntu-latest`. `supersede`, `scope`, `runner`, `gate`, `norunner`: `ubuntu-latest` on github.com, a self-hosted label on any other forge. |
+| `codeql.yml` | hosted | `analyze`: `ubuntu-latest`; `failure-issue` calls `failure-issue.yml`. |
+| `deps-bump.yml` | hosted | `bump`: `ubuntu-latest`. |
+| `failure-issue.yml` | hosted | `issue`: `ubuntu-latest`; called by other workflows. |
+| `nightly.yml` | hosted | `trivy`, `signal`: `ubuntu-latest`; `security` calls `scans.yml`, `failure-issue` calls `failure-issue.yml`. `signal` reports an error when the secret `AGENT_TOKEN` is not set. |
+| `pr-closed.yml` | hosted | `cancel`: `ubuntu-latest`. |
+| `release-lockstep.yml` | hosted | `lockstep`: `ubuntu-latest`. |
+| `release-on-push.yml` | hosted | `tag`: `ubuntu-latest`. |
+| `release.yml` | hosted | `validate`, `gate`, `gate-sweeps`, `gate-tags`, `coverage`, `coverage-merge`, `image`, `publish`: `ubuntu-latest`. |
+| `scans.yml` | hosted | `security`, `security-issue`: `ubuntu-latest`. |
+| `signatures.yml` | hosted | `signatures`: `ubuntu-latest`. |
+| `toolchain-image.yml` | hosted | `publish`: `ubuntu-latest`; `failure-issue` calls `failure-issue.yml`. |
+
+Why the self-hosted review jobs stay, as each file's `runs-on` comment gives
+it: `review` needs the reviewer credential, which is mounted on that runner
+alone; `review-opencode` needs the GPU host that serves its model;
+`review-claude` needs the runner pool that has the review executor's socket.
+All three run in the project's review path, not in the build or test path.
+
+### ci.yml
+
+`preflight` always runs on `ubuntu-latest` and picks the runners of the jobs
+after it from the repository variable `CI_RUNNER_POOL`:
+
+- `hosted`: every job whose runner `preflight` picks takes `ubuntu-latest`.
+- `self-hosted` or `balanced`: a push to `main`, a pull request from this
+  repository and a merge queue run may take self-hosted runners. A pull
+  request from a fork, and every other event, still takes `ubuntu-latest`.
+- unset, or any other value: on github.com `preflight` fails, so a public
+  repository must set the variable.
+
+| Jobs | Runner |
+|---|---|
+| `preflight`, `clusterproof-soak`, `deps-bump-dispatch`, `code-review-tests`, `gitleaks`, `queue-sweep`, `affected-audit` | `ubuntu-latest` |
+| `integration-standalone-arm64` | `ubuntu-24.04-arm`, GitHub-hosted |
+| `template-harness` | `ubuntu-latest` on github.com, a self-hosted label on any other forge |
+| `toolchain`, `integration-image`, `publish`, `lint`, `lint-gates`, `lint-sweeps`, `image`, `soak`, `row`, `ci-gate` | `preflight`'s choice |
+| `coverage`, `coverage-merge`, `test-clusterproof`, `coverage-fts`, `test-tags`, `fips` | `preflight`'s choice on a push to `main`, a pull request from this repository and a merge queue run; else `ubuntu-latest` |
+| `integration-features`, `integration-cluster`, `integration-standalone` | `preflight`'s choice on a merge queue run; else `ubuntu-latest` |
+| `test-typescript`, `signatures` | `preflight`'s choice on a merge queue run when `CI_QUEUE_RUNNER_LABEL` is `merge-queue`; else `ubuntu-latest` |
+| `failure-issue` | calls `failure-issue.yml` |
+
+The self-hosted option is there for capacity: `balanced` shares a run's jobs
+between the hosted and the self-hosted runners by their load. No job of the
+file needs it, since each one has a hosted runner under `hosted`.
 
 ## Gate results
 
+Run on 2026-12-29 on `4345e6e3f4`.
+
 | Target | Exit code | Result |
 |---|---|---|
-| `make check-public-releasable` | 2 | FAIL, fail-closed: no fleet pattern file readable, so no rule was loaded. Not a finding against the tree; the gate did not run. |
-| `make check-publication-bound` | 0 | ok (2026-11-23, 566 tip): scanned 329 of 329 feature-folder files, this one included, under `docs/*/`; all publishable. |
+| `make check-public-releasable` | 2 | FAIL, fail-closed: no pattern file readable, so no rule was loaded. Not a finding against the tree; the scan did not run. |
+| `make check-publication-bound` | 0 | ok: scanned 445 of 445 files under `docs/*/`; all publishable. |
+| `make licence-check` | 2 | FAIL, 4 findings, each a shipped module whose licence is not in [docs/licence-allowlist](../licence-allowlist): go-objstore v0.9.2-alpha, go-qrdb v0.59.1-alpha and its `sdk/go` v0.59.1-alpha (AGPL-3.0), and `modernc.org/sqlite` v1.64.0 (`blessing`). |
+| `make check-tag-lockstep` | 2 | FAIL: the clone holds no root version tag, so there was nothing to compare. Not a finding against the tags. |
+| `make check-version-reconciled` | 0 | ok: VERSION and the newest CHANGELOG heading both name `0.59.1-alpha`; no tag was supplied. |
+| `make check-changelog-fragments` | 0 | ok: 134 fragments well formed. |
+| `make fmt-check` | 0 | ok. |
 
 ## Not met today
 
 Items 1, 2, 10 and 11 need work here; items 4 to 8 wait on RC tags of the
 lower projects, in dependency order.
+
+- **Item 10:** run the scan with the pattern file on the release commit.
+- **Item 11, `code-review.yml`:** give `review` and `review-opencode` a path
+  that needs no self-hosted runner, or take the file out of the public
+  repository.
+- **Item 11, `code-review-claude.yml`:** the same for `review-claude`.
+- **Item 11, `ci.yml`:** no file change is needed for a hosted run; the
+  public repository must set `CI_RUNNER_POOL` to `hosted`. The other 15 files
+  need no runner change.
+- **Licences, outside the 12 items:** `make licence-check` fails on `main`.
+  Each finding needs another dependency or an owner-approved exception in
+  [docs/licence-allowlist](../licence-allowlist).
+- **linux/arm64, outside the 12 items:** no integration run on an arm64 host
+  is recorded here yet; one is due once before the RC
+  ([engineering.md](engineering.md#linuxarm64-before-the-rc)).
