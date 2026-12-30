@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -107,6 +108,16 @@ func TestCollectionSweeper_WarnsOnARepeatedlyUnresolvableJournaledDatabase(t *te
 			t.Fatalf("pass %d: warned=%v, want %v: %s", pass, warned, want, buf.String())
 		}
 	}
+	// One pass that resolves the database starts the count again.
+	unresolvable := sweeper.registry
+	sweeper.registry = resolvingCollectionRegistry{}
+	sweeper.sweepOnce(context.Background())
+	sweeper.registry = unresolvable
+	buf.Reset()
+	sweeper.sweepOnce(context.Background())
+	if got := buf.String(); !strings.Contains(got, "level=DEBUG") || strings.Contains(got, "level=WARN") {
+		t.Fatalf("the first failure after a resolution is logged at Debug, got: %s", got)
+	}
 	// A target not found through the journal holds no known stuck work: a
 	// failure to resolve it stays at Debug however often it happens.
 	plain := collectionSweepTarget{Tenant: "t1", Database: "other"}
@@ -122,6 +133,16 @@ func TestCollectionSweeper_WarnsOnARepeatedlyUnresolvableJournaledDatabase(t *te
 			t.Fatalf("an unjournaled target is not warned about: %s", buf.String())
 		}
 	}
+}
+
+// resolvingCollectionRegistry resolves every journaled database, to a
+// collection service that sweeps nothing.
+type resolvingCollectionRegistry struct {
+	service.Registry
+}
+
+func (resolvingCollectionRegistry) journaledCollectionService(string, string) (service.CollectionServicer, error) {
+	return struct{ service.CollectionServicer }{}, nil
 }
 
 // failingCollectionRegistry resolves no collection service.
@@ -215,7 +236,10 @@ func TestJournaledCollectionService_NotServed(t *testing.T) {
 	if !strings.Contains(notServed.Error(), "not served by this node") {
 		t.Fatal(notServed.Error())
 	}
-	if _, err := reg.journaledCollectionService("bad/tenant", "appdb"); err == nil {
-		t.Fatal("tenant resolution still applies")
+	// A tenant ID that resolution refuses is reported as that refusal, not as
+	// a database this node does not serve.
+	var badTenant *tenant.InvalidTenantIDCharError
+	if _, err := reg.journaledCollectionService("bad/tenant", "appdb"); !errors.As(err, &badTenant) {
+		t.Fatalf("journaledCollectionService = %v, want *tenant.InvalidTenantIDCharError", err)
 	}
 }

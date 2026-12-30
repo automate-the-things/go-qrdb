@@ -366,7 +366,8 @@ describe('Bug 2 – watchPrefix query parameters', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Bug 3: Index query and scan use index_name (snake_case), not indexName.
+// Bug 3: Index query and scan use index_name (snake_case), not indexName: the
+// query in its parameters, the scan in its body.
 // ---------------------------------------------------------------------------
 
 describe('Bug 3 – index query parameter naming', () => {
@@ -388,7 +389,7 @@ describe('Bug 3 – index query parameter naming', () => {
         expect(url.searchParams.get('indexName')).toBeNull();
     });
 
-    it('scan sends index_name=<val>&start=<val>&end=<val>', async () => {
+    it('scan posts index_name, start and end in the body', async () => {
         const client = await connectedClient();
         const calls = installMockFetch({ entries: {} });
 
@@ -397,10 +398,23 @@ describe('Bug 3 – index query parameter naming', () => {
         expect(calls).toHaveLength(1);
         const url = new URL(calls[0].url);
         expect(url.pathname).toBe('/index/scan');
-        expect(url.searchParams.get('index_name')).toBe('my-index');
-        expect(url.searchParams.get('start')).toBe('aaa');
-        expect(url.searchParams.get('end')).toBe('zzz');
-        expect(url.searchParams.get('indexName')).toBeNull();
+        expect(url.search).toBe('');
+        expect(calls[0].method).toBe('POST');
+        expect(calls[0].headers['content-type']).toBe('application/json');
+        expect(calls[0].body).toEqual({ index_name: 'my-index', start: 'aaa', end: 'zzz' });
+    });
+
+    it.each([
+        ['start', '', 'zzz', { index_name: 'my-index', end: 'zzz' }],
+        ['end', 'aaa', '', { index_name: 'my-index', start: 'aaa' }],
+        ['start and end', '', '', { index_name: 'my-index' }],
+    ])('scan leaves an empty %s out of the body: an open bound', async (_name, start, end, body) => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ entries: {} });
+
+        await client.index.scan('my-index', start, end);
+
+        expect(calls[0].body).toEqual(body);
     });
 });
 

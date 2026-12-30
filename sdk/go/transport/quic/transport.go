@@ -1199,6 +1199,9 @@ func (t *Transport) call(ctx context.Context, method string, payload []byte) ([]
 	if t.send != nil {
 		return t.sendFrame(ctx, method, payload)
 	}
+	if t.conn == nil {
+		return nil, t.notConnected()
+	}
 
 	stream, err := t.conn.OpenStreamSync(ctx)
 	if err != nil {
@@ -1239,6 +1242,12 @@ func (t *Transport) call(ctx context.Context, method string, payload []byte) ([]
 	}
 
 	return respPayload, nil
+}
+
+// notConnected is the refusal of a call or a watch on a transport that has no
+// connection because Connect has not succeeded.
+func (t *Transport) notConnected() error {
+	return &transport.ConnectionError{Address: t.config.Address, Err: &notConnectedError{}}
 }
 
 // sendFrame hands the request frame to the transport's FrameSender and maps
