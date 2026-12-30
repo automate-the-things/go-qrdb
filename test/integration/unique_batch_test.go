@@ -38,9 +38,10 @@ func TestUniqueBatch_ConflictOnEveryTransport(t *testing.T) {
 	for _, sm := range []string{"pebble", "mvcc"} {
 		t.Run(sm, func(t *testing.T) {
 			c := startAllTransportsCluster(t, sm)
-			// The mvcc state machine checks a set in op order, by which an
-			// earlier op releases a value, once the feature is active.
+			// Each state machine checks a set in op order, by which an
+			// earlier op releases a value, once its feature is active.
 			waitForFeatureActive(t, c.logs, featuregate.OrderedUniqueCheck, 90*time.Second)
+			waitForFeatureActive(t, c.logs, featuregate.PebbleOrderedUniqueCheck, 90*time.Second)
 			certPath, keyPath := c.ca.boundAdminCert(t, c.dataDirs[0])
 
 			for i, proto := range multiProtocols {
@@ -159,6 +160,25 @@ func assertUniqueOpSets(t *testing.T, c *allTransportsCluster, client *sdk.Clien
 		waitForKV(t, c.ca, port, holder, []byte(held), 15*time.Second)
 		waitForKV(t, c.ca, port, taker, []byte(`{"email":"moved@example.com"}`), 15*time.Second)
 	}
+
+	// Overwriting the holder with a value that is not JSON releases the value
+	// for a later command too, by a batch and by a transaction.
+	if err := batch(put(holder, "no document")); err != nil {
+		t.Fatalf("batch overwriting the holder with no document: %v", err)
+	}
+	requireIndexHolders(t, ctx, client, indexName, "held@example.com")
+	if err := batch(put(taker, held)); err != nil {
+		t.Fatalf("later batch taking the value the overwrite released: %v", err)
+	}
+	requireIndexHolders(t, ctx, client, indexName, "held@example.com", taker)
+	if err := transaction("no such value", false, put(taker, "no document")); err != nil {
+		t.Fatalf("transaction overwriting the holder with no document: %v", err)
+	}
+	requireIndexHolders(t, ctx, client, indexName, "held@example.com")
+	if err := transaction("no document", true, put(holder, held)); err != nil {
+		t.Fatalf("later transaction taking the value the overwrite released: %v", err)
+	}
+	requireIndexHolders(t, ctx, client, indexName, "held@example.com", holder)
 }
 
 // requireAbsentKey fails the test unless node i answers that key is not found.

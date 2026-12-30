@@ -3209,7 +3209,7 @@ func pebbleHandleMVCCDelete(s *PebbleStateMachine, batch *pebble.Batch, payload 
 // pebbleHandleBatch processes a batch of operations. All operations are
 // executed atomically within the PebbleDB batch.
 func pebbleHandleBatch(s *PebbleStateMachine, batch *pebble.Batch, payload []byte) (sm.Result, []pebbleNotification, error) {
-	ops, err := protocol.DecodeBatch(payload)
+	ops, flags, err := protocol.DecodeBatchFlags(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -3225,13 +3225,16 @@ func pebbleHandleBatch(s *PebbleStateMachine, batch *pebble.Batch, payload []byt
 	if res, refused := statemachine.OpsLeaseRefusal(s.lessor, ops); refused {
 		return res, nil, nil
 	}
-	if res, refused, uerr := s.opsUniqueRefusal(batch, ops); uerr != nil || refused {
-		return res, nil, uerr
+	ordered := flags&protocol.CmdFlagPebbleOrderedUnique != 0
+	if ordered {
+		if res, refused, uerr := s.opsUniqueRefusal(batch, ops); uerr != nil || refused {
+			return res, nil, uerr
+		}
 	}
 
 	var notifs []pebbleNotification
 	for _, op := range ops {
-		opNotifs, execErr := pebbleExecuteOp(s, batch, op)
+		opNotifs, execErr := pebbleExecuteOp(s, batch, op, ordered)
 		if execErr != nil {
 			return sm.Result{}, nil, execErr
 		}
@@ -3314,14 +3317,17 @@ func pebbleHandleTransaction(s *PebbleStateMachine, batch *pebble.Batch, payload
 	if res, refused := statemachine.OpsLeaseRefusal(s.lessor, ops); refused {
 		return res, nil, nil
 	}
-	if res, refused, uerr := s.opsUniqueRefusal(batch, ops); uerr != nil || refused {
-		return res, nil, uerr
+	ordered := txn.Flags&protocol.CmdFlagPebbleOrderedUnique != 0
+	if ordered {
+		if res, refused, uerr := s.opsUniqueRefusal(batch, ops); uerr != nil || refused {
+			return res, nil, uerr
+		}
 	}
 
 	// Execute all operations atomically.
 	var notifs []pebbleNotification
 	for _, op := range ops {
-		opNotifs, execErr := pebbleExecuteOp(s, batch, op)
+		opNotifs, execErr := pebbleExecuteOp(s, batch, op, ordered)
 		if execErr != nil {
 			return sm.Result{}, nil, execErr
 		}
@@ -3459,62 +3465,25 @@ func (s *PebbleStateMachine) opsUniqueRefusal(batch *pebble.Batch, ops []protoco
 	return sm.Result{}, false, verr
 }
 
-// retractReleasedHolders removes, from every unique index, the entries other
-// keys hold under the values newValue gives key. It runs for the puts of an op
-// set opsUniqueRefusal admitted, so such an entry is one an earlier op of the
-// set released and its apply kept: updateIndexesOnWrite leaves the entries of
-// a value overwritten by one that is not a JSON object. They are removed when
-// the value is taken and not at the overwrite: a binary from before this check
-// keeps them there too, and stops where the value is taken, so no set both
-// binaries apply leaves the replicas of a group with different entries.
-func (s *PebbleStateMachine) retractReleasedHolders(batch *pebble.Batch, key, newValue []byte) error {
-	if len(s.indexes) == 0 {
-		return nil
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(newValue, &fields) != nil {
-		return nil // not a JSON object; it takes no value
-	}
-	for name, idx := range s.updateIndexes(batch) {
-		if u, ok := idx.(interface{ IsUnique() bool }); !ok || !u.IsUnique() || !engine.KeyInScope(s.indexScopes[name], key) {
-			continue
-		}
-		raw, exists := fields[s.indexFields[name]]
-		if !exists {
-			continue
-		}
-		value := engine.UnquoteJSON(raw)
-		holders, err := idx.Get(value)
-		if err != nil {
-			return err
-		}
-		for _, holder := range holders {
-			if bytes.Equal(holder, key) {
-				continue
-			}
-			if err := idx.Delete(holder, value); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // pebbleExecuteOp executes a single decoded operation (Put or Delete)
-// within the PebbleDB batch. Returns watch notifications.
-func pebbleExecuteOp(s *PebbleStateMachine, batch *pebble.Batch, op protocol.DecodedOp) ([]pebbleNotification, error) {
+// within the PebbleDB batch. Returns watch notifications. ordered is set for a
+// command carrying protocol.CmdFlagPebbleOrderedUnique, whose op set
+// opsUniqueRefusal admitted. Any other command keeps the apply it was
+// committed under: each put is checked as it is applied, a violation is an
+// apply error, and an overwrite with a value that is not a JSON object keeps
+// the record's index entries.
+func pebbleExecuteOp(s *PebbleStateMachine, batch *pebble.Batch, op protocol.DecodedOp, ordered bool) ([]pebbleNotification, error) {
 	switch op.Type {
 	case protocol.OpMVCCPut:
 		oldValue, _ := s.getKeyInBatch(batch, op.Key)
 		prevKv := s.watchPrevKV(batch, op.Key)
 
-		// The unique indexes were checked over the whole op set before its
-		// first op was staged (opsUniqueRefusal), so an error here is a
-		// storage fault.
-		if err := s.retractReleasedHolders(batch, op.Key, op.Value); err != nil {
-			return nil, err
+		if !ordered {
+			if verr := engine.CheckUniqueViolation(nil, s.updateIndexes(batch), s.indexFields, s.indexScopes, op.Key, op.Value); verr != nil {
+				return nil, verr
+			}
 		}
-		if err := s.updateIndexesOnWrite(batch, op.Key, oldValue, op.Value); err != nil {
+		if err := s.updateIndexesOnWrite(batch, op.Key, oldValue, op.Value, ordered); err != nil {
 			return nil, err
 		}
 
@@ -5263,14 +5232,23 @@ func pebbleStrictScopeEnd(scope []byte) []byte {
 // not at all, so a seal refusing the Put after the Delete was staged (which
 // fails the update) leaves the old entry, and the record it names, in
 // place.
-func (s *PebbleStateMachine) updateIndexesOnWrite(batch *pebble.Batch, key, oldValue, newValue []byte) error {
+//
+// releaseNonJSON selects what a newValue that is not a JSON object does to the
+// entries oldValue contributed: true removes them, as
+// engine.CheckUniqueViolationsBatch counts them released; false keeps them, as
+// every plain put and every command without protocol.CmdFlagPebbleOrderedUnique
+// does.
+func (s *PebbleStateMachine) updateIndexesOnWrite(batch *pebble.Batch, key, oldValue, newValue []byte, releaseNonJSON bool) error {
 	if len(s.indexes) == 0 || statemachine.IsReservedKey(key) {
 		return nil
 	}
 
 	var newFields map[string]json.RawMessage
 	if json.Unmarshal(newValue, &newFields) != nil {
-		return nil // not a flat JSON object; nothing to index
+		if !releaseNonJSON {
+			return nil // not a flat JSON object; nothing to index
+		}
+		newFields = nil
 	}
 	var oldFields map[string]json.RawMessage
 	if len(oldValue) > 0 {
@@ -5335,7 +5313,7 @@ func (s *PebbleStateMachine) precheckAndUpdateIndexes(batch *pebble.Batch, key, 
 	}
 	// Uniqueness was pre-validated above, so any error here is a genuine
 	// storage fault and is correctly fatal.
-	if err := s.updateIndexesOnWrite(batch, key, oldValue, newValue); err != nil {
+	if err := s.updateIndexesOnWrite(batch, key, oldValue, newValue, false); err != nil {
 		return sm.Result{}, true, err
 	}
 	return sm.Result{}, false, nil

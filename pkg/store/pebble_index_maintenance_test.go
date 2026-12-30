@@ -16,12 +16,14 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -655,17 +657,28 @@ func deleteOp(key string) []byte {
 
 // opSetCommands encodes ops as every command that carries an op set: a batch,
 // and a transaction on whose success and failure branch they are. The other
-// branch writes user/other, which no test expects.
+// branch writes user/other, which no test expects. The commands carry the flag
+// that makes the state machine check the set in op order.
 func opSetCommands(ops ...[]byte) map[string][]byte {
+	return opSetCommandsFlagged(protocol.CmdFlagOrderedUnique|protocol.CmdFlagPebbleOrderedUnique, ops...)
+}
+
+// legacyOpSetFlags are the flag trailers of the commands a log may hold from
+// before the op-order check on this state machine: none, and the one binaries
+// that ignore it here already propose.
+var legacyOpSetFlags = map[string]byte{"unflagged": 0, "ordered-unique-check alone": protocol.CmdFlagOrderedUnique}
+
+// opSetCommandsFlagged is opSetCommands with the given flag trailer.
+func opSetCommandsFlagged(flags byte, ops ...[]byte) map[string][]byte {
 	compare := func(want string) [][]byte {
 		return [][]byte{mustEncode(protocol.EncodeCompare([]byte("user/1"),
 			byte(service.CompareValue), byte(service.CompareEqual), []byte(want), 0, 0, 0))}
 	}
 	other := [][]byte{putOp("user/other", `{"email":"other@example.com"}`)}
 	return map[string][]byte{
-		"batch":          mustEncode(protocol.EncodeBatch(ops)),
-		"success branch": mustEncode(protocol.EncodeTransaction(compare(`{"email":"a@example.com"}`), ops, other)),
-		"failure branch": mustEncode(protocol.EncodeTransaction(compare("no such value"), other, ops)),
+		"batch":          mustEncode(protocol.EncodeBatchFlags(ops, flags)),
+		"success branch": mustEncode(protocol.EncodeTransactionFlags(compare(`{"email":"a@example.com"}`), ops, other, flags)),
+		"failure branch": mustEncode(protocol.EncodeTransactionFlags(compare("no such value"), other, ops, flags)),
 	}
 }
 
@@ -811,39 +824,109 @@ func TestPebbleStateMachine_Batch_ReleasedValueTakenLater(t *testing.T) {
 	}
 }
 
-// TestPebbleStateMachine_Batch_ConflictStagesNothing pins that a refused set
-// writes nothing: the ops before the violating one leave neither a record nor
-// an index entry nor a removed one, while the entries around the set in the
-// same update, which share its storage batch, land.
-// TestPebbleStateMachine_Batch_NonJSONOverwriteKeepsEntries pins that a set
-// overwriting a record with a value that is not a JSON object, and giving its
-// indexed value to no other key, keeps the record's entries, of a unique index
-// and of another: the binaries before the op-order check applied such a set
-// and kept them, so removing them would leave a group being upgraded with
-// different entries. The value stays held: a later set taking it is refused.
-func TestPebbleStateMachine_Batch_NonJSONOverwriteKeepsEntries(t *testing.T) {
+// TestPebbleStateMachine_Batch_NonJSONOverwriteReleasesValue pins that a set
+// overwriting a record with a value that is not a JSON object removes the
+// record's entries, of a unique index and of another, as MVCCEngine does: a
+// later command may give the value to another key.
+func TestPebbleStateMachine_Batch_NonJSONOverwriteReleasesValue(t *testing.T) {
 	for command, cmd := range opSetCommands(putOp("user/1", "not json"), putOp("user/3", `{"email":"c@example.com"}`)) {
 		t.Run(command, func(t *testing.T) {
 			s := openUniqueOpsStore(t, protocol.IndexCreateOptions{})
-			res := applyExtEntries(t, s, []sm.Entry{
+			applyExtEntries(t, s, []sm.Entry{
 				{Index: 4, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("by_email_any", "email", protocol.IndexCreateOptions{}))},
 				{Index: 5, Cmd: cmd},
-				{Index: 6, Cmd: mustEncode(protocol.EncodeBatch([][]byte{putOp("user/4", `{"email":"a@example.com"}`)}))},
 			})
-			if msg, _, refused := protocol.DecodeAppErrorKind(res[1].Data); refused {
-				t.Fatalf("op set refused: %s", msg)
-			}
-			requireOpSetConflict(t, res[2])
 			requireValue(t, s, "user/1", "not json")
-			requireValue(t, s, "user/4", "")
-			requireHolder(t, s, "a@example.com", "user/1")
-			if got := indexQueryKeys(t, s, "by_email_any", "a@example.com"); len(got) != 1 || got[0] != "user/1" {
-				t.Fatalf("IndexQuery(by_email_any, a@example.com) = %v, want exactly [user/1]", got)
+			requireHolder(t, s, "a@example.com", "")
+			if got := indexQueryKeys(t, s, "by_email_any", "a@example.com"); len(got) != 0 {
+				t.Fatalf("IndexQuery(by_email_any, a@example.com) = %v, want none", got)
 			}
+
+			res := applyExtEntries(t, s, []sm.Entry{{Index: 6, Cmd: opSetCommands(putOp("user/4", `{"email":"a@example.com"}`))["batch"]}})
+			if msg, _, refused := protocol.DecodeAppErrorKind(res[0].Data); refused {
+				t.Fatalf("a later batch taking the released value was refused: %s", msg)
+			}
+			requireHolder(t, s, "a@example.com", "user/4")
 		})
 	}
 }
 
+// TestPebbleStateMachine_Batch_LegacyNonJSONOverwriteKeepsEntries pins that a
+// command from before the op-order check keeps the entries of a record it
+// overwrites with a value that is not a JSON object, as the binary that
+// committed it did.
+func TestPebbleStateMachine_Batch_LegacyNonJSONOverwriteKeepsEntries(t *testing.T) {
+	for form, flags := range legacyOpSetFlags {
+		for command, cmd := range opSetCommandsFlagged(flags, putOp("user/1", "not json")) {
+			t.Run(form+"/"+command, func(t *testing.T) {
+				s := openUniqueOpsStore(t, protocol.IndexCreateOptions{})
+				applyExtEntries(t, s, []sm.Entry{{Index: 4, Cmd: cmd}})
+				requireValue(t, s, "user/1", "not json")
+				requireHolder(t, s, "a@example.com", "user/1")
+			})
+		}
+	}
+}
+
+// TestPebbleStateMachine_Batch_LegacyUniqueConflictIsAnApplyError pins that a
+// command from before the op-order check that breaks a unique index fails the
+// update, as the binary that proposed it does, and leaves store and index
+// untouched: answering it with a conflict would let one replica go on where
+// another stops.
+func TestPebbleStateMachine_Batch_LegacyUniqueConflictIsAnApplyError(t *testing.T) {
+	for form, flags := range legacyOpSetFlags {
+		for command, cmd := range opSetCommandsFlagged(flags,
+			putOp("user/3", `{"email":"c@example.com"}`),
+			putOp("user/4", `{"email":"a@example.com"}`),
+		) {
+			t.Run(form+"/"+command, func(t *testing.T) {
+				s := openUniqueOpsStore(t, protocol.IndexCreateOptions{})
+				err := s.Update(context.Background(), []sm.Entry{{Index: 4, Cmd: cmd}}, make([]sm.Result, 1))
+				var uce *engine.UniqueConstraintError
+				if !errors.As(err, &uce) || uce.Index != "by_email" {
+					t.Fatalf("Update = %v, want a *engine.UniqueConstraintError of by_email", err)
+				}
+				requireValue(t, s, "user/3", "")
+				requireValue(t, s, "user/4", "")
+				requireHolder(t, s, "a@example.com", "user/1")
+				requireHolder(t, s, "c@example.com", "")
+			})
+		}
+	}
+}
+
+// TestPebbleStateMachine_Batch_ColonExtendedValueIsAnotherValue pins that a
+// set deleting the holder of "a:b" and giving "a" to another key applies in
+// every form of the command: "a:b" extends "a" by the separator of the index
+// keys, and an entry of the one must not count as held under the other.
+func TestPebbleStateMachine_Batch_ColonExtendedValueIsAnotherValue(t *testing.T) {
+	forms := map[string]byte{"op order": protocol.CmdFlagOrderedUnique | protocol.CmdFlagPebbleOrderedUnique}
+	for form, flags := range legacyOpSetFlags {
+		forms[form] = flags
+	}
+	for form, flags := range forms {
+		for command, cmd := range opSetCommandsFlagged(flags, deleteOp("user/5"), putOp("user/3", `{"email":"a"}`)) {
+			t.Run(form+"/"+command, func(t *testing.T) {
+				s := openUniqueOpsStore(t, protocol.IndexCreateOptions{})
+				res := applyExtEntries(t, s, []sm.Entry{
+					{Index: 4, Cmd: mustEncode(kv.EncodePut([]byte("user/5"), []byte(`{"email":"a:b"}`)))},
+					{Index: 5, Cmd: cmd},
+				})
+				if msg, _, refused := protocol.DecodeAppErrorKind(res[1].Data); refused {
+					t.Fatalf("op set refused: %s", msg)
+				}
+				requireValue(t, s, "user/5", "")
+				requireHolder(t, s, "a", "user/3")
+				requireHolder(t, s, "a:b", "")
+			})
+		}
+	}
+}
+
+// TestPebbleStateMachine_Batch_ConflictStagesNothing pins that a refused set
+// writes nothing: the ops before the violating one leave neither a record nor
+// an index entry nor a removed one, while the entries around the set in the
+// same update, which share its storage batch, land.
 func TestPebbleStateMachine_Batch_ConflictStagesNothing(t *testing.T) {
 	for command, cmd := range opSetCommands(
 		putOp("user/3", `{"email":"c@example.com"}`),
@@ -891,7 +974,7 @@ func TestPebbleStateMachine_Batch_NextCommandApplies(t *testing.T) {
 			requireOpSetConflict(t, applyExtEntries(t, s, []sm.Entry{{Index: 4, Cmd: cmd}})[0])
 
 			res := applyExtEntries(t, s, []sm.Entry{
-				{Index: 5, Cmd: mustEncode(protocol.EncodeBatch([][]byte{putOp("user/4", `{"email":"c@example.com"}`)}))},
+				{Index: 5, Cmd: opSetCommands(putOp("user/4", `{"email":"c@example.com"}`))["batch"]},
 				{Index: 6, Cmd: cmd},
 			})
 			if msg, _, refused := protocol.DecodeAppErrorKind(res[0].Data); refused {
