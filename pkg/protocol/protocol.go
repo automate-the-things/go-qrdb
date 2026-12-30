@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package protocol defines the extended wire protocol for MVCC, transaction,
 // lease, watch, batch, index, and time-series operations in QRDB.
@@ -254,6 +253,16 @@ const (
 	// featuregate.PrefixMove: a replica that does not understand this opcode
 	// must never be sent it. (82 is OpVerifiableLog, in vlog.go.)
 	OpMVCCMovePrefix byte = 83
+
+	// OpSwapErasingHistory is OpCompareAndSwap that also removes every
+	// earlier revision of the key, with those revisions' change-log entries,
+	// in the same apply batch: the destruction of a tenant's named key
+	// (docs/tenant-dek/architecture.md). The payload is OpCompareAndSwap's.
+	// It takes one exact key, the record of a named key; every replica
+	// refuses any other key at apply. A state machine that keeps no revisions
+	// applies it as the plain swap. Gated behind featuregate.KeyHistoryErase:
+	// a replica that does not understand this opcode must never be sent it.
+	OpSwapErasingHistory byte = 84
 )
 
 // Range flags (bit mask for OpMVCCRange).
@@ -482,6 +491,22 @@ func EncodeCompareAndSwap(key, expected, next []byte) ([]byte, error) {
 	off += len(expected)
 
 	copy(buf[off:], next)
+	return buf, nil
+}
+
+// EncodeSwapErasingHistory creates an OpSwapErasingHistory command: replace
+// key's value with next while it still equals expected, and remove every
+// earlier revision of key. An empty key is refused. The payload is
+// EncodeCompareAndSwap's, so DecodeCompareAndSwap reads it.
+func EncodeSwapErasingHistory(key, expected, next []byte) ([]byte, error) {
+	if len(key) == 0 {
+		return nil, &InvalidCommandError{Reason: "swap erasing history: empty key"}
+	}
+	buf, err := EncodeCompareAndSwap(key, expected, next)
+	if err != nil {
+		return nil, err
+	}
+	buf[0] = OpSwapErasingHistory
 	return buf, nil
 }
 

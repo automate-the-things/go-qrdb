@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -37,6 +36,7 @@ import (
 	mcpwire "github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	quicwire "github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -147,6 +147,31 @@ func assertLostAnswer(t *testing.T, proto string, err error) {
 // TestMixedCluster_LostLeaderAnswerIsNotNotLeader: a follower forwards a call
 // to the leader, which applies it, and the answer is lost on the way back. The
 // caller must learn that the call may have been applied, on every transport.
+// leaderUnknown reports whether err is a replica's refusal that it does not
+// lead the shard and that names no leader: the replica has just started, or
+// its group is electing. Nothing was applied, so the call can be sent again.
+func leaderUnknown(err error) bool {
+	var reqErr *transport.RequestError
+	return errors.As(err, &reqErr) && reqErr.Reason == replicaforward.ReasonNotLeader &&
+		replicaforward.LeaderRaftAddr(reqErr.Metadata) == ""
+}
+
+// moveLeadership hands the shard's leadership to replicaID through client. It
+// repeats the call only while the answer is leaderUnknown, until ctx or
+// retry's budget ends; any other answer is returned at once.
+func moveLeadership(ctx context.Context, client *sdk.Client, shardID, replicaID uint64) error {
+	var err error
+	if unknown := retry(func() error {
+		if err = client.Cluster().TransferLeadership(ctx, shardID, replicaID); leaderUnknown(err) {
+			return err
+		}
+		return nil
+	}); unknown != nil {
+		return unknown
+	}
+	return err
+}
+
 func TestMixedCluster_LostLeaderAnswerIsNotNotLeader(t *testing.T) {
 	var callerCert string
 	c := startFwdClusterWith(t, 3, map[int]fwdEmbedded{
@@ -213,7 +238,7 @@ func TestMixedCluster_LostLeaderAnswerIsNotNotLeader(t *testing.T) {
 			if err := client.Connect(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := client.Cluster().TransferLeadership(ctx, shardID, p.replicas[0]); err != nil {
+			if err := moveLeadership(ctx, client, shardID, p.replicas[0]); err != nil {
 				t.Fatalf("move shard %d to a qrdbd node: %v", shardID, err)
 			}
 			p = c.placementOf(t, shardID, 3)

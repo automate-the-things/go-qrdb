@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -24,6 +23,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -382,6 +382,56 @@ func registrationToProto(r tenant.RegistrationSetting) *pb.TenantRegistrationRes
 	return &pb.TenantRegistrationResponse{TenantId: r.TenantID, Mode: string(r.Mode), Effective: string(r.Effective)}
 }
 
+// TenantSetEnrollment changes the enrollment settings the request names and
+// answers the record as stored (tenants:set_enrollment on the target, which a
+// tenant Admin holds for its own tenant only).
+func (s *qrdbServiceServer) TenantSetEnrollment(ctx context.Context, req *pb.TenantSetEnrollmentRequest) (*pb.TenantEnrollmentResponse, error) {
+	if s.enrollment == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant enrollment"})
+	}
+	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsSetEnrollment); err != nil {
+		return nil, err
+	}
+	if req.EkRequired == nil {
+		return nil, mapServiceError(enrollpolicy.ErrNoSetting)
+	}
+	cur, err := s.enrollment.SetEKRequired(ctx, req.GetId(), req.GetEkRequired())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return enrollmentToProto(cur), nil
+}
+
+// TenantGetEnrollment reports a tenant's enrollment settings (tenants:read on
+// the target).
+func (s *qrdbServiceServer) TenantGetEnrollment(ctx context.Context, req *pb.TenantGetEnrollmentRequest) (*pb.TenantEnrollmentResponse, error) {
+	if s.enrollment == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant enrollment"})
+	}
+	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsRead); err != nil {
+		return nil, err
+	}
+	// Another tenant's settings are a record of its IAM store, as its users
+	// are: a strict tenant's are not read from outside it.
+	ctx, err := s.crossTenantRead(ctx, req.GetId(), permission.TenantsRead)
+	if err != nil {
+		return nil, err
+	}
+	cur, err := s.enrollment.Get(ctx, req.GetId())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return enrollmentToProto(cur), nil
+}
+
+func enrollmentToProto(e enrollpolicy.Setting) *pb.TenantEnrollmentResponse {
+	resp := &pb.TenantEnrollmentResponse{TenantId: e.TenantID, EkRequired: e.EKRequired, EkRequiredSet: e.Set, UpdatedBy: e.UpdatedBy}
+	if !e.UpdatedAt.IsZero() {
+		resp.UpdatedAt = e.UpdatedAt.Format(time.RFC3339Nano)
+	}
+	return resp
+}
+
 // ---------------------------------------------------------------------------
 // Tenant conversion helpers
 // ---------------------------------------------------------------------------
@@ -458,7 +508,7 @@ func quotaToProto(q *quota.Quotas) *pb.TenantQuotas {
 }
 
 // ---------------------------------------------------------------------------
-// Tenant error mapping
+// Tenant authorization
 // ---------------------------------------------------------------------------
 
 // authorizeTenantTarget re-checks perm against the tenant the REQUEST names

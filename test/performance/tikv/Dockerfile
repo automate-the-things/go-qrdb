@@ -50,6 +50,8 @@ COPY --from=builder /tikv-bench /tikv-bench
 COPY test/performance/tikv/docker-compose.yml /tikv/docker-compose.yml
 COPY test/performance/tikv/scripts/ /tikv/scripts/
 
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only OR LicenseRef-Commercial"
+
 WORKDIR /tikv
 ENTRYPOINT ["/tikv-bench"]
 CMD ["-test.bench=.", "-test.benchtime=1s", "-test.timeout=600s", "-test.benchmem", "-test.count=1", "-test.v"]

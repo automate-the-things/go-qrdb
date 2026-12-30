@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package middleware
 
@@ -59,22 +58,16 @@ func (m *AuthMiddleware) AuthenticateQUICOnBehalf(ctx context.Context, method st
 // than treated as public, so a newly-added handler cannot silently become
 // unauthorized.
 //
+// The decision is Admit's. An unregistered method reaches it with no
+// permission and is refused with *NoPermissionError, audited. method is the
+// frame's: a module's is its full gRPC name, the name a method rate-limit rule
+// takes; a built-in's is its QUIC name ("kv.Put"), which no method rule can
+// name (ratelimit.BuiltinMethodRuleError).
+//
 // The permission is authorized in the caller's own tenant, the tenant the
 // authenticated context is bound to. An operation that acts on a tenant its
 // request names re-checks there itself (AuthorizeTenantTarget).
 func (m *AuthMiddleware) AuthorizeQUIC(ctx context.Context, methods *QUICMethodRegistry, method string) error {
-	identity := auth.IdentityFromContext(ctx)
-	if identity == nil {
-		return &auth.AuthError{Code: "unauthenticated", Message: "no identity in context"}
-	}
-
-	perm, ok := methods.Lookup(method)
-	if !ok {
-		return &auth.AuthError{
-			Code:    "unauthorized",
-			Message: "quic: method not authorized (no permission registration): " + method,
-		}
-	}
-
-	return m.authorize(ctx, identity, perm)
+	perm, _ := methods.Lookup(method)
+	return m.Admit(ctx, Call{Method: method, Transport: TransportQUIC, Permission: perm})
 }
