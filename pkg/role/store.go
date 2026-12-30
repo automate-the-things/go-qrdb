@@ -166,18 +166,19 @@ func (s *kvRoleStore) countCustomRoles(ctx context.Context, tenantID string) (in
 	return n, err
 }
 
-// deleteMeteredPrimary removes a role's record and frees its slot. Of two
-// deletes of one role only the one that removed the record frees it; one whose
-// conditional delete failed counts as that one when the record is gone.
-func (s *kvRoleStore) deleteMeteredPrimary(ctx context.Context, tenantID, id string) error {
+// deleteMeteredPrimary removes a role's record and reports whether this call
+// removed it, and so owes the tenant its slot back. Of two deletes of one role
+// only one does; one whose conditional delete failed counts as that one when
+// the record is gone.
+func (s *kvRoleStore) deleteMeteredPrimary(ctx context.Context, id string) (bool, error) {
 	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
 	if !ok {
-		return ErrStoreNotAtomic
+		return false, ErrStoreNotAtomic
 	}
 	for {
 		data, err := s.store.Get(ctx, primaryKey(id))
 		if err != nil || data == nil {
-			return err
+			return false, err
 		}
 		removed, err := atomicStore.CompareAndDelete(ctx, primaryKey(id), data)
 		if err != nil {
@@ -188,16 +189,15 @@ func (s *kvRoleStore) deleteMeteredPrimary(ctx context.Context, tenantID, id str
 			actual, rerr := s.store.Get(rctx, primaryKey(id))
 			cancel()
 			if rerr != nil {
-				return errors.Join(err, rerr)
+				return false, errors.Join(err, rerr)
 			}
 			if actual != nil {
-				return err
+				return false, err
 			}
 			removed = true
 		}
 		if removed {
-			s.quota.Release(ctx, tenantID, quota.ResourceRoles)
-			return nil
+			return true, nil
 		}
 	}
 }
@@ -1278,7 +1278,13 @@ func (s *kvRoleStore) DeleteRole(ctx context.Context, id string) error {
 
 	// Delete the primary record LAST: it is what a retry keys on.
 	if s.quota != nil {
-		err = s.deleteMeteredPrimary(ctx, existing.TenantID, id)
+		var removed bool
+		removed, err = s.deleteMeteredPrimary(ctx, id)
+		if removed {
+			// Deferred: a release may retry past the caller's deadline, which
+			// the steps below still depend on.
+			defer s.quota.Release(ctx, existing.TenantID, quota.ResourceRoles)
+		}
 	} else {
 		err = s.store.Delete(ctx, primaryKey(id))
 	}

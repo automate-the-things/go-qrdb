@@ -348,7 +348,7 @@ func TestRoleQuota_AFailedDeleteKeepsTheSlot(t *testing.T) {
 			t.Fatalf("CreateRole: %v", err)
 		}
 		kv.getErr = failKey(key)
-		if err := s.deleteMeteredPrimary(ctx, "acme", "ops-id"); !errors.Is(err, errQuotaFault) {
+		if _, err := s.deleteMeteredPrimary(ctx, "ops-id"); !errors.Is(err, errQuotaFault) {
 			t.Fatalf("deleteMeteredPrimary = %v, want the store's failure", err)
 		}
 		q.requireCount(t, "acme", 1, 0)
