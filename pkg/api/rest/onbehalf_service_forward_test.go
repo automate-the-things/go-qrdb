@@ -18,12 +18,57 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 )
+
+// TestForwardToLeader_ServiceSecretStaysOnThisNode: the leader gets a service
+// login's assertion and not its Authorization header, whose secret logs in
+// again. A user's header is forwarded.
+func TestForwardToLeader_ServiceSecretStaysOnThisNode(t *testing.T) {
+	const secret = "Basic c3AtMTpzZWNyZXQ="
+	for name, c := range map[string]struct {
+		caller *auth.Identity
+		want   string
+	}{
+		"service login": {caller: authtest.ServiceIdentity(t, auth.ServiceLogin{TenantID: "acme", PrincipalID: "sp-1", CredentialID: "cred-1", Name: "billing"})},
+		"user":          {caller: &auth.Identity{Subject: "alice", TenantID: "acme"}, want: secret},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := make(chan http.Header, 1)
+			leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got <- r.Header.Clone()
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			t.Cleanup(leader.Close)
+			srv, _ := newForwardServer(t)
+			orig := requestWithCaller(http.MethodPut, "/kv/foo", []byte("x"), c.caller)
+			orig.Header.Set("Authorization", secret)
+			orig.Header.Set("X-QRDB-Database", "orders")
+
+			rec := httptest.NewRecorder()
+			srv.forwardToLeader(rec, orig, leader.URL, []byte("x"))
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("forward = %d %s, want 204", rec.Code, rec.Body)
+			}
+			seen := <-got
+			if auths := seen.Values("Authorization"); strings.Join(auths, ",") != c.want {
+				t.Errorf("the leader got Authorization %q, want %q", auths, c.want)
+			}
+			if seen.Get(forward.HeaderAssertion) == "" || seen.Get("X-QRDB-Database") != "orders" {
+				t.Errorf("the leader got %v, want the assertion and the database scope", seen)
+			}
+			if orig.Header.Get("Authorization") != secret {
+				t.Error("the client's own request lost its header")
+			}
+		})
+	}
+}
 
 // TestAttachOnBehalfAssertion_ServicePrincipal: a service principal's request
 // is forwarded with its record and credential named, and not at all by a node

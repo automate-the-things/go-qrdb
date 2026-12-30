@@ -1098,6 +1098,13 @@ func (s *Server) forwardToLeader(w http.ResponseWriter, r *http.Request, adminUR
 	fwdReq.Header.Del(forward.HeaderAssertion)
 	fwdReq.Header.Del(forward.HeaderSignature)
 
+	// A service login's Authorization header carries its reusable client
+	// secret, and the assertion names the credential it proved. The secret
+	// stays on this node, as in replica forwarding.
+	if _, service := auth.ServiceLoginOf(auth.IdentityFromContext(r.Context())); service {
+		fwdReq.Header.Del("Authorization")
+	}
+
 	// Set the forwarded-by header using the host's Raft address when
 	// available, otherwise use a placeholder.
 	forwardedBy := "unknown"
