@@ -17,6 +17,7 @@ import (
 	"context"
 	"io"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -75,6 +76,9 @@ type DEKServicer interface {
 	// DestroyKey destroys the key of every version of the named key keyName
 	// and returns the status of the tombstone it leaves; the name stays
 	// taken. It is irreversible. An empty keyName is *dek.InvalidInputError.
+	// The software keyring removes the earlier revisions of the key's record
+	// in the same step, and destroys nothing when it cannot; destroying a
+	// destroyed key runs the step again.
 	DestroyKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
 
 	// RewrapKey wraps the key of one version of the named key keyName, or of
@@ -89,18 +93,25 @@ type DEKServicer interface {
 // DEKService implements DEKServicer over a dek.Provider: the software
 // dek.Keyring by default, or a composer's device-backed engine.
 type DEKService struct {
-	provider dek.Provider
+	provider    dek.Provider
+	audit       audit.AuditLogger
+	auditPolicy audit.FailurePolicy
 }
 
 // Compile-time interface check.
 var _ DEKServicer = (*DEKService)(nil)
 
-// NewDEKService returns a DEKService over provider.
-func NewDEKService(provider dek.Provider) (*DEKService, error) {
+// NewDEKService returns a DEKService over provider, with opts applied. Without
+// WithDEKAudit the destroy of a named key is not recorded.
+func NewDEKService(provider dek.Provider, opts ...func(*DEKService)) (*DEKService, error) {
 	if provider == nil {
 		return nil, &dek.InvalidInputError{Op: "NewDEKService", Field: "provider"}
 	}
-	return &DEKService{provider: provider}, nil
+	s := &DEKService{provider: provider}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s, nil
 }
 
 // Close releases the underlying provider's resources when it holds any. For
@@ -237,7 +248,9 @@ func (s *DEKService) DisableKey(ctx context.Context, tenantID, keyName string) (
 	return np.DisableKey(ctx, t, keyName)
 }
 
-// DestroyKey implements DEKServicer.
+// DestroyKey implements DEKServicer. The destroy is recorded before it runs --
+// a record that cannot be written refuses it under audit.FailClosed -- and
+// its outcome after.
 func (s *DEKService) DestroyKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
 	t, err := dekTenant(ctx, tenantID)
 	if err != nil {
@@ -247,7 +260,13 @@ func (s *DEKService) DestroyKey(ctx context.Context, tenantID, keyName string) (
 	if err != nil {
 		return nil, err
 	}
-	return np.DestroyKey(ctx, t, keyName)
+	settle, err := s.beginDestroyAudit(ctx, t, keyName)
+	if err != nil {
+		return nil, err
+	}
+	st, err := np.DestroyKey(ctx, t, keyName)
+	settle(err)
+	return st, err
 }
 
 // RewrapKey implements DEKServicer.

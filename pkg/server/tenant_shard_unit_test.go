@@ -23,8 +23,10 @@ import (
 	"strings"
 	"testing"
 
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -230,6 +232,27 @@ func TestTenantShardUnit_ImportRefusedWithoutTheTenantKey(t *testing.T) {
 	}
 }
 
+// TestTenantShardUnit_RestartKeepsTheRaftSettings: the shard an import starts
+// again runs with the node's raft settings, as the Host started it.
+func TestTenantShardUnit_RestartKeepsTheRaftSettings(t *testing.T) {
+	_, hosts, _ := shardUnitRegistry(t, "acme")
+	withTenantHostRaftConfig(qrdbconfig.RaftConfig{SnapshotEntries: 40, CompactionOverhead: 10})(hosts)
+	th, err := hosts.host(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("host: %v", err)
+	}
+	r, err := hosts.shardRestarter(th)
+	if err != nil {
+		t.Fatalf("shardRestarter: %v", err)
+	}
+	if _, want := buildTenantRaftConfigs(th.dataRoot, hosts.raftCfg); !reflect.DeepEqual(r.shardCfg, want) {
+		t.Fatalf("restart configuration = %+v; want the Host's, %+v", r.shardCfg, want)
+	}
+	if r.shardCfg.SnapshotEntries != 40 || r.shardCfg.CompactionOverhead != 10 {
+		t.Fatalf("restart snapshot, overhead = %d, %d; want the raft section's 40, 10", r.shardCfg.SnapshotEntries, r.shardCfg.CompactionOverhead)
+	}
+}
+
 // TestTenantShardUnit_ClosedHost runs the unit's steps against a Host that was
 // closed after it was resolved: each reports the tenant and the step.
 func TestTenantShardUnit_ClosedHost(t *testing.T) {
@@ -325,7 +348,7 @@ func sameNames(got, want []string) bool {
 // would list none, and a backup would miss the database without an error.
 func TestHomeCatalogKey_IsTheKeyTheCatalogWrites(t *testing.T) {
 	ctx := context.Background()
-	kv := kvstore.NewMemoryKVStore()
+	kv := kvstoretest.NewGuardedMemoryStore()
 	cat, err := database.NewKVCatalog(kv, nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)

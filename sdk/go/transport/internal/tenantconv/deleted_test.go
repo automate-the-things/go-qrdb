@@ -28,7 +28,7 @@ func TestToListDeletedTenantsResponse(t *testing.T) {
 	got := ToListDeletedTenantsResponse(&pb.TenantListDeletedResponse{
 		NextPageToken: "tok",
 		Tenants: []*pb.DeletedTenant{
-			{Id: "acme", Name: "Acme", IsolationType: "volume", DeletedAt: deleted.Format(time.RFC3339)},
+			{Id: "acme", Name: "Acme", IsolationType: "volume", VolumePool: "fast", DeletedAt: deleted.Format(time.RFC3339)},
 			{Id: "undated", DeletedAt: "not a time"},
 		},
 	})
@@ -36,12 +36,12 @@ func TestToListDeletedTenantsResponse(t *testing.T) {
 		t.Fatalf("page = %+v", got)
 	}
 	a := got.Tenants[0]
-	// VolumePool is left unset: the protobuf has no VolumePool field yet
-	// (TODO(volume-pools transport lane) in tenantconv.go), and its retired
-	// DataRoot field is no longer read.
-	if a.ID != "acme" || a.Name != "Acme" || a.IsolationType != "volume" || a.VolumePool != "" ||
+	if a.ID != "acme" || a.Name != "Acme" || a.IsolationType != "volume" || a.VolumePool != "fast" ||
 		!a.DeletedAt.Equal(deleted) || !a.CreatedAt.IsZero() {
 		t.Fatalf("record = %+v", a)
+	}
+	if pool := got.Tenants[1].VolumePool; pool != "" {
+		t.Fatalf("a record without a volume pool reads %q", pool)
 	}
 	if !got.Tenants[1].DeletedAt.IsZero() {
 		t.Fatal("a malformed timestamp must leave the field zero")
