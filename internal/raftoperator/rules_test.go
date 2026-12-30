@@ -391,6 +391,14 @@ func TestRules_MixedReleasesNoChange(t *testing.T) {
 	s.node("n3").release = "1.3.0"
 	wantStep(t, s, stepAddObserver, 0, "n4", causeSilentVoter)
 
+	// Nodes that all name no release do not name the same one.
+	unnamed := testState(kindDatabase, 4)
+	unnamed.silence("n3", testWait)
+	for i := range unnamed.nodes {
+		unnamed.nodes[i].release = ""
+	}
+	wantWait(t, unnamed, waitRelease)
+
 	// The spare node has to name the group's release.
 	s.node("n4").release = "1.5.0"
 	wantWait(t, s, waitRelease)

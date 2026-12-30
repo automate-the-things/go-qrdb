@@ -252,14 +252,15 @@ func (p *pass) held(g *group) wait {
 
 // release returns the release that the live member records of the group's nodes
 // name, and whether they name one. Without a live record nobody knows which
-// release the group runs, so there is none.
+// release the group runs, so there is none. The same holds while a live record
+// names no release.
 func (p *pass) release(g *group) (release string, one bool) {
 	for _, r := range g.replicas {
 		n := p.nodes[r.nodeID]
 		if !n.live {
 			continue
 		}
-		if one && n.release != release {
+		if n.release == "" || (one && n.release != release) {
 			return "", false
 		}
 		release, one = n.release, true
