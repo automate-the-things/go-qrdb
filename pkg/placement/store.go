@@ -252,7 +252,8 @@ func (s *Store) AdmissionAnswersJoins() bool {
 }
 
 // HasAdmissionRecord reports whether tenantID has a record its replicas are
-// admitted by: a signed placement policy.
+// admitted by: a signed placement policy. An empty record is the one a deleted
+// tenant released, so it admits nothing and counts as none.
 func (s *Store) HasAdmissionRecord(ctx context.Context, tenantID string) (bool, error) {
 	if s == nil || s.admission == nil {
 		return false, nil
@@ -261,7 +262,7 @@ func (s *Store) HasAdmissionRecord(ctx context.Context, tenantID string) (bool, 
 	if err != nil {
 		return false, &StoreError{TenantID: tenantID, Op: "admission", Err: err}
 	}
-	return raw != nil, nil
+	return len(raw) > 0, nil
 }
 
 // guardsAdds reports whether a write that adds a replica commits through
