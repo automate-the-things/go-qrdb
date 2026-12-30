@@ -268,8 +268,8 @@ verification repopulates it, with no separate PIN change. It is zeroed on
   through the routed service, and a composition that cannot resolve a tenant
   is refused the surface rather than served an unrouted one.
 - **A caller cannot supply an attestation claim.** Factor metadata keys under
-  `attest_` are server-owned and refused on `Add` and `Rotate`. Enforced once
-  in the user auth-factor **service**, not per handler, so REST, gRPC, MCP, the
+  `attest_` and `passkey_` are server-owned and refused on `Add` and `Rotate`.
+  Enforced once in the user auth-factor **service**, not per handler, so REST, gRPC, MCP, the
   native QUIC transport, the Unix socket and the in-process embedded client all
   inherit it — and a transport added later inherits it by construction rather
   than by someone remembering. This matters because qrdb is the *store* for a
