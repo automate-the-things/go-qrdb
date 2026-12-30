@@ -1249,8 +1249,8 @@ func TestIndex_SingleNode_Scan(t *testing.T) {
 
 	// Scan the index range [a, d).
 	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	url := fmt.Sprintf("https://127.0.0.1:%d/index/scan?index_name=idx-scan-test&start=a&end=d", adminPort)
-	resp, err := client.Get(url)
+	url := fmt.Sprintf("https://127.0.0.1:%d/index/scan", adminPort)
+	resp, err := client.Post(url, "application/json", strings.NewReader(`{"index_name":"idx-scan-test","start":"a","end":"d"}`))
 	if err != nil {
 		t.Fatalf("index scan: %v", err)
 	}
