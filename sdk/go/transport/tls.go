@@ -68,8 +68,9 @@ type TLSBuildOptions struct {
 	// Custom is a pre-built tls.Config that takes precedence over all
 	// file-based fields. BuildTLSConfig returns a clone of it, never
 	// the caller's own pointer, with ServerName set, the ALPN protocols
-	// appended and/or GetClientCertificate applied over a lone static certificate -- see
-	// BuildTLSConfig's own doc comment for why the latter matters.
+	// appended and/or GetClientCertificate applied over a lone static
+	// certificate -- see BuildTLSConfig's own doc comment for why the
+	// latter matters.
 	Custom *tls.Config
 
 	// Enabled controls whether a file-based configuration is built when

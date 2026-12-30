@@ -115,10 +115,6 @@ func TestBuildTLSConfig_CustomReturnedAsCopy(t *testing.T) {
 	}
 }
 
-// TestBuildTLSConfig_CustomMutationDoesNotReachCaller pins #949: a
-// transport that mutates the config it is handed (net/http appends "h2"
-// to NextProtos) must not change the caller's config, which may be shared
-// with a client that cannot speak what the mutation offers.
 // TestBuildTLSConfig_ServerName: ServerName is set on the file-based config
 // and on a copy of the caller's own one, never on the caller's config, and an
 // empty name leaves the caller's name alone.
@@ -174,6 +170,10 @@ func TestWithTLSServerName(t *testing.T) {
 	}
 }
 
+// TestBuildTLSConfig_CustomMutationDoesNotReachCaller pins #949: a
+// transport that mutates the config it is handed (net/http appends "h2"
+// to NextProtos) must not change the caller's config, which may be shared
+// with a client that cannot speak what the mutation offers.
 func TestBuildTLSConfig_CustomMutationDoesNotReachCaller(t *testing.T) {
 	custom := &tls.Config{ServerName: "example"}
 	got, err := BuildTLSConfig(TLSBuildOptions{Custom: custom})
