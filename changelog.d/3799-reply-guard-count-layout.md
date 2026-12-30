@@ -1,3 +1,4 @@
 Fixed:
 
 - **An in-process module call that ended early no longer reports success (#3799).** A unary call on the embedded module connection whose context was canceled, whose deadline passed or whose connection was closed while the handler ran now fails with that status, as over a listener, when the handler answers without an error. It used to copy the late reply and return nil.
+- **A collection create no longer fails on a node that holds only some of the tenant's databases (#3799).** The count of the tenant's collections ended with an error at the first database placed only on other nodes, and that refused every create of the tenant on this node. Such a database now adds none to the count here, and its collections keep their slots in the tenant's usage record. The unnamed default database, which a tenant with one shard per database does not have, no longer ends the count either.
