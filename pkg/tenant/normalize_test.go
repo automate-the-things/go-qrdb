@@ -21,9 +21,8 @@ import (
 )
 
 // TestFromContext_FoldsAbsentTenant proves the FIRST of the two paths
-// IsSystemTenant's doc comment names as already folding "". It was true
-// before this change and is asserted here because the doc comment leaned on
-// it without a test.
+// IsSystemTenant's doc comment names as already folding "": the comment
+// relies on it.
 //
 // The explicitly-bound empty string is the interesting case: a caller that
 // calls WithTenantID(ctx, "") has bound a value, not left the key absent, and
@@ -52,8 +51,8 @@ func TestFromContext_FoldsAbsentTenant(t *testing.T) {
 	}
 }
 
-// TestEffectiveTenant_AbsentTenantNeverArrivesUnnormalized is the go-qrdb
-// analogue of the consumer-side ResolveTenantFor trace in #188.
+// TestEffectiveTenant_AbsentTenantNeverArrivesUnnormalized proves that an
+// absent tenant reaches EffectiveTenant only as the system tenant.
 //
 // EffectiveTenant sources the caller tenant from FromContext, never from a
 // caller-supplied string, so an unnormalized "" cannot reach its
@@ -62,10 +61,8 @@ func TestFromContext_FoldsAbsentTenant(t *testing.T) {
 // enforcement point: change the fold and BOTH rows change together, rather
 // than one of them slipping through a second, unnormalized door.
 //
-// Note what this test does NOT claim. An absent tenant still RESOLVES
-// cross-tenant here, because folding maps it onto the system tenant, which is
-// privileged by design. Making absence fail closed is a different decision
-// (#188 options 1 and 3) and is not what enforcing the precondition buys.
+// Folding names the caller and grants nothing: the system tenant may not
+// reach another tenant here either, so both rows are refused.
 func TestEffectiveTenant_AbsentTenantNeverArrivesUnnormalized(t *testing.T) {
 	unbound := context.Background()
 	boundEmpty := WithTenantID(context.Background(), "")
@@ -81,7 +78,7 @@ func TestEffectiveTenant_AbsentTenantNeverArrivesUnnormalized(t *testing.T) {
 			if caller := FromContext(tc.ctx); caller != tenantid.System {
 				t.Fatalf("caller tenant reached EffectiveTenant as %q, want it folded to %q", caller, tenantid.System)
 			}
-			// The system tenant has no lift (owner ruling, 2026-10-01): an
+			// The system tenant has no lift into another tenant: an
 			// absent tenant folds to it, but folding to a tenant is not the
 			// same as that tenant reaching another one. Both rows are
 			// refused by the same route FromContext's fold feeds into.

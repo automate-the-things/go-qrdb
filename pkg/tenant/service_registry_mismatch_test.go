@@ -21,17 +21,16 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
-// TestTenantService_CreateTenant_RegistryDuplicateError exercises the branch
-// where the metadata store has no entry yet but the barrier registry already
-// knows this tenant ID (e.g. from a prior partially-completed create).
+// TestTenantService_CreateTenant_RegistryDuplicateError: a create is
+// refused when the metadata store has no entry yet but the barrier registry
+// already knows this tenant ID (e.g. from a prior partially-completed create).
 func TestTenantService_CreateTenant_RegistryDuplicateError(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
 	// Create a barrier tenant once successfully so the registry has it.
 	// (Barrier isolation registers a per-tenant barrier; prefix isolation
-	// would not, so the duplicate-registry branch is only reachable for
-	// barrier tenants.)
+	// would not, so only a barrier tenant can be a registry duplicate.)
 	_, err := svc.CreateTenant(ctx, "reg-dup", "Reg Dup", IsolationBarrier, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("first CreateTenant: %v", err)
@@ -51,8 +50,8 @@ func TestTenantService_CreateTenant_RegistryDuplicateError(t *testing.T) {
 	}
 }
 
-// TestTenantService_ListTenants_GetErrorAfterList exercises the branch inside
-// ListTenants where List succeeds but Get returns a non-NotFound error.
+// TestTenantService_ListTenants_GetErrorAfterList: ListTenants fails
+// when List succeeds but Get returns an error other than not found.
 func TestTenantService_ListTenants_GetErrorAfterList(t *testing.T) {
 	inner := seal.NewMemoryBackend()
 	svc, _ := newTestServiceWithStore(t, inner)
@@ -74,8 +73,8 @@ func TestTenantService_ListTenants_GetErrorAfterList(t *testing.T) {
 	}
 }
 
-// TestTenantService_DeleteTenant_UnregisterNotFound exercises the branch where
-// UnregisterTenant returns ErrTenantNotFound, which should be silently ignored.
+// TestTenantService_DeleteTenant_UnregisterNotFound: a delete succeeds
+// when UnregisterTenant returns ErrTenantNotFound, which it ignores.
 func TestTenantService_DeleteTenant_UnregisterNotFound(t *testing.T) {
 	store := seal.NewMemoryBackend()
 	reg := newTestBarrierRegistry(t)
@@ -99,9 +98,9 @@ func TestTenantService_DeleteTenant_UnregisterNotFound(t *testing.T) {
 	}
 }
 
-// TestTenantService_ListTenants_SkipsDisappearedKey covers the branch where
-// a key that was present during List is not found during the subsequent Get
-// (i.e. deleted concurrently). The service should skip it silently.
+// TestTenantService_ListTenants_SkipsDisappearedKey: a key present
+// during List but not found by the Get after it (deleted concurrently) is
+// skipped silently.
 func TestTenantService_ListTenants_SkipsDisappearedKey(t *testing.T) {
 	inner := seal.NewMemoryBackend()
 	svc, _ := newTestServiceWithStore(t, inner)
