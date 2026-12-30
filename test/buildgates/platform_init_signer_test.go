@@ -143,9 +143,7 @@ func signerPathViolations(calls []callSite) []string {
 }
 
 func TestPlatformInitSigner_OneInstallationSharedByEveryComposer(t *testing.T) {
-	root := repoRoot(t)
-	fset := token.NewFileSet()
-	walked, parsed := walkGoFiles(t, root, fset, ".")
+	_, walked, parsed := walkGoFiles(t, ".")
 	if walked < minGoFilesScanned {
 		t.Fatalf("scanned %d non-generated .go files, floor is %d; either the scan is "+
 			"broken or the tree shrank -- if deliberate, lower minGoFilesScanned in the "+

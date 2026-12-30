@@ -469,32 +469,78 @@ func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) 
 	return t.doRegistration(ctx, "GetTenantRegistration", http.MethodGet, tenantID, nil)
 }
 
+// SetTenantEnrollment sets the enrollment settings req names
+// (PUT /v1/tenants/{id}/enrollment).
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	settings := map[string]bool{}
+	if req.EKRequired != nil {
+		settings["ek_required"] = *req.EKRequired
+	}
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &jsonEncodeError{Err: err}}
+	}
+	var out transport.TenantEnrollment
+	if err := t.doTenantSetting(ctx, "SetTenantEnrollment", http.MethodPut, req.TenantID, "enrollment", data, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings
+// (GET /v1/tenants/{id}/enrollment).
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	var out transport.TenantEnrollment
+	if err := t.doTenantSetting(ctx, "GetTenantEnrollment", http.MethodGet, tenantID, "enrollment", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (t *Transport) doRegistration(ctx context.Context, method, httpMethod, tenantID string, body []byte) (*transport.TenantRegistration, error) {
+	var out transport.TenantRegistration
+	if err := t.doTenantSetting(ctx, method, httpMethod, tenantID, "registration", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// doTenantSetting calls /v1/tenants/{id}/<setting> and decodes the answer
+// into out. A nil body sends none.
+func (t *Transport) doTenantSetting(ctx context.Context, method, httpMethod, tenantID, setting string, body []byte, out any) error {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	path := "/v1/tenants/" + url.PathEscape(tenantID) + "/registration"
+	path := "/v1/tenants/" + url.PathEscape(tenantID) + "/" + setting
 	httpReq, err := http.NewRequestWithContext(ctx, httpMethod, t.baseURL+path, reader)
 	if err != nil {
-		return nil, &transport.RequestError{Method: method, Err: err}
+		return &transport.RequestError{Method: method, Err: err}
 	}
 	if body != nil {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
-		return nil, &transport.RequestError{Method: method, Err: err}
+		return &transport.RequestError{Method: method, Err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, t.decodeErrorResponse(method, resp)
+		return t.decodeErrorResponse(method, resp)
 	}
-	var out transport.TenantRegistration
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: err}}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: err}}
 	}
-	return &out, nil
+	return nil
 }
 
 // tenantBarrierInitBegin calls POST /v1/tenants/{id}/barrier/init/begin and
