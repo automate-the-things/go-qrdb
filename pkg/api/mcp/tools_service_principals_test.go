@@ -187,6 +187,19 @@ func TestServicePrincipalToolsRequireTheirArguments(t *testing.T) {
 	}
 }
 
+// TestServicePrincipalBindToolNamesTheIssuerItCompares holds the issuer
+// argument's description to the hash a login is compared by: the issuing CA's
+// SubjectPublicKeyInfo, not the CA certificate.
+func TestServicePrincipalBindToolNamesTheIssuerItCompares(t *testing.T) {
+	prop, ok := toolServicePrincipalBindCertificate().InputSchema.Properties["issuer"].(map[string]any)
+	if !ok {
+		t.Fatal("issuer not declared")
+	}
+	if text, _ := prop["description"].(string); !strings.Contains(text, "SubjectPublicKeyInfo of the CA that issued") {
+		t.Errorf("issuer description = %q, want the issuing CA's SubjectPublicKeyInfo", text)
+	}
+}
+
 // TestServicePrincipalToolsRegisteredOnlyWithTheStore holds
 // WithServicePrincipals to its tools.
 func TestServicePrincipalToolsRegisteredOnlyWithTheStore(t *testing.T) {
