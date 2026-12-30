@@ -142,7 +142,7 @@ func TestKVCatalog_EmptyRevisionReadAsAbsentIsRefused(t *testing.T) {
 			if err := cat.Delete(ctx, "acme", "orders", "i1", ""); err != nil {
 				return err
 			}
-			return cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i2"})
+			return cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i2"})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -155,7 +155,7 @@ func TestKVCatalog_EmptyRevisionReadAsAbsentIsRefused(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewKVCatalog: %v", err)
 			}
-			if err := cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"}); err != nil {
+			if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"}); err != nil {
 				t.Fatalf("Create: %v", err)
 			}
 			if err := store.Put(ctx, catalogRevisionKey("acme", "orders"), []byte{}); err != nil {

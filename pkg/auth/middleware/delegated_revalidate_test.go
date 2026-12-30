@@ -81,6 +81,31 @@ func TestRevalidateDelegation_RevokedAfterAdmissionIsRefusedAtEveryDecision(t *t
 	}
 }
 
+// TestRevalidateDelegation_OperatorIdentityAccessVerifiesAgain: access to
+// another tenant's identity records is a decision of its own, so a delegation
+// revoked after admission is refused there with auth.ErrCertificateRevoked.
+// The refusal is on the platform trail alone: the caller proved no permission
+// about the target tenant.
+func TestRevalidateDelegation_OperatorIdentityAccessVerifiesAgain(t *testing.T) {
+	d := authtest.NewDelegation(t, dlgGrant)
+	var revoked atomic.Bool
+	sink := &mockAuditLogger{}
+	m := dlgMiddleware(t, &mockAuthenticator{name: "mtls", err: auth.ErrNoPeerCertificate},
+		withOperatorTrails(sink), WithDelegationVerifier(d.NewAuthenticator(auth.WithRevocationChecker(dlgRevocable{&revoked}))))
+	ctx, _, err := m.AuthenticateDelegation(context.Background(), []*x509.Certificate{d.Certificate})
+	if err != nil {
+		t.Fatalf("AuthenticateDelegation: %v", err)
+	}
+	revoked.Store(true)
+	before := len(sink.entries)
+	if _, err := m.AuthorizeOperatorIdentityAccess(ctx, "globex", permission.UsersReadTenant); !errors.Is(err, auth.ErrCertificateRevoked) {
+		t.Fatalf("after the revocation = %v; want auth.ErrCertificateRevoked", err)
+	}
+	if got := len(sink.entries) - before; got != 1 {
+		t.Fatalf("%d audit records for the refusal; want the platform trail's one", got)
+	}
+}
+
 // TestRevalidateDelegation_RemovedPrincipalRefusedAtTheNextDecision: a
 // principal taken off the node's accepted list after its identity was
 // admitted is refused at that identity's next decision.
