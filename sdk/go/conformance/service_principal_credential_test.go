@@ -14,14 +14,25 @@
 package conformance
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	mcpclient "github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+
+	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
@@ -35,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp/mcphttp"
 )
 
 const (
@@ -156,26 +168,125 @@ func (c *principalCell) readWithCertificate(t *testing.T, ca *qrdbdharness.CA, t
 	return err
 }
 
-// readWithSecret reads the same key over REST with a client credential and no
-// client certificate, and returns the status.
-func (c *principalCell) readWithSecret(t *testing.T, clientID, secret string) int {
+// sendsAuthorization reports whether a caller of the transport can send an
+// Authorization value, and so a client credential. A QUIC frame carries none.
+func (tk transportKind) sendsAuthorization() bool {
+	return tk.remote() && tk != quicTransport
+}
+
+// readWithSecret reads the same key with a client credential and no client
+// certificate, through the cell's own listener.
+func (c *principalCell) readWithSecret(t *testing.T, clientID, secret string) error {
 	t.Helper()
-	httpClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs: c.ca.Pool, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS13,
-	}}}
-	defer httpClient.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(boundedCtx(t), http.MethodGet, "https://"+c.node.Server().RESTAddr()+"/kv/k", http.NoBody)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
+	tlsCfg := &tls.Config{RootCAs: c.ca.Pool, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS13}
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte(clientID+":"+secret))
+	var read func(context.Context, *tls.Config, string) ([]byte, error)
+	switch c.tk {
+	case restTransport:
+		read = c.readBasicREST
+	case grpcTransport, unixTransport:
+		read = c.readBasicRPC
+	case mcpTransport:
+		read = c.readBasicMCP
+	default:
+		t.Fatalf("%s carries no Authorization value", c.tk)
 	}
-	req.SetBasicAuth(clientID, secret)
-	req.Header.Set(transport.DatabaseHeader, compactionDatabase(principalVault))
-	resp, err := httpClient.Do(req)
+	value, err := read(boundedCtx(t), tlsCfg, basic)
+	if err == nil && string(value) != "v" {
+		t.Errorf("the client credential read %q, want the seeded value", value)
+	}
+	return err
+}
+
+// basicTransport sends authorization with every request, and reports a 401 as
+// the refusal of the credential.
+type basicTransport struct {
+	base          *http.Transport
+	authorization string
+}
+
+func (b basicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", b.authorization)
+	resp, err := b.base.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	_ = resp.Body.Close()
+	return nil, auth.ErrUnauthenticated
+}
+
+// readBasicREST reads the key over REST.
+func (c *principalCell) readBasicREST(ctx context.Context, tlsCfg *tls.Config, authorization string) ([]byte, error) {
+	base := &http.Transport{TLSClientConfig: tlsCfg}
+	defer base.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+c.node.Server().RESTAddr()+"/kv/k", http.NoBody)
 	if err != nil {
-		t.Fatalf("read with a client credential: %v", err)
+		return nil, err
+	}
+	req.Header.Set(transport.DatabaseHeader, compactionDatabase(principalVault))
+	resp, err := (&http.Client{Transport: basicTransport{base: base, authorization: authorization}}).Do(req)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return resp.StatusCode
+	body, err := io.ReadAll(resp.Body)
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("%s: %s", resp.Status, body)
+	}
+	return body, err
+}
+
+// readBasicRPC reads the key over the TCP or the Unix gRPC listener.
+func (c *principalCell) readBasicRPC(ctx context.Context, tlsCfg *tls.Config, authorization string) ([]byte, error) {
+	addr := c.node.Server().GRPCAddr()
+	if c.tk == unixTransport {
+		addr = "unix://" + c.node.Server().UnixAddr()
+	}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	resp, err := pb.NewQRDBServiceClient(conn).Get(metadata.AppendToOutgoingContext(ctx,
+		"authorization", authorization, transport.DatabaseMetadataKey, compactionDatabase(principalVault),
+	), &pb.GetRequest{Key: "k"})
+	return resp.GetValue(), err
+}
+
+// readBasicMCP reads the key with an MCP tool call.
+func (c *principalCell) readBasicMCP(ctx context.Context, tlsCfg *tls.Config, authorization string) ([]byte, error) {
+	base := &http.Transport{TLSClientConfig: tlsCfg}
+	defer base.CloseIdleConnections()
+	session := mcpclient.NewClient(mcphttp.New("https://"+c.node.Server().MCPAddr()+"/mcp",
+		&http.Client{Transport: basicTransport{base: base, authorization: authorization}}))
+	defer func() { _ = session.Close() }()
+	if err := session.Start(ctx); err != nil {
+		return nil, err
+	}
+	hello := mcp.InitializeRequest{}
+	hello.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	hello.Params.ClientInfo = mcp.Implementation{Name: "conformance", Version: "1"}
+	if _, err := session.Initialize(ctx, hello); err != nil {
+		return nil, err
+	}
+	call := mcp.CallToolRequest{}
+	call.Params.Name = "qrdb_get"
+	call.Params.Arguments = map[string]any{"key": "k", "database": compactionDatabase(principalVault)}
+	res, err := session.CallTool(ctx, call)
+	if err != nil {
+		return nil, err
+	}
+	var text string
+	if len(res.Content) == 1 {
+		if content, ok := mcp.AsTextContent(res.Content[0]); ok {
+			text = content.Text
+		}
+	}
+	if res.IsError {
+		return nil, fmt.Errorf("qrdb_get: %s", text)
+	}
+	return base64.StdEncoding.DecodeString(text)
 }
 
 // requireNotAccepted requires err to be the refusal of a credential, and not
@@ -273,7 +384,7 @@ func TestServicePrincipalCredentials_OnEveryTransport(t *testing.T) {
 			if tk.remote() {
 				c.requireCertificateLogins(t, ca)
 			}
-			if tk == restTransport {
+			if tk.sendsAuthorization() {
 				c.requireSecretLogins(t, made)
 			}
 
@@ -288,10 +399,8 @@ func TestServicePrincipalCredentials_OnEveryTransport(t *testing.T) {
 			if tk.remote() {
 				requireNotAccepted(t, "an unbound certificate", c.readWithCertificate(t, ca, principalVault, principalWorkload))
 			}
-			if tk == restTransport {
-				if status := c.readWithSecret(t, made.ClientID, made.Secret); status != http.StatusUnauthorized {
-					t.Errorf("a removed client credential = %d, want 401", status)
-				}
+			if tk.sendsAuthorization() {
+				requireNotAccepted(t, "an unbound client credential", c.readWithSecret(t, made.ClientID, made.Secret))
 			}
 			c.requireBindingsAudited(t, p.ID)
 		})
@@ -349,16 +458,12 @@ func (c *principalCell) requireCertificateLogins(t *testing.T, ca *qrdbdharness.
 // secret and another tenant's client identifier refused.
 func (c *principalCell) requireSecretLogins(t *testing.T, made *transport.ServicePrincipalClientCredential) {
 	t.Helper()
-	if status := c.readWithSecret(t, made.ClientID, made.Secret); status != http.StatusOK {
-		t.Errorf("the client credential's read = %d, want 200", status)
+	if err := c.readWithSecret(t, made.ClientID, made.Secret); err != nil {
+		t.Errorf("the client credential's read = %v", err)
 	}
-	if status := c.readWithSecret(t, made.ClientID, made.Secret+"x"); status != http.StatusUnauthorized {
-		t.Errorf("a wrong secret = %d, want 401", status)
-	}
+	requireNotAccepted(t, "a wrong secret", c.readWithSecret(t, made.ClientID, made.Secret+"x"))
 	_, rest, _ := strings.Cut(made.ClientID, "/")
-	if status := c.readWithSecret(t, principalOther+"/"+rest, made.Secret); status != http.StatusUnauthorized {
-		t.Errorf("the credential under another tenant = %d, want 401", status)
-	}
+	requireNotAccepted(t, "the credential under another tenant", c.readWithSecret(t, principalOther+"/"+rest, made.Secret))
 }
 
 // requireBindingsAudited holds the log to the record of each binding the
