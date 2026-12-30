@@ -26,8 +26,8 @@ import (
 // against a real qrdbd on every transport with no client certificate:
 // `admin health`, a publicverbs.Table verb, succeeds and prints the status,
 // and `admin status` and `kv get`, which need an identity, exit non-zero
-// with the typed unauthenticated refusal (ruling 264(b): Connect succeeds,
-// the first authenticated call is refused). The same `admin status` with the
+// with the typed unauthenticated refusal (Connect succeeds, the
+// first authenticated call is refused). The same `admin status` with the
 // operator's certificate is the control that the command exists and is
 // served, so its refusal is the missing certificate's alone.
 func TestPublicHealth_CLI_NoCertificate_PerProtocol(t *testing.T) {

@@ -11,12 +11,12 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// MCP SDK transport coverage tests. These exercise:
+// Conversion helpers, typed errors and closed-state refusals of the MCP
+// transport:
 //   1. Closed-state shortcuts for methods missing from transport_closed_test.go
 //   2. Pure conversion helpers (serverUserToTransport, serverRoleToTransport,
 //      roleIDsToCSV)
 //   3. Typed error formatting
-//   4. NotImplemented stubs (backup, share, collection, custodian-group, seal_store)
 
 package mcp
 
@@ -145,7 +145,7 @@ func TestMCPCapabilities_AfterClose(t *testing.T) {
 // transport_auth.go — Cert/Role assignment closed paths
 // ===========================================================================
 
-func TestMCPAuthExtras_AfterClose(t *testing.T) {
+func TestMCPAuthRolesAndCerts_AfterClose(t *testing.T) {
 	tr := newClosedTransport()
 	var ce *transport.ClosedError
 	ctx := context.Background()
@@ -181,18 +181,6 @@ func TestMCPAuthExtras_AfterClose(t *testing.T) {
 		t.Errorf("RemoveTrustAnchor: %v", err)
 	}
 }
-
-// transport_collection.go is now fully implemented over MCP (callTool-based
-// client wiring); its NotImplemented stub test was removed. The MCP collection
-// surface is exercised end-to-end in test/integration/collection_cli_test.go.
-
-// ===========================================================================
-// transport_ceremony.go — closed paths
-// ===========================================================================
-
-// ===========================================================================
-// transport_barrier.go — extra closed paths
-// ===========================================================================
 
 // ===========================================================================
 // transport_user_auth_factor.go — closed paths
@@ -230,10 +218,10 @@ func TestMCPUserAuthFactor_AfterClose(t *testing.T) {
 }
 
 // ===========================================================================
-// transport_vector.go — extra closed paths
+// transport_vector.go — closed paths
 // ===========================================================================
 
-func TestMCPVectorExtras_AfterClose(t *testing.T) {
+func TestMCPVectorReadWriteSearch_AfterClose(t *testing.T) {
 	tr := newClosedTransport()
 	var ce *transport.ClosedError
 	ctx := context.Background()
@@ -269,11 +257,3 @@ func TestMCPVectorExtras_AfterClose(t *testing.T) {
 		t.Errorf("HybridSearch: %v", err)
 	}
 }
-
-// ===========================================================================
-// transport_custodian_group.go — NotImplemented stubs
-// ===========================================================================
-
-// ===========================================================================
-// transport_seal_store.go — NotImplemented stubs
-// ===========================================================================

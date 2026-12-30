@@ -169,7 +169,7 @@ func startThreeNodeClusterSPIFFENodes(t *testing.T, smType string) ([]int, []int
 	cfgPath := writePeerAdminURLConfig(t, peerAdminURLs)
 
 	// Every certificate is issued before any node starts: each node needs
-	// every peer's member identity (#556).
+	// every peer's member identity.
 	nodeCertPaths := make([]string, 3)
 	nodeKeyPaths := make([]string, 3)
 	for i := range 3 {
@@ -278,7 +278,7 @@ func startAllTransportsCluster(t *testing.T, smType string) *allTransportsCluste
 	cfgPath := writePeerAdminURLConfig(t, peerAdminURLs)
 
 	// Every certificate is issued before any node starts: each node needs
-	// every peer's member identity (#556).
+	// every peer's member identity.
 	nodeCertPaths := make([]string, 3)
 	nodeKeyPaths := make([]string, 3)
 	for i := range 3 {
@@ -379,7 +379,7 @@ type spareClusterReplica struct {
 // spare therefore STAYS a member of the system shard: a node removed from
 // that shard has every renewal refused, its advertisement lapses about one
 // cluster.DefaultLeaseTTL later although its process still runs, and an add
-// at its address is then refused with 409 (#2992).
+// at its address is then refused with 409.
 //
 // It returns once every control node admits the spare's address
 // (waitForSpareAdvertised), so a caller's add never races the advertisement
@@ -626,12 +626,11 @@ func waitForSettledFollowerView(t *testing.T, ca *testCA, port int, timeout time
 }
 
 // TestCluster_MembershipAdd_ForwardsToLeader drives POST /membership/add
-// against a FOLLOWER admin port (not the leader). Before the leader-forward
-// fix, AdminService.AddMember buried quicraft.NotLeaderError inside an
-// opaque *service.MembershipError, so the REST handler had no leader
-// routing information to forward with and the request failed with a
-// generic 500 on any node that was not the leader. With the fix, the
-// follower recognizes the not-leader condition, forwards the request to the
+// against a FOLLOWER admin port (not the leader). A quicraft.NotLeaderError
+// buried inside an opaque *service.MembershipError would leave the REST
+// handler with no leader routing information to forward with, and the
+// request would fail with a generic 500 on any node that is not the leader.
+// The follower therefore recognizes the not-leader condition, forwards the request to the
 // real leader over the shared forwardToLeader path (re-signing the
 // on-behalf-of assertion so the leader re-authorizes as the original
 // "admin" caller, not the forwarding node), and the membership change is
@@ -649,11 +648,11 @@ func TestCluster_MembershipAdd_ForwardsToLeader(t *testing.T) {
 	shardID, newReplicaID := spare.shardID, spare.replicaID
 
 	// Issue the add against a FOLLOWER. A 500 (or any status other than
-	// 200 and 503) means the leader-forward fix regressed; a 200 means the
+	// 200 and 503) means the follower did not forward; a 200 means the
 	// follower forwarded the request and the leader committed the
 	// membership change. A 503 is the endpoint's documented "leadership is
 	// still settling" answer (membershipChangeStatus): addViaFollower
-	// re-resolves the leader and a follower and tries again (#2436).
+	// re-resolves the leader and a follower and tries again.
 	leaderPort := addViaFollower(t, ca, adminPorts, shardID, newReplicaID, spare.raftAddr, spare.identity, 90*time.Second)
 
 	// Confirm the leader actually applied the membership change. The port
@@ -681,19 +680,21 @@ func TestCluster_MembershipAdd_ForwardsToLeader(t *testing.T) {
 // leader and follower until window expires -- after first reading the new
 // leader's membership, since a change that may have applied must not be
 // proposed twice. Any other non-200 status fails the test at once: that is
-// the forwarding regression this test exists to catch (#2436).
+// the forwarding failure this test exists to catch.
 func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID uint64, address, identity string, window time.Duration) int {
 	t.Helper()
 	deadline := time.Now().Add(window)
-	for attempt := 1; ; attempt++ {
+	attempt, leaderPort := 0, 0
+	if !pollUntil(window, 250*time.Millisecond, func() bool {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			t.Fatalf("POST /membership/add via a follower: still 503 after %v (%d attempts)", window, attempt-1)
+			return false
 		}
-		leaderPort := waitForShardLeader(t, ca, ports, shardID, remaining)
+		attempt++
+		leaderPort = waitForShardLeader(t, ca, ports, shardID, remaining)
 		if attempt > 1 && membershipPeersContainsReplica(httpPeers(t, ca, leaderPort), shardID, replicaID) {
 			// The previous attempt's change committed despite its 503.
-			return leaderPort
+			return true
 		}
 		followerPort := 0
 		for _, p := range ports {
@@ -718,16 +719,19 @@ func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID ui
 		code, body := httpMembershipAdd(t, ca, followerPort, shardID, replicaID, address, identity)
 		switch code {
 		case http.StatusOK:
-			return leaderPort
+			return true
 		case http.StatusServiceUnavailable:
 			t.Logf("POST /membership/add to follower (port %d), attempt %d: 503 while leadership settles, retrying: %s",
 				followerPort, attempt, body)
-			time.Sleep(250 * time.Millisecond)
 		default:
 			t.Fatalf("POST /membership/add to follower (port %d): status %d, body %s, want 200 (forwarded to leader)",
 				followerPort, code, body)
 		}
+		return false
+	}) {
+		t.Fatalf("POST /membership/add via a follower: still 503 after %v (%d attempts)", window, attempt)
 	}
+	return leaderPort
 }
 
 // TestCluster_MembershipRemove_ForwardsToLeader mirrors
@@ -737,10 +741,9 @@ func addViaFollower(t *testing.T, ca *testCA, ports []int, shardID, replicaID ui
 // startThreeNodeClusterWithSpareSPIFFE's doc comment for why spare's address
 // and identity are a valid joiner of the cluster's feature gate), then
 // issues POST /membership/remove for that replica against a FOLLOWER admin
-// port. Before the leader-forward fix this failed the same way AddMember
-// did -- quicraft.NotLeaderError buried inside *service.MembershipError
-// left the REST handler with no routing information, so any non-leader node
-// answered with a generic 500. With the fix in place the follower
+// port. As for the add, a quicraft.NotLeaderError buried inside
+// *service.MembershipError would leave the REST handler with no routing
+// information and a generic 500 to answer. The follower instead
 // recognizes the not-leader condition, forwards the request over the shared
 // forwardToLeader path (re-signing the on-behalf-of assertion so the leader
 // re-authorizes as the original "admin" caller), and the leader commits the
@@ -783,7 +786,7 @@ func TestCluster_MembershipRemove_ForwardsToLeader(t *testing.T) {
 	}
 
 	// Issue the remove against the FOLLOWER. A 500 here means the
-	// leader-forward fix regressed for the remove path; a 200 means the
+	// follower did not forward the remove; a 200 means the
 	// follower forwarded the request and the leader committed the removal.
 	removeCode, removeBody := httpMembershipRemove(t, ca, followerPort, shardID, extraReplicaID)
 	if removeCode != http.StatusOK {
@@ -798,8 +801,8 @@ func TestCluster_MembershipRemove_ForwardsToLeader(t *testing.T) {
 	}
 }
 
-// TestCluster_CeremonyInitialize_ForwardsToLeader is the node-parity
-// regression guard (node-parity, owner ruling 2026-10-06): the admin-credential step of `qrdb init`
+// TestCluster_CeremonyInitialize_ForwardsToLeader proves that every
+// node answers `qrdb init` alike: its admin-credential step
 // (POST /v1/ceremony/initialize) must run on the system shard's leader
 // (service.CeremonyServiceWithLeaderGate), and a follower refusing it with
 // *service.AdminCredentialNotLeaderError must forward the identical request
@@ -811,9 +814,9 @@ func TestCluster_MembershipRemove_ForwardsToLeader(t *testing.T) {
 // The request body is intentionally incomplete (no SO PIN, no admin
 // credential path selected): what this test proves is not which ceremony
 // error comes back, only that the follower's answer is the SAME one the
-// leader gives directly, as every node-equal endpoint must be. Before the
-// fix, the follower answered 503 (Unavailable) unconditionally, without
-// ever reaching the ceremony core the leader actually runs.
+// leader gives directly, as every node-equal endpoint must be. A follower
+// that does not forward answers 503 (Unavailable) without ever reaching the
+// ceremony core the leader runs.
 func TestCluster_CeremonyInitialize_ForwardsToLeader(t *testing.T) {
 	adminPorts, _, ca := startThreeNodeClusterSPIFFE(t, "pebble")
 	leaderPort := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
@@ -837,8 +840,7 @@ func TestCluster_CeremonyInitialize_ForwardsToLeader(t *testing.T) {
 		t.Fatalf("leader itself answered 503 for /v1/ceremony/initialize: %s -- test fixture assumption broken", leaderBody)
 	}
 
-	// Issued against the FOLLOWER. Before the fix this was unconditionally
-	// 503 regardless of leaderCode; after it, the follower forwards and the
+	// Issued against the FOLLOWER, which forwards it, so the
 	// leader's own answer -- whatever ceremony refusal an empty body earns
 	// -- comes back unchanged.
 	followerCode, followerBody := httpCeremonyInitialize(t, ca, followerPort, body)
@@ -1092,14 +1094,14 @@ func TestCluster_FullRestart_DataSurvives(t *testing.T) {
 	t.Log("full restart with data persistence: PASS")
 }
 
-// TestCluster_ForwardedWriteSurvivesRestart is go-qrdb#591's B4 regression
-// proof for a BYO-TLS cluster, NOT a self-issued one (go-qrdb#591's
-// review corrected this comment, which previously claimed the opposite):
-// nodeArgs below passes --tls-ca-file/--tls-cert-file/--tls-key-file for
-// every node, generateTestCA's own operator-supplied CA, the documented
-// shape of a deployment with no cluster CA KEY at all
+// TestCluster_ForwardedWriteSurvivesRestart proves that a BYO-TLS
+// cluster, NOT a self-issued one, keeps serving writes through a follower
+// after every node has restarted: nodeArgs below passes
+// --tls-ca-file/--tls-cert-file/--tls-key-file for every node,
+// generateTestCA's own operator-supplied CA, the documented shape of a
+// deployment with no cluster CA KEY at all
 // (lifecycle.Infra.NoClusterCAKey). For THAT shape,
-// resolveTrustPoolClusterCA wraps the operator's own CA certificate in a
+// lifecycle.TrustPoolClusterCA wraps the operator's own CA certificate in a
 // clienttrust.StaticClusterCA, which has no ceremonyCA-style "resolves
 // once, then goes nil after the first boot persists it" lifecycle to
 // begin with -- the certificate is reloaded from the same file on every
@@ -1107,27 +1109,21 @@ func TestCluster_FullRestart_DataSurvives(t *testing.T) {
 //
 // A genuinely self-issued-cluster counterpart (ClusterCAProv resolved
 // through ceremony.NewProviderCA against the replicated store, crossing
-// the ceremonyCA-goes-nil boundary B4 actually describes) needs a
-// sequential join-token bootstrap -- the first node self-establishes Key
-// A, then an admin mints a single-use join token per
-// docs/clustering/cli.md for each remaining node, which joins via
+// the restart after which ceremonyCA is nil) needs a sequential
+// join-token bootstrap -- the first node self-establishes Key A, then an
+// admin mints a single-use join token per docs/clustering/cli.md for each
+// remaining node, which joins via
 // --bootstrap-join-url/--bootstrap-join-token-file -- rather than this
 // test's "generate every cert up front, start all three at once" shape,
-// and remains unwritten (go-qrdb#591's review, non-blocking, flagged
-// rather than rushed). The self-issued branch's wiring fix itself is
-// still covered precisely, at the unit level, by
-// TestResolveTrustPoolClusterCA_* in cmd/qrdbd.
+// and is not written. The self-issued branch's wiring is covered at the
+// unit level by the lifecycle.TrustPoolClusterCA tests in
+// pkg/server/lifecycle.
 //
 // This still boots a 3-node SPIFFE cluster (on-behalf forwarding requires
 // a node-scoped SPIFFE SAN, which forward.ClusterPeer checks the
 // certificate for), writes through the leader, restarts EVERY node, and
-// then writes NEW data through a FOLLOWER -- which must forward the
-// request to the leader via authenticateOnBehalf -- and expects success,
-// exactly as TestCluster_MembershipAdd_ForwardsToLeader does for a
-// membership change rather than an ordinary KV write: a regression guard
-// that BYO-TLS forwarding keeps working across a restart, even though the
-// specific B4 defect this was written against could not have manifested
-// on this deployment shape.
+// then writes NEW data through a FOLLOWER and expects success. The
+// comment at that write says which path it takes to the leader.
 func TestCluster_ForwardedWriteSurvivesRestart(t *testing.T) {
 	bin := buildBinary(t)
 	ca := generateTestCA(t)
@@ -1146,7 +1142,7 @@ func TestCluster_ForwardedWriteSurvivesRestart(t *testing.T) {
 	cfgPath := writePeerAdminURLConfig(t, peerAdminURLs)
 
 	// Every certificate is issued before any node starts, with a
-	// node-scoped SPIFFE SAN (#556): forward.ClusterPeer refuses to honor
+	// node-scoped SPIFFE SAN: forward.ClusterPeer refuses to honor
 	// an on-behalf assertion from a peer certificate that lacks one.
 	nodeCertPaths := make([]string, 3)
 	nodeKeyPaths := make([]string, 3)
@@ -1177,7 +1173,7 @@ func TestCluster_ForwardedWriteSurvivesRestart(t *testing.T) {
 		}
 	}
 
-	// First boot: fresh bootstrap, self-issued cluster CA.
+	// First boot: fresh bootstrap on the operator-supplied CA.
 	for i := range 3 {
 		dataDirs[i] = t.TempDir()
 		cmds[i] = startNode(t, bin, nodeArgs(i), fmt.Sprintf("[node%d-R1] ", i+1))
@@ -1205,8 +1201,7 @@ func TestCluster_ForwardedWriteSurvivesRestart(t *testing.T) {
 	}
 
 	// Restart all three nodes. ceremonyCAFromBundle resolves to nil on
-	// every one of them now (no CAKeyPEM on disk): this is the exact B4
-	// boundary.
+	// every one of them now (no CAKeyPEM on disk).
 	for i := range 3 {
 		startNode(t, bin, nodeArgs(i), fmt.Sprintf("[node%d-R2] ", i+1))
 	}
@@ -1238,13 +1233,11 @@ func TestCluster_ForwardedWriteSurvivesRestart(t *testing.T) {
 	// in the cluster has restarted: quicraft's own client-side leader
 	// redirection proposes it correctly regardless of ceremonyCA's
 	// nil-ness, since that path never goes through
-	// AuthMiddleware.authenticateOnBehalf at all -- confirmed directly
-	// (go-qrdb#591's review follow-up): the request never reaches
+	// AuthMiddleware.authenticateOnBehalf at all: the request never reaches
 	// tryForwardWrite/forwardToLeader on the follower, so it cannot
-	// exercise authenticateOnBehalf's cluster-CA check, the actual B4
-	// fix. It is kept here as a basic post-restart health check (the
-	// cluster remains fully operational, forwarding or not), not as the
-	// B4 regression proof.
+	// exercise authenticateOnBehalf's cluster-CA check. It is a
+	// basic post-restart health check (the cluster remains fully
+	// operational, forwarding or not), not a proof of that check.
 	//
 	// The operation that DOES go through authenticateOnBehalf is a
 	// membership change (AdminService.AddMember's quicraft.NotLeaderError
@@ -1253,10 +1246,10 @@ func TestCluster_ForwardedWriteSurvivesRestart(t *testing.T) {
 	// "admin" caller -- see TestCluster_MembershipAdd_ForwardsToLeader).
 	// That path is covered by TestCluster_MembershipAdd_ForwardsToLeader and
 	// _MembershipRemove_ForwardsToLeader, which run against a live spare
-	// node; B4's wiring fix itself is covered precisely by cmd/qrdbd's own
-	// TestResolveTrustPoolClusterCA_* unit tests, which exercise
-	// resolveTrustPoolClusterCA (the exact function the on-behalf
-	// cluster-CA check depends on) directly.
+	// node; the choice of the cluster CA is covered by the unit
+	// tests in pkg/server/lifecycle, which exercise
+	// lifecycle.TrustPoolClusterCA (the function the on-behalf cluster-CA
+	// check depends on) directly.
 	httpPut(t, ca, followerPort, "forwarded-after-restart", []byte("forwarded-value"))
 	if got := httpGet(t, ca, leaderPort, "forwarded-after-restart"); !bytes.Equal(got, []byte("forwarded-value")) {
 		t.Fatalf("forwarded-after-restart (read from leader): got %q, want %q", got, "forwarded-value")
@@ -1280,13 +1273,11 @@ func TestCluster_PebbleSingleNode(t *testing.T) {
 	}
 }
 
-// TestCluster_MVCCSingleNode replaces what was TestCluster_ConcurrentSingleNode:
-// "concurrent" has no MVCC/transaction subsystem, so go-qrdb#555's boot-time
-// capability probe now refuses it at first boot before any CRUD could run at
-// all (see TestCLI_Start_UnsupportedStateMachineFailsClosed in admin_test.go
-// for that behavior). Giving "concurrent" a real transaction plane is tracked
-// separately as #136; until then, "mvcc" is this matrix's third working SM
-// alongside "pebble" above.
+// TestCluster_MVCCSingleNode runs basic CRUD on the "mvcc" state machine, as
+// the test above does on "pebble". "concurrent" has no such test: it has no
+// MVCC/transaction subsystem, so the boot-time capability probe refuses it at
+// first boot before any CRUD could run (see
+// TestCLI_Start_UnsupportedStateMachineFailsClosed in admin_test.go).
 func TestCluster_MVCCSingleNode(t *testing.T) {
 	adminPort, ca := startSingleNode(t, "mvcc")
 

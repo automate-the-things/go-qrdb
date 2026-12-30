@@ -114,8 +114,8 @@ func TestVlog_CLI_BarrierDatabase_PerProtocol(t *testing.T) {
 	}
 }
 
-// TestVlog_CLI_BarrierDatabase_Standalone_PerProtocol is the standalone half
-// of option A (ruling 1234): a standalone node has no Raft group, so a
+// TestVlog_CLI_BarrierDatabase_Standalone_PerProtocol covers a barrier
+// database's logs on a standalone node, which has no Raft group, so a
 // barrier database's logs live in the node's local store, each entry and the
 // signing key sealed under the database's barrier key. Every verb is served
 // unsealed, refused sealed, and the log is unchanged after the unseal; no
@@ -357,7 +357,7 @@ func testVlogBarrierTenantOverProtocol(t *testing.T, node *multiProtoNode, proto
 
 // testVlogBarrierTenantNamedDatabase drives a log in a named database of the
 // barrier tenant: its logs are proposed to the tenant's home group, which is
-// where the database's drop fence is kept (go-qrdb#1655), so a live
+// where the database's drop fence is kept, so a live
 // database serves them, and once it is dropped and created again its old
 // log is gone and a new one is created under the new incarnation.
 func testVlogBarrierTenantNamedDatabase(t *testing.T, node *multiProtoNode, proto multiProtocol, conn []string) {

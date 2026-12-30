@@ -15,8 +15,8 @@
 
 package integration_test
 
-// TestClusterEnableEncryption_SystemScope_RF3 proves Phase D end-to-end across a
-// real 3-node cluster: a system barrier that boots UNENCRYPTED (strategy "none")
+// TestClusterEnableEncryption_SystemScope_RF3 proves cluster-wide
+// enable-encryption end-to-end across a real 3-node cluster: a system barrier that boots UNENCRYPTED (strategy "none")
 // is migrated to a passphrase strategy cluster-wide via a single
 // POST /v1/barrier/enable-encryption to the leader. The leader writes a
 // replicated migration intent that carries no credential, and the owners
@@ -130,8 +130,8 @@ tenant:
 	return cfgPath
 }
 
-// TestClusterEnableEncryption_SystemScope_RF3 is the Phase D cluster integration
-// test for the system barrier scope.
+// TestClusterEnableEncryption_SystemScope_RF3 is the cluster-wide
+// enable-encryption test for the system barrier scope.
 func TestClusterEnableEncryption_SystemScope_RF3(t *testing.T) {
 	c := startNoneSealSystemRF3(t, "cenc")
 	ca, adminPorts, dataDirs, credDirs, leaderPort := c.ca, c.adminPorts, c.dataDirs, c.credDirs, c.leaderPort
@@ -219,7 +219,7 @@ func TestClusterEnableEncryption_SystemScope_RF3(t *testing.T) {
 	if got := string(httpGet(t, ca, newLeaderPort, "epsilon")); got != "five" {
 		t.Fatalf("post-migration new write epsilon = %q, want five", got)
 	}
-	t.Log("Phase D system-scope RF=3 cluster enable-encryption: all data survived, barrier keyed cluster-wide")
+	t.Log("system-scope RF=3 cluster enable-encryption: all data survived, barrier keyed cluster-wide")
 }
 
 // TestClusterEnableEncryption_TenantScope_RF3 proves two strict IsolationRaft
@@ -324,8 +324,7 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 
 	// Each node learns of a feature's activation on its own, and the barrier
 	// init goes to every node: one that has not learned of these two yet
-	// refuses it, whatever the node that took the tenant create knows
-	// (go-qrdb#3014).
+	// refuses it, whatever the node that took the tenant create knows.
 	for _, f := range []feature.Feature{featuregate.GuardedWrites, featuregate.PerNodeBarrierKeys} {
 		waitForFeatureActive(t, logs, f, 90*time.Second)
 	}
@@ -362,7 +361,7 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	}
 
 	// A tenant's barrier is migrated under tenant_barrier:enable_encryption
-	// for THAT tenant (go-qrdb#791): the system root, outside the tenant, is
+	// for THAT tenant: the system root, outside the tenant, is
 	// refused before anything else is decided.
 	if b, s := postRetryingRetryable(t, sysClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/enable-encryption", leaderPort),
@@ -405,7 +404,7 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 
 	// Trigger the cluster-wide TENANT enable-encryption on the leader. A
 	// tenant's barrier is migrated under tenant_barrier:enable_encryption for
-	// THAT tenant (go-qrdb#791): the system root, outside the tenant, is
+	// THAT tenant: the system root, outside the tenant, is
 	// refused, and the tenant's own identity holding the permission migrates.
 	if b, s := postRetryingRetryable(t, sysClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/enable-encryption", leaderPort),
@@ -439,7 +438,7 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 			// The status read is polled: while another replica recycles
 			// its shard, a node answers 503 for a moment (the tenant's
 			// home store or IAM shard is between owners), which says
-			// nothing about this node's barrier (go-qrdb#2416). Only an
+			// nothing about this node's barrier. Only an
 			// answer is judged, and it must be none.
 			var strategy string
 			var ok bool
@@ -468,7 +467,7 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	// on the leader.
 	newLeaderPort := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
 	assertTenantData(t, migTenantClient, newLeaderPort, migDBName, migSeed, "post-migration")
-	t.Log("Phase D tenant-scope RF=3 cluster enable-encryption: all tenant data survived, tenant barrier keyed on all replicas")
+	t.Log("tenant-scope RF=3 cluster enable-encryption: all tenant data survived, tenant barrier keyed on all replicas")
 
 	// Cluster sealing (docs/barrier-seal): the tenant's own admin seals its
 	// barrier through ONE node, a follower, and the seal reaches every
@@ -476,8 +475,7 @@ func TestClusterEnableEncryption_TenantScope_RF3(t *testing.T) {
 	// that replica; the first unseal clears the cluster record. The seal and
 	// each unseal retry the server's typed retry (503/504): a replica answers
 	// it for a moment while the tenant's IAM shard is closed and reopened
-	// around the seal, and a one-shot request made the test flaky
-	// (go-qrdb#2416).
+	// around the seal, so a one-shot request can fail on a healthy cluster.
 	sealIdx := (adminPortIndex(t, adminPorts, newLeaderPort) + 1) % 3
 	if b, s := postRetryingRetryable(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/tenants/%s/barrier/seal", adminPorts[sealIdx], tenantID),
@@ -577,12 +575,11 @@ func onboardRaftTenantDBAdmin(t *testing.T, ca *testCA, sysClient *http.Client, 
 	tenantClient := mtlsHTTPClientFromFiles(t, ca, tenantCert, tenantKey, 15*time.Second)
 
 	// Role + user, created AFTER the barrier init so the records land in the
-	// tenant's own encrypted IAM store. The system tenant can no longer
-	// provision records inside another tenant's IAM at all (owner ruling,
-	// 2026-10-01), so this authenticates as the tenant's own onboarded
-	// admin; its built-in Admin role lets it seat a second account with
+	// tenant's own encrypted IAM store. The system tenant cannot
+	// provision records inside another tenant's IAM at all, so this
+	// authenticates as the tenant's own onboarded admin; its built-in Admin role lets it seat a second account with
 	// Admin and Operator (seatTenantProvisioner), which creates the role
-	// from what it holds (the grant rule, go-qrdb#1278).
+	// from what it holds (the grant rule).
 	onboardedAdminClient = seatTenantProvisioner(t, ca, leaderPort, tenantID, onboardedAdminClient, false)
 	roleBody, roleStatus := iraftAPIPost(t, onboardedAdminClient,
 		fmt.Sprintf("https://127.0.0.1:%d/roles", leaderPort),

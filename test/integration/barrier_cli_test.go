@@ -965,20 +965,17 @@ func (n *sealNodeAllTransports) waitForFullBoot(t *testing.T) {
 // attempt uses a fresh client so a failed dial leaves no state behind.
 func (n *sealNodeAllTransports) waitForProtocolServing(t *testing.T, proto multiProtocol, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
 	var lastErr error
-	for time.Now().Before(deadline) {
+	if !pollUntil(timeout, 250*time.Millisecond, func() bool {
 		client := sealNodeAdminClient(t, n, proto)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		lastErr = client.Connect(ctx)
 		cancel()
 		client.Close()
-		if lastErr == nil {
-			return
-		}
-		time.Sleep(250 * time.Millisecond)
+		return lastErr == nil
+	}) {
+		t.Fatalf("[%s] full server not serving within %v: %v", proto.name, timeout, lastErr)
 	}
-	t.Fatalf("[%s] full server not serving within %v: %v", proto.name, timeout, lastErr)
 }
 
 func (n *sealNodeAllTransports) endpointFor(proto multiProtocol) endpoint {

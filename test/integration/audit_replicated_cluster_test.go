@@ -229,7 +229,7 @@ func TestAuditReplicated_ThreeNodeCluster(t *testing.T) {
 	}
 
 	// The system tenant cannot provision records inside another tenant's IAM
-	// (owner ruling: ScopeSelf has no system-tenant lift), so the role and
+	// (ScopeSelf has no system-tenant lift), so the role and
 	// user below are created by a second account the tenant's own onboarded
 	// admin seats (seatTenantProvisioner).
 	var createResp struct {

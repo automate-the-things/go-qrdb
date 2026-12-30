@@ -26,7 +26,7 @@ import (
 
 // A request object resent through the node's own SDK client after an earlier
 // call consumed its SO PIN is refused client-side with *sdk.ConsumedPINError,
-// on a standalone node and on a raft node alike (ruling 1350).
+// on a standalone node and on a raft node alike.
 func TestNode_ResentConsumedPIN_Refused(t *testing.T) {
 	ctx := context.Background()
 	for _, mode := range []struct {
