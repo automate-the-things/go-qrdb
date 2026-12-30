@@ -59,10 +59,12 @@ func TestUpsertVector_BoostCoverage(t *testing.T) {
 
 		err := storage.UpsertVector(ctx, "boost_ns", vec)
 		assert.NoError(t, err)
+		assert.Equal(t, 4, countPrefix(t, storage.db, metadataIndexPrefix("boost_ns")))
+		assert.Equal(t, 4, countPrefix(t, storage.db, schema.EncodeReverseKeyPrefix("boost_ns", 1)))
 	})
 
 	t.Run("UpsertErrorOnEncode", func(t *testing.T) {
-		// Close storage to trigger error
+		// A closed store refuses the write
 		oldClosed := storage.closed.Load()
 		storage.closed.Store(true)
 
@@ -73,7 +75,7 @@ func TestUpsertVector_BoostCoverage(t *testing.T) {
 		}
 
 		err := storage.UpsertVector(ctx, "boost_ns", vec)
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrStorageClosed)
 
 		storage.closed.Store(oldClosed)
 	})
@@ -118,6 +120,12 @@ func TestBatchUpsertVectors_BoostCoverage(t *testing.T) {
 
 		err := storage.BatchUpsertVectors(ctx, "batch_ns", vectors)
 		assert.NoError(t, err)
+
+		for value, id := range map[string]uint64{"type1": 10, "type2": 11} {
+			found, err := storage.ScanByMetadata(ctx, "batch_ns", "type", value, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []uint64{id}, scanOrderIDs(found))
+		}
 	})
 }
 
@@ -161,6 +169,8 @@ func TestBatchDeleteVectors_BoostCoverage(t *testing.T) {
 		ids := []uint64{20, 21}
 		err := storage.BatchDeleteVectors(ctx, "delete_ns", ids)
 		assert.NoError(t, err)
+		requireVectorGone(t, storage.db, "delete_ns", 20)
+		requireVectorGone(t, storage.db, "delete_ns", 21)
 	})
 }
 
@@ -199,6 +209,7 @@ func TestCleanupTombstones_BoostCoverage(t *testing.T) {
 		// Cleanup
 		err = storage.CleanupTombstones(ctx, 10*time.Minute)
 		assert.NoError(t, err)
+		assert.Zero(t, countPrefix(t, storage.db, schema.EncodeTombstonePrefix("tomb_ns")))
 
 		storage.config.SyncWrites = oldSync
 	})
@@ -214,9 +225,10 @@ func TestCleanupTombstones_BoostCoverage(t *testing.T) {
 		require.NoError(t, err)
 		_ = batch.Close()
 
-		// Should not error even with malformed keys
+		// A key too short to hold a timestamp is neither an error nor removed
 		err = storage.CleanupTombstones(ctx, 1*time.Hour)
 		assert.NoError(t, err)
+		assert.Equal(t, 1, countPrefix(t, storage.db, shortKey))
 	})
 }
 
@@ -250,8 +262,7 @@ func TestCompact_BoostCoverage(t *testing.T) {
 	}
 
 	t.Run("CompactWithData", func(t *testing.T) {
-		err := storage.Compact(ctx, "compact_ns")
-		assert.NoError(t, err)
+		requireCompacts(t, storage, "compact_ns")
 	})
 }
 
@@ -277,6 +288,7 @@ func TestBatch_UpsertVectorErrorPaths(t *testing.T) {
 
 		err := batch.UpsertVector("test_ns", vec)
 		assert.NoError(t, err)
+		assert.Equal(t, 1, batch.Count())
 	})
 
 	t.Run("UpsertWithNilMetadata", func(t *testing.T) {
@@ -289,7 +301,13 @@ func TestBatch_UpsertVectorErrorPaths(t *testing.T) {
 
 		err := batch.UpsertVector("test_ns", vec)
 		assert.NoError(t, err)
+		assert.Equal(t, 2, batch.Count())
 	})
+
+	// Both vectors are stored, and neither has an index entry
+	require.NoError(t, batch.Commit())
+	assert.Equal(t, 2, countPrefix(t, db, schema.EncodeNamespacePrefix("test_ns")))
+	assert.Zero(t, countPrefix(t, db, metadataIndexPrefix("test_ns")))
 }
 
 // TestBatch_DeleteVectorErrorPaths tests batch delete error paths
@@ -329,5 +347,6 @@ func TestBatch_DeleteVectorErrorPaths(t *testing.T) {
 
 		err = deleteBatch.Commit()
 		assert.NoError(t, err)
+		requireVectorGone(t, db, "test_ns", 100)
 	})
 }

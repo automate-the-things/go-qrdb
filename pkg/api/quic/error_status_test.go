@@ -85,7 +85,6 @@ func TestLocalErrorsDeclareTheirClass(t *testing.T) {
 		want uint16
 	}{
 		{&ServiceNotConfiguredError{Service: "backup"}, wire.StatusUnimplemented},
-		{&CeremonyCANotConfiguredError{}, wire.StatusUnimplemented},
 		{&InvalidArgumentError{Reason: "missing key"}, wire.StatusInvalidArgument},
 		{&UnmarshalError{Err: errors.New("proto")}, wire.StatusInvalidArgument},
 		{&MarshalError{Err: errors.New("proto")}, wire.StatusError},

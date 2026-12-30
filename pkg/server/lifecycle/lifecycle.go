@@ -59,6 +59,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
@@ -621,6 +622,9 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// sqlDateMicroseconds decides whether SQL tables are created in the
+	// current table layout (see sqlDateGate). Set by BuildServices.
+	sqlDateMicroseconds service.TableLayoutGate
 	// dbManager is the node's database manager, which the catalog watch
 	// (StartCatalogWatch) drives; nil until BuildServices sets it.
 	dbManager *database.Manager
@@ -792,6 +796,11 @@ type Node struct {
 	// registration mode GetTenantRegistrationMode resolves against. Nil
 	// exactly when Invitations is: it shares its credential path.
 	Registration *service.RegistrationService
+
+	// TenantEnrollment reads and changes the tenants' enrollment settings
+	// (enrollment.ek_required) in the store StoreResolver routes each
+	// tenant to. Nil exactly when StoreResolver is.
+	TenantEnrollment *enrollpolicy.Service
 
 	// StoreResolver maps a tenant ID to the KVStore backing its IAM data.
 	// It is non-nil only when a BarrierRegistry was supplied: barrier-mode
@@ -1004,7 +1013,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		log = slog.Default()
 	}
 
-	n := &Node{}
+	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host)}
 
 	// Wire the cluster-wide replicated audit sink (phase 2,
 	// docs/audit/architecture.md#cluster-wide-replicated-trail). The
@@ -1176,6 +1185,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.AuditLogger != nil {
 		userOpts = append(userOpts, user.WithAuditLogger(infra.AuditLogger))
 	}
+	// Bound to the tenant service once that is built, below.
+	iamQuota := &identityQuota{}
+	userOpts = append(userOpts, user.WithQuota(iamQuota))
 	userSvc, err := user.NewStore(authStore, userIDGen, userOpts...)
 	if err != nil {
 		return nil, &UserServiceError{Err: err}
@@ -1190,7 +1202,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err != nil {
 		return nil, &RoleServiceError{Err: err}
 	}
-	roleSvc, err := role.NewStore(authStore, role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
+	roleSvc, err := role.NewStore(authStore, role.WithQuota(iamQuota), role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
 	if err != nil {
 		return nil, &RoleServiceError{Err: err}
 	}
@@ -1555,7 +1567,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			if err != nil {
 				return nil, &RoleServiceError{Err: err}
 			}
-			routedRoles, err := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
+			routedRoles, err := role.NewRoutingService(resolver, role.WithQuota(iamQuota), role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 			if err != nil {
 				return nil, &RoleServiceError{Err: err}
 			}
@@ -1639,7 +1651,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if rgerr != nil {
 			return nil, &RoleServiceError{Err: rgerr}
 		}
-		routedRoles, roerr := role.NewRoutingService(resolver, role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
+		routedRoles, roerr := role.NewRoutingService(resolver, role.WithQuota(iamQuota), role.WithHolderRevoker(role.HolderRevokers(routedHolders, routedGroupHolders)))
 		if roerr != nil {
 			return nil, &RoleServiceError{Err: roerr}
 		}
@@ -1649,6 +1661,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if uafErr := n.buildUserAuthFactorService(ctx, resolver, authStore, infra.AuditLogger, log); uafErr != nil {
 			return nil, uafErr
 		}
+	}
+
+	if err := iamQuota.bind(n.Tenant, log); err != nil {
+		return nil, &UserServiceError{Err: err}
 	}
 
 	// DELETE TENANT teardown (go-qrdb#413). The tenant service is built above
@@ -1665,6 +1681,16 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if w, ok := n.Tenant.(tenant.TeardownWiring); ok {
 		w.SetDatabaseLister(dbManager)
 		w.SetKeyspaceReclaimer(n.tenantReclaimer(n.KeyspaceReclaim))
+	}
+
+	// The tenants' enrollment settings ride the same StoreResolver: each
+	// tenant's record is in the store that holds its other records.
+	if n.StoreResolver != nil {
+		enrollment, err := enrollpolicy.NewService(n.StoreResolver, n.Tenant, enrollpolicy.WithAuditLogger(infra.AuditLogger))
+		if err != nil {
+			return nil, &UserServiceError{Err: err}
+		}
+		n.TenantEnrollment = enrollment
 	}
 
 	// The tenant DEK keyring rides the StoreResolver both branches above
@@ -1697,7 +1723,15 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		dbManager.SetLocalNode(id)
 	}
 	homes, _ := n.StoreResolver.(database.CatalogHomes)
-	catalog, err := database.NewKVCatalog(newKVStoreAdapter(n.KV, n.Index), homes)
+	// The system store is the guarded adapter, so a create numbers and
+	// publishes its record in one guarded batch (invariant D3,
+	// docs/plans/923.md): no reader ever sees a record whose generation is
+	// not yet settled. n.Transaction is built above, unconditionally.
+	catalogStore, err := newCatalogStore(n.KV, n.Index, n.Transaction)
+	if err != nil {
+		return nil, &DatabaseCatalogError{Err: err}
+	}
+	catalog, err := database.NewKVCatalog(catalogStore, homes)
 	if err != nil {
 		return nil, &DatabaseCatalogError{Err: err}
 	}
@@ -1731,6 +1765,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			dbOpts = append(dbOpts, placementOpts...)
 			n.Database = service.NewDatabaseService(dbManager, dbOpts...)
 			wireLogReclaimer(n)
+		}
+		if err := meterCollections(n, log); err != nil {
+			return nil, err
 		}
 		// dbManager.Open warned for the barrier records it can classify
 		// alone; a volume- or raft-isolated tenant's needs the tenant
@@ -1935,11 +1972,12 @@ func wireTenantLogsCloser(svc tenant.TenantServicer, logs service.LogService) {
 // registry or provider, key directory, provider ID and key reference infra
 // carries.
 func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKServicer, error) {
+	audited := service.WithDEKAudit(infra.AuditLogger, infra.AuditFailurePolicy)
 	if infra.DEKProvider != nil {
 		// A composer's device holds its own keys: the key directory, the
 		// key-wrap provider ID and the key reference configure the software
 		// keyring only, so none of them reaches the device.
-		svc, err := service.NewDEKService(infra.DEKProvider)
+		svc, err := service.NewDEKService(infra.DEKProvider, audited)
 		if err != nil {
 			return nil, &DEKServiceError{Err: err}
 		}
@@ -1970,7 +2008,7 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKSer
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}
-	svc, err := service.NewDEKService(keyring)
+	svc, err := service.NewDEKService(keyring, audited)
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}
@@ -1985,6 +2023,37 @@ func buildPolicyService(resolver tenant.StoreResolver) (service.PolicyServicer, 
 		return nil, &PolicyServiceError{Err: err}
 	}
 	return svc, nil
+}
+
+// meterCollections holds the node's own collection service to the tenant's
+// collection limit. The service registry meters the ones it builds itself;
+// this one keys straight into the node's store, where a collection names no
+// tenant, so it counts the creates it makes and no earlier collection.
+func meterCollections(n *Node, log *slog.Logger) error {
+	collections, ok := n.Collection.(*service.CollectionService)
+	if !ok {
+		return nil
+	}
+	provider, ok := n.Tenant.(quota.QuotaProvider)
+	if !ok {
+		return nil
+	}
+	usage, ok := n.Tenant.(service.QuotaUsageRecorder)
+	if !ok {
+		return nil
+	}
+	checker, err := quota.NewService(provider, log)
+	if err != nil {
+		return err
+	}
+	checker.RegisterCounter(quota.ResourceCollections, func(ctx context.Context, tenantID string) (int64, error) {
+		return n.Tenant.GetQuotaUsage(ctx, tenantID, quota.ResourceCollections)
+	})
+	if err := checker.RequireCounters(quota.ResourceCollections); err != nil {
+		return err
+	}
+	collections.WithCollectionQuotaChecker(checker).WithCollectionQuotaUsage(usage, nil)
+	return nil
 }
 
 // buildDatabaseQuotaOpts derives the DatabaseService options that wire the
@@ -2037,6 +2106,91 @@ func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, entitlements bool, 
 		opts = append(opts, service.WithQuotaUsageRecorder(rec))
 	}
 	return opts, nil
+}
+
+// identityQuota holds a tenant's users and roles to their limits. The stores
+// that use it are built before the tenant service, so it enforces from bind on.
+type identityQuota struct {
+	checker quota.Checker
+	usage   service.QuotaUsageRecorder
+}
+
+// IdentityQuotaOptions returns the store options that hold the tenants of
+// tenantSvc to their user and role limits.
+func IdentityQuotaOptions(tenantSvc tenant.TenantServicer, log *slog.Logger) (user.Option, role.Option, error) {
+	q := &identityQuota{}
+	if err := q.bind(tenantSvc, log); err != nil {
+		return nil, nil, err
+	}
+	return user.WithQuota(q), role.WithQuota(q), nil
+}
+
+// bind sets the tenant service whose records hold the limits and the usage.
+// One that reports no quotas leaves users and roles unmetered.
+func (q *identityQuota) bind(tenantSvc tenant.TenantServicer, log *slog.Logger) error {
+	provider, ok := tenantSvc.(quota.QuotaProvider)
+	if !ok {
+		return nil
+	}
+	quotaSvc, err := quota.NewService(provider, log)
+	if err != nil {
+		return err
+	}
+	for _, resource := range []quota.Resource{quota.ResourceUsers, quota.ResourceRoles} {
+		quotaSvc.RegisterCounter(resource, func(ctx context.Context, tenantID string) (int64, error) {
+			return tenantSvc.GetQuotaUsage(ctx, tenantID, resource)
+		})
+	}
+	if err := quotaSvc.RequireCounters(quota.ResourceUsers, quota.ResourceRoles); err != nil {
+		return err
+	}
+	q.checker, q.usage = quotaSvc, tenantSvc
+	return nil
+}
+
+// Reserve takes one unit of resource from tenantID's quota. The objects the
+// tenant already holds are counted first, and the limit is checked again in
+// the swap of the tenant record, so concurrent creates cannot share a slot.
+func (q *identityQuota) Reserve(ctx context.Context, tenantID string, resource quota.Resource, held func(context.Context) (int64, error)) error {
+	if q.checker == nil {
+		return nil
+	}
+	err := q.reserve(ctx, tenantID, resource, held)
+	if exceeded, ok := errors.AsType[*tenant.QuotaExceededError](err); ok {
+		return &quota.ExceededError{TenantID: tenantID, Resource: resource, Current: exceeded.Current, Limit: exceeded.Limit}
+	}
+	// A tenant without a record, as the system tenant on a node without a
+	// seal, has nowhere to set a limit.
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (q *identityQuota) reserve(ctx context.Context, tenantID string, resource quota.Resource, held func(context.Context) (int64, error)) error {
+	if counter, ok := q.usage.(interface {
+		CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error
+	}); ok {
+		if err := counter.CountQuotaUsage(ctx, tenantID, resource, held); err != nil {
+			return err
+		}
+	}
+	if err := q.checker.Check(ctx, tenantID, resource); err != nil {
+		return err
+	}
+	_, err := q.usage.IncrementQuotaUsage(ctx, tenantID, resource, 1)
+	return err
+}
+
+// Release gives one unit back, under a context detached from the caller's: a
+// create that failed because its deadline expired still returns its slot.
+func (q *identityQuota) Release(ctx context.Context, tenantID string, resource quota.Resource) {
+	if q.usage == nil {
+		return
+	}
+	rctx, cancel := database.DropRollbackContext(ctx)
+	defer cancel()
+	_, _ = q.usage.DecrementQuotaUsage(rctx, tenantID, resource, 1)
 }
 
 // credentialServiceOptions binds the barrier registry, when the node has one,
