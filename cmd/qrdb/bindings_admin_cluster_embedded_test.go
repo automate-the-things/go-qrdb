@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,6 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
-	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -112,9 +112,8 @@ func TestAdminBinding_StartShardEmbeddedRaftSealed(t *testing.T) {
 }
 
 // TestAdminBinding_StartShardEmbeddedStandalone: the standalone embedded
-// server hands the admin service no state machine factory (it has no Raft
-// host to start a group on), so StartShard refuses before it reaches the
-// LocalBackend, with NoStateMachineFactoryError.
+// server has no Raft host to start a group on, so StartShard refuses with the
+// mode it needs.
 func TestAdminBinding_StartShardEmbeddedStandalone(t *testing.T) {
 	esb, conn := startEmbeddedWithMode(t, "memory", false)
 	t.Cleanup(func() { _ = esb.StopEmbedded() })
@@ -127,7 +126,8 @@ func TestAdminBinding_StartShardEmbeddedStandalone(t *testing.T) {
 	if err == nil {
 		t.Fatal("StartShard on a standalone server = nil; want a refusal")
 	}
-	if !strings.Contains(err.Error(), (&service.NoStateMachineFactoryError{}).Error()) {
-		t.Fatalf("StartShard on a standalone server = %v; want the no-factory refusal", err)
+	var refused *transport.CapabilityUnsupportedError
+	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "requires mode: raft") {
+		t.Fatalf("StartShard on a standalone server = %v; want the refusal with its remedy", err)
 	}
 }

@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -304,6 +305,10 @@ func (s *Server) handleDrain(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := s.adminSvc.Drain(ctx); err != nil {
+		if refusedOnStandalone(err) {
+			writeErrorJSON(w, mapHTTPError(err), err)
+			return
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		writeJSON(w, drainResponse{Status: "drain_timeout", Error: err.Error()})
 		return
@@ -706,9 +711,17 @@ func (s *Server) handleKVScan(w http.ResponseWriter, r *http.Request) {
 // Membership and snapshot handlers
 // ---------------------------------------------------------------------------
 
+// refusedOnStandalone reports whether err is a standalone node's refusal of a
+// cluster verb. The handlers below that answer one fixed status for every
+// other failure give this one its class: 501.
+func refusedOnStandalone(err error) bool {
+	var refusal *backend.ClusterOperationError
+	return errors.As(err, &refusal)
+}
+
 // membershipChangeStatus is the HTTP status for a failed membership change
 // (add, add-observer, promote, remove): the status pkg/api/errclass gives a
-// member-identity refusal, a feature-gate admission refusal, a release-gap
+// standalone node's refusal, a member-identity refusal, a feature-gate admission refusal, a release-gap
 // refusal or a transient
 // (Unavailable) Raft condition when the failure is one of those, else 500. Deliberately
 // narrower than a blanket mapHTTPError(err): a membership change reaches
@@ -716,6 +729,9 @@ func (s *Server) handleKVScan(w http.ResponseWriter, r *http.Request) {
 // right answer for whatever else that surface can return, not a class this
 // function would otherwise have to guess at.
 func membershipChangeStatus(err error) int {
+	if refusedOnStandalone(err) {
+		return mapHTTPError(err)
+	}
 	var mie *service.MemberIdentityError
 	if errors.As(err, &mie) {
 		return mapHTTPError(err)
@@ -944,7 +960,11 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := s.adminSvc.RequestSnapshot(ctx, req.ShardID); err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, &SnapshotRequestError{Err: err})
+		code := http.StatusInternalServerError
+		if refusedOnStandalone(err) {
+			code = mapHTTPError(err)
+		}
+		writeErrorJSON(w, code, &SnapshotRequestError{Err: err})
 		return
 	}
 

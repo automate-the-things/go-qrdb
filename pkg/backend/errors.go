@@ -16,6 +16,7 @@ package backend
 import (
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -27,9 +28,9 @@ type ClusterOperationError struct {
 	Op string
 }
 
-// Error returns a human-readable description.
+// Error names the refused operation and the remedy: a node in raft mode.
 func (e *ClusterOperationError) Error() string {
-	return "backend: cluster operation not supported: " + e.Op
+	return "backend: cluster operation not supported: " + e.Op + ": " + capabilities.RaftOnlyHint
 }
 
 // UnsupportedOperationError is returned when the SimpleStateMachine

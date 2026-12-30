@@ -14,6 +14,8 @@
 package server
 
 import (
+	"context"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -52,12 +54,43 @@ func notImplemented(svc, hint string) error {
 // KV, MVCC, watch, lease, lock, transactions and the rest -- through the
 // same service registry, so this option no longer narrows the registry.
 // What stays raft-only is what is not a property of one database's data:
-// cluster membership, rebalance and shard backup (the caller does not pass
-// those singletons in this mode), and the etcd compatibility listener,
-// which startEtcd refuses under this option with StandaloneModeHint. The
+// cluster membership, which the admin service refuses over a standalone
+// host; rebalance, which this option answers with standaloneRebalance; shard
+// backup (the caller does not pass that singleton in this mode); and the etcd
+// compatibility listener, which startEtcd refuses under this option with
+// StandaloneModeHint. The
 // etcd listener is a separate product surface with its own capability flag
 // (capabilities.Capabilities.Etcd, raft-only), not one of the data-plane
 // families standalone was brought to parity on.
 func WithStandaloneMode() ServerOption {
 	return func(o *serverOptions) { o.standaloneMode = true }
+}
+
+// standaloneRebalance is the rebalance service of a standalone server: it
+// refuses every verb with the remedy. A transport with no rebalance service
+// serves no rebalance route, method or tool, and each then answers in its own
+// words that it does not know the verb. With this service the verbs stay
+// registered, so a permission check still runs before the refusal.
+type standaloneRebalance struct{}
+
+var _ service.RebalanceServicer = standaloneRebalance{}
+
+// GetShardStats refuses with the standalone remedy.
+func (standaloneRebalance) GetShardStats(context.Context, uint64) (*service.ShardStats, error) {
+	return nil, notImplemented("rebalance", StandaloneModeHint)
+}
+
+// CreateRebalancePlan refuses with the standalone remedy.
+func (standaloneRebalance) CreateRebalancePlan(context.Context, *service.RebalancePlanOptions) (*service.RebalancePlanResult, error) {
+	return nil, notImplemented("rebalance", StandaloneModeHint)
+}
+
+// ExecuteRebalance refuses with the standalone remedy.
+func (standaloneRebalance) ExecuteRebalance(context.Context, *service.RebalancePlanResult) (*service.RebalanceExecutionResult, error) {
+	return nil, notImplemented("rebalance", StandaloneModeHint)
+}
+
+// GetImbalanceReport refuses with the standalone remedy.
+func (standaloneRebalance) GetImbalanceReport(context.Context) (*service.ImbalanceReportResult, error) {
+	return nil, notImplemented("rebalance", StandaloneModeHint)
 }
