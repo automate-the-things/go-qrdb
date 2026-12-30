@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -614,7 +615,7 @@ func TestRESTIndex_Query_AfterClose(t *testing.T) {
 
 func TestRESTIndex_Scan_Success(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
-	rs.handle(exactPath(http.MethodGet, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
+	rs.handle(exactPath(http.MethodPost, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, indexScanWireResponse{
 			Entries: map[string][]string{
 				"a": {"k1"},
@@ -635,9 +636,76 @@ func TestRESTIndex_Scan_Success(t *testing.T) {
 	}
 }
 
+// TestRESTIndex_Scan_Body reads the body the server gets: a nil bound is absent
+// from it and an empty one is present (go-qrdb#36).
+func TestRESTIndex_Scan_Body(t *testing.T) {
+	tests := []struct {
+		name       string
+		start, end *string
+		want       string
+	}{
+		{"both", spIdx("a"), spIdx("z"), `{"index_name":"idx","start":"a","end":"z"}`},
+		{"only start", spIdx("a"), nil, `{"index_name":"idx","start":"a"}`},
+		{"only end", nil, spIdx("z"), `{"index_name":"idx","end":"z"}`},
+		{"none", nil, nil, `{"index_name":"idx"}`},
+		{"empty", spIdx(""), spIdx(""), `{"index_name":"idx","start":"","end":""}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rt, rs, _ := newExtTransport(t)
+			var body, query, contentType string
+			rs.handle(exactPath(http.MethodPost, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read body: %v", err)
+				}
+				body, query, contentType = string(b), r.URL.RawQuery, r.Header.Get("Content-Type")
+				writeJSON(w, indexScanWireResponse{})
+			})
+			if _, err := rt.IndexScan(context.Background(), "idx", tt.start, tt.end); err != nil {
+				t.Fatalf("IndexScan: %v", err)
+			}
+			if body != tt.want {
+				t.Errorf("body = %s, want %s", body, tt.want)
+			}
+			if query != "" {
+				t.Errorf("query = %q, want none", query)
+			}
+			if contentType != "application/json" {
+				t.Errorf("Content-Type = %q", contentType)
+			}
+		})
+	}
+}
+
+// TestRESTIndex_Scan_NonUTF8Bound proves that a bound JSON cannot carry is
+// refused and not sent as another value.
+func TestRESTIndex_Scan_NonUTF8Bound(t *testing.T) {
+	for name, bounds := range map[string][2]*string{
+		"start": {spIdx("a\xff"), nil},
+		"end":   {nil, spIdx("a\xff")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt, rs, _ := newExtTransport(t)
+			rs.handle(exactPath(http.MethodPost, "/index/scan"), func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("the request was sent")
+				writeJSON(w, indexScanWireResponse{})
+			})
+			_, err := rt.IndexScan(context.Background(), "idx", bounds[0], bounds[1])
+			var unsupported *transport.CapabilityUnsupportedError
+			if !errors.As(err, &unsupported) {
+				t.Fatalf("expected CapabilityUnsupportedError, got %T: %v", err, err)
+			}
+			if !strings.Contains(unsupported.Message, name+" is not valid UTF-8") {
+				t.Errorf("message = %q, want it to name %s", unsupported.Message, name)
+			}
+		})
+	}
+}
+
 func TestRESTIndex_Scan_ServerError(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
-	rs.handle(exactPath(http.MethodGet, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
+	rs.handle(exactPath(http.MethodPost, "/index/scan"), func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fail", http.StatusInternalServerError)
 	})
 	_, err := rt.IndexScan(context.Background(), "i", spIdx("a"), spIdx("z"))

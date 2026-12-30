@@ -82,10 +82,21 @@ const (
 // ErrInvalidTenantID is returned for an empty tenant id.
 var ErrInvalidTenantID = errors.New("enrollpolicy: tenant id is required")
 
-var (
-	errNoEKRequired = errors.New("record has no ek_required")
-	errContended    = errors.New("setting changed by another writer during every attempt")
-)
+// ErrNoSetting is a transport's refusal of a change that names no setting.
+var ErrNoSetting = errors.New("enrollpolicy: name a setting to change: ek_required")
+
+var errNoEKRequired = errors.New("record has no ek_required")
+
+// EnrollmentContendedError refuses a change that lost to another writer of
+// the tenant's record on every attempt. Nothing was written: the caller may
+// send the change again.
+type EnrollmentContendedError struct {
+	TenantID string
+}
+
+func (e *EnrollmentContendedError) Error() string {
+	return fmt.Sprintf("enrollpolicy: enrollment settings of tenant %q were changed by another writer during every attempt; send the change again", e.TenantID)
+}
 
 // Setting is a tenant's enrollment setting as read back.
 type Setting struct {
@@ -95,7 +106,7 @@ type Setting struct {
 	// DefaultEKRequired when the tenant never set it.
 	EKRequired bool `json:"ek_required"`
 	// Set reports whether the tenant stored a value (false: the default).
-	Set bool `json:"set"`
+	Set bool `json:"ek_required_set"`
 	// UpdatedAt and UpdatedBy describe the last change; zero when unset.
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 	UpdatedBy string    `json:"updated_by,omitempty"`
@@ -216,7 +227,8 @@ func read(ctx context.Context, kv kvstore.KVStore, op, tenantID string) (Setting
 // (*audit.GateError) and when the store has no conditional write
 // (kvstore.ErrAtomicWriteUnsupported). A change that loses to another writer
 // is retried on what that writer stored, so a success always names the value
-// it replaced.
+// it replaced; one that loses every attempt is refused with
+// *EnrollmentContendedError.
 func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required bool) (Setting, error) {
 	kv, err := s.storeFor(ctx, "set", tenantID)
 	if err != nil {
@@ -256,7 +268,7 @@ func (s *Service) SetEKRequired(ctx context.Context, tenantID string, required b
 			return next, nil
 		}
 	}
-	return fail(errContended)
+	return fail(&EnrollmentContendedError{TenantID: tenantID})
 }
 
 // writeOver stores next only while k still holds prev; a nil prev is an
