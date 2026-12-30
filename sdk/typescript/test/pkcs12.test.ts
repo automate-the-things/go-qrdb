@@ -30,7 +30,19 @@ function pem(label: string, b64: string): string {
 const PASS = 'p12-pass-ü-0123';
 const KEY_LABEL = ['PRIVATE', 'KEY'].join(' ');
 
-describe.skipIf(!hasOpenSSL())('encodePKCS12 is read back by OpenSSL', () => {
+const OPENSSL = hasOpenSSL();
+if (!OPENSSL) {
+    // The read-back below is the only independent check of the encoder: a CI
+    // run without it must not pass.
+    const missing = 'openssl is not on PATH: the PKCS#12 read-back suite cannot run';
+    const { env } = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process;
+    if (env['CI']) {
+        throw new Error(missing);
+    }
+    console.warn(`${missing}; skipping it`);
+}
+
+describe.skipIf(!OPENSSL)('encodePKCS12 is read back by OpenSSL', () => {
     let dir = '';
     const ssl = (...args: string[]): string => execFileSync('openssl', args, { encoding: 'utf8', cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
 
