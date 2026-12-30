@@ -86,7 +86,7 @@ func publish(t *testing.T, proxy, path, version string) string {
 	require.NoError(t, os.WriteFile(filepath.Join(src, "go.mod"), goMod, 0o600))
 
 	at := filepath.Join(proxy, filepath.FromSlash(path), "@v")
-	require.NoError(t, os.MkdirAll(at, 0o755))
+	require.NoError(t, os.MkdirAll(at, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(at, version+".mod"), goMod, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(at, version+".info"), []byte(`{"Version":"`+version+`"}`), 0o600))
 	var buf bytes.Buffer
@@ -284,7 +284,11 @@ func TestMain_PrintsResult(t *testing.T) {
 func TestMain_FailureExitsNonZero(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
-	cmd := exec.CommandContext(t.Context(), self, "check", "-dir", t.TempDir())
+	bin := t.TempDir()
+	require.NoError(t, os.Symlink(self, filepath.Join(bin, "pluginlock")))
+	t.Setenv("PATH", bin)
+	cmd := exec.CommandContext(t.Context(), "pluginlock", "check", "-dir")
+	cmd.Args = append(cmd.Args, t.TempDir())
 	cmd.Env = append(os.Environ(), asCommandEnv+"=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -298,7 +302,7 @@ func TestMain_FailureExitsNonZero(t *testing.T) {
 func TestCheck_Files(t *testing.T) {
 	t.Run("vendor directory", func(t *testing.T) {
 		dir, _ := newDistribution(t)
-		require.NoError(t, os.Mkdir(filepath.Join(dir, "vendor"), 0o755))
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "vendor"), 0o750))
 		requireRefused(t, dir, errVendored, "vendor")
 	})
 	t.Run("invalid lock", func(t *testing.T) {
@@ -321,7 +325,7 @@ func TestCheck_Files(t *testing.T) {
 	t.Run("go.sum unreadable", func(t *testing.T) {
 		dir, _ := newDistribution(t)
 		require.NoError(t, os.Remove(filepath.Join(dir, "go.sum")))
-		require.NoError(t, os.Mkdir(filepath.Join(dir, "go.sum"), 0o755))
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "go.sum"), 0o750))
 		_, err := runCheck(t, dir)
 		require.ErrorContains(t, err, "read the module digests")
 	})
