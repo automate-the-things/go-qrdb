@@ -139,7 +139,8 @@ func (m *Manager) GetProvider(name string) (Provider, error) {
 
 // Embed generates an embedding for a single text using the configured default
 // provider. It checks the cache before calling the provider and stores
-// successful results in the cache.
+// successful results in the cache. A result that is not one non-empty vector is
+// refused and not cached.
 func (m *Manager) Embed(ctx context.Context, text string) ([]float32, error) {
 	if m.cache != nil {
 		if cached, ok := m.cache.get(m.config.Provider, m.config.Model, text); ok {
@@ -158,8 +159,8 @@ func (m *Manager) Embed(ctx context.Context, text string) ([]float32, error) {
 		return nil, err
 	}
 
-	if len(result.Embeddings) == 0 {
-		return nil, &EmptyResponseError{}
+	if err := checkResult(result, 1); err != nil {
+		return nil, err
 	}
 
 	embedding := result.Embeddings[0]
@@ -173,7 +174,8 @@ func (m *Manager) Embed(ctx context.Context, text string) ([]float32, error) {
 
 // EmbedBatch generates embeddings for multiple texts using the configured
 // default provider. Cache-hit texts are returned from cache; the remainder
-// are sent to the provider in a single batch request.
+// are sent to the provider in a single batch request. A result without exactly
+// one non-empty vector for each text sent is refused and nothing of it is cached.
 func (m *Manager) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	if len(texts) == 0 {
 		return nil, &InvalidInputError{}
@@ -210,6 +212,9 @@ func (m *Manager) EmbedBatch(ctx context.Context, texts []string) ([][]float32, 
 		model := m.config.Model
 		batchResult, err := provider.Embed(ctx, uncachedTexts, model)
 		if err != nil {
+			return nil, err
+		}
+		if err := checkResult(batchResult, len(uncachedTexts)); err != nil {
 			return nil, err
 		}
 
