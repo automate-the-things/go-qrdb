@@ -16,33 +16,17 @@
 package rag
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"hash/fnv"
+	"maps"
 	"slices"
 	"strconv"
-	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 )
-
-// chunkKVKey returns the KV key used to store chunk text.
-// Format: rag:{namespace}:{doc_id}:{chunk_idx}.
-func chunkKVKey(namespace, docID string, chunkIdx int) string {
-	return chunkKVPrefix(namespace, docID) + strconv.Itoa(chunkIdx)
-}
-
-// chunkKVPrefix returns the part of every chunk key of the document before
-// the chunk index: rag:{namespace}:{doc_id}:.
-func chunkKVPrefix(namespace, docID string) string {
-	return "rag:" + namespace + ":" + docID + ":"
-}
-
-// docMetaKVKey returns the KV key used to store document metadata.
-// Format: rag:{namespace}:{doc_id}:meta.
-func docMetaKVKey(namespace, docID string) string {
-	return "rag:" + namespace + ":" + docID + ":meta"
-}
 
 // chunkVectorID produces a stable uint64 vector ID from namespace, docID,
 // and chunk index using FNV-64a hashing.
@@ -80,63 +64,113 @@ func NewIngestor(
 	}
 }
 
-// staleChunks returns, in ascending order, the indices at or beyond keep of
-// the chunks stored for the document: the chunks a re-ingest that produces
-// keep chunks leaves behind. A key counts only when its suffix is exactly the
-// decimal index chunkKVKey writes, so another document whose ID extends this
-// one is never matched.
-func (ing *Ingestor) staleChunks(ctx context.Context, namespace, docID string, keep int) ([]int, error) {
-	prefix := chunkKVPrefix(namespace, docID)
-	stored, err := ing.kvStore.Scan(ctx, prefix)
-	if err != nil {
-		return nil, &StoreError{Op: "list stored chunks", Cause: err}
-	}
-	var stale []int
-	for key := range stored {
-		suffix, ok := strings.CutPrefix(key, prefix)
-		if !ok {
-			continue
-		}
-		idx, err := strconv.Atoi(suffix)
-		if err != nil || idx < keep || strconv.Itoa(idx) != suffix {
-			continue
-		}
-		stale = append(stale, idx)
-	}
-	slices.Sort(stale)
-	return stale, nil
+// leftovers is what the stored versions of a document hold that the version
+// about to replace them does not overwrite.
+type leftovers struct {
+	// chunks is in ascending order of number.
+	chunks []staleChunk
+
+	// record is the key of the document's record in the layout not in force,
+	// or empty.
+	record string
 }
 
-// removeChunk deletes one chunk's vector and then its text. The vector goes
-// first, so a failure part way leaves the text, and the next re-ingest or
-// removal of the document finds the chunk again and retries.
-func (ing *Ingestor) removeChunk(ctx context.Context, namespace, docID string, idx int) error {
-	if err := ing.vectorStore.DeleteVector(ctx, namespace, chunkVectorID(namespace, docID, idx)); err != nil {
-		return &StoreError{Op: "remove chunk vector", Cause: err}
+// staleChunk is one chunk of a stored version of a document.
+type staleChunk struct {
+	number int
+
+	// vector is set when no chunk of the new version has this number. A
+	// chunk's vector ID is the same in either key layout, so the vector of a
+	// number the new version has is the new version's.
+	vector bool
+
+	// texts holds the keys of the chunk's text to remove.
+	texts []string
+}
+
+// findLeftovers returns what a re-ingest that produces keep chunks leaves
+// behind: the chunks numbered keep and above, and every text and the record
+// stored in the key layout not in force, where the document was ingested
+// before the layout changed.
+//
+// A key of the layout not in force that another document can have as well
+// (ragkey.Layout.Shared) is not returned, because it does not tell whose text
+// it holds. The chunk's vector is: its ID names this document alone.
+func (ing *Ingestor) findLeftovers(ctx context.Context, namespace, docID string, keep int) (leftovers, error) {
+	var found leftovers
+	inForce := ragkey.FromContext(ctx)
+	byNumber := make(map[int]staleChunk)
+	for _, keys := range []ragkey.Layout{inForce, inForce.Other()} {
+		stored, err := ing.kvStore.Scan(ctx, keys.DocumentPrefix(namespace, docID))
+		if err != nil {
+			return leftovers{}, &StoreError{Op: "list stored chunks", Cause: err}
+		}
+		replaced := keys != inForce
+		removable := !replaced || !keys.Shared(namespace, docID)
+		for key := range stored {
+			number, isChunk := keys.ChunkNumber(key, namespace, docID)
+			if !isChunk {
+				if replaced && removable && key == keys.Record(namespace, docID) {
+					found.record = key
+				}
+				continue
+			}
+			if number < keep && (!replaced || !removable) {
+				continue
+			}
+			c := byNumber[number]
+			c.number, c.vector = number, number >= keep
+			if removable {
+				c.texts = append(c.texts, key)
+			}
+			byNumber[number] = c
+		}
 	}
-	if err := ing.kvStore.Delete(ctx, chunkKVKey(namespace, docID, idx)); err != nil {
-		return &StoreError{Op: "remove chunk text", Cause: err}
+	found.chunks = slices.SortedFunc(maps.Values(byNumber), func(a, b staleChunk) int {
+		return cmp.Compare(a.number, b.number)
+	})
+	return found, nil
+}
+
+// remove deletes the leftovers: each chunk's vector and then its text, and
+// last the record. The vector goes before the text, so a failure part way
+// leaves the text, and the next re-ingest or removal of the document finds
+// the chunk again and retries.
+func (ing *Ingestor) remove(ctx context.Context, namespace, docID string, old leftovers) error {
+	for _, c := range old.chunks {
+		if c.vector {
+			if err := ing.vectorStore.DeleteVector(ctx, namespace, chunkVectorID(namespace, docID, c.number)); err != nil {
+				return &StoreError{Op: "remove chunk vector", Cause: err}
+			}
+		}
+		for _, key := range c.texts {
+			if err := ing.kvStore.Delete(ctx, key); err != nil {
+				return &StoreError{Op: "remove chunk text", Cause: err}
+			}
+		}
+	}
+	if old.record != "" {
+		if err := ing.kvStore.Delete(ctx, old.record); err != nil {
+			return &StoreError{Op: "remove replaced document record", Cause: err}
+		}
 	}
 	return nil
 }
 
-// RemoveChunks removes every chunk stored for the document, each one's vector
-// and then its text, and leaves the document record to the caller, who
-// removes it only once RemoveChunks has succeeded. The chunk text and the
-// vectors live in separate stores with no shared transaction, so the removal
-// is retryable rather than atomic: a failure returns a StoreError, and the
-// next call lists the chunks whose text remains and removes them again.
+// RemoveChunks removes every chunk stored for the document, in either key
+// layout, each one's vector and then its text, and leaves the document record
+// to the caller, who removes it only once RemoveChunks has succeeded. A record
+// in the layout not in force, which the caller does not know, goes with the
+// chunks. The chunk text and the vectors live in separate stores with no
+// shared transaction, so the removal is retryable rather than atomic: a
+// failure returns a StoreError, and the next call lists the chunks whose text
+// remains and removes them again.
 func (ing *Ingestor) RemoveChunks(ctx context.Context, namespace, docID string) error {
-	chunks, err := ing.staleChunks(ctx, namespace, docID, 0)
+	old, err := ing.findLeftovers(ctx, namespace, docID, 0)
 	if err != nil {
 		return err
 	}
-	for _, idx := range chunks {
-		if err := ing.removeChunk(ctx, namespace, docID, idx); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ing.remove(ctx, namespace, docID, old)
 }
 
 // Ingest validates the document, chunks it, embeds the chunks, stores the
@@ -146,7 +180,8 @@ func (ing *Ingestor) RemoveChunks(ctx context.Context, namespace, docID string) 
 // Ingesting under a document ID already in the namespace replaces that
 // document's whole chunk set: chunks are overwritten by index, and every
 // chunk the previous version had beyond the new count is removed, vector and
-// text, before the document record is rewritten. The two stores are separate
+// text, before the document record is rewritten. A previous version stored in
+// the other key layout is removed with them. The two stores are separate
 // services with no shared transaction, so the replacement is not atomic; it
 // is retryable, because the document record is the last write.
 func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestResponse, error) {
@@ -208,29 +243,30 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 		}
 	}
 
-	// Find the chunks a previous version of the document left beyond the
-	// new count before anything is written, so a failed listing changes
-	// nothing.
-	stale, err := ing.staleChunks(ctx, req.Namespace, req.Document.ID, len(chunks))
+	// Find what a previous version of the document leaves behind before
+	// anything is written, so a failed listing changes nothing.
+	old, err := ing.findLeftovers(ctx, req.Namespace, req.Document.ID, len(chunks))
 	if err != nil {
 		return nil, err
 	}
 
 	// Store each chunk's vector and text.
+	keys := ragkey.FromContext(ctx)
 	for i, c := range chunks {
 		vecID := chunkVectorID(req.Namespace, req.Document.ID, i)
 
-		meta := map[string]interface{}{
-			"doc_id":      req.Document.ID,
-			"chunk_index": strconv.Itoa(i),
-			"namespace":   req.Namespace,
-		}
+		meta := make(map[string]interface{}, len(req.Document.Metadata)+len(c.Metadata)+3)
 		for k, v := range req.Document.Metadata {
 			meta[k] = v
 		}
 		for k, v := range c.Metadata {
 			meta[k] = v
 		}
+		// Written last: retrieval finds the chunk's text by these, so a
+		// document's own metadata must not replace them.
+		meta["doc_id"] = req.Document.ID
+		meta["chunk_index"] = strconv.Itoa(i)
+		meta["namespace"] = req.Namespace
 
 		_, err = ing.vectorStore.UpsertVector(ctx, &UpsertVecRequest{
 			Namespace: req.Namespace,
@@ -243,18 +279,16 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 		}
 
 		// Persist chunk text in the KV store.
-		if err = ing.kvStore.Put(ctx, chunkKVKey(req.Namespace, req.Document.ID, i), []byte(c.Text)); err != nil {
+		if err = ing.kvStore.Put(ctx, keys.Chunk(req.Namespace, req.Document.ID, i), []byte(c.Text)); err != nil {
 			return nil, &StoreError{Op: "store chunk text", Cause: err}
 		}
 	}
 
-	// Remove the previous version's chunks beyond the new count. The
-	// document record is written last: until it is, a retry of this
-	// ingest lists the same stale chunks and removes them again.
-	for _, idx := range stale {
-		if err := ing.removeChunk(ctx, req.Namespace, req.Document.ID, idx); err != nil {
-			return nil, err
-		}
+	// Remove what the previous version left. The document record is written
+	// last: until it is, a retry of this ingest lists the same leftovers and
+	// removes them again.
+	if err := ing.remove(ctx, req.Namespace, req.Document.ID, old); err != nil {
+		return nil, err
 	}
 
 	// Persist document metadata.
@@ -268,7 +302,7 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 	if err != nil {
 		return nil, &StoreError{Op: "encode document record", Cause: err}
 	}
-	if err = ing.kvStore.Put(ctx, docMetaKVKey(req.Namespace, req.Document.ID), docJSON); err != nil {
+	if err = ing.kvStore.Put(ctx, keys.Record(req.Namespace, req.Document.ID), docJSON); err != nil {
 		return nil, &StoreError{Op: "store document record", Cause: err}
 	}
 

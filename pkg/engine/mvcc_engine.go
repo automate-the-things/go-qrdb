@@ -1491,7 +1491,9 @@ func (e *MVCCEngine) listKeys(r storage.Reader, prefix string) ([]string, error)
 
 // lookupPrefix returns a map[string][]byte of all keys matching the prefix.
 // It iterates the MVCC metadata namespace and reads the latest value for
-// each matching key from the MVCC store.
+// each matching key from the MVCC store. A key that is deleted or absent is
+// left out; any other read error ends the scan and is returned, so the answer
+// never lacks a key without saying so.
 func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery) (map[string][]byte, error) {
 	iter := r.NewIterator(&storage.IteratorOptions{
 		LowerBound: mvcc.MetaLowerBound(),
@@ -1504,13 +1506,18 @@ func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery)
 
 	result := make(map[string][]byte)
 	count := 0
+	var readErr error
 	err := mvcc.ForEachMetaKeyWithPrefix(iter, q.Prefix, func(userKey []byte) bool {
 		if !skipFilter && isInternalKey(string(userKey)) {
 			return true
 		}
 		kvResult, getErr := e.store.GetFrom(r, userKey)
-		if getErr != nil || kvResult == nil {
-			return true
+		if getErr != nil {
+			if _, absent := errors.AsType[*mvcc.KeyNotFoundError](getErr); absent {
+				return true
+			}
+			readErr = getErr
+			return false
 		}
 		result[string(userKey)] = kvResult.Value
 		count++
@@ -1518,6 +1525,9 @@ func (e *MVCCEngine) lookupPrefix(r storage.Reader, q *statemachine.PrefixQuery)
 	})
 	if err != nil {
 		return nil, err
+	}
+	if readErr != nil {
+		return nil, readErr
 	}
 	return result, nil
 }

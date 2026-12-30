@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 )
 
@@ -84,13 +86,52 @@ var smallChunks = &chunker.Config{Strategy: "fixed", ChunkSize: 10, Overlap: 0, 
 
 func ingestText(t *testing.T, ing *Ingestor, docID, text string) *IngestResponse {
 	t.Helper()
-	resp, err := ing.Ingest(context.Background(), &IngestRequest{
+	return ingestIn(t, ing, ragkey.Members, "ns", docID, text)
+}
+
+// ingestIn ingests the document with the layout in force.
+func ingestIn(t *testing.T, ing *Ingestor, layout ragkey.Layout, namespace, docID, text string) *IngestResponse {
+	t.Helper()
+	resp, err := ing.Ingest(ragkey.WithLayout(context.Background(), layout), &IngestRequest{
 		Document:    &Document{ID: docID, Text: text},
-		Namespace:   "ns",
+		Namespace:   namespace,
 		ChunkConfig: smallChunks,
 	})
 	require.NoError(t, err)
 	return resp
+}
+
+// leftoverChunks returns the chunks a re-ingest of keep chunks would remove.
+func leftoverChunks(t *testing.T, ing *Ingestor, docID string, keep int) []staleChunk {
+	t.Helper()
+	old, err := ing.findLeftovers(context.Background(), "ns", docID, keep)
+	require.NoError(t, err)
+	return old.chunks
+}
+
+// searchTexts returns the texts a query of the namespace finds with the layout
+// in force, by document ID and in chunk order.
+func searchTexts(t *testing.T, vec VectorStore, kv KVStore, layout ragkey.Layout, namespace string) map[string]string {
+	t.Helper()
+	resp, err := NewRetriever(newMockEmbProvider(nil), vec, kv).Retrieve(
+		ragkey.WithLayout(context.Background(), layout),
+		&RetrieveRequest{Query: "text", Namespace: namespace, TopK: 100})
+	require.NoError(t, err)
+	slices.SortFunc(resp.Results, func(a, b *RetrievalResult) int { return a.ChunkIndex - b.ChunkIndex })
+	texts := make(map[string]string)
+	for _, res := range resp.Results {
+		texts[res.DocumentID] += res.ChunkText
+	}
+	return texts
+}
+
+// documentKeys returns the keys a document of this many chunks is stored under.
+func documentKeys(layout ragkey.Layout, namespace, docID string, chunks int) []string {
+	keys := []string{layout.Record(namespace, docID)}
+	for i := range chunks {
+		keys = append(keys, layout.Chunk(namespace, docID, i))
+	}
+	return keys
 }
 
 func TestIngestor_ReingestShorterRemovesOldChunks(t *testing.T) {
@@ -112,12 +153,11 @@ func TestIngestor_ReingestShorterRemovesOldChunks(t *testing.T) {
 	assert.Equal(t, "new text", resp.Results[0].ChunkText)
 	assert.Len(t, vec.vectors["ns"], 1, "the old version's extra vectors are removed")
 
-	stale, err := ing.staleChunks(context.Background(), "ns", "doc", 1)
-	require.NoError(t, err)
+	stale := leftoverChunks(t, ing, "doc", 1)
 	assert.Empty(t, stale, "the old version's extra chunk text is removed")
 
 	var info DocumentInfo
-	require.NoError(t, json.Unmarshal(kv.store[docMetaKVKey("ns", "doc")], &info))
+	require.NoError(t, json.Unmarshal(kv.store[ragkey.Members.Record("ns", "doc")], &info))
 	assert.Equal(t, 1, info.ChunkCount)
 }
 
@@ -131,8 +171,7 @@ func TestIngestor_ReingestLongerKeepsEveryChunk(t *testing.T) {
 	long := ingestText(t, ing, "doc", strings.Repeat("old text ", 20))
 
 	assert.Len(t, vec.vectors["ns"], long.ChunkCount)
-	stale, err := ing.staleChunks(context.Background(), "ns", "doc", 0)
-	require.NoError(t, err)
+	stale := leftoverChunks(t, ing, "doc", 0)
 	assert.Len(t, stale, long.ChunkCount)
 }
 
@@ -146,28 +185,33 @@ func TestIngestor_ReingestLeavesDocumentWithLongerIDAlone(t *testing.T) {
 	ingestText(t, ing, "doc", strings.Repeat("old text ", 20))
 	ingestText(t, ing, "doc", "new text")
 
-	stale, err := ing.staleChunks(context.Background(), "ns", "doc:2", 0)
-	require.NoError(t, err)
+	stale := leftoverChunks(t, ing, "doc:2", 0)
 	assert.Len(t, stale, other.ChunkCount, "doc:2 keeps every chunk")
 	assert.Len(t, vec.vectors["ns"], other.ChunkCount+1)
 }
 
 func TestIngestor_ReingestScanErrorWritesNothing(t *testing.T) {
-	emb := newMockEmbProvider(nil)
-	vec := newMemVecStore()
-	kv := &scanErrKVStore{mockKVStore: newMockKVStore(), err: errors.New("scan down")}
-	ing := NewIngestor(emb, vec, kv, 0)
+	for name, prefix := range map[string]string{
+		"every scan":          "",
+		"previous key layout": ragkey.Colon.DocumentPrefix("ns", "doc"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			vec := newMemVecStore()
+			kv := &scanErrKVStore{mockKVStore: newMockKVStore(), err: errors.New("scan down"), prefix: prefix}
+			ing := NewIngestor(newMockEmbProvider(nil), vec, kv, 0)
 
-	_, err := ing.Ingest(context.Background(), &IngestRequest{
-		Document:    &Document{ID: "doc", Text: "new text"},
-		Namespace:   "ns",
-		ChunkConfig: smallChunks,
-	})
-	var storeErr *StoreError
-	require.ErrorAs(t, err, &storeErr)
-	assert.ErrorIs(t, err, kv.err)
-	assert.Empty(t, vec.vectors["ns"])
-	assert.Empty(t, kv.store)
+			_, err := ing.Ingest(context.Background(), &IngestRequest{
+				Document:    &Document{ID: "doc", Text: "new text"},
+				Namespace:   "ns",
+				ChunkConfig: smallChunks,
+			})
+			var storeErr *StoreError
+			require.ErrorAs(t, err, &storeErr)
+			assert.ErrorIs(t, err, kv.err)
+			assert.Empty(t, vec.vectors["ns"])
+			assert.Empty(t, kv.store)
+		})
+	}
 }
 
 func TestIngestor_ReingestRemovalErrorIsRetryable(t *testing.T) {
@@ -189,7 +233,7 @@ func TestIngestor_ReingestRemovalErrorIsRetryable(t *testing.T) {
 	assert.ErrorIs(t, err, vec.deleteErr)
 
 	var info DocumentInfo
-	require.NoError(t, json.Unmarshal(kv.store[docMetaKVKey("ns", "doc")], &info))
+	require.NoError(t, json.Unmarshal(kv.store[ragkey.Members.Record("ns", "doc")], &info))
 	assert.Equal(t, long.ChunkCount, info.ChunkCount, "the document record is not rewritten")
 
 	vec.deleteErr = nil
@@ -235,10 +279,9 @@ func TestIngestor_RemoveChunksLeavesNothingSearchable(t *testing.T) {
 	for _, r := range resp.Results {
 		assert.Equal(t, "doc:2", r.DocumentID)
 	}
-	stale, err := ing.staleChunks(context.Background(), "ns", "doc", 0)
-	require.NoError(t, err)
+	stale := leftoverChunks(t, ing, "doc", 0)
 	assert.Empty(t, stale, "every chunk's text is removed")
-	assert.Contains(t, kv.store, docMetaKVKey("ns", "doc"), "the record is the caller's to remove")
+	assert.Contains(t, kv.store, ragkey.Members.Record("ns", "doc"), "the record is the caller's to remove")
 }
 
 func TestIngestor_RemoveChunksErrorIsRetryable(t *testing.T) {
@@ -287,22 +330,152 @@ func TestIngestor_StoreErrorsAreStoreErrors(t *testing.T) {
 	assert.ErrorIs(t, err, putErr)
 }
 
-type scanErrKVStore struct {
-	*mockKVStore
-	err error
+// A document stored in one key layout and ingested again in the other leaves
+// nothing behind, whether the new version is shorter or longer.
+func TestIngestor_ReingestAcrossKeyLayouts(t *testing.T) {
+	long := strings.Repeat("old text ", 20)
+	for name, tc := range map[string]struct {
+		before   ragkey.Layout
+		old, new string
+	}{
+		"shorter, previous layout to this one": {ragkey.Colon, long, "new text"},
+		"shorter, this layout to previous one": {ragkey.Members, long, "new text"},
+		"longer, previous layout to this one":  {ragkey.Colon, "old text", strings.Repeat("new words ", 6)},
+		"longer, this layout to previous one":  {ragkey.Members, "old text", strings.Repeat("new words ", 6)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vec, kv := newMemVecStore(), newMockKVStore()
+			ing := NewIngestor(newMockEmbProvider(nil), vec, kv, 0)
+			after := tc.before.Other()
+
+			// Neither neighbour's names join to the document's.
+			neighbour := ingestIn(t, ing, tc.before, "ns", "doc2", "a neighbour's text")
+			extended := ingestIn(t, ing, tc.before, "ns", "doc:2", "the text of an extended ID")
+			ingestIn(t, ing, tc.before, "ns", "doc", tc.old)
+			got := ingestIn(t, ing, after, "ns", "doc", tc.new)
+
+			want := slices.Concat(documentKeys(after, "ns", "doc", got.ChunkCount),
+				documentKeys(tc.before, "ns", "doc2", neighbour.ChunkCount),
+				documentKeys(tc.before, "ns", "doc:2", extended.ChunkCount))
+			assert.ElementsMatch(t, want, slices.Collect(maps.Keys(kv.store)))
+			assert.Len(t, vec.vectors["ns"], got.ChunkCount+neighbour.ChunkCount+extended.ChunkCount)
+			assert.Equal(t, map[string]string{"doc": tc.new}, searchTexts(t, vec, kv, after, "ns"))
+			assert.Equal(t, map[string]string{"doc2": "a neighbour's text", "doc:2": "the text of an extended ID"},
+				searchTexts(t, vec, kv, tc.before, "ns"))
+		})
+	}
 }
 
-func (s *scanErrKVStore) Scan(context.Context, string) (map[string][]byte, error) {
+// Removing a document removes what it has in the layout not in force too, the
+// record included; the record in the layout in force is the caller's.
+func TestIngestor_RemoveChunksAcrossKeyLayouts(t *testing.T) {
+	for name, before := range map[string]ragkey.Layout{"previous layout": ragkey.Colon, "this layout": ragkey.Members} {
+		t.Run(name, func(t *testing.T) {
+			vec, kv := newMemVecStore(), newMockKVStore()
+			ing := NewIngestor(newMockEmbProvider(nil), vec, kv, 0)
+			ingestIn(t, ing, before, "ns", "doc", strings.Repeat("old text ", 20))
+
+			ctx := ragkey.WithLayout(context.Background(), before.Other())
+			require.NoError(t, ing.RemoveChunks(ctx, "ns", "doc"))
+			assert.Empty(t, vec.vectors["ns"])
+			assert.Empty(t, kv.store)
+		})
+	}
+}
+
+// Two documents whose names join to one text share their keys in the previous
+// layout, so a key there does not tell whose text it holds. Replacing or
+// removing one of them removes its own vectors and leaves those keys.
+func TestIngestor_SharedKeysOfThePreviousLayoutAreLeft(t *testing.T) {
+	long := strings.Repeat("the other's text ", 10)
+	for names, tc := range map[string]struct{ ns, doc, otherNS, otherDoc string }{
+		"colon in the document ID": {"a", "b:c", "a:b", "c"},
+		"colon in the namespace":   {"a:b", "c", "a", "b:c"},
+	} {
+		for verb, again := range map[string]func(t *testing.T, ing *Ingestor) int{
+			"re-ingest": func(t *testing.T, ing *Ingestor) int {
+				t.Helper()
+				return ingestIn(t, ing, ragkey.Members, tc.ns, tc.doc, "new text").ChunkCount
+			},
+			"remove": func(t *testing.T, ing *Ingestor) int {
+				t.Helper()
+				require.NoError(t, ing.RemoveChunks(context.Background(), tc.ns, tc.doc))
+				return 0
+			},
+		} {
+			t.Run(names+", "+verb, func(t *testing.T) {
+				vec, kv := newMemVecStore(), newMockKVStore()
+				ing := NewIngestor(newMockEmbProvider(nil), vec, kv, 0)
+				ingestIn(t, ing, ragkey.Colon, tc.ns, tc.doc, strings.Repeat("this one's text. ", 10))
+				other := ingestIn(t, ing, ragkey.Colon, tc.otherNS, tc.otherDoc, long)
+				shared := maps.Clone(kv.store)
+
+				chunks := again(t, ing)
+
+				for key, value := range shared {
+					assert.Equal(t, value, kv.store[key], "key %q", key)
+				}
+				assert.Equal(t, map[string]string{tc.otherDoc: long}, searchTexts(t, vec, kv, ragkey.Colon, tc.otherNS))
+				assert.Len(t, vec.vectors[tc.otherNS], other.ChunkCount)
+
+				assert.Len(t, vec.vectors[tc.ns], chunks, "the old version's vectors are removed")
+				want := map[string]string{}
+				if chunks > 0 {
+					want[tc.doc] = "new text"
+				}
+				assert.Equal(t, want, searchTexts(t, vec, kv, ragkey.Members, tc.ns))
+			})
+		}
+	}
+}
+
+// The new record is written only once the old one is gone, so a re-ingest that
+// could not remove it is retried.
+func TestIngestor_ReingestOldRecordRemovalErrorIsRetryable(t *testing.T) {
+	vec, kv := newMemVecStore(), &deleteErrKVStore{mockKVStore: newMockKVStore()}
+	ing := NewIngestor(newMockEmbProvider(nil), vec, kv, 0)
+	ingestIn(t, ing, ragkey.Colon, "ns", "doc", strings.Repeat("old text ", 20))
+
+	kv.err, kv.key = errors.New("kv down"), ragkey.Colon.Record("ns", "doc")
+	_, err := ing.Ingest(context.Background(), &IngestRequest{
+		Document:    &Document{ID: "doc", Text: "new text"},
+		Namespace:   "ns",
+		ChunkConfig: smallChunks,
+	})
+	var storeErr *StoreError
+	require.ErrorAs(t, err, &storeErr)
+	assert.ErrorIs(t, err, kv.err)
+	assert.NotContains(t, kv.store, ragkey.Members.Record("ns", "doc"))
+
+	kv.err = nil
+	ingestText(t, ing, "doc", "new text")
+	assert.ElementsMatch(t, documentKeys(ragkey.Members, "ns", "doc", 1), slices.Collect(maps.Keys(kv.store)))
+	assert.Len(t, vec.vectors["ns"], 1)
+}
+
+// scanErrKVStore fails the scan of prefix, or of every prefix when it is empty.
+type scanErrKVStore struct {
+	*mockKVStore
+	err    error
+	prefix string
+}
+
+func (s *scanErrKVStore) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+	if s.prefix != "" && s.prefix != prefix {
+		return s.mockKVStore.Scan(ctx, prefix)
+	}
 	return nil, s.err
 }
 
+// deleteErrKVStore fails the delete of key, or of every key when it is empty.
 type deleteErrKVStore struct {
 	*mockKVStore
 	err error
+	key string
 }
 
 func (s *deleteErrKVStore) Delete(ctx context.Context, key string) error {
-	if s.err != nil {
+	if s.err != nil && (s.key == "" || s.key == key) {
 		return s.err
 	}
 	return s.mockKVStore.Delete(ctx, key)
