@@ -39,14 +39,20 @@ type Onboarder interface {
 	OnboardTenant(ctx context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error)
 }
 
-// Tenants reads tenants and undoes a seed's tenant create
-// (tenant.TenantServicer). A rollback undoes the create rather than deleting
-// the tenant: an undo leaves the id free for the seed's retry once the
-// tenant-undo feature is active, where a deletion retires it for good.
+// Tenants reads tenants, with the owner each was created under, and undoes a
+// seed's tenant create. Package tenant's services implement it. A rollback
+// undoes the create rather than deleting the tenant: an undo leaves the id
+// free for the seed's retry once the tenant-undo feature is active, where a
+// deletion retires it for good.
 type Tenants interface {
 	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
 	ListTenants(ctx context.Context) ([]tenant.TenantInfo, error)
-	tenant.CreateUndoer
+	tenant.CreateOwnerReader
+	// UndoOwnedCreate undoes the create of a tenant made under owner, and
+	// leaves any other tenant of that id as it is, reported as
+	// tenant.ErrTenantNotFound. The owner check is part of the undo, so it
+	// holds for a tenant created after GetTenantWithOwner answered.
+	UndoOwnedCreate(ctx context.Context, tenantID, owner string) error
 }
 
 // Roles is the part of role.RoleServicer a seed writes through.
@@ -74,6 +80,9 @@ type Databases interface {
 // account, which onboarding may complete just after it answers.
 const DefaultUserWait = 30 * time.Second
 
+// createOwnerPrefix begins the owner token of every tenant a seed creates.
+const createOwnerPrefix = "firstboot-seed/"
+
 // Target is a seed.Target over a node's services. Every field but UserWait
 // is required. Each write within a tenant runs with that tenant on the
 // context (tenant.WithTenantID), as the services' tenant checks require.
@@ -83,6 +92,10 @@ type Target struct {
 	Roles      Roles
 	Users      Users
 	Databases  Databases
+	// Digest is the digest of the seed being applied (seed.Seed.Digest). Its
+	// tenants are created under it (tenant.WithCreateOwner), which is how a
+	// resume or a rollback tells them from another caller's.
+	Digest string
 	// UserWait bounds the wait for a first Admin's account; zero is
 	// DefaultUserWait.
 	UserWait time.Duration
@@ -117,6 +130,12 @@ func createdElsewhere(item seed.Item, err error, exists func() (bool, error)) er
 	}
 	return err
 }
+
+// errNoDigest refuses a tenant write by a Target that names no seed.
+var errNoDigest = errors.New("firstboot seed: the seedsvc target names no seed digest")
+
+// owner is the token this seed's tenants are created under.
+func (t *Target) owner() string { return createOwnerPrefix + t.Digest }
 
 // Exists implements seed.Prober.
 func (t *Target) Exists(ctx context.Context, it seed.Item) (bool, error) {
@@ -161,21 +180,34 @@ func (t *Target) Exists(ctx context.Context, it seed.Item) (bool, error) {
 	return false, fmt.Errorf("firstboot seed: unknown item kind %q", it.Kind)
 }
 
-// EnsureTenant implements seed.Target.
+// EnsureTenant implements seed.Target. An existing tenant this seed did not
+// create is refused with *ConflictError and left alone. One it created is
+// accepted once active; one a crashed run left provisioning is finished by
+// onboarding it again under the same owner, which binds its first Admin anew
+// and activates it.
 func (t *Target) EnsureTenant(ctx context.Context, st seed.Tenant) (bool, []byte, error) {
-	_, err := t.Tenants.GetTenant(ctx, st.ID)
+	if t.Digest == "" {
+		return false, nil, errNoDigest
+	}
+	item := seed.Item{Kind: seed.KindTenant, Tenant: st.ID}
+	info, owner, err := t.Tenants.GetTenantWithOwner(ctx, st.ID)
 	switch {
-	case err == nil:
-		u, uerr := t.Users.GetUserByUsername(tenant.WithTenantID(ctx, st.ID), st.ID, st.FirstAdmin.Username)
-		if uerr != nil || u == nil {
-			return false, nil, &ConflictError{Item: seed.Item{Kind: seed.KindTenant, Tenant: st.ID},
-				Reason: fmt.Sprintf("first admin %q not found: %v", st.FirstAdmin.Username, uerr)}
+	case err == nil && owner != t.owner():
+		return false, nil, &ConflictError{Item: item, Reason: "this seed did not create it"}
+	case err == nil && info.Status == tenant.StatusActive:
+		// A failure from here on is about the seed's own tenant, so it is
+		// never a ConflictError: the rollback removes the tenant.
+		if _, err := t.Users.GetUserByUsername(tenant.WithTenantID(ctx, st.ID), st.ID, st.FirstAdmin.Username); err != nil {
+			return false, nil, fmt.Errorf("firstboot seed: %s: read first admin %q: %w", item, st.FirstAdmin.Username, err)
 		}
 		return false, nil, nil
-	case !errors.Is(err, tenant.ErrTenantNotFound):
+	case err == nil && info.Status != tenant.StatusProvisioning:
+		return false, nil, fmt.Errorf("firstboot seed: %s is %q, not active", item, info.Status)
+	case err != nil && !errors.Is(err, tenant.ErrTenantNotFound):
 		return false, nil, err
 	}
 	req := &service.OnboardTenantRequest{
+		CreateOwner:     t.owner(),
 		ID:              st.ID,
 		Name:            st.DisplayName,
 		AdminUsername:   st.FirstAdmin.Username,
@@ -186,14 +218,25 @@ func (t *Target) EnsureTenant(ctx context.Context, st seed.Tenant) (bool, []byte
 	}
 	res, err := t.Onboarding.OnboardTenant(ctx, req)
 	if err != nil {
-		item := seed.Item{Kind: seed.KindTenant, Tenant: st.ID}
-		return false, nil, createdElsewhere(item, err, func() (bool, error) { return t.Exists(ctx, item) })
+		return false, nil, createdElsewhere(item, err, func() (bool, error) { return t.foreignTenant(ctx, st.ID) })
 	}
 	var issued []byte
 	if st.FirstAdmin.CSRPEM != "" && res != nil {
 		issued = res.Admin.CertPEM
 	}
 	return true, issued, nil
+}
+
+// foreignTenant reports whether id is a tenant this seed did not create.
+func (t *Target) foreignTenant(ctx context.Context, id string) (bool, error) {
+	_, owner, err := t.Tenants.GetTenantWithOwner(ctx, id)
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return owner != t.owner(), nil
 }
 
 // EnsureRole implements seed.Target.
@@ -277,11 +320,44 @@ func (t *Target) InitialisedTenants(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
-// Remove implements seed.Target. An absent item is removed already.
+// Remove implements seed.Target. It changes only a tenant this seed created:
+// every item of any other tenant, the system tenant included, is left as it
+// is. The owner is read before anything is removed, and a failed read removes
+// nothing. An absent item is removed already.
+//
+// An absent tenant names no owner, so what is stored under its id cannot be
+// told to be the seed's: its role, assignment or database is left alone, and
+// the tenant's own item only finishes an undo that already fenced the id,
+// which reclaims all of them.
 func (t *Target) Remove(ctx context.Context, it seed.Item) error {
 	switch it.Kind {
+	case seed.KindTenant, seed.KindRole, seed.KindAssignment, seed.KindDatabase:
+	default:
+		return fmt.Errorf("firstboot seed: unknown item kind %q", it.Kind)
+	}
+	if t.Digest == "" {
+		return errNoDigest
+	}
+	_, owner, err := t.Tenants.GetTenantWithOwner(ctx, it.Tenant)
+	absent := errors.Is(err, tenant.ErrTenantNotFound)
+	switch {
+	case err != nil && !absent:
+		return fmt.Errorf("firstboot seed: %s: read the tenant's owner: %w", it, err)
+	case absent && it.Kind != seed.KindTenant:
+		return nil
+	case !absent && owner != t.owner():
+		return nil
+	}
+	return t.removeOwned(ctx, it)
+}
+
+// removeOwned removes an item of a tenant Remove found to be this seed's.
+func (t *Target) removeOwned(ctx context.Context, it seed.Item) error {
+	switch it.Kind {
 	case seed.KindTenant:
-		if err := t.Tenants.UndoCreateTenant(ctx, it.Tenant); err != nil && !errors.Is(err, tenant.ErrTenantNotFound) {
+		// An absent record is undone too: an earlier undo may have stopped
+		// after it removed the record.
+		if err := t.Tenants.UndoOwnedCreate(ctx, it.Tenant, t.owner()); err != nil && !errors.Is(err, tenant.ErrTenantNotFound) {
 			return err
 		}
 		return nil

@@ -534,7 +534,11 @@ type TenantProvisionConfig struct {
 	// as part of its creation. Optional, and required for AdminCertPEM.
 	TrustAnchorsPEM []byte
 
-	// CreateOptions are applied to the tenant record's creation.
+	// CreateOptions are applied to the tenant record's creation. With
+	// tenant.WithCreateOwner among them, this call may finish that owner's
+	// own interrupted create: the account the interrupted run left under
+	// AdminUsername is deleted and created again, so the admin always ends
+	// bound to this call's credential.
 	CreateOptions []tenant.CreateTenantOption
 
 	// Exclusive makes provisioning a creation rather than a convergence: an
@@ -876,6 +880,12 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 		// ProvisionTenant, and must stay deletable so a tenant can be fully
 		// deprovisioned. Immutability is reserved for the single system-tenant
 		// admin that pkg/firstboot.Initialize mints.
+		// An existing tenant (createdInfo nil) keeps its admin.
+		if createdInfo != nil && tenant.CreateOwnerOf(cfg.CreateOptions...) != "" {
+			if err := dropInterruptedAdmin(ctx, deps, cfg.TenantID, adminUsername); err != nil {
+				return fail(err)
+			}
+		}
 		// Deferred enrollment (#193) landed on main during this branch. Both
 		// sides of the conflict are load-bearing and neither supersedes the
 		// other: the admin has no email login key AND, under deferred mode,
@@ -1447,6 +1457,36 @@ func resolveExistingTenantAdmin(ctx context.Context, deps Dependencies, tenantID
 		return nil, err
 	}
 	return existing, nil
+}
+
+// dropInterruptedAdmin deletes the account an interrupted run of an owned
+// provisioning (tenant.WithCreateOwner) left under username. That
+// run may have stopped before it bound the account's certificate, so the
+// account is created anew rather than trusted. It runs only while the owner's
+// tenant is still provisioning, so no one has ever authenticated as it.
+func dropInterruptedAdmin(ctx context.Context, deps Dependencies, tenantID, username string) error {
+	lookup, ok := deps.Users.(AdminUserLookup)
+	if !ok {
+		return &MissingProvisioningSeamError{Seam: "Dependencies.Users with GetUserByUsername, to resume an interrupted provisioning"}
+	}
+	left, err := lookup.GetUserByUsername(ctx, tenantID, username)
+	var absent *user.UserNotFoundError
+	if errors.As(err, &absent) {
+		return nil
+	}
+	if err != nil {
+		return &TenantAdminUserCreationError{Cause: err}
+	}
+	d, ok := deps.Users.(userDeleter)
+	if !ok {
+		return &MissingProvisioningSeamError{Seam: "Users.DeleteUser"}
+	}
+	if err := d.DeleteUser(ctx, left.ID); err != nil {
+		return &TenantAdminUserCreationError{Cause: err}
+	}
+	deps.Logger.Info("bootstrap: deleted the admin account an interrupted provisioning left",
+		slog.String("tenant", tenantID), slog.Uint64("user_id", left.ID))
+	return nil
 }
 
 // seedTenantRoles installs the tenant-scoped built-in roles. Already-exists

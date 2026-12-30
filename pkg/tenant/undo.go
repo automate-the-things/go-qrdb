@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -24,6 +25,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
 // tombstoneMinter builds the tombstone a teardown's fence writes:
@@ -95,10 +98,29 @@ func WithTenantUndoGate(required func() error) TenantServiceOption {
 // fence writing an undone tombstone instead of a retired one. While the
 // tenant-undo feature is not active it is DeleteTenant.
 func (s *TenantService) UndoCreateTenant(ctx context.Context, tenantID string) error {
-	if !s.undoActive() {
-		return s.DeleteTenant(ctx, tenantID)
+	return s.undoCreate(ctx, tenantID, "")
+}
+
+// UndoOwnedCreate is UndoCreateTenant for a tenant created under owner
+// (WithCreateOwner) only: the record whose owner is checked is the record the
+// fence removes, so a tenant another caller commits under the id meanwhile is
+// left as it is. A tenant that carries another owner, or none, is reported as
+// ErrTenantNotFound, as an absent one is. An absent record starts no
+// teardown; one an earlier undo already fenced is finished.
+func (s *TenantService) UndoOwnedCreate(ctx context.Context, tenantID, owner string) error {
+	if owner == "" {
+		return errUndoWithoutOwner
 	}
-	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone); err != nil {
+	return s.undoCreate(ctx, tenantID, owner)
+}
+
+// undoCreate is UndoCreateTenant, limited to a tenant created under owner
+// unless owner is empty.
+func (s *TenantService) undoCreate(ctx context.Context, tenantID, owner string) error {
+	if !s.undoActive() {
+		return s.deleteTenant(ctx, tenantID, newTombstone, owner)
+	}
+	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone, owner); err != nil {
 		return err
 	}
 	// This node acknowledges its own cleanup now rather than at its next
@@ -113,10 +135,25 @@ func (s *TenantService) UndoCreateTenant(ctx context.Context, tenantID string) e
 
 // UndoCreateTenant undoes a tenant create. See TenantService.UndoCreateTenant.
 func (s *kvTenantService) UndoCreateTenant(ctx context.Context, tenantID string) error {
-	if !s.undoActive() {
-		return s.DeleteTenant(ctx, tenantID)
+	return s.undoCreate(ctx, tenantID, "")
+}
+
+// UndoOwnedCreate undoes a tenant create made under owner only. See
+// TenantService.UndoOwnedCreate.
+func (s *kvTenantService) UndoOwnedCreate(ctx context.Context, tenantID, owner string) error {
+	if owner == "" {
+		return errUndoWithoutOwner
 	}
-	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone); err != nil {
+	return s.undoCreate(ctx, tenantID, owner)
+}
+
+// undoCreate is UndoCreateTenant, limited to a tenant created under owner
+// unless owner is empty.
+func (s *kvTenantService) undoCreate(ctx context.Context, tenantID, owner string) error {
+	if !s.undoActive() {
+		return s.deleteTenant(ctx, tenantID, newTombstone, owner)
+	}
+	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone, owner); err != nil {
 		return err
 	}
 	// The teardown above already reclaimed what this service holds; see
@@ -534,6 +571,180 @@ func putDeletionTombstone(ctx context.Context, store undoStore, id string, data 
 		}
 	}
 	return &StoreError{Op: "put-tombstone", Err: errTombstoneContended}
+}
+
+// errUndoWithoutOwner refuses an UndoOwnedCreate that names no owner: it
+// would match every tenant whose create named none.
+var errUndoWithoutOwner = errors.New("tenant: an owned undo names no create owner")
+
+// requireRecordOwner refuses the stored tenant record data with
+// ErrTenantNotFound unless it was created under owner. An empty owner
+// requires none.
+func requireRecordOwner(data []byte, owner string) error {
+	if owner == "" {
+		return nil
+	}
+	got, err := recordOwner(data)
+	if err != nil {
+		return err
+	}
+	if got != owner {
+		return ErrTenantNotFound
+	}
+	return nil
+}
+
+// guardedBatcher is the store's atomic multi-key write; see
+// kvstore.MultiGuardedBatchKVStore. It is trusted only when the store also
+// reports it (kvstore.HasGuardedBatch).
+type guardedBatcher interface {
+	PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error)
+}
+
+// readRaw returns the bytes stored under key, nil when it is absent under
+// either store convention.
+func readRaw(ctx context.Context, store undoStore, op, key string) ([]byte, error) {
+	data, err := store.Get(ctx, key)
+	if err != nil {
+		if isAbsent(err) {
+			return nil, nil
+		}
+		return nil, &StoreError{Op: op, Err: err}
+	}
+	return data, nil
+}
+
+// fenceOwned is the fence of an undo limited to owner's tenant: it writes ts
+// and removes id's record, and it removes only a record whose owner it
+// checked. Every write is conditioned on the bytes that were checked, so a
+// record replaced in between is read, and its owner checked, again.
+//
+// It returns nil once id is fenced and its record gone, by this undo or by
+// another teardown that got there first; ErrTenantNotFound when the record is
+// another caller's, or is absent and nothing fences the id; and
+// *TenantDeletedError when an undo meets a retirement. The caller must hold
+// id in undoAckHolds.
+func fenceOwned(ctx context.Context, store undoStore, id, owner string, ts *Tombstone) error {
+	batch, ok := store.(guardedBatcher)
+	if !ok || !kvstore.HasGuardedBatch(store) {
+		return fenceOwnedStepwise(ctx, store, id, owner, ts)
+	}
+	next, err := json.Marshal(ts)
+	if err != nil {
+		return &StoreError{Op: "marshal-tombstone", Err: err}
+	}
+	recordKey, tombKey := metadataPrefix+id, tombstoneKey(id)
+	for attempt := 0; attempt < maxTeardownFenceAttempts; attempt++ {
+		record, gone, err := ownedRecordToFence(ctx, store, id, owner)
+		if err != nil || gone {
+			return err
+		}
+		prev, err := readRaw(ctx, store, "tombstone-get", tombKey)
+		if err != nil {
+			return err
+		}
+		keep, err := keepsTombstone(id, prev, ts)
+		if err != nil {
+			return err
+		}
+		writes := []kvstore.KV{{Key: recordKey, Delete: true}}
+		if !keep {
+			writes = append(writes, kvstore.KV{Key: tombKey, Value: next})
+		}
+		applied, err := batch.PutAllIfAllUnchanged(ctx,
+			[]kvstore.Guard{{Key: recordKey, Value: record}, {Key: tombKey, Value: prev}}, writes)
+		if err != nil {
+			return &StoreError{Op: "fence-owned", Err: err}
+		}
+		if applied {
+			return nil
+		}
+	}
+	return &TenantUndoPendingError{TenantID: id, RetryAfter: UndoPendingRetryAfter}
+}
+
+// ownedRecordToFence reads id's record for a fence limited to owner. gone
+// reports a record already removed by a teardown whose tombstone fences the
+// id, which leaves the caller that teardown to finish.
+func ownedRecordToFence(ctx context.Context, store undoStore, id, owner string) (record []byte, gone bool, err error) {
+	record, err = readRaw(ctx, store, "get", metadataPrefix+id)
+	if err != nil {
+		return nil, false, err
+	}
+	if record != nil {
+		return record, false, requireRecordOwner(record, owner)
+	}
+	tomb, err := readRaw(ctx, store, "tombstone-get", tombstoneKey(id))
+	if err != nil {
+		return nil, false, err
+	}
+	if tomb == nil {
+		return nil, false, ErrTenantNotFound
+	}
+	return nil, true, nil
+}
+
+// keepsTombstone decides, by putTombstone's rules, what a fence writing ts
+// does with the stored tombstone prev: an undo never replaces a retirement
+// (*TenantDeletedError), and a retirement that already carries its deletion
+// record is kept.
+func keepsTombstone(id string, prev []byte, ts *Tombstone) (keep bool, err error) {
+	if prev == nil {
+		return false, nil
+	}
+	var held Tombstone
+	decoded := json.Unmarshal(prev, &held) == nil
+	if ts.Undone() {
+		if !decoded || !held.Undone() {
+			return false, &TenantDeletedError{TenantID: id, DeletedAt: held.DeletedAt}
+		}
+		return false, nil
+	}
+	return decoded && !held.Undone() && held.Deletion != nil, nil
+}
+
+// fenceOwnedStepwise is fenceOwned on a store without the atomic batch: the
+// tombstone first, as every fence writes it, then the record, removed only
+// while it still holds the bytes whose owner was checked. When the record
+// turns out to be another caller's, the tombstone this call wrote is
+// withdrawn, so that tenant is left as it was.
+func fenceOwnedStepwise(ctx context.Context, store undoStore, id, owner string, ts *Tombstone) error {
+	cad, ok := store.(compareAndDeleter)
+	if !ok {
+		return ErrTenantStoreNotAtomic
+	}
+	written, err := json.Marshal(ts)
+	if err != nil {
+		return &StoreError{Op: "marshal-tombstone", Err: err}
+	}
+	fenced := false
+	for attempt := 0; attempt < maxTeardownFenceAttempts; attempt++ {
+		record, gone, err := ownedRecordToFence(ctx, store, id, owner)
+		if fenced && errors.Is(err, ErrTenantNotFound) {
+			// Conditioned on this call's own bytes: a tombstone another
+			// teardown has written since is not touched.
+			if _, werr := cad.CompareAndDelete(ctx, tombstoneKey(id), written); werr != nil {
+				return &StoreError{Op: "tombstone-withdraw", Err: werr}
+			}
+		}
+		if err != nil || gone {
+			return err
+		}
+		if !fenced {
+			if err := putTombstone(ctx, store, id, ts); err != nil {
+				return err
+			}
+			fenced = true
+		}
+		removed, err := cad.CompareAndDelete(ctx, metadataPrefix+id, record)
+		if err != nil {
+			return &StoreError{Op: "delete", Err: err}
+		}
+		if removed {
+			return nil
+		}
+	}
+	return &TenantUndoPendingError{TenantID: id, RetryAfter: UndoPendingRetryAfter}
 }
 
 // releaseUndone deletes id's undone tombstone once every roster member has
