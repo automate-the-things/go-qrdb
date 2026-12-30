@@ -200,6 +200,8 @@ type blockingChain struct {
 
 func (b *blockingChain) wait(ctx context.Context) error {
 	if b.err != nil {
+		// The sleep is the slow statement itself: it has to outlast the
+		// expiring interceptor's deadline, so there is no condition to wait for.
 		time.Sleep(b.delay)
 		return b.err
 	}

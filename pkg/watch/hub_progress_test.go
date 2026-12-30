@@ -210,13 +210,12 @@ func TestWatch_StartRevision_ProgressNotify_NoWatermarkAfterOverflow(t *testing.
 			t.Fatal(err)
 		}
 		// Created and revision 1 fill the buffer; revision 2 overflows it and
-		// the replay stops at the gate.
-		deadline := time.Now().Add(3 * time.Second)
-		for w.Err() == nil {
-			if time.Now().After(deadline) {
-				t.Fatal("replay did not overflow the buffer")
-			}
-			time.Sleep(time.Millisecond)
+		// the replay stops at the gate. The overflow cancels the watcher once
+		// its error is set.
+		select {
+		case <-w.(*watcher).ctx.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("replay did not overflow the buffer")
 		}
 		<-w.Events()
 		<-w.Events()

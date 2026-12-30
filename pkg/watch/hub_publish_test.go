@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 )
 
@@ -176,14 +178,13 @@ func TestHub_AttachHistory_RegistrationWaitsForRecovery(t *testing.T) {
 		close(attached)
 	}()
 	// Wait until AttachHistory holds pubMu, cancelling the old watch.
-	deadline := time.Now().Add(3 * time.Second)
-	for h.pubMu.TryRLock() {
-		h.pubMu.RUnlock()
-		if time.Now().After(deadline) {
-			t.Fatal("recovery never took pubMu")
+	require.Eventually(t, func() bool {
+		if h.pubMu.TryRLock() {
+			h.pubMu.RUnlock()
+			return false
 		}
-		time.Sleep(time.Millisecond)
-	}
+		return true
+	}, 3*time.Second, time.Millisecond, "recovery never took pubMu")
 	ch := make(chan Watcher, 1)
 	go func() {
 		w, werr := h.Watch(context.Background(), "b", revisionStream())
@@ -192,6 +193,8 @@ func TestHub_AttachHistory_RegistrationWaitsForRecovery(t *testing.T) {
 		}
 		ch <- w
 	}()
+	// This sleep shows that nothing happens: the registration has no event to
+	// wait for while the recovery holds pubMu, so it is given time to go wrong.
 	time.Sleep(30 * time.Millisecond)
 	select {
 	case w := <-ch:

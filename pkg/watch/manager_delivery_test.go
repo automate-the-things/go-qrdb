@@ -91,10 +91,9 @@ func TestDeliverEvents_StreamError(t *testing.T) {
 	mgr.NotifyPut([]byte("err-key"), nil, []byte("v"), 1, 1)
 
 	// The cancellation IS the thing under test, so it is also the signal: wait
-	// for it rather than for a duration. The sleeps this replaced were also the
-	// only reason the emptiness check below looked meaningful — this stream's
-	// Send always fails, so nothing can ever reach its channel and that
-	// assertion cannot fail on its own. The cancellation assertion can.
+	// for it rather than for a duration. This stream's Send always fails, so
+	// nothing can ever reach its channel and the emptiness check below cannot
+	// fail on its own. The cancellation assertion can.
 	select {
 	case <-w.ctx.Done():
 	case <-ctx.Done():
@@ -109,14 +108,6 @@ func TestDeliverEvents_StreamError(t *testing.T) {
 	assert.Empty(t, stream.ch, "no events should be delivered after a send error cancels the watch")
 }
 
-// TestConvertEvents_DeleteEvent verifies that convertEvents produces a
-// ManagerEventTypeDelete event when a DELETE watch event is received.
-// TestSendEvent_FilterNoPut verifies that sendEvent discards PUT events when
-// the NoPut filter is set.
-// TestSendEvent_FilterNoDelete verifies that sendEvent discards DELETE events
-// when the NoDelete filter is set.
-// TestWatch_ContextCancellation verifies that Watch cleans up properly when
-// the context is cancelled before any event is received.
 // TestWatch_DeleteEventNilPrevKv verifies that a delete event with no PrevKv
 // produces a nil Value in the ManagerEvent.
 func TestWatch_DeleteEventNilPrevKv(t *testing.T) {
