@@ -340,7 +340,7 @@ type mockIndexService struct {
 // column names and materialized rows, failing t immediately on error.
 func runSQL(t *testing.T, eng *sqle.Engine, dbName, tenantID, query string) ([]string, []gmssql.Row) {
 	t.Helper()
-	sess := provider.NewSession(gmssql.NewBaseSession(), &auth.Identity{Subject: "test", TenantID: tenantID})
+	sess := provider.NewSession(gmssql.NewBaseSessionWithVariables(eng.Variables()), &auth.Identity{Subject: "test", TenantID: tenantID})
 	sqlCtx := gmssql.NewContext(context.Background(), gmssql.WithSession(sess))
 	sqlCtx.SetCurrentDatabase(dbName)
 

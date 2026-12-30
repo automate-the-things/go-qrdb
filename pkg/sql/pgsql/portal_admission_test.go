@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/dolthub/go-mysql-server/sql/variables"
 	wire "github.com/jeroenrinzema/psql-wire"
 	"github.com/jeroenrinzema/psql-wire/codes"
 	psqlerr "github.com/jeroenrinzema/psql-wire/errors"
@@ -108,7 +109,7 @@ func newCountingAdmittingPortals(t *testing.T) (*admittingPortals, *countingPort
 	t.Helper()
 	inner := &countingPortals{}
 	adm := &suspendableAdmitter{}
-	ctx, err := newConnectionSessionHandler(provider.WithSessionAdmitter(adm))(context.Background())
+	ctx, err := newConnectionSessionHandler(variables.NewEngineVariables(), provider.WithSessionAdmitter(adm))(context.Background())
 	require.NoError(t, err)
 	return &admittingPortals{PortalCache: inner}, inner, ctx, adm
 }

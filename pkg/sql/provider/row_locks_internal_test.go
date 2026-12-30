@@ -113,9 +113,14 @@ func TestToInt64_EveryWidth(t *testing.T) {
 }
 
 func TestSessionSettings_FallBackToDefaults(t *testing.T) {
-	// A session built over a variable registry without the QRDB variables
-	// (an empty map) answers the defaults.
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	// A session that belongs to no engine has no variables, and answers the
+	// defaults.
+	bare := NewSession(sqle.NewBaseSession(), nil)
+	bareCtx := sqle.NewContext(context.Background(), sqle.WithSession(bare))
+	assert.Equal(t, ConcurrencyDatabase, bare.concurrencyChoice(bareCtx))
+	assert.Equal(t, 50*time.Second, bare.lockWaitTimeout(bareCtx))
+
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	require.NoError(t, sess.SetSessionVariable(ctx, LockWaitTimeoutVariable, int64(7)))
 	assert.Equal(t, 7*time.Second, sess.lockWaitTimeout(ctx))
@@ -222,7 +227,7 @@ func TestCurrentRead_WithoutMVCC_IsRefused(t *testing.T) {
 
 func TestLockKeys_WithoutLockTableOrWriteSet(t *testing.T) {
 	tbl := &RelationalTable{def: &service.TableDef{Name: "t"}}
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	require.NoError(t, tbl.lockKeys(ctx, []string{"k"}, lockRequest{mode: rowlock.ModeShared}), "no transaction, nothing to own the lock")
 

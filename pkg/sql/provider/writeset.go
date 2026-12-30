@@ -177,14 +177,6 @@ var isolationLevelNames = map[IsolationLevel]string{
 	IsolationWrittenReads: "written+reads",
 }
 
-// isolationLevelOrder fixes the order the levels are registered in as the
-// qrdb_isolation enum's values, weakest first, so that the numeric aliases
-// MySQL accepts for an ENUM system variable (SET qrdb_isolation = 1) read as
-// increasing strictness. That ordinal is deliberately independent of the Go
-// constants' own values, which instead put the DEFAULT at zero so that an
-// IsolationLevel field left uninitialized means "behave exactly as before".
-var isolationLevelOrder = []IsolationLevel{IsolationNone, IsolationWritten, IsolationWrittenReads}
-
 // isolationLevels resolves a qrdb_isolation spelling back to its level. It
 // is derived from isolationLevelNames so the two can never disagree.
 var isolationLevels = func() map[string]IsolationLevel {

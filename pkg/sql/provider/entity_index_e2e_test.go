@@ -151,7 +151,7 @@ func (h *indexE2E) emails(t *testing.T, query string) []string {
 	t.Helper()
 	eng := engine.New(engine.Config{Provider: h.prov})
 	defer func() { require.NoError(t, eng.Close()) }()
-	session := provider.NewSession(sqle.NewBaseSession(), &auth.Identity{TenantID: "acme"})
+	session := provider.NewSession(sqle.NewBaseSessionWithVariables(eng.Variables()), &auth.Identity{TenantID: "acme"})
 	ctx := sqle.NewContext(t.Context(), sqle.WithSession(session))
 	ctx.SetCurrentDatabase(indexE2EDatabase)
 

@@ -31,7 +31,7 @@ import (
 // writes in the store only once the statement ends -- as a client does.
 func autocommitStatement(t *testing.T) (*sqle.Context, func() error) {
 	t.Helper()
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	_, err := sess.StartTransaction(ctx, sqle.ReadWrite)
 	require.NoError(t, err)

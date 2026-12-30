@@ -85,13 +85,14 @@ func newBenchHarness(t fatalf, identity *auth.Identity) *benchHarness {
 	prov := provider.NewProvider(
 		benchDatabase, h.KVSvc, provider.WithRegistry(h.Registry))
 
-	base := sqle.NewBaseSessionWithClientServer("bench",
-		sqle.Client{User: identity.Subject, Address: "bench"}, benchConnID.Add(1))
+	eng := engine.New(engine.Config{Provider: prov})
+	base := sqle.NewBaseSessionWithClientServerWithVariables("bench",
+		sqle.Client{User: identity.Subject, Address: "bench"}, benchConnID.Add(1), eng.Variables())
 	base.SetCurrentDatabase(benchDatabase)
 
 	bh := &benchHarness{
 		harness:  h,
-		engine:   engine.New(engine.Config{Provider: prov}),
+		engine:   eng,
 		session:  provider.NewSession(base, identity),
 		identity: identity,
 	}
@@ -100,8 +101,8 @@ func newBenchHarness(t fatalf, identity *auth.Identity) *benchHarness {
 	// never the thing under test, and so a latched-database benchmark starts
 	// from a table that already exists.
 	setupSession := provider.NewSession(
-		sqle.NewBaseSessionWithClientServer("bench-setup",
-			sqle.Client{User: "operator", Address: "bench"}, benchConnID.Add(1)), benchSystemIdentity)
+		sqle.NewBaseSessionWithClientServerWithVariables("bench-setup",
+			sqle.Client{User: "operator", Address: "bench"}, benchConnID.Add(1), eng.Variables()), benchSystemIdentity)
 	setupSession.SetCurrentDatabase(benchDatabase)
 	setupCtx := sqle.NewContext(context.Background(), sqle.WithSession(setupSession))
 	setupCtx.SetCurrentDatabase(benchDatabase)
@@ -126,8 +127,8 @@ func newBenchHarness(t fatalf, identity *auth.Identity) *benchHarness {
 // identity's grants from another identity's session, which is the only way to
 // tell a per-session decision from a per-catalog one.
 func (b *benchHarness) as(identity *auth.Identity) *benchHarness {
-	base := sqle.NewBaseSessionWithClientServer("bench",
-		sqle.Client{User: identity.Subject, Address: "bench"}, benchConnID.Add(1))
+	base := sqle.NewBaseSessionWithClientServerWithVariables("bench",
+		sqle.Client{User: identity.Subject, Address: "bench"}, benchConnID.Add(1), b.engine.Variables())
 	base.SetCurrentDatabase(benchDatabase)
 	return &benchHarness{
 		harness:  b.harness,

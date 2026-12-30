@@ -146,7 +146,7 @@ func (m *mockKVService) ExistsWithConsistency(_ context.Context, _ string, _ con
 
 // newTestContext creates a sql.Context for testing with a default session.
 func newTestContext() *sqle.Context {
-	return sqle.NewContext(context.Background())
+	return sqle.NewContextWithVariables(context.Background(), engineVariables())
 }
 
 // ---------------------------------------------------------------------------
