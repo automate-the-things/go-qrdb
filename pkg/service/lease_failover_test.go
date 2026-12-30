@@ -31,6 +31,7 @@ import (
 	"time"
 
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock/clocktest"
@@ -38,7 +39,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
-	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // failoverCheckpointInterval keeps the checkpoint, and so every replication

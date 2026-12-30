@@ -20,9 +20,10 @@ import (
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 )
 
 func TestAdminService_MintJoinToken_NotConfigured(t *testing.T) {

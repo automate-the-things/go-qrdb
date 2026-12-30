@@ -20,9 +20,10 @@ import (
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 )
 
 // testSettlePolicy is a wait long enough that no test here outlasts it by
