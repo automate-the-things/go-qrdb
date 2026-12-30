@@ -34,6 +34,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek/dektest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume/volumetest"
 )
@@ -72,7 +73,7 @@ func newRouteTableServer(t *testing.T) *Server {
 	adminSvc := newDefaultAdminSvc()
 	dbSvc := &mockDatabaseService{}
 
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatalf("dek keyring: %v", err)
 	}
