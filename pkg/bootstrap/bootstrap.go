@@ -471,12 +471,11 @@ func strategyInForce(b *seal.StorageBarrier, configured seal.StrategyID) seal.St
 // established during ProvisionTenant.
 //
 // This seam exists so every consumer composes tenant-admin onboarding the
-// same way (owner ruling 2026-09-01, company doc 08 §"Admin enrollment"):
-// certificate enrollment stays in qrdb, while the invitation path — issuing
-// a single-use token via pkg/invite's TenantInviteStore and binding the
-// first auth factor at redemption — is layered by the composing host
-// (go-quicbaas) on top of the deferred mode. System-level bootstrap remains
-// cert-only and has no such mode.
+// same way: certificate enrollment stays in qrdb, while the invitation path
+// — issuing a single-use token via pkg/invite's TenantInviteStore and
+// binding the first auth factor at redemption — is layered by the composing
+// host (go-quicbaas) on top of the deferred mode. System-level bootstrap
+// remains cert-only and has no such mode.
 type AdminEnrollmentMode string
 
 const (
@@ -695,14 +694,13 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 	// Every write below that goes through a routed IAM service (roles,
 	// users, cert bindings) acts on THIS tenant's own initial records, not
 	// on an existing tenant's data: tenant.EffectiveTenant has no
-	// system-tenant lift (owner ruling, 2026-10-01), so the caller's own
-	// identity tenant no longer carries this call across to a brand-new
-	// tenant on its own. Provisioning is legitimately privileged here --
-	// ProvisionTenant itself is reached only through the ScopeCross
-	// tenants:create gate -- so the context is rebound to the tenant being
-	// created for the rest of this call. This does not touch the
-	// authenticated IDENTITY (a separate context key), so audit trails still
-	// name the real caller as the actor.
+	// system-tenant lift, so the caller's own identity tenant no longer
+	// carries this call across to a brand-new tenant on its own.
+	// Provisioning is legitimately privileged here -- ProvisionTenant itself
+	// is reached only through the ScopeCross tenants:create gate -- so the
+	// context is rebound to the tenant being created for the rest of this
+	// call. This does not touch the authenticated IDENTITY (a separate
+	// context key), so audit trails still name the real caller as the actor.
 	ctx = tenant.WithTenantID(ctx, cfg.TenantID)
 	mode := cfg.AdminEnrollment
 	if mode == "" {
@@ -711,9 +709,9 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 	switch mode {
 	case AdminEnrollCert:
 	case AdminEnrollDeferred:
-		// System-level enrollment is cert-only, always (company doc 08):
-		// a deferred, invitation-activated identity is not an acceptable
-		// bootstrap anchor for the tenant that guards barrier material.
+		// System-level enrollment is cert-only, always: a deferred,
+		// invitation-activated identity is not an acceptable bootstrap
+		// anchor for the tenant that guards barrier material.
 		if cfg.TenantID == tenantid.System {
 			return nil, &SystemTenantDeferredEnrollmentError{}
 		}

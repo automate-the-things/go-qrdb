@@ -488,9 +488,9 @@ func (c *Chain) CreateWithKey(w Writer, id LogID, desc Descriptor, key SigningKe
 
 // CreateWithSealedKey stages a new log as CreateWithKey does, with a key
 // record whose PKCS8 the proposer sealed under a database barrier after it
-// matched the key against the descriptor (a barrier database's logs, owner
-// ruling 1234). The sealed record cannot be decoded here, so only its
-// version is checked against the descriptor's one key.
+// matched the key against the descriptor (a barrier database's logs). The
+// sealed record cannot be decoded here, so only its version is checked
+// against the descriptor's one key.
 func (c *Chain) CreateWithSealedKey(w Writer, id LogID, desc Descriptor, key SigningKey) error {
 	if len(desc.Keys) != 1 {
 		return &InvalidDescriptorError{Reason: "a log created with its key records exactly that key, not " + strconv.Itoa(len(desc.Keys))}
@@ -584,8 +584,8 @@ func (c *Chain) RotateKey(r storage.Reader, w Writer, id LogID, next HeadKey, re
 
 // RotateSealedKey records next as RotateKey does, with its key record whose
 // PKCS8 the proposer sealed under a database barrier after it matched the
-// key (a barrier database's logs, owner ruling 1234). The sealed record
-// cannot be decoded here, so only its version is checked against next.
+// key (a barrier database's logs). The sealed record cannot be decoded
+// here, so only its version is checked against next.
 func (c *Chain) RotateSealedKey(r storage.Reader, w Writer, id LogID, next HeadKey, record SigningKey) error {
 	if err := id.Validate(); err != nil {
 		return err
