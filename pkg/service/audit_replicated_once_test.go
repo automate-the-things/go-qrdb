@@ -20,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"github.com/jeremyhahn/go-quicraft/pkg/writemode"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -29,8 +31,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
-	"github.com/jeremyhahn/go-quicraft/pkg/writemode"
 )
 
 // auditInstanceGroup is a replicated group's audit instance as the state
