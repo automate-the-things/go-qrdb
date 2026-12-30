@@ -16,7 +16,9 @@ package database
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +42,18 @@ const CatalogKeyPrefix = "__sys:dbcatalog/"
 // key, so a record written under one is found under the other.
 func CatalogKey(tenantID, name string) string {
 	return CatalogKeyPrefix + tenantid.Normalize(tenantID) + "/" + name
+}
+
+// NewDatabaseID returns a fresh database id: 128 random bits, hex encoded.
+// It is opaque (nothing about the database's name or tenant can be read
+// from it) and, being random at that width, never reused: a database
+// dropped and created again under the same name gets a different id.
+func NewDatabaseID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", &DatabaseIDError{Err: err}
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // catalogGenerationPrefix is the key prefix of the per-name generation
@@ -198,21 +212,31 @@ type recordExtension struct {
 	DataDir        string `json:"data_dir,omitempty"`
 	DataDirDefault bool   `json:"data_dir_default,omitempty"`
 	Generation     uint64 `json:"generation,omitempty"`
+	ID             string `json:"id,omitempty"`
 }
 
 // encodeCatalogRecord returns the stored form of meta: the record, holding
-// only fields every released reader of it knows, and its extension.
+// only fields every released reader of it knows, and its extension. An id
+// equal to the database's name is left out of both: decodeCatalogRecord reads
+// a record without an id as having its name for one. Provisional is the one
+// newer field kept in the record: a binary that does not know it must refuse
+// the record, never serve a database whose create may still be refused. An
+// accepted create leaves the field out.
 func encodeCatalogRecord(meta DatabaseMeta) (record, extension []byte, err error) {
+	if meta.ID == meta.Name {
+		meta.ID = ""
+	}
 	extension, err = json.Marshal(recordExtension{
 		Incarnation:    meta.Incarnation,
 		DataDir:        meta.DataDir,
 		DataDirDefault: meta.DataDirDefault,
 		Generation:     meta.Generation,
+		ID:             meta.ID,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	meta.DataDirDefault, meta.Generation = false, 0
+	meta.DataDirDefault, meta.Generation, meta.ID = false, 0, ""
 	record, err = json.Marshal(meta)
 	if err != nil {
 		return nil, nil, err
@@ -238,6 +262,9 @@ func extendRecord(recordKey string, meta *DatabaseMeta, data []byte) (bool, erro
 		return false, nil
 	}
 	meta.Generation = ext.Generation
+	if ext.ID != "" {
+		meta.ID = ext.ID
+	}
 	if ext.DataDir != meta.DataDir {
 		return false, nil
 	}
@@ -993,6 +1020,9 @@ func (c *KVCatalog) storeFor(ctx context.Context, tenantID string) (kvstore.Atom
 // Create implements Catalog.
 func (c *KVCatalog) Create(ctx context.Context, meta DatabaseMeta) error {
 	key := CatalogKey(meta.TenantID, meta.Name)
+	if meta.ID == "" {
+		return &DatabaseIDRequiredError{Name: meta.Name}
+	}
 	store, inHome, err := c.storeFor(ctx, meta.TenantID)
 	if err != nil {
 		return err
@@ -1639,12 +1669,23 @@ func scanCatalog(ctx context.Context, store kvstore.KVStore, prefix string) ([]D
 // extension (extendRecord). A field this
 // build does not know is refused rather than dropped, so a record written
 // by a newer node is not rewritten without it.
+//
+// A record without an id, in itself or in its extension, has its name for
+// its id. That is the record of a database every node provisions
+// (encodeCatalogRecord), and one written
+// before database ids existed: the placement table of that version keyed the
+// database's entry by its name (placement.decodePlacement reads such an
+// entry's id as that name), so both resolve to the same entry through an
+// upgrade.
 func decodeCatalogRecord(key string, data []byte) (DatabaseMeta, error) {
 	var meta DatabaseMeta
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&meta); err != nil {
 		return DatabaseMeta{}, &CatalogReadError{Key: key, Err: err}
+	}
+	if meta.ID == "" {
+		meta.ID = meta.Name
 	}
 	return meta, nil
 }

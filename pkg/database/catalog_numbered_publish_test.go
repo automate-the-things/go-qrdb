@@ -81,7 +81,7 @@ func TestKVCatalog_GuardedBatchPublishesNumberAndRecordTogether(t *testing.T) {
 		dropped = createGeneration(t, other, "acme", "orders", "i2")
 		dropGeneration(t, other, "acme", "orders", "i2")
 	}
-	if err := cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	got, err := cat.Get(ctx, "acme", "orders")
@@ -113,7 +113,7 @@ func TestKVCatalog_GuardedBatchCreateOfAnExistingNameIsRefused(t *testing.T) {
 	if g := createGeneration(t, cat, "acme", "orders", "i1"); g != 1 {
 		t.Fatalf("first create: generation = %d, want 1", g)
 	}
-	err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i2"})
+	err = cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i2"})
 	var exists *AlreadyExistsError
 	if !errors.As(err, &exists) {
 		t.Fatalf("second Create = %v, want *AlreadyExistsError", err)
@@ -150,7 +150,7 @@ func TestKVCatalog_GuardedBatchRefusesACorruptCounter(t *testing.T) {
 			if err := store.Put(ctx, catalogGenerationKey("acme", "orders"), tc.value); err != nil {
 				t.Fatalf("Put: %v", err)
 			}
-			err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
+			err = cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
 			var corrupt *CatalogGenerationCorruptError
 			if !errors.As(err, &corrupt) || corrupt.Size != len(tc.value) {
 				t.Fatalf("Create = %v, want *CatalogGenerationCorruptError size %d", err, len(tc.value))

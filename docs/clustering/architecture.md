@@ -703,7 +703,9 @@ command is one entry in the same list.
 - **Before activation** a group that is not enabled keeps the path every binary
   understands: for guarded writes, a write that carries only a database's drop
   fence is proposed unguarded, and the fence is the check made when the
-  database is resolved. A write with any other guard is refused with a
+  database is resolved. A shared-store write or audit append is likewise
+  proposed without its isolation guard, because a tightening is refused until
+  the feature is active. A write with any other guard is refused with a
   `*NotActivatedError` and proposes nothing.
 - **One binary, no gate.** A standalone node, and a host with no transport
   (a single-node cluster, a volume tenant's host), holds only this binary: it

@@ -162,7 +162,9 @@ var hardConfinedMaterialPrefixes = []string{
 // The records the catalog keeps beside a database's record follow the same
 // rule: its extension, its revision, its name's generation counter, the
 // claim on its root directory, and the mark that a tenant's claims are
-// indexed. KVCatalog writes them in the batch that writes the record.
+// indexed. KVCatalog writes them in the batch that writes the record. So does
+// its drop record (database.DropRecordKeyPrefix), which names the placement a
+// resumed drop tears down.
 //
 // holds.KeyPrefix holds the hold records: a target is out of service while
 // one stands, and only its source lifts it. One deleted through the embedded
@@ -188,6 +190,7 @@ var hardConfinedWholePrefixes = []string{
 	catalogRevisionConfinedPrefix,
 	database.RootClaimKeyPrefix,
 	database.RootClaimIndexedPrefix,
+	database.DropRecordKeyPrefix,
 	holds.KeyPrefix,
 }
 

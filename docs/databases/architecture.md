@@ -62,10 +62,10 @@ node-level settings decide instead.
 
 | Path | What serves the data plane | Engines served | Honours the database's `backend`? |
 |---|---|---|---|
-| Prefix or barrier tenant, no per-database barrier | the shared system shard, under a `<tenant>/<db>/` key prefix | all except vector (vector goes to the node-local store below) | **no** — the node's `--sm` / `raft.sm_type` in raft mode, or the node's single local store in standalone mode |
+| Prefix or barrier tenant, no per-database barrier | the shared system shard, under a `<tenant>/<db>/` key prefix | all except vector (a prefix tenant's vectors go to the node-local store below, a barrier tenant's to its home store) | **no** — the node's `--sm` / `raft.sm_type` in raft mode, or the node's single local store in standalone mode |
 | Prefix or barrier tenant, database with its own barrier and an explicit data directory | the database's own store, opened by `database.Manager` | **KV and collections only**; MVCC, batch, transactions, leases, watches, indexes, time series and vector are absent, so the SQL surface and sequences are too | partly — memory, file and pebble are opened; nothing else is |
-| Volume tenant | one Raft shard on a per-tenant host, shared by all of the tenant's databases under the `<tenant>/<db>/` prefix | all except vector | **no** |
-| Raft tenant | a dedicated Raft group per database on the system host | all except vector | forced to `raft` |
+| Volume tenant | one Raft shard on a per-tenant host, shared by all of the tenant's databases under the `<tenant>/<db>/` prefix | all except vector (vectors go to the tenant's home store) | **no** |
+| Raft tenant | a dedicated Raft group per database on the system host | all except vector (vectors go to the tenant's home store) | forced to `raft` |
 
 Supporting facts:
 
@@ -128,10 +128,17 @@ Supporting facts:
   database's backend. The defaults are applied once at create and recorded,
   so a later change of `database_defaults` or `--sm` changes no existing
   database.
-- **Vector** is one node-local Pebble store at `{DataDir}/vector`, shared by
-  every tenant and every database on the node, encrypted under the system
-  encryptor, and isolated only by a key prefix on the namespace name
-  (`pkg/server/lifecycle`). It is not replicated: the vector state machines in
+- **Vector** for a prefix tenant and the system tenant is one node-local
+  Pebble store at `{DataDir}/vector`, shared by every such tenant and every
+  database on the node, encrypted under the system encryptor, and isolated
+  only by a key prefix on the namespace name (`pkg/server/lifecycle`). An
+  isolated tenant's (barrier, volume or raft) vectors are in its home store
+  instead, under `__vector/` (`vector.KVVectorStorage` over the home store,
+  chosen per request by `service.SetTenantHomeResolver`), in standalone and
+  raft mode alike; in raft mode that home store is the tenant's Raft-replicated
+  home group. A tenant whose home cannot be resolved, sealed included, is
+  refused and never falls back to the node-local store. The node-local store
+  is not replicated: the vector state machines in
   `pkg/statemachine` and the reserved vector shard are never started, and no
   production path gives the vector service a Raft node. The per-tenant volume
   host, the dedicated-raft bundles and the dedicated-store bundle carry no
@@ -598,8 +605,10 @@ the group's current members, has advertised support (see
 [../clustering/architecture.md](../clustering/architecture.md), "Cluster
 feature gate"). Until then a write that carries only the drop fence is
 proposed unguarded, and the fence is the check made when the database is
-resolved, before the write, with its check-then-write window; a write with
-any other guard is refused. Activation is permanent once it happens, and
+resolved, before the write, with its check-then-write window. A shared-store
+write or audit append is proposed without its isolation guard as well, because
+an isolation tightening is refused until then; a write with any other guard is
+refused. Activation is permanent once it happens, and
 from then on a node whose binary lacks an activated feature refuses to
 start. A standalone node, and a single-node or transportless group, has one
 binary and uses guarded writes from the start.
@@ -684,8 +693,14 @@ pass-through views of a dedicated-raft database. The default database
 carries no guard: it cannot be dropped.
 
 Two writes are not Raft proposals and so cannot carry the guard. **Vector
-writes** go to a node-local vector store: they are refused by a check made
+writes** go through the vector storage interface, to the node-local vector
+store for a prefix tenant and to the home store for an isolated tenant,
+neither of which carries a write guard: they are refused by a check made
 before the write, which leaves a window between the check and the write.
+This holds on every host, clustered ones included: no composition gives the
+vector service a Raft node, so the isolation epoch guard of a strict
+tightening has no command to ride in either (an open owner question,
+`docs/plans/1565.md`).
 **A database with a dedicated local store** (an explicit data directory)
 writes to that store directly; its drop closes and removes the whole store,
 so a late write has no keyspace to survive in, and the check before the
@@ -783,6 +798,11 @@ DedicatedWAL for a RESUMED drop (one whose local fence survived a restart),
 so the tenant's quota is still released correctly even though `GetForTenant`
 itself would refuse with `DroppingError`.
 
+With no placement store (a single node), there is no placement to tell the
+cases apart. A `NotFoundError` for the name goes on to the manager drop,
+which reclaims a stranded provisional record (see
+[engineering.md](engineering.md)) and otherwise returns the `NotFoundError`.
+
 **A drop resumes after a restart even though the local fence refuses the
 usual lookup.** `Manager.Get` keeps answering `*database.DroppingError` for
 a database whose local fence survived the restart, the resolution path
@@ -825,7 +845,7 @@ reclaimed only the first would leave every document behind:
 | `ts:<tenant>/<db>/…`, metric-index and retention records | time-series points, metric index, retention policies | tenant and database, inside the series prefixes, because it is the metric NAME that is namespaced |
 | `<tenant>/<db>/__sys:collections/…`, `<tenant>/<db>/__col:…` | collection catalog entries and documents | tenant and database — the collection surface is resolved per (tenant, database) like every other engine |
 | secondary index catalog | index names under `<tenant>/<db>/` | a namespace of its own inside the state machine, not reached by deleting keys |
-| vector namespaces | namespaces under `<tenant>/<db>/` | the node-local vector store, likewise not reached by deleting keys |
+| vector namespaces | namespaces under `<tenant>/<db>/` | the node-local vector store for a prefix tenant, the `__vector/` range of the home store for an isolated tenant; likewise not reached by deleting keys |
 
 **Everything in that table is scoped by tenant**, and that is a property to
 keep rather than an accident of how it was written. A drop is reachable by any
@@ -901,8 +921,9 @@ store instead of walking it (see "Drop under a binding").
   the leak on its own. Reading a database's configuration is not the same
   privilege as holding the secret that admits a node to its group.
 - **Target design: a tenant's data is encrypted under the tenant's key on every
-  engine.** The node-local vector store under the system encryptor is the case
-  this closes.
+  engine.** The node-local vector store under the system encryptor, which
+  still holds every prefix tenant's vectors, is the case this closes; an
+  isolated tenant's vectors are already in its home store.
 
 ## Shamir custody of a database barrier
 
@@ -1179,7 +1200,7 @@ served from the store the barrier wraps, is refused with
 `database.BarrierOffDataPathError`, classed `Unprocessable`.
 A database the registry has no record of is served, as a tenant without
 metadata is; a lookup that fails refuses the call. Head signatures are still
-produced outside apply and proposed to the same group. A volume or raft tenant is refused with
+produced outside apply and proposed to the same group. On a node without a home group, A volume or raft tenant is refused with
 `DedicatedTenantAuditNotSupportedError`, as for the audit chain. Prefix tenants
 and the system tenant are served.
 
