@@ -1083,17 +1083,6 @@ func TestHandleBarrierRecoveryStatus_ServiceError(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// CeremonyCANotConfiguredError
-// ---------------------------------------------------------------------------
-
-func TestCeremonyCANotConfiguredError(t *testing.T) {
-	err := ErrCeremonyCANotConfigured
-	if err.Error() != "mcp: ceremony CA not configured" {
-		t.Errorf("error message: got %q", err.Error())
-	}
-}
-
 func TestMCPCertThumbprint_Success(t *testing.T) {
 	ctx := ctxWithFakeTLS()
 	thumb, err := mcpCertThumbprint(ctx, "test-tool")

@@ -221,6 +221,17 @@ func (a *HostAdapter) FeatureEnabled(shardID uint64, feature feature.Feature) bo
 	return a.Host == nil || a.Host.NodeIdentity() == ""
 }
 
+// AwaitFeature waits while the cluster-wide activation of f is pending and
+// reports whether f is active (see featuregate.Gate.AwaitActivation).
+// Without a feature gate nothing can become active, so it answers at once
+// with what FeatureEnabled reports.
+func (a *HostAdapter) AwaitFeature(ctx context.Context, f feature.Feature) (bool, error) {
+	if a.gate != nil {
+		return a.gate.AwaitActivation(ctx, f)
+	}
+	return a.FeatureEnabled(0, f), nil
+}
+
 // NewWithInner creates a HostAdapter backed by any QuicraftHost. Useful
 // for testing: pass a mock instead of a real *quicraft.Host. The embedded
 // *quicraft.Host is set to nil; callers must not invoke methods promoted
@@ -302,7 +313,9 @@ func (a *HostAdapter) FollowerRead(ctx context.Context, shardID uint64, query in
 // AllowStale flag:
 //
 //   - Linearizable, LeaseRead: SyncRead — linearizable via ReadIndex.
-//   - FollowerRead: ReadIndex on any node (leader or follower).
+//   - FollowerRead: FollowerRead — local read on any node (leader or
+//     follower) once it has applied the commit index it knows; no ReadIndex
+//     round trip, so it can miss newer writes during a partition.
 //   - Eventual: StaleRead — local read without coordination.
 //   - otherwise: AllowStale → StaleRead; else SyncRead.
 //
