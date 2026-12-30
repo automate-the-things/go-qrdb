@@ -22,7 +22,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"time"
 )
@@ -81,8 +80,11 @@ func UnpackEntries(data []byte) ([]Entry, error) {
 		if hdr.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("entry %s: not a regular file", hdr.Name)
 		}
-		body, err := io.ReadAll(tr)
-		if err != nil {
+		if hdr.Size > int64(len(data)) {
+			return nil, fmt.Errorf("entry %s: %d bytes in an archive of %d", hdr.Name, hdr.Size, len(data))
+		}
+		body := make([]byte, hdr.Size)
+		if _, err := io.ReadFull(tr, body); err != nil {
 			return nil, fmt.Errorf("entry %s: %w", hdr.Name, err)
 		}
 		out = append(out, Entry{Name: hdr.Name, Data: body})
@@ -93,20 +95,20 @@ func UnpackEntries(data []byte) ([]Entry, error) {
 // PackEntries), leaving out the files skip names (by slash-separated path
 // relative to dir).
 func PackDir(dir string, skip func(name string) bool) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
 	var entries []Entry
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(rel)
 		if skip != nil && skip(name) {
 			return nil
 		}
-		data, err := os.ReadFile(p)
+		data, err := root.ReadFile(name)
 		if err != nil {
 			return err
 		}
