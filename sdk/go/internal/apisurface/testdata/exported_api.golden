@@ -7375,6 +7375,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.EmbeddingConfig	field
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Encryptor	field *github.com/jeremyhahn/go-qrdb/pkg/atrest.Encryptor
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.FactorRegistry	field *github.com/jeremyhahn/go-qrdb/pkg/authfactors.FactorRegistry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.HeadSignerProvider	field github.com/jeremyhahn/go-qrdb/pkg/vlog.HeadSignerProvider
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.HoldRegistry	field *github.com/jeremyhahn/go-qrdb/internal/holds.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.HolderActLimiter	field github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Host	field github.com/jeremyhahn/go-qrdb/pkg/service.AdminHost
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ImportSession	field github.com/jeremyhahn/go-qrdb/pkg/config.ImportSessionConfig
@@ -7434,6 +7435,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Database	field github.
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.DatabaseServices	method (*T)(name string, shardID uint64) *github.com/jeremyhahn/go-qrdb/pkg/server.DatabaseServices
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Embedding	field github.com/jeremyhahn/go-qrdb/pkg/service.EmbeddingServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Group	field github.com/jeremyhahn/go-qrdb/pkg/group.GroupServicer
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Holds	field *github.com/jeremyhahn/go-qrdb/internal/holds.Service
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Index	field github.com/jeremyhahn/go-qrdb/pkg/service.IndexServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Invitations	field github.com/jeremyhahn/go-qrdb/pkg/service.InvitationServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.KV	field github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer
