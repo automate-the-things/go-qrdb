@@ -348,8 +348,9 @@ func TenantPrincipalURIs(clusterTrustDomain, tenantID, kind, name string) ([]*ur
 
 // ResolveVerifiedChains returns every candidate verified chain for the TLS
 // peer (leaf first in each), from state.VerifiedChains when crypto/tls
-// already built one, or a single-chain slice derived by calling
-// verifier.VerifyPeerChain when state.VerifiedChains is empty -- which it
+// already built one, or derived by calling verifier.VerifyPeerChains (every
+// chain, when the verifier has it: peerChainsVerifier) or VerifyPeerChain
+// (one chain) when state.VerifiedChains is empty -- which it
 // always is on a connection pkg/clienttrust.Pool.Wire touched, since Wire
 // remaps a verifying ClientAuth mode to a non-verifying one specifically
 // so crypto/tls never advertises every tenant's Key B CA subject in its
@@ -366,7 +367,7 @@ func TenantPrincipalURIs(clusterTrustDomain, tenantID, kind, name string) ([]*ur
 // crypto/tls can report MORE THAN ONE verified chain for the same leaf
 // when multiple roots in a pool could validate it; verifyIssuer's own
 // contract is to accept as soon as ANY one's direct issuer satisfies the
-// binding, not only the first, so every candidate crypto/tls built is
+// binding, not only the first, so every candidate that was built is
 // preserved here rather than collapsed to one.
 //
 // Every caller of this function MUST be reachable only on a connection
@@ -392,12 +393,31 @@ func ResolveVerifiedChains(ctx context.Context, state *tls.ConnectionState, veri
 	if verifier == nil {
 		return nil, ErrInvalidCertificate
 	}
-	chain, err := verifier.VerifyPeerChain(ctx, state.PeerCertificates[0], state.PeerCertificates[1:])
+	chains, err := verifyPeerChains(ctx, verifier, state.PeerCertificates[0], state.PeerCertificates[1:])
 	if err != nil {
 		if TrustStateUnavailable(err) {
 			return nil, &TrustStateUnavailableError{Err: err}
 		}
 		return nil, ErrInvalidCertificate
+	}
+	return chains, nil
+}
+
+// peerChainsVerifier is an IssuerVerifier that returns every chain that
+// verifies, not only the first. *clienttrust.Pool implements it.
+type peerChainsVerifier interface {
+	VerifyPeerChains(ctx context.Context, leaf *x509.Certificate, intermediates []*x509.Certificate) ([][]*x509.Certificate, error)
+}
+
+// verifyPeerChains returns every chain v verifies leaf by, or the one chain
+// of a verifier that returns no more.
+func verifyPeerChains(ctx context.Context, v IssuerVerifier, leaf *x509.Certificate, intermediates []*x509.Certificate) ([][]*x509.Certificate, error) {
+	if all, ok := v.(peerChainsVerifier); ok {
+		return all.VerifyPeerChains(ctx, leaf, intermediates)
+	}
+	chain, err := v.VerifyPeerChain(ctx, leaf, intermediates)
+	if err != nil {
+		return nil, err
 	}
 	return [][]*x509.Certificate{chain}, nil
 }
