@@ -212,6 +212,10 @@ func TestMVCCHandleBaseKVDelete_WithLessorDetach(t *testing.T) {
 	putE := mvccPutEntry(2, []byte("base-leased"), []byte("val"), leaseID)
 	applyMVCCEntries(t, s, []sm.Entry{putE})
 
+	if got := lr.LeaseOf([]byte("base-leased")); got != leaseID {
+		t.Fatalf("lease of the key before the delete = %d, want %d", got, leaseID)
+	}
+
 	// Delete via base KV delete -- should detach from lease.
 	delCmd, err := kv.EncodeDelete([]byte("base-leased"))
 	if err != nil {
@@ -226,6 +230,11 @@ func TestMVCCHandleBaseKVDelete_WithLessorDetach(t *testing.T) {
 	_, err = s.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte("base-leased")})
 	if err == nil {
 		t.Fatal("expected error for deleted key")
+	}
+
+	// The lease no longer holds the key.
+	if got := lr.LeaseOf([]byte("base-leased")); got != lease.NoLease {
+		t.Fatalf("lease of the deleted key = %d, want none", got)
 	}
 }
 
@@ -272,9 +281,8 @@ func TestMVCCHandleBaseKVPut_WithWatchHub(t *testing.T) {
 		if resp.Events[0].Type != watch.EventPut {
 			t.Fatalf("expected EventPut, got %d", resp.Events[0].Type)
 		}
-	default:
-		// Watch notification may be async; give it a moment.
-		t.Log("no immediate event, which is acceptable for async delivery")
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the put event")
 	}
 }
 
@@ -302,6 +310,13 @@ func TestMVCCHandleBaseKVDelete_WithWatchHub(t *testing.T) {
 		t.Fatalf("Update put: %v", err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := hub.Watch(ctx, "base-watch-del")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+
 	// Now delete it.
 	delCmd, err := kv.EncodeDelete([]byte("base-watch-del"))
 	if err != nil {
@@ -312,10 +327,20 @@ func TestMVCCHandleBaseKVDelete_WithWatchHub(t *testing.T) {
 		t.Fatalf("Update delete: %v", err)
 	}
 
-	// The notification was delivered; the important thing is Update succeeded
-	// while the hub was configured (exercises the notification path).
 	if delResults[0].Value == 0 {
 		t.Fatal("expected non-zero revision from delete")
+	}
+
+	select {
+	case resp := <-w.Events():
+		if len(resp.Events) != 1 {
+			t.Fatalf("expected 1 event, got %d", len(resp.Events))
+		}
+		if resp.Events[0].Type != watch.EventDelete {
+			t.Fatalf("expected EventDelete, got %d", resp.Events[0].Type)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the delete event")
 	}
 }
 
@@ -492,10 +517,20 @@ func TestMVCCRemoveIndexesForDelete_NilPrevKv(t *testing.T) {
 	createCmd := mustEncode(protocol.EncodeIndexCreateOpts("name_idx_nil", "name", protocol.IndexCreateOptions{Unique: false, Sparse: false, Numeric: false}))
 	applyMVCCEntries(t, s, []sm.Entry{{Index: 1, Cmd: createCmd}})
 
-	// Delete a key that never existed -- prevKv will be nil, exercising
-	// the early return path in removeIndexesForDelete.
-	delE := mvccDeleteEntry(2, []byte("nonexistent"))
+	applyMVCCEntries(t, s, []sm.Entry{mvccPutEntry(2, []byte("user:6"), []byte(`{"name":"frank"}`), 0)})
+
+	// Delete a key that never existed: there is no previous value to take out
+	// of the index, and the entries of other keys stay.
+	delE := mvccDeleteEntry(3, []byte("nonexistent"))
 	applyMVCCEntries(t, s, []sm.Entry{delE})
+
+	result, err := s.Lookup(context.Background(), service.IndexQueryRequest{IndexName: "name_idx_nil", Value: []byte("frank")})
+	if err != nil {
+		t.Fatalf("index Lookup: %v", err)
+	}
+	if keys := result.([][]byte); len(keys) != 1 {
+		t.Fatalf("expected 1 entity for 'frank', got %d", len(keys))
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -619,8 +654,8 @@ func TestMVCCStateMachine_LookupPrefixWithLimit(t *testing.T) {
 		t.Fatalf("Lookup prefix with limit: %v", err)
 	}
 	m := result.(map[string][]byte)
-	if len(m) > 2 {
-		t.Fatalf("expected at most 2 results, got %d", len(m))
+	if len(m) != 2 || !bytes.Equal(m["app:a"], []byte("1")) || !bytes.Equal(m["app:b"], []byte("2")) {
+		t.Fatalf("got %q, want the first two keys of the prefix", m)
 	}
 }
 
@@ -822,7 +857,7 @@ func TestMVCCHandleBatch_UnknownOpType(t *testing.T) {
 
 	// Refused in the result payload, not returned to Raft: an opcode with no
 	// handler says nothing about the health of the storage underneath, and
-	// returning it halted the shard (go-qrdb#520).
+	// returning it would halt the shard.
 	assertRefusedNotHalted(t, s.Update(context.Background(), entries, results),
 		results[0], "unknown op code")
 }
@@ -923,6 +958,10 @@ func TestMVCCHandleMVCCDelete_WithLessorDetach(t *testing.T) {
 	putEntry := mvccPutEntry(2, []byte("leased-del"), []byte("val"), leaseID)
 	applyMVCCEntries(t, s, []sm.Entry{putEntry})
 
+	if got := lr.LeaseOf([]byte("leased-del")); got != leaseID {
+		t.Fatalf("lease of the key before the delete = %d, want %d", got, leaseID)
+	}
+
 	// Delete the key - should detach from lease.
 	delEntry := mvccDeleteEntry(3, []byte("leased-del"))
 	applyMVCCEntries(t, s, []sm.Entry{delEntry})
@@ -931,6 +970,11 @@ func TestMVCCHandleMVCCDelete_WithLessorDetach(t *testing.T) {
 	_, err = s.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte("leased-del")})
 	if err == nil {
 		t.Fatal("expected error for deleted key")
+	}
+
+	// The lease no longer holds the key.
+	if got := lr.LeaseOf([]byte("leased-del")); got != lease.NoLease {
+		t.Fatalf("lease of the deleted key = %d, want none", got)
 	}
 }
 
@@ -1345,6 +1389,10 @@ func TestMVCCExecuteDecodedOpWithNotify_DeleteWithLessor(t *testing.T) {
 	putE := mvccPutEntry(2, []byte("batch-del-lease"), []byte("val"), leaseID)
 	applyMVCCEntries(t, s, []sm.Entry{putE})
 
+	if got := lr.LeaseOf([]byte("batch-del-lease")); got != leaseID {
+		t.Fatalf("lease of the key before the delete = %d, want %d", got, leaseID)
+	}
+
 	// Batch delete -> exercises executeDecodedOpWithNotify Delete path with lessor.
 	delOp := mustEncode(protocol.EncodeOp(protocol.OpMVCCDelete, []byte("batch-del-lease"), nil, nil, 0))
 	batchCmd := mustEncode(protocol.EncodeBatch([][]byte{delOp}))
@@ -1358,6 +1406,11 @@ func TestMVCCExecuteDecodedOpWithNotify_DeleteWithLessor(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for deleted key")
 	}
+
+	// The lease no longer holds the key.
+	if got := lr.LeaseOf([]byte("batch-del-lease")); got != lease.NoLease {
+		t.Fatalf("lease of the deleted key = %d, want none", got)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1367,14 +1420,25 @@ func TestMVCCExecuteDecodedOpWithNotify_DeleteWithLessor(t *testing.T) {
 func TestMVCCHandleMVCCCompact_RevisionZero(t *testing.T) {
 	s := newTestMVCCStateMachine(t)
 
-	// Compact at revision 0 - this should be handled by the MVCC store.
+	first := applyMVCCEntries(t, s, []sm.Entry{mvccPutEntry(1, []byte("k"), []byte("v1"), 0)})
+	applyMVCCEntries(t, s, []sm.Entry{mvccPutEntry(2, []byte("k"), []byte("v2"), 0)})
+
+	// Compacting at revision 0 succeeds and removes no version.
 	compactCmd := mustEncode(protocol.EncodeMVCCCompactPrefix(nil, 0))
-	entries := []sm.Entry{{Index: 1, Cmd: compactCmd}}
+	entries := []sm.Entry{{Index: 3, Cmd: compactCmd}}
 	results := make([]sm.Result, 1)
 	err := s.Update(context.Background(), entries, results)
-	// Compacting at revision 0 should succeed (no-op or handled gracefully).
 	if err != nil {
 		t.Fatalf("Compact at revision 0: %v", err)
+	}
+	val, err := s.Lookup(context.Background(), service.MVCCRangeQuery{
+		Start: []byte("k"), End: []byte("l"), Revision: int64(first[0].Value),
+	})
+	if err != nil {
+		t.Fatalf("Lookup at the first revision: %v", err)
+	}
+	if kvs := val.(*service.MVCCRangeResult).KeyValues; len(kvs) != 1 || !bytes.Equal(kvs[0].Value, []byte("v1")) {
+		t.Fatalf("first version after the compaction = %+v, want v1", kvs)
 	}
 }
 
@@ -1473,9 +1537,8 @@ func TestMVCCLookup_RangeQueryWithCountOnly(t *testing.T) {
 		t.Fatalf("Lookup range: %v", err)
 	}
 	rr := val.(*service.MVCCRangeResult)
-	// CountOnly should return count in KeyValues or set count field.
-	if rr == nil {
-		t.Fatal("expected non-nil result")
+	if rr.Count != 3 || len(rr.KeyValues) != 0 {
+		t.Fatalf("count = %d with %d key-values, want 3 and none", rr.Count, len(rr.KeyValues))
 	}
 }
 
@@ -1496,8 +1559,8 @@ func TestMVCCLookup_RangeQueryWithKeysOnly(t *testing.T) {
 		t.Fatalf("Lookup range: %v", err)
 	}
 	rr := val.(*service.MVCCRangeResult)
-	if rr == nil {
-		t.Fatal("expected non-nil result")
+	if len(rr.KeyValues) != 2 {
+		t.Fatalf("expected 2 key-values, got %d", len(rr.KeyValues))
 	}
 	for _, kv := range rr.KeyValues {
 		if len(kv.Value) > 0 {
@@ -1509,7 +1572,7 @@ func TestMVCCLookup_RangeQueryWithKeysOnly(t *testing.T) {
 func TestMVCCLookup_RangeQueryWithRevision(t *testing.T) {
 	s := newTestMVCCStateMachine(t)
 
-	applyMVCCEntries(t, s, []sm.Entry{
+	first := applyMVCCEntries(t, s, []sm.Entry{
 		mvccPutEntry(1, []byte("a"), []byte("v1"), 0),
 	})
 	applyMVCCEntries(t, s, []sm.Entry{
@@ -1519,7 +1582,7 @@ func TestMVCCLookup_RangeQueryWithRevision(t *testing.T) {
 	val, err := s.Lookup(context.Background(), service.MVCCRangeQuery{
 		Start:    []byte("a"),
 		End:      []byte("b"),
-		Revision: 2,
+		Revision: int64(first[0].Value),
 	})
 	if err != nil {
 		t.Fatalf("Lookup range at revision: %v", err)
@@ -1527,6 +1590,9 @@ func TestMVCCLookup_RangeQueryWithRevision(t *testing.T) {
 	rr := val.(*service.MVCCRangeResult)
 	if len(rr.KeyValues) != 1 {
 		t.Fatalf("expected 1 key-value, got %d", len(rr.KeyValues))
+	}
+	if got := rr.KeyValues[0].Value; !bytes.Equal(got, []byte("v1")) {
+		t.Fatalf("value at the first revision = %q, want v1", got)
 	}
 }
 
@@ -1563,6 +1629,9 @@ func TestMVCCUpdate_WatchPutNotification(t *testing.T) {
 	case resp := <-w.Events():
 		if len(resp.Events) != 1 {
 			t.Fatalf("expected 1 event, got %d", len(resp.Events))
+		}
+		if resp.Events[0].Type != watch.EventPut {
+			t.Fatalf("expected EventPut, got %d", resp.Events[0].Type)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for watch event")
@@ -1602,6 +1671,9 @@ func TestMVCCUpdate_WatchDeleteNotification(t *testing.T) {
 		if len(resp.Events) != 1 {
 			t.Fatalf("expected 1 event, got %d", len(resp.Events))
 		}
+		if resp.Events[0].Type != watch.EventDelete {
+			t.Fatalf("expected EventDelete, got %d", resp.Events[0].Type)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for delete event")
 	}
@@ -1624,10 +1696,8 @@ func TestMVCCStateMachine_ListKeysExcludesSysKeys(t *testing.T) {
 		t.Fatalf("Lookup: %v", err)
 	}
 	keys := result.([]string)
-	for _, k := range keys {
-		if len(k) >= 6 && k[:6] == "__sys:" {
-			t.Fatalf("system key should be excluded: %q", k)
-		}
+	if len(keys) != 1 || keys[0] != "user:key" {
+		t.Fatalf("listed keys = %q, want only user:key", keys)
 	}
 }
 

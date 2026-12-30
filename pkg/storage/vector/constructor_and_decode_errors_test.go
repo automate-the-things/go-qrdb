@@ -83,6 +83,7 @@ func TestBatch_DeleteVector_ReverseIndexPaths(t *testing.T) {
 
 	err = batch2.Commit()
 	assert.NoError(t, err)
+	requireVectorGone(t, db, "delete_reverse_test", 1)
 }
 
 // TestIterator_NextWithError tests Next() error handling path
@@ -105,7 +106,9 @@ func TestIterator_NextWithError(t *testing.T) {
 	// Next should fail due to invalid value
 	hasNext := iter.Next()
 	assert.False(t, hasNext)
-	assert.Error(t, iter.Err())
+	_, decodeErr := schema.DecodeVectorValue([]byte{0xFF, 0xFE, 0xFD})
+	require.Error(t, decodeErr)
+	assert.EqualError(t, iter.Err(), decodeErr.Error())
 }
 
 // TestMetadataIterator_DecodeValueError tests metadata iterator value decode error
@@ -135,5 +138,7 @@ func TestMetadataIterator_DecodeValueError(t *testing.T) {
 	// Next should fail when trying to decode vector
 	hasNext := iter.Next()
 	assert.False(t, hasNext)
-	assert.Error(t, iter.Err())
+	_, decodeErr := schema.DecodeVectorValue([]byte{0xFF, 0xFE})
+	require.Error(t, decodeErr)
+	assert.EqualError(t, iter.Err(), decodeErr.Error())
 }

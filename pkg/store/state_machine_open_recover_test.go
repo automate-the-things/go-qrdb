@@ -22,6 +22,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -372,8 +374,8 @@ func TestMVCCStateMachine_LessorAfterOpen(t *testing.T) {
 
 	// After Open, Lessor() delegates through the engine.
 	got := s.Lessor()
-	if got == nil {
-		t.Fatal("expected non-nil lessor after open")
+	if got != lr {
+		t.Fatal("expected the configured lessor after open")
 	}
 }
 
@@ -407,8 +409,8 @@ func TestMVCCStateMachine_OpenWithLessor(t *testing.T) {
 		_ = s.Close(context.Background())
 	})
 
-	if s.Lessor() == nil {
-		t.Fatal("expected lessor to be available after open")
+	if s.Lessor() != lr {
+		t.Fatal("expected the configured lessor after open")
 	}
 }
 
@@ -428,6 +430,23 @@ func TestMVCCStateMachine_OpenWithHub(t *testing.T) {
 		hub.Close()
 		_ = s.Close(context.Background())
 	})
+
+	// The opened state machine publishes to the hub.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := hub.Watch(ctx, "open-hub")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	applyMVCCEntries(t, s, []sm.Entry{mvccPutEntry(1, []byte("open-hub"), []byte("v"), 0)})
+	select {
+	case resp := <-w.Events():
+		if len(resp.Events) != 1 || resp.Events[0].Type != watch.EventPut {
+			t.Fatalf("events = %+v, want one put", resp.Events)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the put event")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -494,7 +513,10 @@ func TestMVCCStateMachine_GetHash_EmptyDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetHash empty: %v", err)
 	}
-	_ = h
+	// The xxhash64 of no input: an empty database contributes no key.
+	if want := uint64(0xef46db3751d8e999); h != want {
+		t.Fatalf("GetHash of an empty database = %#x, want %#x", h, want)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -536,6 +558,13 @@ func TestMVCCStateMachine_Update_PersistsRevision(t *testing.T) {
 
 	if idx != 2 {
 		t.Fatalf("expected last applied index 2, got %d", idx)
+	}
+	rev, err = s2.Lookup(context.Background(), service.MVCCRevisionQuery{})
+	if err != nil {
+		t.Fatalf("Lookup revision after reopen: %v", err)
+	}
+	if rev.(int64) != revVal {
+		t.Fatalf("revision after reopen = %d, want %d", rev, revVal)
 	}
 }
 
@@ -635,8 +664,10 @@ func TestMVCCStateMachine_RecoverFromSnapshot_WithTimeSeries(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = src.Close(context.Background()) })
 
+	at := time.Unix(1700000000, 0)
 	applyMVCCEntries(t, src, []sm.Entry{
 		mvccPutEntry(1, []byte("ts-key"), []byte("ts-val"), 0),
+		{Index: 2, Cmd: mustEncode(protocol.EncodeTSWrite("snap-metric", at.UnixNano(), 42, nil))},
 	})
 	if err := src.Sync(); err != nil {
 		t.Fatalf("Sync: %v", err)
@@ -670,6 +701,17 @@ func TestMVCCStateMachine_RecoverFromSnapshot_WithTimeSeries(t *testing.T) {
 	kv := result.(*service.KeyValue)
 	if !bytes.Equal(kv.Value, []byte("ts-val")) {
 		t.Fatalf("expected ts-val, got %q", kv.Value)
+	}
+
+	result, err = dst.Lookup(context.Background(), timeseries.TSQueryRequest{
+		Metric: "snap-metric", Start: at.Add(-time.Minute), End: at.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("Lookup snap-metric: %v", err)
+	}
+	points := result.([]timeseries.DataPoint)
+	if len(points) != 1 || points[0].Value != 42 {
+		t.Fatalf("points after recovery = %+v, want the one written point", points)
 	}
 }
 
@@ -1109,6 +1151,10 @@ func TestPebbleStateMachine_SnapshotExcludesMetadata(t *testing.T) {
 	var buf bytes.Buffer
 	if err := s.SaveSnapshot(context.Background(), snapCtx, &buf, nil); err != nil {
 		t.Fatalf("SaveSnapshot: %v", err)
+	}
+
+	if bytes.Contains(buf.Bytes(), []byte(metaKeyLastApplied)) {
+		t.Fatal("the snapshot carries the last-applied metadata key")
 	}
 
 	// Recover on a second store.

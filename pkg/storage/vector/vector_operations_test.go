@@ -18,8 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/metrics"
 )
 
 // TestUpsertVector_VersionUpdatePath tests updating vectors (version > 1)
@@ -65,6 +69,7 @@ func TestUpsertVector_VersionUpdatePath(t *testing.T) {
 	}
 	err := storage.UpsertVector(ctx, ns, vec2)
 	assert.NoError(t, err)
+	requireIndexedFields(t, storage, ns, "field1=value1_updated", "field3=value3")
 
 	// Update with version 3
 	vec3 := &VectorValue{
@@ -79,6 +84,7 @@ func TestUpsertVector_VersionUpdatePath(t *testing.T) {
 	}
 	err = storage.UpsertVector(ctx, ns, vec3)
 	assert.NoError(t, err)
+	requireIndexedFields(t, storage, ns, "field4=value4")
 
 	// Verify latest version
 	retrieved, err := storage.GetVector(ctx, ns, 1)
@@ -113,12 +119,18 @@ func TestGetVector_Metrics(t *testing.T) {
 	}
 	require.NoError(t, storage.UpsertVector(ctx, ns, vec))
 
-	// Get vector multiple times to exercise metrics
+	// The store counts into a counter of the current registry, and every read
+	// is counted once
+	own := *storage.metrics
+	own.getOps = metrics.NewCounter(metrics.CounterOpts{Namespace: "qrdb_test", Name: "vector_get_operations_total"})
+	storage.metrics = &own
+	before := vectorGetOps(t)
 	for i := 0; i < 5; i++ {
 		retrieved, err := storage.GetVector(ctx, ns, 1)
 		assert.NoError(t, err)
 		assert.NotNil(t, retrieved)
 	}
+	assert.Equal(t, before+5, vectorGetOps(t))
 }
 
 // TestDeleteVector_MetadataCleanup tests DeleteVector with metadata cleanup
@@ -159,7 +171,8 @@ func TestDeleteVector_MetadataCleanup(t *testing.T) {
 
 	// Verify deletion
 	_, err = storage.GetVector(ctx, ns, 1)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrVectorNotFound)
+	requireVectorGone(t, storage.db, ns, 1)
 }
 
 // TestBatchUpsertVectors_MixedOps tests batch upsert
@@ -241,7 +254,7 @@ func TestBatchDeleteVectors_MultipleVecs(t *testing.T) {
 	// Verify deletion
 	for _, id := range ids {
 		_, err := storage.GetVector(ctx, ns, id)
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrVectorNotFound)
 	}
 
 	// Verify remaining vectors
@@ -516,4 +529,37 @@ func TestBatchUpsertVectors_ErrorPath(t *testing.T) {
 
 	err = storage.BatchUpsertVectors(ctx, "test_ns", vecs)
 	assert.Error(t, err)
+}
+
+// vectorGetOps reads the get operations counter of TestGetVector_Metrics from
+// the metrics registry.
+func vectorGetOps(t *testing.T) float64 {
+	t.Helper()
+	families, err := metrics.Registry().Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() == "qrdb_test_vector_get_operations_total" {
+			return family.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	require.Fail(t, "the get operations counter is not registered")
+	return 0
+}
+
+// requireIndexedFields checks that the metadata index of ns holds exactly the
+// given field=value entries, in key order.
+func requireIndexedFields(t *testing.T, s *PebbleVectorStorage, ns string, want ...string) {
+	t.Helper()
+	prefix := metadataIndexPrefix(ns)
+	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: prefix, UpperBound: schema.PrefixSuccessor(prefix)})
+	require.NoError(t, err)
+	defer func() { _ = iter.Close() }()
+	var got []string
+	for iter.First(); iter.Valid(); iter.Next() {
+		_, field, value, _, _, err := schema.DecodeMetadataKey(iter.Key())
+		require.NoError(t, err)
+		got = append(got, field+"="+value)
+	}
+	require.NoError(t, iter.Error())
+	require.Equal(t, want, got)
 }

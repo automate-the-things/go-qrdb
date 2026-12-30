@@ -171,6 +171,13 @@ func TestWithLessor_AppliesLessor(t *testing.T) {
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
 	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.Lessor() != lr {
+		t.Fatal("the lessor was not attached")
+	}
 }
 
 // TestWithLogs_AttachesRegistry proves the option hands a log registry to
@@ -210,6 +217,13 @@ func TestWithWatchHub_AppliesHub(t *testing.T) {
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
 	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.hub != hub {
+		t.Fatal("the watch hub was not attached")
+	}
 }
 
 func TestWithTimeSeriesEnabled_SetsFlag(t *testing.T) {
@@ -220,6 +234,13 @@ func TestWithTimeSeriesEnabled_SetsFlag(t *testing.T) {
 	dsm := cf(1, 1)
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
+	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if !machine.enableTimeSeries {
+		t.Fatal("time-series storage was not enabled")
 	}
 }
 
@@ -273,6 +294,16 @@ func TestNewMVCCCreateFuncWith_WithPebbleOpts(t *testing.T) {
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
 	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.opts.MaxOpenFiles != 100 {
+		t.Fatalf("MaxOpenFiles = %d, want 100", machine.opts.MaxOpenFiles)
+	}
+	if !machine.enableTimeSeries {
+		t.Fatal("time-series storage was not enabled")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +318,9 @@ func TestPebbleStateMachine_DirectConstruction_WithOptions(t *testing.T) {
 	}
 	if !s.enableTimeSeries {
 		t.Fatal("expected enableTimeSeries to be true")
+	}
+	if s.opts.MaxOpenFiles != 100 {
+		t.Fatalf("MaxOpenFiles = %d, want 100", s.opts.MaxOpenFiles)
 	}
 }
 
@@ -303,6 +337,13 @@ func TestWithCacheSize_Option(t *testing.T) {
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
 	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.opts.Cache == nil || machine.opts.Cache.MaxSize() != 16*1024*1024 {
+		t.Fatal("the block cache does not have the configured size")
+	}
 }
 
 func TestWithWALDir_Option(t *testing.T) {
@@ -314,6 +355,13 @@ func TestWithWALDir_Option(t *testing.T) {
 	dsm := cf(1, 1)
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
+	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.opts.WALDir != walDir {
+		t.Fatalf("WALDir = %q, want %q", machine.opts.WALDir, walDir)
 	}
 }
 
