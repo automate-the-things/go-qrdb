@@ -144,6 +144,10 @@ func NewRegularStateMachine(opts ...RegularOption) *RegularStateMachine {
 		// position -- the drop fence rides on it. See guarded_write.go.
 		protocol.OpGuarded: r.handleGuarded,
 
+		// A write whose index entries follow its value; no index is kept
+		// here, so it is its inner command. See indexed_write.go.
+		protocol.OpIndexedWrite: r.handleIndexedWrite,
+
 		// A replicated delete of every key in [start, end), gated by the
 		// range-delete feature. See delete_range.go.
 		protocol.OpDeleteRange: r.handleDeleteRange,

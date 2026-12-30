@@ -181,6 +181,10 @@ func NewFastStateMachine(shardID, replicaID uint64, store storage.Storage, opts 
 		// position -- the drop fence rides on it. See guarded_write.go.
 		protocol.OpGuarded: f.handleGuarded,
 
+		// A write whose index entries follow its value; no index is kept
+		// here, so it is its inner command. See indexed_write.go.
+		protocol.OpIndexedWrite: f.handleIndexedWrite,
+
 		// A replicated delete of every key in [start, end), gated by the
 		// range-delete feature. See delete_range.go.
 		protocol.OpDeleteRange: f.handleDeleteRange,
