@@ -18,6 +18,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // PolicyEvaluator evaluates authorization requests against compiled
@@ -111,6 +113,10 @@ func (e *PolicyEvaluator) Evaluate(ctx context.Context, req *CheckRequest) (*Che
 // the given tenants' policies, in the order given. The decorator uses this
 // to evaluate the TARGET tenant's policies plus the reserved system
 // tenant's platform-wide policies.
+//
+// The first of tenantIDs is the tenant the request targets. A service
+// principal of another tenant is allowed only by a policy of that one that
+// names it.
 func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest, tenantIDs []string) (*CheckResponse, error) {
 	startTime := time.Now()
 
@@ -127,6 +133,13 @@ func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest
 	service, err := e.resolveService(ctx, policies, &req.Subject)
 	if err != nil {
 		return nil, err
+	}
+	if service.replaced {
+		return nil, &serviceReplacedError{tenantID: service.tenantID, principalID: req.Subject.serviceID}
+	}
+	var target string
+	if len(tenantIDs) > 0 {
+		target = tenantid.Normalize(tenantIDs[0])
 	}
 
 	baseCtx := EvalContext{
@@ -163,7 +176,7 @@ func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest
 
 	// Pass 2: allow rules; first match wins.
 	for _, policy := range policies {
-		if !e.matchesSubject(policy.SubjectMatcher, &req.Subject, service.allowedBy(policy.Tenant)) {
+		if !e.allowSelects(policy, &req.Subject, service, target) {
 			continue
 		}
 		evalCtx := baseCtx

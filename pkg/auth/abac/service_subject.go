@@ -51,6 +51,9 @@ type serviceSubject struct {
 	name      string
 	tenantID  string
 	record    ServiceRecord
+	// replaced is true when the record name resolves to is not the one the
+	// request's credential proved.
+	replaced bool
 }
 
 // resolveService reads the subject's record, once, and only for a service
@@ -74,6 +77,7 @@ func (e *PolicyEvaluator) resolveService(ctx context.Context, policies []*Compil
 			return serviceSubject{}, err
 		}
 		svc.record = record
+		svc.replaced = subject.serviceID != "" && subject.serviceID != record.ID
 		return svc, nil
 	}
 	return svc, nil
@@ -88,10 +92,46 @@ func (s serviceSubject) denied(entries map[string]bool) bool {
 }
 
 // allowedBy reports whether the service entries of an allow in policyTenant
-// name the subject: only a service whose record is active and in that tenant.
-func (s serviceSubject) allowedBy(policyTenant string) func(entries map[string]bool) bool {
+// name the subject for a request to target: only a service whose record is
+// active, and only an allow of the target's own. A service of another tenant is
+// named by its record's identifier, since each tenant has its own names.
+func (s serviceSubject) allowedBy(policyTenant, target string) func(entries map[string]bool) bool {
 	return func(entries map[string]bool) bool {
-		return s.name != "" && s.record.ID != "" && s.record.Active &&
-			tenantid.Normalize(policyTenant) == s.tenantID && s.denied(entries)
+		if s.name == "" || s.record.ID == "" || !s.record.Active || tenantid.Normalize(policyTenant) != target {
+			return false
+		}
+		if s.tenantID != target {
+			return entries[s.record.ID]
+		}
+		return s.denied(entries)
 	}
 }
+
+// foreign reports whether the subject is a service of another tenant than
+// target. No policy that does not name it admits it there.
+func (s serviceSubject) foreign(target string) bool {
+	return s.name != "" && s.tenantID != target
+}
+
+// allowSelects reports whether an allow of policy applies to the subject for a
+// request to target.
+func (e *PolicyEvaluator) allowSelects(policy *CompiledPolicy, subject *Subject, service serviceSubject, target string) bool {
+	named := service.allowedBy(policy.Tenant, target)
+	if service.foreign(target) {
+		return policy.SubjectMatcher != nil && named(policy.SubjectMatcher.Services)
+	}
+	return e.matchesSubject(policy.SubjectMatcher, subject, named)
+}
+
+// serviceReplacedError refuses a service principal whose name now belongs to
+// another record than the one its credential proved.
+type serviceReplacedError struct {
+	tenantID, principalID string
+}
+
+func (e *serviceReplacedError) Error() string {
+	return "abac: service principal " + e.principalID + " of tenant " + e.tenantID + " no longer holds its name"
+}
+
+// Unwrap makes the refusal an authorization denial.
+func (e *serviceReplacedError) Unwrap() error { return auth.ErrUnauthorized }

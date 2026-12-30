@@ -111,8 +111,9 @@ type SubjectSelector struct {
 
 	// Services names service principals, each by its name, its record's
 	// identifier or its subject identifier. An allow applies only to one with
-	// an active record in the policy's own tenant; a deny applies to every
-	// service so named, with a record or without (ServiceResolver).
+	// an active record, in a request to the policy's own tenant; one of
+	// another tenant is allowed only by its record's identifier. A deny applies
+	// to every service so named, with a record or without (ServiceResolver).
 	Services []string `json:"services,omitempty" yaml:"services,omitempty"`
 
 	// Match contains attribute-based matching criteria.
@@ -233,6 +234,10 @@ type Subject struct {
 
 	// Authenticated indicates whether the subject is authenticated.
 	Authenticated bool `json:"authenticated" yaml:"authenticated"`
+
+	// serviceID is the identifier of the service principal's record that the
+	// request's credential proved, empty when none did.
+	serviceID string
 
 	// MFAVerified indicates whether MFA was verified.
 	MFAVerified bool `json:"mfa_verified,omitempty" yaml:"mfa_verified,omitempty"`
