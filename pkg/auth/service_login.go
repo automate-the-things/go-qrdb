@@ -250,7 +250,7 @@ func (a *ServiceCredentialAuthenticator) Authenticate(ctx context.Context) (*Ide
 		if errors.As(err, &unknown) {
 			return nil, &ServiceLoginRefusedError{Reason: "client credential"}
 		}
-		return nil, err
+		return nil, &ServiceLoginUnavailableError{Err: err}
 	}
 	login, err := a.creds.ServiceByClientCredential(ctx, clientID, secret)
 	return serviceIdentity(tenantID, login, err)
