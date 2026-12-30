@@ -45,6 +45,8 @@ var vectorIndexTypeMap = map[string]string{
 	"ivf":      "IVF",
 	"ivf_flat": "IVF",
 	"ivf-flat": "IVF",
+	"ivf_pq":   "IVF_PQ",
+	"ivf-pq":   "IVF_PQ",
 }
 
 // consistencyLevelMap maps string consistency level names to
@@ -188,7 +190,7 @@ func toolVectorCreateNamespace() mcp.Tool {
 		),
 		mcp.WithString("index_type",
 			mcp.Required(),
-			mcp.Description("The index algorithm: hnsw, flat, or ivf."),
+			mcp.Description("The index algorithm: hnsw, flat, ivf, or ivf_pq."),
 		),
 		mcp.WithString("index_config",
 			mcp.Description(`Optional JSON object of algorithm-specific index parameters. Example: {"m":"16","ef_construction":"200"}.`),
@@ -238,7 +240,7 @@ func handleVectorCreateNamespace(svc service.VectorServicer) mcpserver.ToolHandl
 		}
 		idxType := strings.ToLower(idxStr)
 		if _, ok := vectorIndexTypeMap[idxType]; !ok {
-			return mcp.NewToolResultError("invalid index_type: " + idxStr + "; must be one of hnsw, flat, ivf"), nil
+			return mcp.NewToolResultError("invalid index_type: " + idxStr + "; must be one of hnsw, flat, ivf, ivf_pq"), nil
 		}
 
 		var indexConfig map[string]string
@@ -965,7 +967,7 @@ func toolVectorSearchSimilar() mcp.Tool {
 			mcp.Description("The number of nearest neighbors to return."),
 		),
 		mcp.WithNumber("ef_search",
-			mcp.Description("The search width of an hnsw index for this request only: higher is more accurate and slower. Absent or 0 keeps the namespace's value. A flat or ivf_flat index ignores it."),
+			mcp.Description("The search width of an hnsw index for this request only: higher is more accurate and slower. Absent or 0 keeps the namespace's value. A flat, ivf_flat or ivf_pq index ignores it."),
 		),
 		mcp.WithNumber("min_score",
 			mcp.Description("The lowest score a result may have. Higher scores are more similar: cosine is 1 - distance, dot_product is the dot product, euclidean and manhattan are 1 / (1 + distance). Absent is no bound; 0 and negative values are bounds."),
@@ -1180,7 +1182,7 @@ func toolVectorHybridSearch() mcp.Tool {
 			mcp.Description("The number of results to return."),
 		),
 		mcp.WithNumber("ef_search",
-			mcp.Description("The search width of an hnsw index for this request only: higher is more accurate and slower. Absent or 0 keeps the namespace's value. A flat or ivf_flat index ignores it."),
+			mcp.Description("The search width of an hnsw index for this request only: higher is more accurate and slower. Absent or 0 keeps the namespace's value. A flat, ivf_flat or ivf_pq index ignores it."),
 		),
 		mcp.WithNumber("min_score",
 			mcp.Description("The lowest score a result may have. Higher scores are more similar: cosine is 1 - distance, dot_product is the dot product, euclidean and manhattan are 1 / (1 + distance). Absent is no bound; 0 and negative values are bounds."),
@@ -1290,7 +1292,7 @@ func toolVectorSearchByID() mcp.Tool {
 			mcp.Description("The number of nearest neighbors to return."),
 		),
 		mcp.WithNumber("ef_search",
-			mcp.Description("The search width of an hnsw index for this request only: higher is more accurate and slower. Absent or 0 keeps the namespace's value. A flat or ivf_flat index ignores it."),
+			mcp.Description("The search width of an hnsw index for this request only: higher is more accurate and slower. Absent or 0 keeps the namespace's value. A flat, ivf_flat or ivf_pq index ignores it."),
 		),
 		mcp.WithNumber("min_score",
 			mcp.Description("The lowest score a result may have. Higher scores are more similar: cosine is 1 - distance, dot_product is the dot product, euclidean and manhattan are 1 / (1 + distance). Absent is no bound; 0 and negative values are bounds."),
