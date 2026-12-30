@@ -176,5 +176,5 @@ func (s *Server) writeWatchShutdown(stream servedStream, requestID uint64, watch
 	// discard the frame if it were still queued: wait for the client's
 	// acknowledgement exactly as a unary reply does (see writeResponse).
 	_ = stream.Close()
-	awaitStreamAck(stream)
+	awaitStreamAck(stream, quicStreamEndAckTimeout)
 }

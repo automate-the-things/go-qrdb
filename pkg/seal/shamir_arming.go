@@ -221,8 +221,11 @@ func (p ShamirInitParams) clone() *ShamirInitParams {
 // initialization, run once the owner's statement carrying PrepareShamir's
 // check value is claimed. It generates this node's root key, wraps it under
 // the prepared unseal key with the roster's digest in the AAD, puts the
-// holders' shares live, and leaves the barrier unsealed. A failure before the
-// wrapped key is durable keeps the prepared key for another attempt.
+// holders' shares live, and leaves the barrier unsealed. A failure to store the
+// root key or its metadata keeps the prepared key for another attempt. A later
+// failure rolls the root key back and needs a node restart, as the error says,
+// and the restart loses the prepared key, which only memory holds: the
+// initialization then starts over with PrepareShamir.
 //
 // roster and check are the Roster and UnsealKeyCheck the owner signed. They
 // must be exactly what PrepareShamir returned: a statement naming another
@@ -385,8 +388,11 @@ func (b *StorageBarrier) armingFor(round *quorumRound) *shamirArming {
 
 // keyFromArming checks the reconstructed unseal key against the arming, then
 // generates this node's root key, wraps it under the unseal key and leaves the
-// barrier unsealed. A failure after the key exists rolls it back, so the node
-// stays armed for another quorum.
+// barrier unsealed. The node stays armed when it fails. After a failure to
+// store the root key or its metadata another quorum can key it at once. A
+// failure after that rolls the key back and needs a node restart, as the error
+// says: until then a quorum answers ErrRestartRequired, and the arming is
+// rebuilt from the statement after the restart.
 func (b *StorageBarrier) keyFromArming(ctx context.Context, a *shamirArming, unsealKey []byte) error {
 	check, err := UnsealKeyCheck(unsealKey)
 	if err != nil {
@@ -405,10 +411,7 @@ func (b *StorageBarrier) keyFromArming(ctx context.Context, a *shamirArming, uns
 		return err
 	}
 	if err := b.wrapArmedRootKey(ctx, a, aead); err != nil {
-		if rbErr := b.rollbackInitialization(ctx); rbErr != nil {
-			return &ShamirInitRollbackError{Distribution: err, Rollback: rbErr}
-		}
-		return err
+		return b.rollBackAfter(ctx, err)
 	}
 	b.arming.CompareAndSwap(a, nil)
 	b.logger.Info("shamir barrier keyed by its holders' first quorum",

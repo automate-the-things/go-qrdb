@@ -118,6 +118,7 @@ func builtinToolCatalogue() []serverTool {
 		servicePrincipalTools(nil),
 		credentialTools(nil),
 		tenantTools(nil, nil, nil, nil),
+		tenantEnrollmentTools(nil, nil),
 		placementPolicyTools(nil, nil),
 		tenantBarrierTools(nil, tenantBarrierAuthorizers{}),
 		volumePoolTools(nil),

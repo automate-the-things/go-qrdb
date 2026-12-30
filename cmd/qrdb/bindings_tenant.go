@@ -196,6 +196,39 @@ func (b *TenantBinding) GetRegistration(tenantID string) (*transport.TenantRegis
 	return resp, nil
 }
 
+// SetEnrollment sets the tenant's enrollment settings req names.
+func (b *TenantBinding) SetEnrollment(req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	b.logger.Debug("SetEnrollment called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("SetEnrollment failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().SetTenantEnrollment(context.Background(), req)
+	if err != nil {
+		b.logger.Error("SetEnrollment failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("SetEnrollment completed", "id", resp.TenantID, "ek_required", resp.EKRequired)
+	return resp, nil
+}
+
+// GetEnrollment reads the tenant's enrollment settings.
+func (b *TenantBinding) GetEnrollment(tenantID string) (*transport.TenantEnrollment, error) {
+	b.logger.Debug("GetEnrollment called", "id", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("GetEnrollment failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().GetTenantEnrollment(context.Background(), tenantID)
+	if err != nil {
+		b.logger.Error("GetEnrollment failed", "error", err)
+		return nil, err
+	}
+	return resp, nil
+}
+
 // BarrierInit initializes the per-tenant cryptographic barrier, proving
 // possession with the key of the active connection's client certificate.
 func (b *TenantBinding) BarrierInit(req *transport.TenantBarrierInitRequest) error {

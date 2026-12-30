@@ -435,7 +435,7 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 			return st
 		}
 		_ = stream.Close()
-		awaitStreamAck(stream)
+		awaitStreamAck(stream, quicStreamEndAckTimeout)
 		return wire.StatusOK
 	}
 }
@@ -512,7 +512,7 @@ func endModuleStreamWithError(stream servedStream, requestID uint64, st uint16, 
 		return err
 	}
 	_ = stream.Close()
-	awaitStreamAck(stream)
+	awaitStreamAck(stream, quicStreamEndAckTimeout)
 	return nil
 }
 
