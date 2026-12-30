@@ -115,9 +115,9 @@ func TestValidate_NegativeMaxAge(t *testing.T) {
 	}
 }
 
-// TestInvalidLogLevelError_Error_FromErrors verifies the InvalidLogLevelError
-// Error() method (defined in errors.go) returns the level string.
-func TestInvalidLogLevelError_Error_FromErrors(t *testing.T) {
+// TestInvalidLogLevelError_Error verifies the error message of
+// InvalidLogLevelError contains the invalid level string.
+func TestInvalidLogLevelError_Error(t *testing.T) {
 	err := &InvalidLogLevelError{Level: "verbose"}
 	msg := err.Error()
 	if msg == "" {
@@ -129,7 +129,7 @@ func TestInvalidLogLevelError_Error_FromErrors(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// parseLevel - uncovered branches (fatal, panic, default)
+// parseLevel - an unknown level name
 // ---------------------------------------------------------------------------
 
 // TestParseLevel_Default verifies that an unrecognised level falls back to
@@ -142,7 +142,7 @@ func TestParseLevel_Default(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// levelToString - uncovered branches (fatal, panic, default)
+// levelToString - an unknown level value
 // ---------------------------------------------------------------------------
 
 // TestLevelToString_Default verifies that an unknown level value falls back
@@ -156,7 +156,7 @@ func TestLevelToString_Default(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// WithFields - empty map branch
+// WithFields - existing fields and an empty map
 // ---------------------------------------------------------------------------
 
 // TestWithFields_CopiesExistingFields verifies that WithFields properly copies

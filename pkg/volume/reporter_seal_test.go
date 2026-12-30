@@ -171,6 +171,8 @@ func TestReporter_RefreshSkipsWhileSealed(t *testing.T) {
 		}()
 
 		probe.sealed.Store(true)
+		// This sleep shows that nothing happens over three intervals of the
+		// fake clock while sealed.
 		time.Sleep(3*DefaultReportInterval + time.Millisecond)
 		synctest.Wait()
 		if got := calls.Load(); got != 1 {
@@ -178,6 +180,8 @@ func TestReporter_RefreshSkipsWhileSealed(t *testing.T) {
 		}
 
 		probe.sealed.Store(false)
+		// The refresh interval is what is measured: exactly one refresh runs in
+		// one interval of the fake clock.
 		time.Sleep(DefaultReportInterval)
 		synctest.Wait()
 		if got := calls.Load(); got != 2 {
@@ -205,6 +209,8 @@ func TestReporter_RefreshRunsWithoutSealProbe(t *testing.T) {
 				t.Errorf("Close: %v", err)
 			}
 		}()
+		// The refresh interval is what is measured: exactly two refreshes run
+		// in two intervals of the fake clock.
 		time.Sleep(2*DefaultReportInterval + time.Millisecond)
 		synctest.Wait()
 		if got := calls.Load(); got != 3 {
