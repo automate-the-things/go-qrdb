@@ -184,8 +184,11 @@ before it there. On both state machines the check covers the whole set before
 its first op is staged: a violation is answered with
 `protocol.AppErrorConflict`, the set writes nothing, and the next command
 applies. An error that is not a violation, such as a failed read, stays an
-apply fault. Applying an accepted set removes the index entries the check
-counted as released, also where the overwriting value is not a JSON object.
+apply fault. An op that takes a value an earlier op of the set released removes
+the entry the released record still has. An overwrite with a value that is not
+a JSON object leaves such an entry when no later op of the set takes the value,
+as a plain put does and as the binaries before this check did, so the replicas
+of a group that is being upgraded keep the same entries; the value stays held.
 
 The result travels in `sm.Result.Data` as
 `protocol.EncodeTransactionResult(succeeded, reads)`: the one-byte succeeded
