@@ -34,7 +34,8 @@ var _ SMAdapter = (*SimpleStateMachine)(nil)
 // SimpleStateMachine wraps a storage.Storage and decodes the same kv wire
 // protocol used by PebbleStateMachine. It supports only basic Put and Delete
 // operations. Extended opcodes (MVCC, leases, indexes) return
-// UnsupportedOperationError.
+// UnsupportedOperationError. It keeps no index, so a write in the form
+// protocol.OpIndexedWrite applies as its inner command does alone.
 type SimpleStateMachine struct {
 	store    storage.Storage
 	hub      *watch.Hub
@@ -60,6 +61,19 @@ func NewSimpleStateMachine(store storage.Storage, hub *watch.Hub) *SimpleStateMa
 	return ssm
 }
 
+// decodeSimpleCommand decodes one entry's command. The indexed write form is
+// opened first and its inner command decoded in its place.
+func decodeSimpleCommand(data []byte) (kv.Command, error) {
+	if len(data) > 0 && data[0] == protocol.OpIndexedWrite {
+		inner, err := protocol.DecodeIndexedWrite(data[1:])
+		if err != nil {
+			return kv.Command{}, err
+		}
+		data = inner
+	}
+	return kv.DecodeCommand(data)
+}
+
 // Update applies a batch of entries to the underlying storage engine.
 // Each entry is decoded using the kv wire protocol and dispatched to the
 // appropriate handler. Results are written to the corresponding index in
@@ -68,7 +82,7 @@ func NewSimpleStateMachine(store storage.Storage, hub *watch.Hub) *SimpleStateMa
 // (statemachine.ResolveApplyError; go-qrdb#520).
 func (s *SimpleStateMachine) Update(_ context.Context, entries []sm.Entry, results []sm.Result) error {
 	for i := range entries {
-		cmd, err := kv.DecodeCommand(entries[i].Cmd)
+		cmd, err := decodeSimpleCommand(entries[i].Cmd)
 		if err != nil {
 			// A command this state machine cannot decode -- an extended
 			// protocol opcode, a guarded write (protocol.OpGuarded), or
