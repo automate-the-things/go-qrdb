@@ -1053,11 +1053,12 @@ func (t *Transport) WithDatabase(database string) (transport.Transport, error) {
 // buildTLSConfig constructs the TLS configuration from the transport config.
 func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 	return transport.BuildTLSConfig(transport.TLSBuildOptions{
-		Custom:   t.config.TLSConfig,
-		Enabled:  t.config.TLSEnabled,
-		CAFile:   t.config.TLSCAFile,
-		CertFile: t.config.TLSCertFile,
-		KeyFile:  t.config.TLSKeyFile,
+		Custom:     t.config.TLSConfig,
+		Enabled:    t.config.TLSEnabled,
+		CAFile:     t.config.TLSCAFile,
+		CertFile:   t.config.TLSCertFile,
+		KeyFile:    t.config.TLSKeyFile,
+		ServerName: t.config.TLSServerName,
 	})
 }
 
