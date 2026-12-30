@@ -20,6 +20,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -217,6 +218,12 @@ func WithRegisterInvitationService(svc service.InvitationServicer) RegisterOptio
 // on the registered qrdbServiceServer.
 func WithRegisterRegistrationService(svc service.RegistrationServicer) RegisterOption {
 	return func(s *qrdbServiceServer) { s.registrationSvc = svc }
+}
+
+// WithRegisterTenantEnrollment sets the tenant enrollment settings service on
+// the registered qrdbServiceServer.
+func WithRegisterTenantEnrollment(svc *enrollpolicy.Service) RegisterOption {
+	return func(s *qrdbServiceServer) { s.enrollment = svc }
 }
 
 // WithRegisterTenantOnboarding attaches the tenant-create service for the

@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -82,6 +83,7 @@ type Server struct {
 	certEnroll   service.CertEnrollmentServicer
 	invitations  service.InvitationServicer
 	registration service.RegistrationServicer
+	enrollment   *enrollpolicy.Service
 	// enrollSrv is the PUBLIC enrolment MCP server on EnrollPath; nil when
 	// no invitation service is wired.
 	enrollSrv         *mcpserver.MCPServer
@@ -540,6 +542,12 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // enrolment endpoint (EnrollPath) whose one tool redeems an invitation.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
 }
 
 // WithRegistration configures the account registration service: the
@@ -1065,6 +1073,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	s.addTools(registrationTools(s.registration)...)
 	if s.tenantSvc != nil {
 		s.addTools(tenantTools(s.tenantSvc, s.onboarding, s.registration, s.authMW)...)
+		s.addTools(tenantEnrollmentTools(s.enrollment, s.authMW)...)
 		s.addTools(placementPolicyTools(s.placementPolicies, s.authMW)...)
 		s.addTools(tenantBarrierTools(s.tenantSvc, tenantBarrierAuthorizers{
 			Op:         s.authorizeTenantBarrierOp,

@@ -215,6 +215,8 @@ var expectedToolPerms = map[string]permission.Permission{
 	"qrdb_tenant_update_entitlements":         permission.TenantsSetEntitlements,
 	"qrdb_tenant_set_registration":            permission.TenantsSetRegistration,
 	"qrdb_tenant_get_registration":            permission.TenantsRead,
+	"qrdb_tenant_set_enrollment":              permission.TenantsSetEnrollment,
+	"qrdb_tenant_get_enrollment":              permission.TenantsRead,
 	"qrdb_tenant_set_placement_policy":        permission.TenantsUpdate,
 	"qrdb_tenant_get_placement_policy":        permission.TenantsRead,
 	"qrdb_tenant_list_deleted":                permission.TenantsListDeleted,
