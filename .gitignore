@@ -95,8 +95,7 @@ trivy-results.sarif
 # unanchored `qrdbd` pattern above.
 cmd/qrdbd/data/
 
-# Web UI bundle, produced by `make build` and consumed by the qrdbd_webui
-# build tag.
+# Web UI bundle, staged for a build with the webui tag.
 cmd/qrdbd/webui_dist/
 
 # A literal `~` directory, created when a tool expanded a home-relative path

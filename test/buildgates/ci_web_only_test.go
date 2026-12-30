@@ -163,7 +163,7 @@ func webOnlyProblems(wf ciWorkflow) []string {
 		problems = append(problems, ciGateJob+" tags test-typescript "+strconv.Quote(c.tier)+", not web")
 	}
 	for _, tag := range strings.Fields(wf.Env["GO_BUILD_TAGS"]) {
-		if tag == "desktop" || tag == "qrdbd_webui" {
+		if tag == "desktop" || tag == webUITag {
 			problems = append(problems, "GO_BUILD_TAGS holds "+tag+": a CI Go job embeds a frontend build, so a web-only pull request may not skip it")
 		}
 	}
