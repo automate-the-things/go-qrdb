@@ -129,7 +129,7 @@ def main():
     # (code-review-v51210-tests.py evaluates them).
     check(gate.startswith("    # v5.12.9") and "\n      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n" in gate,
           "A2 that job is the gate")
-    check(re.search(r"\n    needs: \[scope, review(, runner)?\]\n", gate) is not None,
+    check(re.search(r"\n    needs: \[scope, review(, runner(, norunner)?)?\]\n", gate) is not None,
           "A3 the gate needs the review job (and, from v5.12.1, the scope job)")
     # v5.14.0: and never on merge_group.
     check(re.search(r"\n    if: >-\n      always\(\) && (github\.event_name != 'merge_group'\n      && )?github\.event\.pull_request\.draft != true\n", gate) is not None,
@@ -260,7 +260,10 @@ def main():
     # on that step's success (code-review-v5127-tests.py).
     first = gate.split("\n      - name: ")[1].split("\n\n      # ")[0]
     script = once(r"\n        run: \|\n(.*)", first, "the gate script")
-    check(len(re.findall(r"\bexit 0\b", script)) == 1, "E1 one exit 0 (the exemption)")
+    # v5.25.0: outstanding() holds the second one, and only when nobody has decided on the head (code-review-v5250-tests.py).
+    waits = "\n".join(re.findall(r"(?ms)^ *outstanding\(\) \{.*?^ *\}$", script))
+    check(len(re.findall(r"\bexit 0\b", script.replace(waits, ""))) == 1 and len(re.findall(r"\bexit 0\b", waits)) <= 1,
+          "E1 one exit 0 (the exemption), and at most one more in outstanding()")
     case = once(r'\n          case "\$verdict" in\n(.*?)\n          esac', script, "the verdict case")
     # v5.14.2: the APPROVED arm reads the attempts and the lineage (each a
     # fail) before its echo.

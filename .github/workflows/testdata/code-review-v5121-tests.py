@@ -272,7 +272,7 @@ def main():
     check(re.search(r"\n    needs: (scope|\[scope, (review-opencode|runner)\])\n", review) is not None
           and "&& needs.scope.outputs.skip != 'true'" in review,
           "S4 the review job needs scope and does not run when the guard passed")
-    check(re.search(r"\n    needs: \[scope, review(, runner)?\]\n", gate) is not None, "S5 the gate needs scope (v5.20.0: and the runner job's route)")
+    check(re.search(r"\n    needs: \[scope, review(, runner(, norunner)?)?\]\n", gate) is not None, "S5 the gate needs scope (v5.20.0: and the runner job's route)")
     # v5.13.0: the codex job carries a folded copy for a GitHub head in this
     # repository (the hosted scope job then skips); the two run bodies are
     # byte-identical (code-review-v5130-tests.py), and no other job has one.
