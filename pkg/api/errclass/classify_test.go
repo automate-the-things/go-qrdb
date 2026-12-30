@@ -530,6 +530,7 @@ func TestClassify_CredentialLifecycleRefusals(t *testing.T) {
 		"wrapped inactive gate": {fmt.Errorf("tenant acme: %w", &credentials.LifecycleInactiveError{Op: "destroy"}), FailedPrecondition},
 		"strategy":              {credentials.ErrStrategyNotSupported, Unimplemented},
 		"metadata":              {credentials.ErrInvalidMetadata, InvalidArgument},
+		"reserved name":         {&credentials.ReservedCredentialNameError{Name: "app/key"}, PermissionDenied},
 	} {
 		if got := Classify(tc.err); got != tc.want {
 			t.Errorf("%s: Classify = %v, want %v", name, got, tc.want)
@@ -766,6 +767,30 @@ func TestClassify_BarrierInit(t *testing.T) {
 		{"key provider unavailable with a cause", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b), Err: context.DeadlineExceeded}}, Unavailable},
 		{"key provider outage wrapping a refusal", &tenant.BarrierError{TenantID: "t", Op: "strategy", Err: &seal.BarrierKeyUnavailableError{Barrier: string(b), Err: &seal.BarrierKeyRefusedError{Barrier: string(b)}}}, Unavailable},
 		{"store failure is its cause", &barrierinit.StoreError{Op: "claim init record", Err: context.DeadlineExceeded}, Classify(context.DeadlineExceeded)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Classify(wrapped{tc.err}); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestClassify_WriteGuardRefusals pins how every transport answers a write
+// whose condition was refused: by the state machine, or before the write
+// because the condition could not be enforced.
+func TestClassify_WriteGuardRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want Class
+	}{
+		{"condition did not hold", &service.WriteGuardRefusedError{Key: "k"}, Aborted},
+		{"guarded writes not active", &featuregate.NotActivatedError{
+			Missing: []feature.Feature{featuregate.GuardedWrites},
+			Cause:   &feature.NotActiveError{Feature: featuregate.GuardedWrites, ShardID: 1},
+		}, Unavailable},
+		{"store or write mode cannot enforce it", &service.CapabilityUnsupportedError{Message: "x"}, Unimplemented},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Classify(wrapped{tc.err}); got != tc.want {

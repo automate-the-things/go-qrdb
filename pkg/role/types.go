@@ -107,6 +107,25 @@ type Role struct {
 	// Role.RetiredPermissionError for the typed form.
 	RetiredPermissions []permission.Permission `json:"retiredPermissions,omitempty"`
 
+	// Attributes, DisplayName, Description and Metadata describe the role to
+	// the systems and people that manage it (docs/SPEC.md role-attributes).
+	// They grant nothing: no authorization path reads them. Each is stored
+	// and returned as it was written, and is empty on a role that never had
+	// it set. A built-in role carries none of them.
+
+	// Attributes are free-form key-value pairs.
+	Attributes map[string]string `json:"attributes,omitempty"`
+
+	// DisplayName is the name shown to people. It is not unique and nothing
+	// resolves a role by it.
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Description says what the role is for.
+	Description string `json:"description,omitempty"`
+
+	// Metadata are labels, keyed as a tenant's metadata is.
+	Metadata map[string]string `json:"metadata,omitempty"`
+
 	// CreatedAt records when the role was created (UTC).
 	CreatedAt time.Time `json:"createdAt"`
 
@@ -130,6 +149,20 @@ type CreateRoleRequest struct {
 
 	// Permissions are the permissions to assign to this role.
 	Permissions []permission.Permission
+
+	// Attributes are the role's free-form key-value pairs: at most 64, each
+	// key 1 to 63 bytes and each value at most 256 bytes of UTF-8.
+	Attributes map[string]string
+
+	// DisplayName is the name shown to people, at most 256 bytes.
+	DisplayName string
+
+	// Description says what the role is for, at most 1024 bytes.
+	Description string
+
+	// Metadata are the role's labels, in the sizes of Attributes. A key holds
+	// only [a-z0-9._-] and begins and ends with [a-z0-9].
+	Metadata map[string]string
 }
 
 // UpdateRoleRequest holds parameters for updating a role.
@@ -142,6 +175,22 @@ type UpdateRoleRequest struct {
 
 	// Permissions replaces the current permission set when non-nil.
 	Permissions []permission.Permission
+
+	// Each field below has three states: nil leaves the stored value alone,
+	// an empty value clears it, and any other value replaces it whole. A map
+	// is never merged. The bounds are CreateRoleRequest's.
+
+	// Attributes replaces the role's attributes when non-nil.
+	Attributes map[string]string
+
+	// DisplayName replaces the display name when non-nil.
+	DisplayName *string
+
+	// Description replaces the description when non-nil.
+	Description *string
+
+	// Metadata replaces the role's metadata when non-nil.
+	Metadata map[string]string
 }
 
 // ListRolesRequest holds parameters for listing roles.
