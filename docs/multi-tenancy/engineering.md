@@ -1112,6 +1112,7 @@ it:
 |---|---|
 | get / delete | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:delete)` |
 | update | `AuthorizeTenantUpdate(ctx, id, patch)` — `tenants:update` for a descriptive field, `tenants:set_isolation` when `patch.IsolationType` is set, `tenants:set_status` when `patch.Status` is set |
+| get / set enrollment settings | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:set_enrollment)`, a get then `AuthorizeCrossTenantRead(ctx, id, tenants:read)`: a strict tenant's record is neither read nor set from outside it; `enrollpolicy.Service` stores the record in the tenant's home store (`__sys:enrollment/<tenant>`), one compare-and-swap per change |
 | quotas / entitlements | route permission `tenants:set_quotas` / `tenants:set_entitlements` (cross-scope), re-checked against `id` |
 | create | route permission `tenants:create` (cross-scope) |
 | list | `FilterTenantList` — every tenant with `tenants:list:cross` against `system`, else the caller's own; any refusal other than an RBAC denial is returned, not narrowed |
@@ -1218,6 +1219,12 @@ tenant:
 barrier, system-barrier quota and hardware seal strategies **all denied** until
 an operator grants them. Full reference:
 [../configuration/](../configuration/).
+
+The database, raft-group and dedicated-WAL limits hold for every database the
+tenant already has, including one created by a release that did not count it. A
+create past a limit is refused and writes nothing, two concurrent creates cannot
+share the last slot, and a drop frees its slot. A node without a seal enforces
+the limits set on the tenant; it reads no `default_quotas`.
 
 ## Encryption at rest
 
@@ -1490,6 +1497,7 @@ Store key:
 |---|---|---|---|---|---|
 | Tenant record: isolation, plan, usage, volume pool, auto-unseal | `__sys:tenants/{id}` (`metadataPrefix`, `pkg/tenant/service.go`) | SYS | `TenantService.CreateTenant`, `UpdateQuotas`, `UpdateEntitlements`, usage counters | `pkg/server/rest_registry.go` (every request), `pkg/tenant/store_resolver.go`, `pkg/server/tenant_infra.go` (boot), `quota.Reconciler` | **Yes**, minus the identity-object counters |
 | Tombstone | `__sys:tenants-deleted/{id}` (`tombstonePrefix`, `pkg/tenant/tombstone.go`) | SYS | `TenantService.fence` | `TenantService.CreateTenant`, `pkg/tenant/store_resolver.go`, `pkg/tenant/deleted_tenants.go` | **Yes** |
+| Trusted domain entry: the one tenant that holds a domain name | `__sys:tenants-trusted-domains/{name}` (`keyPrefix`, `internal/trusteddomain/trusteddomain.go`) | SYS | `trusteddomain.Store` (`Set`, `Remove`); no operation calls it yet | `trusteddomain.Store` (`Get`, `Match`, `List`), on every node and with the tenant's barrier sealed | **Yes** |
 | Placement | `__sys:placement/{t}/{db}` (`PlacementPrefix`, `pkg/placement/store.go`) | SYS | `pkg/service/database_service.go` | `pkg/server/tenant_shard_reconciler.go`, `pkg/clusterkeys/receiver.go`, `pkg/server/raft_backend_factory.go` | **Yes**, with opaque database ids (S5) |
 | Volume-pool assignment | `__sys:volumepool/assign/{id}` (`AssignmentKeyPrefix`, `pkg/volume/catalog.go`) | SYS | `pkg/volume` catalog | `pkg/volume` catalog, `seal.BarrierRegistry` | **Yes** |
 | Tenant barrier posture (auto-unseal) | `__registry:tenant_posture/{id}` (`tenantBarrierPostureStorePrefix`, `pkg/seal/barrier_registry.go`) | SEAL | `BarrierRegistry.persistTenantBarrierPosture` | `loadTenantBarrierPosture`, `RestoreVolumeTenants` | Node-level; stays |

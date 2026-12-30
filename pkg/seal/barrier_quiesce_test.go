@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -69,6 +68,7 @@ func TestBarrierConfig_SealDrainTimeoutKeepsAnExplicitValue(t *testing.T) {
 }
 
 func TestStorageBarrier_QuiesceIsOneGate(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	if b.Quiesce() == nil || b.Quiesce() != b.Quiesce() {
 		t.Fatal("Quiesce() is not one stable gate")
@@ -76,6 +76,7 @@ func TestStorageBarrier_QuiesceIsOneGate(t *testing.T) {
 }
 
 func TestStorageBarrier_QuiesceIsOpenWhileUnsealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	if b.Quiesce().Closed() {
 		t.Fatal("the gate of an unsealed barrier is closed")
@@ -174,6 +175,7 @@ func TestStorageBarrier_SealJoinsObserverAndDrainErrors(t *testing.T) {
 }
 
 func TestStorageBarrier_SealingObserversRunBeforeTheGateCloses(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	lease := b.Quiesce().Register("volume")
 	var observed error
@@ -194,6 +196,7 @@ func TestStorageBarrier_SealingObserversRunBeforeTheGateCloses(t *testing.T) {
 }
 
 func TestStorageBarrier_UnsealReopensTheGate(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	lease := b.Quiesce().Register("db")
 	if err := b.Seal(); err != nil {
@@ -212,6 +215,7 @@ func TestStorageBarrier_UnsealReopensTheGate(t *testing.T) {
 }
 
 func TestStorageBarrier_MarkUnsealedOpensTheGateAfterTheState(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	if err := b.Seal(); err != nil {
 		t.Fatal(err)
@@ -227,6 +231,7 @@ func TestStorageBarrier_MarkUnsealedOpensTheGateAfterTheState(t *testing.T) {
 }
 
 func TestStorageBarrier_QuiesceStoresDrainsAnIdleGate(t *testing.T) {
+	parallelUnderFIPS(t)
 	b := newQuiesceBarrier(t, BarrierConfig{})
 	b.Quiesce().Register("idle")
 	if err := b.quiesceStores(); err != nil {
@@ -275,6 +280,7 @@ func TestStorageBarrier_QuiesceStoresAuditsTheHeldStores(t *testing.T) {
 }
 
 func TestStorageBarrier_QuiesceStoresAuditsNothingWhenDrained(t *testing.T) {
+	parallelUnderFIPS(t)
 	audit := &mockAuditLogger{}
 	b := newQuiesceBarrier(t, BarrierConfig{AuditLogger: audit})
 	audit.mu.Lock()

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package database
 
@@ -43,6 +42,14 @@ func (m *Manager) RelocateTenantDataDirs(ctx context.Context, tenantID, fromRoot
 		if !ok {
 			continue
 		}
+		// The store root's identity record (adoptedRootsFile) follows the
+		// record's DataDir: it is recorded under the new path before the
+		// update, and under the old one until the update has committed,
+		// so a drop finds it whichever path the catalog names (D4).
+		dbDir := m.dbDir(meta.TenantID, meta.Name)
+		if err := m.relocateStoreRoots(dbDir, fromRoot, toRoot, false); err != nil {
+			return fmt.Errorf("database: relocate the store root records of %s of tenant %s: %w", meta.Name, tenantID, err)
+		}
 		if err := cat.Update(ctx, meta.TenantID, meta.Name, meta.Incarnation, func(rec *DatabaseMeta) error {
 			if next, under := relocatedPath(rec.DataDir, fromRoot, toRoot); under {
 				rec.DataDir = next
@@ -50,6 +57,9 @@ func (m *Manager) RelocateTenantDataDirs(ctx context.Context, tenantID, fromRoot
 			return nil
 		}); err != nil {
 			return fmt.Errorf("database: relocate %s of tenant %s to %s: %w", meta.Name, tenantID, moved, err)
+		}
+		if err := m.relocateStoreRoots(dbDir, fromRoot, toRoot, true); err != nil {
+			return fmt.Errorf("database: forget the old store root records of %s of tenant %s: %w", meta.Name, tenantID, err)
 		}
 		key := keyFor(meta.TenantID, meta.Name)
 		val, open := m.databases.Load(key)
