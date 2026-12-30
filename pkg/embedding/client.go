@@ -17,8 +17,10 @@ package embedding
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -67,6 +69,8 @@ func NewClient(config *ProviderConfig) (*Client, error) {
 // Embed generates embeddings for the given texts using the specified model.
 // If model is empty, the client falls back to the model set in ProviderConfig.
 // It retries on 5xx status codes and network errors with exponential backoff.
+// A reply without exactly one non-empty vector for each text is refused with an
+// error that unwraps to EmptyResponseError.
 func (c *Client) Embed(ctx context.Context, texts []string, model string) (*EmbeddingResult, error) {
 	if len(texts) == 0 {
 		return nil, &InvalidInputError{}
@@ -113,34 +117,46 @@ func (c *Client) Embed(ctx context.Context, texts []string, model string) (*Embe
 		return nil, &EmptyResponseError{}
 	}
 
-	// Sort by index to guarantee input order is preserved.
-	embeddings := make([][]float32, len(embResp.Data))
+	// Place each vector by its index, which gives the input order. The reply
+	// must hold exactly one non-empty vector for each text.
+	embeddings := make([][]float32, len(texts))
 	for _, d := range embResp.Data {
-		if d.Index >= len(embeddings) {
-			continue
+		if d.Index < 0 || d.Index >= len(texts) {
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("index %d for %d texts", d.Index, len(texts))}
+		}
+		if embeddings[d.Index] != nil {
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("index %d repeated", d.Index)}
+		}
+		if len(d.Embedding) == 0 {
+			return nil, &incompleteReplyError{reason: fmt.Sprintf("no vector for text %d", d.Index)}
 		}
 		embeddings[d.Index] = d.Embedding
 	}
-
-	// Auto-detect dimensions from the first embedding in the first successful
-	// response. Subsequent responses are not re-checked; dimension mismatches
-	// surface as incorrect vector data rather than an error at this layer.
-	if c.dimensions == 0 && len(embeddings) > 0 && len(embeddings[0]) > 0 {
-		c.dimensions = len(embeddings[0])
-	}
-
-	return &EmbeddingResult{
+	result := &EmbeddingResult{
 		Embeddings: embeddings,
 		Model:      embResp.Model,
 		Usage: &UsageInfo{
 			PromptTokens: embResp.Usage.PromptTokens,
 			TotalTokens:  embResp.Usage.TotalTokens,
 		},
-	}, nil
+	}
+	if err := checkResult(result, len(texts)); err != nil {
+		return nil, err
+	}
+
+	// Auto-detect dimensions from the first embedding in the first successful
+	// response. Subsequent responses are not re-checked; dimension mismatches
+	// surface as incorrect vector data rather than an error at this layer.
+	if c.dimensions == 0 {
+		c.dimensions = len(embeddings[0])
+	}
+
+	return result, nil
 }
 
 // Models returns the list of embedding models available from the provider by
-// calling GET /v1/models.
+// calling GET /v1/models. A model's dimensions and token limit are those its
+// entry reports, or zero where it reports none.
 func (c *Client) Models(ctx context.Context) ([]ModelInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.config.BaseURL+"/models", nil)
 	if err != nil {
@@ -168,7 +184,11 @@ func (c *Client) Models(ctx context.Context) ([]ModelInfo, error) {
 
 	models := make([]ModelInfo, len(listResp.Data))
 	for i, d := range listResp.Data {
-		models[i] = ModelInfo{Name: d.ID}
+		models[i] = ModelInfo{
+			Name:       d.ID,
+			Dimensions: int(d.Dimensions),
+			MaxTokens:  int(cmp.Or(d.MaxTokens, d.MaxModelLen, d.ContextLength)),
+		}
 	}
 	return models, nil
 }
