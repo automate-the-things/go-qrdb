@@ -46,13 +46,7 @@ func TestWatch_ProgressNotifyRequestsProgress(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Watch(stream) }()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for w.requests.Load() < 2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("progress requests = %d after 5s, want at least 2", w.requests.Load())
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitFor(t, "at least 2 progress requests", func() bool { return w.requests.Load() >= 2 })
 	cancel()
 	close(stream.recvCh)
 	if err := <-done; !errors.Is(err, io.EOF) {
