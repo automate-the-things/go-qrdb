@@ -102,16 +102,26 @@ func isShamir(cfg *DatabaseBarrierConfig) bool {
 	return cfg != nil && cfg.Mode == BarrierModeShamir
 }
 
+// holderCustody returns the holder authority's dependencies, or
+// *ShamirCustodyNotConfiguredError naming dbName when SetHolderDeps has not
+// wired them.
+func (m *DatabaseBarrierManager) holderCustody(dbName string) (*ceremony.HolderDeps, error) {
+	m.holderMu.Lock()
+	defer m.holderMu.Unlock()
+	if m.holderDeps == nil {
+		return nil, &ShamirCustodyNotConfiguredError{Name: dbName}
+	}
+	return m.holderDeps, nil
+}
+
 // registerShamir registers dbName's barrier under the shamir strategy at
 // cfg's M-of-N and installs its holder authority. The barrier is left as it
 // is on storage: uninitialized on a create, initialized and sealed on a
 // reopen.
 func (m *DatabaseBarrierManager) registerShamir(ctx context.Context, dbName, tenantID string, cfg *DatabaseBarrierConfig, storage seal.StorageBackend) error {
-	m.holderMu.Lock()
-	deps := m.holderDeps
-	m.holderMu.Unlock()
-	if deps == nil {
-		return &ShamirCustodyNotConfiguredError{Name: dbName}
+	deps, err := m.holderCustody(dbName)
+	if err != nil {
+		return err
 	}
 	strategy, err := seal.NewShamirStrategy(cfg.SharesRequired, cfg.SharesTotal)
 	if err != nil {
