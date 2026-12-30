@@ -76,14 +76,16 @@ var protoIndexTypeToString = map[pb.VectorIndexType]string{
 	pb.VectorIndexType_INDEX_HNSW:     "HNSW",
 	pb.VectorIndexType_INDEX_FLAT:     "FLAT",
 	pb.VectorIndexType_INDEX_IVF_FLAT: "IVF",
+	pb.VectorIndexType_INDEX_IVF_PQ:   "IVF_PQ",
 }
 
 // stringToProtoIndexType converts service string-based index type identifiers
 // to proto VectorIndexType values.
 var stringToProtoIndexType = map[string]pb.VectorIndexType{
-	"HNSW": pb.VectorIndexType_INDEX_HNSW,
-	"FLAT": pb.VectorIndexType_INDEX_FLAT,
-	"IVF":  pb.VectorIndexType_INDEX_IVF_FLAT,
+	"HNSW":   pb.VectorIndexType_INDEX_HNSW,
+	"FLAT":   pb.VectorIndexType_INDEX_FLAT,
+	"IVF":    pb.VectorIndexType_INDEX_IVF_FLAT,
+	"IVF_PQ": pb.VectorIndexType_INDEX_IVF_PQ,
 }
 
 // ---------------------------------------------------------------------------

@@ -307,6 +307,16 @@ func TestParseIndexType_Flat(t *testing.T) {
 	}
 }
 
+func TestParseIndexType_IVFPQ(t *testing.T) {
+	it, err := parseIndexType("ivf-pq")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if it != transport.IndexIVFPQ {
+		t.Errorf("got %q, want %q", it, transport.IndexIVFPQ)
+	}
+}
+
 func TestParseIndexType_IVFFlat(t *testing.T) {
 	it, err := parseIndexType("ivf-flat")
 	if err != nil {
@@ -526,6 +536,7 @@ func TestIndexTypeName_Known(t *testing.T) {
 		{transport.IndexHNSW, "hnsw"},
 		{transport.IndexFlat, "flat"},
 		{transport.IndexIVFFlat, "ivf-flat"},
+		{transport.IndexIVFPQ, "ivf-pq"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.want, func(t *testing.T) {

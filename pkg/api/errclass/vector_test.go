@@ -75,7 +75,12 @@ func TestClassify_VectorMetricNotActive(t *testing.T) {
 }
 
 func TestClassify_VectorMetricNotActiveIsNotRetryable(t *testing.T) {
-	if got := Classify(&service.VectorMetricNotActiveError{IndexType: "IVF", Feature: featuregate.VectorManhattan}); got == Unavailable {
-		t.Errorf("Classify = %v: a create waiting on an upgrade must not read as transient", got)
+	for _, waiting := range []*service.VectorMetricNotActiveError{
+		{IndexType: "IVF", Feature: featuregate.VectorManhattan},
+		{IndexType: "IVF_PQ", Feature: featuregate.VectorIVFPQ},
+	} {
+		if got := Classify(waiting); got != FailedPrecondition {
+			t.Errorf("Classify(%v) = %v: a create waiting on an upgrade must not read as transient", waiting, got)
+		}
 	}
 }

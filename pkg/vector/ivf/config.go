@@ -35,7 +35,7 @@ type Config struct {
 	DefaultNProbe int // Default number of clusters to search (default: 10)
 
 	// Quantization parameters (optional)
-	UseQuantization bool // Enable product quantization
+	UseQuantization bool // Hold vectors as product-quantized codes; distances are then approximate
 	NumSubvectors   int  // Number of subvectors for PQ
 	NumBits         int  // Bits per subvector code
 
@@ -162,9 +162,9 @@ func (c *Config) Validate() error {
 			return api.NewIVFConfigValidationError("ivf.Config.Validate",
 				fmt.Sprintf("dimensions (%d) must be divisible by num_subvectors (%d)", c.Dimensions, c.NumSubvectors))
 		}
-		if c.NumBits <= 0 || c.NumBits > 16 {
+		if c.NumBits <= 0 || c.NumBits > 8 {
 			return api.NewIVFConfigValidationError("ivf.Config.Validate",
-				fmt.Sprintf("num_bits must be between 1 and 16, got %d", c.NumBits))
+				fmt.Sprintf("num_bits must be between 1 and 8, got %d", c.NumBits))
 		}
 	}
 

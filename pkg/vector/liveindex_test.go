@@ -21,8 +21,8 @@ import (
 )
 
 func TestNewLiveIndex_EveryIndexTypeConstructs(t *testing.T) {
-	for _, indexType := range []IndexType{IndexHNSW, IndexFlat, IndexIVFFlat} {
-		rec := NamespaceRecord{Dimension: 2, DistanceMetric: DistanceCosine, IndexType: indexType}
+	for _, indexType := range []IndexType{IndexHNSW, IndexFlat, IndexIVFFlat, IndexIVFPQ} {
+		rec := NamespaceRecord{Dimension: 8, DistanceMetric: DistanceCosine, IndexType: indexType}
 		idx, err := NewLiveIndex("ns", rec)
 		if err != nil {
 			t.Fatalf("NewLiveIndex(indexType=%d): %v", indexType, err)
@@ -36,7 +36,7 @@ func TestNewLiveIndex_EveryIndexTypeConstructs(t *testing.T) {
 // TestNewLiveIndex_RefusesUnknownIndexType proves an index type this build
 // does not recognise is refused, never built as HNSW.
 func TestNewLiveIndex_RefusesUnknownIndexType(t *testing.T) {
-	for _, indexType := range []IndexType{3, 99, 255} {
+	for _, indexType := range []IndexType{4, 99, 255} {
 		rec := NamespaceRecord{Dimension: 2, DistanceMetric: DistanceCosine, IndexType: indexType}
 		idx, err := NewLiveIndex("ns", rec)
 		var refused *InvalidIndexTypeError
@@ -55,7 +55,7 @@ func TestNewLiveIndex_RefusesUnknownIndexType(t *testing.T) {
 // TestNewLiveIndex_RefusesUnknownMetric proves a metric this build does not
 // recognise is refused on every index type, never read as cosine.
 func TestNewLiveIndex_RefusesUnknownMetric(t *testing.T) {
-	for _, indexType := range []IndexType{IndexHNSW, IndexFlat, IndexIVFFlat} {
+	for _, indexType := range []IndexType{IndexHNSW, IndexFlat, IndexIVFFlat, IndexIVFPQ} {
 		for _, metric := range []DistanceMetric{4, 99, 255} {
 			rec := NamespaceRecord{Dimension: 2, DistanceMetric: metric, IndexType: indexType}
 			idx, err := NewLiveIndex("ns", rec)
@@ -73,7 +73,7 @@ func TestNewLiveIndex_RefusesUnknownMetric(t *testing.T) {
 // TestNewLiveIndex_RefusesZeroDimension proves a record with no dimension
 // builds no index, whatever its type.
 func TestNewLiveIndex_RefusesZeroDimension(t *testing.T) {
-	for _, indexType := range []IndexType{IndexHNSW, IndexFlat, IndexIVFFlat} {
+	for _, indexType := range []IndexType{IndexHNSW, IndexFlat, IndexIVFFlat, IndexIVFPQ} {
 		rec := NamespaceRecord{DistanceMetric: DistanceCosine, IndexType: indexType}
 		idx, err := NewLiveIndex("ns", rec)
 		var refused *InvalidDimensionError
@@ -355,8 +355,8 @@ func TestIVFLiveIndex_DefaultCentroidsWhenParamAbsentOrInvalid(t *testing.T) {
 		if !ok {
 			t.Fatalf("NewLiveIndex returned %T, want *ivfLiveIndex", idx)
 		}
-		if ivfIdx.numCentroids != defaultIVFCentroids {
-			t.Fatalf("numCentroids = %d, want the default %d for params=%v", ivfIdx.numCentroids, defaultIVFCentroids, params)
+		if ivfIdx.cfg.NumCentroids != defaultIVFCentroids {
+			t.Fatalf("numCentroids = %d, want the default %d for params=%v", ivfIdx.cfg.NumCentroids, defaultIVFCentroids, params)
 		}
 	}
 }
