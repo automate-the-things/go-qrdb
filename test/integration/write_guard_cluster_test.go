@@ -73,20 +73,12 @@ func (g *guardedShard) verbs(i int) map[string]func(context.Context) error {
 			_, err := batch.Execute(ctx, ops)
 			return err
 		},
-	}
-}
-
-// durableVerbs returns the same writes in WAL-durable mode, through node i.
-func (g *guardedShard) durableVerbs(i int) map[string]func(context.Context) error {
-	host := switchedHost{HostAdapter: raftbackend.New(g.cluster.Hosts[i]), guardedWrites: &g.on}
-	kv, batch := service.NewKVService(host, g.id), service.NewBatchService(host, g.id)
-	return map[string]func(context.Context) error{
-		"put": func(ctx context.Context) error {
+		"put WAL-durable": func(ctx context.Context) error {
 			return kv.PutWithMode(ctx, "kept", []byte("new"), writemode.WALDurable)
 		},
-		"delete": func(ctx context.Context) error { return kv.DeleteWithMode(ctx, "kept", writemode.WALDurable) },
-		"batch": func(ctx context.Context) error {
-			_, err := batch.ExecuteWithMode(ctx, []service.Op{{Type: service.OpDelete, Key: []byte("kept")}}, writemode.WALDurable)
+		"delete WAL-durable": func(ctx context.Context) error { return kv.DeleteWithMode(ctx, "kept", writemode.WALDurable) },
+		"batch WAL-durable": func(ctx context.Context) error {
+			_, err := batch.ExecuteWithMode(ctx, ops, writemode.WALDurable)
 			return err
 		},
 	}
@@ -148,7 +140,8 @@ func withGuard(t *testing.T, ctx context.Context, key, value string) context.Con
 
 // A write condition is enforced or refused, on one node and on three: while
 // guarded writes are off every node refuses it, once they are on the state
-// machine decides it, and a refused put, delete or batch changes no replica.
+// machine decides it in every write mode, and a refused put, delete or batch
+// changes no replica.
 func TestCluster_WriteGuardIsNeverDropped(t *testing.T) {
 	for _, nodes := range []int{1, 3} {
 		t.Run(fmt.Sprintf("%d nodes", nodes), func(t *testing.T) {
@@ -211,17 +204,6 @@ func testWriteGuardIsNeverDropped(t *testing.T, nodes int) {
 
 	g.on.Store(true)
 
-	for i := range g.cluster.Hosts {
-		for verb, write := range g.durableVerbs(i) {
-			err := write(holds)
-			var unsupported *service.CapabilityUnsupportedError
-			if !errors.As(err, &unsupported) {
-				t.Fatalf("WAL-durable %s through node %d = %v (%T), want *service.CapabilityUnsupportedError", verb, i+1, err, err)
-			}
-		}
-	}
-	g.assertHolds(t, ctx, seeded)
-
 	// On: the state machine refuses a condition that does not hold, names its
 	// key, and answers a dropped database as dropped even beside it.
 	for verb := range g.verbs(0) {
@@ -239,8 +221,14 @@ func testWriteGuardIsNeverDropped(t *testing.T, nodes int) {
 	g.assertHolds(t, ctx, seeded)
 
 	// On: a condition that holds lets the write through, on every replica.
-	if err := g.onLeader(t, holds, "batch"); err != nil {
-		t.Fatalf("feature on, batch whose condition holds: %v", err)
+	for _, verb := range []string{"batch", "batch WAL-durable"} {
+		if err := g.onLeader(t, holds, verb); err != nil {
+			t.Fatalf("feature on, %s whose condition holds: %v", verb, err)
+		}
+		g.assertHolds(t, ctx, map[string]string{"batched": "new"})
+		if err := g.onLeader(t, ctx, "put"); err != nil {
+			t.Fatalf("unguarded put after the %s: %v", verb, err)
+		}
+		g.assertHolds(t, ctx, map[string]string{"batched": "new", "kept": "new"})
 	}
-	g.assertHolds(t, ctx, map[string]string{"batched": "new"})
 }

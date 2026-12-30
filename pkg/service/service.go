@@ -155,13 +155,13 @@ type KVServicer interface {
 	ScanStale(ctx context.Context, prefix string) (map[string][]byte, error)
 
 	// PutWithMode stores a key-value pair with the specified write
-	// durability. Allows trading consistency for performance: Sync
-	// (quorum), WALDurable (local WAL), or Batched (aggregated writes).
+	// durability: Sync (quorum), WALDurable (served exactly like Sync), or
+	// Batched (aggregated writes).
 	PutWithMode(ctx context.Context, key string, value []byte, mode writemode.Mode) error
 
-	// DeleteWithMode removes a key with the specified write durability.
-	// Allows trading consistency for performance: Sync (quorum),
-	// WALDurable (local WAL), or Batched (aggregated writes).
+	// DeleteWithMode removes a key with the specified write durability: Sync
+	// (quorum), WALDurable (served exactly like Sync), or Batched (aggregated
+	// writes).
 	DeleteWithMode(ctx context.Context, key string, mode writemode.Mode) error
 
 	// GetWithConsistency retrieves a value by key with the specified
@@ -352,9 +352,10 @@ type Host interface {
 	// SyncRead performs a linearizable read against the state machine.
 	SyncRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error)
 
-	// ProposeWithMode proposes a write with specified durability guarantee.
-	// Allows trading consistency for performance: Sync (quorum), WALDurable
-	// (local WAL), or Batched (aggregated writes).
+	// ProposeWithMode proposes a write with the specified durability mode. In
+	// every mode it returns the state machine's result, once the entry is
+	// applied: a write whose WriteGuard was refused is known only from that
+	// result. WALDurable is served exactly like Sync (see writemode).
 	ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error)
 
 	// StaleRead reads from the local state machine without Raft coordination.
