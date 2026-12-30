@@ -36,12 +36,6 @@
     result changes only with that pin. `make check-vanguard-probe` runs it by
     hand at each vanguard release (docs/api-server/engineering.md).
 
-- suite: tags (none) in test/integration/internal/keydeliverypeer
-  reason: >-
-    No job's package list names the package: TEST_PKGS leaves test/integration
-    out, the feature jobs run ./test/integration alone and the standalone job
-    ./test/integration/api/... The tests need no server; nobody has placed them.
-
 - suite: tags integration && ollama in test/integration/api
   reason: >-
     It needs a live Ollama container with the nomic-embed-text model, which no

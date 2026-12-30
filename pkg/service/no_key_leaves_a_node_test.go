@@ -184,7 +184,7 @@ func TestCreateScaleRebalance_EachNewReplicaMakesItsOwnKey(t *testing.T) {
 
 	placed := func(step string, want int) *placement.Placement {
 		t.Helper()
-		p, err := store.Get(ctx, scaleTenantID, "db1")
+		p, err := store.GetByName(ctx, scaleTenantID, "db1")
 		if err != nil {
 			t.Fatalf("%s: placement: %v", step, err)
 		}

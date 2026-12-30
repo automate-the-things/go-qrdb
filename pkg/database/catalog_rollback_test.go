@@ -40,7 +40,7 @@ func newCASHookCatalog(t *testing.T) (*KVCatalog, *casHookStore, *faultStore) {
 func TestKVCatalog_CreateRollsBackWhenTheClaimCommitFails(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("claim commit down")
-	app := DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
+	app := DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
 	claimKey := rootClaimKey("iso", "i1")
 	recordKey := CatalogKey("iso", "app")
 	isWrite := func(err error) bool { var e *CatalogWriteError; return errors.As(err, &e) }
@@ -146,7 +146,7 @@ func TestKVCatalog_CreateRewritesAClaimReapedBeforeItsCommit(t *testing.T) {
 		}
 		return false, nil
 	}
-	app := DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
+	app := DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
 	if err := cat.Create(ctx, app); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
