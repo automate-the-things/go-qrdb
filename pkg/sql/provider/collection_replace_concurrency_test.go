@@ -108,7 +108,7 @@ func affectedRows(h *collectionHarness, query string) (uint64, error) {
 // affectedRowsOn runs a DML statement on a shared engine, in a session of its
 // own -- the shape concurrent client connections have.
 func affectedRowsOn(eng *gms.Engine, db, query string) (uint64, error) {
-	sqlCtx := sqle.NewContext(context.Background())
+	sqlCtx := eng.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase(db)
 	_, iter, _, err := eng.Query(sqlCtx, query)
 	if err != nil {

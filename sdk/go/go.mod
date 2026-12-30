@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	github.com/cockroachdb/pebble/v2 v2.1.7
-	github.com/dolthub/go-mysql-server v0.20.1-0.20260812191550-bda99d66b4bf
-	github.com/dolthub/vitess v0.0.0-20260728212736-0542037326d7
+	github.com/dolthub/go-mysql-server v0.22.0
+	github.com/dolthub/vitess v0.0.0-20261217000049-fab100f61921
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/google/uuid v1.6.0
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
@@ -81,8 +81,8 @@ require (
 	github.com/cockroachdb/swiss v0.0.0-20260820225851-333444432258 // indirect
 	github.com/cockroachdb/tokenbucket v0.0.0-20250429170803-42689b6311bb // indirect
 	github.com/dolthub/flatbuffers/v23 v23.3.3-dh.2 // indirect
-	github.com/dolthub/go-icu-regex v0.0.0-20260610153742-72563bc7ca83 // indirect
-	github.com/dolthub/jsonpath v0.0.2-0.20260807003725-336cd89c1c76 // indirect
+	github.com/dolthub/go-icu-regex v0.0.0-20261215145740-ba906af35fe7 // indirect
+	github.com/dolthub/jsonpath v0.0.2-0.20261106005357-131d88a5ca62 // indirect
 	github.com/dunglas/httpsfv v1.1.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419 // indirect

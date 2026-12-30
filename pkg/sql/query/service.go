@@ -297,7 +297,7 @@ func (s *sqlService) engineFor(key engineKey, prov *provider.Provider) *sqle.Eng
 // executes the query and materializes the result rows.
 func run(ctx context.Context, eng *sqle.Engine, dbName, query string) (result *service.SQLQueryResult, err error) {
 	identity := auth.IdentityFromContext(ctx)
-	sess := provider.NewSession(sql.NewBaseSession(), identity)
+	sess := provider.NewSession(sql.NewBaseSessionWithVariables(eng.Variables()), identity)
 	// The session lives for this one request; ending it releases any row
 	// lock the statement took (see docs/row-locking/). The statement text
 	// rides on the context because the SQL layer reads a statement's lock

@@ -25,7 +25,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sql/engine"
 )
 
 // ---------------------------------------------------------------------------
@@ -60,6 +62,67 @@ func TestIsolationLevel_ZeroValueIsTheDefault(t *testing.T) {
 
 	var ws WriteSet
 	assert.Equal(t, IsolationWritten, ws.Isolation(), "a WriteSet built without a level must behave as before the level existed")
+}
+
+// isolationLevelOrder is the order pkg/sql/engine registers the levels in as
+// the qrdb_isolation enum's values, weakest first, so that the numeric aliases
+// MySQL accepts for an ENUM system variable (SET qrdb_isolation = 1) read as
+// increasing strictness. That ordinal is deliberately independent of the Go
+// constants' own values, which instead put the DEFAULT at zero so that an
+// IsolationLevel field left uninitialized means "behave exactly as before".
+var isolationLevelOrder = []IsolationLevel{IsolationNone, IsolationWritten, IsolationWrittenReads}
+
+// engineVariables returns the variables of a new engine, for a session whose
+// statements no engine runs.
+func engineVariables() *sqle.EngineVariables {
+	return engine.New(engine.Config{Provider: NewProvider("vars", nil)}).Variables()
+}
+
+// TestEngineVariables_AgreeWithSessionReaders pins the definitions
+// pkg/sql/engine registers to the names, values and defaults this package
+// reads them by.
+func TestEngineVariables_AgreeWithSessionReaders(t *testing.T) {
+	system := engineVariables().System
+	ctx := sqle.NewEmptyContext()
+
+	var levels []string
+	for _, level := range isolationLevelOrder {
+		levels = append(levels, level.String())
+	}
+	enums := []struct {
+		name   string
+		def    string
+		values []string
+	}{
+		{IsolationVariable, IsolationWritten.String(), levels},
+		{ConcurrencyVariable, ConcurrencyDatabase, []string{
+			ConcurrencyDatabase, string(database.ConcurrencyOptimistic), string(database.ConcurrencyPessimistic),
+		}},
+	}
+	for _, enum := range enums {
+		def, value, ok := system.GetGlobal(enum.name)
+		require.True(t, ok, "%s must be registered", enum.name)
+		assert.Equal(t, enum.def, value)
+		for i, want := range enum.values {
+			got, _, err := def.GetType().Convert(ctx, int64(i))
+			require.NoError(t, err)
+			assert.Equal(t, want, got, "%s value %d", enum.name, i)
+		}
+		_, _, err := def.GetType().Convert(ctx, int64(len(enum.values)))
+		assert.Error(t, err, "%s has a value this package does not read", enum.name)
+	}
+
+	def, value, ok := system.GetGlobal(LockWaitTimeoutVariable)
+	require.True(t, ok)
+	assert.Equal(t, DefaultLockWaitTimeoutSeconds, value)
+	for _, seconds := range []int64{1, MaxLockWaitTimeoutSeconds} {
+		_, _, err := def.GetType().Convert(ctx, seconds)
+		assert.NoError(t, err, "%d seconds", seconds)
+	}
+	for _, seconds := range []int64{0, MaxLockWaitTimeoutSeconds + 1} {
+		_, _, err := def.GetType().Convert(ctx, seconds)
+		assert.Error(t, err, "%d seconds", seconds)
+	}
 }
 
 func TestIsolationLevels_NamesAndOrderAgree(t *testing.T) {
@@ -428,7 +491,7 @@ func TestQRDBSession_IsolationVariable_RejectsUnknownValue(t *testing.T) {
 func TestQRDBSession_IsolationVariable_SessionScopedOnly(t *testing.T) {
 	ctx, _ := newTxContext(true)
 
-	err := sqle.SystemVariables.SetGlobal(ctx, IsolationVariable, "none")
+	err := ctx.SystemVariables().SetGlobal(ctx, IsolationVariable, "none")
 	require.Error(t, err, "SET GLOBAL must not be able to change every other connection's isolation")
 	assert.True(t, sqle.ErrSystemVariableSessionOnly.Is(err), "got %v", err)
 }
@@ -448,44 +511,31 @@ func TestQRDBSession_IsolationVariable_IsNotMysqlTransactionIsolation(t *testing
 	assert.Equal(t, IsolationWritten, sess.isolationLevel(ctx))
 }
 
-// withIsolationVariable temporarily replaces the registered qrdb_isolation
-// definition with replacement, restoring the real one afterwards, so the
-// defensive branches of isolationLevel -- reachable only from a session built
-// against a registry this package's init never shaped -- can be exercised.
-func withIsolationVariable(t *testing.T, replacement sqle.SystemVariable) {
-	t.Helper()
-	sqle.SystemVariables.AddSystemVariables([]sqle.SystemVariable{replacement})
-	t.Cleanup(func() {
-		sqle.SystemVariables.AddSystemVariables([]sqle.SystemVariable{isolationSystemVariable()})
-	})
+// withIsolationVariable returns engine variables whose qrdb_isolation
+// definition is replacement, so the defensive branches of isolationLevel --
+// reachable only from a session built from variables pkg/sql/engine did not
+// define -- can be exercised.
+func withIsolationVariable(replacement sqle.SystemVariable) *sqle.EngineVariables {
+	vars := engineVariables()
+	vars.System.AddSystemVariables([]sqle.SystemVariable{replacement})
+	return vars
 }
 
 func TestQRDBSession_IsolationLevel_UnknownVariableDefaults(t *testing.T) {
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 
-	// A session whose variable map predates registration entirely.
 	require.NoError(t, sess.SetSessionVariable(ctx, IsolationVariable, "none"))
 	require.Equal(t, IsolationNone, sess.isolationLevel(ctx))
 	delete(sess.GetAllSessionVariables(), IsolationVariable) // copy; proves the map handed out is not the live one
 
-	stripped := NewSession(strippedBaseSession(), nil)
+	stripped := NewSession(sqle.NewBaseSession(), nil) // belongs to no engine, so has no variables
 	strippedCtx := sqle.NewContext(context.Background(), sqle.WithSession(stripped))
 	assert.Equal(t, IsolationWritten, stripped.isolationLevel(strippedCtx))
 }
 
-// strippedBaseSession builds a BaseSession whose system variable map was
-// created while no registry existed at all, which is the only way a session
-// can genuinely lack qrdb_isolation.
-func strippedBaseSession() *sqle.BaseSession {
-	saved := sqle.SystemVariables
-	sqle.SystemVariables = nil
-	defer func() { sqle.SystemVariables = saved }()
-	return sqle.NewBaseSession()
-}
-
 func TestQRDBSession_IsolationLevel_NonStringValueDefaults(t *testing.T) {
-	withIsolationVariable(t, &sqle.MysqlSystemVariable{
+	vars := withIsolationVariable(&sqle.MysqlSystemVariable{
 		Name:    IsolationVariable,
 		Scope:   sqle.GetMysqlScope(sqle.SystemVariableScope_Session),
 		Dynamic: true,
@@ -493,13 +543,13 @@ func TestQRDBSession_IsolationLevel_NonStringValueDefaults(t *testing.T) {
 		Default: int64(7),
 	})
 
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(vars), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	assert.Equal(t, IsolationWritten, sess.isolationLevel(ctx))
 }
 
 func TestQRDBSession_IsolationLevel_UnrecognizedSpellingDefaults(t *testing.T) {
-	withIsolationVariable(t, &sqle.MysqlSystemVariable{
+	vars := withIsolationVariable(&sqle.MysqlSystemVariable{
 		Name:    IsolationVariable,
 		Scope:   sqle.GetMysqlScope(sqle.SystemVariableScope_Session),
 		Dynamic: true,
@@ -507,7 +557,7 @@ func TestQRDBSession_IsolationLevel_UnrecognizedSpellingDefaults(t *testing.T) {
 		Default: "not-a-level",
 	})
 
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(vars), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	assert.Equal(t, IsolationWritten, sess.isolationLevel(ctx))
 }

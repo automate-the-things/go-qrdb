@@ -34,7 +34,7 @@ func newHavingEngine(t *testing.T) func(string) ([]sql.Row, error) {
 	eng := New(Config{Provider: provider})
 	t.Cleanup(func() { _ = eng.Close() })
 
-	ctx := sql.NewContext(t.Context(), sql.WithSession(memory.NewSession(sql.NewBaseSession(), provider)))
+	ctx := sql.NewContext(t.Context(), sql.WithSession(memory.NewSession(sql.NewBaseSessionWithVariables(eng.Variables()), provider)))
 	ctx.SetCurrentDatabase(dbName)
 
 	run := func(q string) ([]sql.Row, error) {

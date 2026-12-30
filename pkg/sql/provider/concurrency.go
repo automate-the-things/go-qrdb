@@ -20,7 +20,6 @@ import (
 	"time"
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
-	"github.com/dolthub/go-mysql-server/sql/types"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 )
@@ -54,44 +53,6 @@ const (
 	DefaultLockWaitTimeoutSeconds int64 = 50
 	MaxLockWaitTimeoutSeconds     int64 = 1073741824
 )
-
-// concurrencyValues is the order qrdb_concurrency's enum values are
-// registered in.
-var concurrencyValues = []string{
-	ConcurrencyDatabase,
-	string(database.ConcurrencyOptimistic),
-	string(database.ConcurrencyPessimistic),
-}
-
-// init registers qrdb_concurrency, and re-registers innodb_lock_wait_timeout
-// with MySQL's range and default: go-mysql-server declares it with the range
-// [1, 1] and default 1, which makes SET innodb_lock_wait_timeout = 50 -- the
-// statement every MySQL client library knows -- an out-of-range error.
-//
-// Both are SESSION-only. The engine's global variables are process-wide,
-// shared by every tenant and database on the node, so a GLOBAL scope would
-// let one tenant's SET GLOBAL change every other tenant's default. MySQL
-// allows SET GLOBAL innodb_lock_wait_timeout; here it is refused.
-func init() {
-	sqle.SystemVariables.AddSystemVariables([]sqle.SystemVariable{
-		&sqle.MysqlSystemVariable{
-			Name:              ConcurrencyVariable,
-			Scope:             sqle.GetMysqlScope(sqle.SystemVariableScope_Session),
-			Dynamic:           true,
-			SetVarHintApplies: false,
-			Type:              types.NewSystemEnumType(ConcurrencyVariable, concurrencyValues...),
-			Default:           ConcurrencyDatabase,
-		},
-		&sqle.MysqlSystemVariable{
-			Name:              LockWaitTimeoutVariable,
-			Scope:             sqle.GetMysqlScope(sqle.SystemVariableScope_Session),
-			Dynamic:           true,
-			SetVarHintApplies: true,
-			Type:              types.NewSystemIntType(LockWaitTimeoutVariable, 1, MaxLockWaitTimeoutSeconds, false),
-			Default:           DefaultLockWaitTimeoutSeconds,
-		},
-	})
-}
 
 // concurrencyChoice returns the session's qrdb_concurrency value, the
 // default ("database") when the session does not carry the variable.
