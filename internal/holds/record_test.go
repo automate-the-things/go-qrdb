@@ -25,10 +25,12 @@ var placedAt = time.Date(2026, 12, 23, 10, 30, 0, 5, time.UTC)
 
 func testRecord(kind, target, source string) Record {
 	return Record{
-		ID:          ID{Kind: kind, Target: target, Source: source},
-		Reason:      "unpaid",
-		RequestedBy: "ada",
-		PlacedAt:    placedAt,
+		ID:                ID{Kind: kind, Target: target, Source: source},
+		Reason:            "unpaid",
+		Reference:         "ticket 7",
+		RequestedBy:       "ada",
+		RequestedByTenant: "ops",
+		PlacedAt:          placedAt,
 	}
 }
 
@@ -135,15 +137,6 @@ func TestRecord_DecodeRefusesMalformed(t *testing.T) {
 		t.Fatalf("Decode = %+v, want %+v", got, want)
 	}
 
-	// Nothing is checked of the reason, not even that there is one.
-	noReason := want
-	noReason.Reason = ""
-	if _, value, err := noReason.Encode(); err != nil {
-		t.Errorf("Encode without a reason: %v", err)
-	} else if _, err := Decode(key, value); err != nil {
-		t.Errorf("Decode without a reason: %v", err)
-	}
-
 	valid := string(value)
 	for name, value := range map[string]string{
 		"empty":             "",
@@ -158,6 +151,8 @@ func TestRecord_DecodeRefusesMalformed(t *testing.T) {
 		"another source":    strings.Replace(valid, `"billing"`, `"abuse"`, 1),
 		"no source":         strings.Replace(valid, `"source":"billing",`, "", 1),
 		"no requester":      strings.Replace(valid, `"requested_by":"ada",`, "", 1),
+		"no tenant":         strings.Replace(valid, `"requested_by_tenant":"ops",`, "", 1),
+		"requester bytes":   strings.Replace(valid, `"ada"`, "\"ad\xff\"", 1),
 		"no time":           strings.Replace(valid, `,"placed_at":"2026-12-23T10:30:00.000000005Z"`, "", 1),
 		"time not a time":   strings.Replace(valid, "2026-12-23T", "yesterday ", 1),
 		"reason not a text": strings.Replace(valid, `"unpaid"`, "7", 1),
@@ -180,11 +175,114 @@ func TestRecord_DecodeRefusesMalformed(t *testing.T) {
 	}
 }
 
+// malformedReasons are the stored values of a reason that is none, by what is
+// wrong with them. An empty value is no reason field at all.
+var malformedReasons = map[string]string{
+	"missing":   "",
+	"null":      "null",
+	"empty":     `""`,
+	"free text": `"did not pay"`,
+	"upper":     `"Unpaid"`,
+	"too long":  `"` + strings.Repeat("x", maxRegisteredNameLen+1) + `"`,
+}
+
+// withReason returns the stored value of r with its reason replaced by reason,
+// one of malformedReasons.
+func withReason(t *testing.T, r Record, reason string) []byte {
+	t.Helper()
+	_, value, err := r.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	field := ""
+	if reason != "" {
+		field = `"reason":` + reason + ","
+	}
+	changed := strings.Replace(string(value), `"reason":"unpaid",`, field, 1)
+	if changed == string(value) {
+		t.Fatalf("the reason of %s was not replaced", value)
+	}
+	return []byte(changed)
+}
+
+func TestRecord_ReasonIsRequired(t *testing.T) {
+	r := testRecord("tenant", "acme", "billing")
+	key := mustKey(t, r.ID)
+	for _, reason := range []Reason{"", "did not pay", "Unpaid", "unpaid\n", "7", Reason(strings.Repeat("x", maxRegisteredNameLen+1))} {
+		bad := r
+		bad.Reason = reason
+		var invalid *InvalidFieldError
+		if _, _, err := bad.Encode(); !errors.As(err, &invalid) || invalid.Field != "reason" {
+			t.Errorf("Encode with the reason %q error = %v, want an InvalidFieldError of it", reason, err)
+		}
+	}
+	for name, reason := range malformedReasons {
+		_, err := Decode(key, withReason(t, r, reason))
+		var malformed *MalformedRecordError
+		var invalid *InvalidFieldError
+		if !errors.As(err, &malformed) || malformed.Key != key || !errors.As(err, &invalid) || invalid.Field != "reason" {
+			t.Errorf("%s: Decode error = %v, want a MalformedRecordError of the reason", name, err)
+		}
+	}
+
+	r.Reason = Reason(strings.Repeat("x", maxRegisteredNameLen))
+	if _, value, err := r.Encode(); err != nil {
+		t.Errorf("Encode with the longest reason: %v", err)
+	} else if got, err := Decode(key, value); err != nil || got != r {
+		t.Errorf("Decode = %+v, %v, want %+v", got, err, r)
+	}
+}
+
+func TestRecord_ReferenceIsOptionalAndBounded(t *testing.T) {
+	r := testRecord("tenant", "acme", "billing")
+	key := mustKey(t, r.ID)
+	for name, reference := range map[string]string{
+		"absent":       "",
+		"text":         "Ticket 7: <überfällig>\n\x00",
+		"at the bound": strings.Repeat("ü", maxReferenceLen/2),
+	} {
+		r.Reference = reference
+		_, value, err := r.Encode()
+		if err != nil {
+			t.Errorf("%s: Encode: %v", name, err)
+			continue
+		}
+		if stored := strings.Contains(string(value), `"reference"`); stored != (reference != "") {
+			t.Errorf("%s: the value %s names a reference = %v", name, value, stored)
+		}
+		if got, err := Decode(key, value); err != nil || got != r {
+			t.Errorf("%s: Decode = %+v, %v, want %+v", name, got, err, r)
+		}
+	}
+
+	r.Reference = "ticket"
+	_, value, err := r.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	for name, reference := range map[string]string{
+		"over the bound": strings.Repeat("ü", maxReferenceLen/2) + "x",
+		"not UTF-8":      "ticket\xff",
+	} {
+		r.Reference = reference
+		var invalid *InvalidFieldError
+		if _, _, err := r.Encode(); !errors.As(err, &invalid) || invalid.Field != "reference" {
+			t.Errorf("%s: Encode error = %v, want an InvalidFieldError of the reference", name, err)
+		}
+		var malformed *MalformedRecordError
+		stored := strings.Replace(string(value), `"ticket"`, `"`+reference+`"`, 1)
+		if _, err := Decode(key, []byte(stored)); !errors.As(err, &malformed) {
+			t.Errorf("%s: Decode error = %v, want a MalformedRecordError", name, err)
+		}
+	}
+}
+
 func TestRecord_EncodeRefusesAnIncompleteRecord(t *testing.T) {
 	for field, change := range map[string]func(*Record){
-		"kind":         func(r *Record) { r.Kind = "" },
-		"requested_by": func(r *Record) { r.RequestedBy = "" },
-		"placed_at":    func(r *Record) { r.PlacedAt = time.Time{} },
+		"kind":                func(r *Record) { r.Kind = "" },
+		"requested_by":        func(r *Record) { r.RequestedBy = "" },
+		"requested_by_tenant": func(r *Record) { r.RequestedByTenant = "" },
+		"placed_at":           func(r *Record) { r.PlacedAt = time.Time{} },
 	} {
 		r := testRecord("tenant", "acme", "billing")
 		change(&r)
