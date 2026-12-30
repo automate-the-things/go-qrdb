@@ -482,6 +482,8 @@ func TestAttachLocalTenantHomes_Refuses(t *testing.T) {
 	}{
 		{"no routing resolver", &Node{StoreResolver: plainResolver{}, homeBackend: database.BackendMemory}, reg},
 		{"no registry", &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory}, nil},
+		{"default pebble backend without a data directory", &Node{StoreResolver: &homeRouterResolver{}}, reg},
+		{"backend without a home engine", &Node{StoreResolver: &homeRouterResolver{}, homeBackend: "bogus", homeDataDir: t.TempDir()}, reg},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
