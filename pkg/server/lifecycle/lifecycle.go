@@ -2972,22 +2972,17 @@ func newReplicaAdmission(n *Node, infra Infra) placement.ReplicaAdmission {
 	}
 }
 
-// nodePolicyTrust is the placementpolicy.TrustSource over the node's barrier
-// init anchors: what the policy was verified with when it was recorded.
+// nodePolicyTrust is the statementTrust of the barrier init n holds when it is
+// asked: the placement store is built before n's barrier init.
 type nodePolicyTrust struct{ n *Node }
 
 // PolicyTrust implements placementpolicy.TrustSource. A node that holds no
 // barrier init records trusts no policy (placementpolicy.ErrNoTrustSource).
 func (t nodePolicyTrust) PolicyTrust(ctx context.Context, tenantID string) (placementpolicy.Trust, error) {
-	b := t.n.BarrierInit
-	if b == nil {
+	if t.n.BarrierInit == nil {
 		return placementpolicy.Trust{}, placementpolicy.ErrNoTrustSource
 	}
-	anchors, err := b.anchors(ctx, clusterseal.TenantBarrier(tenantID))
-	if err != nil {
-		return placementpolicy.Trust{}, err
-	}
-	return placementpolicy.Trust{Anchors: anchors, Algorithms: placementpolicy.DefaultAlgorithms()}, nil
+	return statementTrust{t.n.BarrierInit}.PolicyTrust(ctx, tenantID)
 }
 
 // buildTenantServiceOpts returns the TenantServiceOptions derived from the
