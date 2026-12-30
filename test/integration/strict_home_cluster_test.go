@@ -162,9 +162,11 @@ func TestTenant_StrictHome_AuthenticatesOnEveryNode(t *testing.T) {
 
 	// startCluster starts every node and opens them together: a raft cluster
 	// cannot finish initializing until a quorum is up.
+	logs := make([]*nodeLog, 3)
 	startCluster := func(run string, initialize bool) {
 		for i := range 3 {
-			launch(i, run)
+			logs[i] = &nodeLog{}
+			launch(i, run, logs[i])
 		}
 		var wg sync.WaitGroup
 		for i := range 3 {
@@ -237,6 +239,7 @@ func TestTenant_StrictHome_AuthenticatesOnEveryNode(t *testing.T) {
 	// every node, inside the server's 25s create bound.
 	sysClient := mtlsHTTPClient(t, ca, 30*time.Second)
 	createVolumePoolREST(t, sysClient, leaderPort, "default")
+	waitForRaftTenantFeatures(t, logs)
 
 	adminKeyPEM, tenantBody, status := createRaftTenant(t, sysClient, leaderPort, strictHomeTenantID, "Strict Home")
 	if status != http.StatusCreated && status != http.StatusOK {
