@@ -13,7 +13,7 @@
 
 //go:build qrdb_vector && !integration
 
-// rag_coverage_test.go covers the truncate helper and the RAG CLI subcommands.
+// Tests of the truncate helper and the RAG CLI subcommands.
 package main
 
 import (
@@ -164,7 +164,7 @@ func TestRAGIngestCmd_Error(t *testing.T) {
 		mockRAGSvc: svc,
 		ingestFn: func(_ context.Context, _ *service.IngestDocumentRequest) (*service.IngestDocumentResponse, error) {
 			ingestCalled = true
-			return nil, boostRAGError("ingest failed")
+			return nil, ragServiceError("ingest failed")
 		},
 	}
 	setupRAGClient(t, failSvc)
@@ -238,7 +238,7 @@ func TestRAGQueryCmd_Success(t *testing.T) {
 func TestRAGQueryCmd_Error(t *testing.T) {
 	svc := &mockRAGSvc{
 		queryFn: func(_ context.Context, _ *service.RAGQueryRequest) (*service.RAGQueryResponse, error) {
-			return nil, boostRAGError("query failed")
+			return nil, ragServiceError("query failed")
 		},
 	}
 	setupRAGClient(t, svc)
@@ -275,7 +275,7 @@ func TestRAGDeleteCmd_Success(t *testing.T) {
 func TestRAGDeleteCmd_Error(t *testing.T) {
 	svc := &mockRAGSvc{
 		deleteFn: func(_ context.Context, _ *service.DeleteRAGDocumentRequest) (*service.DeleteRAGDocumentResponse, error) {
-			return nil, boostRAGError("delete failed")
+			return nil, ragServiceError("delete failed")
 		},
 	}
 	setupRAGClient(t, svc)
@@ -318,7 +318,7 @@ func TestRAGListCmd_Success(t *testing.T) {
 func TestRAGListCmd_Error(t *testing.T) {
 	svc := &mockRAGSvc{
 		listFn: func(_ context.Context, _ *service.ListRAGDocumentsRequest) (*service.ListRAGDocumentsResponse, error) {
-			return nil, boostRAGError("list failed")
+			return nil, ragServiceError("list failed")
 		},
 	}
 	setupRAGClient(t, svc)
@@ -334,6 +334,6 @@ func TestRAGListCmd_Error(t *testing.T) {
 // helpers
 // ---------------------------------------------------------------------------
 
-type boostRAGError string
+type ragServiceError string
 
-func (e boostRAGError) Error() string { return string(e) }
+func (e ragServiceError) Error() string { return string(e) }

@@ -129,7 +129,7 @@ func TestInvalidLogLevelError_ErrorsAs(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ErrorsAs type matching for all remaining types
+// errors.As type matching
 // ---------------------------------------------------------------------------
 
 func TestFileWriteError_ErrorsAs(t *testing.T) {
@@ -156,9 +156,8 @@ func TestDirectoryCreateError_ErrorsAs(t *testing.T) {
 	}
 }
 
-// TestCLIErrors_DescribeThemselves covers the messages of the CLI's typed
-// refusals that no command test reaches with a full value, and the unwrap
-// chain of the database-scope refusal.
+// TestCLIErrors_DescribeThemselves checks the messages of the CLI's typed
+// refusals and the unwrap chain of the database-scope refusal.
 func TestCLIErrors_DescribeThemselves(t *testing.T) {
 	cause := errors.New("transport says no")
 	scoped := &DatabaseScopeError{Database: "orders", Transport: "mcp", Err: cause}

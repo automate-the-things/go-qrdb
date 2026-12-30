@@ -777,7 +777,7 @@ func TestVectorCmd_CompactProgress_MissingOperationID(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Output format coverage - JSON/YAML paths for commands with switch statements
+// JSON and YAML output
 // ---------------------------------------------------------------------------
 
 // executeVectorCmdWithFormat is like executeVectorCmd but also sets outputFormat.
