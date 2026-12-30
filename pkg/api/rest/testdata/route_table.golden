@@ -7,6 +7,8 @@ DELETE /groups/{id}
 DELETE /kv
 DELETE /kv/*
 DELETE /roles/{id}
+DELETE /service-principals/{id}
+DELETE /service-principals/{id}/credentials/{credentialId}
 DELETE /ts/series/{metric}
 DELETE /users/{id}
 DELETE /users/{id}/cert-bindings/{thumbprint}
@@ -57,6 +59,8 @@ GET /permissions/own
 GET /roles/by-name
 GET /roles/list
 GET /roles/{id}
+GET /service-principals/list
+GET /service-principals/{id}
 GET /status
 GET /ts/aggregate
 GET /ts/metrics
@@ -187,6 +191,10 @@ POST /roles/reconcile
 POST /roles/reconcile/all-tenants
 POST /roles/resolve-permissions
 POST /roles/unassign
+POST /service-principals
+POST /service-principals/{id}/certificates
+POST /service-principals/{id}/client-credentials
+POST /service-principals/{id}/disable
 POST /snapshot
 POST /sql/query	qrdb_sql
 POST /ts/query-rich

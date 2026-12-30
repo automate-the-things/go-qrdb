@@ -1,0 +1,180 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package unix
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal/principaltest"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+)
+
+func newPrincipalStore(t *testing.T) serviceprincipal.Store {
+	t.Helper()
+	store, err := serviceprincipal.NewStore(kvstore.NewMemoryKVStore(), serviceprincipal.WithSecretStore(principaltest.NewSecrets()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// connectPrincipalTransport serves the service principal RPCs on a Unix socket
+// and returns a connected client.
+func connectPrincipalTransport(t *testing.T) *Transport {
+	t.Helper()
+	socketPath := tempSocketPath(t)
+	srv := unixserver.NewServer(newMockKVService(), newMockAdminService(), socketPath,
+		unixserver.WithServicePrincipals(newPrincipalStore(t)),
+		unixserver.WithTLS(testUnixServerTLS),
+	)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start Unix server: %v", err)
+	}
+	t.Cleanup(func() { srv.Stop() })
+	tr, err := New(transport.WithAddress(socketPath), testClientTLSOption())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := tr.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	return tr
+}
+
+// TestServicePrincipals_FiveVerbs drives each verb through the client, and
+// holds a request that names another tenant to a refusal.
+func TestServicePrincipals_FiveVerbs(t *testing.T) {
+	tr := connectPrincipalTransport(t)
+	ctx := context.Background()
+
+	created, err := tr.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: "billing"})
+	if err != nil || created.ID == "" || created.Name != "billing" || !created.Active() || created.CreatedAt.IsZero() {
+		t.Fatalf("create = %+v, %v", created, err)
+	}
+	if _, err := tr.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: "mailer"}); err != nil {
+		t.Fatalf("create mailer: %v", err)
+	}
+	if got, err := tr.GetServicePrincipal(ctx, created.ID); err != nil || got.ID != created.ID || got.Name != "billing" || !got.CreatedAt.Equal(created.CreatedAt) {
+		t.Fatalf("get = %+v, %v, want %+v", got, err, created)
+	}
+	page, err := tr.ListServicePrincipals(ctx, &transport.ListServicePrincipalsRequest{Page: 1, PageSize: 1})
+	if err != nil || len(page.ServicePrincipals) != 1 || page.Total != 2 || !page.HasMore {
+		t.Fatalf("first page = %+v, %v", page, err)
+	}
+	if got, err := tr.DisableServicePrincipal(ctx, created.ID); err != nil || got.ID != created.ID || got.Active() {
+		t.Fatalf("disable = %+v, %v", got, err)
+	}
+
+	if _, err := tr.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{TenantID: "globex", Name: "x"}); err == nil {
+		t.Error("create in another tenant succeeded")
+	}
+	if _, err := tr.ListServicePrincipals(ctx, &transport.ListServicePrincipalsRequest{TenantID: "globex"}); err == nil {
+		t.Error("list of another tenant succeeded")
+	}
+
+	if err := tr.DeleteServicePrincipal(ctx, created.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	_, getErr := tr.GetServicePrincipal(ctx, created.ID)
+	_, disableErr := tr.DisableServicePrincipal(ctx, created.ID)
+	for op, err := range map[string]error{"get": getErr, "disable": disableErr, "delete": tr.DeleteServicePrincipal(ctx, created.ID)} {
+		if err == nil {
+			t.Errorf("%s of a deleted record succeeded", op)
+		}
+	}
+}
+
+// TestServicePrincipals_Credentials binds a certificate, creates a client
+// credential and removes both through the client. The record never carries the
+// secret, and each refusal reaches the caller.
+func TestServicePrincipals_Credentials(t *testing.T) {
+	tr := connectPrincipalTransport(t)
+	ctx := context.Background()
+	created, err := tr.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: "billing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := &transport.BindServicePrincipalCertificateRequest{ID: created.ID, Name: "billing-1", Issuer: principaltest.Issuer}
+	bound, err := tr.BindServicePrincipalCertificate(ctx, bind)
+	if err != nil || bound.ID != created.ID || len(bound.Credentials) != 1 ||
+		bound.Credentials[0].Name != bind.Name || bound.Credentials[0].Issuer != bind.Issuer || bound.Credentials[0].CreatedAt.IsZero() {
+		t.Fatalf("bind = %+v, %v", bound, err)
+	}
+	made, err := tr.CreateServicePrincipalClientCredential(ctx, created.ID)
+	if err != nil || made.Secret == "" || made.ClientID == "" || made.ServicePrincipal.ID != created.ID {
+		t.Fatalf("create client credential: %v, want a client id and a secret", err)
+	}
+	got, err := tr.GetServicePrincipal(ctx, created.ID)
+	if err != nil || len(got.Credentials) != 2 || strings.Contains(fmt.Sprintf("%+v", got), made.Secret) {
+		t.Fatalf("get: %v, want two credentials and no secret", err)
+	}
+
+	_, takenErr := tr.BindServicePrincipalCertificate(ctx, bind)
+	_, missingErr := tr.CreateServicePrincipalClientCredential(ctx, "missing")
+	for op, err := range map[string]error{
+		"bind again": takenErr, "client credential of no record": missingErr,
+		"unbind of no credential": tr.UnbindServicePrincipalCredential(ctx, created.ID, "missing"),
+	} {
+		if err == nil {
+			t.Errorf("%s succeeded", op)
+		}
+	}
+
+	for _, id := range []string{bound.Credentials[0].ID, made.CredentialID} {
+		if err := tr.UnbindServicePrincipalCredential(ctx, created.ID, id); err != nil {
+			t.Fatalf("unbind: %v", err)
+		}
+	}
+	if got, err := tr.GetServicePrincipal(ctx, created.ID); err != nil || len(got.Credentials) != 0 {
+		t.Fatalf("after the unbinds = %+v, %v", got, err)
+	}
+}
+
+func TestServicePrincipals_NilRequestAndClosed(t *testing.T) {
+	tr := connectPrincipalTransport(t)
+	ctx := context.Background()
+	_, createErr := tr.CreateServicePrincipal(ctx, nil)
+	_, listErr := tr.ListServicePrincipals(ctx, nil)
+	_, bindErr := tr.BindServicePrincipalCertificate(ctx, nil)
+	for op, err := range map[string]error{"create": createErr, "list": listErr, "bind": bindErr} {
+		var nre *transport.NilRequestError
+		if !errors.As(err, &nre) {
+			t.Errorf("%s(nil) = %v, want *NilRequestError", op, err)
+		}
+	}
+
+	_ = tr.Close()
+	closed := map[string]error{"delete": tr.DeleteServicePrincipal(ctx, "x")}
+	_, closed["create"] = tr.CreateServicePrincipal(ctx, &transport.CreateServicePrincipalRequest{Name: "x"})
+	_, closed["get"] = tr.GetServicePrincipal(ctx, "x")
+	_, closed["list"] = tr.ListServicePrincipals(ctx, &transport.ListServicePrincipalsRequest{})
+	_, closed["disable"] = tr.DisableServicePrincipal(ctx, "x")
+	_, closed["bind"] = tr.BindServicePrincipalCertificate(ctx, &transport.BindServicePrincipalCertificateRequest{ID: "x"})
+	_, closed["client credential"] = tr.CreateServicePrincipalClientCredential(ctx, "x")
+	closed["unbind"] = tr.UnbindServicePrincipalCredential(ctx, "x", "y")
+	for op, err := range closed {
+		var ce *transport.ClosedError
+		if !errors.As(err, &ce) {
+			t.Errorf("%s after close = %v, want *ClosedError", op, err)
+		}
+	}
+}

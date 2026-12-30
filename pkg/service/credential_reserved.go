@@ -25,12 +25,20 @@ import (
 // name under a prefix the hosting program reserves is refused with
 // *credentials.ReservedCredentialNameError before the store is resolved, so
 // the answer never depends on whether the credential exists. Every verb that
-// takes a name goes through it. A tenant's store reserves nothing.
+// takes a name goes through it. A tenant's store reserves only the names of
+// service principals' secrets, which no store serves through these verbs.
 func (s *CredentialService) storeFor(ctx context.Context, name string) (*credentials.CredentialService, error) {
 	if tenantid.IsSystem(tenant.FromContext(ctx)) {
 		if err := s.creds.CheckNameReserved(name); err != nil {
 			return nil, err
 		}
 	}
-	return s.store(ctx)
+	c, err := s.store(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.CheckNameReserved(name); err != nil {
+		return nil, err
+	}
+	return c, nil
 }

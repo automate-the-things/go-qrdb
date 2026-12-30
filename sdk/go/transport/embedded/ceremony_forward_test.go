@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -84,5 +85,17 @@ func TestForwarding_ATenantServiceCeremonyIsNeverForwarded(t *testing.T) {
 				t.Fatalf("forwarded %+v / %+v; want no frame for a ceremony identity", fwd.calls, fwd.leaderCalls)
 			}
 		})
+	}
+}
+
+// TestForwarding_AServicePrincipalIsForwardedAsItself: a call bound to a
+// service principal's login leaves this node as that principal, never as the
+// configured caller, whose authority is another's.
+func TestForwarding_AServicePrincipalIsForwardedAsItself(t *testing.T) {
+	service := authtest.ServiceIdentity(t, auth.ServiceLogin{TenantID: "acme", PrincipalID: "sp-1", CredentialID: "cred-1", Name: "billing"})
+	f := &replicaForwarding{caller: fixedCaller{id: alice}}
+	got, err := f.callerFor(auth.WithIdentity(acmeCtx(), service))
+	if err != nil || got != service {
+		t.Fatalf("callerFor = %+v, %v; want the service principal", got, err)
 	}
 }

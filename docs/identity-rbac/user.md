@@ -221,6 +221,20 @@ Deleting a role is the Security Officer's: the built-in `so` role carries
 `roles:delete` and the Admin role does not, so an Admin that creates and
 updates roles is refused their delete with permission denied (HTTP 403).
 
+**Give a service a record that a policy can name.**
+
+```go
+p, err := client.ServicePrincipals().CreateServicePrincipal(ctx,
+    &transport.CreateServicePrincipalRequest{Name: "billing"})
+```
+
+An ABAC policy whose `subjects.services` lists `billing` now applies to the
+service of that name in your tenant. An `allow` that names a service needs its
+active record: without one, or once you disable or delete it, the `allow` stops
+applying. A `deny` that names it keeps applying either way. If you already have
+policies that allow a service by name, create its record in the policy's tenant
+to keep them working. See [abac.md](../auth/abac.md#service-subjects).
+
 **Store an ABAC policy and read it back.**
 
 ```bash
@@ -401,6 +415,23 @@ user id, and delete the group. The view enforces the same rules: a refusal
 shows the server's error.
 `qrdb roles own-permissions`, run by the member, shows what they hold through
 their groups. Every verb: [cli.md](cli.md#groups).
+
+## Giving a service of your own a login
+
+A service that belongs to your tenant has a record, a **service principal**, and
+logs in with a credential bound to it:
+
+1. Create the record with the service's name.
+2. Bind a credential: a certificate your own CA issues to
+   `spiffe://<tenant>/svc/<name>`, or a client identifier and secret the server
+   makes. **The secret is shown once**; store it in the service's own secret
+   store at once.
+3. Write an ABAC policy that names the service. Without one it can log in and do
+   nothing.
+
+Unbind a credential to replace it, and disable the record to stop the service.
+Both apply at its next login. The calls and the limits:
+[api.md](api.md#a-services-credentials).
 
 ## Letting an application act inside your tenant
 

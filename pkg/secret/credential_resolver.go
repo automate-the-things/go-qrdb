@@ -173,8 +173,7 @@ func NewTenantScopedCredentialRetrieve(
 			return nil, err
 		}
 		// This path does not pass the credential service's verbs, so it
-		// refuses a reserved system-store name itself; a tenant's store
-		// reserves nothing.
+		// refuses a reserved name itself.
 		if err := store.CheckNameReserved(name); err != nil {
 			return nil, err
 		}

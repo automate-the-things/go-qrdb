@@ -269,6 +269,105 @@ own tenant unless the caller is of the system tenant, as the role verbs do.
 The built-in `so` role holds every `groups:*` verb, `admin` all but
 `groups:delete`, and `auditor` `groups:list` and `groups:read`.
 
+## Capability matrix — service principals
+
+A service principal (`pkg/serviceprincipal`) is the record of a service in one
+tenant: a name, a state and a generated identifier. The subjects of an ABAC
+policy resolve a service to it ([service
+subjects](../auth/abac.md#service-subjects)). A service logs in with a
+credential bound to its record ([below](#a-services-credentials)). The record
+grants nothing by itself.
+
+| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.ServicePrincipals()`) | `scp` permission |
+|---|---|---|---|---|---|---|
+| Create | `POST /service-principals` (201) | `CreateServicePrincipal` | `serviceprincipal.Create` | `qrdb_service_principal_create` | `CreateServicePrincipal` | `service_principals:create` |
+| Get by ID | `GET /service-principals/{id}` | `GetServicePrincipal` | `serviceprincipal.Get` | `qrdb_service_principal_get` | `GetServicePrincipal` | `service_principals:read` |
+| List | `GET /service-principals/list?tenantID=&page=&pageSize=` | `ListServicePrincipals` | `serviceprincipal.List` | `qrdb_service_principal_list` | `ListServicePrincipals` | `service_principals:list` |
+| Disable | `POST /service-principals/{id}/disable` | `DisableServicePrincipal` | `serviceprincipal.Disable` | `qrdb_service_principal_disable` | `DisableServicePrincipal` | `service_principals:disable` |
+| Delete | `DELETE /service-principals/{id}` (204) | `DeleteServicePrincipal` | `serviceprincipal.Delete` | `qrdb_service_principal_delete` | `DeleteServicePrincipal` | `service_principals:delete` |
+| Bind a certificate | `POST /service-principals/{id}/certificates` (201) | `BindServicePrincipalCertificate` | `serviceprincipal.BindCertificate` | `qrdb_service_principal_bind_certificate` | `BindServicePrincipalCertificate` | `service_principals:bind_credential` |
+| Create a client credential | `POST /service-principals/{id}/client-credentials` (201) | `CreateServicePrincipalClientCredential` | `serviceprincipal.CreateClientCredential` | `qrdb_service_principal_create_client_credential` | `CreateServicePrincipalClientCredential` | `service_principals:bind_credential` |
+| Unbind a credential | `DELETE /service-principals/{id}/credentials/{credentialId}` (204) | `UnbindServicePrincipalCredential` | `serviceprincipal.UnbindCredential` | `qrdb_service_principal_unbind_credential` | `UnbindServicePrincipalCredential` | `service_principals:unbind_credential` |
+
+The JSON body of a service principal is `{"id", "tenantId", "kind", "name",
+"state", "createdAt", "updatedAt", "credentials"}`. `kind` is always `svc`;
+`state` is `active` or `disabled`. A create takes `{"name", "tenantId"}`; a list answers
+`{"servicePrincipals", "total", "hasMore"}`, 50 to a page unless `pageSize`
+asks for up to 1000.
+
+- **The caller's own tenant, only.** A tenant in the request is optional and,
+  when set, must be the caller's own, a system-tenant caller included. An
+  identifier of another tenant's record is reported as not found.
+- **A name** is 1 to 253 letters, digits, `.`, `_` and `-`, and not `.` or
+  `..`. It is unique in its tenant while the record exists.
+- **Disable** is final and answers the record; on a disabled record it changes
+  nothing. A disabled service matches no `allow` of a policy; every `deny`
+  that names it still applies.
+- **Delete** removes the record and its credentials for good. A later record
+  of the same name has a new identifier.
+- **Each verb is audited** with the caller, as `service_principal.create`,
+  `.read`, `.list`, `.disable`, `.delete`, `.bind_certificate`,
+  `.create_client_credential` or `.unbind_credential`, beside the
+  `auth.authorize` record every call leaves, a refused one included.
+
+| Condition | REST | gRPC / Unix |
+|---|---|---|
+| Name, issuer or identifier not usable, or a 65th credential | 400 | `INVALID_ARGUMENT` |
+| A tenant other than the caller's own | 403 | `PERMISSION_DENIED` |
+| The tenant holds no record of the identifier, or the record no such credential | 404 | `NOT_FOUND` |
+| Create of a name the tenant already holds, or bind of a certificate already bound | 409 | `ALREADY_EXISTS` |
+| A change lost to concurrent writes (retry) | 409 | `ABORTED` |
+| Client credential in a tenant with no credential store of its own | 409 | `FAILED_PRECONDITION` |
+
+QUIC and MCP report the same error class as gRPC. On a cluster, create is
+refused until every member supports the record, and a new credential until every
+member supports credentials.
+
+### A service's credentials
+
+A record holds up to 64 credentials, each `{"id", "kind", "createdAt"}` with
+the fields of its kind. A credential proves the one record it is bound to, and
+a disabled record proves nothing at a new login.
+
+**A certificate** (`kind` `certificate`, with `name` and `issuer`) is a workload
+certificate with the SPIFFE ID `spiffe://<tenant>/svc/<name>`. Bind it with
+`{"name", "issuer"}`; `issuer` is the hex SHA-256 of the public key of the CA
+that signs it:
+
+```bash
+openssl x509 -in ca.pem -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum
+```
+
+- The CA must be the tenant's own: its login CA or a trust anchor it registered.
+- A name and issuer is bound to one record of the tenant at a time.
+- A `svc` certificate that is not bound, of another issuer or of another tenant
+  is refused with 401. It is never read as a user's.
+
+**A client credential** (`kind` `client_credential`, with `secretRef`) is an
+identifier and a secret the server generates. The answer to its creation is
+`{"servicePrincipal", "credentialId", "clientId", "secret"}`, and **the only
+one that carries the secret**: it cannot be read again. The service sends both
+as HTTP Basic credentials, `clientId` as the user name:
+
+```bash
+curl --cacert ca.pem -u "$CLIENT_ID:$CLIENT_SECRET" https://qrdb.example.com:8443/kv/invoice
+```
+
+- REST and MCP read them from the `Authorization` header, gRPC and the Unix
+  socket from the `authorization` metadata. QUIC carries no such header: a
+  service logs in there with a certificate.
+- The SDK clients create the credential but have no option to send it.
+- A listener that requires a client certificate ends such a connection first.
+  Set `tls.client_auth` to `request` to accept both.
+- The secret is held in the tenant's credential store under the name in
+  `secretRef`. The credential verbs refuse that name, so access to the store's
+  API gives no access to the secret. **A tenant without a barrier of its own has
+  no such store**, and is refused a client credential.
+
+A login gives the service no role. What it may do is what the ABAC policies that
+name it allow. Unbinding a credential, or disabling or deleting the record, ends
+its use at the next login; a connection already open is not closed.
+
 ## Capability matrix — stored ABAC policies
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.ABACPolicies()`) | `scp` permission |

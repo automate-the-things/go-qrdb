@@ -229,3 +229,54 @@ func TestReservedCredentialNames_TenantStoreNotAffected(t *testing.T) {
 		assert.NotErrorIs(t, call(f.acme, svc, name), credentials.ErrReservedCredentialName, verb)
 	}
 }
+
+// A service principal's secret is out of reach of every credential verb that
+// takes a name, and of the list, in the system store and in a tenant's, while
+// the node's own view reads, writes and deletes it and nothing else.
+func TestReservedCredentialNames_ServicePrincipalSecret(t *testing.T) {
+	const name = credentials.ServicePrincipalNamePrefix + "id-1/cred-1"
+	f := newTenantCredentialFixture(t)
+	svc := f.svc.(*CredentialService)
+	own := NewReservedCredentials(svc)
+	require.NotNil(t, own)
+	for store, ctx := range map[string]context.Context{"system": f.system, "tenant": f.acme} {
+		t.Run(store, func(t *testing.T) {
+			require.NoError(t, own.CredentialStore(ctx, name, []byte("s3cret")))
+			require.NoError(t, svc.CredentialStore(ctx, "db", []byte("other")))
+
+			for verb, call := range reservedVerbs {
+				var refused *credentials.ReservedCredentialNameError
+				require.ErrorAs(t, call(ctx, svc, name), &refused, verb)
+				assert.Equal(t, name, refused.Name, verb)
+			}
+			names, err := svc.CredentialList(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"db"}, names)
+
+			buf, err := own.CredentialRetrieveBuffer(ctx, name)
+			require.NoError(t, err)
+			got, err := CredentialWireValue(buf)
+			require.NoError(t, err)
+			assert.Equal(t, "s3cret", string(got), "a refused verb changed the secret")
+			strategy, err := own.CredentialStrategy(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, credentials.StrategyBarrier, strategy)
+
+			var unreserved *UnreservedCredentialNameError
+			require.ErrorAs(t, own.CredentialStore(ctx, "db", []byte("x")), &unreserved)
+			assert.NotEmpty(t, unreserved.Error())
+			_, err = own.CredentialRetrieveBuffer(ctx, "db")
+			require.ErrorAs(t, err, &unreserved)
+			require.ErrorAs(t, own.CredentialDelete(ctx, "db"), &unreserved)
+
+			require.NoError(t, own.CredentialDelete(ctx, name))
+			_, err = own.CredentialRetrieveBuffer(ctx, name)
+			require.ErrorIs(t, err, credentials.ErrCredentialNotFound)
+		})
+	}
+}
+
+func TestNewReservedCredentials_NoService(t *testing.T) {
+	assert.Nil(t, NewReservedCredentials(nil))
+	assert.Nil(t, NewReservedCredentials((*CredentialService)(nil)))
+}

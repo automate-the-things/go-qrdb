@@ -18,6 +18,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -246,6 +247,65 @@ func (s *CredentialService) store(ctx context.Context) (*credentials.CredentialS
 	}
 }
 
+// ReservedCredentials reaches the secrets of service principals, whose names
+// the credential verbs refuse, in the same store of the tenant bound to the
+// context. It is for the node's own
+// services and is served by no transport.
+type ReservedCredentials struct {
+	s *CredentialService
+}
+
+// NewReservedCredentials returns the reserved names of svc, or nil when svc
+// is not a *CredentialService.
+func NewReservedCredentials(svc CredentialServicer) *ReservedCredentials {
+	s, ok := svc.(*CredentialService)
+	if !ok || s == nil {
+		return nil
+	}
+	return &ReservedCredentials{s: s}
+}
+
+// reserved resolves the caller's store for name, which must be reserved.
+func (r *ReservedCredentials) reserved(ctx context.Context, name string) (*credentials.CredentialService, error) {
+	if !strings.HasPrefix(name, credentials.ServicePrincipalNamePrefix) {
+		return nil, &UnreservedCredentialNameError{Name: name}
+	}
+	return r.s.store(ctx)
+}
+
+// CredentialStore persists value under the reserved name.
+func (r *ReservedCredentials) CredentialStore(ctx context.Context, name string, value []byte) error {
+	c, err := r.reserved(ctx, name)
+	if err != nil {
+		return err
+	}
+	return c.StoreCredential(ctx, name, value)
+}
+
+// CredentialRetrieveBuffer returns the value of the reserved name in
+// protected memory. The caller owns the buffer and must Destroy it.
+func (r *ReservedCredentials) CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
+	c, err := r.reserved(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return c.RetrieveCredentialBuffer(ctx, name)
+}
+
+// CredentialDelete removes the reserved name and its versions.
+func (r *ReservedCredentials) CredentialDelete(ctx context.Context, name string) error {
+	c, err := r.reserved(ctx, name)
+	if err != nil {
+		return err
+	}
+	return c.DeleteCredential(ctx, name)
+}
+
+// CredentialStrategy returns the strategy of the caller's store.
+func (r *ReservedCredentials) CredentialStrategy(ctx context.Context) (string, error) {
+	return r.s.CredentialStrategy(ctx)
+}
+
 // homeSourceBox lets an interface value sit behind an atomic.Pointer.
 type homeSourceBox struct{ source tenant.HomeStoreSource }
 
@@ -333,7 +393,8 @@ func (s *CredentialService) CredentialStrategy(ctx context.Context) (string, err
 	return c.Strategy(), nil
 }
 
-// CredentialList returns the names of every credential in the caller's store.
+// CredentialList returns the names of every credential in the caller's store,
+// without the reserved ones.
 func (s *CredentialService) CredentialList(ctx context.Context) ([]string, error) {
 	c, err := s.store(ctx)
 	if err != nil {

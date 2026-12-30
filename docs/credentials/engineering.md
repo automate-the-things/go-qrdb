@@ -219,8 +219,11 @@ than change the interface.
   (`pkg/service/credential_reserved.go`), so neither the answer nor its error
   depends on whether the credential exists. The retriever
   from `Node.TenantScopedCredentialRetrieve` reads the core directly, so it
-  makes the same check itself. Only the system store reserves names; a tenant's core
-  is built with no prefixes. `node.ReservedCredentials` is the one way in: it
+  makes the same check itself. Only the system store reserves a program's names; a tenant's core
+  is built with no prefixes. Every store, a tenant's included, reserves the
+  names of service principals' secrets (`credentials.ServicePrincipalNamePrefix`),
+  which the service principal store alone reads and writes, through
+  `service.ReservedCredentials`. `node.ReservedCredentials` is the one way in to a program's names: it
   acts on the core as the system tenant, and records its reads as well as its
   mutations on the audit trail.
 - **One store per cluster.** `credentials.Store` is the seam; the service is
@@ -386,7 +389,7 @@ than change the interface.
 | Resolved value cannot be sealed (`NewSecretValue`) | `*secret.SealFailedError`, resolution fails | **yes** |
 | `ListCredentials` on a backend that cannot enumerate | `ErrEnumerationNotSupported` | n/a — explicit, not an empty list |
 | Missing `credentials:*` permission | permission denied | **yes** |
-| A system-store name under a prefix the hosting program reserves | `*credentials.ReservedCredentialNameError`, permission denied on every transport | **yes** — the store is not read |
+| A system-store name under a prefix the hosting program reserves, or the name of a service principal's secret in any store | `*credentials.ReservedCredentialNameError`, permission denied on every transport | **yes** — the store is not read |
 | `node.ReservedCredentials` call on a sealed or closed node | `credentials.ErrStoreUnavailable` | **yes** |
 | Store move (`BindStoreFrom`) finds a name the new store already holds any record of (current, metadata, version, staged or claim), or its guarded batch (every destination key of the name absent) does not apply | `moveLayout` returns `*credentials.LayoutConflictError` naming the names (never values) after moving every other name; the bind logs it once as a warning and the move ends | **yes** — neither store's records of the name change; no partial set is written or deleted |
 | A name's migration claim record exists but does not decode | every verb on that name, and `MigrateLegacy`, returns `credentials.ErrCorruptMigrationClaim` naming the credential (never the bytes), classified DataLoss on every transport, not retryable; an operator must remove the record. A delete still proceeds and leaves the claim as it is | **yes** — the claim is never overwritten and nothing is installed under it |

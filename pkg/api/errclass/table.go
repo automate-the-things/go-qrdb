@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -1087,6 +1088,14 @@ var identityRules = []rule{
 	as(&role.GrantExceedsHolderError{}, PermissionDenied),
 	as(&role.TenantAgentBuiltInRoleError{}, PermissionDenied),
 	as(&role.ValidationError{}, InvalidArgument),
+	// Service principals map like users.
+	as(&serviceprincipal.NotFoundError{}, NotFound),
+	as(&serviceprincipal.CredentialNotFoundError{}, NotFound),
+	as(&serviceprincipal.NameTakenError{}, AlreadyExists),
+	as(&serviceprincipal.CertificateBoundError{}, AlreadyExists),
+	is(serviceprincipal.ErrNoSecretStore, FailedPrecondition),
+	as(&serviceprincipal.ValidationError{}, InvalidArgument),
+	as(&serviceprincipal.ConflictError{}, Aborted),
 	// IAM groups map like their role equivalents.
 	as(&group.GroupNotFoundError{}, NotFound),
 	as(&group.GroupNameTakenError{}, AlreadyExists),
@@ -1344,7 +1353,8 @@ var tenantRules = []rule{
 
 // credentialRules are the named-credential conditions.
 var credentialRules = []rule{
-	// The hosting program keeps the name for itself; no permission opens it.
+	// The hosting program, or the node for a service principal's secret, keeps
+	// the name for itself; no permission opens it.
 	is(credentials.ErrReservedCredentialName, PermissionDenied),
 	is(credentials.ErrCredentialNotFound, NotFound),
 	// A soft-deleted credential exists and keeps its versions; reads are
@@ -2005,6 +2015,8 @@ var authSamples = []error{
 	&auth.RevocationCheckError{},
 	&auth.TenantLookupError{},
 	&auth.TrustStateUnavailableError{},
+	&auth.ServiceLoginUnavailableError{},
+	&auth.ServiceLoginRefusedError{},
 	&authmw.UserDisabledError{},
 	&authmw.TenantNotActiveError{},
 	&authmw.AuthMethodNotPermittedError{},
