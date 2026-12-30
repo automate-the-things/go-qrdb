@@ -15,6 +15,7 @@ package abac
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
@@ -185,6 +186,11 @@ func (d *Decorator) Reload(policies []*Policy) error {
 // own handling. The target tenant is exposed to condition expressions as
 // request.tenant.
 //
+// A service principal of another tenant than the target is allowed only by a
+// policy of the target tenant that names it, never by a system policy or by
+// one for every caller. One that proved a credential is refused when its name
+// has since passed to another record.
+//
 // The owner of the object the operation acts on, when the embedder's store
 // put one on ctx with auth.WithResourceOwner, is exposed as resource.owner
 // (request key ResourceOwnerContextKey) and drives the built-in boolean
@@ -220,6 +226,9 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 		subject.Groups = identity.Groups
 		subject.Attributes = stringMapToAttributes(identity.Metadata)
 		subject.UserAttributes = stringMapToAttributes(identity.Attributes)
+		if login, ok := auth.ServiceLoginOf(identity); ok {
+			subject.serviceID = login.PrincipalID
+		}
 	}
 
 	req := &CheckRequest{
@@ -244,6 +253,10 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 	}
 
 	resp, err := d.evaluator.Load().EvaluateTenants(ctx, req, tenants)
+	var replaced *serviceReplacedError
+	if errors.As(err, &replaced) {
+		return replaced
+	}
 	if err != nil {
 		// Fail closed: an evaluation failure must never grant access or
 		// silently bypass the policy layer.
