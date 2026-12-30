@@ -207,14 +207,14 @@ func TestIndexCreate_TypeAndScopeChangeNeedsTheKeyOrderForm(t *testing.T) {
 	}
 }
 
-// TestIndexCreate_KeptValueTypeIsProposedWithoutKeyOrder checks what a
+// TestIndexCreate_NothingIsProposedWithoutKeyOrder checks what a
 // create proposes before the key-order form is available, read from the
-// Pebble state machine's index definition: a text create of a new name is
-// proposed; a re-create at the type the index holds is answered without a
-// proposal, as the apply path keeps such an index as it is; and a numeric
-// create of a new name waits for the feature, so no two outstanding creates
-// of one name can change its value type whichever commits first.
-func TestIndexCreate_KeptValueTypeIsProposedWithoutKeyOrder(t *testing.T) {
+// Pebble state machine's index definition: nothing. A re-create at the type
+// the index holds is answered without a proposal, as the apply path keeps
+// such an index as it is; a create of a new name, text or numeric, waits for
+// the feature, so no two outstanding creates of one name can change its value
+// type whichever commits first.
+func TestIndexCreate_NothingIsProposedWithoutKeyOrder(t *testing.T) {
 	for _, had := range []bool{false, true} {
 		for _, numeric := range []bool{false, true} {
 			s, _ := openIndexedSealable(t)
@@ -229,25 +229,15 @@ func TestIndexCreate_KeptValueTypeIsProposedWithoutKeyOrder(t *testing.T) {
 			}
 			h := &proposalHost{state: s}
 			err := service.NewIndexService(h, 1).CreateIndex(context.Background(), "by_v", "v", cfg)
-			wantProposed := 0
-			switch {
-			case had:
-				if err != nil {
-					t.Errorf("index exists, numeric %v: re-create = %v; want it answered", numeric, err)
-				}
-			case numeric:
-				var inactive *feature.NotActiveError
-				if !errors.As(err, &inactive) {
-					t.Errorf("new numeric create = %v; want *feature.NotActiveError", err)
-				}
-			default:
-				wantProposed = 1
-				if err != nil {
-					t.Errorf("new text create = %v; want it proposed", err)
-				}
+			var inactive *feature.NotActiveError
+			if had && err != nil {
+				t.Errorf("index exists, numeric %v: re-create = %v; want it answered", numeric, err)
 			}
-			if len(h.proposed) != wantProposed {
-				t.Errorf("index exists %v, numeric %v: proposed %d commands; want %d", had, numeric, len(h.proposed), wantProposed)
+			if !had && !errors.As(err, &inactive) {
+				t.Errorf("new name, numeric %v: create = %v; want *feature.NotActiveError", numeric, err)
+			}
+			if len(h.proposed) != 0 {
+				t.Errorf("index exists %v, numeric %v: proposed %d commands; want none", had, numeric, len(h.proposed))
 			}
 		}
 	}
