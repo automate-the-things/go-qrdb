@@ -203,6 +203,9 @@ func (t *Transport) UpdateDatabaseEtcd(ctx context.Context, req transport.Update
 		"enabled":     req.Enabled,
 		"listen_addr": req.ListenAddr,
 	}
+	if len(req.AdvertiseClientURLs) > 0 {
+		args["etcd_advertise_urls"] = req.AdvertiseClientURLs
+	}
 
 	text, err := t.callTool(ctx, "qrdb_database_update_etcd", args)
 	if err != nil {
