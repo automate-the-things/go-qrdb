@@ -15,6 +15,7 @@ package testfs
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -75,6 +76,38 @@ func TestErrorsNameThePath(t *testing.T) {
 	}
 	_, err := Lstat(filepath.Join(path, "below"))
 	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+// A rename that no single root can hold is refused and moves nothing.
+func TestRenameRefused(t *testing.T) {
+	base := t.TempDir()
+	file, absent := filepath.Join(base, "f"), filepath.Join(base, "absent")
+	require.NoError(t, WriteFile(file, []byte("x"), 0o600))
+
+	require.Error(t, Rename(file, "relative"), "an absolute and a relative path share no root")
+	require.ErrorIs(t, Rename(filepath.Join(absent, "f"), filepath.Join(absent, "g")), fs.ErrNotExist)
+	data, err := ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, "x", string(data))
+}
+
+// fatalTB records what Fatalf is told and ends the call with a panic, as
+// testing.T ends the test.
+type fatalTB struct {
+	testing.TB
+	message string
+}
+
+func (f *fatalTB) Fatalf(format string, args ...any) {
+	f.message = fmt.Sprintf(format, args...)
+	panic(f.message)
+}
+
+func TestHoldMode_AbsentDirectoryFailsTheTest(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent")
+	tb := &fatalTB{TB: t}
+	require.Panics(t, func() { HoldMode(tb, absent, 0o500) })
+	require.Contains(t, tb.message, absent)
 }
 
 func TestHoldMode(t *testing.T) {
