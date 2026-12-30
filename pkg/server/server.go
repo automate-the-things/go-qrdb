@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
@@ -312,6 +313,7 @@ type serverOptions struct {
 	certEnroll         service.CertEnrollmentServicer
 	invitations        service.InvitationServicer
 	registration       service.RegistrationServicer
+	enrollment         *enrollpolicy.Service
 	onboarding         service.TenantOnboardingServicer
 	placementPolicies  placementpolicy.Servicer
 	authMW             *authmw.AuthMiddleware
@@ -499,6 +501,11 @@ type serverOptions struct {
 	quicPacketConn net.PacketConn
 	mcpListener    net.Listener
 
+	// preHandshakeAdmission is asked by every QUIC listener this server
+	// starts before a new connection's TLS handshake; nil admits every
+	// address. See WithPreHandshakeAdmission.
+	preHandshakeAdmission func(remote net.Addr) error
+
 	// grpcMaxConcurrentStreams carries an embedder's explicit opt-in into the
 	// TCP gRPC and Unix socket servers' per-connection stream cap; see
 	// WithGRPCMaxConcurrentStreams. Zero leaves each server's own default.
@@ -678,6 +685,25 @@ func WithMCPListener(ln net.Listener) ServerOption {
 	}
 }
 
+// WithPreHandshakeAdmission makes the server ask check for every new QUIC
+// connection before the TLS handshake starts, on REST over HTTP/3 and on the
+// native QUIC API, and on the sealed-window listener when ServeSealedWindow
+// is given the option. An error refuses the connection: no handshake runs and
+// no certificate is sent, and the client sees a refused connection without
+// the error's text. Nil, the default, admits every address.
+//
+// check sees only the remote address, and the client has not yet proved that
+// it receives packets there: a sender can forge it. A listener waits for
+// check before it handles its next new connection, and the listeners ask at
+// the same time, so check must return quickly, never block, and be safe for
+// concurrent use. The TCP listeners and the cluster's own Raft transport do
+// not ask it.
+func WithPreHandshakeAdmission(check func(remote net.Addr) error) ServerOption {
+	return func(o *serverOptions) {
+		o.preHandshakeAdmission = check
+	}
+}
+
 // WithGRPCMaxConcurrentStreams overrides the TCP gRPC and Unix socket
 // servers' DefaultMaxConcurrentStreams, the number of simultaneously active
 // RPCs grpc-go admits on one HTTP/2 connection.
@@ -790,6 +816,13 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // (lifecycle.Node.Invitations) for the protocol servers that support it.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(o *serverOptions) { o.invitations = svc }
+}
+
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (lifecycle.Node.TenantEnrollment), for every
+// protocol server.
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(o *serverOptions) { o.enrollment = svc }
 }
 
 // WithRegistration configures the account registration service
@@ -2637,6 +2670,7 @@ func (s *Server) startREST() error {
 		rest.WithMaxBodyBytes(int64(s.config.Transport.ResolvedMaxMessageBytes())),
 		rest.WithMaxConnsPerPeer(s.config.Transport.ResolvedMaxConnsPerPeer()),
 		rest.WithClientLimiter(s.clientLimit),
+		rest.WithPreHandshakeAdmission(s.opts.preHandshakeAdmission),
 		rest.WithVersion(s.opts.version),
 	)
 	if s.opts.restListener != nil {
@@ -2685,6 +2719,9 @@ func (s *Server) startREST() error {
 	}
 	if s.opts.registration != nil {
 		restOpts = append(restOpts, rest.WithRegistration(s.opts.registration))
+	}
+	if s.opts.enrollment != nil {
+		restOpts = append(restOpts, rest.WithTenantEnrollment(s.opts.enrollment))
 	}
 	if s.opts.onboarding != nil {
 		restOpts = append(restOpts, rest.WithTenantOnboarding(s.opts.onboarding))
@@ -3031,6 +3068,9 @@ func (s *Server) startGRPC() error {
 	if s.opts.registration != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithRegistration(s.opts.registration))
 	}
+	if s.opts.enrollment != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithTenantEnrollment(s.opts.enrollment))
+	}
 	if s.opts.onboarding != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithTenantOnboarding(s.opts.onboarding))
 	}
@@ -3188,6 +3228,7 @@ func (s *Server) startQUIC() error {
 		quicapi.WithMaxStreamsPerConn(s.config.Transport.ResolvedMaxStreamsPerConn()),
 		quicapi.WithMaxConnsPerPeer(s.config.Transport.ResolvedMaxConnsPerPeer()),
 		quicapi.WithClientLimiter(s.clientLimit),
+		quicapi.WithPreHandshakeAdmission(s.opts.preHandshakeAdmission),
 	)
 	if s.opts.quicPacketConn != nil {
 		quicOpts = append(quicOpts, quicapi.WithPacketConn(newLifetimePacketConn(s.opts.quicPacketConn)))
@@ -3217,6 +3258,9 @@ func (s *Server) startQUIC() error {
 	}
 	if s.opts.registration != nil {
 		quicOpts = append(quicOpts, quicapi.WithRegistration(s.opts.registration))
+	}
+	if s.opts.enrollment != nil {
+		quicOpts = append(quicOpts, quicapi.WithTenantEnrollment(s.opts.enrollment))
 	}
 	if s.opts.onboarding != nil {
 		quicOpts = append(quicOpts, quicapi.WithTenantOnboarding(s.opts.onboarding))
@@ -3393,6 +3437,9 @@ func (s *Server) startUnix() error {
 	}
 	if s.opts.registration != nil {
 		unixOpts = append(unixOpts, unixapi.WithRegistration(s.opts.registration))
+	}
+	if s.opts.enrollment != nil {
+		unixOpts = append(unixOpts, unixapi.WithTenantEnrollment(s.opts.enrollment))
 	}
 	if s.opts.onboarding != nil {
 		unixOpts = append(unixOpts, unixapi.WithTenantOnboarding(s.opts.onboarding))
@@ -3608,6 +3655,9 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 	}
 	if s.opts.registration != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithRegistration(s.opts.registration))
+	}
+	if s.opts.enrollment != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithTenantEnrollment(s.opts.enrollment))
 	}
 	if s.opts.onboarding != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithTenantOnboarding(s.opts.onboarding))
