@@ -761,8 +761,10 @@ func (d *genericDAO[E]) buildCatalog() planner.IndexCatalog {
 			// text, and text order is not numeric order -- a range plan on
 			// the numeric member would miss "10" from `>= 2`.
 			//
-			// A time member is not served either (isTimeType), so the index is
-			// advertised by the fields before its first one.
+			// A time member is not served either (isTimeType), so the index
+			// needs two fields before its first one. It is still advertised
+			// with every field: the planner plans an exact lookup only with a
+			// value for each, and stops at the time member by its type.
 			fieldTypes := make([]string, len(def.Fields))
 			numeric := false
 			served := len(def.Fields)
@@ -771,6 +773,7 @@ func (d *genericDAO[E]) buildCatalog() planner.IndexCatalog {
 					fieldTypes[i] = sf.Type.Kind().String()
 					numeric = numeric || isNumericKind(sf.Type.Kind())
 					if isTimeType(sf.Type) {
+						fieldTypes[i] = reflect.TypeFor[time.Time]().String()
 						served = min(served, i)
 					}
 				} else {
@@ -783,9 +786,9 @@ func (d *genericDAO[E]) buildCatalog() planner.IndexCatalog {
 
 			infos = append(infos, planner.IndexInfo{
 				Name:       idxName,
-				FieldNames: def.Fields[:served],
-				Unique:     def.Unique && served == len(def.Fields),
-				FieldTypes: fieldTypes[:served],
+				FieldNames: def.Fields,
+				Unique:     def.Unique,
+				FieldTypes: fieldTypes,
 			})
 		}
 	}
