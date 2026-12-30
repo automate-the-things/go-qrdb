@@ -121,9 +121,9 @@ this verb (rest, grpc, quic, mcp and unix).`,
 
 // newInvitationClient builds a transport.InvitationClient from the root
 // persistent flags (--server, --transport, --ca-file, --tls-server-name,
-// --timeout). See buildInvitationClient for why it connects no differently than any other
-// call: RedeemInvitation is the one call a transport serves to an
-// unconnected, uncredentialed caller.
+// --timeout). See buildInvitationClient for why it connects no differently
+// than any other call: RedeemInvitation is the one call a transport serves to
+// an unconnected, uncredentialed caller.
 func newInvitationClient(cmd *cobra.Command) (transport.InvitationClient, func() error, error) {
 	root := cmd.Root().PersistentFlags()
 	serverFlag, _ := root.GetString("server")
