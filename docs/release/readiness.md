@@ -27,8 +27,9 @@ cut; this page says how far the tree is from the first public one.
 
 Audited on 2026-12-29 against `main` at `4345e6e3f4`, VERSION
 `0.59.1-alpha`. Every state, version, workflow file and gate result below is
-that commit's. The audit read the tree; it did not read issues, repository
-variables, secrets or earlier CI runs.
+that commit's. The audit read the tree; it did not read repository
+variables, secrets or earlier CI runs. The issue counts of item 1 and the
+published tags of items 3 and 12 were read from the forge on the same day.
 
 States:
 
@@ -42,9 +43,9 @@ States:
 
 | # | Item | State | Evidence | Next action |
 |---|---|---|---|---|
-| 1 | Every other Public release milestone issue closed or moved out | not met | [docs/SPEC.md](../SPEC.md) has 95 rows marked planned, this row among them. | Close or re-milestone each open issue of the milestone; re-audit when only #3721 remains. |
+| 1 | Every other issue of the milestone of #3721 closed or moved out | not met | The milestone is "Dev complete". On 2026-12-29 the forge counted 154 open and 215 closed issues in it, #3721 among the open ones. | Close or re-milestone each open issue of the milestone; re-audit when only #3721 remains. |
 | 2 | VERSION bumped and a CHANGELOG fragment | not met | [VERSION](../../VERSION) reads `0.59.1-alpha`, a pre-release, and the newest released heading of [CHANGELOG.md](../../CHANGELOG.md) is the same version. There is no release-candidate entry; `changelog.d/` holds 134 fragments for the next release. | At the cut, set VERSION to the RC version and move the fragments and `[Unreleased]` under it (see [architecture.md](architecture.md#who-creates-a-tag) and [user.md](user.md)). |
-| 3 | No consumer pin decreased | met | Compared with `9a41947e5e`, the commit that set VERSION to `0.59.1-alpha`, no version in [go.mod](../../go.mod) or [sdk/go/go.mod](../../sdk/go/go.mod) went down. In-house: go-enclave v0.12.0-alpha → v0.13.6-alpha and go-quicraft v0.24.3-alpha → v1.0.36-alpha; go-codec v1.5.1-alpha, go-objstore v0.9.2-alpha and go-truststrap v0.7.1-alpha are unchanged. | Re-check at the cut: diff both go.mod files against the last tag; no line may go down. |
+| 3 | No consumer pin decreased | met | [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod) are the same on the audited commit as at `v0.59.128-alpha` (`ddc2d40c54`), the last tag published before it. | Re-check at the cut: diff both go.mod files against the last published tag, not against the commit that last changed VERSION; no line may go down. |
 | 4 | Upstream go-codec at an RC or public release | waits on a lower project | [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod): `go-codec v1.5.1-alpha`. | Needs a go-codec RC tag, then a bump lane. |
 | 5 | Upstream go-enclave at an RC or public release | waits on a lower project | [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod): `go-enclave v0.13.6-alpha`, held at the version go-quicraft requires (#2991). | Needs a go-enclave RC tag, then a bump lane. |
 | 6 | Upstream go-objstore at an RC or public release | waits on a lower project | [go.mod](../../go.mod) and [sdk/go/go.mod](../../sdk/go/go.mod): `go-objstore v0.9.2-alpha`. | Needs a go-objstore RC tag, then a bump lane. |
@@ -53,7 +54,7 @@ States:
 | 9 | Compatibility policy acknowledged | met | [compatibility.md](compatibility.md) is normative and adopts [choices A to G](compatibility.md#owner-choices) as recommended; [CHANGELOG.md](../../CHANGELOG.md) links it. | None; re-check at the cut. |
 | 10 | No lab addresses, fleet hostnames or owner paths in tracked files, by a gate | not met | The scan has not been run on this commit: `make check-public-releasable` found no pattern file and failed closed. `make release-alpha` requires that target, so a hand cut cannot skip it. In CI, `ci.yml`'s `preflight` runs it only when the secret `PUBLIC_RELEASE_PATTERNS` is set; without it the step prints a warning and passes. | Run `make check-public-releasable` with the pattern file present (see [user.md](user.md)) and fix every hit; then mark met. |
 | 11 | No internal-only workflow files | not met | `.github/workflows/` holds 18 workflow files: 15 hosted, 1 hosted with a self-hosted option (`ci.yml`) and 2 with jobs that only a self-hosted runner can take (`code-review.yml`, `code-review-claude.yml`). See [Workflow files](#workflow-files). | See [Not met today](#not-met-today). |
-| 12 | sdk/go tagged in lockstep with the root module | met | `release-lockstep.yml` runs `make check-tag-lockstep` on tag pushes; `make release-alpha` requires the same target before its atomic push; `release.yml` audits the lockstep tags in `validate`; `release-on-push.yml` pushes the root and nested tags in one atomic push. The audited clone holds no tags, so the published tags themselves were not checked. | Confirm at the first RC that `sdk/go/v<version>` is pushed atomically with `v<version>`. |
+| 12 | sdk/go tagged in lockstep with the root module | met | The published tags, read from the forge on 2026-12-29: each of the 232 root tags, `v0.59.132-alpha` the newest, has an `sdk/go` tag of the same version on the same commit, and no `sdk/go` tag is without a root tag. `make check-tag-lockstep` itself was not run, because the audited clone holds no tags. | Run `make check-tag-lockstep` in a clone with all tags before the first RC, and confirm after it that `sdk/go/v<version>` and `v<version>` name one commit. |
 
 ## Workflow files
 
@@ -141,6 +142,13 @@ lower projects, in dependency order.
 - **Item 11, `ci.yml`:** no file change is needed for a hosted run; the
   public repository must set `CI_RUNNER_POOL` to `hosted`. The other 15 files
   need no runner change.
+- **Publishing an RC, outside the 12 items:** no release path accepts an RC
+  version today. The first one is to be `1.0.0-rc.1`
+  ([compatibility.md](compatibility.md#owner-choices)), but
+  `make release-alpha` refuses a version that does not end in `-alpha`,
+  `release-on-push.yml` tags only `-alpha` versions, and the `validate` job of
+  `release.yml` accepts only `vX.Y.Z` and `vX.Y.Z-alpha`. The RC needs a path
+  that accepts it, with its steps in [user.md](user.md), before the cut.
 - **Licences, outside the 12 items:** `make licence-check` fails on `main`.
   Each finding needs another dependency or an owner-approved exception in
   [docs/licence-allowlist](../licence-allowlist).
