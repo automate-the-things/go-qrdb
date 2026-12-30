@@ -17,6 +17,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,7 +35,9 @@ const defaultBatchSize = 256
 type EmbeddingServicer interface {
 	// Embed generates embeddings for the texts in req.
 	// If req.Provider is empty the default provider is used.
-	// Results are served from the in-memory cache when available.
+	// The in-memory cache answers only when it holds every text of req.
+	// A provider result without exactly one non-empty vector for each text is
+	// an error, and nothing of it is cached.
 	Embed(ctx context.Context, req *EmbedRequest) (*EmbedResponse, error)
 
 	// BatchEmbed splits req.Texts into sub-batches and calls the provider
@@ -116,9 +119,11 @@ func NewEmbeddingService(opts ...EmbeddingServiceOption) EmbeddingServicer {
 	return s
 }
 
-// Embed generates embeddings for the texts in req. The cache is checked first;
-// texts that are not cached are forwarded to the provider and the results are
-// written back to the cache before returning.
+// Embed generates embeddings for the texts in req. When every text is cached the
+// answer comes from the cache; otherwise all of them are sent to the provider
+// and the results are written to the cache. A result without exactly one
+// non-empty vector for each text is refused with an error that unwraps to
+// embedding.EmptyResponseError, and nothing of it is cached.
 func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*EmbedResponse, error) {
 	if s.closed.Load() {
 		return nil, &EmbeddingServiceClosedError{}
@@ -164,12 +169,14 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 		return nil, err
 	}
 
+	if err := checkEmbeddings(result, len(req.Texts)); err != nil {
+		return nil, err
+	}
+
 	// Populate the cache with the fresh embeddings.
 	if s.cache != nil {
 		for i, text := range req.Texts {
-			if i < len(result.Embeddings) {
-				s.cache.Put(tenantID, providerName, model, text, result.Embeddings[i])
-			}
+			s.cache.Put(tenantID, providerName, model, text, result.Embeddings[i])
 		}
 	}
 
@@ -179,6 +186,23 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 		Usage:      result.Usage,
 		Cached:     false,
 	}, nil
+}
+
+// checkEmbeddings returns an error unless result holds exactly one non-empty
+// vector for each of count texts.
+func checkEmbeddings(result *EmbeddingResult, count int) error {
+	if result == nil {
+		return &incompleteEmbeddingsError{reason: "no result"}
+	}
+	if len(result.Embeddings) != count {
+		return &incompleteEmbeddingsError{reason: fmt.Sprintf("%d vectors for %d texts", len(result.Embeddings), count)}
+	}
+	for i, vec := range result.Embeddings {
+		if len(vec) == 0 {
+			return &incompleteEmbeddingsError{reason: fmt.Sprintf("no vector for text %d", i)}
+		}
+	}
+	return nil
 }
 
 // BatchEmbed splits req.Texts into sub-batches of up to req.BatchSize texts
