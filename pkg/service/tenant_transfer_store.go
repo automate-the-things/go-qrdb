@@ -56,6 +56,12 @@ const (
 	// source; the destination's view writes its own with each grant.
 	leaseOwnerPrefix = InternalKeyPrefixSystem + "lease-owner/"
 
+	// rowLockPrefix is where a database's SQL sessions record the row locks
+	// they hold or wait for. It duplicates rowlock.Prefix, whose package
+	// imports this one; TestTenantTransferStore_RowLockPrefix holds the
+	// two equal.
+	rowLockPrefix = InternalKeyPrefixSystem + "rowlock/"
+
 	// importStampHolder marks a provision stamp as an import's.
 	importStampHolder = "import"
 )
@@ -492,12 +498,15 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name 
 }
 
 // storeBound reports a record that describes the store it is in and not the
-// database's content: a drop fence, a provision stamp, or the owner of a
-// lease by its id there. The destination writes its own.
+// database's content: a drop fence, a provision stamp, the owner of a lease by
+// its id there, or a row lock. The destination writes its own. A row lock
+// belongs to a running transaction of a session on the source: carried over, it
+// would block the row for a lease's full time with nobody to release it.
 func storeBound(key string) bool {
 	return strings.HasPrefix(key, DropFencePrefix) ||
 		strings.HasPrefix(key, provisionStampPrefix) ||
-		strings.HasPrefix(key, leaseOwnerPrefix)
+		strings.HasPrefix(key, leaseOwnerPrefix) ||
+		strings.HasPrefix(key, rowLockPrefix)
 }
 
 // refuseHeldLocks refuses a database with a lock record. The record names a
