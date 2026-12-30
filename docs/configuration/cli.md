@@ -90,6 +90,13 @@ config: unknown key "storage.cach_size" in /etc/qrdb/qrdb.yaml:14
 | `--dns-service` | `discovery.dns_service` |
 | `--dns-proto` | `discovery.dns_proto` |
 | `--cluster-trust-domain` | `auth.cluster_trust_domain` |
+| `--backup-key-dir` | `backup.key_dir` — the flag does not override it: two different directories are refused at start |
+
+`backup.schedules[]` has no flag. Its schedules are five crontab fields in UTC;
+with a month and a day of the week both given, the month always applies, which
+differs from POSIX. A schedule is read and checked, but no capture runs from it
+yet, and a node refuses to start with one
+([backup](../12-configuration.md#backup)).
 
 The table covers the general flags; the feature-specific flags listed below
 map in their own folders.

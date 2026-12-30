@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ import (
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 	"github.com/spf13/viper"
 
+	"github.com/jeremyhahn/go-qrdb/internal/cronexpr"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -188,7 +190,7 @@ type Config struct {
 	Protocols ProtocolsConfig `yaml:"protocols"`
 	Raft      RaftConfig      `yaml:"raft"`
 	Storage   StorageConfig   `yaml:"storage"`
-	Backup    BackupConfig    `yaml:"backup,omitempty"`
+	Backup    BackupConfig    `yaml:"backup"`
 	TLS       TLSConfig       `yaml:"tls"`
 	MTLS      MTLSConfig      `yaml:"mtls"`
 	Unix      UnixConfig      `yaml:"unix"`
@@ -962,10 +964,8 @@ type StorageConfig struct {
 	Objstore ObjstoreConfig `yaml:"objstore,omitempty"`
 }
 
-// ObjstoreConfig configures the object-storage key-value backend. The backend
-// wraps a go-objstore Storage so any go-objstore provider can serve as a flat
-// KV store (suited to blob/backup workloads, not hot consensus paths).
-// BackupConfig configures where the node keeps its backup repository.
+// BackupConfig configures where the node keeps its backup repository, where
+// the keys of its backups are, and when a backup is due.
 type BackupConfig struct {
 	// Destination names the go-objstore provider backup artifacts are
 	// written to and restored from: "local" (a directory outside the data
@@ -974,8 +974,134 @@ type BackupConfig struct {
 	// backup kept under the data directory dies with it. Unset keeps the
 	// file repository named by --backup-dir, or no durable repository.
 	Destination *ObjstoreConfig `yaml:"destination,omitempty"`
+
+	// KeyDir is the directory the key files of the built-in key-wrap
+	// provider live in; a backup's key reference is a bare file name inside
+	// it. It is the configuration's form of --backup-key-dir (in the Go
+	// node, server.WithKeyDir), and a node given both refuses two different
+	// directories. Empty means no key directory, unless the flag or the
+	// option names one.
+	KeyDir string `yaml:"key_dir"`
+
+	// Schedules lists when a backup is due. The entries are read and
+	// checked, but no capture runs from them in this release, so a node
+	// refuses to start with one (ValidateCapabilities).
+	Schedules []BackupScheduleConfig `yaml:"schedules,omitempty"`
 }
 
+// BackupScheduleConfig is one entry of backup.schedules. Every schedule is
+// five crontab fields (minute, hour, day of month, month, day of week) read
+// in UTC. A month always restricts, unlike POSIX: "0 2 * 6 1" is the Mondays
+// of June.
+type BackupScheduleConfig struct {
+	// Name identifies the schedule: 1 to 63 lower-case letters, digits and
+	// hyphens, starting with a letter or a digit, used once in the list.
+	Name string `yaml:"name"`
+
+	// Schedule is when a capture is due.
+	Schedule string `yaml:"schedule"`
+
+	// Shards lists the shards to capture. Empty means every platform shard.
+	// A standalone node has no shards and refuses the key.
+	Shards []uint64 `yaml:"shards,omitempty"`
+
+	// KeyProvider names the key-wrap provider that wraps the backup's key.
+	// Empty is the built-in provider, which reads backup.key_dir. A name
+	// that is not registered fails the run, not the start.
+	KeyProvider string `yaml:"key_provider,omitempty"`
+
+	// KeyRef is the key the provider wraps with; for the built-in provider,
+	// a file name inside the key directory. Required: a scheduled backup is
+	// always encrypted. The key must be usable on every member of a cluster.
+	KeyRef string `yaml:"key_ref"`
+
+	// Timeout is the longest one run may take, a positive Go duration.
+	// Empty means 24h.
+	Timeout string `yaml:"timeout,omitempty"`
+
+	// VerifySchedule is when the kept backups are verified again. Empty
+	// means a backup is verified after it is written and not again.
+	VerifySchedule string `yaml:"verify_schedule,omitempty"`
+}
+
+// defaultBackupTimeout is the timeout of a schedule that sets none.
+const defaultBackupTimeout = "24h"
+
+// backupScheduleName is the form of a schedule's name.
+var backupScheduleName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// timeout is the schedule's timeout, or the default when it sets none. field
+// is the path of the entry, for the refusal.
+func (b BackupScheduleConfig) timeout(field string) (time.Duration, error) {
+	return positiveDuration(field+".timeout", b.Timeout, defaultBackupTimeout)
+}
+
+// validate checks the entry's own keys; field is its path.
+func (b BackupScheduleConfig) validate(field string, standalone bool) error {
+	if !backupScheduleName.MatchString(b.Name) {
+		return &ValidationError{Field: field + ".name", Reason: "must be 1 to 63 lower-case letters, digits and hyphens, starting with a letter or a digit"}
+	}
+	if err := validateCrontab(field+".schedule", b.Schedule); err != nil {
+		return err
+	}
+	if standalone && len(b.Shards) > 0 {
+		return &ValidationError{Field: field + ".shards", Reason: "requires mode: raft (a standalone node has no shards)"}
+	}
+	for i, id := range b.Shards {
+		if slices.Contains(b.Shards[:i], id) {
+			return &ValidationError{Field: field + ".shards", Reason: "names shard " + strconv.FormatUint(id, 10) + " twice"}
+		}
+	}
+	if strings.TrimSpace(b.KeyRef) == "" {
+		return &ValidationError{Field: field + ".key_ref", Reason: "is required: a scheduled backup is always encrypted"}
+	}
+	if _, err := b.timeout(field); err != nil {
+		return err
+	}
+	if b.VerifySchedule == "" {
+		return nil
+	}
+	return validateCrontab(field+".verify_schedule", b.VerifySchedule)
+}
+
+// validateCrontab refuses a schedule that is not five valid fields or that
+// never comes due.
+func validateCrontab(field, expr string) error {
+	if _, err := cronexpr.Parse(expr); err != nil {
+		return &ValidationError{Field: field, Reason: err.Error(), Err: err}
+	}
+	return nil
+}
+
+// validateBackupSchedules checks backup.schedules: each entry, that no name
+// is used twice, and that there is a destination that keeps what they write.
+func (c *Config) validateBackupSchedules() error {
+	if len(c.Backup.Schedules) == 0 {
+		return nil
+	}
+	switch d := c.Backup.Destination; {
+	case d == nil:
+		return &ValidationError{Field: "backup.schedules", Reason: "requires backup.destination"}
+	case d.Provider == "memory":
+		return &ValidationError{Field: "backup.schedules", Reason: "requires a backup.destination that outlives the node; its provider is memory"}
+	}
+	names := make(map[string]struct{}, len(c.Backup.Schedules))
+	for i, b := range c.Backup.Schedules {
+		field := "backup.schedules[" + strconv.Itoa(i) + "]"
+		if err := b.validate(field, c.IsStandalone()); err != nil {
+			return err
+		}
+		if _, used := names[b.Name]; used {
+			return &ValidationError{Field: field + ".name", Reason: "is used by another schedule: " + strconv.Quote(b.Name)}
+		}
+		names[b.Name] = struct{}{}
+	}
+	return nil
+}
+
+// ObjstoreConfig configures the object-storage key-value backend. The backend
+// wraps a go-objstore Storage so any go-objstore provider can serve as a flat
+// KV store (suited to blob/backup workloads, not hot consensus paths).
 type ObjstoreConfig struct {
 	// Provider selects the go-objstore backend: "local", "memory", "s3",
 	// "gcs", or "azure". Empty defaults to "local", rooted under the
@@ -2625,6 +2751,9 @@ func (c *Config) Validate() error {
 		if err := d.validate("backup.destination"); err != nil {
 			return err
 		}
+	}
+	if err := c.validateBackupSchedules(); err != nil {
+		return err
 	}
 	if c.Storage.CacheSize < 0 {
 		return &ValidationError{Field: "storage.cache_size", Reason: "must not be negative"}
