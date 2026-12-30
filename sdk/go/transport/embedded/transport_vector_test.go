@@ -300,6 +300,57 @@ func (m *metricVectorService) GetNamespaceInfo(_ context.Context, req *service.G
 	return &service.GetNamespaceInfoResponse{Namespace: req.Namespace, Dimension: 2, DistanceMetric: m.metric}, nil
 }
 
+// ivfpqVectorService is a mockVectorService that keeps the index type a
+// namespace was created with and reports every namespace as IVF_PQ.
+type ivfpqVectorService struct {
+	mockVectorService
+	created string
+}
+
+func (m *ivfpqVectorService) CreateNamespace(ctx context.Context, req *service.CreateNamespaceRequest) (*service.CreateNamespaceResponse, error) {
+	m.created = req.IndexType
+	return m.mockVectorService.CreateNamespace(ctx, req)
+}
+
+func (m *ivfpqVectorService) GetNamespaceInfo(_ context.Context, req *service.GetNamespaceInfoRequest) (*service.GetNamespaceInfoResponse, error) {
+	return &service.GetNamespaceInfoResponse{Namespace: req.Namespace, Dimension: 8, DistanceMetric: "L2", IndexType: "IVF_PQ"}, nil
+}
+
+func (m *ivfpqVectorService) GetIndexStats(_ context.Context, req *service.GetIndexStatsRequest) (*service.GetIndexStatsResponse, error) {
+	return &service.GetIndexStatsResponse{Namespace: req.Namespace, Dimension: 8, IndexType: "IVF_PQ"}, nil
+}
+
+// TestEmbeddedVector_IVFPQIndexType proves the embedded transport passes the
+// ivf_pq index type to the service and reports it as the SDK constant.
+func TestEmbeddedVector_IVFPQIndexType(t *testing.T) {
+	ctx := context.Background()
+	svc := &ivfpqVectorService{}
+	tr := newExtTransport(t, WithVectorService(svc))
+
+	if _, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{
+		Namespace: "ns", Dimension: 8, DistanceMetric: transport.DistanceEuclidean, IndexType: transport.IndexIVFPQ,
+	}); err != nil {
+		t.Fatalf("CreateNamespace: %v", err)
+	}
+	if svc.created != string(transport.IndexIVFPQ) {
+		t.Errorf("CreateNamespace passed index type %q, want %q", svc.created, transport.IndexIVFPQ)
+	}
+	info, err := tr.GetNamespaceInfo(ctx, &transport.GetNamespaceInfoRequest{Namespace: "ns"})
+	if err != nil {
+		t.Fatalf("GetNamespaceInfo: %v", err)
+	}
+	if info.IndexType != transport.IndexIVFPQ {
+		t.Errorf("GetNamespaceInfo index type = %q, want %q", info.IndexType, transport.IndexIVFPQ)
+	}
+	stats, err := tr.GetIndexStats(ctx, &transport.GetIndexStatsRequest{Namespace: "ns"})
+	if err != nil {
+		t.Fatalf("GetIndexStats: %v", err)
+	}
+	if stats.IndexType != transport.IndexIVFPQ {
+		t.Errorf("GetIndexStats index type = %q, want %q", stats.IndexType, transport.IndexIVFPQ)
+	}
+}
+
 // TestEmbeddedVector_GetNamespaceInfo_DistanceMetric proves the embedded
 // transport reports the SDK constant every other transport returns, and
 // refuses a metric it does not know with the typed error rather than
