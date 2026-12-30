@@ -36,6 +36,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -953,7 +954,7 @@ type envelopeSetup struct {
 	wrappedDEK []byte
 }
 
-// wrapKeyWrapLookupError renders a keywrap.Lookup failure for a caller:
+// wrapKeyWrapLookupError renders a keywrap.Lookup or Wrap failure for a caller:
 // *BackupKeyDirNotConfiguredError -- a SERVER-side capability gap (no
 // --backup-key-dir/WithKeyDir ever configured), never a caller-supplied
 // value the request could fix -- is returned AS ITSELF, not wrapped,
@@ -961,13 +962,19 @@ type envelopeSetup struct {
 // Unimplemented condition it actually is, rather than collapsing into
 // *BackupDecryptionFailedError's InvalidArgument (a wrong key or an
 // unregistered provider ID, both caller-supplied-value problems).
-// Every other Lookup failure (an unregistered provider ID, or the
+// The *feature.NotActiveError of a wrap the cluster does not allow yet is
+// returned as itself too: a retry gets past it.
+// Every other failure (an unregistered provider ID, or the
 // software provider's own KeyDirectoryError) wraps in
 // *BackupDecryptionFailedError exactly as before.
 func wrapKeyWrapLookupError(err error, backupID string) error {
 	var noDir *BackupKeyDirNotConfiguredError
 	if errors.As(err, &noDir) {
 		return noDir
+	}
+	var inactive *feature.NotActiveError
+	if errors.As(err, &inactive) {
+		return inactive
 	}
 	return &BackupDecryptionFailedError{BackupID: backupID, Err: err}
 }
@@ -1000,7 +1007,7 @@ func (s *BackupService) prepareEnvelope(ctx context.Context, opts BackupOptions)
 
 	wrappedDEK, err := provider.Wrap(ctx, opts.KeyRef, dek)
 	if err != nil {
-		return nil, &BackupDecryptionFailedError{Err: err}
+		return nil, wrapKeyWrapLookupError(err, "")
 	}
 
 	return &envelopeSetup{
