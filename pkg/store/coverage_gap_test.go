@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration
 
@@ -32,11 +31,12 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
 // ---------------------------------------------------------------------------
-// PebbleStateMachine: scanPrefix via *statemachine.PrefixQuery (0% covered)
+// PebbleStateMachine: scanPrefix via *statemachine.PrefixQuery
 // ---------------------------------------------------------------------------
 
 func TestPebbleStateMachine_ScanPrefixBasic(t *testing.T) {
@@ -84,11 +84,8 @@ func TestPebbleStateMachine_ScanPrefixWithLimit(t *testing.T) {
 		t.Fatalf("Lookup PrefixQuery with limit: %v", err)
 	}
 	m := result.(map[string][]byte)
-	if len(m) > 2 {
-		t.Fatalf("expected at most 2 results, got %d", len(m))
-	}
-	if len(m) == 0 {
-		t.Fatal("expected at least 1 result")
+	if len(m) != 2 || !bytes.Equal(m["lim:a"], []byte("1")) || !bytes.Equal(m["lim:b"], []byte("2")) {
+		t.Fatalf("got %q, want the first two keys of the prefix", m)
 	}
 }
 
@@ -157,7 +154,7 @@ func TestPebbleStateMachine_ScanPrefixNoMatch(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// PebbleStateMachine: Open error paths (66.7% -> improve)
+// PebbleStateMachine: Open with time-series storage
 // ---------------------------------------------------------------------------
 
 func TestPebbleStateMachine_OpenWithTimeSeriesEnabled(t *testing.T) {
@@ -180,7 +177,7 @@ func TestPebbleStateMachine_OpenWithTimeSeriesEnabled(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// PebbleStateMachine: clearAll with empty database (82.4% -> improve)
+// PebbleStateMachine: clearAll with empty database
 // ---------------------------------------------------------------------------
 
 func TestPebbleStateMachine_ClearAll_EmptyDB(t *testing.T) {
@@ -287,7 +284,7 @@ func TestPebbleStateMachine_PutWithHub_PrevValueCaptured(t *testing.T) {
 	// Watch the key before the second put.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, wErr := hub.Watch(ctx, "watch-prev")
+	w, wErr := hub.Watch(ctx, "watch-prev", watch.WithPrevKV())
 	if wErr != nil {
 		t.Fatalf("Watch: %v", wErr)
 	}
@@ -307,6 +304,9 @@ func TestPebbleStateMachine_PutWithHub_PrevValueCaptured(t *testing.T) {
 		}
 		if resp.Events[0].Type != watch.EventPut {
 			t.Fatalf("expected EventPut, got %d", resp.Events[0].Type)
+		}
+		if prev := resp.Events[0].PrevKv; prev == nil || !bytes.Equal(prev.Value, []byte("v1")) {
+			t.Fatalf("previous key-value = %+v, want the value v1", prev)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for watch event")
@@ -329,7 +329,7 @@ func TestPebbleStateMachine_DeleteWithHub_PrevValueCaptured(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, wErr := hub.Watch(ctx, "hub-del")
+	w, wErr := hub.Watch(ctx, "hub-del", watch.WithPrevKV())
 	if wErr != nil {
 		t.Fatalf("Watch: %v", wErr)
 	}
@@ -349,6 +349,9 @@ func TestPebbleStateMachine_DeleteWithHub_PrevValueCaptured(t *testing.T) {
 		}
 		if resp.Events[0].Type != watch.EventDelete {
 			t.Fatalf("expected EventDelete, got %d", resp.Events[0].Type)
+		}
+		if prev := resp.Events[0].PrevKv; prev == nil || !bytes.Equal(prev.Value, []byte("to-delete")) {
+			t.Fatalf("previous key-value = %+v, want the value to-delete", prev)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for watch event")
@@ -400,7 +403,7 @@ func TestPebbleStateMachine_MVCCDeleteWithHub_PrevValue(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, wErr := hub.Watch(ctx, "mvcc-del-watch")
+	w, wErr := hub.Watch(ctx, "mvcc-del-watch", watch.WithPrevKV())
 	if wErr != nil {
 		t.Fatalf("Watch: %v", wErr)
 	}
@@ -417,6 +420,9 @@ func TestPebbleStateMachine_MVCCDeleteWithHub_PrevValue(t *testing.T) {
 		}
 		if resp.Events[0].Type != watch.EventDelete {
 			t.Fatalf("expected EventDelete, got %d", resp.Events[0].Type)
+		}
+		if prev := resp.Events[0].PrevKv; prev == nil || !bytes.Equal(prev.Value, []byte("original")) {
+			t.Fatalf("previous key-value = %+v, want the value original", prev)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for watch event")
@@ -449,12 +455,35 @@ func TestPebbleStateMachine_BatchWithLessorAndHub(t *testing.T) {
 	})
 	leaseID := int64(grantResults[0].Value)
 
-	// Batch with an MVCC put (with lease) and delete.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := hub.Watch(ctx, "batch-lease-key")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	wantEvent := func(want watch.EventType) {
+		t.Helper()
+		select {
+		case resp := <-w.Events():
+			if len(resp.Events) != 1 || resp.Events[0].Type != want {
+				t.Fatalf("events = %+v, want one of type %d", resp.Events, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for a watch event")
+		}
+	}
+
+	// A batched put with a lease binds the key and notifies its watcher.
 	ops := [][]byte{
 		mustEncode(protocol.EncodeOp(protocol.OpMVCCPut, []byte("batch-lease-key"), []byte("val"), nil, leaseID)),
 	}
 	batchCmd := mustEncode(protocol.EncodeBatch(ops))
 	applyExtEntries(t, s, []sm.Entry{{Index: 2, Cmd: batchCmd}})
+
+	wantEvent(watch.EventPut)
+	if got := lr.LeaseOf([]byte("batch-lease-key")); got != leaseID {
+		t.Fatalf("lease of the key = %d, want %d", got, leaseID)
+	}
 
 	// Verify key was stored.
 	val, err := s.Lookup(context.Background(), []byte("batch-lease-key"))
@@ -465,7 +494,7 @@ func TestPebbleStateMachine_BatchWithLessorAndHub(t *testing.T) {
 		t.Fatalf("expected val, got %s", val)
 	}
 
-	// Batch delete to exercise OpMVCCDelete path in pebbleExecuteOp with hub.
+	// A batched delete releases the binding and notifies the watcher.
 	ops2 := [][]byte{
 		mustEncode(protocol.EncodeOp(protocol.OpMVCCDelete, []byte("batch-lease-key"), nil, nil, 0)),
 	}
@@ -475,6 +504,10 @@ func TestPebbleStateMachine_BatchWithLessorAndHub(t *testing.T) {
 	_, err = s.Lookup(context.Background(), []byte("batch-lease-key"))
 	if err == nil {
 		t.Fatal("expected error for deleted key")
+	}
+	wantEvent(watch.EventDelete)
+	if got := lr.LeaseOf([]byte("batch-lease-key")); got != lease.NoLease {
+		t.Fatalf("lease of the deleted key = %d, want none", got)
 	}
 }
 
@@ -630,7 +663,7 @@ func TestPebbleStateMachine_TSSetRetention_InvalidPayload(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// PebbleStateMachine: GetHash with data (86.4% -> improve)
+// PebbleStateMachine: GetHash with data
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -704,7 +737,7 @@ func TestPebbleStateMachine_LeaseKeepAlive_InvalidPayload(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// MVCCStateMachine: Lessor before Open (80% -> improve)
+// MVCCStateMachine: Lessor before and after Open
 // ---------------------------------------------------------------------------
 
 func TestMVCCStateMachine_LessorBeforeOpen(t *testing.T) {
@@ -734,8 +767,8 @@ func TestMVCCStateMachine_LessorAfterOpen(t *testing.T) {
 
 	// After Open, Lessor() delegates through the engine.
 	got := s.Lessor()
-	if got == nil {
-		t.Fatal("expected non-nil lessor after open")
+	if got != lr {
+		t.Fatal("expected the configured lessor after open")
 	}
 }
 
@@ -749,7 +782,7 @@ func TestMVCCStateMachine_LessorNilWhenNotSet(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// MVCCStateMachine: Open error paths (73.7% -> improve)
+// MVCCStateMachine: Open with a lessor or a watch hub
 // ---------------------------------------------------------------------------
 
 func TestMVCCStateMachine_OpenWithLessor(t *testing.T) {
@@ -769,8 +802,8 @@ func TestMVCCStateMachine_OpenWithLessor(t *testing.T) {
 		_ = s.Close(context.Background())
 	})
 
-	if s.Lessor() == nil {
-		t.Fatal("expected lessor to be available after open")
+	if s.Lessor() != lr {
+		t.Fatal("expected the configured lessor after open")
 	}
 }
 
@@ -790,10 +823,27 @@ func TestMVCCStateMachine_OpenWithHub(t *testing.T) {
 		hub.Close()
 		_ = s.Close(context.Background())
 	})
+
+	// The opened state machine publishes to the hub.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := hub.Watch(ctx, "open-hub")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	applyMVCCEntries(t, s, []sm.Entry{mvccPutEntry(1, []byte("open-hub"), []byte("v"), 0)})
+	select {
+	case resp := <-w.Events():
+		if len(resp.Events) != 1 || resp.Events[0].Type != watch.EventPut {
+			t.Fatalf("events = %+v, want one put", resp.Events)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the put event")
+	}
 }
 
 // ---------------------------------------------------------------------------
-// MVCCStateMachine: clearAll via snapshot recovery (82.4% -> improve)
+// MVCCStateMachine: clearAll via snapshot recovery
 // ---------------------------------------------------------------------------
 
 func TestMVCCStateMachine_ClearAll_ViaSnapshotRecovery(t *testing.T) {
@@ -846,7 +896,7 @@ func TestMVCCStateMachine_ClearAll_ViaSnapshotRecovery(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// MVCCStateMachine: GetHash with data (94.4% -> improve)
+// MVCCStateMachine: GetHash of an empty database
 // ---------------------------------------------------------------------------
 
 func TestMVCCStateMachine_GetHash_EmptyDB(t *testing.T) {
@@ -856,11 +906,14 @@ func TestMVCCStateMachine_GetHash_EmptyDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetHash empty: %v", err)
 	}
-	_ = h
+	// The xxhash64 of no input: an empty database contributes no key.
+	if want := uint64(0xef46db3751d8e999); h != want {
+		t.Fatalf("GetHash of an empty database = %#x, want %#x", h, want)
+	}
 }
 
 // ---------------------------------------------------------------------------
-// MVCCStateMachine: Update - revision persisted in batch (88.9% -> improve)
+// MVCCStateMachine: Update - revision persisted in batch
 // ---------------------------------------------------------------------------
 
 func TestMVCCStateMachine_Update_PersistsRevision(t *testing.T) {
@@ -899,10 +952,17 @@ func TestMVCCStateMachine_Update_PersistsRevision(t *testing.T) {
 	if idx != 2 {
 		t.Fatalf("expected last applied index 2, got %d", idx)
 	}
+	rev, err = s2.Lookup(context.Background(), service.MVCCRevisionQuery{})
+	if err != nil {
+		t.Fatalf("Lookup revision after reopen: %v", err)
+	}
+	if rev.(int64) != revVal {
+		t.Fatalf("revision after reopen = %d, want %d", rev, revVal)
+	}
 }
 
 // ---------------------------------------------------------------------------
-// MVCCStateMachine: readLastApplied error branch (87.5% -> improve)
+// MVCCStateMachine: readLastApplied of a malformed value
 // ---------------------------------------------------------------------------
 
 func TestMVCCStateMachine_ReadLastApplied_MalformedValue(t *testing.T) {
@@ -936,7 +996,7 @@ func TestMVCCStateMachine_ReadLastApplied_MalformedValue(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// MVCCStateMachine: SaveSnapshot round-trip (86.0% -> improve)
+// MVCCStateMachine: SaveSnapshot round-trip
 // ---------------------------------------------------------------------------
 
 func TestMVCCStateMachine_SaveSnapshot_RoundTrip(t *testing.T) {
@@ -984,7 +1044,7 @@ func TestMVCCStateMachine_SaveSnapshot_RoundTrip(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// MVCCStateMachine: RecoverFromSnapshot (87.0% -> improve)
+// MVCCStateMachine: RecoverFromSnapshot
 // ---------------------------------------------------------------------------
 
 func TestMVCCStateMachine_RecoverFromSnapshot_WithTimeSeries(t *testing.T) {
@@ -997,8 +1057,10 @@ func TestMVCCStateMachine_RecoverFromSnapshot_WithTimeSeries(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = src.Close(context.Background()) })
 
+	at := time.Unix(1700000000, 0)
 	applyMVCCEntries(t, src, []sm.Entry{
 		mvccPutEntry(1, []byte("ts-key"), []byte("ts-val"), 0),
+		{Index: 2, Cmd: mustEncode(protocol.EncodeTSWrite("snap-metric", at.UnixNano(), 42, nil))},
 	})
 	if err := src.Sync(); err != nil {
 		t.Fatalf("Sync: %v", err)
@@ -1033,10 +1095,21 @@ func TestMVCCStateMachine_RecoverFromSnapshot_WithTimeSeries(t *testing.T) {
 	if !bytes.Equal(kv.Value, []byte("ts-val")) {
 		t.Fatalf("expected ts-val, got %q", kv.Value)
 	}
+
+	result, err = dst.Lookup(context.Background(), timeseries.TSQueryRequest{
+		Metric: "snap-metric", Start: at.Add(-time.Minute), End: at.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("Lookup snap-metric: %v", err)
+	}
+	points := result.([]timeseries.DataPoint)
+	if len(points) != 1 || points[0].Value != 42 {
+		t.Fatalf("points after recovery = %+v, want the one written point", points)
+	}
 }
 
 // ---------------------------------------------------------------------------
-// Factory: WithCacheSize and WithWALDir (factory options coverage)
+// Factory: WithCacheSize and WithWALDir reach the PebbleDB options
 // ---------------------------------------------------------------------------
 
 func TestWithCacheSize_Option(t *testing.T) {
@@ -1047,6 +1120,13 @@ func TestWithCacheSize_Option(t *testing.T) {
 	dsm := cf(1, 1)
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
+	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.opts.Cache == nil || machine.opts.Cache.MaxSize() != 16*1024*1024 {
+		t.Fatal("the block cache does not have the configured size")
 	}
 }
 
@@ -1059,6 +1139,13 @@ func TestWithWALDir_Option(t *testing.T) {
 	dsm := cf(1, 1)
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
+	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.opts.WALDir != walDir {
+		t.Fatalf("WALDir = %q, want %q", machine.opts.WALDir, walDir)
 	}
 }
 

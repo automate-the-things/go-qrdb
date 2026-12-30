@@ -404,19 +404,25 @@ check-release-artifacts:
 
 # The GitHub release's assets (handbook gui-projects.md §4): release-artifacts'
 # binaries and SHA256SUMS, a go-qrdb-server-<version>-<goos>-<goarch>.tar.gz per
-# platform, the TypeScript SDK's go-qrdb-sdk-<version>.tgz, and a .sha256 beside
+# platform, the TypeScript SDK's go-qrdb-sdk-<version>.tgz, a CycloneDX JSON SBOM
+# of each of those, of each Go module and of the image, and a .sha256 beside
 # each. release.yml runs `make release-assets BUILD_VERSION=<the tag's version>`.
 RELEASE_ASSETS_SH := ./scripts/release-assets.sh
 
-.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check
+# Where sbom-image writes the image's SBOM, and sbom takes it from: the image is
+# built in a job of its own.
+IMAGE_SBOM_DIR ?= bin
+
+.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image
 release-assets:
 	@$(MAKE) --no-print-directory release-artifacts
 	@$(MAKE) --no-print-directory release-server-tarballs
 	@$(MAKE) --no-print-directory release-sdk-pack
+	@$(MAKE) --no-print-directory sbom
 	@$(MAKE) --no-print-directory release-sums
 	@$(MAKE) --no-print-directory release-assets-check
 
-# release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and LICENSE.
+# release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and the licence files.
 # Every tarball entry's mtime is SOURCE_DATE_EPOCH, the commit's time.
 release-server-tarballs:
 	$(RELEASE_ASSETS_SH) server $(RELEASE_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(RELEASE_PLATFORMS)
@@ -425,7 +431,20 @@ release-server-tarballs:
 release-sdk-pack:
 	$(RELEASE_ASSETS_SH) sdk $(RELEASE_DIR) $(BUILD_VERSION) sdk/typescript
 
-# release-sums writes a sha256sum-format .sha256 beside each binary and tarball.
+# sbom writes the CycloneDX JSON SBOM of each binary, tarball and Go module of the release into RELEASE_DIR,
+# read from what was built, and adds the image's from IMAGE_SBOM_DIR (make sbom-image).
+sbom:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	GO='$(GO)' $(RELEASE_ASSETS_SH) sbom $(RELEASE_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(IMAGE_SBOM_DIR) $(RELEASE_PLATFORMS)
+
+# sbom-image writes the SBOM of the image docker-build-release built into IMAGE_SBOM_DIR.
+sbom-image:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' qrdbd:$(BUILD_VERSION)
+
+# release-sums writes a sha256sum-format .sha256 beside each binary, tarball and SBOM.
 release-sums:
 	$(RELEASE_ASSETS_SH) sums $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_PLATFORMS)
 
@@ -2121,7 +2140,8 @@ LINT_GATES_LEGS       := gates buildgates analyzer
 LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace
 LINT_GATES_analyzer   := test-secure-analyzer
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
-	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
+	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking \
+	check-licence-headers test-licence-headers test-deps-check test-trivy-db \
 	test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
@@ -2207,9 +2227,11 @@ test-public-releasable:
 	@./scripts/check-public-releasable_test.sh
 
 # Every `uses:` in every workflow resolves to a 40-hex commit.
+# The whole package runs for over 30 minutes on a loaded runner. 50m, and the 30m of
+# test-it-prebuild-trace after it, fit in the 90 minutes of CI's lint-gates job.
 .PHONY: check-action-pins
 check-action-pins:
-	$(GOTEST) ./test/buildgates/...
+	$(GOTEST) -timeout=50m ./test/buildgates/...
 
 # Gate over the features.mk mapping of docs folders to integration tests.
 .PHONY: check-integration-feature-coverage
@@ -2308,6 +2330,17 @@ check-proto-breaking:
 .PHONY: test-proto-breaking
 test-proto-breaking:
 	@./scripts/check-proto-breaking_test.sh
+
+# A line added against LICENCE_HEADER_BASE must not bring back the Apache header (#3010).
+LICENCE_HEADER_BASE ?= HEAD^1
+
+.PHONY: check-licence-headers
+check-licence-headers:
+	@./scripts/check-licence-headers.sh '$(LICENCE_HEADER_BASE)'
+
+.PHONY: test-licence-headers
+test-licence-headers:
+	@./scripts/check-licence-headers_test.sh
 
 # The gosec bundled in golangci-lint is read from the binary and compared with GOLANGCI_GOSEC_VERSION.
 .PHONY: check-bundled-gosec
@@ -2773,6 +2806,18 @@ deps-check:
 	eval "$${GOMODAUTH:-}"; \
 	$(GO) run ./scripts/depscheck -go $(GO) $(if $(DEPS_CHECK_BASE),-base $(DEPS_CHECK_BASE)) -vuln -govulncheck $(GOVULNCHECK) $(if $(DEPS_CHECK_VULN_TAGS),-vuln-tags $(DEPS_CHECK_VULN_TAGS)) $(DEPS_CHECK_MODULES)
 
+# Every resolved Go and npm dependency's licence is on docs/licence-allowlist, or is an exception
+# the owner approved there. LICENCE_RELEASED holds the modules whose packages ship: a build-test
+# exception does not cover a dependency they import under a tag set in LICENCE_TAGS.
+LICENCE_RELEASED ?= . sdk/go sdk/go/gorm/conformance
+LICENCE_TAGS     ?= $(subst $(space),$(comma),$(RELEASE_TAGS)) gormconformance
+LICENCE_NPM      ?= sdk/typescript/package-lock.json
+.PHONY: licence-check
+licence-check:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	$(GO) run ./scripts/sbom $(LICENCE_RELEASED:%=-released %) $(LICENCE_TAGS:%=-tags %) $(LICENCE_NPM:%=-npm %) $(DEPS_CHECK_MODULES)
+
 .PHONY: deps-bump
 deps-bump:
 	@$(stage-gomodauth) \
@@ -2809,7 +2854,8 @@ DEVCONTAINER_DIR     := build/docker/devcontainer
 DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof \
 	test/performance/cmd/kvcompare test/performance/etcd-benchmark \
-	test/performance/qrdb test/performance/tikv test/vanguardprobe
+	test/performance/qrdb test/performance/tikv test/vanguardprobe \
+	test/integration/testdata/released
 TOOLCHAIN_TAG   = $(shell cat $(DEVCONTAINER_DIR)/Dockerfile $(TOOL_PINS) $(foreach m,$(DEVCONTAINER_MODULES),$(m)/go.mod $(m)/go.sum) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = qrdb-toolchain:$(TOOLCHAIN_TAG)
 

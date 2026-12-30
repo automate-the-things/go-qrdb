@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass
 
@@ -41,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
@@ -48,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -126,6 +127,11 @@ var dominantRules = []rule{
 	// Re-issuing it re-resolves the table, so it is a lost race, not a fault.
 	// Dominant for the same reason as the layout refusal.
 	tableResolutionStaleRule,
+
+	// CREATE TABLE while the cluster is still activating its date format:
+	// nothing was stored, and a retry succeeds. Dominant for the same reason:
+	// the refusal reaches a transport inside SQLExecutionError.
+	dateFormatPendingRule,
 
 	// A row-lock request that lost: a lock-wait timeout, NOWAIT on a held
 	// row, a deadlock victim, a lost lock -- typed, or in the SQL engine's
@@ -213,13 +219,16 @@ var dominantRules = []rule{
 	// Placement policies. A policy its tenant's signer did not sign, or that
 	// is malformed, is refused outright; one whose epoch does not follow the
 	// recorded one is a conflict the caller re-reads; one that admits too
-	// few nodes, or names another tenant, is an invalid argument.
+	// few nodes, or names another tenant, is an invalid argument. A stored
+	// record that does not verify is the server's corruption, not the
+	// caller's refusal: it wraps the *PolicyError its verification met, so
+	// it is matched first.
+	as(&placementpolicy.CorruptRecordError{}, Internal),
 	as(&placementpolicy.PolicyError{}, PermissionDenied),
 	as(&placementpolicy.EpochConflictError{}, Aborted),
 	as(&placementpolicy.PolicyExistsError{}, AlreadyExists),
 	as(&placementpolicy.TooFewNodesError{}, InvalidArgument),
 	as(&placementpolicy.TenantMismatchError{}, InvalidArgument),
-	as(&placementpolicy.CorruptRecordError{}, Internal),
 
 	// A system-scope encryption migration is rebuilding the data plane; the
 	// service is back once it finishes. It can arrive wrapped in whatever
@@ -758,6 +767,9 @@ var placementRules = []rule{
 	as(&featuregate.WithdrawActivatedError{}, FailedPrecondition),
 	// A withdrawal naming a feature this node's binary does not gate.
 	as(&featuregate.UnknownFeatureError{}, InvalidArgument),
+	// An activated feature this node's binary lacks: the operator resolves it
+	// by running a binary that has it.
+	as(&featuregate.UnsupportedFeatureError{}, FailedPrecondition),
 	// A peer runs a release that is not adjacent to this node's (SPEC row
 	// rolling-upgrades): the request is well formed and the operator
 	// resolves it by running an adjacent release.
@@ -1280,6 +1292,10 @@ var tenantRules = []rule{
 	is(tenant.ErrNilEntitlements, InvalidArgument),
 	is(tenant.ErrInvalidRegistrationMode, InvalidArgument),
 	is(tenant.ErrSystemTenantRegistrationOpen, InvalidArgument),
+	is(enrollpolicy.ErrInvalidTenantID, InvalidArgument),
+	is(enrollpolicy.ErrNoSetting, InvalidArgument),
+	// The change lost to another writer on every attempt and wrote nothing.
+	as(&enrollpolicy.EnrollmentContendedError{}, Aborted),
 	as(&tenant.InvalidStrategyError{}, InvalidArgument),
 	as(&tenant.InitStatementRequiredError{}, InvalidArgument),
 	// A signed init's statement reference that was never begun, was spent or
@@ -1329,6 +1345,8 @@ var tenantRules = []rule{
 
 // credentialRules are the named-credential conditions.
 var credentialRules = []rule{
+	// The hosting program keeps the name for itself; no permission opens it.
+	is(credentials.ErrReservedCredentialName, PermissionDenied),
 	is(credentials.ErrCredentialNotFound, NotFound),
 	// A soft-deleted credential exists and keeps its versions; reads are
 	// refused until it is undeleted or stored again.
@@ -1370,6 +1388,9 @@ var credentialRules = []rule{
 // by the dominant sealed-tenant row; the Unavailable row here covers the
 // keyring's other unreachable causes.
 var dekRules = []rule{
+	// A store that cannot remove a destroyed key's earlier revisions is a
+	// server-side capability gap: a retry is no answer.
+	is(kvstore.ErrHistoryEraseUnsupported, Unimplemented),
 	is(dek.ErrInvalidInput, InvalidArgument),
 	// Another tenant's keyring is refused even for a system-tenant caller.
 	is(dek.ErrCrossTenant, PermissionDenied),
@@ -1888,6 +1909,20 @@ var tableResolutionStaleRule = rule{
 		&service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1},
 		&service.TableDefinitionStaleError{Database: "shop", Name: "orders", Reason: "index idx_sku was dropped"},
 		&service.ReadError{Err: &service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1}},
+	},
+}
+
+// dateFormatPendingRule recognises the refusal of a CREATE TABLE whose wait
+// for featuregate.SQLDateMicroseconds ran out, also behind the SQL engine's
+// Cause() links that errors.As cannot follow.
+var dateFormatPendingRule = rule{
+	name: "feature.NotActiveError.SQLDateMicroseconds",
+	classify: func(err error) (Class, bool) {
+		var pending *feature.NotActiveError
+		return Unavailable, service.AsCause(err, &pending) && pending.Feature == featuregate.SQLDateMicroseconds
+	},
+	samples: []error{
+		&feature.NotActiveError{Feature: featuregate.SQLDateMicroseconds},
 	},
 }
 

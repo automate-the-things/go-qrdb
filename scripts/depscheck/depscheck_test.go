@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package main
 
 import (
@@ -54,7 +67,7 @@ var testNow = time.Date(2026, time.October, 20, 0, 0, 0, 0, time.UTC)
 func runFixture(t *testing.T, src moduleSource, dirs ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(dirs, src, testNow, &stdout, &stderr)
+	code := runWith(dirs, toolset{src: src}, testNow, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -433,22 +446,22 @@ func TestRunFailsWhenTheReportCannotBeWritten(t *testing.T) {
 	src := fixtureSource{goproxy: "direct"}
 	t.Run("stdout of a passing report", func(t *testing.T) {
 		var stderr bytes.Buffer
-		code := run([]string{"testdata/pass"}, src, testNow, failingWriter{}, &stderr)
+		code := runWith([]string{"testdata/pass"}, toolset{src: src}, testNow, failingWriter{}, &stderr)
 		assert.Equal(t, exitOutput, code)
 	})
 	t.Run("stderr of a failing report", func(t *testing.T) {
 		var stdout bytes.Buffer
-		code := run([]string{"testdata/fail"}, fixtureSource{goproxy: "https://proxy.golang.org,direct"}, testNow, &stdout, failingWriter{})
+		code := runWith([]string{"testdata/fail"}, toolset{src: fixtureSource{goproxy: "https://proxy.golang.org,direct"}}, testNow, &stdout, failingWriter{})
 		assert.Equal(t, exitOutput, code)
 	})
 	t.Run("stderr of the usage error", func(t *testing.T) {
 		var stdout bytes.Buffer
-		code := run(nil, src, testNow, &stdout, failingWriter{})
+		code := runWith(nil, toolset{src: src}, testNow, &stdout, failingWriter{})
 		assert.Equal(t, exitOutput, code)
 	})
 	t.Run("stderr of a module error", func(t *testing.T) {
 		var stdout bytes.Buffer
-		code := run([]string{t.TempDir()}, src, testNow, &stdout, failingWriter{})
+		code := runWith([]string{t.TempDir()}, toolset{src: src}, testNow, &stdout, failingWriter{})
 		assert.Equal(t, exitOutput, code)
 	})
 }

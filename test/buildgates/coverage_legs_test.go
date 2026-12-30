@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 // coverage_legs_test.go is the gate over the sharded unit suites (DS-7377).
 //
 // `make coverage` is one repo-wide gate, and on a 4-vCPU hosted runner its
@@ -349,6 +362,7 @@ func coverSuite(t *testing.T, root string) []string {
 // moving a package to a leg of its own (powerloss, #2420) neither drops nor
 // repeats one.
 func TestCoverageLegs_PartitionThePackages(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	legs := strings.Fields(makeOutput(t, root, "print-coverage-legs"))
 	if len(legs) < coverLegFloor {

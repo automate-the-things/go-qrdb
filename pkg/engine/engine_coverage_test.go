@@ -1,27 +1,28 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package engine
 
 import (
+	"context"
+	"log/slog"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // ---------------------------------------------------------------------------
-// WithKVDatabase — option function (0% coverage)
+// WithKVDatabase — option function
 // ---------------------------------------------------------------------------
 
 // TestWithKVDatabase_SetsDatabase verifies that the WithKVDatabase option
@@ -37,14 +38,18 @@ func TestWithKVDatabase_SetsDatabase(t *testing.T) {
 }
 
 // TestWithKVDatabase_EmptyString verifies that an empty database string
-// leaves the engine in backward-compatible mode.
+// leaves the engine in backward-compatible mode: it clears an earlier name,
+// and index names carry no prefix.
 func TestWithKVDatabase_EmptyString(t *testing.T) {
 	stg := memory.NewStorage()
 	defer func() { _ = stg.Close() }()
 
-	eng := NewKVEngine(stg, WithKVDatabase(""))
+	eng := NewKVEngine(stg, WithKVDatabase("mydb"), WithKVDatabase(""))
 	if eng.database != "" {
 		t.Errorf("expected empty database, got %q", eng.database)
+	}
+	if name := eng.buildIndexName("users", "email"); name != "users.email" {
+		t.Errorf("buildIndexName = %q, want the unprefixed %q", name, "users.email")
 	}
 }
 
@@ -91,6 +96,10 @@ func TestDefaultLogger_CreatesValidLogger(t *testing.T) {
 	if log == nil {
 		t.Fatal("defaultLogger() returned nil")
 	}
+	ctx := context.Background()
+	if h := log.Slog().Handler(); !h.Enabled(ctx, slog.LevelError) || h.Enabled(ctx, slog.LevelWarn) {
+		t.Error("the default logger must log errors and nothing below them")
+	}
 }
 
 // TestRegisterEntityType_UsesDefaultLogger verifies that RegisterEntityType
@@ -102,12 +111,18 @@ func TestRegisterEntityType_UsesDefaultLogger(t *testing.T) {
 	// Create engine with no logger configured.
 	eng := NewKVEngine(stg)
 
-	// Register a simple entity type with one index — exercises the defaultLogger() path.
+	if eng.logger != nil {
+		t.Fatal("the engine has a logger, so the default one is not used")
+	}
+
 	err := eng.RegisterEntityType("products", []EntityIndex{
 		{FieldName: "name", JSONFieldName: "name"},
 	})
 	if err != nil {
 		t.Fatalf("RegisterEntityType: unexpected error: %v", err)
+	}
+	if _, ok := eng.indexes["products.name"]; !ok {
+		t.Errorf("index %q was not registered, got indexes: %v", "products.name", eng.indexes)
 	}
 }
 
