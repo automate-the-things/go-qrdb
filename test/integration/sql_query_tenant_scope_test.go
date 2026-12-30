@@ -126,9 +126,8 @@ func adminPostJSON(t *testing.T, client *http.Client, port int, path string, pay
 // Tenant creation itself (POST /v1/tenants) is made as the SYSTEM tenant
 // admin identity (ScopeCross tenants:create); everything after that --
 // the "sql-reader" role and its bound user -- is created authenticating as
-// the tenant's own onboarded admin instead, since the system tenant can no
-// longer provision records inside another tenant's IAM at all (owner
-// ruling, 2026-10-01).
+// the tenant's own onboarded admin instead, since the system tenant
+// cannot provision records inside another tenant's IAM at all.
 //
 // Tenant creation now requires an admin_username/admin_csr_pem pair (the
 // onboarding trust-on-first-init flow); this test does not authenticate the
@@ -149,13 +148,13 @@ func provisionTenantWithSQLReader(t *testing.T, ca *testCA, adminClient *http.Cl
 		"admin_csr_pem":  string(adminCSRPEM),
 	}, http.StatusCreated)
 
-	// The system tenant can no longer provision records inside another
-	// tenant's IAM at all (owner ruling, 2026-10-01), so the "sql-reader"
+	// The system tenant cannot provision records inside another
+	// tenant's IAM at all, so the "sql-reader"
 	// role below is created authenticating as the tenant's own onboarded
 	// admin (a prefix tenant's admin account and cert are bound
 	// synchronously in this same create call, not deferred); its built-in Admin role lets it seat a second account with
 	// Admin and Operator (seatTenantProvisioner), which creates the role
-	// from what it holds (the grant rule, go-qrdb#1278).
+	// from what it holds (the grant rule).
 	var createResp struct {
 		Admin struct {
 			CertPEM string `json:"cert_pem"`
@@ -204,7 +203,7 @@ func provisionTenantWithSQLReader(t *testing.T, ca *testCA, adminClient *http.Cl
 // both address for an arbitrary, freshly-provisioned tenant.
 //
 // The state machine is "mvcc", not "memory" — see startSingleNodeWithSQL's
-// doc for why: "memory" cannot even complete first boot (go-qrdb#555).
+// doc for why: "memory" cannot even complete first boot.
 //
 // The daemon boots with a seal barrier (strategy "none", via
 // writeNoneSealConfig) rather than unsealed outright: the tenant-onboarding

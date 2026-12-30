@@ -13,12 +13,12 @@
 
 //go:build integration
 
-// tenant-first-admin (go-qrdb#1876, docs/plans/1876.md slice 4), end to end:
+// tenant-first-admin, end to end:
 // a tenant exists only with its first Admin bound. A create that names no
 // first admin is refused with the typed field error on every transport and
 // by the CLI, and leaves no tenant behind; a create that names one leaves a
 // tenant whose first Admin can grant a built-in role in it. Both run on a
-// standalone node and on a three-node raft cluster (ruling 1350).
+// standalone node and on a three-node raft cluster.
 package integration_test
 
 import (
