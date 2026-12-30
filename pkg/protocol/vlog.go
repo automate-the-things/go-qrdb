@@ -47,6 +47,7 @@ var _ CapabilityError = (*vlog.NotCompiledError)(nil)
 //	Checkpoint:   [size:8 BE][rootLen:2 BE][root][signed checkpoint bytes]
 //	ExpireBodies: [cutoff:8 BE]
 //	RotateKey:    [keyLen:4 BE][vlog.HeadKey JSON][key record]
+//	AddCosignatures: [checkpoint note bytes]
 //
 // A key record is one presence byte: keyRecordAbsent ends the body, and
 // keyRecordPresent is followed by [keyVersion:4 BE][PKCS#8 key record] to the
@@ -120,6 +121,13 @@ const (
 	// It requires featuregate.VerifiableLogAuditOnce: a replica without it
 	// has no handler and would halt.
 	VerifiableLogSubtypeAuditAppendOnce byte = 11
+
+	// VerifiableLogSubtypeAddCosignatures adds the cosignature lines of a
+	// checkpoint note to the log's stored checkpoint of the size the note
+	// names (vlog.Chain AddCosignatures). The proposer verified the lines.
+	// It requires featuregate.VerifiableLogCosignatures: a replica without
+	// it has no handler and would halt.
+	VerifiableLogSubtypeAddCosignatures byte = 12
 )
 
 // The presence byte of a Create or RotateKey body's key record.
@@ -307,6 +315,18 @@ func EncodeVerifiableLogCheckpoint(id vlog.LogID, size uint64, root, signed []by
 		buf = binary.BigEndian.AppendUint16(buf, uint16(len(root)))
 		buf = append(buf, root...)
 		return append(buf, signed...)
+	})
+}
+
+// EncodeVerifiableLogAddCosignatures creates an OpVerifiableLog/
+// AddCosignatures command adding the cosignature lines of note, a checkpoint
+// of the log id, to the checkpoint the log holds for that size.
+func EncodeVerifiableLogAddCosignatures(id vlog.LogID, note []byte) ([]byte, error) {
+	if len(note) == 0 {
+		return nil, &InvalidCommandError{Reason: "verifiable log add cosignatures: empty note"}
+	}
+	return encodeVerifiableLog(VerifiableLogSubtypeAddCosignatures, id, len(note), func(buf []byte) []byte {
+		return append(buf, note...)
 	})
 }
 
@@ -549,6 +569,19 @@ func DecodeVerifiableLogCheckpoint(tenantID string, body []byte) (id vlog.LogID,
 		return vlog.LogID{}, 0, nil, nil, &InvalidCommandError{Reason: "verifiable log checkpoint: root truncated"}
 	}
 	return id, size, rest[:rlen:rlen], rest[rlen:], nil
+}
+
+// DecodeVerifiableLogAddCosignatures decodes an AddCosignatures body of
+// tenantID's command. note aliases body.
+func DecodeVerifiableLogAddCosignatures(tenantID string, body []byte) (id vlog.LogID, note []byte, err error) {
+	id, note, err = decodeLogName(tenantID, body)
+	if err != nil {
+		return vlog.LogID{}, nil, err
+	}
+	if len(note) == 0 {
+		return vlog.LogID{}, nil, &InvalidCommandError{Reason: "verifiable log add cosignatures: empty note"}
+	}
+	return id, note, nil
 }
 
 // DecodeVerifiableLogExpireBodies decodes an ExpireBodies body of

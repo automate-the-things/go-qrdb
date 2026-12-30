@@ -159,7 +159,8 @@ func prefixEnd(prefix []byte) []byte {
 //	  + "h"                                -> head (size, lo, compact range)
 //	  + "e/" + index (8 bytes BE)          -> entry bytes as appended
 //	  + "n/" + level (1 byte) + "/" + index (8 bytes BE) -> perfect-subtree hash
-//	  + "c/" + size (8 bytes BE)           -> signed checkpoint for that size
+//	  + "c/" + size (8 bytes BE)           -> signed checkpoint for that size,
+//	                                         with its cosignature lines
 //
 // No name may contain '/' (LogID.Validate), so no log's prefix carves a
 // segment inside another's range. A tree node is stored once, when the append
