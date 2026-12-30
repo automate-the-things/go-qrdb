@@ -139,13 +139,16 @@ func TestTree_Errors(t *testing.T) {
 	if _, err := UnpackEntries(buf.Bytes()); err == nil || !strings.Contains(err.Error(), "entry d/: not a regular file") {
 		t.Fatalf("UnpackEntries of a directory entry: %v", err)
 	}
-	// A header that declares more bytes than the archive holds.
+	// A header that declares more bytes than the archive holds, and one that
+	// declares more than follow it.
 	full, err := PackEntries([]Entry{{Name: "a", Data: bytes.Repeat([]byte("x"), 1024)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := UnpackEntries(full[:512+100]); err == nil {
-		t.Fatal("UnpackEntries accepted a truncated entry")
+	for _, kept := range []int{100, 600} {
+		if _, err := UnpackEntries(full[:512+kept]); err == nil {
+			t.Fatalf("UnpackEntries accepted an entry cut after %d bytes", kept)
+		}
 	}
 
 	if _, err := PackDir(filepath.Join(t.TempDir(), "absent"), nil); err == nil {
