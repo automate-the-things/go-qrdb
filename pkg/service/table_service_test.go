@@ -3047,6 +3047,120 @@ func TestTableService_LayoutGate_NanosecondTableIsDroppedAndRecreated(t *testing
 	assert.Equal(t, TableLayoutCurrent, createIndexedUsers(t, svc).Layout)
 }
 
+// hookedSequence runs afterAllocate once a value is allocated.
+type hookedSequence struct {
+	SequenceServicer
+	afterAllocate func()
+}
+
+func (h *hookedSequence) Allocate(ctx context.Context, database, name string, n uint64) (first, epoch uint64, err error) {
+	first, epoch, err = h.SequenceServicer.Allocate(ctx, database, name, n)
+	h.afterAllocate()
+	return first, epoch, err
+}
+
+// hookedCatalogStore runs afterPut once a PutIfAbsent has stored its record.
+type hookedCatalogStore struct {
+	*fakeCatalogStore
+	afterPut func()
+}
+
+func (h *hookedCatalogStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	stored, err := h.fakeCatalogStore.PutIfAbsent(ctx, key, value)
+	h.afterPut()
+	return stored, err
+}
+
+// newActivatingTableService is newGatedTableService with a hook after the
+// allocation of a table ID and one after the write of the table's record.
+func newActivatingTableService(active *atomic.Bool, afterAllocate, afterPut func()) (*TableService, *fakeCatalogStore) {
+	store := newFakeCatalogStore()
+	return NewTableService(&hookedCatalogStore{store, afterPut}, store, store,
+		&hookedSequence{NewSequenceService(store, store), afterAllocate},
+		WithReclaimIndex(store, StorePlacementShared, "node-1"),
+		WithTableLayoutGate(TableLayoutGate{Active: active.Load})), store
+}
+
+// TestTableService_LayoutGate_ActivatedDuringCreateTable proves a table is
+// never left in the previous layout by an activation that lands after CREATE
+// TABLE chose it: before the record is written, or just after. What the first
+// record's table held is left to the reclaimer.
+func TestTableService_LayoutGate_ActivatedDuringCreateTable(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	nop := func() {}
+	for name, tc := range map[string]struct {
+		hooks   func(activate func()) (afterAllocate, afterPut func())
+		tableID uint64
+	}{
+		"before the record": {hooks: func(activate func()) (func(), func()) { return activate, nop }, tableID: 1},
+		"after the record":  {hooks: func(activate func()) (func(), func()) { return nop, activate }, tableID: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var active atomic.Bool
+			afterAllocate, afterPut := tc.hooks(func() { active.Store(true) })
+			svc, store := newActivatingTableService(&active, afterAllocate, afterPut)
+
+			def := createIndexedUsers(t, svc)
+			assert.Equal(t, TableLayoutCurrent, def.Layout)
+			got, err := svc.GetTable(ctx, "shop", "users")
+			require.NoError(t, err, "the table just created is served")
+			assert.Equal(t, TableLayoutCurrent, got.Layout)
+			assert.Equal(t, tc.tableID, got.TableID)
+			assert.Equal(t, def.TableID, got.TableID)
+			if tc.tableID == 2 {
+				job, _ := newestReclaimJob(t, store, nil)
+				assert.Equal(t, []string{
+					tableDataPrefixFor("shop", 1, 0),
+					tableIndexGenerationPrefixFor("shop", 1, 0),
+				}, job.KeyPrefixes)
+			}
+		})
+	}
+}
+
+// TestTableService_LayoutGate_ActivatedDuringCreateTable_Contended covers what
+// can meet the replacement of a table created just before the activation:
+// another session took the name, and must keep its table, or the replacement
+// cannot be proposed, and the create must say so.
+func TestTableService_LayoutGate_ActivatedDuringCreateTable_Contended(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	create := func(svc *TableService) error {
+		_, err := svc.CreateTable(ctx, &CreateTableRequest{
+			Database: "shop", Name: "users", Columns: testColumns(), PrimaryKey: []PKColumn{{Name: "id"}},
+		})
+		return err
+	}
+
+	t.Run("another session re-created the table", func(t *testing.T) {
+		var active atomic.Bool
+		var store *fakeCatalogStore
+		other := &TableDef{Layout: TableLayoutCurrent, TableID: 77, Name: "users", Database: "shop", Columns: testColumns()}
+		data, err := json.Marshal(other)
+		require.NoError(t, err)
+		svc, store := newActivatingTableService(&active, func() {}, func() {
+			if active.CompareAndSwap(false, true) {
+				store.put(tableMetadataKey("shop", "users"), data)
+			}
+		})
+		var exists *TableAlreadyExistsError
+		require.ErrorAs(t, create(svc), &exists)
+		got, err := svc.GetTable(ctx, "shop", "users")
+		require.NoError(t, err)
+		assert.Equal(t, other.TableID, got.TableID, "the other session's table stays")
+	})
+
+	t.Run("the drop fails", func(t *testing.T) {
+		var active atomic.Bool
+		errStore := errors.New("store down")
+		var store *fakeCatalogStore
+		svc, store := newActivatingTableService(&active, func() {}, func() {
+			active.Store(true)
+			store.failReads = map[string]error{tableMetadataKey("shop", "users"): errStore}
+		})
+		require.ErrorIs(t, create(svc), errStore)
+	})
+}
+
 // numberedSQLError is an engine error carrying a MySQL error number, the
 // shape the SQL engine renders a refusal in.
 type numberedSQLError struct{ n int }
