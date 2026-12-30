@@ -327,9 +327,8 @@ func TestPebbleExecuteOp_PutWithHubAndLessor(t *testing.T) {
 	}
 
 	// Verify lease attachment.
-	l := lr.Lookup(leaseID)
-	if l == nil {
-		t.Fatal("expected lease to exist")
+	if got := lr.LeaseOf([]byte("batch-leased")); got != leaseID {
+		t.Fatalf("lease of the key = %d, want %d", got, leaseID)
 	}
 }
 
@@ -481,7 +480,7 @@ func TestPebbleHandleLeaseKeepAlive_NonexistentLease(t *testing.T) {
 	// Keep-alive on a nonexistent lease is an idempotent no-op success: a
 	// non-nil error from Update() would stall the Raft group, and the apply
 	// must not classify it as an application error either -- it carries the
-	// not-found outcome back in its own Data tag instead (go-qrdb#275), so
+	// not-found outcome back in its own Data tag instead, so
 	// the service layer can answer the caller without a second linearized
 	// read, while the apply itself stays an unrefused success.
 	if err := s.Update(context.Background(), entries, results); err != nil {
@@ -691,8 +690,9 @@ func TestPebbleStateMachine_Lookup_TSAggregate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Lookup TSAggregateRequest: %v", err)
 	}
-	if result == nil {
-		t.Fatal("expected non-nil aggregate result")
+	aggs := result.([]timeseries.AggResult)
+	if len(aggs) != 1 || aggs[0].Value != 42 {
+		t.Fatalf("aggregates = %+v, want one average of 42", aggs)
 	}
 }
 
@@ -1126,6 +1126,10 @@ func TestMVCCHandleMVCCDelete_WithLessorDetach(t *testing.T) {
 	putEntry := mvccPutEntry(2, []byte("leased-del"), []byte("val"), leaseID)
 	applyMVCCEntries(t, s, []sm.Entry{putEntry})
 
+	if got := lr.LeaseOf([]byte("leased-del")); got != leaseID {
+		t.Fatalf("lease of the key before the delete = %d, want %d", got, leaseID)
+	}
+
 	// Delete the key - should detach from lease.
 	delEntry := mvccDeleteEntry(3, []byte("leased-del"))
 	applyMVCCEntries(t, s, []sm.Entry{delEntry})
@@ -1134,6 +1138,11 @@ func TestMVCCHandleMVCCDelete_WithLessorDetach(t *testing.T) {
 	_, err = s.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte("leased-del")})
 	if err == nil {
 		t.Fatal("expected error for deleted key")
+	}
+
+	// The lease no longer holds the key.
+	if got := lr.LeaseOf([]byte("leased-del")); got != lease.NoLease {
+		t.Fatalf("lease of the deleted key = %d, want none", got)
 	}
 }
 
@@ -1571,6 +1580,10 @@ func TestMVCCExecuteDecodedOpWithNotify_DeleteWithLessor(t *testing.T) {
 	putE := mvccPutEntry(2, []byte("batch-del-lease"), []byte("val"), leaseID)
 	applyMVCCEntries(t, s, []sm.Entry{putE})
 
+	if got := lr.LeaseOf([]byte("batch-del-lease")); got != leaseID {
+		t.Fatalf("lease of the key before the delete = %d, want %d", got, leaseID)
+	}
+
 	// Batch delete -> exercises executeDecodedOpWithNotify Delete path with lessor.
 	delOp := mustEncode(protocol.EncodeOp(protocol.OpMVCCDelete, []byte("batch-del-lease"), nil, nil, 0))
 	batchCmd := mustEncode(protocol.EncodeBatch([][]byte{delOp}))
@@ -1584,6 +1597,11 @@ func TestMVCCExecuteDecodedOpWithNotify_DeleteWithLessor(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for deleted key")
 	}
+
+	// The lease no longer holds the key.
+	if got := lr.LeaseOf([]byte("batch-del-lease")); got != lease.NoLease {
+		t.Fatalf("lease of the deleted key = %d, want none", got)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1593,14 +1611,25 @@ func TestMVCCExecuteDecodedOpWithNotify_DeleteWithLessor(t *testing.T) {
 func TestMVCCHandleMVCCCompact_RevisionZero(t *testing.T) {
 	s := newTestMVCCStateMachine(t)
 
-	// Compact at revision 0 - this should be handled by the MVCC store.
+	first := applyMVCCEntries(t, s, []sm.Entry{mvccPutEntry(1, []byte("k"), []byte("v1"), 0)})
+	applyMVCCEntries(t, s, []sm.Entry{mvccPutEntry(2, []byte("k"), []byte("v2"), 0)})
+
+	// Compacting at revision 0 succeeds and removes no version.
 	compactCmd := mustEncode(protocol.EncodeMVCCCompactPrefix(nil, 0))
-	entries := []sm.Entry{{Index: 1, Cmd: compactCmd}}
+	entries := []sm.Entry{{Index: 3, Cmd: compactCmd}}
 	results := make([]sm.Result, 1)
 	err := s.Update(context.Background(), entries, results)
-	// Compacting at revision 0 should succeed (no-op or handled gracefully).
 	if err != nil {
 		t.Fatalf("Compact at revision 0: %v", err)
+	}
+	val, err := s.Lookup(context.Background(), service.MVCCRangeQuery{
+		Start: []byte("k"), End: []byte("l"), Revision: int64(first[0].Value),
+	})
+	if err != nil {
+		t.Fatalf("Lookup at the first revision: %v", err)
+	}
+	if kvs := val.(*service.MVCCRangeResult).KeyValues; len(kvs) != 1 || !bytes.Equal(kvs[0].Value, []byte("v1")) {
+		t.Fatalf("first version after the compaction = %+v, want v1", kvs)
 	}
 }
 
@@ -1699,9 +1728,8 @@ func TestMVCCLookup_RangeQueryWithCountOnly(t *testing.T) {
 		t.Fatalf("Lookup range: %v", err)
 	}
 	rr := val.(*service.MVCCRangeResult)
-	// CountOnly should return count in KeyValues or set count field.
-	if rr == nil {
-		t.Fatal("expected non-nil result")
+	if rr.Count != 3 || len(rr.KeyValues) != 0 {
+		t.Fatalf("count = %d with %d key-values, want 3 and none", rr.Count, len(rr.KeyValues))
 	}
 }
 
@@ -1722,8 +1750,8 @@ func TestMVCCLookup_RangeQueryWithKeysOnly(t *testing.T) {
 		t.Fatalf("Lookup range: %v", err)
 	}
 	rr := val.(*service.MVCCRangeResult)
-	if rr == nil {
-		t.Fatal("expected non-nil result")
+	if len(rr.KeyValues) != 2 {
+		t.Fatalf("expected 2 key-values, got %d", len(rr.KeyValues))
 	}
 	for _, kv := range rr.KeyValues {
 		if len(kv.Value) > 0 {
@@ -1735,7 +1763,7 @@ func TestMVCCLookup_RangeQueryWithKeysOnly(t *testing.T) {
 func TestMVCCLookup_RangeQueryWithRevision(t *testing.T) {
 	s := newTestMVCCStateMachine(t)
 
-	applyMVCCEntries(t, s, []sm.Entry{
+	first := applyMVCCEntries(t, s, []sm.Entry{
 		mvccPutEntry(1, []byte("a"), []byte("v1"), 0),
 	})
 	applyMVCCEntries(t, s, []sm.Entry{
@@ -1745,7 +1773,7 @@ func TestMVCCLookup_RangeQueryWithRevision(t *testing.T) {
 	val, err := s.Lookup(context.Background(), service.MVCCRangeQuery{
 		Start:    []byte("a"),
 		End:      []byte("b"),
-		Revision: 2,
+		Revision: int64(first[0].Value),
 	})
 	if err != nil {
 		t.Fatalf("Lookup range at revision: %v", err)
@@ -1753,6 +1781,9 @@ func TestMVCCLookup_RangeQueryWithRevision(t *testing.T) {
 	rr := val.(*service.MVCCRangeResult)
 	if len(rr.KeyValues) != 1 {
 		t.Fatalf("expected 1 key-value, got %d", len(rr.KeyValues))
+	}
+	if got := rr.KeyValues[0].Value; !bytes.Equal(got, []byte("v1")) {
+		t.Fatalf("value at the first revision = %q, want v1", got)
 	}
 }
 
@@ -1789,6 +1820,9 @@ func TestMVCCUpdate_WatchPutNotification(t *testing.T) {
 	case resp := <-w.Events():
 		if len(resp.Events) != 1 {
 			t.Fatalf("expected 1 event, got %d", len(resp.Events))
+		}
+		if resp.Events[0].Type != watch.EventPut {
+			t.Fatalf("expected EventPut, got %d", resp.Events[0].Type)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for watch event")
@@ -1827,6 +1861,9 @@ func TestMVCCUpdate_WatchDeleteNotification(t *testing.T) {
 	case resp := <-w.Events():
 		if len(resp.Events) != 1 {
 			t.Fatalf("expected 1 event, got %d", len(resp.Events))
+		}
+		if resp.Events[0].Type != watch.EventDelete {
+			t.Fatalf("expected EventDelete, got %d", resp.Events[0].Type)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for delete event")
@@ -1915,10 +1952,8 @@ func TestMVCCStateMachine_ListKeysExcludesSysKeys(t *testing.T) {
 		t.Fatalf("Lookup: %v", err)
 	}
 	keys := result.([]string)
-	for _, k := range keys {
-		if len(k) >= 6 && k[:6] == "__sys:" {
-			t.Fatalf("system key should be excluded: %q", k)
-		}
+	if len(keys) != 1 || keys[0] != "user:key" {
+		t.Fatalf("listed keys = %q, want only user:key", keys)
 	}
 }
 
@@ -2255,6 +2290,10 @@ func TestPebbleStateMachine_SnapshotExcludesMetadata(t *testing.T) {
 	var buf bytes.Buffer
 	if err := s.SaveSnapshot(context.Background(), snapCtx, &buf, nil); err != nil {
 		t.Fatalf("SaveSnapshot: %v", err)
+	}
+
+	if bytes.Contains(buf.Bytes(), []byte(metaKeyLastApplied)) {
+		t.Fatal("the snapshot carries the last-applied metadata key")
 	}
 
 	// Recover on a second store.
