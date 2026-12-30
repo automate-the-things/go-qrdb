@@ -1094,7 +1094,11 @@ func (g *Gate) CheckConfigBinding(shardID uint64, b ConfigBinding) error {
 	// An activation that committed since admission must have been told to
 	// the candidate too: checked again here, just before the add proposes.
 	if b.Candidate != "" {
-		if err := g.checkTold(shardID, b.Candidate); err != nil {
+		bound, err := g.boundFeatures()
+		if err != nil {
+			return err
+		}
+		if err := g.checkTold(shardID, b.Candidate, bound); err != nil {
 			return err
 		}
 	}
@@ -1426,7 +1430,17 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 	if err != nil {
 		return ConfigBinding{}, err
 	}
-	if err := g.checkTold(shardID, raftAddr); err != nil {
+	// A feature decided activated binds admission from the decision on,
+	// through the whole committed round, not only once its activation
+	// record lands: the round can outlast a member down at the decision.
+	// The features are read once for both checks below: the add that waits
+	// for this admission has a deadline, and each read is a round to the
+	// system shard's leader.
+	bound, err := g.boundFeatures()
+	if err != nil {
+		return ConfigBinding{}, err
+	}
+	if err := g.checkTold(shardID, raftAddr, bound); err != nil {
 		return ConfigBinding{}, err
 	}
 	supports := g.Supports
@@ -1451,15 +1465,8 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 			return false
 		}
 	}
-	// A feature decided activated binds admission from the decision on,
-	// through the whole committed round, not only once its activation
-	// record lands: the round can outlast a member down at the decision.
-	decided, err := g.decidedActivated()
-	if err != nil {
-		return ConfigBinding{}, err
-	}
 	for _, f := range g.features {
-		if !g.Activated(f) && !slices.Contains(decided, f) && !g.decide(shardID, f, false) {
+		if !g.Activated(f) && !slices.Contains(bound, f) && !g.decide(shardID, f, false) {
 			continue
 		}
 		if !supports(raftAddr, f) {
@@ -2442,32 +2449,48 @@ func candidateIDs(view map[viewKey]cluster.Member, system GroupMembership, raftA
 	return ids
 }
 
-// hasLedgerRecord reports whether one of ids recorded f in its ledger (its
-// gate's RecordedPrefix key) or was told of it at enrolment (ToldPrefix).
-func hasLedgerRecord(ctx context.Context, kv ActivationKV, f feature.Feature, ids []uint64) (bool, error) {
-	recorded, err := kv.ListAll(ctx, RecordedPrefix+string(f)+"/")
+// ledgerRecords lists the keys that say which node recorded a feature in its
+// ledger (its gate's RecordedPrefix key) or was told of it at enrolment
+// (ToldPrefix), for every feature in two reads.
+func ledgerRecords(ctx context.Context, kv ActivationKV) (map[string]struct{}, error) {
+	recorded, err := kv.ListAll(ctx, RecordedPrefix)
 	if err != nil {
-		return false, &StoreError{Op: "list recorded activations", Err: err}
+		return nil, &StoreError{Op: "list recorded activations", Err: err}
 	}
-	told, err := kv.ListAll(ctx, ToldPrefix+string(f)+"/")
+	told, err := kv.ListAll(ctx, ToldPrefix)
 	if err != nil {
-		return false, &StoreError{Op: "list told activations", Err: err}
+		return nil, &StoreError{Op: "list told activations", Err: err}
 	}
-	for _, id := range ids {
-		if slices.Contains(recorded, recordedKey(f, id)) || slices.Contains(told, toldKey(f, id)) {
-			return true, nil
+	records := make(map[string]struct{}, len(recorded)+len(told))
+	for _, keys := range [][]string{recorded, told} {
+		for _, key := range keys {
+			records[key] = struct{}{}
 		}
 	}
-	return false, nil
+	return records, nil
+}
+
+// hasLedgerRecord reports whether records, from ledgerRecords, say that one
+// of ids recorded f or was told of it.
+func hasLedgerRecord(records map[string]struct{}, f feature.Feature, ids []uint64) bool {
+	for _, id := range ids {
+		if _, ok := records[recordedKey(f, id)]; ok {
+			return true
+		}
+		if _, ok := records[toldKey(f, id)]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // checkTold refuses, with *UntoldCandidateError, a candidate that neither
 // recorded nor was told of a feature the cluster has activated: its
 // enrolment reply predates the activation, so it could replay an entry
-// that needs the feature before its gate writes its ledger. The
-// activations are read from the store, not the cache, so one that has
-// just committed is seen.
-func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
+// that needs the feature before its gate writes its ledger. bound is
+// boundFeatures, read from the store, not the cache, so an activation that
+// has just committed is seen.
+func (g *Gate) checkTold(shardID uint64, raftAddr string, bound []feature.Feature) error {
 	if self, err := g.AdvertisedSelf(); err == nil && self.Address == raftAddr {
 		return nil
 	}
@@ -2480,26 +2503,11 @@ func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
-	defer cancel()
-	activated, err := ActivatedFeatures(ctx, stores.kv)
-	if err != nil {
-		return err
-	}
-	// A candidate must also have been told of a feature decided activated
-	// whose committed round is still open.
-	decided, err := decidedActivatedFeatures(ctx, stores.kv)
-	if err != nil {
-		return err
-	}
-	for _, f := range decided {
-		if !slices.Contains(activated, f) {
-			activated = append(activated, f)
-		}
-	}
-	if len(activated) == 0 {
+	if len(bound) == 0 {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
+	defer cancel()
 	view, err := g.admissionView(ctx)
 	if err != nil {
 		return err
@@ -2509,12 +2517,12 @@ func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
 		return err
 	}
 	ids := candidateIDs(view, system, raftAddr)
-	for _, f := range activated {
-		ok, err := hasLedgerRecord(ctx, stores.kv, f, ids)
-		if err != nil {
-			return err
-		}
-		if !ok {
+	records, err := ledgerRecords(ctx, stores.kv)
+	if err != nil {
+		return err
+	}
+	for _, f := range bound {
+		if !hasLedgerRecord(records, f, ids) {
 			g.logger.Warn("feature gate: refusing a candidate not told of an activation",
 				"address", raftAddr, "feature", string(f))
 			return &UntoldCandidateError{ShardID: shardID, Address: raftAddr, Feature: f}
@@ -2579,42 +2587,44 @@ func decidedUnsupportedIn(ctx context.Context, kv ActivationKV, features []featu
 	return nil
 }
 
-// decidedActivatedFeatures returns the features whose decision record is
-// DecisionActivated, whether or not their activation record has landed.
-// An unreadable decision is an error, never a feature left out.
-func decidedActivatedFeatures(ctx context.Context, kv ActivationKV) ([]feature.Feature, error) {
-	keys, err := kv.ListAll(ctx, DecisionPrefix)
-	if err != nil {
-		return nil, &StoreError{Op: "list decisions", Err: err}
-	}
-	var features []feature.Feature
-	for _, key := range keys {
-		name, ok := strings.CutPrefix(key, DecisionPrefix)
-		if !ok || name == "" {
-			continue
-		}
-		f := feature.Feature(name)
-		rec, _, err := readDecisionValue(ctx, kv, f)
-		if err != nil {
-			return nil, err
-		}
-		if rec.State == DecisionActivated && !slices.Contains(features, f) {
-			features = append(features, f)
-		}
-	}
-	return features, nil
-}
-
-// decidedActivated reads decidedActivatedFeatures from the gate's admission
-// store. A gate with no admission store has read no decision, so nil.
-func (g *Gate) decidedActivated() ([]feature.Feature, error) {
+// boundFeatures returns the features that bind admission: those with an
+// activation record, and those whose decision record is DecisionActivated
+// though their activation record has not landed. Only the second kind needs
+// its decision read, so the reads do not grow with the activated features.
+// An unreadable decision is an error, never a feature left out. A gate with
+// no admission store has read neither, so nil.
+func (g *Gate) boundFeatures() ([]feature.Feature, error) {
 	stores := g.stores.Load()
 	if stores == nil {
 		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
 	defer cancel()
-	return decidedActivatedFeatures(ctx, stores.kv)
+	// The activations are listed first: one that lands after this list
+	// still has its decision in the next.
+	bound, err := ActivatedFeatures(ctx, stores.kv)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := stores.kv.ListAll(ctx, DecisionPrefix)
+	if err != nil {
+		return nil, &StoreError{Op: "list decisions", Err: err}
+	}
+	for _, key := range keys {
+		name, ok := strings.CutPrefix(key, DecisionPrefix)
+		f := feature.Feature(name)
+		if !ok || name == "" || slices.Contains(bound, f) {
+			continue
+		}
+		rec, _, err := readDecisionValue(ctx, stores.kv, f)
+		if err != nil {
+			return nil, err
+		}
+		if rec.State == DecisionActivated {
+			bound = append(bound, f)
+		}
+	}
+	return bound, nil
 }
 
 // activationRecord is the value stored under an activation key.
