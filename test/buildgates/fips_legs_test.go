@@ -19,7 +19,9 @@
 // running its share of `make -s print-fips-packages`, dealt by measured time:
 // each package whole, or, for a package one shard cannot hold, split by test
 // name with the filters of the unit legs that split it (fips_split_test.go
-// proves those select each of its tests once). The job is the evidence the
+// proves those select each of its tests once). Every shard runs twice (#3118):
+// on the module the release's -fips artifacts are pinned to, the Makefile's
+// RELEASE_FIPS_MODULE, and on `latest`, the toolchain's own. The job is the evidence the
 // product is FIPS-clean only while the shards together are exactly both
 // suites (sharded, not narrowed: Tenant 12:55Z review of #1902), so this
 // gate fails when:
@@ -30,7 +32,8 @@
 //     split, or a shard runs none or a package outside both suites, or in the
 //     other module's directory;
 //   - FIPS_WEIGHTS weighs a package of neither suite;
-//   - ci.yml's matrix is not FIPS_LEGS, lets one leg's failure cancel the
+//   - ci.yml's matrix is not FIPS_LEGS on each of the two modules, its
+//     FIPS_ENV does not select the matrix's module, or it lets one leg's failure cancel the
 //     others, or its test step runs -race or does not run the matrix's leg;
 //   - a leg has no time limit of its own, one over the hosted runner's
 //     ceiling (jobMinutesCeiling), or a go test per-package budget not 5
@@ -60,14 +63,22 @@ const (
 	fipsLegKey     = "leg"
 	fipsLegEnv     = "${{ matrix.leg }}"
 	fipsLegFix     = "print-fips-packages must list every package of `make test` and `make test-sdk`"
+	fipsModuleKey  = "module"
 	fipsMinutesKey = "minutes"
 	fipsMinutesEnv = "${{ matrix.minutes }}"
 	// fipsBudget is the step's go test per-package budget: the leg's limit
 	// less 5 minutes, so a runaway package is named before the leg is killed.
 	// ci-template v1.80 sets it through a GOTEST override with no -race: every
 	// package already runs under -race in the coverage legs, and the FIPS legs
-	// prove the FIPS 140-3 mode (GOFIPS140=latest GODEBUG=fips140=only).
+	// prove the FIPS 140-3 mode (fipsJobEnv).
 	fipsBudget = "GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m'"
+	// fipsJobEnv is the job's FIPS_ENV: the entry's module, chosen at build
+	// time, under the strict enforcement level.
+	fipsJobEnv = "GOFIPS140=${{ matrix.module }} GODEBUG=fips140=only"
+	// fipsReleasePin is the module the release's -fips artifacts are built
+	// on, NIST certificate 5581, and fipsLatest the toolchain's own module.
+	fipsReleasePin = "v1.26.0"
+	fipsLatest     = "latest"
 	// fipsLegCeiling is the most minutes any leg may run: a hosted job's.
 	fipsLegCeiling = jobMinutesCeiling
 	// fipsBuildCmd is the build step's command: every package against the
@@ -92,8 +103,9 @@ type fipsWorkflow struct {
 			FailFast *bool     `yaml:"fail-fast"`
 			Matrix   yaml.Node `yaml:"matrix"`
 		} `yaml:"strategy"`
-		TimeoutMinutes string     `yaml:"timeout-minutes"`
-		Steps          []fipsStep `yaml:"steps"`
+		TimeoutMinutes string            `yaml:"timeout-minutes"`
+		Env            map[string]string `yaml:"env"`
+		Steps          []fipsStep        `yaml:"steps"`
 	} `yaml:"jobs"`
 }
 
@@ -105,9 +117,10 @@ type fipsStep struct {
 	Run  string            `yaml:"run"`
 }
 
-// fipsJobProblems checks ci.yml's fips job against the Makefile's legs and
-// its FIPS_BUILD_LEG, the one leg that builds every package.
-func fipsJobProblems(body []byte, legs []string, buildLeg string) []string {
+// fipsJobProblems checks ci.yml's fips job against the Makefile's legs, the
+// modules each leg runs on and its FIPS_BUILD_LEG, the one leg that builds
+// every package.
+func fipsJobProblems(body []byte, legs, modules []string, buildLeg string) []string {
 	var wf fipsWorkflow
 	if err := yaml.Unmarshal(body, &wf); err != nil {
 		return []string{"parse ci.yml: " + err.Error()}
@@ -125,7 +138,11 @@ func fipsJobProblems(body []byte, legs []string, buildLeg string) []string {
 		problems = append(problems, fipsJob+"'s timeout-minutes is "+strconv.Quote(job.TimeoutMinutes)+
 			"; want "+fipsMinutesEnv+", each leg's own limit")
 	}
-	problems = append(problems, fipsMatrixProblems(job.Strategy.Matrix, legs)...)
+	if job.Env["FIPS_ENV"] != fipsJobEnv {
+		problems = append(problems, fipsJob+"'s FIPS_ENV is "+strconv.Quote(job.Env["FIPS_ENV"])+
+			"; want "+fipsJobEnv+", the matrix entry's module")
+	}
+	problems = append(problems, fipsMatrixProblems(job.Strategy.Matrix, legs, modules)...)
 	runs := 0
 	for _, s := range job.Steps {
 		if !strings.Contains(s.Run, fipsLegTarget) {
@@ -182,70 +199,84 @@ func fipsBuildProblems(steps []fipsStep, legs []string, buildLeg string) []strin
 }
 
 // fipsMatrixProblems checks the matrix is one literal `include:` list naming
-// every Makefile leg once, each with its own limit.
-func fipsMatrixProblems(m yaml.Node, legs []string) []string {
+// every Makefile leg once on each module, each with its own limit.
+func fipsMatrixProblems(m yaml.Node, legs, modules []string) []string {
 	if m.Kind != yaml.MappingNode || len(m.Content) != 2 || m.Content[0].Value != "include" {
 		return []string{fipsJob + "'s matrix is not one `include:` list of {" + fipsLegKey + ", " +
-			fipsMinutesKey + "} entries: any other axis multiplies or edits the legs"}
+			fipsModuleKey + ", " + fipsMinutesKey + "} entries: any other axis multiplies or edits the legs"}
 	}
 	if m.Content[1].Kind != yaml.SequenceNode {
 		return []string{fipsJob + "'s matrix include is not a literal list"}
 	}
+	type entry struct{ leg, module string }
 	var problems []string
-	var got []string
+	var got []entry
 	for _, e := range m.Content[1].Content {
-		leg, entry := fipsEntryProblems(e)
-		problems = append(problems, entry...)
-		if leg == "" {
+		leg, module, bad := fipsEntryProblems(e)
+		problems = append(problems, bad...)
+		if leg == "" || module == "" {
 			continue
 		}
-		if slices.Contains(got, leg) {
-			problems = append(problems, fipsJob+"'s matrix names leg "+strconv.Quote(leg)+" twice")
+		if slices.Contains(got, entry{leg, module}) {
+			problems = append(problems, fipsJob+"'s matrix names leg "+strconv.Quote(leg)+" on module "+
+				strconv.Quote(module)+" twice")
 			continue
 		}
-		got = append(got, leg)
+		got = append(got, entry{leg, module})
 		if !slices.Contains(legs, leg) {
 			problems = append(problems, fipsJob+"'s matrix names leg "+strconv.Quote(leg)+
 				", which `make -s print-fips-legs` does not print; fix: delete it from the matrix")
 		}
+		if !slices.Contains(modules, module) {
+			problems = append(problems, fipsJob+"'s matrix names module "+strconv.Quote(module)+
+				"; want only "+strings.Join(modules, " and "))
+		}
 	}
-	for _, l := range legs {
-		if !slices.Contains(got, l) {
-			problems = append(problems, fipsJob+"'s matrix runs no leg "+strconv.Quote(l)+
-				", which `make -s print-fips-legs` prints; fix: add it to the matrix")
+	for _, module := range modules {
+		for _, l := range legs {
+			if !slices.Contains(got, entry{l, module}) {
+				problems = append(problems, fipsJob+"'s matrix runs no leg "+strconv.Quote(l)+" on module "+
+					strconv.Quote(module)+"; fix: add it to the matrix (`make -s print-fips-legs` lists the legs)")
+			}
 		}
 	}
 	return problems
 }
 
-// fipsEntryProblems checks one include entry is exactly a leg name and its
-// limit in minutes: more than the 5-minute margin go test's budget is cut by,
-// and at most fipsLegCeiling. It returns the leg, empty when there is none.
-func fipsEntryProblems(e *yaml.Node) (string, []string) {
+// fipsEntryProblems checks one include entry is exactly a leg name, a module
+// and the leg's limit in minutes: more than the 5-minute margin go test's
+// budget is cut by, and at most fipsLegCeiling. It returns the leg and the
+// module, each empty when there is none.
+func fipsEntryProblems(e *yaml.Node) (string, string, []string) {
 	if e.Kind != yaml.MappingNode {
-		return "", []string{fipsJob + "'s matrix include has an entry that is not a mapping"}
+		return "", "", []string{fipsJob + "'s matrix include has an entry that is not a mapping"}
 	}
-	var leg, minutes string
+	var leg, module, minutes string
 	var problems []string
 	for i := 0; i+1 < len(e.Content); i += 2 {
 		switch key, val := e.Content[i].Value, e.Content[i+1].Value; key {
 		case fipsLegKey:
 			leg = val
+		case fipsModuleKey:
+			module = val
 		case fipsMinutesKey:
 			minutes = val
 		default:
 			problems = append(problems, fipsJob+"'s matrix entry has key "+strconv.Quote(key)+
-				"; want only "+fipsLegKey+" and "+fipsMinutesKey)
+				"; want only "+fipsLegKey+", "+fipsModuleKey+" and "+fipsMinutesKey)
 		}
 	}
 	if leg == "" {
-		return "", append(problems, fipsJob+"'s matrix has an entry with no "+fipsLegKey)
+		return "", module, append(problems, fipsJob+"'s matrix has an entry with no "+fipsLegKey)
+	}
+	if module == "" {
+		problems = append(problems, fipsJob+"'s leg "+strconv.Quote(leg)+" has no "+fipsModuleKey)
 	}
 	if n, err := strconv.Atoi(minutes); err != nil || n <= 5 || n > fipsLegCeiling {
 		problems = append(problems, fipsJob+"'s leg "+strconv.Quote(leg)+" has "+fipsMinutesKey+" "+
 			strconv.Quote(minutes)+"; want a whole number over 5 and at most "+strconv.Itoa(fipsLegCeiling))
 	}
-	return leg, problems
+	return leg, module, problems
 }
 
 // fipsPartitionProblems checks the shards run the suites exactly. A shard's
@@ -461,8 +492,19 @@ func TestFIPSLegs_ShardsPartitionTheSuites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ci.yml: %v", err)
 	}
-	for _, p := range fipsJobProblems(body, legs, makeOutput(t, root, "print-fips-build-leg")) {
+	for _, p := range fipsJobProblems(body, legs, []string{fipsReleasePin, fipsLatest}, makeOutput(t, root, "print-fips-build-leg")) {
 		t.Error(p)
+	}
+}
+
+// TestFIPSLegs_ReleasePin holds the module the release's -fips artifacts are
+// built on to the literal the shards run on (#3118): a RELEASE_FIPS_MODULE
+// changed alone fails here before a release is cut.
+func TestFIPSLegs_ReleasePin(t *testing.T) {
+	const target = "print-release-fips-module"
+	got := makeOutput(t, repoRoot(t), "--eval="+target+": ; @echo $(RELEASE_FIPS_MODULE)", target)
+	if got != fipsReleasePin {
+		t.Errorf("the Makefile's RELEASE_FIPS_MODULE is %q; want %q, the module the fips job runs on", got, fipsReleasePin)
 	}
 }
 
@@ -509,10 +551,20 @@ const fipsJobFixture = `jobs:
       matrix:
         include:
           - leg: a
+            module: pin
             minutes: 45
           - leg: rest
+            module: pin
+            minutes: 30
+          - leg: a
+            module: latest
+            minutes: 45
+          - leg: rest
+            module: latest
             minutes: 30
     timeout-minutes: ${{ matrix.minutes }}
+    env:
+      FIPS_ENV: GOFIPS140=${{ matrix.module }} GODEBUG=fips140=only
     steps:
       - name: Build all packages against the FIPS module
         if: ${{ matrix.leg == 'a' }}
@@ -526,10 +578,11 @@ const fipsJobFixture = `jobs:
 
 func TestFIPSLegs_JobProblems(t *testing.T) {
 	legs := []string{"a", "rest"}
-	if p := fipsJobProblems([]byte(fipsJobFixture), legs, "a"); len(p) != 0 {
+	modules := []string{"pin", "latest"}
+	if p := fipsJobProblems([]byte(fipsJobFixture), legs, modules, "a"); len(p) != 0 {
 		t.Fatalf("valid fixture: want no problems, got %q", p)
 	}
-	if p := fipsJobProblems([]byte(fipsJobFixture), legs, "zz"); !slices.ContainsFunc(p, func(s string) bool {
+	if p := fipsJobProblems([]byte(fipsJobFixture), legs, modules, "zz"); !slices.ContainsFunc(p, func(s string) bool {
 		return strings.Contains(s, `FIPS_BUILD_LEG "zz" is not a leg`)
 	}) {
 		t.Fatalf("build leg outside the legs: want a FIPS_BUILD_LEG problem, got %q", p)
@@ -537,13 +590,19 @@ func TestFIPSLegs_JobProblems(t *testing.T) {
 	cases := []struct {
 		name, old, new, want string
 	}{
-		{"leg missing", "          - leg: rest\n            minutes: 30\n", "", `runs no leg "rest"`},
+		{"leg missing", "          - leg: rest\n            module: pin\n            minutes: 30\n", "", `runs no leg "rest" on module "pin"`},
+		{"leg missing on latest", "          - leg: rest\n            module: latest\n            minutes: 30\n", "", `runs no leg "rest" on module "latest"`},
+		{"unknown module", "module: latest", "module: v1.0.0", `names module "v1.0.0"`},
+		{"no module", "            module: pin\n", "", `leg "a" has no module`},
+		{"fixed module", "GOFIPS140=${{ matrix.module }}", "GOFIPS140=latest", "FIPS_ENV is \"GOFIPS140=latest"},
+		{"not strict", "fips140=only", "fips140=on", "FIPS_ENV is"},
+		{"no FIPS_ENV", "    env:\n      FIPS_ENV: GOFIPS140=${{ matrix.module }} GODEBUG=fips140=only\n", "", `FIPS_ENV is ""`},
 		{"unknown leg", "leg: rest", "leg: b", `names leg "b"`},
-		{"leg twice", "leg: rest", "leg: a", `names leg "a" twice`},
+		{"leg twice", "leg: rest", "leg: a", `names leg "a" on module "pin" twice`},
 		{"extra axis", "        include:", "        os: [x]\n        include:", "not one `include:` list"},
 		{"extra key", "minutes: 30", "minutes: 30\n            os: x", `has key "os"`},
 		{"no leg", "- leg: rest", "- os: rest", "entry with no leg"},
-		{"computed matrix", "include:\n          - leg: a\n            minutes: 45\n          - leg: rest\n            minutes: 30", "include: ${{ fromJSON(needs.x.outputs.legs) }}", "is not a literal list"},
+		{"computed matrix", fipsJobFixture[strings.Index(fipsJobFixture, "include:"):strings.Index(fipsJobFixture, "\n    timeout-minutes")], "include: ${{ fromJSON(needs.x.outputs.legs) }}", "is not a literal list"},
 		{"over ceiling", "minutes: 45", "minutes: 351", `"a" has minutes "351"`},
 		{"under budget margin", "minutes: 30", "minutes: 5", `"rest" has minutes "5"`},
 		{"no minutes", "\n            minutes: 30", "", `"rest" has minutes ""`},
@@ -568,7 +627,7 @@ func TestFIPSLegs_JobProblems(t *testing.T) {
 			if body == fipsJobFixture {
 				t.Fatalf("mutation %q did not apply", c.old)
 			}
-			p := fipsJobProblems([]byte(body), legs, "a")
+			p := fipsJobProblems([]byte(body), legs, modules, "a")
 			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
 				t.Fatalf("want a problem containing %q, got %q", c.want, p)
 			}
