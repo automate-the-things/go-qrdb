@@ -132,6 +132,18 @@ has already passed verification, named per shard.
   "expected_checksum": "9f2c…e41a", "actual_checksum": "9f2c…e41a" }
 ```
 
+Verifying an encrypted backup also unwraps its data key and authenticates its
+sealed manifest, then checks every stored artifact against the digest the
+manifest records, so the server needs the key the backup was taken with.
+`valid` is `false`, with the reasons in `errors`, when the checksum differs,
+the envelope is missing, the manifest cannot be opened (tampered, or the key is
+absent or wrong) or names an unknown run mode, or an artifact is missing,
+altered or not listed. A shard is named by its number and a standalone node's
+unit by its name, for example
+`unit tenant/acme: not found in the backup`. `checksum_match` reports the
+checksum alone and can be `true` while `valid` is `false`. A backup taken with
+`encryption: none` has no manifest: only its checksum is checked.
+
 ## Compression and encryption
 
 `compression` accepts `none` (the default), `zstd` and `snappy`. The value is
