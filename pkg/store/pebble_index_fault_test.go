@@ -105,6 +105,42 @@ func TestPebbleStateMachine_IndexFaultFailsTheEntry(t *testing.T) {
 	}
 }
 
+// unreadableUniqueIndex is a unique index whose lookups fail.
+type unreadableUniqueIndex struct{ faultIndex }
+
+func (unreadableUniqueIndex) IsUnique() bool               { return true }
+func (unreadableUniqueIndex) Get([]byte) ([][]byte, error) { return nil, errIndexFault }
+
+// A fault met by the op-order check of a batch or a transaction, or by the
+// removal of the entry a value that is no JSON object releases, fails the
+// update: it is neither answered as a conflict nor passed over.
+func TestPebbleStateMachine_OrderedOpSet_IndexFaultFailsTheEntry(t *testing.T) {
+	const flags = protocol.CmdFlagOrderedUnique | protocol.CmdFlagPebbleOrderedUnique
+	for name, tc := range map[string]struct {
+		idx index.Index
+		op  []byte
+	}{
+		"lookup of the check": {unreadableUniqueIndex{}, putOp("user/2", `{"status":"active"}`)},
+		"release by non-JSON": {faultIndex{}, putOp("user/1", "not json")},
+	} {
+		for command, cmd := range map[string][]byte{
+			"batch":       mustEncode(protocol.EncodeBatchFlags([][]byte{tc.op}, flags)),
+			"transaction": mustEncode(protocol.EncodeTransactionFlags(nil, [][]byte{tc.op}, nil, flags)),
+		} {
+			t.Run(name+"/"+command, func(t *testing.T) {
+				s := openIndexFaultStore(t)
+				s.indexes["by_status"] = tc.idx
+				err := s.Update(context.Background(), []sm.Entry{{Index: 3, Cmd: cmd}}, make([]sm.Result, 1))
+				if !errors.Is(err, errIndexFault) {
+					t.Fatalf("Update = %v, want the index fault propagated", err)
+				}
+				requireValue(t, s, "user/1", `{"status":"active"}`)
+				requireValue(t, s, "user/2", "")
+			})
+		}
+	}
+}
+
 // pebbleExecuteOp refuses an opcode it does not execute with a typed error,
 // whatever validated the batch before it.
 func TestPebbleExecuteOp_RefusesAnUnknownOpcode(t *testing.T) {
