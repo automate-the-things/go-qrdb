@@ -111,7 +111,7 @@ func TestPebbleExecuteOp_RefusesAnUnknownOpcode(t *testing.T) {
 	for _, op := range []byte{0, 0xFF} {
 		s := openExtendedStore(t)
 		batch := s.db.NewIndexedBatch()
-		_, err := pebbleExecuteOp(s, batch, protocol.DecodedOp{Type: op, Key: []byte("k")})
+		_, err := pebbleExecuteOp(s, batch, protocol.DecodedOp{Type: op, Key: []byte("k")}, false)
 		_ = batch.Close()
 		var unknown *protocol.UnknownOpError
 		if !errors.As(err, &unknown) || unknown.Op != op {

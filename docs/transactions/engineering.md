@@ -178,17 +178,22 @@ byte is refused as an invalid command.
 
 The Pebble state machine checks the unique indexes of a batch, and of the
 branch a transaction selects, with the same function
-(`engine.CheckUniqueViolationsBatch`), always in op order. It reads through
-the storage batch of the update, so it sees the writes of the commands applied
-before it there. On both state machines the check covers the whole set before
-its first op is staged: a violation is answered with
-`protocol.AppErrorConflict`, the set writes nothing, and the next command
+(`engine.CheckUniqueViolationsBatch`), for a command that carries
+`protocol.CmdFlagPebbleOrderedUnique`. It is a flag of its own, proposed once
+the cluster feature `pebble-ordered-unique-check`
+(`featuregate.PebbleOrderedUniqueCheck`) is enabled for the group, because
+binaries that advertise `ordered-unique-check` ignore `CmdFlagOrderedUnique` on
+Pebble. The check reads through the storage batch of the update, so it sees the
+writes of the commands applied before it there. On both state machines it
+covers the whole set before its first op is staged: a violation is answered
+with `protocol.AppErrorConflict`, the set writes nothing, and the next command
 applies. An error that is not a violation, such as a failed read, stays an
-apply fault. An op that takes a value an earlier op of the set released removes
-the entry the released record still has. An overwrite with a value that is not
-a JSON object leaves such an entry when no later op of the set takes the value,
-as a plain put does and as the binaries before this check did, so the replicas
-of a group that is being upgraded keep the same entries; the value stays held.
+apply fault. An overwrite with a value that is not a JSON object removes the
+record's index entries, so its unique value is free for later ops and later
+commands. A command without the Pebble flag, whatever other flag it carries,
+keeps the apply it was committed under on Pebble: each put is checked as it is
+applied, a violation is an apply fault, and such an overwrite keeps the
+entries.
 
 The result travels in `sm.Result.Data` as
 `protocol.EncodeTransactionResult(succeeded, reads)`: the one-byte succeeded

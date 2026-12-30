@@ -275,9 +275,6 @@ func valueBeforeWrite(cur map[string][]byte, prev func(key []byte) ([]byte, erro
 	return prev(key)
 }
 
-// uniqueIndexTerm returns the term idx stores for fieldVal (normalized under
-// the index's Config(), raw when it has none) and false when the index
-// stores no entry for it.
 // uniqueClaim names one index's stored term (or compound tuple). It is a
 // struct, not a separator-joined string, because keys and JSON strings may
 // hold NUL: a joined key could make two distinct (index, term) pairs collide.
@@ -289,6 +286,9 @@ type uniqueHolder struct {
 	key string
 }
 
+// uniqueIndexTerm returns the term idx stores for fieldVal (normalized under
+// the index's Config(), raw when it has none) and false when the index
+// stores no entry for it.
 func uniqueIndexTerm(idx index.Index, fieldVal []byte) ([]byte, bool) {
 	if c, hasCfg := idx.(interface{ Config() index.IndexConfig }); hasCfg {
 		return index.NormalizeFieldValue(fieldVal, c.Config())

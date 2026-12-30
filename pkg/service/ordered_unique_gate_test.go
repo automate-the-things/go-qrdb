@@ -26,17 +26,18 @@ import (
 )
 
 // orderedUniqueGatedHost is a FeatureGatedHost that answers
-// ordered-unique-check with active, records every feature asked about and
-// keeps the commands proposed through it.
+// every feature with active, and with true the ones in only, records every
+// feature asked about and keeps the commands proposed through it.
 type orderedUniqueGatedHost struct {
 	*mockHost
 	active bool
+	only   []feature.Feature
 	asked  []feature.Feature
 }
 
 func (h *orderedUniqueGatedHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
 	h.asked = append(h.asked, f)
-	return h.active
+	return h.active || slices.Contains(h.only, f)
 }
 
 // newRecordingHost returns a mockHost whose proposals are appended to
@@ -79,6 +80,9 @@ func proposedFlags(t *testing.T, cmds [][]byte) []byte {
 	}
 	return flags
 }
+
+// allUniqueFlags is the trailer proposed once both features are enabled.
+const allUniqueFlags = protocol.CmdFlagOrderedUnique | protocol.CmdFlagPebbleOrderedUnique
 
 func uniqueGateOps() []Op {
 	return []Op{
@@ -129,7 +133,7 @@ func TestTransactionService_OrderedUniqueEnabled_ProposesFlag(t *testing.T) {
 	var proposed [][]byte
 	host := &orderedUniqueGatedHost{mockHost: newRecordingHost(&proposed), active: true}
 	runTransactionUnderGate(t, host)
-	want := []byte{protocol.CmdFlagOrderedUnique, protocol.CmdFlagOrderedUnique}
+	want := []byte{allUniqueFlags, allUniqueFlags}
 	if got := proposedFlags(t, proposed); !slices.Equal(got, want) {
 		t.Fatalf("proposed flags = %v, want %v", got, want)
 	}
@@ -151,9 +155,29 @@ func TestBatchService_OrderedUniqueEnabled_ProposesFlag(t *testing.T) {
 	var proposed [][]byte
 	host := &orderedUniqueGatedHost{mockHost: newRecordingHost(&proposed), active: true}
 	runBatchUnderGate(t, host)
-	want := []byte{protocol.CmdFlagOrderedUnique, protocol.CmdFlagOrderedUnique}
+	want := []byte{allUniqueFlags, allUniqueFlags}
 	if got := proposedFlags(t, proposed); !slices.Equal(got, want) {
 		t.Fatalf("proposed flags = %v, want %v", got, want)
+	}
+}
+
+// Each bit follows its own feature: a group whose replicas all advertise
+// ordered-unique-check may hold Pebble replicas that ignore it, so the Pebble
+// bit is not proposed on the strength of that feature.
+func TestUniqueCheckFlags_EachBitFollowsItsOwnFeature(t *testing.T) {
+	for f, want := range map[feature.Feature]byte{
+		featuregate.OrderedUniqueCheck:       protocol.CmdFlagOrderedUnique,
+		featuregate.PebbleOrderedUniqueCheck: protocol.CmdFlagPebbleOrderedUnique,
+	} {
+		t.Run(string(f), func(t *testing.T) {
+			var proposed [][]byte
+			host := &orderedUniqueGatedHost{mockHost: newRecordingHost(&proposed), only: []feature.Feature{f}}
+			runTransactionUnderGate(t, host)
+			runBatchUnderGate(t, host)
+			if got := proposedFlags(t, proposed); !slices.Equal(got, []byte{want, want, want, want}) {
+				t.Fatalf("proposed flags = %v, want %d on each", got, want)
+			}
+		})
 	}
 }
 
@@ -163,7 +187,7 @@ func TestTransactionService_OrderedUniqueUngatedHost_ProposesFlag(t *testing.T) 
 	var proposed [][]byte
 	runTransactionUnderGate(t, newRecordingHost(&proposed))
 	runBatchUnderGate(t, newRecordingHost(&proposed))
-	want := []byte{protocol.CmdFlagOrderedUnique, protocol.CmdFlagOrderedUnique, protocol.CmdFlagOrderedUnique, protocol.CmdFlagOrderedUnique}
+	want := []byte{allUniqueFlags, allUniqueFlags, allUniqueFlags, allUniqueFlags}
 	if got := proposedFlags(t, proposed); !slices.Equal(got, want) {
 		t.Fatalf("proposed flags = %v, want %v", got, want)
 	}

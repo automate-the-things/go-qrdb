@@ -230,6 +230,11 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   it, written by an older binary or proposed before the feature was enabled,
   keeps the legacy check, in which only a key deleted in the set frees its
   values (an overwrite does not), so a log replays to the state it committed.
+  The `pebble` state machine reads a flag of its own,
+  `protocol.CmdFlagPebbleOrderedUnique`, under the cluster feature
+  `pebble-ordered-unique-check` (`featuregate.PebbleOrderedUniqueCheck`); a
+  command without it is checked put by put as it is applied, and a violation is
+  an apply fault.
 - **A key-scope change rebuilds only a flagged create.** A same-owner
   re-create with a different key scope rebuilds the index at the new scope
   only for a command carrying the rescope flag

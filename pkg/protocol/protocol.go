@@ -1562,6 +1562,17 @@ func EncodeTransaction(compares, successOps, failureOps [][]byte) ([]byte, error
 // replicas diverge.
 const CmdFlagOrderedUnique byte = 0x01
 
+// CmdFlagPebbleOrderedUnique makes the Pebble state machine check the unique
+// indexes over the whole op set of an OpTransaction or OpBatch, in op order
+// and before any of it is staged, answer a violation as a conflict, and remove
+// the index entries of a value overwritten by one that is not a JSON object.
+// It is a bit of its own because binaries that advertise ordered-unique-check
+// ignore CmdFlagOrderedUnique on Pebble: a command without this bit keeps, on
+// that state machine, the per-op check it was committed under. It is proposed
+// only once the cluster feature pebble-ordered-unique-check is enabled for the
+// group. The MVCC and KV engines read CmdFlagOrderedUnique alone.
+const CmdFlagPebbleOrderedUnique byte = 0x04
+
 // EncodeTransactionFlags encodes a transaction command as EncodeTransaction
 // does and, when flags is not 0, appends flags as a one-byte trailer after the
 // failure ops. With flags 0 the bytes are exactly EncodeTransaction's.

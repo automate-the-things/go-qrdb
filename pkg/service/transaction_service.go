@@ -145,19 +145,29 @@ func (s *TransactionService) encodeTransactionCommand(compares []Compare, succes
 }
 
 // uniqueCheckFlags returns the flag trailer an OpTransaction or OpBatch
-// proposed to shardID carries: protocol.CmdFlagOrderedUnique, so apply checks
-// unique indexes in op order, unless host gates features and
-// featuregate.OrderedUniqueCheck is not enabled for the group. Until it is,
-// the command is encoded without the trailer, exactly as an older binary
-// encodes it, and every replica applies the legacy check (an older binary
-// ignores the trailer, so a flagged command would diverge the group). A host
-// that gates nothing (standalone, embedded) has one binary and gets the flag
-// at once.
+// proposed to shardID carries, so apply checks unique indexes in op order:
+// protocol.CmdFlagOrderedUnique for the MVCC engine and
+// protocol.CmdFlagPebbleOrderedUnique for the Pebble state machine, each only
+// when its own cluster feature (featuregate.OrderedUniqueCheck,
+// featuregate.PebbleOrderedUniqueCheck) is enabled for the group. Until it is,
+// the bit is left out, exactly as an older binary encodes the command, and
+// every replica applies the check that binary applies (it ignores a bit it
+// does not know, so a flagged command would diverge the group). A host that
+// gates nothing (standalone, embedded) has one binary and gets both at once.
 func uniqueCheckFlags(host Host, shardID uint64) byte {
-	if gated, ok := host.(FeatureGatedHost); ok && !gated.FeatureEnabled(shardID, featuregate.OrderedUniqueCheck) {
-		return 0
+	const all = protocol.CmdFlagOrderedUnique | protocol.CmdFlagPebbleOrderedUnique
+	gated, ok := host.(FeatureGatedHost)
+	if !ok {
+		return all
 	}
-	return protocol.CmdFlagOrderedUnique
+	var flags byte
+	if gated.FeatureEnabled(shardID, featuregate.OrderedUniqueCheck) {
+		flags |= protocol.CmdFlagOrderedUnique
+	}
+	if gated.FeatureEnabled(shardID, featuregate.PebbleOrderedUniqueCheck) {
+		flags |= protocol.CmdFlagPebbleOrderedUnique
+	}
+	return flags
 }
 
 // buildTransactionResponse constructs a TransactionResponse from the Raft
