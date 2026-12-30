@@ -87,6 +87,51 @@ func TestTenantDatabaseClient_CreateOverREST(t *testing.T) {
 	}
 }
 
+// TestTenantDatabaseClient_SystemTenantOverREST: the server reports the owner
+// of a system tenant's database as an empty tenant ID, and the system tenant's
+// TenantDatabaseClient takes that database as its own: it reads, lists and
+// drops what it created, and never sees another tenant's database.
+func TestTenantDatabaseClient_SystemTenantOverREST(t *testing.T) {
+	fx := servicetest.NewShamirDatabaseOwnedBy(t, "acme", "vault", 2, 2)
+	rt := newDatabaseClientAs(t, fx.Service, databaseAdmin(tenantid.System))
+	client, err := transport.WithTenantDatabase(rt, tenantid.System)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := client.CreateDatabase(t.Context(), transport.CreateDatabaseRequest{Name: "orders", Backend: "memory"})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	if info.Name != "orders" || info.TenantID != "" {
+		t.Errorf("created %q of tenant %q, want orders with the empty owner of the system tenant", info.Name, info.TenantID)
+	}
+	if got, err := client.GetDatabase(t.Context(), "orders"); err != nil {
+		t.Errorf("GetDatabase: %v", err)
+	} else if got.Name != "orders" {
+		t.Errorf("GetDatabase returned %q, want orders", got.Name)
+	}
+	dbs, err := client.ListDatabases(t.Context())
+	if err != nil {
+		t.Fatalf("ListDatabases: %v", err)
+	}
+	if len(dbs) != 1 || dbs[0].Name != "orders" {
+		t.Errorf("ListDatabases = %+v, want orders alone", dbs)
+	}
+	if _, err := client.GetDatabase(t.Context(), "vault"); err == nil {
+		t.Error("GetDatabase returned acme's database to the system tenant")
+	}
+	if err := client.DropDatabase(t.Context(), "vault"); err == nil {
+		t.Error("DropDatabase dropped acme's database for the system tenant")
+	}
+	if err := client.DropDatabase(t.Context(), "orders"); err != nil {
+		t.Fatalf("DropDatabase: %v", err)
+	}
+	var notFound *transport.DatabaseNotFoundError
+	if _, err := client.GetDatabase(t.Context(), "orders"); !errors.As(err, &notFound) {
+		t.Errorf("GetDatabase after the drop = %v, want *transport.DatabaseNotFoundError", err)
+	}
+}
+
 // TestCreateDatabase_ForeignTenantIDAsEmbedded: a create request that names a
 // tenant other than the caller's gets the same answer over REST as over the
 // embedded transport: the named tenant is discarded and the database is the
@@ -157,6 +202,37 @@ func TestCreateDatabase_RefusesFieldsRESTCannotCarry(t *testing.T) {
 		var refused *transport.ConfigError
 		if !errors.As(err, &refused) || refused.Field != field {
 			t.Errorf("CreateDatabase with %s = %v, want *transport.ConfigError naming %s", field, err, field)
+		}
+	}
+	if sent != 0 {
+		t.Errorf("the client sent %d refused create requests, want none", sent)
+	}
+}
+
+// TestCreateDatabase_PassphraseOverHTTPNamesTLSFirst: a create over plain HTTP
+// that carries a barrier passphrase is refused with the typed TLS error, also
+// when it sets a field the REST request does not carry, and sends nothing.
+func TestCreateDatabase_PassphraseOverHTTPNamesTLSFirst(t *testing.T) {
+	sent := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/databases" {
+			sent++
+		}
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer srv.Close()
+	rt := newTestTransport(t, srv.URL)
+	defer rt.Close()
+
+	for name, req := range map[string]transport.CreateDatabaseRequest{
+		"mode":       {Name: "orders", Mode: "remote"},
+		"connection": {Name: "orders", Connection: &transport.DatabaseConnectionConfig{Transport: "tcp", Address: "db.example.com:63003"}},
+	} {
+		req.Barrier = &transport.DatabaseBarrierConfig{Enabled: true, Mode: "passphrase", Secret: "correct horse battery"}
+		_, err := rt.CreateDatabase(t.Context(), req)
+		var tlsErr *transport.BarrierSecretRequiresTLSError
+		if !errors.As(err, &tlsErr) || tlsErr.Kind != transport.BarrierSecretPassphrase {
+			t.Errorf("CreateDatabase with a passphrase and %s = %v, want *transport.BarrierSecretRequiresTLSError for the passphrase", name, err)
 		}
 	}
 	if sent != 0 {

@@ -16,6 +16,8 @@ package transport
 import (
 	"context"
 	"strings"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // TenantDatabaseClient wraps a DatabaseClient with automatic tenant scoping.
@@ -62,7 +64,7 @@ func (t *TenantDatabaseClient) GetDatabase(ctx context.Context, name string) (*D
 	if err != nil {
 		return nil, err
 	}
-	if info.TenantID != t.tenantID {
+	if !t.owns(info.TenantID) {
 		return nil, &TenantDatabaseAccessDeniedError{TenantID: t.tenantID, Database: name}
 	}
 	return info, nil
@@ -76,7 +78,7 @@ func (t *TenantDatabaseClient) ListDatabases(ctx context.Context) ([]DatabaseInf
 	}
 	filtered := make([]DatabaseInfo, 0, len(all))
 	for _, db := range all {
-		if db.TenantID == t.tenantID {
+		if t.owns(db.TenantID) {
 			filtered = append(filtered, db)
 		}
 	}
@@ -180,13 +182,20 @@ func (t *TenantDatabaseClient) DatabaseBarrierStatus(ctx context.Context, name s
 	return t.inner.DatabaseBarrierStatus(ctx, name)
 }
 
+// owns reports whether a database with the given owner belongs to this tenant.
+// It is the server's rule: a database without an owner is the system tenant's,
+// and the server reports no owner for a database the system tenant creates.
+func (t *TenantDatabaseClient) owns(owner string) bool {
+	return tenantid.Normalize(owner) == tenantid.Normalize(t.tenantID)
+}
+
 // verifyOwnership checks that the named database belongs to this tenant.
 func (t *TenantDatabaseClient) verifyOwnership(ctx context.Context, name string) error {
 	info, err := t.inner.GetDatabase(ctx, name)
 	if err != nil {
 		return err
 	}
-	if info.TenantID != t.tenantID {
+	if !t.owns(info.TenantID) {
 		return &TenantDatabaseAccessDeniedError{TenantID: t.tenantID, Database: name}
 	}
 	return nil
