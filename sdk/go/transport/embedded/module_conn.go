@@ -475,6 +475,15 @@ func (c *ModuleConn) Invoke(ctx context.Context, method string, args, reply any,
 		}
 		return handlerError(err)
 	}
+	// A handler may answer without having looked at its context. The caller of
+	// a call that ended meanwhile gets no reply, as over a listener.
+	if err := hctx.Err(); err != nil {
+		var closed *moduleCallError
+		if errors.As(context.Cause(hctx), &closed) {
+			return closed
+		}
+		return status.FromContextError(err).Err()
+	}
 	return copyMessage(reply, resp)
 }
 
