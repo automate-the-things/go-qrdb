@@ -201,6 +201,52 @@ func TestDial_GivenUpByEveryCaller(t *testing.T) {
 	}
 }
 
+// A hook that ends because this end stopped waiting has not refused the peer,
+// and the far end is not told that it did.
+func TestDial_GivingUpIsNoRefusal(t *testing.T) {
+	ca := newTestCA(t)
+	for name, tc := range map[string]struct {
+		stop func(dialler *party, giveUp context.CancelFunc)
+		want func(error) bool
+	}{
+		"the caller gives up": {
+			stop: func(_ *party, giveUp context.CancelFunc) { giveUp() },
+			want: func(err error) bool { return errors.Is(err, context.Canceled) },
+		},
+		"the endpoint closes": {
+			stop: func(dialler *party, _ context.CancelFunc) { _ = dialler.Close() },
+			want: func(err error) bool { var closed *EndpointClosedError; return errors.As(err, &closed) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			acceptor := newParty(t, ca, "acceptor", nil)
+			dialler := newParty(t, ca, "dialler", nil, func(c *Config) {
+				ask := c.Authorize
+				c.Authorize = func(ctx context.Context, peer *Peer, chain []*x509.Certificate) error {
+					_ = ask(ctx, peer, chain)
+					<-ctx.Done()
+					return fmt.Errorf("ask: %w", ctx.Err())
+				}
+			})
+			ctx, giveUp := context.WithCancel(testContext(t))
+			defer giveUp()
+			got := goDial(ctx, dialler, acceptor.Addr().String())
+			near, far := dialler.next(t).peer, acceptor.next(t).peer
+			tc.stop(dialler, giveUp)
+
+			var refused *PeerRefusedError
+			for end, err := range map[string]error{"Dial": result(t, got).err, "the near end": ended(t, near)} {
+				if !tc.want(err) || errors.As(err, &refused) {
+					t.Errorf("%s got %T %v", end, err, err)
+				}
+			}
+			if err := ended(t, far); errors.As(err, &refused) {
+				t.Errorf("the far end was told of a refusal: %v", err)
+			}
+		})
+	}
+}
+
 func TestDial_RedialsUntilThePeerAnswers(t *testing.T) {
 	const internalError = cryptoErrorBase + 80 // the alert of a server that fails
 	ca := newTestCA(t)

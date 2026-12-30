@@ -60,9 +60,10 @@ type Config struct {
 	// on the end that accepted, with the peer and its verified chain, leaf
 	// first. It is required. An error refuses the peer: the connection is
 	// closed and both ends get a *PeerRefusedError; the other end is not told
-	// the reason. ctx ends with the connection, with the endpoint and, on the
-	// end that dialled, when no call of Dial waits for the connection any
-	// more; it carries no value of theirs. It is called concurrently.
+	// the reason. An error that wraps the one of an ended ctx is no refusal.
+	// ctx ends with the connection, with the endpoint and, on the end that
+	// dialled, when no call of Dial waits for the connection any more; it
+	// carries no value of theirs. It is called concurrently.
 	Authorize func(ctx context.Context, peer *Peer, chain []*x509.Certificate) error
 	// KeepAlive is how long a connection may be silent before this end sends
 	// something to hold it, and an address translator's mapping, open. It is
