@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,7 +137,7 @@ func TestLocalHome_ObsoleteBarrierKeepsTheRetirementFence(t *testing.T) {
 	f.homes.retired["acme"] = tb.Barrier()
 	f.homes.mu.Unlock()
 
-	if _, _, err := f.homes.OpenHome(ctx, seal.WrapTenantBarrier("acme", obsolete)); !errors.Is(err, seal.ErrSealed) {
+	if err := openHomeErr(ctx, f.homes, seal.WrapTenantBarrier("acme", obsolete)); !errors.Is(err, seal.ErrSealed) {
 		t.Fatalf("OpenHome through an obsolete barrier = %v; want seal.ErrSealed", err)
 	}
 	f.homes.mu.Lock()
@@ -145,7 +146,7 @@ func TestLocalHome_ObsoleteBarrierKeepsTheRetirementFence(t *testing.T) {
 	if fenced != tb.Barrier() {
 		t.Fatal("an obsolete barrier cleared the retirement fence")
 	}
-	if _, _, err := f.homes.OpenHome(ctx, tb); !errors.Is(err, errLocalHomeRetired) {
+	if err := openHomeErr(ctx, f.homes, tb); !errors.Is(err, errLocalHomeRetired) {
 		t.Fatalf("OpenHome through the retired barrier = %v; want errLocalHomeRetired", err)
 	}
 }
@@ -213,6 +214,9 @@ func TestLocalHome_HoldWaitsForAClosingPebbleHome(t *testing.T) {
 func TestLocalHome_CloseJoinsARunningClose(t *testing.T) {
 	f := encryptedHomeFixture(t)
 	h := &LocalTenantHome{tenantID: "acme", released: make(chan struct{}), stopExp: func() {}, inflight: 1}
+	// On every path out, before the fixture's Close, which waits for it.
+	end := sync.OnceFunc(func() { endLease(h) })
+	defer end()
 	f.homes.mu.Lock()
 	f.homes.detachLocked(h)
 	f.homes.mu.Unlock()
@@ -226,7 +230,7 @@ func TestLocalHome_CloseJoinsARunningClose(t *testing.T) {
 		t.Fatalf("Close returned (%v) while a detached home still held its store", err)
 	case <-time.After(200 * time.Millisecond):
 	}
-	endLease(h)
+	end()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
@@ -253,14 +257,19 @@ func TestLocalHome_OpenRefusedDuringACloseRetriesAfterIt(t *testing.T) {
 	f.homes.mu.Lock()
 	f.homes.detachLocked(old)
 	f.homes.mu.Unlock()
+	// On every path out, before the fixture's Close, which waits for it.
+	end := sync.OnceFunc(func() {
+		close(old.released)
+		f.homes.endClose(old)
+	})
+	defer end()
 
 	f.homes.openInBackground(context.Background(), "acme")
 	f.homes.opens.Wait()
 	if f.homeIsOpen("acme") {
 		t.Fatal("a home opened while the old one was closing")
 	}
-	close(old.released)
-	f.homes.endClose(old)
+	end()
 	f.homes.opens.Wait()
 	if !f.homeIsOpen("acme") {
 		t.Fatal("the refused open was not retried once the close ended")
