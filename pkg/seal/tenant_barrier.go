@@ -121,8 +121,9 @@ func (t *TenantBarrier) Barrier() *StorageBarrier { return t.barrier }
 // IsSealed reports whether the tenant barrier is in sealed state.
 func (t *TenantBarrier) IsSealed() bool { return t.barrier.IsSealed() }
 
-// Status returns the current tenant barrier status.
-func (t *TenantBarrier) Status() *BarrierStatus { return t.barrier.Status() }
+// Status returns the current tenant barrier status, or the error of
+// StorageBarrier.Status when the barrier's record cannot be read.
+func (t *TenantBarrier) Status() (*BarrierStatus, error) { return t.barrier.Status() }
 
 // Initialize generates a new root key for this tenant, seals it with the best
 // available strategy, and transitions the tenant barrier to the unsealed state.

@@ -403,7 +403,7 @@ func TestBarrierRegistry_ArmTenantShamir_RestoresShamirOnARestartedKeyedBarrier(
 	if restored.Barrier().ShamirArmed() {
 		t.Fatal("a keyed barrier was armed again")
 	}
-	if st := restored.Barrier().Status(); st.ShamirThreshold != 2 || st.ShamirTotal != 3 {
+	if st := mustStatus(t, restored.Barrier()); st.ShamirThreshold != 2 || st.ShamirTotal != 3 {
 		t.Fatalf("restored scheme = %d/%d, want 2/3", st.ShamirThreshold, st.ShamirTotal)
 	}
 

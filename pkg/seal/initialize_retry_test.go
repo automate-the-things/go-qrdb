@@ -170,7 +170,7 @@ func TestInitialize_StoredRootKeyThenError_UnsealConverges(t *testing.T) {
 			if err := b.Unseal(ctx, initRetryCreds()); err != nil {
 				t.Fatalf("Unseal with the init secret: %v", err)
 			}
-			if b.Status().InitializedAt.IsZero() {
+			if mustStatus(t, b).Strategy == "" {
 				t.Error("the barrier reports it was never initialized")
 			}
 			assertUsableAcrossRestart(t, b, &tc, NewDeferredSoftwareStrategy())

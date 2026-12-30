@@ -3335,7 +3335,7 @@ export interface DatabaseBarrierConfig {
 
 /** A database barrier's state: whether it is sealed, the strategy protecting
  * its root key, and when it was first initialized. A Shamir database's custody
- * is initialized exactly when `initializedAt` is present. The Go SDK's
+ * is initialized exactly when `strategy` is not empty. The Go SDK's
  * `DatabaseBarrierStatus`. */
 export interface DatabaseBarrierStatus {
     /** Whether the barrier is sealed. */
@@ -3344,7 +3344,8 @@ export interface DatabaseBarrierStatus {
     readonly strategy: string;
     /** Whether the strategy uses dedicated hardware. */
     readonly hardwareBacked: boolean;
-    /** RFC 3339 time the barrier was first initialized; absent until then. */
+    /** RFC 3339 time the barrier was first initialized; absent until then, and
+     * when the server kept no time. */
     readonly initializedAt?: string;
     /** The database barrier's cluster seal state (wire `cluster_seal`).
      * Absent from a server that does not report it. */

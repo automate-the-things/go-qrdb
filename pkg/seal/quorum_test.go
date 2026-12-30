@@ -461,7 +461,7 @@ func TestQuorum_RevocationIsAQuorumGatedRekey(t *testing.T) {
 	if _, ok := roster.Holder("h5"); ok || roster.Total != 4 {
 		t.Fatalf("revoked holder still in roster (total %d)", roster.Total)
 	}
-	if st := f.b.Status(); st.ShamirTotal != 4 {
+	if st := mustStatus(t, f.b); st.ShamirTotal != 4 {
 		t.Fatalf("status total = %d, want 4", st.ShamirTotal)
 	}
 
