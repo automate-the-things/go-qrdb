@@ -20,6 +20,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/oneread"
 )
 
 // ---------------------------------------------------------------------------
@@ -422,6 +424,79 @@ func TestTableService_ForeignKeyScanErrorPropagates(t *testing.T) {
 		Database: "shop", Table: "users", ForeignKey: testForeignKey("fk_a"),
 	})
 	require.True(t, errors.As(err, &meta), "err = %v", err)
+}
+
+// scanCountingStore counts the prefix scans made through it.
+type scanCountingStore struct {
+	*fakeCatalogStore
+	scans int
+}
+
+func (s *scanCountingStore) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+	s.scans++
+	return s.fakeCatalogStore.Scan(ctx, prefix)
+}
+
+// TestTableService_ReferencingForeignKeysShareAScan proves a caller that
+// carries a oneread.Memo gets every parent's answer from one scan, that a
+// failed scan is not kept, and that a caller without one always reads the
+// catalog as it is.
+func TestTableService_ReferencingForeignKeysShareAScan(t *testing.T) {
+	svc, store := newFKTestService(t)
+	counting := &scanCountingStore{fakeCatalogStore: store}
+	svc.kv = counting
+	ctx := context.Background()
+	add := func(name string) {
+		t.Helper()
+		require.NoError(t, svc.AddForeignKey(ctx, &CreateTableForeignKeyRequest{
+			Database: "shop", Table: "users", ForeignKey: testForeignKey(name),
+		}))
+	}
+	add("fk_a")
+
+	work := oneread.With(ctx, &oneread.Memo{})
+	store.injectScanErr = errors.New("scan unavailable")
+	_, err := svc.ReferencingForeignKeys(work, "shop", "companies")
+	require.Error(t, err)
+
+	counting.scans = 0
+	for range 2 {
+		refs, err := svc.ReferencingForeignKeys(work, "shop", "companies")
+		require.NoError(t, err)
+		assert.Equal(t, []TableForeignKey{{Table: "users", ForeignKey: testForeignKey("fk_a")}}, refs)
+		refs, err = svc.ReferencingForeignKeys(work, "shop", "orders")
+		require.NoError(t, err)
+		assert.Empty(t, refs)
+	}
+	assert.Equal(t, 1, counting.scans)
+
+	add("fk_b")
+	refs, err := svc.ReferencingForeignKeys(ctx, "shop", "companies")
+	require.NoError(t, err)
+	assert.Len(t, refs, 2, "a caller without a memo sees the constraint just added")
+
+	// The name check never answers from a memo: fk_b is taken although the
+	// memo was filled before it existed.
+	var taken *TableForeignKeyAlreadyExistsError
+	err = svc.AddForeignKey(work, &CreateTableForeignKeyRequest{
+		Database: "shop", Table: "orders", ForeignKey: testForeignKey("fk_b"),
+	})
+	require.ErrorAs(t, err, &taken)
+	assert.Equal(t, "users", taken.Table)
+}
+
+// TestTableService_ForeignKeyScanRefusesABrokenRecord proves a record that
+// does not decode fails the lookup instead of hiding its constraints.
+func TestTableService_ForeignKeyScanRefusesABrokenRecord(t *testing.T) {
+	svc, store := newFKTestService(t)
+	ctx := context.Background()
+	for _, broken := range []string{`{"name":"users","columns":[`, `{"name":"users","foreign_keys":7}`} {
+		store.data[tableMetadataKey("shop", "users")].value = []byte(broken)
+		_, err := svc.ReferencingForeignKeys(ctx, "shop", "companies")
+		var meta *TableMetadataError
+		require.ErrorAs(t, err, &meta, "record %s", broken)
+		assert.Equal(t, "unmarshal", meta.Op)
+	}
 }
 
 // TestTableService_DropColumnDropsReferencingConstraints asserts a column

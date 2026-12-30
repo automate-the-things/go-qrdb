@@ -3364,6 +3364,8 @@ coverage-vector-bloom: | _cover-dir ## Generate bloom filter coverage report
 GORM_DIR  := sdk/go/gorm/conformance
 # GORM_TAGS is gormconformance plus the tags it needs to build.
 GORM_TAGS := gormconformance,codec_json,raft,qrdb_sql,qrdb_embedded
+# GORM_SUITE is the test command runner.go runs and reconciles with the allowlist.
+GORM_SUITE := go test -tags "$(GORM_TAGS)" -timeout 20m ./...
 
 .PHONY: test-gorm
 test-gorm: ## Compile-check the GORM conformance harness (does not run the suite)
@@ -3385,15 +3387,15 @@ gorm-suite-clean: ## Remove the materialized upstream GORM test suite
 
 .PHONY: conformance-test-gorm-node
 conformance-test-gorm-node: gorm-suite-sync ## Run+reconcile the GORM suite with the stock MySQL dialector over a complete in-process node
-	cd $(GORM_DIR) && go run runner.go -target=node
+	cd $(GORM_DIR) && go run runner.go -target=node $(GORM_SUITE)
 
 .PHONY: conformance-test-gorm-mysql
 conformance-test-gorm-mysql: build-server gorm-suite-sync ## Run+reconcile the GORM suite over qrdb's MySQL wire protocol server
-	cd $(GORM_DIR) && go run runner.go -target=mysql
+	cd $(GORM_DIR) && go run runner.go -target=mysql $(GORM_SUITE)
 
 .PHONY: conformance-test-gorm-pgsql
 conformance-test-gorm-pgsql: build-server gorm-suite-sync ## Run+reconcile the GORM suite over qrdb's PostgreSQL wire protocol server
-	cd $(GORM_DIR) && go run runner.go -target=pgsql
+	cd $(GORM_DIR) && go run runner.go -target=pgsql $(GORM_SUITE)
 
 .PHONY: conformance-test-gorm
 conformance-test-gorm: conformance-test-gorm-node conformance-test-gorm-mysql conformance-test-gorm-pgsql ## Run all three GORM conformance targets
@@ -3525,7 +3527,7 @@ help:
 	@echo "  docker-run-release           Run production container"
 	@echo "  docker-run-devcontainer      Run devcontainer shell"
 	@echo ""
-	@echo "GORM Conformance (separate module at sdk/go/gorm/conformance; RED by design, see README):"
+	@echo "GORM Conformance (separate module at sdk/go/gorm/conformance; see its README):"
 	@echo "  gorm-suite-sync                  Fetch/verify/materialize the upstream GORM test suite"
 	@echo "  gorm-suite-clean                 Remove the materialized upstream GORM test suite"
 	@echo "  test-gorm                        Compile-check the harness (go vet -tags gormconformance)"
