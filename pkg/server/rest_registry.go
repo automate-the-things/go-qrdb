@@ -18,6 +18,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
@@ -128,6 +129,17 @@ type restServiceRegistry struct {
 	// their tenant's collection limit. nil when the tenant service records
 	// no usage.
 	collectionMeter *collectionMeter
+
+	// gate refuses the MVCC, watch, lease and lock services the operator
+	// turned off. The registries the listeners and ServiceRegistry hand out
+	// carry it; those the node uses itself refuse nothing (see
+	// Server.nodeServiceRegistry).
+	gate capabilitygate.Gate
+}
+
+// withCapabilityGate makes the registry refuse the services g turns off.
+func withCapabilityGate(g capabilitygate.Gate) RESTRegistryOption {
+	return func(r *restServiceRegistry) { r.gate = g }
 }
 
 // withClusterSealRegistry makes the registry enforce cluster seals; see
@@ -732,7 +744,7 @@ func (r *restServiceRegistry) applyQuota(svcs *DatabaseServices, tenantID string
 		db = svcs.Name
 	}
 	locks := func() (sqlitevfs.LockServiceLocker, error) {
-		svc, err := r.LockService(tenantID, db)
+		svc, err := r.nodeLockService(tenantID, db)
 		if err != nil {
 			return nil, err
 		}
@@ -1214,6 +1226,9 @@ func (r *restServiceRegistry) MVCCService(tenantID, db string) (service.MVCCKVSe
 	if err != nil {
 		return nil, err
 	}
+	if err := r.gate.MVCCRefusal(); err != nil {
+		return nil, err
+	}
 	if svcs.MVCC == nil {
 		return nil, notImplemented("mvcc", "")
 	}
@@ -1224,6 +1239,9 @@ func (r *restServiceRegistry) MVCCService(tenantID, db string) (service.MVCCKVSe
 func (r *restServiceRegistry) WatchService(tenantID, db string) (service.WatchServicer, error) {
 	svcs, err := r.resolve(tenantID, db)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.gate.WatchRefusal(); err != nil {
 		return nil, err
 	}
 	if svcs.Watch == nil {
@@ -1263,6 +1281,9 @@ func databaseUnservedError(dbase *database.Database, tenantID, db string) error 
 func (r *restServiceRegistry) LeaseService(tenantID, db string) (service.LeaseServicer, error) {
 	svcs, err := r.resolve(tenantID, db)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.gate.LeaseRefusal(); err != nil {
 		return nil, err
 	}
 	if svcs.Lease == nil {
@@ -1442,6 +1463,24 @@ func (r *restServiceRegistry) LockService(tenantID, db string) (service.LockServ
 	if err != nil {
 		return nil, err
 	}
+	if err := r.gate.LockRefusal(); err != nil {
+		return nil, err
+	}
+	return lockServiceOf(svcs)
+}
+
+// nodeLockService is LockService for a lock the node takes itself, which a
+// turned-off lock service does not refuse.
+func (r *restServiceRegistry) nodeLockService(tenantID, db string) (service.LockServicer, error) {
+	svcs, err := r.resolve(tenantID, db)
+	if err != nil {
+		return nil, err
+	}
+	return lockServiceOf(svcs)
+}
+
+// lockServiceOf builds the lock service over svcs' engines.
+func lockServiceOf(svcs *DatabaseServices) (service.LockServicer, error) {
 	if svcs.Transaction == nil || svcs.Lease == nil || svcs.Watch == nil || svcs.MVCC == nil {
 		return nil, notImplemented("lock", "")
 	}

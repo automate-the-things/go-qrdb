@@ -107,17 +107,19 @@ discovery:
   token_cluster_size: 0
 
 mvcc:
-  # enabled: narrows the feature in either mode. Omitted (null) means enabled.
+  # enabled: false refuses every caller of the service, in either mode, with an
+  # error naming the key. The node's own uses keep working. Omitted (null) means
+  # enabled. mvcc.enabled: false beside an etcd listener is refused at load.
   # enabled: true
 
 watch:
-  # enabled: same semantics as mvcc.enabled.
+  # enabled: same semantics as mvcc.enabled. false also turns off locks.
   # enabled: true
   buffer_size: 1024
   max_watchers: 0
 
 lease:
-  # enabled: same semantics as mvcc.enabled.
+  # enabled: same semantics as mvcc.enabled. false also turns off locks.
   # enabled: true
   min_ttl: 5
   max_ttl: 0
