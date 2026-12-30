@@ -25,3 +25,8 @@ licence Apache-2.0
 licence ISC
 # File-level copyleft: a change to one of its files is published under MPL-2.0.
 licence MPL-2.0
+
+# SQLite's code is dedicated to the public domain (SPDX `blessing`). A dedication
+# is no licence, so it cannot be on the list above. This exception covers this
+# dependency only.
+exception modernc.org/sqlite | blessing | shipped | pkg/sqlitevfs/moderncvfs and cmd/qrdb (the SQLite storage and `qrdb sqlite`) | SQLite's authors dedicated its code to the public domain; the dedication asks nothing of a user | owner ruling 2394
