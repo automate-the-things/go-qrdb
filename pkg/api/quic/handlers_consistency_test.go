@@ -15,6 +15,7 @@ package quic
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -679,6 +680,38 @@ func TestReadOptsFromWire_Eventual_SetsAllowStale(t *testing.T) {
 	}
 	if !opts.AllowStale {
 		t.Error("AllowStale should be true for Eventual")
+	}
+}
+
+func TestReadOptsFromString(t *testing.T) {
+	for _, tc := range []struct {
+		level     string
+		want      consistency.ReadOptions
+		wantLevel bool
+	}{
+		{"", consistency.ReadOptions{}, false},
+		{"strong", consistency.ReadOptions{Consistency: consistency.Strong}, true},
+		{"linearizable", consistency.ReadOptions{Consistency: consistency.Linearizable}, true},
+		{"eventual", consistency.ReadOptions{Consistency: consistency.Eventual, AllowStale: true}, true},
+	} {
+		got, ok, err := readOptsFromString(tc.level)
+		if err != nil {
+			t.Errorf("readOptsFromString(%q): %v", tc.level, err)
+		}
+		if got != tc.want || ok != tc.wantLevel {
+			t.Errorf("readOptsFromString(%q) = (%+v, %t), want (%+v, %t)", tc.level, got, ok, tc.want, tc.wantLevel)
+		}
+	}
+}
+
+func TestReadOptsFromString_UnknownLevelIsRefused(t *testing.T) {
+	_, ok, err := readOptsFromString("sometimes")
+	var unknown *consistency.UnknownLevelError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("error = %v, want *consistency.UnknownLevelError", err)
+	}
+	if ok {
+		t.Error("expected false for an unknown level")
 	}
 }
 

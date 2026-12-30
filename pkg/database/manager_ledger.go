@@ -521,8 +521,10 @@ type createUndo struct {
 	cfg DatabaseConfig
 
 	// dirs are the directories this Create asked for and made itself, in the
-	// order it made them (see mkdirAll).
-	dirs []string
+	// order it made them (see mkdirAll), each with the identity its Mkdir
+	// gave it: run removes a directory only through a handle proved to be
+	// that one (removeMadeDir).
+	dirs []madeDir
 
 	// backends are the backends this Create opened.
 	backends []Backend
@@ -541,6 +543,11 @@ type createUndo struct {
 	// incarnation is the incarnation of the record this Create made: the
 	// undo removes that record and no other.
 	incarnation string
+
+	// generation is the number the catalog gave this Create
+	// (DatabaseMeta.Generation), or 0 while it is not known: each store
+	// root the Create makes is recorded under it (makeStoreRoot).
+	generation uint64
 
 	// unrecorded is a namespace claim release this Create could neither
 	// make nor record (unrecordedRelease): run keeps the catalog record.
@@ -566,21 +573,64 @@ type createUndo struct {
 // which call made path is never a guess: a directory that already existed, by
 // whoever's hand, is not this create's to remove.
 func (u *createUndo) mkdirAll(path string) error {
+	_, err := u.mkdirOwn(path)
+	return err
+}
+
+// mkdirOwn is mkdirAll, reporting whether this call's own os.Mkdir made
+// path: the only evidence that a directory is the create's.
+func (u *createUndo) mkdirOwn(path string) (bool, error) {
 	path = filepath.Clean(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return err
+		return false, err
 	}
 	err := os.Mkdir(path, 0o750)
 	if err == nil {
-		u.dirs = append(u.dirs, path)
-		return nil
+		// The identity is taken now, before anything else can stand at
+		// the path; a directory whose identity cannot be read is still
+		// the create's, but run proves nothing by it and keeps it.
+		info, _ := os.Lstat(path)
+		u.dirs = append(u.dirs, madeDir{path: path, info: info})
+		return true, nil
 	}
 	if errors.Is(err, fs.ErrExist) {
 		if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
-			return nil
+			return false, nil
 		}
 	}
-	return err
+	return false, err
+}
+
+// destroyObjstore destroys the object store this create opened through
+// its data directory alone, and only once that directory is proved the one
+// this create's own Mkdir made (openMadeDir): the opener reads the prefix
+// it deletes from the directory's marker and removes its local state, so a
+// directory put at the path since -- the one an ownership refusal
+// (noteStoreRoot) found there -- would name another store's objects. A
+// data directory this create did not make, or one that is not that
+// directory any more, is refused and nothing is destroyed: the objects are
+// orphaned, never another store's deleted. One that is gone holds nothing
+// to destroy.
+func (u *createUndo) destroyObjstore(ctx context.Context) error {
+	store := *u.objstore
+	if strings.TrimSpace(store.DataDir) == "" {
+		return u.m.objstore.Destroy(ctx, store)
+	}
+	want := filepath.Clean(store.DataDir)
+	for _, d := range u.dirs {
+		if d.path != want {
+			continue
+		}
+		dir, err := openMadeDir(d)
+		if err != nil || dir == nil {
+			return err
+		}
+		store.Root = dir
+		derr := u.m.objstore.Destroy(ctx, store)
+		_ = dir.Close()
+		return derr
+	}
+	return &StoreRootUnprovenError{Root: store.DataDir}
 }
 
 // run closes and removes everything the Create made, and returns cause, the
@@ -635,7 +685,7 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 		// A store that cannot be destroyed leaves orphan objects only: they
 		// are unreadable without the local state removed below.
 		undoCtx, cancel := DropRollbackContext(ctx)
-		if err := u.m.objstore.Destroy(undoCtx, *u.objstore); err != nil {
+		if err := u.destroyObjstore(undoCtx); err != nil {
 			u.m.logger.Warn("failed to destroy the object store of a database whose create failed",
 				slog.String("name", u.name), slog.Any("error", err))
 		}
@@ -670,8 +720,30 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 			return &CatalogOrphanError{Name: u.name, TenantID: u.tenantID, Err: cause, Cleanup: err}
 		}
 	}
+	self := keyFor(u.tenantID, u.name)
+	// The ownership checks read the catalog within the rollback bound, not
+	// under the create's context, which may be what ended.
+	dirCtx, cancelDirs := DropRollbackContext(ctx)
+	defer cancelDirs()
 	for i := len(u.dirs) - 1; i >= 0; i-- {
-		_ = os.RemoveAll(u.dirs[i])
+		// A directory this create made may since hold another database's
+		// store: an in-flight create of another name, a registered database
+		// or a catalog record under it keeps it, and so does a check that
+		// could not tell.
+		d := u.dirs[i]
+		if u.m != nil && u.m.ownedByAnother(dirCtx, self, d.path) {
+			u.m.logger.Warn("create rollback kept a directory another database owns",
+				"database", u.name, "dir", d.path)
+			continue
+		}
+		// Only the directory this create's Mkdir made, through a handle
+		// proved to be it: a directory put at the path since -- the one
+		// an ownership refusal (noteStoreRoot) found there -- keeps
+		// everything it holds (invariants D1 and D4, docs/plans/923.md).
+		if err := removeMadeDir(d); err != nil && u.m != nil {
+			u.m.logger.Warn("create rollback kept a directory it could not prove its own",
+				"database", u.name, "dir", d.path, "error", err)
+		}
 	}
 	return cause
 }
@@ -725,7 +797,9 @@ func createOutcomeUnknown(err error) bool {
 	if !errors.As(err, &write) {
 		return false
 	}
-	return quicraft.MaybeApplied(err) ||
+	var unknown *batchOutcomeUnknownError
+	return errors.As(err, &unknown) ||
+		quicraft.MaybeApplied(err) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, context.Canceled)
 }
