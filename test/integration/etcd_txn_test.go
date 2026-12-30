@@ -92,3 +92,64 @@ func TestEtcd_TxnBranchIsOneRevision(t *testing.T) {
 		t.Errorf("deleted range: %d kvs remain, want 0", len(gone.Kvs))
 	}
 }
+
+// TestEtcd_TxnLeaseCompare proves that the upstream client's compare on a
+// lease decides a transaction, at the top level and nested, over one key, a
+// prefix and an absent key, and that a put in the chosen branch attaches the
+// lease it names.
+func TestEtcd_TxnLeaseCompare(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	granted, err := cli.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	id := granted.ID
+	put, err := cli.Txn(ctx).
+		If(clientv3.Compare(clientv3.LeaseValue("/lc/k/1"), "=", clientv3.NoLease)).
+		Then(clientv3.OpPut("/lc/k/1", "v", clientv3.WithLease(id)), clientv3.OpPut("/lc/k/2", "v", clientv3.WithLease(id))).
+		Commit()
+	if err != nil {
+		t.Fatalf("leased puts: %v", err)
+	}
+	if !put.Succeeded || len(put.Responses) != 2 {
+		t.Fatalf("leased puts: succeeded=%v responses=%d, want true and 2", put.Succeeded, len(put.Responses))
+	}
+	ttl, err := cli.TimeToLive(ctx, id, clientv3.WithAttachedKeys())
+	if err != nil {
+		t.Fatalf("TimeToLive: %v", err)
+	}
+	if len(ttl.Keys) != 2 {
+		t.Errorf("keys attached to the lease: %q, want the two put", ttl.Keys)
+	}
+
+	for _, tc := range []struct {
+		name string
+		cmp  clientv3.Cmp
+		want bool
+	}{
+		{"its lease", clientv3.Compare(clientv3.LeaseValue("/lc/k/1"), "=", id), true},
+		{"not its lease", clientv3.Compare(clientv3.LeaseValue("/lc/k/1"), "!=", id), false},
+		{"above none", clientv3.Compare(clientv3.LeaseValue("/lc/k/1"), ">", clientv3.NoLease), true},
+		{"below its lease", clientv3.Compare(clientv3.LeaseValue("/lc/k/1"), "<", id), false},
+		{"prefix", clientv3.Compare(clientv3.LeaseValue("/lc/k/").WithPrefix(), "=", id), true},
+		{"prefix, no lease", clientv3.Compare(clientv3.LeaseValue("/lc/k/").WithPrefix(), "=", clientv3.NoLease), false},
+		{"absent", clientv3.Compare(clientv3.LeaseValue("/lc/absent"), "=", clientv3.NoLease), true},
+		{"absent, a lease", clientv3.Compare(clientv3.LeaseValue("/lc/absent"), "=", id), false},
+	} {
+		resp, err := cli.Txn(ctx).If(tc.cmp).Then(clientv3.OpTxn([]clientv3.Cmp{tc.cmp}, nil, nil)).
+			Else(clientv3.OpTxn([]clientv3.Cmp{tc.cmp}, nil, nil)).Commit()
+		if err != nil {
+			t.Fatalf("%s: Txn: %v", tc.name, err)
+		}
+		if resp.Succeeded != tc.want {
+			t.Errorf("%s: succeeded=%v, want %v", tc.name, resp.Succeeded, tc.want)
+		}
+		if nested := resp.Responses[0].GetResponseTxn(); nested == nil || nested.Succeeded != tc.want {
+			t.Errorf("%s: nested response %v, want succeeded=%v", tc.name, nested, tc.want)
+		}
+	}
+}
