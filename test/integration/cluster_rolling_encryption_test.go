@@ -1,17 +1,15 @@
-// Copyright 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -40,6 +38,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -681,19 +680,29 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 		restartedAt[i] = len(l.String())
 	}
 	c.restart(t, coord)
-	// A restarted replica withholds its vote, and ignores TimeoutNow, for
-	// about one election timeout after it starts: a leader may still count
-	// its pre-restart acknowledgement toward a read lease (go-quicraft
-	// v1.0.0-rc.2, LeaseRead). A transfer asked within that window does not
-	// complete, so it is asked again until the window has passed.
-	var out string
-	var err error
-	if !pollUntil(60*time.Second, 500*time.Millisecond, func() bool {
-		out, err = runQRDB(t, cli, c.nodes[second].cliArgsFor(ca, c.adminCert, c.adminKey, multiProtocols[0]),
+	// A replica that has just restarted ignores a transfer request during its
+	// vote hold-down, about one election timeout in which a leader may still
+	// count its pre-restart acknowledgement toward a read lease (go-quicraft
+	// v1.0.0-rc.2, LeaseRead), and the request then answers
+	// the typed transfer timeout with leadership where it was; the operator
+	// asks again, and so does the test. Only that timeout is asked again: any
+	// other answer fails the test at once, so a transfer that breaks some
+	// other way is not retried into a pass.
+	var transferOut string
+	var transferErr error
+	if !pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+		transferOut, transferErr = runQRDB(t, cli, c.nodes[second].cliArgsFor(ca, c.adminCert, c.adminKey, multiProtocols[0]),
 			"admin", "member", "transfer-leadership", strconv.Itoa(coord+1), "--shard-id", "1")
-		return err == nil && strings.Contains(out, "OK")
+		if transferErr == nil && strings.Contains(transferOut, "OK") {
+			return true
+		}
+		if !leaderTransferTimedOut(transferOut, transferErr) {
+			t.Fatalf("qrdb admin member transfer-leadership %d answered other than OK or the transfer timeout: %v: %s",
+				coord+1, transferErr, transferOut)
+		}
+		return false
 	}) {
-		t.Fatalf("qrdb admin member transfer-leadership %d: %v: %s", coord+1, err, out)
+		t.Fatalf("qrdb admin member transfer-leadership %d: %v: %s", coord+1, transferErr, transferOut)
 	}
 	waitForLeaderViaAdmin(t, ca, []int{adminPorts[coord]}, 60*time.Second)
 	// The term at which the restarted coordinator leads shard 1 again. A
@@ -788,6 +797,62 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 		t.Errorf("hand-ons named owners %v, want three distinct", owners)
 	}
 }
+
+// leaderTransferTimedOut reports whether a transfer-leadership run answered
+// the typed transfer timeout (service.LeaderTransferTimeoutError, which the
+// CLI prints on every transport). The pattern is the typed error's own
+// message (leaderTransferTimeoutPattern), so it follows the error's wording
+// rather than a copy of it.
+func leaderTransferTimedOut(out string, err error) bool {
+	if leaderTransferTimeoutPattern.MatchString(out) {
+		return true
+	}
+	return err != nil && leaderTransferTimeoutPattern.MatchString(err.Error())
+}
+
+// TestLeaderTransferTimedOut_MatchesOnlyTheTypedError pins the retry test's
+// matcher: every rendering of the typed transfer timeout, in the output or
+// the error, is a timeout; any other failure, including one quoting part of
+// its wording, is not, so the retry never masks it.
+func TestLeaderTransferTimedOut_MatchesOnlyTheTypedError(t *testing.T) {
+	for _, e := range []*service.LeaderTransferTimeoutError{
+		{ShardID: 7, FromReplicaID: 1, ToReplicaID: 3, Timeout: 30 * time.Second},
+		{ShardID: 12, FromReplicaID: 2, Timeout: 1500 * time.Millisecond},
+		{ShardID: 1, FromReplicaID: 3, ToReplicaID: 2, Timeout: 2*time.Minute + 5*time.Second},
+	} {
+		if !leaderTransferTimedOut("Error: "+e.Error()+"\n", errors.New("exit status 1")) {
+			t.Fatalf("output %q not recognised as the transfer timeout", e.Error())
+		}
+		if !leaderTransferTimedOut("", fmt.Errorf("transfer: %w", e)) {
+			t.Fatalf("error %q not recognised as the transfer timeout", e.Error())
+		}
+	}
+	for _, out := range []string{
+		"",
+		"Error: service: shard 7: no raft leader known after 30s",
+		"Error: the transfer did not complete after the node stopped",
+		"Error: unknown shard 7",
+	} {
+		if leaderTransferTimedOut(out, errors.New("exit status 1")) {
+			t.Fatalf("%q taken for the transfer timeout", out)
+		}
+	}
+}
+
+// leaderTransferTimeoutPattern matches any message of
+// *service.LeaderTransferTimeoutError: one rendered with marker values, its
+// text quoted and each marker opened to the values a real one carries.
+var leaderTransferTimeoutPattern = func() *regexp.Regexp {
+	const shard, from, to, bound = 918273, 827364, 736455, 645546 * time.Millisecond
+	msg := regexp.QuoteMeta((&service.LeaderTransferTimeoutError{
+		ShardID: shard, FromReplicaID: from, ToReplicaID: to, Timeout: bound,
+	}).Error())
+	msg = strings.Replace(msg, strconv.Itoa(shard), `\d+`, 1)
+	msg = strings.Replace(msg, strconv.Itoa(from), `\d+`, 1)
+	msg = strings.Replace(msg, " to replica "+strconv.Itoa(to), `(?: to replica \d+)?`, 1)
+	msg = strings.Replace(msg, regexp.QuoteMeta(bound.String()), `[0-9][0-9a-zµ.]*`, 1)
+	return regexp.MustCompile(msg)
+}()
 
 // waitForAwaitingOwner waits for the one owner not in done whose log says it
 // awaits its own credential for the system-scope migration, and returns its

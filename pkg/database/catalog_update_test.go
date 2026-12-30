@@ -1,12 +1,27 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package database
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // swapHookStore is a catalog store whose CompareAndSwap runs beforeSwap
@@ -14,13 +29,17 @@ import (
 // landing between Update's read and its swap, made deterministic.
 type swapHookStore struct {
 	*kvstore.MemoryKVStore
+	batch      testBatch
 	beforeSwap func()
-	swaps      int
-	swapErr    error
+	// swaps counts the swaps of records, not of their revisions.
+	swaps   int
+	swapErr error
 }
 
 func (s *swapHookStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	s.swaps++
+	if strings.HasPrefix(key, CatalogKeyPrefix) {
+		s.swaps++
+	}
 	if s.swapErr != nil {
 		return false, s.swapErr
 	}
@@ -160,7 +179,7 @@ func TestKVCatalog_UpdateReturnsTheMutationsErrorUnwritten(t *testing.T) {
 // A database dropped through one node stays dropped when a node still
 // holding it updates its configuration.
 func TestManager_UpdateThroughAStaleHandleDoesNotResurrectADrop(t *testing.T) {
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
@@ -195,7 +214,7 @@ func TestManager_UpdateThroughAStaleHandleDoesNotResurrectADrop(t *testing.T) {
 // A database dropped and created again through one node keeps its new
 // record when a node still holding the old incarnation updates it.
 func TestManager_UpdateThroughAStaleHandleKeepsTheNewIncarnation(t *testing.T) {
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
@@ -241,3 +260,13 @@ func TestManager_UpdateThroughAStaleHandleKeepsTheNewIncarnation(t *testing.T) {
 		t.Fatalf("record after the stale update = %+v, want the re-created incarnation, unchanged", got)
 	}
 }
+
+func (s *swapHookStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.batch.apply(ctx, s, s.MemoryKVStore, guards, writes)
+}
+
+func (s *swapHookStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+func (*swapHookStore) HasGuardedBatch() bool { return true }

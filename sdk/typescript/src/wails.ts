@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 import type {
     AdminClient,
@@ -435,7 +434,8 @@ function wrapBindings(
  * mapped by a wire module (AuthFactorBinding): fromSnake would also rename
  * free-form keys such as a factor's metadata. Also for documents whose keys
  * are the wire format itself (ABACPolicyBinding: policies carry apiVersion
- * and user-keyed label, variable and match maps).
+ * and user-keyed label, variable and match maps), and for answers keyed by
+ * the user's own names (KVBinding, SQLBinding).
  */
 function wrapErrors(
     b: Record<string, (...args: unknown[]) => Promise<unknown>>,
@@ -643,7 +643,8 @@ export class WailsClient implements Client {
 
     /** @inheritdoc */
     get kv(): KVClient {
-        const b = wrapBindings(getBindings().main.KVBinding);
+        // Not wrapBindings: a scan is keyed by the user's keys.
+        const b = wrapErrors(getBindings().main.KVBinding);
         // Every KV binding takes the scoped database first, as MVCC does, so
         // browsing, saves and lookups reach the same database; "" is the
         // connection's default database.
@@ -1739,7 +1740,9 @@ export class WailsClient implements Client {
 
     /** @inheritdoc */
     get sql(): SQLClient {
-        const b = wrapBindings(getBindings().main.SQLBinding);
+        // Not wrapBindings: a row is keyed by the user's column names, and the
+        // envelope (columns, rows, rowCount, duration) has no snake_case field.
+        const b = wrapErrors(getBindings().main.SQLBinding);
         return {
             query: async (query: string, database: string): Promise<SQLQueryResult> => {
                 return b.Execute(query, database) as Promise<SQLQueryResult>;

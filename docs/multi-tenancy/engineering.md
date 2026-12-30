@@ -1112,6 +1112,7 @@ it:
 |---|---|
 | get / delete | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:delete)` |
 | update | `AuthorizeTenantUpdate(ctx, id, patch)` — `tenants:update` for a descriptive field, `tenants:set_isolation` when `patch.IsolationType` is set, `tenants:set_status` when `patch.Status` is set |
+| get / set enrollment settings | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:set_enrollment)`, a get then `AuthorizeCrossTenantRead(ctx, id, tenants:read)`: a strict tenant's record is neither read nor set from outside it; `enrollpolicy.Service` stores the record in the tenant's home store (`__sys:enrollment/<tenant>`), one compare-and-swap per change |
 | quotas / entitlements | route permission `tenants:set_quotas` / `tenants:set_entitlements` (cross-scope), re-checked against `id` |
 | create | route permission `tenants:create` (cross-scope) |
 | list | `FilterTenantList` — every tenant with `tenants:list:cross` against `system`, else the caller's own; any refusal other than an RBAC denial is returned, not narrowed |
@@ -1219,6 +1220,12 @@ barrier, system-barrier quota and hardware seal strategies **all denied** until
 an operator grants them. Full reference:
 [../configuration/](../configuration/).
 
+The database, raft-group and dedicated-WAL limits hold for every database the
+tenant already has, including one created by a release that did not count it. A
+create past a limit is refused and writes nothing, two concurrent creates cannot
+share the last slot, and a drop frees its slot. A node without a seal enforces
+the limits set on the tenant; it reads no `default_quotas`.
+
 ## Encryption at rest
 
 | Data | Encryption |
@@ -1303,7 +1310,7 @@ it leaves the key plane off, with a warning.
 | Isolation mode not in `AllowedIsolationModes` | `*EntitlementError` | **yes** |
 | Seal strategy not in `AllowedBarrierModes` | `*EntitlementError` | **yes** — hardware is fail-closed by default |
 | Quota exceeded | `*quota.ExceededError`, before delegating | **yes** |
-| Barrier tier without `storage.volume_pools` | `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`) | **yes** |
+| Barrier tier without `storage.volume_pools`, at create or on an isolation change to `barrier` | `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`), 422 / `FailedPrecondition` | **yes** |
 | Unknown tenant, tenant service configured | `*service.TenantNotFoundError`, 404 / `NotFound` | **yes** |
 | Unknown tenant, **no** tenant service | **accepted** — the documented gap above | **no** |
 | Tenant barrier sealed | `*service.BarrierSealedError`, 503 / `Unavailable` | **yes** |
@@ -1490,6 +1497,7 @@ Store key:
 |---|---|---|---|---|---|
 | Tenant record: isolation, plan, usage, volume pool, auto-unseal | `__sys:tenants/{id}` (`metadataPrefix`, `pkg/tenant/service.go`) | SYS | `TenantService.CreateTenant`, `UpdateQuotas`, `UpdateEntitlements`, usage counters | `pkg/server/rest_registry.go` (every request), `pkg/tenant/store_resolver.go`, `pkg/server/tenant_infra.go` (boot), `quota.Reconciler` | **Yes**, minus the identity-object counters |
 | Tombstone | `__sys:tenants-deleted/{id}` (`tombstonePrefix`, `pkg/tenant/tombstone.go`) | SYS | `TenantService.fence` | `TenantService.CreateTenant`, `pkg/tenant/store_resolver.go`, `pkg/tenant/deleted_tenants.go` | **Yes** |
+| Trusted domain entry: the one tenant that holds a domain name | `__sys:tenants-trusted-domains/{name}` (`keyPrefix`, `internal/trusteddomain/trusteddomain.go`) | SYS | `trusteddomain.Store` (`Set`, `Remove`); no operation calls it yet | `trusteddomain.Store` (`Get`, `Match`, `List`), on every node and with the tenant's barrier sealed | **Yes** |
 | Placement | `__sys:placement/{t}/{db}` (`PlacementPrefix`, `pkg/placement/store.go`) | SYS | `pkg/service/database_service.go` | `pkg/server/tenant_shard_reconciler.go`, `pkg/clusterkeys/receiver.go`, `pkg/server/raft_backend_factory.go` | **Yes**, with opaque database ids (S5) |
 | Volume-pool assignment | `__sys:volumepool/assign/{id}` (`AssignmentKeyPrefix`, `pkg/volume/catalog.go`) | SYS | `pkg/volume` catalog | `pkg/volume` catalog, `seal.BarrierRegistry` | **Yes** |
 | Tenant barrier posture (auto-unseal) | `__registry:tenant_posture/{id}` (`tenantBarrierPostureStorePrefix`, `pkg/seal/barrier_registry.go`) | SEAL | `BarrierRegistry.persistTenantBarrierPosture` | `loadTenantBarrierPosture`, `RestoreVolumeTenants` | Node-level; stays |
@@ -1985,7 +1993,7 @@ to 12, in the table after it, are the plan.
 | **7. Per-replica keys (S4: G10)** | The work packages above. **Built:** every serving node initializes its own key from the barrier owner's signed init statement (`featuregate.PerNodeBarrierKeys`), and the CLI sends a tenant barrier init to every serving node. **To build:** delete tenant-key transport (`StorageBarrier.ImportSealedBlob`, `clusterkeys.Sender.DistributeTenantKey`). Client fan-out for unseal and rekey. Verifier delivery through `clusterkeys`. Per-node tenant bootstrap records. Each node's dedicated WALs are keyed by **its own** replica key. Unseal is per node, against the cluster seal record. | Two replicas of one tenant must have distinct key fingerprints. One replica's key must fail to open another replica's store and WAL. A Raft snapshot catch-up across distinct keys must succeed. | 6, cluster-wide sealing record |
 | **8. Move the records; delete the shared store paths** | The records [Remaining work](#remaining-work) lists as still in the system shard move into the home store; the SO PIN commitment and the unseal roster go to the bootstrap record. The CA chain is pinned per tenant, and the binding policy is `required` for strict tenants. `tenant.IdentityIndex`, `tenant.OwningTenant` and the resolver's shared-store branch are deleted. | **The residue test** (below) must pass. A cluster-CA certificate naming a strict tenant authenticates today; it must be refused. | 7 |
 | **9. Layer-4 passthrough (S6)** | SNI routing and the relay tunnel for REST, gRPC, and the etcd and SQL listeners over TCP; QUIC by Initial-packet SNI and connection id. A typed not-served-here error for Unix and embedded. The SDK and CLI set SNI. On-behalf forwarding is refused for strict tenants. The routing input (SNI) is not yet decided. | A strict tenant's client that connects to a non-serving node is refused as sealed today; it must be served through the relay. On every transport, the serving node must observe the client's own certificate, the relaying node's TLS-termination counter for the connection must be zero, and an SNI/certificate mismatch must be refused. | 8, the routing input decided |
-| **10. Tenant audit trail and metrics (S9)** | Every isolated tenant's audit trail is a replicated, hash-chained trail in its home group under the tenant barrier. The chain exists (`OpAuditAppend`, `service.ReplicatedLogger`) but is routed to the system shard by `service.SystemShardAuditResolver`, which refuses a `volume` or `raft` tenant with `DedicatedTenantAuditNotSupportedError`. Platform events stay in the platform trail in the system shard. The `namespace` label is removed from the `qrdb_vector_*` metrics. | A tenant event lands in the system shard today; it must land only in the tenant's trail. The platform trail must hold no tenant username, and a `/metrics` scrape must show no tenant data name. | 8 |
+| **10. Tenant audit trail and metrics (S9)** | Every isolated tenant's audit trail is a replicated, hash-chained trail in its home group under the tenant barrier. **Built** in a cluster, for a tenant whose audit entitlement is on: `homeAuditResolver` (`pkg/server/lifecycle/audit_home.go`) routes the chain (`service.ReplicatedLogger`) to the home group. **To build:** the same on a standalone node, where `service.SystemShardAuditResolver` still keeps a `barrier` tenant's chain in the system shard and refuses a `volume` or `raft` tenant with `DedicatedTenantAuditNotSupportedError`. Platform events stay in the platform trail in the system shard. The `namespace` label is removed from the `qrdb_vector_*` metrics. | A tenant event lands in the system shard today; it must land only in the tenant's trail. The platform trail must hold no tenant username, and a `/metrics` scrape must show no tenant data name. | 8 |
 | **11. Tenant-only backups (S10, fallback A)** | A tenant-scoped (`ScopeTenantOnly`) backup permission for a strict tenant's groups. Platform shard backup is limited to the system shard. | A platform `backup:create` of a strict tenant's group succeeds today; it must be refused. The tenant's own backup must succeed and restore. | 6 |
 | **12. Tenant WAL key rotation (S4: G7)** | Rotation of a dedicated WAL's key epochs, with per-barrier purge floors so that rotating or shredding one tenant never affects another. The floor must also cover what the tenant barrier stores outside the WAL. Until it can, the barrier pins every epoch it has written under, so the purge retires none of them; see [../barrier-seal/engineering.md](../barrier-seal/engineering.md#invariants). | A rotation on tenant A must leave tenant B's WAL readable, and A's pre-rotation epochs must be purged once no live entry needs them. | 7 |
 
@@ -2203,12 +2211,12 @@ Measured against the contract above:
   for every isolated tenant whatever its type or policy.
 - **Not yet moved into the home store** (still in the system shard): the
   SO PIN commitment and the unseal roster,
-  encryption migration state and journals, the pending first-admin record, and the tenant audit
-  trail. A tenant whose audit entitlement is on has its events appended to
-  the replicated chain (`OpAuditAppend`, `service.ReplicatedLogger`) in the
-  system shard; `service.SystemShardAuditResolver` refuses a `volume` or
-  `raft` tenant's chain with `DedicatedTenantAuditNotSupportedError`. Moving
-  the chain into the home group is phase 10.
+  encryption migration state and journals, the pending first-admin record,
+  and, on a standalone node only, the tenant audit trail. In a cluster an
+  isolated tenant whose audit entitlement is on has its events appended to
+  the replicated chain (`service.ReplicatedLogger`) in its home group
+  (`homeAuditResolver`, `pkg/server/lifecycle/audit_home.go`); events an
+  earlier binary appended for a `barrier` tenant stay in the system shard.
 - **Home-group WAL (G1).** `ProvisionTenantHome` places the home
   group `DedicatedWAL`, so its log is written from the first entry to a WAL
   under the tenant's key and its snapshots use the tenant barrier. It is a

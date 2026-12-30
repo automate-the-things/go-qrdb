@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass
 
@@ -41,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
@@ -75,6 +76,15 @@ import (
 
 // dominantRules win however deeply their condition is wrapped.
 var dominantRules = []rule{
+	// A node none of whose volume pools resolves refuses a barrier: its
+	// configuration cannot hold one (seal.ErrPoolNotConfigured). First of
+	// all, because it keeps each pool's own failure for the caller, and that
+	// diagnostic cause can match any row below -- a locked volume's
+	// *volume.PoolUnavailableError, or one wrapping seal.ErrSealed,
+	// seal.ErrUnsealFailed or a closed store -- while the refusal, not its
+	// cause, is the answer (go-qrdb#2108).
+	as(&seal.PoolsUnresolvedError{}, Unprocessable),
+
 	// A transport's own refusal declares its class beside its type.
 	classedRule,
 
@@ -116,6 +126,11 @@ var dominantRules = []rule{
 	// Re-issuing it re-resolves the table, so it is a lost race, not a fault.
 	// Dominant for the same reason as the layout refusal.
 	tableResolutionStaleRule,
+
+	// CREATE TABLE while the cluster is still activating its date format:
+	// nothing was stored, and a retry succeeds. Dominant for the same reason:
+	// the refusal reaches a transport inside SQLExecutionError.
+	dateFormatPendingRule,
 
 	// A row-lock request that lost: a lock-wait timeout, NOWAIT on a held
 	// row, a deadlock victim, a lost lock -- typed, or in the SQL engine's
@@ -199,6 +214,20 @@ var dominantRules = []rule{
 	as(&barrierinit.EpochConflictError{}, Aborted),
 	as(&barrierinit.CorruptRecordError{}, Internal),
 	as(&barrierinit.GuardedWritesUnavailableError{}, Unavailable),
+
+	// Placement policies. A policy its tenant's signer did not sign, or that
+	// is malformed, is refused outright; one whose epoch does not follow the
+	// recorded one is a conflict the caller re-reads; one that admits too
+	// few nodes, or names another tenant, is an invalid argument. A stored
+	// record that does not verify is the server's corruption, not the
+	// caller's refusal: it wraps the *PolicyError its verification met, so
+	// it is matched first.
+	as(&placementpolicy.CorruptRecordError{}, Internal),
+	as(&placementpolicy.PolicyError{}, PermissionDenied),
+	as(&placementpolicy.EpochConflictError{}, Aborted),
+	as(&placementpolicy.PolicyExistsError{}, AlreadyExists),
+	as(&placementpolicy.TooFewNodesError{}, InvalidArgument),
+	as(&placementpolicy.TenantMismatchError{}, InvalidArgument),
 
 	// A system-scope encryption migration is rebuilding the data plane; the
 	// service is back once it finishes. It can arrive wrapped in whatever
@@ -357,6 +386,15 @@ var dataPlaneRules = []rule{
 	// caller's request, refused before anything is read. It reaches a
 	// transport inside ReadError, which would otherwise claim it as a fault.
 	as(&index.InvalidNumericBoundError{}, InvalidArgument),
+	// An index page refused for its limit or for a position that is not one
+	// of the index: the caller's request. An index that cannot be read one
+	// page at a time is a state of the index, not a missing verb: were it
+	// Unimplemented, a client would take the server for one without the call
+	// and fall back to a full scan. Each reaches a transport inside ReadError,
+	// as the bound above does.
+	as(&index.PageLimitError{}, InvalidArgument),
+	as(&index.InvalidPagePositionError{}, InvalidArgument),
+	as(&index.PageUnsupportedError{}, FailedPrecondition),
 	as(&service.ConsistencyError{}, PreconditionFailed),
 	is(watch.ErrCompacted, OutOfRange),
 	// A replay requested of a store that keeps no change history.
@@ -715,6 +753,7 @@ var placementRules = []rule{
 	// A rebalance whose placement records could not be read was refused
 	// whole, nothing changed: retryable, as a membership read failure is.
 	as(&service.RebalancePlacementReadError{}, Unavailable),
+	as(&service.InvalidTargetBalanceError{}, InvalidArgument),
 	as(&tenant.InvalidTenantIDCharError{}, InvalidArgument),
 	// A replica refused on a node that does not advertise a feature the group
 	// uses: the request is well formed and conflicts with the node's release,
@@ -727,6 +766,9 @@ var placementRules = []rule{
 	as(&featuregate.WithdrawActivatedError{}, FailedPrecondition),
 	// A withdrawal naming a feature this node's binary does not gate.
 	as(&featuregate.UnknownFeatureError{}, InvalidArgument),
+	// An activated feature this node's binary lacks: the operator resolves it
+	// by running a binary that has it.
+	as(&featuregate.UnsupportedFeatureError{}, FailedPrecondition),
 	// A peer runs a release that is not adjacent to this node's (SPEC row
 	// rolling-upgrades): the request is well formed and the operator
 	// resolves it by running an adjacent release.
@@ -862,6 +904,9 @@ var backupRules = []rule{
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.
 	as(&service.ShardSnapshotTimeoutError{}, Unavailable),
+	// A strict tenant's groups are not the platform's to back up or restore.
+	as(&service.BackupStrictTenantError{}, PermissionDenied),
+	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),
@@ -1246,6 +1291,10 @@ var tenantRules = []rule{
 	is(tenant.ErrNilEntitlements, InvalidArgument),
 	is(tenant.ErrInvalidRegistrationMode, InvalidArgument),
 	is(tenant.ErrSystemTenantRegistrationOpen, InvalidArgument),
+	is(enrollpolicy.ErrInvalidTenantID, InvalidArgument),
+	is(enrollpolicy.ErrNoSetting, InvalidArgument),
+	// The change lost to another writer on every attempt and wrote nothing.
+	as(&enrollpolicy.EnrollmentContendedError{}, Aborted),
 	as(&tenant.InvalidStrategyError{}, InvalidArgument),
 	as(&tenant.InitStatementRequiredError{}, InvalidArgument),
 	// A signed init's statement reference that was never begun, was spent or
@@ -1262,6 +1311,12 @@ var tenantRules = []rule{
 	is(tenant.ErrNotPlatformCustody, FailedPrecondition),
 	is(tenant.ErrBarrierIsolationUnavailable, Unprocessable),
 	is(tenant.ErrBarrierNotEnabled, Unprocessable),
+	// A node with the seal subsystem on but no storage.volume_pools cannot
+	// register a tenant barrier: like ErrBarrierIsolationUnavailable, this is
+	// the node's configuration refusing the feature, whatever the caller
+	// retries with. It reaches create wrapped in the provisioning error, and
+	// an isolation change to barrier bare (go-qrdb#2108).
+	is(seal.ErrPoolNotConfigured, Unprocessable),
 	is(tenant.ErrTenantAlreadyExists, AlreadyExists),
 	// A deleted tenant's id is retired permanently: taken, in exactly the
 	// sense an existing tenant's id is.
@@ -1289,6 +1344,8 @@ var tenantRules = []rule{
 
 // credentialRules are the named-credential conditions.
 var credentialRules = []rule{
+	// The hosting program keeps the name for itself; no permission opens it.
+	is(credentials.ErrReservedCredentialName, PermissionDenied),
 	is(credentials.ErrCredentialNotFound, NotFound),
 	// A soft-deleted credential exists and keeps its versions; reads are
 	// refused until it is undeleted or stored again.
@@ -1358,6 +1415,16 @@ var dekRules = []rule{
 	// discipline ErrAuthenticationFailed holds one layer up, and
 	// *service.BackupDecryptionFailedError holds for backup.
 	is(dek.ErrKeyWrapFailed, InvalidArgument),
+	// Named keys (row dek-named-lifecycle). An unknown name is NotFound and
+	// a taken one AlreadyExists; a disabled or destroyed key refuses the call
+	// in its current state (disable and destroy are one-way), so both are
+	// FailedPrecondition. A composer's DEK device without named keys is a
+	// server-side capability gap, as ErrKeyDirNotConfigured is.
+	is(dek.ErrUnknownKey, NotFound),
+	is(dek.ErrKeyExists, AlreadyExists),
+	is(dek.ErrKeyDisabled, FailedPrecondition),
+	is(dek.ErrKeyDestroyed, FailedPrecondition),
+	is(dek.ErrUnsupported, Unimplemented),
 }
 
 // policyRules classify the ABAC policy service's errors (pkg/service,
@@ -1838,6 +1905,20 @@ var tableResolutionStaleRule = rule{
 		&service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1},
 		&service.TableDefinitionStaleError{Database: "shop", Name: "orders", Reason: "index idx_sku was dropped"},
 		&service.ReadError{Err: &service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1}},
+	},
+}
+
+// dateFormatPendingRule recognises the refusal of a CREATE TABLE whose wait
+// for featuregate.SQLDateMicroseconds ran out, also behind the SQL engine's
+// Cause() links that errors.As cannot follow.
+var dateFormatPendingRule = rule{
+	name: "feature.NotActiveError.SQLDateMicroseconds",
+	classify: func(err error) (Class, bool) {
+		var pending *feature.NotActiveError
+		return Unavailable, service.AsCause(err, &pending) && pending.Feature == featuregate.SQLDateMicroseconds
+	},
+	samples: []error{
+		&feature.NotActiveError{Feature: featuregate.SQLDateMicroseconds},
 	},
 }
 

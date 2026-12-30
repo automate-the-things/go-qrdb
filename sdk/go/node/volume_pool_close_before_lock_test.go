@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration
 
@@ -77,7 +76,7 @@ type testLockableProvider struct {
 
 // fixedVolumeKeyProvider hands out one VolumeKey derived from a constant
 // test master key. A none-strategy system barrier holds no root key
-// (go-quicraft v1.0.0-rc.2 keeps none, on first boot as on a restart), so
+// (go-enclave v0.13 keeps none, on first boot as on a restart), so
 // the default software provider cannot derive a VolumeKey there: a test that
 // needs boot to unlock a Lockable pool under the none strategy supplies its
 // own provider, as a composer with a hardware key source does.
@@ -105,20 +104,10 @@ func (p *testLockableProvider) Open(ctx context.Context, spec volume.Spec) (volu
 	return v, nil
 }
 
-// TestNode_VolumePoolSeal_ClosesTenantStoresBeforeLockingVolume is the
-// integration proof for security review item 4(a): sealing a real Node
-// with a real IsolationVolume tenant open on a Lockable pool actually
-// closes that tenant's live per-tenant Host (the real composer wiring --
-// server.CloseTenantStoresForPool through the TenantHostRegistryHolder,
-// not a stand-in) before the pool's volume is locked, end to end through
-// the public Node API and the real StorageBarrier.Seal path -- not a
-// pkg/seal-level fake closeStores function (see
-// TestVolumeLifecycle_WithCloseStoresFunc_RunsBeforeLock there for the
-// generic ordering guarantee this test wires a real composer into).
-// noneStrategyLockablePoolConfig is a standalone Pebble node config, every
-// network protocol off, sealed with the none strategy, with one volume pool
+// lockablePoolConfig is a standalone Pebble node config, every network
+// protocol off, sealed with the given strategy, with one volume pool
 // "default" on the "testlockable" provider.
-func noneStrategyLockablePoolConfig(t *testing.T) *qrdbconfig.Config {
+func lockablePoolConfig(t *testing.T, strategy string) *qrdbconfig.Config {
 	t.Helper()
 	cfg := qrdbconfig.DefaultConfig()
 	cfg.Raft.DataDir = t.TempDir()
@@ -126,7 +115,7 @@ func noneStrategyLockablePoolConfig(t *testing.T) *qrdbconfig.Config {
 		{Name: "default", Backend: string(database.BackendPebble)},
 	}
 	cfg.Seal.Enabled = true
-	cfg.Seal.Strategy = "none"
+	cfg.Seal.Strategy = strategy
 	cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{
 		{Name: "default", Path: t.TempDir(), Provider: "testlockable"},
 	}
@@ -145,7 +134,7 @@ func noneStrategyLockablePoolConfig(t *testing.T) *qrdbconfig.Config {
 // would differ on the next boot) and the node itself still starts.
 func TestNode_VolumePoolNoneStrategy_DefaultKeyProviderLeavesVolumeLocked(t *testing.T) {
 	ctx := context.Background()
-	cfg := noneStrategyLockablePoolConfig(t)
+	cfg := lockablePoolConfig(t, "none")
 
 	provider := newTestLockableProvider()
 	n, err := NewStandaloneNode(ctx, cfg, nil, WithVolumeProvider(provider))
@@ -159,24 +148,51 @@ func TestNode_VolumePoolNoneStrategy_DefaultKeyProviderLeavesVolumeLocked(t *tes
 	require.Zero(t, locks, "the volume must not be locked before Seal")
 }
 
+// TestNode_VolumePoolSeal_ClosesTenantStoresBeforeLockingVolume is the
+// integration proof for security review item 4(a): sealing a real Node
+// with a real IsolationVolume tenant open on a Lockable pool actually
+// closes that tenant's live per-tenant Host (the real composer wiring --
+// server.CloseTenantStoresForPool through the TenantHostRegistryHolder,
+// not a stand-in) before the pool's volume is locked, end to end through
+// the public Node API and the real StorageBarrier.Seal path -- not a
+// pkg/seal-level fake closeStores function (see
+// TestVolumeLifecycle_WithCloseStoresFunc_RunsBeforeLock there for the
+// generic ordering guarantee this test wires a real composer into).
+//
+// It runs under each setup that unlocks the pool at boot: a passphrase
+// barrier, whose root key the default provider derives the volume key from,
+// and a none-strategy barrier, which holds no root key (go-enclave v0.13
+// ErrNoRootKeyAvailable), with a composer's own key provider.
 func TestNode_VolumePoolSeal_ClosesTenantStoresBeforeLockingVolume(t *testing.T) {
+	t.Run("passphrase", func(t *testing.T) {
+		testSealClosesTenantStoresBeforeLock(t, "passphrase", WithSealPassphrase([]byte("volume-pool-seal")))
+	})
+	t.Run("none with a key provider", func(t *testing.T) {
+		testSealClosesTenantStoresBeforeLock(t, "none", WithVolumeKeyProvider(fixedVolumeKeyProvider{}))
+	})
+}
+
+// testSealClosesTenantStoresBeforeLock boots a node sealed with strategy,
+// where keyOpt supplies what the volume key comes from, and proves that Seal
+// closes the tenant's stores before it locks the pool's volume.
+func testSealClosesTenantStoresBeforeLock(t *testing.T, strategy string, keyOpt NodeOption) {
+	t.Helper()
 	ctx := context.Background()
-	cfg := noneStrategyLockablePoolConfig(t)
+	cfg := lockablePoolConfig(t, strategy)
 
 	provider := newTestLockableProvider()
 	n, err := NewStandaloneNode(ctx, cfg, nil,
 		WithTenantIsolation(),
 		WithDefaultTenantEntitlements(volumeEntitlements()),
 		WithVolumeProvider(provider),
-		WithVolumeKeyProvider(fixedVolumeKeyProvider{}))
+		keyOpt)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
-	require.False(t, n.IsSealed(), "none-strategy node must boot unsealed")
+	require.False(t, n.IsSealed(), "the node must boot unsealed")
 	require.NotNil(t, provider.vol, "Open must have run against the configured pool during boot")
 
 	// Boot's own unlockAll already ran against the tracked Lockable volume:
-	// a none-strategy barrier auto-unseals during NewStandaloneNode, and the
-	// fixed key provider supplies the VolumeKey the barrier cannot.
+	// the barrier auto-unseals during NewStandaloneNode.
 	unlocks, locks := provider.vol.counts()
 	require.Equal(t, 1, unlocks, "boot must unlock the tracked Lockable volume exactly once")
 	require.Zero(t, locks, "the volume must not be locked before Seal")

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package engine
 
@@ -19,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
 // ---------------------------------------------------------------------------
@@ -142,4 +142,32 @@ func backfillRange(scope []byte) (start, end []byte) {
 		return scope, e
 	}
 	return scope, []byte{0xFF}
+}
+
+// keyspaceEnd is an exclusive range end above every key a client can write:
+// a run of 0xFF one byte longer than protocol.MaxClientKeyLength, which
+// every key, 0xFF-led ones included, sorts below.
+var keyspaceEnd = bytes.Repeat([]byte{0xFF}, protocol.MaxClientKeyLength+1)
+
+// strictBackfillRange is backfillRange for a create carrying
+// protocol.IndexCreateOptions.UniqueStrict (uniqueStrict): where
+// backfillRange falls back to the single-byte 0xFF end -- an unscoped index,
+// or a scope with no exclusive end -- it ends at keyspaceEnd instead, so the
+// duplicate check and the backfill read the keys that begin with 0xFF too.
+// A rebuild clears every entry first, and one that skipped those keys would
+// commit a strict index without the entries ordinary puts gave them. Every
+// other create keeps backfillRange, so a command a member without
+// featuregate.IndexUniqueStrict applies too, a historical one included,
+// applies as the release that wrote it did. An unscoped strict create also
+// starts at the zero-length key rather than backfillRange's 0x00, so a record
+// stored under the empty key is checked and backfilled too.
+func strictBackfillRange(scope []byte, uniqueStrict bool) (start, end []byte) {
+	start, end = backfillRange(scope)
+	if uniqueStrict && len(scope) == 0 {
+		start = []byte{}
+	}
+	if uniqueStrict && bytes.Equal(end, []byte{0xFF}) {
+		end = keyspaceEnd
+	}
+	return start, end
 }

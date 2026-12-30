@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -21,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
 
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -39,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/syncwatch"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -274,6 +276,19 @@ type RaftBackendFactory struct {
 	// observed when the start held mu throughout.
 	starting map[raftShardKey]*startingShard
 
+	// purging holds the purges in flight (CloseAndPurge). A start of the
+	// same database waits for its purge, whose directory it would write
+	// into; the start of another leaves a purge in flight to its own caller
+	// (finishPurgesLocked). Guarded by mu.
+	purging map[raftShardKey]*purgingShard
+
+	// rootMoves names, per shard, the pool roots a volume move copied the
+	// tenant's tree between, for the one start the move's reopen makes of
+	// that shard (SetShardRootMove until ClearShardRootMove). That start has
+	// its bootstrap record follow its files onto the new root
+	// (followRootMoveLocked). Guarded by mu.
+	rootMoves map[raftShardKey]shardRootMove
+
 	// generation counts the shards removed from shards (forgetLocked,
 	// CloseAll) and the purges of a database, cached or not (CloseAndPurge).
 	// A start planned with mu released re-checks it before starting: a
@@ -329,13 +344,11 @@ type RaftBackendFactory struct {
 	// WithWatchHubOptions.
 	watchHubOpts []watch.HubOption
 
-	// snapshotEntries and compactionOverhead are the automatic snapshot
-	// cadence of every shard this factory starts: the system shard's
-	// raft.snapshot_entries and raft.compaction_overhead. Zero takes
-	// go-quicraft's default, exactly as it does for the system shard. See
-	// WithSnapshotSettings.
-	snapshotEntries    uint64
-	compactionOverhead uint64
+	// raftCfg is the node's "raft" section. Every shard this factory starts
+	// takes its per-shard settings from it, as the system shard does. The
+	// zero value is go-quicraft's defaults with lease reads and the quorum
+	// check on. See withRaftConfig.
+	raftCfg qrdbconfig.RaftConfig
 
 	// leaseCfg sets the lease checkpoint interval and failover grace of every
 	// shard this factory builds (config.Lease, "lease:" in YAML). The zero
@@ -351,6 +364,10 @@ type RaftBackendFactory struct {
 	// become ready to lead (OnHomeLeaderReady). Unset, LeaderReady does
 	// nothing.
 	homeLeaderReady atomic.Pointer[func(tenantID string)]
+
+	// collectionMeter holds every shard's collection service to its tenant's
+	// collection limit once the server's first registry binds it.
+	collectionMeter lateCollectionMeter
 }
 
 // RaftBackendOption customizes a RaftBackendFactory.
@@ -394,18 +411,12 @@ func WithWatchHubOptions(opts ...watch.HubOption) RaftBackendOption {
 	return func(f *RaftBackendFactory) { f.watchHubOpts = opts }
 }
 
-// WithSnapshotSettings gives every shard the factory starts the system
-// shard's automatic snapshot cadence: a snapshot every snapshotEntries
-// applied entries, keeping compactionOverhead entries of log behind it. A
-// dedicated shard, an isolated tenant's home group among them, then compacts its
-// log as the system shard does, and a replica that falls behind the
-// compacted log catches up by snapshot install. Zero takes go-quicraft's
-// default for that field.
-func WithSnapshotSettings(snapshotEntries, compactionOverhead uint64) RaftBackendOption {
-	return func(f *RaftBackendFactory) {
-		f.snapshotEntries = snapshotEntries
-		f.compactionOverhead = compactionOverhead
-	}
+// withRaftConfig gives every shard the factory starts, an isolated tenant's
+// home group among them, the per-shard settings of the node's "raft" section
+// (shardconfig.FromRaft): the ones its system shard runs with. The rest of
+// the section, the node's own identity and addresses, is not read.
+func withRaftConfig(cfg qrdbconfig.RaftConfig) RaftBackendOption {
+	return func(f *RaftBackendFactory) { f.raftCfg = cfg }
 }
 
 // WithLeaseConfig sets the checkpoint interval and failover grace the lease
@@ -1100,6 +1111,13 @@ type startingShard struct {
 	ready   chan struct{}
 }
 
+// purgingShard is a purge in flight (RaftBackendFactory.purging). done closes
+// when the purge ends, finished or failed.
+type purgingShard struct {
+	shardID uint64
+	done    chan struct{}
+}
+
 // startPlanned starts plan's shard and caches it, unless the cache moved
 // while the plan was read: another pass started the shard or is starting it
 // (the next pass serves it), a shard was removed (the plan may rest on a
@@ -1117,6 +1135,15 @@ func (f *RaftBackendFactory) startPlanned(ctx context.Context, key raftShardKey,
 	if _, cached := f.shards[key]; cached || f.starting[key] != nil || f.generation != generation {
 		f.mu.Unlock()
 		return nil, true, nil
+	}
+	if purge := f.purging[key]; purge != nil {
+		f.mu.Unlock()
+		select {
+		case <-purge.done:
+			return nil, true, nil
+		case <-ctx.Done():
+			return nil, false, &RaftBackendError{TenantID: plan.tenantID, Database: plan.db, Op: "await-purge", Err: ctx.Err()}
+		}
 	}
 	if _, migrating := f.migrating.Load(key.tenantID); migrating {
 		f.mu.Unlock()
@@ -1352,6 +1379,19 @@ func (f *RaftBackendFactory) StartedAsObserver(tenantID, db string) bool {
 	return ok && rs.startedObserver
 }
 
+// shardConfig is the go-quicraft configuration plan's shard starts with, its
+// data at dataDir: the node's per-shard raft settings and the shard's own
+// identity and members.
+func (f *RaftBackendFactory) shardConfig(plan *shardStartPlan, dataDir string) quicraftconfig.Config {
+	cfg := shardconfig.FromRaft(f.raftCfg)
+	cfg.ShardID = plan.shardID
+	cfg.ReplicaID = plan.replicaID
+	cfg.DataDir = dataDir
+	cfg.IsObserver = plan.isObserver
+	cfg.MemberIdentities = plan.identities
+	return cfg
+}
+
 // startShardAsMember builds the per-shard subsystems and starts plan's shard
 // on the shared host with explicit membership control. plan.replicaID is the
 // placement-assigned replica ID for the local node (the factory's own for a
@@ -1371,6 +1411,11 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 	if err != nil {
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "data-dir", Err: err}
 	}
+	// Before anything of this start is open: a purge a crash cut short may
+	// have left this shard's log, which the start must not replay.
+	if err := f.finishPurgesLocked(filepath.Dir(absDir), shardID); err != nil {
+		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "finish-purge", Err: err}
+	}
 
 	lessor := lease.NewLessor()
 	hub := watch.NewHub(f.watchHubOpts...)
@@ -1388,17 +1433,24 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 	if err != nil {
 		return nil, err
 	}
-
-	shardCfg := quicraftconfig.Config{
-		ShardID:    shardID,
-		ReplicaID:  replicaID,
-		DataDir:    absDir,
-		IsObserver: isObserver,
-
-		SnapshotEntries:    f.snapshotEntries,
-		CompactionOverhead: f.compactionOverhead,
-		MemberIdentities:   plan.identities,
+	unregisterWAL := func() {
+		if registeredWAL != nil {
+			if detached, ok := f.walMux.Unregister(shardID); ok && detached != nil {
+				_ = detached.Close()
+			}
+		}
 	}
+	// A volume move copies the tenant's tree, the WAL holding the shard's
+	// bootstrap record included, onto another pool root; go-quicraft refuses a
+	// start whose DataDir differs from the one that record names. The record
+	// is read through the LogDB that owns the shard, so it is the moved one.
+	restoreBootstrap, err := f.followRootMoveLocked(tenantID, db, shardID, replicaID, absDir)
+	if err != nil {
+		unregisterWAL()
+		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "relocate-bootstrap", Err: err}
+	}
+
+	shardCfg := f.shardConfig(plan, absDir)
 	// Only the start itself is held against a seal's pause: once StartShard
 	// returns, the pause lists the shard and pauses it, so a slow election
 	// below never holds a seal back.
@@ -1408,11 +1460,12 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		done()
 	}
 	if err != nil {
-		if registeredWAL != nil {
-			if detached, ok := f.walMux.Unregister(shardID); ok && detached != nil {
-				_ = detached.Close()
-			}
-		}
+		// A record the move rewrote goes back to the directory it named, so
+		// a start that failed leaves go-quicraft's check as it found it. A
+		// restore that fails is returned with the start's error: the record
+		// still names the destination, which changes the next start's check.
+		err = restoreBootstrapAfterFailedStart(restoreBootstrap, err)
+		unregisterWAL()
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "start-shard", Err: err}
 	}
 
@@ -1433,6 +1486,7 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		hadPlacement:    plan.hadPlacement,
 	}
 	rs.services.Name = db
+	f.collectionMeter.apply(rs.services.Collection)
 
 	// Leader-side lease-expiry sweeper. The gate re-checks each tick so it is
 	// correct across elections: only the current leader proposes revocations.
@@ -1467,6 +1521,119 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		slog.String("data_dir", absDir))
 
 	return rs, nil
+}
+
+// shardRootMove is the pair of pool roots a volume move copied a tenant's
+// tree between: from is the root the tree was copied from, to the root its
+// shards now start under.
+type shardRootMove struct {
+	from, to string
+}
+
+// SetShardRootMove tells the factory that a volume move copied tenantID's
+// tree from fromRoot to toRoot and is about to start its database db under
+// toRoot. Until ClearShardRootMove, a start of that shard whose bootstrap
+// record names a DataDir under fromRoot has the record rewritten to the same
+// path under toRoot first. A start of any other shard, of this tenant or
+// another, is not affected. Empty or equal roots clear the move.
+func (f *RaftBackendFactory) SetShardRootMove(tenantID, db, fromRoot, toRoot string) error {
+	key := raftShardKey{tenantID: tenantID, database: db}
+	if fromRoot == "" || toRoot == "" {
+		f.ClearShardRootMove(tenantID, db)
+		return nil
+	}
+	from, err := filepath.Abs(fromRoot)
+	if err != nil {
+		return err
+	}
+	to, err := filepath.Abs(toRoot)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if from == to {
+		delete(f.rootMoves, key)
+		return nil
+	}
+	if f.rootMoves == nil {
+		f.rootMoves = map[raftShardKey]shardRootMove{}
+	}
+	f.rootMoves[key] = shardRootMove{from: from, to: to}
+	return nil
+}
+
+// ClearShardRootMove ends the move SetShardRootMove named for tenantID's
+// database db: a later start of that shard gets go-quicraft's DataDir check
+// unchanged.
+func (f *RaftBackendFactory) ClearShardRootMove(tenantID, db string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.rootMoves, raftShardKey{tenantID: tenantID, database: db})
+}
+
+// followRootMoveLocked rewrites the bootstrap record of the shard's replica
+// to name absDir when a volume move is starting tenantID's database db and
+// the record names the same path under the move's source root as absDir
+// names under its destination: the copy moved the files, so the record that
+// names them moves with them. go-quicraft v1.0.0-rc.2 pins a replica's
+// DataDir in that record and refuses a start under any other. Any other
+// mismatch is left for that refusal. The returned restore writes the record
+// back as it was (a no-op when nothing was rewritten), for a start that then
+// fails. The caller holds f.mu.
+func (f *RaftBackendFactory) followRootMoveLocked(tenantID, db string, shardID, replicaID uint64, absDir string) (restore func() error, err error) {
+	noop := func() error { return nil }
+	mv, ok := f.rootMoves[raftShardKey{tenantID: tenantID, database: db}]
+	if !ok || f.walMux == nil {
+		return noop, nil
+	}
+	rec, found, err := f.walMux.GetBootstrap(shardID, replicaID)
+	if err != nil {
+		return noop, err
+	}
+	if !found || rec.DataDir == absDir {
+		return noop, nil
+	}
+	recRel, recUnder := pathUnder(rec.DataDir, mv.from)
+	dirRel, dirUnder := pathUnder(absDir, mv.to)
+	if !recUnder || !dirUnder || recRel != dirRel {
+		return noop, nil
+	}
+	moved := rec.DataDir
+	rec.DataDir = absDir
+	if err := f.walMux.SaveBootstrap(shardID, replicaID, rec); err != nil {
+		return noop, err
+	}
+	f.logger.Info("moved raft shard's bootstrap record follows its files onto the new pool root",
+		slog.String("tenant", tenantID), slog.String("database", db), slog.Uint64("shard_id", shardID),
+		slog.Uint64("replica_id", replicaID), slog.String("from", moved), slog.String("to", absDir))
+	return func() error {
+		rec.DataDir = moved
+		return f.walMux.SaveBootstrap(shardID, replicaID, rec)
+	}, nil
+}
+
+// BootstrapRestoreError reports that a raft shard's bootstrap record, which
+// a volume move rewrote for a start that then failed, could not be put back:
+// it still names the move's destination directory.
+type BootstrapRestoreError struct {
+	Err error
+}
+
+func (e *BootstrapRestoreError) Error() string {
+	return "restore the raft shard's bootstrap record after a failed start: " + e.Err.Error()
+}
+
+func (e *BootstrapRestoreError) Unwrap() error { return e.Err }
+
+// restoreBootstrapAfterFailedStart runs restore after a shard start failed
+// with startErr and returns startErr, joined with a *BootstrapRestoreError
+// when the restore failed too.
+func restoreBootstrapAfterFailedStart(restore func() error, startErr error) error {
+	if rerr := restore(); rerr != nil {
+		return errors.Join(startErr, &BootstrapRestoreError{Err: rerr})
+	}
+	return startErr
 }
 
 // dedicatedWALSubdir is the subdirectory under a dedicated-raft database's
@@ -1515,7 +1682,7 @@ func (f *RaftBackendFactory) openAndRegisterDedicatedWAL(
 		syncwatch.WithLogger(f.logger),
 		syncwatch.WithAttrs(slog.Uint64("shard_id", shardID), slog.String("database", db), slog.String("wal_dir", walDir)),
 	)
-	dedDB, err := waldb.Open(walDir, waldb.WithBarrier(barrier), waldb.WithMetrics(collector))
+	dedDB, err := database.OpenWAL(walDir, waldb.WithBarrier(barrier), waldb.WithMetrics(collector))
 	if err != nil {
 		return unavailable(err)
 	}
@@ -1548,7 +1715,11 @@ func (f *RaftBackendFactory) Close(tenantID, db string) error {
 }
 
 // CloseAndPurge stops the named tenant database's dedicated shard (as Close
-// does) and then removes its on-disk dataDir subtree. It is used by
+// does) and then removes its data: the on-disk dataDir subtree and its log on
+// the host. A crash at any point leaves the shard either whole or marked for
+// purge, and the next start of a shard of the tenant on this node finishes a
+// marked purge (finishPurgesLocked); so does the start that follows a purge
+// that failed. It is used by
 // TenantShardReconciler ONLY for demotion (placement says this node is no
 // longer a replica) and full-database-delete teardown — NEVER for graceful
 // process shutdown (CloseAll), which must leave data on disk for the next
@@ -1568,10 +1739,22 @@ func (f *RaftBackendFactory) CloseAndPurge(tenantID, db string) error {
 	// again, which no longer names the database; the delete event that
 	// called this is consumed, so nothing would stop a shard it started.
 	f.forgetLocked(key)
-	f.mu.Unlock()
 	if !ok {
+		f.mu.Unlock()
 		return nil
 	}
+	purge := &purgingShard{shardID: rs.shardID, done: make(chan struct{})}
+	if f.purging == nil {
+		f.purging = make(map[raftShardKey]*purgingShard)
+	}
+	f.purging[key] = purge
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		delete(f.purging, key)
+		f.mu.Unlock()
+		close(purge.done)
+	}()
 	if err := f.stopShard(rs); err != nil {
 		return err
 	}
@@ -1581,7 +1764,18 @@ func (f *RaftBackendFactory) CloseAndPurge(tenantID, db string) error {
 	if err := f.barrierReg.RequirePathInsideLocalPools(context.Background(), rs.dataDir); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
 	}
-	if err := os.RemoveAll(rs.dataDir); err != nil {
+	// The rename is what purges the shard: durable before anything is
+	// removed, it takes the whole directory out of the database's reach at
+	// once and marks it for a start to finish. The log goes before the mark,
+	// so a crash between the two still finds the mark.
+	tombstone := filepath.Join(filepath.Dir(rs.dataDir), purgeTombstoneName(rs.shardID, rs.replicaID))
+	if err := fsync.Rename(rs.dataDir, tombstone); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
+	}
+	if err := f.removeShardLog(rs.shardID, rs.replicaID); err != nil {
+		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-log", Err: err}
+	}
+	if err := fsync.RemoveAll(tombstone); err != nil {
 		return &RaftBackendError{TenantID: tenantID, Database: db, Op: "purge-data-dir", Err: err}
 	}
 	f.logger.Info("dedicated raft database shard data purged",
@@ -1589,6 +1783,101 @@ func (f *RaftBackendFactory) CloseAndPurge(tenantID, db string) error {
 		slog.String("database", db),
 		slog.String("data_dir", rs.dataDir))
 	return nil
+}
+
+// purgeTombstonePrefix starts the name of a purged shard's directory. A
+// database name never holds a '.', so no database's directory has it.
+const purgeTombstonePrefix = ".purge-"
+
+// purgeTombstoneName names the directory a purge renames a shard's data to,
+// beside the databases of its tenant. It carries what is needed to finish the
+// purge without the database's placement, which is gone by then.
+func purgeTombstoneName(shardID, replicaID uint64) string {
+	return purgeTombstonePrefix + strconv.FormatUint(shardID, 10) + "-" + strconv.FormatUint(replicaID, 10)
+}
+
+// parsePurgeTombstone reads a name purgeTombstoneName wrote; ok is false for
+// any other.
+func parsePurgeTombstone(name string) (shardID, replicaID uint64, ok bool) {
+	shard, replica, _ := strings.Cut(strings.TrimPrefix(name, purgeTombstonePrefix), "-")
+	shardID, shardErr := strconv.ParseUint(shard, 10, 64)
+	replicaID, replicaErr := strconv.ParseUint(replica, 10, 64)
+	if shardErr != nil || replicaErr != nil || purgeTombstoneName(shardID, replicaID) != name {
+		return 0, 0, false
+	}
+	return shardID, replicaID, true
+}
+
+// finishPurgesLocked finishes the purges a crash or an error cut short in
+// dir, the directory of a tenant's databases, before shard starting starts. A
+// purge still in flight is left to its caller. A purge of starting itself that
+// cannot be finished refuses the start, which would replay the purged log;
+// any other is logged and waits for the next start. The caller holds f.mu, so
+// no shard starts or registers a WAL meanwhile.
+func (f *RaftBackendFactory) finishPurgesLocked(dir string, starting uint64) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	inFlight := make(map[uint64]bool, len(f.purging))
+	for _, purge := range f.purging {
+		inFlight[purge.shardID] = true
+	}
+	for _, entry := range entries {
+		shardID, replicaID, ok := parsePurgeTombstone(entry.Name())
+		if !ok || inFlight[shardID] {
+			continue
+		}
+		tombstone := filepath.Join(dir, entry.Name())
+		if err := f.finishPurge(tombstone, shardID, replicaID); err != nil {
+			if shardID == starting {
+				return err
+			}
+			f.logger.Warn("interrupted purge of a dedicated raft shard not finished; the next start retries it",
+				slog.Uint64("shard_id", shardID),
+				slog.Uint64("replica_id", replicaID),
+				slog.String("tombstone", tombstone),
+				slog.String("error", err.Error()))
+			continue
+		}
+		f.logger.Info("interrupted purge of a dedicated raft shard finished",
+			slog.Uint64("shard_id", shardID),
+			slog.Uint64("replica_id", replicaID),
+			slog.String("tombstone", tombstone))
+	}
+	return nil
+}
+
+// finishPurge removes what is left of the purged shard tombstone marks, in
+// CloseAndPurge's order and inside this node's own pools alone.
+func (f *RaftBackendFactory) finishPurge(tombstone string, shardID, replicaID uint64) error {
+	if err := f.barrierReg.RequirePathInsideLocalPools(context.Background(), tombstone); err != nil {
+		return err
+	}
+	// The rename may be visible yet not durable: were the log removed first,
+	// a power loss could bring the directory back without its log.
+	if err := fsync.Dir(filepath.Dir(tombstone)); err != nil {
+		return err
+	}
+	if err := f.removeShardLog(shardID, replicaID); err != nil {
+		return err
+	}
+	return fsync.RemoveAll(tombstone)
+}
+
+// removeShardLog removes a stopped replica's log and bootstrap record from
+// the host's WAL and retires the pair, so that neither is replayed again. It
+// is idempotent. The multiplex is asked directly where there is one: the
+// host's RemoveData refuses a replica whose files a volume move relocated,
+// and what else it removes lies in the shard's own directory.
+func (f *RaftBackendFactory) removeShardLog(shardID, replicaID uint64) error {
+	if f.walMux != nil {
+		return f.walMux.RemoveNodeData(shardID, replicaID)
+	}
+	return f.host.RemoveData(shardID, replicaID)
 }
 
 // IsShardJoining reports whether shardID is still in its join bootstrap
@@ -1665,6 +1954,26 @@ func (f *RaftBackendFactory) shardOwner(shardID uint64) (raftShardKey, bool) {
 		}
 	}
 	return raftShardKey{}, false
+}
+
+// ShardTenant returns the tenant owning the dedicated shard shardID: one this
+// factory runs, is starting, or has stopped for a restore. It satisfies
+// service.ShardTenantResolver.
+func (f *RaftBackendFactory) ShardTenant(shardID uint64) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if key, ok := f.shardOwner(shardID); ok {
+		return key.tenantID, true
+	}
+	for key, start := range f.starting {
+		if start.shardID == shardID {
+			return key.tenantID, true
+		}
+	}
+	if key, ok := f.pendingRestore[shardID]; ok {
+		return key.tenantID, true
+	}
+	return "", false
 }
 
 // StopForRestore stops the dedicated shard identified by shardID, releasing

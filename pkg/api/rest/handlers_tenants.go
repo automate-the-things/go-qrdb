@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -28,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -88,6 +88,10 @@ type createTenantRequest struct {
 	SOChainPEM string `json:"so_chain_pem,omitempty"`
 	// SOPin is the SO's second factor (auth.so_dual_factor).
 	SOPin string `json:"so_pin,omitempty"`
+	// PlacementPolicy is an optional signed placement policy at epoch 1, the
+	// JSON of placementpolicy.Policy signed by the admin's key, base64 in
+	// the body. An invalid one creates nothing.
+	PlacementPolicy []byte `json:"placement_policy,omitempty"`
 }
 
 // createTenantResponse is the 201 body of POST /v1/tenants: the tenant, its
@@ -318,6 +322,7 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		SOCertPEM:         []byte(req.SOCertPEM),
 		SOChainPEM:        []byte(req.SOChainPEM),
 		SOPIN:             []byte(req.SOPin),
+		PlacementPolicy:   req.PlacementPolicy,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -441,6 +446,8 @@ func (s *Server) handleReconcileDeletedTenants(w http.ResponseWriter, r *http.Re
 //   - DELETE /v1/tenants/{id}                                                -> delete tenant
 //   - PUT    /v1/tenants/{id}                                                -> update tenant
 //   - POST   /v1/tenants/{id}/quotas                                         -> set tenant quotas
+//   - PUT    /v1/tenants/{id}/placement-policy                               -> set the signed placement policy
+//   - GET    /v1/tenants/{id}/placement-policy                               -> the current placement policy
 //   - POST   /v1/tenants/{id}/barrier/init/begin                             -> tenant barrier init nonce
 //   - POST   /v1/tenants/{id}/barrier/init/complete                          -> initialize tenant barrier
 //   - POST   /v1/tenants/{id}/barrier/signed-init/begin                      -> tenant barrier init statement to sign
@@ -483,12 +490,28 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 			s.handleGetTenantRegistration(w, r, id)
 			return
 		}
+		if id, found := strings.CutSuffix(suffix, "/enrollment"); found && id != "" {
+			s.handleGetTenantEnrollment(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
+			s.handleGetTenantPlacementPolicy(w, r, id)
+			return
+		}
 	}
 
-	// PUT /v1/tenants/{id}/registration.
+	// PUT sub-paths: /registration, /enrollment, /placement-policy.
 	if r.Method == http.MethodPut {
 		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
 			s.handleSetTenantRegistration(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/enrollment"); found && id != "" {
+			s.handleSetTenantEnrollment(w, r, id)
+			return
+		}
+		if id, found := strings.CutSuffix(suffix, "/placement-policy"); found && id != "" {
+			s.handleSetTenantPlacementPolicy(w, r, id)
 			return
 		}
 	}
@@ -826,6 +849,67 @@ func (s *Server) handleGetTenantRegistration(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration)))
+}
+
+// setTenantEnrollmentRequest is the JSON payload for
+// PUT /v1/tenants/{id}/enrollment. A setting left out stays as it is.
+type setTenantEnrollmentRequest struct {
+	EKRequired *bool `json:"ek_required"`
+}
+
+// handleSetTenantEnrollment handles PUT /v1/tenants/{id}/enrollment -- changes
+// the enrollment settings the body names and answers the record as stored
+// (tenants:set_enrollment on the target).
+func (s *Server) handleSetTenantEnrollment(w http.ResponseWriter, r *http.Request, id string) {
+	if s.enrollment == nil {
+		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "tenant enrollment"})
+		return
+	}
+	var req setTenantEnrollmentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	ctx := r.Context()
+	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsSetEnrollment) {
+		return
+	}
+	if req.EKRequired == nil {
+		writeErrorJSON(w, mapHTTPError(enrollpolicy.ErrNoSetting), enrollpolicy.ErrNoSetting)
+		return
+	}
+	cur, err := s.enrollment.SetEKRequired(ctx, id, *req.EKRequired)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, cur)
+}
+
+// handleGetTenantEnrollment handles GET /v1/tenants/{id}/enrollment -- the
+// tenant's enrollment settings (tenants:read on the target).
+func (s *Server) handleGetTenantEnrollment(w http.ResponseWriter, r *http.Request, id string) {
+	if s.enrollment == nil {
+		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "tenant enrollment"})
+		return
+	}
+	ctx := r.Context()
+	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsRead) {
+		return
+	}
+	// Another tenant's settings are a record of its IAM store, as its users
+	// are: a strict tenant's are not read from outside it.
+	ctx, cerr := s.authMW.AuthorizeCrossTenantRead(ctx, id, permission.TenantsRead)
+	if cerr != nil {
+		writeAuthzErrorJSON(w, cerr)
+		return
+	}
+	cur, err := s.enrollment.Get(ctx, id)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, cur)
 }
 
 // authorizeTenantBarrierOp enforces the tenant-scoped authorization gate for

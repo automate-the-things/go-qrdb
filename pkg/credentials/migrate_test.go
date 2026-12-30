@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package credentials
 
@@ -533,11 +538,24 @@ func TestMigrateLegacy_CrashThenPeerDeletesAndRestores(t *testing.T) {
 	rerun := newMigratingService(t, legacy)
 	require.NoError(t, rerun.BindStore(ctx, shared))
 	assert.Equal(t, "again", retrieveString(t, rerun, "db"), "the credential stored after the delete is kept")
-	for _, key := range []string{metaKey("db"), versionKey("db", 1)} {
-		_, err := mem.Get(ctx, key)
-		assert.ErrorIs(t, err, seal.ErrSecretNotFound, "no legacy record is added at %s", key)
-	}
+	_, err := mem.Get(ctx, versionKey("db", 1))
+	assert.ErrorIs(t, err, seal.ErrSecretNotFound, "no legacy record is added at %s", versionKey("db", 1))
+	requireStoreOwnMeta(t, mem, "db")
 	assert.Empty(t, legacyKeys(t, legacy))
+}
+
+// requireStoreOwnMeta fails unless name's metadata record in store is the
+// one a single store writes (version 1, no history, no policy): nothing of a
+// legacy record is mixed into it.
+func requireStoreOwnMeta(t *testing.T, store Store, name string) {
+	t.Helper()
+	raw, err := store.Get(context.Background(), metaKey(name))
+	require.NoError(t, err, "the store writes its own metadata record")
+	var meta credentialMeta
+	require.NoError(t, json.Unmarshal(raw, &meta))
+	assert.Equal(t, uint64(1), meta.CurrentVersion, "the stored value is version 1")
+	assert.Empty(t, meta.History, "no legacy history is added")
+	assert.Nil(t, meta.Policy, "no legacy rotation policy is added")
 }
 
 // TestMigrateLegacy_CrashDeletingLegacy verifies a run interrupted while it
@@ -1180,8 +1198,7 @@ func TestMigrateLegacy_LiveWriteBetweenClaimAndInstall(t *testing.T) {
 	assert.Equal(t, "db", conflicts[0].Name)
 	assert.True(t, conflicts[0].Value)
 	assert.Equal(t, "fresh", retrieveString(t, svc, "db"), "the value stored meanwhile is kept")
-	_, err = mem.Get(ctx, metaKey("db"))
-	assert.ErrorIs(t, err, seal.ErrSecretNotFound, "no legacy metadata is added to the live credential")
+	requireStoreOwnMeta(t, mem, "db")
 	_, err = mem.Get(ctx, versionKey("db", 1))
 	assert.ErrorIs(t, err, seal.ErrSecretNotFound, "no legacy version is added to the live credential")
 	assert.Len(t, legacyKeys(t, legacy), 3, "the legacy copy is kept")

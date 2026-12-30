@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lock
 
@@ -1217,7 +1216,7 @@ func TestLock_WatcherClosedRetryFails(t *testing.T) {
 	tx := &mockTransactionService{
 		executeFn: func(_ context.Context, _ []Compare, _ []Op, _ []Op) (*TransactionResponse, error) {
 			callCount++
-			if callCount == 1 {
+			if callCount <= 2 { // held before and after the watch opens
 				return &TransactionResponse{Succeeded: false}, nil
 			}
 			// Retry after watcher closed also fails.
@@ -1254,7 +1253,7 @@ func TestLock_WatcherClosedRetrySucceeds(t *testing.T) {
 	tx := &mockTransactionService{
 		executeFn: func(_ context.Context, _ []Compare, _ []Op, _ []Op) (*TransactionResponse, error) {
 			callCount++
-			if callCount == 1 {
+			if callCount <= 2 { // held before and after the watch opens
 				return &TransactionResponse{Succeeded: false}, nil
 			}
 			return &TransactionResponse{Succeeded: true, Revision: 55}, nil
@@ -1309,6 +1308,91 @@ func TestLock_WatchError_Propagates(t *testing.T) {
 	_, err := svc.Lock(context.Background(), LockOptions{Key: "k", HolderID: "me", TTL: time.Second})
 	if !errors.Is(err, watchErr) {
 		t.Errorf("expected watchErr, got %v", err)
+	}
+}
+
+// TestLock_ReleasedBeforeWatchOpens_Acquires releases the lock after the first
+// TryLock and before the watch registers, so no delete event is ever delivered.
+func TestLock_ReleasedBeforeWatchOpens_Acquires(t *testing.T) {
+	heldBytes := encodeLockValue(t, lockValue{HolderID: "other", AcquireCount: 1})
+
+	released := false
+	tx := &mockTransactionService{
+		executeFn: func(_ context.Context, _ []Compare, _ []Op, _ []Op) (*TransactionResponse, error) {
+			return &TransactionResponse{Succeeded: released, Revision: 42}, nil
+		},
+	}
+	kvs := &mockMVCCKVService{
+		getRevisionFn: func(_ context.Context, _ string) (*kv.KeyValue, error) {
+			return &kv.KeyValue{Value: heldBytes, CreateRevision: 1, ModRevision: 1}, nil
+		},
+	}
+	closed := false
+	ws := &mockWatchService{
+		watchFn: func(_ context.Context, _ string, _ ...watch.WatchOption) (watch.Watcher, error) {
+			released = true
+			return &mockWatcher{
+				ch:      make(chan watch.WatchResponse),
+				closeFn: func() error { closed = true; return nil },
+			}, nil
+		},
+	}
+	svc := mustNewLocker(t, tx, &mockLeaseService{}, ws, kvs)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lock, err := svc.Lock(ctx, LockOptions{Key: "k", HolderID: "me", TTL: time.Second})
+	if err != nil {
+		t.Fatalf("Lock of a lock released before the watch opened: %v", err)
+	}
+	if lock.FencingToken != 42 {
+		t.Errorf("FencingToken = %d, want 42", lock.FencingToken)
+	}
+	if !closed {
+		t.Error("watcher left open after the lock was acquired")
+	}
+}
+
+// TestLock_RetryAfterWatchOpens_ErrorPropagates checks that an error other than
+// LockHeldError from the TryLock that follows the watch ends the wait.
+func TestLock_RetryAfterWatchOpens_ErrorPropagates(t *testing.T) {
+	heldBytes := encodeLockValue(t, lockValue{HolderID: "other", AcquireCount: 1})
+
+	errRetry := errors.New("retry failed")
+	watching := false
+	tx := &mockTransactionService{
+		executeFn: func(_ context.Context, _ []Compare, _ []Op, _ []Op) (*TransactionResponse, error) {
+			if watching {
+				return nil, errRetry
+			}
+			return &TransactionResponse{Succeeded: false}, nil
+		},
+	}
+	kvs := &mockMVCCKVService{
+		getRevisionFn: func(_ context.Context, _ string) (*kv.KeyValue, error) {
+			return &kv.KeyValue{Value: heldBytes, CreateRevision: 1, ModRevision: 1}, nil
+		},
+	}
+	closed := false
+	ws := &mockWatchService{
+		watchFn: func(_ context.Context, _ string, _ ...watch.WatchOption) (watch.Watcher, error) {
+			watching = true
+			return &mockWatcher{
+				ch:      make(chan watch.WatchResponse),
+				closeFn: func() error { closed = true; return nil },
+			}, nil
+		},
+	}
+	svc := mustNewLocker(t, tx, &mockLeaseService{}, ws, kvs)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := svc.Lock(ctx, LockOptions{Key: "k", HolderID: "me", TTL: time.Second})
+	if !errors.Is(err, errRetry) {
+		t.Errorf("Lock error = %v, want %v", err, errRetry)
+	}
+	if !closed {
+		t.Error("watcher left open after the retry failed")
 	}
 }
 
@@ -1559,10 +1643,13 @@ func TestLock_DeleteEventThenHeldAgain(t *testing.T) {
 				// Initial TryLock: CAS fails.
 				return &TransactionResponse{Succeeded: false}, nil
 			case 2:
-				// After delete event: CAS still fails (raced).
+				// Retry once the watch is open: CAS still fails.
+				return &TransactionResponse{Succeeded: false}, nil
+			case 3:
+				// After the first delete event: CAS still fails (raced).
 				return &TransactionResponse{Succeeded: false}, nil
 			default:
-				// Third attempt: succeed.
+				// After the second delete event: succeed.
 				return &TransactionResponse{Succeeded: true, Revision: 77}, nil
 			}
 		},
@@ -1609,7 +1696,7 @@ func TestLock_DeleteEvent_TryLockNonHeldError(t *testing.T) {
 	tx := &mockTransactionService{
 		executeFn: func(_ context.Context, _ []Compare, _ []Op, _ []Op) (*TransactionResponse, error) {
 			callCount++
-			if callCount == 1 {
+			if callCount <= 2 { // held before and after the watch opens
 				return &TransactionResponse{Succeeded: false}, nil
 			}
 			return nil, fatalErr
@@ -1810,7 +1897,7 @@ func TestLock_NilEventSkipped(t *testing.T) {
 	tx := &mockTransactionService{
 		executeFn: func(_ context.Context, _ []Compare, _ []Op, _ []Op) (*TransactionResponse, error) {
 			callCount++
-			if callCount == 1 {
+			if callCount <= 2 { // held before and after the watch opens
 				return &TransactionResponse{Succeeded: false}, nil
 			}
 			return &TransactionResponse{Succeeded: true, Revision: 33}, nil
@@ -2135,7 +2222,7 @@ func TestLock_WatchesInternalKey(t *testing.T) {
 	callCount := 0
 	tx.executeFn = func(_ context.Context, _ []Compare, _ []Op, _ []Op) (*TransactionResponse, error) {
 		callCount++
-		if callCount == 1 {
+		if callCount <= 2 { // held before and after the watch opens
 			return &TransactionResponse{Succeeded: false}, nil
 		}
 		return &TransactionResponse{Succeeded: true, Revision: 1}, nil
@@ -2254,7 +2341,7 @@ func TestLock_NonDeleteEvent_Ignored(t *testing.T) {
 	tx := &mockTransactionService{
 		executeFn: func(_ context.Context, _ []Compare, _ []Op, _ []Op) (*TransactionResponse, error) {
 			callCount++
-			if callCount == 1 {
+			if callCount <= 2 { // held before and after the watch opens
 				return &TransactionResponse{Succeeded: false}, nil
 			}
 			return &TransactionResponse{Succeeded: true, Revision: 10}, nil
@@ -2291,10 +2378,11 @@ func TestLock_NonDeleteEvent_Ignored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// TryLock makes one CAS before the watch and one after the delete
-	// event: the put watch event must not have triggered a retry.
-	if callCount != 2 {
-		t.Errorf("Execute callCount = %d, want 2 (one CAS each side of the delete event)", callCount)
+	// TryLock makes one CAS before the watch, one once it is open and one
+	// after the delete event: the put watch event must not have triggered a
+	// retry.
+	if callCount != 3 {
+		t.Errorf("Execute callCount = %d, want 3 (before the watch, once it is open, after the delete event)", callCount)
 	}
 	if lock.FencingToken != 10 {
 		t.Errorf("FencingToken = %d, want 10", lock.FencingToken)

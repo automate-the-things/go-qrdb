@@ -435,7 +435,8 @@ rotation first stages its new value in a batch that also names the staged
 version in the metadata, and commits only while the record still carries its
 claim and still names that version; a manual rotation or a stored value that
 lands in between clears the name, and the scheduled rotation then writes
-nothing. Storing a value goes through the same batch, guarded on the metadata.
+nothing. Storing a value goes through the same batch, guarded on the metadata record
+and the current value, and takes the next version.
 The store must therefore offer the guarded batch
 (`kvstore.MultiGuardedBatchKVStore`); one that does not is refused with
 `ErrStoreNotAtomic`.

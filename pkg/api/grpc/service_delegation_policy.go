@@ -1,11 +1,20 @@
 // Copyright (c) 2026 Jeremy Hahn
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
 import (
 	"context"
-	"time"
 
 	"google.golang.org/grpc/codes"
 
@@ -41,11 +50,9 @@ func (s *qrdbServiceServer) PutDelegationPolicy(ctx context.Context, req *pb.Put
 	if err != nil {
 		return nil, err
 	}
-	var ttl time.Duration
-	if req.GetTtl() != "" {
-		if ttl, err = time.ParseDuration(req.GetTtl()); err != nil {
-			return nil, mapServiceError(&TTLParseError{Value: req.GetTtl(), Err: err})
-		}
+	ttl, err := parseOptionalTTL(req.GetTtl())
+	if err != nil {
+		return nil, mapServiceError(err)
 	}
 	p, err := s.certEnroll.PutDelegationPolicy(ctx, &service.DelegationPolicyRequest{
 		TenantID:  tenantID,
