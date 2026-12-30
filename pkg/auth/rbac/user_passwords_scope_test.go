@@ -22,8 +22,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// User passwords:write / passwords:delete — self-scoped (owner ruling,
-// 2026-10-15)
+// User passwords:write / passwords:delete — self-scoped
 //
 // The User role changes and removes its own password. These pin the
 // AUTHORIZATION OUTCOME against the built-in User grant itself, not a
