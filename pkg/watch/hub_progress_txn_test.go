@@ -15,6 +15,8 @@ package watch
 
 import (
 	"context"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -41,6 +43,36 @@ func heldReplay(t *testing.T, opts ...WatchOption) (*Hub, *watcher, func()) {
 	return h, w.(*watcher), func() { close(gate) }
 }
 
+// waitForMarkBehindPublish returns once w's replay is parked in
+// postReplayMark, waiting for the Publish that called the hook this runs in.
+// It fails the test when the replay ends instead: its mark did not wait.
+func waitForMarkBehindPublish(t *testing.T, w *watcher) {
+	t.Helper()
+	deadline := time.After(30 * time.Second)
+	for !markWaitsForPublish() {
+		select {
+		case <-w.replayDone:
+			t.Fatal("the replay sent its mark between two events of one revision")
+		case <-deadline:
+			t.Fatal("the replay never came to its mark")
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+// markWaitsForPublish reports whether a goroutine in postReplayMark is parked
+// on a read lock.
+func markWaitsForPublish() bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		if strings.Contains(g, "[sync.RWMutex.RLock") && strings.Contains(g, "(*Hub).postReplayMark(") {
+			return true
+		}
+	}
+	return false
+}
+
 // TestHub_Publish_PostReplayMarkWaitsForTheWholeRevision: a replay that
 // finishes while Publish is between the two events of a transaction sends its
 // progress mark after the second event, never between them, and the watch
@@ -55,14 +87,12 @@ func TestHub_Publish_PostReplayMarkWaitsForTheWholeRevision(t *testing.T) {
 		}
 		stopped = true
 		release()
-		// The replay goroutine ends here only if it sends its mark without
-		// waiting for the batch; the timer bounds the wait when it does wait.
-		select {
-		case <-w.replayDone:
-		case <-time.After(100 * time.Millisecond):
-		}
+		waitForMarkBehindPublish(t, w)
 	}
 	h.Publish(2, []Change{put("p/a", 2), put("p/b", 2)})
+	if !stopped {
+		t.Fatal("Publish was never stopped between the two events")
+	}
 
 	got := collectN(t, w, 5)
 	if !got[0].Created || got[1].Revision != 1 || len(got[1].Events) != 1 {
