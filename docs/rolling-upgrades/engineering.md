@@ -144,7 +144,7 @@ compatibility statement" (module tags; cluster adjacency is this document),
   and the previous identifier, as an ordered list, is how a TLS channel
   negotiates under the standard. The identifiers are opaque byte strings. The
   version is not parsed out of them.
-- **RFC 9000 / RFC 8446** (already indexed). QUIC carries ALPN in the TLS 1.3
+- **RFC 9000 / RFC 9846** (already indexed). QUIC carries ALPN in the TLS 1.3
   handshake, and QUIC connections without an agreed ALPN fail. Replica
   forwarding and the Raft transport inherit this.
 - Non-TLS framing (the enrolment request, the on-behalf assertion, the Raft
@@ -184,6 +184,13 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    and once its run mode is claimed commits the same features
    before its store opens. Tested by `TestNewStandaloneNode_*Ledger*` and
    `TestNewStandaloneNode_OlderBinaryRefusesTheDataDir` (`sdk/go/node`).
+   Every other start without a clustered Raft host reads the ledger too,
+   before `lifecycle.ClaimRunMode` makes the first write under the directory:
+   `qrdbd` (`cmd/qrdbd/start.go`), the Go SDK's in-process server
+   (`sdk/go/standalone/server.go`) and the desktop application's embedded
+   server (`cmd/qrdb/bindings_server.go`). A refused start leaves the
+   directory as it was. Tested by
+   `TestStandaloneStart_RefusesUnsupportedLedgerFeature` in each of the three.
 
    Four features say that a data directory holds, or its cluster may write,
    the data of a build tag, and only a build with the tag supports them

@@ -19,11 +19,13 @@ import (
 	"go/parser"
 	"go/token"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/internal/holds"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // delegationPolicyKey is a standing delegation policy's record, as pkg/cert writes
@@ -321,6 +323,77 @@ func TestHardConfined_RefusesClientWritesToTheDatabaseCatalog(t *testing.T) {
 	}
 	if batchFake.called {
 		t.Fatal("the batch reached the underlying servicer despite the refusal")
+	}
+}
+
+// Every key the database catalog writes for a database is confined: the
+// record and each record kept beside it.
+func TestHardConfined_CoversEveryRecordTheCatalogWrites(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	catalog, err := database.NewKVCatalog(store, nil)
+	if err != nil {
+		t.Fatalf("NewKVCatalog: %v", err)
+	}
+	if err := catalog.Create(ctx, database.DatabaseMeta{
+		TenantID:    "acme",
+		Name:        "orders",
+		Incarnation: "inc-1",
+		Backend:     database.BackendPebble,
+		DataDir:     "/var/lib/qrdb/orders",
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	keys, err := store.List(ctx, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	for _, key := range keys {
+		if !isHardConfinedKey(key) {
+			t.Errorf("isHardConfinedKey(%q) = false, want true", key)
+		}
+	}
+	for _, prefix := range []string{
+		database.CatalogKeyPrefix,
+		catalogExtensionConfinedPrefix,
+		catalogGenerationConfinedPrefix,
+		catalogRevisionConfinedPrefix,
+	} {
+		if !slices.ContainsFunc(keys, func(key string) bool { return strings.HasPrefix(key, prefix) }) {
+			t.Errorf("the catalog wrote no key under %q: %q", prefix, keys)
+		}
+	}
+}
+
+// The embedded decorators refuse a write to each record the catalog keeps
+// beside a database's record.
+func TestHardConfined_RefusesClientWritesBesideTheCatalogRecord(t *testing.T) {
+	ctx := context.Background()
+	for _, key := range []string{
+		catalogExtensionConfinedPrefix + "acme/orders",
+		catalogGenerationConfinedPrefix + "acme/orders",
+		catalogRevisionConfinedPrefix + "acme/orders",
+		database.RootClaimKeyPrefix + "acme/inc-1",
+		database.RootClaimIndexedPrefix + "acme",
+	} {
+		t.Run(key, func(t *testing.T) {
+			fake := newFakeKV()
+			fake.store[key] = []byte("before")
+			kvSvc := NewHardConfinedKV(fake)
+			if err := kvSvc.Put(ctx, key, []byte("after")); err == nil {
+				t.Error("Put succeeded, want a refusal")
+			} else {
+				assertHardConfinedError(t, err)
+			}
+			if err := kvSvc.Delete(ctx, key); err == nil {
+				t.Error("Delete succeeded, want a refusal")
+			} else {
+				assertHardConfinedError(t, err)
+			}
+			if got := string(fake.store[key]); got != "before" {
+				t.Errorf("the record holds %q after refused writes, want %q", got, "before")
+			}
+		})
 	}
 }
 
