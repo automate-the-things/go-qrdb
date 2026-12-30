@@ -34,6 +34,14 @@ type backendHolder struct {
 type Database struct {
 	config atomic.Pointer[DatabaseConfig]
 
+	// settingsMu orders an etcd update on this node (memory first, then the
+	// catalog record) with the adoption of a changed record's settings
+	// (Manager.adoptRecorded): one runs whole before the other, so a record
+	// read before the update is never adopted after it. It is held across
+	// catalog reads and writes, never while the EtcdObserver is told: the
+	// observer resolves the database, which can adopt again.
+	settingsMu sync.Mutex
+
 	// activeBackend is the Backend actually used for data operations. It
 	// starts identical to rawBackend and is later replaced (never mutated
 	// in place) by Manager with a *BarrierBackend wrapping rawBackend once
@@ -431,6 +439,13 @@ func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) (et
 			return !sameEtcd(old.Protocol.Etcd, protocol.Etcd)
 		}
 	}
+}
+
+// holdsSettings reports whether the database already applies these protocol
+// and SQL settings, so adoptSettings would change nothing.
+func (d *Database) holdsSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) bool {
+	cfg := d.config.Load()
+	return sameProtocol(cfg.Protocol, protocol) && sameSQL(cfg.SQL, sqlCfg)
 }
 
 // sameProtocol reports whether a and b are the same protocol settings.

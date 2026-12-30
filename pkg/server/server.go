@@ -3988,15 +3988,32 @@ var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the s
 // goroutines can reach etcdMu in either order. Under etcdMu, then, the
 // setting applied is the one the database holds on this node now, not the
 // one this notification carried; cfg decides only whether the database is
-// resolved first. A database no longer open on this node (dropped,
-// released, dropping) gets no listener.
+// resolved first, and whose failure it answers: a notification that turns
+// etcd off does not return the failure to serve an enabled setting written
+// around it, which that setting's own notification returns (go-qrdb#3830).
+// It is logged. A database no longer open on this node (dropped, released,
+// dropping) gets no listener.
 func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {
-	mgr := s.opts.dbManager
+	enabling := cfg != nil && cfg.Enabled
 	var resolveErr error
-	if mgr != nil && cfg != nil && cfg.Enabled {
+	if mgr := s.opts.dbManager; mgr != nil && enabling {
 		_, resolveErr = mgr.GetOwned(dbName, tenantID)
 	}
+	err := s.applyHeldEtcdConfig(tenantID, dbName, cfg, resolveErr)
+	if err != nil && !enabling {
+		s.logger.Warn("etcd listener not started for the setting that followed a disabled one",
+			"database", dbName, "tenant", tenantID, "error", err)
+		return nil
+	}
+	return err
+}
 
+// applyHeldEtcdConfig is applyEtcdConfig's step under etcdMu: it applies the
+// etcd setting the database holds on this node, or cfg on a server without a
+// database manager. resolveErr is the failure to resolve the database, which
+// leaves it without a listener.
+func (s *Server) applyHeldEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig, resolveErr error) error {
+	mgr := s.opts.dbManager
 	s.etcdMu.Lock()
 	defer s.etcdMu.Unlock()
 	var db *database.Database
