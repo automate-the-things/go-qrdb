@@ -43,7 +43,7 @@ value, err := kvService.GetWithConsistency(ctx, key, consistency.ReadOptions{
 
 ## 2. Linearizable Consistency (Default)
 
-Linearizable consistency (the default) provides a good balance: it ensures that reads reflect all writes that completed before the read started, but with lower latency than Strong consistency.
+Linearizable consistency (the default) ensures that reads reflect all writes that completed before the read started. Strong takes the same path at the same cost.
 
 **Mechanism:** ReadIndex protocol
 
@@ -328,14 +328,15 @@ default (linearizable reads / sync writes).
 ```bash
 qrdb kv get mykey   --consistency eventual     # local stale read
 qrdb kv list app/   --consistency strong       # ReadIndex read
-qrdb kv put mykey v --write-mode batched       # amortized durable write
+qrdb kv put mykey v --write-mode batched       # same as sync: one proposal per write
 qrdb kv del mykey   --write-mode wal_durable
 qrdb kv range a z   --consistency linearizable
 ```
 
 Accepted CLI values (`transport.ParseConsistencyLevel`): consistency
-`strong`/`linearizable`/`eventual` (alias `stale`)/`follower`; write mode
-`sync`/`wal_durable`/`batched`. Omitting the flag uses the server default.
+`strong`/`linearizable`/`eventual` (alias `stale`)/`follower_read`; write mode
+`sync`/`wal_durable`/`batched`, all served as `sync`. Omitting the flag uses the
+server default.
 
 ## 9. Scaling
 
