@@ -88,23 +88,18 @@ func (p *aeadKeyWrap) Wrap(_ context.Context, keyRef string, dek []byte) ([]byte
 	if err != nil {
 		return nil, &sdk.KeyWrapWrapFailedError{Err: err}
 	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, &sdk.KeyWrapWrapFailedError{Err: err}
-	}
 	p.wrapped[keyRef]++
-	return aead.Seal(nonce, nonce, dek, []byte(keyRef)), nil
+	return aead.Seal(nil, nil, dek, []byte(keyRef)), nil
 }
 
 func (p *aeadKeyWrap) Unwrap(_ context.Context, keyRef string, wrapped []byte) ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	aead, err := p.aead(keyRef)
-	if err != nil || len(wrapped) < aead.NonceSize() {
+	if err != nil {
 		return nil, &sdk.KeyWrapUnwrapFailedError{}
 	}
-	nonce, sealed := wrapped[:aead.NonceSize()], wrapped[aead.NonceSize():]
-	dek, err := aead.Open(nil, nonce, sealed, []byte(keyRef))
+	dek, err := aead.Open(nil, nil, wrapped, []byte(keyRef))
 	if err != nil {
 		return nil, &sdk.KeyWrapUnwrapFailedError{}
 	}
@@ -121,7 +116,7 @@ func (p *aeadKeyWrap) aead(keyRef string) (cipher.AEAD, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cipher.NewGCM(block)
+	return cipher.NewGCMWithRandomNonce(block)
 }
 
 // bootKeyWrapNode boots an embedded standalone node that wraps its tenant
