@@ -34,7 +34,7 @@ func TestKVCatalog_CorruptCounterRefusesTheCreate(t *testing.T) {
 	if err := store.Put(ctx, key, []byte{0x01, 0x02, 0x03}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i3"})
+	err = cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i3"})
 	var corrupt *CatalogGenerationCorruptError
 	if !errors.As(err, &corrupt) || corrupt.Size != 3 {
 		t.Fatalf("Create(corrupt counter) = %v, want *CatalogGenerationCorruptError size 3", err)
@@ -75,7 +75,7 @@ func TestKVCatalog_EmptyCounterIsRefused(t *testing.T) {
 	if err := store.Put(ctx, key, []byte{}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
+	err = cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
 	var corrupt *CatalogGenerationCorruptError
 	if !errors.As(err, &corrupt) || corrupt.Size != 0 {
 		t.Fatalf("Create(empty counter) = %v, want *CatalogGenerationCorruptError size 0", err)

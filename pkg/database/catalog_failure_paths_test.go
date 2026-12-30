@@ -102,7 +102,7 @@ func requireCatalogError(t *testing.T, err error, write bool, key string, cause 
 
 func isoMeta() DatabaseMeta {
 	return DatabaseMeta{
-		TenantID: "iso", Name: "app", Incarnation: "inc-1", Generation: 1,
+		ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "inc-1", Generation: 1,
 		Backend: BackendPebble, DataDir: "/var/lib/qrdb/app",
 	}
 }

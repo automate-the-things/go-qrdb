@@ -753,7 +753,7 @@ func TestManager_RootsCheckIsolatedTenantRecords(t *testing.T) {
 		if err := os.MkdirAll(isoRoot, 0o700); err != nil {
 			t.Fatalf("MkdirAll: %v", err)
 		}
-		if err := cat.Create(context.Background(), DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
+		if err := cat.Create(context.Background(), DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
 			t.Fatalf("record iso/app: %v", err)
 		}
 		if metas, err := cat.List(context.Background()); err != nil || len(metas) != 0 {
@@ -852,7 +852,7 @@ func TestManager_SealedTenantNeitherBlocksNorEscapesRoots(t *testing.T) {
 
 	t.Run("claimed at create", func(t *testing.T) {
 		m, cat, homes, dir, isoRoot := newSealed(t)
-		if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
+		if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
 			t.Fatalf("record iso/app: %v", err)
 		}
 		homes.sealed["iso"] = true
@@ -872,7 +872,7 @@ func TestManager_SealedTenantNeitherBlocksNorEscapesRoots(t *testing.T) {
 
 	t.Run("maintenance lists healthy databases", func(t *testing.T) {
 		m, cat, homes, _, isoRoot := newSealed(t)
-		if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
+		if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
 			t.Fatalf("record iso/app: %v", err)
 		}
 		if _, err := m.Create(DatabaseConfig{Name: "healthy", Backend: BackendMemory}); err != nil {
@@ -931,7 +931,7 @@ func TestManager_SealedTenantNeitherBlocksNorEscapesRoots(t *testing.T) {
 
 	t.Run("delete releases the claim", func(t *testing.T) {
 		m, cat, homes, dir, isoRoot := newSealed(t)
-		if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
+		if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: isoRoot}); err != nil {
 			t.Fatalf("record iso/app: %v", err)
 		}
 		if err := cat.Delete(ctx, "iso", "app", "i1", ""); err != nil {

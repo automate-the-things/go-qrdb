@@ -32,6 +32,7 @@ func settleTestCatalog(t *testing.T) (*KVCatalog, DatabaseMeta) {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
 	meta := DatabaseMeta{
+		ID:          "test-id",
 		TenantID:    "tenant-a",
 		Name:        "app",
 		Incarnation: "inc-1",

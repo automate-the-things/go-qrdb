@@ -57,7 +57,7 @@ func TestKVCatalog_DelayedCreateNeverPublishesALowerGeneration(t *testing.T) {
 	ctx := context.Background()
 	delayed := make(chan error, 1)
 	go func() {
-		delayed <- cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
+		delayed <- cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
 	}()
 	<-store.held
 
@@ -104,7 +104,7 @@ func TestKVCatalog_CreateRefusesAStoreWithoutAGuardedBatch(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewKVCatalog: %v", err)
 			}
-			err = cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
+			err = cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1"})
 			var refused *kvstore.GuardedBatchUnsupportedError
 			if !errors.As(err, &refused) || !strings.Contains(refused.Error(), `"acme"`) ||
 				!errors.Is(err, kvstore.ErrAtomicWriteUnsupported) || !errors.Is(err, kvstore.ErrNotApplied) {
@@ -128,7 +128,7 @@ func TestKVCatalog_CreateRefusesAStoreWithoutAGuardedBatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewKVCatalog: %v", err)
 		}
-		err = cat.Create(ctx, DatabaseMeta{Name: "app", TenantID: "iso", Backend: BackendMemory, Incarnation: "i1"})
+		err = cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "app", TenantID: "iso", Backend: BackendMemory, Incarnation: "i1"})
 		var refused *kvstore.GuardedBatchUnsupportedError
 		if !errors.As(err, &refused) || !strings.Contains(refused.Error(), `"iso"`) ||
 			!errors.Is(err, kvstore.ErrAtomicWriteUnsupported) || !errors.Is(err, kvstore.ErrNotApplied) {

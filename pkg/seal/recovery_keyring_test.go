@@ -61,7 +61,7 @@ func TestRecoveryKeyring_RecoverySharesOpenTheCarriedKeyring(t *testing.T) {
 	if !IsRecoveryKeyring(blob) {
 		t.Fatal("IsRecoveryKeyring = false on an exported keyring")
 	}
-	raw, err := src.b.ExportSealedBlob(ctx)
+	raw, err := src.b.persistedRootKeyBlob(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestRecoveryKeyring_WithoutRecoveryKeysNothingIsExported(t *testing.T) {
 func TestRecoveryKeyring_ImportRefusesMalformedBlobs(t *testing.T) {
 	ctx := context.Background()
 	src := newRecoveryKeyringSource(t)
-	raw, err := src.b.ExportSealedBlob(ctx)
+	raw, err := src.b.persistedRootKeyBlob(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
