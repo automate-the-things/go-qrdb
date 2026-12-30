@@ -28,6 +28,7 @@ import (
 	"time"
 
 	quicgo "github.com/quic-go/quic-go"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 
@@ -389,19 +390,17 @@ func TestModuleServerStreamStopInterruptsBlockedSend(t *testing.T) {
 	_ = openUndrainedStream(t, conn, 5)
 
 	// Wait until the sends stall: flow control now blocks SendMsg.
-	deadline := time.Now().Add(10 * time.Second)
+	// SendMsg gives no signal when it blocks, so the stall is a count of
+	// sent messages that stays the same over three intervals.
 	last, stable := int64(-1), 0
-	for stable < 3 {
-		if time.Now().After(deadline) {
-			t.Fatalf("SendMsg never blocked (%d messages sent)", sent.Load())
-		}
-		time.Sleep(100 * time.Millisecond)
+	require.Eventually(t, func() bool {
 		if n := sent.Load(); n > 0 && n == last {
 			stable++
 		} else {
 			last, stable = n, 0
 		}
-	}
+		return stable >= 3
+	}, 10*time.Second, 100*time.Millisecond, "SendMsg never blocked")
 
 	stopAndTime(t, env.srv)
 	select {
@@ -476,6 +475,8 @@ type slowError struct{ asked atomic.Bool }
 
 func (e *slowError) Error() string {
 	if !e.asked.Swap(true) {
+		// The delay is what the test measures: an error that takes longer
+		// to encode than the terminal frame's write bound.
 		time.Sleep(moduleStreamEndWriteTimeout + 300*time.Millisecond)
 	}
 	return "widget feed broke slowly"
@@ -532,21 +533,13 @@ func expectModuleStreamReset(t *testing.T, stream *quicgo.Stream) {
 		break
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		_ = stream.SetWriteDeadline(time.Now().Add(time.Second))
-		_, err := stream.Write([]byte("x"))
-		var se *quicgo.StreamError
-		if errors.As(err, &se) {
-			if !se.Remote || se.ErrorCode != moduleStreamAbortCode {
-				t.Fatalf("request side ended with %v, want STOP_SENDING with code %d", err, moduleStreamAbortCode)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the server never cancelled the request side (last write error %v)", err)
-		}
-		time.Sleep(20 * time.Millisecond)
+	// The stream's context ends when the server's STOP_SENDING arrives.
+	waitSignal(t, stream.Context().Done(), 6*time.Second, "the server's cancel of the request side")
+	_ = stream.SetWriteDeadline(time.Now().Add(time.Second))
+	_, err := stream.Write([]byte("x"))
+	var se *quicgo.StreamError
+	if !errors.As(err, &se) || !se.Remote || se.ErrorCode != moduleStreamAbortCode {
+		t.Fatalf("request side ended with %v, want STOP_SENDING with code %d", err, moduleStreamAbortCode)
 	}
 }
 
@@ -566,8 +559,9 @@ func TestModuleServerStreamStalledErrorFrameResets(t *testing.T) {
 	})
 	stream := openUndrainedStream(t, conn, 12)
 	waitSignal(t, returned, 10*time.Second, "the handler's return")
-	// Outlast the terminal frame's write bound before draining.
-	time.Sleep(moduleStreamEndWriteTimeout + time.Second)
+	// Drain only once the terminal frame's write bound has run out: the
+	// server then cancels the request side, which ends the stream's context.
+	waitSignal(t, stream.Context().Done(), 10*time.Second, "the server's abort of the stalled call")
 
 	expectModuleStreamReset(t, stream)
 }

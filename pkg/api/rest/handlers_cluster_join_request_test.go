@@ -25,9 +25,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
-// joinReviewAdmin adds the join-request review and join-identity retirement
+// joinRequestAdmin adds the join-request approval and join-identity retirement
 // capabilities to the mock admin service, recording what each call received.
-type joinReviewAdmin struct {
+type joinRequestAdmin struct {
 	mockAdminService
 	pending []*service.PendingJoinRequest
 	err     error
@@ -36,48 +36,48 @@ type joinReviewAdmin struct {
 }
 
 var (
-	_ service.JoinRequestReviewer = (*joinReviewAdmin)(nil)
-	_ service.JoinIdentityRetirer = (*joinReviewAdmin)(nil)
+	_ service.JoinRequestReviewer = (*joinRequestAdmin)(nil)
+	_ service.JoinIdentityRetirer = (*joinRequestAdmin)(nil)
 )
 
-func (a *joinReviewAdmin) ListPendingJoinRequests(context.Context) ([]*service.PendingJoinRequest, error) {
+func (a *joinRequestAdmin) ListPendingJoinRequests(context.Context) ([]*service.PendingJoinRequest, error) {
 	return a.pending, a.err
 }
 
-func (a *joinReviewAdmin) ApproveJoinRequest(_ context.Context, id, nodeID string) error {
+func (a *joinRequestAdmin) ApproveJoinRequest(_ context.Context, id, nodeID string) error {
 	a.gotID, a.gotNodeID = id, nodeID
 	return a.err
 }
 
-func (a *joinReviewAdmin) RejectJoinRequest(_ context.Context, id, reason string) error {
+func (a *joinRequestAdmin) RejectJoinRequest(_ context.Context, id, reason string) error {
 	a.gotID, a.gotReason = id, reason
 	return a.err
 }
 
-func (a *joinReviewAdmin) RetireJoinIdentity(_ context.Context, nodeID, reason string) error {
+func (a *joinRequestAdmin) RetireJoinIdentity(_ context.Context, nodeID, reason string) error {
 	a.gotNodeID, a.gotReason = nodeID, reason
 	return a.err
 }
 
-// callJoinReview invokes handler on a server whose admin service is admin.
-func callJoinReview(admin service.AdminServicer, handler func(*Server) http.HandlerFunc, body string) *httptest.ResponseRecorder {
+// callJoinRequest invokes handler on a server whose admin service is admin.
+func callJoinRequest(admin service.AdminServicer, handler func(*Server) http.HandlerFunc, body string) *httptest.ResponseRecorder {
 	srv := NewServer(&mockKVService{}, admin, "127.0.0.1:0")
 	rec := httptest.NewRecorder()
 	handler(srv)(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
 	return rec
 }
 
-var joinReviewHandlers = map[string]func(*Server) http.HandlerFunc{
+var joinRequestHandlers = map[string]func(*Server) http.HandlerFunc{
 	"list":    func(s *Server) http.HandlerFunc { return s.handleListPendingJoinRequests },
 	"approve": func(s *Server) http.HandlerFunc { return s.handleApproveJoinRequest },
 	"reject":  func(s *Server) http.HandlerFunc { return s.handleRejectJoinRequest },
 	"retire":  func(s *Server) http.HandlerFunc { return s.handleRetireJoinIdentity },
 }
 
-func TestHandler_JoinReview_UnsupportedAdminIsNotImplemented(t *testing.T) {
-	for name, h := range joinReviewHandlers {
+func TestHandler_JoinRequest_UnsupportedAdminIsNotImplemented(t *testing.T) {
+	for name, h := range joinRequestHandlers {
 		t.Run(name, func(t *testing.T) {
-			rec := callJoinReview(&mockAdminService{}, h, `{}`)
+			rec := callJoinRequest(&mockAdminService{}, h, `{}`)
 			if rec.Code != http.StatusNotImplemented {
 				t.Fatalf("status = %d body=%q, want 501", rec.Code, rec.Body.String())
 			}
@@ -85,10 +85,10 @@ func TestHandler_JoinReview_UnsupportedAdminIsNotImplemented(t *testing.T) {
 	}
 }
 
-func TestHandler_JoinReview_ServiceErrorIsNotOK(t *testing.T) {
-	for name, h := range joinReviewHandlers {
+func TestHandler_JoinRequest_ServiceErrorIsNotOK(t *testing.T) {
+	for name, h := range joinRequestHandlers {
 		t.Run(name, func(t *testing.T) {
-			rec := callJoinReview(&joinReviewAdmin{err: errors.New("boom")}, h, `{"id":"r1"}`)
+			rec := callJoinRequest(&joinRequestAdmin{err: errors.New("boom")}, h, `{"id":"r1"}`)
 			if rec.Code < http.StatusBadRequest {
 				t.Fatalf("status = %d, want an error status", rec.Code)
 			}
@@ -96,10 +96,10 @@ func TestHandler_JoinReview_ServiceErrorIsNotOK(t *testing.T) {
 	}
 }
 
-func TestHandler_JoinReview_MalformedBodyIsBadRequest(t *testing.T) {
+func TestHandler_JoinRequest_MalformedBodyIsBadRequest(t *testing.T) {
 	for _, name := range []string{"approve", "reject", "retire"} {
 		t.Run(name, func(t *testing.T) {
-			rec := callJoinReview(&joinReviewAdmin{}, joinReviewHandlers[name], `{`)
+			rec := callJoinRequest(&joinRequestAdmin{}, joinRequestHandlers[name], `{`)
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d body=%q, want 400", rec.Code, rec.Body.String())
 			}
@@ -108,11 +108,11 @@ func TestHandler_JoinReview_MalformedBodyIsBadRequest(t *testing.T) {
 }
 
 func TestHandler_ListPendingJoinRequests_RendersEachRequest(t *testing.T) {
-	admin := &joinReviewAdmin{pending: []*service.PendingJoinRequest{
+	admin := &joinRequestAdmin{pending: []*service.PendingJoinRequest{
 		{ID: "r1", NodeURI: "spiffe://db.example.com/node/a"},
 		{ID: "r2", NodeURI: "spiffe://db.example.com/node/b"},
 	}}
-	rec := callJoinReview(admin, joinReviewHandlers["list"], ``)
+	rec := callJoinRequest(admin, joinRequestHandlers["list"], ``)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%q, want 200", rec.Code, rec.Body.String())
 	}
@@ -126,7 +126,7 @@ func TestHandler_ListPendingJoinRequests_RendersEachRequest(t *testing.T) {
 }
 
 func TestHandler_ListPendingJoinRequests_EmptyIsEmptyList(t *testing.T) {
-	rec := callJoinReview(&joinReviewAdmin{}, joinReviewHandlers["list"], ``)
+	rec := callJoinRequest(&joinRequestAdmin{}, joinRequestHandlers["list"], ``)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -135,7 +135,7 @@ func TestHandler_ListPendingJoinRequests_EmptyIsEmptyList(t *testing.T) {
 	}
 }
 
-func TestHandler_JoinReview_DecisionsReachTheService(t *testing.T) {
+func TestHandler_JoinRequest_DecisionsReachTheService(t *testing.T) {
 	for _, tc := range []struct {
 		name, body                   string
 		wantID, wantNode, wantReason string
@@ -145,8 +145,8 @@ func TestHandler_JoinReview_DecisionsReachTheService(t *testing.T) {
 		{"retire", `{"node_id":"n3","reason":"decommissioned"}`, "", "n3", "decommissioned"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			admin := &joinReviewAdmin{}
-			rec := callJoinReview(admin, joinReviewHandlers[tc.name], tc.body)
+			admin := &joinRequestAdmin{}
+			rec := callJoinRequest(admin, joinRequestHandlers[tc.name], tc.body)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d body=%q, want 200", rec.Code, rec.Body.String())
 			}
