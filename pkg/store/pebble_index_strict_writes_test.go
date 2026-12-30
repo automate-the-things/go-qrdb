@@ -31,26 +31,26 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 )
 
-// strictReviewStore is a Pebble state machine with a lessor over a directory
+// strictLessorStore is a Pebble state machine with a lessor over a directory
 // it can be reopened from.
-type strictReviewStore struct {
+type strictLessorStore struct {
 	t   *testing.T
 	dir string
 	s   *PebbleStateMachine
 }
 
-// newStrictReviewStore opens a Pebble state machine with a lessor in a fresh
+// newStrictLessorStore opens a Pebble state machine with a lessor in a fresh
 // directory.
-func newStrictReviewStore(t *testing.T) *strictReviewStore {
+func newStrictLessorStore(t *testing.T) *strictLessorStore {
 	t.Helper()
-	r := &strictReviewStore{t: t, dir: filepath.Join(t.TempDir(), "db")}
+	r := &strictLessorStore{t: t, dir: filepath.Join(t.TempDir(), "db")}
 	r.open()
 	t.Cleanup(r.close)
 	return r
 }
 
 // open opens the state machine over the store's directory.
-func (r *strictReviewStore) open() {
+func (r *strictLessorStore) open() {
 	r.t.Helper()
 	s := NewPebbleStateMachine(nil)
 	s.SetLessor(lease.NewLessor())
@@ -61,7 +61,7 @@ func (r *strictReviewStore) open() {
 }
 
 // close closes the state machine if it is open.
-func (r *strictReviewStore) close() {
+func (r *strictLessorStore) close() {
 	if r.s == nil {
 		return
 	}
@@ -72,7 +72,7 @@ func (r *strictReviewStore) close() {
 }
 
 // reopen closes the state machine and opens the same directory again.
-func (r *strictReviewStore) reopen() {
+func (r *strictLessorStore) reopen() {
 	r.t.Helper()
 	r.close()
 	r.open()
@@ -80,7 +80,7 @@ func (r *strictReviewStore) reopen() {
 
 // apply commits entries in one Update and fails the test on an Update error
 // or a refused command.
-func (r *strictReviewStore) apply(entries ...sm.Entry) []sm.Result {
+func (r *strictLessorStore) apply(entries ...sm.Entry) []sm.Result {
 	r.t.Helper()
 	results := applyExtEntries(r.t, r.s, entries)
 	for i, res := range results {
@@ -96,7 +96,7 @@ func (r *strictReviewStore) apply(entries ...sm.Entry) []sm.Result {
 
 // strictMarked reports the strict mark of by_n and the UniqueStrict flag of
 // its committed catalog record.
-func (r *strictReviewStore) strictMarked() (mark, record bool) {
+func (r *strictLessorStore) strictMarked() (mark, record bool) {
 	r.t.Helper()
 	raw := catalogRecord(r.t, r.s)
 	if raw == nil {
@@ -110,7 +110,7 @@ func (r *strictReviewStore) strictMarked() (mark, record bool) {
 }
 
 // wantStrict fails the test unless by_n's mark and catalog flag are both want.
-func (r *strictReviewStore) wantStrict(when string, want bool) {
+func (r *strictLessorStore) wantStrict(when string, want bool) {
 	r.t.Helper()
 	if mark, record := r.strictMarked(); mark != want || record != want {
 		r.t.Fatalf("%s: strict mark %v, catalog UniqueStrict %v; want both %v", when, mark, record, want)
@@ -153,27 +153,27 @@ func mvccEntry(t *testing.T, entry uint64, cmd []byte, err error) sm.Entry {
 func TestPebbleStateMachine_WriteWithoutIndexMaintenanceClearsStrictMark(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		write func(t *testing.T, r *strictReviewStore, leaseID int64) sm.Entry
+		write func(t *testing.T, r *strictLessorStore, leaseID int64) sm.Entry
 	}{
-		{name: "mvcc put", write: func(t *testing.T, _ *strictReviewStore, _ int64) sm.Entry {
+		{name: "mvcc put", write: func(t *testing.T, _ *strictLessorStore, _ int64) sm.Entry {
 			cmd, err := protocol.EncodeMVCCPut([]byte("doc/5"), recordOf(t, "x"), 0)
 			return mvccEntry(t, 20, cmd, err)
 		}},
-		{name: "mvcc put if absent", write: func(t *testing.T, _ *strictReviewStore, _ int64) sm.Entry {
+		{name: "mvcc put if absent", write: func(t *testing.T, _ *strictLessorStore, _ int64) sm.Entry {
 			cmd, err := protocol.EncodeMVCCPutIfAbsent([]byte("doc/5"), recordOf(t, "x"), 0)
 			return mvccEntry(t, 20, cmd, err)
 		}},
-		{name: "mvcc delete", write: func(t *testing.T, _ *strictReviewStore, _ int64) sm.Entry {
+		{name: "mvcc delete", write: func(t *testing.T, _ *strictLessorStore, _ int64) sm.Entry {
 			cmd, err := protocol.EncodeMVCCDelete([]byte("doc/0"))
 			return mvccEntry(t, 20, cmd, err)
 		}},
-		{name: "lease revoke", write: func(t *testing.T, _ *strictReviewStore, leaseID int64) sm.Entry {
+		{name: "lease revoke", write: func(t *testing.T, _ *strictLessorStore, leaseID int64) sm.Entry {
 			cmd, err := protocol.EncodeLeaseRevoke(leaseID)
 			return mvccEntry(t, 20, cmd, err)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newStrictReviewStore(t)
+			r := newStrictLessorStore(t)
 			grant, err := protocol.EncodeLeaseGrant(60)
 			leaseID := int64(r.apply(mvccEntry(t, 1, grant, err))[0].Value)
 			leased, err := protocol.EncodeMVCCPut([]byte("doc/9"), recordOf(t, "l"), leaseID)
@@ -193,7 +193,7 @@ func TestPebbleStateMachine_WriteWithoutIndexMaintenanceClearsStrictMark(t *test
 // catalog record's flag as they were: the batch never committed, so the next
 // strict create may still trust the index.
 func TestPebbleStateMachine_FailedUpdateRestoresStrictMark(t *testing.T) {
-	r := newStrictReviewStore(t)
+	r := newStrictLessorStore(t)
 	r.apply(keyOrderPut(t, 1, 0, "a"), keyOrderPut(t, 2, 1, "b"))
 	r.apply(strictCreate(10, ""))
 	r.wantStrict("after the strict create", true)
@@ -218,9 +218,9 @@ func TestPebbleStateMachine_FailedUpdateRestoresStrictMark(t *testing.T) {
 // revoke whose Update fails -- after the lessor dropped the lease in memory
 // and the strict mark of an index over its key was cleared -- leaves the
 // lease to a retry on the same open store, which deletes its key and clears
-// the mark (Codex round 11, PR #2711).
+// the mark.
 func TestPebbleStateMachine_FailedUpdateRestoresRevokedLease(t *testing.T) {
-	r := newStrictReviewStore(t)
+	r := newStrictLessorStore(t)
 	grant, err := protocol.EncodeLeaseGrant(60)
 	leaseID := int64(r.apply(mvccEntry(t, 1, grant, err))[0].Value)
 	leased, err := protocol.EncodeMVCCPut([]byte("doc/9"), recordOf(t, "l"), leaseID)
@@ -258,7 +258,7 @@ func TestPebbleStateMachine_FailedUpdateRestoresRevokedLease(t *testing.T) {
 // A write that does not maintain indexes leaves a strict index alone when
 // the key is outside the index's scope.
 func TestPebbleStateMachine_WriteOutsideScopeKeepsStrictMark(t *testing.T) {
-	r := newStrictReviewStore(t)
+	r := newStrictLessorStore(t)
 	r.apply(keyOrderPut(t, 1, 0, "a"), keyOrderPut(t, 2, 1, "b"))
 	r.apply(strictCreate(10, "doc/"))
 	r.wantStrict("after the strict create", true)
@@ -277,7 +277,7 @@ func TestPebbleStateMachine_WriteOutsideScopeKeepsStrictMark(t *testing.T) {
 func TestPebbleStateMachine_DelayedRescopeKeepsStrictMark(t *testing.T) {
 	for _, grouping := range []string{"separate", "shared"} {
 		t.Run(grouping, func(t *testing.T) {
-			r := newStrictReviewStore(t)
+			r := newStrictLessorStore(t)
 			r.apply(keyOrderPut(t, 1, 0, "a"), keyOrderPut(t, 2, 1, "b"), keyOrderPut(t, 3, 12, "c"))
 			strict := strictCreate(10, "doc/")
 			rescope := keyOrderCreate(11, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true, Rescope: true, KeyPrefix: "doc/1"})
@@ -312,7 +312,7 @@ func putRaw(t *testing.T, entry uint64, key string, v string) sm.Entry {
 // lenient build, keeps its entry through the first strict create, which
 // clears the index and backfills it again.
 func TestPebbleStateMachine_StrictRebuildKeepsKeysFromByteFF(t *testing.T) {
-	r := newStrictReviewStore(t)
+	r := newStrictLessorStore(t)
 	high := "\xffdoc/9"
 	r.apply(keyOrderPut(t, 1, 0, "a"))
 	r.apply(keyOrderCreate(2, "n", protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, Unique: true}))
@@ -332,7 +332,7 @@ func TestPebbleStateMachine_StrictRebuildKeepsKeysFromByteFF(t *testing.T) {
 // too: a value held by a 0xFF-led record and by another record refuses the
 // create, and the index is left unmarked.
 func TestPebbleStateMachine_StrictCreateChecksKeysFromByteFF(t *testing.T) {
-	r := newStrictReviewStore(t)
+	r := newStrictLessorStore(t)
 	r.apply(putRaw(t, 1, "doc/0", "a"), putRaw(t, 2, "\xffdoc/9", "a"))
 	got := applyExtEntries(t, r.s, []sm.Entry{strictCreate(3, "")})[0]
 	if want := indexdef.UniqueConflict("by_n"); !bytes.Equal(got.Data, want) {
@@ -346,9 +346,9 @@ func TestPebbleStateMachine_StrictCreateChecksKeysFromByteFF(t *testing.T) {
 // TestPebbleStateMachine_StrictCreateChecksTheEmptyKey pins that an unscoped
 // strict create reads the record stored under the zero-length key: a
 // duplicate of its value is refused, and without one the strict build holds
-// its value (Codex round 11, PR #2711).
+// its value.
 func TestPebbleStateMachine_StrictCreateChecksTheEmptyKey(t *testing.T) {
-	r := newStrictReviewStore(t)
+	r := newStrictLessorStore(t)
 	r.apply(putRaw(t, 1, "doc/0", "a"), putRaw(t, 2, "", "a"))
 	got := applyExtEntries(t, r.s, []sm.Entry{strictCreate(3, "")})[0]
 	if want := indexdef.UniqueConflict("by_n"); !bytes.Equal(got.Data, want) {
@@ -358,7 +358,7 @@ func TestPebbleStateMachine_StrictCreateChecksTheEmptyKey(t *testing.T) {
 		t.Fatal("the refused create marked the index strict")
 	}
 
-	r2 := newStrictReviewStore(t)
+	r2 := newStrictLessorStore(t)
 	r2.apply(putRaw(t, 1, "", "e"))
 	if got := applyExtEntries(t, r2.s, []sm.Entry{strictCreate(2, "")})[0]; len(got.Data) != 0 {
 		t.Fatalf("strict create without a duplicate = %+v, want success", got)

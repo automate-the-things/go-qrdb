@@ -33,7 +33,7 @@ import (
 // also failing the earlier mkdirAllDurable check.
 // ---------------------------------------------------------------------------
 
-// TestSet_CreateTempErrorPropagates covers Set's own os.CreateTemp error
+// TestSet_CreateTempErrorPropagates checks Set's own os.CreateTemp error
 // path, distinct from TestSet_MkdirAllError which fails one step earlier.
 // The memoized shard directory is replaced by a regular file, so CreateTemp
 // fails with ENOTDIR -- a fault no permission bit grants, so it holds when
@@ -83,7 +83,7 @@ func replaceRecordWithDirLink(t *testing.T, e *Engine, key []byte) {
 // record the same way.
 // ---------------------------------------------------------------------------
 
-// TestGet_DecodeRecordErrorPropagates covers Get's decodeRecord error path:
+// TestGet_DecodeRecordErrorPropagates checks Get's decodeRecord error path:
 // a file sitting at the exact hash-named path a key resolves to, but whose
 // content is too short to be a valid record.
 func TestGet_DecodeRecordErrorPropagates(t *testing.T) {
@@ -107,8 +107,8 @@ func TestGet_DecodeRecordErrorPropagates(t *testing.T) {
 	}
 }
 
-// TestList_ReadFileErrorPropagates covers List's non-ENOENT os.ReadFile
-// branch: the shard directory is listable, but the record entry cannot be
+// TestList_ReadFileErrorPropagates checks List's non-ENOENT os.ReadFile
+// error path: the shard directory is listable, but the record entry cannot be
 // read as a file.
 func TestList_ReadFileErrorPropagates(t *testing.T) {
 	e, err := New(memdir.TempDir(t))
@@ -132,7 +132,7 @@ func TestList_ReadFileErrorPropagates(t *testing.T) {
 	}
 }
 
-// TestList_DecodeRecordErrorPropagates covers List's decodeRecord error
+// TestList_DecodeRecordErrorPropagates checks List's decodeRecord error
 // path via a corrupt record discovered during the shard walk.
 func TestList_DecodeRecordErrorPropagates(t *testing.T) {
 	e, err := New(memdir.TempDir(t))
@@ -213,7 +213,7 @@ func TestIterator_DecodeRecordErrorPropagates(t *testing.T) {
 // check, not merely through a direct call to cleanupTempSetFiles.
 // ---------------------------------------------------------------------------
 
-// TestNew_CleanupTempSetFilesErrorPropagates covers New's own error check
+// TestNew_CleanupTempSetFilesErrorPropagates checks New's own error check
 // around cleanupTempSetFiles, on a SECOND Open of an already-initialised
 // directory whose shard directory has since become unreadable.
 func TestNew_CleanupTempSetFilesErrorPropagates(t *testing.T) {
@@ -266,7 +266,7 @@ func regularFileRoot(t *testing.T) string {
 	return path
 }
 
-// TestEnsureFormatMarker_ReadDirErrorPropagates covers ensureFormatMarker's
+// TestEnsureFormatMarker_ReadDirErrorPropagates checks ensureFormatMarker's
 // first os.ReadDir error path.
 func TestEnsureFormatMarker_ReadDirErrorPropagates(t *testing.T) {
 	e := &Engine{dir: regularFileRoot(t), fs: filesys.Default, atRest: atRestPlaintext}
@@ -279,7 +279,7 @@ func TestEnsureFormatMarker_ReadDirErrorPropagates(t *testing.T) {
 	}
 }
 
-// TestRecoverJournal_ReadDirErrorPropagates covers recoverJournal's own
+// TestRecoverJournal_ReadDirErrorPropagates checks recoverJournal's own
 // os.ReadDir error path.
 func TestRecoverJournal_ReadDirErrorPropagates(t *testing.T) {
 	e := &Engine{dir: regularFileRoot(t), fs: filesys.Default, atRest: atRestPlaintext}
@@ -292,8 +292,8 @@ func TestRecoverJournal_ReadDirErrorPropagates(t *testing.T) {
 	}
 }
 
-// TestRecoverJournal_ReadFileErrorPropagates covers recoverJournal's
-// non-ENOENT os.ReadFile branch: the engine root is listable, but the
+// TestRecoverJournal_ReadFileErrorPropagates checks recoverJournal's
+// non-ENOENT os.ReadFile error path: the engine root is listable, but the
 // committed journal path is a directory and cannot be read as a file.
 func TestRecoverJournal_ReadFileErrorPropagates(t *testing.T) {
 	dir := memdir.TempDir(t)
@@ -311,7 +311,7 @@ func TestRecoverJournal_ReadFileErrorPropagates(t *testing.T) {
 	}
 }
 
-// TestRecoverJournal_ApplyBufferedOpsErrorPropagates covers recoverJournal's
+// TestRecoverJournal_ApplyBufferedOpsErrorPropagates checks recoverJournal's
 // applyBufferedOps error path: a committed journal whose single op is a Set
 // with an empty key, which checkKey refuses deterministically.
 func TestRecoverJournal_ApplyBufferedOpsErrorPropagates(t *testing.T) {
@@ -331,7 +331,7 @@ func TestRecoverJournal_ApplyBufferedOpsErrorPropagates(t *testing.T) {
 // decodeJournal — TestDecodeJournal_RejectsGarbage only reaches the header
 // check (missing/short magic). None of those cases are long enough to enter
 // the per-record loop, so every truncation INSIDE a record, and the
-// unknown-tag branch, were unexercised.
+// unknown-tag refusal, are tested here.
 // ---------------------------------------------------------------------------
 
 func sealedJournalBody(body []byte) []byte {
@@ -398,7 +398,7 @@ func (createRefusingFS) Create(string) (filesys.File, error) {
 	return nil, errCreateRefused
 }
 
-// TestCommitBufferedOps_WriteJournalErrorPropagates covers commitBufferedOps'
+// TestCommitBufferedOps_WriteJournalErrorPropagates checks commitBufferedOps'
 // own error return when writeJournal fails, distinct from
 // TestWriteJournal_CreateTempErrorPropagates which calls writeJournal
 // directly rather than through a batch commit.
