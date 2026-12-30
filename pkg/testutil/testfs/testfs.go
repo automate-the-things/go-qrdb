@@ -82,45 +82,45 @@ func Mkdir(path string, perm os.FileMode) error {
 // exists.
 func MkdirAll(path string, perm os.FileMode) error {
 	path = filepath.Clean(path)
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		root, err := os.OpenRoot(dir)
-		if errors.Is(err, fs.ErrNotExist) && dir != filepath.Dir(dir) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		defer func() { _ = root.Close() }()
-		name, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		return named(root.MkdirAll(name, perm), path)
+	dir := filepath.Dir(path)
+	root, err := os.OpenRoot(dir)
+	for errors.Is(err, fs.ErrNotExist) && dir != filepath.Dir(dir) {
+		dir = filepath.Dir(dir)
+		root, err = os.OpenRoot(dir)
 	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	name, err := filepath.Rel(dir, path)
+	if err != nil {
+		return err
+	}
+	return named(root.MkdirAll(name, perm), path)
 }
 
 // Rename is os.Rename. Its root is the nearest directory above both paths.
 func Rename(oldPath, newPath string) error {
 	oldPath, newPath = filepath.Clean(oldPath), filepath.Clean(newPath)
-	for dir := filepath.Dir(oldPath); ; dir = filepath.Dir(dir) {
-		newName, err := filepath.Rel(dir, newPath)
-		if err != nil {
-			return err
-		}
-		if !filepath.IsLocal(newName) && dir != filepath.Dir(dir) {
-			continue
-		}
-		oldName, err := filepath.Rel(dir, oldPath)
-		if err != nil {
-			return err
-		}
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = root.Close() }()
-		return root.Rename(oldName, newName)
+	dir := filepath.Dir(oldPath)
+	newName, err := filepath.Rel(dir, newPath)
+	for err == nil && !filepath.IsLocal(newName) && dir != filepath.Dir(dir) {
+		dir = filepath.Dir(dir)
+		newName, err = filepath.Rel(dir, newPath)
 	}
+	if err != nil {
+		return err
+	}
+	oldName, err := filepath.Rel(dir, oldPath)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Rename(oldName, newName)
 }
 
 // HoldMode sets dir's permission bits to mode until release is called or the
