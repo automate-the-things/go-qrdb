@@ -1,16 +1,24 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package auth
 
 import (
 	"crypto/fips140"
+	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/kdf"
 )
 
 // wantFIPS folds the build-time FIPS module state into the expectation: a
@@ -57,8 +65,8 @@ func TestFIPSEnabled_GOFIPS140Values(t *testing.T) {
 }
 
 // TestHashPIN_GOFIPS140Off_UsesArgon2id checks that the FIPS predicate
-// actually drives KDF selection: GOFIPS140=off must yield an Argon2id record
-// ('A' tag), which verifyPIN still accepts.
+// actually drives KDF selection: GOFIPS140=off must yield an Argon2id
+// record, which verifyPIN still accepts.
 func TestHashPIN_GOFIPS140Off_UsesArgon2id(t *testing.T) {
 	t.Setenv("GOFIPS140", "off")
 
@@ -67,12 +75,12 @@ func TestHashPIN_GOFIPS140Off_UsesArgon2id(t *testing.T) {
 		t.Fatalf("hashPIN: %v", err)
 	}
 
-	wantTag := byte('A')
+	want := kdf.VersionArgon2id
 	if wantFIPS(false) {
-		wantTag = 'P'
+		want = kdf.VersionPBKDF2SHA256
 	}
-	if record[0] != wantTag {
-		t.Fatalf("hashPIN with GOFIPS140=off: got KDF tag %q, want %q", record[0], wantTag)
+	if !strings.HasPrefix(record, want+":") {
+		t.Fatalf("hashPIN with GOFIPS140=off: got record %q, want KDF %q", record, want)
 	}
 	if err := verifyPIN([]byte("gofips140-off-pin"), record); err != nil {
 		t.Fatalf("verifyPIN: %v", err)

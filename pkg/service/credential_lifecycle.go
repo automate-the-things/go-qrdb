@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package service
 
 import (
@@ -45,7 +58,7 @@ func CredentialLifecycle(svc CredentialServicer) (CredentialLifecycleServicer, e
 
 // CredentialSoftDelete implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialSoftDelete(ctx context.Context, name string) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -54,7 +67,7 @@ func (s *CredentialService) CredentialSoftDelete(ctx context.Context, name strin
 
 // CredentialUndelete implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialUndelete(ctx context.Context, name string) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -63,7 +76,7 @@ func (s *CredentialService) CredentialUndelete(ctx context.Context, name string)
 
 // CredentialDestroyVersions implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialDestroyVersions(ctx context.Context, name string, versions ...uint64) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -72,7 +85,7 @@ func (s *CredentialService) CredentialDestroyVersions(ctx context.Context, name 
 
 // CredentialSetMetadata implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialSetMetadata(ctx context.Context, name string, md map[string]string) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -81,7 +94,7 @@ func (s *CredentialService) CredentialSetMetadata(ctx context.Context, name stri
 
 // CredentialDescribe implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialDescribe(ctx context.Context, name string) (*credentials.CredentialInfo, error) {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return nil, err
 	}

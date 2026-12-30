@@ -4,8 +4,18 @@
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
-Copyright 2026 Jeremy Hahn
-Licensed under the Apache License, Version 2.0
+Copyright (c) 2026 Jeremy Hahn
+Copyright (c) 2026 Automate The Things, LLC
+
+This file is part of go-qrdb.
+
+go-qrdb is dual-licensed:
+
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact licensing@automatethethings.com for commercial licensing options.
 -->
 
 go-qrdb ships exactly one first-contact authenticator (mTLS) and one
@@ -76,9 +86,15 @@ method and URI it is bound to (`htm`, `htu`). The context carries them as
 
 - **REST and MCP (HTTP/2 and HTTP/3):** the `DPoP` header, `r.Method`, and
   `scheme://host/path` (https when the connection is TLS; no query or
-  fragment, per RFC 9449 section 4.2).
+  fragment, per RFC 9449 section 4.2). The path is the escaped path as the
+  client sent it: `/kv/a%2Fb` stays `/kv/a%2Fb`, although the server routes
+  and authorizes the request as `/kv/a/b`.
 - **gRPC / gRPC-over-UDS:** the `dpop` metadata, method `POST` (every gRPC
   call is one), and `scheme://:authority/<service>/<method>`.
+- **gRPC-Web:** the `DPoP` header, method `POST`, and
+  `scheme://host/grpc-web/<service>/<method>`, the URL the browser called. The
+  prefix comes from the server's gRPC-Web handler; no header or metadata sets
+  it, so a native gRPC call never carries it.
 - **Not applicable:** native QUIC frames, the embedded transport and MCP
   stdio are not HTTP requests, so DPoP is REST/gRPC-only and the context
   never carries it there.

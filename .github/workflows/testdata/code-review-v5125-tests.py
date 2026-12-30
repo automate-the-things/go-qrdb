@@ -5,8 +5,8 @@ wait for the host's review lock).
 The code under test is read out of the workflow file and run under bash.
 Nothing reaches the network.
 
-  B. THE BUDGET IS THE JOB'S. lib.sh's JOB_BUDGET equals the review job's
-     timeout-minutes in seconds.
+  B. THE BUDGET IS THE JOB'S. lib.sh's JOB_BUDGET is the review job's
+     timeout-minutes less 12, in seconds (v5.24.0: the raised steps' share).
   W. EVERY LOCK WAIT IS THE BUDGET'S. Both flock calls on the review lock
      wait "$wait_s" from lock_wait, and no fixed -w number is left; the
      review's wait is computed before workflow commands stop.
@@ -48,8 +48,10 @@ review = one(r"\n  review:\n(.*?)\n  review-opencode:\n", src, "the review job")
 minutes = int(one(r"\n    timeout-minutes: (\d+)\n", review, "the review job's timeout-minutes"))
 lib = one(r"cat > \"\$WORK/lib.sh\" <<'LIB'\n(.*?)\n\s*LIB\n", review, "the review job's lib.sh")
 budget = one(r"JOB_BUDGET=\$\(\( (\d+ \* 60) \)\)", lib, "JOB_BUDGET")
-check("B1 JOB_BUDGET is the review job's timeout-minutes", eval(budget) == minutes * 60,
-      "%s != %d * 60" % (budget, minutes))
+# v5.24.0: the job's limit is 12 minutes over the budget, for the raised steps
+# around the review; what the review itself may spend is unchanged.
+check("B1 JOB_BUDGET is the review job's timeout-minutes less 12", eval(budget) == (minutes - 12) * 60,
+      "%s != (%d - 12) * 60" % (budget, minutes))
 
 flocks = re.findall(r"flock -w (\S+) -E 75 \"\$CODEX_MASTER/\.review\.lock\"", src)
 check("W1 two flocks on the review lock", len(flocks) == 2, str(flocks))
@@ -81,13 +83,13 @@ def run(start, need):
 
 now = int(time.time())
 rc, out, err = run(now - 100, 2000)
-check("L1 the wait is the budget left less the need", rc == 0 and out.isdigit() and abs(int(out) - (minutes * 60 - 100 - 2000)) <= 2, (rc, out, err))
-rc, out, err = run(now - 100, minutes * 60)
-check("L2 no time left dies with the reason", rc != 0 and "no time is left" in err, (rc, out, err))
+check("L1 the wait is the budget left less the need", rc == 0 and out.isdigit() and abs(int(out) - (eval(budget) - 100 - 2000)) <= 2, str((rc, out, err)))
+rc, out, err = run(now - 100, eval(budget))
+check("L2 no time left dies with the reason", rc != 0 and "no time is left" in err, str((rc, out, err)))
 rc, out, err = run("x1", 10)
-check("L3 a bad start time dies", rc != 0 and "not a number" in err, (rc, out, err))
+check("L3 a bad start time dies", rc != 0 and "not a number" in err, str((rc, out, err)))
 rc, out, err = run(None, 10)
-check("L4 a missing start time dies", rc != 0 and "cannot read" in err, (rc, out, err))
+check("L4 a missing start time dies", rc != 0 and "cannot read" in err, str((rc, out, err)))
 check("L5 the guard writes the start time", src.count('date +%s > "$WORK/job-start"') == 1)
 
 print("ALL PASS" if not fails else "FAILED: " + " ".join(fails))

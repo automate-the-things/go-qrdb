@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -98,6 +97,7 @@ func newUnsealedRegistryWith(t *testing.T, opts ...Option) *BarrierRegistry {
 // volume/raft tenant build on, so nothing downstream wires a pool that is not
 // there.
 func TestBarrierRegistry_VolumeAccessorsWithoutAPool(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg := newUnsealedRegistryWith(t)
 
 	if reg.HasVolumePool() {
@@ -145,6 +145,7 @@ func TestBarrierRegistry_VolumeAccessorsWithAPool(t *testing.T) {
 // registry pool-capable, but offers no management service -- a transport must
 // not be handed pool-management endpoints that do not exist.
 func TestBarrierRegistry_VolumeServiceNeedsAManagementCapableAllocator(t *testing.T) {
+	parallelUnderFIPS(t)
 	catalog, open, _ := newTestVolumeFixture(t)
 	reg := newUnsealedRegistryWith(t,
 		WithVolumeAllocator(narrowAllocator{catalog}),
@@ -167,6 +168,7 @@ func TestBarrierRegistry_VolumeServiceNeedsAManagementCapableAllocator(t *testin
 // list -- the guard would then let the reconcile remove a path under a
 // healthy pool's root.
 func TestBarrierRegistry_PoolBasePathsSkipsAPoolThatFailsToResolve(t *testing.T) {
+	parallelUnderFIPS(t)
 	healthyRoot := t.TempDir()
 	reg := newUnsealedRegistryWith(t,
 		WithVolumeAllocator(&scriptedAllocator{}),
@@ -191,6 +193,7 @@ func TestBarrierRegistry_PoolBasePathsSkipsAPoolThatFailsToResolve(t *testing.T)
 // record that Resolve refuses is still state that needs reclaiming; and a
 // lookup that fails for any other reason is an error, never a "no".
 func TestBarrierRegistry_HasTenantStateEdges(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	errCatalogDown := errors.New("catalog unavailable")
 
@@ -226,6 +229,7 @@ func TestBarrierRegistry_HasTenantStateEdges(t *testing.T) {
 // TestRestoreVolumeTenants_WithoutAPoolIsANoop: a node with no volume pool has
 // no volume tenants to restore, and says so without an error.
 func TestRestoreVolumeTenants_WithoutAPoolIsANoop(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg := newUnsealedRegistryWith(t)
 	if err := reg.RestoreVolumeTenants(context.Background()); err != nil {
 		t.Fatalf("RestoreVolumeTenants without a pool: %v", err)
@@ -236,6 +240,7 @@ func TestRestoreVolumeTenants_WithoutAPoolIsANoop(t *testing.T) {
 // cannot be listed, the restore reports it instead of claiming there was
 // nothing to restore -- the caller's reconciler must know to retry.
 func TestRestoreVolumeTenants_CatalogListFailureIsReturned(t *testing.T) {
+	parallelUnderFIPS(t)
 	errList := errors.New("catalog list failed")
 	reg := newUnsealedRegistryWith(t,
 		WithVolumeAllocator(&scriptedAllocator{listErr: errList}),
@@ -251,6 +256,7 @@ func TestRestoreVolumeTenants_CatalogListFailureIsReturned(t *testing.T) {
 // refused at boot -- its barrier is never reopened through the link -- while
 // every other tenant on the pool is still restored.
 func TestRestoreVolumeTenants_SymlinkedTenantDirectoryIsNotRestored(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	system, opts, roots := newShareableComponents(t)
 	if err := system.Initialize(ctx, MustCredentials(context.Background(), []byte("pool-test-pass"))); err != nil {
@@ -322,6 +328,7 @@ func TestRequireNotSymlinked_UnexaminablePathIsRefused(t *testing.T) {
 // cannot be released would resurrect the tenant's barrier at the next boot, so
 // the failure is returned, naming the record.
 func TestDropTenantRecords_ReleaseFailureIsReported(t *testing.T) {
+	parallelUnderFIPS(t)
 	errRelease := errors.New("release failed")
 	reg := newUnsealedRegistryWith(t,
 		WithVolumeAllocator(&scriptedAllocator{releaseErr: errRelease}),
@@ -346,6 +353,7 @@ func TestDropTenantRecords_ReleaseFailureIsReported(t *testing.T) {
 // unsealed, is dropped from the pending set -- it is neither resurrected nor
 // retried at every later unseal -- while a tenant still registered comes back.
 func TestUnsealSystemManaged_ForgottenTenantIsDroppedNotRetried(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg, _, _ := newPooledRegistryUnsealed(t)
 	ctx := context.Background()
 

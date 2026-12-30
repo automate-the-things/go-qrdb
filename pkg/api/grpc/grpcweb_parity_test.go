@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package grpc
 
 import (
@@ -161,7 +174,9 @@ type parityServer struct {
 	probe *fakeSealProbe
 }
 
-func startParityServer(t *testing.T, ca *parityCA, users enrolledUsers) *parityServer {
+// startParityServer starts the server; first are authenticators the chain asks
+// before its own.
+func startParityServer(t *testing.T, ca *parityCA, users enrolledUsers, first ...auth.Authenticator) *parityServer {
 	t.Helper()
 	serverTLS := &tls.Config{
 		Certificates: []tls.Certificate{ca.issue(t, 2, pkix.Name{CommonName: "localhost"}, x509.ExtKeyUsageServerAuth)},
@@ -170,9 +185,12 @@ func startParityServer(t *testing.T, ca *parityCA, users enrolledUsers) *parityS
 		MinVersion:   tls.VersionTLS13,
 	}
 	roles := authtest.BindingRoles(t)
-	mw := authmw.New(rbac.New(roles), authmw.WithRoleResolver(roles), authmw.WithUserService(users),
-		authmw.WithAuthenticator(auth.NewMTLSAuthenticator()),
-		authmw.WithAuthenticator(bearerAuthenticator{"Bearer acme-admin-token": authtest.BindingTenantAdmin()}))
+	mwOpts := []authmw.Option{authmw.WithRoleResolver(roles), authmw.WithUserService(users)}
+	for _, a := range append(first, auth.NewMTLSAuthenticator(),
+		bearerAuthenticator{"Bearer acme-admin-token": authtest.BindingTenantAdmin()}) {
+		mwOpts = append(mwOpts, authmw.WithAuthenticator(a))
+	}
+	mw := authmw.New(rbac.New(roles), mwOpts...)
 	probe := newProbe(false)
 	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0",
 		WithTLS(serverTLS), WithUserService(users), WithRoleService(roles),
