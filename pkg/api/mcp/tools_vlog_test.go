@@ -481,6 +481,9 @@ func TestVlogTools_RefuseBadArguments(t *testing.T) {
 			t.Errorf("%s: res=%+v err=%v, want a tool error result", name, res, err)
 		}
 	}
+	if res, err := vlogHandle(ctx, handleVlogHead(svc), map[string]any{"log": "l", "cosigned": "maybe"}); err != nil || res == nil || !res.IsError {
+		t.Errorf("cosigned not a boolean: res=%+v err=%v, want a tool error result", res, err)
+	}
 	if _, _, calls := svc.seen(); calls != 0 {
 		t.Fatalf("a refused argument reached the service %d times", calls)
 	}

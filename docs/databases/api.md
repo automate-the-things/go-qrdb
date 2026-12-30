@@ -482,7 +482,7 @@ integer with `InvalidParameterError`, before the service is reached.
 |---|---|---|
 | Invalid tenant, log name, descriptor, append batch, key type, an empty checkpoint, or a cosignature line that does not verify or is by no cosigner of the log | 400 | `INVALID_ARGUMENT` |
 | Log or checkpoint already exists | 409 | `ALREADY_EXISTS` |
-| Unknown log or key | 404 | `NOT_FOUND` |
+| Unknown log or key, or cosignatures for a size the log has no checkpoint of | 404 | `NOT_FOUND` |
 | Size or index beyond the tree | 416 | `OUT_OF_RANGE` |
 | Expiry on a log that does not allow it, checkpoint root mismatch, a cosigned note whose text is not the stored checkpoint's, invalid signing key | 409 | `FAILED_PRECONDITION` |
 | Key version conflict | 409 | `ABORTED` |
