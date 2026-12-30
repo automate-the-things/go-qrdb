@@ -108,6 +108,19 @@ func TestInvalidQueryError_UnsupportedQueryType_False(t *testing.T) {
 	}
 }
 
+func TestInvalidQueryError_LessorNotConfigured(t *testing.T) {
+	for reason, want := range map[string]bool{
+		"lessor not configured":  true,
+		"unsupported query type": false,
+		"lease not found":        false,
+		"":                       false,
+	} {
+		if got := (&InvalidQueryError{Reason: reason}).LessorNotConfigured(); got != want {
+			t.Errorf("LessorNotConfigured() = %v for reason %q, want %v", got, reason, want)
+		}
+	}
+}
+
 func TestHexByte(t *testing.T) {
 	tests := []struct {
 		name string

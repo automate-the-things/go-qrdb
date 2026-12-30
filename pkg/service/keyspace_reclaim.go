@@ -487,7 +487,7 @@ func revokeDatabaseLeases(ctx context.Context, fence FenceStore, tenantID, db st
 // of every lease when the store is the database's own (all).
 func databaseLeases(ctx context.Context, leases LeaseServicer, all bool, tenantID, db string) ([]int64, error) {
 	stored, err := leases.Leases(ctx)
-	if _, none := errors.AsType[*statemachine.ServiceNotConfiguredError](err); none {
+	if holdsNoLeases(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -502,6 +502,28 @@ func databaseLeases(ctx context.Context, leases LeaseServicer, all bool, tenantI
 		}
 	}
 	return ids, nil
+}
+
+// lessorNotConfiguredErr matches a state machine's refusal of a lease query
+// for want of a lessor. pkg/engine and pkg/store import this package, so it is
+// matched by method, as unsupportedQueryTypeErr is.
+type lessorNotConfiguredErr interface {
+	error
+	LessorNotConfigured() bool
+}
+
+// holdsNoLeases reports whether err refuses a list of the leases because the
+// state machine has no lease support: it cannot grant a lease, so there is
+// none to revoke. Any other error leaves the leases unknown.
+func holdsNoLeases(err error) bool {
+	if _, ok := errors.AsType[*statemachine.ServiceNotConfiguredError](err); ok {
+		return true
+	}
+	if e, ok := errors.AsType[unsupportedQueryTypeErr](err); ok && e.UnsupportedQueryType() {
+		return true
+	}
+	e, ok := errors.AsType[lessorNotConfiguredErr](err)
+	return ok && e.LessorNotConfigured()
 }
 
 // ownLogTombstone reports whether the (tenantID, db) log-only marker in kv
