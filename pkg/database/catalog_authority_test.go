@@ -111,7 +111,6 @@ func TestManager_OpenAllRefusesRecordsThatPredateTheCatalog(t *testing.T) {
 	assert.FileExists(t, tenanted, "the refusal changes nothing in the data directory")
 }
 
-
 // TestUnmigratedDatabasesError_MessageNamesTheFirstRecordOnly proves what the
 // databases user guide tells operators: the printed refusal carries the count
 // and the first record alone, so the other blocking directories are found
