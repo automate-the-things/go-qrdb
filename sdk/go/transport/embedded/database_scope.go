@@ -197,6 +197,7 @@ func (t *Transport) cloneShared() *Transport {
 		certEnroll:                   t.certEnroll,
 		invitations:                  t.invitations,
 		registration:                 t.registration,
+		enrollment:                   t.enrollment,
 		onboarding:                   t.onboarding,
 		dbSvc:                        t.dbSvc,
 		barrierSvc:                   t.barrierSvc,
