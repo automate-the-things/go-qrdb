@@ -421,6 +421,16 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   single-field indexes are advertised to the planner with their `FieldType`;
   a compound index with a numeric member is not advertised, because
   `EntityIndex` has no per-member value type.
+- **No time value is looked up in a single-field index.** `pkg/dao.isTimeType` marks
+  `time.Time` and `*time.Time` fields, whose index holds JSON text that is not
+  in time order. `buildCatalog` does not advertise them, and `answersByScan`
+  sends an index verb given a time value to `scanKeys`, which filters the
+  records with the planner's evaluator. A store that refused the indexes still
+  answers the verb with `kvstore.ErrIndexUnsupported`.
+  `TestDAO_IndexedTimeAnswersAsFullScan` asks every operator of an
+  indexed time field and of an unindexed one holding the same value. The
+  compound verbs (`QueryByCompoundIndex`, `ScanByCompoundIndex`) do not scan:
+  they pass a time to the store as text.
 - **A consumed range predicate is answered exactly by the scan.** The planner
   does not post-filter the predicate a scan plan consumes, so
   `planner.Plan.RangeStartExclusive` (`>`) and `RangeEndExclusive` (`<`) are
