@@ -2604,6 +2604,24 @@ func TestAdminService_Capabilities_ActiveFeaturesFollowTheHost(t *testing.T) {
 	}
 }
 
+// TestAdminService_Capabilities_ReportsAFeatureOnceActive (go-qrdb#3307):
+// one admin service asks its host at every report, so a feature the cluster
+// activates while the node runs appears in the next one, and not before.
+func TestAdminService_Capabilities_ReportsAFeatureOnceActive(t *testing.T) {
+	on := map[feature.Feature]bool{}
+	svc := NewAdminService(&gatedMockHost{mockHost: &mockHost{}, on: on})
+	for _, active := range []bool{false, true} {
+		on[featuregate.PendingUserTTL] = active
+		caps, err := svc.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities: %v", err)
+		}
+		if got := slices.Contains(caps.ActiveFeatures, string(featuregate.PendingUserTTL)); got != active {
+			t.Fatalf("active %v: reported %v in %v", active, got, caps.ActiveFeatures)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // KVService with codec manager (nil = backward compat)
 // ---------------------------------------------------------------------------

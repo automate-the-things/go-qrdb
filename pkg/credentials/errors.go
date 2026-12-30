@@ -148,7 +148,30 @@ var (
 	// credential changed while it was copied; the copy is withdrawn and the
 	// source is left as it is.
 	ErrMoveSourceChanged = errors.New("credentials: credential changed during move")
+
+	// ErrReservedCredentialName is the sentinel of
+	// *ReservedCredentialNameError: the name lies under a prefix the
+	// program that hosts the node keeps for itself.
+	ErrReservedCredentialName = errors.New("credentials: credential name is reserved for the hosting program")
 )
+
+// ReservedCredentialNameError refuses a system-store credential verb on a
+// name under a reserved prefix (WithReservedPrefixes), whatever permission
+// the caller holds. The store is not read first, so the answer is the same
+// whether or not the credential exists. It unwraps to
+// ErrReservedCredentialName.
+type ReservedCredentialNameError struct {
+	// Name is the name the caller asked for.
+	Name string
+}
+
+// Error implements error.
+func (e *ReservedCredentialNameError) Error() string {
+	return "credentials: credential name " + strconv.Quote(e.Name) + " is reserved for the hosting program"
+}
+
+// Unwrap returns ErrReservedCredentialName.
+func (e *ReservedCredentialNameError) Unwrap() error { return ErrReservedCredentialName }
 
 // ReleaseOnEvidenceCustodyError refuses a credential with a
 // release-on-evidence policy in a store of custody class

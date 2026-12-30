@@ -22,6 +22,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -776,6 +777,110 @@ func handleTenantGetRegistration(svc tenant.TenantServicer, reg service.Registra
 // default.
 func registrationResult(tool string, info *tenant.TenantInfo, reg service.RegistrationServicer) (*mcp.CallToolResult, error) {
 	data, err := json.Marshal(tenant.DescribeRegistration(info, service.RegistrationNodeDefault(reg)))
+	if err != nil {
+		return nil, &ToolError{Tool: tool, Err: err}
+	}
+	return mcp.NewToolResultText(string(data)), nil
+}
+
+// tenantEnrollmentTools returns the tools that read and change a tenant's
+// enrollment settings.
+func tenantEnrollmentTools(svc *enrollpolicy.Service, mw *authmw.AuthMiddleware) []serverTool {
+	return []serverTool{
+		{Tool: toolTenantSetEnrollment(), Perm: permission.TenantsSetEnrollment, Handler: handleTenantSetEnrollment(svc, mw)},
+		{Tool: toolTenantGetEnrollment(), Perm: permission.TenantsRead, Handler: handleTenantGetEnrollment(svc, mw)},
+	}
+}
+
+// toolTenantSetEnrollment defines the qrdb_tenant_set_enrollment tool schema.
+func toolTenantSetEnrollment() mcp.Tool {
+	return mcp.NewTool("qrdb_tenant_set_enrollment",
+		mcp.WithDescription("Change a tenant's enrollment settings. Only the settings given are changed; the answer is the record as stored."),
+		mcp.WithString("id",
+			mcp.Required(),
+			mcp.Description("The tenant ID."),
+		),
+		mcp.WithBoolean("ek_required",
+			mcp.Description("Whether device enrollment and endorsement need a TPM endorsement key (EK)."),
+		),
+	)
+}
+
+// handleTenantSetEnrollment changes a tenant's enrollment settings
+// (tenants:set_enrollment on the target).
+func handleTenantSetEnrollment(svc *enrollpolicy.Service, mw *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
+	const tool = "qrdb_tenant_set_enrollment"
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if svc == nil {
+			return nil, &ToolError{Tool: tool, Err: &ServiceNotConfiguredError{Service: "tenant enrollment"}}
+		}
+		id := mcp.ParseString(req, "id", "")
+		if id == "" {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		if refusal := tenantTargetRefusal(ctx, tool, mw, id, permission.TenantsSetEnrollment); refusal != nil {
+			return refusal, nil
+		}
+		// Only a JSON boolean is a value: a string or a number is refused,
+		// never read as an opt-out.
+		raw, given := req.GetArguments()["ek_required"]
+		if !given {
+			return nil, &ToolError{Tool: tool, Err: enrollpolicy.ErrNoSetting}
+		}
+		required, ok := raw.(bool)
+		if !ok {
+			return mcp.NewToolResultError("ek_required must be true or false"), nil
+		}
+		cur, err := svc.SetEKRequired(ctx, id, required)
+		if err != nil {
+			return nil, &ToolError{Tool: tool, Err: err}
+		}
+		return enrollmentResult(tool, cur)
+	}
+}
+
+// toolTenantGetEnrollment defines the qrdb_tenant_get_enrollment tool schema.
+func toolTenantGetEnrollment() mcp.Tool {
+	return mcp.NewTool("qrdb_tenant_get_enrollment",
+		mcp.WithDescription("Read a tenant's enrollment settings: ek_required, true unless the tenant set it false, and whether the tenant stored it."),
+		mcp.WithString("id",
+			mcp.Required(),
+			mcp.Description("The tenant ID."),
+		),
+	)
+}
+
+// handleTenantGetEnrollment reads a tenant's enrollment settings
+// (tenants:read on the target).
+func handleTenantGetEnrollment(svc *enrollpolicy.Service, mw *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
+	const tool = "qrdb_tenant_get_enrollment"
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if svc == nil {
+			return nil, &ToolError{Tool: tool, Err: &ServiceNotConfiguredError{Service: "tenant enrollment"}}
+		}
+		id := mcp.ParseString(req, "id", "")
+		if id == "" {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		if refusal := tenantTargetRefusal(ctx, tool, mw, id, permission.TenantsRead); refusal != nil {
+			return refusal, nil
+		}
+		// Another tenant's settings are a record of its IAM store, as its
+		// users are: a strict tenant's are not read from outside it.
+		ctx, cerr := mw.AuthorizeCrossTenantRead(ctx, id, permission.TenantsRead)
+		if cerr != nil {
+			return authzToolError(cerr), nil
+		}
+		cur, err := svc.Get(ctx, id)
+		if err != nil {
+			return nil, &ToolError{Tool: tool, Err: err}
+		}
+		return enrollmentResult(tool, cur)
+	}
+}
+
+func enrollmentResult(tool string, cur enrollpolicy.Setting) (*mcp.CallToolResult, error) {
+	data, err := json.Marshal(cur)
 	if err != nil {
 		return nil, &ToolError{Tool: tool, Err: err}
 	}
