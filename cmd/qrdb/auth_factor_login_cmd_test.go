@@ -13,162 +13,23 @@
 
 //go:build !integration
 
-// coverage_gap_final2_test.go covers the remaining low-coverage areas
-// to push cmd/qrdb statement coverage to ≥91% under -tags "codec_json raft".
+// Tests of the auth factor commands, the login command and their output.
 package main
 
 import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
+	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
 // ===========================================================================
-// init.go — runInit via mock ceremony transport
-// The embedded transport's ceremony surface returns errors for requests
-// that don't pass validation; this is enough to cover the runInit body.
-// ===========================================================================
-
-func TestRunInit_ViaRootCmd_MissingFlags(t *testing.T) {
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	// A bare `init` lacks a required flag; the command fails before RunE,
-	// before any PIN is read.
-	_, err := executeCommand(root, "init")
-	var ma *MissingArgError
-	if !errors.As(err, &ma) {
-		t.Fatalf("expected MissingArgError, got %T: %v", err, err)
-	}
-}
-
-func TestRunInit_ViaRootCmd_Shamir(t *testing.T) {
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	_, _ = executeCommand(root, "init",
-		"--so-pin-file", testPINFile(t, "sopin"),
-		"--user-pin-file", testPINFile(t, "userpin"),
-		"--barrier-strategy", "shamir",
-		"--shares", "3",
-		"--threshold", "2",
-	)
-}
-
-// ===========================================================================
-// ceremony.go — command RunE bodies (35-50%)
-// ===========================================================================
-
-func TestCeremonyInitCmd_NoLongerRegistered(t *testing.T) {
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	// "ceremony init" was collapsed into the root "init" command; no
-	// redirect stub remains, so Find resolves no further than "ceremony"
-	// itself, leaving "init" unconsumed.
-	cmd, remaining, err := root.Find([]string{"ceremony", "init"})
-	if err != nil {
-		t.Fatalf("Find(ceremony init): %v", err)
-	}
-	if cmd.Name() != "ceremony" {
-		t.Fatalf("resolved command = %q, want \"ceremony\"", cmd.Name())
-	}
-	if len(remaining) != 1 || remaining[0] != "init" {
-		t.Fatalf("remaining args = %v, want [\"init\"] unconsumed", remaining)
-	}
-}
-
-func TestCeremonySignCSRCmd_MissingFlags(t *testing.T) {
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	_, err := executeCommand(root, "ceremony", "sign-csr")
-	if err == nil {
-		t.Fatal("expected error for missing required flags")
-	}
-}
-
-func TestCeremonySignCSRCmd_CSRFileNotFound(t *testing.T) {
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	_, err := executeCommand(root, "ceremony", "sign-csr",
-		"--username", "alice",
-		"--so-pin-file", testPINFile(t, "secret"),
-		"--csr-file", "/nonexistent/path.csr",
-		"--role", "admin",
-	)
-	if err == nil {
-		t.Fatal("expected error for nonexistent CSR file")
-	}
-	var fre *FileReadError
-	if !errors.As(err, &fre) {
-		t.Fatalf("expected FileReadError, got %T: %v", err, err)
-	}
-}
-
-func TestCeremonySignCSRCmd_WithValidCSRFile(t *testing.T) {
-	csrFile := t.TempDir() + "/test.csr"
-	if err := os.WriteFile(csrFile, []byte("-----BEGIN CERTIFICATE REQUEST-----\ndata\n-----END CERTIFICATE REQUEST-----\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	_, _ = executeCommand(root, "ceremony", "sign-csr",
-		"--username", "alice",
-		"--so-pin-file", testPINFile(t, "secret"),
-		"--csr-file", csrFile,
-		"--role", "admin",
-	)
-}
-
-// ===========================================================================
-// database.go — update-etcd, update-raft, update-barrier, update-connection
-// (50-57%)
-// Use fnDatabaseService with non-nil return functions to avoid nil-pointer
-// panics in printDatabaseInfo.
-// ===========================================================================
-
-// dbInfoFixture returns a non-nil DatabaseInfo for mock database services.
-func dbInfoFixture(name string) *database.DatabaseInfo {
-	return &database.DatabaseInfo{Name: name, Backend: "pebble", Status: "open"}
-}
-
-func TestDatabaseUpdateEtcdCmd_Success(t *testing.T) {
-	dbSvc := &fnDatabaseService{
-		updateEtcdFn: func(name string, _ *database.EtcdConfig) (*database.DatabaseInfo, error) {
-			return dbInfoFixture(name), nil
-		},
-	}
-	_, _ = executeDatabaseCmd(t, dbSvc, "update-etcd", "mydb",
-		"--enabled",
-		"--listen-addr", "0.0.0.0:2379",
-	)
-}
-
-func TestDatabaseUpdateRaftCmd_Success(t *testing.T) {
-	// The embedded transport calls service.UpdateRaft which returns nil, nil
-	// by default → printDatabaseInfo(nil) panics. Use a dedicated mock that
-	// intercepts via the embedded transport's error path (the embedded mock
-	// returns a "not found" error for unimplemented database ops), which
-	// exercises the RunE error-return path without panicking.
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	_, _ = executeCommand(root, "database", "update-raft", "mydb",
-		"--cluster-mode", "single",
-	)
-}
-
-func TestDatabaseUpdateBarrierCmd_Enabled(t *testing.T) {
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	_, _ = executeCommand(root, "database", "update-barrier", "mydb", "--enabled")
-}
-
-func TestDatabaseUpdateConnectionCmd_Success(t *testing.T) {
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	_, _ = executeCommand(root, "database", "update-connection", "mydb",
-		"--address", "localhost:5000",
-	)
-}
-
-// ===========================================================================
-// auth.go — buildAddRequest (60%), runAuthFactorAdd (73%), runAuthFactorRotate
-// (54%), runAuthLogin default/json/yaml output formats
+// auth.go — buildAddRequest, runAuthFactorAdd, runAuthFactorRotate,
+// runAuthLogin
 // ===========================================================================
 
 func TestBuildAddRequest_EmptyType(t *testing.T) {
@@ -334,32 +195,66 @@ func TestRunAuthLogin_FIDO2_ValidHex_NoClient(t *testing.T) {
 }
 
 // ===========================================================================
-// config.go — buildClient embedded path + TLS paths (70%)
+// auth.go — auth factor relabel / login / remove without an ID or a client
 // ===========================================================================
 
-func TestBuildClient_EmbeddedTransport(t *testing.T) {
-	_, err := buildClient(context.Background(), transportEmbedded, "", "", "", "", defaultConnectTimeout)
+func TestRunAuthFactorRelabel_NoClient(t *testing.T) {
+	oldClient := client
+	client = nil
+	defer func() { client = oldClient }()
+
+	err := runAuthFactorRelabel(context.Background(), "factor-1", "new-label")
 	if err == nil {
-		t.Fatal("expected EmbeddedTransportUnavailableError")
-	}
-	var etue *EmbeddedTransportUnavailableError
-	if !errors.As(err, &etue) {
-		t.Fatalf("expected EmbeddedTransportUnavailableError, got %T: %v", err, err)
+		t.Fatal("expected error when no client")
 	}
 }
 
-func TestBuildClient_GRPCWithTLS(t *testing.T) {
-	// TLS CA file path that doesn't exist should fail during transport setup.
-	_, err := buildClient(context.Background(), transportGRPC, "localhost:9999",
-		"/nonexistent/ca.pem", "", "", defaultConnectTimeout)
-	// This may succeed or fail depending on how TLS opts are lazily applied;
-	// we just need the branch exercised.
-	_ = err
+func TestRunAuthFactorRemove_MissingID(t *testing.T) {
+	err := runAuthFactorRemove(context.Background(), "", false)
+	if err == nil {
+		t.Fatal("expected error for empty factor ID")
+	}
+	var mfi *MissingFactorIDError
+	if !errors.As(err, &mfi) {
+		t.Fatalf("expected MissingFactorIDError, got %T: %v", err, err)
+	}
+}
+
+func TestRunAuthFactorRemove_NoClient(t *testing.T) {
+	oldClient := client
+	client = nil
+	defer func() { client = oldClient }()
+
+	err := runAuthFactorRemove(context.Background(), "factor-1", false)
+	if err == nil {
+		t.Fatal("expected error when no client")
+	}
+}
+
+func TestRunAuthFactorRotate_MissingID(t *testing.T) {
+	err := runAuthFactorRotate(context.Background(), "", &authFactorAddFlags{factorType: "fido2"})
+	if err == nil {
+		t.Fatal("expected error for empty oldID")
+	}
+	var mfi *MissingFactorIDError
+	if !errors.As(err, &mfi) {
+		t.Fatalf("expected MissingFactorIDError, got %T: %v", err, err)
+	}
+}
+
+func TestRunAuthLogin_EmptyMethod(t *testing.T) {
+	err := runAuthLogin(context.Background(), "", "", "")
+	if err == nil {
+		t.Fatal("expected error for empty method")
+	}
+	var iam *InvalidAuthMethodError
+	if !errors.As(err, &iam) {
+		t.Fatalf("expected InvalidAuthMethodError, got %T: %v", err, err)
+	}
 }
 
 // ===========================================================================
-// auth.go — userAuthFactorClient with real mock transport
-// (Exercise the non-nil UserAuthFactors path)
+// auth.go — userAuthFactorClient with a mock transport
 // ===========================================================================
 
 func TestRunAuthFactorRotate_JSON(t *testing.T) {
@@ -451,47 +346,113 @@ func TestRunAuthLogin_Table_JSON_YAML(t *testing.T) {
 }
 
 // ===========================================================================
-// loadCertCredentialAndMetadata — valid cert path (50%)
+// auth.go — printFactorList / printFactorRecord output formats
 // ===========================================================================
 
-func TestLoadCertCredentialAndMetadata_ValidPEM(t *testing.T) {
-	// Generate a real self-signed certificate in-process using Go's
-	// crypto library so the cert is always valid regardless of platform.
-	certPEM := generateSelfSignedCertPEM(t)
+func TestPrintFactorList_JSON(t *testing.T) {
+	old := outputWriter
+	oldFmt := outputFormat
+	defer func() { outputWriter = old; outputFormat = oldFmt }()
 
-	tmpFile := t.TempDir() + "/test.pem"
-	if err := os.WriteFile(tmpFile, certPEM, 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	var buf bytes.Buffer
+	outputWriter = &buf
+	outputFormat = "json"
+
+	resp := &transport.AuthFactorListResponse{
+		Factors: []transport.AuthFactorRecord{
+			{ID: "f1", Type: "mtls", Label: "admin"},
+		},
 	}
-
-	cred, meta, err := loadCertCredentialAndMetadata(tmpFile)
+	err := printFactorList(resp)
 	if err != nil {
-		t.Fatalf("loadCertCredentialAndMetadata: %v", err)
+		t.Fatalf("unexpected error: %v", err)
 	}
-
-	if len(cred) != 32 {
-		t.Fatalf("expected 32-byte SHA-256 hash, got %d bytes", len(cred))
-	}
-	if meta["cert_fingerprint"] == "" {
-		t.Fatal("expected cert_fingerprint in metadata")
-	}
-	if meta["cert_cn"] == "" {
-		t.Fatal("expected cert_cn in metadata")
+	if !strings.Contains(buf.String(), "f1") {
+		t.Fatalf("expected f1 in JSON output: %q", buf.String())
 	}
 }
 
-// ===========================================================================
-// Additional barrier.go coverage
-// ===========================================================================
+func TestPrintFactorList_YAML(t *testing.T) {
+	old := outputWriter
+	oldFmt := outputFormat
+	defer func() { outputWriter = old; outputFormat = oldFmt }()
 
-func TestBarrierRecoveryStatusCmd_ViaRootCmd(t *testing.T) {
-	root := newTestRootCmd(newMockKVService(), newMockAdminService())
-	_, _ = executeCommand(root, "barrier", "recovery", "status")
+	var buf bytes.Buffer
+	outputWriter = &buf
+	outputFormat = "yaml"
+
+	resp := &transport.AuthFactorListResponse{
+		Factors: []transport.AuthFactorRecord{
+			{ID: "f2", Type: "piv", Label: "piv-card"},
+		},
+	}
+	err := printFactorList(resp)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(buf.String(), "f2") {
+		t.Fatalf("expected f2 in YAML output: %q", buf.String())
+	}
 }
 
-// ===========================================================================
-// Index cmd — newIndexListCmd output format paths (76.9%)
-// ===========================================================================
+func TestPrintFactorList_EmptyList(t *testing.T) {
+	old := outputWriter
+	oldFmt := outputFormat
+	defer func() { outputWriter = old; outputFormat = oldFmt }()
 
-// Ensure unused imports compile cleanly.
-var _ = embedded.New
+	var buf bytes.Buffer
+	outputWriter = &buf
+	outputFormat = "table"
+
+	if err := printFactorList(&transport.AuthFactorListResponse{FactorSetVersion: 7}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "ID") || !strings.Contains(out, "REVOKED_AT") {
+		t.Fatalf("expected table headers in output: %q", out)
+	}
+	if !strings.Contains(out, "Factor set version: 7") {
+		t.Fatalf("expected factor set version in output: %q", out)
+	}
+}
+
+func TestPrintFactorRecord_JSON(t *testing.T) {
+	old := outputWriter
+	oldFmt := outputFormat
+	defer func() { outputWriter = old; outputFormat = oldFmt }()
+
+	var buf bytes.Buffer
+	outputWriter = &buf
+	outputFormat = "json"
+
+	factor := &transport.AuthFactorRecord{
+		ID:   "factor-json",
+		Type: "fido2",
+	}
+	err := printFactorRecord(factor)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(buf.String(), "factor-json") {
+		t.Fatalf("expected factor-json in output: %q", buf.String())
+	}
+}
+
+func TestPrintFactorRecord_YAML(t *testing.T) {
+	old := outputWriter
+	oldFmt := outputFormat
+	defer func() { outputWriter = old; outputFormat = oldFmt }()
+
+	var buf bytes.Buffer
+	outputWriter = &buf
+	outputFormat = "yaml"
+
+	factor := &transport.AuthFactorRecord{
+		ID:   "factor-yaml",
+		Type: "piv",
+	}
+	err := printFactorRecord(factor)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
