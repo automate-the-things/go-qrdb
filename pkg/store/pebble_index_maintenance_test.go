@@ -629,30 +629,249 @@ func TestPebbleStateMachine_Batch_MaintainsIndex(t *testing.T) {
 	}
 }
 
-// TestPebbleStateMachine_Batch_UniqueConflictLeavesIndexUntouched pins that a
-// Batch op violating a unique index fails the apply -- a batch has no per-op
-// result slot to carry a conflict -- and mutates neither the index nor the
-// data.
-func TestPebbleStateMachine_Batch_UniqueConflictLeavesIndexUntouched(t *testing.T) {
+// openUniqueOpsStore opens a store with a unique by_email index created with
+// opts, holding user/1 with a@example.com and user/2 with b@example.com.
+func openUniqueOpsStore(t *testing.T, opts protocol.IndexCreateOptions) *PebbleStateMachine {
+	t.Helper()
 	s := openExtendedStore(t)
+	opts.Unique = true
+	applyExtEntries(t, s, []sm.Entry{
+		{Index: 1, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("by_email", "email", opts))},
+		{Index: 2, Cmd: mustEncode(kv.EncodePut([]byte("user/1"), []byte(`{"email":"a@example.com"}`)))},
+		{Index: 3, Cmd: mustEncode(kv.EncodePut([]byte("user/2"), []byte(`{"email":"b@example.com"}`)))},
+	})
+	return s
+}
 
-	createCmd := mustEncode(protocol.EncodeIndexCreateOpts("by_email", "email", protocol.IndexCreateOptions{Unique: true}))
-	applyExtEntries(t, s, []sm.Entry{{Index: 1, Cmd: createCmd}})
-	applyExtEntries(t, s, []sm.Entry{{Index: 2, Cmd: mustEncode(kv.EncodePut([]byte("user/1"), []byte(`{"email":"a@example.com"}`)))}})
+// putOp encodes a put op of a batch or a transaction branch.
+func putOp(key, value string) []byte {
+	return mustEncode(protocol.EncodeOp(protocol.OpMVCCPut, []byte(key), []byte(value), nil, 0))
+}
 
-	batch := mustEncode(protocol.EncodeBatch([][]byte{
-		mustEncode(protocol.EncodeOp(protocol.OpMVCCPut, []byte("user/2"), []byte(`{"email":"a@example.com"}`), nil, 0)),
-	}))
-	results := make([]sm.Result, 1)
-	if err := s.Update(context.Background(), []sm.Entry{{Index: 3, Cmd: batch}}, results); err == nil {
-		t.Fatal("Update accepted a batch that violates a unique index, want an apply error")
+// deleteOp encodes a delete op of a batch or a transaction branch.
+func deleteOp(key string) []byte {
+	return mustEncode(protocol.EncodeOp(protocol.OpMVCCDelete, []byte(key), nil, nil, 0))
+}
+
+// opSetCommands encodes ops as every command that carries an op set: a batch,
+// and a transaction on whose success and failure branch they are. The other
+// branch writes user/other, which no test expects.
+func opSetCommands(ops ...[]byte) map[string][]byte {
+	compare := func(want string) [][]byte {
+		return [][]byte{mustEncode(protocol.EncodeCompare([]byte("user/1"),
+			byte(service.CompareValue), byte(service.CompareEqual), []byte(want), 0, 0, 0))}
 	}
-
-	if got := indexQueryKeys(t, s, "by_email", "a@example.com"); len(got) != 1 || !containsKey(got, "user/1") {
-		t.Fatalf("IndexQuery(by_email, a@example.com) after the refused batch = %v, want exactly [user/1]", got)
+	other := [][]byte{putOp("user/other", `{"email":"other@example.com"}`)}
+	return map[string][]byte{
+		"batch":          mustEncode(protocol.EncodeBatch(ops)),
+		"success branch": mustEncode(protocol.EncodeTransaction(compare(`{"email":"a@example.com"}`), ops, other)),
+		"failure branch": mustEncode(protocol.EncodeTransaction(compare("no such value"), other, ops)),
 	}
-	if _, err := s.Lookup(context.Background(), []byte("user/2")); err == nil {
-		t.Fatal("user/2 was readable after its batch was refused")
+}
+
+// requireOpSetConflict fails the test unless res is the unique-constraint
+// refusal of by_email as a conflict, the kind every transport maps to its own
+// conflict status.
+func requireOpSetConflict(t *testing.T, res sm.Result) {
+	t.Helper()
+	requireIndexConflict(t, res, "by_email")
+	if _, kind, _ := protocol.DecodeAppErrorKind(res.Data); kind != protocol.AppErrorConflict {
+		t.Fatalf("refusal kind = %v, want AppErrorConflict", kind)
+	}
+}
+
+// requireValue fails the test unless key holds want; an empty want means the
+// key is absent.
+func requireValue(t *testing.T, s *PebbleStateMachine, key, want string) {
+	t.Helper()
+	got, err := s.Lookup(context.Background(), []byte(key))
+	if want == "" {
+		if err == nil {
+			t.Fatalf("%s = %q, want it absent", key, got)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("Lookup %s: %v", key, err)
+	}
+	if val, ok := got.([]byte); !ok || string(val) != want {
+		t.Fatalf("%s = %q, want %q", key, got, want)
+	}
+}
+
+// requireHolder fails the test unless by_email lists exactly holder under
+// email; an empty holder means no key does.
+func requireHolder(t *testing.T, s *PebbleStateMachine, email, holder string) {
+	t.Helper()
+	got := indexQueryKeys(t, s, "by_email", email)
+	if holder == "" {
+		if len(got) != 0 {
+			t.Fatalf("IndexQuery(by_email, %s) = %v, want none", email, got)
+		}
+		return
+	}
+	if len(got) != 1 || got[0] != holder {
+		t.Fatalf("IndexQuery(by_email, %s) = %v, want exactly [%s]", email, got, holder)
+	}
+}
+
+// uniqueConflictSets are op sets that give one value of by_email to two keys.
+var uniqueConflictSets = map[string]struct {
+	opts protocol.IndexCreateOptions
+	ops  [][]byte
+}{
+	"value another key holds": {ops: [][]byte{putOp("user/3", `{"email":"a@example.com"}`)}},
+	"one value twice in the set": {ops: [][]byte{
+		putOp("user/3", `{"email":"c@example.com"}`),
+		putOp("user/4", `{"email":"c@example.com"}`),
+	}},
+	"value released only by a later op": {ops: [][]byte{
+		putOp("user/3", `{"email":"a@example.com"}`),
+		deleteOp("user/1"),
+	}},
+	"one value twice in another case": {
+		opts: protocol.IndexCreateOptions{CaseInsensitive: true},
+		ops: [][]byte{
+			putOp("user/3", `{"email":"c@example.com"}`),
+			putOp("user/4", `{"email":"C@Example.com"}`),
+		},
+	},
+}
+
+// TestPebbleStateMachine_Batch_UniqueConflictIsAnsweredAsAConflict pins that a
+// batch giving a value of a unique index to a second key is answered with a
+// conflict, as MVCCEngine answers it, and is no apply fault: a fault stops the
+// shard on every replica.
+func TestPebbleStateMachine_Batch_UniqueConflictIsAnsweredAsAConflict(t *testing.T) {
+	for name, tc := range uniqueConflictSets {
+		t.Run(name, func(t *testing.T) {
+			s := openUniqueOpsStore(t, tc.opts)
+			res := applyExtEntries(t, s, []sm.Entry{{Index: 4, Cmd: opSetCommands(tc.ops...)["batch"]}})
+			requireOpSetConflict(t, res[0])
+			requireHolder(t, s, "a@example.com", "user/1")
+			requireValue(t, s, "user/3", "")
+		})
+	}
+}
+
+// TestPebbleStateMachine_Transaction_UniqueConflictIsAnsweredAsAConflict pins
+// the same answer for the branch a transaction runs, whichever it is.
+func TestPebbleStateMachine_Transaction_UniqueConflictIsAnsweredAsAConflict(t *testing.T) {
+	for _, branch := range []string{"success branch", "failure branch"} {
+		for name, tc := range uniqueConflictSets {
+			t.Run(branch+"/"+name, func(t *testing.T) {
+				s := openUniqueOpsStore(t, tc.opts)
+				res := applyExtEntries(t, s, []sm.Entry{{Index: 4, Cmd: opSetCommands(tc.ops...)[branch]}})
+				requireOpSetConflict(t, res[0])
+				requireHolder(t, s, "a@example.com", "user/1")
+				requireValue(t, s, "user/3", "")
+				requireValue(t, s, "user/other", "")
+			})
+		}
+	}
+}
+
+// TestPebbleStateMachine_Batch_ReleasedValueTakenLater pins that a value an
+// earlier op of the set releases may be taken by a later one, and that the
+// apply removes the entry the check counted as released: the value then names
+// its new holder alone.
+func TestPebbleStateMachine_Batch_ReleasedValueTakenLater(t *testing.T) {
+	const taken = `{"email":"a@example.com"}`
+	cases := map[string]struct {
+		opts    protocol.IndexCreateOptions
+		release []byte
+		first   string // the value user/1 holds afterwards
+	}{
+		"by a delete":                    {release: deleteOp("user/1")},
+		"by an overwrite":                {release: putOp("user/1", `{"email":"c@example.com"}`), first: `{"email":"c@example.com"}`},
+		"by an overwrite without it":     {release: putOp("user/1", `{"name":"x"}`), first: `{"name":"x"}`},
+		"by an overwrite that is no doc": {release: putOp("user/1", "not json"), first: "not json"},
+		"in another case": {
+			opts:    protocol.IndexCreateOptions{CaseInsensitive: true},
+			release: deleteOp("user/1"),
+		},
+	}
+	for name, tc := range cases {
+		value := taken
+		if tc.opts.CaseInsensitive {
+			value = `{"email":"A@Example.com"}`
+		}
+		for command, cmd := range opSetCommands(tc.release, putOp("user/3", value)) {
+			t.Run(name+"/"+command, func(t *testing.T) {
+				s := openUniqueOpsStore(t, tc.opts)
+				res := applyExtEntries(t, s, []sm.Entry{{Index: 4, Cmd: cmd}})
+				if msg, _, refused := protocol.DecodeAppErrorKind(res[0].Data); refused {
+					t.Fatalf("op set refused: %s", msg)
+				}
+				requireHolder(t, s, "a@example.com", "user/3")
+				requireValue(t, s, "user/1", tc.first)
+				requireValue(t, s, "user/3", value)
+			})
+		}
+	}
+}
+
+// TestPebbleStateMachine_Batch_ConflictStagesNothing pins that a refused set
+// writes nothing: the ops before the violating one leave neither a record nor
+// an index entry nor a removed one, while the entries around the set in the
+// same update, which share its storage batch, land.
+func TestPebbleStateMachine_Batch_ConflictStagesNothing(t *testing.T) {
+	for command, cmd := range opSetCommands(
+		putOp("user/3", `{"email":"c@example.com"}`),
+		deleteOp("user/2"),
+		putOp("user/4", `{"email":"a@example.com"}`),
+		putOp("user/5", `{"email":"e@example.com"}`),
+	) {
+		t.Run(command, func(t *testing.T) {
+			s := openUniqueOpsStore(t, protocol.IndexCreateOptions{})
+			res := applyExtEntries(t, s, []sm.Entry{
+				{Index: 4, Cmd: mustEncode(kv.EncodePut([]byte("user/6"), []byte(`{"email":"f@example.com"}`)))},
+				{Index: 5, Cmd: cmd},
+				{Index: 6, Cmd: mustEncode(kv.EncodePut([]byte("user/7"), []byte(`{"email":"g@example.com"}`)))},
+			})
+			requireOpSetConflict(t, res[1])
+
+			for _, key := range []string{"user/3", "user/4", "user/5", "user/other"} {
+				requireValue(t, s, key, "")
+			}
+			requireValue(t, s, "user/2", `{"email":"b@example.com"}`)
+			for email, holder := range map[string]string{
+				"a@example.com": "user/1",
+				"b@example.com": "user/2",
+				"c@example.com": "",
+				"e@example.com": "",
+				"f@example.com": "user/6",
+				"g@example.com": "user/7",
+			} {
+				requireHolder(t, s, email, holder)
+			}
+		})
+	}
+}
+
+// TestPebbleStateMachine_Batch_NextCommandApplies pins that the commands after
+// a refused set apply: a batch that takes the value the refused one left free,
+// and a set that sees the writes of the entry before it in the same update.
+func TestPebbleStateMachine_Batch_NextCommandApplies(t *testing.T) {
+	for command, cmd := range opSetCommands(
+		putOp("user/3", `{"email":"c@example.com"}`),
+		putOp("user/4", `{"email":"a@example.com"}`),
+	) {
+		t.Run(command, func(t *testing.T) {
+			s := openUniqueOpsStore(t, protocol.IndexCreateOptions{})
+			requireOpSetConflict(t, applyExtEntries(t, s, []sm.Entry{{Index: 4, Cmd: cmd}})[0])
+
+			res := applyExtEntries(t, s, []sm.Entry{
+				{Index: 5, Cmd: mustEncode(protocol.EncodeBatch([][]byte{putOp("user/4", `{"email":"c@example.com"}`)}))},
+				{Index: 6, Cmd: cmd},
+			})
+			if msg, _, refused := protocol.DecodeAppErrorKind(res[0].Data); refused {
+				t.Fatalf("the batch after the refused set was refused: %s", msg)
+			}
+			requireOpSetConflict(t, res[1])
+			requireHolder(t, s, "c@example.com", "user/4")
+			requireValue(t, s, "user/3", "")
+		})
 	}
 }
 

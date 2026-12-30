@@ -138,8 +138,9 @@ func getIndexValues(batch storage.Batch, idx index.Index, fieldVal []byte) ([][]
 
 // indexedWrite is one op of a transaction or batch, in op order, evaluated
 // for unique-constraint admissibility by CheckUniqueViolationsBatch: a put of
-// Value to Key, or (Delete set) a delete of Key.
-type indexedWrite struct {
+// Value to Key, or (Delete set) a delete of Key. It is an alias of the plain
+// struct so that a state machine in another package can build the slice too.
+type indexedWrite = struct {
 	Key    []byte
 	Value  []byte
 	Delete bool
@@ -166,10 +167,18 @@ type indexedWrite struct {
 // on the first conflict, a non-typed error on an index or prev read failure,
 // or nil when every write is admissible. prev returns the value a key holds
 // before the set ((nil, nil) when absent); nil prev means every key is absent.
+//
+// An index that implements index.BatchableIndex is read through batch. Any
+// other index is read through its own Get, so a caller whose batch is not a
+// storage.Batch passes nil and indexes whose Get reads its batch. An index
+// that folds or encodes its values states how by a Config() method; without
+// one its values are compared as they are. Indexes are visited in name order,
+// so the refusal names the same index on every replica.
 func CheckUniqueViolationsBatch(batch storage.Batch, indexes map[string]index.Index, indexFields map[string]string, indexScopes map[string][]byte, writes []indexedWrite, prev func(key []byte) ([]byte, error)) error {
 	if len(indexes) == 0 || len(writes) == 0 {
 		return nil
 	}
+	names := slices.Sorted(maps.Keys(indexes))
 	// released holds the (index, term, holder) entries an earlier write of
 	// the set retracts: those the written key's value carried before that
 	// write, the only entries apply removes. A stale entry the value does not
@@ -203,7 +212,8 @@ func CheckUniqueViolationsBatch(batch storage.Batch, indexes map[string]index.In
 		if json.Unmarshal(w.Value, &fields) != nil {
 			continue // not JSON; nothing to index
 		}
-		for idxName, idx := range indexes {
+		for _, idxName := range names {
+			idx := indexes[idxName]
 			if !KeyInScope(indexScopes[idxName], w.Key) {
 				continue
 			}

@@ -3210,6 +3210,9 @@ func pebbleHandleBatch(s *PebbleStateMachine, batch *pebble.Batch, payload []byt
 	if res, refused := statemachine.OpsLeaseRefusal(s.lessor, ops); refused {
 		return res, nil, nil
 	}
+	if res, refused, uerr := s.opsUniqueRefusal(batch, ops); uerr != nil || refused {
+		return res, nil, uerr
+	}
 
 	var notifs []pebbleNotification
 	for _, op := range ops {
@@ -3296,6 +3299,9 @@ func pebbleHandleTransaction(s *PebbleStateMachine, batch *pebble.Batch, payload
 	if res, refused := statemachine.OpsLeaseRefusal(s.lessor, ops); refused {
 		return res, nil, nil
 	}
+	if res, refused, uerr := s.opsUniqueRefusal(batch, ops); uerr != nil || refused {
+		return res, nil, uerr
+	}
 
 	// Execute all operations atomically.
 	var notifs []pebbleNotification
@@ -3373,6 +3379,71 @@ func validatePebbleOps(ops []protocol.DecodedOp) error {
 	return nil
 }
 
+// uniqueCheckIndex is a unique index as engine.CheckUniqueViolationsBatch
+// reads it: the view that reads the apply batch, with the definition it was
+// built from, by which the check folds and encodes a value as the index does.
+type uniqueCheckIndex struct {
+	index.Index
+	cfg index.IndexConfig
+}
+
+// IsUnique reports that the index enforces a unique constraint.
+func (u uniqueCheckIndex) IsUnique() bool { return true }
+
+// Config returns the definition the index was built from.
+func (u uniqueCheckIndex) Config() index.IndexConfig { return u.cfg }
+
+// opsUniqueRefusal checks the unique indexes over the whole op set of a batch
+// or of a transaction's selected branch, in op order and before any of it is
+// staged. refused=true carries the conflict the command is answered with, the
+// answer MVCCEngine gives the same set; an error is a read fault. The indexes
+// and the prior values are read through batch, so the writes of the entries
+// applied before this one in the same update are seen.
+func (s *PebbleStateMachine) opsUniqueRefusal(batch *pebble.Batch, ops []protocol.DecodedOp) (res sm.Result, refused bool, err error) {
+	unique := make(map[string]index.Index)
+	for name, idx := range s.updateIndexes(batch) {
+		if u, ok := idx.(interface{ IsUnique() bool }); !ok || !u.IsUnique() {
+			continue
+		}
+		if cfg, defined := s.indexConfigs[name]; defined {
+			idx = uniqueCheckIndex{Index: idx, cfg: cfg}
+		}
+		unique[name] = idx
+	}
+	if len(unique) == 0 {
+		return sm.Result{}, false, nil
+	}
+
+	writes := make([]struct {
+		Key    []byte
+		Value  []byte
+		Delete bool
+	}, len(ops))
+	for i, op := range ops {
+		writes[i].Key = op.Key
+		if op.Type == protocol.OpMVCCDelete {
+			writes[i].Delete = true
+		} else {
+			writes[i].Value = op.Value
+		}
+	}
+	prior := func(key []byte) ([]byte, error) {
+		val, gerr := s.getKeyInBatch(batch, key)
+		var notFound *kv.KeyNotFoundError
+		if errors.As(gerr, &notFound) {
+			return nil, nil
+		}
+		return val, gerr
+	}
+
+	verr := engine.CheckUniqueViolationsBatch(nil, unique, s.indexFields, s.indexScopes, writes, prior)
+	var uce *engine.UniqueConstraintError
+	if errors.As(verr, &uce) {
+		return sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorConflict, uce.Error())}, true, nil
+	}
+	return sm.Result{}, false, verr
+}
+
 // pebbleExecuteOp executes a single decoded operation (Put or Delete)
 // within the PebbleDB batch. Returns watch notifications.
 func pebbleExecuteOp(s *PebbleStateMachine, batch *pebble.Batch, op protocol.DecodedOp) ([]pebbleNotification, error) {
@@ -3381,16 +3452,18 @@ func pebbleExecuteOp(s *PebbleStateMachine, batch *pebble.Batch, op protocol.Dec
 		oldValue, _ := s.getKeyInBatch(batch, op.Key)
 		prevKv := s.watchPrevKV(batch, op.Key)
 
-		// A Batch/Transaction op executes unconditionally once its opcodes
-		// are validated: pebbleExecuteOp has no per-op result slot to carry
-		// an application-level outcome the way a single Put's sm.Result
-		// does, so a unique conflict here -- unlike the single-op paths --
-		// still surfaces as an apply-level error. The pre-check still runs
-		// first so a conflict leaves no partial index mutation behind.
-		if verr := engine.CheckUniqueViolation(nil, s.updateIndexes(batch), s.indexFields, s.indexScopes, op.Key, op.Value); verr != nil {
-			return nil, verr
-		}
-		if err := s.updateIndexesOnWrite(batch, op.Key, oldValue, op.Value); err != nil {
+		// The unique indexes were checked over the whole op set before its
+		// first op was staged (opsUniqueRefusal), so an error here is a
+		// storage fault. That check counts the entries of the overwritten
+		// value as released whatever the new value is, and
+		// updateIndexesOnWrite leaves them in place when the new value is
+		// not a JSON object, so they are removed here in that case.
+		var fields map[string]json.RawMessage
+		if len(s.indexes) > 0 && json.Unmarshal(op.Value, &fields) != nil {
+			if err := s.removeIndexesOnDelete(batch, op.Key, oldValue); err != nil {
+				return nil, err
+			}
+		} else if err := s.updateIndexesOnWrite(batch, op.Key, oldValue, op.Value); err != nil {
 			return nil, err
 		}
 
