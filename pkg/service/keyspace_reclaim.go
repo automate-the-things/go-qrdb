@@ -498,15 +498,30 @@ func revokeDatabaseLeases(ctx context.Context, fence FenceStore, tenantID, db st
 
 // databaseLeases returns the ids of the (tenantID, db) database's leases, or
 // of every lease when the store is the database's own (all).
+// lessorNotConfiguredErr is the refusal of a state machine built without a
+// lessor. The InvalidQueryError of pkg/engine and of pkg/store satisfy it.
+type lessorNotConfiguredErr interface {
+	error
+	LessorNotConfigured() bool
+}
+
+// keepsNoLeases reports whether err, the answer to a list of the leases, says
+// that the state machine keeps none: it has no lessor, or no lease case at all
+// (the opt-in "kv" engine). It refuses every lease grant then.
+func keepsNoLeases(err error) bool {
+	if _, ok := errors.AsType[*statemachine.ServiceNotConfiguredError](err); ok {
+		return true
+	}
+	if e, ok := errors.AsType[lessorNotConfiguredErr](err); ok && e.LessorNotConfigured() {
+		return true
+	}
+	e, ok := errors.AsType[unsupportedQueryTypeErr](err)
+	return ok && e.UnsupportedQueryType()
+}
+
 func databaseLeases(ctx context.Context, leases LeaseServicer, all bool, tenantID, db string) ([]int64, error) {
 	stored, err := leases.Leases(ctx)
-	if _, none := errors.AsType[*statemachine.ServiceNotConfiguredError](err); none {
-		return nil, nil
-	}
-	// A state machine with no lease case at all (the opt-in "kv" engine)
-	// refuses the query as an unsupported type, and every lease opcode with
-	// it: it holds no lease, so its database has none.
-	if uqe, ok := errors.AsType[unsupportedQueryTypeErr](err); ok && uqe.UnsupportedQueryType() {
+	if keepsNoLeases(err) {
 		return nil, nil
 	}
 	if err != nil {
