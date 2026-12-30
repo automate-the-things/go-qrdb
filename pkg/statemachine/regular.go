@@ -137,8 +137,9 @@ func NewRegularStateMachine(opts ...RegularOption) *RegularStateMachine {
 		// since they were added; these four maps did not, so every sm_type
 		// served by this package refused them with "unknown opcode: 66"
 		// (go-qrdb#175).
-		protocol.OpCompareAndDelete: r.handleCompareAndDelete,
-		protocol.OpCompareAndSwap:   r.handleCompareAndSwap,
+		protocol.OpCompareAndDelete:   r.handleCompareAndDelete,
+		protocol.OpCompareAndSwap:     r.handleCompareAndSwap,
+		protocol.OpSwapErasingHistory: r.handleSwapErasingHistory,
 
 		// A write wrapped with a guard evaluated at this entry's log
 		// position -- the drop fence rides on it. See guarded_write.go.
