@@ -337,11 +337,13 @@ type VectorSearchResult struct {
 
 // SearchSimilarRequest contains the parameters for a k-NN similarity search.
 type SearchSimilarRequest struct {
-	Namespace       string                 `json:"namespace"`
-	QueryVector     []float32              `json:"query_vector"`
-	K               int                    `json:"k"`
-	EfSearch        int                    `json:"ef_search,omitempty"`
-	MinScore        float32                `json:"min_score,omitempty"`
+	Namespace   string    `json:"namespace"`
+	QueryVector []float32 `json:"query_vector"`
+	K           int       `json:"k"`
+	EfSearch    int       `json:"ef_search,omitempty"`
+	// MinScore is the lowest Score a result may have. Nil is no bound; 0 and
+	// negative values are bounds.
+	MinScore        *float32               `json:"min_score,omitempty"`
 	IncludeVectors  bool                   `json:"include_vectors,omitempty"`
 	IncludeMetadata bool                   `json:"include_metadata,omitempty"`
 	MetadataFilter  map[string]interface{} `json:"metadata_filter,omitempty"`
@@ -379,11 +381,13 @@ type SearchByMetadataResponse struct {
 
 // HybridSearchRequest contains the parameters for combined vector+metadata search.
 type HybridSearchRequest struct {
-	Namespace          string                 `json:"namespace"`
-	QueryVector        []float32              `json:"query_vector"`
-	K                  int                    `json:"k"`
-	EfSearch           int                    `json:"ef_search,omitempty"`
-	MinScore           float32                `json:"min_score,omitempty"`
+	Namespace   string    `json:"namespace"`
+	QueryVector []float32 `json:"query_vector"`
+	K           int       `json:"k"`
+	EfSearch    int       `json:"ef_search,omitempty"`
+	// MinScore is the lowest Score a result may have. Nil is no bound; 0 and
+	// negative values are bounds.
+	MinScore           *float32               `json:"min_score,omitempty"`
 	MetadataFilter     map[string]interface{} `json:"metadata_filter,omitempty"`
 	FilterOperator     string                 `json:"filter_operator,omitempty"`
 	RerankingAlgorithm string                 `json:"reranking_algorithm,omitempty"`
@@ -404,11 +408,13 @@ type HybridSearchResponse struct {
 
 // SearchByIDRequest contains the parameters for searching by existing vector ID.
 type SearchByIDRequest struct {
-	Namespace       string                 `json:"namespace"`
-	ID              uint64                 `json:"id"`
-	K               int                    `json:"k"`
-	EfSearch        int                    `json:"ef_search,omitempty"`
-	MinScore        float32                `json:"min_score,omitempty"`
+	Namespace string `json:"namespace"`
+	ID        uint64 `json:"id"`
+	K         int    `json:"k"`
+	EfSearch  int    `json:"ef_search,omitempty"`
+	// MinScore is the lowest Score a result may have. Nil is no bound; 0 and
+	// negative values are bounds.
+	MinScore        *float32               `json:"min_score,omitempty"`
 	IncludeVectors  bool                   `json:"include_vectors,omitempty"`
 	IncludeMetadata bool                   `json:"include_metadata,omitempty"`
 	MetadataFilter  map[string]interface{} `json:"metadata_filter,omitempty"`
