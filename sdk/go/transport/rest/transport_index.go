@@ -14,11 +14,13 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -51,7 +53,16 @@ type indexQueryWireResponse struct {
 	Keys []string `json:"keys"`
 }
 
-// indexScanWireResponse matches the JSON payload returned by GET /index/scan.
+// indexScanWireRequest matches the JSON payload for POST /index/scan. A nil
+// bound is left out of the body, which the server reads as an open bound; a
+// present one, even empty, is an explicit bound (go-qrdb#36).
+type indexScanWireRequest struct {
+	IndexName string  `json:"index_name"`
+	Start     *string `json:"start,omitempty"`
+	End       *string `json:"end,omitempty"`
+}
+
+// indexScanWireResponse matches the JSON payload returned by POST /index/scan.
 // The server encodes entries as a map of value to keys.
 type indexScanWireResponse struct {
 	Entries map[string][]string `json:"entries"`
@@ -136,28 +147,35 @@ func (t *Transport) IndexQuery(ctx context.Context, indexName, value string) (*t
 }
 
 // IndexScan returns entries in an index within a value range [start, end).
-// Maps to GET /index/scan?index_name=...&start=...&end=...
+// Maps to POST /index/scan with a JSON body. A bound that is not valid UTF-8 is
+// refused before anything is sent: JSON would replace its bytes, and the scan
+// would cover another range.
 func (t *Transport) IndexScan(ctx context.Context, indexName string, start, end *string) (*transport.IndexScanResponse, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
 
-	// Only present bounds are sent as query parameters; an absent parameter is
-	// an OPEN bound, which the server distinguishes from a present-but-empty
-	// one (go-qrdb#36).
-	params := url.Values{"index_name": {indexName}}
-	if start != nil {
-		params.Set("start", *start)
+	for _, bound := range []struct {
+		name  string
+		value *string
+	}{{"start", start}, {"end", end}} {
+		if bound.value != nil && !utf8.ValidString(*bound.value) {
+			return nil, &transport.CapabilityUnsupportedError{
+				Message: "rest: POST /index/scan carries UTF-8 bounds only; " + bound.name + " is not valid UTF-8",
+			}
+		}
 	}
-	if end != nil {
-		params.Set("end", *end)
-	}
-	reqURL := t.baseURL + "/index/scan?" + params.Encode()
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	data, err := json.Marshal(indexScanWireRequest{IndexName: indexName, Start: start, End: end})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "IndexScan", Err: &jsonEncodeError{Err: err}}
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, t.baseURL+"/index/scan", bytes.NewReader(data))
 	if err != nil {
 		return nil, &transport.RequestError{Method: "IndexScan", Err: err}
 	}
+	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := t.client.Do(httpReq)
 	if err != nil {

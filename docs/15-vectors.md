@@ -154,16 +154,16 @@ type VectorData struct {
 Four search modes are supported:
 
 **Similarity search** (`SearchSimilar`): k-nearest neighbor search using a
-query vector. Supports `EfSearch` tuning for HNSW, minimum score threshold,
-and optional metadata pre-filtering.
+query vector. Supports `EfSearch` tuning for HNSW, a lower bound on the score,
+and an optional metadata filter.
 
 ```go
 type SearchSimilarRequest struct {
     Namespace      string
     QueryVector    []float32
     K              int
-    EfSearch       int               // HNSW: higher = more accurate, slower
-    MinScore       float32
+    EfSearch       int               // HNSW, this request only: higher = more accurate, slower
+    MinScore       *float32          // lower bound on Score; nil = no bound
     IncludeVectors bool
     IncludeMetadata bool
     MetadataFilter map[string]interface{}
@@ -179,7 +179,8 @@ without similarity scores.
 **Hybrid search** (`HybridSearch`): Combines vector similarity with
 metadata filtering. Waits for the owner: whether hybrid search ranks by
 weights and a reranking method (`vector_weight`, `metadata_weight`,
-`reranking_algorithm`), or the three options are removed.
+`reranking_algorithm`), or the three options are removed. Until then a request
+that sets one is refused.
 
 **Search by ID** (`SearchByID`): Uses an existing vector's embedding as
 the query, finding its nearest neighbors. Optionally excludes the source

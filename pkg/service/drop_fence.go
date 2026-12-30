@@ -110,12 +110,14 @@ func DropFenceKey(tenantID, db string) string {
 // protocol.CompareHolds), which is how a database with no incarnation of
 // its own is live.
 func DropFenceGuard(tenantID, db, incarnation string) (WriteGuard, error) {
-	return NewWriteGuard(Compare{
+	g, err := NewWriteGuard(Compare{
 		Key:    []byte(DropFenceKey(tenantID, db)),
 		Target: CompareValue,
 		Result: CompareEqual,
 		Value:  []byte(incarnation),
 	})
+	g.fenceOnly = err == nil
+	return g, err
 }
 
 // droppingErrorFor returns the *database.DroppingError a refused write
