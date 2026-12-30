@@ -383,7 +383,7 @@ func etcdTurnAsked(m *Manager) bool {
 func TestUpdateEtcd_ReturnsTheRefusalOfItsOwnTurn(t *testing.T) {
 	a, b, _ := newSettingsOrderNodes(t)
 	o := newBlockingObserver()
-	o.err = errListenerRefused{}
+	o.err = listenerRefusedError{}
 	finish := startBlockedFollow(t, a, b, o, settingsOrderEtcd())
 	defer finish()
 
@@ -401,16 +401,16 @@ func TestUpdateEtcd_ReturnsTheRefusalOfItsOwnTurn(t *testing.T) {
 	default:
 	}
 	finish()
-	if err := <-updated; !errors.Is(err, errListenerRefused{}) {
+	if err := <-updated; !errors.Is(err, listenerRefusedError{}) {
 		t.Fatalf("UpdateEtcd = %v, want the observer's refusal", err)
 	}
 	assertSettings(t, a, ProtocolConfig{Etcd: moved}, nil)
 }
 
-// errListenerRefused is an observer's refusal.
-type errListenerRefused struct{}
+// listenerRefusedError is an observer's refusal.
+type listenerRefusedError struct{}
 
-func (errListenerRefused) Error() string { return "listener refused" }
+func (listenerRefusedError) Error() string { return "listener refused" }
 
 // TestApplyEtcd_ReportsATurnThatDoesNotCome: an update whose wait ends before
 // its turn does reports the setting recorded and not applied; the turn still
