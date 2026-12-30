@@ -70,8 +70,8 @@ func TestAwaitMatchingRole_ContextCancellationStopsWaiting(t *testing.T) {
 // putRole / reconcileRole
 // ---------------------------------------------------------------------------
 
-// TestReconcileRole_PutRoleFailurePropagates covers putRole's "put primary"
-// error branch: reconcileRole has already decided a write is needed (the
+// TestReconcileRole_PutRoleFailurePropagates: a failed write of the
+// primary record is returned to the caller. reconcileRole has already decided a write is needed (the
 // stored and canonical permission sets differ) and the underlying store's
 // final Put fails.
 func TestReconcileRole_PutRoleFailurePropagates(t *testing.T) {
@@ -115,8 +115,7 @@ func TestReconcileRole_PutRoleFailurePropagates(t *testing.T) {
 // OwnerRole / canonicalSystemRole / requireCanonicalSystemRole
 // ---------------------------------------------------------------------------
 
-// TestOwnerRole_EmptyTenantDefaultsToSystemTenant covers OwnerRole's only
-// branch: an empty tenant id falls back to the system tenant, the same
+// TestOwnerRole_EmptyTenantDefaultsToSystemTenant: an empty tenant id falls back to the system tenant, the same
 // default every other role constructor in this package applies.
 func TestOwnerRole_EmptyTenantDefaultsToSystemTenant(t *testing.T) {
 	owner := OwnerRole("")
@@ -129,9 +128,8 @@ func TestOwnerRole_EmptyTenantDefaultsToSystemTenant(t *testing.T) {
 	}
 }
 
-// TestRequireCanonicalSystemRole_UnreachableNameRefused exercises
-// canonicalSystemRole's nil-return branch directly: a name that denotes no
-// built-in and no Owner role. Production never reaches this with the
+// TestRequireCanonicalSystemRole_UnreachableNameRefused passes a name that denotes no
+// built-in and no Owner role, which must be refused. Production never reaches this with the
 // current systemRoleNames derivation (see the doc comment on
 // requireCanonicalSystemRole), but the function's own contract -- refuse
 // rather than fall through permissively -- is exactly what this proves.

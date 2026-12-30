@@ -302,7 +302,7 @@ func TestOnBehalf_ReleaseGapIsRefusedWith409(t *testing.T) {
 }
 
 // TestOnBehalf_MissingReleaseIsAGap proves an assertion announcing no
-// release (a forwarder from before the field existed) is refused by a
+// release is refused by a
 // stamped receiver the same way.
 func TestOnBehalf_MissingReleaseIsAGap(t *testing.T) {
 	cert, key := obNodeCert(t, obNodeID)
@@ -358,7 +358,7 @@ func assertWireVersionRefusal(t *testing.T, err error, wire string) {
 // TestOnBehalf_UnknownOrMissingWireVersionRefused pins rolling-upgrades
 // clauses (2) and (3) on REST and MCP replica forwarding: an assertion
 // whose signed wire version this node does not speak, or that names none
-// (no compatibility path, ruling 1354), is refused with the typed
+// (no older forwarding wire is read), is refused with the typed
 // wire-version refusal before any handler runs, even between adjacent
 // releases.
 func TestOnBehalf_UnknownOrMissingWireVersionRefused(t *testing.T) {
