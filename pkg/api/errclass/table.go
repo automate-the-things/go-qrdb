@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
@@ -47,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -125,6 +127,11 @@ var dominantRules = []rule{
 	// Re-issuing it re-resolves the table, so it is a lost race, not a fault.
 	// Dominant for the same reason as the layout refusal.
 	tableResolutionStaleRule,
+
+	// CREATE TABLE while the cluster is still activating its date format:
+	// nothing was stored, and a retry succeeds. Dominant for the same reason:
+	// the refusal reaches a transport inside SQLExecutionError.
+	dateFormatPendingRule,
 
 	// A row-lock request that lost: a lock-wait timeout, NOWAIT on a held
 	// row, a deadlock victim, a lost lock -- typed, or in the SQL engine's
@@ -1287,6 +1294,10 @@ var tenantRules = []rule{
 	is(tenant.ErrNilEntitlements, InvalidArgument),
 	is(tenant.ErrInvalidRegistrationMode, InvalidArgument),
 	is(tenant.ErrSystemTenantRegistrationOpen, InvalidArgument),
+	is(enrollpolicy.ErrInvalidTenantID, InvalidArgument),
+	is(enrollpolicy.ErrNoSetting, InvalidArgument),
+	// The change lost to another writer on every attempt and wrote nothing.
+	as(&enrollpolicy.EnrollmentContendedError{}, Aborted),
 	as(&tenant.InvalidStrategyError{}, InvalidArgument),
 	as(&tenant.InitStatementRequiredError{}, InvalidArgument),
 	// A signed init's statement reference that was never begun, was spent or
@@ -1336,6 +1347,8 @@ var tenantRules = []rule{
 
 // credentialRules are the named-credential conditions.
 var credentialRules = []rule{
+	// The hosting program keeps the name for itself; no permission opens it.
+	is(credentials.ErrReservedCredentialName, PermissionDenied),
 	is(credentials.ErrCredentialNotFound, NotFound),
 	// A soft-deleted credential exists and keeps its versions; reads are
 	// refused until it is undeleted or stored again.
@@ -1377,6 +1390,9 @@ var credentialRules = []rule{
 // by the dominant sealed-tenant row; the Unavailable row here covers the
 // keyring's other unreachable causes.
 var dekRules = []rule{
+	// A store that cannot remove a destroyed key's earlier revisions is a
+	// server-side capability gap: a retry is no answer.
+	is(kvstore.ErrHistoryEraseUnsupported, Unimplemented),
 	is(dek.ErrInvalidInput, InvalidArgument),
 	// Another tenant's keyring is refused even for a system-tenant caller.
 	is(dek.ErrCrossTenant, PermissionDenied),
@@ -1895,6 +1911,20 @@ var tableResolutionStaleRule = rule{
 		&service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1},
 		&service.TableDefinitionStaleError{Database: "shop", Name: "orders", Reason: "index idx_sku was dropped"},
 		&service.ReadError{Err: &service.TableGenerationStaleError{Database: "shop", Name: "orders", Expected: 0, Actual: 1}},
+	},
+}
+
+// dateFormatPendingRule recognises the refusal of a CREATE TABLE whose wait
+// for featuregate.SQLDateMicroseconds ran out, also behind the SQL engine's
+// Cause() links that errors.As cannot follow.
+var dateFormatPendingRule = rule{
+	name: "feature.NotActiveError.SQLDateMicroseconds",
+	classify: func(err error) (Class, bool) {
+		var pending *feature.NotActiveError
+		return Unavailable, service.AsCause(err, &pending) && pending.Feature == featuregate.SQLDateMicroseconds
+	},
+	samples: []error{
+		&feature.NotActiveError{Feature: featuregate.SQLDateMicroseconds},
 	},
 }
 
