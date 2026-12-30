@@ -14,8 +14,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -259,6 +261,38 @@ func TestDaemonSystemMigrator_CancelledCallerDoesNotReleaseGuardEarly(t *testing
 			service.BarrierScope{Kind: service.ScopeSystem}, validSystemMigrateOpts()) == nil
 	}, waitBound, 20*time.Millisecond,
 		"in-progress guard never cleared after the cancelled first migration's terminal outcome")
+}
+
+// TestDaemonSystemMigrator_FailureAfterCancelledCallerIsLogged covers a
+// migration that fails once its caller stopped waiting: the failure is logged,
+// because nobody is left to return it to, and the guard still clears.
+func TestDaemonSystemMigrator_FailureAfterCancelledCallerIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	ch := make(chan *systemMigrationRequest, 1)
+	m := newDaemonSystemMigrator(ch, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- m.EnableEncryption(ctx,
+			service.BarrierScope{Kind: service.ScopeSystem}, validSystemMigrateOpts())
+	}()
+	req := <-ch
+	cancel()
+	require.ErrorIs(t, <-errCh, context.Canceled)
+
+	req.done <- errors.New("recode refused")
+	// The guard clears after the failure is logged, so the buffer is complete
+	// once it reads false.
+	require.Eventually(t, func() bool { return !m.inProgress.Load() }, 10*time.Second, 5*time.Millisecond,
+		"in-progress guard never cleared after the failed migration's outcome")
+	require.Contains(t, buf.String(), "failed after its caller stopped waiting")
+	require.Contains(t, buf.String(), "recode refused")
 }
 
 // TestDaemonSystemMigrator_NonSystemScopeRejected proves the daemon system

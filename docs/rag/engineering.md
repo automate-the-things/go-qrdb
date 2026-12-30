@@ -177,7 +177,9 @@ Source: `pkg/service/rag_errors.go`.
   chunk, its number. A string member ends with its own end mark, so no two
   pairs of namespace and document ID share a key, and a list of namespace `a`
   holds no document of `a:b`. A colon is an ordinary character in a namespace
-  and in a document ID. The key builders are declared once.
+  and in a document ID. The key builders are declared once,
+  in `pkg/rag/keys.go`, and the Go SDK exports them
+  ([api.md](api.md#stored-names-in-the-go-sdk)).
   Members build keys in this layout only once every member advertises its
   cluster feature (row `rolling-upgrades`, clause (4)); until then every
   member builds the layout of the previous release, so a document ingested

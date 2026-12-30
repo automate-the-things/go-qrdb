@@ -101,7 +101,7 @@ func (r *Retriever) Retrieve(ctx context.Context, req *RetrieveRequest) (*Retrie
 		docID, chunkIdx, meta := extractChunkMeta(sr.Metadata)
 
 		// Fetch chunk text from the KV store.
-		chunkText, kvErr := r.kvStore.Get(ctx, chunkKVKey(req.Namespace, docID, chunkIdx))
+		chunkText, kvErr := r.kvStore.Get(ctx, ChunkKey(ctx, req.Namespace, docID, chunkIdx))
 		if kvErr != nil {
 			// Skip chunks whose text has been evicted or was never stored.
 			continue

@@ -48,7 +48,16 @@ var ErrNoTransactionService = errors.New("lifecycle: transaction service require
 type kvSealBackend struct {
 	kvstore.KVStore
 	tx service.TransactionServicer
+
+	// clusterTrustDomain is set on the tenant store only; see
+	// ClusterTrustDomain.
+	clusterTrustDomain string
 }
+
+// ClusterTrustDomain names the cluster's SPIFFE trust domain to the tenant
+// service built over this store, which refuses to create a tenant by that
+// name.
+func (b kvSealBackend) ClusterTrustDomain() string { return b.clusterTrustDomain }
 
 // kvSealBackend is the credential service's replicated store
 // (buildSealServices binds it), so its conditional verbs must stay the
@@ -278,7 +287,15 @@ var _ kvstore.AtomicKVStore = (*kvStoreAdapter)(nil)
 type fencedKVStoreAdapter struct {
 	*kvStoreAdapter
 	tx service.TransactionServicer
+
+	// clusterTrustDomain is the cluster's SPIFFE trust domain; see
+	// ClusterTrustDomain.
+	clusterTrustDomain string
 }
+
+// ClusterTrustDomain names the cluster's SPIFFE trust domain to the tenant
+// service built over this store, as kvSealBackend's does.
+func (a *fencedKVStoreAdapter) ClusterTrustDomain() string { return a.clusterTrustDomain }
 
 // Compile-time proofs of the capabilities the fenced adapter offers.
 var (
