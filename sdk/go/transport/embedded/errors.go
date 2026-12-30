@@ -83,7 +83,8 @@ func (e *UnknownMethodError) Error() string {
 }
 
 // InvalidRequestError is returned when the request type does not match
-// the expected type for a given method.
+// the expected type for a given method. IndexPage also returns it for a
+// destination that cannot hold its page.
 type InvalidRequestError struct {
 	Method string
 }

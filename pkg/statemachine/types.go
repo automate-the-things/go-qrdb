@@ -100,7 +100,7 @@ type IndexManager interface {
 	// matching value.
 	Scan(indexName string, start, end []byte) (map[string][][]byte, error)
 
-	// List returns metadata for all registered indexes.
+	// List returns the name of every registered index, each as a string.
 	List() ([]interface{}, error)
 }
 
