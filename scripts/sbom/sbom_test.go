@@ -21,12 +21,13 @@ import (
 	"debug/buildinfo"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
 )
 
 const (
@@ -422,7 +423,7 @@ func TestGenerateReadsEachKindOfArtifact(t *testing.T) {
 	write(t, filepath.Join(module, "sdk"), map[string]string{"go.mod": "module example.com/sdk\n\ngo 1.27\n", "sdk.go": "package sdk\n"})
 	program := filepath.Join(out, "app")
 	for _, args := range [][]string{{"mod", "tidy"}, {"build", "-o", program, "."}} {
-		if _, err := output(exec.Command("go", args...), module); err != nil {
+		if _, err := output(command.Go(args...), module); err != nil {
 			t.Fatal(err)
 		}
 	}
