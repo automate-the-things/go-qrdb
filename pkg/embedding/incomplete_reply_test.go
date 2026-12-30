@@ -115,7 +115,6 @@ func TestVoyageProvider_Embed_RefusesIncompleteReply(t *testing.T) {
 	}
 }
 
-// replyProvider returns result for every request.
 // indexReplies are replies that differ in how an entry gives its index. A
 // reply with refused set holds an entry without one.
 var indexReplies = []struct {
@@ -190,6 +189,7 @@ func TestEmbed_EntryWithoutIndex(t *testing.T) {
 	}
 }
 
+// replyProvider returns result for every request.
 type replyProvider struct {
 	fakeProvider
 	result *EmbeddingResult
