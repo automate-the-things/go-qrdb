@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -1615,6 +1616,38 @@ func TestBackupService_FakeProvider_WrongKeyIDRefused(t *testing.T) {
 	var decFailed *BackupDecryptionFailedError
 	if !errors.As(err, &decFailed) {
 		t.Fatalf("expected BackupDecryptionFailedError, got %T: %v", err, err)
+	}
+}
+
+// inactiveKeyWrapProvider refuses every wrap with refusal.
+type inactiveKeyWrapProvider struct {
+	fakeKeyWrapProvider
+	refusal error
+}
+
+func (p *inactiveKeyWrapProvider) Wrap(context.Context, string, []byte) ([]byte, error) {
+	return nil, p.refusal
+}
+
+// TestBackupService_WrapNotActiveIsReturnedAsItself: a wrap the cluster does
+// not allow yet is no bad key reference. It reaches the caller as the refusal
+// it is, and no backup is recorded.
+func TestBackupService_WrapNotActiveIsReturnedAsItself(t *testing.T) {
+	refusal := &feature.NotActiveError{Feature: "a-feature"}
+	fake := &inactiveKeyWrapProvider{fakeKeyWrapProvider{id: "fake-hsm"}, refusal}
+	svc := mustNewBackupService(t, newMockSnapshotProvider(), WithKeyWrapProvider(fake))
+	ctx := context.Background()
+
+	_, err := svc.CreateBackup(ctx, BackupOptions{
+		Destination:   "/backups/not-active",
+		KeyProviderID: "fake-hsm",
+		KeyRef:        "key-id",
+	})
+	if err != error(refusal) {
+		t.Fatalf("CreateBackup = %T (%v), want the *feature.NotActiveError itself", err, err)
+	}
+	if list, err := svc.ListBackups(ctx); err != nil || len(list) != 0 {
+		t.Fatalf("ListBackups = %d backups, %v, want none", len(list), err)
 	}
 }
 
