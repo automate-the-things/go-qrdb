@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,7 +33,7 @@ func TestDatabaseDefaultsValidate(t *testing.T) {
 		{name: "unknown backend", d: DatabaseDefaults{Backend: "rocks"}, wantField: "database_defaults.backend"},
 		{name: "negative replicas", d: DatabaseDefaults{Replicas: -1}, wantField: "database_defaults.replicas"},
 		{name: "unknown cluster mode", d: DatabaseDefaults{Raft: DatabaseRaftDefaults{ClusterMode: "global"}},
-			wantField: "database_defaults.raft.clusterMode"},
+			wantField: "database_defaults.raft.cluster_mode"},
 		{name: "unknown state storage", d: DatabaseDefaults{Raft: DatabaseRaftDefaults{StateStorage: "raft"}},
 			wantField: "database_defaults.raft.state_storage"},
 	}
@@ -65,20 +66,73 @@ func TestConfigValidateRefusesBadDatabaseDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadDatabaseDefaults(t *testing.T) {
+// loadDatabaseDefaults loads a file whose raft block has the lines raft.
+func loadDatabaseDefaults(t *testing.T, raft string) (*Config, error) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "qrdb.yaml")
-	body := "database_defaults:\n  backend: raft\n  replicas: 3\n  raft:\n    clusterMode: distributed\n    state_storage: file\n"
+	body := "database_defaults:\n  backend: raft\n  replicas: 3\n  raft:\n" + raft + "    state_storage: file\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load() = %v", err)
+	return Load(path)
+}
+
+// TestLoadDatabaseDefaults: a file names the cluster mode cluster_mode, and the
+// environment overrides it.
+func TestLoadDatabaseDefaults(t *testing.T) {
+	const env = "QRDB_DATABASE_DEFAULTS_RAFT_CLUSTER_MODE"
+	for _, tc := range []struct{ name, raft, env, want string }{
+		{"set", "    cluster_mode: distributed\n", "", "distributed"},
+		{"absent", "", "", ""},
+		{"environment", "    cluster_mode: distributed\n", "local", "local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.env != "" {
+				t.Setenv(env, tc.env)
+			}
+			cfg, err := loadDatabaseDefaults(t, tc.raft)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			want := DatabaseDefaults{Backend: "raft", Replicas: 3,
+				Raft: DatabaseRaftDefaults{ClusterMode: tc.want, StateStorage: "file"}}
+			if cfg.DatabaseDefaults != want {
+				t.Fatalf("DatabaseDefaults = %+v, want %+v", cfg.DatabaseDefaults, want)
+			}
+		})
 	}
-	want := DatabaseDefaults{Backend: "raft", Replicas: 3,
-		Raft: DatabaseRaftDefaults{ClusterMode: "distributed", StateStorage: "file"}}
-	if cfg.DatabaseDefaults != want {
-		t.Fatalf("DatabaseDefaults = %+v, want %+v", cfg.DatabaseDefaults, want)
+}
+
+// TestLoadDatabaseDefaults_RefusesOtherSpellings: any other spelling of
+// cluster_mode, clusterMode among them, is an unknown key wherever it stands.
+func TestLoadDatabaseDefaults_RefusesOtherSpellings(t *testing.T) {
+	for _, tc := range []struct{ name, raft, key string }{
+		{"clusterMode", "    clusterMode: distributed\n", "clusterMode"},
+		{"clusterMode without a value", "    clusterMode:\n", "clusterMode"},
+		{"clusterMode merged in", "    <<: {clusterMode: local}\n", "clusterMode"},
+		{"both", "    cluster_mode: local\n    clusterMode: local\n", "clusterMode"},
+		{"ClusterMode", "    ClusterMode: local\n", "ClusterMode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadDatabaseDefaults(t, tc.raft)
+			var unknown *UnknownFieldError
+			if !errors.As(err, &unknown) || unknown.Path != "database_defaults.raft."+tc.key {
+				t.Fatalf("Load() = %v, want an *UnknownFieldError on database_defaults.raft.%s", err, tc.key)
+			}
+		})
+	}
+}
+
+// TestLoadDatabaseDefaults_RefusesBadValue: a bad cluster mode is refused with
+// the key and the value named.
+func TestLoadDatabaseDefaults_RefusesBadValue(t *testing.T) {
+	_, err := loadDatabaseDefaults(t, "    cluster_mode: global\n")
+	var de *DatabaseDefaultsError
+	if !errors.As(err, &de) || de.Field != "database_defaults.raft.cluster_mode" {
+		t.Fatalf("Load() = %v, want a *DatabaseDefaultsError on database_defaults.raft.cluster_mode", err)
+	}
+	if !strings.Contains(err.Error(), `database_defaults.raft.cluster_mode "global"`) {
+		t.Errorf("Load() = %q, want the key and the value named", err)
 	}
 }
 
