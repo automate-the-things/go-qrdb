@@ -40,14 +40,11 @@ func newPrefixTenantServicer(t *testing.T) tenantpkg.TenantServicer {
 }
 
 // THE DAEMON'S seal-disabled path. With sealing off the caller passes a nil
-// barrier registry, and the served IAM services used to stay the PLAIN stores
-// confined only to "system/" — which select no tenant namespace and do not
-// route by-id through OwningTenant. A tenant caller holding another tenant's
-// user id reached the shared primary record instead of its own namespace.
-//
-// This is the same fail-open pkg/server/lifecycle had, in the daemon, and it
-// survived the lifecycle fix because that fix was not swept to its sibling.
-// Keyspace isolation is not a property of encryption.
+// barrier registry, and the served IAM services must still route by tenant.
+// The PLAIN stores confined only to "system/" select no tenant namespace and
+// do not route by-id through OwningTenant, so over them a tenant caller
+// holding another tenant's user id would reach the shared primary record
+// instead of its own namespace. Keyspace isolation is not a property of encryption.
 func TestBootstrapUserRoleStores_SealDisabled_StillRoutesByTenant(t *testing.T) {
 	store := make(map[string][]byte)
 	mock := newMockKVStore(store)
@@ -65,10 +62,9 @@ func TestBootstrapUserRoleStores_SealDisabled_StillRoutesByTenant(t *testing.T) 
 		t.Fatalf("bootstrapUserRoleStores: %v", err)
 	}
 
-	// The identity is acme's own (the system-tenant lift was removed, owner
-	// ruling 2026-10-01), so the by-id reach proven below is acme reaching
-	// its OWN record through the identity index, not a system-tenant reach
-	// into another tenant.
+	// The identity is acme's own, so the by-id reach proven below is acme
+	// reaching its OWN record through the identity index, not a system-tenant
+	// reach into another tenant.
 	ctx := tenantpkg.WithTenantID(context.Background(), "acme")
 	acme, err := mgmt.servedUserSvc.CreateUser(ctx, &userpkg.CreateUserRequest{WithoutEmailLoginKey: true,
 		Username: "alice", TenantID: "acme",
@@ -77,9 +73,8 @@ func TestBootstrapUserRoleStores_SealDisabled_StillRoutesByTenant(t *testing.T) 
 		t.Fatalf("CreateUser(acme): %v", err)
 	}
 
-	// A caller in globex must not reach acme's user BY ID. Before the fix the
-	// served service was the plain system-confined store, so this returned
-	// acme's record.
+	// A caller in globex must not reach acme's user BY ID. A plain
+	// system-confined store would return acme's record here.
 	globex := tenantpkg.WithTenantID(ctx, "globex")
 	got, gerr := mgmt.servedUserSvc.GetUser(globex, acme.ID)
 	if gerr == nil {

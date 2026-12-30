@@ -16,9 +16,13 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -192,4 +196,135 @@ func TestRun_ExitCodes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveAutoConfig_QUICAutoSelectsPort(t *testing.T) {
+	cmd := newStartCmd()
+	f := &startFlags{
+		discoveryMethod: "multicast",
+		enableQUIC:      true,
+		quicPort:        63004, // default
+		host:            testBindHost,
+	}
+
+	err := resolveAutoConfig(cmd, f)
+	require.NoError(t, err)
+
+	// QUIC port should have been auto-selected (not the default 63004,
+	// though it may coincidentally be 63004 if that port is free).
+	assert.NotEqual(t, 0, f.quicPort)
+	// Verify other auto-config fields were set.
+	assert.NotEqual(t, uint64(1), f.replicaID)
+	assert.Contains(t, f.dataDir, "/data/")
+}
+
+func TestResolveAutoConfig_QUICDisabledSkipsAutoPort(t *testing.T) {
+	cmd := newStartCmd()
+	f := &startFlags{
+		discoveryMethod: "multicast",
+		enableQUIC:      false,
+		quicPort:        63004,
+		host:            testBindHost,
+	}
+
+	err := resolveAutoConfig(cmd, f)
+	require.NoError(t, err)
+
+	// QUIC port should remain at the default when QUIC is disabled.
+	assert.Equal(t, 63004, f.quicPort)
+}
+
+func TestResolveAutoConfig_ExplicitQUICPortPreserved(t *testing.T) {
+	cmd := newStartCmd()
+	require.NoError(t, cmd.Flags().Set("quic-port", "55555"))
+	f := &startFlags{
+		discoveryMethod: "dns",
+		enableQUIC:      true,
+		quicPort:        55555,
+		dnsDomain:       "example.com",
+	}
+
+	err := resolveAutoConfig(cmd, f)
+	require.NoError(t, err)
+	assert.Equal(t, 55555, f.quicPort)
+}
+
+// The YAML file named by --config is applied, and an explicit CLI flag
+// overrides it.
+//
+// The assertion is on the RESOLVED FLAGS, not on which error a failed startup
+// happened to reach first. The earlier form set --sm to an unknown value, ran
+// the whole command, and required the resulting error to be *UnknownSMError,
+// reasoning that this proved the config had been read "without actually
+// starting a node". It started one: --sm is not validated until
+// resolveCreateFunc, deep inside runStart, so the command first resolved TLS,
+// created the data directory and bound the bootstrap Noise port -- all of
+// which can fail on their own. Under three concurrent copies of this package
+// it failed two runs in three, on
+//
+//	*clusterenroll.ServerError: bootstrap server (noise) failed to start:
+//	listen tcp 0.0.0.0:63006: bind: address already in use
+//
+// because 63006 is a fixed default port that every concurrent copy wants. The
+// test then read as a config-loading bug (go-qrdb#84). Resolving the flags and
+// reading them binds nothing and cannot lose a race; the unknown-SM error is
+// asserted directly, and deterministically, by
+// TestResolveCreateFunc_UnknownType_NoBackend_IncludesType.
+func TestNewStartCmd_ValidConfigFileApplied(t *testing.T) {
+	dir := t.TempDir()
+	cfgFile := filepath.Join(dir, "config.yaml")
+	yaml := `
+server:
+  host: "0.0.0.0"
+  admin_port: 9100
+  grpc_port: 9200
+  quic_port: 9300
+raft:
+  raft_address: "10.0.0.99:63001"
+  data_dir: "` + filepath.Join(dir, "data") + `"
+  deployment_id: 5
+  shard_id: 3
+  replica_id: 7
+  sm_type: "memory"
+  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001"
+protocols:
+  rest: true
+  grpc: false
+  quic: true
+discovery:
+  method: "static"
+logging:
+  format: "json"
+  level: "debug"
+tls:
+  enabled: false
+`
+	require.NoError(t, os.WriteFile(cfgFile, []byte(yaml), 0o600))
+
+	cmd, f := newStartCmdWithFlags()
+	require.NoError(t, cmd.ParseFlags([]string{"--config", cfgFile, "--sm", "nonexistent"}))
+	require.NoError(t, resolveStartFlags(cmd, f))
+
+	// Every section of the file reached the flags it feeds.
+	assert.Equal(t, filepath.Join(dir, "data"), f.dataDir)
+	assert.Equal(t, "10.0.0.99:63001", f.raftAddress)
+	// listen has no dedicated YAML key here, so it follows raft_address --
+	// the Raft transport bind, never the admin port.
+	assert.Equal(t, "10.0.0.99:63001", f.listen)
+	assert.Equal(t, uint64(5), f.deploymentID)
+	assert.Equal(t, uint64(3), f.shardID)
+	assert.Equal(t, uint64(7), f.replicaID)
+	assert.Equal(t, []string{"1=10.0.0.1:63001", "2=10.0.0.2:63001"}, f.peers)
+	assert.Equal(t, "static", f.discoveryMethod)
+	assert.Equal(t, 9100, f.adminPort)
+	assert.Equal(t, 9200, f.grpcPort)
+	assert.Equal(t, 9300, f.quicPort)
+	assert.True(t, f.enableREST)
+	assert.False(t, f.enableGRPC)
+	assert.True(t, f.enableQUIC)
+	assert.Equal(t, "json", f.logFormat)
+	assert.Equal(t, "debug", f.logLevel)
+
+	// The flag the operator set wins over the file's sm_type: "memory".
+	assert.Equal(t, "nonexistent", f.smType)
 }

@@ -22,18 +22,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The service doubles the success-path test below uses live in
-// service_doubles_test.go, which every build of this package compiles.
-
-// ---------------------------------------------------------------------------
-// startDynamicMembership success-path test
-// ---------------------------------------------------------------------------
-
-// TestStartDynamicMembership_SuccessPath covers start.go:1953.2,1953.17
-// (the "return mgr, nil" success path). All three supplementary services
-// (lease, MVCC, watch) are provided as in-memory mocks so embedded.New,
-// sdkgo.NewClient, NewMembershipManager, and mgr.Start all succeed, and
-// the function returns a non-nil manager without error.
+// TestStartDynamicMembership_SuccessPath verifies that
+// startDynamicMembership returns a running manager. All three supplementary
+// services (lease, MVCC, watch) are provided as in-memory mocks so
+// embedded.New, sdkgo.NewClient, NewMembershipManager, and mgr.Start all
+// succeed, and the function returns a non-nil manager without error.
+//
+// The service doubles live in service_doubles_test.go, which every build of
+// this package compiles.
 func TestStartDynamicMembership_SuccessPath(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -62,4 +58,20 @@ func TestStartDynamicMembership_SuccessPath(t *testing.T) {
 	if closeErr := mgr.Close(); closeErr != nil {
 		t.Logf("mgr.Close() = %v (acceptable on test shutdown)", closeErr)
 	}
+}
+
+// TestStartDynamicMembership_EmbeddedNewError passes a nil KVServicer so
+// that embedded.New returns an error, which startDynamicMembership returns
+// early.
+func TestStartDynamicMembership_EmbeddedNewError(t *testing.T) {
+	f := &startFlags{
+		replicaID:       1,
+		raftAddress:     "127.0.0.1:63001",
+		shardID:         1,
+		clusterMinPeers: 3,
+	}
+
+	// Pass nil for kvSvc so embedded.New returns an error.
+	_, err := startDynamicMembership(context.Background(), f, nil, nil, nil, nil, nil, nil, nil)
+	require.Error(t, err, "startDynamicMembership must propagate embedded.New error")
 }

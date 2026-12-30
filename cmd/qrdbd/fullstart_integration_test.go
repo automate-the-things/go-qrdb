@@ -135,6 +135,10 @@ func TestRunStart_ServerStartFails_PortInUse(t *testing.T) {
 
 func TestRunStart_SealEnabled_SoftwareStrategy_ThenSIGTERM(t *testing.T) {
 	dir := t.TempDir()
+	// The pool's directory must exist: a pool that cannot open ends the start
+	// before the sealed window.
+	poolDir := filepath.Join(dir, "vol1")
+	require.NoError(t, os.Mkdir(poolDir, 0o700))
 
 	raftPort, err := netport.FreePortOn(raftListenHost, netport.NetworkUDP)
 	require.NoError(t, err)
@@ -167,7 +171,7 @@ func TestRunStart_SealEnabled_SoftwareStrategy_ThenSIGTERM(t *testing.T) {
 		// (lines 897-902) is exercised during sealed-window boot.
 		storageConfig: qrdbconfig.StorageConfig{
 			VolumePools: []qrdbconfig.VolumePoolConfig{
-				{Name: "default", Path: filepath.Join(dir, "vol1")},
+				{Name: "default", Path: poolDir},
 			},
 		},
 		host: testBindHost,
@@ -181,22 +185,12 @@ func TestRunStart_SealEnabled_SoftwareStrategy_ThenSIGTERM(t *testing.T) {
 
 	// The seal subsystem boots, the sealed-window listener comes up, then
 	// once the barrier is unsealed (or shut down) the daemon proceeds.
-	// Send SIGTERM while the daemon is in the sealed-window wait phase so
-	// that awaitUnseal returns errAwaitUnsealCanceled (clean exit).
-	time.Sleep(2 * time.Second)
-
-	if killErr := syscall.Kill(os.Getpid(), syscall.SIGTERM); killErr != nil {
-		t.Fatalf("Kill(SIGTERM) error = %v", killErr)
-	}
-
-	select {
-	case runErr := <-done:
-		if runErr != nil {
-			t.Logf("runStart returned (acceptable): %v", runErr)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("runStart did not return within timeout after SIGTERM")
-	}
+	// SIGTERM is sent once the sealed-window listener accepts, while the daemon
+	// waits for the unseal, so that awaitUnseal returns
+	// errAwaitUnsealCanceled (clean exit).
+	ready := listenerReady(net.JoinHostPort(testBindHost, strconv.Itoa(adminPort)))
+	require.NoError(t, signalAfterReady(t, done, syscall.SIGTERM, ready),
+		"a daemon signalled in the sealed window exits cleanly")
 	resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
 }
 

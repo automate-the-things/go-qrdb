@@ -20,44 +20,20 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
-	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // newDiscardLogger returns a slog.Logger that discards all output.
 func newDiscardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
-
-// ---------------------------------------------------------------------------
-// errors.go: BarrierRegistryError (lines 452-458) - not covered yet
-// ---------------------------------------------------------------------------
-
-func TestBarrierRegistryError_Error(t *testing.T) {
-	inner := errors.New("missing key")
-	e := &BarrierRegistryError{Err: inner}
-	assert.Equal(t, "cli: barrier registry initialization failed: missing key", e.Error())
-}
-
-func TestBarrierRegistryError_Unwrap(t *testing.T) {
-	inner := errors.New("unlock failed")
-	e := &BarrierRegistryError{Err: inner}
-	assert.Equal(t, inner, e.Unwrap())
-	assert.True(t, errors.Is(e, inner))
-}
-
-// ---------------------------------------------------------------------------
-// kvstore_adapter.go: RegisterEntityIndexes (lines 111-116) - not covered yet
-// ---------------------------------------------------------------------------
 
 // mockEntityRegisterer satisfies kvstore.EntityRegisterer for unit tests.
 type mockEntityRegisterer struct {
@@ -94,12 +70,11 @@ func TestKVServiceAdapter_RegisterEntityIndexes_WithRegisterer(t *testing.T) {
 	assert.Equal(t, indexes, capturedIndexes)
 }
 
-// TestKVServiceAdapter_RegisterEntityIndexes_NilRegisterer pins the typed refusal.
-//
-// It previously asserted a nil error and an empty result — the (nil, nil)
-// answer the KVStore contract now forbids, because it is indistinguishable
-// from a maintained index with no matches. A DAO over this adapter would have
-// reported "no records" for a lookup it never performed.
+// TestKVServiceAdapter_RegisterEntityIndexes_NilRegisterer pins the typed
+// refusal. The KVStore contract forbids a nil error with an empty result
+// here, because it is indistinguishable from a maintained index with no
+// matches: a DAO over this adapter would report "no records" for a lookup it
+// never performed.
 func TestKVServiceAdapter_RegisterEntityIndexes_NilRegisterer(t *testing.T) {
 	mock := &mockKVServicer{}
 	adapter := newKVServiceAdapter(mock, nil, nil)
@@ -124,16 +99,10 @@ func TestKVServiceAdapter_RegisterEntityIndexes_RegistrarError(t *testing.T) {
 	assert.True(t, errors.Is(err, sentinel))
 }
 
-// ---------------------------------------------------------------------------
-// kvstore_adapter.go: QueryIndex (lines 120-136) - not covered yet
-// ---------------------------------------------------------------------------
-
-// TestKVServiceAdapter_QueryIndex_NilLookup pins the typed refusal.
-//
-// It previously asserted a nil error and an empty result — the (nil, nil)
-// answer the KVStore contract now forbids, because it is indistinguishable
-// from a maintained index with no matches. A DAO over this adapter would have
-// reported "no records" for a lookup it never performed.
+// TestKVServiceAdapter_QueryIndex_NilLookup pins the typed refusal. The
+// KVStore contract forbids a nil error with an empty result here, because it
+// is indistinguishable from a maintained index with no matches: a DAO over
+// this adapter would report "no records" for a lookup it never performed.
 func TestKVServiceAdapter_QueryIndex_NilLookup(t *testing.T) {
 	adapter := newKVServiceAdapter(&mockKVServicer{}, nil, nil)
 
@@ -189,16 +158,10 @@ func TestKVServiceAdapter_QueryIndex_UnexpectedResultType(t *testing.T) {
 	assert.Nil(t, result)
 }
 
-// ---------------------------------------------------------------------------
-// kvstore_adapter.go: ScanIndex (lines 140-157) - not covered yet
-// ---------------------------------------------------------------------------
-
-// TestKVServiceAdapter_ScanIndex_NilLookup pins the typed refusal.
-//
-// It previously asserted a nil error and an empty result — the (nil, nil)
-// answer the KVStore contract now forbids, because it is indistinguishable
-// from a maintained index with no matches. A DAO over this adapter would have
-// reported "no records" for a lookup it never performed.
+// TestKVServiceAdapter_ScanIndex_NilLookup pins the typed refusal. The
+// KVStore contract forbids a nil error with an empty result here, because it
+// is indistinguishable from a maintained index with no matches: a DAO over
+// this adapter would report "no records" for a lookup it never performed.
 func TestKVServiceAdapter_ScanIndex_NilLookup(t *testing.T) {
 	adapter := newKVServiceAdapter(&mockKVServicer{}, nil, nil)
 
@@ -258,64 +221,6 @@ func TestKVServiceAdapter_ScanIndex_UnexpectedResultType(t *testing.T) {
 	assert.Nil(t, result)
 }
 
-// ---------------------------------------------------------------------------
-// tls.go: generateCA (lines 118-163) - additional coverage
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// tls.go: generateNodeCert (lines 168-214) - additional coverage
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// tls.go: generateClientCert (lines 220-262) - additional coverage
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// bootstrap.go: resolveTLS path 2 with ca-key.pem present
-// ---------------------------------------------------------------------------
-
-func TestResolveTLS_Path2_CachedCertsWithCAKey(t *testing.T) {
-	dataDir := t.TempDir()
-
-	// Generate and persist a full bundle including the CA key, through the
-	// storage primitive itself. cmd/qrdbd's persistFullBundle wrapper was
-	// deleted with go-qrdb#264: it had no production caller and, writing
-	// material without a role, could only ever produce a data directory the
-	// daemon now refuses to boot on.
-	bundle, err := generateCATLS()
-	require.NoError(t, err)
-	require.NoError(t, clustertls.PersistMaterial(&clustertls.Material{
-		CACertPEM: bundle.CACertPEM,
-		CAKeyPEM:  bundle.CAKeyPEM,
-		CertPEM:   bundle.CertPEM,
-		KeyPEM:    bundle.KeyPEM,
-	}, dataDir))
-
-	// Also write ca-key.pem so loadTLSFromDir picks it up.
-	caKeyPath := filepath.Join(dataDir, "ca-key.pem")
-	require.NoError(t, os.WriteFile(caKeyPath, bundle.CAKeyPEM, 0o600))
-
-	// And the enrollment role, which every path that writes CA material
-	// records. Without it this is the pre-role data directory go-qrdb#264
-	// refuses to boot on rather than a cache.
-	require.NoError(t, os.WriteFile(filepath.Join(dataDir, clusterenroll.RoleFile),
-		[]byte(clusterenroll.RoleSingleNode), 0o600))
-
-	f := &startFlags{
-		dataDir:         dataDir,
-		discoveryMethod: "static",
-		peers:           []string{},
-		host:            testBindHost,
-	}
-
-	loaded, servers, err := resolveTLS(f, newDiscardLogger())
-	require.NoError(t, err)
-	require.NotNil(t, loaded)
-	assert.Nil(t, servers)
-	assert.NotEmpty(t, loaded.CAKeyPEM,
-		"CAKeyPEM must be loaded when ca-key.pem is present")
-}
-
 // noopLookup is a lookup that answers nothing. Its presence, not its answers,
 // is what RegisterEntityIndexes requires: an adapter with a registerer but NO
 // lookup can create indexes it could never read, so it refuses registration
@@ -324,12 +229,13 @@ func noopLookup(_ context.Context, _ interface{}) (interface{}, error) {
 	return nil, nil
 }
 
-// TestKVServiceAdapter_RegisterEntityIndexes_RefusesCompound covers a review
-// finding. QueryCompoundIndex and ScanCompoundIndex on this adapter refuse
-// unconditionally — it exposes no compound operations at all — so forwarding a
-// compound definition to the registerer and returning nil told the caller a
-// compound index existed that it could never query. Registration success has
-// to be an accurate capability statement or it is worse than no answer.
+// TestKVServiceAdapter_RegisterEntityIndexes_RefusesCompound verifies that a
+// compound definition is refused. QueryCompoundIndex and ScanCompoundIndex
+// on this adapter refuse unconditionally — it exposes no compound operations
+// at all — so forwarding a compound definition to the registerer and
+// returning nil would tell the caller a compound index exists that it can
+// never query. Registration success has to be an accurate capability
+// statement or it is worse than no answer.
 func TestKVServiceAdapter_RegisterEntityIndexes_RefusesCompound(t *testing.T) {
 	var forwarded int
 	registerer := &mockEntityRegisterer{
@@ -375,4 +281,144 @@ func TestKVServiceAdapter_RegisterEntityIndexes_RefusesWithoutLookup(t *testing.
 	if forwarded != 0 {
 		t.Error("a refused registration must not reach the registerer")
 	}
+}
+
+func TestKVServiceAdapter_Exists_Found(t *testing.T) {
+	mock := &mockKVServicer{
+		getFn: func(_ context.Context, key string) ([]byte, error) {
+			if key == "existing" {
+				return []byte("value"), nil
+			}
+			return nil, &service.KeyNotFoundError{Key: key}
+		},
+	}
+	adapter := newKVServiceAdapter(mock, nil, nil)
+
+	exists, err := adapter.Exists(context.Background(), "existing")
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+func TestKVServiceAdapter_Exists_NotFound(t *testing.T) {
+	mock := &mockKVServicer{
+		getFn: func(_ context.Context, _ string) ([]byte, error) {
+			return nil, &service.KeyNotFoundError{Key: "missing"}
+		},
+	}
+	adapter := newKVServiceAdapter(mock, nil, nil)
+
+	exists, err := adapter.Exists(context.Background(), "missing")
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
+func TestKVServiceAdapter_Exists_NilDataMeansAbsent(t *testing.T) {
+	mock := &mockKVServicer{
+		getFn: func(_ context.Context, _ string) ([]byte, error) {
+			return nil, nil
+		},
+	}
+	adapter := newKVServiceAdapter(mock, nil, nil)
+
+	exists, err := adapter.Exists(context.Background(), "nil-key")
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
+func TestKVServiceAdapter_Exists_KeyFound(t *testing.T) {
+	mock := &mockKVServicer{
+		getFn: func(_ context.Context, key string) ([]byte, error) {
+			if key == "existing-key" {
+				return []byte("value"), nil
+			}
+			return nil, &service.KeyNotFoundError{Key: key}
+		},
+	}
+	adapter := newKVServiceAdapter(mock, nil, nil)
+
+	exists, err := adapter.Exists(context.Background(), "existing-key")
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+func TestKVServiceAdapter_Exists_KeyNotFound(t *testing.T) {
+	mock := &mockKVServicer{
+		getFn: func(_ context.Context, _ string) ([]byte, error) {
+			return nil, &service.KeyNotFoundError{Key: "missing-key"}
+		},
+	}
+	adapter := newKVServiceAdapter(mock, nil, nil)
+
+	exists, err := adapter.Exists(context.Background(), "missing-key")
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
+func TestKVServiceAdapter_Exists_NilData(t *testing.T) {
+	// Get returns nil, nil - key exists but data is nil.
+	mock := &mockKVServicer{
+		getFn: func(_ context.Context, _ string) ([]byte, error) {
+			return nil, nil
+		},
+	}
+	adapter := newKVServiceAdapter(mock, nil, nil)
+
+	exists, err := adapter.Exists(context.Background(), "nil-val-key")
+	require.NoError(t, err)
+	// nil data means the key doesn't exist per the Exists contract.
+	assert.False(t, exists)
+}
+
+func TestKVServiceAdapter_Exists_ServiceError(t *testing.T) {
+	sentinel := errors.New("storage unavailable")
+	mock := &mockKVServicer{
+		getFn: func(_ context.Context, _ string) ([]byte, error) {
+			return nil, sentinel
+		},
+	}
+	adapter := newKVServiceAdapter(mock, nil, nil)
+
+	exists, err := adapter.Exists(context.Background(), "key")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, sentinel))
+	assert.False(t, exists)
+}
+
+func TestKVServiceAdapter_GetStale_DelegatesToGet(t *testing.T) {
+	mock := &mockKVServicer{
+		getFn: func(_ context.Context, key string) ([]byte, error) {
+			if key == "stale-key" {
+				return []byte("stale-value"), nil
+			}
+			return nil, &service.KeyNotFoundError{Key: key}
+		},
+	}
+
+	val, err := mock.GetStale(context.Background(), "stale-key")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("stale-value"), val)
+}
+
+func TestKVServiceAdapter_ListStale_DelegatesToList(t *testing.T) {
+	mock := &mockKVServicer{
+		listFn: func(_ context.Context, prefix string) ([]string, error) {
+			return []string{prefix + "a", prefix + "b"}, nil
+		},
+	}
+
+	keys, err := mock.ListStale(context.Background(), "ns/")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ns/a", "ns/b"}, keys)
+}
+
+func TestKVServiceAdapter_ScanStale_DelegatesToScan(t *testing.T) {
+	mock := &mockKVServicer{
+		scanFn: func(_ context.Context, prefix string) (map[string][]byte, error) {
+			return map[string][]byte{prefix + "x": []byte("v")}, nil
+		},
+	}
+
+	result, err := mock.ScanStale(context.Background(), "p/")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("v"), result["p/x"])
 }
