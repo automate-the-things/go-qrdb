@@ -48,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -138,6 +139,7 @@ type Server struct {
 	certEnroll        service.CertEnrollmentServicer
 	invitationSvc     service.InvitationServicer
 	registrationSvc   service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
 	onboarding        service.TenantOnboardingServicer
 	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
@@ -169,8 +171,8 @@ type Server struct {
 	registry service.Registry
 
 	// sealedWindowProbe controls the sealed-window interceptors. When
-	// set and IsSealed() returns true, every method whose trailing
-	// component is not on SealedWindowAllowlist is rejected with
+	// set and IsSealed() returns true, every method whose fully-qualified
+	// method path is not on SealedWindowAllowlist is rejected with
 	// codes.Unavailable. When nil the interceptors are not installed.
 	sealedWindowProbe sealedWindowProbe
 
@@ -305,8 +307,8 @@ func WithMaxMessageBytes(n int) ServerOption {
 
 // WithMaxConnsPerPeer bounds the number of concurrent TCP connections a
 // single remote IP may hold open against this server's listener. n <= 0
-// means unlimited. Has no effect when the server is started on a
-// WithListener-provided listener the caller already wrapped itself.
+// means unlimited. Start applies the bound to a WithListener-provided
+// listener too, so the caller does not wrap that one itself.
 func WithMaxConnsPerPeer(n int) ServerOption {
 	return func(s *Server) { s.maxConnsPerPeer = n }
 }
@@ -531,6 +533,12 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitationSvc = svc }
 }
 
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
+}
+
 // WithRegistration configures the account registration service: the
 // public Register verb and the node default TenantGetRegistration reports.
 func WithRegistration(svc service.RegistrationServicer) ServerOption {
@@ -594,7 +602,7 @@ func WithAuthMiddleware(mw *authmw.AuthMiddleware) ServerOption {
 
 // WithSealedWindowProbe installs the sealed-window unary and streaming
 // interceptors backed by the supplied probe. While probe.IsSealed()
-// returns true, every method whose trailing component is not on
+// returns true, every method whose fully-qualified method path is not on
 // SealedWindowAllowlist is rejected with SealedError; a
 // sealedwindow.StateProbe reporting the seal state unconfirmed is refused
 // instead with codes.Unavailable and ErrorInfo reason SEAL_STATE_UNCONFIRMED.
@@ -861,6 +869,7 @@ func (s *Server) Start() error {
 		certEnroll:        s.certEnroll,
 		invitationSvc:     s.invitationSvc,
 		registrationSvc:   s.registrationSvc,
+		enrollment:        s.enrollment,
 		onboarding:        s.onboarding,
 		placementPolicies: s.placementPolicies,
 		collectionSvc:     s.collectionSvc,
@@ -893,11 +902,7 @@ func (s *Server) Start() error {
 		m.RegisterGRPC(s.server)
 	}
 
-	proto := "gRPC"
-	if s.tls != nil {
-		proto = "gRPC+TLS"
-	}
-	slog.Info("gRPC server started", "addr", ln.Addr().String(), "proto", proto)
+	slog.Info("gRPC server started", "addr", ln.Addr().String(), "proto", "gRPC+TLS")
 
 	s.serving.Store(s.server)
 	served := make(chan struct{})
@@ -912,10 +917,6 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// admissionPath is one path a call takes through the server's interceptors:
-// the authentication, SO gate, sealed-window gate and replica forwarder it
-// passes. A nil field installs nothing. A regular listener's path carries its
-// own; the boot-time sealed-window listener's carries only the listener gate.
 // admissionChains composes the server's unary and stream interceptors.
 func (s *Server) admissionChains() (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor) {
 	unaryChain, streamChain := s.interceptorChains(admissionPath{
@@ -967,6 +968,10 @@ func (s *Server) chainVerifier() auth.IssuerVerifier {
 	return s.authMW.IssuerVerifier()
 }
 
+// admissionPath is one path a call takes through the server's interceptors:
+// the authentication, SO gate, sealed-window gate and replica forwarder it
+// passes. A nil field installs nothing. A regular listener's path carries its
+// own; the boot-time sealed-window listener's carries only the listener gate.
 type admissionPath struct {
 	authMW    *authmw.AuthMiddleware
 	soGate    *authmw.SOGate

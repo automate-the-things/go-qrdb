@@ -80,23 +80,31 @@ func TestCluster_ObjstoreDatabaseOpensOnlyOnItsOwner(t *testing.T) {
 	}
 }
 
-// TestCluster_ProvisionedObjstoreDatabaseRefused proves a provisioned
-// objstore database, which records no owning node, is refused on every
-// clustered member rather than opened by each onto one namespace.
-func TestCluster_ProvisionedObjstoreDatabaseRefused(t *testing.T) {
+// TestCluster_ProvisionedObjstoreDatabaseOpensOnlyOnFirstProvisioner proves
+// a provisioned objstore database is not opened by each clustered member
+// onto one namespace: the first member to provision it records itself as the
+// owner and opens it, and every other member provisioning the same name
+// answers with that owner.
+func TestCluster_ProvisionedObjstoreDatabaseOpensOnlyOnFirstProvisioner(t *testing.T) {
 	ctx := context.Background()
 	a, b := clusterManagers(t)
 	root := filepath.Join(t.TempDir(), "objects")
 
-	for _, m := range []*database.Manager{a, b} {
-		_, err := m.Provision(ctx, localObjstore("blobs", root))
-		var single *database.SingleWriterBackendError
-		if !errors.As(err, &single) {
-			t.Fatalf("Provision on %s = %v, want *database.SingleWriterBackendError", m.LocalNode(), err)
-		}
-		if _, err := m.Get("blobs"); err == nil {
-			t.Fatalf("%s serves the refused database", m.LocalNode())
-		}
+	db, err := a.Provision(ctx, localObjstore("blobs", root))
+	if err != nil {
+		t.Fatalf("Provision on node-a: %v", err)
+	}
+	if got := db.Info().OwnerNode; got != "node-a" {
+		t.Fatalf("OwnerNode = %q, want node-a", got)
+	}
+
+	_, err = b.Provision(ctx, localObjstore("blobs", root))
+	var notReplica *placement.NotAReplicaError
+	if !errors.As(err, &notReplica) {
+		t.Fatalf("Provision on node-b = %v, want *placement.NotAReplicaError naming node-a", err)
+	}
+	if len(notReplica.Replicas) != 1 || notReplica.Replicas[0].NodeID != "node-a" {
+		t.Fatalf("node-b refusal names %v, want node-a", notReplica.Replicas)
 	}
 
 	// A standalone node is the only writer: provisioning opens there.
