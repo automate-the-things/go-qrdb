@@ -621,6 +621,16 @@ func (s *TransactionService) etcdTxnActive() bool {
 	return s.featureActive(featuregate.EtcdTxn)
 }
 
+// EtcdTxnActive reports whether the cluster activated the extended
+// transaction format (featuregate.EtcdTxn) on the shard txSvc writes to, so a
+// decorator may add a nested transaction to what its caller sent. It follows
+// txSvc's TransactionUnwrapper chain; a service with no TransactionService
+// under it gates nothing.
+func EtcdTxnActive(txSvc TransactionServicer) bool {
+	tx, ok := baseTransactionService(txSvc)
+	return !ok || tx.etcdTxnActive()
+}
+
 // featureActive reports whether the cluster activated f. A host that does
 // not gate features runs one binary.
 func (s *TransactionService) featureActive(f feature.Feature) bool {
