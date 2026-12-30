@@ -839,10 +839,38 @@ func (s *TenantService) unsealBarrier(ctx context.Context, info *TenantInfo, cre
 		// strategy (a device binds whatever credential it is given).
 		creds = seal.Credentials{}
 	}
-	if err := s.registry.UnsealTenantWithStrategy(ctx, info.ID, resolved.Strategy, creds); err != nil {
-		// A typed outcome the released strategy answers while opening the
-		// key replaces the release just recorded, and is sanitized.
-		return s.keyUseFailure(info.ID, "unseal", attempt, err)
+	return s.unsealOutcome(ctx, info.ID, attempt, resolved.Strategy, creds, s.registry.UnsealTenantWithStrategy(ctx, info.ID, resolved.Strategy, creds))
+}
+
+// unsealOutcome maps the registry's answer to an unseal. A barrier that is
+// already open is not a refusal of creds: a rerun of a partial fan-out, or
+// the recovery of one restarted replica, reaches replicas an earlier run
+// opened. The credential is still checked against the open barrier's root
+// key, so an open barrier never vouches for a wrong secret. strategy is the
+// one the unseal used: a provider-backed barrier passes the strategy its
+// provider resolved, so the check uses that exact strategy; nil uses the
+// strategy registered for the persisted root key. A typed outcome a
+// provider's strategy answers as it uses the key replaces the release
+// recorded for att (nil when no provider was asked) and is sanitized, as on
+// every other path.
+func (s *TenantService) unsealOutcome(ctx context.Context, tenantID string, att *keyAttempt, strategy seal.SealingStrategy, creds seal.Credentials, err error) error {
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, seal.ErrAlreadyUnsealed) {
+		return s.keyUseFailure(tenantID, "unseal", att, err)
+	}
+	tb, err := s.registry.GetTenant(tenantID)
+	if err != nil {
+		return &BarrierError{TenantID: tenantID, Op: "unseal", Err: err}
+	}
+	if strategy == nil {
+		err = tb.Barrier().VerifyCredentials(ctx, creds)
+	} else {
+		err = tb.Barrier().VerifyCredentialsWithStrategy(ctx, strategy, creds)
+	}
+	if err != nil {
+		return s.keyUseFailure(tenantID, "unseal", att, err)
 	}
 	return nil
 }
@@ -867,12 +895,7 @@ func (s *TenantService) migratedOffNone(tenantID string, stated seal.StrategyID)
 // unsealRegistered unseals tenantID's barrier with the strategy registered
 // under its persisted root key's strategy ID.
 func (s *TenantService) unsealRegistered(ctx context.Context, tenantID string, creds seal.Credentials) error {
-	if err := s.registry.UnsealTenant(ctx, tenantID, creds); err != nil {
-		// A registered strategy can be a provider's: its typed outcome is
-		// sanitized as on every other path, with no attempt to record.
-		return s.keyUseFailure(tenantID, "unseal", nil, err)
-	}
-	return nil
+	return s.unsealOutcome(ctx, tenantID, nil, nil, creds, s.registry.UnsealTenant(ctx, tenantID, creds))
 }
 
 // statementNames reports whether tenantID's verified init statement, read
