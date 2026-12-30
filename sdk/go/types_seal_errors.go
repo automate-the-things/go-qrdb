@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package sdk
 
@@ -191,6 +190,12 @@ var (
 	// ErrMigrationInProgress is returned when an enable-encryption migration is
 	// already running for the scope.
 	ErrMigrationInProgress = seal.ErrMigrationInProgress
+
+	// ErrPoolNotConfigured refuses a barrier-isolated tenant on a node that
+	// has no volume pool to hold it: none is configured, or none opened at
+	// boot. errors.Is with it is true for a *PoolsUnresolvedError too. The
+	// node's configuration refuses the tenant; it is not an internal fault.
+	ErrPoolNotConfigured = seal.ErrPoolNotConfigured
 )
 
 // ---------------------------------------------------------------------------
@@ -220,3 +225,8 @@ type SealInvalidConfigError = seal.InvalidConfigError
 
 // SealTenantDEKNotFoundError is returned when a tenant DEK is not found.
 type SealTenantDEKNotFoundError = seal.TenantDEKNotFoundError
+
+// PoolsUnresolvedError refuses the change of a tenant to barrier isolation on
+// a node none of whose open volume pools resolves (every volume locked, say).
+// Pools names them. errors.Is with ErrPoolNotConfigured is true for it.
+type PoolsUnresolvedError = seal.PoolsUnresolvedError

@@ -1,22 +1,23 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package auth
 
 import (
 	"context"
 	"net/http"
+
+	"github.com/jeremyhahn/go-qrdb/internal/requestpath"
 )
 
 // DPoPRequest is the request metadata an RFC 9449 (DPoP) verifier needs: the
@@ -58,7 +59,8 @@ func DPoPRequestFromContext(ctx context.Context) (DPoPRequest, bool) {
 // WithDPoPFromHTTP stores the DPoP metadata of an HTTP request: the DPoP
 // header, the request method, and the target URI built from the scheme
 // (https when the connection is TLS, which covers HTTP/2 and HTTP/3), the
-// Host and the escaped path. Query and fragment are excluded, as RFC 9449
+// Host and the escaped path as the client sent it, even where the server
+// routes on the decoded one. Query and fragment are excluded, as RFC 9449
 // section 4.2 defines htu. A request with no DPoP header leaves ctx unchanged.
 func WithDPoPFromHTTP(ctx context.Context, r *http.Request) context.Context {
 	proof := r.Header.Get("DPoP")
@@ -69,9 +71,13 @@ func WithDPoPFromHTTP(ctx context.Context, r *http.Request) context.Context {
 	if r.TLS != nil {
 		scheme = "https"
 	}
+	path, ok := requestpath.Sent(r.Context())
+	if !ok {
+		path = r.URL.EscapedPath()
+	}
 	return WithDPoPRequest(ctx, DPoPRequest{
 		Proof:  proof,
 		Method: r.Method,
-		URI:    scheme + "://" + r.Host + r.URL.EscapedPath(),
+		URI:    scheme + "://" + r.Host + path,
 	})
 }

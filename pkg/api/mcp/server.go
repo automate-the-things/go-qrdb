@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package mcp provides a Model Context Protocol server for QRDB.
 // It exposes KV and admin operations as MCP tools, enabling AI agent
@@ -33,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/listenerid"
 	"github.com/jeremyhahn/go-qrdb/internal/methodrulecheck"
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
@@ -81,6 +82,7 @@ type Server struct {
 	certEnroll   service.CertEnrollmentServicer
 	invitations  service.InvitationServicer
 	registration service.RegistrationServicer
+	enrollment   *enrollpolicy.Service
 	// enrollSrv is the PUBLIC enrolment MCP server on EnrollPath; nil when
 	// no invitation service is wired.
 	enrollSrv         *mcpserver.MCPServer
@@ -193,6 +195,10 @@ type Server struct {
 	// higher layers (e.g. go-xkms) the same MCP transport reach as REST, gRPC,
 	// QUIC, and Unix without standing up a parallel server.
 	modules []apimodule.ServiceModule
+
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
 
 	// sealedWindowProbe controls the sealed-window tool-handler middleware.
 	// While the probe reports sealed, every tool call not on
@@ -536,6 +542,12 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
 }
 
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
+}
+
 // WithRegistration configures the account registration service: the
 // public Register verb and the node default the tenant registration
 // read reports.
@@ -797,26 +809,19 @@ func WithServiceRegistry(reg service.Registry) ServerOption {
 	return func(s *Server) { s.registry = reg }
 }
 
+// WithPeerStanding tracks every connection that presents a client certificate
+// in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
+}
+
 // WithServiceModules registers ServiceModule instances (see pkg/apimodule)
 // whose MCP tools are added to the shared mcp-go server after the built-in
 // tool sets. This lets higher layers inject capabilities that reach the MCP
 // transport the same way they already reach gRPC, unix, REST, and QUIC.
 func WithServiceModules(mods []apimodule.ServiceModule) ServerOption {
 	return func(s *Server) { s.modules = mods }
-}
-
-// WithKVService registers KV tools on the MCP server. This is an alternative
-// to passing kvSvc as a positional parameter and is useful when constructing
-// a server that handles only barrier, cert, or auth services.
-func WithKVService(svc service.KVServicer) ServerOption {
-	return func(s *Server) { s.kvSvc = svc }
-}
-
-// WithAdminService registers admin tools on the MCP server. This is an
-// alternative to passing adminSvc as a positional parameter and is useful
-// when constructing a server without a KV engine.
-func WithAdminService(svc service.AdminServicer) ServerOption {
-	return func(s *Server) { s.adminSvc = svc }
 }
 
 // NewServer creates a new MCP server that listens on the given address
@@ -1060,6 +1065,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	s.addTools(registrationTools(s.registration)...)
 	if s.tenantSvc != nil {
 		s.addTools(tenantTools(s.tenantSvc, s.onboarding, s.registration, s.authMW)...)
+		s.addTools(tenantEnrollmentTools(s.enrollment, s.authMW)...)
 		s.addTools(placementPolicyTools(s.placementPolicies, s.authMW)...)
 		s.addTools(tenantBarrierTools(s.tenantSvc, tenantBarrierAuthorizers{
 			Op:         s.authorizeTenantBarrierOp,
@@ -1084,9 +1090,8 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.userAuthFactorSvc != nil {
 		s.addTools(userAuthFactorTools(s.userAuthFactorSvc, s.userSvc)...)
 	}
-	// Audit query tool.
-	// Authorization: requires "audit:query" permission.
-	// TODO: switch to permission.AuditQuery constant once Phase 2 lands.
+	// Audit query and chain-verification tools; auditTools names each one's
+	// permission.
 	if s.auditLogger != nil || s.replicatedAudit != nil {
 		s.addTools(auditTools(s.auditLogger, s.replicatedAudit)...)
 	}
@@ -1234,6 +1239,7 @@ func (s *Server) Start() error {
 	// JSON-RPC, enrollment and discovery alike -- before routing,
 	// authentication or the sealed window does work on its behalf.
 	s.httpSrv = newHTTPServer(s.clientLimit.HTTP(mux))
+	s.httpSrv.ConnState = s.peerStanding.ConnState()
 
 	proto := "HTTP"
 	if s.tlsConfig != nil {
