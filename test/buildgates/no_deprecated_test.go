@@ -1,23 +1,21 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package buildgates
 
 import (
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
@@ -139,78 +137,52 @@ func walkGoPaths(dir string, o goWalkOptions, fn func(path string) error) error 
 	})
 }
 
-// walkGoFiles parses every non-generated .go file under the given
-// repo-relative directories, skipping skipDirs, and returns the total
-// walked (for discovery floors) and the parsed files keyed by a shared
-// *token.FileSet so callers can resolve positions.
-func walkGoFiles(t *testing.T, root string, fset *token.FileSet, dirs ...string) (walked int, parsed []parsedFile) {
+// walkGoFiles returns every non-generated .go file under the given
+// repo-relative directories, skipping skipDirs: the total walked (for
+// discovery floors) and the parsed files, whose positions fset resolves.
+// The files and their syntax trees come from the run's one shared parse
+// (repoGoSyntax), so callers must not change them.
+func walkGoFiles(t *testing.T, dirs ...string) (fset *token.FileSet, walked int, parsed []parsedFile) {
 	t.Helper()
-	// Rooted at root so the file read below cannot be redirected by a
-	// symlink swapped in between WalkDir's directory read and this read
-	// (G122): rel is resolved under rootFS, not through the bare path a
-	// concurrent mutation of the tree could have retargeted.
-	rootFS, err := os.OpenRoot(root)
-	if err != nil {
-		t.Fatalf("opening root %s: %v", root, err)
-	}
-	defer func() { _ = rootFS.Close() }()
-	// A path this repository's own checkout cannot read (gone, or a stray
-	// build/data artifact left world-unreadable by an unrelated test) has no
-	// Go source for this gate to see either way. Skipping it is not a vacuous
-	// pass: the discovery floor below still catches a walk that found nothing,
-	// so this only widens what "nothing wrong with it" tolerates, not what
-	// "found nothing" tolerates.
-	skipUnreadable := func(path string, d fs.DirEntry, err error) error {
-		if !os.IsNotExist(err) && !os.IsPermission(err) {
-			return err
-		}
-		t.Logf("walkGoFiles: skipping unreadable path %s: %v", path, err)
-		if d != nil && d.IsDir() {
-			return filepath.SkipDir
-		}
-		return nil
-	}
+	files, syntax := repoGoSyntax(t)
 	for _, dir := range dirs {
-		start := filepath.Join(root, dir)
-		err := walkGoPaths(start, goWalkOptions{skipDirs: skipDirs, onError: skipUnreadable}, func(path string) error {
-			rel, relErr := filepath.Rel(root, path)
-			if relErr != nil {
-				return relErr
+		for i, f := range files {
+			if (dir != "." && f.rel != dir && !strings.HasPrefix(f.rel, dir+"/")) || f.under(skipDirs) {
+				continue
 			}
-			src, readErr := rootFS.ReadFile(rel)
-			if readErr != nil {
-				if os.IsPermission(readErr) {
-					t.Logf("walkGoFiles: skipping unreadable file %s: %v", path, readErr)
-					return nil
-				}
-				return readErr
-			}
-			if generatedHeader.Match(src) {
-				return nil
-			}
-			walked++
-			file, parseErr := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
-			if parseErr != nil {
+			switch {
+			case os.IsNotExist(f.walkErr) || os.IsPermission(f.walkErr):
+				// A path this repository's own checkout cannot read (gone, or a
+				// stray build/data artifact left world-unreadable by an unrelated
+				// test) has no Go source for this gate to see either way. Skipping
+				// it is not a vacuous pass: the discovery floor below still catches
+				// a walk that found nothing, so this only widens what "nothing
+				// wrong with it" tolerates, not what "found nothing" tolerates.
+				t.Logf("walkGoFiles: skipping unreadable path %s: %v", f.path, f.walkErr)
+			case f.walkErr != nil:
+				t.Fatalf("walking %s: %v", dir, f.walkErr)
+			case os.IsPermission(f.readErr):
+				t.Logf("walkGoFiles: skipping unreadable file %s: %v", f.path, f.readErr)
+			case f.readErr != nil:
+				t.Fatalf("walking %s: %v", dir, f.readErr)
+			case syntax.generated[i]:
+			default:
+				walked++
 				// A file that fails to parse is a build break the compiler
 				// will already catch; this gate is not the place to report it.
-				return nil
+				if syntax.files[i] != nil {
+					parsed = append(parsed, parsedFile{rel: f.rel, file: syntax.files[i]})
+				}
 			}
-			parsed = append(parsed, parsedFile{rel: filepath.ToSlash(rel), file: file})
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walking %s: %v", start, err)
 		}
 	}
-	return walked, parsed
+	return syntax.fset, walked, parsed
 }
 
 // TestNoGoSourceDeclaresDeprecated fails if any non-generated, non-vendored
 // Go source anywhere in the repository carries a "Deprecated:" doc comment.
 func TestNoGoSourceDeclaresDeprecated(t *testing.T) {
-	root := repoRoot(t)
-	fset := token.NewFileSet()
-	walked, parsed := walkGoFiles(t, root, fset, ".")
+	fset, walked, parsed := walkGoFiles(t, ".")
 
 	if walked < minGoFilesScanned {
 		t.Fatalf("scanned %d non-generated .go files, floor is %d; either the scan is "+
@@ -362,9 +334,7 @@ func cliCobraLiterals(parsed []parsedFile) []*ast.CompositeLit {
 // runnable. The no-deprecated-surface ruling wants the command gone, not
 // marked.
 func TestCLINoCobraDeprecatedField(t *testing.T) {
-	root := repoRoot(t)
-	fset := token.NewFileSet()
-	walked, parsed := walkGoFiles(t, root, fset, "cmd")
+	fset, walked, parsed := walkGoFiles(t, "cmd")
 
 	if walked < minCLIFilesScanned {
 		t.Fatalf("scanned %d cmd/ Go files, floor is %d; either the scan is broken or "+
@@ -403,9 +373,7 @@ func TestCLINoCobraDeprecatedField(t *testing.T) {
 // whose Short field is a string literal starting "RENAMED:" or "REMOVED:",
 // or a declared type whose name contains "RedirectError".
 func TestCLINoRedirectStub(t *testing.T) {
-	root := repoRoot(t)
-	fset := token.NewFileSet()
-	walked, parsed := walkGoFiles(t, root, fset, "cmd")
+	fset, walked, parsed := walkGoFiles(t, "cmd")
 
 	if walked < minCLIFilesScanned {
 		t.Fatalf("scanned %d cmd/ Go files, floor is %d; either the scan is broken or "+

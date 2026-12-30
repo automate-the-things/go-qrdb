@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration && !qrdb_ts
 
@@ -31,9 +30,12 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	tenantpkg "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // ---------------------------------------------------------------------------
@@ -57,6 +59,70 @@ type retentionTSSvcMini struct {
 
 func (m *retentionTSSvcMini) GetRetentionPolicy(_ string) (*timeseries.RetentionPolicy, error) {
 	return m.policy, nil
+}
+
+// recordingTSSvc keeps what each write handler passed to the service.
+type recordingTSSvc struct {
+	mockTimeSeriesService
+	written         *timeseries.DataPoint
+	deleted         *timeseries.DeleteRequest
+	retentionMetric string
+	retention       *timeseries.RetentionPolicy
+	listPrefix      string
+}
+
+func (m *recordingTSSvc) WritePoint(_ context.Context, p *timeseries.DataPoint) error {
+	m.written = p
+	return nil
+}
+
+func (m *recordingTSSvc) DeleteSeries(_ context.Context, req *timeseries.DeleteRequest) error {
+	m.deleted = req
+	return nil
+}
+
+func (m *recordingTSSvc) SetRetentionPolicy(_ context.Context, metric string, p *timeseries.RetentionPolicy) error {
+	m.retentionMetric, m.retention = metric, p
+	return nil
+}
+
+func (m *recordingTSSvc) ListMetrics(prefix string, _ int) ([]string, error) {
+	m.listPrefix = prefix
+	return []string{"cpu.idle", "cpu.user"}, nil
+}
+
+// recordingTenantSvc keeps what the tenant and tenant barrier handlers passed
+// to the service.
+type recordingTenantSvc struct {
+	*mockTenantBarrierOnlySvc
+	deletedID    string
+	initTenant   string
+	initStrategy seal.StrategyID
+	initCalls    int
+	unsealTenant string
+	unsealKey    string
+	unsealCalls  int
+}
+
+func (m *recordingTenantSvc) ListTenants(_ context.Context) ([]tenantpkg.TenantInfo, error) {
+	return []tenantpkg.TenantInfo{{ID: "acme"}, {ID: "globex"}}, nil
+}
+
+func (m *recordingTenantSvc) DeleteTenant(_ context.Context, id string) error {
+	m.deletedID = id
+	return nil
+}
+
+func (m *recordingTenantSvc) TenantBarrierInitWithStrategy(_ context.Context, id string, _ []byte, _, _ int, strategy seal.StrategyID, _ *tenantpkg.TenantBarrierShamirRoster, _ ...tenantpkg.TenantBarrierInitOption) (*tenantpkg.TenantBarrierInitResult, error) {
+	m.initCalls++
+	m.initTenant, m.initStrategy = id, strategy
+	return nil, nil
+}
+
+func (m *recordingTenantSvc) TenantBarrierUnseal(_ context.Context, id string, key []byte) error {
+	m.unsealCalls++
+	m.unsealTenant, m.unsealKey = id, string(key)
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +175,7 @@ func TestGRPC_IndexList_Mini_Error(t *testing.T) {
 }
 
 func TestGRPC_TSWritePoint_Mini_Success(t *testing.T) {
-	tsSvc := &mockTimeSeriesService{}
+	tsSvc := &recordingTSSvc{}
 	client, cleanup := startTestServerFull(t, WithTimeSeries(tsSvc))
 	defer cleanup()
 
@@ -117,11 +183,15 @@ func TestGRPC_TSWritePoint_Mini_Success(t *testing.T) {
 		Point: &pb.TSDataPoint{
 			Metric:      "cpu",
 			Value:       1.5,
-			TimestampNs: time.Now().UnixNano(),
+			TimestampNs: 1700000000000000001,
 		},
 	})
 	if err != nil {
 		t.Fatalf("TSWritePoint failed: %v", err)
+	}
+	p := tsSvc.written
+	if p == nil || p.Metric != "cpu" || p.Value != 1.5 || p.Timestamp.UnixNano() != 1700000000000000001 {
+		t.Fatalf("written point = %+v, want the point of the request", p)
 	}
 }
 
@@ -191,17 +261,21 @@ func TestGRPC_TSRichQuery_Mini_NilService(t *testing.T) {
 }
 
 func TestGRPC_TSDeleteSeries_Mini_Success(t *testing.T) {
-	tsSvc := &mockTimeSeriesService{}
+	tsSvc := &recordingTSSvc{}
 	client, cleanup := startTestServerFull(t, WithTimeSeries(tsSvc))
 	defer cleanup()
 
 	_, err := client.TSDeleteSeries(context.Background(), &pb.TSDeleteSeriesRequest{
 		Metric:  "cpu",
-		StartNs: time.Now().Add(-time.Hour).UnixNano(),
-		EndNs:   time.Now().UnixNano(),
+		StartNs: 1000,
+		EndNs:   2000,
 	})
 	if err != nil {
 		t.Fatalf("TSDeleteSeries failed: %v", err)
+	}
+	req := tsSvc.deleted
+	if req == nil || req.Metric != "cpu" || req.StartTime.UnixNano() != 1000 || req.EndTime.UnixNano() != 2000 {
+		t.Fatalf("delete request = %+v, want the metric and range of the request", req)
 	}
 }
 
@@ -210,9 +284,7 @@ func TestGRPC_TSDeleteSeries_Mini_NilService(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.TSDeleteSeries(context.Background(), &pb.TSDeleteSeriesRequest{Metric: "cpu"})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Unimplemented)
 }
 
 func TestGRPC_TSGetRetention_Mini_Success(t *testing.T) {
@@ -230,8 +302,9 @@ func TestGRPC_TSGetRetention_Mini_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TSGetRetention failed: %v", err)
 	}
-	if resp == nil {
-		t.Fatal("expected non-nil response")
+	if resp.GetDurationNs() != int64(24*time.Hour) || resp.GetResolutionNs() != int64(time.Minute) ||
+		resp.GetAggregation() != pb.AggFunc_AGG_AVG {
+		t.Fatalf("retention = %+v, want the policy of the service", resp)
 	}
 }
 
@@ -250,7 +323,7 @@ func TestGRPC_TSGetRetention_Mini_NilService(t *testing.T) {
 }
 
 func TestGRPC_TSSetRetention_Mini_Success(t *testing.T) {
-	tsSvc := &mockTimeSeriesService{}
+	tsSvc := &recordingTSSvc{}
 	client, cleanup := startTestServerFull(t, WithTimeSeries(tsSvc))
 	defer cleanup()
 
@@ -261,6 +334,9 @@ func TestGRPC_TSSetRetention_Mini_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TSSetRetention failed: %v", err)
 	}
+	if tsSvc.retentionMetric != "cpu" || tsSvc.retention == nil || tsSvc.retention.Duration != 24*time.Hour {
+		t.Fatalf("retention of %q = %+v, want 24h for cpu", tsSvc.retentionMetric, tsSvc.retention)
+	}
 }
 
 func TestGRPC_TSSetRetention_Mini_NilService(t *testing.T) {
@@ -268,13 +344,11 @@ func TestGRPC_TSSetRetention_Mini_NilService(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.TSSetRetention(context.Background(), &pb.TSSetRetentionRequest{Metric: "cpu"})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Unimplemented)
 }
 
 func TestGRPC_TSListMetrics_Mini_Success(t *testing.T) {
-	tsSvc := &mockTimeSeriesService{}
+	tsSvc := &recordingTSSvc{}
 	client, cleanup := startTestServerFull(t, WithTimeSeries(tsSvc))
 	defer cleanup()
 
@@ -282,8 +356,11 @@ func TestGRPC_TSListMetrics_Mini_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TSListMetrics failed: %v", err)
 	}
-	if resp == nil {
-		t.Fatal("expected non-nil response")
+	if tsSvc.listPrefix != "cpu" {
+		t.Fatalf("listed prefix = %q, want cpu", tsSvc.listPrefix)
+	}
+	if got := resp.GetMetrics(); len(got) != 2 || got[0] != "cpu.idle" || got[1] != "cpu.user" {
+		t.Fatalf("metrics = %v, want those the service listed", got)
 	}
 }
 
@@ -292,41 +369,51 @@ func TestGRPC_TSListMetrics_Mini_NilService(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.TSListMetrics(context.Background(), &pb.TSListMetricsRequest{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
+	requireCode(t, err, codes.Unimplemented)
+}
+
+// ---------------------------------------------------------------------------
+// Each RegisterService option sets its service on the registered server.
+// ---------------------------------------------------------------------------
+
+// registeredServer runs RegisterService with opt and returns the server it
+// registered, so a test can read what the option set.
+func registeredServer(t *testing.T, opt RegisterOption) *qrdbServiceServer {
+	t.Helper()
+	var got *qrdbServiceServer
+	grpcSrv := gogrpc.NewServer()
+	defer grpcSrv.Stop()
+	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(), opt,
+		func(s *qrdbServiceServer) { got = s })
+	return got
+}
+
+func TestWithRegisterVector_Mini(t *testing.T) {
+	svc := &struct{ service.VectorServicer }{}
+	if got := registeredServer(t, WithRegisterVector(svc)).vectorSvc; got != svc {
+		t.Fatalf("registered vectorSvc = %v, want the service the option was given", got)
 	}
 }
 
-// ---------------------------------------------------------------------------
-// RegisterService 0% options: WithRegisterVector/UserService/RoleService/Embedding
-// ---------------------------------------------------------------------------
-
-func TestWithRegisterVector_Mini(t *testing.T) {
-	grpcSrv := gogrpc.NewServer()
-	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(),
-		WithRegisterVector(nil))
-	grpcSrv.Stop()
-}
-
 func TestWithRegisterUserService_Mini(t *testing.T) {
-	grpcSrv := gogrpc.NewServer()
-	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(),
-		WithRegisterUserService(nil))
-	grpcSrv.Stop()
+	svc := &struct{ user.UserServicer }{}
+	if got := registeredServer(t, WithRegisterUserService(svc)).userSvc; got != svc {
+		t.Fatalf("registered userSvc = %v, want the service the option was given", got)
+	}
 }
 
 func TestWithRegisterRoleService_Mini(t *testing.T) {
-	grpcSrv := gogrpc.NewServer()
-	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(),
-		WithRegisterRoleService(nil))
-	grpcSrv.Stop()
+	svc := &struct{ role.RoleServicer }{}
+	if got := registeredServer(t, WithRegisterRoleService(svc)).roleSvc; got != svc {
+		t.Fatalf("registered roleSvc = %v, want the service the option was given", got)
+	}
 }
 
 func TestWithRegisterEmbedding_Mini(t *testing.T) {
-	grpcSrv := gogrpc.NewServer()
-	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(),
-		WithRegisterEmbedding(nil))
-	grpcSrv.Stop()
+	svc := &struct{ service.EmbeddingServicer }{}
+	if got := registeredServer(t, WithRegisterEmbedding(svc)).embeddingSvc; got != svc {
+		t.Fatalf("registered embeddingSvc = %v, want the service the option was given", got)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -336,8 +423,8 @@ func TestWithRegisterEmbedding_Mini(t *testing.T) {
 func TestDocumentUnmarshalError(t *testing.T) {
 	inner := errors.New("bad JSON")
 	e := &DocumentUnmarshalError{Err: inner}
-	if e.Error() == "" {
-		t.Fatal("expected non-empty error message")
+	if got := e.Error(); got != "grpc: failed to unmarshal document: bad JSON" {
+		t.Fatalf("Error() = %q, want the operation and the cause", got)
 	}
 	if e.Unwrap() != inner {
 		t.Fatal("Unwrap did not return inner error")
@@ -347,8 +434,8 @@ func TestDocumentUnmarshalError(t *testing.T) {
 func TestDocumentMarshalError(t *testing.T) {
 	inner := errors.New("marshal failure")
 	e := &DocumentMarshalError{Err: inner}
-	if e.Error() == "" {
-		t.Fatal("expected non-empty error message")
+	if got := e.Error(); got != "grpc: failed to marshal document: marshal failure" {
+		t.Fatalf("Error() = %q, want the operation and the cause", got)
 	}
 	if e.Unwrap() != inner {
 		t.Fatal("Unwrap did not return inner error")
@@ -465,7 +552,7 @@ func TestProtoRaftConfigToDomain_Nil(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// service.go: Get/Put/Delete/Scan NilService path (increases coverage on 80% fns)
+// A server without a KV service answers every KV call with Unimplemented.
 // ---------------------------------------------------------------------------
 
 func TestGRPC_Put_NilService(t *testing.T) {
@@ -560,9 +647,7 @@ func TestGRPC_List_NilService(t *testing.T) {
 
 	client := pb.NewQRDBServiceClient(conn)
 	_, err = client.List(context.Background(), &pb.ListRequest{Prefix: ""})
-	if err == nil {
-		t.Fatal("expected error for nil KV service, got nil")
-	}
+	requireCode(t, err, codes.Unimplemented)
 }
 
 func TestGRPC_Scan_NilService(t *testing.T) {
@@ -597,21 +682,34 @@ func newTLSGRPCConn(t *testing.T, addr string, serverCfg *tls.Config) (*gogrpc.C
 }
 
 // ---------------------------------------------------------------------------
-// tenant_barrier_server.go: unseal and error branch coverage.
+// The tenant barrier handlers pass the request on and map service errors.
 // ---------------------------------------------------------------------------
 
 func TestTenantBarrier_Unseal_KeyPreferred(t *testing.T) {
-	svc := newMockTenantBarrierOnlySvc()
-	conn, cleanup := startGRPCWithTenantBarrier(t, svc)
-	defer cleanup()
+	svc := &recordingTenantSvc{mockTenantBarrierOnlySvc: newMockTenantBarrierOnlySvc()}
+	tlsCfg := testServerTLSConfig(t)
+	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0",
+		WithTLS(tlsCfg), WithTenantService(svc))
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer srv.Stop()
+	conn, err := newTLSGRPCConn(t, srv.Addr(), tlsCfg)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
 
-	// Pass the key directly; the proto Unseal has a single Key []byte field.
-	_, err := pb.NewTenantBarrierServiceClient(conn).Unseal(context.Background(), &pb.TenantBarrierUnsealRequest{
+	// The proto Unseal has a single key field; it reaches the service as sent.
+	_, err = pb.NewTenantBarrierServiceClient(conn).Unseal(context.Background(), &pb.TenantBarrierUnsealRequest{
 		TenantId: "t1",
 		Key:      []byte("main-key"),
 	})
 	if err != nil {
 		t.Fatalf("TenantBarrierUnseal (key) failed: %v", err)
+	}
+	if svc.unsealTenant != "t1" || svc.unsealKey != "main-key" {
+		t.Fatalf("unsealed %q with %q, want t1 with the key of the request", svc.unsealTenant, svc.unsealKey)
 	}
 }
 
@@ -619,7 +717,7 @@ func TestTenantBarrier_Unseal_KeyPreferred(t *testing.T) {
 // non-empty tenant_id but empty passphrase, verifying the service is called
 // and succeeds (passphrase may legitimately be empty for shamir strategy).
 func TestTenantBarrier_Init_EmptyPassphrase(t *testing.T) {
-	svc := newMockTenantBarrierOnlySvc()
+	svc := &recordingTenantSvc{mockTenantBarrierOnlySvc: newMockTenantBarrierOnlySvc()}
 	server := &tenantBarrierServer{svc: svc, authMW: nil}
 
 	_, err := server.InitComplete(context.Background(), &pb.TenantBarrierInitRequest{
@@ -630,12 +728,16 @@ func TestTenantBarrier_Init_EmptyPassphrase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init with empty passphrase failed: %v", err)
 	}
+	if svc.initCalls != 1 || svc.initTenant != "t1" || svc.initStrategy != seal.StrategyShamir {
+		t.Fatalf("init calls = %d, tenant %q, strategy %q, want one for t1 with shamir",
+			svc.initCalls, svc.initTenant, svc.initStrategy)
+	}
 }
 
 // TestTenantBarrier_Unseal_EmptyKey exercises the Unseal handler when the
 // key byte slice is empty, verifying the service is still invoked.
 func TestTenantBarrier_Unseal_EmptyKey(t *testing.T) {
-	svc := newMockTenantBarrierOnlySvc()
+	svc := &recordingTenantSvc{mockTenantBarrierOnlySvc: newMockTenantBarrierOnlySvc()}
 	server := &tenantBarrierServer{svc: svc, authMW: nil}
 
 	_, err := server.Unseal(context.Background(), &pb.TenantBarrierUnsealRequest{
@@ -644,6 +746,10 @@ func TestTenantBarrier_Unseal_EmptyKey(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Unseal with empty key failed: %v", err)
+	}
+	if svc.unsealCalls != 1 || svc.unsealTenant != "t1" || svc.unsealKey != "" {
+		t.Fatalf("unseal calls = %d, tenant %q, key %q, want one for t1 with an empty key",
+			svc.unsealCalls, svc.unsealTenant, svc.unsealKey)
 	}
 }
 
@@ -682,11 +788,10 @@ func TestTenantBarrier_Status_NotFoundError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// credentials_server.go: mapServiceError missing branches
+// mapServiceError keeps nil and reports an unknown error as Internal.
 // ---------------------------------------------------------------------------
 
 func TestMapCredentialError_AllBranches(t *testing.T) {
-	// mapServiceError is already 81.8% covered; test remaining branches.
 	// Check that nil returns nil.
 	if got := mapServiceError(nil); got != nil {
 		t.Fatalf("expected nil for nil input, got %v", got)
@@ -757,19 +862,20 @@ func TestTenant_Get_Mini_NilService(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.TenantGet(context.Background(), &pb.TenantGetRequest{Id: "t1"})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Unimplemented)
 }
 
 func TestTenant_List_Mini_Success(t *testing.T) {
-	tenantSvc := newMockTenantBarrierOnlySvc()
+	tenantSvc := &recordingTenantSvc{mockTenantBarrierOnlySvc: newMockTenantBarrierOnlySvc()}
 	client, cleanup := startTestServerFull(t, WithTenantService(tenantSvc))
 	defer cleanup()
 
-	_, err := client.TenantList(context.Background(), &pb.TenantListRequest{})
+	resp, err := client.TenantList(context.Background(), &pb.TenantListRequest{})
 	if err != nil {
 		t.Fatalf("TenantList failed: %v", err)
+	}
+	if got := resp.GetTenants(); len(got) != 2 || got[0].GetId() != "acme" || got[1].GetId() != "globex" {
+		t.Fatalf("tenants = %v, want acme and globex", got)
 	}
 }
 
@@ -778,9 +884,7 @@ func TestTenant_List_Mini_NilService(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.TenantList(context.Background(), &pb.TenantListRequest{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Unimplemented)
 }
 
 func TestTenant_Update_Mini_Success(t *testing.T) {
@@ -804,19 +908,20 @@ func TestTenant_Update_Mini_NilService(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.TenantUpdate(context.Background(), &pb.TenantUpdateRequest{Id: "t1"})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Unimplemented)
 }
 
 func TestTenant_Delete_Mini_Success(t *testing.T) {
-	tenantSvc := newMockTenantBarrierOnlySvc()
+	tenantSvc := &recordingTenantSvc{mockTenantBarrierOnlySvc: newMockTenantBarrierOnlySvc()}
 	client, cleanup := startTestServerFull(t, WithTenantService(tenantSvc))
 	defer cleanup()
 
 	_, err := client.TenantDelete(context.Background(), &pb.TenantDeleteRequest{Id: "acme"})
 	if err != nil {
 		t.Fatalf("TenantDelete failed: %v", err)
+	}
+	if tenantSvc.deletedID != "acme" {
+		t.Fatalf("deleted tenant = %q, want acme", tenantSvc.deletedID)
 	}
 }
 
@@ -825,9 +930,7 @@ func TestTenant_Delete_Mini_NilService(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.TenantDelete(context.Background(), &pb.TenantDeleteRequest{Id: "t1"})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Unimplemented)
 }
 
 func TestTenant_UpdateQuotas_Mini_Success(t *testing.T) {
@@ -854,9 +957,7 @@ func TestTenant_UpdateQuotas_Mini_NilService(t *testing.T) {
 	_, err := client.TenantUpdateQuotas(context.Background(), &pb.TenantUpdateQuotasRequest{
 		Id: "t1", Quotas: &pb.TenantQuotas{MaxDatabases: 1},
 	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Unimplemented)
 }
 
 func TestTenant_UpdateQuotas_Mini_NilQuotas(t *testing.T) {
@@ -989,9 +1090,7 @@ func TestGRPC_TSWritePoint_Mini_Error(t *testing.T) {
 	_, err := client.TSWritePoint(context.Background(), &pb.TSWriteRequest{
 		Point: &pb.TSDataPoint{Metric: "cpu", Value: 1.5, TimestampNs: time.Now().UnixNano()},
 	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_TSSetRetention_Mini_Error(t *testing.T) {
@@ -1006,9 +1105,7 @@ func TestGRPC_TSSetRetention_Mini_Error(t *testing.T) {
 		Metric:     "cpu",
 		DurationNs: int64(24 * time.Hour),
 	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_TSListMetrics_Mini_Error(t *testing.T) {
@@ -1020,9 +1117,7 @@ func TestGRPC_TSListMetrics_Mini_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.TSListMetrics(context.Background(), &pb.TSListMetricsRequest{Prefix: "cpu"})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_TSDeleteSeries_Mini_Error(t *testing.T) {
@@ -1038,7 +1133,5 @@ func TestGRPC_TSDeleteSeries_Mini_Error(t *testing.T) {
 		StartNs: time.Now().Add(-time.Hour).UnixNano(),
 		EndNs:   time.Now().UnixNano(),
 	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }

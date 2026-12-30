@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build !integration
 
@@ -22,6 +21,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 
@@ -212,6 +212,10 @@ func TestMVCCHandleBaseKVDelete_WithLessorDetach(t *testing.T) {
 	putE := mvccPutEntry(2, []byte("base-leased"), []byte("val"), leaseID)
 	applyMVCCEntries(t, s, []sm.Entry{putE})
 
+	if got := lr.LeaseOf([]byte("base-leased")); got != leaseID {
+		t.Fatalf("lease of the key before the delete = %d, want %d", got, leaseID)
+	}
+
 	// Delete via base KV delete -- should detach from lease.
 	delCmd, err := kv.EncodeDelete([]byte("base-leased"))
 	if err != nil {
@@ -226,6 +230,11 @@ func TestMVCCHandleBaseKVDelete_WithLessorDetach(t *testing.T) {
 	_, err = s.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte("base-leased")})
 	if err == nil {
 		t.Fatal("expected error for deleted key")
+	}
+
+	// The lease no longer holds the key.
+	if got := lr.LeaseOf([]byte("base-leased")); got != lease.NoLease {
+		t.Fatalf("lease of the deleted key = %d, want none", got)
 	}
 }
 
@@ -272,9 +281,8 @@ func TestMVCCHandleBaseKVPut_WithWatchHub(t *testing.T) {
 		if resp.Events[0].Type != watch.EventPut {
 			t.Fatalf("expected EventPut, got %d", resp.Events[0].Type)
 		}
-	default:
-		// Watch notification may be async; give it a moment.
-		t.Log("no immediate event, which is acceptable for async delivery")
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the put event")
 	}
 }
 
@@ -302,6 +310,13 @@ func TestMVCCHandleBaseKVDelete_WithWatchHub(t *testing.T) {
 		t.Fatalf("Update put: %v", err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := hub.Watch(ctx, "base-watch-del")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+
 	// Now delete it.
 	delCmd, err := kv.EncodeDelete([]byte("base-watch-del"))
 	if err != nil {
@@ -312,10 +327,20 @@ func TestMVCCHandleBaseKVDelete_WithWatchHub(t *testing.T) {
 		t.Fatalf("Update delete: %v", err)
 	}
 
-	// The notification was delivered; the important thing is Update succeeded
-	// while the hub was configured (exercises the notification path).
 	if delResults[0].Value == 0 {
 		t.Fatal("expected non-zero revision from delete")
+	}
+
+	select {
+	case resp := <-w.Events():
+		if len(resp.Events) != 1 {
+			t.Fatalf("expected 1 event, got %d", len(resp.Events))
+		}
+		if resp.Events[0].Type != watch.EventDelete {
+			t.Fatalf("expected EventDelete, got %d", resp.Events[0].Type)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the delete event")
 	}
 }
 
@@ -492,10 +517,20 @@ func TestMVCCRemoveIndexesForDelete_NilPrevKv(t *testing.T) {
 	createCmd := mustEncode(protocol.EncodeIndexCreateOpts("name_idx_nil", "name", protocol.IndexCreateOptions{Unique: false, Sparse: false, Numeric: false}))
 	applyMVCCEntries(t, s, []sm.Entry{{Index: 1, Cmd: createCmd}})
 
-	// Delete a key that never existed -- prevKv will be nil, exercising
-	// the early return path in removeIndexesForDelete.
-	delE := mvccDeleteEntry(2, []byte("nonexistent"))
+	applyMVCCEntries(t, s, []sm.Entry{mvccPutEntry(2, []byte("user:6"), []byte(`{"name":"frank"}`), 0)})
+
+	// Delete a key that never existed: there is no previous value to take out
+	// of the index, and the entries of other keys stay.
+	delE := mvccDeleteEntry(3, []byte("nonexistent"))
 	applyMVCCEntries(t, s, []sm.Entry{delE})
+
+	result, err := s.Lookup(context.Background(), service.IndexQueryRequest{IndexName: "name_idx_nil", Value: []byte("frank")})
+	if err != nil {
+		t.Fatalf("index Lookup: %v", err)
+	}
+	if keys := result.([][]byte); len(keys) != 1 {
+		t.Fatalf("expected 1 entity for 'frank', got %d", len(keys))
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -580,6 +615,13 @@ func TestWithLessor_AppliesLessor(t *testing.T) {
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
 	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.Lessor() != lr {
+		t.Fatal("the lessor was not attached")
+	}
 }
 
 // TestWithLogs_AttachesRegistry proves the option hands a log registry to
@@ -619,6 +661,13 @@ func TestWithWatchHub_AppliesHub(t *testing.T) {
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
 	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.hub != hub {
+		t.Fatal("the watch hub was not attached")
+	}
 }
 
 func TestWithTimeSeriesEnabled_SetsFlag(t *testing.T) {
@@ -629,6 +678,13 @@ func TestWithTimeSeriesEnabled_SetsFlag(t *testing.T) {
 	dsm := cf(1, 1)
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
+	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if !machine.enableTimeSeries {
+		t.Fatal("time-series storage was not enabled")
 	}
 }
 
@@ -682,6 +738,16 @@ func TestNewMVCCCreateFuncWith_WithPebbleOpts(t *testing.T) {
 	if dsm == nil {
 		t.Fatal("CreateFunc returned nil")
 	}
+	machine, ok := dsm.(*MVCCStateMachine)
+	if !ok {
+		t.Fatalf("CreateFunc built %T, want *MVCCStateMachine", dsm)
+	}
+	if machine.opts.MaxOpenFiles != 100 {
+		t.Fatalf("MaxOpenFiles = %d, want 100", machine.opts.MaxOpenFiles)
+	}
+	if !machine.enableTimeSeries {
+		t.Fatal("time-series storage was not enabled")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -696,6 +762,9 @@ func TestPebbleStateMachine_DirectConstruction_WithOptions(t *testing.T) {
 	}
 	if !s.enableTimeSeries {
 		t.Fatal("expected enableTimeSeries to be true")
+	}
+	if s.opts.MaxOpenFiles != 100 {
+		t.Fatalf("MaxOpenFiles = %d, want 100", s.opts.MaxOpenFiles)
 	}
 }
 
@@ -796,8 +865,8 @@ func TestMVCCStateMachine_LookupPrefixWithLimit(t *testing.T) {
 		t.Fatalf("Lookup prefix with limit: %v", err)
 	}
 	m := result.(map[string][]byte)
-	if len(m) > 2 {
-		t.Fatalf("expected at most 2 results, got %d", len(m))
+	if len(m) != 2 || !bytes.Equal(m["app:a"], []byte("1")) || !bytes.Equal(m["app:b"], []byte("2")) {
+		t.Fatalf("got %q, want the first two keys of the prefix", m)
 	}
 }
 
@@ -1097,7 +1166,7 @@ func TestMVCCHandleBatch_UnknownOpType(t *testing.T) {
 
 	// Refused in the result payload, not returned to Raft: an opcode with no
 	// handler says nothing about the health of the storage underneath, and
-	// returning it halted the shard (go-qrdb#520).
+	// returning it would halt the shard.
 	assertRefusedNotHalted(t, s.Update(context.Background(), entries, results),
 		results[0], "unknown op code")
 }

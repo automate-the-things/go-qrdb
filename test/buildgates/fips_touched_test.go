@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 // fips_touched_test.go is the gate over `make test-fips-touched` (#2489).
 //
 // The merge queue runs the FIPS 140-3 shards (fips_legs_test.go); a PR's own
@@ -283,10 +296,6 @@ func fipsTouchedScript(t *testing.T, name, body string) string {
 // pass on (#2506). A GO stub fails the one listing and runs the real go for
 // every other call.
 func TestFIPSTouched_FailedListingFails(t *testing.T) {
-	realGo, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatal(err)
-	}
 	stub := fipsTouchedScript(t, "go", `case "$PWD $*" in $FIPS_TOUCHED_FAIL) echo "go stub: failing go $*" >&2; exit 1 ;; esac
 exec "$FIPS_TOUCHED_REAL_GO" "$@"
 `)

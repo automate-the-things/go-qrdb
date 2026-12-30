@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package provider
 
@@ -453,11 +452,7 @@ func (t *RelationalTable) writeChunkedWithResolutionFence(ctx *sqle.Context, ops
 		return &TransactionServiceUnavailableError{Table: t.def.Name}
 	}
 	g := t.gen()
-	metaKey := service.TableMetadataKey(t.def.Database, t.def.Name)
-	compares := []service.Compare{
-		t.generationCompare(g),
-		{Key: []byte(metaKey), Target: service.CompareModRevision, Result: service.CompareEqual, ModRevision: metadataRevision},
-	}
+	compares := t.indexBuildCompares(g, metadataRevision)
 	for start := 0; start < len(ops); start += generationFencedChunkSize {
 		end := min(start+generationFencedChunkSize, len(ops))
 		resp, err := t.txnSvc.Execute(ctx, compares, ops[start:end], nil)
@@ -465,21 +460,44 @@ func (t *RelationalTable) writeChunkedWithResolutionFence(ctx *sqle.Context, ops
 			return err
 		}
 		if !resp.Succeeded {
-			if staleErr := t.checkGenerationStale(ctx, g); staleErr != nil {
+			if staleErr := t.indexBuildStale(ctx, g, metadataRevision); staleErr != nil {
 				return staleErr
-			}
-			if t.mvccSvc == nil {
-				return &RelationalMVCCUnavailableError{Table: t.def.Name}
-			}
-			live, err := t.mvccSvc.GetRevision(ctx, metaKey)
-			if err != nil && !isNotFound(err) {
-				return err
-			}
-			if err != nil || live == nil || live.ModRevision != metadataRevision {
-				return t.definitionStale("its definition changed during the index build")
 			}
 			return &TransactionConflictRetriesExhaustedError{Table: t.def.Name}
 		}
+	}
+	return nil
+}
+
+// indexBuildCompares returns the fence every write of an index build
+// carries: the generation the build resolved, and the definition, at
+// metadataRevision, that lists the index being built.
+func (t *RelationalTable) indexBuildCompares(g *tableGeneration, metadataRevision int64) []service.Compare {
+	return []service.Compare{
+		t.generationCompare(g),
+		{
+			Key:    []byte(service.TableMetadataKey(t.def.Database, t.def.Name)),
+			Target: service.CompareModRevision, Result: service.CompareEqual, ModRevision: metadataRevision,
+		},
+	}
+}
+
+// indexBuildStale reports which half of indexBuildCompares no longer holds,
+// as the retryable error a statement planned against it fails with. A nil
+// return means both still do.
+func (t *RelationalTable) indexBuildStale(ctx *sqle.Context, g *tableGeneration, metadataRevision int64) error {
+	if staleErr := t.checkGenerationStale(ctx, g); staleErr != nil {
+		return staleErr
+	}
+	if t.mvccSvc == nil {
+		return &RelationalMVCCUnavailableError{Table: t.def.Name}
+	}
+	live, err := t.mvccSvc.GetRevision(ctx, service.TableMetadataKey(t.def.Database, t.def.Name))
+	if err != nil && !isNotFound(err) {
+		return err
+	}
+	if err != nil || live == nil || live.ModRevision != metadataRevision {
+		return t.definitionStale("its definition changed during the index build")
 	}
 	return nil
 }

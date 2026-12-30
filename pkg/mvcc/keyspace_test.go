@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mvcc
 
@@ -868,5 +867,55 @@ func TestDecodeRevIndexKey_Keyspace_WrongPrefix(t *testing.T) {
 	var encErr *EncodingError
 	if !errors.As(err, &encErr) || encErr.Reason != "invalid rev index key prefix" {
 		t.Fatalf("err = %v, want *EncodingError for a data-key prefix", err)
+	}
+}
+
+func TestStoredUserKey(t *testing.T) {
+	key := []byte("t/db1/k")
+	for name, stored := range map[string][]byte{
+		"data":     EncodeDataKey(key, 7),
+		"meta":     EncodeMetaKey(key),
+		"revindex": EncodeRevIndexKey(7, key),
+	} {
+		got, ok := storedUserKey(stored)
+		if !ok || !bytes.Equal(got, key) {
+			t.Fatalf("%s: storedUserKey = %q, %v; want %q", name, got, ok, key)
+		}
+	}
+	for name, stored := range map[string][]byte{
+		"empty":          nil,
+		"revision":       RevisionKey(),
+		"floor":          CompactionFloorKey([]byte("t/db1/")),
+		"node floor":     NodeCompactionFloorKey(),
+		"raw":            []byte("ts:t/db1/cpu"),
+		"short data":     {prefixData, 0},
+		"short meta":     {prefixMeta, 0},
+		"short revindex": {prefixRevIndex, 0},
+	} {
+		if got, ok := storedUserKey(stored); ok {
+			t.Fatalf("%s: storedUserKey = %q, true; want false", name, got)
+		}
+	}
+}
+
+func TestStoredSelectionKey(t *testing.T) {
+	key := []byte("t/db1/a")
+	for _, stored := range [][]byte{EncodeDataKey(key, 7), EncodeMetaKey(key), EncodeRevIndexKey(7, key)} {
+		if got, ok := StoredSelectionKey(stored); !ok || !bytes.Equal(got, key) {
+			t.Fatalf("stored key %q = %q, %v; want %q", stored, got, ok, key)
+		}
+	}
+	for _, raw := range []string{"ts:t/db1/cpu:x", "idx:metric:t/db1/cpu", "retention:t/db1/cpu", "idx:t/db1/byname:alice", "\x00qrdb.index/t/db1/byname"} {
+		if got, ok := StoredSelectionKey([]byte(raw)); !ok || string(got) != raw {
+			t.Fatalf("raw key %q = %q, %v; want itself", raw, got, ok)
+		}
+	}
+	for _, internal := range [][]byte{
+		nil, RevisionKey(), CompactionFloorKey([]byte("t/db1/")), NodeCompactionFloorKey(),
+		{prefixData, 0}, {prefixMeta, 0}, {prefixRevIndex, 0},
+	} {
+		if got, ok := StoredSelectionKey(internal); ok {
+			t.Fatalf("engine key %q selected as %q", internal, got)
+		}
 	}
 }

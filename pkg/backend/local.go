@@ -1,21 +1,21 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package backend
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -298,4 +298,35 @@ func (b *LocalBackend) Close() error {
 		return &BackendClosedError{}
 	}
 	return b.sm.Close(context.Background())
+}
+
+// Fence holds the applier token until the returned release is called: every
+// proposal waits (it is not refused) while the fence is held, so a backup
+// reads one consistent cut of the state machine. It waits for the Update in
+// flight, honours ctx while it waits, and fails on a backend that is closed,
+// or that closes during the wait. release may be called more than once.
+//
+// The holder must not propose to this backend: its proposal would wait for the
+// fence it holds. The fence does not hold off Close.
+func (b *LocalBackend) Fence(ctx context.Context) (release func(), err error) {
+	if b.closed.Load() {
+		return nil, &BackendClosedError{}
+	}
+	select {
+	case b.applier <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for the write fence: %w", ctx.Err())
+	}
+	// The backend may have closed, or ctx ended, while this waited: select
+	// picks either ready case, so taking the token rules out neither.
+	if b.closed.Load() {
+		<-b.applier
+		return nil, &BackendClosedError{}
+	}
+	if err := ctx.Err(); err != nil {
+		<-b.applier
+		return nil, fmt.Errorf("wait for the write fence: %w", err)
+	}
+	var once sync.Once
+	return func() { once.Do(func() { <-b.applier }) }, nil
 }

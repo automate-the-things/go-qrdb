@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package buildgates
 
@@ -33,7 +32,6 @@ package buildgates
 //     (TestGoTestsReadingTypeScriptAreNotWebOnly).
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -228,49 +226,29 @@ var typeScriptRead = regexp.MustCompile(`"typescript"|sdk/typescript/`)
 
 func TestGoTestsReadingTypeScriptAreNotWebOnly(t *testing.T) {
 	root := repoRoot(t)
-	// Read each walked file through a handle scoped to the repository root, not the
-	// walked path, so a path swapped during the walk cannot escape it (gosec G122).
-	repo, err := os.OpenRoot(root)
-	if err != nil {
-		t.Fatalf("open the repository root: %v", err)
-	}
-	defer func() { _ = repo.Close() }()
 	found := map[string]bool{}
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, f := range repoGoFiles(t) {
+		if f.rel == "test/buildgates" || strings.HasPrefix(f.rel, "test/buildgates/") {
+			continue
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
+		if f.walkErr != nil {
+			t.Fatalf("walk the repository: %v", f.walkErr)
 		}
-		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			if d.Name() == ".git" || d.Name() == "node_modules" || rel == "test/buildgates" {
-				return filepath.SkipDir
-			}
-			return nil
+		if !strings.HasSuffix(f.rel, "_test.go") {
+			continue
 		}
-		if !strings.HasSuffix(rel, "_test.go") {
-			return nil
+		if f.readErr != nil {
+			t.Fatalf("walk the repository: %v", f.readErr)
 		}
-		b, err := repo.ReadFile(filepath.FromSlash(rel))
-		if err != nil {
-			return err
-		}
-		for _, line := range strings.Split(string(b), "\n") {
+		for _, line := range strings.Split(string(f.src), "\n") {
 			if strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
 			}
 			if typeScriptRead.MatchString(line) {
-				found[rel] = true
+				found[f.rel] = true
 				break
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk the repository: %v", err)
 	}
 	var got, want []string
 	for f := range found {

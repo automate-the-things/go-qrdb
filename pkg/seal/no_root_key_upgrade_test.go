@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -85,6 +90,7 @@ func TestSoftwareVolumeKeyProvider_NoEncryptionBarrierNamesThePool(t *testing.T)
 // the operator when it happens, so a migration failing after it still leaves
 // the record that recovery keys must be generated again.
 func TestAdoptMigratedRootKey_AuditsTheRecoveryKeyDeletion(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, _ := newNoneBarrier(t)
 	audit := &mockAuditLogger{}
@@ -123,6 +129,7 @@ func TestAdoptMigratedRootKey_AuditsTheRecoveryKeyDeletion(t *testing.T) {
 // carries the source's own root key keeps the recovery keys, which still
 // open it, and records no deletion.
 func TestAdoptMigratedRootKey_KeepsRecoveryKeysWhenTheRootKeyStays(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, creds, audit := newUnsealedTestBarrier(t)
 	if err := src.Unseal(ctx, creds); err != nil {

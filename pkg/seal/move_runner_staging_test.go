@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package seal
 
 import (
@@ -38,6 +51,7 @@ func TestCopyBackStagingName_BoundedStableDistinct(t *testing.T) {
 // component limit, the source ends up holding the destination's tree and
 // no staging directory remains.
 func TestMoveStepRunner_CopyBackLongTenantPath(t *testing.T) {
+	parallelUnderFIPS(t)
 	path := strings.Repeat("t", 250)
 	if err := volume.ValidateAssignmentPath(moveTestTenant, path); err != nil {
 		t.Fatalf("ValidateAssignmentPath(250 bytes): %v", err)

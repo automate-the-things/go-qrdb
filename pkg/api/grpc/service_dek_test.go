@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -456,6 +455,73 @@ func TestTenantDEKDisableKeyAndDestroyKey_ErrorClasses(t *testing.T) {
 		if permission.HasRoleGrant(permission.RoleOperator, want) || !permission.HasRoleGrant(permission.RoleAdmin, want) {
 			t.Errorf("%s must be held by Admin and not Operator", want)
 		}
+	}
+}
+
+// TestTenantDEKRewrapKey replaces the wrapping of a key version over the RPC:
+// the key's ciphertexts still decrypt, the reply carries no key bytes, the
+// refusals keep their classes and the RPC has its own Admin-only permission.
+func TestTenantDEKRewrapKey(t *testing.T) {
+	s := newDEKServiceServer(t)
+	acme := tenant.WithTenantID(context.Background(), "acme")
+	globex := tenant.WithTenantID(context.Background(), "globex")
+	for _, name := range []string{"payments", "gone"} {
+		if _, err := s.TenantDEKCreateKey(acme, &pb.TenantDEKKeyRequest{KeyName: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.TenantDEKDestroyKey(acme, &pb.TenantDEKKeyRequest{KeyName: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "payments"} {
+		enc, err := s.TenantDEKEncrypt(acme, &pb.TenantDEKEncryptRequest{KeyName: name, Plaintext: []byte("card")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.TenantDEKRewrapKey(acme, &pb.TenantDEKRewrapKeyRequest{KeyName: name, Version: 1})
+		if err != nil || st.GetTenantId() != "acme" || st.GetKeyName() != name || st.GetCurrentVersion() != 1 || len(st.GetVersions()) != 1 {
+			t.Fatalf("TenantDEKRewrapKey(%q) = %v, %v; want acme's key at version 1", name, st, err)
+		}
+		dec, err := s.TenantDEKDecrypt(acme, &pb.TenantDEKDecryptRequest{KeyName: name, Ciphertext: enc.GetCiphertext()})
+		if err != nil || !bytes.Equal(dec.GetPlaintext(), []byte("card")) {
+			t.Fatalf("decrypt under %q after the rewrap = %v, %v; want the sealed value", name, dec, err)
+		}
+	}
+
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSvc, err := service.NewDEKService(dekProviderOnly{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		srv  *qrdbServiceServer
+		ctx  context.Context
+		req  *pb.TenantDEKRewrapKeyRequest
+		want codes.Code
+	}{
+		"unknown name":    {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "nope", Version: 1}, codes.NotFound},
+		"unknown version": {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "payments", Version: 9}, codes.NotFound},
+		"no version":      {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "payments"}, codes.InvalidArgument},
+		"invalid name":    {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "../x", Version: 1}, codes.InvalidArgument},
+		"destroyed key":   {s, acme, &pb.TenantDEKRewrapKeyRequest{KeyName: "gone", Version: 1}, codes.FailedPrecondition},
+		"cross tenant":    {s, globex, &pb.TenantDEKRewrapKeyRequest{TenantId: "acme", KeyName: "payments", Version: 1}, codes.PermissionDenied},
+		"unsupported":     {&qrdbServiceServer{dekSvc: plainSvc}, acme, &pb.TenantDEKRewrapKeyRequest{Version: 1}, codes.Unimplemented},
+		"unconfigured":    {&qrdbServiceServer{}, acme, &pb.TenantDEKRewrapKeyRequest{Version: 1}, codes.Unimplemented},
+	} {
+		_, err := c.srv.TenantDEKRewrapKey(c.ctx, c.req)
+		if got := status.Code(err); got != c.want {
+			t.Errorf("%s: code %v (%v), want %v", name, got, err, c.want)
+		}
+	}
+
+	if got, ok := middleware.LookupGRPCFromDescriptor(pb.QRDBService_TenantDEKRewrapKey_FullMethodName); !ok || got != permission.DEKRewrapKey {
+		t.Errorf("TenantDEKRewrapKey permission = %q (found %v), want %q", got, ok, permission.DEKRewrapKey)
+	}
+	if permission.HasRoleGrant(permission.RoleOperator, permission.DEKRewrapKey) || !permission.HasRoleGrant(permission.RoleAdmin, permission.DEKRewrapKey) {
+		t.Errorf("%s must be held by Admin and not Operator", permission.DEKRewrapKey)
 	}
 }
 
