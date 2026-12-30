@@ -39,9 +39,10 @@ qrdb --output json watch service/registry/ --prefix
 **Exit codes.** Interrupting the command (Ctrl-C) or reaching `--timeout` exits
 zero. A watch the server refuses at open — a compacted start revision, a store
 that cannot replay, a permission failure — exits non-zero with the error on
-stderr. A cancellation that arrives in-band, after the stream opened (on QUIC
-and MCP a refusal arrives this way too), prints `watch canceled: <reason>` on
-stdout and exits zero.
+stderr. A cancellation by the server that arrives in-band, after the stream
+opened (on gRPC, Unix, QUIC and MCP a refusal arrives this way too), does the
+same: the error is on stderr, stdout holds only events, and the exit is
+non-zero.
 
 **Output.** With the default `--output`, one line per event:
 `<PUT|DELETE> <key> <value>`, followed by the previous key and value when
