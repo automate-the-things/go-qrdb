@@ -26,9 +26,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
-// newStrictReviewEngine is an MVCC engine over fresh memory storage with a
+// newStrictRebuildEngine is an MVCC engine over fresh memory storage with a
 // lessor.
-func newStrictReviewEngine(t *testing.T) (*MVCCEngine, storage.Storage) {
+func newStrictRebuildEngine(t *testing.T) (*MVCCEngine, storage.Storage) {
 	t.Helper()
 	stg := memory.NewStorage()
 	t.Cleanup(func() { _ = stg.Close() })
@@ -45,7 +45,7 @@ func newStrictReviewEngine(t *testing.T) (*MVCCEngine, storage.Storage) {
 // lenient build, keeps its entry through the first strict create, which
 // clears the index and backfills it again, and the rebuilt index is marked.
 func TestMVCCEngine_StrictRebuildKeepsKeysFromByteFF(t *testing.T) {
-	eng, _ := newStrictReviewEngine(t)
+	eng, _ := newStrictRebuildEngine(t)
 	high := []byte("\xffuser/9")
 	applyUnrefused(t, eng, [][]sm.Entry{
 		{mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
@@ -80,10 +80,9 @@ func TestMVCCEngine_StrictRebuildKeepsKeysFromByteFF(t *testing.T) {
 
 // TestMVCCEngine_StrictRebuildKeepsTheEmptyKey pins that an unscoped strict
 // rebuild reads the record stored under the zero-length key: its entry is
-// kept, and a second record of its value is refused (Codex round 11, PR
-// #2711).
+// kept, and a second record of its value is refused.
 func TestMVCCEngine_StrictRebuildKeepsTheEmptyKey(t *testing.T) {
-	eng, _ := newStrictReviewEngine(t)
+	eng, _ := newStrictRebuildEngine(t)
 	applyUnrefused(t, eng, [][]sm.Entry{
 		{mvccPutEntry(1, []byte{}, []byte(`{"email":"e@example.com"}`), 0)},
 		{mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
@@ -109,9 +108,9 @@ func TestMVCCEngine_StrictRebuildKeepsTheEmptyKey(t *testing.T) {
 // create the service proposes with UniqueStrict whose applied definition is
 // not unique -- the service sets the flag on every text create -- applies as
 // one without it: the index is not marked strict and its backfill keeps the
-// range a create without the flag reads (Codex round 11, PR #2711).
+// range a create without the flag reads.
 func TestMVCCEngine_NonUniqueCreateWithStrictFlagAppliesAsBefore(t *testing.T) {
-	eng, _ := newStrictReviewEngine(t)
+	eng, _ := newStrictRebuildEngine(t)
 	applyUnrefused(t, eng, [][]sm.Entry{
 		{mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
 		{mvccPutEntry(2, []byte("user/2"), []byte(`{"email":"a@example.com"}`), 0)},
@@ -128,7 +127,7 @@ func TestMVCCEngine_NonUniqueCreateWithStrictFlagAppliesAsBefore(t *testing.T) {
 // the flag, so the catalog keeps no record a decoder from before the flag
 // refuses.
 func TestMVCCEngine_NonUniqueStrictCreateRecordsNoStrictFlag(t *testing.T) {
-	eng, stg := newStrictReviewEngine(t)
+	eng, stg := newStrictRebuildEngine(t)
 	applyUnrefused(t, eng, [][]sm.Entry{
 		{mvccPutEntry(1, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
 		{catalogCreate(t, 2, protocol.IndexCreateOptions{KeyOrder: true, KeyOrderRecord: true, UniqueStrict: true})},
@@ -150,7 +149,7 @@ func TestMVCCEngine_NonUniqueStrictCreateRecordsNoStrictFlag(t *testing.T) {
 func TestMVCCEngine_DelayedRescopeKeepsStrictMark(t *testing.T) {
 	for _, grouping := range []string{"separate", "shared"} {
 		t.Run(grouping, func(t *testing.T) {
-			eng, stg := newStrictReviewEngine(t)
+			eng, stg := newStrictRebuildEngine(t)
 			id := int64(applyLeaseCmd(t, eng, 1, mustEncode(protocol.EncodeLeaseGrant(60))).Value)
 			applyUnrefused(t, eng, [][]sm.Entry{
 				{mvccPutEntry(2, []byte("user/1"), []byte(`{"email":"a@example.com"}`), 0)},
