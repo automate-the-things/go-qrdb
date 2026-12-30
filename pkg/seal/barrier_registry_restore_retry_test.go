@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -160,6 +159,7 @@ func (f *restoreFixture) restart(t *testing.T, extra ...Option) *BarrierRegistry
 // when it fails while the shard settles, so an auto-unseal tenant comes back
 // unsealed instead of unrestored or sealed.
 func TestRestoreVolumeTenants_WaitsOutSettlingReads(t *testing.T) {
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.allocator.listFails.Store(1)
 	f.allocator.resolveFails.Store(1)
@@ -201,6 +201,7 @@ func TestRestoreVolumeTenants_WaitsOutSettlingReads(t *testing.T) {
 // with no StartupReadRetry attempts the catalog listing once and returns its
 // error.
 func TestRestoreVolumeTenants_WithoutRetryReadsOnce(t *testing.T) {
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.allocator.listFails.Store(1)
 
@@ -216,6 +217,7 @@ func TestRestoreVolumeTenants_WithoutRetryReadsOnce(t *testing.T) {
 // TestRestoreVolumeTenants_SettlingListingOutlastsRetry verifies that a
 // listing still settling when the retry gives up is returned.
 func TestRestoreVolumeTenants_SettlingListingOutlastsRetry(t *testing.T) {
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.allocator.listFails.Store(10)
 
@@ -234,6 +236,7 @@ func TestRestoreVolumeTenants_SettlingListingOutlastsRetry(t *testing.T) {
 // restores the tenant under the fail-closed self-managed default: present,
 // but sealed.
 func TestRestoreVolumeTenants_SettlingPostureOutlastsRetryRestoresSealed(t *testing.T) {
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.backend.fails.Store(3)
 
@@ -255,6 +258,7 @@ func TestRestoreVolumeTenants_SettlingPostureOutlastsRetryRestoresSealed(t *test
 // that a re-attach whose Assignment is still settling when the retry gives
 // up leaves the tenant unrestored without failing the restore.
 func TestRestoreVolumeTenants_SettlingReattachOutlastsRetrySkipsTenant(t *testing.T) {
+	parallelUnderFIPS(t)
 	f := newRestoreFixture(t)
 	f.allocator.resolveFails.Store(10)
 
@@ -271,6 +275,7 @@ func TestRestoreVolumeTenants_SettlingReattachOutlastsRetrySkipsTenant(t *testin
 // TestWithStartupReadRetry_NilIsNoOp verifies that passing nil leaves the
 // registry reading once.
 func TestWithStartupReadRetry_NilIsNoOp(t *testing.T) {
+	parallelUnderFIPS(t)
 	reg := newUnsealedRegistryWith(t, WithStartupReadRetry(nil))
 
 	calls := 0
@@ -286,6 +291,7 @@ func TestWithStartupReadRetry_NilIsNoOp(t *testing.T) {
 // TestWithStartupReadRetry_RunsReadsThroughRetry verifies that a configured
 // retry receives the op name and the read, and that its result is returned.
 func TestWithStartupReadRetry_RunsReadsThroughRetry(t *testing.T) {
+	parallelUnderFIPS(t)
 	var ops []string
 	reg := newUnsealedRegistryWith(t, WithStartupReadRetry(settlingRetry(4, &ops)))
 

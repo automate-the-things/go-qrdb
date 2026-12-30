@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -78,6 +77,11 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 	// (go-qrdb#34).
 	keyOrder := s.catalogEnabled() && s.featureEnabled(featuregate.IndexKeyOrder)
 	keyOrderRecord := keyOrder && s.featureEnabled(featuregate.IndexKeyOrderRecord)
+	if !keyOrder {
+		if done, err := s.createWithoutKeyOrder(ctx, name, config); done || err != nil {
+			return err
+		}
+	}
 	cmd, err := protocol.EncodeIndexCreateOpts(name, fieldName, protocol.IndexCreateOptions{
 		Unique:          config.Unique,
 		Sparse:          config.Sparse,
@@ -97,8 +101,20 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// different nodes cannot both take the last slot (go-qrdb#1088).
 		MaxIndexes: gatedCommandCap(s.host, s.shardID, s.maxIndexes),
 		// A re-create with a different key scope rebuilds the index only
-		// once every replica can apply it the same way.
-		Rescope: indexRescope(s.host, s.shardID),
+		// once every replica can apply it the same way, and only in the
+		// key-order form: a create without KeyOrder backfills from
+		// committed storage, so a rescope sharing an Update with the delete
+		// of a record it covers indexes the deleted record, where a replica
+		// that applies the two in separate Updates does not. A unique
+		// rescope also needs the form whose duplicate check reads the apply
+		// batch (rescopeCheckReadsBatch). The other forms stay applied as
+		// before when replayed, but are never proposed to change a scope;
+		// until the shard supports the form a scope-changing re-create
+		// keeps the existing index, as an older replica does. A unique
+		// numeric create that changes the value type as well still rebuilds
+		// at the new scope, and the apply path refuses it over duplicates.
+		Rescope: indexRescope(s.host, s.shardID) && keyOrder &&
+			(!config.Unique || rescopeCheckReadsBatch(config, keyOrderRecord)),
 		// The definition goes into the replicated index catalog only once
 		// every member of the group writes it (featuregate.IndexCatalog).
 		Catalog: s.catalogEnabled(),
@@ -139,6 +155,11 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// member refuses it alike (featuregate.IndexNameRanges); until then
 		// every member creates it, as the release before does (go-qrdb#2753).
 		NameRanges: s.featureEnabled(featuregate.IndexNameRanges),
+		// A rebuild of an index that already shares a range is refused only
+		// once every member refuses it alike
+		// (featuregate.IndexNameRangesRebuild): a release that has NameRanges
+		// alone rebuilds it (go-qrdb#2825).
+		NameRangesRebuild: s.featureEnabled(featuregate.IndexNameRangesRebuild),
 	})
 	if err != nil {
 		return &EncodeRequestError{Err: err}
@@ -155,6 +176,122 @@ func indexRescope(host Host, shardID uint64) bool {
 		return false
 	}
 	return true
+}
+
+// rescopeCheckReadsBatch reports whether the duplicate check of a unique
+// rescope of config reads the records its backfill reads, the apply batch, on
+// every state machine. On the Pebble state machine only the revised
+// key-order form's does, and that form covers text indexes alone: any other
+// unique rescope checks committed storage, so whether it is refused would
+// depend on how the entries before it were grouped into Updates.
+func rescopeCheckReadsBatch(config IndexConfig, keyOrderRecord bool) bool {
+	return keyOrderRecord && config.ValueType != index.IndexValueTypeNumeric
+}
+
+// valueTypeProbeBound is a scan bound no numeric index can parse, so a scan
+// with it tells a numeric index from a text one.
+const valueTypeProbeBound = "x"
+
+// createWithoutKeyOrder decides, ahead of the proposal, a create the group
+// cannot be asked to apply in the key-order form. Without that form a create
+// of an index of the other value type rebuilds it from committed storage, at
+// whatever scope it asks for and without the rescope flag: a rebuild sharing
+// an Update with the delete of a record it covers would index the deleted
+// record on one replica and not on another that applies the two in separate
+// Updates. No member of such a group can be told by the command to refuse
+// that rebuild in log order, so the proposer proposes no create that can
+// become one:
+//
+//   - a create naming an index another owner holds is refused with
+//     *index.OwnershipError, as the apply path refuses it, ahead of any
+//     value-type refusal;
+//   - a create naming an index of the other value type is refused with
+//     *feature.NotActiveError;
+//   - a create naming an index of its own value type is answered without a
+//     proposal (done): without the key-order form the apply path keeps such
+//     an index as it is, so the proposal could only be a no-op, or become a
+//     type change were the name dropped and created again ahead of it;
+//   - a numeric create of a name no index holds is refused with
+//     *feature.NotActiveError, so every create such a proposer proposes is a
+//     text create of a missing name, and two outstanding creates of one name
+//     cannot change its value type whichever commits first.
+//
+// A state machine that does not answer index.IndexDefinitionRequest is probed
+// with a scan no numeric index can parse (valueTypeProbeBound); that probe
+// cannot read the owner, so a create of the same value type is proposed and
+// the apply path decides its ownership.
+func (s *IndexService) createWithoutKeyOrder(ctx context.Context, name string, config IndexConfig) (bool, error) {
+	wantNumeric := config.ValueType == index.IndexValueTypeNumeric
+	result, err := s.host.SyncRead(ctx, s.shardID, IndexDefinitionRequest{IndexName: name})
+	if err == nil {
+		def, ok := result.(index.IndexDefinition)
+		if !ok {
+			return false, &unexpectedResultTypeError{}
+		}
+		if index.CheckCreateOwner(name, def.Owner, config.Owner) != nil {
+			return false, &index.OwnershipError{Name: name, Owner: def.Owner, Requested: config.Owner}
+		}
+		if (def.ValueType == index.IndexValueTypeNumeric) != wantNumeric {
+			return false, s.keyOrderNotActive()
+		}
+		return true, nil
+	}
+	if !indexMissing(err) {
+		exists, numeric, perr := s.probeValueType(ctx, name)
+		if perr != nil {
+			return false, perr
+		}
+		if exists {
+			if numeric != wantNumeric {
+				return false, s.keyOrderNotActive()
+			}
+			return false, nil
+		}
+	}
+	if wantNumeric {
+		return false, s.keyOrderNotActive()
+	}
+	return false, nil
+}
+
+// indexMissing reports whether err answers an index read for a name no index
+// holds, or a shard with no index subsystem (whose proposal reports it).
+func indexMissing(err error) bool {
+	var missing *index.NotFoundError
+	var unconfigured *statemachine.ServiceNotConfiguredError
+	return errors.As(err, &missing) || errors.As(err, &unconfigured)
+}
+
+// probeValueType reads whether an index holds name, and whether it is
+// numeric, through a scan bounded by valueTypeProbeBound, for a state machine
+// that does not answer index.IndexDefinitionRequest.
+func (s *IndexService) probeValueType(ctx context.Context, name string) (exists, numeric bool, err error) {
+	bound := []byte(valueTypeProbeBound)
+	result, err := s.host.SyncRead(ctx, s.shardID, IndexScanRequest{IndexName: name, Start: bound, End: bound})
+	if err != nil {
+		if indexMissing(err) {
+			return false, false, nil
+		}
+		var unparsed *index.InvalidNumericBoundError
+		if errors.As(err, &unparsed) {
+			return true, true, nil
+		}
+		return false, false, s.translateReadError(err)
+	}
+	if _, ok := result.(map[string][][]byte); !ok {
+		return false, false, &unexpectedResultTypeError{}
+	}
+	return true, false, nil
+}
+
+// keyOrderNotActive is the refusal of a create only the key-order form could
+// apply alike on every member: the feature that form waits for.
+func (s *IndexService) keyOrderNotActive() error {
+	missing := featuregate.IndexKeyOrder
+	if !s.catalogEnabled() {
+		missing = featuregate.IndexCatalog
+	}
+	return &feature.NotActiveError{Feature: missing, ShardID: s.shardID}
 }
 
 // featureEnabled reports whether a command proposed now may rely on f: on a
@@ -262,6 +399,24 @@ func (s *IndexService) Scan(ctx context.Context, indexName string, start, end []
 		return nil, &unexpectedResultTypeError{}
 	}
 	return entries, nil
+}
+
+// Page returns one page of the specified index via a linearizable read. The
+// limit is checked before the read, so a page outside the maximum costs none.
+func (s *IndexService) Page(ctx context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	if err := index.ValidatePageLimit(req.Limit); err != nil {
+		return nil, err
+	}
+	result, err := s.host.SyncRead(ctx, s.shardID, req)
+	if err != nil {
+		return nil, s.translateReadError(err)
+	}
+
+	page, ok := result.(*index.Page)
+	if !ok || page == nil {
+		return nil, &unexpectedResultTypeError{}
+	}
+	return page, nil
 }
 
 // ListIndexes returns the names of all registered indexes via a linearizable read.

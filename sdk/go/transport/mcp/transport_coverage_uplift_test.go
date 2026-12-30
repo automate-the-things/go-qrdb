@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Coverage-uplift tests for the MCP SDK transport. These tests target
 // previously-uncovered code paths:
@@ -45,6 +44,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -878,14 +878,16 @@ func TestWatchPoll_DeliversFullEvent(t *testing.T) {
 }
 
 // TestWatchPoll_TransientErrorRetries exercises the qrdb_watch error branch
-// followed by recovery. The first call returns an error result; the second
+// followed by recovery. The first call returns an unavailable node; the second
 // returns a valid (empty) result. The poll loop must retry after the
 // transient error.
 func TestWatchPoll_TransientErrorRetries(t *testing.T) {
 	scripts := map[string][]func() (*mcp.CallToolResult, error){
 		"qrdb_watch": {
 			func() (*mcp.CallToolResult, error) {
-				return mcp.NewToolResultError("temporary"), nil
+				res := mcp.NewToolResultError("node is draining")
+				res.StructuredContent = wire.ErrorEnvelope{Error: &wire.ErrorPayload{Code: wire.CodeUnavailable, Message: "node is draining"}}
+				return res, nil
 			},
 			func() (*mcp.CallToolResult, error) {
 				return mcp.NewToolResultText(`{"events":[{"type":"PUT","kv":{"Key":"a2V5","Value":"dg=="}}],"revision":3,"watch_id":1}`), nil

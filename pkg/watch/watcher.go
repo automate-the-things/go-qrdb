@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package watch
 
@@ -415,6 +414,24 @@ func (w *watcher) deliverProgress(resp WatchResponse) {
 		resp.Revision = w.lastQueued
 	}
 	_ = w.enqueue(resp)
+}
+
+// deliverMark queues a WithProgressNotify watch's progress mark at rev: every
+// event of the watch at or below rev is already queued. whole is the highest
+// revision none of whose events is still on its way to the watch, so the mark
+// is raised to the highest revision queued on the watch when that is at or
+// below whole, and never to a revision still being delivered. It is raised to
+// the last mark sent, so marks never go backwards. A cancelled watcher gets no
+// mark.
+func (w *watcher) deliverMark(rev, whole int64) {
+	w.deliverMu.Lock()
+	defer w.deliverMu.Unlock()
+	if w.lastQueued <= whole {
+		rev = max(rev, w.lastQueued)
+	}
+	// Written only by enqueue, which holds deliverMu.
+	rev = max(rev, w.lastProgress)
+	_ = w.enqueue(WatchResponse{WatchID: int64(w.id), Revision: rev, Progress: true})
 }
 
 // isProgress reports whether resp is a progress response (no events).

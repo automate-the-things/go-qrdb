@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package role
 
@@ -42,7 +41,8 @@ const retiredPermission permission.Permission = "sdlc:register"
 // countingKVStore: a memKVStore that counts writes
 // ---------------------------------------------------------------------------
 
-// countingKVStore wraps memKVStore and counts Put and Delete calls, so a test
+// countingKVStore wraps memKVStore and counts Put, CompareAndSwap and Delete
+// calls, so a test
 // can assert that a reconcile pass wrote NOTHING rather than merely that it
 // reported no changes. The two are different claims: a store that rewrote every
 // built-in with an identical value would still report an empty diff.
@@ -64,6 +64,11 @@ func (c *countingKVStore) Put(ctx context.Context, key string, value []byte) err
 func (c *countingKVStore) Delete(ctx context.Context, key string) error {
 	c.deletes.Add(1)
 	return c.memKVStore.Delete(ctx, key)
+}
+
+func (c *countingKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	c.puts.Add(1)
+	return c.memKVStore.CompareAndSwap(ctx, key, expected, next)
 }
 
 func (c *countingKVStore) writes() int64 { return c.puts.Load() + c.deletes.Load() }
@@ -916,7 +921,7 @@ func TestReconcileBuiltInRoles_WriteFailurePropagates(t *testing.T) {
 	}
 }
 
-// putFailKVStore fails Put once armed, so a reconcile can be interrupted after
+// putFailKVStore fails Put and CompareAndSwap once armed, so a reconcile can be interrupted after
 // its reads succeed.
 type putFailKVStore struct {
 	*memKVStore
@@ -928,6 +933,13 @@ func (p *putFailKVStore) Put(ctx context.Context, key string, value []byte) erro
 		return errors.New("write refused")
 	}
 	return p.memKVStore.Put(ctx, key, value)
+}
+
+func (p *putFailKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if p.fail.Load() {
+		return false, errors.New("write refused")
+	}
+	return p.memKVStore.CompareAndSwap(ctx, key, expected, next)
 }
 
 // ---------------------------------------------------------------------------
@@ -1082,13 +1094,14 @@ func TestMarshalRole_NeverPersistsDerivedDrift(t *testing.T) {
 	}
 
 	// Force drift onto the in-memory value, then take the ordinary update path.
-	loaded, err := svc.GetRole(ctx, created.ID)
+	ks := &kvRoleStore{store: kv}
+	loaded, base, err := ks.loadRole(ctx, created.ID)
 	if err != nil {
-		t.Fatalf("GetRole: %v", err)
+		t.Fatalf("loadRole: %v", err)
 	}
 	loaded.RetiredPermissions = []permission.Permission{retiredPermission}
-	if err := (&kvRoleStore{store: kv}).putRole(ctx, loaded, "test"); err != nil {
-		t.Fatalf("putRole: %v", err)
+	if outcome, err := ks.putRole(ctx, base, loaded, "test"); outcome != putCommitted {
+		t.Fatalf("putRole = %v, %v; want committed", outcome, err)
 	}
 
 	raw, err := kv.Get(ctx, primaryKey(created.ID))
