@@ -18,8 +18,20 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -325,4 +337,326 @@ func testForeignLease(t *testing.T, txn service.TransactionServicer, mvcc servic
 	if got := acct.Usage(lockTenantA); got != 0 {
 		t.Fatalf("usage after a refused foreign lease = %d, want 0", got)
 	}
+}
+
+// txnLeaseHost is a host over a real MVCC engine that counts the proposals,
+// answers the etcd-txn feature inactive while inactive is set, and runs
+// before once, after a call has decided to propose and before its entry
+// applies.
+type txnLeaseHost struct {
+	service.Host
+	inactive  bool
+	proposals int
+	before    func()
+}
+
+func (h *txnLeaseHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return !h.inactive || f != featuregate.EtcdTxn
+}
+
+func (h *txnLeaseHost) proposing() {
+	h.proposals++
+	if before := h.before; before != nil {
+		h.before = nil
+		before()
+	}
+}
+
+func (h *txnLeaseHost) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
+	h.proposing()
+	return h.Host.SyncPropose(ctx, shardID, cmd)
+}
+
+func (h *txnLeaseHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error) {
+	h.proposing()
+	return h.Host.ProposeWithMode(ctx, shardID, cmd, mode)
+}
+
+var _ service.FeatureGatedHost = (*txnLeaseHost)(nil)
+
+// txnLeaseScene is a database two tenants share by key prefix, over a
+// txnLeaseHost.
+type txnLeaseScene struct {
+	host *txnLeaseHost
+	reg  service.Registry
+	// raw is the database's own MVCC service, under every namespace.
+	raw  service.MVCCKVServicer
+	txn  service.TransactionServicer
+	mvcc service.MVCCKVServicer
+}
+
+func newTxnLeaseScene(t *testing.T) *txnLeaseScene {
+	t.Helper()
+	hub := watch.NewHub()
+	eng, err := engine.NewMVCCEngine(memory.NewStorage(), engine.WithMVCCLessor(lease.NewLessor()), engine.WithMVCCWatchHub(hub))
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	local := backend.NewLocalBackend(eng)
+	t.Cleanup(func() { _ = local.Close() })
+	host := &txnLeaseHost{Host: local}
+	raw := service.NewMVCCKVService(host, shard.ShardKV)
+	dbReg := NewDatabaseServiceRegistry(lockTestDB)
+	dbReg.Register(lockTestDB, &DatabaseServices{
+		Name:        lockTestDB,
+		ShardID:     shard.ShardKV,
+		KV:          service.NewKVService(host, shard.ShardKV),
+		MVCC:        raw,
+		Batch:       service.NewBatchService(host, shard.ShardKV),
+		Transaction: service.NewTransactionService(host, shard.ShardKV),
+		Lease:       service.NewLeaseService(host, shard.ShardKV),
+		Watch:       service.NewWatchService(hub),
+	})
+	s := &txnLeaseScene{host: host, raw: raw, reg: NewRESTServiceRegistry(dbReg, nil, tenantid.System,
+		WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationPrefix}))}
+	if s.txn, err = s.reg.TransactionService(lockTenantA, lockTestDB); err != nil {
+		t.Fatalf("TransactionService: %v", err)
+	}
+	if s.mvcc, err = s.reg.MVCCService(lockTenantA, lockTestDB); err != nil {
+		t.Fatalf("MVCCService: %v", err)
+	}
+	return s
+}
+
+// leases is tenantID's lease service.
+func (s *txnLeaseScene) leases(t *testing.T, tenantID string) service.LeaseServicer {
+	t.Helper()
+	leases, err := s.reg.LeaseService(tenantID, lockTestDB)
+	if err != nil {
+		t.Fatalf("LeaseService(%s): %v", tenantID, err)
+	}
+	return leases
+}
+
+// refused fails t unless success/failure is refused because of lease id,
+// proven not stored.
+func (s *txnLeaseScene) refused(t *testing.T, what string, id int64, success, failure []service.Op) {
+	t.Helper()
+	var notFound *service.LeaseNotFoundError
+	_, err := s.txn.Execute(t.Context(), nil, success, failure)
+	if !errors.As(err, &notFound) || notFound.LeaseID != id || !errors.Is(err, service.ErrNotStored) {
+		t.Fatalf("%s: err = %v, want *service.LeaseNotFoundError{%d} not stored", what, err, id)
+	}
+}
+
+// stored fails t unless key is stored under lease id.
+func (s *txnLeaseScene) stored(t *testing.T, key string, id int64) {
+	t.Helper()
+	kv, err := s.mvcc.GetRevision(t.Context(), key)
+	if err != nil || kv.LeaseID != id {
+		t.Fatalf("%s: kv = %+v err = %v, want it stored under lease %d", key, kv, err, id)
+	}
+}
+
+// absent fails t if key is stored.
+func (s *txnLeaseScene) absent(t *testing.T, key string) {
+	t.Helper()
+	var notFound *service.KeyNotFoundError
+	if kv, err := s.mvcc.GetRevision(t.Context(), key); !errors.As(err, &notFound) {
+		t.Fatalf("%s: kv = %+v err = %v, want *service.KeyNotFoundError", key, kv, err)
+	}
+}
+
+func leasedPut(key string, id int64) service.Op {
+	return service.Op{Type: service.OpPut, Key: []byte(key), Value: []byte(key), LeaseID: id}
+}
+
+func nestedCompareTxn(cmps []service.Compare, success, failure []service.Op) service.Op {
+	return service.Op{Type: service.OpTxn, Txn: &service.TxnOp{Compares: cmps, Success: success, Failure: failure}}
+}
+
+// TestNamespacedTransaction_FeatureInactiveDecidesLeasesFirst proves that
+// while the cluster has not activated etcd-txn, whose format the guard needs,
+// a put naming the database's own lease applies in either branch, and one
+// naming a foreign or a revoked lease is refused before anything is
+// proposed, even in the branch that would not run; once the feature is
+// active the same transaction is decided by the entry and applies.
+func TestNamespacedTransaction_FeatureInactiveDecidesLeasesFirst(t *testing.T) {
+	s := newTxnLeaseScene(t)
+	ctx := t.Context()
+	own := grantLease(t, s.reg)
+	foreign, err := s.leases(t, lockTenantB).Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant(B): %v", err)
+	}
+	revoked := grantLease(t, s.reg)
+	if err := s.leases(t, lockTenantA).Revoke(ctx, revoked); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+
+	s.host.inactive = true
+	resp, err := s.txn.Execute(ctx, nil, []service.Op{leasedPut("then", own)}, []service.Op{leasedPut("else", own)})
+	if err != nil || !resp.Succeeded || len(resp.Responses) != 1 {
+		t.Fatalf("own lease: resp = %+v err = %v, want success with one response", resp, err)
+	}
+	s.stored(t, "then", own)
+	plain := []service.Op{leasedPut("plain", 0)}
+	before := s.host.proposals
+	for what, id := range map[string]int64{"foreign lease": foreign.ID, "revoked lease": revoked} {
+		s.refused(t, what+", branch that runs", id, []service.Op{leasedPut("refused", id)}, nil)
+		s.refused(t, what+", branch that does not run", id, plain, []service.Op{leasedPut("refused", id)})
+	}
+	if got := s.host.proposals - before; got != 0 {
+		t.Fatalf("refused transactions made %d proposals, want 0", got)
+	}
+	s.absent(t, "plain")
+
+	s.host.inactive = false
+	if resp, err := s.txn.Execute(ctx, nil, plain, []service.Op{leasedPut("refused", foreign.ID)}); err != nil || !resp.Succeeded {
+		t.Fatalf("active, foreign lease in the branch that does not run: resp = %+v err = %v, want success", resp, err)
+	}
+	s.absent(t, "refused")
+}
+
+// TestTransaction_LeaseDecidedAtTheEntrysPosition proves that a leased put is
+// judged by what holds when its entry applies: a lease revoked, or no longer
+// recorded as the database's own, between the call and the apply refuses the
+// transaction whole on the branch that runs and fails nothing on the other.
+func TestTransaction_LeaseDecidedAtTheEntrysPosition(t *testing.T) {
+	changes := map[string]func(*testing.T, *txnLeaseScene, int64){
+		"revoked": func(t *testing.T, s *txnLeaseScene, id int64) {
+			if err := s.leases(t, lockTenantA).Revoke(t.Context(), id); err != nil {
+				t.Errorf("Revoke: %v", err)
+			}
+		},
+		// The lease lives on, so only the ownership can refuse the put.
+		"no longer owned": func(t *testing.T, s *txnLeaseScene, id int64) {
+			keys, err := s.raw.ListAll(t.Context(), "")
+			if err != nil {
+				t.Errorf("ListAll: %v", err)
+			}
+			deleted := 0
+			for _, key := range keys {
+				if kv, err := s.raw.GetRevision(t.Context(), key); err != nil || kv.LeaseID != id {
+					continue
+				}
+				if err := s.raw.Delete(t.Context(), key); err != nil {
+					t.Errorf("Delete %q: %v", key, err)
+				}
+				deleted++
+			}
+			if deleted != 1 {
+				t.Errorf("deleted %d keys under lease %d, want its ownership record alone", deleted, id)
+			}
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			s := newTxnLeaseScene(t)
+			for _, branch := range []string{"runs", "does not run"} {
+				id := grantLease(t, s.reg)
+				changed := false
+				s.host.before = func() {
+					changed = true
+					change(t, s, id)
+				}
+				leased := []service.Op{leasedPut("sibling", 0), leasedPut("leased", id)}
+				if branch == "runs" {
+					s.refused(t, branch, id, leased, nil)
+				} else if resp, err := s.txn.Execute(t.Context(), nil, []service.Op{leasedPut("plain", 0)}, leased); err != nil || !resp.Succeeded {
+					t.Fatalf("branch that %s: resp = %+v err = %v, want success", branch, resp, err)
+				}
+				if !changed {
+					t.Fatalf("branch that %s: refused before the lease changed", branch)
+				}
+				s.absent(t, "sibling")
+				s.absent(t, "leased")
+			}
+			s.stored(t, "plain", 0)
+		})
+	}
+}
+
+// TestTransaction_GuardAnswersAreRemoved proves that a caller reads one
+// response per operation it sent, in its order, whichever branch runs and at
+// every level, however many leases the branches name.
+func TestTransaction_GuardAnswersAreRemoved(t *testing.T) {
+	s := newTxnLeaseScene(t)
+	ctx := t.Context()
+	one, two := grantLease(t, s.reg), grantLease(t, s.reg)
+	for _, key := range []string{"a", "b", "c"} {
+		if err := s.mvcc.Put(ctx, key, []byte(key)); err != nil {
+			t.Fatalf("Put %s: %v", key, err)
+		}
+	}
+	get := func(key string) service.Op { return service.Op{Type: service.OpGet, Key: []byte(key)} }
+	fails := []service.Compare{{Key: []byte("a"), Target: service.CompareLease, Result: service.CompareEqual, Lease: one}}
+	inner := nestedCompareTxn(fails, []service.Op{leasedPut("unrun", two)}, []service.Op{get("c"), leasedPut("inner", one), leasedPut("inner-2", two)})
+	middle := nestedCompareTxn(nil, []service.Op{leasedPut("middle", two), get("b"), inner}, []service.Op{leasedPut("unrun", one)})
+	ops := []service.Op{get("a"), leasedPut("top", one), leasedPut("top-2", two), middle, get("c")}
+
+	read := func(t *testing.T, r service.OpResponse, key string) {
+		t.Helper()
+		if len(r.Kvs) != 1 || string(r.Kvs[0].Value) != key {
+			t.Fatalf("response = %+v, want the read of %s", r, key)
+		}
+	}
+	level := func(t *testing.T, r *service.TransactionResponse, succeeded bool, n int) []service.OpResponse {
+		t.Helper()
+		if r == nil || r.Succeeded != succeeded || len(r.Responses) != n {
+			t.Fatalf("transaction response = %+v, want Succeeded %v with %d responses", r, succeeded, n)
+		}
+		return r.Responses
+	}
+	for name, tc := range map[string]struct {
+		cmps             []service.Compare
+		success, failure []service.Op
+	}{
+		"success branch": {nil, ops, []service.Op{leasedPut("unrun", one)}},
+		"failure branch": {fails, []service.Op{leasedPut("unrun", one)}, ops},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := s.txn.Execute(t.Context(), tc.cmps, tc.success, tc.failure)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			top := level(t, resp, tc.cmps == nil, 5)
+			read(t, top[0], "a")
+			read(t, top[4], "c")
+			mid := level(t, top[3].Txn, true, 3)
+			read(t, mid[1], "b")
+			read(t, level(t, mid[2].Txn, false, 3)[0], "c")
+			for key, id := range map[string]int64{"top": one, "top-2": two, "middle": two, "inner": one, "inner-2": two} {
+				s.stored(t, key, id)
+			}
+			s.absent(t, "unrun")
+		})
+	}
+}
+
+// TestNamespacedTransaction_GuardAtTheDepthBoundIsRefusedFirst proves that a
+// guard counts towards protocol.MaxTxnDepth before the proposal: a
+// transaction nested that many levels deep applies without a lease, is
+// refused with nothing proposed when its deepest branch names one, and
+// applies with it at one level less.
+func TestNamespacedTransaction_GuardAtTheDepthBoundIsRefusedFirst(t *testing.T) {
+	s := newTxnLeaseScene(t)
+	own := grantLease(t, s.reg)
+	levels := func(n int, op service.Op) []service.Op {
+		ops := []service.Op{op}
+		for range n {
+			ops = []service.Op{nestedCompareTxn(nil, ops, nil)}
+		}
+		return ops
+	}
+	for _, tc := range []struct {
+		key    string
+		levels int
+		lease  int64
+	}{{"unleased", protocol.MaxTxnDepth, 0}, {"below", protocol.MaxTxnDepth - 1, own}} {
+		if _, err := s.txn.Execute(t.Context(), nil, levels(tc.levels, leasedPut(tc.key, tc.lease)), nil); err != nil {
+			t.Fatalf("%s, %d levels: %v", tc.key, tc.levels, err)
+		}
+		s.stored(t, tc.key, tc.lease)
+	}
+	before := s.host.proposals
+	var encode *service.EncodeRequestError
+	_, err := s.txn.Execute(t.Context(), nil, levels(protocol.MaxTxnDepth, leasedPut("deep", own)), nil)
+	if !errors.As(err, &encode) || !errors.Is(err, service.ErrNotStored) {
+		t.Fatalf("leased at the bound: err = %v, want *service.EncodeRequestError not stored", err)
+	}
+	if got := s.host.proposals - before; got != 0 {
+		t.Fatalf("leased at the bound: %d proposals, want 0", got)
+	}
+	s.absent(t, "deep")
 }
