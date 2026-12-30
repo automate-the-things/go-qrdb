@@ -465,3 +465,30 @@ func TestReclaimDatabaseKeyspace_CatalogRecordOutlivesItsLeases(t *testing.T) {
 		}
 	}
 }
+
+// refusingLeases answers every list of the leases with err.
+type refusingLeases struct {
+	LeaseServicer
+	err error
+}
+
+func (l refusingLeases) Leases(context.Context) ([]*Lease, error) { return nil, l.err }
+
+// noQueryCase is the refusal of an engine with no case for a query's type.
+type noQueryCase struct{ unsupported bool }
+
+func (noQueryCase) Error() string { return "invalid query" }
+
+func (e noQueryCase) UnsupportedQueryType() bool { return e.unsupported }
+
+// TestDatabaseLeases_OnlyAnEngineWithoutLeasesHasNone checks that a drop
+// goes on where the engine keeps no leases, and stops at any other failure.
+func TestDatabaseLeases_OnlyAnEngineWithoutLeasesHasNone(t *testing.T) {
+	ids, err := databaseLeases(t.Context(), refusingLeases{err: &ReadError{Err: noQueryCase{unsupported: true}}}, false, "acme", "orders")
+	require.NoError(t, err)
+	require.Empty(t, ids)
+
+	_, err = databaseLeases(t.Context(), refusingLeases{err: &ReadError{Err: noQueryCase{}}}, false, "acme", "orders")
+	var fence *DropFenceError
+	require.ErrorAs(t, err, &fence)
+}
