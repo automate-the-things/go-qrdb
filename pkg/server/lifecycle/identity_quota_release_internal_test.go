@@ -1,0 +1,290 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package lifecycle
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
+)
+
+// releaseFaultKV holds tenant records whose reads and swaps a test can fail.
+type releaseFaultKV struct {
+	*kvstore.MemoryKVStore
+	onGet  func() error
+	onSwap func(swap func() (bool, error)) (bool, error)
+}
+
+func (f *releaseFaultKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if f.onGet != nil {
+		if err := f.onGet(); err != nil {
+			return nil, err
+		}
+	}
+	return f.MemoryKVStore.Get(ctx, key)
+}
+
+func (f *releaseFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	swap := func() (bool, error) { return f.MemoryKVStore.CompareAndSwap(ctx, key, expected, next) }
+	if f.onSwap != nil {
+		return f.onSwap(swap)
+	}
+	return swap()
+}
+
+type noRoleHolders struct{}
+
+func (noRoleHolders) RevokeRole(context.Context, string, string) (int, error) { return 0, nil }
+
+// releaseFixture is a tenant "acme" with a user and a role store metered
+// through its record.
+type releaseFixture struct {
+	kv      *releaseFaultKV
+	tenants tenant.TenantServicer
+	logs    *bytes.Buffer
+	// create makes an object of the resource and returns its delete.
+	create map[quota.Resource]func(t *testing.T, name string) (remove func() error)
+}
+
+func newReleaseFixture(t *testing.T, limit int64) *releaseFixture {
+	t.Helper()
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	f := &releaseFixture{kv: &releaseFaultKV{MemoryKVStore: kvstore.NewMemoryKVStore()}, logs: &bytes.Buffer{}}
+	var err error
+	if f.tenants, err = tenant.NewKVTenantService(f.kv, discardLog()); err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	firstAdmin := tenant.WithFirstAdmin(tenant.FirstAdminBinderFunc(
+		func(context.Context, *tenant.TenantInfo) error { return nil }))
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", "", firstAdmin); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := f.tenants.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxUsers: limit, MaxRoles: limit}); err != nil {
+		t.Fatalf("UpdateQuotas: %v", err)
+	}
+	userQuota, roleQuota, err := IdentityQuotaOptions(f.tenants, slog.New(slog.NewTextHandler(f.logs, nil)))
+	if err != nil {
+		t.Fatalf("IdentityQuotaOptions: %v", err)
+	}
+	idGen, err := dao.NewSnowflakeGenerator(1)
+	if err != nil {
+		t.Fatalf("NewSnowflakeGenerator: %v", err)
+	}
+	store := kvstore.NewMemoryKVStore()
+	users, err := user.NewStore(store, idGen, userQuota)
+	if err != nil {
+		t.Fatalf("user.NewStore: %v", err)
+	}
+	roles, err := role.NewStore(store, roleQuota, role.WithHolderRevoker(noRoleHolders{}))
+	if err != nil {
+		t.Fatalf("role.NewStore: %v", err)
+	}
+	f.create = map[quota.Resource]func(*testing.T, string) func() error{
+		quota.ResourceUsers: func(t *testing.T, name string) func() error {
+			t.Helper()
+			u, err := users.CreateUser(ctx, &user.CreateUserRequest{Username: name, TenantID: "acme", WithoutEmailLoginKey: true})
+			if err != nil {
+				t.Fatalf("CreateUser(%s): %v", name, err)
+			}
+			return func() error { return users.DeleteUser(ctx, u.ID) }
+		},
+		quota.ResourceRoles: func(t *testing.T, name string) func() error {
+			t.Helper()
+			r, err := roles.CreateRole(ctx, &role.CreateRoleRequest{
+				Name: name, TenantID: "acme", Permissions: []permission.Permission{permission.UsersRead},
+			})
+			if err != nil {
+				t.Fatalf("CreateRole(%s): %v", name, err)
+			}
+			return func() error { return roles.DeleteRole(ctx, r.ID) }
+		},
+	}
+	return f
+}
+
+func (f *releaseFixture) requireUsage(t *testing.T, resource quota.Resource, want int64) {
+	t.Helper()
+	got, err := f.tenants.GetQuotaUsage(context.Background(), "acme", resource)
+	if err != nil || got != want {
+		t.Fatalf("%s usage = %d (%v), want %d", resource, got, err, want)
+	}
+}
+
+// requireLogged checks that the release was logged want times, each with its
+// tenant and resource.
+func (f *releaseFixture) requireLogged(t *testing.T, resource quota.Resource, want int) {
+	t.Helper()
+	logs := f.logs.String()
+	if strings.Count(logs, "\n") != want || strings.Count(logs, "tenant_id=acme resource="+resource.String()+" ") != want {
+		t.Fatalf("logs = %q, want %d lines with the tenant and %s", logs, want, resource)
+	}
+}
+
+func forEachIdentityResource(t *testing.T, test func(t *testing.T, resource quota.Resource)) {
+	t.Helper()
+	for _, resource := range []quota.Resource{quota.ResourceUsers, quota.ResourceRoles} {
+		t.Run(resource.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { test(t, resource) })
+		})
+	}
+}
+
+// A release whose first write provably changed nothing is tried again, and
+// the slot is usable afterwards.
+func TestIdentityQuota_AFailedReleaseIsRepeated(t *testing.T) {
+	// failFirst answers fail for the first n calls and nil from then on.
+	failFirst := func(n int, fail error) func() error {
+		return func() error {
+			if n--; n >= 0 {
+				return fail
+			}
+			return nil
+		}
+	}
+	for name, arm := range map[string]func(kv *releaseFaultKV){
+		"record unreadable": func(kv *releaseFaultKV) {
+			kv.onGet = failFirst(1, errors.New("injected read failure"))
+		},
+		"write refused": func(kv *releaseFaultKV) {
+			refuse := failFirst(1, &service.CommandConflictError{Message: "injected refusal"})
+			kv.onSwap = func(swap func() (bool, error)) (bool, error) {
+				if err := refuse(); err != nil {
+					return false, err
+				}
+				return swap()
+			}
+		},
+		"every swap lost": func(kv *releaseFaultKV) {
+			// The tenant service gives up after eight lost swaps.
+			lose := failFirst(8, errors.New("lost"))
+			kv.onSwap = func(swap func() (bool, error)) (bool, error) {
+				if lose() != nil {
+					return false, nil
+				}
+				return swap()
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forEachIdentityResource(t, func(t *testing.T, resource quota.Resource) {
+				f := newReleaseFixture(t, 1)
+				remove := f.create[resource](t, "one")
+				f.requireUsage(t, resource, 1)
+				arm(f.kv)
+				if err := remove(); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+				f.requireUsage(t, resource, 0)
+				f.requireLogged(t, resource, 0)
+				f.create[resource](t, "two")
+			})
+		})
+	}
+}
+
+// A decrement whose answer was lost may have committed, so it is not repeated:
+// a second one would free the slot of the object that is still there.
+func TestIdentityQuota_AReleaseOfUnknownOutcomeIsNotRepeated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		commits bool
+		err     error
+		usage   int64
+	}{
+		"committed":     {commits: true, err: &service.ProposeError{Err: errors.New("answer lost")}, usage: 1},
+		"not committed": {err: &service.ProposeError{Err: errors.New("answer lost")}, usage: 2},
+		"unmarked":      {commits: true, err: errors.New("unclassified"), usage: 1},
+		// The marker of an inner error does not settle an unknown outcome.
+		"refusal inside": {commits: true, err: &service.ProposeError{Err: &service.CommandConflictError{Message: "inner"}}, usage: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forEachIdentityResource(t, func(t *testing.T, resource quota.Resource) {
+				f := newReleaseFixture(t, 2)
+				remove := f.create[resource](t, "one")
+				f.create[resource](t, "two")
+				swaps := 0
+				f.kv.onSwap = func(swap func() (bool, error)) (bool, error) {
+					swaps++
+					if tc.commits {
+						if swapped, err := swap(); err != nil || !swapped {
+							t.Errorf("swap = %t, %v", swapped, err)
+						}
+					}
+					return false, tc.err
+				}
+				if err := remove(); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+				if swaps != 1 {
+					t.Fatalf("swaps = %d, want 1", swaps)
+				}
+				f.requireUsage(t, resource, tc.usage)
+				f.requireLogged(t, resource, 1)
+			})
+		})
+	}
+}
+
+// A release that keeps failing ends with its time limit and is logged once.
+func TestIdentityQuota_AReleaseThatKeepsFailingIsLoggedOnce(t *testing.T) {
+	forEachIdentityResource(t, func(t *testing.T, resource quota.Resource) {
+		f := newReleaseFixture(t, 1)
+		remove := f.create[resource](t, "one")
+		swaps := 0
+		f.kv.onSwap = func(func() (bool, error)) (bool, error) {
+			swaps++
+			return false, &service.CommandConflictError{Message: "injected refusal"}
+		}
+		start := time.Now()
+		if err := remove(); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		if took := time.Since(start); took != database.DropRollbackTimeout {
+			t.Fatalf("release took %s, want its limit of %s", took, database.DropRollbackTimeout)
+		}
+		// The pause grows to a second, so the tries stay few.
+		if swaps < 30 || swaps > 40 {
+			t.Fatalf("swaps = %d, want 30 to 40 within the limit", swaps)
+		}
+		f.requireUsage(t, resource, 1)
+		f.requireLogged(t, resource, 1)
+	})
+}
+
+// A tenant without a record took no slot, so there is nothing to give back.
+func TestIdentityQuota_ReleaseWithoutATenantRecordIsSilent(t *testing.T) {
+	f := newReleaseFixture(t, 1)
+	q := &identityQuota{}
+	if err := q.bind(f.tenants, slog.New(slog.NewTextHandler(f.logs, nil))); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	q.Release(context.Background(), "nobody", quota.ResourceUsers)
+	if f.logs.Len() != 0 {
+		t.Fatalf("logs = %q, want none", f.logs)
+	}
+}
