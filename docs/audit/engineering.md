@@ -763,7 +763,7 @@ map.
 | `pkg/quota/types.go` | `Entitlements.AllowReplicatedAudit` |
 | `pkg/tenant/service.go` | `TenantService.ReplicatedAuditEnabled` |
 | `pkg/service/audit_shard_resolver.go` | `AuditShardResolver`, `AuditIsolationLookup`, `SystemShardAuditResolver` |
-| `pkg/server/lifecycle/audit_home.go` | `homeAuditResolver`: an isolated tenant's trail to its home group, every other tenant's to the system shard; `BuildServices` gives it to the replicated logger and to the log service |
+| `pkg/server/lifecycle/audit_home.go` | `homeAuditResolver`: an isolated tenant's trail to its home group, or on a standalone node a barrier tenant's to the engine of its home (`auditGroups`, `localAuditHost`), every other tenant's to the system shard; `BuildServices` gives it to the replicated logger and to the log service |
 | `pkg/service/audit_replicated_logger.go` | `ReplicatedLogger` (`Emit`/`Query`/`VerifyTenantChain`), `routingTenant` |
 | `pkg/service/audit_optin_logger.go` | `AuditEntitlementLookup`, `OptInAuditLogger`, `TenantChainVerifier` |
 | `pkg/service/audit_errors.go` | `AuditFeatureNotActiveError`, `DedicatedTenantAuditNotSupportedError`, `ReplicatedAuditNotEntitledError` |
