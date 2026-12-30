@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -379,10 +380,21 @@ func (r *restServiceRegistry) countTenantCollections(ctx context.Context, tenant
 // dropped counts none: its drop gives their slots back. recorded says the
 // catalog lists the database, so one that does not resolve is counted as
 // empty only once its record is gone.
+//
+// A database held only by other nodes adds none here: this node cannot read
+// it, and refusing would refuse every create of the tenant on this node. Its
+// collections keep their slots, because the count only ever raises the
+// tenant's usage record, and the node that created them reserved them in it.
+//
+// The unnamed default database adds none for a tenant whose databases each
+// have their own shard: it has no placement, so it holds nothing.
 func (r *restServiceRegistry) countDatabaseCollections(ctx context.Context, tenantID, db string, recorded bool) (int64, error) {
 	svcs, err := r.resolve(tenantID, db)
 	if err != nil {
 		if _, dropping := errors.AsType[*database.DroppingError](err); dropping {
+			return 0, nil
+		}
+		if _, elsewhere := errors.AsType[*placement.NotAReplicaError](err); elsewhere || errors.Is(err, placement.ErrEmptyDatabase) {
 			return 0, nil
 		}
 		_, unknown := errors.AsType[*rest.DatabaseNotFoundError](err)
