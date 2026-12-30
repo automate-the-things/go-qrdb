@@ -22,7 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -322,7 +322,7 @@ func sameNames(got, want []string) bool {
 // would list none, and a backup would miss the database without an error.
 func TestHomeCatalogKey_IsTheKeyTheCatalogWrites(t *testing.T) {
 	ctx := context.Background()
-	kv := kvstore.NewMemoryKVStore()
+	kv := kvstoretest.NewGuardedMemoryStore()
 	cat, err := database.NewKVCatalog(kv, nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
