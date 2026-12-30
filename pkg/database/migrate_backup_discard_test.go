@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -35,7 +36,7 @@ func failBackupRemoves(t *testing.T, dir string) (heal func()) {
 		if p == backup || strings.HasPrefix(p, backup+string(filepath.Separator)) {
 			return errInjected
 		}
-		return os.Remove(p)
+		return testfs.Remove(p)
 	})
 	t.Cleanup(restore)
 	return restore

@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -54,10 +55,10 @@ func identityOf(t *testing.T, path string) seal.DirIdentity {
 
 func writeIdentityFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := testfs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := testfs.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
@@ -221,7 +222,7 @@ func TestRecoverInterruptedMigration_RemovesInterruptedClaim(t *testing.T) {
 	cases := map[string]func(t *testing.T, root string){
 		"never created": func(*testing.T, string) {},
 		"empty": func(t *testing.T, root string) {
-			if err := os.Mkdir(root, 0o700); err != nil {
+			if err := testfs.Mkdir(root, 0o700); err != nil {
 				t.Fatalf("mkdir: %v", err)
 			}
 		},
@@ -276,10 +277,7 @@ func TestRecoverInterruptedMigration_LegacyRetryRecordsOnlyOutstanding(t *testin
 	writeIdentityFile(t, filepath.Join(dirA+keyedSuffix, "partial"), "a")
 	locked := filepath.Join(dirB+keyedSuffix, "sub")
 	writeIdentityFile(t, filepath.Join(locked, "partial"), "b")
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatalf("lock: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	unlock := testfs.HoldMode(t, locked, 0o500)
 	putIdentityJournal(t, backend, &seal.MigrationJournal{
 		Phase:          seal.PhaseCopying,
 		TargetStrategy: seal.StrategyPassphrase,
@@ -304,7 +302,6 @@ func TestRecoverInterruptedMigration_LegacyRetryRecordsOnlyOutstanding(t *testin
 	// The remaining tree now lives under that identity, not at the fixed
 	// sibling path.
 	moved := filepath.Join(stagingRoot(dirB, idB), stagingStoreName, "sub")
-	t.Cleanup(func() { _ = os.Chmod(moved, 0o700) })
 	wantIdentityFile(t, filepath.Join(moved, "partial"), "b")
 	if _, err := os.Lstat(dirB + keyedSuffix); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the outstanding tree must leave the fixed sibling path, lstat err = %v", err)
@@ -314,9 +311,7 @@ func TestRecoverInterruptedMigration_LegacyRetryRecordsOnlyOutstanding(t *testin
 	// the retry: neither is this migration's, and both survive it.
 	writeIdentityFile(t, filepath.Join(dirA+keyedSuffix, "operator-file"), "keep me")
 	writeIdentityFile(t, filepath.Join(dirB+keyedSuffix, "operator-file"), "keep me too")
-	if err := os.Chmod(moved, 0o700); err != nil {
-		t.Fatalf("unlock: %v", err)
-	}
+	unlock()
 	if err := RecoverInterruptedMigration(context.Background(), backend, "root-key", nil); err != nil {
 		t.Fatalf("retry: %v", err)
 	}

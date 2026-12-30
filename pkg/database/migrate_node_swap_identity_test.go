@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // replaceStoreAtCommitJournal replaces the verified store inside dir's
@@ -171,7 +172,7 @@ func TestRecoverInterruptedMigration_ReplacementAfterOwnerCheckSurvives(t *testi
 func TestRecoverInterruptedMigration_PostSwapReplacementLeft(t *testing.T) {
 	cases := map[string]func(t *testing.T, root string){
 		"empty": func(t *testing.T, root string) {
-			if err := os.MkdirAll(root, 0o700); err != nil {
+			if err := testfs.MkdirAll(root, 0o700); err != nil {
 				t.Fatalf("mkdir: %v", err)
 			}
 		},

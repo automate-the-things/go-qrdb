@@ -15,6 +15,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // rootedBackend is a backend that owns a store root of its own, the way a
@@ -50,7 +51,7 @@ func (f *rootedFactory) Create(cfg DatabaseConfig, dataDir string) (Backend, err
 	if cfg.DataDir != "" {
 		root = cfg.DataDir
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
+	if err := testfs.MkdirAll(root, 0o700); err != nil {
 		return nil, errors.Join(err, be.Close())
 	}
 	r := root
@@ -1009,10 +1010,10 @@ func (f *materializingFactory) Create(cfg DatabaseConfig, dataDir string) (Backe
 		if d == "" {
 			continue
 		}
-		if err := os.MkdirAll(d, 0o750); err != nil {
+		if err := testfs.MkdirAll(d, 0o750); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(d, "000001.log"), []byte("x"), 0o600); err != nil {
+		if err := testfs.WriteFile(filepath.Join(d, "000001.log"), []byte("x"), 0o600); err != nil {
 			return nil, err
 		}
 	}

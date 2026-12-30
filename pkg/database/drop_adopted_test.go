@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -24,7 +25,7 @@ func (l *removalLog) install(t *testing.T) {
 		l.mu.Lock()
 		l.paths = append(l.paths, p)
 		l.mu.Unlock()
-		return os.Remove(p)
+		return testfs.Remove(p)
 	}))
 }
 

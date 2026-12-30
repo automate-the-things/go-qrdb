@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // initNoneBarrier returns an initialized none barrier over the shared backend.
@@ -1019,13 +1020,7 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(locked, "f"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("seed staging copy: %v", err)
 	}
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatalf("lock staging copy: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chmod(locked, 0o700)
-		_ = os.Chmod(held, 0o700)
-	})
+	unlock := testfs.HoldMode(t, locked, 0o500)
 
 	j := &seal.MigrationJournal{
 		Phase:          seal.PhaseCopying,
@@ -1062,9 +1057,10 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 
 	// The operator repairs the permissions and places a directory at the
 	// removed copy's path; the next boot removes the outstanding copy only.
-	if err := os.Chmod(held, 0o700); err != nil {
-		t.Fatalf("unlock staging copy: %v", err)
+	if _, serr := os.Stat(held); serr != nil {
+		t.Fatalf("the held copy must sit at the isolated path, stat err = %v", serr)
 	}
+	unlock()
 	marker := filepath.Join(stagingRoot(dirB, idB), "operator-file")
 	if err := os.MkdirAll(stagingRoot(dirB, idB), 0o700); err != nil {
 		t.Fatalf("mkdir replacement: %v", err)
