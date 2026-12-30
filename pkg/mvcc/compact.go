@@ -142,9 +142,14 @@ func (s *Store) validateRevision(revision, floor int64) error {
 
 // publishFloor makes revision prefix's floor in the in-memory snapshot.
 func (s *Store) publishFloor(prefix []byte, revision int64) {
+	s.publishFloors(func(cur *compactionFloors) *compactionFloors { return cur.with(prefix, revision) })
+}
+
+// publishFloors replaces the in-memory floor snapshot with next of it.
+func (s *Store) publishFloors(next func(*compactionFloors) *compactionFloors) {
 	for {
 		cur := s.floors.Load()
-		if s.floors.CompareAndSwap(cur, cur.with(prefix, revision)) {
+		if s.floors.CompareAndSwap(cur, next(cur)) {
 			return
 		}
 	}
@@ -330,12 +335,77 @@ func (s *Store) compactNodeInto(batch storage.Batch, revision int64) error {
 
 // publishNodeFloor makes revision the node floor in the in-memory snapshot.
 func (s *Store) publishNodeFloor(revision int64) {
-	for {
-		cur := s.floors.Load()
-		if s.floors.CompareAndSwap(cur, cur.withNode(revision)) {
-			return
+	s.publishFloors(func(cur *compactionFloors) *compactionFloors { return cur.withNode(revision) })
+}
+
+// ---------------------------------------------------------------------------
+// Erasing one key's history
+// ---------------------------------------------------------------------------
+
+// EraseKeyHistoryInBatch queues into batch the removal of every data entry of
+// key older than revision keep, with those entries' change-log entries, and
+// makes keep-1 the key's own floor: a read of key below keep, or a range read,
+// watch replay or change scan that covers key and starts below keep, is
+// refused with *RevisionCompactedError. No other key is touched, including a
+// longer key that begins with key.
+//
+// Unlike a compaction it keeps no entry live at the floor: it is for a value
+// that must not survive, so keep is the key's current entry, which the caller
+// wrote into the same batch.
+//
+// The entries are read through batch, and the floor is published at once, as
+// CompactPrefixInBatch does both and for the same reasons. An empty key or a
+// key whose current entry is not at keep is refused and nothing is queued.
+func (s *Store) EraseKeyHistoryInBatch(batch storage.Batch, key []byte, keep int64) error {
+	if len(key) == 0 {
+		return &CompactionError{Err: &EncodingError{Reason: "erase key history: empty key"}}
+	}
+	meta, err := s.getMetadataFrom(batch, key)
+	if err != nil {
+		return err
+	}
+	if meta.ModRevision != keep {
+		return &CompactionError{Err: &EncodingError{Reason: "erase key history: the kept revision is not the key's current one"}}
+	}
+	if err := eraseEntriesBelow(batch, key, keep); err != nil {
+		return err
+	}
+	if err := batch.Set(keyFloorKey(key), EncodeRevision(keep-1)); err != nil {
+		return &CompactionError{Err: err}
+	}
+	s.publishFloors(func(cur *compactionFloors) *compactionFloors { return cur.withKey(key, keep-1) })
+	return nil
+}
+
+// eraseEntriesBelow queues the deletion of key's data entries older than keep
+// and of their change-log entries.
+func eraseEntriesBelow(batch storage.Batch, key []byte, keep int64) error {
+	iter := batch.NewIterator(&storage.IteratorOptions{
+		LowerBound: DataKeyPrefix(key),
+		UpperBound: DataKeyUpperBound(key),
+	})
+	defer func() { _ = iter.Close() }()
+
+	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
+		raw := iter.Key()
+		entryKey, rev, err := DecodeDataKey(raw)
+		if err != nil {
+			return err
+		}
+		if rev >= keep || !bytes.Equal(entryKey, key) {
+			continue
+		}
+		if err := deleteKey(batch, EncodeRevIndexKey(rev, key)); err != nil {
+			return err
+		}
+		if err := deleteKey(batch, append([]byte(nil), raw...)); err != nil {
+			return err
 		}
 	}
+	if err := iter.Error(); err != nil {
+		return &CompactionError{Err: err}
+	}
+	return nil
 }
 
 // dataUserKey returns the user key an encoded data key carries, without

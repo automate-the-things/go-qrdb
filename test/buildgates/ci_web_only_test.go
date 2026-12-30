@@ -32,7 +32,6 @@ package buildgates
 //     (TestGoTestsReadingTypeScriptAreNotWebOnly).
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -227,49 +226,29 @@ var typeScriptRead = regexp.MustCompile(`"typescript"|sdk/typescript/`)
 
 func TestGoTestsReadingTypeScriptAreNotWebOnly(t *testing.T) {
 	root := repoRoot(t)
-	// Read each walked file through a handle scoped to the repository root, not the
-	// walked path, so a path swapped during the walk cannot escape it (gosec G122).
-	repo, err := os.OpenRoot(root)
-	if err != nil {
-		t.Fatalf("open the repository root: %v", err)
-	}
-	defer func() { _ = repo.Close() }()
 	found := map[string]bool{}
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, f := range repoGoFiles(t) {
+		if f.rel == "test/buildgates" || strings.HasPrefix(f.rel, "test/buildgates/") {
+			continue
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
+		if f.walkErr != nil {
+			t.Fatalf("walk the repository: %v", f.walkErr)
 		}
-		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			if d.Name() == ".git" || d.Name() == "node_modules" || rel == "test/buildgates" {
-				return filepath.SkipDir
-			}
-			return nil
+		if !strings.HasSuffix(f.rel, "_test.go") {
+			continue
 		}
-		if !strings.HasSuffix(rel, "_test.go") {
-			return nil
+		if f.readErr != nil {
+			t.Fatalf("walk the repository: %v", f.readErr)
 		}
-		b, err := repo.ReadFile(filepath.FromSlash(rel))
-		if err != nil {
-			return err
-		}
-		for _, line := range strings.Split(string(b), "\n") {
+		for _, line := range strings.Split(string(f.src), "\n") {
 			if strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
 			}
 			if typeScriptRead.MatchString(line) {
-				found[rel] = true
+				found[f.rel] = true
 				break
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk the repository: %v", err)
 	}
 	var got, want []string
 	for f := range found {

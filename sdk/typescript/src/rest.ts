@@ -1604,7 +1604,18 @@ export class RestClient implements Client {
                 // scanResult.entries as an array regardless of transport.
                 // Its keys are the indexed values, so they are read as sent.
                 const raw = await this.fetchRawJSON<{ entries?: Record<string, string[]> }>(
-                    `/index/scan${buildQuery({ index_name: indexName, start, end })}`,
+                    '/index/scan',
+                    {
+                        method: 'POST',
+                        // An empty bound is this method's open bound, and the
+                        // server's is an absent one: JSON.stringify leaves
+                        // undefined fields out.
+                        ...jsonBody({
+                            indexName,
+                            start: start || undefined,
+                            end: end || undefined,
+                        }),
+                    },
                 );
                 const entries = raw.entries ?? {};
                 return {
