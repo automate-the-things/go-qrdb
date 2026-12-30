@@ -359,9 +359,10 @@ curl --cacert ca.pem -u "$CLIENT_ID:$CLIENT_SECRET" https://qrdb.example.com:844
 - The SDK clients create the credential but have no option to send it.
 - A listener that requires a client certificate ends such a connection first.
   Set `tls.client_auth` to `request` to accept both.
-- The secret is held in the tenant's credential store under the name in
-  `secretRef`. The credential verbs refuse that name, so access to the store's
-  API gives no access to the secret. **A tenant without a barrier of its own has
+- The secret is held in the tenant's credential store, sealed like a named
+  credential, as the record `secretRef` refers to. It is not a named credential:
+  `secretRef` is not a name the credential verbs take, and no name leads to the
+  secret, so access to the store's API gives no access to it. **A tenant without a barrier of its own has
   no such store**, and is refused a client credential.
 
 A login gives the service no role. What it may do is what the ABAC policies that

@@ -50,7 +50,7 @@ func BuildServicePrincipals(resolver tenant.StoreResolver, shared kvstore.KVStor
 	if gate := storedFormRequired(host, featuregate.ServicePrincipalCredentials); gate != nil {
 		opts = append(opts, serviceprincipal.WithCredentialGate(gate))
 	}
-	if secrets := service.NewReservedCredentials(credentials); secrets != nil {
+	if secrets := service.NewServicePrincipalSecrets(credentials); secrets != nil {
 		opts = append(opts, serviceprincipal.WithSecretStore(secrets))
 	}
 	var store serviceprincipal.Store

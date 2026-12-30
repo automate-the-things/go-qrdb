@@ -27,7 +27,7 @@ const withheldName = "(reserved)"
 // of prefixes for the program that hosts the node. The service itself still
 // serves such a name; the layer that serves callers asks CheckNameReserved
 // and refuses it. A tenant's service derived from this one (ForTenant)
-// reserves none of them.
+// reserves nothing.
 func WithReservedPrefixes(prefixes ...string) Option {
 	return func(s *CredentialService) {
 		s.reserved = append(slices.Clone(s.reserved), prefixes...)
@@ -35,14 +35,8 @@ func WithReservedPrefixes(prefixes ...string) Option {
 }
 
 // CheckNameReserved returns *ReservedCredentialNameError when name lies
-// under a reserved prefix, nil otherwise. ServicePrincipalNamePrefix is
-// reserved in every store, a tenant's included; the prefixes of
-// WithReservedPrefixes only in the store they were given to. It does not read
-// the store.
+// under a reserved prefix, nil otherwise. It does not read the store.
 func (s *CredentialService) CheckNameReserved(name string) error {
-	if strings.HasPrefix(name, ServicePrincipalNamePrefix) {
-		return &ReservedCredentialNameError{Name: name}
-	}
 	for _, prefix := range s.reserved {
 		if strings.HasPrefix(name, prefix) {
 			return &ReservedCredentialNameError{Name: name}

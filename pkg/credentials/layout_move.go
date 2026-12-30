@@ -335,6 +335,9 @@ func moveLayoutInto(ctx context.Context, from, to Store, dst BackendDescriptor) 
 			set.keys = append(set.keys, key)
 		}
 	}
+	if err := moveServicePrincipalSecrets(ctx, from, to); err != nil {
+		return err
+	}
 	var conflicts, refused []string
 	for _, name := range order {
 		moved, err := moveLayoutSet(ctx, from, to, move, sets[name])
@@ -631,10 +634,11 @@ func holdsKey(ctx context.Context, st Store, key string) (bool, error) {
 
 // HoldsRecords reports whether st holds any credential-layout record: a
 // credential, its metadata or versions, a staged rotation, or a migration
-// claim or import marker, or a layout move's marker. A node uses it to keep
+// claim or import marker, a layout move's marker, or a service principal's
+// secret. A node uses it to keep
 // a credential store it bound before rather than hide the records it holds.
 func HoldsRecords(ctx context.Context, st Store) (bool, error) {
-	for _, prefix := range append(slices.Clone(layoutPrefixes), LayoutMovedPrefix) {
+	for _, prefix := range append(slices.Clone(layoutPrefixes), LayoutMovedPrefix, ServicePrincipalKeyPrefix) {
 		keys, err := st.List(ctx, prefix)
 		if err != nil {
 			return false, err
@@ -682,7 +686,7 @@ func destinationHolds(ctx context.Context, to Store, move layoutMove, set *layou
 	}
 	for _, key := range keys {
 		src, name, ok := strings.Cut(strings.TrimPrefix(key, LayoutMovedPrefix), "/")
-		if ok && name == set.name && src != move.source && src != layoutConflictSource {
+		if ok && name == set.name && src != move.source && src != layoutConflictSource && src != layoutSecretSource {
 			return true, nil
 		}
 	}

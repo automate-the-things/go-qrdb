@@ -166,11 +166,13 @@ type keyringRecord struct {
 }
 
 // sealedKey reports whether key holds a credential value: the current
-// value, a retained version or a staged rotation value.
+// value, a retained version, a staged rotation value or a service principal's
+// secret.
 func sealedKey(key string) bool {
 	return strings.HasPrefix(key, credentialPrefix) ||
 		strings.HasPrefix(key, VersionKeyPrefix) ||
-		strings.HasPrefix(key, StagedKeyPrefix)
+		strings.HasPrefix(key, StagedKeyPrefix) ||
+		strings.HasPrefix(key, ServicePrincipalKeyPrefix)
 }
 
 func isSealed(raw []byte) bool { return bytes.HasPrefix(raw, []byte(sealedMagic)) }
@@ -462,7 +464,7 @@ func (ss *sealedStore) recordFormat(ctx context.Context) error {
 	}
 	rec := formatRecord{LegacyMagicKeys: []string{}}
 	seen := make(map[string]bool)
-	for _, prefix := range []string{credentialPrefix, VersionKeyPrefix, StagedKeyPrefix} {
+	for _, prefix := range []string{credentialPrefix, VersionKeyPrefix, StagedKeyPrefix, ServicePrincipalKeyPrefix} {
 		keys, err := ss.inner.List(ctx, prefix)
 		if err != nil {
 			return &OperationError{Op: "scan value format", Cause: err}

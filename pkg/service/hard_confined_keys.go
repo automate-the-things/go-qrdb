@@ -139,7 +139,8 @@ var hardConfinedMaterialPrefixes = []string{
 // key and, without a configured key wrapper, the software key-encryption
 // key: a read through the embedded KV would hand out key material, and a
 // replaced or deleted record would leave every sealed credential in the
-// store unreadable.
+// store unreadable. credentials.ServicePrincipalKeyPrefix holds the secrets of
+// service principals' client credentials, which a login compares.
 //
 // The two first-boot handoff records are confined the same way, as exact
 // keys (no other "system/" key is): the pending system SO record
@@ -185,6 +186,7 @@ var hardConfinedWholePrefixes = append([]string{
 	credentials.LayoutMovedPrefix,
 	credentials.LayoutSourcePrefix,
 	credentials.KeyringKeyPrefix,
+	credentials.ServicePrincipalKeyPrefix,
 	delegationPolicyConfinedPrefix,
 	pendingSystemSOConfinedKey,
 	pendingAdminCertConfinedKey,
