@@ -18,6 +18,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -245,26 +246,34 @@ func TestDial_RedialsUntilThePeerAnswers(t *testing.T) {
 			t.Errorf("the peer saw %d handshakes in 3 seconds", n)
 		}
 	})
-	t.Run("the connection is lost while Authorize runs", func(t *testing.T) {
-		acceptor := newParty(t, ca, "acceptor", nil)
-		var calls atomic.Int32
-		dialler := newParty(t, ca, "dialler", nil, func(c *Config) {
-			c.Authorize = func(ctx context.Context, _ *Peer, _ []*x509.Certificate) error {
-				if calls.Add(1) == 1 {
+	// A hook that ends with its context has not refused the peer.
+	for name, hookError := range map[string]func(context.Context) error{
+		"accepts":                     func(context.Context) error { return nil },
+		"returns its context's error": func(ctx context.Context) error { return fmt.Errorf("ask: %w", ctx.Err()) },
+		"returns its context's cause": func(ctx context.Context) error { return fmt.Errorf("ask: %w", context.Cause(ctx)) },
+	} {
+		t.Run("the connection is lost while Authorize runs, which "+name, func(t *testing.T) {
+			acceptor := newParty(t, ca, "acceptor", nil)
+			var calls atomic.Int32
+			dialler := newParty(t, ca, "dialler", nil, func(c *Config) {
+				c.Authorize = func(ctx context.Context, _ *Peer, _ []*x509.Certificate) error {
+					if calls.Add(1) > 1 {
+						return nil
+					}
 					far := <-acceptor.asked
 					_ = far.peer.conn.CloseWithError(closedCode, "")
 					<-ctx.Done()
+					return hookError(ctx)
 				}
-				return nil
+			})
+			if err := mustDial(t, dialler, acceptor).Context().Err(); err != nil {
+				t.Errorf("Dial returned a connection that ended: %v", err)
+			}
+			if n := calls.Load(); n != 2 {
+				t.Errorf("Authorize was asked %d times, want 2", n)
 			}
 		})
-		if err := mustDial(t, dialler, acceptor).Context().Err(); err != nil {
-			t.Errorf("Dial returned a connection that ended: %v", err)
-		}
-		if n := calls.Load(); n != 2 {
-			t.Errorf("Authorize was asked %d times, want 2", n)
-		}
-	})
+	}
 }
 
 // What another attempt would only meet again is returned at once.
