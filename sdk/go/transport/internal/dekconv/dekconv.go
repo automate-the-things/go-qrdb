@@ -249,6 +249,18 @@ func (c Caller) DestroyKey(ctx context.Context, req *transport.TenantDEKKeyReque
 	return Status(resp), nil
 }
 
+// RewrapKey issues TenantDEKRewrapKey.
+func (c Caller) RewrapKey(ctx context.Context, req *transport.TenantDEKRewrapKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, nilRequest("TenantDEKRewrapKey")
+	}
+	resp, err := c.Client.TenantDEKRewrapKey(ctx, &pb.TenantDEKRewrapKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName, Version: req.Version})
+	if err != nil {
+		return nil, c.MapError("TenantDEKRewrapKey", err)
+	}
+	return Status(resp), nil
+}
+
 // nilRequest is the error for a nil request struct.
 func nilRequest(method string) error {
 	return &transport.RequestError{Method: method, Err: &transport.NilRequestError{}}

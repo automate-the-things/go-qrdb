@@ -513,7 +513,7 @@ func bootAuthorizedCell(t *testing.T, tk transportKind, seed func(*node.Node)) *
 // client certificate the remote cells present is issued to "matrix" in that
 // tenant. extraOpts are appended to the node's server options, which is how a
 // cell composes an audit logger.
-func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts []server.ServerOption, seed func(*node.Node)) *sdk.Client {
+func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts []server.ServerOption, seed func(*node.Node), nodeOpts ...node.NodeOption) *sdk.Client {
 	t.Helper()
 
 	cfg := qrdbconfig.DefaultConfig()
@@ -552,7 +552,7 @@ func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts [
 	}
 	serverOpts = append(serverOpts, extraOpts...)
 
-	n, err := node.NewStandaloneNode(context.Background(), cfg, serverOpts)
+	n, err := node.NewStandaloneNode(context.Background(), cfg, serverOpts, nodeOpts...)
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
 	}

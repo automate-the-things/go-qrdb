@@ -438,6 +438,7 @@ func TestRESTDEK_NamedKeyRoutes(t *testing.T) {
 	post("/v1/dek/keys/disable", status)
 	post("/v1/dek/keys/destroy", status)
 	post("/v1/dek/rotate", status)
+	post("/v1/dek/rewrap-key", status)
 	post("/v1/dek/encrypt", &transport.TenantDEKEncryptResponse{Version: 2})
 	post("/v1/dek/decrypt", &transport.TenantDEKDecryptResponse{Version: 2})
 
@@ -455,6 +456,9 @@ func TestRESTDEK_NamedKeyRoutes(t *testing.T) {
 		"destroy": func() (*transport.TenantDEKStatusResponse, error) { return rt.TenantDEKDestroyKey(ctx, keyReq) },
 		"status":  func() (*transport.TenantDEKStatusResponse, error) { return rt.TenantDEKStatus(ctx, ringReq) },
 		"rotate":  func() (*transport.TenantDEKStatusResponse, error) { return rt.TenantDEKRotate(ctx, ringReq) },
+		"rewrap key": func() (*transport.TenantDEKStatusResponse, error) {
+			return rt.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{TenantID: "acme", KeyName: "a&b", Version: 1})
+		},
 	} {
 		if st, err := call(); err != nil || st.KeyName != "a&b" || st.CurrentVersion != 2 {
 			t.Errorf("%s = %+v, %v", verb, st, err)
@@ -466,8 +470,25 @@ func TestRESTDEK_NamedKeyRoutes(t *testing.T) {
 	if _, err := rt.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{TenantID: "acme", KeyName: "a&b"}); err != nil {
 		t.Errorf("decrypt: %v", err)
 	}
-	if len(hits) != 8 {
-		t.Errorf("routes reached = %v, want all 8", hits)
+	if len(hits) != 9 {
+		t.Errorf("routes reached = %v, want all 9", hits)
+	}
+}
+
+// TestRESTDEK_RewrapKeySendsTheVersion: the key version to wrap again travels
+// in the request body.
+func TestRESTDEK_RewrapKeySendsTheVersion(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	rs.handle(exactPath(http.MethodPost, "/v1/dek/rewrap-key"), func(w http.ResponseWriter, r *http.Request) {
+		var body transport.TenantDEKRewrapKeyRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.KeyName != "" || body.Version != 7 {
+			t.Errorf("body = %+v, %v; want version 7 of the default keyring", body, err)
+		}
+		writeJSON(w, &transport.TenantDEKStatusResponse{TenantID: "acme", CurrentVersion: 8})
+	})
+	st, err := rt.TenantDEKRewrapKey(context.Background(), &transport.TenantDEKRewrapKeyRequest{Version: 7})
+	if err != nil || st.CurrentVersion != 8 {
+		t.Fatalf("TenantDEKRewrapKey = %+v, %v", st, err)
 	}
 }
 
@@ -492,22 +513,23 @@ func TestRESTDEK_NilRequestAndClosed(t *testing.T) {
 	if _, err := rt.TenantDEKStatus(ctx, nil); !errors.As(err, &nre) {
 		t.Errorf("nil status: %v", err)
 	}
-	named := func(req *transport.TenantDEKKeyRequest, list *transport.TenantDEKRequest) map[string]error {
+	named := func(req *transport.TenantDEKKeyRequest, list *transport.TenantDEKRequest, rewrap *transport.TenantDEKRewrapKeyRequest) map[string]error {
 		errs := map[string]error{}
 		_, errs["create"] = rt.TenantDEKCreateKey(ctx, req)
 		_, errs["list"] = rt.TenantDEKListKeys(ctx, list)
 		_, errs["disable"] = rt.TenantDEKDisableKey(ctx, req)
 		_, errs["destroy"] = rt.TenantDEKDestroyKey(ctx, req)
+		_, errs["rewrap key"] = rt.TenantDEKRewrapKey(ctx, rewrap)
 		return errs
 	}
-	for op, err := range named(nil, nil) {
+	for op, err := range named(nil, nil, nil) {
 		var nilErr *transport.NilRequestError
 		if !errors.As(err, &nilErr) {
 			t.Errorf("nil %s: %v", op, err)
 		}
 	}
 	_ = rt.Close()
-	for op, err := range named(&transport.TenantDEKKeyRequest{}, &transport.TenantDEKRequest{}) {
+	for op, err := range named(&transport.TenantDEKKeyRequest{}, &transport.TenantDEKRequest{}, &transport.TenantDEKRewrapKeyRequest{}) {
 		var closedErr *transport.ClosedError
 		if !errors.As(err, &closedErr) {
 			t.Errorf("%s after close: %v", op, err)
