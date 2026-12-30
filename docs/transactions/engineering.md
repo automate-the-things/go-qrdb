@@ -180,8 +180,8 @@ The Pebble state machine checks the unique indexes of a batch, and of the
 branch a transaction selects, with the same function
 (`engine.CheckUniqueViolationsBatch`), for a command that carries
 `protocol.CmdFlagPebbleOrderedUnique`. It is a flag of its own, proposed once
-the cluster feature `pebble-ordered-unique-check`
-(`featuregate.PebbleOrderedUniqueCheck`) is enabled for the group, because
+the cluster feature `ordered-unique-pebble`
+(`featuregate.OrderedUniquePebble`) is enabled for the group, because
 binaries that advertise `ordered-unique-check` ignore `CmdFlagOrderedUnique` on
 Pebble. The check reads through the storage batch of the update, so it sees the
 writes of the commands applied before it there. On both state machines it
