@@ -13,6 +13,8 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
+	"github.com/stretchr/testify/require"
+
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
@@ -176,12 +178,7 @@ func (fs episodeFS) Create(name string, category vfs.DiskWriteCategory) (vfs.Fil
 func runSealEpisode(t *testing.T, s *PebbleStateMachine, fs episodeFS) {
 	t.Helper()
 	waitFor := func(what string, cond func() bool) {
-		for deadline := time.Now().Add(30 * time.Second); !cond(); {
-			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for %s", what)
-			}
-			time.Sleep(time.Millisecond)
-		}
+		require.Eventually(t, cond, 30*time.Second, time.Millisecond, "timed out waiting for %s", what)
 	}
 	fs.sealed.Store(true)
 	if err := s.db.Set([]byte("episode/flush"), []byte("x"), pebble.NoSync); err != nil {

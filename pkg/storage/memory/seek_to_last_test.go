@@ -19,7 +19,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
-// TestSeekToLast_WithUpperBound_BeyondAllKeys exercises the branch where
+// TestSeekToLast_WithUpperBound_BeyondAllKeys checks the case where
 // Seek goes past the end, so Last() is used for the candidate.
 func TestSeekToLast_WithUpperBound_BeyondAllKeys(t *testing.T) {
 	s := openTestStorage(t)

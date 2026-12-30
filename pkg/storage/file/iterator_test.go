@@ -20,7 +20,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// iterator.Error() — currently 0% covered
+// iterator.Error()
 // ---------------------------------------------------------------------------
 
 // TestFileIterator_Error verifies that Error() always returns nil for the
@@ -54,7 +54,7 @@ func TestFileIterator_Error(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// iterator.Prev() — 75% (missing the not-initialized path)
+// iterator.Prev()
 // ---------------------------------------------------------------------------
 
 // TestFileIterator_Prev_ReachesStart verifies that iterating backward past the
