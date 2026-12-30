@@ -50,6 +50,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 const (
@@ -81,7 +84,7 @@ func fipsTouchedMake(t *testing.T, args ...string) (string, string, int) {
 // fipsTouchedMakeEnv is fipsTouchedMake with env added to the environment.
 func fipsTouchedMakeEnv(t *testing.T, env []string, args ...string) (string, string, int) {
 	t.Helper()
-	cmd := exec.Command("make", append([]string{"-s", "--no-print-directory"}, args...)...)
+	cmd := command.Make(append([]string{"-s", "--no-print-directory"}, args...)...)
 	cmd.Dir = repoRoot(t)
 	for _, kv := range scopeEnv() {
 		if name, _, _ := strings.Cut(kv, "="); name != "BASE" && name != "TIP" {
@@ -153,7 +156,7 @@ func fipsTouchedRepo(t *testing.T, changes ...[]string) (string, []string) {
 // and returns its trimmed output.
 func fipsTouchedGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=fips-touched", "-c", "user.email=fips-touched@example.invalid",
+	cmd := command.Git(append([]string{"-C", dir, "-c", "user.name=fips-touched", "-c", "user.email=fips-touched@example.invalid",
 		"-c", "commit.gpgsign=false"}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
@@ -284,7 +287,7 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 func fipsTouchedScript(t *testing.T, name, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+	if err := testfs.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path

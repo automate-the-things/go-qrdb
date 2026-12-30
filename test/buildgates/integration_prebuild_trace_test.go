@@ -22,6 +22,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -184,7 +186,7 @@ func TestIntegrationPrebuildTrace(t *testing.T) {
 			}
 		}
 		args = append(args, "-o", filepath.Join(scratch, "prebuilt", path.Base(p.pkg)), p.pkg)
-		cmd := exec.Command(goBin, args...)
+		cmd := command.Go(args...)
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("prebuild go %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -195,11 +197,11 @@ func TestIntegrationPrebuildTrace(t *testing.T) {
 	// runs it with -x, the trace going to the log.
 	traceLog := filepath.Join(scratch, "trace.log")
 	wrapDir := filepath.Join(scratch, "bin")
-	if err := os.MkdirAll(wrapDir, 0o755); err != nil {
+	if err := os.MkdirAll(wrapDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	wrapper := "#!/bin/sh\nsub=$1; shift\nexec '" + goBin + "' \"$sub\" -x \"$@\" 2>>'" + traceLog + "'\n"
-	if err := os.WriteFile(filepath.Join(wrapDir, "go"), []byte(wrapper), 0o700); err != nil {
+	if err := testfs.WriteFile(filepath.Join(wrapDir, "go"), []byte(wrapper), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", wrapDir+string(os.PathListSeparator)+os.Getenv("PATH"))

@@ -54,6 +54,8 @@ import (
 	"testing"
 
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 const (
@@ -109,13 +111,18 @@ var goTestFuncPattern = regexp.MustCompile(`(?m)^func ((?:Test|Fuzz|Example|Benc
 func goTestsIn(t *testing.T, root string, modules []string) map[string][]goTest {
 	t.Helper()
 	out := map[string][]goTest{}
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatalf("read the Go test files: %v", err)
+	}
+	defer func() { _ = tree.Close() }()
+	err = fs.WalkDir(tree.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if p != root && (name == "vendor" || name == "node_modules" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+			if p != "." && (name == "vendor" || name == "node_modules" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -123,15 +130,11 @@ func goTestsIn(t *testing.T, root string, modules []string) map[string][]goTest 
 		if !strings.HasSuffix(name, "_test.go") {
 			return nil
 		}
-		b, err := os.ReadFile(p)
+		b, err := tree.ReadFile(p)
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		dir := path.Dir(filepath.ToSlash(rel))
+		dir := path.Dir(p)
 		mod := moduleOf(modules, dir)
 		for _, m := range goTestFuncPattern.FindAllSubmatch(b, -1) {
 			if fn := string(m[1]); fn != "TestMain" {
@@ -1142,7 +1145,7 @@ func dryRunShell(t *testing.T, dir string) (shell, mk string) {
 		shell: fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *'%s'*) PATH='%s'; export PATH ;; esac\nexec /bin/sh \"$@\"\n", mk, tools),
 		mk:    fmt.Sprintf("#!/bin/sh\nPATH='%s'; export PATH\nexec '%s' \"$@\"\n", os.Getenv("PATH"), realMake),
 	} {
-		if err := os.WriteFile(file, []byte(body), 0o700); err != nil {
+		if err := testfs.WriteFile(file, []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

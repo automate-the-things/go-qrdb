@@ -23,7 +23,6 @@ package buildgates
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -32,6 +31,9 @@ import (
 	"testing"
 
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // arm64Workflow is the part of ci.yml the arm64 job's placement reads.
@@ -306,7 +308,7 @@ func TestArm64IntegrationJob_SuiteRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	stub := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARM64_MAKE_LOG\"\nexit \"${ARM64_MAKE_RC:-0}\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "make"), []byte(stub), 0o700); err != nil {
+	if err := testfs.WriteFile(filepath.Join(bin, "make"), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	env := os.Environ()
@@ -318,7 +320,7 @@ func TestArm64IntegrationJob_SuiteRuns(t *testing.T) {
 	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "GITHUB_RUN_ID=4242")
 	for _, rc := range []string{"0", "1"} {
 		log := filepath.Join(dir, "make-"+rc+".log")
-		run := exec.Command("bash", "-e", script)
+		run := command.Bash("-e", script)
 		run.Dir = dir
 		run.Env = append(slices.Clone(env), "ARM64_MAKE_LOG="+log, "ARM64_MAKE_RC="+rc)
 		out, err := run.CombinedOutput()
@@ -387,7 +389,7 @@ func TestArm64IntegrationJob_NativeImage(t *testing.T) {
 		env = append(env, k+"="+v)
 	}
 	dryRun := func(extra ...string) string {
-		run := exec.Command("make", append([]string{"-n", "-s", "integration-image", "INT_PROJECT=cr2316c-probe"}, extra...)...)
+		run := command.Make(append([]string{"-n", "-s", "integration-image", "INT_PROJECT=cr2316c-probe"}, extra...)...)
 		run.Dir = repoRoot(t)
 		run.Env = env
 		out, err := run.CombinedOutput()

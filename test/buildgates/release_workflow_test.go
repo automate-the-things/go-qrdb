@@ -23,13 +23,15 @@ package buildgates
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // releaseStep is the part of a step this gate rules on.
@@ -344,7 +346,7 @@ func TestTheReleaseRunsOnlyForAReleaseTag(t *testing.T) {
 		{"a module tag", "tag", "sdk/go/v0.59.2-alpha", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("bash", "-c", run)
+			cmd := command.Bash("-c", run)
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(), "GITHUB_REF_TYPE="+tc.refType, "GITHUB_REF_NAME="+tc.refName)
 			log, err := cmd.CombinedOutput()
@@ -968,7 +970,7 @@ func gitFixture(t *testing.T, dir string) func(args ...string) string {
 	)
 	git := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", args...)
+		cmd := command.Git(args...)
 		cmd.Dir = dir
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
@@ -994,7 +996,7 @@ func commitVersion(t *testing.T, dir string, git func(...string) string, version
 
 // runStep runs a step's script in dir as Actions would, with env added.
 func runStep(dir, run string, env ...string) (string, error) {
-	cmd := exec.Command("bash", "-e", "-c", run)
+	cmd := command.Bash("-e", "-c", run)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), append([]string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, env...)...)
 	out, err := cmd.CombinedOutput()
@@ -1108,7 +1110,7 @@ func TestReleaseOnPushSkipsADocumentationOnlyPush(t *testing.T) {
 			gh := "#!/usr/bin/env bash\ncase \" $* \" in\n" +
 				"  *\" --commit ${BEFORE_SHA:-none} \"*) [ -n \"${RUNS_BEFORE}\" ] || exit 1; echo \"${RUNS_BEFORE}\" ;;\n" +
 				"  *) echo 0 ;;\nesac\n"
-			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+			if err := testfs.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			output := filepath.Join(t.TempDir(), "output")
@@ -1147,7 +1149,7 @@ func lockstepFixture(t *testing.T) (origin, work, first string, git func(args ..
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(work, "scripts", script), raw, 0o700); err != nil {
+		if err := testfs.WriteFile(filepath.Join(work, "scripts", script), raw, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1178,7 +1180,7 @@ func TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne(t *testing.T) {
 
 	peeled := func(ref string) string {
 		t.Helper()
-		cmd := exec.Command("git", "rev-parse", "-q", "--verify", ref+"^{commit}")
+		cmd := command.Git("rev-parse", "-q", "--verify", ref+"^{commit}")
 		cmd.Dir = origin
 		out, _ := cmd.Output()
 		return strings.TrimSpace(string(out))
@@ -1192,7 +1194,7 @@ func TestReleaseOnPushPushesLockstepTagsAndNeverMovesOne(t *testing.T) {
 		if got := peeled("refs/tags/" + tag); got != second {
 			t.Fatalf("origin's %s names %q, want the pushed commit %s", tag, got, second)
 		}
-		cmd := exec.Command("git", "cat-file", "-t", "refs/tags/"+tag)
+		cmd := command.Git("cat-file", "-t", "refs/tags/"+tag)
 		cmd.Dir = origin
 		if out, err := cmd.Output(); err != nil || strings.TrimSpace(string(out)) != "tag" {
 			t.Fatalf("origin's %s is not an annotated tag: %q %v", tag, out, err)
@@ -1255,7 +1257,7 @@ esac
 func ghStub(t *testing.T, state map[string]string) (dir string, env []string) {
 	t.Helper()
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(stubGH), 0o700); err != nil {
+	if err := testfs.WriteFile(filepath.Join(bin, "gh"), []byte(stubGH), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	dir = t.TempDir()

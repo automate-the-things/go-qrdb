@@ -22,6 +22,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // goTestPkgsScope is the GO_TEST_PKGS value the scoped half of TestMakefileGoTestPkgs passes: one
@@ -143,7 +146,7 @@ func goWrapper(t *testing.T, line string, status int) string {
 	}
 	path := filepath.Join(t.TempDir(), "go")
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q >&2\n%s", line, tail)
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := testfs.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -184,7 +187,7 @@ func goTestRecorder(t *testing.T) (path, log string) {
 		fmt.Fprintf(&b, "\t\tprintf '%s=%%s\\n' \"${%s-<unset>}\"\n", name, name)
 	}
 	fmt.Fprintf(&b, "\t\techo\n\t} >>%q\n\texit 0\nfi\nexec %q \"$@\"\n", log, realGo)
-	if err := os.WriteFile(path, []byte(b.String()), 0o700); err != nil {
+	if err := testfs.WriteFile(path, []byte(b.String()), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path, log
@@ -290,7 +293,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		} {
 			rec, log := goTestRecorder(t)
 			args := append([]string{"-s", "--no-print-directory", "test", "GO=" + rec}, tc.args...)
-			out := mustMake(t, exec.Command("make", args...), tc.extra...)
+			out := mustMake(t, command.Make(args...), tc.extra...)
 			runs := goTestRuns(t, log)
 			var unit, clusterproof map[string]string
 			for _, r := range runs {
@@ -399,14 +402,14 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 			{"api-keys", []string{"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"}},
 			{"sdk", nil},
 		} {
-			got := strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages", warn), "COVER_LEG="+tc.leg, scoped))
+			got := strings.Fields(makeStdout(t, command.Make("-s", "--no-print-directory", "print-coverage-leg-packages", warn), "COVER_LEG="+tc.leg, scoped))
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("scoped, go writing %q to stderr: leg %s lists %q, want %q", noise, tc.leg, got, tc.want)
 			}
 		}
 		fail := "GO=" + goWrapper(t, "go: injected failure", 1)
 		for _, extra := range [][]string{{"COVER_LEG=service"}, {"COVER_LEG=service", scoped}} {
-			if out, err := runMake(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages", fail), extra...); err == nil {
+			if out, err := runMake(t, command.Make("-s", "--no-print-directory", "print-coverage-leg-packages", fail), extra...); err == nil {
 				t.Errorf("%v: print-coverage-leg-packages succeeded with a failing go command:\n%s", extra, out)
 			}
 		}
@@ -415,7 +418,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	t.Run("leg with none of the packages", func(t *testing.T) {
 		t.Parallel()
 		cover, dir := freshCoverDir(t)
-		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+cover), "COVER_LEG=tenant", scoped)
+		out := mustMake(t, command.Make("coverage-leg", "COVER_DIR="+cover), "COVER_LEG=tenant", scoped)
 		if !strings.Contains(out, "leg tenant runs none of GO_TEST_PKGS") {
 			t.Errorf("scoped coverage-leg tenant did not report running nothing:\n%s", out)
 		}
@@ -434,7 +437,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 			t.Errorf("scoped to %s and ./pkg/engine, leg service runs %q, want pkg/engine alone", gone, got)
 		}
 		cover, dir := freshCoverDir(t)
-		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+cover), "COVER_LEG=service", "GO_TEST_PKGS="+gone)
+		out := mustMake(t, command.Make("coverage-leg", "COVER_DIR="+cover), "COVER_LEG=service", "GO_TEST_PKGS="+gone)
 		if !strings.Contains(out, "leg service runs none of GO_TEST_PKGS") {
 			t.Errorf("scoped to %s alone, coverage-leg service did not report running nothing:\n%s", gone, out)
 		}
@@ -483,7 +486,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 		merge := func(count string, extra ...string) (string, error) {
 			writeLegs(count)
-			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), extra...)
+			return runMake(t, command.Make("coverage-merge", "COVER_DIR="+cover), extra...)
 		}
 
 		if out, err := merge("1", scoped); err != nil {
@@ -516,7 +519,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 		scopedMerge := func(body string) (string, error) {
 			writeLegsBody(body)
-			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), scoped)
+			return runMake(t, command.Make("coverage-merge", "COVER_DIR="+cover), scoped)
 		}
 		if out, err := scopedMerge(store(9069, 931)); err != nil {
 			t.Errorf("scoped coverage-merge failed pkg/store at its 90.69 baseline: %v\n%s", err, out)
@@ -538,12 +541,12 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		if err := os.Remove(filepath.Join(dir, "leg-tenant.out")); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), scoped); err == nil || !strings.Contains(out, "did not pass") {
+		if out, err := runMake(t, command.Make("coverage-merge", "COVER_DIR="+cover), scoped); err == nil || !strings.Contains(out, "did not pass") {
 			t.Errorf("scoped: coverage-merge passed without leg tenant's profile (err %v):\n%s", err, out)
 		}
 
 		writeLegs("")
-		out := mustMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), scoped)
+		out := mustMake(t, command.Make("coverage-merge", "COVER_DIR="+cover), scoped)
 		if !strings.Contains(out, "nothing to gate") {
 			t.Errorf("scoped coverage-merge with no leg profile did not report nothing to gate:\n%s", out)
 		}

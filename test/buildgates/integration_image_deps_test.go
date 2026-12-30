@@ -15,11 +15,12 @@ package buildgates
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
 )
 
 // #2419: the integration image compiles its dependency packages in a stage of
@@ -443,7 +444,7 @@ const itdepsListing = `{"ImportPath": "fmt", "Standard": true}
 func runItdeps(t *testing.T, root, listing string) (map[string]string, error) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "out")
-	cmd := exec.Command("go", "run", "./scripts/itdeps", out)
+	cmd := command.Go("run", "./scripts/itdeps", out)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
 	cmd.Stdin = strings.NewReader(listing)

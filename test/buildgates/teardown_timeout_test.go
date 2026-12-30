@@ -33,6 +33,9 @@ import (
 	"time"
 
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 const (
@@ -448,7 +451,7 @@ func TestTeardownTimeout_MakeRuns(t *testing.T) {
 	}
 
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil {
+	if err := testfs.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	runs := []struct {
@@ -469,7 +472,7 @@ func TestTeardownTimeout_MakeRuns(t *testing.T) {
 	}
 	for _, r := range runs {
 		target := r.args[0]
-		run := exec.Command("make", append(append([]string{"-s"}, r.args...), "INT_TEARDOWN_TIMEOUT=1")...)
+		run := command.Make(append(append([]string{"-s"}, r.args...), "INT_TEARDOWN_TIMEOUT=1")...)
 		run.Dir = root
 		run.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		start := time.Now()
@@ -513,7 +516,7 @@ func TestTeardownTimeout_MakeRuns(t *testing.T) {
 		dir := t.TempDir()
 		log := filepath.Join(dir, "docker.log")
 		script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n" + st.script
-		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
+		if err := testfs.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		run := exec.Command("make", "-s", "-o", "integration-image", "integration-test-standalone", "INT_PROJECT=cr2316b-probe", "INT_TEARDOWN_TIMEOUT=1")
@@ -570,7 +573,7 @@ func TestTeardownTimeout_PrebuiltLookup(t *testing.T) {
 
 	dir := t.TempDir()
 	log := filepath.Join(dir, "docker.log")
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec sleep 60\n"), 0o700); err != nil {
+	if err := testfs.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec sleep 60\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	run := exec.Command("make", "-s", "integration-image", "IT_PREBUILT=1", "IT_IMAGE=cr2316c-probe", "INT_PROJECT=cr2316c-probe", "INT_TEARDOWN_TIMEOUT=1")
@@ -601,7 +604,7 @@ func TestTeardownTimeout_PrebuiltLookup(t *testing.T) {
 func TestTeardownTimeout_OverlayDown(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "docker.log")
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"$*\" >> '"+log+"'\nexit 0\n"), 0o700); err != nil {
+	if err := testfs.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"$*\" >> '"+log+"'\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	run := exec.Command("make", "-s", "integration-down", "INT_PROJECT=cr2316c-probe", "INT_COMPOSE_FILES=-f docker-compose.yml -f docker-compose.embedding.yml")
