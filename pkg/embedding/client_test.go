@@ -45,7 +45,7 @@ func makeEmbeddingResponse(model string, dims int, count int) []byte {
 		data[i] = embeddingData{
 			Object:    "embedding",
 			Embedding: vec,
-			Index:     i,
+			Index:     new(i),
 		}
 	}
 	resp := embeddingResponse{
