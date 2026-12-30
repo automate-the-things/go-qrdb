@@ -264,6 +264,66 @@ Nil-check it anyway; the nil is not an error value. The same nil-check
 applies to `Factors()`, `Login()` and `Sessions()`, whose transport coverage
 is not this feature's claim to make.
 
+## In-process checks for a host (`sdk/go`)
+
+A process that embeds a node runs two of go-qrdb's own certificate checks
+itself. Neither has a wire call: both answer about the node they run in.
+
+### `embedded.NewMTLSFactorVerifier` — the built-in `mtls` verifier
+
+`embedded.NewMTLSFactorVerifier()` (package `sdk/go/transport/embedded`) returns
+the verifier the login ceremony runs for an `mtls` factor. A host that adds a
+rule of its own wraps it and registers the wrapper with
+`node.WithLoginFactorVerifier`; without one, the built-in verifier is
+registered.
+
+```go
+type certRule struct{ embedded.FactorVerifier }
+
+func (r certRule) Verify(ctx context.Context, f *auth.AuthFactor, c transport.VerifyChallenge) error {
+	if err := r.FactorVerifier.Verify(ctx, f, c); err != nil {
+		return err // *embedded.MTLSProofError or *auth.FactorRevokedError
+	}
+	return hostRule(ctx, f)
+}
+
+node.WithLoginFactorVerifier(certRule{embedded.NewMTLSFactorVerifier()})
+```
+
+The wrapper replaces the built-in verifier, so one that does not call it drops
+the proof of possession.
+
+### `Node.VerifyClientCertificate` — the check a listener makes
+
+`(*node.Node).VerifyClientCertificate(ctx, tenantID, chain)` reports whether the
+node admits `chain[0]` as a client certificate of `tenantID`. It runs the mTLS
+authenticator the node's listeners run: the chain to the node's client
+authorities, a delegation the certificate carries, revocation, and the tenant
+the certificate names under the node's trust domain. Then it compares that
+tenant with `tenantID`. `chain` is what the client presented, leaf first; the
+certificates after the leaf are intermediates, never a chain taken as verified.
+`nil` means admitted; everything else is a refusal:
+
+| Condition | Error |
+|---|---|
+| Empty chain | `sdk.ErrNoPeerCertificate` |
+| Empty `tenantID` | `sdk.ErrNoExpectedClientCertificateTenant` |
+| Nil or malformed certificate, unknown authority, expired, not for client authentication | `sdk.ErrInvalidClientCertificate` |
+| Not verified while the node could not read its client authorities in full | `*sdk.TrustStateUnavailableError` |
+| Revoked (a not-revoked answer is kept for `auth.revocation_cache_ttl`, as on a listener) | `sdk.ErrCertificateRevoked` |
+| Revocation state not readable | `*sdk.RevocationCheckError` |
+| Names no usable tenant, or one that does not exist | `*sdk.ClientCertificateTenantError` |
+| Names a tenant other than `tenantID` | `*sdk.ClientCertificateTenantError` wrapping `*sdk.ClientCertificateOtherTenantError` |
+| The tenant could not be looked up | `*sdk.ClientCertificateTenantLookupError` |
+| Signed by an authority that does not speak for the tenant it names | `*sdk.ClientCertificateIssuerMismatchError` |
+| Carries a delegation this node does not accept | `*sdk.DelegationRefusedError` |
+| Authentication disabled, node not started or closed | `node.ErrClientCertificateCheckNotWired` |
+| Quarantined node | the node's `Refusal()` |
+
+The call writes nothing. It covers the certificate only: it proves neither
+possession of the private key nor that an enabled account is bound to the
+certificate.
+
 ## PINs
 
 **PINs have no wire capability of their own.** They are set and verified as part
