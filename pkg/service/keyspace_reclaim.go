@@ -503,6 +503,12 @@ func databaseLeases(ctx context.Context, leases LeaseServicer, all bool, tenantI
 	if _, none := errors.AsType[*statemachine.ServiceNotConfiguredError](err); none {
 		return nil, nil
 	}
+	// A state machine with no lease case at all (the opt-in "kv" engine)
+	// refuses the query as an unsupported type, and every lease opcode with
+	// it: it holds no lease, so its database has none.
+	if uqe, ok := errors.AsType[unsupportedQueryTypeErr](err); ok && uqe.UnsupportedQueryType() {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, &DropFenceError{TenantID: tenantID, Database: db, Op: "list the leases", Err: err}
 	}
