@@ -76,11 +76,23 @@ func (s *DEKService) beginDestroyAudit(ctx context.Context, tenantID, keyName st
 		ev := event(audit.OutcomeSuccess)
 		if err != nil {
 			ev.Outcome = audit.OutcomeFailure + ":destroy-failed"
-		} else if _, software := s.provider.(*dek.Keyring); software {
+		} else if servesSoftwareKeyring(s.provider) {
 			ev.Attributes["earlier_revisions"] = "removed"
 		}
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dekAuditSettleTimeout)
 		defer cancel()
 		audit.EmitBestEffort(actx, s.audit, dekAuditComponent, ev)
 	}, nil
+}
+
+// servesSoftwareKeyring reports whether provider is the software keyring, or a
+// wrapper that says it serves through one. Only that keyring removes a
+// destroyed key's earlier revisions, so any other provider's destroy is
+// recorded without the removal.
+func servesSoftwareKeyring(provider dek.Provider) bool {
+	if _, ok := provider.(*dek.Keyring); ok {
+		return true
+	}
+	w, ok := provider.(interface{ SoftwareKeyring() *dek.Keyring })
+	return ok && w.SoftwareKeyring() != nil
 }

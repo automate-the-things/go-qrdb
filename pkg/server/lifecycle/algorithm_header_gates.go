@@ -152,6 +152,10 @@ var (
 	_ dek.KeyRewrapper  = (*headerGatedKeyring)(nil)
 )
 
+// SoftwareKeyring returns the keyring behind the check: the DEK service's audit
+// record of a destroy names the removal that keyring does.
+func (k *headerGatedKeyring) SoftwareKeyring() *dek.Keyring { return k.Keyring }
+
 // Encrypt refuses with *feature.NotActiveError before the feature is active,
 // as does every method below.
 func (k *headerGatedKeyring) Encrypt(ctx context.Context, tenantID string, plaintext, aad []byte) (*dek.Sealed, error) {
