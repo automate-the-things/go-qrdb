@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	memorystorage "github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
@@ -707,4 +708,284 @@ func TestBackendKVService_ListAll_ScopesToThePrefix(t *testing.T) {
 	all, err := svc.ListAll(ctx, timeseries.KeyPrefixPoints+"acme/")
 	require.NoError(t, err)
 	assert.Equal(t, []string{tsKey}, all)
+}
+
+func validMoveRequest() *MovePrefixRequest {
+	return &MovePrefixRequest{
+		Src: "t/db/s/1/", Dst: "t/db/p/", ExpectedKeys: 3,
+		Ops: []Op{
+			{Type: OpPut, Key: []byte("t/db/meta"), Value: []byte("m2")},
+			{Type: OpDelete, Key: []byte("t/db/p/9")},
+		},
+		Compares: []Compare{
+			{Key: []byte("t/db/p/1"), Target: CompareModRevision, Result: CompareEqual, ModRevision: 0},
+			{Key: []byte("t/db/p/2"), Target: CompareModRevision, Result: CompareLess, ModRevision: 6},
+		},
+	}
+}
+
+func TestMVCCKVService_MovePrefix_RefusesInvalidBeforeProposing(t *testing.T) {
+	cases := map[string]func(r *MovePrefixRequest){
+		"empty src":         func(r *MovePrefixRequest) { r.Src = "" },
+		"empty dst":         func(r *MovePrefixRequest) { r.Dst = "" },
+		"src under dst":     func(r *MovePrefixRequest) { r.Dst = "t/db/s/" },
+		"dst under src":     func(r *MovePrefixRequest) { r.Dst = "t/db/s/1/x/" },
+		"expected zero":     func(r *MovePrefixRequest) { r.ExpectedKeys = 0 },
+		"0xff src":          func(r *MovePrefixRequest) { r.Src = "\xff" },
+		"all-0xff src":      func(r *MovePrefixRequest) { r.Src = "\xff\xff\xff" },
+		"range op":          func(r *MovePrefixRequest) { r.Ops = []Op{{Type: OpRange, Key: []byte("a")}} },
+		"ranged delete":     func(r *MovePrefixRequest) { r.Ops = []Op{{Type: OpDelete, Key: []byte("a"), RangeEnd: []byte("b")}} },
+		"op with empty key": func(r *MovePrefixRequest) { r.Ops = []Op{{Type: OpPut}} },
+		"compare with empty key": func(r *MovePrefixRequest) {
+			r.Compares = []Compare{{Target: CompareModRevision, Result: CompareEqual}}
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			inner, cmds := recordingHost(sm.Result{Value: 7})
+			host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}
+			req := validMoveRequest()
+			mutate(req)
+			_, err := NewMVCCKVService(host, 1).(*MVCCKVService).MovePrefix(context.Background(), req)
+			var invalid *PrefixMoveInvalidError
+			if !stderrors.As(err, &invalid) {
+				t.Fatalf("MovePrefix = %v, want *PrefixMoveInvalidError", err)
+			}
+			if !stderrors.Is(err, ErrNotStored) || !stderrors.Is(ValidateMovePrefix(req), ErrNotStored) {
+				t.Fatalf("an invalid move %v is not proven not stored", err)
+			}
+			if len(*cmds) != 0 || len(host.asked) != 0 {
+				t.Fatalf("a refused move proposed %d commands and asked the gate %v", len(*cmds), host.asked)
+			}
+		})
+	}
+	if _, err := NewMVCCKVService(&mockHost{}, 1).(*MVCCKVService).MovePrefix(context.Background(), nil); err == nil {
+		t.Fatal("a nil request was accepted")
+	}
+}
+
+func TestMVCCKVService_MovePrefix_RefusedUntilTheGateIsActive(t *testing.T) {
+	inner, cmds := recordingHost(sm.Result{Value: 7})
+	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: false}}
+	_, err := NewMVCCKVService(host, 1).(*MVCCKVService).MovePrefix(context.Background(), validMoveRequest())
+	var notActive *feature.NotActiveError
+	if !stderrors.As(err, &notActive) || notActive.Feature != featuregate.PrefixMove || notActive.ShardID != 1 {
+		t.Fatalf("MovePrefix on an inactive gate = %v, want a prefix-move NotActiveError for shard 1", err)
+	}
+	if !stderrors.Is(err, ErrNotStored) {
+		t.Fatalf("MovePrefix on an inactive gate = %v, want it proven not stored", err)
+	}
+	if len(*cmds) != 0 {
+		t.Fatalf("an inactive gate still proposed %d commands", len(*cmds))
+	}
+}
+
+// TestPrefixMoveRefusals_AreNotStored checks the prefix-move refusals made
+// before anything is proposed report ErrNotStored, so a quota or SQLite
+// gate wrapper gives its reservation back.
+func TestPrefixMoveRefusals_AreNotStored(t *testing.T) {
+	for name, err := range map[string]error{
+		"invalid":     ValidateMovePrefix(nil),
+		"unsupported": &PrefixMoveUnsupportedError{},
+		"encode":      &EncodeRequestError{Err: stderrors.New("encode")},
+	} {
+		if !stderrors.Is(err, ErrNotStored) {
+			t.Errorf("%s refusal %v does not report ErrNotStored", name, err)
+		}
+	}
+}
+
+func TestMVCCKVService_MovePrefix_ProposesTheMove(t *testing.T) {
+	inner, cmds := recordingHost(sm.Result{Value: 7})
+	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}
+	req := validMoveRequest()
+	// An extra put naming a lease keeps it: the move binds the key to it.
+	req.Ops = append(req.Ops, Op{Type: OpPut, Key: []byte("t/db/leased"), Value: []byte("l"), LeaseID: 42})
+	rev, err := NewMVCCKVService(host, 1).(*MVCCKVService).MovePrefix(context.Background(), req)
+	if err != nil || rev != 7 {
+		t.Fatalf("MovePrefix = (%d, %v), want (7, nil)", rev, err)
+	}
+	if len(*cmds) != 1 || (*cmds)[0][0] != protocol.OpMVCCMovePrefix {
+		t.Fatalf("proposed %x, want one OpMVCCMovePrefix", *cmds)
+	}
+	src, dst, expected, ops, cmps, err := protocol.DecodeMVCCMovePrefix((*cmds)[0][1:])
+	if err != nil || string(src) != "t/db/s/1/" || string(dst) != "t/db/p/" || expected != 3 {
+		t.Fatalf("the proposed command decodes as %q %q %d %v", src, dst, expected, err)
+	}
+	if len(ops) != 3 || ops[0].Type != protocol.OpMVCCPut || string(ops[0].Key) != "t/db/meta" ||
+		string(ops[0].Value) != "m2" || ops[0].LeaseID != 0 ||
+		ops[1].Type != protocol.OpMVCCDelete || string(ops[1].Key) != "t/db/p/9" ||
+		ops[2].Type != protocol.OpMVCCPut || string(ops[2].Key) != "t/db/leased" || ops[2].LeaseID != 42 {
+		t.Fatalf("the proposed ops are %+v", ops)
+	}
+	if len(cmps) != 2 ||
+		string(cmps[0].Key) != "t/db/p/1" || cmps[0].Target != protocol.CompareTargetModRevision ||
+		cmps[0].Result != protocol.CompareResultEqual || cmps[0].ModRevision != 0 ||
+		string(cmps[1].Key) != "t/db/p/2" || cmps[1].Target != protocol.CompareTargetModRevision ||
+		cmps[1].Result != protocol.CompareResultLess || cmps[1].ModRevision != 6 {
+		t.Fatalf("the proposed compares are %+v", cmps)
+	}
+
+	appErr, _ := recordingHost(sm.Result{Data: protocol.EncodeCapabilityError("subsystem not configured")})
+	var unsupported *CapabilityUnsupportedError
+	if _, err := NewMVCCKVService(appErr, 1).(*MVCCKVService).MovePrefix(context.Background(), validMoveRequest()); !stderrors.As(err, &unsupported) {
+		t.Fatalf("an encoded application error = %v, want a CapabilityUnsupportedError", err)
+	}
+}
+
+// TestMVCCKVService_MovePrefix_GuardRefusalIsWriteGuardRefused: a compare the
+// engine found not to hold comes back as *WriteGuardRefusedError naming its
+// key, distinct from the count conflict.
+func TestMVCCKVService_MovePrefix_GuardRefusalIsWriteGuardRefused(t *testing.T) {
+	inner, _ := recordingHost(sm.Result{Data: protocol.EncodeGuardRefusal([]byte("t/db/p/2"))})
+	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}
+	_, err := NewMVCCKVService(host, 1).(*MVCCKVService).MovePrefix(context.Background(), validMoveRequest())
+	var refused *WriteGuardRefusedError
+	if !stderrors.As(err, &refused) || string(refused.Key) != "t/db/p/2" {
+		t.Fatalf("MovePrefix = %v, want *WriteGuardRefusedError naming t/db/p/2", err)
+	}
+}
+
+// movingMVCC is a fakeMVCC that records the prefix moves it is handed.
+type movingMVCC struct {
+	*fakeMVCC
+	moves []*MovePrefixRequest
+	err   error
+}
+
+func (m *movingMVCC) MovePrefix(_ context.Context, req *MovePrefixRequest) (int64, error) {
+	m.moves = append(m.moves, req)
+	return 9, m.err
+}
+
+func TestHardConfinedMVCC_MovePrefix(t *testing.T) {
+	ctx := context.Background()
+	confined := map[string]func(r *MovePrefixRequest){
+		"src in a confined namespace": func(r *MovePrefixRequest) { r.Src = delegationPolicyConfinedPrefix + "t/" },
+		"src above a confined one":    func(r *MovePrefixRequest) { r.Src = InternalKeyPrefixSystem },
+		"dst in a confined namespace": func(r *MovePrefixRequest) { r.Dst = InternalKeyPrefixSystem + "cluster_ca/x/" },
+		"op on a material key": func(r *MovePrefixRequest) {
+			r.Ops = []Op{{Type: OpPut, Key: []byte(InternalKeyPrefixSystem + "cert_ca/t/material"), Value: []byte("k")}}
+		},
+		"compare on a material key": func(r *MovePrefixRequest) {
+			r.Compares = []Compare{{Key: []byte(InternalKeyPrefixSystem + "cert_ca/t/material"), Target: CompareModRevision, Result: CompareEqual}}
+		},
+	}
+	for name, mutate := range confined {
+		t.Run(name, func(t *testing.T) {
+			inner := &movingMVCC{fakeMVCC: newFakeMVCC()}
+			req := validMoveRequest()
+			mutate(req)
+			_, err := NewHardConfinedMVCC(inner).(PrefixMover).MovePrefix(ctx, req)
+			var hc *HardConfinedKeyError
+			if !stderrors.As(err, &hc) || len(inner.moves) != 0 {
+				t.Fatalf("MovePrefix = %v after %d forwards, want *HardConfinedKeyError and none", err, len(inner.moves))
+			}
+		})
+	}
+
+	inner := &movingMVCC{fakeMVCC: newFakeMVCC()}
+	req := validMoveRequest()
+	if rev, err := NewHardConfinedMVCC(inner).(PrefixMover).MovePrefix(ctx, req); err != nil || rev != 9 || len(inner.moves) != 1 || inner.moves[0] != req {
+		t.Fatalf("MovePrefix = (%d, %v) with forwards %v, want the request forwarded", rev, err, inner.moves)
+	}
+
+	_, err := NewHardConfinedMVCC(newFakeMVCC()).(PrefixMover).MovePrefix(ctx, validMoveRequest())
+	var unsupported *PrefixMoveUnsupportedError
+	if !stderrors.As(err, &unsupported) {
+		t.Fatalf("MovePrefix over an inner without it = %v, want *PrefixMoveUnsupportedError", err)
+	}
+}
+
+const erasedRecordKey = "acme/__sys:dek/keys/orders"
+
+func swapErasing(host Host, key string) (bool, error) {
+	return SwapErasingHistory(context.Background(), NewKVService(host, 1), key, []byte("old"), []byte("new"))
+}
+
+// The swap is one command, so the write and the removal commit together; its
+// answer is the state machine's.
+func TestKVService_SwapErasingHistory_ProposesOneCommand(t *testing.T) {
+	for name, tc := range map[string]struct {
+		result uint64
+		want   bool
+	}{
+		"swapped":     {protocol.ResultSwapped, true},
+		"not swapped": {0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner, cmds := recordingHost(sm.Result{Value: tc.result})
+			for hostName, host := range map[string]Host{
+				"gated":   &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}},
+				"ungated": inner,
+			} {
+				*cmds = nil
+				swapped, err := swapErasing(host, erasedRecordKey)
+				if err != nil || swapped != tc.want {
+					t.Fatalf("%s: SwapErasingHistory = %v, %v; want %v", hostName, swapped, err, tc.want)
+				}
+				want, err := protocol.EncodeSwapErasingHistory([]byte(erasedRecordKey), []byte("old"), []byte("new"))
+				if err != nil {
+					t.Fatalf("EncodeSwapErasingHistory: %v", err)
+				}
+				if len(*cmds) != 1 || !bytes.Equal((*cmds)[0], want) {
+					t.Fatalf("%s: proposed %x, want the one command %x", hostName, *cmds, want)
+				}
+			}
+		})
+	}
+}
+
+// A shard with a member that cannot apply the command is never sent one.
+func TestKVService_SwapErasingHistory_RefusedUntilTheGateIsActive(t *testing.T) {
+	inner, cmds := recordingHost(sm.Result{Value: protocol.ResultSwapped})
+	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: false, 2: true}}
+
+	swapped, err := swapErasing(host, erasedRecordKey)
+	var notActive *feature.NotActiveError
+	if swapped || !stderrors.As(err, &notActive) || notActive.Feature != featuregate.KeyHistoryErase || notActive.ShardID != 1 {
+		t.Fatalf("SwapErasingHistory on an inactive gate = %v, %v; want a key-history-erase NotActiveError for shard 1", swapped, err)
+	}
+	if len(*cmds) != 0 {
+		t.Fatalf("an inactive gate still proposed %d commands", len(*cmds))
+	}
+}
+
+// A service that is not a *KVService cannot send the command, and a plain
+// swap in its place would leave the earlier revisions behind.
+func TestSwapErasingHistory_RefusesAnotherService(t *testing.T) {
+	inner, cmds := recordingHost(sm.Result{Value: protocol.ResultSwapped})
+	wrapped := struct{ KVServicer }{NewKVService(inner, 1)}
+
+	swapped, err := SwapErasingHistory(context.Background(), wrapped, erasedRecordKey, []byte("old"), []byte("new"))
+	if swapped || !stderrors.Is(err, kvstore.ErrHistoryEraseUnsupported) || len(*cmds) != 0 {
+		t.Fatalf("SwapErasingHistory = %v, %v after %d proposals; want ErrHistoryEraseUnsupported and none", swapped, err, len(*cmds))
+	}
+}
+
+func TestKVService_SwapErasingHistory_Failures(t *testing.T) {
+	t.Run("an unframeable key never reaches consensus", func(t *testing.T) {
+		inner, cmds := recordingHost(sm.Result{Value: protocol.ResultSwapped})
+		_, err := swapErasing(inner, string(make([]byte, protocol.MaxClientKeyLength+1)))
+		var encodeErr *EncodeRequestError
+		if !stderrors.As(err, &encodeErr) || len(*cmds) != 0 {
+			t.Fatalf("an oversize key = %v after %d proposals, want an EncodeRequestError and none", err, len(*cmds))
+		}
+	})
+	t.Run("a NotLeader proposal names the leader", func(t *testing.T) {
+		host := &mockHost{syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			return sm.Result{}, &quicraft.NotLeaderError{ShardID: 1, LeaderID: 2}
+		}}
+		var notLeader *NotLeaderError
+		if _, err := swapErasing(host, erasedRecordKey); !stderrors.As(err, &notLeader) {
+			t.Fatalf("SwapErasingHistory = %T (%v), want *NotLeaderError", err, err)
+		}
+	})
+	t.Run("a state machine's refusal is an error, not a lost compare", func(t *testing.T) {
+		inner, _ := recordingHost(sm.Result{Data: protocol.EncodeCapabilityError("not a named data key's record")})
+		var unsupported *CapabilityUnsupportedError
+		if _, err := swapErasing(inner, "users/alice"); !stderrors.As(err, &unsupported) {
+			t.Fatalf("SwapErasingHistory = %T (%v), want *CapabilityUnsupportedError", err, err)
+		}
+	})
 }
