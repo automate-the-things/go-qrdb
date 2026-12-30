@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -230,53 +231,67 @@ func TestReservedCredentialNames_TenantStoreNotAffected(t *testing.T) {
 	}
 }
 
-// A service principal's secret is out of reach of every credential verb that
-// takes a name, and of the list, in the system store and in a tenant's, while
-// the node's own view reads, writes and deletes it and nothing else.
-func TestReservedCredentialNames_ServicePrincipalSecret(t *testing.T) {
-	const name = credentials.ServicePrincipalNamePrefix + "id-1/cred-1"
+// A service principal's secret and a credential of the same name do not meet:
+// every name a caller chose, those that look like the secret's reference or its
+// key included, stays listed, readable, rotatable and deletable, in the system
+// store and in a tenant's, and none of that touches the secret.
+func TestServicePrincipalSecrets_NoNameReachesThem(t *testing.T) {
+	const ref = "id-1/cred-1"
 	f := newTenantCredentialFixture(t)
 	svc := f.svc.(*CredentialService)
-	own := NewReservedCredentials(svc)
+	own := NewServicePrincipalSecrets(svc)
 	require.NotNil(t, own)
 	for store, ctx := range map[string]context.Context{"system": f.system, "tenant": f.acme} {
 		t.Run(store, func(t *testing.T) {
-			require.NoError(t, own.CredentialStore(ctx, name, []byte("s3cret")))
-			require.NoError(t, svc.CredentialStore(ctx, "db", []byte("other")))
-
-			for verb, call := range reservedVerbs {
-				var refused *credentials.ReservedCredentialNameError
-				require.ErrorAs(t, call(ctx, svc, name), &refused, verb)
-				assert.Equal(t, name, refused.Name, verb)
-			}
-			names, err := svc.CredentialList(ctx)
-			require.NoError(t, err)
-			assert.Equal(t, []string{"db"}, names)
-
-			buf, err := own.CredentialRetrieveBuffer(ctx, name)
-			require.NoError(t, err)
-			got, err := CredentialWireValue(buf)
-			require.NoError(t, err)
-			assert.Equal(t, "s3cret", string(got), "a refused verb changed the secret")
+			require.NoError(t, own.CredentialStore(ctx, ref, []byte("s3cret")))
 			strategy, err := own.CredentialStrategy(ctx)
 			require.NoError(t, err)
 			assert.Equal(t, credentials.StrategyBarrier, strategy)
-
-			var unreserved *UnreservedCredentialNameError
-			require.ErrorAs(t, own.CredentialStore(ctx, "db", []byte("x")), &unreserved)
-			assert.NotEmpty(t, unreserved.Error())
-			_, err = own.CredentialRetrieveBuffer(ctx, "db")
-			require.ErrorAs(t, err, &unreserved)
-			require.ErrorAs(t, own.CredentialDelete(ctx, "db"), &unreserved)
-
-			require.NoError(t, own.CredentialDelete(ctx, name))
-			_, err = own.CredentialRetrieveBuffer(ctx, name)
+			for _, name := range []string{ref, credentials.ServicePrincipalKeyPrefix + ref, "__sys:service-principal/" + ref} {
+				_, err := svc.CredentialRetrieveBuffer(ctx, name)
+				require.ErrorIs(t, err, credentials.ErrCredentialNotFound, name)
+				require.NoError(t, svc.CredentialStore(ctx, name, []byte("mine")), name)
+				names, err := svc.CredentialList(ctx)
+				require.NoError(t, err)
+				assert.Equal(t, []string{name}, names)
+				_, err = svc.CredentialRotate(ctx, name, credentials.RotateOptions{NewValue: []byte("mine-2")})
+				require.NoError(t, err, name)
+				assert.Equal(t, "mine-2", retrievedValue(t, ctx, svc, name))
+				require.NoError(t, svc.CredentialDelete(ctx, name), name)
+				assert.Equal(t, "s3cret", retrievedValue(t, ctx, own, ref), "a verb on %q changed the secret", name)
+			}
+			require.NoError(t, own.CredentialDelete(ctx, ref))
+			_, err = own.CredentialRetrieveBuffer(ctx, ref)
 			require.ErrorIs(t, err, credentials.ErrCredentialNotFound)
+			require.ErrorIs(t, own.CredentialDelete(ctx, ref), credentials.ErrCredentialNotFound)
 		})
 	}
 }
 
-func TestNewReservedCredentials_NoService(t *testing.T) {
-	assert.Nil(t, NewReservedCredentials(nil))
-	assert.Nil(t, NewReservedCredentials((*CredentialService)(nil)))
+// retrievedValue reads name through from.
+func retrievedValue(t *testing.T, ctx context.Context, from interface {
+	CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error)
+}, name string) string {
+	t.Helper()
+	buf, err := from.CredentialRetrieveBuffer(ctx, name)
+	require.NoError(t, err)
+	got, err := CredentialWireValue(buf)
+	require.NoError(t, err)
+	return string(got)
+}
+
+// A tenant's secret is not in another tenant's store.
+func TestServicePrincipalSecrets_StayInTheirTenant(t *testing.T) {
+	f := newTenantCredentialFixture(t)
+	own := NewServicePrincipalSecrets(f.svc)
+	require.NoError(t, own.CredentialStore(f.acme, "id/cred", []byte("s3cret")))
+	_, err := own.CredentialRetrieveBuffer(f.system, "id/cred")
+	require.ErrorIs(t, err, credentials.ErrCredentialNotFound)
+	require.ErrorIs(t, own.CredentialDelete(f.system, "id/cred"), credentials.ErrCredentialNotFound)
+	assert.Equal(t, "s3cret", retrievedValue(t, f.acme, own, "id/cred"))
+}
+
+func TestNewServicePrincipalSecrets_NoService(t *testing.T) {
+	assert.Nil(t, NewServicePrincipalSecrets(nil))
+	assert.Nil(t, NewServicePrincipalSecrets((*CredentialService)(nil)))
 }

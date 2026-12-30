@@ -18,7 +18,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -247,62 +246,51 @@ func (s *CredentialService) store(ctx context.Context) (*credentials.CredentialS
 	}
 }
 
-// ReservedCredentials reaches the secrets of service principals, whose names
-// the credential verbs refuse, in the same store of the tenant bound to the
-// context. It is for the node's own
-// services and is served by no transport.
-type ReservedCredentials struct {
-	s *CredentialService
-}
+// ServicePrincipalSecrets reaches the secrets of service principals, which no
+// credential verb names, in the store of the tenant bound to the context. It is
+// for the node's own services and is served by no transport.
+type ServicePrincipalSecrets struct{ s *CredentialService }
 
-// NewReservedCredentials returns the reserved names of svc, or nil when svc
-// is not a *CredentialService.
-func NewReservedCredentials(svc CredentialServicer) *ReservedCredentials {
+// NewServicePrincipalSecrets returns the service principals' secrets in the
+// stores of svc, or nil when svc is not a *CredentialService.
+func NewServicePrincipalSecrets(svc CredentialServicer) *ServicePrincipalSecrets {
 	s, ok := svc.(*CredentialService)
 	if !ok || s == nil {
 		return nil
 	}
-	return &ReservedCredentials{s: s}
+	return &ServicePrincipalSecrets{s: s}
 }
 
-// reserved resolves the caller's store for name, which must be reserved.
-func (r *ReservedCredentials) reserved(ctx context.Context, name string) (*credentials.CredentialService, error) {
-	if !strings.HasPrefix(name, credentials.ServicePrincipalNamePrefix) {
-		return nil, &UnreservedCredentialNameError{Name: name}
-	}
-	return r.s.store(ctx)
-}
-
-// CredentialStore persists value under the reserved name.
-func (r *ReservedCredentials) CredentialStore(ctx context.Context, name string, value []byte) error {
-	c, err := r.reserved(ctx, name)
+// CredentialStore writes value as the secret ref.
+func (r *ServicePrincipalSecrets) CredentialStore(ctx context.Context, ref string, value []byte) error {
+	c, err := r.s.store(ctx)
 	if err != nil {
 		return err
 	}
-	return c.StoreCredential(ctx, name, value)
+	return credentials.NewServicePrincipalSecrets(c).Store(ctx, ref, value)
 }
 
-// CredentialRetrieveBuffer returns the value of the reserved name in
-// protected memory. The caller owns the buffer and must Destroy it.
-func (r *ReservedCredentials) CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
-	c, err := r.reserved(ctx, name)
+// CredentialRetrieveBuffer returns the secret ref in a buffer the caller owns
+// and must Destroy.
+func (r *ServicePrincipalSecrets) CredentialRetrieveBuffer(ctx context.Context, ref string) (*secure.Buffer, error) {
+	c, err := r.s.store(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return c.RetrieveCredentialBuffer(ctx, name)
+	return credentials.NewServicePrincipalSecrets(c).Retrieve(ctx, ref)
 }
 
-// CredentialDelete removes the reserved name and its versions.
-func (r *ReservedCredentials) CredentialDelete(ctx context.Context, name string) error {
-	c, err := r.reserved(ctx, name)
+// CredentialDelete removes the secret ref.
+func (r *ServicePrincipalSecrets) CredentialDelete(ctx context.Context, ref string) error {
+	c, err := r.s.store(ctx)
 	if err != nil {
 		return err
 	}
-	return c.DeleteCredential(ctx, name)
+	return credentials.NewServicePrincipalSecrets(c).Delete(ctx, ref)
 }
 
 // CredentialStrategy returns the strategy of the caller's store.
-func (r *ReservedCredentials) CredentialStrategy(ctx context.Context) (string, error) {
+func (r *ServicePrincipalSecrets) CredentialStrategy(ctx context.Context) (string, error) {
 	return r.s.CredentialStrategy(ctx)
 }
 

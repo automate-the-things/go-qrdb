@@ -70,8 +70,13 @@ func TestBuildServices_AClientCredentialLogsIn(t *testing.T) {
 	if _, err := principals.Logins.ServiceByClientCredential(ctx, made.ClientID, []byte("guess")); !errors.As(err, &refused) {
 		t.Fatalf("wrong secret = %v, want ServiceLoginRefusedError", err)
 	}
-	var reserved *credentials.ReservedCredentialNameError
-	if _, err := node.Credential.CredentialRetrieveBuffer(ctx, serviceprincipal.SecretNamePrefix+p.ID+"/"+made.CredentialID); !errors.As(err, &reserved) {
-		t.Fatalf("read through the credential verbs = %v, want ReservedCredentialNameError", err)
+	ref := p.ID + "/" + made.CredentialID
+	for _, name := range []string{ref, credentials.ServicePrincipalKeyPrefix + ref} {
+		if _, err := node.Credential.CredentialRetrieveBuffer(ctx, name); !errors.Is(err, credentials.ErrCredentialNotFound) {
+			t.Fatalf("read of %q through the credential verbs = %v, want ErrCredentialNotFound", name, err)
+		}
+	}
+	if names, err := node.Credential.CredentialList(ctx); err != nil || len(names) != 0 {
+		t.Fatalf("credential list = %v, %v, want none", names, err)
 	}
 }

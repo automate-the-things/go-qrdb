@@ -52,6 +52,13 @@ func (f *faultyStore) fail(op, key string) error {
 	return nil
 }
 
+func (f *faultyStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := f.fail("get", key); err != nil {
+		return nil, err
+	}
+	return f.Store.Get(ctx, key)
+}
+
 func (f *faultyStore) Put(ctx context.Context, key string, value []byte) error {
 	if err := f.fail("put", key); err != nil {
 		return err

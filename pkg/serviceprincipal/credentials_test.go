@@ -172,7 +172,7 @@ func TestClientCredentialSecretIsOnlyInTheCredentialStore(t *testing.T) {
 	if len(made.Secret) < 43 || made.ClientID != "acme/"+p.ID+"/"+made.CredentialID {
 		t.Fatalf("made = %q with a secret of %d characters", made.ClientID, len(made.Secret))
 	}
-	ref := SecretNamePrefix + p.ID + "/" + made.CredentialID
+	ref := p.ID + "/" + made.CredentialID
 	if got := secrets.held["acme|"+ref]; string(got) != made.Secret || len(secrets.held) != 1 {
 		t.Fatalf("the credential store does not hold the secret alone under %s", ref)
 	}

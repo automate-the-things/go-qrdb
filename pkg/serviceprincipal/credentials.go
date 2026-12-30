@@ -41,10 +41,6 @@ const (
 	// it in place.
 	keyPrefixCertificate = "__sys:service_principal_idx/certificate/"
 
-	// SecretNamePrefix starts the name of every client credential's secret in
-	// the credential store: <prefix><principal id>/<credential id>.
-	SecretNamePrefix = credentials.ServicePrincipalNamePrefix
-
 	// maxCredentials bounds the credentials of one record.
 	maxCredentials = 64
 
@@ -383,8 +379,9 @@ func certificateClaim(principalID, credentialID string) []byte {
 	return []byte(principalID + "/" + credentialID)
 }
 
+// secretName is what the secret store keeps a client credential's secret under.
 func secretName(principalID, credentialID string) string {
-	return SecretNamePrefix + principalID + "/" + credentialID
+	return principalID + "/" + credentialID
 }
 
 // clientID names a client credential: its tenant, whose store holds the
