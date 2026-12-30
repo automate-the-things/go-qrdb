@@ -33,6 +33,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // generateCredentialE2ETLS builds a self-signed ECDSA P-256 TLS bundle for
@@ -97,7 +98,7 @@ func generateCredentialE2ETLS(t *testing.T) (*tls.Config, *tls.Config) {
 // startCredentialE2EServer starts a real QUIC server with the supplied
 // credential service mock and returns the listening address plus the
 // client TLS config that trusts the server's self-signed CA.
-func startCredentialE2EServer(t *testing.T, svc *mockCredentialService) (string, *tls.Config) {
+func startCredentialE2EServer(t *testing.T, svc service.CredentialServicer) (string, *tls.Config) {
 	t.Helper()
 
 	serverCfg, clientCfg := generateCredentialE2ETLS(t)
