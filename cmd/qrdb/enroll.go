@@ -120,15 +120,16 @@ this verb (rest, grpc, quic, mcp and unix).`,
 }
 
 // newInvitationClient builds a transport.InvitationClient from the root
-// persistent flags (--server, --transport, --ca-file, --timeout). See
-// buildInvitationClient for why it connects no differently than any other
-// call: RedeemInvitation is the one call a transport serves to an
-// unconnected, uncredentialed caller.
+// persistent flags (--server, --transport, --ca-file, --tls-server-name,
+// --timeout). See buildInvitationClient for why it connects no differently
+// than any other call: RedeemInvitation is the one call a transport serves to
+// an unconnected, uncredentialed caller.
 func newInvitationClient(cmd *cobra.Command) (transport.InvitationClient, func() error, error) {
 	root := cmd.Root().PersistentFlags()
 	serverFlag, _ := root.GetString("server")
 	transportFlag, _ := root.GetString("transport")
 	caFile, _ := root.GetString("ca-file")
+	tlsServerName, _ := root.GetString("tls-server-name")
 	timeout, _ := root.GetDuration("timeout")
 
 	if transportFlag == transportEmbedded {
@@ -141,7 +142,7 @@ func newInvitationClient(cmd *cobra.Command) (transport.InvitationClient, func()
 	}
 	transportType, address := resolveTransport(serverFlag, effectiveTransport)
 
-	return buildInvitationClient(transportType, address, caFile, timeout)
+	return buildInvitationClient(transportType, address, caFile, tlsServerName, timeout)
 }
 
 // buildInvitationClient builds a transport.InvitationClient for transportType
@@ -157,7 +158,7 @@ func newInvitationClient(cmd *cobra.Command) (transport.InvitationClient, func()
 // desktop GUI's InvitationBinding.Redeem, which has no cobra flags to read
 // and so calls this directly with the server/transport/CA path the redeemer
 // typed into the enrolment dialog.
-func buildInvitationClient(transportType, address, caFile string, timeout time.Duration) (transport.InvitationClient, func() error, error) {
+func buildInvitationClient(transportType, address, caFile, tlsServerName string, timeout time.Duration) (transport.InvitationClient, func() error, error) {
 	if transportType == transportEmbedded {
 		return nil, nil, &EmbeddedTransportUnavailableError{}
 	}
@@ -167,9 +168,7 @@ func buildInvitationClient(transportType, address, caFile string, timeout time.D
 	if timeout > 0 {
 		opts = append(opts, transport.WithTimeout(timeout))
 	}
-	if caFile != "" {
-		opts = append(opts, transport.WithTLS("", "", caFile))
-	}
+	opts = append(opts, tlsOptions(caFile, "", "", tlsServerName)...)
 
 	t, err := newTransport(transportType, opts...)
 	if err != nil {

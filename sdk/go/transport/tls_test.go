@@ -115,6 +115,61 @@ func TestBuildTLSConfig_CustomReturnedAsCopy(t *testing.T) {
 	}
 }
 
+// TestBuildTLSConfig_ServerName: ServerName is set on the file-based config
+// and on a copy of the caller's own one, never on the caller's config, and an
+// empty name leaves the caller's name alone.
+func TestBuildTLSConfig_ServerName(t *testing.T) {
+	const name = "acme.qrdb.test"
+	mat := newTLSTestMaterial(t)
+	custom := &tls.Config{ServerName: "custom.qrdb.test"}
+	tests := []struct {
+		label string
+		opts  TLSBuildOptions
+		want  string
+	}{
+		{label: "file-based", opts: TLSBuildOptions{Enabled: true, CAFile: mat.caFile, ServerName: name}, want: name},
+		{label: "file-based without a name", opts: TLSBuildOptions{Enabled: true, CAFile: mat.caFile}, want: ""},
+		{label: "custom", opts: TLSBuildOptions{Custom: custom, ServerName: name}, want: name},
+		{label: "custom without a name", opts: TLSBuildOptions{Custom: custom}, want: "custom.qrdb.test"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			got, err := BuildTLSConfig(tt.opts)
+			if err != nil {
+				t.Fatalf("BuildTLSConfig: %v", err)
+			}
+			if got.ServerName != tt.want {
+				t.Errorf("ServerName = %q, want %q", got.ServerName, tt.want)
+			}
+			if got.InsecureSkipVerify {
+				t.Error("InsecureSkipVerify = true; a server name must not turn verification off")
+			}
+			if custom.ServerName != "custom.qrdb.test" {
+				t.Errorf("caller ServerName = %q, want it unchanged", custom.ServerName)
+			}
+		})
+	}
+}
+
+// TestWithTLSServerName: a name asks for TLS, so a config that has nothing to
+// verify the server with is refused instead of dialled in plaintext. An empty
+// name changes nothing.
+func TestWithTLSServerName(t *testing.T) {
+	named := ApplyOptions(WithAddress("127.0.0.1:1"), WithTLSServerName("acme.qrdb.test"))
+	if named.TLSServerName != "acme.qrdb.test" || !named.TLSEnabled {
+		t.Errorf("config = %q, TLS %t; want the name with TLS on", named.TLSServerName, named.TLSEnabled)
+	}
+	var cfgErr *ConfigError
+	if err := named.Validate(); !errors.As(err, &cfgErr) || cfgErr.Field != "TLSCAFile" {
+		t.Errorf("Validate without a CA = %v, want a ConfigError on TLSCAFile", err)
+	}
+
+	unnamed := ApplyOptions(WithTLSServerName(""))
+	if unnamed.TLSServerName != "" || unnamed.TLSEnabled {
+		t.Errorf("config = %q, TLS %t; want an empty name to change nothing", unnamed.TLSServerName, unnamed.TLSEnabled)
+	}
+}
+
 // TestBuildTLSConfig_CustomMutationDoesNotReachCaller pins #949: a
 // transport that mutates the config it is handed (net/http appends "h2"
 // to NextProtos) must not change the caller's config, which may be shared

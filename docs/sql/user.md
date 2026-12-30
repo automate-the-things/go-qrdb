@@ -38,6 +38,17 @@ psql "host=db.example.com port=5432 dbname=qrdb sslmode=verify-full \
 
 ## Common tasks
 
+**Set the TLS server name.** This is the name a client sends in the TLS
+handshake (SNI).
+
+- `psql` and other libpq clients (14 and later) send `host`, and
+  `sslmode=verify-full` checks the certificate against it. To dial an address,
+  add `hostaddr`: `host=db.example.com hostaddr=192.0.2.10`.
+- `mysql` (8.1 and later) sends a name only when you give one:
+  `--tls-sni-servername=db.example.com`. `--ssl-mode=VERIFY_IDENTITY` checks
+  the certificate against the `-h` host, not against that name.
+- A Go program sets `ServerName` in the `tls.Config` it gives its driver.
+
 **Query the built-in key-value table.** Every database has a `kv` table with a
 `key` and a `value`.
 
