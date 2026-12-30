@@ -66,6 +66,14 @@ func TestAdapter_UpsertVector_ContextHandling(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, retrieved)
 	assert.Equal(t, 128, len(retrieved.Embedding))
+
+	// A canceled context refuses the write and stores nothing.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	err = storage.UpsertVector(canceled, "test_ns", &VectorValue{ID: 2, Embedding: vec.Embedding, Version: 1})
+	assert.ErrorIs(t, err, ErrContextCanceled)
+	_, err = storage.GetVector(ctx, "test_ns", 2)
+	assert.ErrorIs(t, err, ErrVectorNotFound)
 }
 
 // TestAdapter_BatchUpsertVectors_LargeBatch tests batch upsert with many vectors
@@ -155,7 +163,7 @@ func TestAdapter_BatchDeleteVectors_LargeBatch(t *testing.T) {
 	// Verify deletions
 	for i := 0; i < 25; i++ {
 		vec, err := storage.GetVector(ctx, "test_ns", uint64(i+1))
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrVectorNotFound)
 		assert.Nil(t, vec)
 	}
 
@@ -264,8 +272,7 @@ func TestAdapter_Compact_WithData(t *testing.T) {
 	}
 
 	// Compact namespace
-	err = storage.Compact(ctx, "compact_ns")
-	assert.NoError(t, err)
+	requireCompacts(t, storage, "compact_ns")
 
 	// Verify data is still accessible
 	vec, err := storage.GetVector(ctx, "compact_ns", 50)
@@ -311,7 +318,8 @@ func TestAdapter_ScanNamespace_WithLimit(t *testing.T) {
 	assert.Equal(t, 10, len(vecs))
 }
 
-// TestBatch_DeleteVector_ErrorPaths tests error paths in batch delete
+// TestBatch_DeleteVector_ErrorPaths checks that a batch delete removes every
+// version of a vector together with its index entries.
 func TestBatch_DeleteVector_ErrorPaths(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -365,6 +373,7 @@ func TestBatch_DeleteVector_ErrorPaths(t *testing.T) {
 
 	err = batch3.Commit()
 	assert.NoError(t, err)
+	requireVectorGone(t, db, "test_ns", 1)
 }
 
 // TestIterator_CloseNilIterator tests closing with nil iterator
@@ -401,7 +410,8 @@ func TestAdapter_DeleteVector_NonExistent(t *testing.T) {
 	assert.Equal(t, ErrVectorNotFound, err)
 }
 
-// TestBatch_UpsertVector_WithSetError tests batch upsert error handling
+// TestBatch_UpsertVector_WithSetError checks that a vector without metadata is
+// staged without an error and commits as one record with no index entry.
 func TestBatch_UpsertVector_WithSetError(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -423,15 +433,20 @@ func TestBatch_UpsertVector_WithSetError(t *testing.T) {
 
 	err = batch.UpsertVector("test_ns", vec)
 	assert.NoError(t, err)
+	assert.Equal(t, 1, batch.Count())
+	require.NoError(t, batch.Commit())
+	assert.Equal(t, 1, countPrefix(t, db, schema.EncodeVectorKeyPrefix("test_ns", 1)))
+	assert.Zero(t, countPrefix(t, db, schema.EncodeReverseKeyPrefix("test_ns", 1)))
+	assert.Zero(t, countPrefix(t, db, metadataIndexPrefix("test_ns")))
 }
 
-// TestMetadataIterator_CloseError tests metadata iterator close error path
+// TestMetadataIterator_CloseError checks that closing a metadata iterator
+// releases it: Pebble refuses to close cleanly while an iterator is open.
 func TestMetadataIterator_CloseError(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	db, err := pebble.Open(tmpDir, &pebble.Options{})
 	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
 
 	prefix := schema.EncodeMetadataKeyPrefix("test_ns", "field", "value")
 	iter := newMetadataIterator(db, prefix)
@@ -439,4 +454,39 @@ func TestMetadataIterator_CloseError(t *testing.T) {
 	// Close should succeed
 	err = iter.Close()
 	assert.NoError(t, err)
+	assert.NoError(t, db.Close())
+}
+
+// metadataIndexPrefix is the prefix of every metadata index key of a namespace.
+func metadataIndexPrefix(ns string) []byte {
+	prefix := append([]byte{schema.PrefixMetadata, schema.Separator}, ns...)
+	return append(prefix, schema.Separator)
+}
+
+// requireVectorGone checks that no record or reverse index key of the vector
+// is left, and no metadata index key of its namespace.
+func requireVectorGone(t *testing.T, db *pebble.DB, ns string, id uint64) {
+	t.Helper()
+	require.Zero(t, countPrefix(t, db, schema.EncodeVectorKeyPrefix(ns, id)), "records")
+	require.Zero(t, countPrefix(t, db, schema.EncodeReverseKeyPrefix(ns, id)), "reverse index keys")
+	require.Zero(t, countPrefix(t, db, metadataIndexPrefix(ns)), "metadata index keys")
+}
+
+// requireCompacts compacts a namespace whose records are still in the memtable
+// and checks that they are in tables afterwards.
+func requireCompacts(t *testing.T, s *PebbleVectorStorage, ns string) {
+	t.Helper()
+	prefix := schema.EncodeNamespacePrefix(ns)
+	tables := func() int {
+		levels, err := s.db.SSTables(pebble.WithKeyRangeFilter(prefix, schema.PrefixSuccessor(prefix)))
+		require.NoError(t, err)
+		n := 0
+		for _, level := range levels {
+			n += len(level)
+		}
+		return n
+	}
+	require.Zero(t, tables(), "tables before the compaction")
+	require.NoError(t, s.Compact(context.Background(), ns))
+	require.NotZero(t, tables(), "tables after the compaction")
 }
