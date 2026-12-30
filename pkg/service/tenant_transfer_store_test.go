@@ -659,6 +659,26 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 	assert.Empty(t, others)
 }
 
+// RowLockPrefix is rowLockPrefix for the external test package, which can
+// import pkg/rowlock.
+const RowLockPrefix = rowLockPrefix
+
+// A row lock belongs to a transaction on the source. Neither its record nor
+// its session's lease is in the snapshot, and it does not refuse the export.
+func TestTenantTransferStore_RowLocksStayWithTheSource(t *testing.T) {
+	n := newTransferNode(t)
+	n.addTenant(t, "acme")
+	n.addDatabase(t, "acme", "orders", map[string]string{"o/1": "widget"})
+	n.putLeased(t, "acme", "orders", rowLockPrefix+"00000003o/1/session/x", 600)
+
+	data, err := n.store.SnapshotTenantDatabase(t.Context(), "acme", "orders")
+	require.NoError(t, err)
+	cfg, pairs, err := decodeTenantDatabaseSnapshot(data)
+	require.NoError(t, err)
+	assert.Equal(t, []tenantDatabasePair{{Key: []byte("o/1"), Value: []byte("widget")}}, pairs)
+	assert.Empty(t, cfg.Leases)
+}
+
 // Writes that land while a database is read, before its first page and
 // between two pages, are not in its snapshot.
 func TestTenantTransferStore_SnapshotIsOnePointInTime(t *testing.T) {
