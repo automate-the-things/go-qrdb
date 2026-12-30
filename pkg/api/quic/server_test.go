@@ -316,6 +316,8 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		"tenant.UpdateEntitlements": true,
 		"tenant.SetRegistration":    true,
 		"tenant.GetRegistration":    true,
+		"tenant.SetEnrollment":      true,
+		"tenant.GetEnrollment":      true,
 		"tenant.SetPlacementPolicy": true,
 		"tenant.GetPlacementPolicy": true,
 		"tenant.ListDeleted":        true,
