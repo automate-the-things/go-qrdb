@@ -1390,6 +1390,19 @@ service QRDBService {
         option (qrdb.v1.permission) = "tenants:read";
     }
 
+    // TenantSetEnrollment changes the enrollment settings the request names
+    // and answers the record as stored. A tenant Admin may set its own
+    // tenant. A change that keeps losing to other writers is ABORTED and
+    // wrote nothing: send it again.
+    rpc TenantSetEnrollment(TenantSetEnrollmentRequest) returns (TenantEnrollmentResponse) {
+        option (qrdb.v1.permission) = "tenants:set_enrollment";
+    }
+
+    // TenantGetEnrollment reports a tenant's enrollment settings.
+    rpc TenantGetEnrollment(TenantGetEnrollmentRequest) returns (TenantEnrollmentResponse) {
+        option (qrdb.v1.permission) = "tenants:read";
+    }
+
     // TenantListDeleted pages through retired tenant ids with their deletion
     // records, in ascending id order. A deleted tenant id is retired
     // permanently; this is how an operator enumerates which ids can never be
@@ -5747,6 +5760,34 @@ message TenantRegistrationResponse {
     string mode      = 2;
     // effective is the mode Register enforces: invite_only or open.
     string effective = 3;
+}
+
+// TenantSetEnrollmentRequest changes the enrollment settings it names; one
+// that names none is INVALID_ARGUMENT.
+message TenantSetEnrollmentRequest {
+    string id = 1;
+    // ek_required says whether device enrollment and endorsement need a TPM
+    // endorsement key. Absent leaves the setting as it is.
+    optional bool ek_required = 2;
+}
+
+// TenantGetEnrollmentRequest names the tenant whose enrollment settings are
+// read.
+message TenantGetEnrollmentRequest {
+    string id = 1;
+}
+
+// TenantEnrollmentResponse is a tenant's enrollment settings.
+message TenantEnrollmentResponse {
+    string tenant_id   = 1;
+    // ek_required is the stored value, or true when the tenant never set it.
+    bool   ek_required = 2;
+    // ek_required_set reports whether the tenant stored ek_required.
+    bool   ek_required_set = 3;
+    // updated_at (RFC 3339) and updated_by describe the last change; empty
+    // when the tenant never set anything.
+    string updated_at  = 4;
+    string updated_by  = 5;
 }
 
 // RegisterRequest asks for a new account in an open tenant. It carries no
