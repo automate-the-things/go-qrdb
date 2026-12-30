@@ -6969,7 +6969,18 @@ github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Dir	method (T)(root string) (string, bool)
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Path	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Version	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.E_Exclude	var *google.golang.org/protobuf/runtime/protoimpl.ExtensionInfo
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.E_Permission	var *google.golang.org/protobuf/runtime/protoimpl.ExtensionInfo
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.GetReason	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.GetTransports	method (*T)() []string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.Reason	field string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.Transports	field []string `protobuf:"bytes,1,rep,name=transports,proto3" json:"transports,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.File_qrdb_v1_permission_proto	var google.golang.org/protobuf/reflect/protoreflect.FileDescriptor
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Config
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Accept	field bool
