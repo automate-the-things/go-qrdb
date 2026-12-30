@@ -385,6 +385,11 @@ func TestNewTenantScopedCredentialRetrieve_ReservedNameRefused(t *testing.T) {
 	if got := bufferString(t, buf); got != "acme-secret" {
 		t.Errorf("acme read %q, want its own value", got)
 	}
+	for scope, ctx := range map[string]context.Context{"system": system, "acme": acme} {
+		if _, err := retrieve(ctx, credentials.ServicePrincipalNamePrefix+"id/cred"); !errors.Is(err, credentials.ErrReservedCredentialName) {
+			t.Errorf("%s scope read a service principal's secret: err = %v", scope, err)
+		}
+	}
 }
 
 // The tenant-scoped retrieve reads the store the credential service's verbs

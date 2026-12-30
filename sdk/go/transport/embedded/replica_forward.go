@@ -86,7 +86,8 @@ type forwardingScope struct {
 // Node.DelegatedContext) is forwarded as that delegated caller: the forwarder
 // carries its certificate (forward.CallerAssertion.Carry), and the receiving
 // node verifies it again -- chain, lifetime, revocation, principal -- and
-// attributes the request to it, never to the configured caller. Every other
+// attributes the request to it, never to the configured caller. So is one
+// bound to a service principal's login (auth.ServiceLoginOf). Every other
 // call is forwarded as the configured caller, except a tenant service
 // ceremony (auth.IsTenantServiceCeremony): it is never forwarded, so a
 // follower cannot hand its call to the leader under the configured caller (or
@@ -97,6 +98,9 @@ func (f *replicaForwarding) callerFor(ctx context.Context) (*auth.Identity, erro
 			return nil, &auth.CeremonyOperationRefusedError{Method: "forward to the leader"}
 		}
 		if _, delegated := auth.DelegationOf(id); delegated {
+			return id, nil
+		}
+		if _, service := auth.ServiceLoginOf(id); service {
 			return id, nil
 		}
 	}

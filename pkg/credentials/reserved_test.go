@@ -55,6 +55,7 @@ func TestCheckNameReserved(t *testing.T) {
 		}
 	}
 	require.NoError(t, newReservedService(t).CheckNameReserved("app/key"), "no prefix reserves nothing")
+	require.ErrorIs(t, newReservedService(t).CheckNameReserved(ServicePrincipalNamePrefix+"id/cred"), ErrReservedCredentialName)
 }
 
 // The service itself serves a reserved name: the hosting program's handle

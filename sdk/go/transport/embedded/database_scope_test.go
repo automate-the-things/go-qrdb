@@ -152,7 +152,7 @@ func TestCloneShared_CoversEveryField(t *testing.T) {
 	for _, n := range []string{"kvSvc", "adminSvc", "mvccSvc", "txSvc", "batchSvc", "watchSvc", "countWatch", "leaseSvc", "life",
 		"indexSvc", "tsSvc", "vectorSvc", "userSvc", "roleSvc", "groupSvc", "certProv", "certEnroll", "invitations", "registration", "enrollment", "onboarding",
 		"dbSvc", "barrierSvc", "pinBackend", "holderActLimiter",
-		"dekSvc", "policySvc", "ceremonySvc", "ceremonyCA", "credentialSvc", "backupSvc", "rebalanceSvc", "embeddingSvc",
+		"dekSvc", "policySvc", "servicePrincipals", "ceremonySvc", "ceremonyCA", "credentialSvc", "backupSvc", "rebalanceSvc", "embeddingSvc",
 		"ragSvc", "collectionSvc", "logSvc", "logDatabase", "registryDefault", "sealStoreSvc", "tenantSvc", "placement", "volumeSvc", "lockSvc",
 		"authFactorSvc", "auditLogger", "replicatedAudit", "encMigrator", "registry", "rbacAuthz", "authMW", "binder", "userAuthFactorSvc",
 		"loginResolver", "sessionIssuer", "identityHydrator", "loginSessions", "poolManager", "poolStateStore",

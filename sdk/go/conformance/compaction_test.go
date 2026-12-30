@@ -79,6 +79,8 @@ type compactionCell struct {
 	// grants, the in-process equivalent of what a remote cell's client
 	// certificate authenticates as.
 	roles map[string]string
+	// ca issued every certificate of a remote cell; nil in process.
+	ca *qrdbdharness.CA
 }
 
 // handle is a client acting as one tenant on one database.
@@ -136,6 +138,13 @@ func bootCompactionCell(t *testing.T, tk transportKind, extra ...server.ServerOp
 // adjusted by configure before boot.
 func bootCompactionCellWith(t *testing.T, tk transportKind, configure func(*qrdbconfig.Config), extra ...server.ServerOption) *compactionCell {
 	t.Helper()
+	return bootCompactionCellOn(t, tk, nil, configure, extra...)
+}
+
+// bootCompactionCellOn is bootCompactionCellWith on a node built with
+// nodeOpts.
+func bootCompactionCellOn(t *testing.T, tk transportKind, nodeOpts []node.NodeOption, configure func(*qrdbconfig.Config), extra ...server.ServerOption) *compactionCell {
+	t.Helper()
 	c := cell{backend: database.BackendPebble, mode: raft, transport: tk}
 	cfg := c.config(t)
 	if configure != nil {
@@ -150,7 +159,7 @@ func bootCompactionCellWith(t *testing.T, tk transportKind, configure func(*qrdb
 	serverOpts = append(serverOpts, extra...)
 
 	members := map[uint64]string{1: cfg.Raft.RaftAddress}
-	n, err := node.NewClusteredNode(context.Background(), cfg, members, serverOpts)
+	n, err := node.NewClusteredNode(context.Background(), cfg, members, serverOpts, nodeOpts...)
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
 	}
@@ -164,7 +173,7 @@ func bootCompactionCellWith(t *testing.T, tk transportKind, configure func(*qrdb
 		}
 	}
 
-	out := &compactionCell{node: n, tk: tk, base: map[string]*sdk.Client{}, roles: map[string]string{}}
+	out := &compactionCell{node: n, tk: tk, ca: ca, base: map[string]*sdk.Client{}, roles: map[string]string{}}
 	for _, id := range append([]string{tenantid.System}, compactionTenants...) {
 		db := compactionDatabase(id)
 		createCompactionDatabase(t, n, id, db)

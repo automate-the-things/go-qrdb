@@ -58,6 +58,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -130,6 +131,7 @@ type Server struct {
 	credentialSvc     service.CredentialServicer
 	dekSvc            service.DEKServicer
 	policySvc         service.PolicyServicer
+	servicePrincipals serviceprincipal.Store
 	tenantSvc         tenant.TenantServicer
 	volumeSvc         volume.Service
 	userSvc           user.UserServicer
@@ -475,6 +477,12 @@ func WithDEKService(svc service.DEKServicer) ServerOption {
 // RPCs. Without it they answer Unimplemented.
 func WithPolicyService(svc service.PolicyServicer) ServerOption {
 	return func(s *Server) { s.policySvc = svc }
+}
+
+// WithServicePrincipals attaches the service principal store backing the
+// *ServicePrincipal* RPCs. Without it they answer Unimplemented.
+func WithServicePrincipals(store serviceprincipal.Store) ServerOption {
+	return func(s *Server) { s.servicePrincipals = store }
 }
 
 // WithAuditLogger configures the gRPC server with an audit logger, which
@@ -859,6 +867,7 @@ func (s *Server) Start() error {
 		credentialSvc:     s.credentialSvc,
 		dekSvc:            s.dekSvc,
 		policySvc:         s.policySvc,
+		servicePrincipals: s.servicePrincipals,
 		tenantSvc:         s.tenantSvc,
 		volumeSvc:         s.volumeSvc,
 		userSvc:           s.userSvc,
