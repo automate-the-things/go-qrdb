@@ -97,7 +97,8 @@ func startTrustedDomainNodes(t *testing.T) []*qrdbnode.Node {
 		}
 	}
 	// A barrier tenant's create is refused until every member has advertised
-	// per-node-barrier-keys and the feature is active.
+	// per-node-barrier-keys and the feature is active, and until
+	// cluster-shard-ids is active: its home group claims a shard ID.
 	for i, node := range nodes {
 		var active []string
 		if !pollUntil(trustedDomainWindow, 100*time.Millisecond, func() bool {
@@ -107,9 +108,10 @@ func startTrustedDomainNodes(t *testing.T) []*qrdbnode.Node {
 			}
 			active = caps.ActiveFeatures
 			return slices.Contains(active, string(featuregate.GuardedWrites)) &&
-				slices.Contains(active, string(featuregate.PerNodeBarrierKeys))
+				slices.Contains(active, string(featuregate.PerNodeBarrierKeys)) &&
+				slices.Contains(active, string(featuregate.ClusterShardIDs))
 		}) {
-			t.Fatalf("node %d did not activate guarded writes and per-node barrier keys: active %v", i+1, active)
+			t.Fatalf("node %d did not activate guarded writes, per-node barrier keys and cluster shard IDs: active %v", i+1, active)
 		}
 	}
 	return nodes
