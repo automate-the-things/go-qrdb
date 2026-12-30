@@ -62,12 +62,26 @@ type noRoleHolders struct{}
 
 func (noRoleHolders) RevokeRole(context.Context, string, string) (int, error) { return 0, nil }
 
+// deadlineIndex is an identity index that keeps no claims. It refuses a lookup
+// whose context has ended, as a replicated store does.
+type deadlineIndex struct{ tenant.IdentityIndex }
+
+func (deadlineIndex) Record(context.Context, tenant.IdentityKind, string, string) (string, error) {
+	return "", nil
+}
+
+func (deadlineIndex) Lookup(ctx context.Context, _ tenant.IdentityKind, _ string) (tenant.Claim, bool, error) {
+	return tenant.Claim{}, false, ctx.Err()
+}
+
 // releaseFixture is a tenant "acme" with a user and a role store metered
 // through its record.
 type releaseFixture struct {
 	kv      *releaseFaultKV
 	tenants tenant.TenantServicer
 	logs    *bytes.Buffer
+	// deleteLimit is the deadline of the caller of a delete.
+	deleteLimit time.Duration
 	// create makes an object of the resource and returns its delete.
 	create map[quota.Resource]func(t *testing.T, name string) (remove func() error)
 }
@@ -75,7 +89,7 @@ type releaseFixture struct {
 func newReleaseFixture(t *testing.T, limit int64) *releaseFixture {
 	t.Helper()
 	ctx := tenant.WithTenantID(context.Background(), "acme")
-	f := &releaseFixture{kv: &releaseFaultKV{MemoryKVStore: kvstore.NewMemoryKVStore()}, logs: &bytes.Buffer{}}
+	f := &releaseFixture{kv: &releaseFaultKV{MemoryKVStore: kvstore.NewMemoryKVStore()}, logs: &bytes.Buffer{}, deleteLimit: time.Hour}
 	var err error
 	if f.tenants, err = tenant.NewKVTenantService(f.kv, discardLog()); err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
@@ -97,11 +111,12 @@ func newReleaseFixture(t *testing.T, limit int64) *releaseFixture {
 		t.Fatalf("NewSnowflakeGenerator: %v", err)
 	}
 	store := kvstore.NewMemoryKVStore()
-	users, err := user.NewStore(store, idGen, userQuota)
+	index := deadlineIndex{}
+	users, err := user.NewStore(store, idGen, userQuota, user.WithIdentityIndex(index))
 	if err != nil {
 		t.Fatalf("user.NewStore: %v", err)
 	}
-	roles, err := role.NewStore(store, roleQuota, role.WithHolderRevoker(noRoleHolders{}))
+	roles, err := role.NewStore(store, roleQuota, role.WithHolderRevoker(noRoleHolders{}), role.WithIdentityIndex(index))
 	if err != nil {
 		t.Fatalf("role.NewStore: %v", err)
 	}
@@ -112,7 +127,11 @@ func newReleaseFixture(t *testing.T, limit int64) *releaseFixture {
 			if err != nil {
 				t.Fatalf("CreateUser(%s): %v", name, err)
 			}
-			return func() error { return users.DeleteUser(ctx, u.ID) }
+			return func() error {
+				dctx, cancel := context.WithTimeout(ctx, f.deleteLimit)
+				defer cancel()
+				return users.DeleteUser(dctx, u.ID)
+			}
 		},
 		quota.ResourceRoles: func(t *testing.T, name string) func() error {
 			t.Helper()
@@ -122,7 +141,11 @@ func newReleaseFixture(t *testing.T, limit int64) *releaseFixture {
 			if err != nil {
 				t.Fatalf("CreateRole(%s): %v", name, err)
 			}
-			return func() error { return roles.DeleteRole(ctx, r.ID) }
+			return func() error {
+				dctx, cancel := context.WithTimeout(ctx, f.deleteLimit)
+				defer cancel()
+				return roles.DeleteRole(dctx, r.ID)
+			}
 		},
 	}
 	return f
@@ -272,6 +295,23 @@ func TestIdentityQuota_AReleaseThatKeepsFailingIsLoggedOnce(t *testing.T) {
 			t.Fatalf("swaps = %d, want 30 to 40 within the limit", swaps)
 		}
 		f.requireUsage(t, resource, 1)
+		f.requireLogged(t, resource, 1)
+	})
+}
+
+// A release that outlasts the caller's deadline does not fail the delete: the
+// steps that follow the removal of the record run before it.
+func TestIdentityQuota_ASlowReleaseDoesNotFailTheDelete(t *testing.T) {
+	forEachIdentityResource(t, func(t *testing.T, resource quota.Resource) {
+		f := newReleaseFixture(t, 1)
+		f.deleteLimit = 5 * time.Second
+		remove := f.create[resource](t, "one")
+		f.kv.onSwap = func(func() (bool, error)) (bool, error) {
+			return false, &service.CommandConflictError{Message: "injected refusal"}
+		}
+		if err := remove(); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
 		f.requireLogged(t, resource, 1)
 	})
 }
