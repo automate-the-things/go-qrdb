@@ -162,9 +162,12 @@ func TestIndexService_CreateIndex_RescopeFollowsTheFeatureGate(t *testing.T) {
 		}
 		want bool
 	}{
-		"gated off": {host: &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost()}, want: false},
-		"gated on":  {host: &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost(), active: true}, want: true},
-		"ungated":   {host: newIndexRegistryHost(), want: true},
+		"gated off": {host: &featureSetIndexHost{
+			indexRegistryHost: newIndexRegistryHost(),
+			active:            []feature.Feature{featuregate.IndexKeyOrder, featuregate.IndexCatalog},
+		}, want: false},
+		"gated on": {host: &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost(), active: true}, want: true},
+		"ungated":  {host: newIndexRegistryHost(), want: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc := NewIndexService(c.host, 1)
@@ -176,7 +179,7 @@ func TestIndexService_CreateIndex_RescopeFollowsTheFeatureGate(t *testing.T) {
 			}
 		})
 	}
-	gated := &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost()}
+	gated := &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost(), active: true}
 	if err := NewIndexService(gated, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{}); err != nil {
 		t.Fatalf("CreateIndex: %v", err)
 	}
@@ -190,35 +193,48 @@ func TestIndexService_CreateIndex_RescopeFollowsTheFeatureGate(t *testing.T) {
 type featureSetIndexHost struct {
 	*indexRegistryHost
 	active []feature.Feature
+	asked  []feature.Feature
 }
 
 func (h *featureSetIndexHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	h.asked = append(h.asked, f)
 	return slices.Contains(h.active, f)
 }
 
 var _ FeatureGatedHost = (*featureSetIndexHost)(nil)
 
-// A scope-changing re-create is proposed with the rescope flag only in the
-// key-order form: an unflagged create backfills from committed storage, so a
-// rescope sharing an Update with the delete of a record it covers would index
-// the deleted record on one replica and not on another that applies the two
-// in separate Updates.
+// The rescope flag is proposed only in the key-order form: an unflagged create
+// backfills from committed storage, so a rescope sharing an Update with the
+// delete of a record it covers would index the deleted record on one replica
+// and not on another that applies the two in separate Updates. Until that form
+// is enabled the create of a new name is refused and nothing is proposed.
 func TestIndexService_CreateIndex_RescopeOnlyInTheKeyOrderForm(t *testing.T) {
 	for name, c := range map[string]struct {
-		active []feature.Feature
-		want   bool
+		active  []feature.Feature
+		missing feature.Feature
 	}{
-		"rescope without key order":          {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexCatalog}, want: false},
-		"rescope and key order, no catalog":  {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder}, want: false},
-		"rescope, key order and the catalog": {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder, featuregate.IndexCatalog}, want: true},
+		"rescope without key order":          {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexCatalog}, missing: featuregate.IndexKeyOrder},
+		"rescope and key order, no catalog":  {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder}, missing: featuregate.IndexCatalog},
+		"rescope, key order and the catalog": {active: []feature.Feature{featuregate.IndexRescope, featuregate.IndexKeyOrder, featuregate.IndexCatalog}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			host := &featureSetIndexHost{indexRegistryHost: newIndexRegistryHost(), active: c.active}
-			if err := NewIndexService(host, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{KeyPrefix: "member/"}); err != nil {
+			err := NewIndexService(host, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{KeyPrefix: "member/"})
+			if c.missing != "" {
+				var inactive *feature.NotActiveError
+				if !errors.As(err, &inactive) || inactive.Feature != c.missing {
+					t.Fatalf("CreateIndex = %v, want *feature.NotActiveError for %s", err, c.missing)
+				}
+				if got := host.proposedRescopes(); len(got) != 0 {
+					t.Fatalf("proposed Rescope = %v, want no proposal", got)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("CreateIndex: %v", err)
 			}
-			if got := host.proposedRescopes(); !slices.Equal(got, []bool{c.want}) {
-				t.Fatalf("proposed Rescope = %v, want [%v]", got, c.want)
+			if got := host.proposedRescopes(); !slices.Equal(got, []bool{true}) {
+				t.Fatalf("proposed Rescope = %v, want [true]", got)
 			}
 		})
 	}
@@ -445,8 +461,8 @@ var _ FeatureGatedHost = (*keyOrderOffHost)(nil)
 // Two creates of one name with different value types, read through two nodes
 // before either is proposed, cannot both reach the log: whichever committed
 // second would rebuild the index as the other type from committed storage.
-// Without the key-order form only the text create of the missing name is
-// proposed; the numeric one waits for the feature.
+// Without the key-order form neither is proposed: a create of a missing name
+// waits for the feature, whatever its value type.
 func TestIndexService_CreateIndex_KeyOrderOff_TwoOutstandingCreatesKeepTheValueType(t *testing.T) {
 	for _, definitionRead := range []bool{true, false} {
 		host := newKeyOrderOffHost(map[string]index.IndexDefinition{})
@@ -465,15 +481,14 @@ func TestIndexService_CreateIndex_KeyOrderOff_TwoOutstandingCreatesKeepTheValueT
 			}(i, config)
 		}
 		wg.Wait()
-		if errs[0] != nil {
-			t.Fatalf("definition read %v: text create: %v, want proposed", definitionRead, errs[0])
+		for i, kind := range []string{"text", "numeric"} {
+			var notActive *feature.NotActiveError
+			if !errors.As(errs[i], &notActive) {
+				t.Fatalf("definition read %v: %s create = %v, want *feature.NotActiveError", definitionRead, kind, errs[i])
+			}
 		}
-		var notActive *feature.NotActiveError
-		if !errors.As(errs[1], &notActive) {
-			t.Fatalf("definition read %v: numeric create = %v, want *feature.NotActiveError", definitionRead, errs[1])
-		}
-		if len(host.typeChanges) != 0 || host.proposed != 1 {
-			t.Fatalf("definition read %v: proposed %d, type changes %v; want 1 proposal and none", definitionRead, host.proposed, host.typeChanges)
+		if len(host.typeChanges) != 0 || host.proposed != 0 {
+			t.Fatalf("definition read %v: proposed %d, type changes %v; want neither", definitionRead, host.proposed, host.typeChanges)
 		}
 	}
 }
