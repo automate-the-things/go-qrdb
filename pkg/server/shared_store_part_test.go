@@ -238,7 +238,7 @@ func TestSharedStorePart_WriteKeysWatermarkHooks(t *testing.T) {
 	dst := memory.NewStorage()
 	written := new([][]byte)
 	part := sharedStorePart{store: dst, tenantID: "t1", written: written, watermark: &service.StandaloneStoreWatermark{
-		Of:    func([]byte, []byte) (int64, bool) { return 7, true },
+		Of:    func([]byte, []byte) (int64, bool, error) { return 7, true, nil },
 		Stage: func(storage.Storage, storage.Batch, int64) error { return stageErr },
 	}}
 	if err := part.WriteKeys(ctx, kvs); !errors.Is(err, stageErr) {
@@ -255,7 +255,7 @@ func TestSharedStorePart_WriteKeysWatermarkHooks(t *testing.T) {
 	var staged int64
 	reloads := 0
 	part.watermark = &service.StandaloneStoreWatermark{
-		Of:     func([]byte, []byte) (int64, bool) { return 7, true },
+		Of:     func([]byte, []byte) (int64, bool, error) { return 7, true, nil },
 		Stage:  func(_ storage.Storage, _ storage.Batch, highest int64) error { staged = highest; return nil },
 		Reload: func() error { reloads++; return reloadErr },
 	}

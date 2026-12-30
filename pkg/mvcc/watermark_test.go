@@ -1,118 +1,250 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package mvcc
 
 import (
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
+
+// watermarkFaultStorage fails every read: Get, and the iterator.
+type watermarkFaultStorage struct{ storage.Storage }
+
+func (watermarkFaultStorage) Get([]byte) ([]byte, error) { return nil, errReadFault }
+
+func (s watermarkFaultStorage) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return watermarkFaultIterator{s.Storage.NewIterator(opts)}
+}
+
+type watermarkFaultIterator struct{ storage.Iterator }
+
+func (watermarkFaultIterator) Valid() bool  { return false }
+func (watermarkFaultIterator) Error() error { return errReadFault }
+
+// watermarkFaultBatch fails the operations its fields name.
+type watermarkFaultBatch struct {
+	storage.Batch
+	getErr, setErr error
+}
+
+func (b watermarkFaultBatch) Get(key []byte) ([]byte, error) {
+	if b.getErr != nil {
+		return nil, b.getErr
+	}
+	return b.Batch.Get(key)
+}
+
+func (b watermarkFaultBatch) Set(key, value []byte) error {
+	if b.setErr != nil {
+		return b.setErr
+	}
+	return b.Batch.Set(key, value)
+}
+
+func newWatermarkStorage(t *testing.T) storage.Storage {
+	t.Helper()
+	st := memory.NewStorage()
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func newWatermarkBatch(t *testing.T, st storage.Storage) storage.Batch {
+	t.Helper()
+	b := st.Batch()
+	t.Cleanup(func() { _ = b.Close() })
+	return b
+}
+
+func mustSet(t *testing.T, st storage.Storage, key, value []byte) {
+	t.Helper()
+	if err := st.Set(key, value); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// heldRevision returns the revision r holds under key.
+func heldRevision(t *testing.T, r storage.Reader, key []byte) int64 {
+	t.Helper()
+	v, err := r.Get(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := DecodeRevision(v)
+	if err != nil {
+		t.Fatalf("revision under %q: %v", key, err)
+	}
+	return rev
+}
+
+// wantEncodingFault asserts err is a *StoreError wrapping an *EncodingError.
+func wantEncodingFault(t *testing.T, what string, err error) {
+	t.Helper()
+	var se *StoreError
+	var ee *EncodingError
+	if !errors.As(err, &se) || !errors.As(err, &ee) {
+		t.Fatalf("%s: err = %v, want *StoreError wrapping *EncodingError", what, err)
+	}
+}
+
+// wantReadFault asserts err is a *StoreError wrapping errReadFault.
+func wantReadFault(t *testing.T, what string, err error) {
+	t.Helper()
+	var se *StoreError
+	if !errors.As(err, &se) || !errors.Is(err, errReadFault) {
+		t.Fatalf("%s: err = %v, want *StoreError wrapping the read fault", what, err)
+	}
+}
 
 func TestStoredRevision(t *testing.T) {
 	for name, tc := range map[string]struct {
 		key, value []byte
 		rev        int64
-		ok         bool
+		carries    bool
 	}{
-		"data key":      {key: EncodeDataKey([]byte("ns/a"), 7), rev: 7, ok: true},
-		"rev index key": {key: EncodeRevIndexKey(9, []byte("ns/a")), rev: 9, ok: true},
-		"revision key":  {key: RevisionKey(), value: EncodeRevision(11), rev: 11, ok: true},
-		"bad revision":  {key: RevisionKey(), value: []byte("x")},
-		"floor key":     {key: CompactionFloorKey([]byte("ns/")), value: EncodeRevision(3), rev: 3, ok: true},
-		"node floor":    {key: NodeCompactionFloorKey(), value: EncodeRevision(5), rev: 5, ok: true},
-		"bad floor":     {key: CompactionFloorKey([]byte("ns/")), value: []byte("x")},
+		"data key":      {key: EncodeDataKey([]byte("ns/a"), 7), rev: 7, carries: true},
+		"rev index key": {key: EncodeRevIndexKey(9, []byte("ns/a")), rev: 9, carries: true},
+		"revision key":  {key: RevisionKey(), value: EncodeRevision(11), rev: 11, carries: true},
+		"floor key":     {key: CompactionFloorKey([]byte("ns/")), value: EncodeRevision(3), rev: 3, carries: true},
+		"node floor":    {key: NodeCompactionFloorKey(), value: EncodeRevision(5), rev: 5, carries: true},
+		"meta key":      {key: EncodeMetaKey([]byte("ns/a")), value: EncodeRevision(5)},
+		"raw key":       {key: []byte("ts:ns/cpu"), value: EncodeRevision(5)},
 		"empty key":     {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rev, ok := StoredRevision(tc.key, tc.value)
-			if ok != tc.ok || (ok && rev != tc.rev) {
-				t.Fatalf("StoredRevision = %d, %v; want %d, %v", rev, ok, tc.rev, tc.ok)
+			rev, carries, err := StoredRevision(tc.key, tc.value)
+			if err != nil || carries != tc.carries || rev != tc.rev {
+				t.Fatalf("StoredRevision = %d, %v, %v; want %d, %v", rev, carries, err, tc.rev, tc.carries)
 			}
+		})
+	}
+	for name, tc := range map[string]struct{ key, value []byte }{
+		"short data key":      {key: []byte{prefixData, 0}},
+		"short rev index key": {key: []byte{prefixRevIndex, 0}},
+		"negative data key":   {key: EncodeDataKey([]byte("ns/a"), -1)},
+		"bad revision":        {key: RevisionKey(), value: []byte("x")},
+		"negative revision":   {key: RevisionKey(), value: EncodeRevision(-1)},
+		"bad floor":           {key: CompactionFloorKey([]byte("ns/")), value: []byte("x")},
+		"bad node floor":      {key: NodeCompactionFloorKey(), value: []byte("x")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, carries, err := StoredRevision(tc.key, tc.value)
+			if carries {
+				t.Fatal("an unreadable revision was reported as carried")
+			}
+			wantEncodingFault(t, name, err)
 		})
 	}
 }
 
 func TestStageRevisionWatermark_KeepsTheHigherRevision(t *testing.T) {
-	st := memory.NewStorage()
-	t.Cleanup(func() { _ = st.Close() })
-	stage := func(highest int64) int64 {
-		t.Helper()
-		b := st.Batch()
-		if err := StageRevisionWatermark(st, b, highest); err != nil {
-			t.Fatalf("StageRevisionWatermark(%d): %v", highest, err)
+	st := newWatermarkStorage(t)
+	for _, tc := range []struct{ highest, want int64 }{{5, 5}, {3, 5}, {8, 8}} {
+		b := newWatermarkBatch(t, st)
+		if err := StageRevisionWatermark(st, b, tc.highest); err != nil {
+			t.Fatalf("StageRevisionWatermark(%d): %v", tc.highest, err)
 		}
 		if err := b.Commit(); err != nil {
 			t.Fatal(err)
 		}
-		v, _ := st.Get(RevisionKey())
-		rev, err := DecodeRevision(v)
-		if err != nil {
-			t.Fatal(err)
+		if got := heldRevision(t, st, RevisionKey()); got != tc.want {
+			t.Fatalf("revision after watermark %d = %d, want %d", tc.highest, got, tc.want)
 		}
-		return rev
 	}
-	if got := stage(5); got != 5 {
-		t.Fatalf("first watermark = %d, want 5", got)
-	}
-	if got := stage(3); got != 5 {
-		t.Fatalf("lower watermark lowered the revision to %d", got)
-	}
-	if got := stage(8); got != 8 {
-		t.Fatalf("higher watermark = %d, want 8", got)
-	}
-	if err := st.Set(RevisionKey(), []byte("x")); err != nil {
+
+	// The counter the batch itself carries counts as well, and so does the
+	// persisted one when the batch clears it first.
+	b := newWatermarkBatch(t, st)
+	if err := b.Set(RevisionKey(), EncodeRevision(20)); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageRevisionWatermark(st, st.Batch(), 9); err == nil {
-		t.Fatal("staged over a corrupt persisted revision")
+	if err := StageRevisionWatermark(st, b, 9); err != nil {
+		t.Fatal(err)
+	}
+	if got := heldRevision(t, b, RevisionKey()); got != 20 {
+		t.Fatalf("watermark lowered the batch's own counter to %d, want 20", got)
+	}
+	b = newWatermarkBatch(t, st)
+	if err := b.Delete(RevisionKey()); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageRevisionWatermark(st, b, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := heldRevision(t, b, RevisionKey()); got != 8 {
+		t.Fatalf("watermark after a cleared counter = %d, want the persisted 8", got)
+	}
+}
+
+func TestStageRevisionWatermark_Refusals(t *testing.T) {
+	st := newWatermarkStorage(t)
+	b := newWatermarkBatch(t, st)
+	wantEncodingFault(t, "negative watermark", StageRevisionWatermark(st, b, -1))
+	wantReadFault(t, "store read", StageRevisionWatermark(watermarkFaultStorage{st}, b, 9))
+	wantReadFault(t, "batch read", StageRevisionWatermark(st, watermarkFaultBatch{Batch: b, getErr: errReadFault}, 9))
+	wantReadFault(t, "batch write", StageRevisionWatermark(st, watermarkFaultBatch{Batch: b, setErr: errReadFault}, 9))
+	for name, held := range map[string][]byte{"short": []byte("x"), "negative": EncodeRevision(-4)} {
+		mustSet(t, st, RevisionKey(), held)
+		wantEncodingFault(t, name+" persisted counter", StageRevisionWatermark(st, newWatermarkBatch(t, st), 9))
 	}
 }
 
 func TestReloadRevision_TakesUpThePersistedRevision(t *testing.T) {
-	st := memory.NewStorage()
-	t.Cleanup(func() { _ = st.Close() })
+	st := newWatermarkStorage(t)
 	s, err := New(st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReloadRevision(); err != nil {
-		t.Fatalf("ReloadRevision with no revision: %v", err)
+	if err := s.ReloadRevision(); err != nil || s.CurrentRevision() != 0 {
+		t.Fatalf("ReloadRevision with no revision: %d, %v", s.CurrentRevision(), err)
 	}
-	if err := st.Set(RevisionKey(), EncodeRevision(42)); err != nil {
-		t.Fatal(err)
-	}
+	mustSet(t, st, RevisionKey(), EncodeRevision(42))
 	if err := s.ReloadRevision(); err != nil {
 		t.Fatalf("ReloadRevision: %v", err)
 	}
-	if got := s.CurrentRevision(); got != 42 {
-		t.Fatalf("CurrentRevision = %d, want 42", got)
+	if cur, com := s.CurrentRevision(), s.CommittedRevision(); cur != 42 || com != 42 {
+		t.Fatalf("current, committed = %d, %d; want 42, 42", cur, com)
 	}
-	if got := s.CommittedRevision(); got != 42 {
-		t.Fatalf("CommittedRevision = %d, want 42", got)
-	}
-	if err := st.Set(RevisionKey(), EncodeRevision(10)); err != nil {
+	mustSet(t, st, RevisionKey(), EncodeRevision(10))
+	if err := s.ReloadRevision(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReloadRevision(); err != nil || s.CurrentRevision() != 42 {
-		t.Fatalf("a lower persisted revision moved the store back: %d, %v", s.CurrentRevision(), err)
+	if cur, com := s.CurrentRevision(), s.CommittedRevision(); cur != 42 || com != 42 {
+		t.Fatalf("a lower persisted revision moved the store back to %d, %d", cur, com)
 	}
-	if err := st.Set(RevisionKey(), []byte("x")); err != nil {
-		t.Fatal(err)
+	for name, held := range map[string][]byte{"short": []byte("x"), "negative": EncodeRevision(-4)} {
+		mustSet(t, st, RevisionKey(), held)
+		wantEncodingFault(t, name+" counter", s.ReloadRevision())
 	}
-	if err := s.ReloadRevision(); err == nil {
-		t.Fatal("ReloadRevision accepted a corrupt revision")
-	}
+	s.storage = watermarkFaultStorage{st}
+	wantReadFault(t, "store read", s.ReloadRevision())
 }
 
-func TestSelectionFloors_EmitsTheFloorsOverTheSelection(t *testing.T) {
-	st := memory.NewStorage()
-	t.Cleanup(func() { _ = st.Close() })
-	for p, rev := range map[string]int64{"db1/": 5, "db1/sub/": 9, "db2/": 7, "d": 3} {
-		if err := st.Set(CompactionFloorKey([]byte(p)), EncodeRevision(rev)); err != nil {
-			t.Fatal(err)
-		}
+// collectFloors returns what SelectionFloors emits, by prefix and in order.
+func collectFloors(t *testing.T, r storage.Reader, prefixes ...string) (floors map[string]int64, order []string) {
+	t.Helper()
+	sel := make([][]byte, 0, len(prefixes))
+	for _, p := range prefixes {
+		sel = append(sel, []byte(p))
 	}
-	got := map[string]int64{}
-	var order []string
-	err := SelectionFloors(st, [][]byte{[]byte("db1/")}, func(key, value []byte) {
+	floors = map[string]int64{}
+	err := SelectionFloors(r, sel, func(key, value []byte) {
 		p, err := DecodeCompactionFloorKey(key)
 		if err != nil {
 			t.Fatalf("emitted key %q: %v", key, err)
@@ -121,75 +253,109 @@ func TestSelectionFloors_EmitsTheFloorsOverTheSelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got[string(p)] = rev
+		floors[string(p)] = rev
 		order = append(order, string(p))
 	})
 	if err != nil {
 		t.Fatalf("SelectionFloors: %v", err)
 	}
-	want := map[string]int64{"db1/": 5, "db1/sub/": 9}
-	if len(got) != len(want) || got["db1/"] != 5 || got["db1/sub/"] != 9 {
-		t.Fatalf("floors = %v, want %v", got, want)
+	return floors, order
+}
+
+func TestSelectionFloors_EmitsTheFloorsOverTheSelection(t *testing.T) {
+	st := newWatermarkStorage(t)
+	for p, rev := range map[string]int64{"t/db1/": 5, "t/db1/sub/": 9, "t/db2/": 7, "t/": 3} {
+		mustSet(t, st, CompactionFloorKey([]byte(p)), EncodeRevision(rev))
 	}
-	if order[0] != "db1/" || order[1] != "db1/sub/" {
-		t.Fatalf("floors emitted out of order: %v", order)
+	mustSet(t, st, NodeCompactionFloorKey(), EncodeRevision(50))
+
+	floors, order := collectFloors(t, st, "t/db1/")
+	if !slices.Equal(order, []string{"t/db1/", "t/db1/sub/"}) || floors["t/db1/"] != 5 || floors["t/db1/sub/"] != 9 {
+		t.Fatalf("floors = %v in order %v; want t/db1/ at 5, t/db1/sub/ at 9", floors, order)
+	}
+	// A database never compacted itself takes the floor of the shorter
+	// prefix that covers it; another tenant's takes none.
+	if floors, order = collectFloors(t, st, "t/db3/"); !slices.Equal(order, []string{"t/db3/"}) || floors["t/db3/"] != 3 {
+		t.Fatalf("floors over t/db3/ = %v, want t/db3/ at 3", floors)
+	}
+	if floors, _ = collectFloors(t, st, "u/db1/"); len(floors) != 0 {
+		t.Fatalf("floors over u/db1/ = %v, want none", floors)
+	}
+	// The highest covering floor wins over the prefix's own lower one.
+	mustSet(t, st, CompactionFloorKey(nil), EncodeRevision(6))
+	if floors, _ = collectFloors(t, st, "t/db1/"); floors["t/db1/"] != 6 {
+		t.Fatalf("floors = %v, want t/db1/ raised to the store floor 6", floors)
 	}
 
-	if err := st.Set(CompactionFloorKey([]byte("db3/")), []byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	if err := SelectionFloors(st, nil, func(_, _ []byte) {}); err == nil {
-		t.Fatal("SelectionFloors read a corrupt floor")
+	noEmit := func(key, _ []byte) { t.Errorf("emitted %q beside an error", key) }
+	sel := [][]byte{[]byte("t/db1/")}
+	wantReadFault(t, "iterator", SelectionFloors(watermarkFaultStorage{st}, sel, noEmit))
+	for name, held := range map[string][]byte{"short": []byte("x"), "negative": EncodeRevision(-4)} {
+		mustSet(t, st, CompactionFloorKey([]byte("z/")), held)
+		wantEncodingFault(t, name+" floor", SelectionFloors(st, sel, noEmit))
 	}
 }
 
 func TestStageCompactionFloor_KeepsTheHigherFloor(t *testing.T) {
-	st := memory.NewStorage()
-	t.Cleanup(func() { _ = st.Close() })
-	key := CompactionFloorKey([]byte("db1/"))
-	stage := func(rev int64) int64 {
-		t.Helper()
-		b := st.Batch()
-		handled, err := StageCompactionFloor(st, b, key, EncodeRevision(rev))
-		if !handled || err != nil {
-			t.Fatalf("StageCompactionFloor(%d) = %v, %v", rev, handled, err)
+	for name, key := range map[string][]byte{
+		"prefix floor": CompactionFloorKey([]byte("t/db1/")),
+		"store floor":  CompactionFloorKey(nil),
+		"node floor":   NodeCompactionFloorKey(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newWatermarkStorage(t)
+			stage := func(b storage.Batch, rev int64) {
+				t.Helper()
+				if handled, err := StageCompactionFloor(st, b, key, EncodeRevision(rev)); !handled || err != nil {
+					t.Fatalf("StageCompactionFloor(%d) = %v, %v", rev, handled, err)
+				}
+			}
+			for _, tc := range []struct{ rev, want int64 }{{6, 6}, {2, 6}, {8, 8}} {
+				b := newWatermarkBatch(t, st)
+				stage(b, tc.rev)
+				if err := b.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				if got := heldRevision(t, st, key); got != tc.want {
+					t.Fatalf("floor after staging %d = %d, want %d", tc.rev, got, tc.want)
+				}
+			}
+			// Two floors for one key in one batch: the higher stays.
+			b := newWatermarkBatch(t, st)
+			stage(b, 12)
+			stage(b, 10)
+			if got := heldRevision(t, b, key); got != 12 {
+				t.Fatalf("a lower floor staged second replaced the higher: %d, want 12", got)
+			}
+
+			handled, err := StageCompactionFloor(st, b, key, []byte("x"))
+			if !handled {
+				t.Fatal("a floor record with an unreadable value was handed back")
+			}
+			wantEncodingFault(t, "corrupt floor value", err)
+			_, err = StageCompactionFloor(watermarkFaultStorage{st}, b, key, EncodeRevision(9))
+			wantReadFault(t, "store read", err)
+			mustSet(t, st, key, []byte("x"))
+			_, err = StageCompactionFloor(st, newWatermarkBatch(t, st), key, EncodeRevision(9))
+			wantEncodingFault(t, "corrupt persisted floor", err)
+		})
+	}
+
+	st := newWatermarkStorage(t)
+	for _, key := range [][]byte{EncodeDataKey([]byte("t/db1/a"), 1), RevisionKey(), []byte("raw"), nil} {
+		b := newWatermarkBatch(t, st)
+		handled, err := StageCompactionFloor(st, b, key, EncodeRevision(1))
+		if handled || err != nil {
+			t.Fatalf("key %q handled as a floor: %v, %v", key, handled, err)
 		}
-		if err := b.Commit(); err != nil {
-			t.Fatal(err)
+		if v, err := b.Get(key); len(key) > 0 && (err != nil || v != nil) {
+			t.Fatalf("key %q written: %x, %v", key, v, err)
 		}
-		v, _ := st.Get(key)
-		got, err := DecodeRevision(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-	if got := stage(6); got != 6 {
-		t.Fatalf("first floor = %d, want 6", got)
-	}
-	if got := stage(2); got != 6 {
-		t.Fatalf("lower floor lowered it to %d", got)
-	}
-	if got := stage(8); got != 8 {
-		t.Fatalf("higher floor = %d, want 8", got)
-	}
-	if handled, err := StageCompactionFloor(st, st.Batch(), EncodeDataKey([]byte("db1/a"), 1), nil); handled || err != nil {
-		t.Fatalf("a data key was handled as a floor: %v, %v", handled, err)
-	}
-	if handled, err := StageCompactionFloor(st, st.Batch(), key, []byte("x")); !handled || err == nil {
-		t.Fatalf("a corrupt floor value staged: %v, %v", handled, err)
-	}
-	if err := st.Set(key, []byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	if handled, err := StageCompactionFloor(st, st.Batch(), key, EncodeRevision(9)); !handled || err == nil {
-		t.Fatalf("staged over a corrupt persisted floor: %v, %v", handled, err)
 	}
 }
 
 func TestReloadFloors_TakesUpThePersistedFloors(t *testing.T) {
-	st := memory.NewStorage()
-	t.Cleanup(func() { _ = st.Close() })
+	st := newWatermarkStorage(t)
 	s, err := New(st)
 	if err != nil {
 		t.Fatal(err)
@@ -197,32 +363,81 @@ func TestReloadFloors_TakesUpThePersistedFloors(t *testing.T) {
 	if err := s.ReloadFloors(); err != nil {
 		t.Fatalf("ReloadFloors with no floors: %v", err)
 	}
-	if err := st.Set(CompactionFloorKey([]byte("db1/")), EncodeRevision(12)); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Set(NodeCompactionFloorKey(), EncodeRevision(4)); err != nil {
-		t.Fatal(err)
+	db1, db2 := []byte("t/db1/"), []byte("t/db2/")
+	s.publishFloor(db2, 20) // published, not yet in storage
+	mustSet(t, st, CompactionFloorKey(db1), EncodeRevision(12))
+	mustSet(t, st, NodeCompactionFloorKey(), EncodeRevision(4))
+	check := func(when string) {
+		t.Helper()
+		if a, b, n := s.CompactionFloor(db1), s.CompactionFloor(db2), s.NodeCompactionFloor(); a != 12 || b != 20 || n != 4 {
+			t.Fatalf("%s: floors db1, db2, node = %d, %d, %d; want 12, 20, 4", when, a, b, n)
+		}
 	}
 	if err := s.ReloadFloors(); err != nil {
 		t.Fatalf("ReloadFloors: %v", err)
 	}
-	if got := s.CompactionFloor([]byte("db1/")); got != 12 {
-		t.Fatalf("CompactionFloor(db1/) = %d, want 12", got)
-	}
-	if got := s.NodeCompactionFloor(); got != 4 {
-		t.Fatalf("NodeCompactionFloor = %d, want 4", got)
-	}
-	if err := st.Set(CompactionFloorKey([]byte("db1/")), EncodeRevision(3)); err != nil {
+	check("after the reload")
+	mustSet(t, st, CompactionFloorKey(db1), EncodeRevision(3))
+	mustSet(t, st, NodeCompactionFloorKey(), EncodeRevision(1))
+	if err := s.ReloadFloors(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReloadFloors(); err != nil || s.CompactionFloor([]byte("db1/")) != 12 {
-		t.Fatalf("a lower persisted floor moved the store back: %d, %v", s.CompactionFloor([]byte("db1/")), err)
-	}
-	if err := st.Set(CompactionFloorKey([]byte("db2/")), []byte("x")); err != nil {
+	check("after lower persisted floors")
+
+	mustSet(t, st, CompactionFloorKey(db2), []byte("x"))
+	wantEncodingFault(t, "corrupt floor", s.ReloadFloors())
+	s.storage = watermarkFaultStorage{st}
+	wantReadFault(t, "store read", s.ReloadFloors())
+	check("after refused reloads")
+}
+
+// TestReload_ConcurrentWithPublishedCounters: reloads that race revisions
+// issued and floors published by the running store lose none of them.
+func TestReload_ConcurrentWithPublishedCounters(t *testing.T) {
+	st := newWatermarkStorage(t)
+	s, err := New(st)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReloadFloors(); err == nil {
-		t.Fatal("ReloadFloors accepted a corrupt floor")
+	mustSet(t, st, RevisionKey(), EncodeRevision(1000))
+	mustSet(t, st, CompactionFloorKey([]byte("t/restored/")), EncodeRevision(900))
+
+	const n = 200
+	var wg sync.WaitGroup
+	issued := make([]int64, n)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range n {
+			issued[i] = s.nextRevision()
+			s.publishFloor(fmt.Appendf(nil, "t/db%d/", i), int64(i+1))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range n {
+			if err := errors.Join(s.ReloadRevision(), s.ReloadFloors()); err != nil {
+				t.Errorf("reload: %v", err)
+			}
+		}
+	}()
+	wg.Wait()
+
+	for i := 1; i < n; i++ {
+		if issued[i] <= issued[i-1] {
+			t.Fatalf("revision %d issued after %d", issued[i], issued[i-1])
+		}
+	}
+	if got := s.CurrentRevision(); got < 1000 || got < issued[n-1] {
+		t.Fatalf("CurrentRevision = %d, want at least 1000 and %d", got, issued[n-1])
+	}
+	for i := range n {
+		if got := s.floors.Load().byPrefix[fmt.Sprintf("t/db%d/", i)]; got != int64(i+1) {
+			t.Fatalf("floor %d published during a reload = %d, want %d", i, got, i+1)
+		}
+	}
+	if got := s.CompactionFloor([]byte("t/restored/")); got != 900 {
+		t.Fatalf("restored floor = %d, want 900", got)
 	}
 }
 
@@ -231,3 +446,56 @@ func TestReloadFloors_TakesUpThePersistedFloors(t *testing.T) {
 // the database's data and its compaction floor but not the revision counter.
 // The floor is above the target's revision, so the counter must rise past it
 // or the next write lands below a floor that already compacted it away.
+func TestDatabaseOnlyRestore_NextWriteAboveRestoredFloor(t *testing.T) {
+	st := newWatermarkStorage(t)
+	s, err := New(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newWatermarkBatch(t, st)
+	var highest int64
+	for _, rec := range []struct{ key, value []byte }{
+		{EncodeDataKey([]byte("t/db1/a"), 4), EncodeValue([]byte("v"))},
+		{EncodeMetaKey([]byte("t/db1/a")), EncodeMeta(&KeyMeta{CreateRevision: 4, ModRevision: 4, Version: 1})},
+		{CompactionFloorKey([]byte("t/db1/")), EncodeRevision(30)},
+	} {
+		rev, _, err := StoredRevision(rec.key, rec.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		highest = max(highest, rev)
+		handled, err := StageCompactionFloor(st, b, rec.key, rec.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !handled {
+			if err := b.Set(rec.key, rec.value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := StageRevisionWatermark(st, b, highest); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.ReloadRevision(), s.ReloadFloors()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.Put([]byte("t/db1/b"), []byte("w"), 0); err != nil {
+		t.Fatal(err)
+	}
+	rev := s.CurrentRevision()
+	if rev != 31 {
+		t.Fatalf("next write at revision %d, want 31", rev)
+	}
+	if kv, err := s.GetAtRevision([]byte("t/db1/b"), rev); err != nil || string(kv.Value) != "w" {
+		t.Fatalf("the write after the restore reads back as %v, %v", kv, err)
+	}
+	var compacted *RevisionCompactedError
+	if _, err := s.GetAtRevision([]byte("t/db1/a"), 4); !errors.As(err, &compacted) {
+		t.Fatalf("a read below the restored floor: err = %v, want *RevisionCompactedError", err)
+	}
+}

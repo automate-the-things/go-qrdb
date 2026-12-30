@@ -297,6 +297,12 @@ not a cryptographic one). The result lists per-shard errors and counts the
 ones that succeeded; fix the underlying storage problem and re-run the
 restore for just those shards with `--shards`.
 
+**A shard error says `the snapshot is not newer than the one the shard already
+holds`.** An online restore cannot take a running shard back to an older
+state. The shard was left as it was, with every later write still in place, and
+is not counted as restored. To get the backup's older state, start a server on
+an empty data directory with `qrdbd start --restore-backup-id <id>`.
+
 **A backup shows `status: failed` in `list`.** A failed create is recorded
 rather than discarded, and `error_message` says why.
 

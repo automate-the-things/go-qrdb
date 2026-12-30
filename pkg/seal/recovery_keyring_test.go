@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package seal
 
 import (
@@ -59,26 +72,29 @@ func TestRecoveryKeyring_RecoverySharesOpenTheCarriedKeyring(t *testing.T) {
 	}
 	var sealed SealedRootKey
 	if err := json.Unmarshal(raw, &sealed); err != nil || len(sealed.Ciphertext) == 0 {
-		t.Fatalf("source sealed record = %v", err)
+		t.Fatalf("source sealed record: ciphertext of %d bytes, %v", len(sealed.Ciphertext), err)
 	}
-	if bytes.Contains(blob, sealed.Ciphertext) {
-		t.Fatal("the recovery keyring carries the strategy's wrap of the root key")
-	}
-	enc, _ := json.Marshal(sealed.Ciphertext)
-	if bytes.Contains(blob, enc[1:len(enc)-1]) {
-		t.Fatal("the recovery keyring carries the strategy's wrap of the root key (encoded)")
-	}
-
-	dst, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), BarrierConfig{RootKeyPath: "tenant/root-key"}, testSoftwareStrategy(t))
+	enc, err := json.Marshal(sealed.Ciphertext)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.Contains(raw, enc) {
+		t.Fatal("test precondition: the sealed blob holds the encoded wrap")
+	}
+	if bytes.Contains(blob, enc) {
+		t.Fatal("the recovery keyring carries the strategy's wrap of the root key")
+	}
+
+	dst := newKeyringDestination(t)
 	dst.SetHolderVerifier(src.verifier)
 	if err := dst.ImportRecoveryKeyring(ctx, blob); err != nil {
 		t.Fatalf("ImportRecoveryKeyring: %v", err)
 	}
 	if !dst.IsSealed() {
 		t.Fatal("an imported recovery keyring left the barrier unsealed")
+	}
+	if at, err := dst.loadInitializedAt(ctx); err != nil || at.IsZero() {
+		t.Fatalf("persisted initialization time after the import = %v, %v", at, err)
 	}
 	if err := dst.Unseal(ctx, MustCredentials(ctx, []byte("node-password"))); err == nil {
 		t.Fatal("the node's strategy unsealed a recovery keyring")
@@ -97,6 +113,37 @@ func TestRecoveryKeyring_RecoverySharesOpenTheCarriedKeyring(t *testing.T) {
 	pt, err := dst.Decrypt(ct)
 	if err != nil || string(pt) != "tenant row" {
 		t.Fatalf("Decrypt after recovery = %q, %v", pt, err)
+	}
+}
+
+// TestRecoveryKeyring_WithoutRecoveryKeysNothingIsExported: a barrier with
+// no recovery keys has no recovery keyring.
+func TestRecoveryKeyring_WithoutRecoveryKeysNothingIsExported(t *testing.T) {
+	src := newRecoveryKeyringSource(t)
+	if blob, err := src.b.ExportRecoveryKeyring(context.Background()); !errors.Is(err, ErrHolderRosterMissing) || blob != nil {
+		t.Fatalf("ExportRecoveryKeyring without recovery keys = %d bytes, %v", len(blob), err)
+	}
+}
+
+// TestRecoveryKeyring_ImportRefusesMalformedBlobs: a malformed keyring, or
+// a sealed root-key blob, persists nothing.
+func TestRecoveryKeyring_ImportRefusesMalformedBlobs(t *testing.T) {
+	ctx := context.Background()
+	src := newRecoveryKeyringSource(t)
+	raw, err := src.b.ExportSealedBlob(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, blob := range map[string][]byte{
+		"garbage":     []byte("{"),
+		"sealed-blob": raw,
+		"no-recovery": []byte(`{"version":1,"sealed":` + string(raw) + `,"recovery":{"version":1}}`),
+	} {
+		dst := newKeyringDestination(t)
+		if err := dst.ImportRecoveryKeyring(ctx, blob); !errors.Is(err, ErrRecoveryKeyringInvalid) {
+			t.Fatalf("%s: import = %v, want ErrRecoveryKeyringInvalid", name, err)
+		}
+		assertNothingImported(t, name, dst)
 	}
 }
 
@@ -238,43 +285,6 @@ func TestRecoveryKeyring_ReplaceNeverLeavesTheBarrierWithoutItsRecords(t *testin
 	for _, p := range []string{dst.config.RootKeyPath, dst.wrappedKeyPath(DomainRecovery)} {
 		if exists, err := dst.base.Exists(ctx, p); err != nil || !exists {
 			t.Fatalf("record %s after a failed write: exists=%v, %v", p, exists, err)
-		}
-	}
-}
-
-// TestRecoveryKeyring_WithoutRecoveryKeysNothingIsExported: a barrier with
-// no recovery keys has no recovery keyring.
-func TestRecoveryKeyring_WithoutRecoveryKeysNothingIsExported(t *testing.T) {
-	src := newRecoveryKeyringSource(t)
-	if blob, err := src.b.ExportRecoveryKeyring(context.Background()); !errors.Is(err, ErrHolderRosterMissing) || blob != nil {
-		t.Fatalf("ExportRecoveryKeyring without recovery keys = %d bytes, %v", len(blob), err)
-	}
-}
-
-// TestRecoveryKeyring_ImportRefusesMalformedBlobs: a malformed keyring, or
-// a sealed root-key blob, persists nothing.
-func TestRecoveryKeyring_ImportRefusesMalformedBlobs(t *testing.T) {
-	ctx := context.Background()
-	src := newRecoveryKeyringSource(t)
-	raw, err := src.b.ExportSealedBlob(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, blob := range map[string][]byte{
-		"garbage":     []byte("{"),
-		"sealed-blob": raw,
-		"no-recovery": []byte(`{"version":1,"sealed":` + string(raw) + `,"recovery":{"version":1}}`),
-	} {
-		backend := NewMemoryBackend()
-		dst, err := NewStorageBarrier(testLogger(), backend, BarrierConfig{RootKeyPath: "tenant/root-key"}, testSoftwareStrategy(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := dst.ImportRecoveryKeyring(ctx, blob); err == nil {
-			t.Fatalf("%s: import accepted", name)
-		}
-		if ok, _ := backend.Exists(ctx, "tenant/root-key"); ok {
-			t.Fatalf("%s: a refused import persisted a root key", name)
 		}
 	}
 }

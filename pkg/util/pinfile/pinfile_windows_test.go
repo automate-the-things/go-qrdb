@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build windows
+//go:build windows && !integration
 
 package pinfile
 
@@ -75,6 +75,7 @@ func TestCheckDACL_Windows(t *testing.T) {
 		{"owner only", ownerOnlySDDL(t), ""},
 		{"owner SYSTEM admins plus deny and inherit-only", "O:" + me + "D:P(A;;FA;;;" + me + ")(A;;FA;;;SY)(A;;FA;;;BA)(D;;FA;;;WD)(A;OIIO;FA;;;WD)", ""},
 		{"owned by Administrators", "O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)", ""},
+		{"owned by Administrators, the caller may read", "O:BAD:P(A;;FA;;;BA)(A;;FR;;;" + me + ")", ""},
 		{"Everyone may read", "O:" + me + "D:P(A;;FA;;;" + me + ")(A;;FR;;;WD)", "DACL grants S-1-1-0 access"},
 		{"Users may read", "O:" + me + "D:P(A;;FA;;;" + me + ")(A;;FR;;;BU)", "DACL grants S-1-5-32-545 access"},
 		{"NULL DACL", "O:" + me + "D:NO_ACCESS_CONTROL", "has no DACL"},

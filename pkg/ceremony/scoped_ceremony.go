@@ -24,8 +24,9 @@ import (
 
 // ScopedCeremonyService is the share-holder authority for one tenant or
 // database barrier: the same holder engine as the system ceremony, scoped to
-// that barrier's unseal-key domain. There is exactly one per active Shamir
-// tenant or database barrier; the tenant or database service creates it and
+// that barrier's unseal-key domain and, for a tenant barrier, its
+// recovery-key domain. There is exactly one per active tenant or database
+// barrier with share holders; the tenant or database service creates it and
 // installs it as the barrier's distributor and holder verifier.
 type ScopedCeremonyService struct {
 	mu     sync.Mutex
@@ -95,7 +96,7 @@ func newScopedCeremonyService(scope BarrierScope, tenantID string, backend seal.
 	// (CeremonyService.recovery): its holders are kept under their own
 	// scope, so an unseal holder is never a recovery holder by accident.
 	if scope.kind == scopeTenant {
-		r, err := newHolderScope(ScopeTenantRecovery(tenantID), seal.DomainRecovery, tenantID, backend, DefaultShareTTL, sealed, logger)
+		r, err := newHolderScope(tenantRecoveryScope(tenantID), seal.DomainRecovery, tenantID, backend, DefaultShareTTL, sealed, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -120,11 +121,17 @@ func (t *ScopedCeremonyService) scope(domain seal.QuorumDomain) (*holderScope, e
 
 // quorumScope returns the holder scope a round of op runs in: the recovery
 // domain for OpRecover, the unseal domain for every other op.
+// The recovery round of a database barrier is refused with
+// seal.QuorumOpInvalidError; an op that no domain runs is refused by the
+// unseal domain's holder engine.
 func (t *ScopedCeremonyService) quorumScope(op seal.QuorumOp) (*holderScope, error) {
-	if op.ValidIn(seal.DomainRecovery) && !op.ValidIn(seal.DomainUnseal) {
-		return t.scope(seal.DomainRecovery)
+	if op != seal.OpRecover {
+		return t.holder, nil
 	}
-	return t.scope(seal.DomainUnseal)
+	if t.recovery == nil {
+		return nil, &seal.QuorumOpInvalidError{Domain: seal.DomainRecovery, Op: op}
+	}
+	return t.recovery, nil
 }
 
 // RegisterRecoveryOfficer enrols a recovery holder of a tenant barrier, as
@@ -362,7 +369,9 @@ func (t *ScopedCeremonyService) CompleteClaimShare(ctx context.Context, username
 }
 
 // BeginQuorum issues a factor challenge for a holder's submission to op on
-// barrier, the tenant barrier this service is installed on.
+// barrier, the tenant or database barrier this service is installed on.
+// OpRecover is answered by the recovery holders, every other op by the unseal
+// holders (quorumScope).
 func (t *ScopedCeremonyService) BeginQuorum(ctx context.Context, barrier *seal.StorageBarrier, op seal.QuorumOp, username, factor string) (*QuorumChallenge, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -410,11 +419,11 @@ func (t *ScopedCeremonyService) Distribute(ctx context.Context, secret *secure.B
 	return h.distribute(ctx, secret, roster, digest)
 }
 
-// rosterScope returns the holder scope of roster's domain; a nil roster is
-// the unseal domain's, which the holder engine refuses itself.
+// rosterScope returns the holder scope of roster's domain. A nil roster names
+// no domain and is refused with seal.InvalidRosterError.
 func (t *ScopedCeremonyService) rosterScope(roster *seal.HolderRoster) (*holderScope, error) {
 	if roster == nil {
-		return t.holder, nil
+		return nil, &seal.InvalidRosterError{Reason: "no roster"}
 	}
 	return t.scope(roster.Domain)
 }

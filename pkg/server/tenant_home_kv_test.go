@@ -357,7 +357,7 @@ func TestTenantHomeKV_FailedUndoIsReported(t *testing.T) {
 		{Key: "log/1", Value: []byte("changed")},
 		{Key: homeKeyspace + "user/1", Value: []byte("h")},
 	})
-	if ok || !errors.Is(err, boom) || !errors.Is(err, ErrHomeBatchConflict) {
+	if ok || !errors.Is(err, boom) || !errors.Is(err, errHomeBatchConflict) {
 		t.Fatalf("batch = %v, %v; want both the home's error and the failed undo", ok, err)
 	}
 }
@@ -368,8 +368,8 @@ func TestTenantHomeKV_RefusesAGuardedBatch(t *testing.T) {
 	kv, barrier, _, open := newTestHomeKV(t)
 	ok, err := kv.PutAllIfAllUnchanged(context.Background(), []kvstore.Guard{{Key: "log/1"}},
 		[]kvstore.KV{{Key: "log/2", Value: []byte("n")}, {Key: homeKeyspace + "user/1", Value: []byte("n")}})
-	if ok || !errors.Is(err, ErrHomeBatchConflict) {
-		t.Fatalf("guarded batch = %v, %v; want ErrHomeBatchConflict", ok, err)
+	if ok || !errors.Is(err, errHomeBatchConflict) {
+		t.Fatalf("guarded batch = %v, %v; want errHomeBatchConflict", ok, err)
 	}
 	if barrier.commits != 0 || open.opens != 0 {
 		t.Errorf("the refused batch reached a store: %d commits, %d opens", barrier.commits, open.opens)

@@ -11,13 +11,15 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build unix
+//go:build unix && !integration
 
 package pinfile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -111,7 +113,7 @@ func TestCheckAccess_RefusesAnotherOwnerAndAnUnreadableOwner(t *testing.T) {
 		t.Fatalf("Sys() is %T, not *syscall.Stat_t", fi.Sys())
 	}
 	other := *st
-	other.Uid = uint32(os.Geteuid()) + 1
+	other.Uid++
 	err = checkAccess(nil, sysInfo{FileInfo: fi, sys: &other})
 	if err == nil || !strings.Contains(err.Error(), "not the caller") {
 		t.Fatalf("another uid's file: want refusal, got %v", err)
@@ -119,5 +121,43 @@ func TestCheckAccess_RefusesAnotherOwnerAndAnUnreadableOwner(t *testing.T) {
 	err = checkAccess(nil, sysInfo{FileInfo: fi, sys: nil})
 	if err == nil || !strings.Contains(err.Error(), "cannot read the file owner") {
 		t.Fatalf("no owner: want refusal, got %v", err)
+	}
+}
+
+// failingReader yields part of a secret, then err, and keeps the buffer it
+// was given so that a test can see what is left in it.
+type failingReader struct {
+	part string
+	err  error
+	buf  []byte
+}
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if r.buf == nil {
+		r.buf = p
+		return copy(p, r.part), nil
+	}
+	return 0, r.err
+}
+
+func TestRead_ReturnsTheReadError(t *testing.T) {
+	errRead := errors.New("read failed")
+	r := &failingReader{part: "1234", err: errRead}
+	got, err := readSecret(r, 16)
+	if !errors.Is(err, errRead) || got != nil {
+		t.Fatalf("readSecret = %q, %v; want nil and the read error", got, err)
+	}
+	for i, b := range r.buf {
+		if b != 0 {
+			t.Fatalf("byte %d of the secret is left in the buffer after the error", i)
+		}
+	}
+	if runtime.GOOS != "linux" {
+		return
+	}
+	// /proc/self/mem is a regular file, mode 0600 and the caller's own, whose
+	// read at offset 0 fails.
+	if got, err := Read("/proc/self/mem", 16); !errors.Is(err, syscall.EIO) || got != nil {
+		t.Fatalf("Read = %q, %v; want nil and EIO", got, err)
 	}
 }

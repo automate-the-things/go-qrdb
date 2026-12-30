@@ -664,8 +664,9 @@ func TestRaftBackendFactory_OnlineBackupRestore_RF1Success(t *testing.T) {
 // exactly equals the shard's already-recorded snapshot index, so the import
 // is refused with logdb.ErrSnapshotOutOfDate — service.RestoreShardOnline
 // restarts the shard unchanged and refuses the restore with
-// *service.StaleSnapshotImportError, and normal Raft recovery then replays the still-present
-// post-backup log entry, landing back on the CURRENT (post-write) value.
+// *service.StaleSnapshotImportError, and normal Raft recovery then replays
+// the still-present post-backup log entry, landing back on the CURRENT
+// (post-write) value.
 //
 // This is the correct, SAFE behavior: it is exactly what stops online
 // restore from silently discarding committed data it has no way to know a

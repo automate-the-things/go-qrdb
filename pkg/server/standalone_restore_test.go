@@ -47,7 +47,7 @@ func (c *memTenantCatalog) RestoreTenantRecord(_ context.Context, id string, rec
 	return nil
 }
 
-func (c *memTenantCatalog) RemoveTenantRecord(_ context.Context, id string) error {
+func (c *memTenantCatalog) RemoveTenantRecord(_ context.Context, id string, _ []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.records, id)

@@ -175,7 +175,11 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 		// floor's included: a quiet compacted database can carry a floor
 		// above its last retained record, and the next write must land
 		// above that floor.
-		if rev, ok := mvcc.StoredRevision(r.Key, r.Value); ok && rev > highest {
+		rev, ok, err := mvcc.StoredRevision(r.Key, r.Value)
+		if err != nil {
+			return &WriteError{Err: err}
+		}
+		if ok && rev > highest {
 			highest = rev
 		}
 		// A compaction floor the records carry is staged never below the

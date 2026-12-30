@@ -1,7 +1,21 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"crypto/rand"
@@ -52,6 +66,11 @@ const (
 	// BackupUnitTenant is one isolated tenant's store: its home, its
 	// verifiable logs and its databases.
 	BackupUnitTenant BackupUnitKind = "tenant"
+
+	// backupUnitAudit is the kind of the audit trail prefix. It is not an
+	// addressable unit: no provider lists it, and only a full restore
+	// imports it.
+	backupUnitAudit BackupUnitKind = "audit"
 )
 
 // BackupUnit addresses one unit of a standalone backup by name: the system
@@ -113,7 +132,8 @@ type StandaloneUnitSource struct {
 	// tenant unit.
 	Store storage.Storage
 	// DatabasePrefix returns every key prefix a database's keys sit under
-	// inside Store. It is required only for a request that names Databases.
+	// inside Store. It is required only for a request that names Databases,
+	// and gives at least one prefix, none of them empty, for each of them.
 	DatabasePrefix func(database string) [][]byte
 	// DatabaseKeys, when set, returns the exact keys inside Store that
 	// belong to a database beside its prefixes -- its catalog record, which
@@ -137,7 +157,8 @@ type StandaloneUnitSource struct {
 	// carries: the databases of barrier-isolated tenants share the system
 	// store under their namespace prefixes, and their tenant's unit holds
 	// them. The unit neither captures, counts toward its emptiness, nor
-	// restores a record under one (through StoreKey when it is set).
+	// restores a record under one (through StoreKey when it is set). No
+	// prefix is empty.
 	Exclude [][]byte
 	// Dedicated lists the unit's databases served from their own dedicated
 	// local store rather than from Store or Shard. No part carries them,
@@ -217,11 +238,11 @@ type StandaloneUnitSource struct {
 
 // StandaloneStoreWatermark is the revision bookkeeping of an engine whose
 // records sit in a unit's Store. Of gives a stored record's revision (false
-// for a record of none); Stage writes into the import batch the counter
+// for a record of none, an error for a value the engine cannot read); Stage writes into the import batch the counter
 // that covers highest; Reload, when set, has the running engine take that
 // counter up once the batch is in, while the restore still holds the fence.
 type StandaloneStoreWatermark struct {
-	Of     func(key, value []byte) (int64, bool)
+	Of     func(key, value []byte) (int64, bool, error)
 	Stage  func(stg storage.Storage, batch storage.Batch, highest int64) error
 	Reload func() error
 	// Floors, when set, reports the compaction floors that cover a
@@ -261,12 +282,12 @@ type StandaloneUnitCatalogCreator interface {
 // other than the one the restore wrote.
 var ErrUnitRecordHeld = errors.New("the catalog holds another record for the unit")
 
-// StandaloneUnitCatalogRemover is a unit catalog that takes back the record
-// a restore wrote: a restore that created its tenant and then fails after
+// StandaloneUnitCatalogRemover is a unit catalog that takes back record, the
+// one a restore wrote, and refuses when the catalog holds another by then: a restore that created its tenant and then fails after
 // the record is in (opening the restored databases) removes it, so the
 // failed restore leaves no tenant in the target's catalog.
 type StandaloneUnitCatalogRemover interface {
-	RemoveRecord(ctx context.Context) error
+	RemoveRecord(ctx context.Context, record []byte) error
 }
 
 // StandaloneShardRevert is a unit's second part whose import commits on its
@@ -375,7 +396,11 @@ type StandaloneCapture struct {
 type StandaloneUnitProvider interface {
 	// Units lists every unit the node holds, system first, tenants sorted.
 	Units(ctx context.Context) ([]BackupUnit, error)
-	// Capture takes one consistent point across the named units.
+	// Capture takes one consistent point across the named units, or across
+	// every unit the node holds when units is nil. The capture holds the
+	// units' records as plaintext and checks no permission: the caller must
+	// authorise access to every unit it names, and to all of the node's
+	// units when it names none.
 	Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error)
 	// RestoreUnit imports a unit's logical dump into the target unit, which
 	// must hold no record; the target re-encrypts under its own barrier.
@@ -389,7 +414,7 @@ type StandaloneUnitProvider interface {
 	RestoreAudit(ctx context.Context, data []byte) error
 }
 
-// LocalUnitProvider is the StandaloneUnitProvider of a LocalHomes node.
+// LocalUnitProvider is the StandaloneUnitProvider of a standalone node.
 type LocalUnitProvider struct {
 	fence BackupFence
 	// sources lists the node's units; with create set it also creates
@@ -433,7 +458,8 @@ func NewLocalUnitProvider(fence BackupFence, sources func(ctx context.Context, c
 
 // WithSerial makes the provider share serial with every other provider
 // built over the same node's units, so capture and restore through any of
-// them never interleave. It returns p.
+// them never interleave. It is called before the provider is used, and
+// returns p.
 func (p *LocalUnitProvider) WithSerial(serial *sync.Mutex) *LocalUnitProvider {
 	p.serial = serial
 	return p
@@ -520,7 +546,7 @@ func (p *LocalUnitProvider) TenantKey(ctx context.Context, tenantID string) (*Te
 func (p *LocalUnitProvider) Units(ctx context.Context) ([]BackupUnit, error) {
 	srcs, err := p.sources(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list the node's backup units: %w", err)
 	}
 	units := make([]BackupUnit, 0, len(srcs))
 	for _, src := range srcs {
@@ -530,272 +556,377 @@ func (p *LocalUnitProvider) Units(ctx context.Context) ([]BackupUnit, error) {
 	return units, nil
 }
 
-// Capture opens one snapshot per unit inside one fence, records the audit
-// trail offset there, releases the fence and streams every unit outside it.
-func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
-	if units != nil {
-		out, _, err := p.capture(ctx, units)
-		return out, err
-	}
-	// A whole-node capture's membership is the node's units at the cut: a
-	// tenant or database created (or removed) between the listing and the
-	// fence changes it, and the capture is taken again.
-	for attempt := 1; ; attempt++ {
-		out, changed, err := p.capture(ctx, nil)
-		if !changed {
-			return out, err
-		}
-		if attempt == captureMembershipAttempts {
-			return nil, &BackupCreateError{Err: errors.New("the node's units kept changing during the capture")}
-		}
-	}
-}
-
 // captureMembershipAttempts bounds how often a whole-node capture is taken
 // again because the node's units changed before its fence.
 const captureMembershipAttempts = 3
 
-// membership is the names and listed databases of srcs, in order.
+// errUnitsChanged reports a whole-node capture whose units changed between
+// their listing and the fence.
+var errUnitsChanged = errors.New("the node's units kept changing during the capture")
+
+// Capture opens one snapshot per unit inside one fence, records the audit
+// trail offset there, releases the fence and reads every unit outside it.
+// It checks no permission: the caller must authorise access to every unit
+// it names, and to all of the node's units when units is nil.
+func (p *LocalUnitProvider) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+	// A whole-node capture's membership is the node's units at the cut: a
+	// tenant or database created (or removed) between the listing and the
+	// fence changes it, and the capture is taken again.
+	for range captureMembershipAttempts {
+		out, err := p.capture(ctx, units)
+		if !errors.Is(err, errUnitsChanged) {
+			return out, err
+		}
+	}
+	return nil, &BackupCreateError{Err: errUnitsChanged}
+}
+
+// membership is the names and listed databases of srcs, whatever order the
+// node lists either in.
 func membership(srcs []StandaloneUnitSource) []string {
 	out := make([]string, 0, len(srcs))
 	for _, src := range srcs {
-		out = append(out, src.Unit.Name()+"\x00"+strings.Join(src.Unit.Databases, "\x00"))
+		dbs := slices.Sorted(slices.Values(src.Unit.Databases))
+		out = append(out, src.Unit.Name()+"\x00"+strings.Join(dbs, "\x00"))
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
-// capture is Capture of units, or of every unit of the node when units is
-// nil; changed reports a whole-node capture whose units changed between
-// their listing and the fence, which captured nothing.
-func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ *StandaloneCapture, changed bool, _ error) {
-	// serial is taken before the units are listed and their catalog records
-	// read: a restore holds it from the moment it creates a tenant until
-	// that tenant's catalog record is in, so a capture never lists a unit
-	// whose record is still missing.
+// capture is one attempt of Capture. It returns errUnitsChanged, and
+// captures nothing, when units is nil and the node's units changed before
+// the fence. The caller must authorise access to the units.
+func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+	cut, err := p.cut(ctx, units)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cut.read(ctx)
+	if err := errors.Join(err, cut.close()); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// captureCut is the consistent point of a capture: what was opened under
+// the fence and is read once the fence is released.
+type captureCut struct {
+	units []cutUnit
+	// trail is the audit trail file, nil when the node has none, and offset
+	// its size at the cut.
+	trail  *os.File
+	offset int64
+}
+
+// cutUnit is one unit at the cut. src.Unit.Databases is the selection, and
+// listed every database the unit holds.
+type cutUnit struct {
+	src    StandaloneUnitSource
+	listed []string
+	// snap is the store part's snapshot, nil for a unit without a store.
+	snap storage.Snapshot
+	// pin is the shard part's point, read once the fence is released, and
+	// shard the part of a shard that cannot be pinned, exported under it.
+	pin     StandaloneShardPin
+	shard   []byte
+	catalog []byte
+	vectors []byte
+	// key is the unit's key when keyAtCut reports it was resolved here.
+	key      *TenantUnitKey
+	keyAtCut bool
+}
+
+// cut opens a snapshot of every captured unit and the audit trail while it
+// holds the fence, and releases the fence on every return.
+func (p *LocalUnitProvider) cut(ctx context.Context, units []BackupUnit) (_ *captureCut, err error) {
+	// serial is taken before the units are listed: a restore holds it until
+	// its unit is complete, so a capture never lists a unit half restored.
 	if p.onCaptureWait != nil {
 		p.onCaptureWait()
 	}
 	p.serial.Lock()
-	serialHeld := true
-	defer func() {
-		if serialHeld {
-			p.serial.Unlock()
-		}
-	}()
-	srcs, err := p.sources(ctx, nil)
+	defer p.serial.Unlock()
+	before, err := p.sources(ctx, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, fmt.Errorf("list the node's backup units: %w", err)
 	}
-	whole := units == nil
-	if whole {
-		units = make([]BackupUnit, 0, len(srcs))
-		for _, src := range srcs {
-			u := src.Unit
-			u.Databases = nil
-			units = append(units, u)
-		}
-		sortUnits(units)
-	}
-	byName := make(map[string]StandaloneUnitSource, len(srcs))
-	for _, src := range srcs {
-		byName[src.Unit.Name()] = src
-	}
-	selected := make([]StandaloneUnitSource, 0, len(units))
-	// listed is each selected unit's own database list, which a whole
-	// capture of a shard part records key by key beside its snapshot.
-	listed := make([][]string, 0, len(units))
-	for _, u := range units {
-		src, ok := byName[u.Name()]
-		if !ok {
-			return nil, false, &BackupUnitNotFoundError{Unit: u.Name()}
-		}
-		if len(u.Databases) > 0 && !selectsDatabases(src) {
-			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s cannot select databases", u.Name())}
-		}
-		listed = append(listed, src.Unit.Databases)
-		src.Unit.Databases = u.Databases
-		if err := refuseDedicated(src); err != nil {
-			return nil, false, err
-		}
-		if err := refuseVectors(src); err != nil {
-			return nil, false, err
-		}
-		selected = append(selected, src)
+	// A request the node cannot serve is refused before it pauses writes.
+	if _, err := cutUnits(before, units); err != nil {
+		return nil, err
 	}
 
 	release, err := p.fence.Acquire(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, fmt.Errorf("acquire the backup's write fence: %w", err)
 	}
-	unfenced := release
-	release = func() {
-		unfenced()
-		serialHeld = false
-		p.serial.Unlock()
+	defer release()
+	// The fence holds every write that creates or removes a tenant or a
+	// database, so the sources listed now are the ones at the cut. Those of
+	// the first listing may be stale: a store replaced since, or a tenant
+	// created since whose records the system unit would not yet exclude.
+	atCut, err := p.sources(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list the node's backup units at the cut: %w", err)
 	}
-	if whole {
-		// The fence holds every write that creates or removes a tenant or
-		// a database, so the units listed now are the units at the cut. A
-		// whole-node capture holds exactly those, or is taken again.
-		atCut, listErr := p.sources(ctx, nil)
-		if listErr != nil {
-			release()
-			return nil, false, listErr
-		}
-		if !slices.Equal(membership(atCut), membership(srcs)) {
-			release()
-			return nil, true, nil
-		}
+	if units == nil && !slices.Equal(membership(atCut), membership(before)) {
+		return nil, errUnitsChanged
 	}
-	// A tenant unit's catalog record is read at the cut with its data: the
-	// fence holds every write that changes a tenant's settings, so the unit
-	// never carries settings older (or newer) than the data beside them.
-	// The read is a plain read through the node's services, which the
-	// fence's write hold admits.
-	catalogs := make([][]byte, len(selected))
-	for i, src := range selected {
-		if src.Catalog == nil {
-			continue
+	c := &captureCut{}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, c.close())
 		}
-		record, catErr := src.Catalog.ReadRecord(ctx)
-		if catErr != nil {
-			release()
-			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: catalog record: %w", src.Unit.Name(), catErr)}
-		}
-		catalogs[i] = record
+	}()
+	if c.units, err = cutUnits(atCut, units); err != nil {
+		return nil, err
 	}
-	// A tenant unit's key is resolved at the cut with its data: the fence
-	// holds every write that changes the tenant's isolation policy or the
-	// cluster floor, so a strict tenant's data is never sealed under the
-	// operator envelope by a policy read before or after it (DS-11434).
-	keys := make([]*TenantUnitKey, len(selected))
-	for i, src := range selected {
-		if src.Unit.Kind != BackupUnitTenant || p.tenantKeys == nil {
-			continue
-		}
-		key, keyErr := p.tenantKeys(ctx, src.Unit.TenantID)
-		if keyErr != nil {
-			release()
-			var unavailable *BackupTenantKeyUnavailableError
-			if !errors.As(keyErr, &unavailable) {
-				keyErr = &BackupTenantKeyUnavailableError{TenantID: src.Unit.TenantID, Err: keyErr}
-			}
-			return nil, false, keyErr
-		}
-		if key != nil && (key.Wrap == nil || key.Unwrap == nil) {
-			release()
-			return nil, false, &BackupTenantKeyUnavailableError{TenantID: src.Unit.TenantID}
-		}
-		keys[i] = key
-	}
-	snaps := make([]storage.Snapshot, 0, len(selected))
-	exported := make([][]byte, len(selected))
-	pins := make([]StandaloneShardPin, len(selected))
-	closeAll := func() {
-		for _, sn := range snaps {
-			if sn != nil {
-				_ = sn.Close()
-			}
-		}
-		for _, pin := range pins {
-			if pin != nil {
-				_ = pin.Close()
-			}
+	for i := range c.units {
+		if err := p.readRecordAndKey(ctx, &c.units[i]); err != nil {
+			return nil, err
 		}
 	}
-	var offset int64
-	for i, src := range selected {
-		if pinner, ok := src.Shard.(StandaloneShardPinner); ok {
-			// Only the shard's point is fixed under the fence; its export
-			// streams from the pin once the fence is released.
-			pin, pinErr := pinner.PinExport(ctx, len(src.Unit.Databases) == 0)
-			if pinErr != nil {
-				release()
-				closeAll()
-				return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), pinErr)}
-			}
-			pins[i] = pin
-		} else if src.Shard != nil {
-			data, expErr := exportShard(ctx, src, listed[i])
-			if expErr != nil {
-				release()
-				closeAll()
-				return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), expErr)}
-			}
-			exported[i] = data
+	for i := range c.units {
+		if err := c.units[i].open(ctx); err != nil {
+			return nil, err
 		}
-		if src.Store == nil {
-			snaps = append(snaps, nil)
-			continue
-		}
-		sn, snapErr := src.Store.Snapshot()
-		if snapErr != nil {
-			release()
-			closeAll()
-			return nil, false, snapErr
-		}
-		snaps = append(snaps, sn)
 	}
-	if p.auditPath != "" {
-		fi, statErr := os.Stat(p.auditPath)
-		switch {
-		case statErr == nil:
-			offset = fi.Size()
-		case !errors.Is(statErr, os.ErrNotExist):
-			release()
-			closeAll()
-			return nil, false, statErr
-		}
+	if c.trail, c.offset, err = openTrail(p.auditPath); err != nil {
+		return nil, err
 	}
 	// A whole unit's vector namespaces are read inside the fence, so the
 	// vector part is the same cut as the store and shard parts.
-	vectorParts, vecErr := exportVectorParts(ctx, selected)
-	if vecErr != nil {
-		release()
-		closeAll()
-		return nil, false, vecErr
+	selected := make([]StandaloneUnitSource, len(c.units))
+	for i, u := range c.units {
+		selected[i] = u.src
 	}
-	release()
-	defer closeAll()
-
-	for i, pin := range pins {
-		if pin == nil {
-			continue
-		}
-		pinned := selected[i]
-		pinned.Shard = pin
-		data, expErr := exportShard(ctx, pinned, listed[i])
-		if expErr != nil {
-			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", pinned.Unit.Name(), expErr)}
-		}
-		exported[i] = data
+	vectorParts, err := exportVectorParts(ctx, selected)
+	if err != nil {
+		return nil, err
 	}
+	for i, part := range vectorParts {
+		c.units[i].vectors = part
+	}
+	return c, nil
+}
 
-	out := &StandaloneCapture{AuditOffset: offset}
-	for i, src := range selected {
-		var storePart []byte
-		if snaps[i] != nil {
-			var dumpErr error
-			if storePart, dumpErr = dumpUnit(ctx, snaps[i], src); dumpErr != nil {
-				return nil, false, dumpErr
+// readRecordAndKey reads a unit's catalog record and resolves its key at the
+// cut, with its data.
+func (p *LocalUnitProvider) readRecordAndKey(ctx context.Context, u *cutUnit) (err error) {
+	// The fence holds every write that changes a tenant's settings, so the
+	// unit never carries settings older (or newer) than the data beside
+	// them. The read is a plain read through the node's services, which the
+	// fence's write hold admits.
+	if u.src.Catalog != nil {
+		if u.catalog, err = u.src.Catalog.ReadRecord(ctx); err != nil {
+			return &BackupCreateError{Err: fmt.Errorf("unit %s: catalog record: %w", u.src.Unit.Name(), err)}
+		}
+	}
+	// The fence also holds every write that changes the tenant's isolation
+	// policy or the cluster floor, so a strict tenant's data is never sealed
+	// under the operator envelope by a policy read before or after it
+	// (DS-11434).
+	if u.src.Unit.Kind != BackupUnitTenant || p.tenantKeys == nil {
+		return nil
+	}
+	key, err := p.tenantKeys(ctx, u.src.Unit.TenantID)
+	if err != nil {
+		var unavailable *BackupTenantKeyUnavailableError
+		if !errors.As(err, &unavailable) {
+			err = &BackupTenantKeyUnavailableError{TenantID: u.src.Unit.TenantID, Err: err}
+		}
+		return err
+	}
+	if key != nil && (key.Wrap == nil || key.Unwrap == nil) {
+		return &BackupTenantKeyUnavailableError{TenantID: u.src.Unit.TenantID}
+	}
+	u.key, u.keyAtCut = key, true
+	return nil
+}
+
+// open fixes the point of the unit's shard part and opens its store's
+// snapshot. The caller holds the fence.
+func (u *cutUnit) open(ctx context.Context) error {
+	name := u.src.Unit.Name()
+	if pinner, ok := u.src.Shard.(StandaloneShardPinner); ok {
+		// Only the shard's point is fixed under the fence; its export
+		// streams from the pin once the fence is released.
+		pin, err := pinner.PinExport(ctx, len(u.src.Unit.Databases) == 0)
+		if err != nil {
+			return &BackupCreateError{Err: fmt.Errorf("unit %s: %w", name, err)}
+		}
+		u.pin = pin
+	} else if u.src.Shard != nil {
+		data, err := exportShard(ctx, u.src, u.listed)
+		if err != nil {
+			return &BackupCreateError{Err: fmt.Errorf("unit %s: %w", name, err)}
+		}
+		u.shard = data
+	}
+	if u.src.Store == nil {
+		return nil
+	}
+	snap, err := u.src.Store.Snapshot()
+	if err != nil {
+		return fmt.Errorf("unit %s: open its snapshot: %w", name, err)
+	}
+	u.snap = snap
+	return nil
+}
+
+// cutUnits picks the requested units out of srcs, in the request's order:
+// every unit whole, in sortUnits order, when units is nil. It refuses a
+// request it cannot meet in full, since the backup would lack that data
+// without a word.
+func cutUnits(srcs []StandaloneUnitSource, units []BackupUnit) ([]cutUnit, error) {
+	byName := make(map[string]StandaloneUnitSource, len(srcs))
+	for _, src := range srcs {
+		name := src.Unit.Name()
+		if _, dup := byName[name]; dup {
+			return nil, &BackupCreateError{Err: fmt.Errorf("the node lists unit %s twice", name)}
+		}
+		if src.Store == nil && src.Shard == nil {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s has no store", name)}
+		}
+		byName[name] = src
+	}
+	if units == nil {
+		for _, src := range srcs {
+			whole := src.Unit
+			whole.Databases = nil
+			units = append(units, whole)
+		}
+		sortUnits(units)
+	}
+	if len(units) == 0 {
+		return nil, &BackupCreateError{Err: errors.New("no unit to capture")}
+	}
+	out := make([]cutUnit, 0, len(units))
+	taken := make(map[string]bool, len(units))
+	for _, u := range units {
+		name := u.Name()
+		src, ok := byName[name]
+		if !ok {
+			return nil, &BackupCreateError{Err: fmt.Errorf("the node holds no unit %s: %w", name, &BackupUnitNotFoundError{Unit: name})}
+		}
+		if taken[name] {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s is requested twice", name)}
+		}
+		taken[name] = true
+		listed := src.Unit.Databases
+		for _, db := range u.Databases {
+			if !slices.Contains(listed, db) {
+				return nil, &BackupCreateError{Err: fmt.Errorf("unit %s holds no database %q: %w", name, db, &BackupUnitNotFoundError{Unit: name + "/" + db})}
 			}
 		}
-		out.Units = append(out.Units, StandaloneUnitCapture{Unit: src.Unit, Listed: listed[i], Data: encodeUnitParts(storePart, exported[i], catalogs[i], vectorParts[i]),
-			KeyAtCut: src.Unit.Kind == BackupUnitTenant && p.tenantKeys != nil, Key: keys[i]})
-	}
-	if offset > 0 {
-		f, openErr := os.Open(p.auditPath)
-		if openErr != nil {
-			return nil, false, openErr
+		src.Unit.Databases = u.Databases
+		if _, err := unitPrefixes(src); err != nil {
+			return nil, &BackupCreateError{Err: err}
 		}
-		defer f.Close()
-		out.Audit = make([]byte, offset)
-		if _, readErr := io.ReadFull(f, out.Audit); readErr != nil {
-			return nil, false, readErr
+		if len(u.Databases) > 0 && !selectsDatabases(src) {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s cannot select databases", name)}
+		}
+		if err := refuseDedicated(src); err != nil {
+			return nil, err
+		}
+		if err := refuseVectors(src); err != nil {
+			return nil, err
+		}
+		out = append(out, cutUnit{src: src, listed: listed})
+	}
+	return out, nil
+}
+
+// openTrail opens the audit trail file at path and returns its size, or no
+// file when path is empty or nothing was written there yet. The capture
+// reads the file opened here, so a trail replaced after the cut does not
+// reach the backup.
+func openTrail(path string) (*os.File, int64, error) {
+	if path == "" {
+		return nil, 0, nil
+	}
+	f, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("open the audit trail: %w", err)
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("open the audit trail: %w", errors.Join(err, f.Close()))
+	}
+	return f, fi.Size(), nil
+}
+
+// read dumps every unit of the cut and the audit trail up to its offset.
+func (c *captureCut) read(ctx context.Context) (*StandaloneCapture, error) {
+	out := &StandaloneCapture{AuditOffset: c.offset, Units: make([]StandaloneUnitCapture, 0, len(c.units))}
+	for _, u := range c.units {
+		unit, err := u.read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out.Units = append(out.Units, unit)
+	}
+	if c.offset > 0 {
+		out.Audit = make([]byte, c.offset)
+		if _, err := io.ReadFull(c.trail, out.Audit); err != nil {
+			return nil, fmt.Errorf("read the audit trail up to offset %d: %w", c.offset, err)
 		}
 	}
-	return out, false, nil
+	return out, nil
+}
+
+// read dumps the unit's store and streams its pinned shard part, and frames
+// them with the parts the cut read under the fence.
+func (u *cutUnit) read(ctx context.Context) (StandaloneUnitCapture, error) {
+	if u.pin != nil {
+		pinned := u.src
+		pinned.Shard = u.pin
+		data, err := exportShard(ctx, pinned, u.listed)
+		if err != nil {
+			return StandaloneUnitCapture{}, &BackupCreateError{Err: fmt.Errorf("unit %s: %w", u.src.Unit.Name(), err)}
+		}
+		u.shard = data
+	}
+	var storePart []byte
+	if u.snap != nil {
+		var err error
+		if storePart, err = dumpUnit(ctx, u.snap, u.src); err != nil {
+			return StandaloneUnitCapture{}, err
+		}
+	}
+	return StandaloneUnitCapture{
+		Unit: u.src.Unit, Listed: u.listed, Data: encodeUnitParts(storePart, u.shard, u.catalog, u.vectors),
+		KeyAtCut: u.keyAtCut, Key: u.key,
+	}, nil
+}
+
+// close releases the snapshots, the shard pins and the trail file the cut opened.
+func (c *captureCut) close() error {
+	var errs []error
+	for _, u := range c.units {
+		if u.pin != nil {
+			if err := u.pin.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("unit %s: close its shard's pin: %w", u.src.Unit.Name(), err))
+			}
+		}
+		if u.snap == nil {
+			continue
+		}
+		if err := u.snap.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("unit %s: close its snapshot: %w", u.src.Unit.Name(), err))
+		}
+	}
+	if c.trail != nil {
+		if err := c.trail.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close the audit trail: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // RestoreUnit imports data into the target unit, refusing a target that
@@ -843,6 +974,9 @@ func restoreSource(ctx context.Context, src StandaloneUnitSource, databases []st
 		}()
 	}
 	src.Unit.Databases = databases
+	if _, err := unitPrefixes(src); err != nil {
+		return &BackupRestoreError{Err: err}
+	}
 	if err := refuseDedicated(src); err != nil {
 		return err
 	}
@@ -968,6 +1102,9 @@ func (p *LocalUnitProvider) CheckRestoreTargets(ctx context.Context, units []Bac
 			continue
 		}
 		src.Unit.Databases = u.Databases
+		if _, err := unitPrefixes(src); err != nil {
+			return &BackupRestoreError{Err: err}
+		}
 		empty, err := unitEmpty(ctx, src)
 		if err != nil {
 			return err
@@ -979,17 +1116,55 @@ func (p *LocalUnitProvider) CheckRestoreTargets(ctx context.Context, units []Bac
 	return nil
 }
 
-// unitPrefixes returns the key prefixes a unit's scope covers: every key when
-// no database is selected.
-func unitPrefixes(src StandaloneUnitSource) [][]byte {
+// unitPrefixes returns the key prefixes a unit's scope covers, in key order
+// and none under another, so a scan of them meets each key once: every key
+// when no database is selected. A selected database whose prefixes are not
+// known, or cover the whole store, is refused: its records would be left out
+// without a word, or every other database's taken with them.
+func unitPrefixes(src StandaloneUnitSource) ([][]byte, error) {
 	if len(src.Unit.Databases) == 0 {
-		return [][]byte{nil}
+		return [][]byte{nil}, nil
 	}
-	out := make([][]byte, 0, len(src.Unit.Databases))
+	if src.DatabasePrefix == nil {
+		return nil, fmt.Errorf("unit %s: it has no key prefixes to select databases by", src.Unit.Name())
+	}
+	var all [][]byte
 	for _, db := range src.Unit.Databases {
-		out = append(out, src.DatabasePrefix(db)...)
+		prefixes := src.DatabasePrefix(db)
+		if len(prefixes) == 0 {
+			return nil, fmt.Errorf("unit %s: database %q has no key prefix", src.Unit.Name(), db)
+		}
+		for _, prefix := range prefixes {
+			if len(prefix) == 0 {
+				return nil, fmt.Errorf("unit %s: database %q has an empty key prefix", src.Unit.Name(), db)
+			}
+			all = append(all, prefix)
+		}
 	}
-	return out
+	return outermost(all), nil
+}
+
+// outermost returns prefixes in key order without those under another. A
+// prefix sorts directly before every prefix under it.
+func outermost(prefixes [][]byte) [][]byte {
+	sorted := slices.SortedFunc(slices.Values(prefixes), bytes.Compare)
+	var kept [][]byte
+	for _, prefix := range sorted {
+		if len(kept) == 0 || !bytes.HasPrefix(prefix, kept[len(kept)-1]) {
+			kept = append(kept, prefix)
+		}
+	}
+	return kept
+}
+
+// scopePrefixes is unitPrefixes of a unit whose scope was checked when its
+// capture or restore began. An unknown scope covers no key.
+func scopePrefixes(src StandaloneUnitSource) [][]byte {
+	prefixes, err := unitPrefixes(src)
+	if err != nil {
+		return nil
+	}
+	return prefixes
 }
 
 // LeaseOwnerKeyPrefix roots the ownership records of namespaced leases
@@ -1012,7 +1187,7 @@ type StandaloneShardLeaseOwners interface {
 // database's namespace, and a lease restored without its record belongs to
 // no database (#1777).
 func shardPrefixes(src StandaloneUnitSource) [][]byte {
-	out := unitPrefixes(src)
+	out := scopePrefixes(src)
 	if len(src.Unit.Databases) == 0 {
 		return out
 	}
@@ -1283,42 +1458,29 @@ func writeShardRecords(ctx context.Context, src StandaloneUnitSource, records []
 	return dbs.WriteKeys(ctx, kvs)
 }
 
-func prefixUpper(prefix []byte) []byte {
-	if len(prefix) == 0 {
-		return nil
-	}
-	up := bytes.Clone(prefix)
-	for i := len(up) - 1; i >= 0; i-- {
-		if up[i] < 0xff {
-			up[i]++
-			return up[:i+1]
-		}
-	}
-	return nil
-}
+// prefixUpper is the exclusive end of the range of keys under prefix, nil
+// when that range has none.
+func prefixUpper(prefix []byte) []byte { return storage.PrefixEnd(prefix) }
 
 // dumpUnit encodes every record of the unit's scope as length-prefixed
-// key/value pairs, in key order.
+// key/value pairs, in key order. It leaves out the records another unit
+// carries (Exclude). A database selection's compaction floors and leases
+// follow its records.
 func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) ([]byte, error) {
+	for _, prefix := range src.Exclude {
+		if len(prefix) == 0 {
+			return nil, fmt.Errorf("unit %s: an empty excluded key prefix leaves out every record", src.Unit.Name())
+		}
+	}
+	prefixes, err := unitPrefixes(src)
+	if err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
 	scan, keep := storeSelection(src)
 	for _, prefix := range scan {
-		it := r.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpper(prefix)})
-		for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
-			if err := ctx.Err(); err != nil {
-				_ = it.Close()
-				return nil, err
-			}
-			if !keep(it.Key()) {
-				continue
-			}
-			writeUvarintBytes(&buf, it.Key())
-			writeUvarintBytes(&buf, it.Value())
-		}
-		err := it.Error()
-		_ = it.Close()
-		if err != nil {
-			return nil, err
+		if err := dumpPrefix(ctx, &buf, r, prefix, keep); err != nil {
+			return nil, fmt.Errorf("unit %s: dump its records: %w", src.Unit.Name(), err)
 		}
 	}
 	if floorSelection(src) {
@@ -1326,8 +1488,8 @@ func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) (
 			writeUvarintBytes(&buf, key)
 			writeUvarintBytes(&buf, value)
 		}
-		if err := src.Watermark.Floors(r, unitPrefixes(src), emit); err != nil {
-			return nil, err
+		if err := src.Watermark.Floors(r, prefixes, emit); err != nil {
+			return nil, fmt.Errorf("unit %s: dump its compaction floors: %w", src.Unit.Name(), err)
 		}
 	}
 	if leaseSelection(src) {
@@ -1336,7 +1498,7 @@ func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) (
 		// the leases they name are carried beside them.
 		recs, err := lease.SelectedRecords(r, leaseSelects(src))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("unit %s: dump its leases: %w", src.Unit.Name(), err)
 		}
 		for _, rec := range recs {
 			writeUvarintBytes(&buf, rec.Key)
@@ -1344,6 +1506,23 @@ func dumpUnit(ctx context.Context, r storage.Reader, src StandaloneUnitSource) (
 		}
 	}
 	return buf.Bytes(), nil
+}
+
+// dumpPrefix appends to buf the records under prefix that keep accepts.
+func dumpPrefix(ctx context.Context, buf *bytes.Buffer, r storage.Reader, prefix []byte, keep func(stored []byte) bool) (err error) {
+	it := r.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixUpper(prefix)})
+	defer func() { err = errors.Join(err, it.Close()) }()
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !keep(it.Key()) {
+			continue
+		}
+		writeUvarintBytes(buf, it.Key())
+		writeUvarintBytes(buf, it.Value())
+	}
+	return it.Error()
 }
 
 // leaseSelection reports whether src is a database selection of a store
@@ -1356,7 +1535,7 @@ func leaseSelection(src StandaloneUnitSource) bool {
 // selection: it sits under a selected database's prefixes and under none
 // another unit carries.
 func leaseSelects(src StandaloneUnitSource) func(key []byte) bool {
-	prefixes := unitPrefixes(src)
+	prefixes := scopePrefixes(src)
 	if leaseOwners(src) {
 		prefixes = append(prefixes, ownerPrefixes(src)...)
 	}
@@ -1534,7 +1713,7 @@ func selection(src StandaloneUnitSource, withKeys bool) (scan [][]byte, keep fun
 
 // selected is selection before Exclude applies.
 func selected(src StandaloneUnitSource, withKeys bool) (scan [][]byte, keep func(stored []byte) bool) {
-	prefixes := unitPrefixes(src)
+	prefixes := scopePrefixes(src)
 	all := func([]byte) bool { return true }
 	if len(src.Unit.Databases) == 0 {
 		return prefixes, all
@@ -1564,11 +1743,12 @@ func selected(src StandaloneUnitSource, withKeys bool) (scan [][]byte, keep func
 	}
 	selects := func(key []byte) bool { return exact[string(key)] || hasAnyKeyPrefix(key, prefixes) }
 	if src.StoreKey == nil {
-		scan = prefixes
+		scan = slices.Clone(prefixes)
 		for k := range exact {
 			scan = append(scan, []byte(k))
 		}
-		return scan, selects
+		// Each key is scanned once, in key order.
+		return outermost(scan), selects
 	}
 	return [][]byte{nil}, func(stored []byte) bool {
 		key, ok := src.StoreKey(stored)
@@ -1805,7 +1985,7 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 					err = errors.Join(err, &BackupRestoreError{Err: fmt.Errorf("unit %s: the catalog cannot remove the restored record", src.Unit.Name())})
 					return
 				}
-				if rerr := rm.RemoveRecord(ctx); rerr != nil {
+				if rerr := rm.RemoveRecord(ctx, catalogPart); rerr != nil {
 					err = errors.Join(err, &BackupRestoreError{Err: fmt.Errorf("unit %s: remove catalog record: %w", src.Unit.Name(), rerr)})
 				}
 			}()
@@ -1849,7 +2029,11 @@ func stageStorePart(src StandaloneUnitSource, batch storage.Batch, part []byte) 
 		// not: the part's revision counter is among them, and a counter at
 		// least that high never sits below a record the capture held.
 		if src.Watermark != nil {
-			if rev, ok := src.Watermark.Of(key, val); ok && rev > highest {
+			rev, ok, err := src.Watermark.Of(key, val)
+			if err != nil {
+				return &BackupRestoreError{Err: fmt.Errorf("unit %s: record revision: %w", src.Unit.Name(), err)}
+			}
+			if ok && rev > highest {
 				highest = rev
 			}
 		}
@@ -1959,7 +2143,7 @@ func stageSelectionFloors(src StandaloneUnitSource, batch storage.Batch, dumped 
 		}
 		_, stageErr = src.Watermark.StageFloor(src.Store, batch, key, value)
 	}
-	if err := src.Watermark.Floors(dumped, unitPrefixes(src), emit); err != nil {
+	if err := src.Watermark.Floors(dumped, scopePrefixes(src), emit); err != nil {
 		return &BackupRestoreError{Err: fmt.Errorf("unit %s: compaction floor: %w", src.Unit.Name(), err)}
 	}
 	if stageErr != nil {
@@ -1973,27 +2157,22 @@ func stageSelectionFloors(src StandaloneUnitSource, batch storage.Batch, dumped 
 // be empty.
 func encodeUnitParts(storePart, shardPart, catalogPart, vectorPart []byte) []byte {
 	var buf bytes.Buffer
-	writeUvarintBytes(&buf, storePart)
-	writeUvarintBytes(&buf, shardPart)
-	writeUvarintBytes(&buf, catalogPart)
-	writeUvarintBytes(&buf, vectorPart)
+	for _, part := range [][]byte{storePart, shardPart, catalogPart, vectorPart} {
+		writeUvarintBytes(&buf, part)
+	}
 	return buf.Bytes()
 }
 
 // decodeUnitParts splits what encodeUnitParts framed.
 func decodeUnitParts(data []byte) (storePart, shardPart, catalogPart, vectorPart []byte, err error) {
 	r := bytes.NewReader(data)
-	if storePart, err = readUvarintBytes(r); err != nil {
-		return nil, nil, nil, nil, err
-	}
-	if shardPart, err = readUvarintBytes(r); err != nil {
-		return nil, nil, nil, nil, err
-	}
-	if catalogPart, err = readUvarintBytes(r); err != nil {
-		return nil, nil, nil, nil, err
-	}
-	if vectorPart, err = readUvarintBytes(r); err != nil {
-		return nil, nil, nil, nil, err
+	for _, part := range []struct {
+		name string
+		into *[]byte
+	}{{"store", &storePart}, {"shard", &shardPart}, {"catalog", &catalogPart}, {"vector", &vectorPart}} {
+		if *part.into, err = readUvarintBytes(r); err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("read the unit's %s part: %w", part.name, err)
+		}
 	}
 	if r.Len() != 0 {
 		return nil, nil, nil, nil, errors.New("trailing bytes after the unit's parts")
@@ -2001,21 +2180,20 @@ func decodeUnitParts(data []byte) (storePart, shardPart, catalogPart, vectorPart
 	return storePart, shardPart, catalogPart, vectorPart, nil
 }
 
+// hasAnyKeyPrefix reports whether key is under one of prefixes.
 func hasAnyKeyPrefix(key []byte, prefixes [][]byte) bool {
-	for _, p := range prefixes {
-		if bytes.HasPrefix(key, p) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(prefixes, func(p []byte) bool { return bytes.HasPrefix(key, p) })
 }
 
+// writeUvarintBytes appends b behind its length.
 func writeUvarintBytes(buf *bytes.Buffer, b []byte) {
 	var n [binary.MaxVarintLen64]byte
 	buf.Write(n[:binary.PutUvarint(n[:], uint64(len(b)))])
 	buf.Write(b)
 }
 
+// readUvarintBytes reads what writeUvarintBytes appended. A length past the
+// end of the data is refused before anything is allocated for it.
 func readUvarintBytes(r *bytes.Reader) ([]byte, error) {
 	n, err := binary.ReadUvarint(r)
 	if err != nil {
@@ -2029,19 +2207,16 @@ func readUvarintBytes(r *bytes.Reader) ([]byte, error) {
 	return out, err
 }
 
-// sortUnits orders units system first, then tenants by ID.
+// sortUnits orders units system first, then tenants by ID, then the audit
+// trail.
 func sortUnits(units []BackupUnit) {
-	sort.SliceStable(units, func(i, j int) bool {
-		if units[i].Kind != units[j].Kind {
-			return units[i].Kind == BackupUnitSystem
-		}
-		return units[i].TenantID < units[j].TenantID
+	rank := func(u BackupUnit) int {
+		return slices.Index([]BackupUnitKind{BackupUnitSystem, BackupUnitTenant, backupUnitAudit}, u.Kind)
+	}
+	slices.SortStableFunc(units, func(a, b BackupUnit) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.TenantID, b.TenantID))
 	})
 }
-
-// backupUnitAudit is the manifest kind of the audit trail prefix. It is not
-// an addressable unit: only a full restore imports it.
-const backupUnitAudit BackupUnitKind = "audit"
 
 // selectUnits applies a request's Tenants and Databases to the unit set:
 // none names every unit; Tenants names those tenant units; Databases alone
