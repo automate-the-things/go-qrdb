@@ -13,8 +13,8 @@
 
 //go:build !integration
 
-// embedding_coverage_test.go covers the printEmbedResponse helper and the
-// embedding models subcommand via a mock embedding client.
+// Tests of the printEmbedResponse helper and the embedding subcommands, over a
+// mock embedding service.
 package main
 
 import (
@@ -29,7 +29,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// printEmbedResponse – all output format branches
+// printEmbedResponse
 // ---------------------------------------------------------------------------
 
 func TestPrintEmbedResponse_Table(t *testing.T) {
@@ -124,7 +124,7 @@ func TestPrintEmbedResponse_YAML(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// newEmbeddingModelsCmd – success with mock embedding service
+// embedding embed, batch and models
 // ---------------------------------------------------------------------------
 
 // mockEmbeddingSvc is a minimal EmbeddingServicer for testing.

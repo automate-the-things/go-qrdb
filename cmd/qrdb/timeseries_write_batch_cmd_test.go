@@ -25,7 +25,7 @@ import (
 )
 
 // ===========================================================================
-// newTSWriteBatchCmd — stdin read and invalid JSON branches (76.2%)
+// newTSWriteBatchCmd — stdin and invalid JSON
 // ===========================================================================
 
 // TestTSWriteBatchCmd_StdinSuccess exercises the stdin read path ("-").
