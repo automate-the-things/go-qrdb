@@ -339,6 +339,13 @@ func resolve(ctx context.Context, addr string) (*net.UDPAddr, error) {
 		// Unlike a host, a port that is not known now will not be later.
 		return nil, &net.AddrError{Err: err.Error(), Addr: addr}
 	}
+	// An address without a host or a port names no peer, now or later.
+	if host == "" {
+		return nil, &net.AddrError{Err: "missing host in address", Addr: addr}
+	}
+	if port == 0 {
+		return nil, &net.AddrError{Err: "missing port in address", Addr: addr}
+	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, err
