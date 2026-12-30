@@ -415,6 +415,12 @@ func (k *Keyring) Close() error {
 	return k.softwareProvider.Close()
 }
 
+// DestroyErasesHistory reports that a DestroyKey that succeeds has removed
+// every earlier revision of the key's record. A type that embeds the keyring
+// inherits the statement; a provider that keeps its keys elsewhere has no such
+// method.
+func (k *Keyring) DestroyErasesHistory() bool { return true }
+
 // resolveSoftwareProvider lazily constructs and caches the built-in
 // "software" provider, confined to keyDir. Returns *KeyDirNotConfiguredError
 // when keyDir was never configured -- there is no implicit directory to
