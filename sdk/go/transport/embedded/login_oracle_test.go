@@ -92,6 +92,7 @@ func newMarkUsedFixture(t *testing.T, active bool, v FactorVerifier) (*failClose
 	resolver := auth.NewLoginResolver(store, lookup)
 	opts := []Option{
 		WithUserAuthFactorService(store),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(resolver),
 		WithSessionIssuer(issuer),
 		WithRoleService(newLoginRoleStore(t)),

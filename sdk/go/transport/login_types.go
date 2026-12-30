@@ -55,6 +55,31 @@ type BeginLoginRequest struct {
 	TenantID string `json:"tenantID,omitempty"`
 }
 
+// LoginChallengeRequest is what the login ceremony hands a factor
+// authenticator that issues its own challenge (embedded.FactorChallenger).
+// It is built in process and never crosses the wire.
+type LoginChallengeRequest struct {
+	// TenantID is the tenant the login was begun in, as the caller gave it
+	// in BeginLoginRequest.TenantID.
+	TenantID string
+
+	// Type is the factor type the login was begun with.
+	Type FactorType
+
+	// Hint is the caller's BeginLoginRequest.Hint. It is unverified: no
+	// proof has been presented yet.
+	Hint string
+
+	// Factors are the active factors of Type enrolled for the account Hint
+	// names in TenantID, by e-mail address or else by username. It is empty
+	// when Hint is empty or names no account, when the account may not
+	// authenticate, and when it holds no active factor of Type. Those cases
+	// are deliberately not told apart here. An authenticator that answers an
+	// empty list differently from a full one tells an unauthenticated caller
+	// which accounts exist.
+	Factors []Factor
+}
+
 // BeginLoginResponse carries the server-issued login challenge.
 type BeginLoginResponse struct {
 	// SessionID is the opaque login-session identifier. Callers must
