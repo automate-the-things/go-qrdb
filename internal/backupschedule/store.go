@@ -23,6 +23,7 @@
 package backupschedule
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"strings"
@@ -39,6 +40,10 @@ const (
 
 	// removeBatch is how many old records one guarded batch removes.
 	removeBatch = 100
+
+	// maxRemoveScans is how often one removal reads the records again because
+	// one it had picked was changed before the delete.
+	maxRemoveScans = 5
 )
 
 // guardedStore is what the claims and the records need of the system store.
@@ -105,66 +110,111 @@ func (s *runStore) get(ctx context.Context, schedule string, kind runKind, due t
 	return r, true, nil
 }
 
+// storedRun is a record as a scan read it.
+type storedRun struct {
+	run
+	key   string
+	value []byte
+}
+
 // list returns the records of one schedule and kind, the newest slot first.
-// One record that cannot be read fails the whole list: retention and the
-// removal of old records decide by what is in it.
 func (s *runStore) list(ctx context.Context, schedule string, kind runKind) ([]run, error) {
+	stored, err := s.scan(ctx, schedule, kind)
+	if err != nil {
+		return nil, err
+	}
+	runs := make([]run, len(stored))
+	for i := range stored {
+		runs[i] = stored[i].run
+	}
+	return runs, nil
+}
+
+// scan returns the records of one schedule and kind with their stored values,
+// the newest slot first. One record that cannot be read fails the whole scan:
+// retention and the removal of old records decide by what is in it.
+func (s *runStore) scan(ctx context.Context, schedule string, kind runKind) ([]storedRun, error) {
 	prefix, err := runsPrefix(schedule, kind)
 	if err != nil {
 		return nil, err
 	}
-	var runs []run
+	var runs []storedRun
 	err = s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
 		r, err := decodeRun(schedule, kind, strings.TrimPrefix(key, prefix), value)
 		if err != nil {
 			return &storeError{op: "decode run", key: key, err: err}
 		}
-		runs = append(runs, r)
+		runs = append(runs, storedRun{run: r, key: key, value: bytes.Clone(value)})
 		return nil
 	})
 	if err != nil {
 		return nil, &storeError{op: "list runs", key: prefix, err: err}
 	}
-	slices.SortFunc(runs, func(a, b run) int { return b.Due.Compare(a.Due) })
+	slices.SortFunc(runs, func(a, b storedRun) int { return b.Due.Compare(a.Due) })
 	return runs, nil
 }
 
 // removeOld removes, under c, the records of one schedule and kind beyond the
 // newest maxFinishedRuns that hold no capture at the destination. A record
-// that may still hold one is never removed and does not count. It returns how
+// that may still hold one is never removed and does not count. Each delete
+// needs the record to be as the scan read it, so one that gains a capture in
+// between is kept: the records are then read again, at most maxRemoveScans
+// times, after which the error matches kvstore.ErrNotApplied. It returns how
 // many it removed.
 func (s *runStore) removeOld(ctx context.Context, c *claim, schedule string, kind runKind) (int, error) {
 	if err := checkClaim(c, kind); err != nil {
 		return 0, err
 	}
-	runs, err := s.list(ctx, schedule, kind)
-	if err != nil {
-		return 0, err
+	removed := 0
+	for range maxRemoveScans {
+		runs, err := s.scan(ctx, schedule, kind)
+		if err != nil {
+			return removed, err
+		}
+		n, unchanged, err := removeUnchanged(ctx, c, oldRuns(runs))
+		removed += n
+		if err != nil || unchanged {
+			return removed, err
+		}
 	}
-	var old []kvstore.KV
+	return removed, &storeError{op: "remove old runs of", key: schedule, err: kvstore.ErrNotApplied}
+}
+
+// oldRuns returns those of runs, which are sorted newest first, that removeOld
+// removes.
+func oldRuns(runs []storedRun) []storedRun {
+	var old []storedRun
 	kept := 0
 	for i := range runs {
-		if runs[i].holdsCapture() {
-			continue
-		}
-		if kept < maxFinishedRuns {
+		switch {
+		case runs[i].holdsCapture():
+		case kept < maxFinishedRuns:
 			kept++
-			continue
+		default:
+			old = append(old, runs[i])
 		}
-		key, err := runKey(schedule, kind, runs[i].Due)
-		if err != nil {
-			return 0, err
-		}
-		old = append(old, kvstore.KV{Key: key, Delete: true})
 	}
-	removed := 0
+	return old
+}
+
+// removeUnchanged removes old under c, in batches. It stops at the first batch
+// with a record that is no longer as it was read, and returns false for it. It
+// returns how many it removed.
+func removeUnchanged(ctx context.Context, c *claim, old []storedRun) (removed int, unchanged bool, err error) {
 	for batch := range slices.Chunk(old, removeBatch) {
-		if err := c.write(ctx, batch); err != nil {
-			return removed, err
+		guards := make([]kvstore.Guard, len(batch))
+		deletes := make([]kvstore.KV, len(batch))
+		for i := range batch {
+			guards[i] = kvstore.Guard{Key: batch[i].key, Value: batch[i].value}
+			deletes[i] = kvstore.KV{Key: batch[i].key, Delete: true}
+		}
+		applied, err := c.writeIf(ctx, guards, deletes)
+		if err != nil || !applied {
+			return removed, false, err
 		}
 		removed += len(batch)
 	}
-	return removed, nil
+	return removed, true, nil
 }
 
 // checkClaim refuses a write of a kind's records under the other claim, whose

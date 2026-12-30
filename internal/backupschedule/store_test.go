@@ -14,6 +14,7 @@
 package backupschedule
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -31,6 +32,28 @@ func mustPut(t *testing.T, s *runStore, c *claim, r run) {
 	t.Helper()
 	if err := s.put(t.Context(), c, &r); err != nil {
 		t.Fatalf("put %s %s %s: %v", r.Schedule, r.Kind, r.Due, err)
+	}
+}
+
+// mustSeed writes runs under c, many in one batch.
+func mustSeed(t *testing.T, c *claim, runs []run) {
+	t.Helper()
+	writes := make([]kvstore.KV, 0, len(runs))
+	for i := range runs {
+		key, err := runKey(runs[i].Schedule, runs[i].Kind, runs[i].Due)
+		if err != nil {
+			t.Fatalf("runKey: %v", err)
+		}
+		value, err := encodeRun(&runs[i])
+		if err != nil {
+			t.Fatalf("encodeRun: %v", err)
+		}
+		writes = append(writes, kvstore.KV{Key: key, Value: value})
+	}
+	for batch := range slices.Chunk(writes, removeBatch) {
+		if err := c.write(t.Context(), batch); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
 	}
 }
 
@@ -142,18 +165,9 @@ func TestStore_OldRecordsRemoved(t *testing.T) {
 		// The oldest slots: one per capture state, all but the deleted one
 		// possibly at the destination still.
 		atDestination := []captureState{captureWriting, captureWritten, captureVerified, captureAltered, captureDeleting}
-		var seed []kvstore.KV
+		var seed []run
 		add := func(n int, captures ...capture) {
-			r := run{Schedule: nightly, Kind: runCapture, Due: slot(n), State: runDone, Captures: captures}
-			key, err := runKey(r.Schedule, r.Kind, r.Due)
-			if err != nil {
-				t.Fatalf("runKey: %v", err)
-			}
-			value, err := encodeRun(&r)
-			if err != nil {
-				t.Fatalf("encodeRun: %v", err)
-			}
-			seed = append(seed, kvstore.KV{Key: key, Value: value})
+			seed = append(seed, run{Schedule: nightly, Kind: runCapture, Due: slot(n), State: runDone, Captures: captures})
 		}
 		next := 0
 		for _, state := range atDestination {
@@ -166,11 +180,7 @@ func TestStore_OldRecordsRemoved(t *testing.T) {
 		for next++; next < firstFinished+maxFinishedRuns+tooMany; next++ {
 			add(next)
 		}
-		for batch := range slices.Chunk(seed, removeBatch) {
-			if err := c.write(t.Context(), batch); err != nil {
-				t.Fatalf("seed: %v", err)
-			}
-		}
+		mustSeed(t, c, seed)
 		mustPut(t, s, c, run{Schedule: nightly, Kind: runVerify, Due: slot(0), State: runDone})
 
 		removed, err := s.removeOld(t.Context(), c, nightly, runCapture)
@@ -210,6 +220,103 @@ func TestStore_OldRecordsRemoved(t *testing.T) {
 			t.Fatalf("%d records, want %d", n, len(got)+1)
 		}
 	})
+}
+
+// scanHookStore calls afterScan after each scan, before the scan's caller acts
+// on what it read.
+type scanHookStore struct {
+	guardedStore
+	afterScan func()
+}
+
+func (*scanHookStore) HasGuardedBatch() bool { return true }
+
+func (h *scanHookStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	if err := h.guardedStore.Scan(ctx, prefix, fn); err != nil {
+		return err
+	}
+	if h.afterScan != nil {
+		h.afterScan()
+	}
+	return nil
+}
+
+// finishedRuns returns n runs of consecutive slots that hold no capture.
+func finishedRuns(n int) []run {
+	runs := make([]run, n)
+	for i := range runs {
+		runs[i] = run{Schedule: nightly, Kind: runCapture, Due: slot(i), State: runDone}
+	}
+	return runs
+}
+
+// A run picked for removal that gains a capture before the delete is kept, and
+// the other old runs are still removed.
+func TestStore_RunThatGainsACaptureIsKept(t *testing.T) {
+	onEachStateMachine(t, func(t *testing.T, kv kvstore.KVStore) {
+		hooked := &scanHookStore{guardedStore: mustStore(t, kv).kv}
+		s := mustStore(t, hooked)
+		c := takeCapture(t, s, "a")
+		// Two batches of old runs; the run that changes is in the second.
+		const old = removeBatch + 20
+		mustSeed(t, c, finishedRuns(maxFinishedRuns+old))
+
+		gained := run{
+			Schedule: nightly, Kind: runCapture, Due: slot(0), State: runRunning,
+			Captures: []capture{{BackupID: "late", State: captureWriting}},
+		}
+		hooked.afterScan = func() {
+			hooked.afterScan = nil
+			mustPut(t, s, c, gained)
+		}
+		removed, err := s.removeOld(t.Context(), c, nightly, runCapture)
+		if err != nil || removed != old-1 {
+			t.Fatalf("removeOld = %d, %v, want %d", removed, err, old-1)
+		}
+		got, found, err := s.get(t.Context(), nightly, runCapture, gained.Due)
+		if err != nil || !found {
+			t.Fatalf("the run that gained a capture: found %t, %v, want it kept", found, err)
+		}
+		if !reflect.DeepEqual(got, gained) {
+			t.Fatalf("the run that gained a capture = %+v, want %+v", got, gained)
+		}
+		if n := len(mustList(t, s, nightly, runCapture)); n != maxFinishedRuns+1 {
+			t.Fatalf("%d records are left, want %d", n, maxFinishedRuns+1)
+		}
+	})
+}
+
+// A removal whose picked record changes after every scan gives up, says that
+// nothing was removed, and leaves every record.
+func TestStore_RemovalOfAChangingRunGivesUp(t *testing.T) {
+	hooked := &scanHookStore{guardedStore: newFaultyStore()}
+	s := mustStore(t, hooked)
+	c := takeCapture(t, s, "a")
+	runs := finishedRuns(maxFinishedRuns + 1)
+	mustSeed(t, c, runs)
+
+	scans := 0
+	changing := runs[0]
+	hooked.afterScan = func() {
+		scans++
+		changing.Attempts = scans
+		mustPut(t, s, c, changing)
+	}
+	removed, err := s.removeOld(t.Context(), c, nightly, runCapture)
+	hooked.afterScan = nil
+	if removed != 0 || !errors.Is(err, kvstore.ErrNotApplied) {
+		t.Fatalf("removeOld = %d, %v, want 0 and %v", removed, err, kvstore.ErrNotApplied)
+	}
+	if scans != maxRemoveScans {
+		t.Fatalf("%d scans, want %d", scans, maxRemoveScans)
+	}
+	if n := len(mustList(t, s, nightly, runCapture)); n != len(runs) {
+		t.Fatalf("%d records are left, want %d", n, len(runs))
+	}
+	// The claim is still held, and the next removal does the work.
+	if removed, err := s.removeOld(t.Context(), c, nightly, runCapture); err != nil || removed != 1 {
+		t.Fatalf("next removeOld = %d, %v, want 1", removed, err)
+	}
 }
 
 // silentStore offers every method and cannot say that the batch is atomic.
