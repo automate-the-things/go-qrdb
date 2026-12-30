@@ -128,9 +128,10 @@ func newPGEngine(dbs ...sqle.Database) (*gms.Engine, *sqle.Context) {
 	a := analyzer.NewBuilder(pro).Build()
 	a.Catalog.InfoSchema = InfoSchema()
 
+	eng := gms.New(a, nil)
 	ctx := sqle.NewContext(context.Background(),
-		sqle.WithSession(memory.NewSession(sqle.NewBaseSession(), pro)))
-	return gms.New(a, nil), ctx
+		sqle.WithSession(memory.NewSession(sqle.NewBaseSessionWithVariables(eng.Variables()), pro)))
+	return eng, ctx
 }
 
 // queryRows runs query to completion and returns its rows.

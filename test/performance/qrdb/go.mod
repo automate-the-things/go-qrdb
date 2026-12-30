@@ -17,7 +17,7 @@ require (
 	// module's go-quicraft (owner ruling 1978, #2299).
 	github.com/jeremyhahn/go-quicraft/test/performance v1.0.36-alpha
 	github.com/quic-go/quic-go v0.66.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.86.0
 )
 
 require (

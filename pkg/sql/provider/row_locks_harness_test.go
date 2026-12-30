@@ -65,7 +65,7 @@ type lockConn struct {
 
 func (h *lockHarness) conn(t *testing.T) *lockConn {
 	t.Helper()
-	c := &lockConn{t: t, eng: h.eng, sess: NewSession(sqle.NewBaseSession(), nil)}
+	c := &lockConn{t: t, eng: h.eng, sess: NewSession(sqle.NewBaseSessionWithVariables(h.eng.Variables()), nil)}
 	t.Cleanup(c.sess.SessionEnd)
 	return c
 }

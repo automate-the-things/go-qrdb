@@ -631,6 +631,18 @@ func TestColumnDefFromSQL_TemporalExpressionDefaultStaysBare(t *testing.T) {
 	assert.Equal(t, "CURRENT_TIMESTAMP", cd.Default)
 }
 
+// TestColumnDefFromSQL_Extra pins the persisted Extra: the engine no longer
+// carries one on its column, and a stored definition must not change with it.
+func TestColumnDefFromSQL_Extra(t *testing.T) {
+	cd, err := columnDefFromSQL(&sqle.Column{Name: "id", Type: types.Int64, AutoIncrement: true})
+	require.NoError(t, err)
+	assert.Equal(t, "auto_increment", cd.Extra)
+
+	cd, err = columnDefFromSQL(&sqle.Column{Name: "n", Type: types.Int64})
+	require.NoError(t, err)
+	assert.Empty(t, cd.Extra)
+}
+
 func TestColumnDefFromSQL_NoDefault(t *testing.T) {
 	col := &sqle.Column{Name: "n", Type: types.Int64}
 	cd, err := columnDefFromSQL(col)

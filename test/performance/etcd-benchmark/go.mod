@@ -6,8 +6,8 @@ require (
 	// go-quicraft/test/performance: the newest tag, in lockstep with the root
 	// module's go-quicraft (owner ruling 1978, #2299).
 	github.com/jeremyhahn/go-quicraft/test/performance v1.0.36-alpha
-	go.etcd.io/etcd/client/v3 v3.7.4
-	google.golang.org/grpc v1.85.0
+	go.etcd.io/etcd/client/v3 v3.7.5
+	google.golang.org/grpc v1.86.0
 )
 
 require (
@@ -15,14 +15,14 @@ require (
 	github.com/coreos/go-systemd/v22 v22.7.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 // indirect
-	go.etcd.io/etcd/api/v3 v3.7.4 // indirect
-	go.etcd.io/etcd/client/pkg/v3 v3.7.4 // indirect
+	go.etcd.io/etcd/api/v3 v3.7.5 // indirect
+	go.etcd.io/etcd/client/pkg/v3 v3.7.5 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.27.1 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20260817212433-ac3dfec99bb1 // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20260921155816-b14227669459 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )

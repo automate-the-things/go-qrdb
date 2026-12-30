@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/dolthub/go-mysql-server/sql"
+	"github.com/dolthub/go-mysql-server/sql/variables"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -47,7 +48,7 @@ func TestSessionBuilder_OpenSessionRefusedAfterTenantSuspended(t *testing.T) {
 	conn := newTLSConn(t)
 	defer func() { _ = conn.Conn.Close() }()
 
-	sess, err := newSessionBuilder(mw, nil).Build(context.Background(), conn, "127.0.0.1:3306")
+	sess, err := newSessionBuilder(variables.NewEngineVariables(), mw, nil).Build(context.Background(), conn, "127.0.0.1:3306")
 	require.NoError(t, err)
 	require.NoError(t, sql.SessionCommandBegin(sess))
 	sql.SessionCommandEnd(sess)

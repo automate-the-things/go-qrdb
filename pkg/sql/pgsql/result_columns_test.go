@@ -206,7 +206,7 @@ func newResultColumnsHandler(t *testing.T) (*ParseHandler, *sql.Context) {
 	sqlEngine := sqle.NewDefault(memProvider)
 
 	ctx := sql.NewContext(t.Context(),
-		sql.WithSession(memory.NewSession(sql.NewBaseSession(), memProvider)))
+		sql.WithSession(memory.NewSession(sql.NewBaseSessionWithVariables(sqlEngine.Variables()), memProvider)))
 	ctx.SetCurrentDatabase(dbName)
 
 	_, iter, _, err := sqlEngine.Query(ctx,

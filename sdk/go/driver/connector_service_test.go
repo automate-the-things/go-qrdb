@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dolthub/go-mysql-server/sql/variables"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -183,7 +185,7 @@ func TestConnectionTenant_MatchesSessionTenant(t *testing.T) {
 	cfg := &DSNConfig{Database: "db", Tenant: "acme", User: "bob"}
 	var opts embeddedOptions
 
-	session := newEmbeddedSession(resolveIdentity(&opts, cfg), cfg.Database)
+	session := newEmbeddedSession(variables.NewEngineVariables(), resolveIdentity(&opts, cfg), cfg.Database)
 	if got, want := ConnectionTenant(cfg), session.TenantID(); got != want {
 		t.Errorf("ConnectionTenant = %q, session.TenantID() = %q; they must agree", got, want)
 	}

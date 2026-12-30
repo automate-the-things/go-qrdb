@@ -60,7 +60,7 @@ func execPGQuery(prov *Provider, dbName, query string) (sqle.Schema, []sqle.Row,
 	eng := engine.New(engine.Config{Provider: prov, Dialect: engine.DialectPostgreSQL})
 	defer func() { _ = eng.Close() }()
 
-	sqlCtx := sqle.NewContext(context.Background())
+	sqlCtx := eng.NewContext(context.Background())
 	sqlCtx.SetCurrentDatabase(dbName)
 
 	schema, iter, _, err := eng.Query(sqlCtx, query)

@@ -299,7 +299,9 @@ func columnDefFromSQL(col *sqle.Column) (service.ColumnDef, error) {
 		Nullable:      col.Nullable,
 		AutoIncrement: col.AutoIncrement,
 		Comment:       col.Comment,
-		Extra:         col.Extra,
+	}
+	if col.AutoIncrement {
+		cd.Extra = "auto_increment"
 	}
 	if col.Default != nil && col.Default.Expr != nil {
 		// (*sql.ColumnDefaultValue).String() is self-describing: it emits a
