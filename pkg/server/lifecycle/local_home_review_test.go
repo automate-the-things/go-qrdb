@@ -74,7 +74,7 @@ func TestLocalHome_LegacyHomeRecordsRefused(t *testing.T) {
 	if !errors.Is(err, ErrLegacyHomeRecords) {
 		t.Fatalf("Open over legacy home records = %v; want ErrLegacyHomeRecords", err)
 	}
-	if _, _, err := f.homes.OpenHome(context.Background(), tb); !errors.Is(err, ErrLegacyHomeRecords) {
+	if err := openHomeErr(context.Background(), f.homes, tb); !errors.Is(err, ErrLegacyHomeRecords) {
 		t.Fatalf("OpenHome over legacy home records = %v; want ErrLegacyHomeRecords", err)
 	}
 	if _, serr := os.Stat(f.homes.HomeDir("acme")); !errors.Is(serr, os.ErrNotExist) {
@@ -272,6 +272,7 @@ func TestLocalHome_SealWaitsForLeasedOperation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
+	defer release()
 	h := f.homes.homes["acme"]
 
 	sealed := make(chan error, 1)
@@ -289,7 +290,7 @@ func TestLocalHome_SealWaitsForLeasedOperation(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, err := h.lease(); !errors.Is(err, ErrLocalHomeClosing) {
+	if err := leaseErr(h); !errors.Is(err, ErrLocalHomeClosing) {
 		t.Fatalf("lease on a closing home = %v; want ErrLocalHomeClosing", err)
 	}
 	select {
