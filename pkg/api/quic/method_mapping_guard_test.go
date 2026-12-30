@@ -234,11 +234,6 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"tenant.BarrierQuorumSubmit":               permission.IdentityGated,
 	"tenant.BarrierRekeyStart":                 permission.TenantBarrierRekey,
 	"tenant.BarrierOfficerRevoke":              permission.TenantBarrierOfficerRevoke,
-	"tenant.BarrierRecoveryOfficerRegister":    permission.TenantBarrierOfficerRegister,
-	"tenant.BarrierRecoveryOfficerList":        permission.TenantBarrierOfficerList,
-	"tenant.BarrierRecoveryShareClaimBegin":    permission.IdentityGated,
-	"tenant.BarrierRecoveryShareClaimComplete": permission.IdentityGated,
-	"tenant.BarrierRecoveryGenerate":           permission.TenantBarrierRekey,
 	"admin.StartShard":                         permission.AdminStartShard,
 	"admin.StopShard":                          permission.AdminStopShard,
 	"admin.GetShardState":                      permission.AdminShardState,
@@ -352,6 +347,8 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"tenant.UpdateEntitlements":                permission.TenantsSetEntitlements,
 	"tenant.SetRegistration":                   permission.TenantsSetRegistration,
 	"tenant.GetRegistration":                   permission.TenantsRead,
+	"tenant.SetEnrollment":                     permission.TenantsSetEnrollment,
+	"tenant.GetEnrollment":                     permission.TenantsRead,
 	"tenant.SetPlacementPolicy":                permission.TenantsUpdate,
 	"tenant.GetPlacementPolicy":                permission.TenantsRead,
 	"tenant.ListDeleted":                       permission.TenantsListDeleted,
@@ -396,6 +393,11 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"userauthfactor.Login":                     permission.UserAuthFactorsLogin,
 	"user.GetByUsername":                       permission.UsersRead,
 	"user.GetByEmail":                          permission.UsersRead,
+	"tenant.BarrierRecoveryOfficerRegister":    permission.TenantBarrierOfficerRegister,
+	"tenant.BarrierRecoveryOfficerList":        permission.TenantBarrierOfficerList,
+	"tenant.BarrierRecoveryShareClaimBegin":    permission.IdentityGated,
+	"tenant.BarrierRecoveryShareClaimComplete": permission.IdentityGated,
+	"tenant.BarrierRecoveryGenerate":           permission.TenantBarrierRekey,
 }
 
 // guardAllowAuthorizer permits everything and counts calls, so the guard can

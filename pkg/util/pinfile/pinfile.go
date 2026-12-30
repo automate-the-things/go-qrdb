@@ -15,9 +15,8 @@
 // private to its caller: a regular file, never opened through a final
 // symlink, owned by the caller and granting nobody else access (unix: mode
 // 0600 or stricter and the effective uid's; Windows: the DACL check).
-// qrdbd's offline bootstrap reads its --restore-*-pin-file flags through it.
-// The qrdb CLI imports only sdk/go, so cmd/qrdb keeps its own copy of the
-// same check (readPINFile); the two refuse the same files.
+// It is for the PIN file flags of the server. The qrdb CLI imports only
+// sdk/go, so cmd/qrdb keeps its own copy of the check (readPINFile).
 package pinfile
 
 import (
@@ -30,9 +29,10 @@ import (
 // Read returns the secret in the file at path with one trailing newline
 // ("\n" or "\r\n") stripped. It refuses a file that is not regular, that
 // fails the platform's owner and access check, or whose secret is longer
-// than max bytes; the error text is the reason, for the caller to wrap with
-// the flag it came from. The caller wipes the returned bytes.
-func Read(path string, max int) ([]byte, error) {
+// than maxLen bytes; the error text is the reason, for the caller to wrap with
+// the flag it came from. An empty file is an empty secret and no error: a
+// caller that needs a PIN refuses it. The caller wipes the returned bytes.
+func Read(path string, maxLen int) ([]byte, error) {
 	f, err := open(path)
 	if err != nil {
 		return nil, err
@@ -48,9 +48,15 @@ func Read(path string, max int) ([]byte, error) {
 	if err := checkAccess(f, fi); err != nil {
 		return nil, err
 	}
+	return readSecret(f, maxLen)
+}
+
+// readSecret reads the secret from r. It returns no bytes beside an error and
+// leaves none in its buffer.
+func readSecret(r io.Reader, maxLen int) ([]byte, error) {
 	// Room for the secret, "\r\n" and one byte to detect an oversize file.
-	buf := make([]byte, max+3)
-	n, err := io.ReadFull(f, buf)
+	buf := make([]byte, maxLen+3)
+	n, err := io.ReadFull(r, buf)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		clear(buf)
 		return nil, err
@@ -58,9 +64,9 @@ func Read(path string, max int) ([]byte, error) {
 	if line, ok := bytes.CutSuffix(buf[:n], []byte{'\n'}); ok {
 		n = len(bytes.TrimSuffix(line, []byte{'\r'}))
 	}
-	if n > max {
+	if n > maxLen {
 		clear(buf)
-		return nil, fmt.Errorf("longer than %d bytes", max)
+		return nil, fmt.Errorf("longer than %d bytes", maxLen)
 	}
 	clear(buf[n:])
 	return buf[:n:n], nil

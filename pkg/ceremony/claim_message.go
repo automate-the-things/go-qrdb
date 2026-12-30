@@ -66,8 +66,8 @@ func verifyShareClaim(pub crypto.PublicKey, scopeLabel, username string, nonce, 
 }
 
 // ClaimLabel returns the scope's label in a share-claim message, as the
-// holder names the barrier: "system", "recovery", "tenant:<id>", or
-// "database:<name>". A database is named without its tenant, which the
+// holder names the barrier: "system", "recovery", "tenant:<id>",
+// "tenant-recovery:<id>", or "database:<name>". A database is named without its tenant, which the
 // holder's own identity fixes; the nonce, issued for exactly this scope and
 // holder, binds the rest.
 func (b BarrierScope) ClaimLabel() string {

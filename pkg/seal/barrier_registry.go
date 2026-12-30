@@ -1701,9 +1701,21 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 			return "", nil, err
 		}
 	}
-	storage, err := perTenantReg.Open(ctx, tenantID, barrierPath)
+	tb, err := r.openVolumeTenant(ctx, perTenantReg, tenantID, dataRoot, autoUnseal, inherited)
 	if err != nil {
 		return "", nil, err
+	}
+	return dataRoot, tb, nil
+}
+
+// openVolumeTenant opens tenantID's store at {dataRoot}/barrier and registers
+// the barrier over it. The caller holds the tenant's registration
+// (reserveRegistration) and has checked that the tenant may use dataRoot.
+func (r *BarrierRegistry) openVolumeTenant(ctx context.Context, perTenantReg pebblestore.PerTenantRegistry, tenantID, dataRoot string, autoUnseal bool, inherited *tenantIncarnation) (*TenantBarrier, error) {
+	barrierPath := filepath.Join(dataRoot, "barrier")
+	storage, err := perTenantReg.Open(ctx, tenantID, barrierPath)
+	if err != nil {
+		return nil, err
 	}
 	backend := NewStorageAdapter(storage)
 
@@ -1722,7 +1734,7 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	// ID's prefix, and a lookup outside it finds no journal at all.
 	if rec := r.migrationRecovererHook(); rec != nil {
 		if rerr := rec(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath); rerr != nil {
-			return "", nil, &MigrationRecoveryError{TenantID: tenantID, Err: rerr}
+			return nil, &MigrationRecoveryError{TenantID: tenantID, Err: rerr}
 		}
 	}
 
@@ -1732,11 +1744,11 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 	}
 	strategies, err = withPersistedStrategy(ctx, NewNamespacedBackend(tenantID+"/", backend), cfg.RootKeyPath, strategies)
 	if err != nil {
-		return "", nil, fmt.Errorf("seal: register volume tenant %s: %w", tenantID, err)
+		return nil, fmt.Errorf("seal: register volume tenant %s: %w", tenantID, err)
 	}
 	tb, err := r.registerTenant(ctx, tenantID, backend, cfg, inherited, strategies...)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	r.volumeRoots.Store(tenantID, volumeRoot{dataRoot: dataRoot, barrier: tb})
 	// Persist the posture so RestoreVolumeTenants can recover it on this or
@@ -1755,7 +1767,7 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 			slog.String("data_root", dataRoot),
 			slog.String("barrier_path", barrierPath))
 	}
-	return dataRoot, tb, nil
+	return tb, nil
 }
 
 // withPersistedStrategy returns strategies with the strategy the tenant's
@@ -1853,15 +1865,29 @@ func (r *BarrierRegistry) RegisterTenantDefault(tenantID string) (*TenantBarrier
 // strategies and leaves init and unseal to the tenant admin. The barrier is
 // returned registered but neither initialized nor unsealed.
 func (r *BarrierRegistry) RegisterBarrierTenant(ctx context.Context, tenantID string, autoUnseal bool) (*TenantBarrier, error) {
+	if err := r.requireBarrierRegistrable(tenantID); err != nil {
+		return nil, err
+	}
+	if err := r.ensureGenericPoolAssignment(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	_, tb, err := r.registerVolumeTenant(ctx, tenantID, autoUnseal, false, false)
+	return tb, err
+}
+
+// requireBarrierRegistrable refuses, reserving nothing, a registration by
+// RegisterBarrierTenant or RegisterFreshBarrierTenant that this registry can
+// never complete as it stands.
+func (r *BarrierRegistry) requireBarrierRegistrable(tenantID string) error {
 	if tenantID == "" {
-		return nil, ErrEmptyTenantID
+		return ErrEmptyTenantID
 	}
 	// A registry with no volume pool wired refuses a barrier with
 	// ErrPoolNotConfigured whatever else it lacks, reserving nothing, as
 	// AdmitRegistration judges an isolation change: through
 	// CreateTenant a 422, not the per-tenant registry's 500 (go-qrdb#2108).
 	if !r.HasVolumePool() {
-		return nil, ErrPoolNotConfigured
+		return ErrPoolNotConfigured
 	}
 	// Checked before ensureGenericPoolAssignment's Reserve, as in
 	// allocatePooledBackend: a reservation for a registration that was always
@@ -1870,18 +1896,14 @@ func (r *BarrierRegistry) RegisterBarrierTenant(ctx context.Context, tenantID st
 		// A node with no pool open, lacking the per-tenant registry too,
 		// still answers the pool's refusal first.
 		if _, resolver := r.volumeResources(); resolver != nil && len(resolver.Pools()) == 0 {
-			return nil, ErrPoolNotConfigured
+			return ErrPoolNotConfigured
 		}
-		return nil, ErrPerTenantRegistryNotConfigured
+		return ErrPerTenantRegistryNotConfigured
 	}
 	if r.system == nil || r.system.IsSealed() {
-		return nil, ErrSealed
+		return ErrSealed
 	}
-	if err := r.ensureGenericPoolAssignment(ctx, tenantID); err != nil {
-		return nil, err
-	}
-	_, tb, err := r.registerVolumeTenant(ctx, tenantID, autoUnseal, false, false)
-	return tb, err
+	return nil
 }
 
 // TenantLocationOccupiedError refuses to register a tenant a restore
@@ -1891,99 +1913,124 @@ func (r *BarrierRegistry) RegisterBarrierTenant(ctx context.Context, tenantID st
 // would delete it.
 type TenantLocationOccupiedError struct {
 	TenantID string
-	Path     string
+	// Path is the occupied tenant directory. Never put into a wire-facing
+	// message; log it locally only.
+	Path string
 }
 
+// Error returns a human-readable description that names the tenant but
+// never the node-local path.
 func (e *TenantLocationOccupiedError) Error() string {
-	return "seal: tenant " + e.TenantID + ": pool location " + e.Path + " already holds data"
+	return "qrdb/seal: tenant " + e.TenantID + "'s volume-pool location already holds data"
 }
 
 // RegisterFreshBarrierTenant is RegisterBarrierTenant for a restore that
-// recreates a tenant: before anything is registered it resolves the pool
-// location the tenant's assignment names, and refuses with
-// TenantLocationOccupiedError when that location already holds data, taking
-// back an assignment this call reserved. The location the registration
-// then uses is therefore one this registration created, and only that is
-// what a failed restore's discard removes.
+// recreates a tenant: before it opens anything it resolves the pool location
+// the tenant's assignment names, and refuses with
+// *TenantLocationOccupiedError when that location already holds data. The
+// location the registration then uses is therefore one that held nothing
+// before it, and only that is what a failed restore's discard removes.
+//
+// A call that fails takes back what it made: the store it opened, everything
+// at the location, and the assignment it reserved, so a retry meets an empty
+// location. An assignment that existed before the call is kept. If the store
+// does not close or the location does not empty, the assignment stays too,
+// as DestroyTenant keeps it, so the location can still be found and removed.
+//
+// The tenant's registration is held from the location check to the end of
+// the take-back, so no other registration on this node can use the location
+// in between. The assignment is cluster-wide: the caller must be the
+// tenant's only creator in the cluster.
 func (r *BarrierRegistry) RegisterFreshBarrierTenant(ctx context.Context, tenantID string, autoUnseal bool) (*TenantBarrier, error) {
-	if tenantID == "" {
-		return nil, ErrEmptyTenantID
-	}
-	if r.perTenantRegistry() == nil {
-		return nil, ErrPerTenantRegistryNotConfigured
-	}
-	if r.system == nil || r.system.IsSealed() {
-		return nil, ErrSealed
-	}
-	allocator, _ := r.volumeResources()
-	reserved := false
-	if allocator != nil {
-		if _, err := allocator.Resolve(ctx, tenantID); err != nil {
-			var notFound *volume.AssignmentNotFoundError
-			if !errors.As(err, &notFound) {
-				return nil, err
-			}
-			reserved = true
-		}
-	}
-	if err := r.ensureGenericPoolAssignment(ctx, tenantID); err != nil {
+	if err := r.requireBarrierRegistrable(tenantID); err != nil {
 		return nil, err
 	}
-	takeBack := func(err error) error {
-		if reserved {
-			return errors.Join(err, r.DropTenantRecords(ctx, tenantID))
+	release, err := r.reserveRegistration(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// A move step holds the tenant closed while it copies the directory:
+	// the location is the move's, however empty it looks.
+	if _, held := r.moveHeld.Load(tenantID); held {
+		return nil, &TenantMoveHeldError{TenantID: tenantID}
+	}
+	// A store still open under the tenant's ID is another registration's
+	// (RemoveTenant leaves it open): Open would hand it back, and the
+	// take-back would close it.
+	perTenantReg := r.perTenantRegistry()
+	if _, err := perTenantReg.Get(tenantID); err == nil {
+		return nil, ErrTenantAlreadyExists
+	}
+
+	p, err := r.registrationPool(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if !p.placed {
+		if _, err := p.allocator.Reserve(ctx, tenantID, p.pool, tenantID, 0); err != nil {
+			return nil, fmt.Errorf("seal: reserve placement of tenant %s: %w", tenantID, err)
 		}
-		return err
 	}
-	path, err := r.RequireInsideLocalPool(ctx, tenantID)
+	// The take-back must run to its end even when the registration failed
+	// because its caller stopped waiting.
+	undoCtx := context.WithoutCancel(ctx)
+	takeBack := func(cause error) error {
+		if p.placed {
+			return cause
+		}
+		if err := p.allocator.Release(undoCtx, tenantID); err != nil {
+			return errors.Join(cause, &TenantRecordDeleteError{TenantID: tenantID, Record: "volume-pool-assignment", Err: err})
+		}
+		return cause
+	}
+
+	dataRoot, err := r.requireEmptyLocation(ctx, tenantID)
 	if err != nil {
 		return nil, takeBack(err)
 	}
-	entries, err := os.ReadDir(path)
-	existed := err == nil
-	switch {
-	case err != nil && !os.IsNotExist(err):
-		return nil, takeBack(err)
-	case len(entries) > 0:
-		return nil, takeBack(&TenantLocationOccupiedError{TenantID: tenantID, Path: path})
-	}
-	_, tb, err := r.registerVolumeTenant(ctx, tenantID, autoUnseal, false, false)
+	tb, err := r.openVolumeTenant(ctx, perTenantReg, tenantID, dataRoot, autoUnseal, nil)
 	if err != nil {
-		// The location held nothing before this call: everything in it
-		// now is the failed registration's, as is the store it opened, so
-		// both go with the assignment it reserved and a retry meets an
-		// empty location.
-		return nil, takeBack(errors.Join(err, r.discardFreshLocation(ctx, tenantID, path, existed)))
+		if derr := r.discardFreshLocation(undoCtx, perTenantReg, tenantID, dataRoot); derr != nil {
+			return nil, errors.Join(err, derr)
+		}
+		return nil, takeBack(err)
 	}
 	return tb, nil
 }
 
+// requireEmptyLocation returns the pool location tenantID's assignment
+// resolves to on this node, refusing one that holds anything or cannot be
+// listed. A location that does not exist yet is empty.
+func (r *BarrierRegistry) requireEmptyLocation(ctx context.Context, tenantID string) (string, error) {
+	dataRoot, err := r.RequireInsideLocalPool(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(dataRoot)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return dataRoot, nil
+	case err != nil:
+		return "", &TenantPathIsSymlinkError{TenantID: tenantID, Path: dataRoot, Err: err}
+	case len(entries) > 0:
+		return "", &TenantLocationOccupiedError{TenantID: tenantID, Path: dataRoot}
+	}
+	return dataRoot, nil
+}
+
 // discardFreshLocation takes back what a failed RegisterFreshBarrierTenant
-// left at path, a location that was empty (existed) or absent before it:
-// the per-tenant store it opened and everything below path.
-func (r *BarrierRegistry) discardFreshLocation(ctx context.Context, tenantID, path string, existed bool) error {
-	var errs []error
-	if reg := r.perTenantRegistry(); reg != nil {
-		if err := reg.Close(ctx, tenantID); err != nil {
-			errs = append(errs, fmt.Errorf("seal: close the failed registration's store of tenant %s: %w", tenantID, err))
-		}
+// left at dataRoot, a location that held nothing before it: the per-tenant
+// store it opened, then the directory. A store that does not close keeps its
+// directory, so no file is unlinked under a live handle.
+func (r *BarrierRegistry) discardFreshLocation(ctx context.Context, perTenantReg pebblestore.PerTenantRegistry, tenantID, dataRoot string) error {
+	if err := perTenantReg.Close(ctx, tenantID); err != nil {
+		return &TenantStoreCloseError{TenantID: tenantID, Err: err}
 	}
-	if !existed {
-		if err := os.RemoveAll(path); err != nil {
-			errs = append(errs, fmt.Errorf("seal: remove the failed registration's location %s: %w", path, err))
-		}
-		return errors.Join(errs...)
+	if err := r.RemoveDataRoot(ctx, dataRoot); err != nil {
+		return &TenantDataRootRemoveError{TenantID: tenantID, DataRoot: dataRoot, Err: err}
 	}
-	entries, err := os.ReadDir(path)
-	if err != nil && !os.IsNotExist(err) {
-		return errors.Join(append(errs, fmt.Errorf("seal: read the failed registration's location %s: %w", path, err))...)
-	}
-	for _, e := range entries {
-		if err := os.RemoveAll(filepath.Join(path, e.Name())); err != nil {
-			errs = append(errs, fmt.Errorf("seal: remove %s from the failed registration's location: %w", e.Name(), err))
-		}
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // RegisterTenantPooledWithStrategy creates and registers a durable,

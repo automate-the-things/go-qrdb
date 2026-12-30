@@ -15,6 +15,7 @@ package backend
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -327,18 +328,32 @@ func (b *LocalBackend) ReloadLeases() error {
 	return nil
 }
 
-// Fence holds the apply token until the returned release is called: every
-// write waits (it is not refused) while the fence is held, so a backup reads
-// one consistent cut of the engine. It honours ctx while waiting for the
-// token and fails on a closed backend.
-func (b *LocalBackend) Fence(ctx context.Context) (func(), error) {
+// Fence holds the applier token until the returned release is called: every
+// proposal waits (it is not refused) while the fence is held, so a backup
+// reads one consistent cut of the state machine. It waits for the Update in
+// flight, honours ctx while it waits, and fails on a backend that is closed,
+// or that closes during the wait. release may be called more than once.
+//
+// The holder must not propose to this backend: its proposal would wait for the
+// fence it holds. The fence does not hold off Close.
+func (b *LocalBackend) Fence(ctx context.Context) (release func(), err error) {
 	if b.closed.Load() {
 		return nil, &BackendClosedError{}
 	}
 	select {
 	case b.applier <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, fmt.Errorf("wait for the write fence: %w", ctx.Err())
+	}
+	// The backend may have closed, or ctx ended, while this waited: select
+	// picks either ready case, so taking the token rules out neither.
+	if b.closed.Load() {
+		<-b.applier
+		return nil, &BackendClosedError{}
+	}
+	if err := ctx.Err(); err != nil {
+		<-b.applier
+		return nil, fmt.Errorf("wait for the write fence: %w", err)
 	}
 	var once sync.Once
 	return func() { once.Do(func() { <-b.applier }) }, nil

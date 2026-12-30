@@ -326,6 +326,33 @@ func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) 
 	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
 }
 
+// SetTenantEnrollment sets the enrollment settings req names.
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	resp, err := t.client.TenantSetEnrollment(ctx, &pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired})
+	if err != nil {
+		return nil, mapGRPCError("SetTenantEnrollment", err)
+	}
+	return tenantconv.ToTenantEnrollment(resp), nil
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings.
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	resp, err := t.client.TenantGetEnrollment(ctx, &pb.TenantGetEnrollmentRequest{Id: tenantID})
+	if err != nil {
+		return nil, mapGRPCError("GetTenantEnrollment", err)
+	}
+	return tenantconv.ToTenantEnrollment(resp), nil
+}
+
 // ---------------------------------------------------------------------------
 // Per-tenant barrier RPCs (native protobuf: qrdb.v1.TenantBarrierService).
 // ---------------------------------------------------------------------------

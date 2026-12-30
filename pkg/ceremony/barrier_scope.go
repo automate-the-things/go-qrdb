@@ -31,10 +31,11 @@ const (
 
 // BarrierScope identifies which barrier a ceremony or officer registry entry
 // belongs to. System barriers use ScopeSystem; tenant barriers use
-// ScopeTenant("<tenantID>"); recovery operations use ScopeRecovery.
+// ScopeTenant("<tenantID>"); the system barrier's recovery operations use
+// ScopeRecovery, and a tenant barrier's a scope of their own.
 type BarrierScope struct {
 	kind     scopeKind
-	tenantID string // non-empty when kind is scopeTenant or scopeDatabase
+	tenantID string // non-empty when kind is scopeTenant, scopeTenantRecovery or scopeDatabase
 	database string // non-empty only when kind == scopeDatabase
 }
 
@@ -50,10 +51,10 @@ func ScopeTenant(tenantID string) BarrierScope {
 	return BarrierScope{kind: scopeTenant, tenantID: tenantID}
 }
 
-// ScopeTenantRecovery returns the barrier scope of the named tenant
+// tenantRecoveryScope returns the barrier scope of the named tenant
 // barrier's recovery holders: the holders of the recovery shares of that
 // barrier's root key, kept apart from its unseal holders.
-func ScopeTenantRecovery(tenantID string) BarrierScope {
+func tenantRecoveryScope(tenantID string) BarrierScope {
 	return BarrierScope{kind: scopeTenantRecovery, tenantID: tenantID}
 }
 

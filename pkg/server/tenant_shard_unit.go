@@ -722,19 +722,20 @@ func (c tenantUnitCatalog) CreateRecord(ctx context.Context, record []byte) erro
 }
 
 // TenantCatalogRecordRemover is a tenant catalog that removes a tenant's
-// record: a restore that created the tenant and then failed takes back the
-// record it wrote.
+// record while it is still record: a restore that created the tenant and then
+// failed takes back the record it wrote, never another writer's.
 type TenantCatalogRecordRemover interface {
-	RemoveTenantRecord(ctx context.Context, tenantID string) error
+	RemoveTenantRecord(ctx context.Context, tenantID string, record []byte) error
 }
 
-// RemoveRecord removes the unit's tenant record from the catalog.
-func (c tenantUnitCatalog) RemoveRecord(ctx context.Context) error {
+// RemoveRecord removes the unit's tenant record from the catalog while it is
+// still record.
+func (c tenantUnitCatalog) RemoveRecord(ctx context.Context, record []byte) error {
 	rm, ok := c.records.(TenantCatalogRecordRemover)
 	if !ok {
 		return fmt.Errorf("tenant %s: the tenant catalog cannot remove a record", c.tenantID)
 	}
-	return rm.RemoveTenantRecord(ctx, c.tenantID)
+	return rm.RemoveTenantRecord(ctx, c.tenantID, record)
 }
 
 // TenantDatabasePrefix returns the key prefixes a tenant's database sits

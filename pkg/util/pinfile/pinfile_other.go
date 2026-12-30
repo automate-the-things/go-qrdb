@@ -20,11 +20,11 @@ import (
 	"os"
 )
 
-// ErrUnsupported: a PIN file needs an owner and access check this platform
+// errUnsupported: a PIN file needs an owner and access check this platform
 // has no implementation of (unix checks the mode and uid, Windows the DACL);
 // use the prompt or stdin.
-var ErrUnsupported = errors.New("PIN files are supported on unix and Windows only; use the prompt or --<pin>-stdin")
+var errUnsupported = errors.New("PIN files are supported on unix and Windows only; use the prompt or --<pin>-stdin")
 
-func open(string) (*os.File, error) { return nil, ErrUnsupported }
+func open(string) (*os.File, error) { return nil, errUnsupported }
 
-func checkAccess(*os.File, os.FileInfo) error { return ErrUnsupported }
+func checkAccess(*os.File, os.FileInfo) error { return errUnsupported }

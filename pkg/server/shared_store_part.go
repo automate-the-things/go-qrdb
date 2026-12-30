@@ -373,7 +373,12 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 		// above its last retained record, and the next write must land
 		// above that floor.
 		if p.watermark != nil && p.watermark.Of != nil {
-			if rev, ok := p.watermark.Of(kv.Key, kv.Value); ok && rev > highest {
+			rev, ok, err := p.watermark.Of(kv.Key, kv.Value)
+			if err != nil {
+				_ = batch.Rollback()
+				return fmt.Errorf("shared store part of tenant %s: %w", p.tenantID, err)
+			}
+			if ok && rev > highest {
 				highest = rev
 			}
 		}

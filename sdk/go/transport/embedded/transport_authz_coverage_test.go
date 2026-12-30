@@ -41,6 +41,8 @@ var targetResolvedOperations = map[string]struct{}{
 	"UpdateTenantEntitlements":             {},
 	"SetTenantRegistration":                {},
 	"GetTenantRegistration":                {},
+	"SetTenantEnrollment":                  {},
+	"GetTenantEnrollment":                  {},
 	"SetTenantPlacementPolicy":             {},
 	"GetTenantPlacementPolicy":             {},
 	"TenantBarrierInit":                    {},
@@ -54,9 +56,6 @@ var targetResolvedOperations = map[string]struct{}{
 	"TenantBarrierOfficerRegister":         {},
 	"TenantBarrierOfficerList":             {},
 	"TenantBarrierRekeyStart":              {},
-	"TenantBarrierRecoveryOfficerRegister": {},
-	"TenantBarrierRecoveryOfficerList":     {},
-	"TenantBarrierRecoveryGenerate":        {},
 	"TenantBarrierOfficerRevoke":           {},
 	"CreateUser":                           {},
 	"GetUser":                              {},
@@ -94,6 +93,9 @@ var targetResolvedOperations = map[string]struct{}{
 	"AddTrustAnchors":                      {},
 	"ListTrustAnchors":                     {},
 	"RemoveTrustAnchor":                    {},
+	"TenantBarrierRecoveryOfficerRegister": {},
+	"TenantBarrierRecoveryOfficerList":     {},
+	"TenantBarrierRecoveryGenerate":        {},
 	// InviteUser authorizes users:invite against the request's tenant via
 	// authorizeTenant (AuthMiddleware.AuthorizeTenant), the same generic call
 	// authorizeCertTenant makes for the certificate verbs above.

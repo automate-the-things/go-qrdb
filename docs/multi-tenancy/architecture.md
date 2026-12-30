@@ -1019,7 +1019,9 @@ What the **tenant registry entry** holds:
 - the tenant's own isolation policy;
 - lifecycle state;
 - serving set (home group id and members);
-- plan (quotas and entitlements);
+- plan (its id, quotas and entitlements, with the values of the layers above,
+  and a plan the tenant has asked for that waits for an answer: its limits and
+  the time, no user's name; row `tenant-plans`);
 - platform usage counters (databases, Raft groups, replicas, storage bytes,
   backups);
 - the tenant's trusted domains: each a normalized name, the tenant id and
@@ -1888,7 +1890,11 @@ Open question: SNI as the passthrough routing input.
   (`pkg/permission/tenant_provisioning_scope.go`): only a `system`-tenant
   identity can exercise them, so a tenant's Admin cannot mint tenants or raise
   its own limits. `tenants:update` stays self-scoped and covers only the
-  display name, description and metadata.
+  display name, description and metadata. Row `tenant-plans` (planned) adds
+  the catalogue: the operator defines plans, assigns them
+  (`tenants:set_plan`, cross-scope) and publishes the bounds of a custom plan.
+  A tenant's Admin asks for a plan (`tenants:request_plan`) and gets one
+  above the bounds only by an administrator's approval.
 - **The tenant a request names is authorized, not only the caller's.** Every
   network transport's entry check authorizes the route's permission against
   the caller's own tenant; the handler then re-decides against the tenant the

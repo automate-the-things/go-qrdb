@@ -39,7 +39,6 @@ GET /groups/{id}
 GET /health
 GET /index/list
 GET /index/query
-GET /index/scan
 GET /kv
 GET /kv/*
 GET /kv/range
@@ -112,6 +111,7 @@ GET /v1/tenants/{id}
 GET /v1/tenants/{id}/barrier/officers
 GET /v1/tenants/{id}/barrier/recovery/officers
 GET /v1/tenants/{id}/barrier/status
+GET /v1/tenants/{id}/enrollment
 GET /v1/tenants/{id}/placement-policy
 GET /v1/tenants/{id}/registration
 GET /v1/tenants/{id}/trust-anchors
@@ -161,6 +161,7 @@ POST /groups/members/add
 POST /groups/members/remove
 POST /index/create
 POST /index/drop
+POST /index/scan
 POST /invitations/redeem
 POST /kv/compact
 POST /kv/compare-and-delete
@@ -336,6 +337,7 @@ PUT /v1/collections/{database}/{name}/documents/{id}
 PUT /v1/credentials/{name}/metadata
 PUT /v1/credentials/{name}/rotation-policy
 PUT /v1/tenants/{id}
+PUT /v1/tenants/{id}/enrollment
 PUT /v1/tenants/{id}/placement-policy
 PUT /v1/tenants/{id}/registration
 PUT /v1/users/factors/{id}/label

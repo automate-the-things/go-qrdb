@@ -28,6 +28,7 @@ var (
 	errRebuildIter   = errors.New("iterator failed")
 	errRebuildClose  = errors.New("iterator close failed")
 	errRebuildSet    = errors.New("batch set failed")
+	errRebuildRoll   = errors.New("batch rollback failed")
 	errRebuildCommit = errors.New("batch commit failed")
 	errRebuildBClose = errors.New("batch close failed")
 )
@@ -37,13 +38,13 @@ var (
 // in-memory store.
 type rebuildFaultStorage struct {
 	storage.Storage
-	iterErr, iterCloseErr        error
-	setErr, commitErr, bCloseErr error
-	rolledBack, batchClosed      *bool
+	iterErr, iterCloseErr                 error
+	setErr, rollErr, commitErr, bCloseErr error
+	iterClosed, rolledBack, batchClosed   *bool
 }
 
 func (s rebuildFaultStorage) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
-	return rebuildFaultIterator{Iterator: s.Storage.NewIterator(opts), err: s.iterErr, closeErr: s.iterCloseErr}
+	return rebuildFaultIterator{Iterator: s.Storage.NewIterator(opts), err: s.iterErr, closeErr: s.iterCloseErr, closed: s.iterClosed}
 }
 
 func (s rebuildFaultStorage) Batch() storage.Batch {
@@ -53,6 +54,7 @@ func (s rebuildFaultStorage) Batch() storage.Batch {
 type rebuildFaultIterator struct {
 	storage.Iterator
 	err, closeErr error
+	closed        *bool
 }
 
 func (it rebuildFaultIterator) Error() error {
@@ -63,6 +65,9 @@ func (it rebuildFaultIterator) Error() error {
 }
 
 func (it rebuildFaultIterator) Close() error {
+	if it.closed != nil {
+		*it.closed = true
+	}
 	cerr := it.Iterator.Close()
 	if it.closeErr != nil {
 		return it.closeErr
@@ -86,7 +91,7 @@ func (b *rebuildFaultBatch) Rollback() error {
 	if b.fs.rolledBack != nil {
 		*b.fs.rolledBack = true
 	}
-	return b.Batch.Rollback()
+	return errors.Join(b.fs.rollErr, b.Batch.Rollback())
 }
 
 func (b *rebuildFaultBatch) Commit() error {
@@ -127,7 +132,7 @@ func seedTaggedPoints(t *testing.T) storage.Storage {
 	if err := write(t, s, "disk", 3, base, nil); err != nil {
 		t.Fatalf("write untagged: %v", err)
 	}
-	if err := stg.DeleteRange([]byte(KeyPrefixTagIndex), prefixEnd([]byte(KeyPrefixTagIndex))); err != nil {
+	if err := stg.DeleteRange([]byte(KeyPrefixTagIndex), storage.PrefixEnd([]byte(KeyPrefixTagIndex))); err != nil {
 		t.Fatalf("DeleteRange tag index: %v", err)
 	}
 	keys, err := stg.List([]byte(KeyPrefixTagIndex))
@@ -225,10 +230,14 @@ func TestRebuildTagIndex_CorruptPointIsDecodeError(t *testing.T) {
 	if err := stg.Set([]byte(KeyPrefixPoints+"bad"), []byte{0x01}); err != nil {
 		t.Fatalf("Set corrupt point: %v", err)
 	}
-	err := RebuildTagIndex(stg)
+	closed := false
+	err := RebuildTagIndex(rebuildFaultStorage{Storage: stg, iterClosed: &closed})
 	var de *DecodeError
 	if !errors.As(err, &de) {
 		t.Fatalf("RebuildTagIndex = %v, want *DecodeError", err)
+	}
+	if !closed {
+		t.Fatal("iterator not closed after a corrupt point")
 	}
 	if got := tagIndexKeys(t, stg); len(got) != 0 {
 		t.Fatalf("tag index after a failed scan = %v, want empty", got)
@@ -237,20 +246,40 @@ func TestRebuildTagIndex_CorruptPointIsDecodeError(t *testing.T) {
 
 func TestRebuildTagIndex_IteratorErrorIsReturned(t *testing.T) {
 	stg := seedTaggedPoints(t)
-	err := RebuildTagIndex(rebuildFaultStorage{Storage: stg, iterErr: errRebuildIter})
-	if !errors.Is(err, errRebuildIter) {
-		t.Fatalf("RebuildTagIndex = %v, want %v", err, errRebuildIter)
+	closed := false
+	err := RebuildTagIndex(rebuildFaultStorage{Storage: stg, iterErr: errRebuildIter, iterClosed: &closed})
+	var re *ReadError
+	if !errors.As(err, &re) || !errors.Is(err, errRebuildIter) {
+		t.Fatalf("RebuildTagIndex = %v, want *ReadError wrapping %v", err, errRebuildIter)
+	}
+	if !closed {
+		t.Fatal("iterator not closed after a failed scan")
 	}
 	if got := tagIndexKeys(t, stg); len(got) != 0 {
 		t.Fatalf("tag index after a failed scan = %v, want empty", got)
 	}
 }
 
+// A seal during the value copy is the retryable read failure, never a corrupt
+// data point.
+func TestRebuildTagIndex_SealMidCopyIsAReadFailure(t *testing.T) {
+	stg := seedTaggedPoints(t)
+	err := RebuildTagIndex(sealMidCopyReader{stg})
+	var re *ReadError
+	if !errors.As(err, &re) || !errors.Is(err, errSealedMidCopy) {
+		t.Fatalf("RebuildTagIndex = %v, want *ReadError wrapping the seal", err)
+	}
+	if got := tagIndexKeys(t, stg); len(got) != 0 {
+		t.Fatalf("tag index after a sealed scan = %v, want empty", got)
+	}
+}
+
 func TestRebuildTagIndex_IteratorCloseErrorIsReturned(t *testing.T) {
 	stg := seedTaggedPoints(t)
 	err := RebuildTagIndex(rebuildFaultStorage{Storage: stg, iterCloseErr: errRebuildClose})
-	if !errors.Is(err, errRebuildClose) {
-		t.Fatalf("RebuildTagIndex = %v, want %v", err, errRebuildClose)
+	var re *ReadError
+	if !errors.As(err, &re) || !errors.Is(err, errRebuildClose) {
+		t.Fatalf("RebuildTagIndex = %v, want *ReadError wrapping %v", err, errRebuildClose)
 	}
 	if got := tagIndexKeys(t, stg); len(got) != 0 {
 		t.Fatalf("tag index after a failed close = %v, want empty", got)
@@ -258,14 +287,14 @@ func TestRebuildTagIndex_IteratorCloseErrorIsReturned(t *testing.T) {
 }
 
 // A staged write that fails rolls the batch back, closes it and returns a
-// *WriteError wrapping the cause.
+// *WriteError wrapping the cause and a failed rollback.
 func TestRebuildTagIndex_SetErrorRollsBack(t *testing.T) {
 	stg := seedTaggedPoints(t)
 	rolledBack, closed := false, false
-	err := RebuildTagIndex(rebuildFaultStorage{Storage: stg, setErr: errRebuildSet, rolledBack: &rolledBack, batchClosed: &closed})
+	err := RebuildTagIndex(rebuildFaultStorage{Storage: stg, setErr: errRebuildSet, rollErr: errRebuildRoll, rolledBack: &rolledBack, batchClosed: &closed})
 	var we *WriteError
-	if !errors.As(err, &we) || !errors.Is(err, errRebuildSet) {
-		t.Fatalf("RebuildTagIndex = %v, want *WriteError wrapping %v", err, errRebuildSet)
+	if !errors.As(err, &we) || !errors.Is(err, errRebuildSet) || !errors.Is(err, errRebuildRoll) {
+		t.Fatalf("RebuildTagIndex = %v, want *WriteError wrapping %v and %v", err, errRebuildSet, errRebuildRoll)
 	}
 	if !rolledBack || !closed {
 		t.Fatalf("rolledBack=%v closed=%v, want both", rolledBack, closed)
@@ -279,8 +308,9 @@ func TestRebuildTagIndex_CommitErrorIsReturned(t *testing.T) {
 	stg := seedTaggedPoints(t)
 	closed := false
 	err := RebuildTagIndex(rebuildFaultStorage{Storage: stg, commitErr: errRebuildCommit, batchClosed: &closed})
-	if !errors.Is(err, errRebuildCommit) {
-		t.Fatalf("RebuildTagIndex = %v, want %v", err, errRebuildCommit)
+	var we *WriteError
+	if !errors.As(err, &we) || !errors.Is(err, errRebuildCommit) {
+		t.Fatalf("RebuildTagIndex = %v, want *WriteError wrapping %v", err, errRebuildCommit)
 	}
 	if !closed {
 		t.Fatal("batch not closed after a failed commit")
@@ -295,8 +325,9 @@ func TestRebuildTagIndex_CommitErrorIsReturned(t *testing.T) {
 func TestRebuildTagIndex_BatchCloseError(t *testing.T) {
 	stg := seedTaggedPoints(t)
 	err := RebuildTagIndex(rebuildFaultStorage{Storage: stg, bCloseErr: errRebuildBClose})
-	if !errors.Is(err, errRebuildBClose) {
-		t.Fatalf("RebuildTagIndex = %v, want %v", err, errRebuildBClose)
+	var we *WriteError
+	if !errors.As(err, &we) || !errors.Is(err, errRebuildBClose) {
+		t.Fatalf("RebuildTagIndex = %v, want *WriteError wrapping %v", err, errRebuildBClose)
 	}
 	if got := tagIndexKeys(t, stg); len(got) != 3 {
 		t.Fatalf("tag index after commit = %v, want the 3 entries", got)
@@ -309,24 +340,34 @@ func TestRebuildTagIndex_BatchCloseError(t *testing.T) {
 	}
 }
 
+// The scan covers the whole point prefix and nothing past its end: the last
+// key under the prefix is indexed, and a neighbour on either side, which is no
+// data point and would not decode, is never read.
 func TestPrefixEnd(t *testing.T) {
-	cases := []struct {
-		in, want []byte
-	}{
-		{[]byte(KeyPrefixPoints), []byte("ts;")},
-		{[]byte("a\xff"), []byte("b")},
-		{[]byte("a\xff\xff"), []byte("b")},
-		{[]byte("\xff\xff"), nil},
-		{[]byte{}, nil},
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	last, err := encodeDataPoint(&DataPoint{
+		Metric:    "\xff",
+		Timestamp: ts(2026, 3, 1, 12, 0, 0),
+		Tags:      map[string]string{"host": "last"},
+	})
+	if err != nil {
+		t.Fatalf("encodeDataPoint: %v", err)
 	}
-	for _, c := range cases {
-		in := append([]byte(nil), c.in...)
-		got := prefixEnd(c.in)
-		if !bytes.Equal(got, c.want) || (c.want == nil) != (got == nil) {
-			t.Fatalf("prefixEnd(%q) = %q, want %q", c.in, got, c.want)
+	for k, v := range map[string][]byte{
+		"ts":                             {0x01},
+		"ts9":                            {0x01},
+		"ts;":                            {0x01},
+		KeyPrefixPoints + "\xff\xff\xff": last,
+	} {
+		if err := stg.Set([]byte(k), v); err != nil {
+			t.Fatalf("Set %q: %v", k, err)
 		}
-		if !bytes.Equal(c.in, in) {
-			t.Fatalf("prefixEnd modified its input %q to %q", in, c.in)
-		}
+	}
+	if err := RebuildTagIndex(stg); err != nil {
+		t.Fatalf("RebuildTagIndex: %v", err)
+	}
+	if got := tagIndexKeys(t, stg); len(got) != 1 || !got[KeyPrefixTagIndex+"host:last"] {
+		t.Fatalf("tag index = %v, want host:last alone", got)
 	}
 }

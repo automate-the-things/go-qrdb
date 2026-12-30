@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package tenant
 
 import (
@@ -33,6 +46,121 @@ func TestTenantRecord_RefusesEmptyIDAndBadRecords(t *testing.T) {
 	}
 }
 
+// TestRestoreTenantRecord_RefusesWhatCreateWouldNotWrite: a backup's record
+// with a reserved id, or an isolation type, isolation policy or status this
+// node does not know, is refused by both services and none is stored.
+func TestRestoreTenantRecord_RefusesWhatCreateWouldNotWrite(t *testing.T) {
+	ctx := context.Background()
+	storeErr := func(err error) bool {
+		var se *StoreError
+		return errors.As(err, &se) && se.Op == "restore"
+	}
+	cases := []struct {
+		name, id, record string
+		refused          func(error) bool
+	}{
+		{"reserved id", "_internal", `{"id":"_internal","isolation_type":"prefix","status":"active"}`, func(err error) bool {
+			var re *ReservedTenantIDError
+			return errors.As(err, &re)
+		}},
+		{"unknown isolation type", "acme", `{"id":"acme","isolation_type":"enclave","status":"active"}`, storeErr},
+		{"no isolation type", "acme", `{"id":"acme","isolation_type":"","status":"active"}`, storeErr},
+		{"unknown isolation policy", "acme", `{"id":"acme","isolation_type":"prefix","isolation_policy":"lax","status":"active"}`, func(err error) bool {
+			var pe *InvalidIsolationPolicyError
+			return errors.As(err, &pe)
+		}},
+		{"unknown status", "acme", `{"id":"acme","isolation_type":"prefix","status":"paused"}`, func(err error) bool {
+			var se *InvalidStatusError
+			return errors.As(err, &se)
+		}},
+	}
+	for name, svc := range newTenantRecordServices(t) {
+		for _, tc := range cases {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				if err := svc.RestoreTenantRecord(ctx, tc.id, []byte(tc.record)); !tc.refused(err) {
+					t.Errorf("RestoreTenantRecord = %v, want the record refused", err)
+				}
+				if got, err := svc.TenantRecord(ctx, tc.id); err != nil || got != nil {
+					t.Errorf("TenantRecord after the refused restore = %q, %v; want nil, nil", got, err)
+				}
+			})
+		}
+	}
+}
+
+// TestRestoreTenantRecord_KVServiceRefusesABarrierTenant: the no-seal
+// service cannot serve a tenant behind its own barrier, so it does not take
+// its record.
+func TestRestoreTenantRecord_KVServiceRefusesABarrierTenant(t *testing.T) {
+	ctx := context.Background()
+	for _, isolation := range []IsolationType{IsolationBarrier, IsolationVolume, IsolationRaft} {
+		t.Run(string(isolation), func(t *testing.T) {
+			svc := newTenantRecordServices(t)["kv"]
+			record := []byte(`{"id":"acme","isolation_type":"` + string(isolation) + `","status":"active"}`)
+			if err := svc.RestoreTenantRecord(ctx, "acme", record); !errors.Is(err, ErrBarrierIsolationUnavailable) {
+				t.Errorf("RestoreTenantRecord = %v, want ErrBarrierIsolationUnavailable", err)
+			}
+			if got, err := svc.TenantRecord(ctx, "acme"); err != nil || got != nil {
+				t.Errorf("TenantRecord after the refused restore = %q, %v; want nil, nil", got, err)
+			}
+		})
+	}
+}
+
+// goneRecordKV refuses every fenced create, as a store does whose record
+// was removed between the refusal and the next read.
+type goneRecordKV struct{ *memKVStore }
+
+func (goneRecordKV) PutIfAllAbsent(context.Context, string, []byte, ...string) (bool, error) {
+	return false, nil
+}
+
+// TestRestoreTenantRecord_RefusesWhenTheHeldRecordIsNotReadable: a restore
+// that did not write its record succeeds only on a record the catalog holds
+// and can read.
+func TestRestoreTenantRecord_RefusesWhenTheHeldRecordIsNotReadable(t *testing.T) {
+	ctx := context.Background()
+	record := []byte(`{"id":"acme","isolation_type":"prefix","status":"active"}`)
+
+	svc, err := NewKVTenantService(goneRecordKV{newMemKVStore()}, testLogger())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	if err := svc.(*kvTenantService).RestoreTenantRecord(ctx, "acme", record); !errors.Is(err, ErrTenantNotFound) {
+		t.Errorf("RestoreTenantRecord(record gone) = %v, want ErrTenantNotFound", err)
+	}
+
+	store := newMemKVStore()
+	store.data[metadataPrefix+"acme"] = []byte("not json")
+	svc, err = NewKVTenantService(store, testLogger())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	var se *StoreError
+	if err := svc.(*kvTenantService).RestoreTenantRecord(ctx, "acme", record); !errors.As(err, &se) || se.Op != "unmarshal" {
+		t.Errorf("RestoreTenantRecord(unreadable record held) = %v, want an unmarshal StoreError", err)
+	}
+	if err := svc.(*kvTenantService).RemoveTenantRecord(ctx, "acme", record); !errors.As(err, &se) || se.Op != "unmarshal" {
+		t.Errorf("RemoveTenantRecord(unreadable record held) = %v, want an unmarshal StoreError", err)
+	}
+}
+
+// TestRemoveTenantRecord_RefusesAStoreWithoutAGuardedDelete: a store that
+// cannot compare before it deletes is refused, not deleted from blindly.
+func TestRemoveTenantRecord_RefusesAStoreWithoutAGuardedDelete(t *testing.T) {
+	err := removeTenantRecord(context.Background(), nil, struct{}{}, "acme", []byte("{}"))
+	if !errors.Is(err, ErrTenantUpdateNotAtomic) {
+		t.Errorf("removeTenantRecord = %v, want ErrTenantUpdateNotAtomic", err)
+	}
+}
+
+// deleteFaultBackend is a backend whose guarded delete fails.
+type deleteFaultBackend struct{ seal.StorageBackend }
+
+func (deleteFaultBackend) CompareAndDelete(context.Context, string, []byte) (bool, error) {
+	return false, errStoreFault
+}
+
 // TestTenantRecord_RemoveSurfacesStoreFaults covers RemoveTenantRecord's
 // store-failure return on both services.
 func TestTenantRecord_RemoveSurfacesStoreFaults(t *testing.T) {
@@ -45,7 +173,7 @@ func TestTenantRecord_RemoveSurfacesStoreFaults(t *testing.T) {
 	}
 	store.err = errKVFault
 	var se *StoreError
-	if err := svc.(*kvTenantService).RemoveTenantRecord(ctx, "acme"); !errors.As(err, &se) || !errors.Is(err, errKVFault) {
+	if err := svc.(*kvTenantService).RemoveTenantRecord(ctx, "acme", []byte("{}")); !errors.As(err, &se) || !errors.Is(err, errKVFault) {
 		t.Errorf("kv RemoveTenantRecord(store fault) = %v, want a StoreError wrapping the fault", err)
 	}
 
@@ -53,8 +181,8 @@ func TestTenantRecord_RemoveSurfacesStoreFaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}
-	bsvc.store = &failingBackend{inner: bsvc.store, failDel: true}
-	if err := bsvc.RemoveTenantRecord(ctx, "acme"); !errors.As(err, &se) || !errors.Is(err, errStoreFault) {
+	bsvc.store = deleteFaultBackend{bsvc.store}
+	if err := bsvc.RemoveTenantRecord(ctx, "acme", []byte("{}")); !errors.As(err, &se) || !errors.Is(err, errStoreFault) {
 		t.Errorf("RemoveTenantRecord(store fault) = %v, want a StoreError wrapping the fault", err)
 	}
 }

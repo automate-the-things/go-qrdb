@@ -372,11 +372,6 @@ var quicMethodExclusions = map[string]string{
 	"tenant.BarrierSignedInitComplete":         "identity-gated",
 	"tenant.BarrierOfficerList":                "target-resolved",
 	"tenant.BarrierOfficerRegister":            "target-resolved",
-	"tenant.BarrierRecoveryGenerate":           "target-resolved",
-	"tenant.BarrierRecoveryOfficerList":        "target-resolved",
-	"tenant.BarrierRecoveryOfficerRegister":    "target-resolved",
-	"tenant.BarrierRecoveryShareClaimBegin":    "identity-gated",
-	"tenant.BarrierRecoveryShareClaimComplete": "identity-gated",
 	"tenant.BarrierOfficerRevoke":              "target-resolved",
 	"tenant.BarrierQuorumBegin":                "identity-gated",
 	"tenant.BarrierQuorumSubmit":               "identity-gated",
@@ -400,6 +395,8 @@ var quicMethodExclusions = map[string]string{
 	"tenant.UpdateEntitlements":                "target-resolved",
 	"tenant.SetRegistration":                   "target-resolved",
 	"tenant.GetRegistration":                   "target-resolved",
+	"tenant.SetEnrollment":                     "target-resolved",
+	"tenant.GetEnrollment":                     "target-resolved",
 	"tenant.SetPlacementPolicy":                "target-resolved",
 	"tenant.GetPlacementPolicy":                "target-resolved",
 	"tenant.UpdateQuotas":                      "target-resolved",
@@ -419,6 +416,11 @@ var quicMethodExclusions = map[string]string{
 	"user.List":                                "target-resolved",
 	"user.RemoveCertBinding":                   "target-resolved",
 	"user.Update":                              "target-resolved",
+	"tenant.BarrierRecoveryGenerate":           "target-resolved",
+	"tenant.BarrierRecoveryOfficerList":        "target-resolved",
+	"tenant.BarrierRecoveryOfficerRegister":    "target-resolved",
+	"tenant.BarrierRecoveryShareClaimBegin":    "identity-gated",
+	"tenant.BarrierRecoveryShareClaimComplete": "identity-gated",
 }
 
 // TestOperationPermissions_MatchQUIC is the item-10 drift guard: every QUIC

@@ -46,7 +46,11 @@ func open(path string) (*os.File, error) {
 // check: it reads the security descriptor of the open handle (so the file
 // checked is the file read) and accepts it only when checkDACL does.
 func checkAccess(f *os.File, fi os.FileInfo) error {
-	if d, ok := fi.Sys().(*syscall.Win32FileAttributeData); ok && d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+	d, ok := fi.Sys().(*syscall.Win32FileAttributeData)
+	if !ok {
+		return errors.New("cannot read the file attributes")
+	}
+	if d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return errors.New("is a reparse point (symlink or junction)")
 	}
 	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT,
@@ -63,7 +67,8 @@ func checkAccess(f *os.File, fi os.FileInfo) error {
 
 // checkDACL accepts a PIN file whose owner is the caller, SYSTEM or
 // the Administrators group, and whose DACL grants access to nobody but the
-// owner, SYSTEM and Administrators. Deny entries and inherit-only entries
+// caller, SYSTEM and Administrators. The caller's own entry counts under
+// another owner too: it is what the icacls command below grants. Deny entries and inherit-only entries
 // (which grant nothing on the file itself) are ignored; any other allow
 // entry, an entry type it cannot read, or a missing (NULL) DACL, which
 // grants everyone full access, refuses the file with the icacls command
@@ -72,17 +77,20 @@ func checkDACL(sd *windows.SECURITY_DESCRIPTOR, caller *windows.SID, path string
 	fix := fmt.Sprintf(`restrict it to you, SYSTEM and Administrators: icacls "%s" /inheritance:r /grant:r "%%USERNAME%%:R"`, path)
 	system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot build the SYSTEM SID: %w", err)
 	}
 	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot build the Administrators SID: %w", err)
 	}
 	privileged := func(s *windows.SID) bool { return s.Equals(system) || s.Equals(admins) }
 
 	owner, _, err := sd.Owner()
-	if err != nil || owner == nil {
-		return errors.New("cannot read the file owner")
+	if err != nil {
+		return fmt.Errorf("cannot read the file owner: %w", err)
+	}
+	if owner == nil {
+		return errors.New("has no owner")
 	}
 	if !owner.Equals(caller) && !privileged(owner) {
 		return fmt.Errorf("owned by %s, not the caller (%s); take ownership: icacls \"%s\" /setowner \"%%USERNAME%%\"", owner, caller, path)
@@ -110,7 +118,7 @@ func checkDACL(sd *windows.SECURITY_DESCRIPTOR, caller *windows.SID, path string
 			return fmt.Errorf("DACL entry %d has type %d, which this check does not accept; %s", i, ace.Header.AceType, fix)
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if sid.Equals(owner) || privileged(sid) {
+		if sid.Equals(caller) || privileged(sid) {
 			continue
 		}
 		return fmt.Errorf("DACL grants %s access; %s, then icacls \"%s\" /remove:g *%s", sid, fix, path, sid)

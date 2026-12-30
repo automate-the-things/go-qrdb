@@ -70,6 +70,8 @@ var tenantClientAuthorizationSurface = map[string]string{
 	"UpdateTenantEntitlements":                "target: " + string(permission.TenantsSetEntitlements),
 	"SetTenantRegistration":                   "target: " + string(permission.TenantsSetRegistration),
 	"GetTenantRegistration":                   "target: " + string(permission.TenantsRead),
+	"SetTenantEnrollment":                     "target: " + string(permission.TenantsSetEnrollment),
+	"GetTenantEnrollment":                     "target: " + string(permission.TenantsRead),
 	"SetTenantPlacementPolicy":                "target: " + string(permission.TenantsUpdate),
 	"GetTenantPlacementPolicy":                "target: " + string(permission.TenantsRead),
 	"TenantBarrierInit":                       "bootstrap: " + string(permission.TenantBarrierInit) + " (trust-on-first-init fallback)",
@@ -85,15 +87,15 @@ var tenantClientAuthorizationSurface = map[string]string{
 	"TenantBarrierQuorumBegin":                "holder provenance (claimContext)",
 	"TenantBarrierQuorumSubmit":               "holder provenance (claimContext)",
 	"TenantBarrierRekeyStart":                 "target: " + string(permission.TenantBarrierRekey),
+	"TenantBarrierOfficerRevoke":              "target: " + string(permission.TenantBarrierOfficerRevoke),
+	"AddTrustAnchors":                         "target: " + string(permission.TrustAnchorsAdd),
+	"ListTrustAnchors":                        "target: " + string(permission.TrustAnchorsList),
+	"RemoveTrustAnchor":                       "target: " + string(permission.TrustAnchorsRemove),
 	"TenantBarrierRecoveryOfficerRegister":    "target: " + string(permission.TenantBarrierOfficerRegister),
 	"TenantBarrierRecoveryOfficerList":        "target: " + string(permission.TenantBarrierOfficerList),
 	"TenantBarrierRecoveryShareClaimBegin":    "holder provenance (claimContext)",
 	"TenantBarrierRecoveryShareClaimComplete": "holder provenance (claimContext) + proof of possession",
 	"TenantBarrierRecoveryGenerate":           "target: " + string(permission.TenantBarrierRekey),
-	"TenantBarrierOfficerRevoke":              "target: " + string(permission.TenantBarrierOfficerRevoke),
-	"AddTrustAnchors":                         "target: " + string(permission.TrustAnchorsAdd),
-	"ListTrustAnchors":                        "target: " + string(permission.TrustAnchorsList),
-	"RemoveTrustAnchor":                       "target: " + string(permission.TrustAnchorsRemove),
 }
 
 // TestTenantClientAuthorizationSurface_CoversEveryMethod is the build gate:
