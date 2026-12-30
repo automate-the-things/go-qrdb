@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package holds keeps the replicated records that say "this source holds
-// this target, for this reason" (docs/SPEC.md, row holds). It stores them and
-// decides nothing: which kinds of target and which sources exist, and who may
-// act as a source, is not checked here.
+// Package holds is the one hold mechanism for every kind of target
+// (docs/SPEC.md, row holds). A hold is a replicated record that says "this
+// source holds this target, for this reason" (Record), kept in the system
+// tenant's store (Store). The embedder registers the kinds of target and the
+// sources, each with who may act as it and the reasons it may give (Registry);
+// this package names none of them. A source places a hold and lifts its own,
+// and each call is audited (Service). Record and Store check only that a record
+// is well formed: who may place or lift a hold, and for which reason, is
+// checked by Service.
 package holds
 
 import (
@@ -37,6 +42,15 @@ import (
 // (ID.Key).
 const KeyPrefix = kvstore.ReservedPrefixSystem + "holds/"
 
+// maxReferenceLen bounds a reference, in bytes: it is replicated to every
+// member and repeated in both audit records of the call.
+const maxReferenceLen = 1024
+
+// Reason is the code of why a source holds a target: a name in the form of a
+// kind's, not free text. Each source registers its own
+// (Registry.RegisterSource); this package defines none.
+type Reason string
+
 // ID names one hold: the kind of target, the target and the source that holds
 // it. One source holds one target at most once, so the three are the record's
 // key.
@@ -52,11 +66,17 @@ type ID struct {
 // Record is one hold.
 type Record struct {
 	ID
-	// Reason is the text of the reason the source gave. It is stored as
-	// given; nothing is checked of it here.
-	Reason string `json:"reason"`
-	// RequestedBy is who asked the source for the hold.
+	// Reason is why the source holds the target. Encode and Decode check its
+	// form; that the source registered it is checked by Service.Place.
+	Reason Reason `json:"reason"`
+	// Reference is text of the source's own beside the reason, such as a
+	// ticket, or empty. It is at most 1024 bytes and is never interpreted.
+	Reference string `json:"reference,omitempty"`
+	// RequestedBy is who asked the source for the hold: the subject of the
+	// calling identity.
 	RequestedBy string `json:"requested_by"`
+	// RequestedByTenant is the tenant of that identity.
+	RequestedByTenant string `json:"requested_by_tenant"`
 	// PlacedAt is when the hold was placed.
 	PlacedAt time.Time `json:"placed_at"`
 }
@@ -118,13 +138,14 @@ func ParseKey(key string) (ID, error) {
 }
 
 // Encode returns the hold's key and stored value. It returns
-// *InvalidFieldError when a field other than the reason is missing.
+// *InvalidFieldError when a field other than the reference is missing, and
+// when one is malformed.
 func (r Record) Encode() (key string, value []byte, err error) {
 	key, err = r.Key()
 	if err != nil {
 		return "", nil, err
 	}
-	if err := r.checkRequest(); err != nil {
+	if err := r.check(); err != nil {
 		return "", nil, err
 	}
 	r.PlacedAt = r.PlacedAt.UTC()
@@ -144,6 +165,10 @@ func Decode(key string, value []byte) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
+	// The JSON decoder would replace the bytes that are not UTF-8.
+	if !utf8.Valid(value) {
+		return Record{}, &MalformedRecordError{Key: key, Err: errNotUTF8}
+	}
 	var r Record
 	dec := json.NewDecoder(bytes.NewReader(value))
 	dec.DisallowUnknownFields()
@@ -156,15 +181,24 @@ func Decode(key string, value []byte) (Record, error) {
 	if r.ID != id {
 		return Record{}, &MalformedRecordError{Key: key, Err: errKeyMismatch}
 	}
-	if err := r.checkRequest(); err != nil {
+	if err := r.check(); err != nil {
 		return Record{}, &MalformedRecordError{Key: key, Err: err}
 	}
 	return r, nil
 }
 
-// checkRequest checks who asked and when.
-func (r Record) checkRequest() error {
+// check checks every field that is not part of the key.
+func (r Record) check() error {
+	if !validRegisteredName(string(r.Reason)) {
+		return &InvalidFieldError{Field: "reason"}
+	}
+	if len(r.Reference) > maxReferenceLen || !utf8.ValidString(r.Reference) {
+		return &InvalidFieldError{Field: "reference"}
+	}
 	if err := checkField("requested_by", r.RequestedBy); err != nil {
+		return err
+	}
+	if err := checkField("requested_by_tenant", r.RequestedByTenant); err != nil {
 		return err
 	}
 	if r.PlacedAt.IsZero() {
@@ -183,18 +217,20 @@ func checkField(name, value string) error {
 }
 
 var (
+	errNotUTF8      = errors.New("not UTF-8 text")
 	errTrailingData = errors.New("data after the record")
 	errKeyMismatch  = errors.New("the record names another hold than its key")
 )
 
-// InvalidFieldError reports a field of a hold that is empty or is not UTF-8.
+// InvalidFieldError reports a field of a hold that is empty or is not UTF-8, a
+// reason that has not the form of one, or a reference that is too long.
 type InvalidFieldError struct {
 	// Field is the field's stored name.
 	Field string
 }
 
 func (e *InvalidFieldError) Error() string {
-	return "holds: " + e.Field + " is empty or is not UTF-8 text"
+	return "holds: " + e.Field + " is missing, malformed or too long"
 }
 
 // MalformedKeyError reports a key that no hold has.
