@@ -22,13 +22,16 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"math/big"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -587,6 +590,99 @@ func TestProvisionTenant_BeforeActivateErrorUndoesAdminAndCreate(t *testing.T) {
 	}
 	if _, err := tenants.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
 		t.Errorf("GetTenant after the failed provisioning = %v, want ErrTenantNotFound", err)
+	}
+}
+
+// fenceBlindTenants is a tenant service that cannot read whether a tenant
+// carries a provision fence.
+type fenceBlindTenants struct {
+	*watchedTenants
+	err error
+}
+
+func (f fenceBlindTenants) ProvisionCleanupRefused(context.Context, string) error { return f.err }
+
+// A create with a provision fence that fails keeps everything: the first
+// admin that was bound, its role and pin, and the tenant record.
+func TestProvisionTenant_FencedCreateFailureUndoesNothing(t *testing.T) {
+	ctx := context.Background()
+	hookRefused := errors.New("before-activate refused")
+	unreadable := errors.New("fence unreadable")
+	store := kvstoretest.NewGuardedMemoryStore()
+	fenced, err := tenant.NewKVTenantService(store, discardLogger())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	contents := func() map[string]string {
+		all := map[string]string{}
+		if err := store.Scan(ctx, "", func(key string, value []byte) error {
+			all[key] = string(value)
+			return nil
+		}); err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		return all
+	}
+	provision := func(tenants firstboot.TenantCreator, opts ...tenant.CreateTenantOption) (deletes int, before map[string]string, undone *ProvisioningUndoneError) {
+		users := &hookedUsers{fakeUsers: &fakeUsers{}, onDelete: func(context.Context) { deletes++ }}
+		reqCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		_, err := ProvisionTenant(reqCtx, TenantProvisionConfig{AdminUsername: "admin",
+			TenantID:      "acme",
+			Isolation:     tenant.IsolationPrefix,
+			AdminCSRPEM:   validAdminCSR(t),
+			CreateOptions: opts,
+			BeforeActivate: func(context.Context, *tenant.TenantInfo) error {
+				before = contents()
+				// The request ending is no reason to miss the fence.
+				cancel()
+				return hookRefused
+			},
+		}, Dependencies{
+			Tenants: tenants, Users: users, Roles: &fakeRoles{},
+			Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+			Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
+		})
+		if !errors.As(err, &undone) || !errors.Is(err, hookRefused) {
+			t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError wrapping the BeforeActivate error", err)
+		}
+		return deletes, before, undone
+	}
+
+	deletes, before, undone := provision(fenced, tenant.WithProvisionFence())
+	if deletes != 0 {
+		t.Errorf("admin deletes = %d, want 0", deletes)
+	}
+	if len(undone.UndoFailures) != 2 {
+		t.Fatalf("UndoFailures = %v, want the refusal of each undo", undone.UndoFailures)
+	}
+	for _, failure := range undone.UndoFailures {
+		var refused *tenant.ProvisionCleanupRefusedError
+		if !errors.As(failure, &refused) || refused.TenantID != "acme" {
+			t.Errorf("undo failure = %v, want *tenant.ProvisionCleanupRefusedError of acme", failure)
+		}
+	}
+	if after := contents(); !maps.Equal(before, after) {
+		t.Errorf("the failed provisioning changed the store:\nbefore %v\nafter  %v", before, after)
+	}
+	info, err := fenced.GetTenant(ctx, "acme")
+	if err != nil || info.Status != tenant.StatusProvisioning {
+		t.Errorf("GetTenant = %+v, %v; want the tenant still provisioning", info, err)
+	}
+
+	// A service that cannot say whether the tenant is fenced keeps the admin.
+	deletes, _, undone = provision(fenceBlindTenants{watchedTenants: newWatchedTenants(t), err: unreadable})
+	if deletes != 0 {
+		t.Errorf("admin deletes with an unreadable fence = %d, want 0", deletes)
+	}
+	if len(undone.UndoFailures) != 1 || !errors.Is(undone.UndoFailures[0], unreadable) {
+		t.Errorf("UndoFailures = %v, want the read error", undone.UndoFailures)
+	}
+
+	// Without a fence the same service undoes as before.
+	deletes, _, undone = provision(fenceBlindTenants{watchedTenants: newWatchedTenants(t)})
+	if deletes != 1 || len(undone.UndoFailures) != 0 {
+		t.Errorf("without a fence: admin deletes = %d, UndoFailures = %v; want 1 and none", deletes, undone.UndoFailures)
 	}
 }
 
