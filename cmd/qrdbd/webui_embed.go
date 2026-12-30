@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build qrdbd_webui && qrdb_console
+//go:build webui
 
 package main
 
@@ -21,14 +21,20 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 )
+
+// The web UI is built in automate-the-things/qrdb-console and its bundle is
+// staged in webui_dist/. With nothing staged there the pattern matches no
+// file and the build stops, so a webui build always holds the console.
 
 //go:embed webui_dist/*
 var webUIFS embed.FS
 
-// The web UI is built in automate-the-things/qrdb-console; its build stages
-// the bundle in webui_dist/ and adds the qrdb_console tag. Without the tag,
-// webui_none.go serves a line naming the console repository instead.
+// consoleServerOptions returns the option that serves the embedded console.
+func consoleServerOptions() []server.ServerOption {
+	return []server.ServerOption{server.WithBundledWebUI(webUIHandler())}
+}
 
 // webUIHandler returns an http.Handler that serves the embedded Svelte web UI
 // with SPA fallback to index.html.

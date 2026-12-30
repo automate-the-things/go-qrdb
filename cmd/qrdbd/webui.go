@@ -11,14 +11,12 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !qrdbd_webui
+//go:build !webui
 
 package main
 
-import "net/http"
+import "github.com/jeremyhahn/go-qrdb/pkg/server"
 
-// webUIHandler returns nil when the web UI is not embedded.
-// The REST server skips static file serving when this returns nil.
-func webUIHandler() http.Handler {
-	return nil
-}
+// consoleServerOptions returns nothing: a build without the tag webui holds
+// no console, and nothing the operator sets adds one.
+func consoleServerOptions() []server.ServerOption { return nil }

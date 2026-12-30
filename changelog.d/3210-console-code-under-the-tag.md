@@ -1,0 +1,3 @@
+Changed:
+
+- **A build without `webui` holds no web console code (#3210).** The handler that serves the console, its public routes `/`, `/index.html`, `/favicon.ico` and `/assets/*`, and the server options `rest.WithPublicWebUIBootstrap`, `rest.NewSPAHandler` and `server.WithBundledWebUI` are compiled with the tag `webui` only. In a headless build those paths answer as any unknown path does. No configuration key and no flag of `qrdbd` switches the console: the build decides it. An embedder that calls one of the three functions builds with `webui`. In a `webui` build the console and its public routes are unchanged.

@@ -3362,9 +3362,7 @@ func runStart(f *startFlags) (err error) {
 			if svcNode.RAG != nil {
 				serverOpts = append(serverOpts, server.WithRAG(svcNode.RAG))
 			}
-			if h := webUIHandler(); h != nil {
-				serverOpts = append(serverOpts, server.WithBundledWebUI(h))
-			}
+			serverOpts = append(serverOpts, consoleServerOptions()...)
 
 			// Build per-database service registry for multi-database routing.
 			// Currently all databases share the system shard services. As per-database

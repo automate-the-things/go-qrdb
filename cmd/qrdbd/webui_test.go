@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !integration && !qrdbd_webui
+//go:build !integration && !webui
 
 package main
 
@@ -21,8 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestWebUIHandler_ReturnsNil(t *testing.T) {
-	h := webUIHandler()
-	// The !qrdbd_webui build returns nil by definition.
-	assert.Nil(t, h, "webUIHandler must return nil when web UI is not embedded")
+// TestConsoleServerOptions_HeadlessAddsNone: the headless daemon passes the
+// server no console option at all.
+func TestConsoleServerOptions_HeadlessAddsNone(t *testing.T) {
+	assert.Empty(t, consoleServerOptions(), "a build without webui must add no server option for a console")
 }
