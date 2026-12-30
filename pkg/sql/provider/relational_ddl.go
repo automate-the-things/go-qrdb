@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package provider
 
@@ -22,6 +21,7 @@ import (
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/catalog"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -116,10 +116,19 @@ func (d *Database) createTable(ctx *sqle.Context, name string, schema sqle.Prima
 // *errors.Error, not errors.Is: the bare service error made a repeated
 // CREATE TABLE IF NOT EXISTS fail. A plain CREATE TABLE still fails, with
 // the engine's own "table with name ... already exists" message.
+//
+// A create that waited in vain for the cluster to activate the current table
+// layout stored nothing and may be sent again, so it becomes
+// sql.ErrLockDeadlock, the engine's kind for a statement to retry (MySQL
+// error 1213, PostgreSQL SQLSTATE 40001).
 func engineCreateTableError(err error, name string) error {
 	var exists *service.TableAlreadyExistsError
 	if errors.As(err, &exists) {
 		return sqle.ErrTableAlreadyExists.Wrap(err, name)
+	}
+	var notActive *feature.NotActiveError
+	if errors.As(err, &notActive) {
+		return sqle.ErrLockDeadlock.Wrap(err, err.Error())
 	}
 	return err
 }
@@ -138,10 +147,10 @@ func engineCreateTableError(err error, name string) error {
 // table state the statement never saw -- and never leaking a generation
 // whose job nobody would publish.
 //
-// A table created by v0.20.0 through v0.21.0 (service.
+// A table an earlier release created in a layout no longer read (service.
 // TableLayoutUnsupportedError) is dropped the same way, unfenced: dropping
-// it is the one operation it still supports, and the service names its
-// old-layout prefixes in the job.
+// it is the one operation it still supports, and the service names the
+// prefixes of its layout in the job.
 func (d *Database) DropTable(ctx *sqle.Context, name string) error {
 	if d.registry == nil {
 		return &RelationalCatalogUnavailableError{Operation: "DROP TABLE"}
@@ -377,6 +386,8 @@ func indexValueKeyCodec(def *service.TableDef, cols []sqle.IndexColumn) (*catalo
 		Name:       def.Name,
 		Columns:    def.Columns,
 		PrimaryKey: pk,
+		// An index entry counts dates in the unit its table's rows do.
+		Layout: def.Layout,
 	}
 	return catalog.NewKeyCodec(synthetic)
 }

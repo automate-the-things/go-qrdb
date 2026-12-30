@@ -1,18 +1,17 @@
 //go:build qrdb_sql
 
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package provider
 
@@ -80,7 +79,7 @@ func TestRelationalTable_AddColumn_MetadataOnly_OldRowsDecodeViaDefaults(t *test
 	require.NoError(t, err)
 	require.Len(t, raw, 1)
 	for _, data := range raw {
-		atLeast, verr := catalog.RowSchemaVersionAtLeast("users", data, after.SchemaVersion)
+		atLeast, verr := catalog.RowSchemaVersionAtLeast(after, data, after.SchemaVersion)
 		require.NoError(t, verr)
 		assert.False(t, atLeast, "an ADD COLUMN must not re-encode the row at the new schema version")
 	}
@@ -152,7 +151,7 @@ func TestRelationalTable_DropColumn_Rewrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, raw, 2)
 	for _, data := range raw {
-		atLeast, verr := catalog.RowSchemaVersionAtLeast("users", data, after.SchemaVersion)
+		atLeast, verr := catalog.RowSchemaVersionAtLeast(after, data, after.SchemaVersion)
 		require.NoError(t, verr)
 		assert.True(t, atLeast)
 	}

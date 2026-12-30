@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Registry barrier-swap tests, plus the migration-journal helpers and the
 // error types the migration path reports.
@@ -83,6 +82,7 @@ func TestSetSystemBarrierReplacesTheLiveBarrier(t *testing.T) {
 // volume lifecycle's lock and unlock. A swap that left them on the replaced
 // barrier would let the live one seal and unseal without them.
 func TestSetSystemBarrierMovesTheObserversToTheReplacement(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := newNoPoolRegistry(t)
 	original := reg.SystemBarrier()
@@ -121,6 +121,7 @@ func TestSetSystemBarrierMovesTheObserversToTheReplacement(t *testing.T) {
 // own observer: it moves with the others rather than being registered again,
 // so the replacement's unseal brings each system-managed tenant back once.
 func TestSetSystemBarrierUnsealsSystemManagedTenantsOnce(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := newNoPoolRegistry(t)
 	replacement := newSwapBarrier(t, "sys/root-2")
@@ -409,6 +410,7 @@ func TestTenantBarrierKVStoreRefusesANilBarrier(t *testing.T) {
 // is that the tenant-scoping wrapper does not lose the "created?" answer,
 // which callers build single-use semantics on.
 func TestTenantBarrierKVStorePutIfAbsentIsSingleUse(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	reg := newNoPoolRegistry(t)
 
@@ -546,6 +548,7 @@ func TestDeleteRootKeyToleratesAnAbsentBlob(t *testing.T) {
 // initialization there IS a blob, and it must actually go away -- otherwise
 // the wedge above is exactly what happens on the next mint.
 func TestDeleteRootKeyRemovesAPersistedBlob(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	backend := NewMemoryBackend()
 	b, err := NewStorageBarrier(testLogger(), backend,
@@ -619,6 +622,7 @@ func TestLoadMigrationJournalReportsNoneAndThenTheJournal(t *testing.T) {
 // afterwards would leave a plaintext root key resident in memory on a path
 // that returns an error and never reaches the deferred wipe.
 func TestChangePasswordRefusesBeforeItTouchesKeyMaterial(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	t.Run("sealed barrier", func(t *testing.T) {
@@ -642,6 +646,7 @@ func TestChangePasswordRefusesBeforeItTouchesKeyMaterial(t *testing.T) {
 // TestStartRekeyRefusesWithoutAShamirSetup covers StartRekey's guard chain:
 // every precondition is checked before any holder is asked for a share.
 func TestStartRekeyRefusesWithoutAShamirSetup(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	t.Run("sealed barrier", func(t *testing.T) {

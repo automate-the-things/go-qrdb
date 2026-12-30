@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // White-box tests for kvStoreAdapter. Uses package lifecycle (not lifecycle_test)
 // to access unexported constructor and struct.
@@ -787,8 +786,8 @@ func (quotaTenantSvc) Quotas(context.Context, string) (*quota.Quotas, error) {
 // service that cannot report quotas earns no quota options at all, rather than
 // an option set that would check against nothing.
 func TestBuildDatabaseQuotaOpts_WithoutAQuotaProviderContributesNothing(t *testing.T) {
-	if opts := buildDatabaseQuotaOpts(plainTenantSvc{}, slog.Default()); opts != nil {
-		t.Errorf("opts = %d, want nil: a non-QuotaProvider earns no quota options", len(opts))
+	if opts, err := buildDatabaseQuotaOpts(plainTenantSvc{}, true, slog.Default()); opts != nil || err != nil {
+		t.Errorf("opts = %d, %v, want nil: a non-QuotaProvider earns no quota options", len(opts), err)
 	}
 }
 
@@ -818,14 +817,17 @@ func (entitledTenantSvc) CheckFeature(context.Context, string, string) error   {
 func TestBuildDatabaseQuotaOpts_OptionalInterfacesAreNotAllOptionalInPractice(t *testing.T) {
 	// A QuotaProvider that is otherwise a bare TenantServicer: the checker,
 	// plus the two its method set earns for free.
-	if got := len(buildDatabaseQuotaOpts(quotaTenantSvc{}, slog.Default())); got != 3 {
+	if got, err := buildDatabaseQuotaOpts(quotaTenantSvc{}, true, slog.Default()); err != nil || len(got) != 3 {
 		t.Errorf("a bare QuotaProvider earned %d options, want 3 "+
-			"(checker + TenantInfoLookup + QuotaUsageRecorder)", got)
+			"(checker + TenantInfoLookup + QuotaUsageRecorder)", len(got))
 	}
 
 	// Adding the one interface that genuinely discriminates earns the fourth.
-	if got := len(buildDatabaseQuotaOpts(entitledTenantSvc{}, slog.Default())); got != 4 {
-		t.Errorf("an EntitlementChecker earned %d options, want 4", got)
+	if got, err := buildDatabaseQuotaOpts(entitledTenantSvc{}, true, slog.Default()); err != nil || len(got) != 4 {
+		t.Errorf("an EntitlementChecker earned %d options, want 4", len(got))
+	}
+	if got, err := buildDatabaseQuotaOpts(entitledTenantSvc{}, false, slog.Default()); err != nil || len(got) != 3 {
+		t.Errorf("without entitlements an EntitlementChecker earned %d options, want 3", len(got))
 	}
 }
 
