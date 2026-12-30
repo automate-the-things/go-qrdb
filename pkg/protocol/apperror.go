@@ -315,8 +315,12 @@ var txnLimitRefusalMarker = []byte("\x00txnlimit\x00")
 func EncodeTxnLimitRefusal(which TxnLimit, limit, need int64) []byte {
 	out := append(bytes.Clone(appErrorPrefix), txnLimitRefusalMarker...)
 	out = append(out, byte(which))
-	out = binary.LittleEndian.AppendUint64(out, uint64(limit)) //nolint:gosec // G115: two's-complement round trip of an int64
-	return binary.LittleEndian.AppendUint64(out, uint64(need)) //nolint:gosec // G115: two's-complement round trip of an int64
+	figures := len(out)
+	out = append(out, make([]byte, 8+8)...)
+	// Encode fails only on a buffer too short or a type without a fixed size,
+	// neither of which this is; the bytes would still decode as a refusal.
+	_, _ = binary.Encode(out[figures:], binary.LittleEndian, [2]int64{limit, need})
+	return out
 }
 
 // DecodeTxnLimitRefusal reports whether data is EncodeTxnLimitRefusal's and,
@@ -330,9 +334,11 @@ func DecodeTxnLimitRefusal(data []byte) (which TxnLimit, limit, need int64, ok b
 	if !found || len(body) != 1+8+8 {
 		return 0, 0, 0, false
 	}
-	limit = int64(binary.LittleEndian.Uint64(body[1:])) //nolint:gosec // G115: two's-complement round trip of an int64
-	need = int64(binary.LittleEndian.Uint64(body[9:]))  //nolint:gosec // G115: two's-complement round trip of an int64
-	return TxnLimit(body[0]), limit, need, true
+	var figures [2]int64
+	if _, err := binary.Decode(body[1:], binary.LittleEndian, &figures); err != nil {
+		return 0, 0, 0, false
+	}
+	return TxnLimit(body[0]), figures[0], figures[1], true
 }
 
 // txnLimitRefusalMessage renders a limit refusal as the message a generic

@@ -295,9 +295,8 @@ func txnOrderedPage(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.D
 
 // chargeOrdered is chargeShaped for a read that sorts or bounds its keys:
 // the page it will answer is selected as the read selects it, over the puts
-// and deletes staged ahead of it, and only that page is charged.
-// The page is kept in p.pages
-// for the read to answer from.
+// and deletes staged ahead of it, and only that page is charged. The page is
+// kept in p.pages for the read to answer from.
 func (p *txnStagedPuts) chargeOrdered(s *mvcc.Store, batch storage.Batch, rev int64, read protocol.DecodedOp, total int64) (int64, error) {
 	page, err := txnOrderedPage(s, batch, rev, read, p, service.MaxReplyBytes-total)
 	if err != nil {

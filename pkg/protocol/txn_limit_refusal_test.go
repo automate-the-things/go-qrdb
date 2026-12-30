@@ -14,6 +14,7 @@
 package protocol
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -25,6 +26,11 @@ func TestTxnLimitRefusal_RoundTrip(t *testing.T) {
 		TxnLimitReadBytes:   TxnLimitReadBytes.String(),
 	} {
 		data := EncodeTxnLimitRefusal(which, 8<<20, 8<<20+7)
+		// The figures are little-endian on every replica.
+		figures := []byte{0, 0, 0x80, 0, 0, 0, 0, 0, 7, 0, 0x80, 0, 0, 0, 0, 0}
+		if !bytes.HasSuffix(data, append([]byte{byte(which)}, figures...)) {
+			t.Fatalf("EncodeTxnLimitRefusal = %x, want it to end in %x%x", data, byte(which), figures)
+		}
 		got, limit, need, ok := DecodeTxnLimitRefusal(data)
 		if !ok || got != which || limit != 8<<20 || need != 8<<20+7 {
 			t.Fatalf("DecodeTxnLimitRefusal = (%v, %d, %d, %v), want (%v, %d, %d, true)", got, limit, need, ok, which, 8<<20, 8<<20+7)

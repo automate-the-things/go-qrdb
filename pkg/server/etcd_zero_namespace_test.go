@@ -18,6 +18,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -45,5 +46,40 @@ func TestEtcdScopedServices_ForwardTheZeroNamespaceReport(t *testing.T) {
 				t.Fatalf("%T does not forward service.ZeroNamespaceReporter", mvcc)
 			}
 		})
+	}
+}
+
+// zeroNamespaceMVCC answers reserves for the store behind it.
+type zeroNamespaceMVCC struct {
+	service.MVCCKVServicer
+	reserves bool
+}
+
+func (m zeroNamespaceMVCC) ReservesZeroNamespace() bool { return m.reserves }
+
+// TestMVCCWrappers_ForwardTheZeroNamespaceReport: each wrapper on its own
+// answers what the service under it answers. The reserving default hides an
+// inner wrapper that stops forwarding from a check of the outermost one, so
+// each is asked over a store that reserves nothing too.
+func TestMVCCWrappers_ForwardTheZeroNamespaceReport(t *testing.T) {
+	acct, _ := newTestAccountant(t, nil)
+	for name, wrap := range map[string]func(service.MVCCKVServicer) any{
+		"namespaced without a prefix": func(in service.MVCCKVServicer) any { return &namespacedMVCCService{inner: in} },
+		"quota":                       func(in service.MVCCKVServicer) any { return newQuotaMVCCService(in, acct, lockTenantA, 1000) },
+		"sqlite guard":                func(in service.MVCCKVServicer) any { return sqlitevfs.NewGuardedMVCC(in, nil, nil, nil) },
+		"sqlite restore": func(in service.MVCCKVServicer) any {
+			return &sqliteRestoreMVCC{GuardedMVCC: sqlitevfs.NewGuardedMVCC(in, nil, nil, nil)}
+		},
+		"hard confined": func(in service.MVCCKVServicer) any { return service.NewHardConfinedMVCC(in) },
+	} {
+		for _, reserves := range []bool{true, false} {
+			if got := service.ReservesZeroNamespace(wrap(zeroNamespaceMVCC{reserves: reserves})); got != reserves {
+				t.Errorf("%s: ReservesZeroNamespace = %v over a store that answers %v", name, got, reserves)
+			}
+		}
+	}
+	prefixed := &namespacedMVCCService{inner: zeroNamespaceMVCC{reserves: true}, prefix: "p/"}
+	if service.ReservesZeroNamespace(prefixed) {
+		t.Error("a view that stores its keys under a prefix reserves the zero namespace")
 	}
 }
