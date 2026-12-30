@@ -498,6 +498,17 @@ func (s *Server) buildHandlers() {
 	s.handleIf(policyOn, "abacpolicy.Update", permission.ABACPoliciesUpdate, s.handlePolicyUpdate)
 	s.handleIf(policyOn, "abacpolicy.Delete", permission.ABACPoliciesDelete, s.handlePolicyDelete)
 
+	// Service principals. Every method acts on the caller's own tenant.
+	principalsOn := s.servicePrincipals != nil
+	s.handleIf(principalsOn, "serviceprincipal.Create", permission.ServicePrincipalsCreate, s.handleServicePrincipalCreate)
+	s.handleIf(principalsOn, "serviceprincipal.Get", permission.ServicePrincipalsRead, s.handleServicePrincipalGet)
+	s.handleIf(principalsOn, "serviceprincipal.List", permission.ServicePrincipalsList, s.handleServicePrincipalList)
+	s.handleIf(principalsOn, "serviceprincipal.Disable", permission.ServicePrincipalsDisable, s.handleServicePrincipalDisable)
+	s.handleIf(principalsOn, "serviceprincipal.Delete", permission.ServicePrincipalsDelete, s.handleServicePrincipalDelete)
+	s.handleIf(principalsOn, "serviceprincipal.BindCertificate", permission.ServicePrincipalsBindCredential, s.handleServicePrincipalBindCertificate)
+	s.handleIf(principalsOn, "serviceprincipal.CreateClientCredential", permission.ServicePrincipalsBindCredential, s.handleServicePrincipalCreateClientCredential)
+	s.handleIf(principalsOn, "serviceprincipal.UnbindCredential", permission.ServicePrincipalsUnbindCredential, s.handleServicePrincipalUnbindCredential)
+
 	// Per-tenant barrier lifecycle and SO distribution. These carry the
 	// tenant-scoped (ScopeTenantOnly) permissions; the handler additionally
 	// enforces the fine-grained gate against the request's tenant_id.

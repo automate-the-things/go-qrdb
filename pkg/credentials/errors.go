@@ -150,14 +150,15 @@ var (
 	ErrMoveSourceChanged = errors.New("credentials: credential changed during move")
 
 	// ErrReservedCredentialName is the sentinel of
-	// *ReservedCredentialNameError: the name lies under a prefix the
-	// program that hosts the node keeps for itself.
-	ErrReservedCredentialName = errors.New("credentials: credential name is reserved for the hosting program")
+	// *ReservedCredentialNameError: the name lies under a prefix that the
+	// program that hosts the node, or the node itself, keeps.
+	ErrReservedCredentialName = errors.New("credentials: credential name is reserved")
 )
 
-// ReservedCredentialNameError refuses a system-store credential verb on a
-// name under a reserved prefix (WithReservedPrefixes), whatever permission
-// the caller holds. The store is not read first, so the answer is the same
+// ReservedCredentialNameError refuses a credential verb on a name under a
+// reserved prefix, whatever permission the caller holds: one the hosting
+// program keeps in the system store (WithReservedPrefixes), or, in any store,
+// ServicePrincipalNamePrefix. The store is not read first, so the answer is the same
 // whether or not the credential exists. It unwraps to
 // ErrReservedCredentialName.
 type ReservedCredentialNameError struct {
@@ -167,7 +168,7 @@ type ReservedCredentialNameError struct {
 
 // Error implements error.
 func (e *ReservedCredentialNameError) Error() string {
-	return "credentials: credential name " + strconv.Quote(e.Name) + " is reserved for the hosting program"
+	return "credentials: credential name " + strconv.Quote(e.Name) + " is reserved"
 }
 
 // Unwrap returns ErrReservedCredentialName.

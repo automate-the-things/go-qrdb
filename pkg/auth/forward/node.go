@@ -44,8 +44,9 @@ func SignCaller(caller *auth.Identity, b Binding, key crypto.Signer, nodeID stri
 
 // Carry stamps a with what the receiving node needs to rebuild caller as the
 // identity it is, beyond its name: a holder's profile, so it stays a holder,
-// and a delegated caller's delegation certificate, which the receiving node
-// verifies again rather than taking this node's word for.
+// a delegated caller's delegation certificate, which the receiving node
+// verifies again rather than taking this node's word for, and a service
+// principal's record and credential, which it reads again.
 func (a *CallerAssertion) Carry(caller *auth.Identity) {
 	if caller == nil {
 		return
@@ -53,6 +54,10 @@ func (a *CallerAssertion) Carry(caller *auth.Identity) {
 	a.HolderProfile = caller.Metadata[auth.HolderProfileMetadataKey]
 	if d, ok := auth.DelegationOf(caller); ok {
 		a.Delegation = base64.StdEncoding.EncodeToString(d.Certificate)
+	}
+	if login, ok := auth.ServiceLoginOf(caller); ok {
+		a.ServicePrincipalID = login.PrincipalID
+		a.ServiceCredentialID = login.CredentialID
 	}
 }
 

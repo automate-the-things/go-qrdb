@@ -533,6 +533,51 @@ asserts every other member tenant-only, which is the fail-closed direction: a
 permission added to the family and not listed as an exception is asserted
 tenant-only, so getting a new permission's scope wrong fails a test.
 
+## Service principal records
+
+| Symbol | Where | What |
+|---|---|---|
+| `serviceprincipal.Store` | `pkg/serviceprincipal/store.go` | the record's reads and writes, each in the tenant of the context. `NewRoutingStore` keeps each tenant's records in that tenant's own store; `NewStore` keeps them in one store, keyed by tenant |
+| `serviceprincipal.WithAudit` | `pkg/serviceprincipal/service.go` | the store the API serves: each completed verb is an audit event with the caller's identity |
+| `serviceprincipal.NewSubjectResolver` | `pkg/serviceprincipal/service.go` | the `abac.ServiceResolver` the node's authorizer asks. It reads the store without the audit, because a policy check is not a read by its caller |
+| `serviceprincipal.LoginLookup` | `pkg/serviceprincipal/login.go` | the `auth.ServiceCredentials` the authenticators ask at each login. It reads the store without the audit; the login has its own `auth.authorize` record |
+| `auth.ServiceCredentialAuthenticator` | `pkg/auth/service_login.go` | the login by client credential. The login by certificate is `auth.MTLSAuthenticator` with `auth.WithServiceCredentials` |
+| `lifecycle.BuildServicePrincipals` | `pkg/server/lifecycle/service_principals.go` | builds the store, the resolver and the login lookup for a node |
+| `server.WithServicePrincipals` | `pkg/server/server.go` | hands the store to the REST, gRPC, Unix, QUIC and MCP servers; the embedded transport takes it from `embedded.WithServicePrincipals` |
+| `transport.ServicePrincipalClient` | `sdk/go/transport/service_principal_types.go` | the SDK surface, `Client.ServicePrincipals()`, implemented by all six transports |
+
+Invariants:
+
+- **A name is claimed before the record is written**, by put-if-absent, and
+  released before the record is deleted. A store without
+  `kvstore.AtomicKVStore` is refused with `ErrStoreNotAtomic`.
+- **An identifier is generated and never chosen by the caller.**
+- **A policy's `allow` needs an active record in the policy's tenant; its
+  `deny` needs none.** A record that cannot be read refuses the call
+  (`pkg/auth/abac/service_subject.go`).
+- **A create waits for the whole cluster**: it is refused until every member
+  advertises `featuregate.ServicePrincipalRecords`. A new credential waits for
+  `service-principal-credentials` the same way: an older member would drop it at
+  its next write of the record.
+- **A certificate's name and issuer are claimed before the binding is written**,
+  and the claim alone proves nothing: a login needs the claim and the record's
+  entry. An unbind and a delete release the claim first, so an interrupted one
+  leaves an entry that proves nothing.
+- **A client credential's secret is only in `pkg/credentials`**, in the store of
+  the principal's tenant; the record holds its name. It is written before the
+  record and removed when the record's write fails. A login compares it in
+  constant time, and every refusal before the match reads the same.
+- **A forwarded request carries identifiers, not a verdict.** The peer reads the
+  record again, and refuses a credential removed or a principal disabled since.
+- **A read that fails is not a refusal.** It is
+  `auth.ServiceLoginUnavailableError`, which a client may retry.
+
+`sdk/go/conformance/service_principal_test.go` holds the six transports to one
+contract: the verbs, the policy, the second tenant's refusal and the audit.
+`service_principal_credential_test.go` beside it does so for the credentials,
+with real logins. A test of a caller takes its secret store from
+`pkg/serviceprincipal/principaltest`.
+
 ## Stored ABAC policies
 
 The stored-policy API keeps ABAC policy documents (`pkg/auth/abac.Policy`) as

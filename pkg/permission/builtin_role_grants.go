@@ -87,6 +87,10 @@ func registerSOGrants() {
 		// roles:reconcile_all is NOT here: it is the system Admin's
 		// (registerAdminGrants). Only under strict separation does the
 		// authorizer extend it to the SO (StrictSOGrants).
+		// Service principals: granted exactly as their users:* counterparts.
+		ServicePrincipalsCreate, ServicePrincipalsRead, ServicePrincipalsList,
+		ServicePrincipalsDisable, ServicePrincipalsDelete,
+		ServicePrincipalsBindCredential, ServicePrincipalsUnbindCredential,
 		// User management
 		UsersCreate, UsersRead, UsersUpdate, UsersRecordLogin,
 		UsersDelete, UsersList, UsersEnable,
@@ -219,6 +223,10 @@ func registerAdminGrants() {
 		// OWN tenant's barrier only).
 		TenantBarrierOfficerRegister, TenantBarrierOfficerList,
 		TenantBarrierOfficerRevoke, TenantBarrierRekey,
+		// Service principals: granted exactly as their users:* counterparts.
+		ServicePrincipalsCreate, ServicePrincipalsRead, ServicePrincipalsList,
+		ServicePrincipalsDisable, ServicePrincipalsDelete,
+		ServicePrincipalsBindCredential, ServicePrincipalsUnbindCredential,
 		// User management. A tenant Admin does everything in its tenant
 		// except key custody, so it may bind a key to an account too; the
 		// certificate target guard still refuses Security Officer and (for
