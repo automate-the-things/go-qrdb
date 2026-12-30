@@ -169,6 +169,13 @@ func (e *InvalidQueryError) UnsupportedQueryType() bool {
 	return e.Reason == "unsupported query type"
 }
 
+// LessorNotConfigured reports whether a lease query was refused because this
+// state machine was built without a lessor, so it holds no lease and grants
+// none.
+func (e *InvalidQueryError) LessorNotConfigured() bool {
+	return e.Reason == "lessor not configured"
+}
+
 // NotOpenError is returned when operations are attempted on an unopened store.
 type NotOpenError struct{}
 
