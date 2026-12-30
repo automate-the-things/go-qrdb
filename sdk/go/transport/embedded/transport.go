@@ -205,8 +205,11 @@ type Transport struct {
 	factorVerifierMu  sync.RWMutex
 	factorVerifiers   map[transport.FactorType]FactorVerifier
 	loginSessions     *loginSessionStore
-	poolManager       objpool.Manager
-	poolStateStore    objpool.StateStore
+	// factorEnrollers is written by New's options only.
+	factorEnrollers map[transport.FactorType]FactorEnroller
+	enrollSessions  *enrollSessionStore
+	poolManager     objpool.Manager
+	poolStateStore  objpool.StateStore
 
 	// forwarding makes a database-scoped clone forward what the node refuses
 	// as a non-replica; see WithReplicaForwarding. Nil forwards nothing.
@@ -470,11 +473,12 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 		return nil, &NilServiceError{Service: "AdminServicer"}
 	}
 	t := &Transport{
-		kvSvc:         service.NewHardConfinedKV(kvSvc),
-		adminSvc:      adminSvc,
-		loginSessions: newLoginSessionStore(),
-		nowFunc:       func() time.Time { return time.Now().UTC() },
-		life:          &lifecycle{},
+		kvSvc:          service.NewHardConfinedKV(kvSvc),
+		adminSvc:       adminSvc,
+		loginSessions:  newLoginSessionStore(),
+		enrollSessions: newEnrollSessionStore(),
+		nowFunc:        func() time.Time { return time.Now().UTC() },
+		life:           &lifecycle{},
 		// go-qrdb's own mtls verifier (#1803); fido2, piv and pkcs11 have
 		// none until the embedding host registers one via WithFactorVerifier.
 		factorVerifiers: map[transport.FactorType]FactorVerifier{

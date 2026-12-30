@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -208,13 +210,14 @@ func (e *FactorListChangingError) Error() string {
 func (e *FactorListChangingError) Unwrap() error { return ErrFactorListChanging }
 
 // AttestationRecorder is the trusted-server path for recording what an
-// enrollment ceremony PROVED about a factor. It is the ONE way a value inside
-// the server-owned attest_* metadata namespace is written (go-qrdb#342).
+// enrollment ceremony PROVED about a factor. It is the ONE way an enrollment
+// writes inside the server-owned attest_* and passkey_* metadata namespaces
+// (go-qrdb#342).
 //
 // It is deliberately NOT part of UserAuthFactorServicer. Every network
 // transport -- REST, gRPC, MCP, QUIC, the Unix socket -- reaches the service
 // through a handler that calls Add or Rotate, both of which refuse a
-// caller-supplied attest_* key and stamp auth.Unattested. No handler maps to
+// key under either prefix and stamp auth.Unattested. No handler maps to
 // this interface, so nothing on any wire can reach it; only code running in
 // the process that hosts the service can, and that process is the composer
 // that ran the ceremony and verified the attestation chain. The production
@@ -225,6 +228,13 @@ func (e *FactorListChangingError) Unwrap() error { return ErrFactorListChanging 
 // Both methods refuse caller-supplied attest_* keys in the factor's Metadata
 // just as Add and Rotate do: the typed attestation is the only input, so
 // there is never a second place the same claim could arrive from.
+//
+// Both accept auth.MetadataPasskeyPublicKey, auth.MetadataPasskeyFlags and
+// auth.MetadataPasskeySignCount in the Metadata of a fido2 factor, in the
+// value forms those constants document; a malformed value is an
+// *auth.InvalidFactorError. Any other passkey_* key, another spelling of one
+// of the three, or one of them on another factor type is refused with
+// *auth.ReservedMetadataKeyError.
 type AttestationRecorder interface {
 	// AddAttested persists a new factor for the user, recording attestation
 	// as what the ceremony proved. Returns *auth.InvalidAttestationError when
@@ -312,6 +322,13 @@ type userAuthFactorService struct {
 	idGen   func() string
 	nowFunc func() time.Time
 	mu      sync.Mutex
+
+	// batchCapability caches a definitive answer of guardedBatchCapable.
+	batchCapability atomic.Int32
+	// reconcilePollInterval and reconcileWindow bound the read-back of a
+	// first-factor batch whose outcome the store could not report.
+	reconcilePollInterval time.Duration
+	reconcileWindow       time.Duration
 }
 
 // Compile-time assertion that the service implements the public interface
@@ -319,6 +336,7 @@ type userAuthFactorService struct {
 var (
 	_ UserAuthFactorServicer = (*userAuthFactorService)(nil)
 	_ auth.FactorStore       = (*userAuthFactorService)(nil)
+	_ InvitationFactors      = (*userAuthFactorService)(nil)
 )
 
 // NewUserAuthFactorService constructs the M14 user auth-factor service over
@@ -347,6 +365,9 @@ func newUserAuthFactorService(cfg UserAuthFactorServiceConfig) (*userAuthFactorS
 		audit:   cfg.AuditLogger,
 		idGen:   uuid.NewString,
 		nowFunc: func() time.Time { return time.Now().UTC() },
+
+		reconcilePollInterval: defaultFactorReconcilePollInterval,
+		reconcileWindow:       defaultFactorReconcileWindow,
 	}, nil
 }
 
@@ -357,13 +378,13 @@ func newUserAuthFactorService(cfg UserAuthFactorServiceConfig) (*userAuthFactorS
 // that proved nothing is distinguishable from one written before the field
 // existed (go-qrdb#342).
 func (s *userAuthFactorService) Add(ctx context.Context, userID uint64, factor *auth.AuthFactor) error {
-	_, err := s.add(ctx, userID, factor, auth.Unattested(), nil)
+	_, err := s.add(ctx, userID, factor, auth.Unattested(), nil, callerMetadata)
 	return err
 }
 
 // AddConditional implements UserAuthFactorServicer.
 func (s *userAuthFactorService) AddConditional(ctx context.Context, userID uint64, factor *auth.AuthFactor, cond auth.FactorAddCondition) (uint64, error) {
-	return s.add(ctx, userID, factor, auth.Unattested(), &cond)
+	return s.add(ctx, userID, factor, auth.Unattested(), &cond, callerMetadata)
 }
 
 // AddAttested implements AttestationRecorder.
@@ -371,35 +392,130 @@ func (s *userAuthFactorService) AddAttested(ctx context.Context, userID uint64, 
 	if err := attestation.Validate(); err != nil {
 		return err
 	}
-	_, err := s.add(ctx, userID, factor, attestation, nil)
+	_, err := s.add(ctx, userID, factor, attestation, nil, recordedMetadata)
 	return err
 }
 
-// add is the single write path behind Add and AddAttested. The only
-// difference between the two is the attestation that is stamped; every
-// validation, including the refusal of caller-supplied attest_* keys, is
-// shared so the trusted path cannot drift looser than the wire path.
-func (s *userAuthFactorService) add(ctx context.Context, userID uint64, factor *auth.AuthFactor, attestation auth.VerifiedAttestation, cond *auth.FactorAddCondition) (uint64, error) {
+// metadataRule decides which server-owned metadata keys a write path accepts
+// in the factor it is handed: callerMetadata or recordedMetadata.
+type metadataRule func(factor *auth.AuthFactor) error
+
+// callerMetadata is the rule of Add, AddConditional and Rotate: no key inside
+// a server-owned namespace.
+func callerMetadata(factor *auth.AuthFactor) error {
+	return auth.ValidateMetadata(factor.Metadata)
+}
+
+// recordedMetadata is the rule of AddAttested and RotateAttested:
+// callerMetadata's, except that a fido2 factor may carry the three passkey
+// keys, each well formed. The keys match by exact spelling, so a mixed-case
+// one is refused rather than stored where no reader looks for it.
+func recordedMetadata(factor *auth.AuthFactor) error {
+	if factor.Type != auth.AuthFactorFIDO2 {
+		return callerMetadata(factor)
+	}
+	rest := maps.Clone(factor.Metadata)
+	for _, key := range []string{auth.MetadataPasskeyPublicKey, auth.MetadataPasskeyFlags, auth.MetadataPasskeySignCount} {
+		delete(rest, key)
+	}
+	if err := auth.ValidateMetadata(rest); err != nil {
+		return err
+	}
+	if v, ok := factor.Metadata[auth.MetadataPasskeyPublicKey]; ok && !isRawURLBase64(v) {
+		return &auth.InvalidFactorError{Reason: auth.MetadataPasskeyPublicKey + " is not base64 raw-URL"}
+	}
+	if v, ok := factor.Metadata[auth.MetadataPasskeyFlags]; ok && !isDecimalUint(v, 8) {
+		return &auth.InvalidFactorError{Reason: auth.MetadataPasskeyFlags + " is not a decimal number from 0 to 255"}
+	}
+	if v, ok := factor.Metadata[auth.MetadataPasskeySignCount]; ok && !isDecimalUint(v, 32) {
+		return &auth.InvalidFactorError{Reason: auth.MetadataPasskeySignCount + " is not a decimal 32-bit unsigned number"}
+	}
+	return nil
+}
+
+// isRawURLBase64 reports whether v is the base64 raw-URL encoding of at least
+// one byte. Re-encoding refuses what the decoder lets pass: line breaks and
+// non-zero trailing bits.
+func isRawURLBase64(v string) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(v)
+	return err == nil && len(raw) > 0 && base64.RawURLEncoding.EncodeToString(raw) == v
+}
+
+// isDecimalUint reports whether v is an unsigned number of at most bits bits
+// in its one decimal form: no sign and no leading zero.
+func isDecimalUint(v string, bits int) bool {
+	n, err := strconv.ParseUint(v, 10, bits)
+	return err == nil && strconv.FormatUint(n, 10) == v
+}
+
+// validateFactorRecord is the first half of recording a factor: what every
+// write path refuses about the record itself, before any store is read.
+func validateFactorRecord(userID uint64, factor *auth.AuthFactor, rule metadataRule) error {
 	if factor == nil {
-		return 0, &auth.InvalidFactorError{Reason: "factor is nil"}
+		return &auth.InvalidFactorError{Reason: "factor is nil"}
 	}
 	if userID == 0 {
-		return 0, &auth.InvalidFactorError{Reason: "userID must be non-zero"}
+		return &auth.InvalidFactorError{Reason: "userID must be non-zero"}
 	}
 	if !factor.Type.IsValid() {
-		return 0, &auth.FactorTypeUnsupportedError{Type: string(factor.Type)}
+		return &auth.FactorTypeUnsupportedError{Type: string(factor.Type)}
 	}
 	if len(factor.Credential) == 0 {
-		return 0, &auth.InvalidFactorError{Reason: "credential blob is empty"}
+		return &auth.InvalidFactorError{Reason: "credential blob is empty"}
 	}
-	// The server-owned metadata namespace is refused here, at the service,
+	// The server-owned metadata namespaces are refused here, at the service,
 	// rather than in each handler: REST, gRPC, MCP, QUIC, the Unix socket
 	// (which registers the gRPC servicer) and the embedded SDK transport all
 	// reach this method, so one check covers every way in and a new transport
 	// inherits it by construction. Refusing rather than stripping is the
 	// point -- a caller who sets an attestation key and receives a success
 	// would reasonably believe it was recorded (go-qrdb#234).
-	if err := auth.ValidateMetadata(factor.Metadata); err != nil {
+	return rule(factor)
+}
+
+// normaliseFactorRecord sets what the server decides when the caller did not:
+// the owner always, the id and the registration time when they are unset.
+func (s *userAuthFactorService) normaliseFactorRecord(userID uint64, factor *auth.AuthFactor) {
+	factor.UserID = userID
+	if factor.ID == "" {
+		factor.ID = s.idGen()
+	}
+	if factor.RegisteredAt.IsZero() {
+		factor.RegisteredAt = s.nowFunc()
+	}
+}
+
+// stampFactorRecord records what was proved about factor's key and returns
+// the bytes of its primary record. The server, not the caller, says what was
+// proved. The rule has already established the caller supplied no attest_*
+// key, so this never overwrites anything.
+func stampFactorRecord(factor *auth.AuthFactor, attestation auth.VerifiedAttestation) ([]byte, error) {
+	factor.Metadata = attestation.Stamp(factor.Metadata)
+	data, err := json.Marshal(factor)
+	if err != nil {
+		return nil, &auth.InvalidFactorError{Reason: "marshal: " + err.Error()}
+	}
+	return data, nil
+}
+
+// buildFactorRecord completes factor as the record of userID and returns its
+// bytes, with exactly the validation, the normalising and the stamp of add,
+// which runs the same three steps around its own store checks.
+func (s *userAuthFactorService) buildFactorRecord(userID uint64, factor *auth.AuthFactor, attestation auth.VerifiedAttestation, rule metadataRule) ([]byte, error) {
+	if err := validateFactorRecord(userID, factor, rule); err != nil {
+		return nil, err
+	}
+	s.normaliseFactorRecord(userID, factor)
+	return stampFactorRecord(factor, attestation)
+}
+
+// add is the single write path behind Add, AddConditional and AddAttested.
+// AddAttested differs in two things only: the attestation that is stamped, and
+// the rule, which lets it carry the passkey keys. Every other validation,
+// including the refusal of caller-supplied attest_* keys, is shared so the
+// trusted path cannot drift looser than the wire path.
+func (s *userAuthFactorService) add(ctx context.Context, userID uint64, factor *auth.AuthFactor, attestation auth.VerifiedAttestation, cond *auth.FactorAddCondition, rule metadataRule) (uint64, error) {
+	if err := validateFactorRecord(userID, factor, rule); err != nil {
 		return 0, err
 	}
 	if cond != nil {
@@ -417,14 +533,7 @@ func (s *userAuthFactorService) add(ctx context.Context, userID uint64, factor *
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Normalise.
-	factor.UserID = userID
-	if factor.ID == "" {
-		factor.ID = s.idGen()
-	}
-	if factor.RegisteredAt.IsZero() {
-		factor.RegisteredAt = s.nowFunc()
-	}
+	s.normaliseFactorRecord(userID, factor)
 
 	lookupKey := lookupKeyFor(factor.Type, factor.Credential)
 	if existingID, err := s.lookupFactorID(ctx, factor.Type, factor.Credential); err == nil && existingID != "" {
@@ -436,14 +545,9 @@ func (s *userAuthFactorService) add(ctx context.Context, userID uint64, factor *
 		}
 	}
 
-	// The server, not the caller, says what was proved. ValidateMetadata has
-	// already established the caller supplied nothing in the namespace, so
-	// this never overwrites anything.
-	factor.Metadata = attestation.Stamp(factor.Metadata)
-
-	data, err := json.Marshal(factor)
+	data, err := stampFactorRecord(factor, attestation)
 	if err != nil {
-		return 0, &auth.InvalidFactorError{Reason: "marshal: " + err.Error()}
+		return 0, err
 	}
 
 	// Primary record, reserved: an ID already in use is refused here, before
@@ -1183,7 +1287,7 @@ func (s *userAuthFactorService) emitDeleted(ctx context.Context, f *auth.AuthFac
 // factor is recorded as auth.Unattested for the same reason Add's is: a
 // rotation is the other way a factor the server never verified is written.
 func (s *userAuthFactorService) Rotate(ctx context.Context, oldID string, newFactor *auth.AuthFactor) error {
-	return s.rotate(ctx, oldID, newFactor, auth.Unattested())
+	return s.rotate(ctx, oldID, newFactor, auth.Unattested(), callerMetadata)
 }
 
 // RotateAttested implements AttestationRecorder.
@@ -1191,11 +1295,11 @@ func (s *userAuthFactorService) RotateAttested(ctx context.Context, oldID string
 	if err := attestation.Validate(); err != nil {
 		return err
 	}
-	return s.rotate(ctx, oldID, newFactor, attestation)
+	return s.rotate(ctx, oldID, newFactor, attestation, recordedMetadata)
 }
 
 // rotate is the single write path behind Rotate and RotateAttested; see add.
-func (s *userAuthFactorService) rotate(ctx context.Context, oldID string, newFactor *auth.AuthFactor, attestation auth.VerifiedAttestation) error {
+func (s *userAuthFactorService) rotate(ctx context.Context, oldID string, newFactor *auth.AuthFactor, attestation auth.VerifiedAttestation, rule metadataRule) error {
 	if newFactor == nil {
 		return &auth.InvalidFactorError{Reason: "newFactor is nil"}
 	}
@@ -1228,7 +1332,7 @@ func (s *userAuthFactorService) rotate(ctx context.Context, oldID string, newFac
 	}
 	// Same rule as Add: rotation is the other way a caller supplies metadata
 	// for a factor the server never verified.
-	if err := auth.ValidateMetadata(newFactor.Metadata); err != nil {
+	if err := rule(newFactor); err != nil {
 		return err
 	}
 	if newFactor.ID == "" {

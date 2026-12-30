@@ -31,6 +31,7 @@ import (
 var _ UserServicer = (*routingUserService)(nil)
 var _ CertActivator = (*routingUserService)(nil)
 var _ PendingActivator = (*routingUserService)(nil)
+var _ PendingActivationPreparer = (*routingUserService)(nil)
 
 // routingUserService is a UserServicer decorator that routes each call to
 // the per-tenant kvUserStore backed by the KVStore the StoreResolver
@@ -438,6 +439,44 @@ func (r *routingUserService) ActivatePending(ctx context.Context, userID uint64)
 		return nil, &StoreError{Op: "activate_pending", Detail: "store", Err: ErrActivationUnsupported}
 	}
 	return activator.ActivatePending(ctx, userID)
+}
+
+// PrepareActivation routes on the tenant that holds the user id, as
+// ActivatePending does.
+func (r *routingUserService) PrepareActivation(ctx context.Context, userID uint64) (*PendingActivation, error) {
+	target, err := r.targetTenant(ctx, userID, "prepare pending user activation")
+	if err != nil {
+		return nil, err
+	}
+	preparer, err := r.preparerFor(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	return preparer.PrepareActivation(ctx, userID)
+}
+
+// ActivationCommitted leaves the trail in the store of the activated account's
+// tenant. The activation came from that store, so a store that no longer
+// resolves is the only way to leave nothing, and the commit stands either way.
+func (r *routingUserService) ActivationCommitted(ctx context.Context, activation *PendingActivation) {
+	preparer, err := r.preparerFor(ctx, activation.User.TenantID)
+	if err != nil {
+		return
+	}
+	preparer.ActivationCommitted(ctx, activation)
+}
+
+// preparerFor returns the user store of tenantID as a preparer.
+func (r *routingUserService) preparerFor(ctx context.Context, tenantID string) (PendingActivationPreparer, error) {
+	svc, err := r.storeFor(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	preparer, ok := svc.(PendingActivationPreparer)
+	if !ok {
+		return nil, &StoreError{Op: "prepare_activation", Detail: "store", Err: ErrActivationUnsupported}
+	}
+	return preparer, nil
 }
 
 // DeleteExpiredPending routes to the store of the tenant that holds userID,

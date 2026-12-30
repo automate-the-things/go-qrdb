@@ -627,9 +627,10 @@ func TestToolMappingGuard_DefaultDenyRegression(t *testing.T) {
 	}
 }
 
-// namesSealStore reports whether name, lowercased with non-letters removed,
-// contains "sealstore".
-func namesSealStore(name string) bool {
+// namesEmbeddedOnly reports whether name, lowercased with non-letters removed,
+// names an embedded-only operation: a seal-store verb, or the redemption of an
+// invitation with a factor.
+func namesEmbeddedOnly(name string) bool {
 	letters := make([]byte, 0, len(name))
 	for i := 0; i < len(name); i++ {
 		c := name[i]
@@ -640,28 +641,28 @@ func namesSealStore(name string) bool {
 			letters = append(letters, c)
 		}
 	}
-	return strings.Contains(string(letters), "sealstore")
+	return strings.Contains(string(letters), "sealstore") ||
+		strings.Contains(string(letters), "invitation") && strings.Contains(string(letters), "factor")
 }
 
-// TestToolMappingGuard_NoEmbeddedOnlyTools: the seal-store verbs are
-// embedded-only (ruling 1234, transport.EmbeddedOnlyOperations), so neither
-// the fully wired server nor the sealed-window catalogue serves a seal-store
-// tool.
+// TestToolMappingGuard_NoEmbeddedOnlyTools: the operations of
+// transport.EmbeddedOnlyOperations are embedded-only, so neither
+// the fully wired server nor the sealed-window catalogue serves one.
 func TestToolMappingGuard_NoEmbeddedOnlyTools(t *testing.T) {
 	srv := newFullyWiredGuardServer(t)
 	for name := range srv.MCPServer().ListTools() {
-		if namesSealStore(name) {
-			t.Errorf("MCP tool %q serves an embedded-only seal-store verb (%v)", name, transport.EmbeddedOnlyOperations)
+		if namesEmbeddedOnly(name) {
+			t.Errorf("MCP tool %q serves an embedded-only operation (%v)", name, transport.EmbeddedOnlyOperations)
 		}
 	}
 	for _, st := range builtinToolCatalogue() {
-		if namesSealStore(st.Tool.Name) {
-			t.Errorf("builtin (sealed-window) catalogue names embedded-only seal-store tool %q", st.Tool.Name)
+		if namesEmbeddedOnly(st.Tool.Name) {
+			t.Errorf("builtin (sealed-window) catalogue names embedded-only tool %q", st.Tool.Name)
 		}
 	}
 	for name := range expectedToolPerms {
-		if namesSealStore(name) {
-			t.Errorf("expectedToolPerms lists embedded-only seal-store tool %q", name)
+		if namesEmbeddedOnly(name) {
+			t.Errorf("expectedToolPerms lists embedded-only tool %q", name)
 		}
 	}
 }

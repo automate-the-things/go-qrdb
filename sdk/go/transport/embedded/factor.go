@@ -28,6 +28,9 @@ import (
 
 // MissingUserAuthFactorServiceError is returned by FactorClient when the
 // embedded transport was constructed without WithUserAuthFactorService.
+// LoginClient.BeginLogin returns it too, for a login whose challenge needs the
+// account's factors, when that service is absent or cannot list them strictly
+// (service.StrictUserAuthFactorLister).
 type MissingUserAuthFactorServiceError struct{}
 
 // Error returns a human-readable description.
@@ -66,12 +69,18 @@ type FactorVerifier interface {
 // BeginLoginResponse.ChallengeMetadata and persisted in the login session so
 // it can be threaded back into Verify at FinishLogin time.
 //
+// BeginLogin hands the challenger the active factors of the account the hint
+// names (transport.LoginChallengeRequest.Factors), so an authenticator needs no
+// store of its own to list the credentials it will accept. A factor set that
+// could not be read in full fails BeginLogin before the challenger is called,
+// so an empty list is always an answer and never a failed read.
+//
 // This is the migration seam toward a single tenant-aware FactorAuthenticator:
 // once every registered verifier implements both FactorChallenger and
 // TenantFactorVerifier, the three interfaces collapse into one (no lasting
 // shim — see Phase 2 of the unification plan).
 type FactorChallenger interface {
-	BeginChallenge(ctx context.Context, tenantID string, factorType transport.FactorType, hint string) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+	BeginChallenge(ctx context.Context, req transport.LoginChallengeRequest) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
 }
 
 // TenantFactorVerifier is an OPTIONAL tenant-aware verification capability.
@@ -81,6 +90,42 @@ type FactorChallenger interface {
 // configuration (e.g. the WebAuthn RP id/origin) during proof verification.
 type TenantFactorVerifier interface {
 	VerifyTenant(ctx context.Context, tenantID string, factor *auth.AuthFactor, challenge transport.VerifyChallenge) error
+}
+
+// FactorEnroller verifies that a new authenticator is in its caller's
+// possession before it becomes an account's first factor. It is the
+// enrollment counterpart of FactorVerifier: the embedding host supplies one
+// per factor type with WithFactorEnroller, and go-qrdb ships none.
+type FactorEnroller interface {
+	// Type returns the factor type this enroller handles.
+	Type() transport.FactorType
+
+	// BeginEnrollment issues the challenge a new factor of subject answers.
+	// The transport keeps its own copy of the challenge and the metadata
+	// until one answer consumes it, at the latest at expiresAt; a zero
+	// expiresAt takes the transport's default, which is also the longest.
+	BeginEnrollment(ctx context.Context, subject transport.EnrollSubject) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+
+	// VerifyEnrollment verifies the answer to that challenge and returns the
+	// record to store and what the ceremony proved about the key. A fido2
+	// record carries the auth.MetadataPasskey* values its login needs. Owner,
+	// provenance and attestation metadata are set by the server.
+	VerifyEnrollment(ctx context.Context, subject transport.EnrollSubject, proof transport.EnrollmentProof) (*auth.AuthFactor, auth.VerifiedAttestation, error)
+}
+
+// WithFactorEnroller registers the enroller for its Type(). The last
+// registration for a type wins; a nil enroller is ignored. Without one for
+// fido2, redeeming an invitation with a passkey is refused.
+func WithFactorEnroller(e FactorEnroller) Option {
+	return func(t *Transport) {
+		if e == nil {
+			return
+		}
+		if t.factorEnrollers == nil {
+			t.factorEnrollers = make(map[transport.FactorType]FactorEnroller)
+		}
+		t.factorEnrollers[e.Type()] = e
+	}
 }
 
 // verifyFactor dispatches to the tenant-aware verifier when the registered

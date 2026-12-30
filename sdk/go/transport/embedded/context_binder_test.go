@@ -342,7 +342,9 @@ func TestContextBinder_LastOptionWins(t *testing.T) {
 // TestContextBinder_RefusesEveryRequestMethod walks every request method of
 // *Transport and of each sub-client by reflection: each one must fail with
 // the refusing binder's error. An entry point that dispatches without admit
-// fails here. The discovery floors are the seal gate's, since the binder
+// fails here. The login client and the two verbs that redeem an invitation with
+// a first factor are the exceptions (admitLogin): such a request names no
+// principal, so these methods must answer without a run of the binder. The discovery floors are the seal gate's, since the binder
 // covers the gate's entry points and the allowlisted ones besides.
 func TestContextBinder_RefusesEveryRequestMethod(t *testing.T) {
 	var runs atomic.Int32
@@ -355,7 +357,15 @@ func TestContextBinder_RefusesEveryRequestMethod(t *testing.T) {
 	walked := 0
 	for _, m := range requestMethods() {
 		walked++
-		if err := callZero(v, m); !errors.Is(err, errBinderRefused) {
+		before := runs.Load()
+		err := callZero(v, m)
+		if m.Name == transport.OpBeginRedeemInvitationWithFactor || m.Name == transport.OpRedeemInvitationWithFactor {
+			if errors.Is(err, errBinderRefused) || runs.Load() != before {
+				t.Errorf("%s ran the binder: err = %v, runs %d -> %d", m.Name, err, before, runs.Load())
+			}
+			continue
+		}
+		if !errors.Is(err, errBinderRefused) {
 			t.Errorf("%s with a refusing binder: err = %v, want the binder's error", m.Name, err)
 		}
 	}
@@ -375,13 +385,22 @@ func TestContextBinder_RefusesEveryRequestMethod(t *testing.T) {
 		if dyn.Kind() == reflect.Pointer && dyn.Pointer() == trPtr {
 			continue
 		}
+		isLogin := acc.Name == "LoginClient"
 		for i := 0; i < dyn.NumMethod(); i++ {
 			m := dyn.Type().Method(i)
 			if ft := m.Type; ft.NumOut() == 0 || ft.Out(ft.NumOut()-1) != errorType {
 				continue
 			}
 			subWalked++
-			if err := callZeroBound(dyn.Method(i)); !errors.Is(err, errBinderRefused) {
+			before := runs.Load()
+			err := callZeroBound(dyn.Method(i))
+			if isLogin {
+				if errors.Is(err, errBinderRefused) || runs.Load() != before {
+					t.Errorf("%s.%s ran the binder: err = %v, runs %d -> %d", acc.Name, m.Name, err, before, runs.Load())
+				}
+				continue
+			}
+			if !errors.Is(err, errBinderRefused) {
 				t.Errorf("%s.%s with a refusing binder: err = %v, want the binder's error", acc.Name, m.Name, err)
 			}
 		}

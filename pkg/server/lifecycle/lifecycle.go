@@ -2878,7 +2878,16 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 				n.addCloser(bucket.Close)
 				limiter = bucket
 			}
+			// A redemption with a passkey commits the factor and the
+			// activation in one batch, so it needs both halves or neither.
+			factors, _ := n.UserAuthFactor.(service.InvitationFactors)
+			activation, _ := n.User.(user.PendingActivationPreparer)
+			if factors == nil || activation == nil {
+				factors, activation = nil, nil
+			}
 			invitations := service.NewInvitationService(service.InvitationDeps{
+				Factors:         factors,
+				Activation:      activation,
 				RedeemLimiter:   limiter,
 				RedeemPerSource: ratelimit.Policy{RatePerSecond: perSource.RatePerSecond, Burst: perSource.Burst},
 				RedeemPerTenant: ratelimit.Policy{RatePerSecond: perTenant.RatePerSecond, Burst: perTenant.Burst},

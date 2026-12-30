@@ -3871,6 +3871,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.MessageError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.MessageError.Message	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.MetadataAttestAAGUID	const untyped string = "attest_aaguid"
 github.com/jeremyhahn/go-qrdb/sdk/go.MetadataAttestLevel	const untyped string = "attest_level"
+github.com/jeremyhahn/go-qrdb/sdk/go.MetadataPasskeyFlags	const untyped string = "passkey_flags"
+github.com/jeremyhahn/go-qrdb/sdk/go.MetadataPasskeyPublicKey	const untyped string = "passkey_public_key"
+github.com/jeremyhahn/go-qrdb/sdk/go.MetadataPasskeySignCount	const untyped string = "passkey_sign_count"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodMTLS	const untyped string = "mtls"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodPIV	const untyped string = "piv"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodPeerCred	const untyped string = "peercred"
@@ -4291,6 +4294,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ParsePermission	var func(s string) (github.
 github.com/jeremyhahn/go-qrdb/sdk/go.ParsePlacementPolicy	var func(raw []byte) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ParseShareEnvelope	var func(raw []byte) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.ShareEnvelope, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.PartitionedKVStoreProvider	type = github.com/jeremyhahn/go-qrdb/pkg/dao.PartitionedKVStoreProvider
+github.com/jeremyhahn/go-qrdb/sdk/go.PasskeyMetadataPrefix	const untyped string = "passkey_"
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation	type = github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestation
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation.CollectedAt	field time.Time
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation.Failure	field github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestationFailure
@@ -6896,6 +6900,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKProvider	func(p github.com/jere
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKProviderID	func(id string) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDefaultTenantEntitlements	func(ent *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithEmbeddedCaller	func(cert crypto/tls.Certificate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithFactorEnroller	func(e github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorEnroller) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHTTP3	func(enabled bool) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHeadSignerProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/vlog.HeadSignerProvider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithHolderActLimiter	func(l github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Limiter) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -8996,6 +9001,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginResponse.ChallengeMetad
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginResponse.ExpiresAt	field time.Time `json:"expiresAt"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginResponse.Nonce	field []byte `json:"nonce"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginResponse.SessionID	field string `json:"sessionID"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest.TenantID	field string `json:"tenantID"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest.Token	field string `json:"token"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest.Type	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType `json:"type"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BufferFromBase64	func(src []byte) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BufferFromWire	func(value []byte) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BuildTLSConfig	func(opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.TLSBuildOptions) (*crypto/tls.Config, error)
@@ -10018,6 +10027,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollFactorResponse.FactorName	f
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollFactorResponse.Metadata	field map[string]any `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollFactorResponse.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollFactorResponse.UserID	field string `json:"user_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollSubject	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollSubject.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollSubject.UserID	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollSubject.Username	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert.CertPEM	field string `json:"certPEM"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert.NotAfter	field time.Time `json:"notAfter"`
@@ -10026,6 +10039,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert.TenantID	field strin
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert.Thumbprint	field string `json:"thumbprint"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert.UserID	field uint64 `json:"userID,string"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert.Username	field string `json:"username"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge.Challenge	field []byte `json:"challenge"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge.ChallengeMetadata	field map[string]string `json:"challengeMetadata,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge.ExpiresAt	field time.Time `json:"expiresAt"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge.SessionID	field string `json:"sessionID"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.EnrolledAt	field time.Time `json:"enrolled_at"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.EnrollmentID	field string `json:"enrollment_id"`
@@ -10034,6 +10052,16 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.Metadata	field ma
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.RevokedAt	field *time.Time `json:"revoked_at,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.UserID	field string `json:"user_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentProof	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentProof.Challenge	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentProof.ChallengeMetadata	field map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentProof.MethodMetadata	field map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentProof.Response	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentProof.Type	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentResponse.MethodMetadata	field map[string]string `json:"methodMetadata,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentResponse.Response	field []byte `json:"response"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentResponse.SessionID	field string `json:"sessionID"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrAuthorizationDenied	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrEmbeddedOnly	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse	type struct
@@ -10364,8 +10392,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Invitation.Token	field string `js
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Invitation.UserID	field uint64 `json:"userID,string"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Invitation.Username	field string `json:"username"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.InvitationClient	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.InvitationClient.BeginRedeemInvitationWithFactor	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.InvitationClient.InviteUser	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.InviteUserRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Invitation, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.InvitationClient.RedeemInvitation	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.InvitationClient.RedeemInvitationWithFactor	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorAddResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.InvitationClient.Register	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.InviteUserRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.InviteUserRequest.Email	field string `json:"email,omitempty"`
@@ -10564,6 +10594,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.LockListResponse.Locks	field []*g
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LockReleaseRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LockReleaseRequest.FencingToken	field int64 `json:"fencing_token"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LockReleaseRequest.Key	field string `json:"key"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest.Factors	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.Factor
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest.Hint	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest.Type	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.BeginLogin	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.FinishLogin	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse, error)
@@ -10712,11 +10747,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Op.LeaseID	field int64 `json:"lea
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Op.RangeEnd	field []byte `json:"range_end,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Op.Type	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpType `json:"type"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Op.Value	field []byte `json:"value,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpBeginRedeemInvitationWithFactor	const untyped string = "BeginRedeemInvitationWithFactor"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpDelete	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpType = 2
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpGet	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpType = 1
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpPut	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpType = 0
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpRange	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpType = 3
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpRecover	const untyped string = "recover"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpRedeemInvitationWithFactor	const untyped string = "RedeemInvitationWithFactor"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpRekey	const untyped string = "rekey"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.OpResponse.Count	field int64 `json:"count,omitempty"`
@@ -11026,6 +11063,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReconcileRolesRequest.TenantID	fi
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReconcileRolesResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReconcileRolesResponse.Roles	field []github.com/jeremyhahn/go-qrdb/sdk/go/transport.RoleReconcileResult `json:"roles,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReconcileRolesResponse.TenantID	field string `json:"tenant_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest.Factor	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentResponse `json:"factor"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest.TenantID	field string `json:"tenantID"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest.Token	field string `json:"token"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest.CSRPEM	field string `json:"csrPEM"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest.CertPEM	field string `json:"certPEM,omitempty"`
@@ -12306,7 +12347,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodErr
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError.Method	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.DuplicateModuleMethodError.Module	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger	type interface
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger.BeginChallenge	method(ctx context.Context, tenantID string, factorType github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType, hint string) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorChallenger.BeginChallenge	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginChallengeRequest) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorEnroller	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorEnroller.BeginEnrollment	method(ctx context.Context, subject github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollSubject) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorEnroller.Type	method() github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorEnroller.VerifyEnrollment	method(ctx context.Context, subject github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollSubject, proof github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentProof) (*github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor, github.com/jeremyhahn/go-qrdb/pkg/auth.VerifiedAttestation, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier.Type	method() github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier.Verify	method(ctx context.Context, factor *github.com/jeremyhahn/go-qrdb/pkg/auth.AuthFactor, challenge github.com/jeremyhahn/go-qrdb/sdk/go/transport.VerifyChallenge) error
@@ -12339,6 +12384,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingSessionIssuerErro
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingSessionIssuerError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserAuthFactorServiceError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserAuthFactorServiceError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserServiceError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.MissingUserServiceError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ModuleConn.Invoke	method (*T)(ctx context.Context, method string, args any, reply any, opts ...google.golang.org/grpc.CallOption) error
@@ -12403,6 +12450,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BarrierUnseal	
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BatchDeleteVectors	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.BeginRedeemInvitationWithFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -12599,6 +12647,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.RecoveryOffice
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.RecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.RecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.RedeemInvitation	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.RedeemInvitationWithFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorAddResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.Register	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.RejectJoinRequest	method (*T)(ctx context.Context, id string, reason string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.RelabelAuthFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelResponse, error)
@@ -12742,6 +12791,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithDEKService	func(svc 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithDatabaseService	func(svc github.com/jeremyhahn/go-qrdb/pkg/service.DatabaseServicer) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithEmbeddingService	func(svc github.com/jeremyhahn/go-qrdb/pkg/service.EmbeddingServicer) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithEncryptionMigrator	func(m github.com/jeremyhahn/go-qrdb/pkg/service.EncryptionMigrator) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithFactorEnroller	func(e github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorEnroller) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithFactorVerifier	func(v github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithGroupService	func(svc github.com/jeremyhahn/go-qrdb/pkg/group.GroupServicer) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.WithHolderActLimiter	func(fn github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.HolderActLimitFunc) github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Option
@@ -12810,6 +12860,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BarrierUnseal	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BatchDeleteVectors	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.BeginRedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -13005,6 +13056,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.RecoveryOfficerReg
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.RecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.RecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.RedeemInvitation	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.RedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorAddResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.Register	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.RejectJoinRequest	method (*T)(ctx context.Context, id string, reason string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.RelabelAuthFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelResponse, error)
@@ -13154,6 +13206,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BarrierUnseal	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BatchDeleteVectors	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.BeginRedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -13348,6 +13401,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.RecoveryOfficerRegi
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.RecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.RecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.RedeemInvitation	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.RedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorAddResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.Register	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.RejectJoinRequest	method (*T)(ctx context.Context, id string, reason string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.RelabelAuthFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelResponse, error)
@@ -13541,6 +13595,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BarrierUnseal	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BatchDeleteVectors	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.BeginRedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -13735,6 +13790,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.RecoveryOfficerReg
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.RecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.RecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.RedeemInvitation	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.RedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorAddResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.Register	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.RejectJoinRequest	method (*T)(ctx context.Context, id string, reason string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.RelabelAuthFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelResponse, error)
@@ -13890,6 +13946,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BarrierUnseal	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BatchDeleteVectors	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.BeginRedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -14085,6 +14142,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.RecoveryOfficerReg
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.RecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.RecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.RedeemInvitation	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.RedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorAddResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.Register	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.RejectJoinRequest	method (*T)(ctx context.Context, id string, reason string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.RelabelAuthFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelResponse, error)
@@ -14233,6 +14291,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BarrierUnseal	meth
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BatchDeleteVectors	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchDeleteVectorsResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BatchEmbed	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchEmbedResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BatchUpsert	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BatchUpsertResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.BeginRedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginRedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CancelMove	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VolumePoolMove, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.Capabilities	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CeremonyInitialize	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CeremonyInitializeResponse, error)
@@ -14428,6 +14487,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.RecoveryOfficerReg
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.RecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.RecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.RedeemInvitation	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrolledCert, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.RedeemInvitationWithFactor	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RedeemInvitationFactorRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorAddResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.Register	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RegisterResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.RejectJoinRequest	method (*T)(ctx context.Context, id string, reason string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.RelabelAuthFactor	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.AuthFactorRelabelResponse, error)

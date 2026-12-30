@@ -1669,7 +1669,8 @@ func checkSealedPeerCred(method authMethod, sealed error) error {
 // Normalizing only one side is how a policy silently stops matching the thing
 // it was written to allow. The vocabulary is enforced when a policy is
 // WRITTEN, not here, so a stored entry predating it still matches. Spell the
-// method with auth.MethodMTLS, auth.MethodPIV or auth.MethodWebAuthn.
+// method with auth.MethodMTLS, auth.MethodPIV, auth.MethodWebAuthn or
+// auth.MethodPKCS11.
 func CheckAuthMethod(u *user.User, method string) error {
 	if u == nil || len(u.AuthMethods) == 0 {
 		return nil

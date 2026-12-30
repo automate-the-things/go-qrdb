@@ -45,6 +45,7 @@ validation error, `CertBindingExpiredError` and store errors.
 |---|---|---|---|---|---|---|
 | Invite a user | `POST /users/invite` | `InviteUser` | `user.Invite` | `qrdb_user_invite` | `InviteUser` | `users:invite` |
 | Redeem an invitation | `POST /invitations/redeem` (public) | `RedeemInvitation` (public method) | `invitation.Redeem` (public frame) | `qrdb_invitation_redeem` on the separate, public `/mcp/enroll` server | `RedeemInvitation` | none — unauthenticated |
+| Redeem an invitation with a passkey | — | — | — | — | `BeginRedeemInvitationWithFactor`, then `RedeemInvitationWithFactor` | none — unauthenticated |
 
 Invite is `ScopeSelfStrict`: it acts on the caller's own tenant, same as
 every certificate-enrolment verb. Redeem is the one capability in this
@@ -660,20 +661,93 @@ node mints a login identity. A request on REST, gRPC, QUIC, MCP or Unix runs no
 ceremony: its identity is whatever the authentication chain above produced,
 and the hydrator does not see it.
 
+### Login challenge: `embedded.FactorChallenger`
+
+A login verifier (`node.WithLoginFactorVerifier`) that also implements
+`FactorChallenger` issues the challenge of its factor type, and `BeginLogin`
+hands it the account's factors:
+
+```go
+type FactorChallenger interface {
+	BeginChallenge(ctx context.Context, req transport.LoginChallengeRequest) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+}
+
+type LoginChallengeRequest struct {
+	TenantID string
+	Type     FactorType
+	Hint     string
+	Factors  []Factor
+}
+```
+
+`Factors` holds the active factors of `Type` of the account `Hint` names in
+`TenantID`; the hint is an email address or a username. It is empty when the
+hint is empty, when it names no account, when the account may not
+authenticate, and when the account has no active factor of the type. The four
+cases look the same to the challenger. Whatever it puts into the challenge
+reaches a caller who has proved nothing yet, so a challenger that names
+credentials answers an empty list in the same shape as a filled one.
+
+An account or a factor that cannot be read is never an empty list:
+`BeginLogin` returns that error and opens no login. A transport without a user
+service refuses every login that carries a hint for such a verifier with
+`*embedded.MissingUserServiceError`. A verifier that is
+not a `FactorChallenger` gets a random 32-byte nonce, and no account is read.
+
+The four `LoginClient` calls (`BeginLogin`, `FinishLogin`, `ResolveIdentity`
+and `Logout`) run without the node's context binder (`node.WithContextBinder`): a caller who is logging in
+has no identity to bind yet. The sealed-node gate still applies to them.
+
+### Enrolling a first passkey: `embedded.FactorEnroller`
+
+`node.WithFactorEnroller` registers the host's enroller for one factor type.
+`BeginRedeemInvitationWithFactor` and `RedeemInvitationWithFactor` use the one
+for `fido2`; without it both are refused.
+
+```go
+type FactorEnroller interface {
+	Type() transport.FactorType
+	BeginEnrollment(ctx context.Context, subject transport.EnrollSubject) (challenge []byte, metadata map[string]string, expiresAt time.Time, err error)
+	VerifyEnrollment(ctx context.Context, subject transport.EnrollSubject, proof transport.EnrollmentProof) (*auth.AuthFactor, auth.VerifiedAttestation, error)
+}
+
+type EnrollmentProof struct {
+	Type              FactorType
+	Challenge         []byte            // the server's copy
+	ChallengeMetadata map[string]string // the server's copy
+	Response          []byte            // the caller's
+	MethodMetadata    map[string]string // the caller's
+}
+```
+
+`VerifyEnrollment` returns the factor with its credential id and its
+`passkey_` metadata. The node sets the owner and the provenance, and stamps the
+returned attestation. An error refuses the redemption with the opaque answer
+and leaves the token redeemable. See
+[registration.md](registration.md#redeeming-an-invitation-with-a-passkey) for
+the whole flow.
+
 ### Permitted authentication methods
 
 A non-empty `authMethods` policy is enforced at the authentication gate on
 every transport: an account that authenticated by a method outside it is
 refused with **403** / `PERMISSION_DENIED` (`AuthMethodNotPermittedError`). The
-tokens are `mtls`, `piv` and `webauthn`, exported as `sdk.MethodMTLS`,
-`sdk.MethodPIV` and `sdk.MethodWebAuthn` (`sdk.BuiltinAuthMethods()` lists
-them). A node's vocabulary also holds the name of every authenticator in ITS
+built-in tokens are `mtls`, `piv`, `webauthn` and `pkcs11`
+(`sdk.BuiltinAuthMethods()` lists them); the first three are exported as
+`sdk.MethodMTLS`, `sdk.MethodPIV` and `sdk.MethodWebAuthn`. A node's vocabulary also holds the name of every authenticator in ITS
 chain, so a node that plugs in, say, an `oauth` authenticator can write
 `["mtls","oauth"]` — and a second node in the same process that does not,
 cannot. A create or update naming a token outside that live set is
 refused with **400** / `INVALID_ARGUMENT` (`UnknownAuthMethodError`, a
 validation error). A stored policy is not re-validated on read, and an update
 may keep an entry it already holds.
+
+`LoginClient.FinishLogin` holds the account to the same policy, after the proof
+verified and before a session is issued, and refuses with the same error. The
+factor type decides the method: `mtls`, `piv` and `pkcs11` are their own
+method, and a `fido2` factor logs in by `webauthn`. An account that cannot be
+read refuses the login; a transport without a user service refuses with
+`*embedded.MissingUserServiceError`.
 
 A composing host that runs its own login ceremony enforces the same policy
 with `sdk.CheckAuthMethod(user, method)`, which returns nil or
@@ -925,14 +999,14 @@ ignored, so a body carrying `group_ids` is not refused and nothing is stored.
 (`webauthn`, `piv`, …), distinct from `factors`, which records what it has
 actually enrolled. Trimmed, de-duplicated and **lowercased** — these are
 protocol names from the method vocabulary (the built-in `mtls`, `piv`,
-`webauthn`, plus the name of every authenticator in the configured chain).
+`webauthn` and `pkcs11`, plus the name of every authenticator in the configured chain).
 Empty means no restriction.
 
 It is **enforced**, not merely stored: an authentication that succeeds by a
 method the policy does not list is refused with **403** (gRPC
 `PermissionDenied`) — the credential is valid and retrying the same method will
 never work, so 401 would be the wrong instruction. The check applies only where
-the method is observable to qrdb (its own authenticator chain); a forwarded
+the method is observable to qrdb (its own authenticator chain and the embedded login ceremony); a forwarded
 on-behalf assertion and a capability module's session token are enforced by the
 layer that ran that ceremony.
 

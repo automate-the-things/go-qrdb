@@ -1366,122 +1366,6 @@ func (s *kvUserStore) UpdateUser(ctx context.Context, req *UpdateUserRequest) (*
 // req.ID must equal the record encoded in base; UpdateUser and the
 // cert-binding verbs are the only callers and both read base by that id.
 func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, base []byte) (updated *User, retErr error) {
-	// The identity sets are validated FIRST, before any index key is claimed or
-	// released. They are pure functions of the request, so a request that
-	// cannot produce a valid record must be refused while the store is still
-	// unwritten.
-	//
-	// Deferring them into the apply block below would have left the refusal
-	// dependent on the compensation path — and compensation is best-effort by
-	// construction (it is itself a write that can fail, and reports
-	// IndexCompensationError when it does). Trading a guaranteed no-op for a
-	// probable undo is a bad trade when the check costs nothing.
-	existing := &User{}
-	if uerr := json.Unmarshal(base, existing); uerr != nil {
-		return nil, &StoreError{Op: "update", Detail: "unmarshal", Err: uerr}
-	}
-	// The record as committed, before this request touches it. The fields
-	// below are replaced rather than edited in place, so a shallow copy stays
-	// the committed view.
-	prior := *existing
-
-	// Still before any write. The stored policy is the keep-set: an entry it
-	// already holds may stay even if the vocabulary no longer knows it.
-	authMethods, aerr := normalizeAuthMethods(req.AuthMethods, existing.AuthMethods, s.knownMethod)
-	if aerr != nil {
-		return nil, aerr
-	}
-
-	// Role bindings depend on the record's tenant, so they are checked here,
-	// once it is decoded, and still before the first index mutation.
-	roleBindings, rberr := NormalizeRoleBindings(existing.ID, existing.TenantID, req.RoleBindings)
-	if rberr != nil {
-		return nil, rberr
-	}
-
-	// The lifecycle transition is checked here, immediately after the decode and
-	// still before the first index mutation, so a refused transition is also a
-	// guaranteed no-op. It is validated against the state as COMMITTED — the
-	// bytes this update conditionally swaps against — so a concurrent transition
-	// that beat us here loses that swap rather than having this one layered on
-	// top of a state it never saw.
-	//
-	// `existing` is a local decode: mutating it now writes nothing. Nothing is
-	// persisted until the CompareAndSwap at the end of this function.
-	lifecycleChanged := false
-	if req.Lifecycle != "" {
-		before := existing.Lifecycle
-		if lerr := applyLifecycle(existing, req.Lifecycle); lerr != nil {
-			return nil, lerr
-		}
-		lifecycleChanged = existing.Lifecycle != before
-	}
-
-	// A record whose deletion has BEGUN accepts no edits. Refusing only the
-	// lifecycle transition was not enough: every other field stayed writable, so
-	// a caller could still rename a deleting account, replace its roles, or bind
-	// a certificate to it — and a credential bound after the deletion sweep is
-	// exactly the orphan the marker exists to prevent.
-	//
-	// Re-asserting the state the record already holds is still permitted (it is
-	// how a partially completed deletion is retried); anything that would CHANGE
-	// the record is not.
-	if existing.Lifecycle.Terminal() && !onlyReassertsLifecycle(req) {
-		return nil, &LifecycleTransitionError{
-			ID:   existing.ID,
-			From: existing.Lifecycle,
-			To:   existing.Lifecycle,
-		}
-	}
-
-	// The bootstrap-admin guard, judged on the whole resulting record rather
-	// than per verb: a lifecycle move, a rename, a method-policy change and a
-	// binding change all arrive here, whichever entry point sent them. Like
-	// the checks above it runs before the first index mutation, and against
-	// prior -- the base of the swap below -- so it cannot be raced.
-	if s.requireAdminBinding {
-		next := *existing
-		if req.Username != "" {
-			next.Username = req.Username
-		}
-		if req.AuthMethods != nil {
-			next.AuthMethods = authMethods
-		}
-		if req.CertBindings != nil {
-			next.CertBindings = req.CertBindings
-		}
-		if gerr := s.guardBootstrapAdmin(&prior, &next); gerr != nil {
-			return nil, gerr
-		}
-	}
-
-	// The caller's guard, judged the same way and for the same reason: against
-	// prior, the base of the swap below, so the decision is bound to the
-	// version this write commits over (UpdateUserRequest.Guard).
-	if req.Guard != nil {
-		next := *existing
-		if req.RoleIDs != nil {
-			next.RoleIDs = req.RoleIDs
-		}
-		if req.GroupIDs != nil {
-			next.GroupIDs = req.GroupIDs
-		}
-		if req.pendingGroupIDs != nil {
-			next.PendingGroupIDs = req.pendingGroupIDs
-		}
-		if req.RoleBindings != nil {
-			next.RoleBindings = roleBindings
-		}
-		if req.Attributes != nil {
-			next.Attributes = req.Attributes
-		}
-		if gerr := req.Guard(&prior, &next); gerr != nil {
-			return nil, gerr
-		}
-	}
-
-	idBytes := encodeID(existing.ID)
-
 	// A handle change rewrites a SECONDARY INDEX BEFORE the primary record is
 	// written. If the primary Put then fails, the index has already moved: the
 	// retired handle no longer resolves, the new one resolves to a record whose
@@ -1536,8 +1420,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 	// So the rule is one rule, applied to both: KEEP what the winner needs, undo
 	// what it does not. Both are held as keys rather than closures because that
 	// question can only be asked of a key.
-	var claimedKeys []string
-	var releasedKeys []string
+	built := &userUpdate{}
 	defer func() {
 		if retErr == nil {
 			return
@@ -1572,11 +1455,11 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 
 		// A definite failure changed nothing, so every undo applies: give back
 		// what we claimed, put back what we released.
-		release := claimedKeys
-		restore := releasedKeys
+		release := built.claimedKeys
+		restore := built.releasedKeys
 
 		var lost *ConcurrentUpdateError
-		if errors.As(retErr, &lost) && len(claimedKeys)+len(releasedKeys) > 0 {
+		if errors.As(retErr, &lost) && len(built.claimedKeys)+len(built.releasedKeys) > 0 {
 			needed, cerr := s.handlesTheWinnerNeeds(cctx, req.ID)
 			switch {
 			case cerr != nil:
@@ -1588,18 +1471,18 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 				release, restore = nil, nil
 				failures = append(failures, cerr)
 			default:
-				release = excluding(claimedKeys, needed)
-				restore = intersecting(releasedKeys, needed)
+				release = excluding(built.claimedKeys, needed)
+				restore = intersecting(built.releasedKeys, needed)
 			}
 		}
 
 		for i := len(release) - 1; i >= 0; i-- {
-			if _, err := s.releaseHandle(cctx, release[i], idBytes); err != nil {
+			if _, err := s.releaseHandle(cctx, release[i], built.idBytes); err != nil {
 				failures = append(failures, err)
 			}
 		}
 		for i := len(restore) - 1; i >= 0; i-- {
-			if err := s.restoreHandle(cctx, restore[i], idBytes); err != nil {
+			if err := s.restoreHandle(cctx, restore[i], built.idBytes); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -1613,7 +1496,221 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		}
 	}()
 
+	if berr := s.buildUserUpdate(ctx, req, base, built); berr != nil {
+		return nil, berr
+	}
+	existing, data := built.next, built.data
+
+	// COMMIT conditionally on the version this call read. Losing the swap means
+	// another update committed first; the deferred compensation then releases the
+	// handles this call claimed, so the loser leaves nothing behind. An
+	// unconditional Put here is what let both racers keep their claimed indexes.
+	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
+	if !ok {
+		return nil, &StoreError{Op: "update", Detail: "conditional commit", Err: ErrStoreNotAtomic}
+	}
+	swapped, serr := atomicStore.CompareAndSwap(ctx, primaryKey(existing.ID), base, data)
+	switch {
+	case serr != nil:
+		// AMBIGUOUS, not failed. CompareAndSwap's contract says a non-nil error
+		// means the outcome is UNKNOWN — the swap may have committed and only
+		// the reply been lost. Compensating blindly is a coin flip on which half
+		// of the record to corrupt: if the commit DID land, undoing the index
+		// moves leaves the login key resolving to the old address while the
+		// record carries the new one.
+		//
+		// Guessing is avoidable, so we do not guess: read the record back and
+		// let it say which world we are in. The read is detached from ctx for
+		// the usual reason — the likeliest cause of the failure is that ctx
+		// ended, and a read on it would fail too.
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout)
+		actual, rerr := s.store.Get(rctx, primaryKey(existing.ID))
+		rcancel()
+		switch {
+		case rerr != nil:
+			// Genuinely undecidable. Compensation stands down; the residue — a
+			// handle claimed by a record that may not have adopted it — is
+			// reconcilable, whereas a reverted commit is data loss.
+			return nil, &CommitOutcomeUnknownError{ID: existing.ID, Err: serr}
+		case bytes.Equal(actual, data):
+			// It landed. The indexes already match, so this is the success it
+			// was — and it FALLS THROUGH to the audit path below rather than
+			// returning here. Returning early meant a mutation that actually
+			// committed produced no audit record, precisely during a backend
+			// failure: a security-relevant gap opened by the very branch that
+			// made this case succeed (Codex, PR #191).
+		case bytes.Equal(actual, base):
+			// It did not land, and nothing else has moved: a definite failure,
+			// so the full compensation is correct and safe.
+			return nil, &StoreError{Op: "update", Detail: "put primary", Err: serr}
+		default:
+			// Someone else committed. Release only what we claimed; the winner
+			// owns the handles it retired.
+			return nil, &ConcurrentUpdateError{ID: existing.ID}
+		}
+	case !swapped:
+		return nil, &ConcurrentUpdateError{ID: existing.ID}
+	}
+
+	s.updateCommitted(ctx, &built.prior, existing, built.changed)
+
+	return existing, nil
+}
+
+// updateChanges names what an update moved, for the audit record it leaves.
+type updateChanges struct {
+	email     bool
+	username  bool
+	roles     bool
+	lifecycle bool
+}
+
+// userUpdate is an update built from a record's stored bytes and not yet
+// committed: the record it would store, and what building it already did to
+// the secondary indexes, so that a failure can be compensated.
+type userUpdate struct {
+	// prior is the record as decoded from the base bytes, untouched.
+	prior User
+	// next is the record the update stores, and data its encoding.
+	next *User
+	data []byte
+
+	changed updateChanges
+
+	// idBytes is the index value of the record's id. claimedKeys are the
+	// index entries the build inserted, releasedKeys the ones it removed.
+	idBytes      []byte
+	claimedKeys  []string
+	releasedKeys []string
+}
+
+// buildUserUpdate applies req to the record held in base and leaves the result
+// in built. It moves the secondary indexes a changed handle or binding needs,
+// and it never writes the primary record. A request that changes neither a
+// handle nor a binding therefore writes nothing at all, which is what
+// PrepareActivation relies on. What it moved is in built also when it fails:
+// the caller compensates.
+func (s *kvUserStore) buildUserUpdate(ctx context.Context, req *UpdateUserRequest, base []byte, built *userUpdate) error {
+	// The identity sets are validated FIRST, before any index key is claimed or
+	// released. They are pure functions of the request, so a request that
+	// cannot produce a valid record must be refused while the store is still
+	// unwritten.
+	//
+	// Deferring them into the apply block below would have left the refusal
+	// dependent on the compensation path — and compensation is best-effort by
+	// construction (it is itself a write that can fail, and reports
+	// IndexCompensationError when it does). Trading a guaranteed no-op for a
+	// probable undo is a bad trade when the check costs nothing.
+	existing := &User{}
+	if uerr := json.Unmarshal(base, existing); uerr != nil {
+		return &StoreError{Op: "update", Detail: "unmarshal", Err: uerr}
+	}
+	// The record as committed, before this request touches it. The fields
+	// below are replaced rather than edited in place, so a shallow copy stays
+	// the committed view.
+	prior := *existing
+	built.next, built.prior = existing, prior
+
+	// Still before any write. The stored policy is the keep-set: an entry it
+	// already holds may stay even if the vocabulary no longer knows it.
+	authMethods, aerr := normalizeAuthMethods(req.AuthMethods, existing.AuthMethods, s.knownMethod)
+	if aerr != nil {
+		return aerr
+	}
+
+	// Role bindings depend on the record's tenant, so they are checked here,
+	// once it is decoded, and still before the first index mutation.
+	roleBindings, rberr := NormalizeRoleBindings(existing.ID, existing.TenantID, req.RoleBindings)
+	if rberr != nil {
+		return rberr
+	}
+
+	// The lifecycle transition is checked here, immediately after the decode and
+	// still before the first index mutation, so a refused transition is also a
+	// guaranteed no-op. It is validated against the state as COMMITTED — the
+	// bytes this update conditionally swaps against — so a concurrent transition
+	// that beat us here loses that swap rather than having this one layered on
+	// top of a state it never saw.
+	//
+	// `existing` is a local decode: mutating it now writes nothing. Nothing is
+	// persisted until the CompareAndSwap at the end of this function.
+	if req.Lifecycle != "" {
+		before := existing.Lifecycle
+		if lerr := applyLifecycle(existing, req.Lifecycle); lerr != nil {
+			return lerr
+		}
+		built.changed.lifecycle = existing.Lifecycle != before
+	}
+
+	// A record whose deletion has BEGUN accepts no edits. Refusing only the
+	// lifecycle transition was not enough: every other field stayed writable, so
+	// a caller could still rename a deleting account, replace its roles, or bind
+	// a certificate to it — and a credential bound after the deletion sweep is
+	// exactly the orphan the marker exists to prevent.
+	//
+	// Re-asserting the state the record already holds is still permitted (it is
+	// how a partially completed deletion is retried); anything that would CHANGE
+	// the record is not.
+	if existing.Lifecycle.Terminal() && !onlyReassertsLifecycle(req) {
+		return &LifecycleTransitionError{
+			ID:   existing.ID,
+			From: existing.Lifecycle,
+			To:   existing.Lifecycle,
+		}
+	}
+
+	// The bootstrap-admin guard, judged on the whole resulting record rather
+	// than per verb: a lifecycle move, a rename, a method-policy change and a
+	// binding change all arrive here, whichever entry point sent them. Like
+	// the checks above it runs before the first index mutation, and against
+	// prior -- the base of the swap below -- so it cannot be raced.
+	if s.requireAdminBinding {
+		next := *existing
+		if req.Username != "" {
+			next.Username = req.Username
+		}
+		if req.AuthMethods != nil {
+			next.AuthMethods = authMethods
+		}
+		if req.CertBindings != nil {
+			next.CertBindings = req.CertBindings
+		}
+		if gerr := s.guardBootstrapAdmin(&prior, &next); gerr != nil {
+			return gerr
+		}
+	}
+
+	// The caller's guard, judged the same way and for the same reason: against
+	// prior, the base of the swap below, so the decision is bound to the
+	// version this write commits over (UpdateUserRequest.Guard).
+	if req.Guard != nil {
+		next := *existing
+		if req.RoleIDs != nil {
+			next.RoleIDs = req.RoleIDs
+		}
+		if req.GroupIDs != nil {
+			next.GroupIDs = req.GroupIDs
+		}
+		if req.pendingGroupIDs != nil {
+			next.PendingGroupIDs = req.pendingGroupIDs
+		}
+		if req.RoleBindings != nil {
+			next.RoleBindings = roleBindings
+		}
+		if req.Attributes != nil {
+			next.Attributes = req.Attributes
+		}
+		if gerr := req.Guard(&prior, &next); gerr != nil {
+			return gerr
+		}
+	}
+
+	idBytes := encodeID(existing.ID)
+	built.idBytes = idBytes
+	built.changed.roles = req.RoleIDs != nil
+
 	usernameChanged := req.Username != "" && req.Username != existing.Username
+	built.changed.username = usernameChanged
 
 	if usernameChanged {
 		// CLAIM the new handle before releasing the old one. Claim-then-release
@@ -1624,7 +1721,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		newKey := usernameIndexKey(existing.TenantID, req.Username)
 		holder, cerr := s.claimOrHolder(ctx, newKey, idBytes)
 		if cerr != nil {
-			return nil, &StoreError{Op: "update", Detail: "claim username index", Err: cerr}
+			return &StoreError{Op: "update", Detail: "claim username index", Err: cerr}
 		}
 		// A key already held by THIS user is not a duplicate. Two updates
 		// racing the same user to the same new handle both find it taken by
@@ -1636,11 +1733,11 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		_, other, oerr := heldByOther(holder, existing.ID)
 		switch {
 		case oerr != nil:
-			return nil, &StoreError{Op: "update", Detail: "read username index owner", Err: oerr}
+			return &StoreError{Op: "update", Detail: "read username index owner", Err: oerr}
 		case other:
-			return nil, &UsernameExistsError{Username: req.Username, TenantID: existing.TenantID}
+			return &UsernameExistsError{Username: req.Username, TenantID: existing.TenantID}
 		case holder == nil:
-			claimedKeys = append(claimedKeys, newKey)
+			built.claimedKeys = append(built.claimedKeys, newKey)
 		}
 
 		// Release the old handle only once the new one is held.
@@ -1651,10 +1748,10 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		// on to lose its CAS anyway — so the eviction is pure collateral damage.
 		removed, err := s.releaseHandle(ctx, oldKey, idBytes)
 		if err != nil {
-			return nil, &StoreError{Op: "update", Detail: "delete old username index", Err: err}
+			return &StoreError{Op: "update", Detail: "delete old username index", Err: err}
 		}
 		if removed {
-			releasedKeys = append(releasedKeys, oldKey)
+			built.releasedKeys = append(built.releasedKeys, oldKey)
 		}
 
 		existing.Username = req.Username
@@ -1666,6 +1763,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 	// through — i.e. take over the other account's ceremony.
 	newEmail := NormalizeEmail(req.Email)
 	emailChanged := newEmail != "" && newEmail != existing.Email
+	built.changed.email = emailChanged
 	if emailChanged {
 		// Claim then release, as above. This is the canonical login key, so a
 		// racy check here is the most damaging version of the bug: the loser of
@@ -1674,17 +1772,17 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 		newKey := emailIndexKey(existing.TenantID, newEmail)
 		holder, cerr := s.claimOrHolder(ctx, newKey, idBytes)
 		if cerr != nil {
-			return nil, &StoreError{Op: "update", Detail: "claim email index", Err: cerr}
+			return &StoreError{Op: "update", Detail: "claim email index", Err: cerr}
 		}
 		// Self-owned is not a duplicate — see the username branch above.
 		_, other, oerr := heldByOther(holder, existing.ID)
 		switch {
 		case oerr != nil:
-			return nil, &StoreError{Op: "update", Detail: "read email index owner", Err: oerr}
+			return &StoreError{Op: "update", Detail: "read email index owner", Err: oerr}
 		case other:
-			return nil, &EmailExistsError{Email: newEmail, TenantID: existing.TenantID}
+			return &EmailExistsError{Email: newEmail, TenantID: existing.TenantID}
 		case holder == nil:
-			claimedKeys = append(claimedKeys, newKey)
+			built.claimedKeys = append(built.claimedKeys, newKey)
 		}
 
 		if existing.Email != "" {
@@ -1693,10 +1791,10 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			// matters more here, because this is the login key.
 			removed, err := s.releaseHandle(ctx, oldKey, idBytes)
 			if err != nil {
-				return nil, &StoreError{Op: "update", Detail: "delete old email index", Err: err}
+				return &StoreError{Op: "update", Detail: "delete old email index", Err: err}
 			}
 			if removed {
-				releasedKeys = append(releasedKeys, oldKey)
+				built.releasedKeys = append(built.releasedKeys, oldKey)
 			}
 		}
 
@@ -1769,10 +1867,10 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			}
 			removed, err := s.releaseHandle(ctx, scoped, idBytes)
 			if err != nil {
-				return nil, &StoreError{Op: "update", Detail: "delete old cert index", Err: err}
+				return &StoreError{Op: "update", Detail: "delete old cert index", Err: err}
 			}
 			if removed {
-				releasedKeys = append(releasedKeys, scoped)
+				built.releasedKeys = append(built.releasedKeys, scoped)
 			}
 		}
 
@@ -1783,13 +1881,13 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			legacy := legacyCertThumbprintIndexKey(b.Thumbprint)
 			removed, err := s.releaseHandle(ctx, legacy, idBytes)
 			if err != nil {
-				return nil, &StoreError{Op: "update", Detail: "delete legacy cert index", Err: err}
+				return &StoreError{Op: "update", Detail: "delete legacy cert index", Err: err}
 			}
 			// Only when THIS call removed it. After migration the legacy key is
 			// normally absent, and recording it here would have the rollback
 			// create one that never existed.
 			if removed {
-				releasedKeys = append(releasedKeys, legacy)
+				built.releasedKeys = append(built.releasedKeys, legacy)
 			}
 		}
 
@@ -1814,15 +1912,15 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 			// users cannot both take one because each read it as absent.
 			holder, cerr := s.claimOrHolder(ctx, key, idBytes)
 			if cerr != nil {
-				return nil, &StoreError{Op: "update", Detail: "claim cert index", Err: cerr}
+				return &StoreError{Op: "update", Detail: "claim cert index", Err: cerr}
 			}
 			if holder != nil {
 				boundID, other, oerr := heldByOther(holder, existing.ID)
 				if oerr != nil {
-					return nil, &StoreError{Op: "update", Detail: "read cert index owner", Err: oerr}
+					return &StoreError{Op: "update", Detail: "read cert index owner", Err: oerr}
 				}
 				if other {
-					return nil, &CertBindingConflictError{
+					return &CertBindingConflictError{
 						Thumbprint:   b.Thumbprint,
 						BoundUserID:  boundID,
 						TargetUserID: existing.ID,
@@ -1843,7 +1941,7 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 				// Compensation may only undo what this invocation actually did.
 				continue
 			}
-			claimedKeys = append(claimedKeys, key)
+			built.claimedKeys = append(built.claimedKeys, key)
 		}
 	}
 
@@ -1851,70 +1949,25 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 
 	data, err := json.Marshal(existing)
 	if err != nil {
-		return nil, &StoreError{Op: "update", Detail: "marshal", Err: err}
+		return &StoreError{Op: "update", Detail: "marshal", Err: err}
 	}
+	built.data = data
+	return nil
+}
 
-	// COMMIT conditionally on the version this call read. Losing the swap means
-	// another update committed first; the deferred compensation then releases the
-	// handles this call claimed, so the loser leaves nothing behind. An
-	// unconditional Put here is what let both racers keep their claimed indexes.
-	atomicStore, ok := s.store.(kvstore.AtomicKVStore)
-	if !ok {
-		return nil, &StoreError{Op: "update", Detail: "conditional commit", Err: ErrStoreNotAtomic}
-	}
-	swapped, serr := atomicStore.CompareAndSwap(ctx, primaryKey(existing.ID), base, data)
-	switch {
-	case serr != nil:
-		// AMBIGUOUS, not failed. CompareAndSwap's contract says a non-nil error
-		// means the outcome is UNKNOWN — the swap may have committed and only
-		// the reply been lost. Compensating blindly is a coin flip on which half
-		// of the record to corrupt: if the commit DID land, undoing the index
-		// moves leaves the login key resolving to the old address while the
-		// record carries the new one.
-		//
-		// Guessing is avoidable, so we do not guess: read the record back and
-		// let it say which world we are in. The read is detached from ctx for
-		// the usual reason — the likeliest cause of the failure is that ctx
-		// ended, and a read on it would fail too.
-		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout)
-		actual, rerr := s.store.Get(rctx, primaryKey(existing.ID))
-		rcancel()
-		switch {
-		case rerr != nil:
-			// Genuinely undecidable. Compensation stands down; the residue — a
-			// handle claimed by a record that may not have adopted it — is
-			// reconcilable, whereas a reverted commit is data loss.
-			return nil, &CommitOutcomeUnknownError{ID: existing.ID, Err: serr}
-		case bytes.Equal(actual, data):
-			// It landed. The indexes already match, so this is the success it
-			// was — and it FALLS THROUGH to the audit path below rather than
-			// returning here. Returning early meant a mutation that actually
-			// committed produced no audit record, precisely during a backend
-			// failure: a security-relevant gap opened by the very branch that
-			// made this case succeed (Codex, PR #191).
-		case bytes.Equal(actual, base):
-			// It did not land, and nothing else has moved: a definite failure,
-			// so the full compensation is correct and safe.
-			return nil, &StoreError{Op: "update", Detail: "put primary", Err: serr}
-		default:
-			// Someone else committed. Release only what we claimed; the winner
-			// owns the handles it retired.
-			return nil, &ConcurrentUpdateError{ID: existing.ID}
-		}
-	case !swapped:
-		return nil, &ConcurrentUpdateError{ID: existing.ID}
-	}
-
-	s.emitAudit(ctx, "update", existing.ID, map[string]any{
-		"username":          existing.Username,
-		"email":             existing.Email,
-		"tenantID":          existing.TenantID,
-		"email_changed":     emailChanged,
-		"username_changed":  usernameChanged,
-		"roles_changed":     req.RoleIDs != nil,
-		"role_ids":          existing.RoleIDs,
-		"lifecycle":         string(existing.Lifecycle),
-		"lifecycle_changed": lifecycleChanged,
+// updateCommitted leaves the trail of a committed update: its audit record and
+// the bootstrap admin's deadline metric.
+func (s *kvUserStore) updateCommitted(ctx context.Context, prior, next *User, changed updateChanges) {
+	s.emitAudit(ctx, "update", next.ID, map[string]any{
+		"username":          next.Username,
+		"email":             next.Email,
+		"tenantID":          next.TenantID,
+		"email_changed":     changed.email,
+		"username_changed":  changed.username,
+		"roles_changed":     changed.roles,
+		"role_ids":          next.RoleIDs,
+		"lifecycle":         string(next.Lifecycle),
+		"lifecycle_changed": changed.lifecycle,
 	})
 
 	// The bootstrap admin's deadline metric follows every committed change to
@@ -1923,13 +1976,11 @@ func (s *kvUserStore) updateUserAt(ctx context.Context, req *UpdateUserRequest, 
 	// rename away from the admin (possible only under "enrolled") leaves no
 	// admin to measure.
 	switch {
-	case IsBootstrapAdmin(existing):
-		s.observeBootstrapAdmin(existing)
-	case IsBootstrapAdmin(&prior):
+	case IsBootstrapAdmin(next):
+		s.observeBootstrapAdmin(next)
+	case IsBootstrapAdmin(prior):
 		s.observeBootstrapAdmin(nil)
 	}
-
-	return existing, nil
 }
 
 // DeleteUser removes a user by ID. System users cannot be deleted.

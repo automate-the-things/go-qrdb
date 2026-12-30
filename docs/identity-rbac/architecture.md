@@ -1016,6 +1016,18 @@ of collapsing it, so it classifies as a server fault
 (`pkg/api/errclass`: Internal) rather than the credential refusal
 (Unauthenticated) a bad token gets.
 
+**A passkey can take the certificate's place, in-process only.**
+`InvitationService.RedeemInvitationWithFactor` activates the pending account
+with a first `fido2` factor. Its last write is one guarded batch: the account's
+activation, the factor, its credential lookup and the factor set, all or none.
+The batch is conditional on the exact account record every check was made on, so
+an account that was disabled, given a role or bound to a certificate in the
+meantime is not activated. A key-pinned invitation is refused, since it promises
+one certificate key. Every read of the factor store and the gating audit record
+(`factor.enroll`) come before the token is spent, so a refusal there leaves it
+redeemable. See
+[registration.md](registration.md#redeeming-an-invitation-with-a-passkey).
+
 Because the caller is unauthenticated, two further controls apply only to
 redemption:
 
@@ -1311,7 +1323,9 @@ the policy is that grant written down.
   qrdb — a forwarded assertion, a capability module's own session token — the
   layer that ran the ceremony enforces it, through the same exported
   `CheckAuthMethod` the middleware runs and with the method spelled by a qrdb
-  constant (`MethodMTLS`, `MethodPIV`, `MethodWebAuthn`).
+  constant (`MethodMTLS`, `MethodPIV`, `MethodWebAuthn`, `MethodPKCS11`). The
+  embedded login ceremony does so itself: `FinishLogin` refuses a method
+  outside the policy after the proof verified, and issues no session.
 - **Group membership is not a qrdb field.** qrdb authorization resolves
   user → role bindings → roles → permissions, and nothing in it reads a group.
   A layer that needs group membership stores it itself.

@@ -1035,6 +1035,22 @@ type InvitationClient interface {
 	// required first: an unconnected client dials for this one call.
 	RedeemInvitation(ctx context.Context, req *RedeemInvitationRequest) (*EnrolledCert, error)
 
+	// BeginRedeemInvitationWithFactor is EMBEDDED ONLY: every remote
+	// transport refuses it with *EmbeddedOnlyError. It is UNAUTHENTICATED,
+	// as RedeemInvitation is. It checks the token without spending it and
+	// returns the challenge the host's enroller issued for the invited
+	// account's first passkey. Only FactorTypeFIDO2 is served.
+	BeginRedeemInvitationWithFactor(ctx context.Context, req *BeginRedeemInvitationFactorRequest) (*EnrollmentChallenge, error)
+
+	// RedeemInvitationWithFactor is EMBEDDED ONLY and UNAUTHENTICATED, as
+	// BeginRedeemInvitationWithFactor is, and answers its challenge. The
+	// host's enroller verifies the response; the token is then spent and the
+	// account activated with the passkey as its first factor, both or
+	// neither. No session is issued: the invitee signs in with the passkey.
+	// A *user.CommitOutcomeUnknownError means the account may have been
+	// activated: read it again before inviting anew.
+	RedeemInvitationWithFactor(ctx context.Context, req *RedeemInvitationFactorRequest) (*AuthFactorAddResponse, error)
+
 	// Register is UNAUTHENTICATED: a caller with no account asks for one in
 	// an open tenant, presenting a CSR for their own key (or a
 	// bring-your-own certificate over it). The tenant's registration mode

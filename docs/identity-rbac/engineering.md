@@ -642,6 +642,31 @@ successful redemption calls `InvitationStore.Activate` after the account is
 active; a failure there is ignored, because the re-invite path checks the
 account's own lifecycle state before it reaches the store.
 
+**Redemption with a passkey is its own capability.**
+`service.InvitationFactorRedeemer` (`pkg/service/invitation_factor.go`) is
+implemented by `*InvitationService` and is not part of `InvitationServicer`, so
+no network handler can reach it. It needs two more dependencies, which
+`lifecycle` takes from the node's services by assertion: `InvitationDeps.Factors`
+(`service.InvitationFactors`) and `InvitationDeps.Activation`
+(`user.PendingActivationPreparer`). Without them the call is refused with
+`*CertEnrollmentNotConfiguredError`. The order in `RedeemInvitationWithFactor`
+is what makes a refusal free:
+
+1. tenant, throttles, token, and one read of the account
+   (`PrepareActivation`), which keeps the raw bytes it decoded;
+2. the host's proof, through the request's `Enrol`;
+3. the gating audit record;
+4. `PrepareFirstFactor`: every read of the factor store, with the legacy
+   records placed first;
+5. `InvitationStore.Redeem`, which spends the token;
+6. `FirstFactorEnrolment.Commit`: one guarded batch over both the account's and
+   the factor's keys. A store that cannot run a guarded batch is refused in
+   step 4, with `ErrUserAuthFactorAtomicStoreRequired`.
+
+A response the store lost is reconciled by reading the account and the factor
+back; `*user.CommitOutcomeUnknownError` is what is left when that cannot
+decide, and then no settling audit record is written.
+
 **The invitation-store layer (`pkg/invite`) is a bearer-secret store, not a
 generic KV wrapper.** `Entity.TokenHash` is the only representation of the
 token that ever reaches storage; `Entity.KeyPin`, when set, is NOT a secret
@@ -918,10 +943,14 @@ Unix socket, MCP and the embedded transport — carries the full surface.
   its authenticator chain observes; a layer that runs its own ceremony (a PIV or
   WebAuthn login handler) calls the same function rather than restating the
   rule. `TestCheckAuthMethod_IsTheMiddlewareRule` pins that the two agree on
-  every observed method.
+  every observed method. The embedded `FinishLogin` is such a layer: it reads
+  the account after the proof verified and calls the function with the method of
+  the factor type (`loginAuthMethods`). `TestFinishLogin_RefusesMethodOutsidePolicy`
+  pins the refusal.
 - **The method tokens are qrdb constants.** `auth.MethodMTLS` (`"mtls"`),
   `auth.MethodPIV` (`"piv"`) and `auth.MethodWebAuthn` (`"webauthn"`), each
-  re-exported by the SDK. A method is a way in, not an enrolled factor, so
+  re-exported by the SDK, and `auth.MethodPKCS11` (`"pkcs11"`), which only the
+  embedded login observes. A method is a way in, not an enrolled factor, so
   there is no `"fido2"` method: a FIDO2 authenticator is presented through the
   WebAuthn ceremony. PIV and mTLS are separate tokens so a policy can permit one
   without the other.
@@ -943,7 +972,7 @@ Unix socket, MCP and the embedded transport — carries the full surface.
   `TestWithAuthenticators_PositionDecidesTheEmbeddedCaller` pins them on the
   embedded client's forwarding caller.
 - **The vocabulary is the node's own auth chain, enforced on write.** It is
-  the built-in `mtls`, `piv` and `webauthn` plus the `Name()` of every
+  the built-in `mtls`, `piv`, `webauthn` and `pkcs11` plus the `Name()` of every
   authenticator in THAT node's chain — including those an embedder plugs in
   through `wiring.AuthMiddlewareConfig.ExtraAuthenticators` or the SDK node's
   `WithAuthenticators`. The middleware owns
@@ -1395,6 +1424,11 @@ seal-store group. On the embedded transport it is gated by
 `permission.SealStoreManage` (`seal:store_manage`, `ScopeCross`,
 SO-exclusive — not granted to the narrower Admin role), not by the bare
 `IdentityGated` floor.
+
+`BeginRedeemInvitationWithFactor` and `RedeemInvitationWithFactor` are
+embedded-only too (#2707), and public: the invitation token is their only
+authority. They pass `admitLogin`, so the seal gate applies and the context
+binder does not run.
 
 `Health` and the sealed-window bootstrap/unseal verbs (`BarrierInitialize`,
 `BarrierUnseal`, `BarrierInitializeShamir`, `OfficerRegister`,

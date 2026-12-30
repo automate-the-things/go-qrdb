@@ -32,6 +32,10 @@ type ContextBinder func(ctx context.Context) (context.Context, error)
 // reach a handler through it, gated or not. The binder's error is returned
 // unchanged. A nil binder makes New fail with *NilContextBinderError. With
 // no binder installed the context is passed through untouched.
+//
+// The login client (Transport.LoginClient) and the two steps of redeeming an
+// invitation with a passkey are the exceptions: their caller is not signed in
+// yet, so the binder does not run for them.
 func WithContextBinder(b ContextBinder) Option {
 	return func(t *Transport) {
 		t.binder = &contextBinder{bind: b}
@@ -85,10 +89,10 @@ func (e *CeremonyAuthMiddlewareAbsentError) Error() string {
 	return "embedded: " + e.Method + ": a tenant service ceremony call needs the authorization middleware, and this transport has none"
 }
 
-// admit is the one gate every dispatch entry point passes: the sealed-window
-// and awaiting-admin-credential gate, then the context binder. The returned
-// context is the one the entry point hands to the auth middleware and the
-// handler.
+// admit is the one gate every dispatch entry point passes, except the login
+// client's and the passkey redemption's (admitLogin): the sealed-window and awaiting-admin-credential gate,
+// then the context binder. The returned context is the one the entry point
+// hands to the auth middleware and the handler.
 func (t *Transport) admit(ctx context.Context, method string) (context.Context, error) {
 	if err := t.gate(method); err != nil {
 		return ctx, err
@@ -109,6 +113,17 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 		return ctx, t.ceremonyRefused(bctx, method, err)
 	}
 	return bctx, nil
+}
+
+// admitLogin is the gate the login client's methods pass instead of admit: the
+// sealed-window and awaiting-admin-credential gate alone. The caller of a login
+// is by definition not signed in, so it holds no identity for a ContextBinder
+// to bind, and each login method decides on what the call itself carries: the
+// proof, or the bearer. Nothing a login method does rests on an identity in the
+// context. The two steps of redeeming an invitation with a passkey pass it for
+// the same reason: the token is their authority.
+func (t *Transport) admitLogin(method string) error {
+	return t.gate(method)
 }
 
 // ceremonyAdmitAuthorized is ceremonyAdmit, and then, for a tenant service

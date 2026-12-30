@@ -282,7 +282,8 @@ const MethodPIV = auth.MethodPIV
 const MethodWebAuthn = auth.MethodWebAuthn
 
 // IsBuiltinAuthMethod reports whether a canonical name is one of qrdb's own
-// method tokens (MethodMTLS, MethodPIV, MethodWebAuthn). A node's full
+// method tokens (MethodMTLS, MethodPIV, MethodWebAuthn and "pkcs11", the token
+// of a login with a key held in a PKCS#11 token). A node's full
 // vocabulary also holds the Name() of every authenticator in its chain; a
 // login method a host wants policies to name must therefore be an
 // authenticator in that chain (node WithAuthenticators).

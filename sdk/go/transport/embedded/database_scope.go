@@ -238,6 +238,8 @@ func (t *Transport) cloneShared() *Transport {
 		sessionIssuer:                t.sessionIssuer,
 		identityHydrator:             t.identityHydrator,
 		loginSessions:                t.loginSessions,
+		factorEnrollers:              t.factorEnrollers,
+		enrollSessions:               t.enrollSessions,
 		poolManager:                  t.poolManager,
 		poolStateStore:               t.poolStateStore,
 		forwarding:                   t.forwarding,

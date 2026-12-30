@@ -581,6 +581,7 @@ through `NewDecisionLogger`: `Subject` becomes `actor`, `Result` becomes
 | `create` / `update` / `delete` / `reconcile` / `create_claim_leaked` | `role:{id}` | role management (`pkg/role`) |
 | `cert.issue` | `cert:{serial}` | every signature by a tenant's login CA (`CertEnrollmentService.SignCertificate`): CSR issuance for an existing account |
 | `cert.enroll` | `user:{id}` | a bring-your-own certificate bound to an existing account (`CertEnrollmentService.EnrollCertificate`) |
+| `factor.enroll` | `authfactor` | a passkey recorded as the first factor of an invited account (`InvitationService.RedeemInvitationWithFactor`), gating: `permitted` before the token is spent, then `success` or `failure:<reason>`; `permitted` alone when the store could not say whether it committed |
 | `cert.revoke` | `cert:{serial}` | every revocation (`DefaultCertProvider.RevokeCert`), deny-by-serial included |
 | `initialize` / `unseal` / `seal` / `quorum-complete` / `distribute` / `change_password` / `enable_encryption` / `import-sealed-blob` / `holder-record-conflict` | `barrier` | every barrier -- system, tenant, database -- through `seal.NewComplianceAuditLogger`; see [../barrier-seal/engineering.md](../barrier-seal/engineering.md#observability) |
 | `auth.authorize` | `{permission}` | the authorization middleware, every decision (`success` or `denied`) |
