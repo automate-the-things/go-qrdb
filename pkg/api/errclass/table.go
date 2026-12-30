@@ -1095,6 +1095,7 @@ var identityRules = []rule{
 	as(&serviceprincipal.NameTakenError{}, AlreadyExists),
 	as(&serviceprincipal.CertificateBoundError{}, AlreadyExists),
 	is(serviceprincipal.ErrNoSecretStore, FailedPrecondition),
+	is(serviceprincipal.ErrNoAuditSink, FailedPrecondition),
 	as(&serviceprincipal.ValidationError{}, InvalidArgument),
 	as(&serviceprincipal.ConflictError{}, Aborted),
 	// IAM groups map like their role equivalents.

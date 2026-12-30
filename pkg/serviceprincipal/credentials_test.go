@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -584,7 +586,7 @@ func TestCredentialVerbsOnASealedTenant(t *testing.T) {
 func TestCredentialAudit(t *testing.T) {
 	_, _, plain := newBinding(t)
 	log := &recorder{}
-	s := WithAudit(plain, log)
+	s := WithAudit(plain, log, audit.FailClosed)
 	ctx := auth.WithIdentity(in("acme"), &auth.Identity{Subject: "7", TenantID: "acme"})
 	p := mustCreate(t, plain, ctx, "a")
 	c := mustBind(t, s, ctx, p.ID, strings.ToUpper(issuerA), "w").Credentials[0]
@@ -600,19 +602,22 @@ func TestCredentialAudit(t *testing.T) {
 		{AuditActionCreateClientCredential, made.CredentialID},
 		{AuditActionUnbindCredential, c.ID},
 	}
-	if len(log.events) != len(want) {
-		t.Fatalf("%d events, want %d", len(log.events), len(want))
+	events := log.done()
+	if len(events) != len(want) || len(log.events) != 2*len(want) {
+		t.Fatalf("%q, want each verb permitted and done", log.outcomes())
 	}
 	for i, ev := range log.events {
-		if ev.Action != want[i].action || ev.Actor != "7" || ev.TenantID != "acme" || ev.Resource != "service_principal:"+p.ID ||
-			ev.Attributes["credential_id"] != want[i].credential || ev.Attributes["name"] != "a" {
-			t.Fatalf("event %d = %+v, want %+v", i, ev, want[i])
-		}
 		if data, err := json.Marshal(ev); err != nil || bytes.Contains(data, []byte(made.Secret)) {
 			t.Fatalf("event %d holds the secret (%v)", i, err)
 		}
 	}
-	if a := log.events[0].Attributes; a["certificate_name"] != "w" || a["certificate_issuer"] != issuerA {
+	for i, ev := range events {
+		if ev.Action != want[i].action || ev.Actor != "7" || ev.TenantID != "acme" || ev.Resource != "service_principal:"+p.ID ||
+			ev.Attributes["credential_id"] != want[i].credential || ev.Attributes["name"] != "a" {
+			t.Fatalf("event %d = %+v, want %+v", i, ev, want[i])
+		}
+	}
+	if a := events[0].Attributes; a["certificate_name"] != "w" || a["certificate_issuer"] != issuerA {
 		t.Fatalf("bind attributes = %v", a)
 	}
 	// A refused verb is not recorded as done.
@@ -622,8 +627,79 @@ func TestCredentialAudit(t *testing.T) {
 	for _, err := range []error{e1, e2, e3} {
 		wantAs[*NotFoundError](t, "a verb on no record", err)
 	}
-	if len(log.events) != len(want) {
-		t.Fatalf("a failed verb was audited as done: %+v", log.events[len(want):])
+	if got := log.done(); len(got) != len(want) {
+		t.Fatalf("a failed verb was audited as done: %+v", got[len(want):])
+	}
+}
+
+// changes are the changes of the principal p, which holds the credential c.
+func changes(s Store, ctx context.Context, p *ServicePrincipal, c string) map[string]func() error {
+	return map[string]func() error{
+		"create":        func() error { _, err := s.Create(ctx, &CreateRequest{Name: "other"}); return err },
+		"disable":       func() error { _, err := s.Disable(ctx, p.ID); return err },
+		"delete":        func() error { _, err := s.Delete(ctx, p.ID); return err },
+		"bind":          func() error { _, err := bind(s, ctx, p.ID, issuerB, "v"); return err },
+		"create client": func() error { _, err := s.CreateClientCredential(ctx, p.ID); return err },
+		"unbind":        func() error { _, err := s.Unbind(ctx, p.ID, c); return err },
+	}
+}
+
+// requireUnchanged checks that the tenant's one record is p.
+func requireUnchanged(t *testing.T, plain Store, ctx context.Context, p *ServicePrincipal) {
+	t.Helper()
+	all, err := plain.List(ctx, &ListRequest{})
+	if err != nil || len(all.ServicePrincipals) != 1 || !reflect.DeepEqual(all.ServicePrincipals[0], p) {
+		t.Fatalf("records = %+v, %v; want only %+v", all, err, p)
+	}
+}
+
+// TestCredentialChangesNeedAnAuditSink: nothing records a change of a
+// principal's credentials, so none is made. A record with no credential needs
+// no sink.
+func TestCredentialChangesNeedAnAuditSink(t *testing.T) {
+	_, _, plain := newBinding(t)
+	ctx := in("acme")
+	p := mustCreate(t, plain, ctx, "a")
+	p = mustBind(t, plain, ctx, p.ID, issuerA, "w")
+	s := WithAudit(plain, nil, audit.FailOpen)
+	verbs := changes(s, ctx, p, p.Credentials[0].ID)
+	for _, verb := range []string{"bind", "create client", "unbind", "delete"} {
+		if err := verbs[verb](); !errors.Is(err, ErrNoAuditSink) {
+			t.Errorf("%s without an audit sink = %v, want ErrNoAuditSink", verb, err)
+		}
+		requireUnchanged(t, plain, ctx, p)
+	}
+	q := mustCreate(t, s, ctx, "b")
+	_, e1 := s.Disable(ctx, q.ID)
+	_, e2 := s.Delete(ctx, q.ID)
+	if err := errors.Join(e1, e2); err != nil {
+		t.Fatalf("a record without credentials: %v", err)
+	}
+	_, err := s.Delete(ctx, q.ID)
+	wantAs[*NotFoundError](t, "Delete of a deleted one", err)
+}
+
+// TestChangeWithoutItsRecord: under the fail-closed posture a change whose
+// record cannot be written is not made; under fail-open it is.
+func TestChangeWithoutItsRecord(t *testing.T) {
+	_, _, plain := newBinding(t)
+	ctx := in("acme")
+	p := mustCreate(t, plain, ctx, "a")
+	p = mustBind(t, plain, ctx, p.ID, issuerA, "w")
+	log := &recorder{err: errDown}
+	for verb, do := range changes(WithAudit(plain, log, audit.FailClosed), ctx, p, p.Credentials[0].ID) {
+		err := do()
+		wantAs[*audit.GateError](t, verb, err)
+		if !errors.Is(err, errDown) {
+			t.Errorf("%s = %v, want the sink's error in it", verb, err)
+		}
+		requireUnchanged(t, plain, ctx, p)
+	}
+	open := changes(WithAudit(plain, log, audit.FailOpen), ctx, p, p.Credentials[0].ID)
+	for _, verb := range []string{"create", "bind", "create client", "unbind", "disable", "delete"} {
+		if err := open[verb](); err != nil {
+			t.Errorf("%s under fail-open = %v", verb, err)
+		}
 	}
 }
 

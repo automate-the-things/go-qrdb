@@ -1865,7 +1865,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		return nil, &GroupServiceError{Err: err}
 	}
 	n.Group = groupSvc
-	n.ServicePrincipals, err = BuildServicePrincipals(iamResolver, authStore, infra.Host, n.Credential, infra.AuditLogger)
+	n.ServicePrincipals, err = BuildServicePrincipals(iamResolver, authStore, infra.Host, n.Credential, infra.AuditLogger, infra.AuditFailurePolicy)
 	if err != nil {
 		return nil, err
 	}

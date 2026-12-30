@@ -26,6 +26,10 @@ var ErrStoreNotAtomic = errors.New("serviceprincipal: store must implement kvsto
 // keeps a client credential's secret.
 var ErrNoSecretStore = errors.New("serviceprincipal: no credential store holds client credentials here")
 
+// ErrNoAuditSink is returned when nothing records a change of a principal's
+// credentials: such a change is not made.
+var ErrNoAuditSink = errors.New("serviceprincipal: no audit sink records a change of credentials here")
+
 // CertificateBoundError is returned when a service principal of the tenant is
 // already bound to the certificate of this name and issuer.
 type CertificateBoundError struct {

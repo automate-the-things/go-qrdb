@@ -2617,11 +2617,9 @@ func runStart(f *startFlags) (err error) {
 				}
 				return err
 			}
-			mgmtResult.servicePrincipals, err = lifecycle.BuildServicePrincipals(mgmtResult.storeResolver, mgmtResult.systemStore, svcHost, svcNode.Credential, complianceAudit)
-			if err != nil {
-				_ = shutdownNode(nodeCloser)
-				return err
-			}
+			// The node's own store: its audit sink reaches the replicated trail
+			// as well as this node's.
+			mgmtResult.servicePrincipals = svcNode.ServicePrincipals
 
 			// Record the resolved separation-of-duties posture in the
 			// replicated system record; a first recording or a change from
@@ -4588,10 +4586,7 @@ type mgmtBootstrapResult struct {
 	// servedGroupSvc is the IAM group store, over the system tenant's
 	// confined runtime view (groups are keyed by tenant inside it).
 	servedGroupSvc group.GroupServicer
-	// systemStore is the system tenant's confined runtime view, and
-	// servicePrincipals the service principal store runStart builds over it
-	// or over storeResolver.
-	systemStore       kvstore.KVStore
+	// servicePrincipals is the node's service principal store.
 	servicePrincipals lifecycle.ServicePrincipals
 	bootUserSvc       user.UserServicer // StaleRead-backed fallback for auth middleware
 	bootRoleSvc       role.RoleServicer // StaleRead-backed fallback for RBAC authorizer
@@ -5052,7 +5047,6 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		servedUserSvc:  servedUserSvc,
 		servedRoleSvc:  servedRoleSvc,
 		servedGroupSvc: servedGroupSvc,
-		systemStore:    systemStore,
 		bootUserSvc:    bootUserSvc,
 		bootRoleSvc:    bootRoleSvc,
 

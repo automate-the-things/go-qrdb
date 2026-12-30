@@ -17,6 +17,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -45,6 +46,7 @@ func TestBuildServices_AClientCredentialLogsIn(t *testing.T) {
 		SealBarrier:       barrier,
 		BarrierRegistry:   registry,
 		CredentialCoreSvc: credSvc,
+		AuditLogger:       audit.NewRingBuffer(16),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -487,7 +487,7 @@ func buildRoutedIAMNode(t *testing.T) (*lifecycle.Node, *seal.BarrierRegistry) {
 }
 
 // buildRoutedIAMNodeOn is buildRoutedIAMNode over a caller-supplied host.
-func buildRoutedIAMNodeOn(t *testing.T, host service.AdminHost) (*lifecycle.Node, *seal.BarrierRegistry) {
+func buildRoutedIAMNodeOn(t *testing.T, host service.AdminHost, opts ...func(*lifecycle.Infra)) (*lifecycle.Node, *seal.BarrierRegistry) {
 	t.Helper()
 
 	hub := watch.NewHub()
@@ -498,7 +498,7 @@ func buildRoutedIAMNodeOn(t *testing.T, host service.AdminHost) (*lifecycle.Node
 	// path, so the registry must be configured with a volume pool.
 	registry := newPooledRegistry(t, barrier)
 
-	node, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
+	infra := lifecycle.Infra{
 		Host:              host,
 		WatchHub:          hub,
 		DataDir:           t.TempDir(),
@@ -506,7 +506,11 @@ func buildRoutedIAMNodeOn(t *testing.T, host service.AdminHost) (*lifecycle.Node
 		BarrierRegistry:   registry,
 		CredentialCoreSvc: credSvc,
 		KeyWrapRegistry:   fakeSoftwareKeyWrapRegistry(),
-	})
+	}
+	for _, opt := range opts {
+		opt(&infra)
+	}
+	node, err := lifecycle.BuildServices(context.Background(), infra)
 	if err != nil {
 		t.Fatalf("BuildServices: %v", err)
 	}
