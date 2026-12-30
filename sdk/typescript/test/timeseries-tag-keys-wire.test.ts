@@ -116,6 +116,33 @@ describe('time-series tag keys (REST)', () => {
         expect(u.searchParams.get('tags')).toBe('hostName=node1');
     });
 
+    it('deleteSeries sends every bound it is given, with its unit when an older server would misread it', async () => {
+        const client = await connected();
+        const urls: string[] = [];
+        vi.stubGlobal('fetch', async (url: string) => {
+            urls.push(url);
+            return new Response(JSON.stringify({ status: 'ok' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        });
+
+        await client.timeSeries!.deleteSeries({ metric: 'cpu', startNs: -2, endNs: 0 });
+        await client.timeSeries!.deleteSeries({ metric: 'cpu', startNs: 0 });
+        await client.timeSeries!.deleteSeries({ metric: 'cpu' });
+        await client.timeSeries!.deleteSeries({ metric: 'cpu', startNs: 0, endNs: 0 });
+        await client.timeSeries!.deleteSeries({ metric: 'cpu', startNs: -1 });
+        await client.timeSeries!.deleteSeries({ metric: 'cpu', startNs: 1, endNs: 2 });
+
+        const bounds = urls.map((url) => {
+            const params = new URL(url).searchParams;
+            return [params.get('start_ns'), params.get('end_ns')];
+        });
+        expect(bounds).toEqual([
+            ['-2ns', '0ns'], ['0', null], [null, null], ['0ns', '0ns'], ['-1ns', null], ['1', '2'],
+        ]);
+    });
+
     it('writePoint and writeBatch send user tag keys verbatim', async () => {
         const client = await connected();
         const wire = capture({});

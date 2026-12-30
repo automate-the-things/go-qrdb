@@ -120,16 +120,7 @@ func (f *FastStateMachine) handleTSDeleteSeries(payload []byte, revision uint64)
 		return sm.Result{}, &ServiceNotConfiguredError{Service: "timeseries"}
 	}
 
-	p, err := protocol.DecodeTSDeleteSeries(payload)
-	if err != nil {
-		return sm.Result{}, &IncompleteDataError{Reason: "ts delete series: " + err.Error()}
-	}
-
-	if err := f.tsStore.DeleteSeries(p.Metric, p.StartNs, p.EndNs, p.Tags); err != nil {
-		return sm.Result{}, &StorageError{Op: "ts-delete-series", Inner: err}
-	}
-
-	return sm.Result{Value: revision}, nil
+	return applyTSDelete(f.tsStore, payload, revision)
 }
 
 // handleTSSetRetention decodes a Time-Series SetRetention command and

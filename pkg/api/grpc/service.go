@@ -1902,10 +1902,10 @@ func (s *qrdbServiceServer) TSDeleteSeries(ctx context.Context, req *pb.TSDelete
 		Tags:   protoTagsToMap(req.GetTags()),
 	}
 
-	if req.GetStartNs() != 0 {
+	if req.StartNs != nil {
 		dr.StartTime = time.Unix(0, req.GetStartNs())
 	}
-	if req.GetEndNs() != 0 {
+	if req.EndNs != nil {
 		dr.EndTime = time.Unix(0, req.GetEndNs())
 	}
 
@@ -1913,6 +1913,12 @@ func (s *qrdbServiceServer) TSDeleteSeries(ctx context.Context, req *pb.TSDelete
 		return nil, mapServiceError(err)
 	}
 	return &emptypb.Empty{}, nil
+}
+
+// TSDeleteRange deletes data points as TSDeleteSeries does. A server that reads
+// a bound in 1970 or before as no bound does not have it.
+func (s *qrdbServiceServer) TSDeleteRange(ctx context.Context, req *pb.TSDeleteSeriesRequest) (*emptypb.Empty, error) {
+	return s.TSDeleteSeries(ctx, req)
 }
 
 // TSGetRetention retrieves the retention policy for a metric.

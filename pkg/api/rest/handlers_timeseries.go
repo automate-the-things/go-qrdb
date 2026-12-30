@@ -15,7 +15,9 @@ package rest
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -187,7 +189,10 @@ func (s *Server) handleTSQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
+	q, ok := parseTSQueryString(w, r)
+	if !ok {
+		return
+	}
 
 	metric := q.Get("metric")
 	if metric == "" {
@@ -213,7 +218,11 @@ func (s *Server) handleTSQuery(w http.ResponseWriter, r *http.Request) {
 	var opts []timeseries.TSQueryOption
 
 	if tagsStr := q.Get("tags"); tagsStr != "" {
-		tags := parseTags(tagsStr)
+		tags, tagsErr := parseTags(tagsStr)
+		if tagsErr != nil {
+			writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: "tags", Err: tagsErr})
+			return
+		}
 		if len(tags) > 0 {
 			opts = append(opts, timeseries.WithTags(tags))
 		}
@@ -282,7 +291,10 @@ func (s *Server) handleTSAggregate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
+	q, ok := parseTSQueryString(w, r)
+	if !ok {
+		return
+	}
 
 	metric := q.Get("metric")
 	if metric == "" {
@@ -421,6 +433,8 @@ func (s *Server) handleTSSeries(w http.ResponseWriter, r *http.Request) {
 //   - start_ns: start time in nanoseconds since epoch (optional)
 //   - end_ns: end time in nanoseconds since epoch (optional)
 //   - tags: comma-separated key=value pairs for filtering (optional)
+//
+// A bound may carry its unit, "0ns" (parseDeleteBound).
 func (s *Server) handleTSDeleteSeries(w http.ResponseWriter, r *http.Request, metric string) {
 	ctx := r.Context()
 	tsSvc := s.tsSvcFor(w, ctx)
@@ -431,18 +445,39 @@ func (s *Server) handleTSDeleteSeries(w http.ResponseWriter, r *http.Request, me
 		return
 	}
 
-	q := r.URL.Query()
+	q, ok := parseTSQueryString(w, r)
+	if !ok {
+		return
+	}
 
 	req := &timeseries.DeleteRequest{
 		Metric: metric,
 	}
 
-	if tagsStr := q.Get("tags"); tagsStr != "" {
-		req.Tags = parseTags(tagsStr)
+	// A delete does not guess: a parameter given twice, or a filter that names
+	// no tag, would remove points the caller did not mean.
+	for param, values := range q {
+		if len(values) > 1 {
+			writeErrorJSON(w, http.StatusBadRequest,
+				&InvalidParameterError{Param: param, Err: errRepeatedParameter})
+			return
+		}
 	}
 
-	if startStr := q.Get("start_ns"); startStr != "" {
-		startNs, err := strconv.ParseInt(startStr, 10, 64)
+	if q.Has("tags") {
+		tags, err := parseTags(q.Get("tags"))
+		if err == nil && len(tags) == 0 {
+			err = &malformedTagError{Pair: q.Get("tags")}
+		}
+		if err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: "tags", Err: err})
+			return
+		}
+		req.Tags = tags
+	}
+
+	if q.Has("start_ns") {
+		startNs, err := parseDeleteBound(q.Get("start_ns"))
 		if err != nil {
 			writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: "start_ns", Err: err})
 			return
@@ -450,8 +485,8 @@ func (s *Server) handleTSDeleteSeries(w http.ResponseWriter, r *http.Request, me
 		req.StartTime = time.Unix(0, startNs)
 	}
 
-	if endStr := q.Get("end_ns"); endStr != "" {
-		endNs, err := strconv.ParseInt(endStr, 10, 64)
+	if q.Has("end_ns") {
+		endNs, err := parseDeleteBound(q.Get("end_ns"))
 		if err != nil {
 			writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: "end_ns", Err: err})
 			return
@@ -568,7 +603,10 @@ func (s *Server) handleTSListMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
+	q, ok := parseTSQueryString(w, r)
+	if !ok {
+		return
+	}
 	prefix := q.Get("prefix")
 
 	limit := 100
@@ -731,7 +769,11 @@ func (s *Server) handleTSRichQuery(w http.ResponseWriter, r *http.Request) {
 		qr.Aggregation = agg
 	}
 
-	consistOpts, consistSpecified, consistOK := parseConsistencyParam(w, r.URL.Query())
+	q, ok := parseTSQueryString(w, r)
+	if !ok {
+		return
+	}
+	consistOpts, consistSpecified, consistOK := parseConsistencyParam(w, q)
 	if !consistOK {
 		return
 	}
@@ -803,20 +845,58 @@ var aggFuncMap = map[string]timeseries.AggFunc{
 	"percentile": timeseries.AggPercentile,
 }
 
+// errRepeatedParameter refuses a delete that names one query parameter twice.
+var errRepeatedParameter = errors.New("rest: parameter given more than once")
+
+// malformedTagError refuses a tag filter with a part that is not key=value, or
+// that names one key twice. Pair is that part.
+type malformedTagError struct {
+	Pair string
+}
+
+// Error returns a human-readable description.
+func (e *malformedTagError) Error() string {
+	return "rest: tag filter is not a list of key=value pairs: " + strconv.Quote(e.Pair)
+}
+
+// parseDeleteBound reads a time bound of a delete: whole nanoseconds since 1970,
+// with or without the unit "ns". An older server reads an end of 0 or less, and
+// a start below 0, as no bound, but it refuses the unit; so a client that needs
+// such a bound kept sends it with the unit.
+func parseDeleteBound(v string) (int64, error) {
+	return strconv.ParseInt(strings.TrimSuffix(v, "ns"), 10, 64)
+}
+
+// parseTSQueryString parses the query string of r. URL.Query drops each pair it
+// cannot decode, so a bound or a tag filter with a bad escape would be a bound
+// or a filter left out, and the request would reach more points than its caller
+// asked for. Here such a query string is answered with 400, and ok is false.
+func parseTSQueryString(w http.ResponseWriter, r *http.Request) (q url.Values, ok bool) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &InvalidParameterError{Param: "query string", Err: err})
+		return nil, false
+	}
+	return q, true
+}
+
 // parseTags parses a comma-separated list of key=value pairs into a map.
 // Example: "region=us-east,env=prod" -> {"region": "us-east", "env": "prod"}.
-func parseTags(s string) map[string]string {
+// A part that is no such pair is an error: without it the filter is wider than
+// the caller wrote it. Empty parts are skipped.
+func parseTags(s string) (map[string]string, error) {
 	tags := make(map[string]string)
-	pairs := strings.Split(s, ",")
-	for _, pair := range pairs {
-		kv := strings.SplitN(pair, "=", 2)
-		if len(kv) == 2 {
-			key := strings.TrimSpace(kv[0])
-			val := strings.TrimSpace(kv[1])
-			if key != "" {
-				tags[key] = val
-			}
+	for pair := range strings.SplitSeq(s, ",") {
+		if strings.TrimSpace(pair) == "" {
+			continue
 		}
+		key, val, found := strings.Cut(pair, "=")
+		key = strings.TrimSpace(key)
+		_, repeated := tags[key]
+		if !found || key == "" || repeated {
+			return nil, &malformedTagError{Pair: pair}
+		}
+		tags[key] = strings.TrimSpace(val)
 	}
-	return tags
+	return tags, nil
 }

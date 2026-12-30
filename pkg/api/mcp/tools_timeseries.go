@@ -66,6 +66,21 @@ func parseExactInt64(req mcp.CallToolRequest, key string) (int64, error) {
 	}
 }
 
+// optionalBound reads the time bound key of a delete. Only a missing or null
+// argument is no bound, the zero time: 0 is 1970, and a value that is no
+// number is refused, because reading it as no bound would delete more than the
+// caller asked for.
+func optionalBound(req mcp.CallToolRequest, key string) (time.Time, error) {
+	if mcp.ParseArgument(req, key, nil) == nil {
+		return time.Time{}, nil
+	}
+	ns, err := parseExactInt64(req, key)
+	if err != nil {
+		return time.Time{}, &ToolArgumentError{Argument: key, Reason: "must be a whole number of nanoseconds"}
+	}
+	return time.Unix(0, ns), nil
+}
+
 // aggFuncMap maps string aggregation function names to AggFunc constants
 // for O(1) dispatch.
 var aggFuncMap = map[string]timeseries.AggFunc{
@@ -444,17 +459,19 @@ func toolTSDeleteSeries() mcp.Tool {
 	return mcp.NewTool("qrdb_ts_delete_series",
 		mcp.WithDescription("Delete time-series data points matching the specified metric, tags, and optional time range."),
 		mcp.WithString("metric",
-			mcp.Required(),
-			mcp.Description("The metric name to delete data for."),
+			mcp.Description("The metric name to delete data for. Required, unless series is given."),
+		),
+		mcp.WithString("series",
+			mcp.Description("The metric name to delete data for, in place of metric. Use it when end is 0 or less or start is below 0: a server that cannot keep such a bound does not know this argument and refuses the call."),
 		),
 		mcp.WithString("tags",
 			mcp.Description(`Optional JSON object of tag filters. Only data points matching all tags are deleted. When empty, all series for the metric are deleted. Example: {"host":"web-01"}.`),
 		),
 		mcp.WithNumber("start",
-			mcp.Description("Start of time range as nanoseconds since Unix epoch (inclusive). 0 or omitted means from the beginning."),
+			mcp.Description("Start of time range as nanoseconds since Unix epoch (inclusive). Omitted means from the beginning; 0 is 1970."),
 		),
 		mcp.WithNumber("end",
-			mcp.Description("End of time range as nanoseconds since Unix epoch (exclusive). 0 or omitted means to the end."),
+			mcp.Description("End of time range as nanoseconds since Unix epoch (inclusive). Omitted means to the end; 0 is 1970."),
 		),
 	)
 }
@@ -467,7 +484,13 @@ func handleTSDeleteSeries(tsSvc service.TimeSeriesServicer) mcpserver.ToolHandle
 		if rerr != nil {
 			return nil, rerr
 		}
-		metric := mcp.ParseString(req, "metric", "")
+		metric, series := mcp.ParseString(req, "metric", ""), mcp.ParseString(req, "series", "")
+		if metric != "" && series != "" {
+			return mcp.NewToolResultError("metric and series name the same thing: give one of them"), nil
+		}
+		if metric == "" {
+			metric = series
+		}
 		if metric == "" {
 			return mcp.NewToolResultError("metric is required"), nil
 		}
@@ -482,11 +505,11 @@ func handleTSDeleteSeries(tsSvc service.TimeSeriesServicer) mcpserver.ToolHandle
 			Tags:   tags,
 		}
 
-		if startNano := mcp.ParseInt64(req, "start", 0); startNano != 0 {
-			deleteReq.StartTime = time.Unix(0, startNano)
+		if deleteReq.StartTime, err = optionalBound(req, "start"); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if endNano := mcp.ParseInt64(req, "end", 0); endNano != 0 {
-			deleteReq.EndTime = time.Unix(0, endNano)
+		if deleteReq.EndTime, err = optionalBound(req, "end"); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 
 		if deleteErr := tsSvc.DeleteSeries(ctx, deleteReq); deleteErr != nil {

@@ -2397,11 +2397,11 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		Metric: req.Metric,
 		Tags:   tagsToMap(req.Tags),
 	}
-	if req.StartNs != 0 {
-		svcReq.StartTime = time.Unix(0, req.StartNs)
+	if req.StartNs != nil {
+		svcReq.StartTime = time.Unix(0, *req.StartNs)
 	}
-	if req.EndNs != 0 {
-		svcReq.EndTime = time.Unix(0, req.EndNs)
+	if req.EndNs != nil {
+		svcReq.EndTime = time.Unix(0, *req.EndNs)
 	}
 
 	err = t.tsSvc.DeleteSeries(ctx, svcReq)

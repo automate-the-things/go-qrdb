@@ -466,6 +466,11 @@ func (s *Storage) Close() error {
 	return nil
 }
 
+// SelectKeys is a no-op without qrdb_ts; the stub builds no keys.
+func SelectKeys(s *Storage, _ bool) *Storage {
+	return s
+}
+
 // View is a no-op without qrdb_ts; the stub reads nothing.
 func (s *Storage) View(_ storage.Reader) *Storage {
 	return s

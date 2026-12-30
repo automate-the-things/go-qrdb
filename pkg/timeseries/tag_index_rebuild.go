@@ -16,13 +16,14 @@
 package timeseries
 
 import (
+	"bytes"
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
-// RebuildTagIndex writes the tag index (KeyPrefixTagIndex + tagKey + ":" +
-// tagValue) for every data point stored in stg, in one batch.
+// RebuildTagIndex writes the tag index for every data point stored in stg, in
+// one batch: the entry of each tag under the keys the point itself has.
 //
 // The tag index carries no metric and no tenant prefix, so a backup unit
 // cannot own it: a strict tenant's tag values would sit in whichever unit
@@ -34,11 +35,11 @@ import (
 // A scan that fails returns a *ReadError, or a *DecodeError for a corrupt
 // point, and writes nothing. A batch that fails returns a *WriteError.
 func RebuildTagIndex(stg storage.Storage) (err error) {
-	tags, err := scanPointTags(stg)
+	entries, err := scanPointTags(stg)
 	if err != nil {
 		return err
 	}
-	if len(tags) == 0 {
+	if len(entries) == 0 {
 		return nil
 	}
 	b := stg.Batch()
@@ -47,8 +48,8 @@ func RebuildTagIndex(stg storage.Storage) (err error) {
 			err = &WriteError{Err: cerr}
 		}
 	}()
-	for kv := range tags {
-		if serr := b.Set([]byte(KeyPrefixTagIndex+kv), []byte{1}); serr != nil {
+	for key := range entries {
+		if serr := b.Set([]byte(key), []byte{1}); serr != nil {
 			return &WriteError{Err: errors.Join(serr, b.Rollback())}
 		}
 	}
@@ -58,20 +59,24 @@ func RebuildTagIndex(stg storage.Storage) (err error) {
 	return nil
 }
 
-// scanPointTags returns the distinct tagKey + ":" + tagValue pairs of every
-// data point stored in stg.
-func scanPointTags(stg storage.Storage) (tags map[string]struct{}, err error) {
+// scanPointTags returns the distinct tag index keys of every data point
+// stored in stg.
+func scanPointTags(stg storage.Storage) (entries map[string]struct{}, err error) {
 	it := stg.NewIterator(&storage.IteratorOptions{
 		LowerBound: []byte(KeyPrefixPoints),
 		UpperBound: storage.PrefixEnd([]byte(KeyPrefixPoints)),
 	})
 	defer func() {
 		if cerr := it.Close(); cerr != nil && err == nil {
-			tags, err = nil, &ReadError{Err: cerr}
+			entries, err = nil, &ReadError{Err: cerr}
 		}
 	}()
-	tags = make(map[string]struct{})
+	entries = make(map[string]struct{})
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		key := it.Key()
+		if bytes.Equal(key, layoutRecordKey) {
+			continue // the one key under the prefix that is no point
+		}
 		// A seal during the copy leaves Value nil with the seal on Error:
 		// that is a retryable read failure, not a corrupt point.
 		raw := it.Value()
@@ -82,12 +87,13 @@ func scanPointTags(stg storage.Storage) (tags map[string]struct{}, err error) {
 		if derr != nil {
 			return nil, derr
 		}
-		for k, v := range p.Tags {
-			tags[k+":"+v] = struct{}{}
+		previous := !bytes.Equal(key, compoundPointKey(p.Metric, p.Timestamp, p.Tags))
+		for name, value := range p.Tags {
+			entries[string(tagIndexKey(name, value, previous))] = struct{}{}
 		}
 	}
 	if ierr := it.Error(); ierr != nil {
 		return nil, &ReadError{Err: ierr}
 	}
-	return tags, nil
+	return entries, nil
 }

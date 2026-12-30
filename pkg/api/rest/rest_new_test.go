@@ -2635,11 +2635,14 @@ func TestParseTags(t *testing.T) {
 		{"region=us-east,env=prod", map[string]string{"region": "us-east", "env": "prod"}},
 		{"single=val", map[string]string{"single": "val"}},
 		{"", map[string]string{}},
-		{"no-equals-sign", map[string]string{}},
 		{" key = val ", map[string]string{"key": "val"}},
+		{"key=a=b,", map[string]string{"key": "a=b"}},
 	}
 	for _, tt := range tests {
-		got := parseTags(tt.input)
+		got, err := parseTags(tt.input)
+		if err != nil {
+			t.Fatalf("parseTags(%q) = %v", tt.input, err)
+		}
 		if len(got) != len(tt.want) {
 			t.Fatalf("parseTags(%q) len = %d, want %d", tt.input, len(got), len(tt.want))
 		}
@@ -2647,6 +2650,12 @@ func TestParseTags(t *testing.T) {
 			if got[k] != v {
 				t.Fatalf("parseTags(%q)[%q] = %q, want %q", tt.input, k, got[k], v)
 			}
+		}
+	}
+	for _, input := range []string{"no-equals-sign", "a=1,b", "=v", "a=1,a=2"} {
+		_, err := parseTags(input)
+		if malformed, ok := errors.AsType[*malformedTagError](err); !ok || malformed.Error() == "" {
+			t.Errorf("parseTags(%q) = %v, want a malformed tag error", input, err)
 		}
 	}
 }
