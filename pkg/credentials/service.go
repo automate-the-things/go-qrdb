@@ -136,6 +136,10 @@ type CredentialService struct {
 	// (withAlgorithms); derived services take the same.
 	algorithms algparams.Selection
 
+	// reserved are the name prefixes the hosting program keeps for itself
+	// (WithReservedPrefixes). A derived tenant service has none.
+	reserved []string
+
 	// sealGate says whether the sealed value format may be written
 	// (SetSealedFormatGate). Never nil; shared with derived services.
 	sealGate *sealedFormatGate
