@@ -194,7 +194,7 @@ var reviewRunnerLabels = map[string]string{"codex": reviewJob, "qwen": "review-o
 // this repository (ci-template v1.80: nightly.yml calls scans.yml).
 const localWorkflowPrefix = "./.github/workflows/"
 
-var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-fts", "coverage", "test-tags", "fips"}
+var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "test-etcdconformance", "coverage-fts", "coverage", "test-tags", "fips"}
 
 // The only ci.yml jobs each ci-template v1.89.0 route may stand on.
 var (
