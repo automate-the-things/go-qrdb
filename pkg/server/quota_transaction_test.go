@@ -239,11 +239,9 @@ func TestQuotaTransactionService_DeleteOfLargeValuesPastReplyLimit(t *testing.T)
 	}
 }
 
-// The puts of a nested transaction, the shape the etcd listener proposes a
-// Txn that keeps a value or lease in (one OpTxn guarded on the kept key),
-// are charged as top-level puts are: the larger nested branch is reserved,
-// a put past the quota is refused before anything is stored, and the usage
-// settles to the nested branch that ran (#2588 review).
+// The puts of a nested transaction are charged as top-level puts are: the
+// larger nested branch is reserved, a put past the quota is refused before
+// anything is stored, and the usage settles to the nested branch that ran.
 func TestQuotaTransactionService_NestedTxnPutsCharged(t *testing.T) {
 	for name, build := range lockScenes {
 		t.Run(name, func(t *testing.T) {
@@ -296,6 +294,49 @@ func TestQuotaTransactionService_NestedTxnPutsCharged(t *testing.T) {
 				if got := acct.Usage(lockTenantA); got != tc.want {
 					t.Fatalf("%s: usage = %d, want %d (the nested branch that ran)", tc.name, got, tc.want)
 				}
+			}
+		})
+	}
+}
+
+// A transaction the apply refuses for the bytes it would store gives its whole
+// reservation back, and one that keeps values takes a tenant past its quota by
+// no more than service.MaxTxnStoredBytes.
+func TestQuotaTransactionService_KeptValuesPastTheApplyLimit(t *testing.T) {
+	const mib = 1 << 20
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			txn, err := build(t).registry.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			ctx := t.Context()
+			acct, _ := newTestAccountant(t, nil)
+			const limit = 9*mib + 100
+			q := newQuotaTransactionService(txn, acct, lockTenantA, limit)
+			var keep []service.Op
+			for i := range 9 {
+				key := []byte{'k', byte('0' + i)}
+				if _, err := q.Execute(ctx, nil, []service.Op{{Type: service.OpPut, Key: key, Value: make([]byte, mib)}}, nil); err != nil {
+					t.Fatalf("put %s: %v", key, err)
+				}
+				keep = append(keep, service.Op{Type: service.OpPut, Key: key, KeepValue: true})
+			}
+			before := acct.Usage(lockTenantA)
+			over := append([]service.Op{{Type: service.OpPut, Key: []byte("beside"), Value: make([]byte, 50)}}, keep...)
+			var refused *service.TxnApplyLimitError
+			if _, err := q.Execute(ctx, nil, over, nil); !errors.As(err, &refused) {
+				t.Fatalf("keeping 9 MiB: %v, want a TxnApplyLimitError", err)
+			}
+			if got := acct.Usage(lockTenantA); got != before {
+				t.Fatalf("usage after the refusal = %d, want %d", got, before)
+			}
+			if _, err := q.Execute(ctx, nil, keep[:7], nil); err != nil {
+				t.Fatalf("keeping 7 MiB: %v", err)
+			}
+			got := acct.Usage(lockTenantA)
+			if got != before+7*mib || got-limit > service.MaxTxnStoredBytes {
+				t.Fatalf("usage after keeping 7 MiB = %d, want %d, at most %d past the quota", got, before+7*mib, service.MaxTxnStoredBytes)
 			}
 		})
 	}

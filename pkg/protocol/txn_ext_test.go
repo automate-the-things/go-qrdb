@@ -261,6 +261,35 @@ func TestTxnResult_RoundTrip(t *testing.T) {
 	}
 }
 
+// A put's kept bytes and a bounded read's matched count travel in fields of
+// their own, together or alone, and never appear as a count of keys read or
+// deleted.
+func TestTxnResult_RoundTripsKeptBytesAndMatched(t *testing.T) {
+	want := []TxnOpResult{
+		{KeptBytes: 1 << 40},
+		{Count: 9, Matched: 4},
+		{Count: 1, Deleted: 2, KeptBytes: 3, Matched: 5, Txn: &TxnResult{Ops: []TxnOpResult{{KeptBytes: 6}}}},
+		{Count: 7, Deleted: 8},
+	}
+	data, err := EncodeTxnResult(&TxnResult{Ops: want})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodeTxnResult(data)
+	if err != nil {
+		t.Fatalf("DecodeTxnResult: %v", err)
+	}
+	for i, w := range want {
+		g := got.Ops[i]
+		if g.Count != w.Count || g.Deleted != w.Deleted || g.KeptBytes != w.KeptBytes || g.Matched != w.Matched {
+			t.Errorf("op %d = %+v, want %+v", i, g, w)
+		}
+	}
+	if n := got.Ops[2].Txn; n == nil || n.Ops[0].KeptBytes != 6 {
+		t.Errorf("nested answer = %+v, want its put to keep 6 bytes", n)
+	}
+}
+
 func TestIsTxnResult_LegacyAndEmpty(t *testing.T) {
 	if IsTxnResult(nil) {
 		t.Fatal("IsTxnResult(nil) = true")
@@ -284,7 +313,7 @@ func TestDecodeTxnResult_RefusesMalformed(t *testing.T) {
 	header := append([]byte{txnResultExtMarker}, u32(1)...)
 	opHead := append(append(append([]byte(nil), header...), 0), u64...)
 	badNested := append([]byte(nil), valid...)
-	badNested[5] = 2
+	badNested[5] = 8
 	nestedMissing := append([]byte(nil), valid...)
 	nestedMissing[5] = 1
 
@@ -312,6 +341,8 @@ func TestDecodeTxnResult_RefusesMalformed(t *testing.T) {
 		{"truncated deleted", append(append([]byte(nil), opHead...), u32(0)...), "truncated deleted count"},
 		{"missing prev kvs", append(append(append([]byte(nil), opHead...), u32(0)...), u64...), "missing key-value count"},
 		{"bad nested marker", badNested, "bad nested marker"},
+		{"truncated kept bytes", append(append([]byte(nil), header...), 2, 0, 0, 0, 0, 0, 0, 0, 0, 1), "txn result:"},
+		{"truncated matched count", append(append([]byte(nil), header...), 4, 0, 0, 0, 0, 0, 0, 0, 0, 1), "txn result:"},
 		{"nested missing", nestedMissing, "missing header"},
 		{"trailing bytes", append(append([]byte(nil), valid...), 0), "trailing bytes"},
 		{"nested too deep", deepData, "nested too deep"},

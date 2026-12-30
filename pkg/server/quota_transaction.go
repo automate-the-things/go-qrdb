@@ -373,7 +373,10 @@ func opsAppliedPutBytes(ops []service.Op, responses []service.OpResponse) int {
 // A put that keeps its key's value (service.Op.KeepValue) stores bytes the
 // reservation could not see, since only the applied entry knows them: what the
 // branch stored past the reservation is charged now, so the tenant's next
-// write is admitted against it.
+// write is admitted against it. One transaction can therefore take a tenant
+// past its quota by the values it kept, at most service.MaxTxnStoredBytes: the
+// apply refuses a branch that stores more. Transactions in flight together
+// can each do so once, since each was admitted before the others settled.
 func (s *quotaTransactionService) settle(reserved, applied int) {
 	if extra := reserved - applied; extra > 0 {
 		s.acct.Release(s.tenantID, int64(extra))

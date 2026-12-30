@@ -22,7 +22,6 @@ import (
 	"sort"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
-	quicraftproto "github.com/jeremyhahn/go-quicraft/pkg/proto"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc"
@@ -70,12 +69,10 @@ func (s *kvServer) keyFloor() []byte {
 }
 
 // resolveKeyFloor is the key floor of the database service svc:
-// clientKeysStart where the store behind it reports that it keeps the 0x00
-// namespace for its own records, allKeysStart otherwise. A service that does
-// not report (a decorator that does not forward
-// service.ZeroNamespaceReporter) gets allKeysStart: a range from it names
-// every key a client can write, so none is skipped, and a store that keeps
-// the 0x00 namespace refuses the range rather than answer part of it.
+// allKeysStart where the store behind it reports that a client can write keys
+// that begin with 0x00, clientKeysStart otherwise. A service that does not
+// report (a decorator that does not forward service.ZeroNamespaceReporter) is
+// taken to keep the 0x00 namespace, as service.ReservesZeroNamespace is.
 func resolveKeyFloor(svc service.MVCCKVServicer) []byte {
 	if service.ReservesZeroNamespace(svc) {
 		return clientKeysStart
@@ -400,6 +397,14 @@ func txnStatus(ctx context.Context, err error) error {
 	if errors.As(err, &tooLarge) {
 		return status.Error(codes.ResourceExhausted, "txn: "+err.Error())
 	}
+	var pastLimit *service.TxnApplyLimitError
+	if errors.As(err, &pastLimit) {
+		return status.Error(codes.ResourceExhausted, "txn: "+err.Error())
+	}
+	var oversized *service.TransactionTooLargeError
+	if errors.As(err, &oversized) {
+		return rpctypes.ErrGRPCRequestTooLarge
+	}
 	var noKey *service.TxnKeepKeyNotFoundError
 	if errors.As(err, &noKey) {
 		// A put keeping the value or lease of an absent key: the whole
@@ -457,49 +462,16 @@ func (s *kvServer) executeTxn(ctx context.Context, req *pb.TxnRequest, compares 
 }
 
 // maxTxnCommandSize is the largest transaction command one Raft log entry
-// (proto.MaxEntrySize) carries.
-const maxTxnCommandSize = int(quicraftproto.MaxEntrySize)
+// carries.
+const maxTxnCommandSize = service.MaxTransactionCommandBytes
 
 // txnExceedsEntry reports whether the transaction command of compares and ops
-// cannot fit in one Raft log entry, decided before anything is encoded. It
-// counts only the keys, range ends and values, every byte of which the
-// encoded command carries, those of nested transactions included, all against
-// one budget, so it never refuses a command that fits: the
-// encoding adds the namespace, framing and fields on top, and a command that
-// passes here but encodes over the entry is refused by the transaction
-// service. It stops counting once the budget is spent, so no sum overflows
-// however many ops share one long range end in memory.
+// cannot fit in one Raft log entry, decided before anything is encoded: each
+// compare and op, a put that keeps its value and an empty nested transaction
+// included, costs its fixed bytes beside those of its keys and value
+// (service.TransactionExceedsEntry). It never refuses a command that fits.
 func txnExceedsEntry(compares []service.Compare, branches ...[]service.Op) bool {
-	budget := maxTxnCommandSize
-	spend := func(parts ...[]byte) bool {
-		for _, p := range parts {
-			if len(p) > budget {
-				return true
-			}
-			budget -= len(p)
-		}
-		return false
-	}
-	var exceeds func(compares []service.Compare, branches ...[]service.Op) bool
-	exceeds = func(compares []service.Compare, branches ...[]service.Op) bool {
-		for _, c := range compares {
-			if spend(c.Key, c.RangeEnd, c.Value) {
-				return true
-			}
-		}
-		for _, ops := range branches {
-			for _, op := range ops {
-				if spend(op.Key, op.RangeEnd, op.Value) {
-					return true
-				}
-				if op.Txn != nil && exceeds(op.Txn.Compares, op.Txn.Success, op.Txn.Failure) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return exceeds(compares, branches...)
+	return service.TransactionExceedsEntry(compares, branches...)
 }
 
 // txnCompares translates etcd compares to the transaction service's. A

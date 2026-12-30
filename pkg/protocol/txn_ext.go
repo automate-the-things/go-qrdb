@@ -70,7 +70,7 @@ const OpFlagReadOptions byte = 0x02
 // an earlier op of the entry gave the key. The op itself carries no value, or
 // no lease. Only a put in the branch that runs is resolved, and one whose key
 // is absent then refuses the whole transaction (EncodeTxnKeepRefusal). The
-// answer's Count of a put keeping its value is the bytes it kept. A replica
+// answer's KeptBytes of a put keeping its value is the bytes it kept. A replica
 // built before the flags refuses the op as unknown, so the proposer sets
 // them only under the etcd-txn-keep gate.
 const (
@@ -433,12 +433,15 @@ type TxnResult struct {
 // TxnOpResult is the answer to one op of an extended transaction.
 type TxnOpResult struct {
 	// Kvs and Count answer a read. A delete's Count is the value bytes it
-	// removed; a put's, the value bytes it kept (OpFlagKeepValue).
+	// removed.
 	Kvs   []*kv.KeyValue
 	Count int64
-	// Deleted is the number of keys a delete removed. A read that sorts or
-	// bounds its keys (ReadOptions.Ordered) answers in it the number of
-	// keys within its bounds, before its limit.
+	// KeptBytes is the value bytes a put kept (OpFlagKeepValue).
+	KeptBytes int64
+	// Matched is the number of keys within the bounds of a read that sorts
+	// or bounds its keys (ReadOptions.Ordered), before its limit.
+	Matched int64
+	// Deleted is the number of keys a delete removed.
 	Deleted int64
 	// PrevKvs are the key-values a put or delete flagged OpFlagPrevKV
 	// replaced or removed.
@@ -446,6 +449,18 @@ type TxnOpResult struct {
 	// Txn answers a nested transaction.
 	Txn *TxnResult
 }
+
+// The bits of the byte an op's answer begins with: whether a nested
+// transaction's answer follows it, and whether its kept bytes and its matched
+// count, each left out when 0, do. Only an op under the etcd-txn-keep or
+// etcd-txn-read-sort gate has either count, so every replica that answers or
+// reads one knows the bits.
+const (
+	txnAnswerNested  byte = 0x01
+	txnAnswerKept    byte = 0x02
+	txnAnswerMatched byte = 0x04
+	txnAnswerKnown        = txnAnswerNested | txnAnswerKept | txnAnswerMatched
+)
 
 // IsTxnResult reports whether an apply result is EncodeTxnResult's rather
 // than EncodeTransactionResult's.
@@ -471,12 +486,24 @@ func appendTxnResult(buf []byte, r *TxnResult) ([]byte, error) {
 	var err error
 	for i := range r.Ops {
 		op := &r.Ops[i]
-		var nested byte
+		var has byte
 		if op.Txn != nil {
-			nested = 1
+			has |= txnAnswerNested
 		}
-		buf = append(buf, nested)
+		if op.KeptBytes != 0 {
+			has |= txnAnswerKept
+		}
+		if op.Matched != 0 {
+			has |= txnAnswerMatched
+		}
+		buf = append(buf, has)
 		buf = binary.LittleEndian.AppendUint64(buf, uint64(op.Count))
+		if op.KeptBytes != 0 {
+			buf = binary.LittleEndian.AppendUint64(buf, uint64(op.KeptBytes))
+		}
+		if op.Matched != 0 {
+			buf = binary.LittleEndian.AppendUint64(buf, uint64(op.Matched))
+		}
 		if buf, err = appendTxnKVs(buf, op.Kvs); err != nil {
 			return nil, err
 		}
@@ -548,10 +575,26 @@ func decodeTxnResult(data []byte, depth int) (*TxnResult, int, error) {
 		if off+1+8 > len(data) {
 			return nil, 0, &InvalidCommandError{Reason: "txn result: truncated op"}
 		}
-		nested := data[off]
+		has := data[off]
+		if has&^txnAnswerKnown != 0 {
+			return nil, 0, &InvalidCommandError{Reason: "txn result: bad nested marker"}
+		}
 		off++
 		op := TxnOpResult{Count: int64(binary.LittleEndian.Uint64(data[off:]))}
 		off += 8
+		for _, extra := range []struct {
+			bit   byte
+			count *int64
+		}{{txnAnswerKept, &op.KeptBytes}, {txnAnswerMatched, &op.Matched}} {
+			if has&extra.bit == 0 {
+				continue
+			}
+			if off+8 > len(data) {
+				return nil, 0, &InvalidCommandError{Reason: "txn result: truncated op"}
+			}
+			*extra.count = int64(binary.LittleEndian.Uint64(data[off:]))
+			off += 8
+		}
 		var n int
 		if op.Kvs, n, err = decodeTxnKVs(data[off:]); err != nil {
 			return nil, 0, err
@@ -566,13 +609,11 @@ func decodeTxnResult(data []byte, depth int) (*TxnResult, int, error) {
 			return nil, 0, err
 		}
 		off += n
-		if nested == 1 {
+		if has&txnAnswerNested != 0 {
 			if op.Txn, n, err = decodeTxnResult(data[off:], depth+1); err != nil {
 				return nil, 0, err
 			}
 			off += n
-		} else if nested != 0 {
-			return nil, 0, &InvalidCommandError{Reason: "txn result: bad nested marker"}
 		}
 		r.Ops = append(r.Ops, op)
 	}

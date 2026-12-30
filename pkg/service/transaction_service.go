@@ -81,6 +81,9 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
 		return nil, err
 	}
+	if TransactionExceedsEntry(compares, successOps, failureOps) {
+		return nil, &TransactionTooLargeError{Max: MaxTransactionCommandBytes}
+	}
 	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
 	if err != nil {
 		return nil, &EncodeRequestError{Err: err}
@@ -112,6 +115,9 @@ func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Com
 	}
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
 		return nil, err
+	}
+	if TransactionExceedsEntry(compares, successOps, failureOps) {
+		return nil, &TransactionTooLargeError{Max: MaxTransactionCommandBytes}
 	}
 	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
 	if err != nil {
@@ -226,19 +232,13 @@ func txnResponse(r *protocol.TxnResult, successOps, failureOps []Op, revision in
 			Kvs:       answer.Kvs,
 			Count:     answer.Count,
 			Deleted:   answer.Deleted,
+			Matched:   answer.Matched,
+			KeptBytes: answer.KeptBytes,
 			PrevKvs:   answer.PrevKvs,
-		}
-		if op.Type == OpPut {
-			// A put's count is the value bytes it kept.
-			responses[i].Count, responses[i].KeptBytes = 0, answer.Count
 		}
 		if op.Type == OpDelete {
 			// A delete's count is the value bytes it removed.
 			responses[i].Count, responses[i].DeletedBytes = 0, answer.Count
-		} else {
-			// Any other op removes nothing: a sorted or bounded read
-			// answers the keys within its bounds there.
-			responses[i].Deleted, responses[i].Matched = 0, answer.Deleted
 		}
 		if op.Type != OpTxn {
 			continue
