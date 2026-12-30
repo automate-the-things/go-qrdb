@@ -259,6 +259,9 @@ func TestHandleCreateDatabase_Members(t *testing.T) {
 	}{
 		{"tenantId", `"acme"`, http.StatusCreated},
 		{"tenant_id", `"acme"`, http.StatusBadRequest},
+		{"tenantID", `"acme"`, http.StatusBadRequest},
+		{"TENANTID", `"acme"`, http.StatusBadRequest},
+		{"tenantid", `"acme"`, http.StatusBadRequest},
 		{"mode", `"remote"`, http.StatusBadRequest},
 		{"connection", `{"transport":"tcp","address":"db.example.com:63003"}`, http.StatusBadRequest},
 		{"surprise", `1`, http.StatusBadRequest},
