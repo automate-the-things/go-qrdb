@@ -35,7 +35,7 @@ import (
 )
 
 // =============================================================================
-// CreateNamespace - Raft Mode Coverage
+// CreateNamespace - Raft Mode
 // =============================================================================
 
 func TestVectorCRUD_CreateNamespace_RaftSuccess(t *testing.T) {
@@ -188,7 +188,7 @@ func TestVectorCRUD_CreateNamespace_RaftWithNilMetadata(t *testing.T) {
 }
 
 // =============================================================================
-// DeleteNamespace - Raft Mode and Error Coverage
+// DeleteNamespace - Raft Mode and Errors
 // =============================================================================
 
 func TestVectorCRUD_DeleteNamespace_RaftSuccess(t *testing.T) {
@@ -303,7 +303,7 @@ func TestVectorCRUD_DeleteNamespace_StorageDeleteError(t *testing.T) {
 }
 
 // =============================================================================
-// UpsertVector - Raft Mode and HNSW Insert Error Coverage
+// UpsertVector - Raft Mode and HNSW Insert Errors
 // =============================================================================
 
 func TestVectorCRUD_UpsertVector_RaftSuccess(t *testing.T) {
@@ -388,7 +388,7 @@ func TestVectorCRUD_UpsertVector_HNSWInsertErrorNonRaft(t *testing.T) {
 	// Inject a mock HNSW index that fails on insert
 	concreteSvc := svc.(*vectorService)
 	concreteSvc.indexMu.Lock()
-	concreteSvc.hnswIndexes["hnsw-ns"] = &coverageMockHNSWIndex{
+	concreteSvc.hnswIndexes["hnsw-ns"] = &stubHNSWIndex{
 		insertFn: func(id uint64, vec []float32) error {
 			return errors.New("hnsw insert failed")
 		},
@@ -426,7 +426,7 @@ func TestVectorCRUD_UpsertVector_DimensionZeroAllowsAnyLength(t *testing.T) {
 }
 
 // =============================================================================
-// DeleteVector - Raft Mode and HNSW Delete Error Coverage
+// DeleteVector - Raft Mode and HNSW Delete Errors
 // =============================================================================
 
 func TestVectorCRUD_DeleteVector_RaftSuccess(t *testing.T) {
@@ -515,7 +515,7 @@ func TestVectorCRUD_DeleteVector_RaftWithHNSWDeleteError(t *testing.T) {
 
 	concreteSvc := svc.(*vectorService)
 	concreteSvc.indexMu.Lock()
-	concreteSvc.hnswIndexes["ns"] = &coverageMockHNSWIndex{
+	concreteSvc.hnswIndexes["ns"] = &stubHNSWIndex{
 		deleteFn: func(id uint64) error {
 			return errors.New("hnsw delete failed")
 		},
@@ -540,7 +540,7 @@ func TestVectorCRUD_DeleteVector_NonRaftWithHNSWDeleteError(t *testing.T) {
 
 	concreteSvc := svc.(*vectorService)
 	concreteSvc.indexMu.Lock()
-	concreteSvc.hnswIndexes["del-ns"] = &coverageMockHNSWIndex{
+	concreteSvc.hnswIndexes["del-ns"] = &stubHNSWIndex{
 		deleteFn: func(id uint64) error {
 			return errors.New("hnsw internal error")
 		},
@@ -565,7 +565,7 @@ func TestVectorCRUD_DeleteVector_NonRaftSuccessWithIndex(t *testing.T) {
 
 	concreteSvc := svc.(*vectorService)
 	concreteSvc.indexMu.Lock()
-	concreteSvc.hnswIndexes["del-ns"] = &coverageMockHNSWIndex{
+	concreteSvc.hnswIndexes["del-ns"] = &stubHNSWIndex{
 		deleteFn: func(id uint64) error {
 			return nil
 		},
@@ -581,7 +581,7 @@ func TestVectorCRUD_DeleteVector_NonRaftSuccessWithIndex(t *testing.T) {
 }
 
 // =============================================================================
-// BatchUpsert - Raft Mode and HNSW Insert Error Coverage
+// BatchUpsert - Raft Mode and HNSW Insert Errors
 // =============================================================================
 
 func TestVectorCRUD_BatchUpsert_RaftSuccess(t *testing.T) {
@@ -675,7 +675,7 @@ func TestVectorCRUD_BatchUpsert_RaftWithHNSWInsertError(t *testing.T) {
 
 	concreteSvc := svc.(*vectorService)
 	concreteSvc.indexMu.Lock()
-	concreteSvc.hnswIndexes["ns"] = &coverageMockHNSWIndex{
+	concreteSvc.hnswIndexes["ns"] = &stubHNSWIndex{
 		insertFn: func(id uint64, vec []float32) error {
 			return errors.New("hnsw insert capacity exceeded")
 		},
@@ -704,7 +704,7 @@ func TestVectorCRUD_BatchUpsert_NonRaftWithHNSWInsertError(t *testing.T) {
 
 	concreteSvc := svc.(*vectorService)
 	concreteSvc.indexMu.Lock()
-	concreteSvc.hnswIndexes["batch-ns"] = &coverageMockHNSWIndex{
+	concreteSvc.hnswIndexes["batch-ns"] = &stubHNSWIndex{
 		insertFn: func(id uint64, vec []float32) error {
 			return errors.New("hnsw dimension mismatch")
 		},
@@ -731,7 +731,7 @@ func TestVectorCRUD_BatchUpsert_NonRaftWithHNSWInsertSuccess(t *testing.T) {
 
 	concreteSvc := svc.(*vectorService)
 	concreteSvc.indexMu.Lock()
-	concreteSvc.hnswIndexes["batch-ns"] = &coverageMockHNSWIndex{
+	concreteSvc.hnswIndexes["batch-ns"] = &stubHNSWIndex{
 		insertFn: func(id uint64, vec []float32) error {
 			return nil
 		},
@@ -751,7 +751,7 @@ func TestVectorCRUD_BatchUpsert_NonRaftWithHNSWInsertSuccess(t *testing.T) {
 }
 
 // =============================================================================
-// loadNamespaces - Index Creation Error Coverage
+// loadNamespaces - Index Creation and Listing Errors
 // =============================================================================
 
 func TestVectorCRUD_LoadNamespaces_MultipleNamespacesSuccess(t *testing.T) {
@@ -824,7 +824,7 @@ func TestVectorCRUD_LoadNamespaces_EmptyNamespaceList(t *testing.T) {
 }
 
 // =============================================================================
-// Validate Functions - Uncovered Branches
+// Validate Functions - Refused Requests
 // =============================================================================
 
 func TestVectorCRUD_ValidateCreateNamespaceRequest_NilRequest(t *testing.T) {
@@ -1046,7 +1046,7 @@ func TestVectorCRUD_ValidateCompactNamespaceRequest_EmptyNamespace(t *testing.T)
 }
 
 // =============================================================================
-// DeleteNamespace - Validation Coverage
+// DeleteNamespace - Validation
 // =============================================================================
 
 func TestVectorCRUD_ValidateDeleteNamespaceRequest_NilRequest(t *testing.T) {
@@ -1157,7 +1157,7 @@ func TestVectorCRUD_BatchUpsert_RaftEnsureHNSWIndexFailure(t *testing.T) {
 }
 
 // =============================================================================
-// Tenant Access - Coverage for CRUD operations with tenant context
+// Tenant Access - CRUD operations with tenant context
 // =============================================================================
 
 func TestVectorCRUD_CreateNamespace_TenantAccessAllowed(t *testing.T) {
@@ -1278,7 +1278,7 @@ func TestVectorCRUD_UpsertVector_RaftHNSWIndexInsertError(t *testing.T) {
 
 	concreteSvc := svc.(*vectorService)
 	concreteSvc.indexMu.Lock()
-	concreteSvc.hnswIndexes["upsert-ns"] = &coverageMockHNSWIndex{
+	concreteSvc.hnswIndexes["upsert-ns"] = &stubHNSWIndex{
 		insertFn: func(id uint64, vec []float32) error {
 			return errors.New("hnsw capacity exceeded")
 		},
@@ -1321,7 +1321,7 @@ func TestVectorCRUD_DeleteVector_RaftWithHNSWIndexSuccess(t *testing.T) {
 
 	concreteSvc := svc.(*vectorService)
 	concreteSvc.indexMu.Lock()
-	concreteSvc.hnswIndexes["ns"] = &coverageMockHNSWIndex{
+	concreteSvc.hnswIndexes["ns"] = &stubHNSWIndex{
 		deleteFn: func(id uint64) error {
 			return nil
 		},
@@ -1414,7 +1414,7 @@ func TestVectorCRUD_BatchUpsert_TenantMatchAllowed(t *testing.T) {
 }
 
 // =============================================================================
-// Non-Raft HNSW Index Interaction Coverage (when no index exists)
+// Non-Raft Writes When No HNSW Index Exists
 // =============================================================================
 
 func TestVectorCRUD_UpsertVector_NonRaftNoIndex(t *testing.T) {
@@ -1488,8 +1488,7 @@ func TestVectorCRUD_BatchUpsert_NonRaftNoIndex(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// vector_metric_index_test.go holds the pkg/service vector tests that build,
-// fill and search a real namespace index. Without qrdb_vector,
+// The tests below build, fill and search a real namespace index. Without qrdb_vector,
 // pkg/vector/hnsw compiles only its stubs, which refuse every index with
 // "vector support not compiled", so these tests run only with the tag (as
 // CI and the Makefile do).

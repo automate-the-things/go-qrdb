@@ -51,8 +51,8 @@ func TestVolumeMoveAudit_RecordsTheStart(t *testing.T) {
 		if ev.Attributes["to_pool"] != "bulk" {
 			t.Fatalf("event %d attributes = %v, want to_pool=bulk", i, ev.Attributes)
 		}
-		// to_pool, ruling 1234's allow_unencrypted_destination and
-		// encryption_dropped, and on the outcome from_pool.
+		// to_pool, allow_unencrypted_destination and encryption_dropped,
+		// and on the outcome from_pool.
 		if ev.Attributes["allow_unencrypted_destination"] != false || ev.Attributes["encryption_dropped"] != false {
 			t.Fatalf("event %d attributes = %v, want allow_unencrypted_destination=false encryption_dropped=false", i, ev.Attributes)
 		}
@@ -100,7 +100,7 @@ func TestVolumeMoveAudit_GateFollowsThePolicy(t *testing.T) {
 	settle(&volume.Move{FromPool: "fast"}, nil)
 }
 
-// TestVolumeMoveAudit_EncryptionDropRecord: ruling 1234, a start that drops
+// TestVolumeMoveAudit_EncryptionDropRecord: a start that drops
 // the tenant's at-rest encryption first writes a
 // volume_pool.move_encryption_drop record, then the move_start record,
 // both carrying the operator's flag.
