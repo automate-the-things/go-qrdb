@@ -6963,6 +6963,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config	type = github.com/jeremyhah
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Accept	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Authorize	field func(ctx context.Context, peer *github.com/jeremyhahn/go-qrdb/pkg/quiclink.Peer, chain []*crypto/x509.Certificate) error
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Logger	field *log/slog.Logger
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.MaxIncomingStreams	field int
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.PacketConn	field net.PacketConn
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.TLS	field *github.com/jeremyhahn/go-qrdb/pkg/tlsconfig.QUICEndpoint
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.ConfigError
@@ -6973,12 +6974,15 @@ github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint	type = github.com/jeremyh
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Addr	method (*T)() net.Addr
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Dial	method (*T)(ctx context.Context, addr string) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Peer, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Handle	method (*T)(protocol string, handler github.com/jeremyhahn/go-qrdb/pkg/quiclink.StreamHandler) error
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.EndpointClosedError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.EndpointClosedError
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.EndpointClosedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.New	var func(cfg github.com/jeremyhahn/go-qrdb/pkg/quiclink.Config) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Endpoint, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Peer
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.Context	method (*T)() context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.OpenPlainStream	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Stream, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.OpenStream	method (*T)(ctx context.Context, protocol string) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Stream, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.RemoteAddr	method (*T)() net.Addr
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.TLS	method (*T)() crypto/tls.ConnectionState
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.PeerRefusedError
@@ -6992,6 +6996,19 @@ github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerUnreachableError.Addr	field st
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerUnreachableError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerUnreachableError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerUnreachableError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Stream	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Stream
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Stream.CancelRead	method (*T)(code uint64)
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Stream.CancelWrite	method (*T)(code uint64)
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Stream.Close	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Stream.Context	method (*T)() context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Stream.Read	method (*T)(b []byte) (int, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Stream.SetReadDeadline	method (*T)(t time.Time) error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Stream.SetWriteDeadline	method (*T)(t time.Time) error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Stream.Write	method (*T)(b []byte) (int, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.StreamHandler	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.StreamHandler
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.UnknownProtocolError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.UnknownProtocolError
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.UnknownProtocolError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.UnknownProtocolError.Protocol	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ConfigProcessor	type = github.com/jeremyhahn/go-qrdb/pkg/secret.ConfigProcessor
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.ConfigProcessor.Process	method (*T)(ctx context.Context, cfgPtr any) (*github.com/jeremyhahn/go-qrdb/pkg/secret.ProcessResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/secret.CredentialResolverFromServicer	var func(svc github.com/jeremyhahn/go-qrdb/pkg/secret.CredentialRetriever) *github.com/jeremyhahn/go-qrdb/pkg/secret.CredentialResolver
