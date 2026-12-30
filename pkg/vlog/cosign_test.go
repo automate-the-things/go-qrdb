@@ -528,7 +528,7 @@ func TestDescriptor_Cosigned_ThresholdAtNoteCapacity(t *testing.T) {
 		desc.Cosigners = append(desc.Cosigners, k)
 	}
 	desc.CosignThreshold = 15
-	if err := desc.validate(); err != nil {
+	if err := desc.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
 
@@ -798,7 +798,7 @@ func TestDescriptor_CosignedOriginRefusals(t *testing.T) {
 	} {
 		plain := withOrigin(testDescriptor(false), origin)
 		if name != "control" {
-			if err := plain.validate(); err != nil {
+			if err := plain.Validate(); err != nil {
 				t.Fatalf("%s: descriptor without cosigners: %v", name, err)
 			}
 		}
@@ -806,14 +806,14 @@ func TestDescriptor_CosignedOriginRefusals(t *testing.T) {
 		cosigned.Cosigners = []CosignerKey{{Name: "w", Type: SignatureEd25519, Party: "w", PublicKey: pub}}
 		cosigned.CosignThreshold = 1
 		var ide *InvalidDescriptorError
-		if err := cosigned.validate(); !errors.As(err, &ide) {
+		if err := cosigned.Validate(); !errors.As(err, &ide) {
 			t.Fatalf("%s: descriptor with cosigners = %v, want *InvalidDescriptorError", name, err)
 		}
 	}
 	ok := withOrigin(testDescriptor(false), strings.Repeat("a", 255))
 	ok.Cosigners = []CosignerKey{{Name: "w", Type: SignatureEd25519, Party: "w", PublicKey: pub}}
 	ok.CosignThreshold = 1
-	if err := ok.validate(); err != nil {
+	if err := ok.Validate(); err != nil {
 		t.Fatalf("255-byte origin with cosigners: %v", err)
 	}
 }

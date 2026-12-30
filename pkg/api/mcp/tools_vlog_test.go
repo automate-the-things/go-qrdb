@@ -145,6 +145,13 @@ func (f *fakeVlogService) SignHead(ctx context.Context, req *service.SignHeadReq
 	}, nil
 }
 
+func (f *fakeVlogService) AddCosignatures(ctx context.Context, req *service.AddCosignaturesRequest) (*service.AddCosignaturesResponse, error) {
+	if err := f.enter(ctx, req.LogRef, "add verifiable log cosignatures"); err != nil {
+		return nil, err
+	}
+	return &service.AddCosignaturesResponse{Checkpoint: req.Checkpoint}, nil
+}
+
 func (f *fakeVlogService) RotateKey(ctx context.Context, req *service.RotateKeyRequest) (*service.RotateKeyResponse, error) {
 	if err := f.enter(ctx, req.LogRef, "rotate verifiable log key"); err != nil {
 		return nil, err

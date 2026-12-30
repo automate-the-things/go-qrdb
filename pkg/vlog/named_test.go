@@ -311,7 +311,7 @@ func TestDescriptor_CosignerWithNoTypeRefused(t *testing.T) {
 		t.Fatalf("Unmarshal: %v", err)
 	}
 	var ide *InvalidDescriptorError
-	if err := desc.validate(); !errors.As(err, &ide) || !strings.Contains(ide.Reason, "key type") {
+	if err := desc.Validate(); !errors.As(err, &ide) || !strings.Contains(ide.Reason, "key type") {
 		t.Fatalf("validate() = %v, want *InvalidDescriptorError for the key type", err)
 	}
 }
@@ -325,7 +325,7 @@ func TestDescriptor_CosignersRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(old, &got); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if !reflect.DeepEqual(got, testDescriptor(false)) || got.validate() != nil {
+	if !reflect.DeepEqual(got, testDescriptor(false)) || got.Validate() != nil {
 		t.Fatalf("old descriptor = %+v", got)
 	}
 	again, err := json.Marshal(got)
@@ -1490,6 +1490,7 @@ func TestIncarnationRequest_HidesAnotherIncarnationOnEveryRead(t *testing.T) {
 		"get":         GetRequest{ID: testLog, From: 0, Limit: 1},
 		"inclusion":   InclusionRequest{ID: testLog, Index: 0, Size: 2},
 		"consistency": ConsistencyRequest{ID: testLog, Size1: 1, Size2: 2},
+		"checkpoint":  CheckpointRequest{ID: testLog, Size: 2},
 		"descriptor":  DescriptorRequest{ID: testLog},
 		"key":         KeyRequest{ID: testLog, Version: k.Version},
 	}
