@@ -232,7 +232,7 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   values (an overwrite does not), so a log replays to the state it committed.
   The `pebble` state machine reads a flag of its own,
   `protocol.CmdFlagPebbleOrderedUnique`, under the cluster feature
-  `pebble-ordered-unique-check` (`featuregate.PebbleOrderedUniqueCheck`); a
+  `ordered-unique-pebble` (`featuregate.OrderedUniquePebble`); a
   command without it is checked put by put as it is applied, and a violation is
   an apply fault.
 - **A key-scope change rebuilds only a flagged create.** A same-owner

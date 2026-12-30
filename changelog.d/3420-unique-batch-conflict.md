@@ -6,6 +6,6 @@ Fixed:
   refused set writes nothing, the next command applies, and a value an earlier
   op of the set releases may be taken by a later one. Overwriting a record with
   a value that is not JSON in such a set releases its unique value. In a cluster
-  this holds once the cluster feature `pebble-ordered-unique-check` is active
+  this holds once the cluster feature `ordered-unique-pebble` is active
   (at once standalone); a command proposed before keeps the old check, so an
   existing log replays unchanged.

@@ -346,14 +346,14 @@ const LockCreateRevisionToken feature.Feature = "lock-create-revision-token"
 // engineering.md, docs/transactions/engineering.md).
 const OrderedUniqueCheck feature.Feature = "ordered-unique-check"
 
-// PebbleOrderedUniqueCheck is OrderedUniqueCheck for the Pebble state machine,
+// OrderedUniquePebble is OrderedUniqueCheck for the Pebble state machine,
 // under the protocol.CmdFlagPebbleOrderedUnique bit. Binaries that advertise
 // OrderedUniqueCheck ignore its bit on Pebble and check each op as they apply
 // it, so that feature says nothing about what a Pebble replica does with a
 // flagged command. Until every replica of the group advertises this one the
 // commands are proposed without the bit and every Pebble replica keeps the
 // per-op check (docs/transactions/engineering.md).
-const PebbleOrderedUniqueCheck feature.Feature = "pebble-ordered-unique-check"
+const OrderedUniquePebble feature.Feature = "ordered-unique-pebble"
 
 // IndexRescope is the key-scope rebuild of OpIndexCreate: a command carrying
 // the protocol.IndexCreateOptions.Rescope flag rebuilds a same-owner index
@@ -469,7 +469,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, PebbleOrderedUniqueCheck}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, OrderedUniquePebble}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

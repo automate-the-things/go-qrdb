@@ -1569,7 +1569,7 @@ const CmdFlagOrderedUnique byte = 0x01
 // It is a bit of its own because binaries that advertise ordered-unique-check
 // ignore CmdFlagOrderedUnique on Pebble: a command without this bit keeps, on
 // that state machine, the per-op check it was committed under. It is proposed
-// only once the cluster feature pebble-ordered-unique-check is enabled for the
+// only once the cluster feature ordered-unique-pebble is enabled for the
 // group. The MVCC and KV engines read CmdFlagOrderedUnique alone.
 const CmdFlagPebbleOrderedUnique byte = 0x04
 

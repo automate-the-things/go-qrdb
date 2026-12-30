@@ -166,8 +166,8 @@ func TestBatchService_OrderedUniqueEnabled_ProposesFlag(t *testing.T) {
 // bit is not proposed on the strength of that feature.
 func TestUniqueCheckFlags_EachBitFollowsItsOwnFeature(t *testing.T) {
 	for f, want := range map[feature.Feature]byte{
-		featuregate.OrderedUniqueCheck:       protocol.CmdFlagOrderedUnique,
-		featuregate.PebbleOrderedUniqueCheck: protocol.CmdFlagPebbleOrderedUnique,
+		featuregate.OrderedUniqueCheck:  protocol.CmdFlagOrderedUnique,
+		featuregate.OrderedUniquePebble: protocol.CmdFlagPebbleOrderedUnique,
 	} {
 		t.Run(string(f), func(t *testing.T) {
 			var proposed [][]byte

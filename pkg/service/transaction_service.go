@@ -149,7 +149,7 @@ func (s *TransactionService) encodeTransactionCommand(compares []Compare, succes
 // protocol.CmdFlagOrderedUnique for the MVCC engine and
 // protocol.CmdFlagPebbleOrderedUnique for the Pebble state machine, each only
 // when its own cluster feature (featuregate.OrderedUniqueCheck,
-// featuregate.PebbleOrderedUniqueCheck) is enabled for the group. Until it is,
+// featuregate.OrderedUniquePebble) is enabled for the group. Until it is,
 // the bit is left out, exactly as an older binary encodes the command, and
 // every replica applies the check that binary applies (it ignores a bit it
 // does not know, so a flagged command would diverge the group). A host that
@@ -164,7 +164,7 @@ func uniqueCheckFlags(host Host, shardID uint64) byte {
 	if gated.FeatureEnabled(shardID, featuregate.OrderedUniqueCheck) {
 		flags |= protocol.CmdFlagOrderedUnique
 	}
-	if gated.FeatureEnabled(shardID, featuregate.PebbleOrderedUniqueCheck) {
+	if gated.FeatureEnabled(shardID, featuregate.OrderedUniquePebble) {
 		flags |= protocol.CmdFlagPebbleOrderedUnique
 	}
 	return flags
