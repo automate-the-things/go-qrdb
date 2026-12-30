@@ -85,6 +85,10 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
   an existing file, refuses one of the wrong size or one that others may
   access, and creates none when the file is gone while the tenant holds keys.
   Back the file up: without it the keyring cannot be opened.
+- **Destroying a named key does not reach copies made before.** The store
+  keeps the key at no revision, but a snapshot or backup taken before the
+  destroy still holds its wrapped key. Delete those too when the key must be
+  gone everywhere.
 - **Deleting the tenant destroys the keyring.** Its ciphertexts become
   permanently undecryptable.
 
