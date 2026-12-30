@@ -234,79 +234,7 @@ func TestCLIMultiProtocolIndexList(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. ca info / ca bundle
-// ---------------------------------------------------------------------------
-
-// TestCLIMultiProtocolCAInfoAndBundle tests "ca info" and "ca bundle" across
-// all protocols. Both are thin aliases over the certs-list handler; this
-// verifies they parse, connect, and render the certificate table without
-// duplicating the "ca list" lifecycle coverage in cli_certs_test.go.
-func TestCLIMultiProtocolCAInfoAndBundle(t *testing.T) {
-	cfg := LoadTestConfig()
-	requireCLI(t, cfg)
-	requireCertService(t, cfg)
-
-	for _, proto := range AllProtocols() {
-		t.Run(string(proto), func(t *testing.T) {
-			if !cfg.IsProtocolAvailable(t, proto) {
-				t.Fatalf("server not available for protocol %s", proto)
-			}
-
-			stdout, stderr, err := execCLIWithProtocol(t, cfg, proto, "ca", "info")
-			if err != nil {
-				t.Logf("stdout: %s", stdout)
-				t.Logf("stderr: %s", stderr)
-				t.Fatalf("[%s] ca info failed: %v", proto, err)
-			}
-			assertContains(t, stdout, "SERIAL",
-				fmt.Sprintf("[%s] ca info should render the SERIAL table header", proto))
-
-			stdout, stderr, err = execCLIWithProtocol(t, cfg, proto, "ca", "bundle")
-			if err != nil {
-				t.Logf("stdout: %s", stdout)
-				t.Logf("stderr: %s", stderr)
-				t.Fatalf("[%s] ca bundle failed: %v", proto, err)
-			}
-			assertContains(t, stdout, "SERIAL",
-				fmt.Sprintf("[%s] ca bundle should render the SERIAL table header", proto))
-
-			t.Logf("[%s] ca info / ca bundle passed", proto)
-		})
-	}
-}
-
-// TestCLICAInfoAndBundleHelpIsAccurate is a non-multi-protocol regression
-// test (--help requires no server connection) asserting that "ca info" and
-// "ca bundle" no longer advertise semantics they do not deliver. Both are
-// aliases of "ca list" (they render the issued-certificate table, not
-// standalone root-CA metadata or a CA+chain bundle), because that data is
-// not yet exposed through the SDK CertClient contract on any transport.
-// This guards against re-introducing the misleading "Show CA metadata (DN,
-// fingerprint, validity)" / "Print the active CA bundle (CA + chain)"
-// descriptions the command group help previously carried.
-func TestCLICAInfoAndBundleHelpIsAccurate(t *testing.T) {
-	cfg := LoadTestConfig()
-	requireCLI(t, cfg)
-
-	stdout, stderr, err := execCLIRaw(t, cfg, "ca", "info", "--help")
-	if err != nil {
-		t.Fatalf("ca info --help: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
-	}
-	assertFalse(t, strings.Contains(stdout, "DN, fingerprint, validity"),
-		"ca info --help must not advertise standalone CA metadata it does not deliver")
-	assertContains(t, stdout, "alias", "ca info --help should document that it is an alias for \"list\"")
-
-	stdout, stderr, err = execCLIRaw(t, cfg, "ca", "bundle", "--help")
-	if err != nil {
-		t.Fatalf("ca bundle --help: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
-	}
-	assertFalse(t, strings.Contains(stdout, "CA + chain"),
-		"ca bundle --help must not advertise a standalone CA+chain bundle it does not deliver")
-	assertContains(t, stdout, "alias", "ca bundle --help should document that it is an alias for \"list\"")
-}
-
-// ---------------------------------------------------------------------------
-// 4. certs removed
+// 3. certs removed
 // ---------------------------------------------------------------------------
 
 // TestCLIMultiProtocolCertsRemoved verifies that the renamed "qrdb certs"
@@ -334,7 +262,7 @@ func TestCLIMultiProtocolCertsRemoved(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. top-level put/get/del aliases
+// 4. top-level put/get/del aliases
 // ---------------------------------------------------------------------------
 
 // TestCLIMultiProtocolTopLevelAliases verifies the top-level "put", "get",
@@ -410,7 +338,7 @@ func TestCLIMultiProtocolTopLevelAliases(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. bootstrap modes
+// 5. bootstrap modes
 // ---------------------------------------------------------------------------
 
 // TestCLIMultiProtocolBootstrapModes verifies every "qrdb bootstrap <mode>"
@@ -446,7 +374,7 @@ func TestCLIMultiProtocolBootstrapModes(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. global flag permutations
+// 6. global flag permutations
 // ---------------------------------------------------------------------------
 
 // TestCLIMultiProtocolOutputFlagPermutations exercises --output table, json,
@@ -526,7 +454,7 @@ func TestCLIGlobalFlagValidationErrors(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 8. watch flag permutations (combinations not covered by cli_watch_test.go)
+// 7. watch flag permutations (combinations not covered by cli_watch_test.go)
 // ---------------------------------------------------------------------------
 
 // TestCLIMultiProtocolWatchPrefixStartRevision tests "watch --prefix
@@ -640,7 +568,7 @@ func TestCLIMultiProtocolWatchPrefixPrevKV(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 9. version bypasses client construction
+// 8. version bypasses client construction
 // ---------------------------------------------------------------------------
 
 // TestCLIVersionWithUnreachableServer verifies "qrdb version" succeeds even

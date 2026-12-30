@@ -28,18 +28,12 @@
 //	                       --total M
 //	                       [--so-pin-file|--so-pin-stdin] [--user-pin-file|--user-pin-stdin]
 //	barrier unseal         --passphrase <passphrase>    (strategy passphrase replay)
-//	barrier unseal-shares  --share <s1> [--share <s2> ...]   (repeatable)
-//	                       | --shares-file <path>
+//	barrier quorum submit  --op <unseal|seal|root-token|rekey|recover>
+//	                       --username <holder> --envelope <file> --key <file>
+//	                       (one authenticated holder's share per call)
 //	barrier seal           [--so-pin-file PATH|--so-pin-stdin] [-y|--assume-yes]
-//	barrier rekey          [--so-pin-file PATH|--so-pin-stdin]
-//	                       [--threshold N --total M]    (paired; no secret on the wire)
-//	barrier recovery generate   --threshold N --total M [--so-pin-file PATH|--so-pin-stdin]
-//	barrier recovery recover    --share <s1> [--share <s2> ...]
-//
-// Operational sub-trees that are not part of the canonical seven verbs
-// (`barrier shamir ...` share management and `barrier root-token`) are
-// retained for operational parity but are explicitly NOT required of
-// the other three binaries.
+//	barrier rekey          --threshold N [--policy P] [--so-pin-file PATH|--so-pin-stdin]
+//	barrier recovery generate|status|delete
 package main
 
 import (
@@ -410,7 +404,7 @@ func renderShamirInit(resp *transport.BarrierInitializeShamirResponse) error {
 
 // newBarrierUnsealCmd returns the canonical `barrier unseal` subcommand
 // for the passphrase / single-secret strategy. Shamir share submission
-// is handled by the separate `barrier unseal-shares` verb.
+// goes through `barrier quorum submit`, one authenticated holder per call.
 func newBarrierUnsealCmd() *cobra.Command {
 	var passphrase string
 
@@ -422,8 +416,10 @@ func newBarrierUnsealCmd() *cobra.Command {
 
 This verb is reserved for the passphrase / single-secret strategy and for
 none. A none barrier holds no secret and opens itself when its node starts;
-should one be sealed, unseal it with no --passphrase. For Shamir M-of-N
-unseal use 'barrier unseal-shares' with --share or --shares-file.
+should one be sealed, unseal it with no --passphrase. A Shamir barrier opens
+when enough share holders each submit their own share, one call per holder:
+
+  qrdb barrier quorum submit --op unseal --username <holder> --envelope <file> --key <file>
 
 Examples:
   qrdb barrier unseal --passphrase '<passphrase>'
