@@ -15,6 +15,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"google.golang.org/grpc"
@@ -119,7 +120,8 @@ func (h *HeldStream) Refused() error {
 	if h == nil {
 		return nil
 	}
-	if refused, ok := context.Cause(h.ctx).(*streamRefusedError); ok {
+	var refused *streamRefusedError
+	if errors.As(context.Cause(h.ctx), &refused) {
 		return refused.err
 	}
 	return nil
