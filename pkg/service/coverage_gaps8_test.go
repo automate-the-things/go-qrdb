@@ -492,7 +492,7 @@ var _ = errors.New // ensure errors is used
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps9_test.go covers remaining branches in collection service,
+// The tests below cover branches in collection service,
 // database service, lease service, mvcc service, and authfactor service.
 
 // ---------------------------------------------------------------------------
@@ -869,7 +869,7 @@ func TestFilterSystemKeys_UserPrefix_FiltersSystem(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps6_test.go covers collection marshal/unmarshal, lock service
+// The tests below cover collection marshal/unmarshal, lock service
 // error paths, and additional low-coverage items.
 
 // ---------------------------------------------------------------------------
@@ -1223,8 +1223,7 @@ func TestLeaseService_Grant_ProposeError_Cov(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps5_test.go covers remaining 0% items: MVCC stale/mode/consistency
-// methods, error types, index service, and lock service bootstrap.
+// The tests below cover MVCC stale/mode/consistency methods and error types.
 
 // ---------------------------------------------------------------------------
 // errors.go – ImportArchiveError, BarrierNotConfiguredError,
@@ -1443,8 +1442,7 @@ func TestMVCCKVService_PutWithLeaseAndMode_Error(t *testing.T) {
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// coverage_gaps7_test.go covers the lock service, remaining vector
-// validate branches, and other remaining items.
+// The tests below cover the lock service and KV ExistsWithConsistency.
 
 // ---------------------------------------------------------------------------
 // lock_service.go – all methods (0%)

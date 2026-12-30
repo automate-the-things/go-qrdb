@@ -13,9 +13,8 @@
 
 package grpc
 
-// This double has no build constraint: it is shared by the full-feature
-// tenant tests (service_tenant_test.go) and the minimal-tag ones
-// (grpc_coverage5_test.go), so its constraint is the union of theirs.
+// This double has no build constraint: tests of the full tag set and tests that
+// build only without qrdb_ts share it, and no narrower constraint covers both.
 
 import (
 	"context"
