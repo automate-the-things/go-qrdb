@@ -136,7 +136,7 @@ func TestCertificateIsBoundToOnePrincipal(t *testing.T) {
 	mustBind(t, s, ctx, q.ID, issuerB, "worker")
 	mustBind(t, s, ctx, q.ID, issuerA, "other")
 	r := mustCreate(t, s, in("other"), "billing")
-	mustBind(t, s, in("other"), r.ID, issuerA, "worker")
+	foreign := mustBind(t, s, in("other"), r.ID, issuerA, "worker").Credentials[0]
 
 	if got, err := s.Unbind(ctx, p.ID, c.ID); err != nil || len(got.Credentials) != 0 {
 		t.Fatalf("Unbind = %+v, %v", got, err)
@@ -154,7 +154,7 @@ func TestCertificateIsBoundToOnePrincipal(t *testing.T) {
 			t.Fatalf("%s after Delete = %q, %v, want it released", key, held, err)
 		}
 	}
-	if held, err := kv.Get(ctx, certificateKey("other", issuerA, "worker")); err != nil || string(held) != r.ID {
+	if held, err := kv.Get(ctx, certificateKey("other", issuerA, "worker")); err != nil || !bytes.Equal(held, certificateClaim(r.ID, foreign.ID)) {
 		t.Fatalf("another tenant's binding = %q, %v, want it untouched", held, err)
 	}
 }
@@ -328,7 +328,7 @@ func TestInterruptedBind(t *testing.T) {
 	}
 
 	// A claim a crash left is completed by its principal, refused to others.
-	if _, err := kv.PutIfAbsent(ctx, certificateKey("acme", issuerA, "w"), []byte(p.ID)); err != nil {
+	if _, err := kv.PutIfAbsent(ctx, certificateKey("acme", issuerA, "w"), certificateClaim(p.ID, uuid.NewString())); err != nil {
 		t.Fatal(err)
 	}
 	_, err := bind(s, ctx, q.ID, issuerA, "w")
@@ -343,8 +343,8 @@ func TestInterruptedBind(t *testing.T) {
 	if _, err := bind(s, ctx, p.ID, issuerA, "w"); !errors.Is(err, errDown) {
 		t.Fatalf("bind = %v", err)
 	}
-	if held, err := kv.Get(ctx, certificateKey("acme", issuerA, "w")); err != nil || string(held) != p.ID {
-		t.Fatalf("claim = %q, %v, want it kept", held, err)
+	if got, err := LoginLookup(s).ServiceByCertificate(ctx, "acme", issuerA, "w"); err != nil || got.PrincipalID != p.ID {
+		t.Fatalf("login by the binding = %+v, %v, want its claim kept", got, err)
 	}
 
 	// The claim cannot be read.
@@ -430,6 +430,81 @@ func TestBindDuringUnbindLeavesNoClaim(t *testing.T) {
 	mustBind(t, s, ctx, q.ID, issuerA, "w")
 }
 
+// An unbind that stalls before it releases the claim, while another one
+// removes the binding and a new one is made, leaves the new one its claim.
+func TestStaleUnbindKeepsTheClaimOfANewerBinding(t *testing.T) {
+	kv, _, s := newBinding(t)
+	ctx := in("acme")
+	p := mustCreate(t, s, ctx, "a")
+	first := mustBind(t, s, ctx, p.ID, issuerA, "w").Credentials[0]
+	var second Credential
+	kv.del = func(string) (bool, error) {
+		kv.del = nil
+		if _, err := s.Unbind(ctx, p.ID, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		second = mustBind(t, s, ctx, p.ID, issuerA, "w").Credentials[0]
+		return true, nil
+	}
+	_, err := s.Unbind(ctx, p.ID, first.ID)
+	wantAs[*CredentialNotFoundError](t, "the stale unbind", err)
+	got, err := LoginLookup(s).ServiceByCertificate(ctx, "acme", issuerA, "w")
+	if err != nil || got.CredentialID != second.ID {
+		t.Fatalf("login by the newer binding = %+v, %v", got, err)
+	}
+	if _, err := s.Unbind(ctx, p.ID, second.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A credential whose unbind was interrupted after it stopped working is
+// refused by every login, the forwarded one included, though the record still
+// lists it. What cannot be read is a failure and no verdict.
+func TestRemovedCredentialIsRefusedByEveryLogin(t *testing.T) {
+	kv, secrets, s := newBinding(t)
+	ctx, look := in("acme"), LoginLookup(s)
+	p := mustCreate(t, s, ctx, "a")
+	cert := mustBind(t, s, ctx, p.ID, issuerA, "w").Credentials[0]
+	made, err := s.CreateClientCredential(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarded := func(id string) error {
+		_, err := look.ServiceByCredential(ctx, "acme", p.ID, id)
+		return err
+	}
+	var refused *auth.ServiceLoginRefusedError
+	kv.get = func(key string) error {
+		if strings.HasPrefix(key, keyPrefixCertificate) {
+			return errDown
+		}
+		return nil
+	}
+	secrets.readErr = errDown
+	for _, id := range []string{cert.ID, made.CredentialID} {
+		if err := forwarded(id); !errors.Is(err, errDown) || errors.As(err, &refused) {
+			t.Fatalf("forwarded login with the store down = %v, want the failure itself", err)
+		}
+	}
+	kv.get, secrets.readErr = nil, nil
+	for _, id := range []string{cert.ID, made.CredentialID} {
+		if err := forwarded(id); err != nil {
+			t.Fatalf("forwarded login = %v", err)
+		}
+	}
+	kv.swap = func(string) (bool, error) { return true, errDown }
+	for _, id := range []string{cert.ID, made.CredentialID} {
+		if _, err := s.Unbind(ctx, p.ID, id); !errors.Is(err, errDown) {
+			t.Fatalf("Unbind = %v", err)
+		}
+		wantRefused(t, "forwarded login of an unbound credential", forwarded(id), refusedRemoved)
+	}
+	_, err = look.ServiceByCertificate(ctx, "acme", issuerA, "w")
+	wantRefused(t, "login by the unbound certificate", err, refusedCertificate)
+	_, err = look.ServiceByClientCredential(ctx, made.ClientID, []byte(made.Secret))
+	wantRefused(t, "login by the unbound client credential", err, refusedClient)
+}
+
 func TestRevokeRefusesWhatItCannotRevoke(t *testing.T) {
 	kv, s := newFault(t)
 	ctx := in("acme")
@@ -485,7 +560,7 @@ func TestConcurrentBindsOfOneCertificate(t *testing.T) {
 		}
 	}
 	held, err := kv.Get(ctx, certificateKey("acme", issuerA, "w"))
-	if err != nil || len(holders) != 1 || holders[0] != string(held) || !slices.Contains(won, true) {
+	if err != nil || len(holders) != 1 || !strings.HasPrefix(string(held), holders[0]+"/") || !slices.Contains(won, true) {
 		t.Fatalf("bound to %v, claim %q, %v; want one holder", holders, held, err)
 	}
 }

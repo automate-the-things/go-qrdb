@@ -16,6 +16,7 @@ package serviceprincipal
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
@@ -49,20 +50,25 @@ func (s *kvStore) ServiceByCertificate(ctx context.Context, tenantID, issuer, na
 	if err != nil {
 		return auth.ServiceLogin{}, err
 	}
-	id, err := kv.Get(ctx, certificateKey(tenantID, issuer, name))
+	claim, err := kv.Get(ctx, certificateKey(tenantID, issuer, name))
 	if err != nil {
 		return auth.ServiceLogin{}, &StoreError{Op: op, Detail: "certificate lookup", Err: err}
 	}
-	if id == nil {
+	id, credentialID, found := strings.Cut(string(claim), "/")
+	if !found {
 		return auth.ServiceLogin{}, &auth.ServiceLoginRefusedError{Reason: refusedCertificate}
 	}
-	p, err := s.loginRecord(ctx, tenantID, string(id), op)
+	p, err := s.loginRecord(ctx, tenantID, id, op)
 	if err != nil {
 		return auth.ServiceLogin{}, err
 	}
 	// The claim alone proves nothing: it may be what an interrupted bind
 	// left.
-	return admit(p, p.certificate(issuer, name), refusedCertificate)
+	c := p.certificate(issuer, name)
+	if c != nil && c.ID != credentialID {
+		c = nil
+	}
+	return admit(p, c, refusedCertificate)
 }
 
 // ServiceByClientCredential finds the principal clientID names and compares
@@ -80,8 +86,8 @@ func (s *kvStore) ServiceByClientCredential(ctx context.Context, clientID string
 	if err != nil {
 		return auth.ServiceLogin{}, err
 	}
-	c := p.credential(func(c *Credential) bool { return c.Kind == CredentialClient && c.ID == credentialID })
-	if c == nil {
+	c := p.credentialByID(credentialID)
+	if c == nil || c.Kind != CredentialClient {
 		return auth.ServiceLogin{}, refused
 	}
 	if err := s.secretsReady(ctx); err != nil {
@@ -105,13 +111,54 @@ func (s *kvStore) ServiceByClientCredential(ctx context.Context, clientID string
 	return admit(p, c, refusedClient)
 }
 
-// ServiceByCredential finds the principal that still holds the credential.
+// ServiceByCredential finds the principal that still holds the credential. An
+// entry whose claim or secret is gone is what an interrupted unbind left, and
+// is refused as it is at a direct login.
 func (s *kvStore) ServiceByCredential(ctx context.Context, tenantID, principalID, credentialID string) (auth.ServiceLogin, error) {
-	p, err := s.loginRecord(ctx, tenantID, principalID, "log in again")
+	const op = "log in again"
+	p, err := s.loginRecord(ctx, tenantID, principalID, op)
 	if err != nil {
 		return auth.ServiceLogin{}, err
 	}
-	return admit(p, p.credential(func(c *Credential) bool { return c.ID == credentialID }), refusedRemoved)
+	c := p.credentialByID(credentialID)
+	if c != nil {
+		works, err := s.works(ctx, p, c, op)
+		if err != nil {
+			return auth.ServiceLogin{}, err
+		}
+		if !works {
+			c = nil
+		}
+	}
+	return admit(p, c, refusedRemoved)
+}
+
+// works reports whether what makes c prove p is still there: a certificate's
+// claim, a client credential's secret.
+func (s *kvStore) works(ctx context.Context, p *ServicePrincipal, c *Credential, op string) (bool, error) {
+	ctx = tenant.WithTenantID(ctx, p.TenantID)
+	switch c.Kind {
+	case CredentialCertificate:
+		_, kv, err := s.open(ctx, "", op)
+		if err != nil {
+			return false, err
+		}
+		return holdsClaim(ctx, kv, p, c, op)
+	case CredentialClient:
+		if err := s.secretsReady(ctx); err != nil {
+			return false, err
+		}
+		held, err := s.secrets.CredentialRetrieveBuffer(ctx, c.SecretRef)
+		if errors.Is(err, credentials.ErrCredentialNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, &StoreError{Op: op, Detail: "read secret", Err: err}
+		}
+		held.Destroy()
+		return true, nil
+	}
+	return false, nil
 }
 
 // loginRecord reads a record of tenantID for a login. One that is not there
