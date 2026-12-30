@@ -38,7 +38,7 @@ func TestBatch_UpsertVector_WithMultipleMetadata(t *testing.T) {
 	batch := newVectorBatch(db, metrics)
 	defer func() { _ = batch.Close() }()
 
-	// Test with multiple metadata fields to exercise all indexing paths
+	// Test with multiple metadata fields so that each one is indexed
 	vec := &VectorValue{
 		ID:        100,
 		Embedding: []float32{0.1, 0.2, 0.3},
@@ -94,7 +94,7 @@ func TestBatch_DeleteVector_AllVersionPaths(t *testing.T) {
 		_ = batch.Close()
 	}
 
-	// Delete all versions - exercises reverse index cleanup loop
+	// Delete all versions, with their reverse index entries
 	batch := newVectorBatch(db, metrics)
 	defer func() { _ = batch.Close() }()
 
@@ -155,8 +155,8 @@ func TestIterator_DecodeErrors(t *testing.T) {
 	})
 }
 
-// TestAdapter_Compact_Coverage tests compaction paths
-func TestAdapter_Compact_Coverage(t *testing.T) {
+// TestAdapter_Compact_AfterUpserts tests compacting a namespace that holds vectors
+func TestAdapter_Compact_AfterUpserts(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	config := DefaultConfig(tmpDir)
@@ -190,8 +190,9 @@ func TestAdapter_Compact_Coverage(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestIterator_NextCoverage tests all Next() path combinations
-func TestIterator_NextCoverage(t *testing.T) {
+// TestIterator_NextVisitsEveryEntry tests that repeated Next calls, the first of which
+// positions the iterator, visit every entry
+func TestIterator_NextVisitsEveryEntry(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	db, err := pebble.Open(tmpDir, &pebble.Options{})
@@ -253,7 +254,7 @@ func TestIterator_NextCoverage(t *testing.T) {
 		defer func() { _ = iter.Close() }()
 
 		count := 0
-		// Exercise both First() and Next() paths
+		// The first Next() calls First(), the others call Next()
 		if iter.Next() {
 			count++
 			if iter.Next() {
@@ -299,7 +300,7 @@ func TestAdapter_ScanNamespace_NilOptions(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Scan with nil options - exercises default path
+	// Scan with nil options, which sets no offset and no limit
 	results, err := storage.ScanNamespace(ctx, "scan_test", nil)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, results)

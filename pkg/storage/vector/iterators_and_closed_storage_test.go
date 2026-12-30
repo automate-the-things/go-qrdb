@@ -376,8 +376,9 @@ func TestIterator_ErrorCases(t *testing.T) {
 	})
 }
 
-// TestAdapter_AdditionalCoverage tests additional adapter edge cases
-func TestAdapter_AdditionalCoverage(t *testing.T) {
+// TestAdapter_OperationsAndClosedRefusals tests single adapter operations, and that
+// a closed storage refuses them
+func TestAdapter_OperationsAndClosedRefusals(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 

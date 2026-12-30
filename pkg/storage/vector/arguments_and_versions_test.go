@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestUpsertVector_NilVectorCoverage tests UpsertVector with nil vector value.
-func TestUpsertVector_NilVectorCoverage(t *testing.T) {
+// TestUpsertVector_NilVectorRefused tests UpsertVector with nil vector value.
+func TestUpsertVector_NilVectorRefused(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -31,8 +31,8 @@ func TestUpsertVector_NilVectorCoverage(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidVector)
 }
 
-// TestBatchDeleteVectors_EmptyBatchCoverage tests BatchDeleteVectors with empty IDs.
-func TestBatchDeleteVectors_EmptyBatchCoverage(t *testing.T) {
+// TestBatchDeleteVectors_EmptyBatchRefused tests BatchDeleteVectors with empty IDs.
+func TestBatchDeleteVectors_EmptyBatchRefused(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -133,8 +133,9 @@ func TestBatchDelete_WithMetadataCleanup(t *testing.T) {
 	assert.Equal(t, uint64(3), result.ID)
 }
 
-// TestCleanupTombstones_WithDataCoverage tests tombstone cleanup with actual data.
-func TestCleanupTombstones_WithDataCoverage(t *testing.T) {
+// TestCleanupTombstones_KeepsStoredVectors checks that cleanup leaves the vectors
+// that were not deleted.
+func TestCleanupTombstones_KeepsStoredVectors(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -167,8 +168,8 @@ func TestCleanupTombstones_WithDataCoverage(t *testing.T) {
 	assert.Equal(t, uint64(4), result.ID)
 }
 
-// TestCompact_WithDataCoverage tests compaction with actual data.
-func TestCompact_WithDataCoverage(t *testing.T) {
+// TestCompact_KeepsStoredVectors tests that vectors stay readable after compaction.
+func TestCompact_KeepsStoredVectors(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -196,8 +197,8 @@ func TestCompact_WithDataCoverage(t *testing.T) {
 	assert.Equal(t, uint64(5), result.ID)
 }
 
-// TestUpsertVector_UpdateVersionCoverage tests updating a vector with version increment.
-func TestUpsertVector_UpdateVersionCoverage(t *testing.T) {
+// TestUpsertVector_GetReturnsUpdatedVersion tests updating a vector with version increment.
+func TestUpsertVector_GetReturnsUpdatedVersion(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -238,8 +239,8 @@ func TestDeleteVector_ZeroID(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidID)
 }
 
-// TestGetVector_NonExistentCoverage tests GetVector for non-existent vector.
-func TestGetVector_NonExistentCoverage(t *testing.T) {
+// TestGetVector_NonExistentVector tests GetVector for non-existent vector.
+func TestGetVector_NonExistentVector(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 

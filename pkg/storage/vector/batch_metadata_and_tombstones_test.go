@@ -25,8 +25,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema"
 )
 
-// TestUpsertVector_BoostCoverage tests UpsertVector edge cases
-func TestUpsertVector_BoostCoverage(t *testing.T) {
+// TestUpsertVector_MetadataFieldsAndClosedStorage tests an upsert with several
+// metadata fields, and one on a closed storage
+func TestUpsertVector_MetadataFieldsAndClosedStorage(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -34,7 +35,7 @@ func TestUpsertVector_BoostCoverage(t *testing.T) {
 
 	// Create namespace
 	nsInfo := &NamespaceInfo{
-		Name:      "boost_ns",
+		Name:      "upsert_ns",
 		Dimension: 3,
 		CreatedAt: time.Now().Unix(),
 		UpdatedAt: time.Now().Unix(),
@@ -57,7 +58,7 @@ func TestUpsertVector_BoostCoverage(t *testing.T) {
 			Version:   1,
 		}
 
-		err := storage.UpsertVector(ctx, "boost_ns", vec)
+		err := storage.UpsertVector(ctx, "upsert_ns", vec)
 		assert.NoError(t, err)
 	})
 
@@ -72,15 +73,16 @@ func TestUpsertVector_BoostCoverage(t *testing.T) {
 			Version:   1,
 		}
 
-		err := storage.UpsertVector(ctx, "boost_ns", vec)
+		err := storage.UpsertVector(ctx, "upsert_ns", vec)
 		assert.Error(t, err)
 
 		storage.closed.Store(oldClosed)
 	})
 }
 
-// TestBatchUpsertVectors_BoostCoverage tests BatchUpsertVectors
-func TestBatchUpsertVectors_BoostCoverage(t *testing.T) {
+// TestBatchUpsertVectors_DistinctMetadata tests a batch whose vectors carry
+// different metadata
+func TestBatchUpsertVectors_DistinctMetadata(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -121,8 +123,8 @@ func TestBatchUpsertVectors_BoostCoverage(t *testing.T) {
 	})
 }
 
-// TestBatchDeleteVectors_BoostCoverage tests BatchDeleteVectors
-func TestBatchDeleteVectors_BoostCoverage(t *testing.T) {
+// TestBatchDeleteVectors_SeveralIDs tests deleting several vectors in one batch
+func TestBatchDeleteVectors_SeveralIDs(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -164,8 +166,9 @@ func TestBatchDeleteVectors_BoostCoverage(t *testing.T) {
 	})
 }
 
-// TestCleanupTombstones_BoostCoverage tests CleanupTombstones thoroughly
-func TestCleanupTombstones_BoostCoverage(t *testing.T) {
+// TestCleanupTombstones_SyncWritesAndShortKeys tests cleanup with sync writes
+// enabled, and with a tombstone key too short to hold a timestamp
+func TestCleanupTombstones_SyncWritesAndShortKeys(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -220,8 +223,8 @@ func TestCleanupTombstones_BoostCoverage(t *testing.T) {
 	})
 }
 
-// TestCompact_BoostCoverage tests Compact edge cases
-func TestCompact_BoostCoverage(t *testing.T) {
+// TestCompact_AfterUpserts tests compacting a namespace that holds vectors
+func TestCompact_AfterUpserts(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 

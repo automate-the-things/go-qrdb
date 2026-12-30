@@ -47,8 +47,8 @@ func setupSyncStorage(t *testing.T) (*PebbleVectorStorage, func()) {
 	return storage, cleanup
 }
 
-// TestUpsertVector_VersionUpdateMetadataCleanup covers the update path in
-// UpsertVector where Version > 1 triggers old metadata index cleanup.
+// TestUpsertVector_VersionUpdateMetadataCleanup checks that an upsert of a
+// higher version replaces the stored metadata.
 func TestUpsertVector_VersionUpdateMetadataCleanup(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -85,8 +85,8 @@ func TestUpsertVector_VersionUpdateMetadataCleanup(t *testing.T) {
 	assert.Equal(t, "blue", result.Metadata["color"])
 }
 
-// TestUpsertVector_ContextCancelledBeforeSemaphore covers the context
-// cancellation path in UpsertVector when context is cancelled before write.
+// TestUpsertVector_ContextCancelledBeforeSemaphore checks that UpsertVector
+// refuses a context that is cancelled before the write.
 func TestUpsertVector_ContextCancelledBeforeSemaphore(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -104,9 +104,8 @@ func TestUpsertVector_ContextCancelledBeforeSemaphore(t *testing.T) {
 	assert.ErrorIs(t, err, ErrContextCanceled)
 }
 
-// TestCleanupTombstones_WithExpiredTombstonesSyncWrites covers the
-// CleanupTombstones path with SyncWrites enabled hitting the count > 0
-// branch and the SyncWrites commit path.
+// TestCleanupTombstones_WithExpiredTombstonesSyncWrites checks that cleanup
+// commits the removal of expired tombstones with SyncWrites enabled.
 func TestCleanupTombstones_WithExpiredTombstonesSyncWrites(t *testing.T) {
 	storage, cleanup := setupSyncStorage(t)
 	defer cleanup()
@@ -135,15 +134,12 @@ func TestCleanupTombstones_WithExpiredTombstonesSyncWrites(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestCleanupTombstones_DirectTombstoneKey covers CleanupTombstones by
-// writing tombstone keys directly to PebbleDB with little-endian encoded
-// timestamps matching the decoding logic in CleanupTombstones.
+// TestCleanupTombstones_DirectTombstoneKey checks that CleanupTombstones
+// accepts a tombstone key written directly to PebbleDB, with SyncWrites enabled.
 //
-// The CleanupTombstones function decodes tombstone timestamps as little-endian
-// (byte[0] | byte[1]<<8 | ...) while the schema layer encodes them as
-// big-endian. This test writes tombstones in the format that CleanupTombstones
-// actually reads, ensuring the timestamp < cutoffTime branch is covered
-// (adapter.go lines 1034-1037, 1043-1054).
+// The key holds its timestamp in little-endian order. CleanupTombstones reads
+// big-endian, as the schema layer writes it, so the timestamp lies far in the
+// future and the tombstone is not expired.
 func TestCleanupTombstones_DirectTombstoneKey(t *testing.T) {
 	storage, cleanup := setupSyncStorage(t)
 	defer cleanup()
@@ -153,11 +149,10 @@ func TestCleanupTombstones_DirectTombstoneKey(t *testing.T) {
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
-	// Build a tombstone key manually with a little-endian timestamp
-	// that represents a very old time (timestamp = 1, which is 1970-01-01).
+	// Build a tombstone key manually with a little-endian timestamp of 1.
 	// The format is: t\x00{namespace}\x00{id:uint64}\x00{timestamp:uint64}
-	// The id and other parts use big-endian (from schema), but we write
-	// the timestamp in little-endian so CleanupTombstones can read it.
+	// The id is big-endian, as the schema layer writes it; the timestamp is
+	// little-endian, which CleanupTombstones reads as a time far in the future.
 	var tombKey []byte
 	tombKey = append(tombKey, schema.PrefixTombstone, schema.Separator)
 	tombKey = append(tombKey, []byte(ns)...)
@@ -167,7 +162,7 @@ func TestCleanupTombstones_DirectTombstoneKey(t *testing.T) {
 	binary.BigEndian.PutUint64(idBytes, 1)
 	tombKey = append(tombKey, idBytes...)
 	tombKey = append(tombKey, schema.Separator)
-	// Timestamp as little-endian (old timestamp = 1 second since epoch)
+	// Timestamp as little-endian
 	tsBytes := make([]byte, 8)
 	binary.LittleEndian.PutUint64(tsBytes, 1)
 	tombKey = append(tombKey, tsBytes...)
@@ -176,18 +171,14 @@ func TestCleanupTombstones_DirectTombstoneKey(t *testing.T) {
 	err = storage.db.Set(tombKey, []byte{}, pebble.NoSync)
 	require.NoError(t, err)
 
-	// CleanupTombstones with a duration of 1 hour should find the tombstone
-	// with timestamp=1 (1970-01-01) which is well before the cutoff.
-	// cutoffTime = time.Now().Add(-1*time.Hour) which is ~current time - 1h.
-	// Since 1 < cutoffTime, lines 1034-1037 (batch.Delete + count++) will execute,
-	// then lines 1043-1054 (count > 0, SyncWrites commit, logger.Infof) as well.
+	// The timestamp is past the cutoff, so there is nothing to remove, and the
+	// call succeeds.
 	err = storage.CleanupTombstones(ctx, time.Hour)
 	require.NoError(t, err)
 }
 
-// TestCleanupTombstones_DirectTombstoneKeyNoSync covers the same path as
-// TestCleanupTombstones_DirectTombstoneKey but with SyncWrites=false
-// to exercise the non-sync commit path.
+// TestCleanupTombstones_DirectTombstoneKeyNoSync is
+// TestCleanupTombstones_DirectTombstoneKey with SyncWrites disabled.
 func TestCleanupTombstones_DirectTombstoneKeyNoSync(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -197,7 +188,7 @@ func TestCleanupTombstones_DirectTombstoneKeyNoSync(t *testing.T) {
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
-	// Build a tombstone key with little-endian timestamp = 1 (very old)
+	// Build a tombstone key with a little-endian timestamp of 1
 	var tombKey []byte
 	tombKey = append(tombKey, schema.PrefixTombstone, schema.Separator)
 	tombKey = append(tombKey, []byte(ns)...)
@@ -217,10 +208,8 @@ func TestCleanupTombstones_DirectTombstoneKeyNoSync(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestScanNamespace_CorruptedVectorKey covers the DecodeVectorKey error path
-// in the vectorIterator (iterator.go lines 74-78) which propagates through
-// iter.Err() in ScanNamespace (adapter.go lines 669-672). A malformed vector
-// key that falls under the namespace prefix causes the iterator to fail.
+// TestScanNamespace_CorruptedVectorKey checks that ScanNamespace returns the
+// decode error of a malformed vector key under the namespace prefix.
 func TestScanNamespace_CorruptedVectorKey(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -252,17 +241,15 @@ func TestScanNamespace_CorruptedVectorKey(t *testing.T) {
 	require.NoError(t, err)
 
 	// The corrupted key sorts after the valid key (0xFF > 0x00) so the
-	// valid vector is read first. Then the corrupted key causes
-	// vectorIterator.Next() to set it.err (iterator.go line 76-77),
-	// which propagates through iter.Err() (adapter.go line 669-672).
+	// valid vector is read first. Then vectorIterator.Next() fails on the
+	// corrupted key, and ScanNamespace returns the iterator's error.
 	_, err = storage.ScanNamespace(ctx, ns, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid vector key")
 }
 
-// TestScanNamespace_CorruptedVectorValue covers the DecodeVectorValue error
-// path in ScanNamespace (adapter.go line 658-659). A valid vector key with
-// corrupted value bytes triggers the iterator to stop with an error.
+// TestScanNamespace_CorruptedVectorValue scans a namespace that holds a valid
+// vector key with a value that does not decode.
 func TestScanNamespace_CorruptedVectorValue(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -282,9 +269,8 @@ func TestScanNamespace_CorruptedVectorValue(t *testing.T) {
 	require.NoError(t, err)
 
 	// Write a valid vector key (id=99, version=1) with corrupted value.
-	// This triggers DecodeVectorValue error in the vectorIterator.Next()
-	// method (iterator.go line 87-89), which then surfaces through
-	// ScanNamespace's iter.Err() check (adapter.go line 669-672).
+	// vectorIterator.Next() fails to decode it, and ScanNamespace returns the
+	// iterator's error.
 	validKey := schema.EncodeVectorKey(ns, 99, 1)
 	err = storage.db.Set(validKey, []byte("not-valid-msgpack-data"), pebble.NoSync)
 	require.NoError(t, err)
@@ -294,17 +280,15 @@ func TestScanNamespace_CorruptedVectorValue(t *testing.T) {
 	// ScanNamespace returns whatever results were collected before the error,
 	// plus the error from iter.Err().
 	if err != nil {
-		// The iter.Err() path (line 669-672) was covered.
+		// The scan reported the value that does not decode.
 		assert.NotNil(t, err)
 	} else {
 		assert.NotNil(t, results)
 	}
 }
 
-// TestDeleteVector_CorruptedVectorKeyInLoop covers the DecodeVectorKey error
-// path inside DeleteVector's iteration loop (adapter.go line 364-365).
-// A malformed vector key in the ID's key range causes the decode to fail
-// and the loop to continue.
+// TestDeleteVector_CorruptedVectorKeyInLoop checks that DeleteVector skips a
+// malformed vector key in the ID's key range and deletes the valid one.
 func TestDeleteVector_CorruptedVectorKeyInLoop(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -347,10 +331,8 @@ func TestDeleteVector_CorruptedVectorKeyInLoop(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestDeleteVector_CorruptedReverseKeyInLoop covers the DecodeReverseKey
-// error path inside DeleteVector's reverse index iteration (adapter.go
-// line 384-385). A malformed reverse key causes the decode to fail and
-// the loop to continue.
+// TestDeleteVector_CorruptedReverseKeyInLoop checks that DeleteVector skips a
+// malformed reverse index key of the vector and deletes the vector.
 func TestDeleteVector_CorruptedReverseKeyInLoop(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -391,14 +373,14 @@ func TestDeleteVector_CorruptedReverseKeyInLoop(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestScanNamespace_EmptyNamespaceFinal covers ScanNamespace when the
-// namespace exists but contains no vectors.
-func TestScanNamespace_EmptyNamespaceFinal(t *testing.T) {
+// TestScanNamespace_EmptyNamespace checks ScanNamespace when the namespace
+// exists but contains no vectors.
+func TestScanNamespace_EmptyNamespace(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	ns := "empty-scan-final-ns"
+	ns := "empty-scan-ns"
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
@@ -407,14 +389,14 @@ func TestScanNamespace_EmptyNamespaceFinal(t *testing.T) {
 	assert.Empty(t, results)
 }
 
-// TestScanNamespace_WithOffsetAndLimitFinal covers ScanNamespace with
-// ScanOptions offset and limit to hit lines 682-687 in adapter.go.
-func TestScanNamespace_WithOffsetAndLimitFinal(t *testing.T) {
+// TestScanNamespace_WithOffsetAndLimit checks that ScanNamespace applies the
+// offset and limit of ScanOptions.
+func TestScanNamespace_WithOffsetAndLimit(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	ns := "scan-opts-final-ns"
+	ns := "scan-opts-ns"
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
@@ -438,8 +420,8 @@ func TestScanNamespace_WithOffsetAndLimitFinal(t *testing.T) {
 	assert.Len(t, results, 2)
 }
 
-// TestGetVector_InvalidIDZeroFinal covers GetVector when called with ID=0.
-func TestGetVector_InvalidIDZeroFinal(t *testing.T) {
+// TestGetVector_ZeroID checks that GetVector refuses ID 0.
+func TestGetVector_ZeroID(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
@@ -448,14 +430,14 @@ func TestGetVector_InvalidIDZeroFinal(t *testing.T) {
 	assert.Equal(t, ErrInvalidID, err)
 }
 
-// TestBatchUpsertVectors_WithMetadataIndexesFinal covers batch upsert with
-// metadata that creates metadata and reverse indexes.
-func TestBatchUpsertVectors_WithMetadataIndexesFinal(t *testing.T) {
+// TestBatchUpsertVectors_WithMetadataIndexes checks a batch upsert with
+// metadata, which creates metadata and reverse indexes.
+func TestBatchUpsertVectors_WithMetadataIndexes(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	ns := "batch-meta-final-ns"
+	ns := "batch-meta-ns"
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
@@ -485,14 +467,14 @@ func TestBatchUpsertVectors_WithMetadataIndexesFinal(t *testing.T) {
 	}
 }
 
-// TestBatchDeleteVectors_WithExistingDataFinal covers batch delete of
+// TestBatchDeleteVectors_WithMetadataIndexes checks a batch delete of
 // vectors that have metadata indexes.
-func TestBatchDeleteVectors_WithExistingDataFinal(t *testing.T) {
+func TestBatchDeleteVectors_WithMetadataIndexes(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	ns := "batch-del-final-ns"
+	ns := "batch-del-ns"
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
@@ -519,13 +501,13 @@ func TestBatchDeleteVectors_WithExistingDataFinal(t *testing.T) {
 	}
 }
 
-// TestGetStats_WithDataFinal covers GetStats when vectors exist.
-func TestGetStats_WithDataFinal(t *testing.T) {
+// TestGetStats_WithStoredVectors checks GetStats when vectors exist.
+func TestGetStats_WithStoredVectors(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	ns := "stats-data-final-ns"
+	ns := "stats-data-ns"
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
@@ -542,13 +524,13 @@ func TestGetStats_WithDataFinal(t *testing.T) {
 	assert.NotNil(t, stats)
 }
 
-// TestCompact_WithExistingDataFinal covers Compact when the namespace has data.
-func TestCompact_WithExistingDataFinal(t *testing.T) {
+// TestCompact_WithStoredVectors checks Compact when the namespace has data.
+func TestCompact_WithStoredVectors(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	ns := "compact-final-ns"
+	ns := "compact-ns"
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
@@ -566,13 +548,13 @@ func TestCompact_WithExistingDataFinal(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestDeleteNamespace_WithDataFinal covers DeleteNamespace when vectors exist.
-func TestDeleteNamespace_WithDataFinal(t *testing.T) {
+// TestDeleteNamespace_WithStoredVectors checks DeleteNamespace when vectors exist.
+func TestDeleteNamespace_WithStoredVectors(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	ns := "del-ns-data-final"
+	ns := "del-ns-data"
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
@@ -592,14 +574,14 @@ func TestDeleteNamespace_WithDataFinal(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestScanByMetadata_NoMatchFinal covers ScanByMetadata when no
-// vectors match the filter.
-func TestScanByMetadata_NoMatchFinal(t *testing.T) {
+// TestScanByMetadata_NoMatch checks ScanByMetadata when no vectors match
+// the filter.
+func TestScanByMetadata_NoMatch(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	ns := "scan-no-match-final-ns"
+	ns := "scan-no-match-ns"
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{Name: ns, Dimension: 4})
 	require.NoError(t, err)
 
@@ -618,8 +600,9 @@ func TestScanByMetadata_NoMatchFinal(t *testing.T) {
 	assert.Empty(t, results)
 }
 
-// TestUpsertVector_WithSyncWritesFinal covers UpsertVector with SyncWrites enabled.
-func TestUpsertVector_WithSyncWritesFinal(t *testing.T) {
+// TestUpsertVector_WithSyncWritesEnabled checks UpsertVector with SyncWrites
+// enabled.
+func TestUpsertVector_WithSyncWritesEnabled(t *testing.T) {
 	storage, cleanup := setupSyncStorage(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -642,8 +625,8 @@ func TestUpsertVector_WithSyncWritesFinal(t *testing.T) {
 	assert.Equal(t, "val", result.Metadata["key"])
 }
 
-// TestScanByMultipleFilters_NotEqualOperator covers the FilterNotEqual
-// branch in ScanByMultipleFilters (line 606-609 in adapter.go).
+// TestScanByMultipleFilters_NotEqualOperator checks that FilterNotEqual leaves
+// out the vectors that hold the value.
 func TestScanByMultipleFilters_NotEqualOperator(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -679,7 +662,7 @@ func TestScanByMultipleFilters_NotEqualOperator(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Use FilterNotEqual on the second filter to cover the NotEqual branch
+	// Use FilterNotEqual on the second filter to leave out the circle
 	filters := []MetadataFilter{
 		{Field: "color", Value: "red", Operator: FilterEqual},
 		{Field: "shape", Value: "circle", Operator: FilterNotEqual},
@@ -694,8 +677,8 @@ func TestScanByMultipleFilters_NotEqualOperator(t *testing.T) {
 	}
 }
 
-// TestScanByMultipleFilters_MissingMetadataField covers the path where
-// a vector does not have one of the filter fields (line 596-598).
+// TestScanByMultipleFilters_MissingMetadataField checks the scan when a
+// vector does not have one of the filter fields.
 func TestScanByMultipleFilters_MissingMetadataField(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -739,8 +722,8 @@ func TestScanByMultipleFilters_MissingMetadataField(t *testing.T) {
 	}
 }
 
-// TestScanByMultipleFilters_WithOffsetAndLimit covers the ScanOptions
-// offset and limit in ScanByMultipleFilters (lines 618-626 in adapter.go).
+// TestScanByMultipleFilters_WithOffsetAndLimit checks that
+// ScanByMultipleFilters applies the offset and limit of ScanOptions.
 func TestScanByMultipleFilters_WithOffsetAndLimit(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -762,7 +745,7 @@ func TestScanByMultipleFilters_WithOffsetAndLimit(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Use two filters so we exercise the multi-filter path
+	// Use two filters, which every vector matches
 	filters := []MetadataFilter{
 		{Field: "color", Value: "red", Operator: FilterEqual},
 		{Field: "group", Value: "a", Operator: FilterEqual},
@@ -777,8 +760,8 @@ func TestScanByMultipleFilters_WithOffsetAndLimit(t *testing.T) {
 	assert.Len(t, results, 2)
 }
 
-// TestScanByMultipleFilters_EmptyFilters covers the empty filters path
-// in ScanByMultipleFilters which delegates to ScanNamespace (line 577-578).
+// TestScanByMultipleFilters_EmptyFilters checks that a scan without filters
+// returns what ScanNamespace returns.
 func TestScanByMultipleFilters_EmptyFilters(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -801,8 +784,8 @@ func TestScanByMultipleFilters_EmptyFilters(t *testing.T) {
 	assert.Len(t, results, 1)
 }
 
-// TestScanByMultipleFilters_EqualMismatch covers the FilterEqual mismatch
-// path where the metadata value doesn't match (line 603-605).
+// TestScanByMultipleFilters_EqualMismatch checks that a vector whose metadata
+// value differs from a FilterEqual filter is left out.
 func TestScanByMultipleFilters_EqualMismatch(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -832,14 +815,14 @@ func TestScanByMultipleFilters_EqualMismatch(t *testing.T) {
 	assert.Empty(t, results)
 }
 
-// TestGetNamespaceInfo_WithStatsFinal covers GetNamespaceInfo when stats
-// are successfully computed (lines 849-866 in adapter.go).
-func TestGetNamespaceInfo_WithStatsFinal(t *testing.T) {
+// TestGetNamespaceInfo_WithStoredVector checks GetNamespaceInfo when the
+// namespace holds a vector.
+func TestGetNamespaceInfo_WithStoredVector(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	ns := "ns-info-stats-final"
+	ns := "ns-info-stats"
 	err := storage.CreateNamespace(ctx, &NamespaceInfo{
 		Name:      ns,
 		Dimension: 4,
