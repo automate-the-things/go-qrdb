@@ -17,6 +17,7 @@ package hnsw
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -28,8 +29,8 @@ import (
 func TestDimensionMismatchError_ErrorMethod(t *testing.T) {
 	err := &DimensionMismatchError{Index: 2, Got: 3, Expected: 4}
 	msg := err.Error()
-	if msg == "" {
-		t.Fatal("Error() returned empty string")
+	if want := "dimension mismatch at index 2: got 3, expected 4"; msg != want {
+		t.Fatalf("Error() = %q, want %q", msg, want)
 	}
 	// Verify Unwrap returns sentinel.
 	if !errors.Is(err, ErrDimensionMismatch) {
@@ -42,8 +43,8 @@ func TestBatchError_ErrorMethod(t *testing.T) {
 	inner := errors.New("inner error")
 	err := &BatchError{Op: "compute", Err: inner}
 	msg := err.Error()
-	if msg == "" {
-		t.Fatal("Error() returned empty string")
+	if want := "batch.compute: inner error"; msg != want {
+		t.Fatalf("Error() = %q, want %q", msg, want)
 	}
 	if !errors.Is(err, inner) {
 		t.Errorf("expected errors.Is(err, inner), got %v", err)
@@ -95,7 +96,7 @@ func TestIndexTransactionLog_BeginTransaction_DuplicateConcurrent(t *testing.T) 
 // ---------------------------------------------------------------------------
 
 // TestIndexTransactionLog_LogOperation_CommittedTxn verifies LogOperation
-// on a committed transaction returns ErrTxnNotActive.
+// on a committed transaction returns ErrTxnNotFound: Commit removes it from the log.
 func TestIndexTransactionLog_LogOperation_CommittedTxn(t *testing.T) {
 	store := newMockStorage()
 	log := NewIndexTransactionLog(store, "test")
@@ -112,8 +113,8 @@ func TestIndexTransactionLog_LogOperation_CommittedTxn(t *testing.T) {
 	entry := &IndexLogEntry{TxnID: txnID, Operation: OpInsert, VectorID: 1}
 	err := log.LogOperation(entry)
 	// After Commit, the transaction is deleted from the map, so ErrTxnNotFound.
-	if !errors.Is(err, ErrTxnNotFound) && !errors.Is(err, ErrTxnNotActive) {
-		t.Fatalf("expected ErrTxnNotFound or ErrTxnNotActive, got %v", err)
+	if !errors.Is(err, ErrTxnNotFound) {
+		t.Fatalf("expected ErrTxnNotFound, got %v", err)
 	}
 }
 
@@ -141,7 +142,7 @@ func TestIndexTransactionLog_LogOperation_CommittedState(t *testing.T) {
 }
 
 // TestIndexTransactionLog_LogOperation_AbortedTxn verifies LogOperation
-// on an aborted (rolled back) transaction returns an appropriate error.
+// on an aborted (rolled back) transaction returns ErrTxnNotFound.
 func TestIndexTransactionLog_LogOperation_AbortedTxn(t *testing.T) {
 	store := newMockStorage()
 	log := NewIndexTransactionLog(store, "test")
@@ -157,8 +158,8 @@ func TestIndexTransactionLog_LogOperation_AbortedTxn(t *testing.T) {
 	// After Rollback, the transaction is deleted from the map.
 	entry := &IndexLogEntry{TxnID: txnID, Operation: OpInsert, VectorID: 1}
 	err := log.LogOperation(entry)
-	if !errors.Is(err, ErrTxnNotFound) && !errors.Is(err, ErrTxnNotActive) {
-		t.Fatalf("expected ErrTxnNotFound or ErrTxnNotActive, got %v", err)
+	if !errors.Is(err, ErrTxnNotFound) {
+		t.Fatalf("expected ErrTxnNotFound, got %v", err)
 	}
 }
 
@@ -182,11 +183,8 @@ func TestIndexTransactionLog_Prepare_AlreadyPrepared(t *testing.T) {
 
 	// Second Prepare should fail because state is now TxnStatePrepared.
 	// The check is `data.state != TxnStatePending`.
-	if err := log.Prepare(txnID); err != nil {
-		// Prepared state fails the pending check.
-		if !errors.Is(err, ErrTxnNotActive) {
-			t.Fatalf("expected ErrTxnNotActive, got %v", err)
-		}
+	if err := log.Prepare(txnID); !errors.Is(err, ErrTxnNotActive) {
+		t.Fatalf("expected ErrTxnNotActive, got %v", err)
 	}
 }
 
@@ -209,6 +207,18 @@ func TestIndexTransactionLog_Rollback_UnknownTxn(t *testing.T) {
 // ---------------------------------------------------------------------------
 // RollbackTransaction — with rollback errors (rollbackEntry fails)
 // ---------------------------------------------------------------------------
+
+// layerZeroConnections returns the sorted layer 0 neighbors of a node.
+func layerZeroConnections(t *testing.T, idx *HNSWIndex, id uint64) []uint64 {
+	t.Helper()
+	node, err := idx.Get(id)
+	if err != nil {
+		t.Fatalf("Get %d: %v", id, err)
+	}
+	connections := node.GetConnections(0)
+	slices.Sort(connections)
+	return connections
+}
 
 // TestRollbackTransaction_WithConnections verifies RollbackInsert works
 // when the inserted node has connections to other nodes.
@@ -236,8 +246,14 @@ func TestRollbackTransaction_WithConnections(t *testing.T) {
 		t.Fatalf("txn Insert: %v", err)
 	}
 
-	// Abort the transaction — this exercises RollbackInsert, including
-	// the connections range loop (lines 158-171).
+	for _, id := range []uint64{1, 2} {
+		if !slices.Contains(layerZeroConnections(t, idx, id), 3) {
+			t.Fatalf("node %d is not connected to node 3 before the abort", id)
+		}
+	}
+
+	// Abort the transaction: RollbackInsert removes the node and every
+	// connection its neighbors hold to it.
 	if err := txnIdx.Abort(txnID); err != nil {
 		t.Fatalf("Abort: %v", err)
 	}
@@ -246,14 +262,19 @@ func TestRollbackTransaction_WithConnections(t *testing.T) {
 	if _, err := idx.Get(3); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound after abort, got %v", err)
 	}
+	for id, want := range map[uint64][]uint64{1: {2}, 2: {1}} {
+		if got := layerZeroConnections(t, idx, id); !slices.Equal(got, want) {
+			t.Errorf("node %d connections after abort = %v, want %v", id, got, want)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
 // RollbackUpdate — layer changes and node-not-found path
 // ---------------------------------------------------------------------------
 
-// TestRollbackUpdate_LayerChange verifies RollbackUpdate when the node layer changed,
-// exercising the oldLayer != entry.PreviousLayer branch (line 340).
+// TestRollbackUpdate_LayerChange verifies RollbackUpdate puts back the node's
+// vector and layer, and the index's max layer, when the update changed the layer.
 func TestRollbackUpdate_LayerChange(t *testing.T) {
 	txnIdx, idx := createTestTransactionalIndex(t)
 	txnID := "layer-change-txn"
@@ -267,13 +288,14 @@ func TestRollbackUpdate_LayerChange(t *testing.T) {
 		t.Fatalf("Insert: %v", err)
 	}
 
-	// Get the current node to know its layer, then perform an update.
+	// Put the node on layer 2, so the rollback has a layer to go back to.
 	node, err := idx.Get(10)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
 
-	originalLayer := node.Layer
+	node.Layer = 2
+	idx.maxLayer.Store(2)
 
 	// Perform a transactional update.
 	newVec := []float32{0.5, 0.5, 0, 0}
@@ -281,17 +303,13 @@ func TestRollbackUpdate_LayerChange(t *testing.T) {
 		t.Fatalf("Update: %v", err)
 	}
 
-	// Get the updated node layer.
-	node2, err := idx.Get(10)
+	// The update draws a random layer; set it to 0 so the layer always differs.
+	updated, err := idx.Get(10)
 	if err != nil {
 		t.Fatalf("Get after update: %v", err)
 	}
-	updatedLayer := node2.Layer
-
-	// Inject a layer change by manipulating the rollback log entry if layers differ.
-	// Even if layers are the same, abort exercises the rollback path.
-	_ = originalLayer
-	_ = updatedLayer
+	updated.Layer = 0
+	idx.maxLayer.Store(0)
 
 	if err := txnIdx.Abort(txnID); err != nil {
 		t.Fatalf("Abort: %v", err)
@@ -302,11 +320,19 @@ func TestRollbackUpdate_LayerChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get after abort: %v", err)
 	}
-	_ = restored
+	if !slices.Equal(restored.Vector, v1) {
+		t.Errorf("vector after abort = %v, want %v", restored.Vector, v1)
+	}
+	if restored.Layer != 2 {
+		t.Errorf("layer after abort = %d, want 2", restored.Layer)
+	}
+	if got := idx.maxLayer.Load(); got != 2 {
+		t.Errorf("max layer after abort = %d, want 2", got)
+	}
 }
 
 // ---------------------------------------------------------------------------
-// RollbackDelete — with connections (exercises lines 244-255)
+// RollbackDelete — with connections
 // ---------------------------------------------------------------------------
 
 // TestRollbackDelete_WithConnections verifies RollbackDelete restores
@@ -342,6 +368,11 @@ func TestRollbackDelete_WithConnections(t *testing.T) {
 	if _, err := idx.Get(2); err != nil {
 		t.Errorf("expected vector 2 after abort, got %v", err)
 	}
+	for id, want := range map[uint64][]uint64{1: {2, 3}, 2: {1, 3}, 3: {1, 2}} {
+		if got := layerZeroConnections(t, idx, id); !slices.Equal(got, want) {
+			t.Errorf("node %d connections after abort = %v, want %v", id, got, want)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -374,8 +405,8 @@ func TestRollbackEntry_UnknownOperation(t *testing.T) {
 		VectorID:  1,
 	}
 	err := rollback.rollbackEntry(entry)
-	if err == nil {
-		t.Fatal("expected error for unknown operation, got nil")
+	if !errors.Is(err, ErrInvalidOperation) {
+		t.Fatalf("expected ErrInvalidOperation, got %v", err)
 	}
 }
 
@@ -397,8 +428,8 @@ func TestRollbackInsert_WrongOperation(t *testing.T) {
 		VectorID:  1,
 	}
 	err := rollback.RollbackInsert(entry)
-	if err == nil {
-		t.Fatal("expected error for wrong operation")
+	if !errors.Is(err, ErrInvalidOperation) {
+		t.Fatalf("expected ErrInvalidOperation, got %v", err)
 	}
 }
 
@@ -420,8 +451,8 @@ func TestRollbackDelete_WrongOperation(t *testing.T) {
 		VectorID:  1,
 	}
 	err := rollback.RollbackDelete(entry)
-	if err == nil {
-		t.Fatal("expected error for wrong operation")
+	if !errors.Is(err, ErrInvalidOperation) {
+		t.Fatalf("expected ErrInvalidOperation, got %v", err)
 	}
 }
 
@@ -439,8 +470,8 @@ func TestRollbackDelete_NilPreviousVector(t *testing.T) {
 		PreviousVector: nil, // missing pre-image
 	}
 	err := rollback.RollbackDelete(entry)
-	if err == nil {
-		t.Fatal("expected error for nil PreviousVector")
+	if !errors.Is(err, ErrInvalidLogEntry) {
+		t.Fatalf("expected ErrInvalidLogEntry, got %v", err)
 	}
 }
 
@@ -462,8 +493,8 @@ func TestRollbackUpdate_WrongOperation(t *testing.T) {
 		VectorID:  1,
 	}
 	err := rollback.RollbackUpdate(entry)
-	if err == nil {
-		t.Fatal("expected error for wrong operation")
+	if !errors.Is(err, ErrInvalidOperation) {
+		t.Fatalf("expected ErrInvalidOperation, got %v", err)
 	}
 }
 
@@ -481,14 +512,14 @@ func TestRollbackUpdate_NilPreviousVector(t *testing.T) {
 		PreviousVector: nil,
 	}
 	err := rollback.RollbackUpdate(entry)
-	if err == nil {
-		t.Fatal("expected error for nil PreviousVector")
+	if !errors.Is(err, ErrInvalidLogEntry) {
+		t.Fatalf("expected ErrInvalidLogEntry, got %v", err)
 	}
 }
 
 // TestRollbackUpdate_NodeNotExist verifies RollbackUpdate returns an error
-// when the target node no longer exists (the node-not-found path at line 299
-// calls RollbackDelete which fails because the entry.Operation is OpUpdate).
+// when the target node no longer exists: it calls
+// RollbackDelete, which fails because the entry.Operation is OpUpdate).
 func TestRollbackUpdate_NodeNotExist(t *testing.T) {
 	idx := createTestIndex(t)
 	store := newMockStorage()
@@ -508,8 +539,8 @@ func TestRollbackUpdate_NodeNotExist(t *testing.T) {
 	// Node 999 doesn't exist — RollbackUpdate calls r.RollbackDelete(entry)
 	// which fails because entry.Operation is OpUpdate (not OpDelete).
 	err := rollback.RollbackUpdate(entry)
-	if err == nil {
-		t.Fatal("expected error from RollbackUpdate when node doesn't exist")
+	if !errors.Is(err, ErrInvalidOperation) {
+		t.Fatalf("expected ErrInvalidOperation, got %v", err)
 	}
 }
 
@@ -525,8 +556,8 @@ func TestTransactionalIndex_Insert_LogFails(t *testing.T) {
 	// Use a txnID that doesn't exist in the log.
 	v := []float32{1, 0, 0, 0}
 	err := txnIdx.Insert("ghost-txn", 50, v)
-	if err == nil {
-		t.Fatal("expected error when log operation fails for unknown txn")
+	if !errors.Is(err, ErrTxnNotFound) {
+		t.Fatalf("expected ErrTxnNotFound, got %v", err)
 	}
 
 	// The insert should have been rolled back.
@@ -547,8 +578,8 @@ func TestTransactionalIndex_Delete_LogFails(t *testing.T) {
 
 	// Delete with a non-existent txn — LogOperation will fail.
 	err := txnIdx.Delete("ghost-txn", 51)
-	if err == nil {
-		t.Fatal("expected error when log operation fails for unknown txn")
+	if !errors.Is(err, ErrTxnNotFound) {
+		t.Fatalf("expected ErrTxnNotFound, got %v", err)
 	}
 
 	// Node 51 should have been re-inserted (restored).
@@ -570,8 +601,8 @@ func TestTransactionalIndex_Update_LogFails(t *testing.T) {
 	// Update with a non-existent txn — LogOperation will fail after update.
 	newVec := []float32{0, 1, 0, 0}
 	err := txnIdx.Update("ghost-txn", 52, newVec)
-	if err == nil {
-		t.Fatal("expected error when log operation fails for unknown txn")
+	if !errors.Is(err, ErrTxnNotFound) {
+		t.Fatalf("expected ErrTxnNotFound, got %v", err)
 	}
 
 	// Node 52 should have been restored to original vector.
@@ -579,8 +610,8 @@ func TestTransactionalIndex_Update_LogFails(t *testing.T) {
 	if err2 != nil {
 		t.Fatalf("Get after rollback: %v", err2)
 	}
-	if node == nil {
-		t.Fatal("expected node 52 to be restored")
+	if !slices.Equal(node.Vector, v) {
+		t.Fatalf("vector after rollback = %v, want %v", node.Vector, v)
 	}
 }
 
@@ -592,8 +623,8 @@ func TestTransactionalIndex_Update_LogFails(t *testing.T) {
 func TestTransactionalIndex_Commit_UnknownTxn(t *testing.T) {
 	txnIdx, _ := createTestTransactionalIndex(t)
 	err := txnIdx.Commit("no-such-txn")
-	if err == nil {
-		t.Fatal("expected error for Commit on unknown txn")
+	if !errors.Is(err, ErrTxnNotFound) {
+		t.Fatalf("expected ErrTxnNotFound, got %v", err)
 	}
 }
 
@@ -601,8 +632,8 @@ func TestTransactionalIndex_Commit_UnknownTxn(t *testing.T) {
 func TestTransactionalIndex_Abort_UnknownTxn(t *testing.T) {
 	txnIdx, _ := createTestTransactionalIndex(t)
 	err := txnIdx.Abort("no-such-txn")
-	if err == nil {
-		t.Fatal("expected error for Abort on unknown txn")
+	if !errors.Is(err, ErrTxnNotFound) {
+		t.Fatalf("expected ErrTxnNotFound, got %v", err)
 	}
 }
 
@@ -663,7 +694,19 @@ func TestTransactionalIndex_Update_DimensionMismatch(t *testing.T) {
 		t.Fatalf("Insert: %v", err)
 	}
 
-	// Abort without any update to exercise the abort path on a txn with no ops.
+	// Two dimensions do not fit the index; the node keeps its vector.
+	if err := txnIdx.Update(txnID, 20, []float32{1, 2}); !errors.Is(err, ErrInvalidVector) {
+		t.Fatalf("expected ErrInvalidVector, got %v", err)
+	}
+	node, err := idx.Get(20)
+	if err != nil {
+		t.Fatalf("Get after failed update: %v", err)
+	}
+	if want := []float32{1, 2, 3, 4}; !slices.Equal(node.Vector, want) {
+		t.Errorf("vector after failed update = %v, want %v", node.Vector, want)
+	}
+
+	// The failed update logged nothing, so the abort has no operation to undo.
 	if err := txnIdx.Abort(txnID); err != nil {
 		t.Fatalf("Abort: %v", err)
 	}
@@ -683,11 +726,16 @@ func TestRollbackInsert_EntryPointNode(t *testing.T) {
 		t.Fatalf("Begin: %v", err)
 	}
 
-	// Insert a single vector — this becomes the entry point.
+	// Node 1 stays; node 200 is made the entry point.
+	if err := idx.insertAtLayer(1, []float32{0, 1, 0, 0}, 0); err != nil {
+		t.Fatalf("Insert 1: %v", err)
+	}
 	v1 := []float32{1, 0, 0, 0}
 	if err := txnIdx.Insert(txnID, 200, v1); err != nil {
 		t.Fatalf("Insert: %v", err)
 	}
+
+	idx.entryPoint.Store(200)
 
 	// Abort — RollbackInsert should call updateEntryPoint() since node 200
 	// was the entry point and we're removing it.
@@ -695,14 +743,16 @@ func TestRollbackInsert_EntryPointNode(t *testing.T) {
 		t.Fatalf("Abort: %v", err)
 	}
 
-	// Index should be empty now.
-	if idx.nodeCount.Load() != 0 {
-		t.Errorf("expected empty index, got %d nodes", idx.nodeCount.Load())
+	if got := idx.nodeCount.Load(); got != 1 {
+		t.Errorf("node count after abort = %d, want 1", got)
+	}
+	if got := idx.entryPoint.Load(); got != 1 {
+		t.Errorf("entry point after abort = %d, want 1", got)
 	}
 }
 
 // TestRollbackDelete_MissingNeighbor verifies RollbackDelete continues when
-// a referenced neighbor doesn't exist in the index (line 244 continue branch).
+// a referenced neighbor doesn't exist in the index.
 func TestRollbackDelete_MissingNeighbor(t *testing.T) {
 	idx := createTestIndex(t)
 	store := newMockStorage()
@@ -769,8 +819,8 @@ func TestRollbackDelete_FirstNodeRestore(t *testing.T) {
 	}
 }
 
-// TestRollbackUpdate_WithConnections verifies the connections-copy path (lines 543-548)
-// is exercised when the node has connections.
+// TestRollbackUpdate_WithConnections verifies the abort of an update restores the
+// node's previous vector and its connections.
 func TestRollbackUpdate_WithConnections(t *testing.T) {
 	txnIdx, idx := createTestTransactionalIndex(t)
 
@@ -792,9 +842,26 @@ func TestRollbackUpdate_WithConnections(t *testing.T) {
 		t.Fatalf("Update: %v", err)
 	}
 
+	// Drop the connections the update made, so only the rollback can restore them.
+	updated, err := idx.Get(50)
+	if err != nil {
+		t.Fatalf("Get after update: %v", err)
+	}
+	updated.RemoveConnection(0, 51)
+
 	// Abort restores the previous vector and connections.
 	if err := txnIdx.Abort(txnID); err != nil {
 		t.Fatalf("Abort: %v", err)
+	}
+	restored, err := idx.Get(50)
+	if err != nil {
+		t.Fatalf("Get after abort: %v", err)
+	}
+	if want := []float32{1, 0, 0, 0}; !slices.Equal(restored.Vector, want) {
+		t.Errorf("vector after abort = %v, want %v", restored.Vector, want)
+	}
+	if got := layerZeroConnections(t, idx, 50); !slices.Equal(got, []uint64{51}) {
+		t.Errorf("connections after abort = %v, want [51]", got)
 	}
 }
 

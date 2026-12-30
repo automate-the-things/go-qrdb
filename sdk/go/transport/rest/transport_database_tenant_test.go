@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package rest
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	restserver "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
+)
+
+// databaseAdmin returns an Admin of tenantID that also holds every database
+// permission, so a create passes RBAC and reaches the service.
+func databaseAdmin(tenantID string) *auth.Identity {
+	id := authtest.AdminIdentity(tenantID, "root")
+	id.ScopePermissions = authtest.SystemDatabaseCallers()["admin"].ScopePermissions
+	return id
+}
+
+// newDatabaseClientAs returns the SDK REST client of a real REST server over
+// svc, with the real RBAC and built-in roles, that authenticates every
+// request as id.
+func newDatabaseClientAs(t *testing.T, svc service.DatabaseServicer, id *auth.Identity) *Transport {
+	t.Helper()
+	serverTLS, roots := generateRoundTripTLSConfig(t)
+	roles := authtest.BuiltInRoles(t, tenantid.System, "acme", "globex")
+	srv := restserver.NewServer(nil, roundTripAdminStub{}, "127.0.0.1:0",
+		restserver.WithTenantService(authtest.NewTenants(t, tenantid.System, "acme", "globex")),
+		restserver.WithDatabaseService(svc),
+		restserver.WithAuthMiddleware(authmw.New(rbac.New(roles),
+			authmw.WithRoleResolver(roles),
+			authmw.WithAuthenticator(authtest.NewFixedAuthenticator(id)))),
+		restserver.WithTLS(serverTLS),
+	)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+	return newRoundTripClient(t, "https://"+srv.Addr(), roots)
+}
+
+// TestTenantDatabaseClient_CreateOverREST: a tenant's TenantDatabaseClient,
+// which names its tenant in the create request, creates a database over REST,
+// and the database is the tenant's own.
+func TestTenantDatabaseClient_CreateOverREST(t *testing.T) {
+	fx := servicetest.NewShamirDatabaseOwnedBy(t, "acme", "vault", 2, 2)
+	rt := newDatabaseClientAs(t, fx.Service, databaseAdmin("acme"))
+	client, err := transport.WithTenantDatabase(rt, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := client.CreateDatabase(t.Context(), transport.CreateDatabaseRequest{Name: "orders", Backend: "memory"})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	if info.Name != "orders" || info.TenantID != "acme" {
+		t.Errorf("created %q of tenant %q, want orders of acme", info.Name, info.TenantID)
+	}
+	if _, err := client.GetDatabase(t.Context(), "orders"); err != nil {
+		t.Errorf("GetDatabase: %v", err)
+	}
+}
+
+// TestCreateDatabase_ForeignTenantIDAsEmbedded: a create request that names a
+// tenant other than the caller's gets the same answer over REST as over the
+// embedded transport: the named tenant is discarded and the database is the
+// caller's own.
+func TestCreateDatabase_ForeignTenantIDAsEmbedded(t *testing.T) {
+	for _, tc := range []struct{ caller, named string }{
+		{"acme", "globex"},
+		{"acme", tenantid.System},
+		{tenantid.System, "acme"},
+	} {
+		t.Run(tc.caller+" names "+tc.named, func(t *testing.T) {
+			fx := servicetest.NewShamirDatabaseOwnedBy(t, "acme", "vault", 2, 2)
+			id := databaseAdmin(tc.caller)
+			emb, err := embedded.New(service.NewBackendKVService(database.NewStandaloneBackend(memory.NewStorage())), roundTripAdminStub{}, embedded.WithDatabaseService(fx.Service))
+			if err != nil {
+				t.Fatal(err)
+			}
+			owners := map[string]string{}
+			for name, c := range map[string]struct {
+				ctx    context.Context
+				client transport.DatabaseClient
+			}{
+				"embedded": {tenant.WithTenantID(auth.WithIdentity(t.Context(), id), tc.caller), emb},
+				"rest":     {t.Context(), newDatabaseClientAs(t, fx.Service, id)},
+			} {
+				info, err := c.client.CreateDatabase(c.ctx, transport.CreateDatabaseRequest{
+					TenantID: tc.named, Name: "db-" + name, Backend: "memory",
+				})
+				if err != nil {
+					t.Fatalf("%s: CreateDatabase naming tenant %s: %v", name, tc.named, err)
+				}
+				stored, err := fx.Service.Get("db-" + name)
+				if err != nil {
+					t.Fatalf("%s: Get: %v", name, err)
+				}
+				if !database.OwnedBy(stored.TenantID, tc.caller) {
+					t.Errorf("%s: the database is owned by %q, want the caller's tenant %s", name, stored.TenantID, tc.caller)
+				}
+				owners[name] = info.TenantID
+			}
+			if owners["rest"] != owners["embedded"] {
+				t.Errorf("REST reports owner %q, embedded %q; want the same answer", owners["rest"], owners["embedded"])
+			}
+		})
+	}
+}
+
+// TestCreateDatabase_RefusesFieldsRESTCannotCarry: the REST create request has
+// no mode and no connection, so the client refuses a request that sets one,
+// naming the field, and sends nothing.
+func TestCreateDatabase_RefusesFieldsRESTCannotCarry(t *testing.T) {
+	sent := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/databases" {
+			sent++
+		}
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer srv.Close()
+	rt := newTestTransport(t, srv.URL)
+	defer rt.Close()
+
+	for field, req := range map[string]transport.CreateDatabaseRequest{
+		"mode":       {Name: "orders", Mode: "remote"},
+		"connection": {Name: "orders", Connection: &transport.DatabaseConnectionConfig{Transport: "tcp", Address: "db.example.com:63003"}},
+	} {
+		_, err := rt.CreateDatabase(t.Context(), req)
+		var refused *transport.ConfigError
+		if !errors.As(err, &refused) || refused.Field != field {
+			t.Errorf("CreateDatabase with %s = %v, want *transport.ConfigError naming %s", field, err, field)
+		}
+	}
+	if sent != 0 {
+		t.Errorf("the client sent %d refused create requests, want none", sent)
+	}
+}
