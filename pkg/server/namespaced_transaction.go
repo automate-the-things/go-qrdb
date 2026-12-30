@@ -148,8 +148,8 @@ func (s *namespacedTransactionService) refuseUnguardedLeases(opSets ...[]service
 }
 
 // requireOwnedLeases decides, before anything is proposed, the lease of every
-// put in either branch, nested ones included, on a state machine that cannot
-// apply the guards (leaseOwnership.guardsInEntry): a lease this namespace
+// put in either branch, nested ones included, where the entry cannot carry
+// the guards (guardsLeases): a lease this namespace
 // does not own -- another namespace's, or one the lessor does not have --
 // refuses the transaction whichever branch runs. Lease IDs are allocated in
 // sequence and never reused, so a lease owned now stays this namespace's
@@ -173,6 +173,15 @@ func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, o
 		}
 	}
 	return nil
+}
+
+// guardsLeases reports whether a leased put is guarded in its entry: the
+// state machine applies the guard's nested transaction, and every replica of
+// the shard can read the extended format that carries it. During a rolling
+// upgrade the format is not active, and a guard would refuse a leased put the
+// cluster has always taken.
+func (s *namespacedTransactionService) guardsLeases() bool {
+	return s.leases.guardsInEntry() && service.EtcdTxnActive(s.inner)
 }
 
 // leaseNotStoredError marks a lease refusal as proving nothing was stored,
@@ -230,7 +239,7 @@ func (s *namespacedTransactionService) guardLeases(ops []service.Op) ([]service.
 				g.nested[i] = &nestedLeaseGuards{success: successGuards, failure: failureGuards}
 				op.Txn = &service.TxnOp{Compares: op.Txn.Compares, Success: success, Failure: failure}
 			}
-		case op.Type == service.OpPut && op.LeaseID > 0 && !seen[op.LeaseID] && s.leases != nil && s.leases.guardsInEntry():
+		case op.Type == service.OpPut && op.LeaseID > 0 && !seen[op.LeaseID]:
 			if c, ok := s.leases.ownershipCompare(op.LeaseID); ok {
 				seen[op.LeaseID] = true
 				guards = append(guards, service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
@@ -294,13 +303,21 @@ func (s *namespacedTransactionService) execute(ctx context.Context, compares []s
 	if err := s.refuseUnguardedLeases(successOps, failureOps); err != nil {
 		return nil, err
 	}
-	if s.leases != nil && !s.leases.guardsInEntry() {
+	success, failure := s.prefixOps(successOps), s.prefixOps(failureOps)
+	var successGuards, failureGuards leaseGuards
+	// Asked once: a change of the feature between two answers must not leave
+	// a lease that neither side decided.
+	switch {
+	case s.leases == nil:
+		// refuseUnguardedLeases left no lease to decide.
+	case s.guardsLeases():
+		success, successGuards = s.guardLeases(success)
+		failure, failureGuards = s.guardLeases(failure)
+	default:
 		if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
 			return nil, err
 		}
 	}
-	success, successGuards := s.guardLeases(s.prefixOps(successOps))
-	failure, failureGuards := s.guardLeases(s.prefixOps(failureOps))
 	resp, err := run(ctx, prefixedCompares, success, failure)
 	if err != nil {
 		return nil, guardRefusal(err)

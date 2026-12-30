@@ -81,8 +81,9 @@ type leaseOwnership interface {
 
 	// guardsInEntry reports whether the shard's state machine applies the
 	// nested transaction that guards a leased put with ownershipCompare.
-	// When it does not, a transaction's leases are decided by requireOwned
-	// before anything is proposed.
+	// When it does not, or the cluster has not activated that format
+	// (service.EtcdTxnActive), a transaction's leases are decided by
+	// requireOwned before anything is proposed.
 	guardsInEntry() bool
 }
 
