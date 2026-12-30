@@ -164,6 +164,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
+- **sqlite-vfs** — a Go program keeps its SQLite database in go-qrdb; left: REST and MCP carry it, after `builtin-data-as-modules`; the last work of Dev complete — [#926](../../issues/926), [docs/plans/926.md](docs/plans/926.md), [docs/sqlite-vfs/](docs/sqlite-vfs/) — in progress
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance`; it never gates a release — [#1708](../../issues/1708), [#2458](../../issues/2458) — in progress
 - **auth-factors** — the `Factor` framework, PIN custody — [#1809](../../issues/1809), [#3345](../../issues/3345), [docs/auth-factors/](docs/auth-factors/) — in progress
 - **barrier-key-provider** — a tenant or database barrier with a key reference opens only on the injected provider's key, a refusal and an unreachable provider are typed outcomes in status, and no sealed key leaves a node; consumer go-xkms — [#2574](../../issues/2574) — in progress
@@ -285,7 +286,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **multi-model-databases** — a database as a multi-model container over one storage choice — [docs/databases/](docs/databases/) — open
 - **object-storage-lsm** — the object-storage LSM segment layout over Pebble's remote storage — [#1864](../../issues/1864), [docs/storage-engines/](docs/storage-engines/) — open
 - **deduplicated-captures** — captures through go-objstore's deduplicated backup repository, so only changes are stored — open
-- **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
+- **sqlite-vfs-any-program** — the SQLite storage for programs in other languages and for programs that are not changed; export and import of a SQLite file — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
 
 ## Dependencies
 
