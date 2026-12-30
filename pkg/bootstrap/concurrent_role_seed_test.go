@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // This file is package bootstrap_test (external), not bootstrap (internal,
 // like the rest of this directory's _test.go files), because
@@ -48,6 +47,7 @@ import (
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -56,6 +56,18 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
 )
+
+// newLiveIdentityIndex builds an identity index over store that reads the
+// tenants' tombstones from it, as the daemon's index reads them from its
+// tenant service: an index without a reader refuses a deletable tenant's
+// claim (Codex round 3 on #2075, finding 3).
+func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
+	live, err := tenant.NewKVTenantService(store, nil)
+	if err != nil {
+		return nil, err
+	}
+	return tenant.NewIdentityIndex(store, live)
+}
 
 // discardLogger returns a logger this file's assertions never read, mirroring
 // bootstrap_test.go's own helper of the same name -- unexported, and
@@ -216,7 +228,7 @@ func TestProvisionTenant_ConcurrentCallersConverge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewGuardedKVStoreAdapter(host %d): %v", i, err)
 		}
-		idx, err := tenant.NewIdentityIndex(guarded)
+		idx, err := newLiveIdentityIndex(guarded)
 		if err != nil {
 			t.Fatalf("NewIdentityIndex(host %d): %v", i, err)
 		}

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mcp
 
@@ -26,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -102,6 +102,39 @@ func TestConnect_403InitializeIsTheTypedPermissionRefusal(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "permission denied: "+msg) {
 		t.Errorf("err = %q, want the server's message", err)
+	}
+}
+
+// TestConnect_ForeignDomainRefusalCodeIsNotQrdbs: a captured 403 or 429
+// carrying a code qrdb recognises, with metadata, under another domain is
+// that domain's reason: the status and message survive, Reason and Metadata
+// stay empty and no typed qrdb error is rebuilt. Under qrdb's own domain the
+// same body is qrdb's refusal (go-qrdb#2597 review).
+func TestConnect_ForeignDomainRefusalCodeIsNotQrdbs(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		for domain, qrdbs := range map[string]bool{"example.com": false, transport.RefusalDomain: true} {
+			address := refusingServer(t, status, map[string]string{"Content-Type": "application/json"},
+				`{"error":"module refused","code":"`+auth.ReasonSORoleRequired+`","metadata":{"tenant_id":"t1"},"domain":"`+domain+`"}`)
+
+			err := connectRefused(t, address)
+			var reqErr *transport.RequestError
+			if !errors.As(err, &reqErr) {
+				t.Fatalf("%d %s: err = %T %v, want *transport.RequestError", status, domain, err, err)
+			}
+			var typed *auth.SORoleRequiredError
+			if got := errors.As(err, &typed); got != qrdbs {
+				t.Errorf("%d %s: typed SORoleRequiredError rebuilt = %v, want %v", status, domain, got, qrdbs)
+			}
+			if qrdbs {
+				continue
+			}
+			if !strings.Contains(err.Error(), "module refused") {
+				t.Errorf("%d %s: err = %q, want the server's message", status, domain, err)
+			}
+			if reqErr.StatusCode == 0 || reqErr.Reason != "" || reqErr.Metadata != nil {
+				t.Errorf("%d %s: RequestError = %+v, want its status, no Reason and no Metadata", status, domain, reqErr)
+			}
+		}
 	}
 }
 
@@ -249,6 +282,23 @@ func TestHTTPRefusal_PlainTextBodyIsTheMessage(t *testing.T) {
 	err = httpRefusal("initialize", wire.CodeUnauthenticated, resp, nil).err
 	if !strings.Contains(err.Error(), "401 Unauthorized") {
 		t.Errorf("err = %q, want the status line for an empty body", err)
+	}
+}
+
+// TestHTTPRefusal_UndecodableBodyRebuildsNothing: a body whose Domain fails
+// to decode leaves the Code decoded beside it unread, so no typed qrdb
+// error is rebuilt and the raw body is the message (go-qrdb#2597 review).
+func TestHTTPRefusal_UndecodableBodyRebuildsNothing(t *testing.T) {
+	resp := &http.Response{Status: "403 Forbidden", Header: http.Header{}}
+	body := `{"error":"x","code":"` + auth.ReasonSORoleRequired + `","metadata":{"tenant_id":"t1"},"domain":7}`
+	err := httpRefusal("initialize", wire.CodePermissionDenied, resp, []byte(body)).err
+	var typed *auth.SORoleRequiredError
+	if errors.As(err, &typed) {
+		t.Fatalf("err = %v, want no typed qrdb error from an undecodable body", err)
+	}
+	var reqErr *transport.RequestError
+	if !errors.As(err, &reqErr) || reqErr.Reason != "" || reqErr.Metadata != nil || !strings.Contains(err.Error(), body) {
+		t.Fatalf("err = %#v, want a RequestError with the raw body, no Reason and no Metadata", err)
 	}
 }
 

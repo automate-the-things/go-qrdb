@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package credentials
 
@@ -112,6 +117,10 @@ type CredentialService struct {
 	// migratedBarriers records the barriers ForBarrier has migrated with no
 	// conflict left, keyed by *seal.StorageBarrier, so it migrates each once.
 	migratedBarriers sync.Map
+	// onMigrated, when set, runs once the migration from legacy finishes
+	// with no conflict (deriveTenant records the barrier in its parent).
+	// Callers hold migrateMu.
+	onMigrated func()
 	// layoutMu guards layoutFrom: the store an earlier binding kept the
 	// replicated layout in, until BindStoreFrom has moved it into the
 	// bound store; nil when there is nothing to move.
@@ -121,6 +130,10 @@ type CredentialService struct {
 	// keyWrapper wraps the data key every credential value is sealed
 	// under (keywrap.go); nil is the default software strategy.
 	keyWrapper KeyWrapper
+
+	// reserved are the name prefixes the hosting program keeps for itself
+	// (WithReservedPrefixes). A derived tenant service has none.
+	reserved []string
 
 	// sealGate says whether the sealed value format may be written
 	// (SetSealedFormatGate). Never nil; shared with derived services.
@@ -292,6 +305,24 @@ func WithTenant(tenantID string) Option {
 }
 
 func (s *CredentialService) ForTenant(ctx context.Context, tenantID string, home Store, legacy *seal.StorageBarrier) (*CredentialService, error) {
+	out, err := s.deriveTenant(tenantID, home, legacy)
+	if err != nil {
+		return nil, err
+	}
+	if err := out.MigrateLegacy(ctx); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// deriveTenant builds the service ForTenant returns without running its
+// migration: the derived service migrates before its first operation
+// (ensureMigrated), after that operation's own checks, so a call the
+// strategy, the lifecycle gate or input validation refuses writes nothing
+// to an unmigrated tenant (TenantStore). A barrier s has already migrated
+// with no conflict left is not migrated again; a migration the derived
+// service finishes with no conflict records its barrier in s.
+func (s *CredentialService) deriveTenant(tenantID string, home Store, legacy *seal.StorageBarrier) (*CredentialService, error) {
 	if tenantid.IsSystem(tenantID) {
 		return nil, ErrForTenantSystem
 	}
@@ -316,14 +347,9 @@ func (s *CredentialService) ForTenant(ctx context.Context, tenantID string, home
 		out.migrated = true
 		return out, nil
 	}
-	if err := out.MigrateLegacy(ctx); err != nil {
-		return nil, err
-	}
-	// A barrier with an unresolved conflict migrates again on each call,
-	// so every derived service lists and resolves it.
-	if len(out.conflicts) == 0 {
-		s.migratedBarriers.Store(legacy, struct{}{})
-	}
+	// A barrier with an unresolved conflict migrates again in each derived
+	// service, so every one lists and resolves it.
+	out.onMigrated = func() { s.migratedBarriers.Store(legacy, struct{}{}) }
 	return out, nil
 }
 
@@ -547,8 +573,9 @@ func bufferFromHeap(value []byte) (*secure.Buffer, error) {
 	return secure.NewBufferFromBytes(value) // wipes value
 }
 
-// storeManual seals a credential into an in-memory go-enclave sealed enclave.
-// Any prior enclave for the same name is destroyed first.
+// storeManual seals a credential into an in-memory go-enclave sealed enclave
+// as its next version. Any prior enclave for the same name is destroyed: the
+// replaced version keeps no copy.
 func (s *CredentialService) storeManual(ctx context.Context, name string, value []byte) error {
 	sec, err := newSecretCopy(ctx, value)
 	if err != nil {
@@ -556,7 +583,21 @@ func (s *CredentialService) storeManual(ctx context.Context, name string, value 
 	}
 
 	s.mu.Lock()
-	if old := s.manualCreds[name]; old != nil {
+	old, exists := s.manualCreds[name]
+	meta := s.manualMeta[name]
+	// The stored value is the next version, numbered as a rotation numbers
+	// it: an untracked existing value is version 1, and a first store is
+	// version 1 with no record. The replaced enclave is destroyed: no
+	// copy of it is kept.
+	if exists || meta != nil {
+		s.ensureManualVersionStore()
+		if meta == nil {
+			meta = &credentialMeta{CurrentVersion: 1}
+		}
+		_, meta.CurrentVersion = rotationVersions(meta.CurrentVersion, exists)
+		s.manualMeta[name] = meta
+	}
+	if old != nil {
 		old.Destroy()
 	}
 	s.manualCreds[name] = sec

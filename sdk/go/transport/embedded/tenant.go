@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package embedded
 
@@ -20,7 +19,9 @@ import (
 	"encoding/hex"
 	"maps"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -135,9 +136,15 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		SOChainPEM:        []byte(req.SOChainPEM),
 		// OnboardTenant wipes SOPIN (secure.NewSecret), also on failure; a
 		// copy leaves the caller's PIN as is, as CreateTenantRequest says.
-		SOPIN: bytes.Clone(req.SOPin),
+		SOPIN:           bytes.Clone(req.SOPin),
+		PlacementPolicy: req.PlacementPolicy,
 	})
 	if err != nil {
+		// A refused placement policy is the typed refusal every remote
+		// transport rebuilds.
+		if w := errclass.PlacementPolicyWireError(err); w != nil {
+			return nil, w
+		}
 		// An undone id a serving node has not yet released names its retry
 		// delay, as the remote transports carry it.
 		return nil, delayed("CreateTenant", err)
@@ -589,6 +596,67 @@ func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) 
 func (t *Transport) describeRegistration(info *tenant.TenantInfo) *transport.TenantRegistration {
 	r := tenant.DescribeRegistration(info, service.RegistrationNodeDefault(t.registration))
 	return &transport.TenantRegistration{TenantID: r.TenantID, Mode: string(r.Mode), Effective: string(r.Effective)}
+}
+
+// SetTenantEnrollment sets the enrollment settings req names
+// (tenants:set_enrollment on the named tenant).
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	ctx, err := t.admit(ctx, "SetTenantEnrollment")
+	if err != nil {
+		return nil, err
+	}
+	if t.enrollment == nil {
+		return nil, &NilServiceError{Service: "tenant enrollment"}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	if err := t.authorizeTenantRecord(ctx, req.TenantID, permission.TenantsSetEnrollment); err != nil {
+		return nil, err
+	}
+	if req.EKRequired == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: enrollpolicy.ErrNoSetting}
+	}
+	cur, err := t.enrollment.SetEKRequired(ctx, req.TenantID, *req.EKRequired)
+	if err != nil {
+		return nil, err
+	}
+	return describeEnrollment(cur), nil
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings (tenants:read on
+// the named tenant).
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	ctx, err := t.admit(ctx, "GetTenantEnrollment")
+	if err != nil {
+		return nil, err
+	}
+	if t.enrollment == nil {
+		return nil, &NilServiceError{Service: "tenant enrollment"}
+	}
+	if err := t.authorizeTenantRecord(ctx, tenantID, permission.TenantsRead); err != nil {
+		return nil, err
+	}
+	// Another tenant's settings are a record of its IAM store, as its users
+	// are: a strict tenant's are not read from outside it.
+	if ctx, err = t.crossTenantRead(ctx, tenantID, permission.TenantsRead); err != nil {
+		return nil, err
+	}
+	cur, err := t.enrollment.Get(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return describeEnrollment(cur), nil
+}
+
+func describeEnrollment(s enrollpolicy.Setting) *transport.TenantEnrollment {
+	return &transport.TenantEnrollment{
+		TenantID:      s.TenantID,
+		EKRequired:    s.EKRequired,
+		EKRequiredSet: s.Set,
+		UpdatedAt:     s.UpdatedAt,
+		UpdatedBy:     s.UpdatedBy,
+	}
 }
 
 // DeleteTenant deletes a tenant by delegating to the TenantServicer.

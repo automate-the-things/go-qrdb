@@ -1,24 +1,24 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
 package integration_test
 
 // TestTenantHome_RecordsLiveOnlyInTheHomeStore proves, on a real node in each
-// mode, that every isolated tenant keeps its identity records in its home
-// store and none in the system shard, whatever its isolation policy:
+// mode, that every isolated tenant keeps its identity records and its
+// enrollment settings in its home store and none in the system shard, whatever
+// its isolation policy:
 //
 //   - Standalone, a barrier and a volume tenant; in raft mode, a raft, a
 //     barrier and a volume tenant. Raft mode is a one-member cluster, so its
@@ -29,11 +29,12 @@ package integration_test
 //     its home store too.
 //   - The volume and raft tenants are created and written under an
 //     operator-access floor; the barrier tenant under a strict floor.
-//   - Each tenant's user and role are read back through the node's store
-//     resolver -- the home store -- and probed by exact key in the system
-//     shard under every form it could hold a tenant's record in. A shared
-//     tenant's user, written the same way, IS found by the same probe, so
-//     the probe can fail.
+//   - Each tenant's user, role and enrollment settings are read back through
+//     the node's store resolver -- the home store -- and probed by exact key
+//     in the system shard, the one store a node outside the tenant's home
+//     group holds, under every form it could hold a tenant's record in. A
+//     shared tenant's records, written the same way, ARE found by the same
+//     probe, so the probe can fail.
 //   - The node is closed and reopened on the same data directory: every
 //     record is still in its home store and still absent from the system
 //     shard.
@@ -78,7 +79,8 @@ var homeCases = []homeCase{
 	{id: "safe", isolation: tenant.IsolationBarrier, floor: tenant.ClusterIsolationPolicyStrict},
 }
 
-// homeRecords are the exact keys one tenant's user and role occupy.
+// homeRecords are the exact keys one tenant's user, role and enrollment
+// settings occupy.
 type homeRecords struct {
 	tenantID string
 	keys     []string
@@ -266,8 +268,9 @@ func onboardHomeTenant(t *testing.T, n *qrdbnode.Node, tenantID string, isolatio
 	}
 }
 
-// writeHomeRecords creates a role and a user bound to it in tenantID, through
-// the node's own IAM services, and returns the keys they occupy.
+// writeHomeRecords creates a role and a user bound to it in tenantID and sets
+// the tenant's enrollment settings, through the node's own services, and
+// returns the keys they occupy.
 func writeHomeRecords(t *testing.T, n *qrdbnode.Node, tenantID string) homeRecords {
 	t.Helper()
 	ctx := tenant.WithTenantID(context.Background(), tenantID)
@@ -284,11 +287,15 @@ func writeHomeRecords(t *testing.T, n *qrdbnode.Node, tenantID string) homeRecor
 	if err != nil {
 		t.Fatalf("CreateUser(%s): %v", tenantID, err)
 	}
+	if _, err := svc.TenantEnrollment.SetEKRequired(ctx, tenantID, false); err != nil {
+		t.Fatalf("SetEKRequired(%s): %v", tenantID, err)
+	}
 	return homeRecords{tenantID: tenantID, keys: []string{
 		user.PrimaryRecordKey(u.ID),
 		"__sys:user_idx/username/" + tenantID + "/alice",
 		"__sys:roles/id/" + r.ID,
 		"__sys:role_idx/name/" + tenantID + "/reader",
+		"__sys:enrollment/" + tenantID,
 	}}
 }
 

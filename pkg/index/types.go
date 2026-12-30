@@ -1,18 +1,23 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package index
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
 
 // IndexValueType specifies how field values are encoded in the index.
 type IndexValueType int
@@ -231,6 +236,25 @@ type IndexScanRequest struct {
 // IndexListRequest lists all registered index names.
 type IndexListRequest struct{}
 
+// IndexDefinitionRequest reads the owner and value type of the index named
+// IndexName, answered with an IndexDefinition, or *NotFoundError when no index
+// holds the name. A proposer reads it to decide, before proposing a create the
+// apply path cannot be told to refuse, whether that create would be refused for
+// its owner (CheckCreateOwner) or would change the index's value type.
+type IndexDefinitionRequest struct {
+	IndexName string
+}
+
+// IndexDefinition answers an IndexDefinitionRequest.
+type IndexDefinition struct {
+	// Owner is the owner the index is recorded under (the empty string is the
+	// explicit index API).
+	Owner string
+
+	// ValueType is the value type the index is built with.
+	ValueType IndexValueType
+}
+
 // CompoundIndexQueryRequest queries a compound index for entity keys
 // matching an exact set of field values.
 type CompoundIndexQueryRequest struct {
@@ -300,6 +324,43 @@ func CheckCreateOwner(name, existing, requested string) error {
 // different nodes cannot both take the last slot.
 func CreateExceedsCap(exists bool, held int, maxIndexes uint32) bool {
 	return maxIndexes > 0 && !exists && uint64(held) >= uint64(maxIndexes)
+}
+
+// NameRangeCollision reports the least-named index of held whose
+// entries share a key range with a new index named name: index entries are
+// keyed by the index name, a ':' and the value, so an index named
+// name + ":" + anything stores its entries inside the range of name, and
+// name inside the range of an index it so extends (go-qrdb#2753). The index
+// named name itself is not a collision. The name reported is the least of
+// the colliding names, so every replica names the same index.
+func NameRangeCollision[V any](name string, held map[string]V) (string, bool) {
+	names := make([]string, 0, len(held))
+	for other := range held {
+		if other == name {
+			continue
+		}
+		if strings.HasPrefix(other, name+":") || strings.HasPrefix(name, other+":") {
+			names = append(names, other)
+		}
+	}
+	if len(names) == 0 {
+		return "", false
+	}
+	sort.Strings(names)
+	return names[0], true
+}
+
+// NameRangeConflictMessage is the reason an index create refused for a name
+// range collision carries: it names both indexes.
+func NameRangeConflictMessage(name, other string) string {
+	return fmt.Sprintf("index %q shares its key range with index %q: an index name extended by ':' is refused beside the other", name, other)
+}
+
+// NameRangeReplaceMessage is the reason a create that would rebuild the held
+// index name is refused while the held index other shares its key range: the
+// rebuild clears that range, the entries of other in it included.
+func NameRangeReplaceMessage(name, other string) string {
+	return fmt.Sprintf("rebuilding index %q would clear entries of index %q, which shares its key range: drop both and create them under names that do not extend one another by ':'", name, other)
 }
 
 // CheckDropOwner decides a drop of an existing index recorded under owner

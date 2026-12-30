@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package ratelimit
 
@@ -255,15 +254,24 @@ func (e *BuiltinMethodRuleError) Error() string {
 // method-keyed pipeline: the rule would be accepted and then ignored by every
 // call on that listener (#2612). A listener enforces method rules once its
 // adapter admits through AuthMiddleware.Admit (plan 2357, slices 3 to 6).
+// With request authentication disabled no listener admits through the
+// middleware at all, so every method rule is refused with Transport empty
+// (#2632).
 type UnenforcedMethodRuleError struct {
 	// Method is the full method name the rule names.
 	Method string
-	// Transport names the enabled listener that would not enforce it.
+	// Transport names the enabled listener that would not enforce it. It is
+	// empty when request authentication is disabled: then no listener does.
 	Transport string
 }
 
-// Error names the method and the listener.
+// Error names the method and the listener, or says authentication is
+// disabled when no listener is named.
 func (e *UnenforcedMethodRuleError) Error() string {
+	if e.Transport == "" {
+		return "ratelimit: method rule names " + e.Method +
+			", but request authentication is disabled, so no listener admits a call through the rate limiter; enable authentication or remove the rule"
+	}
 	return "ratelimit: method rule names " + e.Method + ", but the enabled " + e.Transport +
 		" listener does not enforce method rules yet; declare the rule on the method's permission or disable the listener"
 }

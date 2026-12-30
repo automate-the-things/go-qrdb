@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package secret_test
 
@@ -21,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -1085,6 +1085,59 @@ func TestProcess_FailedRefreshDoesNotLeaveStaleSecretUsable(t *testing.T) {
 	}
 	if len(result.ProtectedUnresolved) != 1 || result.ProtectedUnresolved[0] != "Password" {
 		t.Errorf("ProtectedUnresolved = %v, want [Password]", result.ProtectedUnresolved)
+	}
+}
+
+type unwritableSecretHolder struct {
+	P secret.SecretValue
+}
+
+// TestProcess_UnwritableMapEntryDestroysResolvedSecret pins that a resolved
+// protected value under a map key the walk cannot write back to (a NaN) has its
+// enclave destroyed when the walk reports it unwritable, boxed in an interface
+// or as a field of a struct value alike. The map holds a copy that shares the
+// enclave with the original, so the original must read empty afterwards: a
+// failed refresh never leaves the previous secret usable.
+func TestProcess_UnwritableMapEntryDestroysResolvedSecret(t *testing.T) {
+	cases := map[string]func(sv secret.SecretValue) any{
+		"interface value": func(sv secret.SecretValue) any {
+			return &struct{ M map[float64]any }{M: map[float64]any{math.NaN(): sv}}
+		},
+		"struct field": func(sv secret.SecretValue) any {
+			return &struct {
+				M map[float64]unwritableSecretHolder
+			}{M: map[float64]unwritableSecretHolder{math.NaN(): {P: sv}}}
+		},
+	}
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			resolved, err := secret.NewSecretValue(t.Context(), vaultScheme+"db-key", []byte(vaultPlaintext), secret.StrategyCredential)
+			if err != nil {
+				t.Fatalf("NewSecretValue: %v", err)
+			}
+			defer resolved.Clear()
+			if got := plaintextOf(t, resolved); got != vaultPlaintext {
+				t.Fatalf("before Process: plaintext = %q, want %q", got, vaultPlaintext)
+			}
+
+			reg, rec := newRecordingVaultRegistry()
+			result, err := secret.NewConfigProcessor(reg).Process(context.Background(), build(*resolved))
+			if !errors.Is(err, secret.ErrUnresolvedSecretURI) {
+				t.Fatalf("Process err = %v, want ErrUnresolvedSecretURI", err)
+			}
+			if len(rec.calls) != 0 {
+				t.Errorf("Resolve calls = %v, want none under the unwritable key", rec.calls)
+			}
+			var unwritable *secret.UnwritableTargetError
+			if len(result.Errors) != 1 || !errors.As(result.Errors[0], &unwritable) {
+				t.Fatalf("Errors = %v, want one UnwritableTargetError", result.Errors)
+			}
+			buf, err := resolved.Open(t.Context())
+			if err == nil && buf != nil {
+				defer buf.Destroy()
+				t.Errorf("the secret under the unwritable key is still readable: Open yields %d bytes", buf.Size())
+			}
+		})
 	}
 }
 

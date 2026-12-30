@@ -149,6 +149,20 @@ at most 64 entries; a key is 1 to 63 lowercase letters, digits, `.`, `_` or
 bytes. A value over a limit or a key outside that form is refused and nothing changes. A tenant's own Admin can
 set both on its tenant.
 
+## Enrollment settings
+
+A tenant decides whether its devices must have a TPM endorsement key (EK) to
+enroll. They must, until the tenant says otherwise:
+
+```bash
+qrdb tenant enrollment get acme
+qrdb tenant enrollment set acme --ek-required=false
+```
+
+A tenant's own Admin can do both. Each change is audited with the value it
+replaced. qrdb stores the setting; the service that enrolls the devices
+enforces it.
+
 ## Granting the plan
 
 Nothing above `prefix` is available until you grant it. Entitlements are the
@@ -311,10 +325,12 @@ actor. A sealed tenant can be deleted without unsealing it: its store is not
 read, so the record carries `identities_not_counted: sealed` instead of the
 counts. Deleting one tenant from several places at once records one event in
 each audit trail; if one trail fails to take it, the delete reports an error and
-a re-run delivers it to that trail alone. A tenant deleted before this release
-kept its identity entries; deleting it again removes them. If removing
-them fails, the delete reports an error, records nothing, and a re-run
-completes it.
+a re-run delivers it to that trail alone. If removing the tenant's identities
+fails, the delete reports an error, records nothing, and a re-run completes
+it. Identity ids claimed before this release have no per-tenant entry, and
+nothing backfills one: deleting such a tenant again, or a tenant deleted
+before this release, does not release those ids, and a successful re-run is
+no proof that they were released. Create stores at or after this release.
 
 **The tenant's credentials stop working the moment the delete returns.**
 `qrdb tenant delete` (and `DeleteTenant` in the SDK) revokes everything that

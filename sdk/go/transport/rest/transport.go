@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package rest implements the REST (HTTP/2) transport for the QRDB SDK.
 // It communicates with the QRDB REST API server using HTTP/2 over TLS
@@ -1097,18 +1096,31 @@ func (t *Transport) decodeErrorResponse(method string, resp *http.Response) erro
 
 	var msg string
 	var errResp transport.ErrorResponse
-	if json.Unmarshal(body, &errResp) == nil && errResp.Error != "" {
+	if json.Unmarshal(body, &errResp) != nil {
+		// A body that fails to decode may still have filled some fields
+		// (a Code before a Domain of the wrong type): none of them is read.
+		errResp = transport.ErrorResponse{}
+	}
+	if errResp.Error != "" {
 		msg = errResp.Error
 	} else if msg = strings.TrimSpace(string(body)); msg == "" {
 		msg = resp.Status
 	}
+	// A code in another domain (a module method's own refusal) is that
+	// domain's reason, never qrdb's: it rebuilds no qrdb error and is not
+	// the RequestError's Reason, as on gRPC.
+	var reason string
+	var metadata map[string]string
+	if errResp.IsRefusal() {
+		reason, metadata = errResp.Code, errResp.Metadata
+	}
 	// A 503 alone also means a node that is not ready; the SEALED code is what
 	// makes it the sealed node's refusal.
-	if resp.StatusCode == http.StatusServiceUnavailable && errResp.Code == sealedwindow.ReasonSealed {
+	if resp.StatusCode == http.StatusServiceUnavailable && reason == sealedwindow.ReasonSealed {
 		return &transport.BarrierSealedError{Message: msg}
 	}
 
-	err := transport.RefusalError(errResp.Code, errResp.Metadata)
+	err := transport.RefusalError(reason, metadata)
 	if err == nil {
 		err = serverErrorFor(resp.StatusCode, msg)
 	}
@@ -1117,8 +1129,8 @@ func (t *Transport) decodeErrorResponse(method string, resp *http.Response) erro
 		StatusCode: resp.StatusCode,
 		Err:        err,
 		RetryAfter: retryAfterHeader(resp.Header.Get("Retry-After")),
-		Reason:     errResp.Code,
-		Metadata:   errResp.Metadata,
+		Reason:     reason,
+		Metadata:   metadata,
 	}
 }
 

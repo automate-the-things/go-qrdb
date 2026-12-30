@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package database
 
 import (
@@ -5,14 +18,14 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // newTwoNodes returns two managers over one shared catalog, the way two
 // nodes share the replicated one, each with the given options.
 func newTwoNodes(t *testing.T, opts ...ManagerOption) (cat *KVCatalog, a, b *Manager) {
 	t.Helper()
-	cat, err := NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	cat, err := NewKVCatalog(kvstoretest.NewGuardedMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}

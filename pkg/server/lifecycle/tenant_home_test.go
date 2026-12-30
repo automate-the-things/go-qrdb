@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -367,7 +366,7 @@ func TestAttachLocalTenantHomes_AttachesToEveryServedResolver(t *testing.T) {
 	reg := newHomeRegistry(t)
 	router := &homeRouterResolver{}
 	served := &homeRouterResolver{}
-	n := &Node{StoreResolver: router}
+	n := &Node{StoreResolver: router, homeBackend: database.BackendMemory}
 	if !AttachLocalTenantHomes(n, reg, nil, served, plainResolver{}, nil) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
@@ -399,7 +398,7 @@ func TestAttachLocalTenantHomes_CredentialStoreServesConditionalWrites(t *testin
 		t.Fatalf("Initialize: %v", err)
 	}
 	router := &homeRouterResolver{}
-	if !AttachLocalTenantHomes(&Node{StoreResolver: router}, reg, nil) {
+	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, nil) {
 		t.Fatal("AttachLocalTenantHomes = false, want true")
 	}
 	homes, ok := router.src.(*tenant.LocalHomes)
@@ -434,6 +433,46 @@ func TestAttachLocalTenantHomes_CredentialStoreServesConditionalWrites(t *testin
 	}
 }
 
+// TestAttachLocalTenantHomes_AdmittedHomeRefusesUnsupportedIndexAtTheCall
+// pins that a standalone home store behind a home gate keeps the
+// kvstore.KVStore contract: an index definition the home's adapter cannot
+// serve is refused at RegisterEntityIndexes, with
+// kvstore.ErrIndexUnsupported, while the gate is fenced and without asking
+// it, and a definition it can serve is accepted.
+func TestAttachLocalTenantHomes_AdmittedHomeRefusesUnsupportedIndexAtTheCall(t *testing.T) {
+	ctx := context.Background()
+	reg := newHomeRegistry(t)
+	registerHomeTenant(t, reg, "vault")
+	router := &homeRouterResolver{}
+	gate := &refusingHomeGate{}
+	if !AttachLocalTenantHomes(&Node{StoreResolver: router, homeBackend: database.BackendMemory}, reg, gate) {
+		t.Fatal("AttachLocalTenantHomes = false, want true")
+	}
+	homes, ok := router.src.(*tenant.LocalHomes)
+	if !ok {
+		t.Fatalf("attached source = %T, want *tenant.LocalHomes", router.src)
+	}
+	store, err := homes.HomeStore(ctx, "vault")
+	if err != nil {
+		t.Fatalf("HomeStore: %v", err)
+	}
+
+	for name, defs := range map[string][]kvstore.EntityIndex{
+		"compound":          {{FieldNames: []string{"Team", "Name"}, JSONFieldNames: []string{"team", "name"}}},
+		"foreign namespace": {{FieldName: "Team", JSONFieldName: "team", IndexName: "other/db/member.Team", KeyPrefix: "vault/db/member/"}},
+	} {
+		if err := store.RegisterEntityIndexes("member", defs); !errors.Is(err, kvstore.ErrIndexUnsupported) {
+			t.Errorf("RegisterEntityIndexes(%s) = %v, want kvstore.ErrIndexUnsupported at the call", name, err)
+		}
+	}
+	if err := store.RegisterEntityIndexes("member", []kvstore.EntityIndex{{FieldName: "Team", JSONFieldName: "team"}}); err != nil {
+		t.Errorf("RegisterEntityIndexes(single field) = %v, want nil", err)
+	}
+	if len(gate.asked) != 0 {
+		t.Fatalf("registration asked the gate for %v, want no admission", gate.asked)
+	}
+}
+
 func TestAttachLocalTenantHomes_Refuses(t *testing.T) {
 	reg := newHomeRegistry(t)
 	tests := []struct {
@@ -441,8 +480,8 @@ func TestAttachLocalTenantHomes_Refuses(t *testing.T) {
 		node     *Node
 		registry *seal.BarrierRegistry
 	}{
-		{"no routing resolver", &Node{StoreResolver: plainResolver{}}, reg},
-		{"no registry", &Node{StoreResolver: &homeRouterResolver{}}, nil},
+		{"no routing resolver", &Node{StoreResolver: plainResolver{}, homeBackend: database.BackendMemory}, reg},
+		{"no registry", &Node{StoreResolver: &homeRouterResolver{}, homeBackend: database.BackendMemory}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

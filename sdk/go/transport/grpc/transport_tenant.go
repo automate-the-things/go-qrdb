@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/types/known/emptypb"
 
@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/peertls"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sealconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
@@ -45,6 +46,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		return nil, err
 	}
 	if err := t.requireTLS(req); err != nil {
+		return nil, err
+	}
+
+	// A placement policy goes only to a server that lists
+	// serving-set-placement as active: another would drop it.
+	if err := placementsend.Require(ctx, req, t.Capabilities, int(codes.PermissionDenied)); err != nil {
 		return nil, err
 	}
 
@@ -317,6 +324,33 @@ func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) 
 		return nil, mapGRPCError("GetTenantRegistration", err)
 	}
 	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
+}
+
+// SetTenantEnrollment sets the enrollment settings req names.
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	resp, err := t.client.TenantSetEnrollment(ctx, &pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired})
+	if err != nil {
+		return nil, mapGRPCError("SetTenantEnrollment", err)
+	}
+	return tenantconv.ToTenantEnrollment(resp), nil
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings.
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	resp, err := t.client.TenantGetEnrollment(ctx, &pb.TenantGetEnrollmentRequest{Id: tenantID})
+	if err != nil {
+		return nil, mapGRPCError("GetTenantEnrollment", err)
+	}
+	return tenantconv.ToTenantEnrollment(resp), nil
 }
 
 // ---------------------------------------------------------------------------

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package authtest
 
@@ -23,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // TenantRoutedRoles is a real role service routed per tenant exactly as a node
@@ -74,6 +74,13 @@ func (r *TenantRoutedRoles) Resolve(_ context.Context, tenantID string) (kvstore
 		return nil, tenant.ErrTenantNotFound
 	}
 	return kv, nil
+}
+
+// InHome implements tenant.HomeLocator and answers what Resolve does: every
+// tenant but the system tenant is routed to an in-memory store of its own,
+// so it takes no identity claim.
+func (r *TenantRoutedRoles) InHome(_ context.Context, tenantID string) (bool, error) {
+	return !tenantid.IsSystem(tenantID), nil
 }
 
 // Resolved returns every tenant resolved so far, in order.

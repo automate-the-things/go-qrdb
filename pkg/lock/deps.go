@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lock
 
@@ -198,8 +197,15 @@ type Op struct {
 	Value []byte
 
 	// RangeEnd defines the end of a range for range operations.
-	// When nil, the operation targets a single key.
+	// When nil, the operation targets a single key. A range end is always
+	// literal: a single 0x00 byte is the bound 0x00, not an open end.
 	RangeEnd []byte
+
+	// OpenEnd makes a transaction get, range or delete run from Key through
+	// the end of the keyspace (etcd's range end of a single 0x00 byte): the
+	// RangeEnd it carries, non-empty so every layer sees a range, is not a
+	// bound. A namespaced view replaces it with the end of its namespace.
+	OpenEnd bool
 
 	// LeaseID attaches a lease to the key for put operations.
 	LeaseID int64
@@ -207,6 +213,32 @@ type Op struct {
 	// PrevKV asks a put or delete to answer with the key-values it
 	// replaced or removed (OpResponse.PrevKvs).
 	PrevKV bool
+
+	// Counted asks a single-key delete to answer how many keys it removed
+	// (OpResponse.Deleted), 0 for an absent key, without its previous value:
+	// it is proposed in the extended transaction format, as a PrevKV one is.
+	Counted bool
+
+	// ExcludeSQLite makes a ranged transaction delete leave in place every
+	// key a SQLite database owns (sqlitevfs.DatabaseOfKey), which only its
+	// VFS writes, and remove the rest of its range.
+	ExcludeSQLite bool
+
+	// SQLiteNamespace is the namespace prefix ("<tenant>/<db>/") a
+	// namespaced store's keys carry before a SQLite database's "sqlite/":
+	// ExcludeSQLite strips it before asking sqlitevfs.DatabaseOfKey. Only
+	// the namespace wrapper sets it, to its own prefix, replacing whatever
+	// a caller put there.
+	SQLiteNamespace []byte
+
+	// Limit, KeysOnly and CountOnly shape a transaction read's answer as
+	// the WithLimit, WithKeysOnly and WithCountOnly range options do: Limit
+	// keeps the first Limit keys in byte order (OpResponse.Count still
+	// counts every match), KeysOnly drops the values and CountOnly the
+	// key-values. Only a get or range in a transaction reads them.
+	Limit     int64
+	KeysOnly  bool
+	CountOnly bool
 
 	// Txn is the nested transaction of an OpTxn.
 	Txn *TxnOp
@@ -235,6 +267,10 @@ type OpResponse struct {
 
 	// Deleted is the number of keys a delete removed.
 	Deleted int64
+
+	// DeletedBytes is the value bytes a ranged delete removed, whatever
+	// its PrevKV: what a quota settles a delete by.
+	DeletedBytes int64
 
 	// PrevKvs are the key-values a put or delete with PrevKV replaced or
 	// removed.

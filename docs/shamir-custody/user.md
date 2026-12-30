@@ -151,6 +151,16 @@ with `--domain recovery`, and they unseal with `quorum submit --domain
 recovery --op recover`. The two groups
 never share keys, and a rekey of one never affects the other.
 
+On a barrier with seal strategy `none` there is no root key to protect. The
+recovery key wraps a random key, the generate result says
+`no_encryption: true`, and the `none` strategy accepts any reconstructed key.
+A recover there is therefore authorised only by the holders' verified
+submissions and the ceremony's own checks (roster, factor, threshold), never
+by the key the shares rebuild. Such recovery keys last until encryption is
+enabled: once the encryption migration has committed the new root key, it
+deletes them (the audit log records `recovery_keys_deleted`). Generate new
+ones on the migrated barrier.
+
 ## Tenants
 
 A tenant with its own barrier has its own holders: the same commands under

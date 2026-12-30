@@ -1,21 +1,33 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package credentials
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // =============================================================================
@@ -726,9 +738,7 @@ func TestRotateCredential_Barrier_LegacyPromotion(t *testing.T) {
 	// Pre-populate the barrier with an untracked credential (no meta).
 	svc := newBarrierService(t)
 	ctx := context.Background()
-	if err := svc.StoreCredential(ctx, "k", []byte("legacy")); err != nil {
-		t.Fatalf("StoreCredential: %v", err)
-	}
+	seedUntrackedBarrier(t, svc, "k", "legacy", nil)
 	res, err := svc.RotateCredential(ctx, "k", RotateOptions{
 		NewValue:    []byte("rotated"),
 		GracePeriod: time.Hour,
@@ -803,9 +813,7 @@ func TestRetrieveCredentialVersion_Barrier_CurrentVersionMatch(t *testing.T) {
 func TestRetrieveCredentialVersion_Barrier_LegacyV1(t *testing.T) {
 	svc := newBarrierService(t)
 	ctx := context.Background()
-	if err := svc.StoreCredential(ctx, "k", []byte("legacy")); err != nil {
-		t.Fatalf("StoreCredential: %v", err)
-	}
+	seedUntrackedBarrier(t, svc, "k", "legacy", nil)
 	got, err := svc.retrieveVersionBytes(ctx, "k", 1)
 	if err != nil {
 		t.Fatalf("RetrieveCredentialVersion(legacy v1): %v", err)
@@ -826,9 +834,7 @@ func TestRetrieveCredentialVersion_Barrier_LegacyMissing(t *testing.T) {
 func TestRetrieveCredentialVersion_Barrier_LegacyNonV1Rejected(t *testing.T) {
 	svc := newBarrierService(t)
 	ctx := context.Background()
-	if err := svc.StoreCredential(ctx, "k", []byte("legacy")); err != nil {
-		t.Fatalf("StoreCredential: %v", err)
-	}
+	seedUntrackedBarrier(t, svc, "k", "legacy", nil)
 	_, err := svc.retrieveVersionBytes(ctx, "k", 7)
 	if !errors.Is(err, ErrVersionNotFound) {
 		t.Fatalf("err = %v, want ErrVersionNotFound", err)
@@ -905,9 +911,7 @@ func TestListCredentialVersions_Barrier_NotFound(t *testing.T) {
 func TestListCredentialVersions_Barrier_Legacy(t *testing.T) {
 	svc := newBarrierService(t)
 	ctx := context.Background()
-	if err := svc.StoreCredential(ctx, "k", []byte("legacy")); err != nil {
-		t.Fatalf("StoreCredential: %v", err)
-	}
+	seedUntrackedBarrier(t, svc, "k", "legacy", nil)
 	vs, err := svc.ListCredentialVersions(ctx, "k")
 	if err != nil {
 		t.Fatalf("ListCredentialVersions: %v", err)
@@ -1074,4 +1078,387 @@ func TestLoadBarrierCurrent_Missing(t *testing.T) {
 	if value != nil {
 		t.Fatalf("value = %v, want nil", value)
 	}
+}
+
+// TestStoreCredential_RaisesTheVersionAndKeepsNoCopy proves a plain store
+// over an existing value makes it the next version and keeps no copy of the
+// value it replaces, so a version number never names two values, under both
+// strategies (docs/SPEC.md, row credential-expected-version).
+func TestStoreCredential_RaisesTheVersionAndKeepsNoCopy(t *testing.T) {
+	strategies := []struct {
+		name string
+		new  func(*testing.T) *CredentialService
+	}{
+		{StrategyBarrier, newBarrierService},
+		{StrategyManual, newManualService},
+	}
+	for _, st := range strategies {
+		t.Run(st.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc := st.new(t)
+
+			if err := svc.StoreCredential(ctx, "k", []byte("first")); err != nil {
+				t.Fatalf("first store: %v", err)
+			}
+			requireStoredVersion(t, svc, "k", 0, "first", 1)
+			if err := svc.StoreCredential(ctx, "k", []byte("second")); err != nil {
+				t.Fatalf("second store: %v", err)
+			}
+			requireStoredVersion(t, svc, "k", 0, "second", 2)
+			requireStoredVersion(t, svc, "k", 2, "second", 2)
+			if _, err := svc.ReadCredential(ctx, "k", 1); !errors.Is(err, ErrVersionNotFound) {
+				t.Fatalf("read of the replaced version 1 = %v; want ErrVersionNotFound: the store keeps no copy", err)
+			}
+			requireVersionList(t, svc, "k", 2)
+
+			// A rotation after the store takes the version after the
+			// store's.
+			res, err := svc.RotateCredential(ctx, "k", RotateOptions{NewValue: []byte("rotated"), GracePeriod: time.Hour})
+			if err != nil {
+				t.Fatalf("RotateCredential: %v", err)
+			}
+			if res.PreviousVersion != 2 || res.NewVersion != 3 {
+				t.Fatalf("rotation after the store = %d -> %d; want 2 -> 3", res.PreviousVersion, res.NewVersion)
+			}
+			requireStoredVersion(t, svc, "k", 2, "second", 2)
+			requireStoredVersion(t, svc, "k", 0, "rotated", 3)
+
+			// Two concurrent first stores leave one current value and one
+			// version: the store that lost the race numbers its value after
+			// the winner's, and keeps no copy of it.
+			values := []string{"left", "right"}
+			errs := make(chan error, len(values))
+			start := make(chan struct{})
+			for _, v := range values {
+				go func() {
+					<-start
+					errs <- svc.StoreCredential(ctx, "race", []byte(v))
+				}()
+			}
+			close(start)
+			for range values {
+				if err := <-errs; err != nil {
+					t.Fatalf("concurrent first store: %v", err)
+				}
+			}
+			versions := requireVersionList(t, svc, "race", 2)
+			read, err := svc.ReadCredential(ctx, "race", 0)
+			if err != nil {
+				t.Fatalf("read after the concurrent stores: %v", err)
+			}
+			defer read.Value.Destroy()
+			var got string
+			if err := read.Value.WithBytes(func(b []byte) error {
+				got = string(b)
+				return nil
+			}); err != nil {
+				t.Fatalf("open read: %v", err)
+			}
+			if got != values[0] && got != values[1] {
+				t.Fatalf("current value after the concurrent stores = %q; want one of %q", got, values)
+			}
+			if read.Version != versions[0].Version {
+				t.Fatalf("current read reports version %d; listed %d", read.Version, versions[0].Version)
+			}
+		})
+	}
+}
+
+// TestStoreCredential_OverADestroyedCurrentVersionRaisesOnce proves a value
+// stored over a destroyed current version takes the next number once: the
+// destroyed number stays destroyed and none is skipped.
+func TestStoreCredential_OverADestroyedCurrentVersionRaisesOnce(t *testing.T) {
+	ctx := t.Context()
+	svc := newBarrierService(t)
+	for _, v := range []string{"first", "second"} {
+		if err := svc.StoreCredential(ctx, "k", []byte(v)); err != nil {
+			t.Fatalf("store %s: %v", v, err)
+		}
+	}
+	if err := svc.DestroyCredentialVersions(ctx, "k", 2); err != nil {
+		t.Fatalf("DestroyCredentialVersions: %v", err)
+	}
+	if err := svc.StoreCredential(ctx, "k", []byte("third")); err != nil {
+		t.Fatalf("store over the destroyed version: %v", err)
+	}
+	requireStoredVersion(t, svc, "k", 0, "third", 3)
+	if _, err := svc.ReadCredential(ctx, "k", 2); !errors.Is(err, ErrVersionDestroyed) {
+		t.Fatalf("read of the destroyed version = %v; want ErrVersionDestroyed", err)
+	}
+}
+
+// TestRetrieveCredentialVersion_Barrier_StoreBetweenRecordAndValue proves a
+// version read refuses the value a store wrote between the read of the
+// record and the read of the value: the store raised the version and kept
+// no copy, so version 1 is gone, and the value now current is version 2's.
+func TestRetrieveCredentialVersion_Barrier_StoreBetweenRecordAndValue(t *testing.T) {
+	ctx := t.Context()
+	svc, backend := newFaultBarrierService(t)
+	if err := svc.StoreCredential(ctx, "k", []byte("first")); err != nil {
+		t.Fatalf("first store: %v", err)
+	}
+	fired := false
+	backend.onGet = func(_ context.Context, key string) {
+		if fired || !strings.HasSuffix(key, metaKey("k")) {
+			return
+		}
+		fired = true
+		if err := svc.StoreCredential(ctx, "k", []byte("second")); err != nil {
+			t.Errorf("store between the reads: %v", err)
+		}
+	}
+	buf, err := svc.RetrieveCredentialVersionBuffer(ctx, "k", 1)
+	if err == nil {
+		defer buf.Destroy()
+		var got string
+		_ = buf.WithBytes(func(b []byte) error {
+			got = string(b)
+			return nil
+		})
+		t.Fatalf("version 1 read after a store = %q; want ErrVersionNotFound", got)
+	}
+	if !errors.Is(err, ErrVersionNotFound) {
+		t.Fatalf("version 1 read after a store = %v; want ErrVersionNotFound", err)
+	}
+	if !fired {
+		t.Fatal("the store between the reads never ran")
+	}
+}
+
+// TestReadCredential_VersionNamesTheValueUnderConcurrentStores proves every
+// read returns a value with its own version while plain stores raise the
+// version beside it, under both strategies, for the current read and for
+// a read by version. The stores run until both kinds of read have returned
+// a value, however many reads are refused as contended before that. The
+// barrier strategy reads the record and the value apart, so one more read by
+// version is held between the two until a store lands there: chance alone
+// puts a store there too rarely to prove the read checks for it.
+func TestReadCredential_VersionNamesTheValueUnderConcurrentStores(t *testing.T) {
+	strategies := []struct {
+		name string
+		new  func(*testing.T) (*CredentialService, *faultBackend)
+	}{
+		{StrategyBarrier, newFaultBarrierService},
+		{StrategyManual, func(t *testing.T) (*CredentialService, *faultBackend) { return newManualService(t), nil }},
+	}
+	// betweenReads is the context key of the function a held read runs once
+	// it has read the record.
+	type betweenReads struct{}
+	const (
+		minStores = 200
+		timeLimit = time.Minute
+	)
+	for _, st := range strategies {
+		t.Run(st.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc, backend := st.new(t)
+			if backend != nil {
+				backend.onGet = func(ctx context.Context, key string) {
+					if f, ok := ctx.Value(betweenReads{}).(func()); ok && strings.HasSuffix(key, metaKey("k")) {
+						f()
+					}
+				}
+			}
+			if err := svc.StoreCredential(ctx, "k", []byte("v1")); err != nil {
+				t.Fatalf("first store: %v", err)
+			}
+			var stored atomic.Uint64
+			stored.Store(1)
+			var storing sync.Mutex // held for each store and its count
+			var stop atomic.Bool
+			var storeErr error // written before done is closed, read after
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for i := uint64(2); !stop.Load() && storeErr == nil; i++ {
+					storing.Lock()
+					storeErr = svc.StoreCredential(ctx, "k", fmt.Appendf(nil, "v%d", i))
+					if storeErr == nil {
+						stored.Store(i)
+					}
+					storing.Unlock()
+				}
+			}()
+			defer func() {
+				stop.Store(true)
+				<-done
+				if storeErr != nil {
+					t.Errorf("store: %v", storeErr)
+				}
+			}()
+			valueOf := func(buf *secure.Buffer) string {
+				defer buf.Destroy()
+				var got string
+				if err := buf.WithBytes(func(b []byte) error {
+					got = string(b)
+					return nil
+				}); err != nil {
+					t.Fatalf("open read: %v", err)
+				}
+				return got
+			}
+			// A read may refuse as contended while the stores run: it then
+			// returns no value, which pairs nothing.
+			readVersion := func(ctx context.Context, v uint64) (returned bool) {
+				buf, err := svc.RetrieveCredentialVersionBuffer(ctx, "k", v)
+				if errors.Is(err, ErrVersionNotFound) || errors.Is(err, ErrRotationMetaContended) {
+					return false
+				}
+				if err != nil {
+					t.Fatalf("read of version %d: %v", v, err)
+				}
+				if got, want := valueOf(buf), fmt.Sprintf("v%d", v); got != want {
+					t.Fatalf("read of version %d = %q; want %q", v, got, want)
+				}
+				return true
+			}
+			var currentReads, versionReads int
+			deadline := time.Now().Add(timeLimit)
+			for stored.Load() < minStores || currentReads == 0 || versionReads == 0 {
+				select {
+				case <-done:
+					return // a store failed; the deferred check reports it
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%d current and %d version reads returned a value beside %d stores in %s; want some of each and at least %d stores",
+						currentReads, versionReads, stored.Load(), timeLimit, minStores)
+				}
+				read, err := svc.ReadCredential(ctx, "k", 0)
+				switch {
+				case errors.Is(err, ErrRotationMetaContended):
+					continue
+				case err != nil:
+					t.Fatalf("current read: %v", err)
+				}
+				currentReads++
+				if got, want := valueOf(read.Value), fmt.Sprintf("v%d", read.Version); got != want {
+					t.Fatalf("current read = %q at version %d; want %q", got, read.Version, want)
+				}
+				if readVersion(ctx, stored.Load()) {
+					versionReads++
+				}
+			}
+			if backend == nil {
+				return
+			}
+			// No store runs from here until the held read has the record, so
+			// the record names v and the next store replaces v's value.
+			storing.Lock()
+			release := sync.OnceFunc(storing.Unlock)
+			defer release()
+			v := stored.Load()
+			landed := false
+			deadline = time.Now().Add(timeLimit)
+			readVersion(context.WithValue(ctx, betweenReads{}, func() {
+				release()
+				for !landed && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+					landed = stored.Load() > v
+				}
+			}), v)
+			if !landed {
+				t.Fatalf("no store landed inside the held read of version %d", v)
+			}
+		})
+	}
+}
+
+// seedUntrackedBarrier writes name's value as a store before version
+// tracking left it: the value alone, or with meta, a metadata record of
+// version 0, when meta is not nil. A store today writes a version 1
+// record, so a test of the pre-upgrade state seeds it here.
+func seedUntrackedBarrier(t *testing.T, svc *CredentialService, name, value string, meta *credentialMeta) {
+	t.Helper()
+	ctx := t.Context()
+	if err := svc.store.Put(ctx, credentialPrefix+name, []byte(value)); err != nil {
+		t.Fatalf("seed value: %v", err)
+	}
+	if meta != nil {
+		if meta.CurrentVersion != 0 {
+			t.Fatalf("seed meta at version %d; an untracked record is at 0", meta.CurrentVersion)
+		}
+		raw, err := json.Marshal(meta)
+		if err != nil {
+			t.Fatalf("encode seed meta: %v", err)
+		}
+		if err := svc.store.Put(ctx, metaKey(name), raw); err != nil {
+			t.Fatalf("seed meta: %v", err)
+		}
+		return
+	}
+	if _, err := svc.store.Get(ctx, metaKey(name)); !errors.Is(err, seal.ErrSecretNotFound) {
+		t.Fatalf("seeded %s has a metadata record (%v); want none", name, err)
+	}
+}
+
+// TestStoreCredential_OverAPreUpgradeValueRaisesToTwo proves a plain store
+// over a value written before version tracking, with no metadata record or
+// with one at version 0, makes it version 2 and keeps no copy of the
+// untracked version 1 (docs/SPEC.md, row credential-expected-version).
+func TestStoreCredential_OverAPreUpgradeValueRaisesToTwo(t *testing.T) {
+	seeds := []struct {
+		name string
+		meta *credentialMeta
+	}{
+		{"no record", nil},
+		{"record at version 0", &credentialMeta{Metadata: map[string]string{"owner": "ops"}}},
+	}
+	for _, seed := range seeds {
+		t.Run(seed.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc := newBarrierService(t)
+			seedUntrackedBarrier(t, svc, "k", "legacy", seed.meta)
+			requireStoredVersion(t, svc, "k", 0, "legacy", 1)
+			requireStoredVersion(t, svc, "k", 1, "legacy", 1)
+
+			if err := svc.StoreCredential(ctx, "k", []byte("new")); err != nil {
+				t.Fatalf("store over the untracked value: %v", err)
+			}
+			requireStoredVersion(t, svc, "k", 0, "new", 2)
+			requireStoredVersion(t, svc, "k", 2, "new", 2)
+			if _, err := svc.ReadCredential(ctx, "k", 1); !errors.Is(err, ErrVersionNotFound) {
+				t.Fatalf("read of the untracked version 1 = %v; want ErrVersionNotFound: the store keeps no copy", err)
+			}
+			if _, err := svc.RetrieveCredentialVersionBuffer(ctx, "k", 1); !errors.Is(err, ErrVersionNotFound) {
+				t.Fatalf("version read of the untracked version 1 = %v; want ErrVersionNotFound", err)
+			}
+			requireVersionList(t, svc, "k", 2)
+		})
+	}
+}
+
+// requireStoredVersion fails unless reading version (0: current) of name
+// returns want at wantVersion.
+func requireStoredVersion(t *testing.T, svc *CredentialService, name string, version uint64, want string, wantVersion uint64) {
+	t.Helper()
+	read, err := svc.ReadCredential(t.Context(), name, version)
+	if err != nil {
+		t.Fatalf("ReadCredential(%s, %d): %v", name, version, err)
+	}
+	defer read.Value.Destroy()
+	var got string
+	if err := read.Value.WithBytes(func(b []byte) error {
+		got = string(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("open read %s v%d: %v", name, version, err)
+	}
+	if got != want || read.Version != wantVersion {
+		t.Fatalf("ReadCredential(%s, %d) = %q at version %d; want %q at version %d", name, version, got, read.Version, want, wantVersion)
+	}
+}
+
+// requireVersionList fails unless name lists exactly one version, the
+// current one, numbered current.
+func requireVersionList(t *testing.T, svc *CredentialService, name string, current uint64) []CredentialVersion {
+	t.Helper()
+	versions, err := svc.ListCredentialVersions(t.Context(), name)
+	if err != nil {
+		t.Fatalf("ListCredentialVersions(%s): %v", name, err)
+	}
+	if len(versions) != 1 || versions[0].Version != current || !versions[0].IsCurrent {
+		t.Fatalf("ListCredentialVersions(%s) = %+v; want only the current version %d", name, versions, current)
+	}
+	return versions
 }

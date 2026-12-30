@@ -19,6 +19,8 @@ wire over a UDS.
 | Delete | `DELETE /v1/tenants/{id}` | `TenantDelete` | `tenant.Delete` | `qrdb_tenant_delete` | `DeleteTenant` | `tenants:delete` |
 | Update quotas | `POST /v1/tenants/{id}/quotas` | `TenantUpdateQuotas` | `tenant.UpdateQuotas` | `qrdb_tenant_update_quotas` | `UpdateTenantQuotas` | `tenants:set_quotas` (platform operator) |
 | Update entitlements | `PATCH /v1/tenants/{id}/entitlements` | `TenantUpdateEntitlements` | `tenant.UpdateEntitlements` | `qrdb_tenant_update_entitlements` | `UpdateTenantEntitlements` | `tenants:set_entitlements` (platform operator) |
+| Get enrollment settings | `GET /v1/tenants/{id}/enrollment` | `TenantGetEnrollment` | `tenant.GetEnrollment` | `qrdb_tenant_get_enrollment` | `GetTenantEnrollment` | `tenants:read`; another tenant needs `tenants:read:cross`, see [Enrollment settings](#enrollment-settings) |
+| Set enrollment settings | `PUT /v1/tenants/{id}/enrollment` | `TenantSetEnrollment` | `tenant.SetEnrollment` | `qrdb_tenant_set_enrollment` | `SetTenantEnrollment` | `tenants:set_enrollment`; another tenant needs `tenants:set_enrollment:cross` |
 | List deleted (retired ids) | `GET /v1/tenants/deleted/list` | `TenantListDeleted` | `tenant.ListDeleted` | `qrdb_tenant_list_deleted` | `ListDeletedTenants` | `tenants:list_deleted` |
 | Reconcile deleted (this node) | `POST /v1/tenants/deleted/reconcile` | `TenantReconcileDeleted` | `tenant.ReconcileDeleted` | `qrdb_tenant_reconcile_deleted` | `ReconcileDeletedTenants` | `tenants:reconcile_deleted` |
 
@@ -83,6 +85,42 @@ tenant, and these rules are what keep a tenant's Admin inside its own tenant.
 The embedded transport (`Client.Tenants()`) applies the same decisions through
 the same middleware. A node run with authentication disabled applies none of
 them, on any transport.
+
+## Enrollment settings
+
+A tenant's enrollment settings hold one setting, `ek_required`: whether device
+enrollment needs a TPM endorsement key (EK). It is `true` until the tenant sets
+it. qrdb stores the setting, audits each change and answers it; the layer that
+enrolls devices reads it and enforces it.
+
+```
+PUT /v1/tenants/acme/enrollment
+{"ek_required": false}
+
+200
+{"tenant_id": "acme", "ek_required": false, "ek_required_set": true,
+ "updated_at": "2026-12-28T09:30:00Z", "updated_by": "admin"}
+```
+
+- **A set names only the settings it changes.** It answers the settings as
+  stored, as a get does. A set that names none is refused
+  (`enrollpolicy.ErrNoSetting`, 400 / `INVALID_ARGUMENT`).
+- **`ek_required_set` tells a stored value from the default.** `updated_at` and
+  `updated_by` are absent while nothing is stored.
+- **Another tenant's settings are reached as its users and roles are.** Beside
+  the permission, the target's effective isolation policy must be
+  `operator-access`; the settings of a strict tenant are neither read nor set
+  from outside it (`*middleware.CrossTenantIsolationError`, 403 /
+  `PERMISSION_DENIED`). A read of another tenant's settings is audited.
+- **Setters running at once do not overwrite each other unseen.** Each change
+  commits only over the record it was decided on and is decided again when that
+  record moved. A set that keeps losing is refused, and changes nothing, with
+  `*enrollpolicy.EnrollmentContendedError`: 409 on REST, `ABORTED` on every
+  other transport. Send it again.
+- **Each change is audited** as `tenant.enrollment.set`, with the value it
+  replaced. A change the audit trail cannot record is refused.
+- **The record lives in the tenant's home store**, beside its users and roles.
+  Of a tenant with its own home group, no other store holds a copy.
 
 ## Capability matrix — per-tenant barrier
 
@@ -508,7 +546,7 @@ leaks to a caller with no access to the tier.
 | Mode or feature not entitled | 403 | `PERMISSION_DENIED` — `*EntitlementError` |
 | Seal strategy not in `allowed_barrier_modes` | 403 | `PERMISSION_DENIED` — hardware fail-closed by default |
 | Quota exceeded | 429 | `RESOURCE_EXHAUSTED` |
-| Dedicated tier without `storage.volume_pools` | 503 | `FAILED_PRECONDITION` — `volume pool not configured on barrier registry` |
+| `barrier` tier without `storage.volume_pools`: a `barrier` create, or an isolation change to `barrier` from another type (a tenant the catalog already placed included, on a node configured with no pool) | 422 | `FAILED_PRECONDITION` — `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`); a refused create creates no tenant, and a refused update leaves the tenant record unchanged. An update that keeps `barrier` is no change and is not refused. A change for a tenant with no placement whose selected pool is open on the node but has no catalog record is refused the same way, the message naming the catalog's `*volume.PoolNotFoundError`. A tenant the catalog already placed, on a node with volume pools configured none of which it opened (its pool skipped at boot under `--allow-degraded-volume-boot`), is not refused with 422: a retried create and an isolation change alike answer its pool's `*volume.PoolUnavailableError` (503 / `UNAVAILABLE`), as [volume pools](../volume-pools/api.md) documents for a skipped pool. An isolation change to `barrier` on a node none of whose pools resolves (every volume locked) has no usable pool and is refused the same way, with 422; the error keeps each pool's own failure (`*seal.PoolsUnresolvedError`). A `barrier` create on such a node is not judged ahead of registration: registration opens the first pool and is refused with its `*volume.PoolUnavailableError` (503 / `UNAVAILABLE`), and no tenant is created. An isolation change to `barrier` is judged, writing nothing, as the barrier's registration would judge it: a pool the catalog would refuse to reserve on (over capacity) is refused with `*volume.PoolCapacityExceededError` (429 / `RESOURCE_EXHAUSTED`), and a node with no per-tenant store registry with `seal.ErrPerTenantRegistryNotConfigured`; a path under the pool that exists where the tenant's directory would be but is not a directory (a regular file) is refused with `*seal.TenantPathIsSymlinkError` (500 / `INTERNAL`), as a symlink there is, and the record is left unchanged. When the pool the barrier would be placed on will not resolve (a locked volume) while another pool on the node does, the change is refused with that pool's error, `*volume.PoolUnavailableError` (503 / `UNAVAILABLE`) |
 | Barrier endpoint on a `prefix` tenant | 409 | `FAILED_PRECONDITION` |
 | Tenant barrier sealed | 503 | `UNAVAILABLE` |
 | Tenant barrier init, unseal or quorum submission on a connection without TLS, or redirected to `http` | not sent | not sent — the SDK returns `sdk.BarrierSecretRequiresTLSError`, naming the transport and the kind of secret, never its value |

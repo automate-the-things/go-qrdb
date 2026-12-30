@@ -351,6 +351,73 @@ Typed errors throughout; `fmt.Errorf` is not used.
 | `UnitOfWork.Commit` by a caller holding `kv:put`/`kv:delete` but not `transaction:execute` | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
 
+## DAO unit of work conditions
+
+`dao.UnitOfWork` (`sdk.DAOUnitOfWork`) commits the records of several entity
+types as one `PutAllIfAllUnchanged` batch on the transaction service. Besides
+`RegisterSave` and `RegisterDelete`, whose meaning does not change, three
+registrations carry a condition the store evaluates in the same proposal as
+the writes:
+
+| `pkg/dao` | `sdk/go` | Applies only while |
+|---|---|---|
+| `RegisterSaveIfAbsent` | `RegisterDAOSaveIfAbsent` | the entity's key holds no record, even one with the same natural key (which `RegisterSave` treats as an update) |
+| `RegisterCompareAndSwap` | `RegisterDAOCompareAndSwap` | the stored record equals `expected` (marshaled bytes); `expected` and `next` share one non-zero ID |
+| `RegisterDeleteIfMatch` | `RegisterDAODeleteIfMatch` | the stored record equals the entity (marshaled bytes) |
+
+- **One failed condition refuses the whole commit.** Nothing in the batch is
+  written, guarded or not, and `Commit` returns `*dao.GuardRefusedError`
+  (`*sdk.DAOGuardRefusedError`), which matches `kvstore.ErrNotApplied`
+  (`sdk.ErrKVNotApplied`). After the refusal `Commit` reads the guarded keys:
+  when a read shows which condition failed, the error's `EntityType`, `ID`
+  and `Condition` (`"absent"` or `"matches"`) name it; otherwise they are
+  empty. When the same commit also met a confirmed hash-derived ID collision,
+  `Commit` returns `*dao.IDCollisionError` alone, not `*dao.GuardRefusedError`:
+  no retry clears a collision. The store reports only that the batch was
+  refused, not which guard refused it, and a read after the refusal can see
+  a record a concurrent writer has changed since, so the error type follows
+  what the batch carried, never a read: a refused commit that carried one of
+  the three conditions is always `*dao.GuardRefusedError`, and the reads
+  decide only which condition it names. One that names none can also stand
+  for a refusal a deterministic-ID save's own guard caused (a concurrent
+  writer changed that record), which no read can tell from a condition
+  restored before the read. A commit that carried none of the three
+  conditions and was refused by a deterministic-ID save's own guard returns
+  `kvstore.ErrNotApplied`.
+- **A key carries at most one operation once it carries a condition.** Any
+  second registration on that key is refused when it is registered
+  (`dao.InvalidConditionError`) and is not queued. A `RegisterSave` whose ID
+  was derived by a deterministic ID generator carries a condition too, so
+  any later registration on its key (a `RegisterSave`, a `RegisterDelete` or
+  a guarded one) is refused the same way. A refused
+  registration gives the entity back the ID it was registered with, and so
+  do a `Rollback` and a `Commit` known to have written nothing (every error
+  except a failed write whose outcome is unknown; a write error matching
+  `kvstore.ErrNotApplied`, such as a proposal refused during a leadership
+  change, proves nothing was written): a retry with the same
+  entity derives its ID again and is checked for a collision. That covers a
+  `RegisterSave` whose ID was derived and a `RegisterSaveIfAbsent` whose ID
+  was generated, so a retry after the entity's natural key changed derives
+  the ID from the new key.
+- **A store without an atomic multi-key write is refused**, with
+  `*dao.AtomicBatchUnsupportedError` (`*sdk.DAOAtomicBatchUnsupportedError`),
+  before anything is written. Over `sdk/go` that includes an embedded
+  transport built without `WithTransactionService`: the KV adapter checks
+  `HasGuardedBatch` before it sends the batch.
+- **No new wire call.** The conditions travel as the batch's compares on the
+  existing transaction service. REST `/tx` carries keys and values as JSON
+  strings, UTF-8 only (see [api.md](api.md)), so over `sdk/go`'s REST
+  transport a batch with a key or value that is not valid UTF-8 (a
+  MessagePack record, or a namespace that is not UTF-8, say) is
+  refused before it is sent: `ExecuteTransaction` returns
+  `*transport.CapabilityUnsupportedError`, and the commit reports
+  `*sdk.DAOAtomicBatchUnsupportedError` with nothing written.
+- **A remote store without a transaction service is refused the same way.**
+  When the node's `/tx` (or the RPC on another transport) answers with a
+  capability refusal, the KV adapter returns
+  `*kvstore.GuardedBatchUnsupportedError` with that refusal as its cause,
+  and the commit reports `*sdk.DAOAtomicBatchUnsupportedError`.
+
 ## Configuration
 
 Behavior follows the store's `raft.sm_type` and `storage.backend`, and

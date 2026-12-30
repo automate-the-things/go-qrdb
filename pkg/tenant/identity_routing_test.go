@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package tenant
 
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -35,6 +35,11 @@ func (faultingResolver) Resolve(context.Context, string) (kvstore.KVStore, error
 	return nil, errResolveFault
 }
 
+// InHome homes no tenant, which makes the resolver a HomeLocator: an index
+// over a resolver that is not one refuses a deletable tenant's claim
+// (ErrIdentityIndexNoHomeLocator).
+func (faultingResolver) InHome(context.Context, string) (bool, error) { return false, nil }
+
 // plainKVStore hides every capability of the store it wraps but KVStore
 // itself, so the index sees a store without compare-and-set.
 type plainKVStore struct {
@@ -44,11 +49,11 @@ type plainKVStore struct {
 func newAtomicIdentityIndex(t *testing.T) IdentityIndex {
 	t.Helper()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	index, err := NewIdentityIndex(backing)
+	index, err := newLiveIdentityIndex(backing)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -122,7 +127,7 @@ func TestIdentityIndex_ResolveFailurePropagates(t *testing.T) {
 // so both refuse.
 func TestIdentityIndex_RefusesANonAtomicStore(t *testing.T) {
 	ctx := context.Background()
-	index, err := NewIdentityIndex(plainKVStore{KVStore: kvstore.NewMemoryKVStore()})
+	index, err := newLiveIdentityIndex(plainKVStore{KVStore: kvstore.NewMemoryKVStore()})
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

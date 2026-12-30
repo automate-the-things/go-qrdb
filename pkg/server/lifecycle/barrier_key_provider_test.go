@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -25,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -69,18 +69,13 @@ func newStandaloneHost() *backend.LocalBackend {
 // newHomeRegistry returns a barrier registry over an uninitialized in-memory
 // system barrier: enough to build a TenantService, which reads the registry
 // only when a tenant resolves.
+// newHomeRegistry returns a barrier registry over an initialized, unsealed
+// in-memory system barrier, as a serving node's is: the TenantService keeps
+// its key-reference markers there (node-local, docs/plans/2574.md slice 1)
+// and reads them before any key provider is asked.
 func newHomeRegistry(t *testing.T) *seal.BarrierRegistry {
 	t.Helper()
-	strategy, err := seal.NewSoftwareStrategy(context.Background(), []byte("home-registry-passphrase"))
-	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
-	}
-	system, err := seal.NewStorageBarrier(slog.Default(), seal.NewMemoryBackend(),
-		seal.BarrierConfig{RootKeyPath: "root-key"}, strategy)
-	if err != nil {
-		t.Fatalf("NewStorageBarrier: %v", err)
-	}
-	reg, err := seal.NewBarrierRegistry(slog.Default(), system)
+	reg, err := seal.NewBarrierRegistry(slog.Default(), sealtest.UnsealedBarrier(t))
 	if err != nil {
 		t.Fatalf("NewBarrierRegistry: %v", err)
 	}

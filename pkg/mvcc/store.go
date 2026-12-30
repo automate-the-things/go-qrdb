@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package mvcc
 
@@ -119,8 +118,40 @@ func (s *Store) loadFloors() error {
 		}
 		floors = floors.withNode(rev)
 	}
+	byKey, err := s.loadKeyFloors()
+	if err != nil {
+		return err
+	}
+	if len(byKey) > 0 {
+		loaded := *floors
+		loaded.byKey = byKey
+		floors = &loaded
+	}
 	s.floors.Store(floors)
 	return nil
+}
+
+// loadKeyFloors reads the persisted floor of every single key whose history
+// was erased.
+func (s *Store) loadKeyFloors() (map[string]int64, error) {
+	iter := s.storage.NewIterator(&storage.IteratorOptions{
+		LowerBound: []byte{prefixKeyComp},
+		UpperBound: []byte{prefixKeyComp + 1},
+	})
+	defer func() { _ = iter.Close() }()
+
+	byKey := map[string]int64{}
+	for iter.SeekToFirst(); iter.Valid(); iter.Next() {
+		rev, err := DecodeRevision(iter.Value())
+		if err != nil {
+			return nil, err
+		}
+		byKey[string(iter.Key()[1:])] = rev
+	}
+	if err := iter.Error(); err != nil {
+		return nil, &StoreError{Op: "load key compaction floors", Err: err}
+	}
+	return byKey, nil
 }
 
 // nextRevision atomically increments and returns the next revision.
@@ -415,6 +446,33 @@ func (s *Store) RangeInBatch(batch storage.Batch, start, end []byte, opts ...ser
 // revision to see the writes staged before it.
 func (s *Store) RangeInBatchAt(batch storage.Batch, rev int64, start, end []byte, opts ...service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
 	return s.RangeFrom(batch, rev, start, end, opts...)
+}
+
+// EachInBatchAt visits the keys live at rev in [start, end) through batch,
+// as RangeInBatchAt reads them, one at a time in key order, and stops at the
+// first visit that returns false. A visit sees the key's metadata (version,
+// create and mod revision, lease) and its value only when withValue is set.
+// Nothing is collected: the store holds one key at a time, however many lie
+// in the range.
+func (s *Store) EachInBatchAt(batch storage.Batch, rev int64, start, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
+	iter := batch.NewIterator(&storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()})
+	defer func() { _ = iter.Close() }()
+	var readErr error
+	scanErr := ForEachMetaKeyInRange(iter, start, end, func(userKey []byte) bool {
+		kv, err := s.findEntryAtRevisionFrom(batch, userKey, rev, withValue)
+		if err != nil {
+			if absentAtRevision(err) {
+				return true // The key does not exist at this revision.
+			}
+			readErr = err
+			return false
+		}
+		return visit(kv)
+	})
+	if scanErr != nil {
+		return &StoreError{Op: "range scan", Err: scanErr}
+	}
+	return readErr
 }
 
 // RangeFrom implements Range against an arbitrary reader. currentRev is the

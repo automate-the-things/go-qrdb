@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package ratelimit
 
@@ -220,5 +219,42 @@ func TestMethodRuleErrors_NameTheMethodAndPermission(t *testing.T) {
 	builtin := (&BuiltinMethodRuleError{Method: "/qrdb.v1.QRDBService/Put", Permission: "kv:put"}).Error()
 	if !strings.Contains(builtin, "/qrdb.v1.QRDBService/Put") || !strings.Contains(builtin, "kv:put") {
 		t.Fatalf("BuiltinMethodRuleError = %q, want the method and permission named", builtin)
+	}
+	throttled := (&BuiltinMethodRuleError{Method: "/qrdb.v1.InvitationService/Redeem", ServiceThrottled: true}).Error()
+	if !strings.Contains(throttled, "/qrdb.v1.InvitationService/Redeem") || !strings.Contains(throttled, "its own service throttles") ||
+		strings.Contains(throttled, "declare the rule on its permission") {
+		t.Fatalf("service-throttled BuiltinMethodRuleError = %q, want the method named and no permission to rule on", throttled)
+	}
+}
+
+// A zero-value Registry, one not made by NewRegistry, takes a method rule
+// and answers it.
+func TestRegistry_ZeroValueRegisterMethod(t *testing.T) {
+	var r Registry
+	policy := Policy{RatePerSecond: 1, Burst: 2}
+	r.RegisterMethod("/acme.v1.S/M", policy)
+	if got, ok := r.LookupMethod("/acme.v1.S/M"); !ok || got != policy {
+		t.Fatalf("LookupMethod = %+v, %v; want %+v, true", got, ok, policy)
+	}
+}
+
+func TestUnenforcedMethodRuleError_NoListenerSaysAuthenticationDisabled(t *testing.T) {
+	msg := (&UnenforcedMethodRuleError{Method: "/acme.v1.S/M"}).Error()
+	if !strings.Contains(msg, "/acme.v1.S/M") {
+		t.Fatalf("UnenforcedMethodRuleError = %q, want the method named", msg)
+	}
+	if !strings.Contains(msg, "authentication is disabled") {
+		t.Fatalf("UnenforcedMethodRuleError = %q, want it to say authentication is disabled", msg)
+	}
+	named := (&UnenforcedMethodRuleError{Method: "/acme.v1.S/M", Transport: "mcp"}).Error()
+	if !strings.Contains(named, "enabled mcp listener") || strings.Contains(named, "authentication is disabled") {
+		t.Fatalf("UnenforcedMethodRuleError = %q, want the listener named", named)
+	}
+}
+
+func TestBuiltinMethodRuleError_ServiceThrottledSaysNoRuleApplies(t *testing.T) {
+	msg := (&BuiltinMethodRuleError{Method: "/qrdb.v1.QRDBService/RedeemInvitation", ServiceThrottled: true}).Error()
+	if !strings.Contains(msg, "/qrdb.v1.QRDBService/RedeemInvitation") || !strings.Contains(msg, "its own service throttles") {
+		t.Fatalf("BuiltinMethodRuleError = %q, want the method named and the service throttle said", msg)
 	}
 }

@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package grpc provides the gRPC server for the QRDB distributed key-value
 // database. It delegates all operations to the service layer through
@@ -21,6 +20,7 @@ package grpc
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 	"runtime/debug"
@@ -34,6 +34,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/publicverbs"
@@ -47,10 +48,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -135,7 +139,9 @@ type Server struct {
 	certEnroll        service.CertEnrollmentServicer
 	invitationSvc     service.InvitationServicer
 	registrationSvc   service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
 	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
 	backupSvc         service.BackupServicer
 	rebalanceSvc      service.RebalanceServicer
@@ -154,16 +160,19 @@ type Server struct {
 	// calls from other goroutines than Start's and Stop's.
 	serving  atomic.Pointer[grpc.Server]
 	listener net.Listener
-	tls      *tls.Config
-	tlsErr   error
+	// served is closed when the Serve goroutine Start began has returned;
+	// Stop waits for it.
+	served chan struct{}
+	tls    *tls.Config
+	tlsErr error
 
 	// registry, when set, resolves data-plane services per (tenant, database)
 	// scope. When nil the singleton service fields are used.
 	registry service.Registry
 
 	// sealedWindowProbe controls the sealed-window interceptors. When
-	// set and IsSealed() returns true, every method whose trailing
-	// component is not on SealedWindowAllowlist is rejected with
+	// set and IsSealed() returns true, every method whose fully-qualified
+	// method path is not on SealedWindowAllowlist is rejected with
 	// codes.Unavailable. When nil the interceptors are not installed.
 	sealedWindowProbe sealedWindowProbe
 
@@ -195,6 +204,10 @@ type Server struct {
 	// to the *grpc.Server at construction. Set via WithServiceModules by
 	// the server orchestrator.
 	modules []apimodule.ServiceModule
+
+	// peerStanding tracks this listener's connections by peer; nil tracks
+	// nothing. See WithPeerStanding.
+	peerStanding *peerstanding.Registry
 
 	// preboundListener is a listener the embedder bound and handed over
 	// (WithListener, go-qrdb#374). When set, Start serves on it instead of
@@ -294,8 +307,8 @@ func WithMaxMessageBytes(n int) ServerOption {
 
 // WithMaxConnsPerPeer bounds the number of concurrent TCP connections a
 // single remote IP may hold open against this server's listener. n <= 0
-// means unlimited. Has no effect when the server is started on a
-// WithListener-provided listener the caller already wrapped itself.
+// means unlimited. Start applies the bound to a WithListener-provided
+// listener too, so the caller does not wrap that one itself.
 func WithMaxConnsPerPeer(n int) ServerOption {
 	return func(s *Server) { s.maxConnsPerPeer = n }
 }
@@ -520,6 +533,12 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitationSvc = svc }
 }
 
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
+}
+
 // WithRegistration configures the account registration service: the
 // public Register verb and the node default TenantGetRegistration reports.
 func WithRegistration(svc service.RegistrationServicer) ServerOption {
@@ -529,6 +548,12 @@ func WithRegistration(svc service.RegistrationServicer) ServerOption {
 // WithTenantOnboarding configures the service behind TenantCreate.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
+}
+
+// WithPlacementPolicies configures the service behind
+// SetTenantPlacementPolicy and GetTenantPlacementPolicy.
+func WithPlacementPolicies(svc placementpolicy.Servicer) ServerOption {
+	return func(s *Server) { s.placementPolicies = svc }
 }
 
 // WithCollectionService configures the gRPC server with a collection service.
@@ -577,7 +602,7 @@ func WithAuthMiddleware(mw *authmw.AuthMiddleware) ServerOption {
 
 // WithSealedWindowProbe installs the sealed-window unary and streaming
 // interceptors backed by the supplied probe. While probe.IsSealed()
-// returns true, every method whose trailing component is not on
+// returns true, every method whose fully-qualified method path is not on
 // SealedWindowAllowlist is rejected with SealedError; a
 // sealedwindow.StateProbe reporting the seal state unconfirmed is refused
 // instead with codes.Unavailable and ErrorInfo reason SEAL_STATE_UNCONFIRMED.
@@ -668,6 +693,13 @@ func WithKVService(svc service.KVServicer) ServerOption {
 // when constructing a server without a KV engine.
 func WithAdminService(svc service.AdminServicer) ServerOption {
 	return func(s *Server) { s.adminSvc = svc }
+}
+
+// WithPeerStanding tracks every connection that presents a client certificate
+// in r, so that r.Close ends the open connections of one peer. A nil r tracks
+// nothing.
+func WithPeerStanding(r *peerstanding.Registry) ServerOption {
+	return func(s *Server) { s.peerStanding = r }
 }
 
 // WithServiceModules registers capability modules whose gRPC services are
@@ -798,7 +830,7 @@ func (s *Server) Start() error {
 	// the listener: grpc-go sets TCP_USER_TIMEOUT only on the *net.TCPConn it
 	// accepts.
 	creds := apimodule.ConnObserversOf(s.modules).Credentials(credentials.NewTLS(s.tls), apimodule.TransportGRPC)
-	serverOpts = append(serverOpts, grpc.Creds(creds))
+	serverOpts = append(serverOpts, grpc.Creds(s.peerStanding.Credentials(creds)))
 
 	s.server = grpc.NewServer(serverOpts...)
 
@@ -837,7 +869,9 @@ func (s *Server) Start() error {
 		certEnroll:        s.certEnroll,
 		invitationSvc:     s.invitationSvc,
 		registrationSvc:   s.registrationSvc,
+		enrollment:        s.enrollment,
 		onboarding:        s.onboarding,
+		placementPolicies: s.placementPolicies,
 		collectionSvc:     s.collectionSvc,
 		backupSvc:         s.backupSvc,
 		rebalanceSvc:      s.rebalanceSvc,
@@ -868,14 +902,13 @@ func (s *Server) Start() error {
 		m.RegisterGRPC(s.server)
 	}
 
-	proto := "gRPC"
-	if s.tls != nil {
-		proto = "gRPC+TLS"
-	}
-	slog.Info("gRPC server started", "addr", ln.Addr().String(), "proto", proto)
+	slog.Info("gRPC server started", "addr", ln.Addr().String(), "proto", "gRPC+TLS")
 
 	s.serving.Store(s.server)
+	served := make(chan struct{})
+	s.served = served
 	go func() {
+		defer close(served)
 		if serveErr := s.server.Serve(ln); serveErr != nil {
 			slog.Error("gRPC server error", "error", serveErr)
 		}
@@ -884,10 +917,6 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// admissionPath is one path a call takes through the server's interceptors:
-// the authentication, SO gate, sealed-window gate and replica forwarder it
-// passes. A nil field installs nothing. A regular listener's path carries its
-// own; the boot-time sealed-window listener's carries only the listener gate.
 // admissionChains composes the server's unary and stream interceptors.
 func (s *Server) admissionChains() (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor) {
 	unaryChain, streamChain := s.interceptorChains(admissionPath{
@@ -939,6 +968,10 @@ func (s *Server) chainVerifier() auth.IssuerVerifier {
 	return s.authMW.IssuerVerifier()
 }
 
+// admissionPath is one path a call takes through the server's interceptors:
+// the authentication, SO gate, sealed-window gate and replica forwarder it
+// passes. A nil field installs nothing. A regular listener's path carries its
+// own; the boot-time sealed-window listener's carries only the listener gate.
 type admissionPath struct {
 	authMW    *authmw.AuthMiddleware
 	soGate    *authmw.SOGate
@@ -967,7 +1000,7 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 		DatabaseScopeUnaryInterceptor,
 	}
 	if p.authMW != nil {
-		unaryInterceptors = append(unaryInterceptors, PublicRateLimitUnaryInterceptor(p.authMW), p.authMW.UnaryInterceptor())
+		unaryInterceptors = append(unaryInterceptors, authmw.UnaryInterceptorOn(p.authMW, authmw.TransportGRPC, PublicMethodPolicy))
 	}
 	// The SO gate installs whenever there is one, auth middleware or not:
 	// with nothing to authenticate the caller there is no SO to admit, so it
@@ -993,7 +1026,7 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 		DatabaseScopeStreamInterceptor,
 	}
 	if p.authMW != nil {
-		streamInterceptors = append(streamInterceptors, p.authMW.StreamInterceptor())
+		streamInterceptors = append(streamInterceptors, authmw.StreamInterceptorOn(p.authMW, authmw.TransportGRPC, PublicMethodPolicy))
 	}
 	if p.soGate != nil {
 		streamInterceptors = append(streamInterceptors, authmw.SOGateStreamInterceptor(p.soGate))
@@ -1004,40 +1037,24 @@ func (s *Server) interceptorChains(p admissionPath) (grpc.UnaryServerInterceptor
 	return ChainUnaryServerInterceptors(unaryInterceptors...), ChainStreamServerInterceptors(streamInterceptors...)
 }
 
-// PublicRateLimitUnaryInterceptor applies the rate-limit dimension
-// publicverbs.Table declares for a public QRDB verb before the method is
-// served without authentication. AuthMiddleware.UnaryInterceptor returns
-// for a public method before authorize() runs, so without this the
-// verb's policy (admin:health for Health) would never be drawn on. It
-// mirrors QUIC's limitPublic: the bucket is keyed by the caller's source
-// address (the host part of the address RemoteAddrUnaryInterceptor
-// records), and a refusal maps to the transport's rate-limit error
-// (ResourceExhausted). Verbs whose RateLimit is empty throttle
-// themselves and pass through, as does every non-public method. The TCP
-// gRPC and Unix chains install it ahead of the auth interceptor.
-func PublicRateLimitUnaryInterceptor(m *authmw.AuthMiddleware) grpc.UnaryServerInterceptor {
-	prefix := "/" + pb.QRDBService_ServiceDesc.ServiceName + "/"
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if m == nil || !strings.HasPrefix(info.FullMethod, prefix) {
-			return handler(ctx, req)
-		}
-		tail := strings.TrimPrefix(info.FullMethod, prefix)
-		for _, v := range publicverbs.Verbs {
-			names := publicverbs.Table[v]
-			if names.GRPC != tail || names.RateLimit == "" {
-				continue
-			}
-			source, _ := auth.RemoteAddrFromContext(ctx)
-			if host, _, err := net.SplitHostPort(source); err == nil {
-				source = host
-			}
-			if err := m.CheckLoginRateLimit(ctx, "", source, names.RateLimit); err != nil {
-				return nil, authmw.GRPCError(err, codes.Unauthenticated)
-			}
-			break
-		}
-		return handler(ctx, req)
+// PublicMethodPolicy is the authmw.PublicGRPCPolicy of the built-in
+// operations served with no login: the rate-limit dimension
+// publicverbs.Table declares for the verb (admin:health for Health), which
+// AuthMiddleware.Admit charges by the caller's source address. A verb whose
+// policy is empty throttles itself. The TCP gRPC and Unix chains hand it to
+// their auth interceptors; a method that is not a built-in public verb is
+// unknown to it.
+func PublicMethodPolicy(fullMethod string) (permission.Permission, bool) {
+	tail, ok := strings.CutPrefix(fullMethod, "/"+pb.QRDBService_ServiceDesc.ServiceName+"/")
+	if !ok {
+		return "", false
 	}
+	for _, v := range publicverbs.Verbs {
+		if names := publicverbs.Table[v]; names.GRPC == tail {
+			return names.RateLimit, true
+		}
+	}
+	return "", false
 }
 
 // closePrebound closes a listener handed over by WithListener when Start
@@ -1057,6 +1074,20 @@ func (s *Server) Stop() {
 	}
 	s.serving.Store(nil)
 	s.server.GracefulStop()
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has registered it finds no listener for GracefulStop
+	// to close, and the port would still accept after Stop (#2830). Closing it
+	// here covers that; a listener already closed reports net.ErrClosed. That
+	// report can come while the Serve goroutine is still closing the socket,
+	// so Stop also waits for Serve to return.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			slog.Warn("gRPC listener close", "error", err)
+		}
+	}
+	if s.served != nil {
+		<-s.served
+	}
 	if s.forwarder != nil {
 		s.forwarder.Close()
 	}

@@ -37,7 +37,8 @@ transport:
   Setting either one requires both to be positive; `trusted_proxies` without
   them is refused at startup.
 - An IPv4 client is keyed by its address, an IPv6 client by its `/64`
-  prefix. Every local Unix-socket caller shares one bucket of its own: a
+  prefix. A link-local client is keyed by its `/64` on the interface it
+  reached the node on, so clients on two links never share a bucket. Every local Unix-socket caller shares one bucket of its own: a
   Unix socket carries no client address to tell its callers apart.
 - The bucket belongs to the node, not the listener: a client that spends it
   over REST is refused over gRPC, QUIC, MCP, MySQL and PostgreSQL too.
@@ -120,6 +121,55 @@ from a maximum entry size. Base it on what the operation and its backing
 store can actually sustain per caller, and revisit it if it turns out to be
 wrong; changing it requires a process restart.
 
+## For an embedder: refusing a connection before its TLS handshake
+
+`server.WithPreHandshakeAdmission` passes one check that every QUIC listener
+of the server, REST over HTTP/3 and native QUIC, asks before it spends a TLS
+handshake on a new connection. This one gives each IPv4 address, and each IPv6
+`/64`, 5 connections a second:
+
+```go
+import (
+	"errors"
+	"net"
+	"net/netip"
+
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/server"
+)
+
+limiter := sdk.NewTokenBucketLimiter() // Close it after the server stops.
+policy := sdk.RateLimitPolicy{RatePerSecond: 5, Burst: 20}
+errTooMany := errors.New("too many connections")
+
+admission := server.WithPreHandshakeAdmission(func(remote net.Addr) error {
+	peer, err := netip.ParseAddrPort(remote.String())
+	if err != nil {
+		return err
+	}
+	ip, bits := peer.Addr().Unmap(), 32
+	if ip.Is6() {
+		bits = 64 // One host can use every address of its /64.
+	}
+	key, err := ip.Prefix(bits)
+	if err != nil {
+		return err
+	}
+	if ok, _ := limiter.Allow(key.String(), policy); !ok {
+		return errTooMany
+	}
+	return nil
+})
+```
+
+Pass `admission` with the server's other options, and to
+`node.ServeSealedWindow` too if the node opens that listener. A refused client sees
+`CONNECTION_REFUSED`, without the error's text. The check must return quickly,
+never block, and be safe for concurrent use. The address may be forged, so
+refuse on it but do not trust it: an attacker can spend another address's
+budget. The TCP listeners and the cluster's Raft transport do not ask the
+check.
+
 ## For an API caller: what a refusal looks like
 
 If the operation you are calling has a declared `Policy` and you exceed it,
@@ -170,6 +220,11 @@ two separate budgets to alternate between.
 **Throttling behaves differently right after a restart than it did before.**
 Buckets are in-memory only; a restart resets every caller's bucket to full
 burst. This is not persisted state, and is not meant to be.
+
+**A throttled caller is admitted again early on a node that sees very many
+callers.** One limiter holds at most 65536 keys. Past that a new key takes the
+place of a bucket close to full again, and the key that lost it starts over at
+full burst.
 
 **You expected a caller connecting through two different nodes to share one
 budget, and it did not.** Rate limiting is enforced **per node**, not
