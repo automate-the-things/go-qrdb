@@ -1,0 +1,27 @@
+# Licence allowlist: what every resolved dependency of go-qrdb may be licensed
+# under (owner rulings 2121 and 2122; handbook sbom-and-licences.md).
+#
+# `make licence-check` reads this file and checks every Go module and npm
+# package this repository resolves, shipped or not. It fails on each dependency
+# whose licence this file does not allow, on a dependency whose licence it
+# cannot identify, and on an exception no dependency needs.
+#
+# One entry per line; blank lines and lines starting with # are ignored.
+#
+#   licence <SPDX identifier>
+#       A licence every dependency may carry. A dependency with several
+#       licences needs each allowed; one offering a choice ("A OR B") needs one.
+#
+#   exception <dependency> | <licence> | <scope> | <where linked> | <reason> | <approval>
+#       One dependency allowed under one licence off the list. <scope> is
+#       `shipped`, or `build-test` for a dependency no released package
+#       imports. <approval> is `owner ruling <number>`: only the owner approves
+#       an exception. Every field is required.
+
+licence MIT
+licence BSD-2-Clause
+licence BSD-3-Clause
+licence Apache-2.0
+licence ISC
+# File-level copyleft: a change to one of its files is published under MPL-2.0.
+licence MPL-2.0

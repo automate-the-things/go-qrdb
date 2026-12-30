@@ -1,7 +1,21 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package database
 
 import (
 	"context"
+	"os"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -14,6 +28,12 @@ type ObjstoreStore struct {
 	// DataDir is the database's data directory: the store keeps its local
 	// state (WAL, MANIFEST, cache, markers) under it.
 	DataDir string
+	// Root, when set, is DataDir opened by a drop that proved it the
+	// database's own (invariants D1 and D4, docs/plans/923.md): Destroy
+	// reads and removes the store's local state through it alone, so a
+	// directory renamed into DataDir's place meanwhile is never touched.
+	// The caller closes it.
+	Root *os.Root
 }
 
 // ObjstoreOpener opens and reclaims the store of an objstore-backed database

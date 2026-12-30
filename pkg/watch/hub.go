@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package watch implements real-time change notifications for the MVCC
 // key-value store. It provides a high-performance pub/sub mechanism for
@@ -67,11 +66,12 @@ type Hub struct {
 	// pubMu makes the publication of a revision a unit. Publish holds it for
 	// writing from a batch's first matched event to the batch's notified
 	// revision, and AttachHistory from a recovery's first cancellation to the
-	// recovered revision's publication. Registration, RequestProgress and a
-	// watcher's deregistration hold it for reading, so a watch registers, and
-	// a progress response reads the notified revision, only between whole
-	// revisions -- never with a revision half handed out -- and no watcher's
-	// channel closes while Publish hands it a batch's events.
+	// recovered revision's publication. Registration, RequestProgress, the mark
+	// after a replay (postReplayMark) and a watcher's deregistration hold it
+	// for reading, so a watch registers, and a progress response reads the
+	// notified revision, only between whole revisions -- never with a revision
+	// half handed out -- and no watcher's channel closes while Publish hands it
+	// a batch's events.
 	pubMu sync.RWMutex
 
 	// bufferSize is every watcher's event buffer, in responses; see
@@ -112,6 +112,13 @@ type Hub struct {
 	// after the watcher is registered and its boundary captured, just before
 	// startReplay, so a test can re-attach history exactly there.
 	beforeStartReplay func()
+
+	// afterPublishSend is a test-only synchronization seam, nil in
+	// production. A test sets it on its own Hub before calling Publish, which
+	// calls it on its own goroutine, pubMu held, after each response it hands
+	// a watcher, so a test can stop a batch between two events of one
+	// revision.
+	afterPublishSend func()
 }
 
 // historyBinding is one attachment of a HistoryReplayer to a Hub. SetHistory
@@ -292,11 +299,14 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	keyStr := key
 	w.createdRevision = h.notified.Load()
 	sh.exactWatches[keyStr] = append(sh.exactWatches[keyStr], w)
+	// Counted under pubMu, so a Publish that finds no watcher registered
+	// cannot skip this one: it registered after that revision whole. And
+	// counted before the replay boundary is read, so a NotifyPut or
+	// NotifyDelete that finds no watcher is for a change the boundary covers:
+	// see captureReplayBoundary.
+	h.watchCount.Add(1)
 	boundary := h.captureReplayBoundary(replay)
 	h.setProgressFloor(w)
-	// Counted under pubMu, so a Publish that finds no watcher registered
-	// cannot skip this one: it registered after that revision whole.
-	h.watchCount.Add(1)
 	sh.mu.Unlock()
 	h.pubMu.RUnlock()
 
@@ -351,11 +361,14 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 	sh.mu.Lock()
 	w.createdRevision = h.notified.Load()
 	sh.prefixWatches = append(sh.prefixWatches, w)
+	// Counted under pubMu, so a Publish that finds no watcher registered
+	// cannot skip this one: it registered after that revision whole. And
+	// counted before the replay boundary is read, so a NotifyPut or
+	// NotifyDelete that finds no watcher is for a change the boundary covers:
+	// see captureReplayBoundary.
+	h.watchCount.Add(1)
 	boundary := h.captureReplayBoundary(replay)
 	h.setProgressFloor(w)
-	// Counted under pubMu, so a Publish that finds no watcher registered
-	// cannot skip this one: it registered after that revision whole.
-	h.watchCount.Add(1)
 	sh.mu.Unlock()
 	h.pubMu.RUnlock()
 
@@ -423,6 +436,13 @@ func (h *Hub) prepareReplay(startRev int64, key, rangeEnd []byte) (*historyBindi
 // live event this watcher can ever see is therefore either already reflected
 // in the returned boundary or is still strictly ahead of it, with nothing in
 // between the two ever having reached (or bypassed) this watcher unseen.
+//
+// The caller MUST have raised watchCount first. NotifyPut and NotifyDelete
+// skip the shard lock while the count is 0, so on a hub's first watch a write
+// committed after this read but notified before the count was raised would be
+// above the boundary (not replayed) and never staged: lost (go-qrdb#2974).
+// Raised first, a notification that still finds 0 was committed before this
+// read, so the boundary covers it.
 func (h *Hub) captureReplayBoundary(b *historyBinding) int64 {
 	if b == nil {
 		return 0
@@ -572,9 +592,31 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, bounda
 		// (or a cancel) during either drops what followed it, and a watermark
 		// after that gap would vouch for events the caller never got.
 		if wo.ProgressNotify && w.ctx.Err() == nil && w.Err() == nil {
-			w.deliverProgress(WatchResponse{WatchID: int64(w.id), Revision: boundary, Progress: true})
+			h.postReplayMark(w, b, boundary)
 		}
 	}()
+}
+
+// postReplayMark sends w the progress mark that follows its replay from b
+// through boundary. It holds pubMu for reading, as RequestProgress does, so
+// the mark never lands between two events of a revision Publish is handing
+// out: it waits for the batch. The mark may then report a live revision the
+// watch already has, but only one the hub has notified whole, and only while
+// b is attached: a recovery notifies a revision whose changes this watch was
+// never handed.
+//
+// Lock order: pubMu, then a shard's mu, then a watcher's stagingMu, deliverMu
+// and progMu. The replay goroutine holds none of them here, and the send under
+// pubMu never waits for the watch's reader (enqueue), so a watch that is not
+// read cannot hold up Publish.
+func (h *Hub) postReplayMark(w *watcher, b *historyBinding, boundary int64) {
+	h.pubMu.RLock()
+	defer h.pubMu.RUnlock()
+	whole := boundary
+	if h.history.Load() == b {
+		whole = max(whole, h.notified.Load())
+	}
+	w.deliverMark(boundary, whole)
 }
 
 // NotifyPut dispatches a put event to all watchers matching the key.
@@ -755,9 +797,10 @@ type Change struct {
 // revision-stream watcher (the etcd listener's) is handed each revision's
 // matching events as one response, split only by its fragment limit, so no
 // response -- event or progress -- lands between two events of one revision;
-// every other watcher is handed one response per event, as before. The batch holds pubMu for writing
-// throughout: a watch registers, and a progress response reads the notified
-// revision, either before the batch or after all of it.
+// every other watcher is handed one response per event, as before. The batch
+// holds pubMu for writing throughout: a watch registers, a progress response
+// reads the notified revision, and the mark after a replay is sent, either
+// before the batch or after all of it.
 func (h *Hub) Publish(rev int64, changes []Change) {
 	h.pubMu.Lock()
 	defer h.pubMu.Unlock()
@@ -795,6 +838,9 @@ func (h *Hub) Publish(rev int64, changes []Change) {
 	for _, w := range order {
 		for _, resp := range pending[w] {
 			w.send(resp)
+			if hook := h.afterPublishSend; hook != nil {
+				hook()
+			}
 		}
 	}
 	h.MarkNotified(rev)
@@ -991,7 +1037,7 @@ func (h *Hub) liveProgress(w *watcher) {
 	if safe <= sent || safe < lastRev {
 		return
 	}
-	w.deliver(WatchResponse{WatchID: int64(w.id), Revision: safe, Progress: true})
+	w.deliverMark(safe, safe)
 }
 
 // matches reports whether key falls within this watcher's scope: exact-key

@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package user
 
@@ -134,6 +133,7 @@ type kvUserStore struct {
 	store          kvstore.KVStore
 	idgen          dao.IDGenerator
 	quotaChecker   quota.Checker        // optional; nil skips quota enforcement
+	quota          quotaReserver        // set by WithQuota; nil meters no account
 	audit          audit.AuditLogger    // optional; nil disables audit emission
 	identity       tenant.IdentityIndex // optional; nil skips identity-index maintenance
 	atomicIdentity bool                 // set by WithAtomicIdentity; see that option's doc
@@ -250,6 +250,43 @@ func (s *kvUserStore) log() *slog.Logger {
 	return s.logger
 }
 
+// quotaReserver takes and gives back units of a tenant's quota. Reserve counts
+// the objects held reports before the limit applies, and refuses with a
+// *quota.ExceededError.
+type quotaReserver interface {
+	Reserve(ctx context.Context, tenantID string, resource quota.Resource, held func(context.Context) (int64, error)) error
+	Release(ctx context.Context, tenantID string, resource quota.Resource)
+}
+
+// WithQuota holds every account the store creates to its tenant's user limit:
+// a create reserves its slot before anything is written and gives it back when
+// it fails, and a delete frees it.
+func WithQuota(q quotaReserver) Option {
+	return func(s *kvUserStore) {
+		s.quota = q
+	}
+}
+
+// reserveAccount takes one account from tenantID's user limit. A repeat of an
+// existing username is reported as that conflict even at the limit, which an
+// idempotent bootstrap relies on.
+func (s *kvUserStore) reserveAccount(ctx context.Context, tenantID, username string) error {
+	err := s.quota.Reserve(ctx, tenantID, quota.ResourceUsers, func(ctx context.Context) (int64, error) {
+		var n int64
+		err := s.store.Scan(ctx, keyPrefixTenant+tenantID+"/", func(string, []byte) error {
+			n++
+			return nil
+		})
+		return n, err
+	})
+	if _, exceeded := errors.AsType[*quota.ExceededError](err); exceeded {
+		if holder, gerr := s.store.Get(ctx, usernameIndexKey(tenantID, username)); gerr == nil && holder != nil {
+			return &UsernameExistsError{Username: username, TenantID: tenantID}
+		}
+	}
+	return err
+}
+
 // WithQuotaChecker returns a new kvUserStore with the given quota.Checker
 // applied. Passing nil disables quota enforcement.
 func (s *kvUserStore) WithQuotaChecker(checker quota.Checker) *kvUserStore {
@@ -333,6 +370,19 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 	emailKey := ""
 	if email != "" {
 		emailKey = emailIndexKey(tenantID, email)
+	}
+
+	// The bootstrap admin (System) is never refused; a later create counts it.
+	if s.quota != nil && !req.System {
+		if err := s.reserveAccount(ctx, tenantID, req.Username); err != nil {
+			return nil, err
+		}
+		// Deferred first, so it runs after the rollback below.
+		defer func() {
+			if retErr != nil {
+				s.quota.Release(ctx, tenantID, quota.ResourceUsers)
+			}
+		}()
 	}
 
 	if s.atomicIdentity {
@@ -579,9 +629,16 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		// that check is ever bypassed.
 		return nil, &StoreError{Op: "create", Detail: "atomic identity requires a kvstore.MultiGuardedBatchKVStore"}
 	}
-	claimKV, _, err := s.identity.PrepareClaim(tenant.IdentityUser, identityID(userID), tenantID)
+	claimKVs, _, err := s.identity.PrepareClaim(tenant.IdentityUser, identityID(userID), tenantID)
 	if err != nil {
 		return nil, &StoreError{Op: "create", Detail: "prepare claim", Err: err}
+	}
+	// A deletable tenant's claim is fenced against the tenant's teardown, as
+	// Record's own is: a teardown that ran since this read refuses the batch
+	// (go-qrdb#1786).
+	fence, err := tenant.ClaimFenceGuards(ctx, s.identity, tenantID)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "fence claim", Err: err}
 	}
 
 	now := time.Now().UTC()
@@ -612,16 +669,16 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 	// The primary key is guarded with the claim: an id already holding a
 	// record is refused even where no claim names it (go-qrdb#2608).
 	guards := []kvstore.Guard{
-		{Key: claimKV.Key},
+		{Key: claimKVs[0].Key},
 		{Key: pk},
 		{Key: usernameKey},
 	}
-	writes := []kvstore.KV{
-		claimKV,
-		{Key: usernameKey, Value: idBytes},
-		{Key: pk, Value: data},
-		{Key: tk, Value: idBytes},
-	}
+	writes := append([]kvstore.KV{}, claimKVs...)
+	writes = append(writes,
+		kvstore.KV{Key: usernameKey, Value: idBytes},
+		kvstore.KV{Key: pk, Value: data},
+		kvstore.KV{Key: tk, Value: idBytes},
+	)
 	if emailKey != "" {
 		guards = append(guards, kvstore.Guard{Key: emailKey})
 		writes = append(writes, kvstore.KV{Key: emailKey, Value: idBytes})
@@ -633,6 +690,7 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		guards = append(guards, kvstore.Guard{Key: keySystemSentinel})
 		writes = append(writes, kvstore.KV{Key: keySystemSentinel, Value: idBytes})
 	}
+	guards = append(guards, fence...)
 
 	applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, writes)
 	if err != nil {
@@ -645,7 +703,16 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		return s.reconcileAmbiguousCreate(ctx, u, writes, err)
 	}
 	if !applied {
-		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKV.Key, pk, usernameKey, emailKey, email)
+		// A fence that cannot be read is the error, not a uniqueness
+		// conflict: the refusal may be the teardown's (Codex round 3 on #2075).
+		moved, merr := tenant.ClaimFenceMoved(ctx, s.store, fence)
+		if merr != nil {
+			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: merr}
+		}
+		if moved {
+			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: tenant.ErrIdentityTenantRetiring}
+		}
+		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKVs[0].Key, pk, usernameKey, emailKey, email)
 	}
 
 	s.emitAudit(ctx, "create", u.ID, map[string]any{
@@ -2410,6 +2477,11 @@ func (s *kvUserStore) deleteUser(ctx context.Context, id uint64, guard func(*Use
 		return nil, &ConcurrentUpdateError{ID: id}
 	}
 	committed = true
+	// Only the call whose conditional delete removed the record gets here, so
+	// the account's slot is freed once.
+	if s.quota != nil {
+		s.quota.Release(ctx, existing.TenantID, quota.ResourceUsers)
+	}
 
 	// Release the claim. A stale one would keep routing the id to a tenant
 	// that no longer holds it, and the id is never reissued, so nothing later

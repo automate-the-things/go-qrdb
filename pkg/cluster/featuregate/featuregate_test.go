@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package featuregate
 
@@ -21,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -718,8 +718,8 @@ func TestNew_Validates(t *testing.T) {
 var testTaggedFeatures []feature.Feature
 
 func TestSupported(t *testing.T) {
-	want := append([]feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord}, testTaggedFeatures...)
-	wantNames := []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(PrefixMove), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog), string(VerifiableLogAuditOnce), string(EtcdTxn), string(CredentialSealedValues), string(IndexKeyOrder), string(IndexKeyOrderRecord)}
+	want := append([]feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase}, testTaggedFeatures...)
+	wantNames := []string{string(GuardedWrites), string(ClusterShardIDs), string(PrefixCompaction), string(NodeCompaction), string(ClusterSeal), string(ImportStaging), string(RangeDelete), string(PrefixMove), string(AuditAppend), string(VectorEngine), string(TimeSeriesRetention), string(LeaseCheckpoint), string(PerNodeBarrierKeys), string(VerifiableLog), string(RollingMigration), string(TenantUndo), string(VerifiableLogKeys), string(VectorManhattan), string(CommandCaps), string(LockCreateRevisionToken), string(TransactionReads), string(VerifiableLogAudit), string(PendingUserTTL), string(VerifiableLogDrop), string(VerifiableLogSealed), string(OrderedUniqueCheck), string(IndexRescope), string(IndexCatalog), string(VerifiableLogAuditOnce), string(EtcdTxn), string(CredentialSealedValues), string(IndexKeyOrder), string(IndexKeyOrderRecord), string(IndexKeyOrderUnique), string(IndexNameRanges), string(EtcdTxnReadOptions), string(IndexUniqueStrict), string(IndexNameRangesRebuild), string(SQLDateMicroseconds), string(KeyHistoryErase)}
 	for _, f := range testTaggedFeatures {
 		wantNames = append(wantNames, string(f))
 	}
@@ -727,10 +727,10 @@ func TestSupported(t *testing.T) {
 	assert.Equal(t, wantNames, SupportedNames())
 }
 
-// TestSupported_ServingSetPlacementNotAdvertised pins that the record slice
-// of serving-set-placement does not advertise the feature: this build does not
-// enforce the policy, so the gate must never activate it on its account
-// (review findings #2603).
+// TestSupported_ServingSetPlacementNotAdvertised pins that this binary does not
+// advertise serving-set-placement while no placement or key path asks the
+// tenant's policy: the gate must not commit it, and so forbid a rollback,
+// before enforcement exists (review findings #2603, #2622).
 func TestSupported_ServingSetPlacementNotAdvertised(t *testing.T) {
 	assert.NotContains(t, Supported(), ServingSetPlacement)
 	assert.NotContains(t, SupportedNames(), string(ServingSetPlacement))
@@ -827,6 +827,24 @@ func TestGate_IndexCatalogActivation(t *testing.T) {
 	require.NoError(t, g.CheckActivated(context.Background(), kv))
 	assert.True(t, g.Activated(IndexCatalog))
 	assert.True(t, g.Enabled(0, IndexCatalog))
+}
+
+// TestGate_SQLDateMicrosecondsActivation pins that this binary writes SQL
+// dates in microseconds only once the feature is activated: supported, off
+// without an activation record, on once the record is read.
+func TestGate_SQLDateMicrosecondsActivation(t *testing.T) {
+	assert.Equal(t, feature.Feature("sql-date-microseconds"), SQLDateMicroseconds)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.CheckActivated(context.Background(), newMemKV()))
+	assert.False(t, g.Enabled(0, SQLDateMicroseconds))
+
+	kv := newMemKV()
+	_, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+string(SQLDateMicroseconds), []byte(`{}`))
+	require.NoError(t, err)
+	g = newGate(t, threeNodes())
+	require.NoError(t, g.CheckActivated(context.Background(), kv))
+	assert.True(t, g.Activated(SQLDateMicroseconds))
+	assert.True(t, g.Enabled(0, SQLDateMicroseconds))
 }
 
 // TestCheckActivated_AdoptsPerNodeBarrierKeysActivation pins that this binary
@@ -1472,4 +1490,141 @@ func TestGate_WaitActivated_NeverStartedGateEndsWithTheContext(t *testing.T) {
 	require.ErrorAs(t, err, &notActivated)
 	assert.Equal(t, []feature.Feature{GuardedWrites}, notActivated.Missing)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// awaitAnswer is what one AwaitActivation call returned.
+type awaitAnswer struct {
+	active bool
+	err    error
+}
+
+// awaitResult runs AwaitActivation for f in the background.
+func awaitResult(ctx context.Context, g *Gate, f feature.Feature) <-chan awaitAnswer {
+	done := make(chan awaitAnswer, 1)
+	go func() {
+		active, err := g.AwaitActivation(ctx, f)
+		done <- awaitAnswer{active, err}
+	}()
+	return done
+}
+
+// featuresWithout is what a binary that predates f advertises.
+func featuresWithout(f feature.Feature) []string {
+	return slices.DeleteFunc(SupportedNames(), func(name string) bool { return name == string(f) })
+}
+
+func TestGate_AwaitActivation_ReturnsTrueWhenActivatedDuringTheWait(t *testing.T) {
+	store, kv := newLeaseStore(), peersRecordedKV(t)
+	store.advertise(t, 2, "n2:7000", SupportedNames()...)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.Start(context.Background(), kv, store))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := awaitResult(ctx, g, SQLDateMicroseconds)
+	// Member 3 has no record yet: unknown, not known to lack the feature, for
+	// longer than one recheck.
+	select {
+	case got := <-done:
+		t.Fatalf("the wait ended while member 3 was unknown: %+v", got)
+	case <-time.After(2 * awaitRecheck):
+	}
+	store.advertise(t, 3, "n3:7000", SupportedNames()...)
+	assert.Equal(t, awaitAnswer{active: true}, <-done)
+}
+
+func TestGate_AwaitActivation_ActiveNeedsNoWait(t *testing.T) {
+	kv := newMemKV()
+	_, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+string(SQLDateMicroseconds), []byte(`{}`))
+	require.NoError(t, err)
+	store := newLeaseStore()
+	store.advertise(t, 2, "n2:7000", featuresWithout(SQLDateMicroseconds)...)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.Start(context.Background(), kv, store))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.Equal(t, awaitAnswer{active: true}, <-awaitResult(ctx, g, SQLDateMicroseconds))
+}
+
+func TestGate_AwaitActivation_MemberWithoutTheFeatureEndsTheWait(t *testing.T) {
+	for name, features := range map[string][]string{
+		"previous release":        featuresWithout(SQLDateMicroseconds),
+		"predates advertisements": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newLeaseStore()
+			g := newGate(t, threeNodes())
+			require.NoError(t, g.Start(context.Background(), newMemKV(), store))
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			// Its record arrives while the wait runs.
+			done := awaitResult(ctx, g, SQLDateMicroseconds)
+			store.advertise(t, 2, "n2:7000", features...)
+			assert.Equal(t, awaitAnswer{}, <-done)
+			require.NoError(t, ctx.Err(), "the answer did not wait for the context")
+
+			// Known from the start, it is no wait at all.
+			assert.Equal(t, awaitAnswer{}, <-awaitResult(ctx, g, SQLDateMicroseconds))
+		})
+	}
+}
+
+func TestGate_AwaitActivation_AFormerMemberIsNoReasonToStopWaiting(t *testing.T) {
+	store := newLeaseStore()
+	store.advertise(t, 9, "n9:7000", featuresWithout(SQLDateMicroseconds)...)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.Start(context.Background(), newMemKV(), store))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := g.AwaitActivation(ctx, SQLDateMicroseconds)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestGate_AwaitActivation_WithdrawnFeatureIsNotAwaited(t *testing.T) {
+	kv := newMemKV()
+	rec := DecisionRecord{Feature: SQLDateMicroseconds, State: DecisionWithdrawn, ReplicaID: 2, WithdrawnBy: []uint64{2}}
+	_, err := kv.PutIfAbsent(context.Background(), decisionKey(SQLDateMicroseconds), encodeDecision(rec))
+	require.NoError(t, err)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.Start(context.Background(), kv, newLeaseStore()))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	assert.Equal(t, awaitAnswer{}, <-awaitResult(ctx, g, SQLDateMicroseconds))
+}
+
+func TestGate_AwaitActivation_AdmissionOnlyGateActivatesNothing(t *testing.T) {
+	g, _, _ := startAdmissionGate(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	assert.Equal(t, awaitAnswer{}, <-awaitResult(ctx, g, SQLDateMicroseconds))
+}
+
+func TestGate_AwaitActivation_ContextEndsAPendingWait(t *testing.T) {
+	g := newGate(t, threeNodes()) // never started: nothing is known
+	expired, cancelExpired := context.WithTimeout(context.Background(), 2*awaitRecheck)
+	defer cancelExpired()
+	cancelled, cancel := context.WithCancel(context.Background())
+	done := awaitResult(cancelled, g, SQLDateMicroseconds)
+	cancel()
+	for want, got := range map[error]awaitAnswer{
+		context.DeadlineExceeded: <-awaitResult(expired, g, SQLDateMicroseconds),
+		context.Canceled:         <-done,
+	} {
+		var notActivated *NotActivatedError
+		require.ErrorAs(t, got.err, &notActivated)
+		assert.Equal(t, []feature.Feature{SQLDateMicroseconds}, notActivated.Missing)
+		assert.ErrorIs(t, got.err, want)
+		assert.False(t, got.active)
+	}
+}
+
+func TestGate_AwaitActivation_UnknownFeatureIsRefusedAtOnce(t *testing.T) {
+	g := newGate(t, threeNodes())
+	_, err := g.AwaitActivation(context.Background(), "future-opcode")
+	var config *ConfigError
+	require.ErrorAs(t, err, &config)
 }

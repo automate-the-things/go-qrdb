@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package embedded implements the in-process transport for the QRDB SDK.
 // It wraps the service layer interfaces directly, bypassing network
@@ -35,9 +34,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -113,10 +114,13 @@ type Transport struct {
 	// registration is the public Register verb and the node default
 	// registration mode; nil reports invite_only.
 	registration service.RegistrationServicer
-	onboarding   service.TenantOnboardingServicer
-	dbSvc        service.DatabaseServicer
-	barrierSvc   service.BarrierServicer
-	pinBackend   pin.PINBackend
+	// enrollment holds the tenants' enrollment settings.
+	enrollment *enrollpolicy.Service
+	onboarding service.TenantOnboardingServicer
+	placement  placementpolicy.Servicer
+	dbSvc      service.DatabaseServicer
+	barrierSvc service.BarrierServicer
+	pinBackend pin.PINBackend
 
 	// holderActLimiter throttles a share holder's claim begin and complete
 	// made with no identity on the context; see WithHolderActLimiter.
@@ -389,6 +393,14 @@ func WithInvitations(svc service.InvitationServicer) Option {
 	}
 }
 
+// WithTenantEnrollment installs the tenants' enrollment settings, which
+// SetTenantEnrollment and GetTenantEnrollment serve.
+func WithTenantEnrollment(svc *enrollpolicy.Service) Option {
+	return func(t *Transport) {
+		t.enrollment = svc
+	}
+}
+
 // WithRegistration installs the account registration service: the public
 // Register verb and the node default GetTenantRegistrationMode reports.
 func WithRegistration(svc service.RegistrationServicer) Option {
@@ -402,6 +414,14 @@ func WithRegistration(svc service.RegistrationServicer) Option {
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) Option {
 	return func(t *Transport) {
 		t.onboarding = svc
+	}
+}
+
+// WithPlacementPolicies sets the tenants' placement policy service
+// (lifecycle.Node.PlacementPolicy).
+func WithPlacementPolicies(svc placementpolicy.Servicer) Option {
+	return func(t *Transport) {
+		t.placement = svc
 	}
 }
 
@@ -658,6 +678,11 @@ var requestHandlers = map[string]requestHandler{
 	"TenantDEKEncrypt":                   dekRequestHandler("TenantDEKEncrypt", (*Transport).TenantDEKEncrypt),
 	"TenantDEKDecrypt":                   dekRequestHandler("TenantDEKDecrypt", (*Transport).TenantDEKDecrypt),
 	"TenantDEKRewrap":                    dekRequestHandler("TenantDEKRewrap", (*Transport).TenantDEKRewrap),
+	"TenantDEKCreateKey":                 dekRequestHandler("TenantDEKCreateKey", (*Transport).TenantDEKCreateKey),
+	"TenantDEKListKeys":                  dekRequestHandler("TenantDEKListKeys", (*Transport).TenantDEKListKeys),
+	"TenantDEKDisableKey":                dekRequestHandler("TenantDEKDisableKey", (*Transport).TenantDEKDisableKey),
+	"TenantDEKDestroyKey":                dekRequestHandler("TenantDEKDestroyKey", (*Transport).TenantDEKDestroyKey),
+	"TenantDEKRewrapKey":                 dekRequestHandler("TenantDEKRewrapKey", (*Transport).TenantDEKRewrapKey),
 	"BarrierInitialize":                  handleBarrierInitialize,
 	"BarrierUnseal":                      handleBarrierUnseal,
 	"BarrierSeal":                        handleBarrierSeal,

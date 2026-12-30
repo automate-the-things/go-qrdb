@@ -47,7 +47,8 @@ apart, for example with `credentials.NamespacedStore`), refuses the system
 tenant with `ErrForTenantSystem`, a nil home store with `ErrNilStore` and a nil barrier with
 `ErrNilBarrier`, first migrates the records the tenant barrier holds under the
 old `credentials/` layout into the home store (`MigrateLegacy`, once per
-barrier), and shares the parent's logger, audit logger,
+barrier; the service layer's `TenantStore` defers that migration to the
+store's first operation, below), and shares the parent's logger, audit logger,
 rotation value source and clock, so a tenant's scheduled rotations draw from
 the same source as the system store's.
 `service.WithCredentialTenantBarriers(registry)` binds the
@@ -69,6 +70,58 @@ Until the check reports true, values are written in plaintext, the format an
 older binary reads, and no data key is created. Reads accept both formats at
 all times, so a version an earlier rotation kept in plaintext stays readable
 after activation. A service `ForTenant` derives shares its parent's gate.
+
+The same gate activates the credential lifecycle (`pkg/credentials/softdelete.go`):
+until it reports true, `SoftDeleteCredential`, `UndeleteCredential`,
+`DestroyCredentialVersions` and `SetCredentialMetadata` return
+`*LifecycleInactiveError` (matched by `ErrLifecycleInactive`, which every
+transport answers as `FailedPrecondition`, `pkg/api/errclass/table.go`) and
+write nothing, as the `credentials` row of [SPEC.md](../SPEC.md) requires, because a
+member that does not read the sealed format does not read lifecycle metadata
+either.
+
+Each of the four runs `lifecycleOnly` (`pkg/credentials/softdelete.go`)
+first, which checks, in this order, the strategy (`ErrStrategyNotSupported`
+under any strategy but `barrier`), the gate (`*LifecycleInactiveError`), the
+name, and for `SetCredentialMetadata` the metadata (`ErrInvalidMetadata`:
+too many entries, an empty or over-long key, an over-long value), and only
+then the store's one-time migration (`ensureMigrated`,
+`pkg/credentials/migrate.go`). A call any of these checks refuses returns
+that check's error and writes nothing, also on a store whose migration is
+pending: no layout move or legacy entry is written
+(`TestLifecycle_GateInactiveOnUnmigratedStoreWritesNothing`,
+`TestLifecycle_InvalidMetadataRefusedByStrategyAndGateFirst`,
+`TestLifecycle_StrategyCheckedBeforeGate`). Once the checks pass, a
+migration that fails returns its own error, an `*OperationError` with
+`Op: "migrate"`. These operations, and `DescribeCredential`, require the
+`barrier` strategy; under any other strategy they return
+`ErrStrategyNotSupported`. After its checks a lifecycle operation runs the
+same preamble as `DescribeCredential` (`barrierOnly`), so both take the
+same admission lock and migration.
+
+On the service layer every call first resolves the tenant's credential
+service (`store`, `pkg/service/credential_service.go`, through `TenantStore`,
+`pkg/credentials/tenant_store.go`). `TenantStore` builds it as `ForTenant`
+(`pkg/credentials/service.go`) does, but without running `MigrateLegacy`.
+The derived service migrates the tenant barrier's old records on its first
+operation, through `ensureMigrated`, which every method that reads or writes
+credentials runs. A tenant lifecycle call refused by the strategy, the gate
+or validation therefore writes no migration record, and a failed migration
+returns its error from the operation
+(`TestCredentialService_TenantLifecycleChecksPrecedeMigration`,
+`TestLifecycle_ActiveGateInvalidInputOnUnmigratedStoreWritesNothing`). A
+hard delete on a tenant whose migration is pending migrates first, so the
+deleted record does not come back
+(`TestCredentialService_TenantHardDeleteWithMigrationPending`).
+`CredentialStrategy` is the one exception: it returns the configured
+strategy without running `ensureMigrated`, so it succeeds while the
+migration is pending; the migration, and its error, come with the next
+operation that reads or writes credentials
+(`TestCredentialService_TenantStrategyDoesNotMigrate`).
+Resolving the store still comes first: a tenant with no dedicated barrier, a
+sealed tenant barrier or unattached home stores is refused with its resolution
+error (`*NoTenantCredentialStoreError`, `*BarrierSealedError`,
+`*CapabilityUnsupportedError`) before the gate is consulted.
 
 Its
 `CredentialRotateDue(ctx, now)` carries out every due policy in the system
@@ -159,6 +212,17 @@ than change the interface.
 - **Credentials never live in the user KV store.** They are system records
   under the reserved `__sys:` prefix, which user KV calls cannot reach, and
   are distinct from the KEK/DEK custody in the barrier.
+- **A reserved name is refused before the store is read.** The core service
+  carries the prefixes of `node.WithReservedCredentialPrefixes`
+  (`pkg/credentials/reserved.go`). `service.CredentialService`, which every
+  transport uses, refuses such a name in `storeFor`
+  (`pkg/service/credential_reserved.go`), so neither the answer nor its error
+  depends on whether the credential exists. The retriever
+  from `Node.TenantScopedCredentialRetrieve` reads the core directly, so it
+  makes the same check itself. Only the system store reserves names; a tenant's core
+  is built with no prefixes. `node.ReservedCredentials` is the one way in: it
+  acts on the core as the system tenant, and records its reads as well as its
+  mutations on the audit trail.
 - **One store per cluster.** `credentials.Store` is the seam; the service is
   built unbound (`NewCredentialService(cfg, nil, ...)`) by every composer
   (qrdbd, the SDK node, the embedded CLI server) and
@@ -322,6 +386,8 @@ than change the interface.
 | Resolved value cannot be sealed (`NewSecretValue`) | `*secret.SealFailedError`, resolution fails | **yes** |
 | `ListCredentials` on a backend that cannot enumerate | `ErrEnumerationNotSupported` | n/a — explicit, not an empty list |
 | Missing `credentials:*` permission | permission denied | **yes** |
+| A system-store name under a prefix the hosting program reserves | `*credentials.ReservedCredentialNameError`, permission denied on every transport | **yes** — the store is not read |
+| `node.ReservedCredentials` call on a sealed or closed node | `credentials.ErrStoreUnavailable` | **yes** |
 | Store move (`BindStoreFrom`) finds a name the new store already holds any record of (current, metadata, version, staged or claim), or its guarded batch (every destination key of the name absent) does not apply | `moveLayout` returns `*credentials.LayoutConflictError` naming the names (never values) after moving every other name; the bind logs it once as a warning and the move ends | **yes** — neither store's records of the name change; no partial set is written or deleted |
 | A name's migration claim record exists but does not decode | every verb on that name, and `MigrateLegacy`, returns `credentials.ErrCorruptMigrationClaim` naming the credential (never the bytes), classified DataLoss on every transport, not retryable; an operator must remove the record. A delete still proceeds and leaves the claim as it is | **yes** — the claim is never overwritten and nothing is installed under it |
 | Store move cut short (list, read, write or delete error) | the bind logs it; the move runs again before the next credential operation | **yes** — a set's source records go only after its batch applied |
@@ -350,7 +416,8 @@ is replaced, so it is held to the same permission as the rotation itself. Every 
 permission is tenant self-scope, declared in `pkg/permission/self_scope.go`,
 so a tenant administrator can grant it inside the tenant. The grant reaches
 only that tenant's store because the store is resolved from the caller's
-tenant.
+tenant. No permission reaches a name the hosting program reserves
+([Reserved credential names](api.md#reserved-credential-names)).
 
 ## Configuration
 
@@ -366,6 +433,8 @@ ownership across the stack is documented in
 `SetRotationPolicy` validates the policy, stores it in the credential's metadata
 record (`credential-meta/<name>`), and schedules `NextRotation` one interval from now. A disabled policy
 clears the schedule. Setting a policy emits a `rotation_policy` audit event.
+A credential that had a policy before its name was reserved is still rotated
+when due; a failure is reported without its name.
 
 `pkg/server` drives the checks (`credential_rotation_scheduler.go`). When the
 server's credential service implements `CredentialRotateDue`, `Start` launches
@@ -441,11 +510,18 @@ manual rotation writes the retained version, the current value and the
 metadata (with `staged` cleared) in one batch guarded on the metadata record
 and the current value as read, and numbers its versions again from the fresh
 record when the batch is refused. `StoreCredential` and `SubmitCredential`
-write the current value in a batch guarded on the metadata record; when the
-record names a staged version the same batch clears `staged` and deletes the
-staged value. The stored value does not advance the version, the rotation
-stays due, and the next check calls the source again and retains the stored
-value as the previous version. A delete removes every staged value of the
+write the value as the next version, numbered as a rotation numbers it (a
+first store is version 1), with the metadata record that advances the version,
+in one batch guarded on the metadata record and the current value as read;
+of two stores over one version exactly one lands, and the other numbers its
+value again from the fresh record. The store keeps no copy of the value it
+replaces (no version record, no history entry), so a version number never
+names two values while the credential exists. The same batch clears `staged`
+and the rotation operation and deletes the staged value of the record's
+staged version and of the new version. A value stored over a destroyed
+current version takes the next number, once. The rotation stays due, and the
+next check calls the source again, takes the version after the store's and
+retains the stored value as the previous version. A delete removes every staged value of the
 credential.
 
 A check that finds a pending cleanup on a credential that is not due, with no
@@ -537,6 +613,12 @@ with the credential and are removed with it by `delete`.
   a restarted service), a policy changed during a rotation, the prune, the
   reaper or a rotation keeping it, and pruning to `RetainVersions`. The embedder's value source reaches the
   store through `node.WithCredentialRotationValueSource`.
+- **Reserved names** (`TestReservedCredentialNames_*`): every verb refuses, an
+  unknown name gets the same answer, lists leave the names out and a tenant's
+  store is not affected (`pkg/service/credential_reserved_test.go`); the handle
+  reads and writes on a standalone and a raft node, before and after a restart
+  (`sdk/go/node/credential_reserved_test.go`); each transport, the embedded one
+  included, answers with a permission denial.
 - **A pass with no value** (`pkg/credentials/scheduled_faults_test.go`): with
   no source every due credential is reported by name and keeps its value,
   versions and `NextRotation`

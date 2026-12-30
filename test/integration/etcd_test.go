@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build integration
 
@@ -33,6 +32,7 @@ import (
 	"time"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
@@ -40,6 +40,8 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -69,6 +71,15 @@ func buildBinaryWithEtcd(t *testing.T) string {
 // the etcd gRPC port, and the test CA used for TLS. extraArgs are appended to
 // the qrdbd start flags.
 func startSingleNodeWithEtcd(t *testing.T, extraArgs ...string) (adminPort, etcdPort int, ca *testCA) {
+	t.Helper()
+	adminPort, etcdPort, _, ca = startSingleNodeWithEtcdGRPC(t, extraArgs...)
+	return adminPort, etcdPort, ca
+}
+
+// startSingleNodeWithEtcdGRPC is startSingleNodeWithEtcd that also returns
+// the node's qrdb gRPC port, for a test that drives the qrdb CLI against the
+// same node.
+func startSingleNodeWithEtcdGRPC(t *testing.T, extraArgs ...string) (adminPort, etcdPort, grpcPort int, ca *testCA) {
 	t.Helper()
 
 	bin := buildBinaryWithEtcd(t)
@@ -108,7 +119,7 @@ func startSingleNodeWithEtcd(t *testing.T, extraArgs ...string) (adminPort, etcd
 	// Wait for the etcd gRPC server to become ready.
 	waitForEtcdReady(t, ca, etcdPorts[0], 30*time.Second)
 
-	return adminPorts[0], etcdPorts[0], ca
+	return adminPorts[0], etcdPorts[0], grpcPorts[0], ca
 }
 
 // createDatabaseWithEtcd creates a raft-backend database via the REST API and
@@ -444,6 +455,187 @@ func TestEtcd_DeleteRange(t *testing.T) {
 	}
 }
 
+// TestEtcd_RangeBounds: through the listener a key and range_end address the
+// same keys in Range, in DeleteRange and in the compares and operations of a
+// Txn: the all-keys range (key and range_end one 0x00 byte) includes a key
+// beginning with 0x00 the listener accepted and the longest key of 0xff bytes
+// a client can write; a range_end of one 0x00 byte is every key from the key
+// on. A DeleteRange spanning the SQLite key space of a real SQLite database
+// deletes the keys on both sides of it and leaves the SQLite database
+// readable; one wholly inside it is refused.
+func TestEtcd_RangeBounds(t *testing.T) {
+	_, etcdPort, grpcPort, ca := startSingleNodeWithEtcdGRPC(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	zeroKey := "\x00zero"
+	// The longest key of 0xff bytes a client of this database can write:
+	// the listener stores a key under the database's namespace, which takes
+	// its share of protocol.MaxClientKeyLength.
+	namespacePrefix := tenant.ComposeNamespace(adminTenant, "etcd-test")
+	longest := strings.Repeat("\xff", protocol.MaxClientKeyLength-len(namespacePrefix))
+	tooLong := longest + "\xff"
+	_, err := cli.Put(ctx, tooLong, "v")
+	if err == nil {
+		t.Fatalf("Put of a key of %d bytes succeeded; the longest is %d", len(tooLong), len(longest))
+	}
+	keyLimit := (&protocol.KeyTooLongError{Length: len(namespacePrefix) + len(tooLong)}).Error()
+	if !strings.Contains(status.Convert(err).Message(), keyLimit) {
+		t.Fatalf("Put of a key of %d bytes = %v, want the key length error %q", len(tooLong), err, keyLimit)
+	}
+	// "s" sorts before the SQLite key space [sqlite/, sqlite0) and "sz"
+	// after it.
+	keys := []string{"rb/a", "rb/b", "s", "sz", "z", "\xff\xff", longest}
+	for _, k := range keys {
+		if _, err := cli.Put(ctx, k, "v"); err != nil {
+			t.Fatalf("Put key of %d bytes: %v", len(k), err)
+		}
+	}
+	if _, err := cli.Put(ctx, zeroKey, "v"); err == nil {
+		keys = append(keys, zeroKey)
+	} else if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Put of a 0x00 key: %v", err)
+	}
+	slices.Sort(keys)
+
+	// shortKeys names keys in a failure message, a long key by its first
+	// bytes and its length.
+	shortKeys := func(ks []string) []string {
+		out := make([]string, 0, len(ks))
+		for _, k := range ks {
+			if len(k) > 8 {
+				k = fmt.Sprintf("%s...(%d bytes)", k[:4], len(k))
+			}
+			out = append(out, k)
+		}
+		return out
+	}
+	keysOf := func(kvs []*mvccpb.KeyValue) []string {
+		out := make([]string, 0, len(kvs))
+		for _, kv := range kvs {
+			out = append(out, string(kv.Key))
+		}
+		return out
+	}
+	// Each form: a key, the options of a Get and a Delete, the compare's
+	// range end, and the keys of keys it addresses.
+	forms := []struct {
+		name string
+		key  string
+		opts []clientv3.OpOption
+		end  string
+		want []string
+	}{
+		{"range", "rb/a", []clientv3.OpOption{clientv3.WithRange("rb/c")}, "rb/c", []string{"rb/a", "rb/b"}},
+		{"from key", "s", []clientv3.OpOption{clientv3.WithFromKey()}, "\x00", nil},
+		{"all keys", "\x00", []clientv3.OpOption{clientv3.WithFromKey()}, "\x00", keys},
+	}
+	for _, k := range keys {
+		if k >= "s" {
+			forms[1].want = append(forms[1].want, k)
+		}
+	}
+	for _, f := range forms {
+		got, err := cli.Get(ctx, f.key, f.opts...)
+		if err != nil {
+			t.Fatalf("%s: Get: %v", f.name, err)
+		}
+		if !slices.Equal(keysOf(got.Kvs), f.want) || got.Count != int64(len(f.want)) {
+			t.Fatalf("%s: Get = %d keys (count %d), want %d", f.name, len(got.Kvs), got.Count, len(f.want))
+		}
+		txn, err := cli.Txn(ctx).
+			If(clientv3.Compare(clientv3.Version(f.key).WithRange(f.end), "=", 1)).
+			Then(clientv3.OpGet(f.key, f.opts...)).
+			Commit()
+		if err != nil {
+			t.Fatalf("%s: Txn: %v", f.name, err)
+		}
+		if !txn.Succeeded {
+			t.Fatalf("%s: version compare over the range failed; every key is at version 1", f.name)
+		}
+		if read := txn.Responses[0].GetResponseRange(); !slices.Equal(keysOf(read.Kvs), f.want) {
+			t.Fatalf("%s: Txn range = %q, want %q", f.name, shortKeys(keysOf(read.Kvs)), shortKeys(f.want))
+		}
+	}
+
+	// A real SQLite database, written through the VFS by the qrdb CLI into
+	// this same database, puts its meta record and pages under sqlite/app/.
+	cliBin := buildCLIBinary(t)
+	certPath, keyPath := ca.boundAdminCert(t, t.TempDir())
+	qrdb := func(args ...string) (string, error) {
+		return runCLI(t, cliBin, append([]string{
+			"--server", fmt.Sprintf("grpcs://127.0.0.1:%d", grpcPort),
+			"--ca-file", ca.CertPath, "--cert-file", certPath, "--key-file", keyPath,
+			"--timeout", "20s", "--database", "etcd-test",
+		}, args...)...)
+	}
+	for _, stmt := range []string{"CREATE TABLE t (v TEXT)", "INSERT INTO t (v) VALUES ('kept')"} {
+		if out, err := qrdb("sqlite", "exec", "app", stmt, "--concurrency", "optimistic"); err != nil {
+			t.Fatalf("sqlite exec %q: %v\n%s", stmt, err, out)
+		}
+	}
+	sqliteKeys := func() []string {
+		t.Helper()
+		got, err := cli.Get(ctx, "sqlite/app/", clientv3.WithPrefix(), clientv3.WithKeysOnly())
+		if err != nil {
+			t.Fatalf("Get of the SQLite record: %v", err)
+		}
+		return keysOf(got.Kvs)
+	}
+	record := sqliteKeys()
+	if !slices.Contains(record, "sqlite/app/meta") {
+		t.Fatalf("SQLite record keys = %q, want sqlite/app/meta among them", record)
+	}
+	sqliteReadable := func(when string) {
+		t.Helper()
+		out, err := qrdb("--output", "json", "sqlite", "query", "app", "SELECT v FROM t")
+		if err != nil || !strings.Contains(out, "kept") {
+			t.Fatalf("%s: sqlite query = %v\n%s; want the row 'kept'", when, err, out)
+		}
+		if got := sqliteKeys(); !slices.Equal(got, record) {
+			t.Fatalf("%s: SQLite record keys = %q, want %q", when, got, record)
+		}
+	}
+
+	// A range wholly inside the SQLite key space is refused; one spanning it
+	// deletes the keys on both sides of it, in one entry, and no SQLite key.
+	if _, err := cli.Delete(ctx, "sqlite/app", clientv3.WithRange("sqlite/apq")); err == nil {
+		t.Fatal("DeleteRange wholly inside the SQLite key space succeeded")
+	}
+	before, err := cli.Get(ctx, "rb/a")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	del, err := cli.Delete(ctx, "rb/a", clientv3.WithRange("t"), clientv3.WithPrevKV())
+	if err != nil {
+		t.Fatalf("DeleteRange spanning the SQLite key space: %v", err)
+	}
+	spanned := []string{"rb/a", "rb/b", "s", "sz"}
+	if !slices.Equal(keysOf(del.PrevKvs), spanned) || del.Deleted != int64(len(spanned)) {
+		t.Fatalf("DeleteRange = deleted %d %q, want %q", del.Deleted, keysOf(del.PrevKvs), spanned)
+	}
+	if del.Header.Revision != before.Header.Revision+1 {
+		t.Fatalf("DeleteRange revision %d, want one entry at %d", del.Header.Revision, before.Header.Revision+1)
+	}
+	sqliteReadable("after the spanning delete")
+
+	// The all-keys delete removes every key the all-keys Get read and,
+	// again, no SQLite key.
+	all, err := cli.Delete(ctx, "\x00", clientv3.WithFromKey())
+	if err != nil {
+		t.Fatalf("Delete all keys: %v", err)
+	}
+	if want := int64(len(keys) - len(spanned)); all.Deleted != want {
+		t.Fatalf("Delete all keys = %d, want %d", all.Deleted, want)
+	}
+	left, err := cli.Get(ctx, "\x00", clientv3.WithFromKey(), clientv3.WithKeysOnly())
+	if err != nil || !slices.Equal(keysOf(left.Kvs), record) {
+		t.Fatalf("keys left after the all-keys delete = %q (err %v), want the SQLite record %q", keysOf(left.Kvs), err, record)
+	}
+	sqliteReadable("after the all-keys delete")
+}
+
 func TestEtcd_PrefixGet(t *testing.T) {
 	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
@@ -523,6 +715,119 @@ func TestEtcd_Txn(t *testing.T) {
 	if string(getResp.Kvs[0].Value) != "updated" {
 		t.Errorf("value after Txn: got %q, want %q", string(getResp.Kvs[0].Value), "updated")
 	}
+}
+
+// TestEtcd_TxnCreateIfAbsentAndRace drives the etcd Txn a clientv3 caller
+// relies on for leader election and optimistic writes: a put guarded by
+// ModRevision == 0 creates the key once and answers the holder's value after;
+// two clients racing one revision with the same guarded put see exactly one
+// win (docs/SPEC.md: one revision, one winner); and a from-key read in a Txn
+// honours limit and keys_only.
+func TestEtcd_TxnCreateIfAbsentAndRace(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	other := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	t.Run("create if absent", func(t *testing.T) {
+		create := func(c *clientv3.Client, value string) *clientv3.TxnResponse {
+			t.Helper()
+			resp, err := c.Txn(ctx).
+				If(clientv3.Compare(clientv3.ModRevision("/elect/leader"), "=", 0)).
+				Then(clientv3.OpPut("/elect/leader", value)).
+				Else(clientv3.OpGet("/elect/leader")).
+				Commit()
+			if err != nil {
+				t.Fatalf("create-if-absent Txn: %v", err)
+			}
+			return resp
+		}
+		if first := create(cli, "one"); !first.Succeeded {
+			t.Fatal("create-if-absent on an absent key failed its compare")
+		}
+		second := create(other, "two")
+		if second.Succeeded {
+			t.Fatal("create-if-absent on a present key succeeded")
+		}
+		kvs := second.Responses[0].GetResponseRange().Kvs
+		if len(kvs) != 1 || string(kvs[0].Value) != "one" {
+			t.Fatalf("the losing create read %v, want the holder's value one", kvs)
+		}
+	})
+
+	t.Run("two clients race one revision", func(t *testing.T) {
+		for round := 0; round < 10; round++ {
+			put, err := cli.Put(ctx, "/race/key", fmt.Sprintf("base-%d", round))
+			if err != nil {
+				t.Fatalf("round %d put: %v", round, err)
+			}
+			rev := put.Header.Revision
+			var (
+				wg    sync.WaitGroup
+				start = make(chan struct{})
+				won   = make([]bool, 2)
+				errs  = make([]error, 2)
+			)
+			for i, c := range []*clientv3.Client{cli, other} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					resp, err := c.Txn(ctx).
+						If(clientv3.Compare(clientv3.ModRevision("/race/key"), "=", rev)).
+						Then(clientv3.OpPut("/race/key", fmt.Sprintf("client-%d", i))).
+						Commit()
+					if err != nil {
+						errs[i] = err
+						return
+					}
+					won[i] = resp.Succeeded
+				}()
+			}
+			close(start)
+			wg.Wait()
+			if err := errors.Join(errs...); err != nil {
+				t.Fatalf("round %d Txn: %v", round, err)
+			}
+			if won[0] == won[1] {
+				t.Fatalf("round %d: winners %v, want exactly one", round, won)
+			}
+			winner := 0
+			if won[1] {
+				winner = 1
+			}
+			got, err := cli.Get(ctx, "/race/key")
+			if err != nil {
+				t.Fatalf("round %d get: %v", round, err)
+			}
+			if len(got.Kvs) != 1 || string(got.Kvs[0].Value) != fmt.Sprintf("client-%d", winner) || got.Kvs[0].ModRevision != rev+1 {
+				t.Fatalf("round %d: key = %v, want client-%d at revision %d", round, got.Kvs, winner, rev+1)
+			}
+		}
+	})
+
+	t.Run("from-key read with limit and keys only", func(t *testing.T) {
+		for _, k := range []string{"/from/b", "/from/a", "/from/c"} {
+			if _, err := cli.Put(ctx, k, "v"); err != nil {
+				t.Fatalf("put %s: %v", k, err)
+			}
+		}
+		resp, err := cli.Txn(ctx).Then(
+			clientv3.OpGet("/from/", clientv3.WithFromKey(), clientv3.WithLimit(1), clientv3.WithKeysOnly()),
+			clientv3.OpGet("/from/", clientv3.WithPrefix(), clientv3.WithCountOnly()),
+		).Commit()
+		if err != nil {
+			t.Fatalf("from-key Txn: %v", err)
+		}
+		r := resp.Responses[0].GetResponseRange()
+		if len(r.Kvs) != 1 || string(r.Kvs[0].Key) != "/from/a" || len(r.Kvs[0].Value) != 0 || !r.More || r.Count < 3 {
+			t.Fatalf("from-key limit 1 keys only = %v count %d more %v, want /from/a without its value", r.Kvs, r.Count, r.More)
+		}
+		if c := resp.Responses[1].GetResponseRange(); len(c.Kvs) != 0 || c.Count != 3 {
+			t.Fatalf("prefix count only = %d kvs count %d, want none and 3", len(c.Kvs), c.Count)
+		}
+	})
 }
 
 func TestEtcd_Compact(t *testing.T) {
@@ -1371,31 +1676,10 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 	}
 	group := databaseGroup(t, httpc, adminPorts[0])
 
-	body, err := json.Marshal(map[string]uint64{"shard_id": group, "replica_id": target})
-	if err != nil {
-		t.Fatalf("marshal transfer request: %v", err)
-	}
 	// One transfer request is not enough: the group can change leaders on its
 	// own around the request (an election just after start, a transfer that
 	// times out), so the request is repeated until Status names the target
 	// (#2434).
-	transfer := func() string {
-		var lastBody string
-		for _, port := range adminPorts {
-			resp, err := httpc.Post(fmt.Sprintf("https://127.0.0.1:%d/membership/transfer-leadership", port), "application/json", bytes.NewReader(body))
-			if err != nil {
-				lastBody = err.Error()
-				continue
-			}
-			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return ""
-			}
-			lastBody = fmt.Sprintf("status %d: %s", resp.StatusCode, b)
-		}
-		return lastBody
-	}
 
 	var after *clientv3.StatusResponse
 	var lastTransfer string
@@ -1410,7 +1694,7 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 			t.Fatalf("Status never named replica %d leader of group %d after the transfer: %v, %v; last transfer: %q", target, group, st, err, lastTransfer)
 		}
 		if err == nil && st.Leader != 0 {
-			lastTransfer = transfer()
+			lastTransfer = transferLeadership(t, httpc, adminPorts, group, target)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -1427,6 +1711,165 @@ func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
 	if len(again.Members) != 3 {
 		t.Errorf("len(Members) = %d after the transfer, want 3", len(again.Members))
 	}
+}
+
+// transferLeadership asks each admin port in turn to move group's leadership
+// to replica target, until one accepts. It returns "" then, and the last
+// refusal otherwise.
+func transferLeadership(t *testing.T, httpc *http.Client, adminPorts []int, group, target uint64) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]uint64{"shard_id": group, "replica_id": target})
+	if err != nil {
+		t.Fatalf("marshal transfer request: %v", err)
+	}
+	var last string
+	for _, port := range adminPorts {
+		resp, err := httpc.Post(fmt.Sprintf("https://127.0.0.1:%d/membership/transfer-leadership", port), "application/json", bytes.NewReader(body))
+		if err != nil {
+			last = err.Error()
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			return ""
+		}
+		last = fmt.Sprintf("status %d: %s", resp.StatusCode, b)
+	}
+	return last
+}
+
+// TestEtcd_LeaderChangeAnswersUnavailable moves the serving group's leadership
+// from member to member while a client reads, writes and uses leases. Every
+// call either succeeds or answers UNAVAILABLE, as etcd's do, so the client
+// never takes a leader change for a server fault.
+func TestEtcd_LeaderChangeAnswersUnavailable(t *testing.T) {
+	const wantChanges = 6
+	adminPorts, etcdPort, ca := startThreeNodesWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	endpoint := fmt.Sprintf("https://127.0.0.1:%d", etcdPort)
+	httpc := mtlsHTTPClient(t, ca, 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	list, err := cli.MemberList(ctx)
+	if err != nil {
+		t.Fatalf("MemberList: %v", err)
+	}
+	group := databaseGroup(t, httpc, adminPorts[0])
+
+	// clientv3 opens a failed keep-alive stream again whether it failed with
+	// Unavailable or Internal, so the keep-alive goes out on the client's
+	// connection directly, where its code can be seen.
+	keepAlive := func(id clientv3.LeaseID) error {
+		callCtx, done := context.WithCancel(ctx)
+		defer done()
+		stream, err := pb.NewLeaseClient(cli.ActiveConnection()).LeaseKeepAlive(callCtx)
+		if err != nil {
+			return err
+		}
+		if err := stream.Send(&pb.LeaseKeepAliveRequest{ID: int64(id)}); err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		_, err = stream.Recv()
+		return err
+	}
+	granted, err := cli.Grant(ctx, 600)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	calls := map[string]func() error{
+		"get":    func() error { _, err := cli.Get(ctx, "lc/", clientv3.WithPrefix()); return err },
+		"put":    func() error { _, err := cli.Put(ctx, "lc/put", "v"); return err },
+		"txn":    func() error { _, err := cli.Txn(ctx).Then(clientv3.OpPut("lc/txn", "v")).Commit(); return err },
+		"delete": func() error { _, err := cli.Delete(ctx, "lc/put"); return err },
+		"grant and revoke": func() error {
+			l, err := cli.Grant(ctx, 60)
+			if err != nil {
+				return err
+			}
+			_, err = cli.Revoke(ctx, l.ID)
+			return err
+		},
+		"keep-alive":   func() error { return keepAlive(granted.ID) },
+		"time-to-live": func() error { _, err := cli.TimeToLive(ctx, granted.ID); return err },
+	}
+	// A delete is refused until every node reports the etcd-txn feature, and
+	// a leader change delays that report: start from a cluster that serves
+	// every call.
+	for name, call := range calls {
+		deadline := time.Now().Add(30 * time.Second)
+		for err := call(); err != nil; err = call() {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s before any leader change: %v", name, err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	succeeded := map[string]int{}
+	unavailable := 0
+	for name, call := range calls {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				err := call()
+				mu.Lock()
+				switch etcdErrorCode(err) {
+				case codes.OK:
+					succeeded[name]++
+				case codes.Unavailable:
+					unavailable++
+				default:
+					t.Errorf("%s during a leader change: %v, want success or Unavailable", name, err)
+				}
+				mu.Unlock()
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+	}
+
+	changes, last, refusal := 0, uint64(0), ""
+	for deadline := time.Now().Add(2 * time.Minute); changes < wantChanges && time.Now().Before(deadline); {
+		if st, err := cli.Status(ctx, endpoint); err == nil && st.Leader != 0 {
+			if last != 0 && st.Leader != last {
+				changes++
+			}
+			last = st.Leader
+			i := slices.IndexFunc(list.Members, func(m *pb.Member) bool { return m.ID == last })
+			refusal = transferLeadership(t, httpc, adminPorts, group, list.Members[(i+1)%len(list.Members)].ID)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	close(stop)
+	wg.Wait()
+
+	if changes < wantChanges {
+		t.Fatalf("leadership moved %d times, want %d; last transfer refusal: %q", changes, wantChanges, refusal)
+	}
+	for name := range calls {
+		if succeeded[name] == 0 {
+			t.Errorf("%s never succeeded across %d leader changes", name, changes)
+		}
+	}
+	t.Logf("%d leader changes, successes %v, %d Unavailable", changes, succeeded, unavailable)
+}
+
+// etcdErrorCode is the gRPC code of an error clientv3 returned, which it
+// turns into an rpctypes.EtcdError when the message is one of etcd's own.
+func etcdErrorCode(err error) codes.Code {
+	var known rpctypes.EtcdError
+	if errors.As(err, &known) {
+		return known.Code()
+	}
+	return status.Code(err)
 }
 
 func TestEtcd_AuthStatus(t *testing.T) {

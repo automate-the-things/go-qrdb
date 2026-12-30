@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -43,6 +42,7 @@ type selfInitCall struct {
 	tenantID string
 	strategy seal.StrategyID
 	keyRef   string
+	epoch    uint64
 }
 
 // armCall is one TenantBarrierArmShamir call.
@@ -59,8 +59,8 @@ type selfIniterDouble struct {
 	err   error
 }
 
-func (d *selfIniterDouble) TenantBarrierSelfInit(_ context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error {
-	d.calls = append(d.calls, selfInitCall{tenantID, strategyID, keyRef})
+func (d *selfIniterDouble) TenantBarrierSelfInit(_ context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error {
+	d.calls = append(d.calls, selfInitCall{tenantID, strategyID, keyRef, epoch})
 	return d.err
 }
 
@@ -97,11 +97,13 @@ func placedOn(nodes ...string) *placement.Placement {
 func TestBarrierInitWatch_HandleInitializesThisNodesTenantKey(t *testing.T) {
 	self := &selfIniterDouble{}
 	w := &barrierInitWatch{init: &BarrierInit{selfInit: self}}
-	s := barrierinit.InitStatement{Barrier: clusterseal.TenantBarrier("acme"), Epoch: 1, StrategyID: "test-kms", KeyRef: "kms://owner-key"}
+	// A statement past the barrier's first epoch hands that epoch on: the
+	// provider is asked for the current epoch's key.
+	s := barrierinit.InitStatement{Barrier: clusterseal.TenantBarrier("acme"), Epoch: 3, StrategyID: "test-kms", KeyRef: "kms://owner-key"}
 	if err := w.handle(context.Background(), s); err != nil {
 		t.Fatalf("handle: %v", err)
 	}
-	want := selfInitCall{tenantID: "acme", strategy: "test-kms", keyRef: "kms://owner-key"}
+	want := selfInitCall{tenantID: "acme", strategy: "test-kms", keyRef: "kms://owner-key", epoch: 3}
 	if len(self.calls) != 1 || self.calls[0] != want {
 		t.Fatalf("self-inits = %+v, want [%+v]", self.calls, want)
 	}
@@ -128,6 +130,28 @@ func TestBarrierInitWatch_HandleArmsAShamirTenantFromTheStatement(t *testing.T) 
 	self.err = errors.New("pool unavailable")
 	if err := w.handle(context.Background(), s); !errors.Is(err, self.err) {
 		t.Fatalf("handle = %v, want the arming failure", err)
+	}
+}
+
+// TestBarrierInitWatch_HandleRefusesAKeyRefOnABuiltinStrategy refuses a
+// signed statement that names a built-in strategy -- Shamir included -- with
+// a key reference before it reaches any entry point: no replica is armed for
+// holder-quorum unseal, and no key is initialized, while the reference goes
+// unused.
+func TestBarrierInitWatch_HandleRefusesAKeyRefOnABuiltinStrategy(t *testing.T) {
+	for _, id := range []seal.StrategyID{seal.StrategyShamir, seal.StrategyNone, seal.StrategyPassphrase} {
+		self := &selfIniterDouble{}
+		w := &barrierInitWatch{init: &BarrierInit{selfInit: self}}
+		s := barrierinit.InitStatement{Barrier: clusterseal.TenantBarrier("acme"), Epoch: 1, StrategyID: id,
+			KeyRef: "kms://owner-key", Threshold: 2, Roster: []byte("roster"), UnsealKeyCheck: []byte("check")}
+		err := w.handle(context.Background(), s)
+		var notHonored *seal.KeyRefNotHonoredError
+		if !errors.As(err, &notHonored) {
+			t.Fatalf("handle(%s) = %v, want *seal.KeyRefNotHonoredError", id, err)
+		}
+		if len(self.calls) != 0 || len(self.arms) != 0 {
+			t.Fatalf("handle(%s): self-inits = %+v, arms = %+v, want none", id, self.calls, self.arms)
+		}
 	}
 }
 
@@ -183,13 +207,13 @@ type signallingSelfIniter struct {
 	calls chan selfInitCall
 }
 
-func (d *signallingSelfIniter) TenantBarrierSelfInit(_ context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error {
-	d.calls <- selfInitCall{tenantID, strategyID, keyRef}
+func (d *signallingSelfIniter) TenantBarrierSelfInit(_ context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error {
+	d.calls <- selfInitCall{tenantID, strategyID, keyRef, epoch}
 	return nil
 }
 
 func (d *signallingSelfIniter) TenantBarrierArmShamir(_ context.Context, tenantID string, _, _ []byte) error {
-	d.calls <- selfInitCall{tenantID, seal.StrategyShamir, ""}
+	d.calls <- selfInitCall{tenantID, seal.StrategyShamir, "", 0}
 	return nil
 }
 
@@ -212,7 +236,7 @@ func TestStartBarrierInitWatcher_InitializesAPlacedTenantFromItsClaimedStatement
 		t.Fatalf("startBarrierInitWatcher: %v", err)
 	}
 	got := <-self.calls
-	if want := (selfInitCall{tenantID: "acme", strategy: seal.StrategyNone}); got != want {
+	if want := (selfInitCall{tenantID: "acme", strategy: seal.StrategyNone, epoch: 1}); got != want {
 		t.Fatalf("self-init = %+v, want %+v", got, want)
 	}
 	if err := n.Stop(ctx); err != nil {
@@ -220,11 +244,10 @@ func TestStartBarrierInitWatcher_InitializesAPlacedTenantFromItsClaimedStatement
 	}
 }
 
-// newSignedBarrierInit returns barrier init records over a fresh system store
+// newOwnedBarrierInit returns barrier init records over a fresh system store
 // in which tenantID's first admin is pinned, the self-initializer they deliver
-// to, and that admin's signed epoch-1 statement for the none strategy,
-// unclaimed.
-func newSignedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signallingSelfIniter, []byte) {
+// to, and that admin's key.
+func newOwnedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signallingSelfIniter, *ecdsa.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()
 	stg := memory.NewStorage()
@@ -244,6 +267,14 @@ func newSignedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signall
 	if err := bi.Anchors.PinFirstAdmin(ctx, clusterseal.TenantBarrier(tenantID), thumbprint); err != nil {
 		t.Fatalf("PinFirstAdmin: %v", err)
 	}
+	return bi, self, owner
+}
+
+// newSignedBarrierInit is newOwnedBarrierInit with the first admin's signed
+// epoch-1 statement for the none strategy, unclaimed.
+func newSignedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signallingSelfIniter, []byte) {
+	t.Helper()
+	bi, self, owner := newOwnedBarrierInit(t, tenantID)
 	signed, err := barrierinit.Sign(owner, barrierinit.InitStatement{
 		Barrier: clusterseal.TenantBarrier(tenantID), Epoch: 1, IssuedAt: platformNow.Unix(), StrategyID: seal.StrategyNone,
 	})
@@ -266,6 +297,39 @@ func newClaimedBarrierInit(t *testing.T, tenantID string) (*BarrierInit, *signal
 		t.Fatalf("ClaimTenantInit: %v", err)
 	}
 	return bi, self
+}
+
+// The pin of an undone create is released, so the tenant's id can be created
+// again with another admin; a pin to another admin is left as it is.
+func TestOnboardingPins_ReleaseAPin(t *testing.T) {
+	ctx := context.Background()
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	bi := newBarrierInit(service.NewKVService(backend.NewLocalBackend(engine.NewKVEngine(stg)), 0), clocktest.NewAt(platformNow))
+	pins := onboardingPins{Pins: bi.Anchors, kv: bi.KV}
+	acme := clusterseal.TenantBarrier("acme")
+
+	if err := pins.UnpinFirstAdmin(ctx, acme, "first"); err != nil {
+		t.Fatalf("UnpinFirstAdmin with no pin: %v", err)
+	}
+	if err := pins.PinFirstAdmin(ctx, acme, "first"); err != nil {
+		t.Fatalf("PinFirstAdmin: %v", err)
+	}
+	if err := pins.UnpinFirstAdmin(ctx, acme, "other"); err != nil {
+		t.Fatalf("UnpinFirstAdmin of another admin: %v", err)
+	}
+	if got, err := bi.TenantFirstAdmin(ctx, "acme"); err != nil || got != "first" {
+		t.Fatalf("pin = %q, %v; want first", got, err)
+	}
+	if err := pins.UnpinFirstAdmin(ctx, acme, "first"); err != nil {
+		t.Fatalf("UnpinFirstAdmin: %v", err)
+	}
+	if got, err := bi.TenantFirstAdmin(ctx, "acme"); err != nil || got != "" {
+		t.Fatalf("pin after its release = %q, %v; want none", got, err)
+	}
+	if err := pins.PinFirstAdmin(ctx, acme, "second"); err != nil {
+		t.Fatalf("PinFirstAdmin after a release: %v", err)
+	}
 }
 
 func TestStartBarrierInitWatcher_NoOpWithoutItsParts(t *testing.T) {
@@ -291,7 +355,7 @@ func TestStartLocalBarrierInitWatcher_InitializesATenantFromItsClaimedStatement(
 		t.Fatalf("startLocalBarrierInitWatcher: %v", err)
 	}
 	got := <-self.calls
-	if want := (selfInitCall{tenantID: "acme", strategy: seal.StrategyNone}); got != want {
+	if want := (selfInitCall{tenantID: "acme", strategy: seal.StrategyNone, epoch: 1}); got != want {
 		t.Fatalf("self-init = %+v, want %+v", got, want)
 	}
 	if err := n.Stop(context.Background()); err != nil {

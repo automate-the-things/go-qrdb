@@ -150,6 +150,9 @@ qrdb database unseal secure --secret "$SECRET"
 qrdb database update-protocol app --postgresql
 ```
 
+This sets MySQL and PostgreSQL together (here MySQL is off) and leaves the
+database's etcd setting alone; `qrdb database update-etcd` changes that one.
+
 **Make a database look like etcd.** The node must run in raft mode; a
 standalone node refuses the etcd protocol.
 
@@ -281,7 +284,7 @@ start with `database.UnmigratedDatabasesError` rather than start with those
 databases missing from every listing. The error reads:
 
 ```text
-database: <n> database record(s) predate the catalog and are not read by this version (first: "<path>"); recreate those databases and remove their directories
+database: <n> database record(s) predate the catalog and are not read by this version (first: "<path>"); no data is migrated before v1 and the node changed nothing in the data directory: export the data with the build that wrote it, or start this build on an empty data directory
 ```
 
 where `<n>` is how many `meta.json` files were found and `<path>` is the first
@@ -307,12 +310,12 @@ stays untouched: the node changes nothing in that directory. To go on, export
 the data with the build that wrote it, or start the new build on an empty data
 directory.
 
-The message ends "recreate those databases and remove their directories".
-Do not delete them: until the data is back and checked, the old directories
-are the only copy you can return to. Move each listed database directory (the
-directory that holds the `meta.json`) out of the data directory instead, to a
-place the node does not scan, and delete it only once the recreated databases
-hold the data and you have checked it.
+To keep the same data directory, recreate the databases in it once the old
+directories are out of the way. Do not delete them: until the data is back and
+checked, the old directories are the only copy you can return to. Move each
+listed database directory (the directory that holds the `meta.json`) out of
+the data directory instead, to a place the node does not scan, and delete it
+only once the recreated databases hold the data and you have checked it.
 
 This guide gives no export procedure for these builds. Whatever export you
 use, check it against the source before you move or delete the old
@@ -387,12 +390,14 @@ standalone node" above). Nothing was created or changed.
 
 **The node refuses to start with `UnmigratedDatabasesError`.** Its data
 directory holds databases written before the catalog (v0.51 through
-v0.58.1), which this release does not read or migrate. The message names the
-first such directory only; list them all from the shell (see "Upgrading a node
-whose databases predate the catalog" above). Export their data with the old
-release, move every listed directory out of the data directory rather than
-deleting it, and recreate the databases; delete the moved directories only
-once the recreated databases hold the data and you have checked it.
+v0.58.1), which this release does not read or migrate, and the node changed
+nothing in it. The message names the first such directory only; list them all
+from the shell (see "Upgrading a node whose databases predate the catalog"
+above). Export the data with the build that wrote it, or start this build on
+an empty data directory. To keep the same data directory, move every listed
+directory out of it rather than deleting it, and recreate the databases;
+delete the moved directories only once the recreated databases hold the data
+and you have checked it.
 
 **`--barrier-enabled` was rejected.** The database would be served from a store
 the barrier does not wrap, and the error names it: the shared default store,

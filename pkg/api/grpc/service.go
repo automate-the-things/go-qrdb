@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package grpc
 
@@ -29,6 +28,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -249,12 +250,7 @@ func dataPointToProto(dp timeseries.DataPoint) *pb.TSDataPoint {
 // dataPointPtrToProto converts a pointer to a service-layer DataPoint to its
 // protobuf representation.
 func dataPointPtrToProto(dp *timeseries.DataPoint) *pb.TSDataPoint {
-	return &pb.TSDataPoint{
-		Metric:      dp.Metric,
-		Value:       dp.Value,
-		TimestampNs: dp.Timestamp.UnixNano(),
-		Tags:        mapToProtoTags(dp.Tags),
-	}
+	return dataPointToProto(*dp)
 }
 
 // protoToDataPoint converts a proto TSDataPoint to a service-layer DataPoint.
@@ -320,12 +316,14 @@ type qrdbServiceServer struct {
 	invitationSvc service.InvitationServicer
 	// registrationSvc is the public Register verb and the node default
 	// registration mode; nil reports invite_only.
-	registrationSvc service.RegistrationServicer
-	onboarding      service.TenantOnboardingServicer
-	collectionSvc   service.CollectionServicer
-	backupSvc       service.BackupServicer
-	rebalanceSvc    service.RebalanceServicer
-	sqlSvc          service.SQLServicer
+	registrationSvc   service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
+	onboarding        service.TenantOnboardingServicer
+	placementPolicies placementpolicy.Servicer
+	collectionSvc     service.CollectionServicer
+	backupSvc         service.BackupServicer
+	rebalanceSvc      service.RebalanceServicer
+	sqlSvc            service.SQLServicer
 
 	// userAuthFactorSvc is a registration carrier only: RegisterService
 	// registers it as the separate qrdb.v1.UserAuthFactorService (see

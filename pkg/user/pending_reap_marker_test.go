@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package user
 
@@ -137,7 +136,7 @@ func TestPendingReaper_ResumesDeleteInterruptedAfterTenantIndex(t *testing.T) {
 // audits the reap and drops the marker.
 func TestPendingReaper_ResumesDeleteInterruptedAfterPrimary(t *testing.T) {
 	kv := &crashOnPrimaryKV{memKVStore: newMemKVStore()}
-	idx, err := tenant.NewIdentityIndex(kv)
+	idx, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -217,7 +216,7 @@ func (f *forgetFailIndex) Forget(ctx context.Context, kind tenant.IdentityKind, 
 // releases the claim and audits the reap once.
 func TestPendingReaper_ResumesFailedIdentityRelease(t *testing.T) {
 	kv := newMemKVStore()
-	base, err := tenant.NewIdentityIndex(kv)
+	base, err := newLiveIdentityIndex(kv)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -272,7 +271,7 @@ func TestPendingReaper_ResumesFailedIdentityRelease(t *testing.T) {
 func TestClaimExpiredPending_EarlierSweepKeepsMarkerOfUnreleasedDelete(t *testing.T) {
 	ctx := context.Background()
 	mem := newMemKVStore()
-	base, err := tenant.NewIdentityIndex(mem)
+	base, err := newLiveIdentityIndex(mem)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

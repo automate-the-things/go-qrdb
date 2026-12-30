@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package seal
 
@@ -86,6 +91,7 @@ func restartAndPurge(t *testing.T, running *StorageBarrier, backend StorageBacke
 // "decryption failed". The tenant barrier stayed sealed and its home group
 // never started on that node.
 func TestEpochPins_SystemWrappedTenantRootKeySurvivesPurge(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	systemStore, tenantStore := NewMemoryBackend(), NewMemoryBackend()
 
@@ -122,6 +128,7 @@ func TestEpochPins_SystemWrappedTenantRootKeySurvivesPurge(t *testing.T) {
 // written in, and must stay readable across restarts and purges of the WAL
 // barrier that shares its keyring.
 func TestEpochPins_StoredValueSurvivesPurge(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	store := NewMemoryBackend()
 
@@ -150,6 +157,7 @@ func TestEpochPins_StoredValueSurvivesPurge(t *testing.T) {
 // epoch nothing was written under. If this failed, "purged 0" above would
 // prove nothing.
 func TestEpochPins_UnwrittenEpochIsStillPurged(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	b := openSystemPinTestBarrier(t, NewMemoryBackend())
 	first := b.EpochBarrier().CurrentEpoch()
@@ -172,6 +180,7 @@ func TestEpochPins_UnwrittenEpochIsStillPurged(t *testing.T) {
 // must make the epoch purgeable. If each write had kept its own pin, the
 // purge would still find the epoch held.
 func TestEpochPins_OnePinPerEpoch(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	b := openSystemPinTestBarrier(t, NewMemoryBackend())
 	first := b.EpochBarrier().CurrentEpoch()

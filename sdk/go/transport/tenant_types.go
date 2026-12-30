@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package transport
 
@@ -192,6 +191,13 @@ type CreateTenantRequest struct {
 	// returns, CreateTenant leaves it as is: the caller owns it and wipes it
 	// once the call returns.
 	SOPin Secret `json:"so_pin,omitempty"`
+	// PlacementPolicy is an optional signed placement policy at epoch 1 (the
+	// JSON of sdk.PlacementPolicy), signed by the first admin's key. It is
+	// checked before anything is created: an invalid one creates nothing. A
+	// network transport sends it only to a server whose capability report
+	// lists serving-set-placement, and otherwise refuses the create with
+	// *CapabilityUnsupportedError before anything is sent.
+	PlacementPolicy []byte `json:"placement_policy,omitempty"`
 }
 
 // UpdateTenantRequest contains the mutable fields for updating a tenant.
@@ -638,6 +644,30 @@ type TenantRegistration struct {
 	Effective string `json:"effective"`
 }
 
+// SetTenantEnrollmentRequest sets a tenant's enrollment settings. It changes
+// only the settings it names, and must name at least one.
+type SetTenantEnrollmentRequest struct {
+	TenantID string `json:"tenant_id"`
+	// EKRequired says whether device enrollment needs a TPM endorsement key;
+	// nil does not name the setting.
+	EKRequired *bool `json:"ek_required,omitempty"`
+}
+
+// TenantEnrollment is a tenant's enrollment settings as the server reports
+// them.
+type TenantEnrollment struct {
+	TenantID string `json:"tenant_id"`
+	// EKRequired is the stored value, or the default (true) when the tenant
+	// never set it.
+	EKRequired bool `json:"ek_required"`
+	// EKRequiredSet reports whether the tenant stored a value.
+	EKRequiredSet bool `json:"ek_required_set"`
+	// UpdatedAt and UpdatedBy describe the last change; zero when nothing is
+	// stored.
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+	UpdatedBy string    `json:"updated_by,omitempty"`
+}
+
 // TenantBarrierUnsealRequest unseals a tenant barrier with its credential
 // (the passphrase or key it was initialized with). A Shamir tenant barrier
 // refuses it: M share holders unseal it through TenantBarrierQuorumSubmit.
@@ -720,8 +750,9 @@ type TenantBarrierKeyProvider struct {
 	// the custody of the last release, kept across a later refusal.
 	Custody string `json:"custody,omitempty"`
 
-	// AttemptedAt is when the provider was last asked, in UTC to the second.
-	AttemptedAt time.Time `json:"attempted_at"`
+	// AttemptedAt is when the provider was last asked, in UTC to the second;
+	// zero, and omitted, when no attempt is recorded (a marker's outcome).
+	AttemptedAt time.Time `json:"attempted_at,omitzero"`
 }
 
 // TenantBarrierNode is one node serving a tenant barrier. Endpoints maps a

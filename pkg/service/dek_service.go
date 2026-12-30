@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package service
 
@@ -18,6 +17,7 @@ import (
 	"context"
 	"io"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -34,41 +34,84 @@ import (
 // system-tenant rule that lifts self-scope permissions across tenants does
 // not reach another tenant's keys.
 type DEKServicer interface {
-	// Status reports the caller's keyring versions. It never returns keys.
-	Status(ctx context.Context, tenantID string) (*dek.Status, error)
+	// Status reports the versions of the caller's named key keyName, or of
+	// its default keyring when keyName is empty. It never returns keys.
+	Status(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
 
-	// Rotate adds a key version and makes it current.
-	Rotate(ctx context.Context, tenantID string) (*dek.Status, error)
+	// Rotate adds a version to the named key keyName, or to the default
+	// keyring when keyName is empty, and makes it current.
+	Rotate(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
 
 	// Retire destroys an old key version. The current version is refused.
 	Retire(ctx context.Context, tenantID string, version uint64) (*dek.Status, error)
 
-	// Encrypt seals plaintext under the current version, binding aad.
-	Encrypt(ctx context.Context, tenantID string, plaintext, aad []byte) (*dek.Sealed, error)
+	// Encrypt seals plaintext under the current version of the named key
+	// keyName, or of the default keyring when keyName is empty, binding aad.
+	Encrypt(ctx context.Context, tenantID, keyName string, plaintext, aad []byte) (*dek.Sealed, error)
 
-	// Decrypt opens a ciphertext sealed for the same tenant and aad.
-	Decrypt(ctx context.Context, tenantID string, ciphertext, aad []byte) (*dek.Opened, error)
+	// Decrypt opens a ciphertext sealed for the same tenant, key name and
+	// aad; the empty keyName is the default keyring.
+	Decrypt(ctx context.Context, tenantID, keyName string, ciphertext, aad []byte) (*dek.Opened, error)
 
 	// Rewrap re-seals a ciphertext under the current version without
 	// returning its plaintext.
 	Rewrap(ctx context.Context, tenantID string, ciphertext, aad []byte) (*dek.Rewrapped, error)
+
+	// CreateKey creates the named key keyName at version 1, beside the
+	// tenant's default keyring. A taken name is *dek.KeyExistsError; a
+	// provider without named keys answers *dek.UnsupportedError. It never
+	// returns key material.
+	CreateKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
+
+	// ListKeys lists the caller's named keys, sorted by name; the default
+	// keyring is not among them. It never returns key material.
+	ListKeys(ctx context.Context, tenantID string) ([]dek.KeyInfo, error)
+
+	// DisableKey disables the named key keyName and returns its status. From
+	// then on Encrypt, Decrypt and Rotate under that name return
+	// *dek.KeyDisabledError. The default keyring cannot be disabled: an empty
+	// keyName is *dek.InvalidInputError.
+	DisableKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
+
+	// DestroyKey destroys the key of every version of the named key keyName
+	// and returns the status of the tombstone it leaves; the name stays
+	// taken. It is irreversible. An empty keyName is *dek.InvalidInputError.
+	// The software keyring removes the earlier revisions of the key's record
+	// in the same step, and destroys nothing when it cannot; destroying a
+	// destroyed key runs the step again.
+	DestroyKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error)
+
+	// RewrapKey wraps the key of one version of the named key keyName, or of
+	// the default keyring when keyName is empty, again under the currently
+	// configured wrapping key and returns the key's status. The key does not
+	// change, so its ciphertexts still decrypt. A replacement that loses to a
+	// concurrent change is *dek.ConcurrentUpdateError; a provider that is no
+	// dek.KeyRewrapper answers *dek.UnsupportedError.
+	RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*dek.Status, error)
 }
 
 // DEKService implements DEKServicer over a dek.Provider: the software
 // dek.Keyring by default, or a composer's device-backed engine.
 type DEKService struct {
-	provider dek.Provider
+	provider    dek.Provider
+	audit       audit.AuditLogger
+	auditPolicy audit.FailurePolicy
 }
 
 // Compile-time interface check.
 var _ DEKServicer = (*DEKService)(nil)
 
-// NewDEKService returns a DEKService over provider.
-func NewDEKService(provider dek.Provider) (*DEKService, error) {
+// NewDEKService returns a DEKService over provider, with opts applied. Without
+// WithDEKAudit the destroy of a named key is not recorded.
+func NewDEKService(provider dek.Provider, opts ...func(*DEKService)) (*DEKService, error) {
 	if provider == nil {
 		return nil, &dek.InvalidInputError{Op: "NewDEKService", Field: "provider"}
 	}
-	return &DEKService{provider: provider}, nil
+	s := &DEKService{provider: provider}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s, nil
 }
 
 // Close releases the underlying provider's resources when it holds any. For
@@ -83,22 +126,37 @@ func (s *DEKService) Close() error {
 	return nil
 }
 
-// Status implements DEKServicer.
-func (s *DEKService) Status(ctx context.Context, tenantID string) (*dek.Status, error) {
+// Status implements DEKServicer. The empty keyName is the default keyring;
+// any other name is routed to the provider's dek.NamedProvider.
+func (s *DEKService) Status(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
 	t, err := dekTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	return s.provider.Status(ctx, t)
+	if keyName == "" {
+		return s.provider.Status(ctx, t)
+	}
+	np, err := s.named("KeyStatus")
+	if err != nil {
+		return nil, err
+	}
+	return np.KeyStatus(ctx, t, keyName)
 }
 
-// Rotate implements DEKServicer.
-func (s *DEKService) Rotate(ctx context.Context, tenantID string) (*dek.Status, error) {
+// Rotate implements DEKServicer. The empty keyName is the default keyring.
+func (s *DEKService) Rotate(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
 	t, err := dekTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	return s.provider.Rotate(ctx, t)
+	if keyName == "" {
+		return s.provider.Rotate(ctx, t)
+	}
+	np, err := s.named("RotateKey")
+	if err != nil {
+		return nil, err
+	}
+	return np.RotateKey(ctx, t, keyName)
 }
 
 // Retire implements DEKServicer.
@@ -110,22 +168,36 @@ func (s *DEKService) Retire(ctx context.Context, tenantID string, version uint64
 	return s.provider.Retire(ctx, t, version)
 }
 
-// Encrypt implements DEKServicer.
-func (s *DEKService) Encrypt(ctx context.Context, tenantID string, plaintext, aad []byte) (*dek.Sealed, error) {
+// Encrypt implements DEKServicer. The empty keyName is the default keyring.
+func (s *DEKService) Encrypt(ctx context.Context, tenantID, keyName string, plaintext, aad []byte) (*dek.Sealed, error) {
 	t, err := dekTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	return s.provider.Encrypt(ctx, t, plaintext, aad)
+	if keyName == "" {
+		return s.provider.Encrypt(ctx, t, plaintext, aad)
+	}
+	np, err := s.named("EncryptKey")
+	if err != nil {
+		return nil, err
+	}
+	return np.EncryptKey(ctx, t, keyName, plaintext, aad)
 }
 
-// Decrypt implements DEKServicer.
-func (s *DEKService) Decrypt(ctx context.Context, tenantID string, ciphertext, aad []byte) (*dek.Opened, error) {
+// Decrypt implements DEKServicer. The empty keyName is the default keyring.
+func (s *DEKService) Decrypt(ctx context.Context, tenantID, keyName string, ciphertext, aad []byte) (*dek.Opened, error) {
 	t, err := dekTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	return s.provider.Decrypt(ctx, t, ciphertext, aad)
+	if keyName == "" {
+		return s.provider.Decrypt(ctx, t, ciphertext, aad)
+	}
+	np, err := s.named("DecryptKey")
+	if err != nil {
+		return nil, err
+	}
+	return np.DecryptKey(ctx, t, keyName, ciphertext, aad)
 }
 
 // Rewrap implements DEKServicer.
@@ -135,6 +207,90 @@ func (s *DEKService) Rewrap(ctx context.Context, tenantID string, ciphertext, aa
 		return nil, err
 	}
 	return s.provider.Rewrap(ctx, t, ciphertext, aad)
+}
+
+// CreateKey implements DEKServicer.
+func (s *DEKService) CreateKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	np, err := s.named("CreateKey")
+	if err != nil {
+		return nil, err
+	}
+	return np.CreateKey(ctx, t, keyName)
+}
+
+// ListKeys implements DEKServicer.
+func (s *DEKService) ListKeys(ctx context.Context, tenantID string) ([]dek.KeyInfo, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	np, err := s.named("ListKeys")
+	if err != nil {
+		return nil, err
+	}
+	return np.ListKeys(ctx, t)
+}
+
+// DisableKey implements DEKServicer.
+func (s *DEKService) DisableKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	np, err := s.named("DisableKey")
+	if err != nil {
+		return nil, err
+	}
+	return np.DisableKey(ctx, t, keyName)
+}
+
+// DestroyKey implements DEKServicer. The destroy is recorded before it runs --
+// a record that cannot be written refuses it under audit.FailClosed -- and
+// its outcome after.
+func (s *DEKService) DestroyKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	np, err := s.named("DestroyKey")
+	if err != nil {
+		return nil, err
+	}
+	settle, err := s.beginDestroyAudit(ctx, t, keyName)
+	if err != nil {
+		return nil, err
+	}
+	st, err := np.DestroyKey(ctx, t, keyName)
+	settle(err)
+	return st, err
+}
+
+// RewrapKey implements DEKServicer.
+func (s *DEKService) RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*dek.Status, error) {
+	t, err := dekTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	kr, ok := s.provider.(dek.KeyRewrapper)
+	if !ok {
+		return nil, &dek.UnsupportedError{Op: "RewrapKey"}
+	}
+	return kr.RewrapKey(ctx, t, keyName, version)
+}
+
+// named returns the provider's named-key interface. A composer's device that
+// does not implement dek.NamedProvider answers every named-key call with
+// *dek.UnsupportedError, naming the operation op.
+func (s *DEKService) named(op string) (dek.NamedProvider, error) {
+	np, ok := s.provider.(dek.NamedProvider)
+	if !ok {
+		return nil, &dek.UnsupportedError{Op: op}
+	}
+	return np, nil
 }
 
 // dekTenant resolves the tenant a keyring request acts on: the caller's own,

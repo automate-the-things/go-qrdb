@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package server
 
@@ -157,6 +156,18 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 		if isRangeOp(op) {
 			op.Key = prefixStartBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixEndBytes(op.RangeEnd, s.prefix)
+			if succ := prefixSuccessor(s.prefix); op.OpenEnd && succ != nil {
+				// An open end is every key from Key on: inside the
+				// namespace, every key of it from Key on. A literal range
+				// end, a single 0x00 byte included, is prefixed as it is.
+				op.RangeEnd = succ
+				op.OpenEnd = false
+			} else if op.OpenEnd {
+				op.RangeEnd = []byte{0}
+			}
+			// The store sees the namespaced keys: a SQLite database's keys
+			// are this prefix, then "sqlite/".
+			op.SQLiteNamespace = []byte(s.prefix)
 		} else {
 			op.Key = prefixKeyBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixBytes(op.RangeEnd, s.prefix)

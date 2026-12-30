@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package sdk_test
 
@@ -249,6 +248,45 @@ func TestSDK_UnitOfWorkRefusalIsTestableByConsumers(t *testing.T) {
 	_, getErr := d.Get(ctx, 1)
 	var notFound sdk.DAONotFoundError
 	require.ErrorAs(t, getErr, &notFound, "a refused Commit must not reach the store")
+}
+
+// TestSDK_GuardedUnitOfWorkIsReachableByConsumers covers go-qrdb#2568's
+// re-exports: the guarded unit-of-work verbs and their refusal are named
+// through the SDK alone. sdk.NewMemoryKVStore has no atomic multi-key write,
+// so a guarded batch over it is refused with *DAOAtomicBatchUnsupportedError
+// and writes nothing; the guarded verbs' outcomes over a store that has one
+// are proven on every engine, mode and transport by
+// conformance.TestGuardedVerbConformanceMatrix.
+func TestSDK_GuardedUnitOfWorkIsReachableByConsumers(t *testing.T) {
+	var refusal error = &sdk.DAOGuardRefusedError{EntityType: "member", ID: 1, Condition: "absent"}
+	require.ErrorIs(t, refusal, sdk.ErrKVNotApplied, "the guard refusal matches ErrKVNotApplied")
+	require.Contains(t, refusal.Error(), "absent")
+
+	ctx := context.Background()
+	store := sdk.NewMemoryKVStore()
+	d, err := sdk.NewDAO(store, "member", func() *reexportMember { return &reexportMember{} })
+	require.NoError(t, err)
+	require.NoError(t, d.Save(ctx, &reexportMember{ID: 2, Name: "bea", Team: "beta"}))
+
+	uow := sdk.NewDAOUnitOfWork(store)
+	require.NoError(t, sdk.RegisterDAOSaveIfAbsent(uow, d, &reexportMember{ID: 1, Name: "ada", Team: "alpha"}))
+	require.NoError(t, sdk.RegisterDAOCompareAndSwap(uow, d,
+		&reexportMember{ID: 2, Name: "bea", Team: "beta"}, &reexportMember{ID: 2, Name: "bea", Team: "gamma"}))
+	require.NoError(t, sdk.RegisterDAODeleteIfMatch(uow, d, &reexportMember{ID: 3, Name: "cy", Team: "beta"}))
+
+	var invalid sdk.DAOInvalidConditionError
+	require.ErrorAs(t, sdk.RegisterDAOSave(uow, d, &reexportMember{ID: 1, Name: "ada"}), &invalid,
+		"a second operation on a guarded key is refused when it is registered")
+
+	var unsupported *sdk.DAOAtomicBatchUnsupportedError
+	require.ErrorAs(t, uow.Commit(ctx), &unsupported)
+
+	_, getErr := d.Get(ctx, 1)
+	var notFound sdk.DAONotFoundError
+	require.ErrorAs(t, getErr, &notFound, "a refused Commit must not reach the store")
+	got, err := d.Get(ctx, 2)
+	require.NoError(t, err)
+	require.Equal(t, "beta", got.Team)
 }
 
 // reexportInvitee is a struct entity with a natural-key field, used by the

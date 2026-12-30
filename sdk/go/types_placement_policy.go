@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package sdk
 
@@ -32,6 +31,9 @@ type (
 	// signer anchors, the acceptance time and the cluster's allowed signature
 	// algorithms.
 	PlacementPolicyTrust = placementpolicy.Trust
+	// PlacementPolicyAnchors are the tenant's signer anchors, the same as its
+	// barrier's: the first admin for epoch 1, the tenant's CA after it.
+	PlacementPolicyAnchors = barrierinit.Anchors
 	// PlacementPolicyAlgorithm names a policy's signature algorithm, carried
 	// inside the signed bytes.
 	PlacementPolicyAlgorithm = placementpolicy.Algorithm
@@ -90,3 +92,27 @@ var ParsePlacementPolicy = placementpolicy.Parse
 // DefaultPlacementPolicyAlgorithms is the allowed list of a cluster that
 // configures none.
 var DefaultPlacementPolicyAlgorithms = placementpolicy.DefaultAlgorithms
+
+// The admission seams a tenant's placement policy is evaluated through. qrdb
+// owns the policy, its signer chain and the evaluator; it appraises no node
+// itself. The two seams the evaluator asks are go-xkms's, supplied by the
+// composer with node.WithNodeAttributeSource and node.WithNodeAdmission. In
+// this release those options only supply the dependencies: key delivery and
+// barrier init enforce a named set, and refuse every node under a selector or
+// a required attestation, without asking them; placement asks nothing yet.
+type (
+	// NodeAttributeSource returns a node's attested attributes. go-xkms
+	// implements it.
+	NodeAttributeSource = placementpolicy.NodeAttributeSource
+	// NodeAdmission appraises whether a node may serve a tenant now. go-xkms
+	// implements it.
+	NodeAdmission = placementpolicy.NodeAdmission
+	// NodeRefusalReason says why a node may not serve a tenant.
+	NodeRefusalReason = placementpolicy.RefusalReason
+	// NodeRefusedError is the refusal of a node for a tenant: the tenant, the
+	// node and the reason. It matches ErrNodeRefused.
+	NodeRefusedError = placementpolicy.NodeRefusedError
+)
+
+// ErrNodeRefused is matched (errors.Is) by every NodeRefusedError.
+var ErrNodeRefused = placementpolicy.ErrNodeRefused

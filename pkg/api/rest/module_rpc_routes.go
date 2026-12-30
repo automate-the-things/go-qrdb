@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 // REST routes derived from a module's gRPC registration (SPEC row
@@ -29,6 +42,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 
 	"github.com/jeremyhahn/go-qrdb/internal/publicpath"
+	"github.com/jeremyhahn/go-qrdb/internal/restroutemethod"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -62,7 +76,8 @@ func (c *moduleServiceCapture) RegisterService(desc *grpc.ServiceDesc, impl any)
 // cannot authorize it, and a missing endpoint must not wait to be found as a
 // 404. A binding whose HTTP method and pattern the module registered itself
 // (own) is left to that route; the method's other bindings, and every other
-// method, are still derived.
+// method, are still derived. Each route carries its method's full name, so
+// admission charges the rate-limit rule that names the method (#2357).
 // A service whose descriptor is not in the protobuf registry, or a rule
 // that cannot be served, fails construction with *ModuleHTTPRuleError, and
 // so, once the built-ins have registered, does a route that overlaps a
@@ -99,15 +114,19 @@ func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func
 			}
 			for _, b := range bindings {
 				if own.holds(b.HTTPMethod, b.Pattern) {
+					// The module's own route serves this binding of the
+					// method, so a rule on the method covers it too.
+					restroutemethod.Set(s.routePerms, b.HTTPMethod, b.Pattern, fullMethod, perm)
 					continue
 				}
 				s.derivedRoutes = append(s.derivedRoutes, derivedModuleRoute{module: m.Name(), binding: b})
 				h := moduleRPCHandler(b, svc.impl, gm)
 				if isPublic {
 					s.public(b.HTTPMethod, b.Pattern, h)
-					continue
+				} else {
+					routeFn(b.HTTPMethod, b.Pattern, perm, h)
 				}
-				routeFn(b.HTTPMethod, b.Pattern, perm, h)
+				restroutemethod.Set(s.routePerms, b.HTTPMethod, b.Pattern, fullMethod, perm)
 			}
 		}
 	}
@@ -115,9 +134,12 @@ func (s *Server) registerModuleRPCRoutes(m apimodule.ServiceModule, routeFn func
 
 // moduleOwnRoutes is the set of routes a module registered itself through
 // RegisterHTTP (Handle, HandlePublic, HandleOptional and its direct
-// routes), keyed by HTTP method and pattern with path-variable names
-// dropped. A derived binding on a route in the set is not registered: the
+// routes), keyed by authmw.RESTRouteKey: HTTP method and pattern with
+// path-variable names dropped and regexp constraints kept, the identity chi
+// routes by. A derived binding on a route in the set is not registered: the
 // module's own route takes precedence over that binding, and over no other.
+// An own /v1/x/{id:[0-9]+} is not /v1/x/{id}, so it leaves the derived
+// unconstrained route in place; an own /v1/x/{id}:cancel is /v1/x/{p0}:cancel.
 type moduleOwnRoutes struct {
 	keys map[string]struct{}
 }
@@ -126,7 +148,18 @@ func (o *moduleOwnRoutes) add(method, pattern string) {
 	if o.keys == nil {
 		o.keys = make(map[string]struct{})
 	}
-	o.keys[method+" "+routeShape(pattern)] = struct{}{}
+	o.keys[authmw.RESTRouteKey(canonicalRouteMethod(method), pattern)] = struct{}{}
+}
+
+// canonicalRouteMethod is method as chi routes and walks it: upper case,
+// with apimodule.AnyMethod kept as is. A registrar records the spelling a
+// module passed; chi upper-cases it, so every key, collision check and
+// coverage check compares this one spelling.
+func canonicalRouteMethod(method string) string {
+	if method == apimodule.AnyMethod {
+		return method
+	}
+	return strings.ToUpper(method)
 }
 
 // holds reports whether the module registered method and pattern itself,
@@ -135,22 +168,9 @@ func (o *moduleOwnRoutes) holds(method, pattern string) bool {
 	if o == nil {
 		return false
 	}
-	shape := routeShape(pattern)
-	_, onMethod := o.keys[method+" "+shape]
-	_, onAny := o.keys[apimodule.AnyMethod+" "+shape]
+	_, onMethod := o.keys[authmw.RESTRouteKey(canonicalRouteMethod(method), pattern)]
+	_, onAny := o.keys[authmw.RESTRouteKey(apimodule.AnyMethod, pattern)]
 	return onMethod || onAny
-}
-
-// routeShape is a chi pattern with each path variable's name (and regexp)
-// dropped, so /v1/x/{id} and /v1/x/{key} are the same route.
-func routeShape(pattern string) string {
-	segs := strings.Split(pattern, "/")
-	for i, seg := range segs {
-		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			segs[i] = "{}"
-		}
-	}
-	return strings.Join(segs, "/")
 }
 
 // ModuleMethodDescriptorError is the construction-time refusal of a module
@@ -468,18 +488,23 @@ func writeModuleRPCError(w http.ResponseWriter, err error) {
 		class = errclass.Unclassified
 	}
 	body := errorResponse{Error: st.Message()}
+	qrdbReason := false
 	for _, d := range st.Details() {
 		switch d := d.(type) {
 		case *errdetails.ErrorInfo:
 			// An ErrorInfo without a domain names no one's reason; one
 			// from another domain keeps its domain, so its reason is
 			// never read as qrdb's (refusalCatcher, as the gRPC
-			// forwarder checks the domain).
-			if body.Code == "" && d.GetDomain() != "" {
-				body.Code, body.Metadata = d.GetReason(), d.GetMetadata()
-				if d.GetDomain() != replicaforward.ErrorDomain {
-					body.Domain = d.GetDomain()
-				}
+			// forwarder checks the domain). qrdb's own ErrorInfo is the
+			// refusal wherever it stands among the details; the first
+			// foreign one is the fallback when qrdb's is absent.
+			switch {
+			case qrdbReason || d.GetDomain() == "":
+			case d.GetDomain() == replicaforward.ErrorDomain:
+				body.Code, body.Metadata, body.Domain = d.GetReason(), d.GetMetadata(), ""
+				qrdbReason = true
+			case body.Code == "":
+				body.Code, body.Metadata, body.Domain = d.GetReason(), d.GetMetadata(), d.GetDomain()
 			}
 		case *errdetails.RetryInfo:
 			if delay := d.GetRetryDelay(); delay != nil && delay.IsValid() {
