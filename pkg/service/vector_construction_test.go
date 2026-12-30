@@ -909,6 +909,8 @@ func TestParseIndexType_AcceptsEveryWireName(t *testing.T) {
 		"IVF":      "IVF",
 		"ivf_flat": "IVF",
 		"IVF_FLAT": "IVF",
+		"ivf_pq":   "IVF_PQ",
+		"IVF_PQ":   "IVF_PQ",
 	}
 	for name, want := range cases {
 		got, err := parseIndexType(name)
@@ -929,6 +931,7 @@ func TestReportedIndexType_CanonicalWhenKnown(t *testing.T) {
 	assert.Equal(t, "HNSW", reportedIndexType(""))
 	assert.Equal(t, "IVF", reportedIndexType("ivf_flat"))
 	assert.Equal(t, "FLAT", reportedIndexType("flat"))
+	assert.Equal(t, "IVF_PQ", reportedIndexType("ivf_pq"))
 }
 
 func TestReportedIndexType_StoredValueWhenUnknown(t *testing.T) {
@@ -982,7 +985,7 @@ func TestParseNamespaceGeometry_RefusesUnknownNames(t *testing.T) {
 }
 
 func TestParseNamespaceGeometry_ManhattanOnEveryIndexType(t *testing.T) {
-	for _, indexType := range []string{"HNSW", "FLAT", "IVF", "IVF_FLAT"} {
+	for _, indexType := range []string{"HNSW", "FLAT", "IVF", "IVF_FLAT", "IVF_PQ"} {
 		metric, _, err := parseNamespaceGeometry("manhattan", indexType)
 		require.NoError(t, err, indexType)
 		assert.Equal(t, hnsw.ManhattanDistance, metric, indexType)

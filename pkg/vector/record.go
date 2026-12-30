@@ -78,6 +78,7 @@ const (
 	IndexHNSW    IndexType = 0
 	IndexFlat    IndexType = 1
 	IndexIVFFlat IndexType = 2
+	IndexIVFPQ   IndexType = 3
 )
 
 // indexTypes is the set of IndexType values this package recognises.
@@ -85,6 +86,22 @@ var indexTypes = map[IndexType]struct{}{
 	IndexHNSW:    {},
 	IndexFlat:    {},
 	IndexIVFFlat: {},
+	IndexIVFPQ:   {},
+}
+
+// indexTypeFeatures maps each IndexType value added after the vector engine's
+// first release to the cluster feature that admits it, as metricFeatures does
+// for the metrics.
+var indexTypeFeatures = map[IndexType]feature.Feature{
+	IndexIVFPQ: featuregate.VectorIVFPQ,
+}
+
+// IndexTypeFeature returns the cluster feature every replica of a group must
+// support before a namespace record carrying t is proposed to it, and false
+// for an index type every vector-engine binary applies.
+func IndexTypeFeature(t IndexType) (feature.Feature, bool) {
+	f, ok := indexTypeFeatures[t]
+	return f, ok
 }
 
 // ValidIndexType reports whether t is one this package recognises.

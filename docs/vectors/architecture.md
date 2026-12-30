@@ -29,13 +29,19 @@ its dimensionality, distance metric and index type at creation:
 |---|---|---|
 | dimension | uint32 | — (required) |
 | distance metric | `cosine`, `euclidean`, `dot_product`, `manhattan` | `euclidean` |
-| index type | `hnsw`, `flat`, `ivf_flat` | `hnsw` |
+| index type | `hnsw`, `flat`, `ivf_flat`, `ivf_pq` | `hnsw` |
 
 `manhattan` joined the namespace record's metric values after the other three,
 so a namespace of any index type using it waits for the `vector-manhattan`
 cluster feature: until it is active in the cluster, the create is
 refused as a failed precondition rather than written in a form an older member
-cannot apply.
+cannot apply. `ivf_pq` joined the record's index types the same way, and a
+namespace of that type waits for the `vector-ivf-pq` cluster feature.
+
+`ivf_pq` is for namespaces too large to index at full size. Its index holds a
+short product-quantized code of each vector instead of the vector. The stored
+vectors stay whole: a search reads its best candidates from storage and ranks
+them by exact distance.
 
 Four search modes, deliberately distinct rather than one overloaded call:
 
