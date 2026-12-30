@@ -108,9 +108,8 @@ func TestBootstrapUserRoleStores_ServedIAMFailsClosedForSealedBarrierTenant(t *t
 		t.Fatal("servedUserSvc must be the routed service, not the plain shared-store userSvc")
 	}
 
-	// Bound to the sealed tenant itself: the system-tenant lift was removed
-	// (owner ruling, 2026-10-01), so these calls now need a caller whose own
-	// identity matches the target tenant to reach the seal check at all.
+	// Bound to the sealed tenant itself: only a caller whose own identity
+	// matches the target tenant reaches the seal check at all.
 	tenantCtx := tenant.WithTenantID(ctx, sealedTenant)
 
 	// Direction 1 (fail closed): IAM against the sealed barrier tenant is
