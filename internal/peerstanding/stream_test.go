@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -106,16 +107,14 @@ func handshakePipe(t *testing.T, clientCfg *tls.Config, serve func(raw net.Conn)
 // requireConns waits until the registry keeps n connections of a peer.
 func requireConns(t *testing.T, r *Registry, thumbprint string, n int) {
 	t.Helper()
-	var got int
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	kept := func() int {
 		r.mu.RLock()
-		got = len(r.conns[thumbprint])
-		r.mu.RUnlock()
-		if got == n {
-			return
-		}
+		defer r.mu.RUnlock()
+		return len(r.conns[thumbprint])
 	}
-	t.Fatalf("the registry keeps %d connections of the peer, want %d", got, n)
+	if !assert.Eventually(t, func() bool { return kept() == n }, 10*time.Second, 5*time.Millisecond) {
+		t.Fatalf("the registry keeps %d connections of the peer, want %d", kept(), n)
+	}
 }
 
 // requireCloseDoesNotWait closes a peer that reads nothing. tls.Conn.Close

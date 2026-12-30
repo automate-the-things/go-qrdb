@@ -741,8 +741,8 @@ func TestHandler_TamperedPayload(t *testing.T) {
 	rec := httptest.NewRecorder()
 	asNode(t, ca, recv.Handler())(rec, req)
 
-	// LOW-1 fix: ErrDecrypt → 403 (was 401). All non-structural Open rejections
-	// collapse to a single opaque 403 to avoid a reconstruction oracle.
+	// ErrDecrypt → 403. All non-structural Open rejections collapse to a
+	// single opaque 403 to avoid a reconstruction oracle.
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("expected 403 (ErrDecrypt), got %d", rec.Code)
 	}
@@ -875,12 +875,12 @@ func TestHandler_ReleaseGapRefusedBeforeOpen(t *testing.T) {
 	}
 }
 
-// TestHandler_EnvelopeWithoutReleaseRefused pins ruling 1354 on the
-// key-delivery channel: an envelope that announces no release, as one from a
-// sender built before the rolling-upgrades row carries none, is refused with
-// 409 naming the receiver's release before the placement gate and Open. No
-// fallback serves it, even though the receiver is adjacent to the release
-// the envelope was sealed under, and nothing is imported.
+// TestHandler_EnvelopeWithoutReleaseRefused proves that the key-delivery
+// channel refuses an envelope that announces no release, because a sender of
+// unknown release cannot be shown to be adjacent. The answer is 409 naming the
+// receiver's release, before the placement gate and Open. No fallback serves
+// it, even though the receiver is adjacent to the release the envelope was
+// sealed under, and nothing is imported.
 func TestHandler_EnvelopeWithoutReleaseRefused(t *testing.T) {
 	f := newReleaseGapFixture(t)
 	t.Cleanup(releasetest.Set("0.59.0-alpha"))
@@ -1625,10 +1625,10 @@ func TestDistributeTenantKey_Uninitialized_ShipsNothing(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// HIGH-1 attack-path tests: sender recipient-cert authentication
+// Attack-path tests: the sender authenticates the recipient's certificate
 // ---------------------------------------------------------------------------
 
-// TestSender_FetchNodeKey_MITMSelfSigned proves the HIGH-1 fix: a MITM
+// TestSender_FetchNodeKey_MITMSelfSigned proves that a MITM
 // attacker substituting its own self-signed (or foreign-CA-signed) delivery
 // cert at the /v1/cluster/nodekey endpoint is rejected before the root key is
 // sealed to it. Specifically, the Deliver call must return ErrRecipientUntrusted
@@ -1677,7 +1677,7 @@ func TestSender_FetchNodeKey_MITMSelfSigned(t *testing.T) {
 	}
 }
 
-// TestSender_FetchNodeKey_WrongNodeSAN proves the HIGH-1 fix: a delivery cert
+// TestSender_FetchNodeKey_WrongNodeSAN proves that a delivery cert
 // that is validly CA-signed but carries a node SPIFFE SAN for a different node
 // ("evil-node" vs target "follower-node-1") is rejected with
 // ErrRecipientNodeMismatch before the root key is sealed.
@@ -1721,7 +1721,7 @@ func TestSender_FetchNodeKey_WrongNodeSAN(t *testing.T) {
 	}
 }
 
-// TestSender_FetchNodeKey_NoSAN proves the HIGH-1 fix: a CA-signed delivery
+// TestSender_FetchNodeKey_NoSAN proves that a CA-signed delivery
 // cert with no URI SAN (and hence no node SPIFFE identity) is rejected with
 // ErrRecipientUntrusted (wrapping spiffe.ErrNoNodeSPIFFEID). The sender fails
 // closed when it cannot bind the recipient to a concrete node identity.
@@ -1909,7 +1909,7 @@ func newTestNodeCertWrongDomain(t *testing.T, ca *testCABundle, nodeID string) *
 }
 
 // ---------------------------------------------------------------------------
-// Additional tests for branch coverage
+// Sender-identity, malformed-response and failed-delivery tests
 // ---------------------------------------------------------------------------
 
 // TestHandler_NilCAPool_NoSAN verifies that when the receiver has nil caPool

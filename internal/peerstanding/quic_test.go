@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -149,11 +150,8 @@ func TestRegistry_TrackQUIC_UntracksWhenTheConnectionEnds(t *testing.T) {
 	if err := client.CloseWithError(0, ""); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); tracked() != 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the connection is still tracked after it ended")
-		}
-	}
+	require.Eventually(t, func() bool { return tracked() == 0 },
+		10*time.Second, time.Millisecond, "the connection is still tracked after it ended")
 }
 
 func TestRegistry_TrackQUIC_KeepsNothingWithoutAPeerOrARegistry(t *testing.T) {
