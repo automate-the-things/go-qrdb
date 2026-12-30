@@ -592,7 +592,10 @@ func TestDial_UnreachableIsTyped(t *testing.T) {
 		}
 	})
 	// A host may get its address yet; what is no address never will be one.
-	for addr, final := range map[string]bool{"no-port": true, "127.0.0.1:no-such-service": true, "host.invalid:1": false} {
+	for addr, final := range map[string]bool{
+		"no-port": true, "127.0.0.1:no-such-service": true, ":443": true, "127.0.0.1:": true, "127.0.0.1:0": true,
+		"host.invalid:1": false,
+	} {
 		t.Run(addr, func(t *testing.T) {
 			ctx, cancel := testContext(t), context.CancelFunc(func() {})
 			if !final {
