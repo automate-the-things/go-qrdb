@@ -6993,11 +6993,17 @@ github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError	type = github.com/jere
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError.Field	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramHandler	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.DatagramHandler
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramTooLargeError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.DatagramTooLargeError
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramTooLargeError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramTooLargeError.Max	field int
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramTooLargeError.Size	field int
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Endpoint
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Addr	method (*T)() net.Addr
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Dial	method (*T)(ctx context.Context, addr string) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Peer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Handle	method (*T)(protocol string, handler github.com/jeremyhahn/go-qrdb/pkg/quiclink.StreamHandler) error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.HandleDatagrams	method (*T)(h github.com/jeremyhahn/go-qrdb/pkg/quiclink.DatagramHandler)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.EndpointClosedError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.EndpointClosedError
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.EndpointClosedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.New	var func(cfg github.com/jeremyhahn/go-qrdb/pkg/quiclink.Config) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Endpoint, error)
@@ -7007,6 +7013,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.Context	method (*T)() context
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.OpenPlainStream	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Stream, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.OpenStream	method (*T)(ctx context.Context, protocol string) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Stream, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.RemoteAddr	method (*T)() net.Addr
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.SendDatagram	method (*T)(data []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.TLS	method (*T)() crypto/tls.ConnectionState
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.PeerRefusedError
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError.Addr	field string

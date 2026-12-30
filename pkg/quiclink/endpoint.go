@@ -17,7 +17,8 @@
 // verify the other's, every connection makes a full handshake, and
 // Config.Authorize decides on each peer before anything is delivered. Either
 // end then opens named streams with Peer.OpenStream, each served by the handler
-// the other end registered for the name with Endpoint.Handle.
+// the other end registered for the name with Endpoint.Handle, and sends
+// datagrams beside them with Peer.SendDatagram.
 //
 // The TLS configuration comes from package tlsconfig; the link builds none and
 // changes none. The link relays nothing: no call reaches a third party through
@@ -34,6 +35,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	quicgo "github.com/quic-go/quic-go"
 
@@ -67,7 +69,8 @@ type Config struct {
 	// one more waits until one ends. Zero means the MaxIncomingStreams of
 	// TLS.Transport, or 100 when that is zero too.
 	MaxIncomingStreams int
-	// Logger receives the refusals of inbound peers. Nil means slog.Default.
+	// Logger receives the refusals of inbound peers and, at debug level, the
+	// datagrams dropped for want of a handler. Nil means slog.Default.
 	Logger *slog.Logger
 }
 
@@ -77,6 +80,8 @@ type Endpoint struct {
 	quic     *quicgo.Config
 	tr       *quicgo.Transport
 	listener *quicgo.Listener // nil when the endpoint only dials
+	// datagrams is the handler of HandleDatagrams.
+	datagrams atomic.Pointer[DatagramHandler]
 
 	// ctx ends when Close begins.
 	ctx    context.Context
@@ -115,6 +120,7 @@ func New(cfg Config) (*Endpoint, error) {
 	}
 	// The link has no unidirectional stream, so a peer may open none.
 	e.quic.MaxIncomingUniStreams = -1
+	e.quic.EnableDatagrams = true
 	if cfg.MaxIncomingStreams > 0 {
 		e.quic.MaxIncomingStreams = int64(cfg.MaxIncomingStreams)
 	} else if e.quic.MaxIncomingStreams == 0 {
@@ -217,13 +223,15 @@ func (e *Endpoint) Dial(ctx context.Context, addr string) (*Peer, error) {
 	if err := peer.authorize(ctx, e.cfg.Authorize); err != nil {
 		return nil, err
 	}
+	go e.receiveDatagrams(peer)
 	go e.serveStreams(peer)
 	return peer, nil
 }
 
 // Close closes every connection and stops listening. Each peer's context ends
-// with an *EndpointClosedError. It does not wait for a Config.Authorize or a
-// StreamHandler that is running; the context of that call or stream has ended.
+// with an *EndpointClosedError. It does not wait for a Config.Authorize, a
+// StreamHandler or a DatagramHandler that is running; the context of that call,
+// stream or peer has ended.
 func (e *Endpoint) Close() error {
 	e.closing.Do(func() {
 		e.cancel()
@@ -269,6 +277,7 @@ func (e *Endpoint) accept() {
 				}
 				return
 			}
+			go e.receiveDatagrams(peer)
 			e.serveStreams(peer)
 		}()
 	}
