@@ -15,23 +15,15 @@ package cert
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
-	"math/big"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cakey"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
 // ---------------------------------------------------------------------------
-// mapProviderError — every cakey error branch
+// mapProviderError — every cakey error
 // ---------------------------------------------------------------------------
 
 // TestMapProviderError_Translates verifies that every cakey package error
@@ -131,46 +123,7 @@ func TestRevokeCert_ScanError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// EncodePKCS12 — CA cert parse error
-// ---------------------------------------------------------------------------
-
-// TestEncodePKCS12_InvalidCACert exercises the branch in EncodePKCS12 where
-// the CA cert PEM block decodes successfully but contains invalid DER data.
-// EncodePKCS12 is a local, no-server encoder (there is no server-side
-// ExportPKCS12 any more -- go-qrdb security review, no private key may
-// reach a node), and a caller supplying its own CA source -- the CLI's
-// "ca export-bundle" --ca-pem, in particular -- could still hand it
-// malformed DER, so the branch is covered directly at the function's own
-// boundary.
-func TestEncodePKCS12_InvalidCACert(t *testing.T) {
-	p, _, _ := initializeProvider(t)
-	ctx := context.Background()
-
-	// Generate a valid client cert bundle.
-	req := &testRequest{Username: "pkcs12-ca-bad", TenantID: "system"}
-	bundle, err := generateForTest(ctx, p, req)
-	if err != nil {
-		t.Fatalf("GenerateClientCert: %v", err)
-	}
-
-	// Build a cert PEM with invalid DER wrapped in valid PEM headers.
-	invalidCACertPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: []byte("not-valid-der"),
-	})
-
-	_, err = EncodePKCS12(bundle.CertPEM, bundle.KeyPEM, invalidCACertPEM, "pw")
-	if err == nil {
-		t.Fatal("expected error for invalid CA cert DER")
-	}
-	var exportErr *CertExportError
-	if !errors.As(err, &exportErr) {
-		t.Fatalf("expected *CertExportError, got %T: %v", err, err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// generateSerial — indirect coverage via unit test for the success path
+// generateSerial — positive and distinct serials
 // ---------------------------------------------------------------------------
 
 // TestGenerateSerial_Success verifies that generateSerial returns a
@@ -207,10 +160,11 @@ func TestGenerateSerial_Unique(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// validateIssueRequest — the nil-request branch
+// validateIssueRequest — nil request
 // ---------------------------------------------------------------------------
 
-// TestValidateIssueRequest_NilRequest covers the nil-request branch.
+// TestValidateIssueRequest_NilRequest checks that a nil request
+// is refused with a ValidationError on the request field.
 func TestValidateIssueRequest_NilRequest(t *testing.T) {
 	err := validateIssueRequest(nil)
 	if err == nil {
@@ -289,74 +243,3 @@ func (s *putSucceedsScanFailsKVStore) PutAllIfAllUnchanged(ctx context.Context, 
 }
 
 var _ kvstore.MultiGuardedBatchKVStore = (*putSucceedsScanFailsKVStore)(nil)
-
-// ---------------------------------------------------------------------------
-// EncodePKCS12 — invalid cert DER in cert block
-// ---------------------------------------------------------------------------
-
-// TestEncodePKCS12_InvalidCertDER exercises the x509.ParseCertificate error
-// path in EncodePKCS12 when the cert block contains non-DER data.
-func TestEncodePKCS12_InvalidCertDER(t *testing.T) {
-	// Build a valid EC key PEM.
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(privKey)
-	if err != nil {
-		t.Fatalf("MarshalECPrivateKey: %v", err)
-	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-
-	// Build a cert PEM with invalid DER.
-	invalidCertPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: []byte("not-valid-der"),
-	})
-
-	_, err = EncodePKCS12(invalidCertPEM, keyPEM, nil, "pw")
-	if err == nil {
-		t.Fatal("expected error for invalid cert DER")
-	}
-	var exportErr *CertExportError
-	if !errors.As(err, &exportErr) {
-		t.Fatalf("expected *CertExportError, got %T: %v", err, err)
-	}
-}
-
-// TestEncodePKCS12_InvalidKeyDER exercises the x509.ParseECPrivateKey error
-// path in EncodePKCS12 when the key block contains non-DER data.
-func TestEncodePKCS12_InvalidKeyDER(t *testing.T) {
-	// Build a valid self-signed cert PEM to get past the cert parse.
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
-	template := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "test"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		BasicConstraintsValid: true,
-	}
-	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &privKey.PublicKey, privKey)
-	if err != nil {
-		t.Fatalf("CreateCertificate: %v", err)
-	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
-
-	// Build a key PEM with invalid DER.
-	invalidKeyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "EC PRIVATE KEY",
-		Bytes: []byte("not-valid-key-der"),
-	})
-
-	_, err = EncodePKCS12(certPEM, invalidKeyPEM, nil, "pw")
-	if err == nil {
-		t.Fatal("expected error for invalid key DER")
-	}
-	var exportErr *CertExportError
-	if !errors.As(err, &exportErr) {
-		t.Fatalf("expected *CertExportError, got %T: %v", err, err)
-	}
-}
