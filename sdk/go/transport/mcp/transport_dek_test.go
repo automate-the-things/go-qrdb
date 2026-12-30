@@ -145,6 +145,16 @@ func TestDEK_NamedKeyLifecycle(t *testing.T) {
 	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
 		t.Fatalf("decrypt = %+v, %v", dec, err)
 	}
+	rewrap := &transport.TenantDEKRewrapKeyRequest{KeyName: "billing", Version: 1}
+	if st, err := tr.TenantDEKRewrapKey(ctx, rewrap); err != nil || st.KeyName != "billing" || st.CurrentVersion != 2 {
+		t.Fatalf("rewrap key = %+v, %v", st, err)
+	}
+	if _, err := tr.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{KeyName: "billing", Version: 9}); err == nil {
+		t.Fatal("a version the key does not have was rewrapped")
+	}
+	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
+		t.Fatalf("decrypt after rewrap key = %+v, %v", dec, err)
+	}
 	if st, err := tr.TenantDEKDisableKey(ctx, key); err != nil || st.KeyName != "billing" || st.DisabledAt == nil {
 		t.Fatalf("disable = %+v, %v", st, err)
 	}
@@ -199,6 +209,7 @@ func TestDEK_NilRequests(t *testing.T) {
 	_, checks["list"] = tr.TenantDEKListKeys(ctx, nil)
 	_, checks["disable"] = tr.TenantDEKDisableKey(ctx, nil)
 	_, checks["destroy"] = tr.TenantDEKDestroyKey(ctx, nil)
+	_, checks["rewrap key"] = tr.TenantDEKRewrapKey(ctx, nil)
 	for op, err := range checks {
 		var nre *transport.NilRequestError
 		if !errors.As(err, &nre) {

@@ -114,3 +114,12 @@ func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.Tena
 	}
 	return t.dek().DestroyKey(ctx, req)
 }
+
+// TenantDEKRewrapKey wraps the key of one version again under the currently
+// configured wrapping key. The key itself does not change.
+func (t *Transport) TenantDEKRewrapKey(ctx context.Context, req *transport.TenantDEKRewrapKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	return t.dek().RewrapKey(ctx, req)
+}

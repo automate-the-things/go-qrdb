@@ -152,6 +152,16 @@ func TestTransportDEK_NamedKeyLifecycle(t *testing.T) {
 	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
 		t.Fatalf("decrypt = %+v, %v", dec, err)
 	}
+	rewrap := &transport.TenantDEKRewrapKeyRequest{KeyName: "billing", Version: 1}
+	if st, err := tr.TenantDEKRewrapKey(ctx, rewrap); err != nil || st.KeyName != "billing" || st.CurrentVersion != 2 {
+		t.Fatalf("rewrap key = %+v, %v", st, err)
+	}
+	if _, err := tr.TenantDEKRewrapKey(ctx, &transport.TenantDEKRewrapKeyRequest{KeyName: "billing", Version: 9}); err == nil {
+		t.Fatal("a version the key does not have was rewrapped")
+	}
+	if dec, err := tr.TenantDEKDecrypt(ctx, open); err != nil || !bytes.Equal(dec.Plaintext, []byte("s3cret")) {
+		t.Fatalf("decrypt after rewrap key = %+v, %v", dec, err)
+	}
 	if st, err := tr.TenantDEKDisableKey(ctx, key); err != nil || st.KeyName != "billing" || st.DisabledAt == nil {
 		t.Fatalf("disable = %+v, %v", st, err)
 	}
@@ -214,16 +224,17 @@ func TestTransportDEK_NilRequests(t *testing.T) {
 	tr := connectDEKTransport(t)
 	ctx := context.Background()
 	for op, err := range map[string]error{
-		"status":  second(tr.TenantDEKStatus(ctx, nil)),
-		"rotate":  second(tr.TenantDEKRotate(ctx, nil)),
-		"retire":  second(tr.TenantDEKRetire(ctx, nil)),
-		"encrypt": second(tr.TenantDEKEncrypt(ctx, nil)),
-		"decrypt": second(tr.TenantDEKDecrypt(ctx, nil)),
-		"rewrap":  second(tr.TenantDEKRewrap(ctx, nil)),
-		"create":  second(tr.TenantDEKCreateKey(ctx, nil)),
-		"list":    second(tr.TenantDEKListKeys(ctx, nil)),
-		"disable": second(tr.TenantDEKDisableKey(ctx, nil)),
-		"destroy": second(tr.TenantDEKDestroyKey(ctx, nil)),
+		"status":    second(tr.TenantDEKStatus(ctx, nil)),
+		"rotate":    second(tr.TenantDEKRotate(ctx, nil)),
+		"retire":    second(tr.TenantDEKRetire(ctx, nil)),
+		"encrypt":   second(tr.TenantDEKEncrypt(ctx, nil)),
+		"decrypt":   second(tr.TenantDEKDecrypt(ctx, nil)),
+		"rewrap":    second(tr.TenantDEKRewrap(ctx, nil)),
+		"create":    second(tr.TenantDEKCreateKey(ctx, nil)),
+		"list":      second(tr.TenantDEKListKeys(ctx, nil)),
+		"disable":   second(tr.TenantDEKDisableKey(ctx, nil)),
+		"destroy":   second(tr.TenantDEKDestroyKey(ctx, nil)),
+		"rewrapKey": second(tr.TenantDEKRewrapKey(ctx, nil)),
 	} {
 		var nre *transport.NilRequestError
 		if !errors.As(err, &nre) {

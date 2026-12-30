@@ -1100,6 +1100,14 @@ type DEKClient interface {
 	// enabled or disabled. Its ciphertexts can never be decrypted again and
 	// its name stays taken.
 	TenantDEKDestroyKey(ctx context.Context, req *TenantDEKKeyRequest) (*TenantDEKStatusResponse, error)
+
+	// TenantDEKRewrapKey wraps the key of one version again under the
+	// currently configured wrapping key. The key itself does not change, so
+	// everything it encrypted still decrypts; TenantDEKRewrap, by contrast,
+	// re-seals a ciphertext. An empty KeyName is the default keyring. If the
+	// key's record changed meanwhile the call is refused with Aborted (409)
+	// and changes nothing: read the status and call again.
+	TenantDEKRewrapKey(ctx context.Context, req *TenantDEKRewrapKeyRequest) (*TenantDEKStatusResponse, error)
 }
 
 // ---------------------------------------------------------------------------

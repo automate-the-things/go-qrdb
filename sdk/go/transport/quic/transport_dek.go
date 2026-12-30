@@ -155,6 +155,20 @@ func (t *Transport) TenantDEKDestroyKey(ctx context.Context, req *transport.Tena
 	return dekconv.Status(&resp), nil
 }
 
+// TenantDEKRewrapKey wraps the key of one version again under the currently
+// configured wrapping key. The key itself does not change.
+func (t *Transport) TenantDEKRewrapKey(ctx context.Context, req *transport.TenantDEKRewrapKeyRequest) (*transport.TenantDEKStatusResponse, error) {
+	if req == nil {
+		return nil, dekNilRequest("TenantDEKRewrapKey")
+	}
+	var resp pb.TenantDEKStatusResponse
+	in := &pb.TenantDEKRewrapKeyRequest{TenantId: req.TenantID, KeyName: req.KeyName, Version: req.Version}
+	if err := t.protoCall(ctx, "dek.RewrapKey", in, &resp); err != nil {
+		return nil, err
+	}
+	return dekconv.Status(&resp), nil
+}
+
 // protoCall frames in, invokes method and decodes the reply into out.
 func (t *Transport) protoCall(ctx context.Context, method string, in, out proto.Message) error {
 	if t.closed.Load() {
