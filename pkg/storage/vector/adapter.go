@@ -464,8 +464,13 @@ func (s *PebbleVectorStorage) GetVector(ctx context.Context, namespace string, i
 	}
 	defer func() { _ = iter.Close() }()
 
-	// Seek to last version
+	// Seek to last version. A failed read also ends the iterator, and says
+	// nothing about whether the vector exists.
 	if !iter.Last() {
+		if err := iter.Error(); err != nil {
+			s.metrics.errors.Inc()
+			return nil, err
+		}
 		return nil, ErrVectorNotFound
 	}
 
@@ -578,7 +583,12 @@ func (s *PebbleVectorStorage) DeleteVector(ctx context.Context, namespace string
 		tombstoneKey := schema.EncodeTombstoneKey(namespace, id, uint64(time.Now().Unix())) //nolint:gosec // G115: Safe conversion - Unix timestamp always positive
 		_ = batch.Set(tombstoneKey, []byte{}, pebble.NoSync)                                //nolint:gosec // G104: Error deliberately ignored - batch operation, checked on commit
 	}
-	_ = iter.Close() //nolint:gosec // G104: Error deliberately ignored - iterator cleanup
+	// Close reports the error a failed read ended the loop with: versions
+	// not read are neither absent nor deleted.
+	if err := iter.Close(); err != nil {
+		s.metrics.errors.Inc()
+		return err
+	}
 
 	if !found {
 		return ErrVectorNotFound

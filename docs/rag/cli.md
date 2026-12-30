@@ -62,7 +62,7 @@ ID, the chunk index within that document, and any metadata.
 
 ## `qrdb rag list`
 
-List ingested documents in a namespace.
+List ingested documents in a namespace, in document ID order.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
