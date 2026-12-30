@@ -107,12 +107,16 @@ func TestSoftwareUnwrap_RefusesHeaderlessBlob(t *testing.T) {
 		"unknown algorithm": {append(unknown, earlier...), isUnsupported},
 		"no AEAD named":     {append(macOnly, earlier...), isUnsupported},
 	} {
-		got, err := p.Unwrap(ctx, keyName, tc.wrapped)
-		if !tc.want(err) {
-			t.Errorf("%s: Unwrap err = %v (%T), want the header's typed error", name, err, err)
-		}
-		if got != nil {
-			t.Errorf("%s: a refused Unwrap returned %d bytes", name, len(got))
+		// The refusal does not depend on the key: a key file that is not
+		// there would fail with *KeyAccessError if it were read first.
+		for _, ref := range []string{keyName, "absent.key"} {
+			got, err := p.Unwrap(ctx, ref, tc.wrapped)
+			if !tc.want(err) {
+				t.Errorf("%s, %s: Unwrap err = %v (%T), want the header's typed error", name, ref, err, err)
+			}
+			if got != nil {
+				t.Errorf("%s, %s: a refused Unwrap returned %d bytes", name, ref, len(got))
+			}
 		}
 	}
 }
