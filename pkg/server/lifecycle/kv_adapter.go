@@ -275,9 +275,7 @@ var _ kvstore.AtomicKVStore = (*kvStoreAdapter)(nil)
 //
 // The seal-disabled tenant service is built over it, so creating a tenant
 // commits its metadata only while the tenant's tombstone is also absent,
-// exactly as the seal-enabled service does through kvSealBackend. The
-// database catalog is built over it too, so a create under
-// database.WithCatalogGuard compares its guard in the write.
+// exactly as the seal-enabled service does through kvSealBackend.
 type fencedKVStoreAdapter struct {
 	*kvStoreAdapter
 	tx service.TransactionServicer
@@ -337,6 +335,13 @@ func (a *kvStoreAdapter) CompareAndDelete(ctx context.Context, key string, expec
 // CompareAndSwap replaces key's value only when it still equals expected.
 func (a *kvStoreAdapter) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	return a.svc.CompareAndSwap(ctx, key, expected, next)
+}
+
+// SwapErasingHistory implements kvstore.HistoryEraser through
+// service.SwapErasingHistory, which refuses a service that cannot do it with
+// kvstore.ErrHistoryEraseUnsupported.
+func (a *kvStoreAdapter) SwapErasingHistory(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return service.SwapErasingHistory(ctx, a.svc, key, expected, next)
 }
 
 // Put stores a key-value pair through the KV service.
@@ -631,6 +636,22 @@ var _ kvstore.MultiGuardedBatchKVStore = (*guardedKVStoreAdapter)(nil)
 // split key/certificate records) can get one, without every OTHER caller of
 // newKVStoreAdapter paying for a capability it has no use for.
 func NewGuardedKVStoreAdapter(svc service.KVServicer, idx service.IndexServicer, tx service.TransactionServicer) (kvstore.MultiGuardedBatchKVStore, error) {
+	if tx == nil {
+		return nil, ErrTransactionServiceRequired
+	}
+	return &guardedKVStoreAdapter{
+		kvStoreAdapter: &kvStoreAdapter{svc: svc, idx: idx},
+		tx:             tx,
+	}, nil
+}
+
+// newCatalogStore is the database catalog's system store: the guarded
+// adapter (NewGuardedKVStoreAdapter), whose PutAllIfAllUnchanged lets a
+// create number and publish its record in one transaction, comparing the
+// guard of database.WithCatalogGuard with it, and which is
+// atomic (kvstore.AtomicKVStore) as the catalog requires. A missing
+// transaction service is refused (ErrTransactionServiceRequired).
+func newCatalogStore(svc service.KVServicer, idx service.IndexServicer, tx service.TransactionServicer) (kvstore.AtomicKVStore, error) {
 	if tx == nil {
 		return nil, ErrTransactionServiceRequired
 	}

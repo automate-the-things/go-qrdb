@@ -40,6 +40,10 @@ type lateCatalogStore struct {
 	noIndexes
 }
 
+func (s lateCatalogStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
 // noIndexes serves no index.
 type noIndexes struct{}
 
@@ -63,8 +67,8 @@ func (noIndexes) ScanCompoundIndex(context.Context, string, [][]byte, []byte, []
 	return nil, kvstore.ErrIndexUnsupported
 }
 
-// faultyBatchStore is a guarded store whose reads and batches fail with the
-// errors set on it.
+// faultyBatchStore is a guarded store whose reads of the stamp, swaps and
+// batches fail with the errors set on it.
 type faultyBatchStore struct {
 	*kvstoretest.GuardedMemoryStore
 	getErr, swapErr, batchErr error
@@ -73,7 +77,7 @@ type faultyBatchStore struct {
 }
 
 func (s *faultyBatchStore) Get(ctx context.Context, key string) ([]byte, error) {
-	if s.getErr != nil {
+	if s.getErr != nil && key == olderStamp.Key {
 		return nil, s.getErr
 	}
 	value, err := s.GuardedMemoryStore.Get(ctx, key)
@@ -141,7 +145,8 @@ func TestKVCatalog_FencedCreateComparesTheStamp(t *testing.T) {
 	for name, open := range stores {
 		t.Run(name, func(t *testing.T) {
 			cat, store, other := open()
-			orders := DatabaseMeta{Name: "orders", TenantID: "acme"}
+			orders := DatabaseMeta{Name: "orders", TenantID: "acme", Incarnation: "i1"}
+			stock := DatabaseMeta{Name: "stock", TenantID: "acme", Incarnation: "i2"}
 			under := func(stamp kvstore.Guard) context.Context { return WithCatalogGuard(ctx, stamp) }
 
 			requireSuperseded(t, cat.Create(under(olderStamp), orders)) // no stamp yet
@@ -154,17 +159,22 @@ func TestKVCatalog_FencedCreateComparesTheStamp(t *testing.T) {
 			require.ErrorAs(t, cat.Create(under(olderStamp), orders), &exists)
 
 			require.NoError(t, cat.StampProvision(ctx, "acme", newerStamp))
-			before := storeSnapshot(t, store)
-			requireSuperseded(t, cat.Create(under(olderStamp), DatabaseMeta{Name: "stock", TenantID: "acme"}))
-			requireSuperseded(t, cat.Create(under(olderStamp), orders))
+			before, otherBefore := storeSnapshot(t, store), storeSnapshot(t, other)
+			again := DatabaseMeta{Name: "orders", TenantID: "acme", Incarnation: "i3"}
+			requireSuperseded(t, cat.Create(under(olderStamp), stock))
+			requireSuperseded(t, cat.Create(under(olderStamp), again))
 			assert.Equal(t, before, storeSnapshot(t, store))
+			assert.Equal(t, otherBefore, storeSnapshot(t, other), "a refused create keeps no root claim")
 
-			require.NoError(t, cat.Create(under(newerStamp), DatabaseMeta{Name: "stock", TenantID: "acme"}))
-			require.NoError(t, cat.Create(ctx, DatabaseMeta{Name: "unfenced", TenantID: "acme"}))
+			require.NoError(t, cat.Create(under(newerStamp), stock))
+			got, err := cat.Get(ctx, "acme", "stock")
+			require.NoError(t, err)
+			assert.Equal(t, uint64(1), got.Generation, "a create under a guard is numbered")
+			require.NoError(t, cat.Create(ctx, DatabaseMeta{Name: "unfenced", TenantID: "acme", Incarnation: "i4"}))
 			metas, err := cat.ListTenant(ctx, "acme")
 			require.NoError(t, err)
 			assert.Len(t, metas, 3)
-			assert.Empty(t, storeSnapshot(t, other), "the stamp is kept where the records are")
+			assert.NotContains(t, storeSnapshot(t, other), olderStamp.Key, "the stamp is kept where the records are")
 		})
 	}
 }
@@ -224,11 +234,13 @@ func TestKVCatalog_FencedCreateRefusedWithoutGuardedBatch(t *testing.T) {
 	}
 
 	t.Run("store without the capability", func(t *testing.T) {
-		cat, system := newTestCatalog(t, nil)
+		system := kvstore.NewMemoryKVStore()
+		cat := stampedCatalog(t, system, nil)
 		requireUnavailable(t, cat.StampProvision(ctx, "acme", olderStamp))
 		requireUnavailable(t, cat.Create(WithCatalogGuard(ctx, olderStamp), DatabaseMeta{Name: "orders", TenantID: "acme"}))
+		var unsupported *kvstore.GuardedBatchUnsupportedError
+		require.ErrorAs(t, cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme"}), &unsupported, "an unfenced create needs the batch too")
 		assert.Empty(t, storeSnapshot(t, system))
-		require.NoError(t, cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme"}), "an unfenced create needs no batch")
 	})
 
 	t.Run("store that refuses the batch", func(t *testing.T) {

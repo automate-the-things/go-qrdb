@@ -80,6 +80,10 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
   go-xkms-registered hardware/cloud-KMS provider; without either, encrypt
   and rotate are refused. See
   [key-wrapping/user.md](../key-wrapping/user.md).
+- **Destroying a named key does not reach copies made before.** The store
+  keeps the key at no revision, but a snapshot or backup taken before the
+  destroy still holds its wrapped key. Delete those too when the key must be
+  gone everywhere.
 - **Deleting the tenant destroys the keyring.** Its ciphertexts become
   permanently undecryptable.
 
