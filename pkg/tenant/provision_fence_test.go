@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
@@ -147,22 +148,26 @@ var fenceHarnesses = []struct {
 		WithUndoCleanupRoster(rosterOf("node-a"))(svc)
 		return &fenceHarness{svc: svc, raw: raw, hooks: hooks, isolation: IsolationPrefix}
 	}},
-	{"raft", func(t *testing.T) *fenceHarness {
-		svc, _ := newRaftService(t)
-		raw, ok := svc.store.(*seal.MemoryBackend)
-		require.True(t, ok)
-		hooks := &storeHooks{}
-		svc.store = hookedBackend{raw, hooks}
-		WithTenantUndoGate(undoActive)(svc)
-		WithNodeID("node-a")(svc)
-		WithUndoCleanupRoster(rosterOf("node-a"))(svc)
-		return &fenceHarness{svc: svc, raw: raw, hooks: hooks, isolation: IsolationRaft}
-	}},
+	{"raft", newRaftFenceHarness},
 	{"kv", func(t *testing.T) *fenceHarness {
 		raw, hooks := kvstoretest.NewGuardedMemoryStore(), &storeHooks{}
 		svc := undoneKVService(t, hookedKV{raw, hooks}, "node-a", rosterOf("node-a"))
 		return &fenceHarness{svc: svc, raw: raw, hooks: hooks, isolation: IsolationPrefix}
 	}},
+}
+
+// newRaftFenceHarness is the barrier-backed service with raft tenants.
+func newRaftFenceHarness(t *testing.T) *fenceHarness {
+	t.Helper()
+	svc, _ := newRaftService(t)
+	raw, ok := svc.store.(*seal.MemoryBackend)
+	require.True(t, ok)
+	hooks := &storeHooks{}
+	svc.store = hookedBackend{raw, hooks}
+	WithTenantUndoGate(undoActive)(svc)
+	WithNodeID("node-a")(svc)
+	WithUndoCleanupRoster(rosterOf("node-a"))(svc)
+	return &fenceHarness{svc: svc, raw: raw, hooks: hooks, isolation: IsolationRaft}
 }
 
 // eachFenceHarness runs fn against every service.
@@ -482,6 +487,40 @@ func TestProvisionFence_SecondCreateOfTheIdIsRefused(t *testing.T) {
 			assert.Equal(t, before, h.snapshot(t))
 		})
 	})
+
+	// The other create commits between this one's check of the record and its
+	// barrier registration, which then finds the id taken.
+	for _, isolation := range []IsolationType{IsolationBarrier, IsolationVolume, IsolationRaft} {
+		t.Run("lost at the registration/"+string(isolation), func(t *testing.T) {
+			ctx := context.Background()
+			h := newRaftFenceHarness(t)
+			h.isolation = isolation
+			svc, ok := h.svc.(*TenantService)
+			require.True(t, ok)
+			ents := raftEntitlements()
+			ents.AllowedIsolationModes = append(ents.AllowedIsolationModes, quota.IsolationModeVolume)
+			ents.AllowVolumeStorage = true
+			WithDefaultEntitlements(ents)(svc)
+			_, err := h.create(ctx, func(context.Context, *TenantInfo) error {
+				before := h.snapshot(t)
+				h.hooks.read = func(key string) error {
+					if key != MetadataKey("acme") {
+						return nil
+					}
+					h.hooks.read = nil
+					return seal.ErrSecretNotFound
+				}
+				_, err := h.svc.CreateTenant(ctx, "acme", "Second", isolation, testFirstAdmin())
+				var held *ProvisionFenceHeldError
+				require.ErrorAs(t, err, &held)
+				assert.Equal(t, "acme", held.TenantID)
+				assert.Equal(t, before, h.snapshot(t), "a refused create changed the store")
+				return nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, StatusActive, h.status(t))
+		})
+	}
 }
 
 func TestProvisionFence_RefusedWithoutGuardedBatch(t *testing.T) {
