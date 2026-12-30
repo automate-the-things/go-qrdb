@@ -525,6 +525,8 @@ const (
 	VectorIndexType_INDEX_FLAT VectorIndexType = 1
 	// INDEX_IVF_FLAT uses inverted file index with flat quantization.
 	VectorIndexType_INDEX_IVF_FLAT VectorIndexType = 2
+	// INDEX_IVF_PQ uses inverted file index with product-quantized vectors.
+	VectorIndexType_INDEX_IVF_PQ VectorIndexType = 3
 )
 
 // Enum value maps for VectorIndexType.
@@ -533,11 +535,13 @@ var (
 		0: "INDEX_HNSW",
 		1: "INDEX_FLAT",
 		2: "INDEX_IVF_FLAT",
+		3: "INDEX_IVF_PQ",
 	}
 	VectorIndexType_value = map[string]int32{
 		"INDEX_HNSW":     0,
 		"INDEX_FLAT":     1,
 		"INDEX_IVF_FLAT": 2,
+		"INDEX_IVF_PQ":   3,
 	}
 )
 
@@ -8631,7 +8635,7 @@ type VectorSearchSimilarRequest struct {
 	Vector    []float32              `protobuf:"fixed32,2,rep,packed,name=vector,proto3" json:"vector,omitempty"`
 	K         int32                  `protobuf:"varint,3,opt,name=k,proto3" json:"k,omitempty"`
 	// ef_search is the hnsw search width for this request only; 0 keeps the
-	// namespace's value. A flat or ivf_flat index ignores it.
+	// namespace's value. A flat, ivf_flat or ivf_pq index ignores it.
 	EfSearch int32 `protobuf:"varint,4,opt,name=ef_search,json=efSearch,proto3" json:"ef_search,omitempty"`
 	// min_score is the lowest score a result may have. Absent is no bound; 0
 	// and negative values are bounds.
@@ -8929,7 +8933,7 @@ type VectorHybridSearchRequest struct {
 	// and negative values are bounds.
 	MinScore *float64 `protobuf:"fixed64,9,opt,name=min_score,json=minScore,proto3,oneof" json:"min_score,omitempty"`
 	// ef_search is the hnsw search width for this request only; 0 keeps the
-	// namespace's value. A flat or ivf_flat index ignores it.
+	// namespace's value. A flat, ivf_flat or ivf_pq index ignores it.
 	EfSearch      int32 `protobuf:"varint,10,opt,name=ef_search,json=efSearch,proto3" json:"ef_search,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -9120,7 +9124,7 @@ type VectorSearchByIDRequest struct {
 	// and negative values are bounds.
 	MinScore *float64 `protobuf:"fixed64,6,opt,name=min_score,json=minScore,proto3,oneof" json:"min_score,omitempty"`
 	// ef_search is the hnsw search width for this request only; 0 keeps the
-	// namespace's value. A flat or ivf_flat index ignores it.
+	// namespace's value. A flat, ivf_flat or ivf_pq index ignores it.
 	EfSearch      int32 `protobuf:"varint,7,opt,name=ef_search,json=efSearch,proto3" json:"ef_search,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -40204,13 +40208,14 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x0fDISTANCE_COSINE\x10\x00\x12\x16\n" +
 	"\x12DISTANCE_EUCLIDEAN\x10\x01\x12\x18\n" +
 	"\x14DISTANCE_DOT_PRODUCT\x10\x02\x12\x16\n" +
-	"\x12DISTANCE_MANHATTAN\x10\x03*E\n" +
+	"\x12DISTANCE_MANHATTAN\x10\x03*W\n" +
 	"\x0fVectorIndexType\x12\x0e\n" +
 	"\n" +
 	"INDEX_HNSW\x10\x00\x12\x0e\n" +
 	"\n" +
 	"INDEX_FLAT\x10\x01\x12\x12\n" +
-	"\x0eINDEX_IVF_FLAT\x10\x02*\x84\x01\n" +
+	"\x0eINDEX_IVF_FLAT\x10\x02\x12\x10\n" +
+	"\fINDEX_IVF_PQ\x10\x03*\x84\x01\n" +
 	"\x11VlogSignatureType\x12#\n" +
 	"\x1fVLOG_SIGNATURE_TYPE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bVLOG_SIGNATURE_TYPE_ED25519\x10\x01\x12)\n" +

@@ -30,11 +30,17 @@ func manhattanFlat() *service.CreateNamespaceRequest {
 	}
 }
 
+// ivfPQ is a create whose namespace record carries the IVF_PQ index type,
+// which waits for the vector-ivf-pq cluster feature.
+func ivfPQ() *service.CreateNamespaceRequest {
+	return &service.CreateNamespaceRequest{Namespace: "coded", Dimension: 8, IndexType: "ivf_pq"}
+}
+
 // The vector store is node-local, so the built vector service reads the
 // cluster's feature gates from the host: on a host whose groups can hold
 // other binaries, a Manhattan FLAT namespace is refused until
-// vector-manhattan is activated.
-func TestBuildServices_VectorManhattanFlatIsGatedOnTheHost(t *testing.T) {
+// vector-manhattan is activated, and an IVF_PQ one until vector-ivf-pq is.
+func TestBuildServices_VectorNamespacesAreGatedOnTheHost(t *testing.T) {
 	host := unactivatedHost{LocalBackend: newLocalHost()}
 	t.Cleanup(func() { _ = host.Close() })
 	node, _ := buildRoutedIAMNodeOn(t, host)
@@ -44,14 +50,21 @@ func TestBuildServices_VectorManhattanFlatIsGatedOnTheHost(t *testing.T) {
 	if !errors.As(err, &notActive) || notActive.Feature != featuregate.VectorManhattan {
 		t.Fatalf("CreateNamespace(manhattan, flat) before activation = %v, want VectorMetricNotActiveError(%s)", err, featuregate.VectorManhattan)
 	}
+
+	_, err = node.Vector.CreateNamespace(context.Background(), ivfPQ())
+	if !errors.As(err, &notActive) || notActive.Feature != featuregate.VectorIVFPQ {
+		t.Fatalf("CreateNamespace(ivf_pq) before activation = %v, want VectorMetricNotActiveError(%s)", err, featuregate.VectorIVFPQ)
+	}
 }
 
 // A standalone node holds only this binary and gates nothing: the same
-// namespace is created.
-func TestBuildServices_StandaloneVectorManhattanFlatIsNotGated(t *testing.T) {
+// namespaces are created.
+func TestBuildServices_StandaloneVectorNamespacesAreNotGated(t *testing.T) {
 	node, _ := buildRoutedIAMNode(t)
 
-	if _, err := node.Vector.CreateNamespace(context.Background(), manhattanFlat()); err != nil {
-		t.Fatalf("CreateNamespace(manhattan, flat) on a standalone node: %v", err)
+	for _, req := range []*service.CreateNamespaceRequest{manhattanFlat(), ivfPQ()} {
+		if _, err := node.Vector.CreateNamespace(context.Background(), req); err != nil {
+			t.Fatalf("CreateNamespace(%s, %s) on a standalone node: %v", req.DistanceMetric, req.IndexType, err)
+		}
 	}
 }
