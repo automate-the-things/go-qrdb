@@ -17,7 +17,7 @@ require (
 	// go-quicraft: v1.0.36-alpha, the bump target of #2991, in lockstep with
 	// the root module (ruling 1979).
 	github.com/jeremyhahn/go-quicraft v1.0.36-alpha
-	github.com/mark3labs/mcp-go v1.7.0
+	github.com/mark3labs/mcp-go v1.10.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/quic-go/quic-go v0.66.0
 	github.com/stretchr/testify v1.12.1
@@ -185,7 +185,7 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 	modernc.org/sqlite v1.64.0 // indirect
-	software.sslmate.com/src/go-pkcs12 v0.7.4 // indirect
+	software.sslmate.com/src/go-pkcs12 v0.8.0 // indirect
 )
 
 replace github.com/jeremyhahn/go-qrdb => ../..
