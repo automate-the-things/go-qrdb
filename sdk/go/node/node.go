@@ -971,9 +971,10 @@ func WithIdentityHydrator(h embedded.IdentityHydrator) NodeOption {
 // streaming, runs b once before the auth middleware, and the context b
 // returns is the one the middleware and the handler see. A composer binds
 // its caller's identity here rather than trusting each call site to put one
-// on the context. The node's own internal clients are not bound. A nil b
-// fails the client's construction with *embedded.NilContextBinderError,
-// wrapped in *ClientCreateError.
+// on the context. The login client is the exception: its caller is not signed
+// in yet, so b does not run for it. The node's own internal clients are not
+// bound. A nil b fails the client's construction with
+// *embedded.NilContextBinderError, wrapped in *ClientCreateError.
 func WithContextBinder(b embedded.ContextBinder) NodeOption {
 	return func(o *nodeOptions) {
 		o.contextBinder = embedded.WithContextBinder(b)
