@@ -13,6 +13,8 @@
 
 package service
 
+import "github.com/jeremyhahn/go-qrdb/pkg/embedding"
+
 // EmbeddingProviderRegistrationError is returned when registering a provider
 // fails, for example when the name is already in use.
 type EmbeddingProviderRegistrationError struct {
@@ -43,6 +45,24 @@ type EmbeddingProviderNotFoundError struct {
 // Error returns a human-readable description of the missing provider.
 func (e *EmbeddingProviderNotFoundError) Error() string {
 	return "service: embedding provider not found: " + e.Provider
+}
+
+// incompleteEmbeddingsError is returned when a provider's result does not hold
+// exactly one non-empty vector for each input text. It unwraps to
+// embedding.EmptyResponseError.
+type incompleteEmbeddingsError struct {
+	// reason names what is wrong with the result.
+	reason string
+}
+
+// Error returns a human-readable description of the incomplete result.
+func (e *incompleteEmbeddingsError) Error() string {
+	return "service: embedding provider returned an incomplete result: " + e.reason
+}
+
+// Unwrap returns embedding.EmptyResponseError for errors.As support.
+func (e *incompleteEmbeddingsError) Unwrap() error {
+	return &embedding.EmptyResponseError{}
 }
 
 // EmbeddingServiceClosedError is returned when an operation is attempted on
