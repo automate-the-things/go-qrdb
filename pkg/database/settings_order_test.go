@@ -1,8 +1,11 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -246,10 +249,217 @@ func TestSettingsUpdate_KeepsANewerRecordAdoptedDuringIt(t *testing.T) {
 			t.Errorf("FollowCatalogRecord on node a: %v", err)
 		}
 	}
+	var seen []*EtcdConfig
+	a.SetEtcdObserver(func(_, _ string, cfg *EtcdConfig) error { seen = append(seen, cfg); return nil })
+	seen = nil
 	if err := a.UpdateEtcd(settingsOrderDB, &EtcdConfig{}); err != nil {
 		t.Fatalf("UpdateEtcd on node a: %v", err)
 	}
 	assertSettings(t, a, ProtocolConfig{Etcd: moved}, nil)
+	recorded := catalogRecord(t, a, settingsOrderTenant, settingsOrderDB).Protocol.Etcd
+	if len(seen) == 0 || !sameEtcd(seen[len(seen)-1], recorded) {
+		t.Fatalf("etcd observer saw %+v, want the recorded %+v last", seen, recorded)
+	}
+}
+
+// blockingObserver is an EtcdObserver whose first call waits for release
+// before it applies its setting, as a listener slow to stop does. applied
+// holds the settings in the order the calls ended.
+type blockingObserver struct {
+	entered chan struct{}
+	release chan struct{}
+	err     error // what every call after the first returns
+
+	mu      sync.Mutex
+	calls   int
+	applied []*EtcdConfig
+}
+
+func newBlockingObserver() *blockingObserver {
+	return &blockingObserver{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (o *blockingObserver) observe(_, _ string, cfg *EtcdConfig) error {
+	o.mu.Lock()
+	o.calls++
+	first := o.calls == 1
+	o.mu.Unlock()
+	var err error
+	if first {
+		close(o.entered)
+		<-o.release
+	} else {
+		err = o.err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.applied = append(o.applied, cfg)
+	return err
+}
+
+// startBlockedFollow has node a follow node b's change to cfg on another
+// goroutine, up to a's observer o, which holds it. The returned function lets
+// it go on and waits for its end.
+func startBlockedFollow(t *testing.T, a, b *Manager, o *blockingObserver, cfg *EtcdConfig) (finish func()) {
+	t.Helper()
+	// Registered while etcd is disabled, o is not called for the open entry.
+	if err := a.UpdateEtcd(settingsOrderDB, &EtcdConfig{}); err != nil {
+		t.Fatalf("UpdateEtcd(disabled): %v", err)
+	}
+	a.SetEtcdObserver(o.observe)
+	if err := b.UpdateEtcd(settingsOrderDB, cfg); err != nil {
+		t.Fatalf("UpdateEtcd on node b: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- a.FollowCatalogRecord(context.Background(), settingsOrderTenant, settingsOrderDB)
+	}()
+	select {
+	case <-o.entered:
+	case err := <-done:
+		t.Fatalf("the follow ended without calling the observer: %v", err)
+	}
+	return sync.OnceFunc(func() {
+		close(o.release)
+		if err := <-done; err != nil {
+			t.Errorf("the held follow: %v", err)
+		}
+	})
+}
+
+// TestEtcdObserver_LastCallCarriesTheHeldSetting: a follow is held inside the
+// etcd observer while another change of the setting is followed. The later
+// setting is applied after the held one, never before it.
+func TestEtcdObserver_LastCallCarriesTheHeldSetting(t *testing.T) {
+	a, b, _ := newSettingsOrderNodes(t)
+	o := newBlockingObserver()
+	first := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2380"}
+	last := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2381"}
+	finish := startBlockedFollow(t, a, b, o, first)
+	defer finish()
+
+	if err := b.UpdateEtcd(settingsOrderDB, last); err != nil {
+		t.Fatalf("UpdateEtcd on node b: %v", err)
+	}
+	if err := a.FollowCatalogRecord(context.Background(), settingsOrderTenant, settingsOrderDB); err != nil {
+		t.Fatalf("FollowCatalogRecord: %v", err)
+	}
+	finish()
+	assertSettings(t, a, ProtocolConfig{Etcd: last}, nil)
+	if len(o.applied) != 2 || !sameEtcd(o.applied[0], first) || !sameEtcd(o.applied[1], last) {
+		t.Fatalf("observer applied %+v, want %+v and then %+v", o.applied, first, last)
+	}
+}
+
+// TestEtcdObserver_ReleaseDuringACallIsToldLast: a database that leaves the
+// node while the observer is still applying its setting is told gone after it.
+func TestEtcdObserver_ReleaseDuringACallIsToldLast(t *testing.T) {
+	a, b, _ := newSettingsOrderNodes(t)
+	o := newBlockingObserver()
+	finish := startBlockedFollow(t, a, b, o, settingsOrderEtcd())
+	defer finish()
+
+	if err := b.DropForTenant(tenantContext(settingsOrderTenant), settingsOrderDB); err != nil {
+		t.Fatalf("DropForTenant on node b: %v", err)
+	}
+	if err := a.FollowCatalogRecord(context.Background(), settingsOrderTenant, settingsOrderDB); err != nil {
+		t.Fatalf("FollowCatalogRecord: %v", err)
+	}
+	finish()
+	if n := len(o.applied); n != 2 || o.applied[1] != nil {
+		t.Fatalf("observer applied %+v, want the setting and then nil", o.applied)
+	}
+}
+
+// etcdTurnAsked reports whether a turn is waiting behind the running one.
+func etcdTurnAsked(m *Manager) bool {
+	m.etcdTurnsMu.Lock()
+	defer m.etcdTurnsMu.Unlock()
+	return m.etcdTurns[keyFor(settingsOrderTenant, settingsOrderDB)] != nil
+}
+
+// TestUpdateEtcd_ReturnsTheRefusalOfItsOwnTurn: an etcd update that finds the
+// observer busy waits for the call that carries it, and returns its refusal.
+func TestUpdateEtcd_ReturnsTheRefusalOfItsOwnTurn(t *testing.T) {
+	a, b, _ := newSettingsOrderNodes(t)
+	o := newBlockingObserver()
+	o.err = errListenerRefused{}
+	finish := startBlockedFollow(t, a, b, o, settingsOrderEtcd())
+	defer finish()
+
+	moved := &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:2380"}
+	updated := make(chan error, 1)
+	go func() { updated <- a.UpdateEtcd(settingsOrderDB, moved) }()
+	for deadline := time.Now().Add(30 * time.Second); !etcdTurnAsked(a); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the update asked for no turn")
+		}
+	}
+	select {
+	case err := <-updated:
+		t.Fatalf("UpdateEtcd returned %v before its turn", err)
+	default:
+	}
+	finish()
+	if err := <-updated; !errors.Is(err, errListenerRefused{}) {
+		t.Fatalf("UpdateEtcd = %v, want the observer's refusal", err)
+	}
+	assertSettings(t, a, ProtocolConfig{Etcd: moved}, nil)
+}
+
+// errListenerRefused is an observer's refusal.
+type errListenerRefused struct{}
+
+func (errListenerRefused) Error() string { return "listener refused" }
+
+// TestApplyEtcd_ReportsATurnThatDoesNotCome: an update whose wait ends before
+// its turn does reports the setting recorded and not applied; the turn still
+// comes.
+func TestApplyEtcd_ReportsATurnThatDoesNotCome(t *testing.T) {
+	a, b, _ := newSettingsOrderNodes(t)
+	o := newBlockingObserver()
+	finish := startBlockedFollow(t, a, b, o, settingsOrderEtcd())
+	defer finish()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	db, _ := a.Local(settingsOrderDB, settingsOrderTenant)
+	err := a.applyEtcd(ctx, db)
+	var notApplied *SettingsNotAppliedError
+	if !errors.As(err, &notApplied) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("applyEtcd = %v, want *SettingsNotAppliedError for the ended wait", err)
+	}
+	finish()
+	if len(o.applied) != 2 {
+		t.Fatalf("observer called %d times, want 2", len(o.applied))
+	}
+}
+
+// TestFollowCatalogRecord_WarnsWhileItIsOvertaken: a follow overtaken by an
+// update at every read goes on until the updates stop, and says so in the log.
+func TestFollowCatalogRecord_WarnsWhileItIsOvertaken(t *testing.T) {
+	a, _, cat := newSettingsOrderNodes(t)
+	var log bytes.Buffer
+	a.logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	var overtake func()
+	updates := 0
+	overtake = func() {
+		updates++
+		if err := a.UpdateProtocol(settingsOrderDB, ProtocolConfig{MySQL: updates%2 == 1}); err != nil {
+			t.Errorf("UpdateProtocol: %v", err)
+		}
+		if updates <= settleWarnEvery {
+			cat.afterGet = overtake
+		}
+	}
+	cat.afterGet = overtake
+	if err := a.FollowCatalogRecord(context.Background(), settingsOrderTenant, settingsOrderDB); err != nil {
+		t.Fatalf("FollowCatalogRecord: %v", err)
+	}
+	if n := strings.Count(log.String(), "settings keep changing"); n != 1 {
+		t.Fatalf("%d warnings after %d overtaken reads, want 1:\n%s", n, updates, log.String())
+	}
+	assertSettings(t, a, ProtocolConfig{MySQL: updates%2 == 1, Etcd: settingsOrderEtcd()}, nil)
 }
 
 // TestFollowCatalogRecord_AdoptsAnotherNodesSettingAroundALocalUpdate: a read
@@ -444,8 +654,13 @@ func TestSettingsUpdate_SecondReadRefusals(t *testing.T) {
 					overtake(t, a, b)
 					cat.getErr = catalogGetFailedError{}
 				}
-				if err := update.run(a); !errors.Is(err, catalogGetFailedError{}) {
-					t.Fatalf("update = %v, want the second read's failure", err)
+				err := update.run(a)
+				var notApplied *SettingsNotAppliedError
+				if !errors.As(err, &notApplied) || !errors.Is(err, catalogGetFailedError{}) {
+					t.Fatalf("update = %v, want *SettingsNotAppliedError for the second read's failure", err)
+				}
+				if !strings.Contains(err.Error(), "recorded but not applied") {
+					t.Fatalf("update = %q, want it to say the settings are recorded but not applied", err)
 				}
 			})
 			t.Run("record gone", func(t *testing.T) {
@@ -457,9 +672,10 @@ func TestSettingsUpdate_SecondReadRefusals(t *testing.T) {
 						t.Errorf("Delete: %v", err)
 					}
 				}
+				var notApplied *SettingsNotAppliedError
 				var notFound *NotFoundError
-				if err := update.run(a); !errors.As(err, &notFound) {
-					t.Fatalf("update = %v, want *NotFoundError", err)
+				if err := update.run(a); !errors.As(err, &notApplied) || !errors.As(err, &notFound) {
+					t.Fatalf("update = %v, want *SettingsNotAppliedError for *NotFoundError", err)
 				}
 			})
 		})
@@ -468,17 +684,19 @@ func TestSettingsUpdate_SecondReadRefusals(t *testing.T) {
 
 // TestSettingsUpdate_ObserverResolvesTheDatabase: the observer resolves the
 // database again on the goroutine that notified it, as the server's does, and
-// that lookup reconciles the entry and notifies in turn. Neither the update
-// nor the follow deadlocks.
+// that lookup adopts a setting and has it told in turn. Neither the update nor
+// the follow deadlocks, and the calls follow each other, never nested.
 func TestSettingsUpdate_ObserverResolvesTheDatabase(t *testing.T) {
 	a, b, _ := newSettingsOrderNodes(t)
 	addrs := []string{"127.0.0.1:2381", "127.0.0.1:2382"}
 	// Each notification, while there are addresses left, first moves the
 	// listener through node b, so the lookup inside it adopts a new setting
-	// and notifies again, nested.
+	// and asks for another notification.
 	left := []string{}
 	depth, deepest := 0, 0
-	a.SetEtcdObserver(func(tenantID, name string, _ *EtcdConfig) error {
+	var seen []*EtcdConfig
+	a.SetEtcdObserver(func(tenantID, name string, cfg *EtcdConfig) error {
+		seen = append(seen, cfg)
 		depth++
 		defer func() { depth-- }()
 		deepest = max(deepest, depth)
@@ -505,7 +723,7 @@ func TestSettingsUpdate_ObserverResolvesTheDatabase(t *testing.T) {
 	}
 	for name, run := range paths {
 		t.Run(name, func(t *testing.T) {
-			left, deepest = addrs, 0
+			left, deepest, seen = addrs, 0, nil
 			done := make(chan error, 1)
 			go func() { done <- run() }()
 			select {
@@ -514,12 +732,16 @@ func TestSettingsUpdate_ObserverResolvesTheDatabase(t *testing.T) {
 					t.Fatalf("%s: %v", name, err)
 				}
 			case <-time.After(30 * time.Second):
-				t.Fatalf("%s did not return: a nested notification deadlocked", name)
+				t.Fatalf("%s did not return: a notification inside the observer deadlocked", name)
 			}
-			if deepest != 1+len(addrs) {
-				t.Fatalf("notifications nested %d deep, want %d", deepest, 1+len(addrs))
+			if deepest != 1 || len(seen) != 1+len(addrs) {
+				t.Fatalf("%d notifications, %d deep; want %d, one at a time", len(seen), deepest, 1+len(addrs))
 			}
-			assertSettings(t, a, ProtocolConfig{Etcd: &EtcdConfig{Enabled: true, ListenAddr: addrs[1]}}, nil)
+			want := &EtcdConfig{Enabled: true, ListenAddr: addrs[1]}
+			assertSettings(t, a, ProtocolConfig{Etcd: want}, nil)
+			if last := seen[len(seen)-1]; !sameEtcd(last, want) {
+				t.Fatalf("last notification carried %+v, want %+v", last, want)
+			}
 		})
 	}
 }
@@ -527,7 +749,9 @@ func TestSettingsUpdate_ObserverResolvesTheDatabase(t *testing.T) {
 // TestSettingsUpdate_ConcurrentWritersAndReadersConverge: updates of every
 // kind through two nodes run beside every reader. Once the last returns and
 // the record is followed, the node applies what the record holds; and with
-// only its own updates, it does so without that follow.
+// only its own updates, it does so without that follow. The etcd observer,
+// which resolves the database as the server's does, is never called twice at
+// once, and was last told the setting the node applies.
 func TestSettingsUpdate_ConcurrentWritersAndReadersConverge(t *testing.T) {
 	const rounds = 50
 	for _, remote := range []bool{false, true} {
@@ -541,6 +765,25 @@ func TestSettingsUpdate_ConcurrentWritersAndReadersConverge(t *testing.T) {
 			if remote {
 				writers = append(writers, b)
 			}
+			var (
+				mu      sync.Mutex
+				running int
+				last    *EtcdConfig
+			)
+			a.SetEtcdObserver(func(tenantID, name string, cfg *EtcdConfig) error {
+				mu.Lock()
+				running++
+				if running > 1 {
+					t.Errorf("%d etcd observer calls at once", running)
+				}
+				mu.Unlock()
+				_, err := a.GetOwned(name, tenantID)
+				mu.Lock()
+				defer mu.Unlock()
+				running--
+				last = cfg
+				return err
+			})
 			var wg sync.WaitGroup
 			start := func(run func(i int) error) {
 				wg.Add(1)
@@ -582,6 +825,9 @@ func TestSettingsUpdate_ConcurrentWritersAndReadersConverge(t *testing.T) {
 			}
 			record := catalogRecord(t, a, settingsOrderTenant, settingsOrderDB)
 			assertSettings(t, a, record.Protocol, record.SQL)
+			if !sameEtcd(last, record.Protocol.Etcd) {
+				t.Fatalf("etcd observer was last told %+v, want the applied %+v", last, record.Protocol.Etcd)
+			}
 		})
 	}
 }

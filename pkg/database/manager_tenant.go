@@ -207,7 +207,7 @@ func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Dat
 	if etcdChanged && !meta.Dropping {
 		// Another node updated the etcd setting: this node's listener
 		// follows the record it now applies.
-		m.observeEtcd(key.tenant, key.name, meta.Protocol.Etcd)
+		m.observeEtcd(key.tenant, key.name)
 	}
 	switch {
 	case meta.Dropping:
@@ -218,25 +218,36 @@ func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Dat
 	return false, nil
 }
 
+// settleWarnEvery is how many times settleRecord reads a record again between
+// two warnings that it is still being overtaken.
+const settleWarnEvery = 16
+
 // settleRecord makes db's protocol and SQL settings those of meta, a catalog
 // record of db's incarnation whose read or write began at readAt on the
 // settings clock. When db was settled with another record since, meta may be
 // the older of the two: the record is read again, with no lock held, until one
 // read overlaps no other settlement that disagrees with it. A read that begins
 // after a settlement is at least as new as the record settled, because the
-// catalog's reads are linearizable.
+// catalog's reads are linearizable. Every further read means another change
+// was settled meanwhile, so ctx is the only bound; a warning is logged at
+// every settleWarnEvery reads.
 //
 // It returns the record db was settled with and whether db's etcd setting
 // changed. current is false, and db is left as it was, when a second read
 // finds the record gone or of another incarnation.
 func (m *Manager) settleRecord(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, readAt uint64) (settled DatabaseMeta, current, etcdChanged bool, err error) {
-	for {
+	for reads := 1; ; reads++ {
 		changed, stale := db.settleSettings(&m.settingsClock, readAt, meta.Protocol, meta.SQL)
 		if !stale {
 			return meta, true, changed, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return DatabaseMeta{}, false, false, &CatalogReadError{Key: CatalogKey(key.tenant, key.name), Err: err}
+		}
+		if reads%settleWarnEvery == 0 {
+			m.logger.Warn("database settings keep changing while their catalog record is read; reading it again",
+				slog.String("tenant", key.tenant), slog.String("name", key.name),
+				slog.Int("reads", reads))
 		}
 		readAt = m.settingsClock.Load()
 		meta, err = cat.Get(ctx, key.tenant, key.name)
@@ -289,7 +300,7 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 	if !m.databases.CompareAndDelete(key, db) {
 		return nil
 	}
-	m.observeEtcd(key.tenant, key.name, nil)
+	m.observeEtcd(key.tenant, key.name)
 	if db.Status() == StatusOpen || db.Status() == StatusSealed {
 		if err := db.Close(); err != nil {
 			m.logger.Warn("released database did not close",
