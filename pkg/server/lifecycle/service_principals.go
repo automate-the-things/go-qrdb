@@ -40,9 +40,9 @@ type ServicePrincipals struct {
 // featuregate.ServicePrincipalRecords and a new credential for
 // featuregate.ServicePrincipalCredentials. credentials is the node's
 // credential service, which keeps the secrets of client credentials; without
-// one (nil) no client credential is made or accepted. A nil logger audits
-// nothing.
-func BuildServicePrincipals(resolver tenant.StoreResolver, shared kvstore.KVStore, host service.Host, credentials service.CredentialServicer, logger audit.AuditLogger) (ServicePrincipals, error) {
+// one (nil) no client credential is made or accepted. Every verb is recorded on
+// logger, a change under policy; with a nil logger no credential is changed.
+func BuildServicePrincipals(resolver tenant.StoreResolver, shared kvstore.KVStore, host service.Host, credentials service.CredentialServicer, logger audit.AuditLogger, policy audit.FailurePolicy) (ServicePrincipals, error) {
 	var opts []serviceprincipal.Option
 	if gate := storedFormRequired(host, featuregate.ServicePrincipalRecords); gate != nil {
 		opts = append(opts, serviceprincipal.WithFeatureGate(gate))
@@ -64,7 +64,7 @@ func BuildServicePrincipals(resolver tenant.StoreResolver, shared kvstore.KVStor
 		return ServicePrincipals{}, &ServicePrincipalError{Err: err}
 	}
 	return ServicePrincipals{
-		Store:    serviceprincipal.WithAudit(store, logger),
+		Store:    serviceprincipal.WithAudit(store, logger, policy),
 		Resolver: serviceprincipal.NewSubjectResolver(store),
 		Logins:   serviceprincipal.LoginLookup(store),
 	}, nil

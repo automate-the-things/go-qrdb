@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -438,23 +439,42 @@ func TestRouting(t *testing.T) {
 	}
 }
 
+// recorder keeps the events it is given, or refuses each with err.
 type recorder struct {
 	audit.AuditLogger
 	events []audit.AuditEvent
+	err    error
 }
 
 func (r *recorder) Emit(_ context.Context, ev audit.AuditEvent) error {
+	if r.err != nil {
+		return r.err
+	}
 	r.events = append(r.events, ev)
 	return nil
 }
 
+// done returns the events of the verbs that were done.
+func (r *recorder) done() []audit.AuditEvent {
+	return slices.DeleteFunc(slices.Clone(r.events), func(ev audit.AuditEvent) bool { return ev.Outcome != audit.OutcomeSuccess })
+}
+
+// outcomes returns each event as "action outcome".
+func (r *recorder) outcomes() []string {
+	var out []string
+	for _, ev := range r.events {
+		out = append(out, ev.Action+" "+ev.Outcome)
+	}
+	return out
+}
+
 func TestAudit(t *testing.T) {
-	_, plain := newFault(t)
-	if WithAudit(plain, nil) != plain || WithAudit(nil, &recorder{}) != nil {
-		t.Fatal("WithAudit without a logger or a store must return the store as it is")
+	kv, plain := newFault(t)
+	if WithAudit(nil, &recorder{}, audit.FailClosed) != nil {
+		t.Fatal("WithAudit without a store must return none")
 	}
 	log := &recorder{}
-	s := WithAudit(plain, log)
+	s := WithAudit(plain, log, audit.FailClosed)
 	ctx := auth.WithIdentity(in("acme"), &auth.Identity{Subject: "7", TenantID: "acme"})
 	p := mustCreate(t, s, ctx, "a")
 	_, e1 := s.Get(ctx, p.ID)
@@ -466,10 +486,17 @@ func TestAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{AuditActionCreate, AuditActionRead, AuditActionRead, AuditActionList, AuditActionDisable, AuditActionDelete}
-	if len(log.events) != len(want) {
-		t.Fatalf("%d events, want %d", len(log.events), len(want))
+	// Each change is on record before it is made, and once more when it is.
+	pending := []string{
+		AuditActionCreate + " permitted", AuditActionCreate + " success",
+		AuditActionRead + " success", AuditActionRead + " success", AuditActionList + " success",
+		AuditActionDisable + " permitted", AuditActionDisable + " success",
+		AuditActionDelete + " permitted", AuditActionDelete + " success",
 	}
-	for i, ev := range log.events {
+	if got := log.outcomes(); !slices.Equal(got, pending) {
+		t.Fatalf("events = %q, want %q", got, pending)
+	}
+	for i, ev := range log.done() {
 		resource := "service_principal:" + p.ID
 		if want[i] == AuditActionList {
 			resource = "service_principal"
@@ -483,8 +510,17 @@ func TestAudit(t *testing.T) {
 	wantAs[*NotFoundError](t, "Delete of a deleted one", err)
 	_, err = s.List(ctx, nil)
 	wantAs[*ValidationError](t, "List(nil)", err)
-	if len(log.events) != len(want) {
-		t.Fatalf("a failed verb was audited as done: %+v", log.events[len(want):])
+	if got, last := log.done(), log.events[len(log.events)-1]; len(got) != len(want) || last.Outcome != "failure:refused" {
+		t.Fatalf("a failed verb was audited as done: %+v, last %+v", got[len(want):], last)
+	}
+	// A store that cannot say whether it wrote is not recorded as a refusal.
+	q := mustCreate(t, s, ctx, "b")
+	kv.swap = func(string) (bool, error) { return true, errDown }
+	if _, err := s.Disable(ctx, q.ID); !errors.Is(err, errDown) {
+		t.Fatalf("Disable with the store down = %v, want its error", err)
+	}
+	if last := log.events[len(log.events)-1]; last.Outcome != "failure:outcome-unknown" {
+		t.Fatalf("last event = %+v, want outcome-unknown", last)
 	}
 }
 

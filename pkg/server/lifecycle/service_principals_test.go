@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -28,7 +29,7 @@ import (
 func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	req := &serviceprincipal.CreateRequest{Name: "billing"}
-	before, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), gatedHost{}, nil, nil)
+	before, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), gatedHost{}, nil, nil, audit.FailClosed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +38,7 @@ func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 		t.Fatalf("Create before activation = %v, want NotActiveError(%s)", err, featuregate.ServicePrincipalRecords)
 	}
 	enabled := gatedHost{enabled: map[feature.Feature]bool{featuregate.ServicePrincipalRecords: true}}
-	after, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), enabled, nil, nil)
+	after, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), enabled, nil, nil, audit.FailClosed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func TestBuildServicePrincipals_WaitsForTheFeature(t *testing.T) {
 func TestBuildServicePrincipals_CredentialsWaitForTheirFeature(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	host := gatedHost{enabled: map[feature.Feature]bool{featuregate.ServicePrincipalRecords: true}}
-	built, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), host, nil, nil)
+	built, err := BuildServicePrincipals(nil, kvstore.NewMemoryKVStore(), host, nil, audit.NewRingBuffer(8), audit.FailClosed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestBuildServicePrincipals_CredentialsWaitForTheirFeature(t *testing.T) {
 }
 
 func TestBuildServicePrincipals_NoStore(t *testing.T) {
-	_, err := BuildServicePrincipals(nil, nil, nil, nil, nil)
+	_, err := BuildServicePrincipals(nil, nil, nil, nil, nil, audit.FailClosed)
 	var want *ServicePrincipalError
 	var cause *serviceprincipal.StoreError
 	if !errors.As(err, &want) || !errors.As(err, &cause) || want.Error() == "" {
