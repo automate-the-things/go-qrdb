@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -474,21 +475,29 @@ type refusingLeases struct {
 
 func (l refusingLeases) Leases(context.Context) ([]*Lease, error) { return nil, l.err }
 
-// noQueryCase is the refusal of an engine with no case for a query's type.
-type noQueryCase struct{ unsupported bool }
+// noQueryCase is the refusal of a query by an engine.
+type noQueryCase struct{ unsupported, noLessor bool }
 
 func (noQueryCase) Error() string { return "invalid query" }
 
 func (e noQueryCase) UnsupportedQueryType() bool { return e.unsupported }
 
+func (e noQueryCase) LessorNotConfigured() bool { return e.noLessor }
+
 // TestDatabaseLeases_OnlyAnEngineWithoutLeasesHasNone checks that a drop
 // goes on where the engine keeps no leases, and stops at any other failure.
 func TestDatabaseLeases_OnlyAnEngineWithoutLeasesHasNone(t *testing.T) {
-	ids, err := databaseLeases(t.Context(), refusingLeases{err: &ReadError{Err: noQueryCase{unsupported: true}}}, false, "acme", "orders")
-	require.NoError(t, err)
-	require.Empty(t, ids)
+	for _, none := range []error{
+		noQueryCase{unsupported: true},
+		noQueryCase{noLessor: true},
+		&statemachine.ServiceNotConfiguredError{Service: "lessor"},
+	} {
+		ids, err := databaseLeases(t.Context(), refusingLeases{err: &ReadError{Err: none}}, false, "acme", "orders")
+		require.NoError(t, err)
+		require.Empty(t, ids)
+	}
 
-	_, err = databaseLeases(t.Context(), refusingLeases{err: &ReadError{Err: noQueryCase{}}}, false, "acme", "orders")
+	_, err := databaseLeases(t.Context(), refusingLeases{err: &ReadError{Err: noQueryCase{}}}, false, "acme", "orders")
 	var fence *DropFenceError
 	require.ErrorAs(t, err, &fence)
 }

@@ -1420,8 +1420,9 @@ func TestMVCCEngine_Lookup_LeasesQueryNoLessor(t *testing.T) {
 	defer func() { _ = eng.Close(context.Background()) }()
 
 	_, err := eng.Lookup(context.Background(), service.LeasesQuery{})
-	if err == nil {
-		t.Fatal("expected error with no lessor")
+	var refused *InvalidQueryError
+	if !errors.As(err, &refused) || !refused.LessorNotConfigured() {
+		t.Fatalf("Lookup() error = %v, want the refusal of an engine with no lessor", err)
 	}
 }
 
