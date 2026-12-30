@@ -1,16 +1,15 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -111,7 +110,7 @@ func openObjstoreStore(storageCfg qrdbconfig.StorageConfig, providerDir string) 
 }
 
 // openObjstoreLSM is newObjstoreLSMStorage over an explicit layout.
-func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (*objstoreLSMStorage, error) {
+func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig, opts ...pebbleStorage.Option) (*objstoreLSMStorage, error) {
 	if enc.Enabled() && enc.Barrier().IsSealed() {
 		return nil, &ObjstoreBarrierSealedError{}
 	}
@@ -156,7 +155,7 @@ func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg
 		shared = encrypted
 	}
 	cfg := localPebbleConfig(filepath.Join(layout.localDir, objstoreLSMDir), enc, storageCfg)
-	stg, err := pebbleStorage.New(cfg, remotelsm.WithRemote(shared, objstoreLSMLocator, remote.CreateOnSharedAll))
+	stg, err := pebbleStorage.New(cfg, append(opts, remotelsm.WithRemote(shared, objstoreLSMLocator, remote.CreateOnSharedAll))...)
 	if err != nil {
 		claim.Release()
 		return nil, errors.Join(err, cached.Close(), objstore.CloseStore(store))

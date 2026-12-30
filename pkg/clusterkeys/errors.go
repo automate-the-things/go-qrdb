@@ -1,26 +1,45 @@
 // Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package clusterkeys
 
-import "errors"
+import (
+	"errors"
+	"strconv"
+)
 
 // keyDeliveryChannel names the key-delivery channel in a *release.GapError:
 // the receiver checks the envelope's announced release against its own
 // with release.Check under this name, and the sender reports a refusal on a
 // release gap under it (SPEC rolling upgrades, clauses (2)-(3)).
 const keyDeliveryChannel = "key-delivery"
+
+// AttestedTenantBlobRefusedError refuses an owner-sealed blob for a tenant
+// whose placement policy requires attestation: such a blob is never shipped,
+// to any node (SPEC row serving-set-placement). The sender returns it before
+// it contacts the node.
+type AttestedTenantBlobRefusedError struct {
+	// Tenant is the tenant whose policy requires attestation.
+	Tenant string
+	// Node is the replica's node the blob was for.
+	Node string
+}
+
+// Error implements error.
+func (e *AttestedTenantBlobRefusedError) Error() string {
+	return "clusterkeys: owner-sealed blob of tenant " + strconv.Quote(e.Tenant) + " not delivered to node " +
+		strconv.Quote(e.Node) + ": the tenant's placement policy requires attestation"
+}
 
 // Sentinel errors for the cluster-peer key transport layer.
 // Callers match these with errors.Is.

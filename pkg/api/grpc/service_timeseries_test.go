@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build codec_json && raft && qrdb_ts && qrdb_vector && qrdb_mysql && qrdb_pgsql && qrdb_etcd
 
@@ -26,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
@@ -180,5 +180,28 @@ func TestGRPC_TS_NilService(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			requireUnimplemented(t, call(client))
 		})
+	}
+}
+
+// refusingTSHost refuses a reversed time range with the store's own error, so
+// a test drives the real time-series service behind the transport.
+type refusingTSHost struct{ service.Host }
+
+func (refusingTSHost) SyncRead(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+	if q, ok := query.(service.TSQueryRequest); ok && q.End.Before(q.Start) {
+		return nil, &timeseries.InvalidTimeRangeError{Start: q.Start, End: q.End}
+	}
+	return []service.DataPoint{}, nil
+}
+
+// TestGRPC_TSQuery_ReversedRangeIsInvalidArgument pins
+// docs/time-series/api.md "Status and error mapping" for a reversed range.
+func TestGRPC_TSQuery_ReversedRangeIsInvalidArgument(t *testing.T) {
+	client, cleanup := startTestServerFull(t, WithTimeSeries(service.NewTimeSeriesService(refusingTSHost{}, 1)))
+	defer cleanup()
+
+	_, err := client.TSQuery(context.Background(), &pb.TSQueryRequest{Metric: "cpu", StartNs: 200, EndNs: 100})
+	if got := status.Code(err); got != codes.InvalidArgument {
+		t.Fatalf("code = %s (%v), want InvalidArgument", got, err)
 	}
 }

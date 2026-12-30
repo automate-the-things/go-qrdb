@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package lifecycle
 
@@ -65,6 +64,12 @@ type BarrierInit struct {
 	// at, and the issue time of the statements the platform signs. Nil is the
 	// real clock.
 	clock clock.Clock
+	// policies reads the tenants' signed placement policies, which admission
+	// judges a node by; nil enforces none.
+	policies placementpolicy.PolicySource
+	// members resolves the member identities a policy names; nil on a node
+	// without a Raft host, which then has no identity a policy admits.
+	members service.MemberIdentityHost
 }
 
 // now is the time on b's clock.
@@ -156,11 +161,87 @@ func (p onboardingPins) UnpinFirstAdmin(ctx context.Context, b clusterseal.Barri
 	return err
 }
 
+// tenantRecordReclaimer deletes a deleted tenant's keyspace and then the two
+// records the cluster keeps about the tenant outside that keyspace: its first
+// admin's pin and its placement policy. The tenant service runs it once the
+// tenant's record is gone and before its id can be created again, for an
+// operator's delete and for the undo of a create alike, so neither record is
+// left to a later tenant of the same id. A record it cannot release fails the
+// reclamation, and the delete is issued again to finish it.
+type tenantRecordReclaimer struct {
+	tenant.KeyspaceReclaimer
+	kv barrierinit.KV
+}
+
+// ReclaimTenantKeyspace implements tenant.KeyspaceReclaimer.
+func (r tenantRecordReclaimer) ReclaimTenantKeyspace(ctx context.Context, tenantID string) error {
+	if err := r.KeyspaceReclaimer.ReclaimTenantKeyspace(ctx, tenantID); err != nil {
+		return err
+	}
+	for _, key := range []string{
+		barrierinit.AnchorPrefix + string(clusterseal.TenantBarrier(tenantID)),
+		placementpolicy.Prefix + tenantID,
+	} {
+		if err := r.release(ctx, key); err != nil {
+			return &tenantRecordReleaseError{key: key, err: err}
+		}
+	}
+	return nil
+}
+
+// release leaves key with an empty value, which its readers take for no
+// record. A record already released, or never written, needs no write.
+func (r tenantRecordReclaimer) release(ctx context.Context, key string) error {
+	raw, found, err := r.kv.Get(ctx, key)
+	if err != nil || !found || len(raw) == 0 {
+		return err
+	}
+	stored, err := r.kv.PutIf(ctx, key, raw, nil)
+	if err != nil || stored {
+		return err
+	}
+	// Another pass of the same delete may have released it first.
+	raw, found, err = r.kv.Get(ctx, key)
+	if err != nil || !found || len(raw) == 0 {
+		return err
+	}
+	return errTenantRecordChanged
+}
+
+// errTenantRecordChanged is the release of a record that was written while it
+// was being released.
+var errTenantRecordChanged = errors.New("the record changed while it was released")
+
+// tenantRecordReleaseError is a deleted tenant's record that could not be
+// released.
+type tenantRecordReleaseError struct {
+	key string
+	err error
+}
+
+// Error implements error.
+func (e *tenantRecordReleaseError) Error() string {
+	return "lifecycle: release deleted tenant's record " + strconv.Quote(e.key) + ": " + e.err.Error()
+}
+
+// Unwrap returns the store's error.
+func (e *tenantRecordReleaseError) Unwrap() error { return e.err }
+
+// tenantReclaimer is what n's tenant service deletes a tenant's data through:
+// keyspace, and the tenant's cluster records when n keeps any.
+func (n *Node) tenantReclaimer(keyspace tenant.KeyspaceReclaimer) tenant.KeyspaceReclaimer {
+	if n.BarrierInit == nil {
+		return keyspace
+	}
+	return tenantRecordReclaimer{KeyspaceReclaimer: keyspace, kv: n.BarrierInit.KV}
+}
+
 // newBarrierInit returns the records over kv, the system store, verifying
 // and signing statements at the time on clk (nil is the real clock).
 func newBarrierInit(kv service.KVServicer, clk clock.Clock) *BarrierInit {
 	initKV := server.NewBarrierInitKV(kv)
-	return &BarrierInit{KV: initKV, Anchors: barrierinit.NewPins(initKV), clock: clk}
+	return &BarrierInit{KV: initKV, Anchors: barrierinit.NewPins(initKV), clock: clk,
+		policies: placementpolicy.NewBook(initKV, nil).Policies()}
 }
 
 // claimer is what tenant barrier inits claim their owner's statement through:
@@ -391,7 +472,9 @@ type barrierInitWatch struct {
 }
 
 // handle initializes this node's own key for s's barrier, dispatched on the
-// barrier's level.
+// barrier's level. A node the tenant's placement policy refuses is neither
+// armed nor initialized, even when placement still names it: the refusal is
+// returned, and the watcher asks again on its next poll.
 func (w *barrierInitWatch) handle(ctx context.Context, s barrierinit.InitStatement) error {
 	handlers := map[clusterseal.Kind]func(context.Context, barrierinit.InitStatement) error{
 		clusterseal.KindTenant: func(ctx context.Context, s barrierinit.InitStatement) error {
@@ -400,6 +483,11 @@ func (w *barrierInitWatch) handle(ctx context.Context, s barrierinit.InitStateme
 			// nothing, whichever entry point its strategy dispatches to.
 			if err := seal.CheckKeyRef(string(s.Barrier), s.StrategyID, s.KeyRef); err != nil {
 				return err
+			}
+			if gate := w.init.admission(w.self); gate != nil {
+				if _, err := gate.AdmitReplica(ctx, s.Barrier.Tenant(), 0, placement.Replica{RaftAddr: w.self}); err != nil {
+					return err
+				}
 			}
 			if s.StrategyID == seal.StrategyShamir {
 				return w.init.selfInit.TenantBarrierArmShamir(ctx, s.Barrier.Tenant(), s.Roster, s.UnsealKeyCheck)

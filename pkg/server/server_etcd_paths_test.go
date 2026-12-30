@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 //go:build qrdb_etcd
 
@@ -78,7 +77,7 @@ func startEtcdPathServerWith(t *testing.T, cfg *config.Config, mgr *database.Man
 	t.Helper()
 	shared := newSharedMVCC()
 	reg := NewDatabaseServiceRegistry("default")
-	reg.Register("default", &DatabaseServices{Name: "default", KV: shared, MVCC: shared})
+	reg.Register("default", &DatabaseServices{Name: "default", KV: shared, MVCC: shared, Transaction: &sharedTxn{m: shared}})
 	serverTLS, clientTLS := selfSignedMTLS(t)
 	opts := []ServerOption{
 		WithTLS(serverTLS),
@@ -168,17 +167,23 @@ func TestEtcdListener_FollowsServiceUpdatesAndDrop(t *testing.T) {
 	}
 	first := assertEtcdServing(t, srv)
 
-	// Moved by a protocol update.
+	// Moved by another etcd update.
 	moved := freeTCPAddr(t)
-	if _, err := svc.UpdateProtocolForTenant(ctx, "app", database.ProtocolConfig{
-		Etcd: &database.EtcdConfig{Enabled: true, ListenAddr: moved},
-	}); err != nil {
-		t.Fatalf("UpdateProtocolForTenant(moved): %v", err)
+	if _, err := svc.UpdateEtcdForTenant(ctx, "app", &database.EtcdConfig{Enabled: true, ListenAddr: moved}); err != nil {
+		t.Fatalf("UpdateEtcdForTenant(moved): %v", err)
 	}
 	if got := assertEtcdServing(t, srv); got != moved {
 		t.Fatalf("EtcdAddr after the move = %q, want %q", got, moved)
 	}
 	assertEtcdAddrRefused(t, srv.clientTLS, first)
+
+	// Left alone by a MySQL or PostgreSQL update.
+	if _, err := svc.UpdateProtocolForTenant(ctx, "app", database.ProtocolConfig{MySQL: true}); err != nil {
+		t.Fatalf("UpdateProtocolForTenant(mysql): %v", err)
+	}
+	if got := assertEtcdServing(t, srv); got != moved {
+		t.Fatalf("EtcdAddr after a protocol update = %q, want %q", got, moved)
+	}
 
 	// Disabled.
 	if _, err := svc.UpdateEtcdForTenant(ctx, "app", &database.EtcdConfig{Enabled: false}); err != nil {
