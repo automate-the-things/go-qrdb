@@ -57,8 +57,7 @@ func TestCompact_EdgeCases(t *testing.T) {
 		}
 
 		// Compact the namespace
-		err = storage.Compact(ctx, ns)
-		require.NoError(t, err)
+		requireCompacts(t, storage, ns)
 	})
 
 	t.Run("Compact_EmptyNamespace", func(t *testing.T) {
@@ -141,6 +140,7 @@ func TestBatchUpsertVector_ErrorCases(t *testing.T) {
 
 		err := batch.UpsertVector("test", vec)
 		assert.NoError(t, err)
+		assert.Equal(t, 1, batch.Count())
 	})
 }
 
@@ -196,6 +196,7 @@ func TestBatchDeleteVector_ErrorCases(t *testing.T) {
 
 		err = batch.Commit()
 		assert.NoError(t, err)
+		requireVectorGone(t, storage.db, ns, 100)
 	})
 
 	t.Run("DeleteVector_MultipleVersions", func(t *testing.T) {
@@ -230,6 +231,7 @@ func TestBatchDeleteVector_ErrorCases(t *testing.T) {
 
 		err = batch.Commit()
 		assert.NoError(t, err)
+		requireVectorGone(t, storage.db, ns, 200)
 	})
 }
 
@@ -258,7 +260,7 @@ func TestIterator_ErrorCases(t *testing.T) {
 
 		// Value should return error
 		val, err := iter.Value()
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrVectorNotFound)
 		assert.Nil(t, val)
 	})
 
@@ -324,7 +326,7 @@ func TestIterator_ErrorCases(t *testing.T) {
 
 		// Value should return error
 		val, err := iter.Value()
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrVectorNotFound)
 		assert.Nil(t, val)
 	})
 
@@ -446,7 +448,9 @@ func TestAdapter_AdditionalCoverage(t *testing.T) {
 		// Get stats
 		stats, err := storage.GetStats(ctx, ns)
 		require.NoError(t, err)
-		assert.NotNil(t, stats)
+		assert.Equal(t, ns, stats.Namespace)
+		assert.Equal(t, uint64(5), stats.Count)
+		assert.NotZero(t, stats.SizeBytes)
 	})
 
 	t.Run("BatchDeleteVectors_EmptyList", func(t *testing.T) {
@@ -459,7 +463,7 @@ func TestAdapter_AdditionalCoverage(t *testing.T) {
 
 		// Try to delete empty list
 		err = storage.BatchDeleteVectors(ctx, ns, []uint64{})
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrEmptyBatch)
 	})
 
 	t.Run("DeleteVector_WithMultipleMetadataFields", func(t *testing.T) {
@@ -492,7 +496,8 @@ func TestAdapter_AdditionalCoverage(t *testing.T) {
 
 		// Verify it's deleted
 		_, err = storage.GetVector(ctx, ns, 1)
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrVectorNotFound)
+		requireVectorGone(t, storage.db, ns, 1)
 	})
 
 	t.Run("CreateNamespace_InvalidConfig", func(t *testing.T) {
@@ -756,7 +761,7 @@ func TestGetVector_InvalidNamespace(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := storage.GetVector(ctx, "nonexistent", 1)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrVectorNotFound)
 }
 
 // TestDeleteNamespace_WithData tests deleting a namespace that contains data
@@ -794,7 +799,8 @@ func TestDeleteNamespace_WithData(t *testing.T) {
 
 	// Verify namespace is gone
 	_, err = storage.GetNamespaceInfo(ctx, ns)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrNamespaceNotFound)
+	assert.Zero(t, countPrefix(t, storage.db, schema.EncodeNamespacePrefix(ns)))
 }
 
 // TestScanByMultipleFilters_ComplexFilters tests scanning with complex filters
