@@ -24,7 +24,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -155,6 +157,8 @@ type mockCeremonyService struct {
 	ceremonySignCSRFn    func(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error)
 	ceremonyStatusFn     func(ctx context.Context) (*service.CeremonyStatusInfo, error)
 	capturedInitOpts     *service.CeremonyInitializeOptions
+	capturedSOPIN        string // read at call time: the handler destroys opts after
+	capturedUserPIN      string
 	capturedSecret       []byte
 	capturedCA           ceremony.CeremonyCA
 }
@@ -174,6 +178,8 @@ func (m *mockCeremonyService) CeremonyInitialize(ctx context.Context, ca ceremon
 		})
 	}
 	m.capturedInitOpts = &captured
+	m.capturedSOPIN = pintest.String(context.Background(), opts.SOPin)
+	m.capturedUserPIN = pintest.String(context.Background(), opts.UserPin)
 	m.capturedCA = ca
 	if m.ceremonyInitializeFn != nil {
 		return m.ceremonyInitializeFn(ctx, ca)
@@ -190,9 +196,9 @@ func (m *mockCeremonyService) CeremonyInitialize(ctx context.Context, ca ceremon
 	}, nil
 }
 
-func (m *mockCeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
+func (m *mockCeremonyService) CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
 	if m.ceremonySignCSRFn != nil {
-		return m.ceremonySignCSRFn(ctx, username, soPin, csrPEM, role)
+		return m.ceremonySignCSRFn(ctx, username, pintest.String(ctx, soPin), csrPEM, role)
 	}
 	return &service.CeremonySignCSRResult{CertPEM: []byte("signed-cert-pem")}, nil
 }

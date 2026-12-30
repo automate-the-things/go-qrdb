@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
@@ -68,7 +69,7 @@ func TestOnboardTenant_SO_EnrolledAndAnswered(t *testing.T) {
 	if want := []string{role.SystemRoleID("acme", role.RoleNameSO)}; !slices.Equal(account.RoleIDs, want) {
 		t.Fatalf("SO RoleIDs = %v, want %v", account.RoleIDs, want)
 	}
-	if err := pins.VerifySOPIN(ctx, "acme", []byte("so-pin-1234")); err != nil {
+	if err := pins.VerifySOPIN(ctx, "acme", pintest.Seal(t, "so-pin-1234")); err != nil {
 		t.Fatalf("VerifySOPIN = %v, want the SO's PIN committed", err)
 	}
 }
@@ -118,7 +119,7 @@ func TestOnboardTenant_SO_RefusedUntilThePINSeamIsAttached(t *testing.T) {
 	if _, err := svc.OnboardTenant(context.Background(), req()); err != nil {
 		t.Fatalf("OnboardTenant after AttachSOPINs: %v", err)
 	}
-	if err := pins.VerifySOPIN(context.Background(), "acme", []byte("pin")); err != nil {
+	if err := pins.VerifySOPIN(context.Background(), "acme", pintest.Seal(t, "pin")); err != nil {
 		t.Fatalf("VerifySOPIN = %v, want the attached seam used", err)
 	}
 }

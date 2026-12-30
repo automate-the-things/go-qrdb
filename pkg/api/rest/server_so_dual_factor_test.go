@@ -20,6 +20,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // fakeSOVerifier is a deterministic soPINVerifier for tests.
@@ -27,7 +29,7 @@ type fakeSOVerifier struct {
 	err error
 }
 
-func (f *fakeSOVerifier) VerifySOPIN(_ context.Context, _ string, _ []byte) error {
+func (f *fakeSOVerifier) VerifySOPIN(_ context.Context, _ string, _ *secure.Secret) error {
 	return f.err
 }
 

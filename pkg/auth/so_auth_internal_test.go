@@ -266,7 +266,7 @@ func TestSetSOPIN_StoreGetError(t *testing.T) {
 	store.getErr = fmt.Errorf("injected get failure")
 	a := newInternalSOAuth(t, store)
 
-	err := a.SetSOPIN(context.Background(), "tenant-1", []byte("some-pin"))
+	err := a.SetSOPIN(context.Background(), "tenant-1", sealTestPIN(t, []byte("some-pin")))
 	if err == nil {
 		t.Fatal("expected error when store.Get fails")
 	}
@@ -286,7 +286,7 @@ func TestSetSOPIN_HashPINError(t *testing.T) {
 	store := newInternalMemKV()
 	a := newInternalSOAuth(t, store)
 
-	err := a.SetSOPIN(context.Background(), "tenant-1", []byte("some-pin"))
+	err := a.SetSOPIN(context.Background(), "tenant-1", sealTestPIN(t, []byte("some-pin")))
 	if err == nil {
 		t.Fatal("expected error when hashPIN fails due to cryptoRandRead failure")
 	}
@@ -301,7 +301,7 @@ func TestSetSOPIN_StorePutError(t *testing.T) {
 	// Set putErr only — Get will return nil (no entry), then Put fails.
 	store.putErr = fmt.Errorf("injected put failure")
 
-	err := a.SetSOPIN(context.Background(), "tenant-1", []byte("some-pin"))
+	err := a.SetSOPIN(context.Background(), "tenant-1", sealTestPIN(t, []byte("some-pin")))
 	if err == nil {
 		t.Fatal("expected error when store.Put fails")
 	}
@@ -319,7 +319,7 @@ func TestRotateSOPIN_HashPINError(t *testing.T) {
 	a := newInternalSOAuth(t, store)
 
 	// First set the PIN normally.
-	if err := a.SetSOPIN(context.Background(), "tenant-1", []byte("old-pin")); err != nil {
+	if err := a.SetSOPIN(context.Background(), "tenant-1", sealTestPIN(t, []byte("old-pin"))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 
@@ -341,7 +341,7 @@ func TestRotateSOPIN_StorePutError(t *testing.T) {
 	a := newInternalSOAuth(t, store)
 
 	// Set PIN normally.
-	if err := a.SetSOPIN(context.Background(), "tenant-1", []byte("old-pin")); err != nil {
+	if err := a.SetSOPIN(context.Background(), "tenant-1", sealTestPIN(t, []byte("old-pin"))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 

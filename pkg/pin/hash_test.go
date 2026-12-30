@@ -71,7 +71,7 @@ func TestHashPINWithConfig_Argon2id_RoundTrip(t *testing.T) {
 	cfg.Threads = 1
 	cfg.SaltLen = 8
 
-	record, err := hashPINWithConfig("test-pin", cfg)
+	record, err := hashPINWithConfig([]byte("test-pin"), cfg)
 	if err != nil {
 		t.Fatalf("hashPINWithConfig: %v", err)
 	}
@@ -84,14 +84,14 @@ func TestHashPINWithConfig_Argon2id_RoundTrip(t *testing.T) {
 	if len(record.Hash) != int(cfg.KeyLen) {
 		t.Fatalf("len(Hash) = %d, want %d", len(record.Hash), cfg.KeyLen)
 	}
-	ok, err := verifyPINRecord("test-pin", record)
+	ok, err := verifyPINRecord([]byte("test-pin"), record)
 	if err != nil {
 		t.Fatalf("verifyPINRecord: %v", err)
 	}
 	if !ok {
 		t.Fatal("verifyPINRecord with correct PIN: want true")
 	}
-	ok, err = verifyPINRecord("wrong-pin", record)
+	ok, err = verifyPINRecord([]byte("wrong-pin"), record)
 	if err != nil {
 		t.Fatalf("verifyPINRecord (wrong): %v", err)
 	}
@@ -111,7 +111,7 @@ func TestVerifyArgon2id_RecordWithoutParamsFailsClosed(t *testing.T) {
 	cfg.KeyLen = 32
 	cfg.SaltLen = 16
 
-	full, err := hashPINWithConfig("legacy-pin", cfg)
+	full, err := hashPINWithConfig([]byte("legacy-pin"), cfg)
 	if err != nil {
 		t.Fatalf("hashPINWithConfig: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestVerifyArgon2id_RecordWithoutParamsFailsClosed(t *testing.T) {
 		Salt:      full.Salt,
 		// Params intentionally nil.
 	}
-	if _, err := verifyPINRecord("legacy-pin", noParams); err == nil {
+	if _, err := verifyPINRecord([]byte("legacy-pin"), noParams); err == nil {
 		t.Fatal("verifyPINRecord with no Params: want an error, got nil")
 	}
 }
@@ -149,21 +149,21 @@ func TestHashPINWithConfig_PBKDF2_AllSupportedHashes(t *testing.T) {
 				KeyLen:     32,
 				SaltLen:    16,
 			}
-			record, err := hashPINWithConfig("pbkdf2-pin", cfg)
+			record, err := hashPINWithConfig([]byte("pbkdf2-pin"), cfg)
 			if err != nil {
 				t.Fatalf("hashPINWithConfig: %v", err)
 			}
 			if record.Algorithm != string(HashPBKDF2) {
 				t.Fatalf("Algorithm = %q, want %q", record.Algorithm, HashPBKDF2)
 			}
-			ok, err := verifyPINRecord("pbkdf2-pin", record)
+			ok, err := verifyPINRecord([]byte("pbkdf2-pin"), record)
 			if err != nil {
 				t.Fatalf("verifyPINRecord: %v", err)
 			}
 			if !ok {
 				t.Fatal("verifyPINRecord with correct PIN: want true")
 			}
-			ok, err = verifyPINRecord("wrong-pin", record)
+			ok, err = verifyPINRecord([]byte("wrong-pin"), record)
 			if err != nil {
 				t.Fatalf("verifyPINRecord (wrong): %v", err)
 			}
@@ -182,7 +182,7 @@ func TestHashPINWithConfig_PBKDF2_UnsupportedHashRejected(t *testing.T) {
 		KeyLen:     32,
 		SaltLen:    16,
 	}
-	_, err := hashPINWithConfig("any-pin", cfg)
+	_, err := hashPINWithConfig([]byte("any-pin"), cfg)
 	if err == nil {
 		t.Fatal("hashPINWithConfig with bogus hash: want err, got nil")
 	}
@@ -202,7 +202,7 @@ func TestVerifyPBKDF2_CorruptedParams(t *testing.T) {
 		Salt:      []byte{4, 5, 6},
 		Params:    []byte("not-json"),
 	}
-	_, err := verifyPINRecord("anything", record)
+	_, err := verifyPINRecord([]byte("anything"), record)
 	if err == nil {
 		t.Fatal("verifyPINRecord with corrupted params: want err, got nil")
 	}
@@ -221,7 +221,7 @@ func TestVerifyPBKDF2_UnsupportedHashInRecord(t *testing.T) {
 		Salt:      []byte{4, 5, 6},
 		Params:    params,
 	}
-	_, err = verifyPINRecord("anything", record)
+	_, err = verifyPINRecord([]byte("anything"), record)
 	if err == nil {
 		t.Fatal("verifyPINRecord with unsupported hash: want err, got nil")
 	}
@@ -236,7 +236,7 @@ func TestHashPINWithConfig_UnsupportedAlgorithm(t *testing.T) {
 		Algorithm: "bcrypt",
 		SaltLen:   16,
 	}
-	_, err := hashPINWithConfig("any", cfg)
+	_, err := hashPINWithConfig([]byte("any"), cfg)
 	if !errors.Is(err, ErrUnsupportedHashAlgorithm) {
 		t.Fatalf("err = %v, want ErrUnsupportedHashAlgorithm", err)
 	}
@@ -244,7 +244,7 @@ func TestHashPINWithConfig_UnsupportedAlgorithm(t *testing.T) {
 
 func TestVerifyPINRecord_UnsupportedAlgorithm(t *testing.T) {
 	record := &PINRecord{Algorithm: "bcrypt"}
-	_, err := verifyPINRecord("any", record)
+	_, err := verifyPINRecord([]byte("any"), record)
 	if !errors.Is(err, ErrUnsupportedHashAlgorithm) {
 		t.Fatalf("err = %v, want ErrUnsupportedHashAlgorithm", err)
 	}
