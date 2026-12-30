@@ -331,7 +331,7 @@ func TestRecoverJournal_ApplyBufferedOpsErrorPropagates(t *testing.T) {
 // decodeJournal — TestDecodeJournal_RejectsGarbage only reaches the header
 // check (missing/short magic). None of those cases are long enough to enter
 // the per-record loop, so every truncation INSIDE a record, and the
-// unknown-tag branch, were unexercised.
+// unknown-tag branch, are checked here.
 // ---------------------------------------------------------------------------
 
 func sealedJournalBody(body []byte) []byte {
