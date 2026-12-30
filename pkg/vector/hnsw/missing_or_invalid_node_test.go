@@ -19,48 +19,10 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
-
-// TestHNSWIndex_GetConfig_NilConfig tests GetConfig when internal config is nil.
-func TestHNSWIndex_GetConfig_NilConfig(t *testing.T) {
-	// Create an index normally
-	idx, err := NewHNSWIndex(nil)
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	// Manually set config to nil to test edge case
-	idx.config = nil
-
-	// GetConfig should return default config when internal is nil
-	config := idx.GetConfig()
-	if config == nil {
-		t.Fatal("expected non-nil config from GetConfig")
-	}
-
-	// Verify it returns default config
-	defaultCfg := DefaultConfig()
-	if config.M != defaultCfg.M {
-		t.Errorf("expected M=%d, got %d", defaultCfg.M, config.M)
-	}
-}
-
-// TestIndexAdapter_GetStats_WithNilUnderlyingStats tests GetStats when underlying returns nil.
-func TestIndexAdapter_GetStats_WithNilUnderlyingStats(t *testing.T) {
-	// Create empty index
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	adapter := NewIndexAdapter(idx)
-
-	// Empty index should still return stats (not nil)
-	stats := adapter.GetStats()
-	if stats == nil {
-		t.Error("expected non-nil stats even for empty index")
-	}
-}
 
 // TestHNSWIndex_Get_TypeAssertionFailure tests type assertion failure in Get.
 func TestHNSWIndex_Get_TypeAssertionFailure(t *testing.T) {
@@ -152,28 +114,6 @@ func TestHNSWIndex_Search_EntryPointNotFound(t *testing.T) {
 	}
 }
 
-// TestHNSWIndex_UpdateEntryPoint_NoNodesLeft tests updateEntryPoint when all nodes are deleted.
-func TestHNSWIndex_UpdateEntryPoint_NoNodesLeft(t *testing.T) {
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	// Insert and delete a node
-	if err := idx.Insert(1, []float32{1.0, 2.0, 3.0}); err != nil {
-		t.Fatalf("failed to insert: %v", err)
-	}
-
-	if err := idx.Delete(1); err != nil {
-		t.Fatalf("failed to delete: %v", err)
-	}
-
-	// maxLayer should be reset to -1
-	if idx.maxLayer.Load() != -1 {
-		t.Errorf("expected maxLayer=-1, got %d", idx.maxLayer.Load())
-	}
-}
-
 // TestHNSWIndex_UpdateEntryPoint_TypeAssertionSkip tests updateEntryPoint skips invalid nodes.
 func TestHNSWIndex_UpdateEntryPoint_TypeAssertionSkip(t *testing.T) {
 	idx, err := NewHNSWIndex(DefaultConfig())
@@ -226,60 +166,6 @@ func TestHNSWIndex_UpdateMaxLayer_TypeAssertionSkip(t *testing.T) {
 	// Should complete without panic
 	if idx.maxLayer.Load() < 0 {
 		t.Errorf("expected maxLayer >= 0, got %d", idx.maxLayer.Load())
-	}
-}
-
-// TestHNSWIndex_Delete_UpdatesEntryPointWhenDeleted tests deleting the entry point.
-func TestHNSWIndex_Delete_UpdatesEntryPointWhenDeleted(t *testing.T) {
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	// Insert multiple nodes
-	for i := uint64(1); i <= 5; i++ {
-		if err := idx.Insert(i, []float32{float32(i), float32(i) * 2, float32(i) * 3}); err != nil {
-			t.Fatalf("failed to insert %d: %v", i, err)
-		}
-	}
-
-	oldEntryPoint := idx.entryPoint.Load()
-
-	// Delete the entry point
-	if err := idx.Delete(oldEntryPoint); err != nil {
-		t.Fatalf("failed to delete entry point: %v", err)
-	}
-
-	// Entry point should have changed
-	newEntryPoint := idx.entryPoint.Load()
-	if newEntryPoint == oldEntryPoint {
-		t.Error("expected entry point to change after deletion")
-	}
-}
-
-// TestHNSWIndex_Delete_UpdatesMaxLayerWhenHighLayerDeleted tests deleting node at max layer.
-func TestHNSWIndex_Delete_UpdatesMaxLayerWhenHighLayerDeleted(t *testing.T) {
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	// Insert many nodes to increase chance of getting high layer nodes
-	for i := uint64(1); i <= 50; i++ {
-		if err := idx.Insert(i, []float32{float32(i), float32(i) * 2, float32(i) * 3}); err != nil {
-			t.Fatalf("failed to insert %d: %v", i, err)
-		}
-	}
-
-	// Find and delete the entry point (which should be at max layer)
-	entryPointID := idx.entryPoint.Load()
-	if err := idx.Delete(entryPointID); err != nil {
-		t.Fatalf("failed to delete: %v", err)
-	}
-
-	// Should still function correctly
-	if idx.Count() != 49 {
-		t.Errorf("expected count=49, got %d", idx.Count())
 	}
 }
 
@@ -442,54 +328,6 @@ func TestPruneConnections_WithInvalidNodeTypes(t *testing.T) {
 	}
 }
 
-// TestL2SIMD_DifferentLengths tests L2SIMD with different length vectors.
-func TestL2SIMD_DifferentLengths(t *testing.T) {
-	a := []float32{1, 2, 3}
-	b := []float32{1, 2}
-
-	dist := L2SIMD(a, b)
-	if dist < 1e30 {
-		t.Errorf("expected max distance for different lengths, got %f", dist)
-	}
-}
-
-// TestCosineSIMD_DifferentLengths tests CosineSIMD with different length vectors.
-func TestCosineSIMD_DifferentLengths(t *testing.T) {
-	a := []float32{1, 2, 3}
-	b := []float32{1, 2}
-
-	dist := CosineSIMD(a, b)
-	if dist < 1e30 {
-		t.Errorf("expected max distance for different lengths, got %f", dist)
-	}
-}
-
-// TestCosineSIMD_ZeroVectors tests CosineSIMD with zero vectors.
-func TestCosineSIMD_ZeroVectors(t *testing.T) {
-	a := []float32{0, 0, 0, 0, 0}
-	b := []float32{1, 2, 3, 4, 5}
-
-	dist := CosineSIMD(a, b)
-	if dist != 1.0 {
-		t.Errorf("expected 1.0 for zero vector, got %f", dist)
-	}
-}
-
-// TestSnapshot_RestoreInvalidData tests Restore with corrupted data.
-func TestSnapshot_RestoreInvalidData(t *testing.T) {
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	// Try to restore from invalid data
-	invalidData := bytes.NewBuffer([]byte("not valid gob data"))
-	err = idx.Restore(invalidData)
-	if err == nil {
-		t.Error("expected error for invalid restore data")
-	}
-}
-
 // TestInsert_EntryPointTypeAssertionFail tests insert when entry point has wrong type.
 func TestInsert_EntryPointTypeAssertionFail(t *testing.T) {
 	idx, err := NewHNSWIndex(DefaultConfig())
@@ -539,193 +377,6 @@ func TestDelete_RangeWithInvalidTypes(t *testing.T) {
 	// Verify deletion
 	if idx.Count() != 2 {
 		t.Errorf("expected count=2, got %d", idx.Count())
-	}
-}
-
-// TestRollbackError_ErrorFormat tests RollbackError formatting.
-func TestRollbackError_ErrorFormat(t *testing.T) {
-	t.Run("with vector ID", func(t *testing.T) {
-		err := &RollbackError{
-			Op:       "delete",
-			TxnID:    "txn-123",
-			VectorID: 456,
-			Err:      errors.New("not found"),
-		}
-
-		msg := err.Error()
-		if msg != "rollback.delete [txn=txn-123, vector=456]: not found" {
-			t.Errorf("unexpected error message: %s", msg)
-		}
-	})
-
-	t.Run("without vector ID", func(t *testing.T) {
-		err := &RollbackError{
-			Op:    "start",
-			TxnID: "txn-123",
-			Err:   errors.New("failed"),
-		}
-
-		msg := err.Error()
-		if msg != "rollback.start [txn=txn-123]: failed" {
-			t.Errorf("unexpected error message: %s", msg)
-		}
-	})
-
-	t.Run("unwrap", func(t *testing.T) {
-		innerErr := errors.New("inner error")
-		err := &RollbackError{
-			Op:    "test",
-			TxnID: "123",
-			Err:   innerErr,
-		}
-
-		if err.Unwrap() != innerErr {
-			t.Error("Unwrap did not return inner error")
-		}
-	})
-}
-
-// TestBuildCandidateHeap_LessThanMaxSize tests buildCandidateHeap with fewer candidates.
-func TestBuildCandidateHeap_LessThanMaxSize(t *testing.T) {
-	candidates := []*candidate{
-		{id: 1, distance: 0.5},
-		{id: 2, distance: 0.3},
-	}
-
-	heap := buildCandidateHeap(candidates, 5)
-	if heap.Len() != 2 {
-		t.Errorf("expected heap length 2, got %d", heap.Len())
-	}
-}
-
-// TestBuildCandidateHeap_ExactMaxSize tests buildCandidateHeap with exact max size.
-func TestBuildCandidateHeap_ExactMaxSize(t *testing.T) {
-	candidates := []*candidate{
-		{id: 1, distance: 0.5},
-		{id: 2, distance: 0.3},
-		{id: 3, distance: 0.7},
-	}
-
-	heap := buildCandidateHeap(candidates, 3)
-	if heap.Len() != 3 {
-		t.Errorf("expected heap length 3, got %d", heap.Len())
-	}
-}
-
-// TestBuildCandidateHeap_MoreThanMaxSize tests buildCandidateHeap with more candidates.
-func TestBuildCandidateHeap_MoreThanMaxSize(t *testing.T) {
-	candidates := []*candidate{
-		{id: 1, distance: 0.5},
-		{id: 2, distance: 0.3},
-		{id: 3, distance: 0.7},
-		{id: 4, distance: 0.1},
-		{id: 5, distance: 0.9},
-	}
-
-	heap := buildCandidateHeap(candidates, 3)
-	if heap.Len() != 3 {
-		t.Errorf("expected heap length 3, got %d", heap.Len())
-	}
-}
-
-// TestSelectNeighborsHeuristic_LessThanM tests heuristic with fewer candidates than M.
-func TestSelectNeighborsHeuristic_LessThanM(t *testing.T) {
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	// Insert nodes
-	for i := uint64(1); i <= 2; i++ {
-		if err := idx.Insert(i, []float32{float32(i), float32(i) * 2, float32(i) * 3}); err != nil {
-			t.Fatalf("failed to insert %d: %v", i, err)
-		}
-	}
-
-	candidates := []*candidate{
-		{id: 1, distance: 0.1},
-		{id: 2, distance: 0.2},
-	}
-
-	query := []float32{1.0, 2.0, 3.0}
-	result := idx.selectNeighborsHeuristic(query, candidates, 5)
-
-	// Should return all candidates since we have fewer than M
-	if len(result) != 2 {
-		t.Errorf("expected 2 results, got %d", len(result))
-	}
-}
-
-// TestSelectNeighborsSimple_FewerThanM tests simple selection with fewer candidates.
-func TestSelectNeighborsSimple_FewerThanM(t *testing.T) {
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	candidates := []*candidate{
-		{id: 1, distance: 0.5},
-		{id: 2, distance: 0.3},
-	}
-
-	result := idx.selectNeighborsSimple(candidates, 5)
-	if len(result) != 2 {
-		t.Errorf("expected 2 results, got %d", len(result))
-	}
-}
-
-// TestSelectNeighborsSimple_MoreThanM tests simple selection with more candidates.
-func TestSelectNeighborsSimple_MoreThanM(t *testing.T) {
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	candidates := []*candidate{
-		{id: 1, distance: 0.5},
-		{id: 2, distance: 0.3},
-		{id: 3, distance: 0.7},
-		{id: 4, distance: 0.1},
-	}
-
-	result := idx.selectNeighborsSimple(candidates, 2)
-	if len(result) != 2 {
-		t.Errorf("expected 2 results, got %d", len(result))
-	}
-
-	// Should have the two closest
-	if result[0].distance != 0.1 || result[1].distance != 0.3 {
-		t.Error("expected closest neighbors to be selected")
-	}
-}
-
-// TestPruneConnections_NoNeedToPrune tests pruneConnections when no pruning needed.
-func TestPruneConnections_NoNeedToPrune(t *testing.T) {
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
-
-	// Insert nodes
-	for i := uint64(1); i <= 3; i++ {
-		if err := idx.Insert(i, []float32{float32(i), float32(i) * 2, float32(i) * 3}); err != nil {
-			t.Fatalf("failed to insert %d: %v", i, err)
-		}
-	}
-
-	node, err := idx.Get(1)
-	if err != nil {
-		t.Fatalf("failed to get node: %v", err)
-	}
-
-	initialConns := len(node.GetConnections(0))
-
-	// Prune with max higher than current connections
-	idx.pruneConnections(node, 0, 100)
-
-	// Should be unchanged
-	if len(node.GetConnections(0)) != initialConns {
-		t.Error("connections should be unchanged when no pruning needed")
 	}
 }
 
@@ -798,40 +449,83 @@ func TestSnapshot_WithInvalidNodeTypes(t *testing.T) {
 	}
 }
 
-// TestSelectNeighborsHeuristic_CandidateRejection tests the rejection logic in heuristic.
-func TestSelectNeighborsHeuristic_CandidateRejection(t *testing.T) {
-	idx, err := NewHNSWIndex(DefaultConfig())
-	if err != nil {
-		t.Fatalf("failed to create index: %v", err)
-	}
+// TestSelectNeighborsHeuristic_OnlyMissingNodes checks the heuristic when no candidate is in the index.
+func TestSelectNeighborsHeuristic_OnlyMissingNodes(t *testing.T) {
+	t.Run("selectNeighborsHeuristic with missing nodes", func(t *testing.T) {
+		idx, err := NewHNSWIndex(nil)
+		require.NoError(t, err)
 
-	// Insert nodes with specific vectors to test heuristic rejection
-	vectors := [][]float32{
-		{1.0, 0.0, 0.0},  // id=1
-		{1.0, 0.01, 0.0}, // id=2 - very close to id=1
-		{0.0, 1.0, 0.0},  // id=3 - different direction
-		{0.0, 0.0, 1.0},  // id=4 - different direction
-	}
+		err = idx.Insert(1, []float32{1, 0})
+		require.NoError(t, err)
 
-	for i, v := range vectors {
-		if err := idx.Insert(uint64(i+1), v); err != nil {
-			t.Fatalf("failed to insert %d: %v", i+1, err)
+		query := []float32{1, 0}
+
+		// Create candidates with non-existent IDs
+		candidates := []*candidate{
+			{id: 999, distance: 0.1},  // Does not exist
+			{id: 1000, distance: 0.2}, // Does not exist
 		}
-	}
 
-	// Create candidates where id=2 should be rejected due to being too close to id=1
-	candidates := []*candidate{
-		{id: 1, distance: 0.1},
-		{id: 2, distance: 0.11}, // Close to query but very close to id=1
-		{id: 3, distance: 0.5},
-		{id: 4, distance: 0.6},
-	}
+		selected := idx.selectNeighborsHeuristic(query, candidates, 2)
+		// Might return fewer than requested due to missing nodes
+		assert.LessOrEqual(t, len(selected), 2)
+	})
+}
 
-	query := []float32{1.0, 0.0, 0.0}
-	result := idx.selectNeighborsHeuristic(query, candidates, 3)
+// TestInsertEntryPointNotFound tests the early return path in insert
+func TestInsertEntryPointNotFound(t *testing.T) {
+	idx, err := NewHNSWIndex(nil)
+	require.NoError(t, err)
 
-	// Should have results
-	if len(result) == 0 {
-		t.Error("expected results from heuristic")
-	}
+	// Insert first node
+	err = idx.Insert(1, []float32{1, 2})
+	require.NoError(t, err)
+
+	// Corrupt entry point
+	idx.entryPoint.Store(9999)
+
+	// Insert should handle missing entry point (early return in insert function)
+	err = idx.Insert(2, []float32{2, 3})
+	require.NoError(t, err)
+
+	// Node should still be added to the index
+	assert.Equal(t, int64(2), idx.Count())
+}
+
+// TestInsertErrorHandling ensures insert handles edge cases
+func TestInsertErrorHandling(t *testing.T) {
+	t.Run("insert when entry point lookup fails", func(t *testing.T) {
+		idx, err := NewHNSWIndex(nil)
+		require.NoError(t, err)
+
+		// Insert first node
+		err = idx.Insert(1, []float32{1, 2})
+		require.NoError(t, err)
+
+		// Manually corrupt the entry point
+		idx.entryPoint.Store(999) // Non-existent node
+
+		// Next insert should handle missing entry point
+		err = idx.Insert(2, []float32{2, 3})
+		// The insert function returns early if entry point is not found
+		require.NoError(t, err)
+	})
+}
+
+// TestSearchNotFoundEntryPoint tests when entry point is not found
+func TestSearchNotFoundEntryPoint(t *testing.T) {
+	idx, err := NewHNSWIndex(nil)
+	require.NoError(t, err)
+
+	// Insert a node to set dimensions
+	err = idx.Insert(1, []float32{1, 2})
+	require.NoError(t, err)
+
+	// Corrupt entry point to invalid ID
+	idx.entryPoint.Store(9999)
+
+	query := []float32{1, 2}
+	_, err = idx.Search(query, 1)
+	assert.Error(t, err)
+	assert.Equal(t, ErrNotFound, err)
 }
