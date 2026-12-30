@@ -114,6 +114,7 @@ func TestRESTVector_ReportsSDKIndexTypes(t *testing.T) {
 			"namespaces": []interface{}{
 				map[string]interface{}{"namespace": "a", "index_type": "FLAT"},
 				map[string]interface{}{"namespace": "b", "index_type": "HNSW"},
+				map[string]interface{}{"namespace": "c", "index_type": "IVF_PQ"},
 			},
 		})
 	})
@@ -137,11 +138,14 @@ func TestRESTVector_ReportsSDKIndexTypes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListNamespaces: %v", err)
 	}
-	if len(list.Namespaces) != 2 {
-		t.Fatalf("namespaces: %d, want 2", len(list.Namespaces))
+	want := []transport.VectorIndexType{transport.IndexFlat, transport.IndexHNSW, transport.IndexIVFPQ}
+	if len(list.Namespaces) != len(want) {
+		t.Fatalf("namespaces: %d, want %d", len(list.Namespaces), len(want))
 	}
-	if list.Namespaces[0].IndexType != transport.IndexFlat || list.Namespaces[1].IndexType != transport.IndexHNSW {
-		t.Errorf("ListNamespaces index types: %q, %q", list.Namespaces[0].IndexType, list.Namespaces[1].IndexType)
+	for i, indexType := range want {
+		if got := list.Namespaces[i].IndexType; got != indexType {
+			t.Errorf("ListNamespaces index type %d: %q, want %q", i, got, indexType)
+		}
 	}
 }
 

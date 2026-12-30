@@ -45,6 +45,7 @@ func TestCreateNamespace_IndexTypeSent(t *testing.T) {
 		transport.IndexHNSW:    pb.VectorIndexType_INDEX_HNSW,
 		transport.IndexFlat:    pb.VectorIndexType_INDEX_FLAT,
 		transport.IndexIVFFlat: pb.VectorIndexType_INDEX_IVF_FLAT,
+		transport.IndexIVFPQ:   pb.VectorIndexType_INDEX_IVF_PQ,
 		"FLAT":                 pb.VectorIndexType_INDEX_FLAT,
 		"IVF":                  pb.VectorIndexType_INDEX_IVF_FLAT,
 		"Ivf_Flat":             pb.VectorIndexType_INDEX_IVF_FLAT,
