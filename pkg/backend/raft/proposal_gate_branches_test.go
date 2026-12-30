@@ -26,6 +26,7 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"github.com/stretchr/testify/require"
 )
 
 // A nil host has no gate: it admits every proposal and drains at once.
@@ -140,6 +141,8 @@ func TestProposalGate_DrainWaitsForAnAdmittedAdapterProposal(t *testing.T) {
 	<-entered
 	drained := make(chan error, 1)
 	go func() { drained <- DrainProposals(h, time.Minute) }()
+	// The drain must not end while the proposal is submitted: only a period in
+	// which nothing happens can show that.
 	select {
 	case err := <-drained:
 		t.Fatalf("DrainProposals returned (%v) with the proposal still submitted", err)
@@ -162,15 +165,9 @@ func TestProposalGate_CollectedHostIsForgotten(t *testing.T) {
 	key := weak.Make(h)
 	h = nil
 	_ = h
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	require.Eventually(t, func() bool {
 		runtime.GC()
-		if _, ok := proposalGates.Load(key); !ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("a collected host's gate stayed in proposalGates")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		_, ok := proposalGates.Load(key)
+		return !ok
+	}, 10*time.Second, 10*time.Millisecond, "a collected host's gate stayed in proposalGates")
 }

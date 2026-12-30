@@ -151,7 +151,7 @@ func TestNodeStoreMigration_RollbackOnCopyFailure(t *testing.T) {
 	}
 }
 
-// TestReencrypt_ContextCancelled covers the ctx-cancellation branches.
+// TestReencrypt_ContextCancelled: a cancelled context stops a re-encryption.
 func TestReencrypt_ContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	noneEnc := newNoneEncryptor(t, "n")
@@ -165,7 +165,7 @@ func TestReencrypt_ContextCancelled(t *testing.T) {
 	}
 }
 
-// TestReencryptStoreFiles_Subdir covers the directory-recursion branch.
+// TestReencryptStoreFiles_Subdir: files in a subdirectory are re-encrypted too.
 func TestReencryptStoreFiles_Subdir(t *testing.T) {
 	ctx := context.Background()
 	srcDir := t.TempDir() + "/store"
@@ -183,8 +183,8 @@ func TestReencryptStoreFiles_Subdir(t *testing.T) {
 	}
 }
 
-// TestVerifyReencryptedStore_ValueMismatch covers the value-mismatch branch
-// (distinct from the count/key-mismatch branch).
+// TestVerifyReencryptedStore_ValueMismatch: the verification refuses a store
+// whose keys match but whose value differs.
 func TestVerifyReencryptedStore_ValueMismatch(t *testing.T) {
 	ctx := context.Background()
 	srcDir := t.TempDir() + "/s"
@@ -200,7 +200,8 @@ func TestVerifyReencryptedStore_ValueMismatch(t *testing.T) {
 	}
 }
 
-// TestReencryptPebbleStore_OpenErrors covers the open-error branches.
+// TestReencryptPebbleStore_OpenErrors: a store that cannot be opened fails the
+// re-encryption.
 func TestReencryptPebbleStore_OpenErrors(t *testing.T) {
 	ctx := context.Background()
 	noneEnc := atrest.New(nil) // disabled encryptor (plaintext) — valid

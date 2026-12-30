@@ -22,11 +22,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-// TestBackendIsolationConflict_ReasonByBackend pins OD-7 as reworded by
-// ruling 1888 (QR-9e): the refusal ResolveBinding returns for a file or
-// objstore database of a volume- or raft-isolated tenant carries the typed
-// reason, and its message names every reason that applies -- for objstore
-// both of OD-7's: key names leak, and the data leaves the tenant's root.
+// TestBackendIsolationConflict_ReasonByBackend pins the refusal
+// ResolveBinding returns for a file or objstore database of a volume- or
+// raft-isolated tenant: it carries the typed reason, and its message names
+// every reason that applies -- for objstore both: key names leak, and the data
+// leaves the tenant's root.
 func TestBackendIsolationConflict_ReasonByBackend(t *testing.T) {
 	tests := []struct {
 		backend  BackendType

@@ -14,6 +14,7 @@
 package placement
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -53,5 +54,29 @@ func TestRefusalMessagesNameWhatWasRefused(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestInsufficientNodesError_Error pins the human-readable message.
+func TestInsufficientNodesError_Error(t *testing.T) {
+	e := &InsufficientNodesError{Have: 1, Need: 3}
+	want := "placement: insufficient healthy nodes: have 1, need 3"
+	if e.Error() != want {
+		t.Fatalf("Error() = %q, want %q", e.Error(), want)
+	}
+}
+
+// TestStoreError_Error pins the message with and without a database name.
+func TestStoreError_Error(t *testing.T) {
+	withDB := &StoreError{TenantID: "acme", Database: "orders", Op: "put", Err: errBackend}
+	if got, want := withDB.Error(), "placement: put acme/orders: backend boom"; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	tenantOnly := &StoreError{TenantID: "acme", Op: "list", Err: errBackend}
+	if got, want := tenantOnly.Error(), "placement: list acme: backend boom"; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	if !errors.Is(withDB, errBackend) {
+		t.Fatalf("Unwrap did not expose underlying error")
 	}
 }

@@ -381,3 +381,42 @@ func TestAccountant_UsageFlooredAtZero(t *testing.T) {
 		t.Fatalf("reserve after floor: %v", err)
 	}
 }
+
+// TestAccountant_LoadBaseToleratesLookupFailure verifies a quota-lookup error is
+// treated as a zero base so the write path is never blocked.
+func TestAccountant_LoadBaseToleratesLookupFailure(t *testing.T) {
+	errQuotas := func(context.Context, string) (*Quotas, error) {
+		return nil, errors.New("lookup boom")
+	}
+	a, err := NewAccountant(AccountantConfig{
+		Quotas: errQuotas,
+		Flush:  func(context.Context, string, int64) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("NewAccountant: %v", err)
+	}
+	// Reserve drives loadBase; the failed lookup yields base 0, so this admits.
+	if err := a.Reserve(context.Background(), "t1", 100, 50); err != nil {
+		t.Fatalf("Reserve after lookup failure: %v", err)
+	}
+	if got := a.Usage("t1"); got != 50 {
+		t.Fatalf("usage = %d, want 50 (base treated as zero)", got)
+	}
+}
+
+// TestAccountant_LoadBaseNilQuotas: a tenant without quotas starts from a zero base.
+func TestAccountant_LoadBaseNilQuotas(t *testing.T) {
+	a, err := NewAccountant(AccountantConfig{
+		Quotas: func(context.Context, string) (*Quotas, error) { return nil, nil },
+		Flush:  func(context.Context, string, int64) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("NewAccountant: %v", err)
+	}
+	if err := a.Reserve(context.Background(), "t1", 0, 10); err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	if got := a.Usage("t1"); got != 10 {
+		t.Fatalf("usage = %d, want 10", got)
+	}
+}

@@ -392,3 +392,48 @@ func TestPlace_AllNodesSelectedWhenRFEqualsHealthy(t *testing.T) {
 		t.Fatalf("over-ceiling node n3 must still be selected when RF == healthy count")
 	}
 }
+
+// TestWithEpsilon verifies a positive epsilon is applied while a non-positive
+// value leaves the default in place.
+func TestWithEpsilon(t *testing.T) {
+	topo := &mockTopology{}
+	s, err := NewScheduler(topo, WithEpsilon(0.5))
+	if err != nil {
+		t.Fatalf("NewScheduler: %v", err)
+	}
+	if s.epsilon != 0.5 {
+		t.Fatalf("epsilon = %v, want 0.5", s.epsilon)
+	}
+
+	s2, err := NewScheduler(topo, WithEpsilon(0))
+	if err != nil {
+		t.Fatalf("NewScheduler: %v", err)
+	}
+	if s2.epsilon != DefaultEpsilon {
+		t.Fatalf("epsilon = %v, want default %v", s2.epsilon, DefaultEpsilon)
+	}
+
+	s3, _ := NewScheduler(topo, WithEpsilon(-1))
+	if s3.epsilon != DefaultEpsilon {
+		t.Fatalf("negative epsilon applied = %v, want default", s3.epsilon)
+	}
+}
+
+// TestLessLoaded_TieBreaks verifies the ShardCount and NodeID tie-break tiers.
+func TestLessLoaded_TieBreaks(t *testing.T) {
+	// Equal bytes, fewer shards wins.
+	a := NodeLoad{NodeID: "z", Bytes: 5, ShardCount: 1}
+	b := NodeLoad{NodeID: "a", Bytes: 5, ShardCount: 9}
+	if !lessLoaded(a, b) {
+		t.Fatalf("lessLoaded should prefer fewer shards")
+	}
+	// Equal bytes and shards, lower NodeID wins.
+	c := NodeLoad{NodeID: "a", Bytes: 5, ShardCount: 3}
+	d := NodeLoad{NodeID: "b", Bytes: 5, ShardCount: 3}
+	if !lessLoaded(c, d) {
+		t.Fatalf("lessLoaded should break ties on NodeID")
+	}
+	if lessLoaded(d, c) {
+		t.Fatalf("lessLoaded not antisymmetric on NodeID tie")
+	}
+}

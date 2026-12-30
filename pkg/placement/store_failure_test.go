@@ -39,57 +39,7 @@ func (e *errKV) Watch(context.Context, string) (<-chan WatchEvent, error) {
 	return nil, errBackend
 }
 
-// TestWithEpsilon verifies a positive epsilon is applied while a non-positive
-// value leaves the default in place.
-func TestWithEpsilon(t *testing.T) {
-	topo := &mockTopology{}
-	s, err := NewScheduler(topo, WithEpsilon(0.5))
-	if err != nil {
-		t.Fatalf("NewScheduler: %v", err)
-	}
-	if s.epsilon != 0.5 {
-		t.Fatalf("epsilon = %v, want 0.5", s.epsilon)
-	}
-
-	s2, err := NewScheduler(topo, WithEpsilon(0))
-	if err != nil {
-		t.Fatalf("NewScheduler: %v", err)
-	}
-	if s2.epsilon != DefaultEpsilon {
-		t.Fatalf("epsilon = %v, want default %v", s2.epsilon, DefaultEpsilon)
-	}
-
-	s3, _ := NewScheduler(topo, WithEpsilon(-1))
-	if s3.epsilon != DefaultEpsilon {
-		t.Fatalf("negative epsilon applied = %v, want default", s3.epsilon)
-	}
-}
-
-// TestInsufficientNodesError_Error pins the human-readable message.
-func TestInsufficientNodesError_Error(t *testing.T) {
-	e := &InsufficientNodesError{Have: 1, Need: 3}
-	want := "placement: insufficient healthy nodes: have 1, need 3"
-	if e.Error() != want {
-		t.Fatalf("Error() = %q, want %q", e.Error(), want)
-	}
-}
-
-// TestStoreError_Error covers both the tenant/database and tenant-only renders.
-func TestStoreError_Error(t *testing.T) {
-	withDB := &StoreError{TenantID: "acme", Database: "orders", Op: "put", Err: errBackend}
-	if got, want := withDB.Error(), "placement: put acme/orders: backend boom"; got != want {
-		t.Fatalf("Error() = %q, want %q", got, want)
-	}
-	tenantOnly := &StoreError{TenantID: "acme", Op: "list", Err: errBackend}
-	if got, want := tenantOnly.Error(), "placement: list acme: backend boom"; got != want {
-		t.Fatalf("Error() = %q, want %q", got, want)
-	}
-	if !errors.Is(withDB, errBackend) {
-		t.Fatalf("Unwrap did not expose underlying error")
-	}
-}
-
-// TestSplitPlacementKey covers the key parser's accept and reject paths.
+// TestSplitPlacementKey: the key parser accepts well-formed keys and rejects others.
 func TestSplitPlacementKey(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -147,7 +97,7 @@ func TestStore_BackendErrors(t *testing.T) {
 	}
 }
 
-// TestStore_GetDeleteValidation covers the empty-identity guards on Get/Delete.
+// TestStore_GetDeleteValidation: Get and Delete refuse an empty identity.
 func TestStore_GetDeleteValidation(t *testing.T) {
 	s, _ := NewStore(newFakeKV())
 	ctx := context.Background()
@@ -231,7 +181,7 @@ func TestStore_WatchClosedFeed(t *testing.T) {
 	}
 }
 
-// TestTranslateEvent_UndecodableEvents covers the false-return paths.
+// TestTranslateEvent_UndecodableEvents: an event that cannot be decoded is dropped.
 func TestTranslateEvent_UndecodableEvents(t *testing.T) {
 	cases := []struct {
 		name string
@@ -257,24 +207,5 @@ func TestTranslateEvent_DeleteFromKey(t *testing.T) {
 	ev, ok := translateEvent(WatchEvent{Deleted: true, Key: placementKey("acme", "orders")})
 	if !ok || ev.Type != EventDelete || ev.TenantID != "acme" || ev.Database != "orders" {
 		t.Fatalf("translateEvent = (%+v,%v), want EventDelete acme/orders", ev, ok)
-	}
-}
-
-// TestLessLoaded_TieBreaks verifies the ShardCount and NodeID tie-break tiers.
-func TestLessLoaded_TieBreaks(t *testing.T) {
-	// Equal bytes, fewer shards wins.
-	a := NodeLoad{NodeID: "z", Bytes: 5, ShardCount: 1}
-	b := NodeLoad{NodeID: "a", Bytes: 5, ShardCount: 9}
-	if !lessLoaded(a, b) {
-		t.Fatalf("lessLoaded should prefer fewer shards")
-	}
-	// Equal bytes and shards, lower NodeID wins.
-	c := NodeLoad{NodeID: "a", Bytes: 5, ShardCount: 3}
-	d := NodeLoad{NodeID: "b", Bytes: 5, ShardCount: 3}
-	if !lessLoaded(c, d) {
-		t.Fatalf("lessLoaded should break ties on NodeID")
-	}
-	if lessLoaded(d, c) {
-		t.Fatalf("lessLoaded not antisymmetric on NodeID tie")
 	}
 }
