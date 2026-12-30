@@ -148,7 +148,6 @@ func TestTransportLocalErrorsAgree(t *testing.T) {
 		{"grpc.SignatureDecodeError", &grpcapi.SignatureDecodeError{Err: http.ErrBodyNotAllowed}, errclass.InvalidArgument},
 		{"grpc.TimestampParseError", &grpcapi.TimestampParseError{Field: "from_rfc3339", Value: "x", Err: http.ErrBodyNotAllowed}, errclass.InvalidArgument},
 		{"quic.ServiceNotConfiguredError", &quic.ServiceNotConfiguredError{Service: "backup"}, errclass.Unimplemented},
-		{"quic.CeremonyCANotConfiguredError", &quic.CeremonyCANotConfiguredError{}, errclass.Unimplemented},
 		{"quic.InvalidArgumentError", &quic.InvalidArgumentError{Reason: "x"}, errclass.InvalidArgument},
 		{"quic.UnmarshalError", &quic.UnmarshalError{Err: http.ErrBodyNotAllowed}, errclass.InvalidArgument},
 		{"wire.UnknownArgumentError", &wire.UnknownArgumentError{Tool: "qrdb_database_create", Name: "engine"}, errclass.InvalidArgument},

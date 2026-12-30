@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 // module_single_descriptor_test.go asserts SPEC row module-single-descriptor
 // on one running node: a module that registers one protobuf service
@@ -92,6 +91,7 @@ const (
 	callServed          callOutcome = "served"
 	callUnauthenticated callOutcome = "unauthenticated"
 	callDenied          callOutcome = "permission denied"
+	callThrottled       callOutcome = "throttled"
 )
 
 // descriptorNode is a running node that serves the shared module on unix,
@@ -213,6 +213,8 @@ func grpcOutcome(err error) callOutcome {
 		return callUnauthenticated
 	case codes.PermissionDenied:
 		return callDenied
+	case codes.ResourceExhausted:
+		return callThrottled
 	default:
 		return callOutcome(err.Error())
 	}
@@ -255,6 +257,8 @@ func (n *descriptorNode) quicCall(t *testing.T, cfg *tls.Config, fullMethod stri
 		return moduletest.Widget{}, callUnauthenticated
 	case wire.StatusPermissionDenied:
 		return moduletest.Widget{}, callDenied
+	case wire.StatusResourceExhausted:
+		return moduletest.Widget{}, callThrottled
 	default:
 		return moduletest.Widget{}, callOutcome(fmt.Sprintf("QUIC status %d", st))
 	}

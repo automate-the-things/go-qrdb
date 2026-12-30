@@ -42,6 +42,7 @@ func newNoneBarrier(t *testing.T) (*StorageBarrier, StorageBackend) {
 // MintKeyedSibling, the second Initialize would fail with ErrAlreadyInitialized
 // and permanently wedge every migration retry.
 func TestMintKeyedSibling_Idempotent(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, _ := newNoneBarrier(t)
 
@@ -337,6 +338,7 @@ func TestMintKeyedShamirSibling_WrappedBlobValidAtCanonicalPath(t *testing.T) {
 // behavior is unchanged: ReopenKeyed still unseals a passphrase target with
 // the supplied credential.
 func TestReopenKeyed_Passphrase_Unseals(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	src, _ := newNoneBarrier(t)
 	sib, err := src.MintKeyedSibling(ctx, ".migrating", NewDeferredSoftwareStrategy(), MustCredentials(context.Background(), []byte("pw")))
@@ -504,6 +506,7 @@ func TestBeginMigrationJournal_RejectsConcurrent(t *testing.T) {
 }
 
 func TestBeginMigrationJournal_RejectsInvalidOptionsAndNonNoneSource(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 
 	// Invalid options short-circuit before any state check.
