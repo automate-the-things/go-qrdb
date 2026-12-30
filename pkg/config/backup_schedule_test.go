@@ -254,3 +254,17 @@ func TestBackupKeyDir_FromEnvironment(t *testing.T) {
 		t.Fatalf("Backup.KeyDir = %q, want the environment's /run/qrdb/backup-keys", cfg.Backup.KeyDir)
 	}
 }
+
+// Two spellings of one destination setting would leave one value unread, so
+// the file is refused by the key it repeats.
+func TestBackupDestination_RefusesASettingSpelledTwice(t *testing.T) {
+	_, err := Load(writeBackupYAML(t, "backup:\n  destination:\n    provider: s3\n    settings:\n      bucket: b\n      forcePathStyle: \"true\"\n      forcepathstyle: \"false\"\n"))
+	if err == nil {
+		t.Fatal("Load() accepted a setting spelled twice")
+	}
+	for _, part := range []string{"backup.destination.settings", "forcePathStyle", "forcepathstyle"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("Load() = %v, want it to name %s", err, part)
+		}
+	}
+}
