@@ -66,8 +66,8 @@ func verifyShareClaim(pub crypto.PublicKey, scopeLabel, username string, nonce, 
 }
 
 // ClaimLabel returns the scope's label in a share-claim message, as the
-// holder names the barrier: "system", "recovery", "tenant:<id>", or
-// "database:<name>". A database is named without its tenant, which the
+// holder names the barrier: "system", "recovery", "tenant:<id>",
+// "tenant-recovery:<id>", or "database:<name>". A database is named without its tenant, which the
 // holder's own identity fixes; the nonce, issued for exactly this scope and
 // holder, binds the rest.
 func (b BarrierScope) ClaimLabel() string {
@@ -76,6 +76,8 @@ func (b BarrierScope) ClaimLabel() string {
 		return TenantClaimLabel(b.tenantID)
 	case scopeDatabase:
 		return DatabaseClaimLabel(b.database)
+	case scopeTenantRecovery:
+		return TenantRecoveryClaimLabel(b.tenantID)
 	case scopeRecovery:
 		return RecoveryClaimLabel
 	default:
@@ -95,6 +97,12 @@ const (
 // TenantClaimLabel returns the claim label of tenantID's barrier.
 func TenantClaimLabel(tenantID string) string {
 	return "tenant:" + tenantID
+}
+
+// TenantRecoveryClaimLabel returns the claim label of tenantID's barrier's
+// recovery domain.
+func TenantRecoveryClaimLabel(tenantID string) string {
+	return "tenant-recovery:" + tenantID
 }
 
 // DatabaseClaimLabel returns the claim label of database's barrier.
