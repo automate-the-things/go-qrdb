@@ -77,6 +77,7 @@ type claimedDropNode struct {
 	reclaimer *pausedReclaimer
 	before    func(write int) error // nil lets every write through; an error stops it
 	writes    int
+	unguarded bool // the catalog's store reports no guarded batch
 }
 
 // pausedReclaimer runs reclaimed when a database's keyspace is gone and the
@@ -248,7 +249,8 @@ func (e *claimedDropEnv) withNeighbours(t *testing.T, n *claimedDropNode) map[st
 }
 
 // requireDropped requires that acme's orders is gone with its data and its
-// leases, that only its fence is left, and that neighbours is untouched.
+// leases, that only its fence and the counters the catalog keeps of every
+// name it ever held are left, and that neighbours is untouched.
 func (e *claimedDropEnv) requireDropped(t *testing.T, neighbours map[string]string, claim string) {
 	t.Helper()
 	e.requireNoRecord(t)
@@ -256,6 +258,11 @@ func (e *claimedDropEnv) requireDropped(t *testing.T, neighbours map[string]stri
 	fence := "data: " + service.DropFenceKey("acme", "orders")
 	require.Equal(t, "\x00dropped"+claim, left[fence])
 	delete(left, fence)
+	for _, counter := range []string{"__sys:dbgeneration/", "__sys:dbrevision/"} {
+		key := "catalog: " + counter + "acme/orders"
+		require.Contains(t, left, key)
+		delete(left, key)
+	}
 	require.Equal(t, neighbours, left)
 }
 
@@ -312,7 +319,9 @@ type claimedDropCatalog struct {
 	node *claimedDropNode
 }
 
-func (c *claimedDropCatalog) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(c.AtomicKVStore) }
+func (c *claimedDropCatalog) HasGuardedBatch() bool {
+	return !c.node.unguarded && kvstore.HasGuardedBatch(c.AtomicKVStore)
+}
 
 func (c *claimedDropCatalog) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if err := c.node.step(); err != nil {
@@ -333,6 +342,10 @@ func (c *claimedDropCatalog) CompareAndDelete(ctx context.Context, key string, e
 		return false, err
 	}
 	return c.AtomicKVStore.CompareAndDelete(ctx, key, expected)
+}
+
+func (c *claimedDropCatalog) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return c.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
 }
 
 func (c *claimedDropCatalog) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
@@ -571,11 +584,12 @@ func TestManagerDropClaimed_LateStoreRemovalAfterRecreateIsRefused(t *testing.T)
 // A drop whose compare would not be part of the write is refused before its
 // first write.
 func TestManagerDropClaimed_RefusedWithoutGuardedBatch(t *testing.T) {
-	requireRefused := func(t *testing.T, e *claimedDropEnv, m *database.Manager, writes *int) {
+	requireRefused := func(t *testing.T, e *claimedDropEnv, m *database.Manager, writes *int, created func()) {
 		t.Helper()
 		db, err := m.CreateForTenant(tenant.WithTenantID(t.Context(), "acme"),
 			database.DatabaseConfig{Name: "orders", Backend: database.BackendMemory})
 		require.NoError(t, err)
+		created()
 		e.fill(t, "acme", "orders")
 		before := e.snapshot(t)
 		*writes = 0
@@ -596,9 +610,10 @@ func TestManagerDropClaimed_RefusedWithoutGuardedBatch(t *testing.T) {
 	eachClaimedDropEnv(t, func(t *testing.T, open func() *claimedDropEnv) {
 		t.Run("the catalog's store", func(t *testing.T) {
 			e := open()
-			e.catalog = kvstore.NewMemoryKVStore()
 			n := e.node(t)
-			requireRefused(t, e, n.Manager, &n.writes)
+			// No create is possible in a store without a guarded batch, so
+			// the store loses it once the database is there.
+			requireRefused(t, e, n.Manager, &n.writes, func() { n.unguarded = true })
 		})
 		t.Run("the data store", func(t *testing.T) {
 			e := open()
@@ -612,12 +627,12 @@ func TestManagerDropClaimed_RefusedWithoutGuardedBatch(t *testing.T) {
 				e.kv = service.NewBackendKVService(e.local)
 			}
 			n := e.node(t)
-			requireRefused(t, e, n.Manager, &n.writes)
+			requireRefused(t, e, n.Manager, &n.writes, func() {})
 		})
 		t.Run("no reclaimer", func(t *testing.T) {
 			e := open()
 			n := &claimedDropNode{}
-			requireRefused(t, e, e.manager(t, &claimedDropCatalog{AtomicKVStore: e.catalog, node: n}), &n.writes)
+			requireRefused(t, e, e.manager(t, &claimedDropCatalog{AtomicKVStore: e.catalog, node: n}), &n.writes, func() {})
 		})
 	})
 }

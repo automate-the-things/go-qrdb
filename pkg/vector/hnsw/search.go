@@ -149,6 +149,10 @@ func (idx *HNSWIndex) SearchBatch(queries [][]float32, k int) ([][]*SearchResult
 	return results, nil
 }
 
+// radiusSearchEf is the search width of a radius search: wide, so that the
+// points within the radius are found.
+const radiusSearchEf = 500
+
 // SearchRadius returns all points within a given radius of the query.
 func (idx *HNSWIndex) SearchRadius(query []float32, radius float32, maxResults int) ([]*SearchResult, error) {
 	if len(query) != int(idx.dimensions.Load()) {
@@ -159,18 +163,13 @@ func (idx *HNSWIndex) SearchRadius(query []float32, radius float32, maxResults i
 		return nil, ErrEmptyIndex
 	}
 
-	// Use a large ef to ensure we find all points within radius
-	oldEf := idx.config.EfSearch
-	idx.config.EfSearch = 500
-	defer func() { idx.config.EfSearch = oldEf }()
-
 	// Perform regular search with large k
 	k := maxResults
 	if k <= 0 || k > int(idx.nodeCount.Load()) {
 		k = int(idx.nodeCount.Load())
 	}
 
-	results, err := idx.Search(query, k)
+	results, err := idx.searchWithEf(query, k, radiusSearchEf)
 	if err != nil {
 		return nil, err
 	}
