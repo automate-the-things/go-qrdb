@@ -1,0 +1,3 @@
+Added:
+
+- **`sdk/go/certreload`: a certificate that is replaced while it is in use (#2857).** `certreload.New` loads a certificate and key from two files, watches them, and loads them again when they change. `GetCertificate` and `GetClientCertificate` go into the options of `sdk/go/tlsconfig`, so a listener, a client or an endpoint of `sdk/go/quiclink` presents the new certificate on its next handshake, and no open connection is lost. Files that cannot be read, or that do not belong together, give a `certreload.Error`, and the certificate in use stays. This is the reloader `qrdbd` already used for its own listeners, moved out of the daemon.

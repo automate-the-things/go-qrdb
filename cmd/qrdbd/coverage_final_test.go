@@ -622,31 +622,6 @@ func TestApplyConfigToFlags_StorageConfig(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// cert_reload.go: NewCertReloader — key dir != cert dir branch (line 82-87)
-// ---------------------------------------------------------------------------
-
-func TestNewCertReloader_KeyDirDifferentFromCertDir(t *testing.T) {
-	certDir := t.TempDir()
-	keyDir := t.TempDir()
-
-	certPEM, keyPEM := testCertPair(t)
-
-	certPath := filepath.Join(certDir, "cert.pem")
-	keyPath := filepath.Join(keyDir, "key.pem")
-	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600))
-	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600))
-
-	r, err := NewCertReloader(certPath, keyPath, testLogger())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = r.Stop() })
-
-	// GetCertificate must work across the separately-watched directories.
-	cert, err := r.GetCertificate(nil)
-	require.NoError(t, err)
-	require.NotNil(t, cert)
-}
-
-// ---------------------------------------------------------------------------
 // start.go: waitForLeaderElection — a wait that ends only with its context
 // ---------------------------------------------------------------------------
 
