@@ -554,7 +554,7 @@ func (s *sealedWatchService) guardEntities(ctx context.Context, open func(contex
 		sub.Release()
 		return nil, err
 	}
-	return servedEntityEvents(ch, sub.Done(), func() {
+	return servedEntityEvents(ctx, ch, sub.Done(), func() {
 		cancel()
 		sub.Release()
 	}), nil
