@@ -936,7 +936,7 @@ func WithHTTP3(enabled bool) NodeOption {
 }
 
 // WithSessionIssuer injects the SessionIssuer that the unified-login
-// ceremony uses to mint, resolve, and revoke opaque bearer tokens after a
+// ceremony uses to mint, refresh, resolve and revoke sessions after a
 // factor proof succeeds. It is forwarded to the in-process embedded
 // transport via embedded.WithSessionIssuer. qrdb owns no session store, so
 // without an issuer the login ceremony can resolve the principal/factor but

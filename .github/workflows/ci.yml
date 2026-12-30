@@ -1,4 +1,8 @@
-# ci-template: v1.89.1 — canonical CI for all first-party Go repos.
+# ci-template: v1.89.2 — canonical CI for all first-party Go repos.
+# v1.89.2 (Tenant Agent order 2026-12-26 21:51Z): the Row job's limit is 25
+# minutes, not 5: on a slow path to GitHub a self-hosted checkout alone took 5
+# to 21 minutes. go-qrdb raises Signatures and CI Gate from 5 to 25 and Code
+# Review Tests from 15 to 30 for the same reason.
 # v1.89.1 (Tenant Agent order 2026-12-26 16:29Z): Preflight, Gitleaks and Queue
 # sweep run on ubuntu-latest on every event again, a merge_group run included.
 # v1.89.0 sent them to a merge queue unit with no hosted overflow, and every
@@ -6522,7 +6526,7 @@ jobs:
     needs: [preflight]
     if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}   # ruling 214: a draft PR runs no CI
     runs-on: ubuntu-latest   # LOCAL (go-qrdb): hosted on every event, a merge_group run included; keep this line when a template copy replaces this file
-    timeout-minutes: 15
+    timeout-minutes: 30   # v1.89.2: room for a slow checkout
     permissions:
       contents: read
     steps:
@@ -6830,7 +6834,7 @@ jobs:
     needs: [preflight]
     runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.89.0: a queue unit in a merge_group run (git and ssh-keygen alone)
     if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
-    timeout-minutes: 5
+    timeout-minutes: 25   # v1.89.2: room for a slow checkout
     permissions:
       contents: read
     steps:
@@ -6952,7 +6956,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}   # v1.55: CI Gate's runner
     # v1.67: never on a held run (preflight's verdict `held`).
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}
-    timeout-minutes: 5
+    timeout-minutes: 25   # v1.89.2: room for a slow checkout
     permissions:
       contents: read
       pull-requests: read
@@ -7036,7 +7040,7 @@ jobs:
     # same-repository PR, so it never waits in the hosted queue; hosted
     # otherwise.
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') }}   # v1.48 (ruling 1024)
-    timeout-minutes: 5
+    timeout-minutes: 25   # v1.89.2: room for a slow checkout
     # v1.53 (Tenant Agent on trusted-firmware #821): with main-{event} a newer
     # push cancels the older main run, and an always() gate then read the
     # cancelled needs and failed, so every superseded main commit showed a red

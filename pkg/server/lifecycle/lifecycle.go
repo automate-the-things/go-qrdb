@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -1587,7 +1588,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		// on this implementation return ErrBarrierNotEnabled.
 		// The fenced adapter carries the transaction plane so CreateTenant can
 		// commit a tenant only while its tombstone is absent, atomically.
-		kvTenantSvc, err := tenant.NewKVTenantService(&fencedKVStoreAdapter{kvStoreAdapter: &kvStoreAdapter{svc: n.KV, idx: n.Index}, tx: n.Transaction}, log)
+		kvTenantSvc, err := tenant.NewKVTenantService(&fencedKVStoreAdapter{
+			kvStoreAdapter:     &kvStoreAdapter{svc: n.KV, idx: n.Index},
+			tx:                 n.Transaction,
+			clusterTrustDomain: infra.ClusterTrustDomain,
+		}, log)
 		if err != nil {
 			return nil, &TenantServiceError{Err: err}
 		}
@@ -1972,11 +1977,12 @@ func wireTenantLogsCloser(svc tenant.TenantServicer, logs service.LogService) {
 // registry or provider, key directory, provider ID and key reference infra
 // carries.
 func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKServicer, error) {
+	audited := service.WithDEKAudit(infra.AuditLogger, infra.AuditFailurePolicy)
 	if infra.DEKProvider != nil {
 		// A composer's device holds its own keys: the key directory, the
 		// key-wrap provider ID and the key reference configure the software
 		// keyring only, so none of them reaches the device.
-		svc, err := service.NewDEKService(infra.DEKProvider)
+		svc, err := service.NewDEKService(infra.DEKProvider, audited)
 		if err != nil {
 			return nil, &DEKServiceError{Err: err}
 		}
@@ -2007,7 +2013,7 @@ func buildDEKService(resolver tenant.StoreResolver, infra Infra) (service.DEKSer
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}
-	svc, err := service.NewDEKService(keyring)
+	svc, err := service.NewDEKService(keyring, audited)
 	if err != nil {
 		return nil, &DEKServiceError{Err: err}
 	}
@@ -2112,6 +2118,27 @@ func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, entitlements bool, 
 type identityQuota struct {
 	checker quota.Checker
 	usage   service.QuotaUsageRecorder
+	log     *slog.Logger
+
+	// owed holds the units whose return failed. They stay counted until the
+	// next reservation of the same tenant and resource returns them.
+	mu   sync.Mutex
+	owed map[quotaUnit]*owedUnits
+}
+
+// quotaUnit names the counter a unit is taken from.
+type quotaUnit struct {
+	tenantID string
+	resource quota.Resource
+}
+
+// owedUnits is how many units one counter is still to be lowered by.
+type owedUnits struct {
+	n int64 // guarded by identityQuota.mu
+
+	// returning is held while the units are returned, so that a create
+	// arriving meanwhile waits for the lowered counter.
+	returning chan struct{}
 }
 
 // IdentityQuotaOptions returns the store options that hold the tenants of
@@ -2143,7 +2170,10 @@ func (q *identityQuota) bind(tenantSvc tenant.TenantServicer, log *slog.Logger) 
 	if err := quotaSvc.RequireCounters(quota.ResourceUsers, quota.ResourceRoles); err != nil {
 		return err
 	}
-	q.checker, q.usage = quotaSvc, tenantSvc
+	if log == nil {
+		log = slog.Default()
+	}
+	q.checker, q.usage, q.log = quotaSvc, tenantSvc, log
 	return nil
 }
 
@@ -2154,6 +2184,7 @@ func (q *identityQuota) Reserve(ctx context.Context, tenantID string, resource q
 	if q.checker == nil {
 		return nil
 	}
+	q.returnOwed(ctx, quotaUnit{tenantID: tenantID, resource: resource})
 	err := q.reserve(ctx, tenantID, resource, held)
 	if exceeded, ok := errors.AsType[*tenant.QuotaExceededError](err); ok {
 		return &quota.ExceededError{TenantID: tenantID, Resource: resource, Current: exceeded.Current, Limit: exceeded.Limit}
@@ -2182,14 +2213,67 @@ func (q *identityQuota) reserve(ctx context.Context, tenantID string, resource q
 }
 
 // Release gives one unit back, under a context detached from the caller's: a
-// create that failed because its deadline expired still returns its slot.
+// create that failed because its deadline expired still returns its slot. A
+// unit whose return fails is owed until the next Reserve.
 func (q *identityQuota) Release(ctx context.Context, tenantID string, resource quota.Resource) {
 	if q.usage == nil {
 		return
 	}
 	rctx, cancel := database.DropRollbackContext(ctx)
 	defer cancel()
-	_, _ = q.usage.DecrementQuotaUsage(rctx, tenantID, resource, 1)
+	unit := quotaUnit{tenantID: tenantID, resource: resource}
+	if q.giveBack(rctx, unit, 1) {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.owed[unit] == nil {
+		if q.owed == nil {
+			q.owed = map[quotaUnit]*owedUnits{}
+		}
+		q.owed[unit] = &owedUnits{returning: make(chan struct{}, 1)}
+	}
+	q.owed[unit].n++
+}
+
+// returnOwed lowers unit's counter by the units whose return failed before.
+// When that fails again they stay owed and the counter stays too high: a
+// create may then be refused below the limit, but none passes beyond it.
+func (q *identityQuota) returnOwed(ctx context.Context, unit quotaUnit) {
+	q.mu.Lock()
+	owed := q.owed[unit]
+	settled := owed == nil || owed.n == 0
+	q.mu.Unlock()
+	if settled {
+		return
+	}
+	select {
+	case owed.returning <- struct{}{}:
+		defer func() { <-owed.returning }()
+	case <-ctx.Done():
+		return
+	}
+	q.mu.Lock()
+	n := owed.n
+	q.mu.Unlock()
+	if n == 0 || !q.giveBack(ctx, unit, n) {
+		return
+	}
+	q.mu.Lock()
+	owed.n -= n
+	q.mu.Unlock()
+}
+
+// giveBack lowers unit's counter by n, and logs and reports a failure to. A
+// tenant without a record has no counter to lower.
+func (q *identityQuota) giveBack(ctx context.Context, unit quotaUnit, n int64) bool {
+	_, err := q.usage.DecrementQuotaUsage(ctx, unit.tenantID, unit.resource, n)
+	if err == nil || errors.Is(err, tenant.ErrTenantNotFound) {
+		return true
+	}
+	q.log.Warn("quota units not returned, retrying before the tenant's next create",
+		"tenant_id", unit.tenantID, "resource", unit.resource.String(), "units", n, "error", err)
+	return false
 }
 
 // credentialServiceOptions binds the barrier registry, when the node has one,
@@ -2589,7 +2673,11 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// Raft consensus. (Previously this used infra.SealBarrier, the
 		// node-local seal store, which left a created tenant invisible to
 		// followers and broke tenant resolution after a leader change/restart.)
-		tenantMetaStore := kvSealBackend{KVStore: newKVStoreAdapter(n.KV, n.Index), tx: n.Transaction}
+		tenantMetaStore := kvSealBackend{
+			KVStore:            newKVStoreAdapter(n.KV, n.Index),
+			tx:                 n.Transaction,
+			clusterTrustDomain: infra.ClusterTrustDomain,
+		}
 		tenantSvcInst, err := tenant.NewTenantService(
 			tenantMetaStore, infra.BarrierRegistry, log, tenantOpts...)
 		if err != nil {

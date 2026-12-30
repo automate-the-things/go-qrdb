@@ -20,11 +20,11 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// iterator.Error() — currently 0% covered
+// iterator.Error()
 // ---------------------------------------------------------------------------
 
-// TestFileIterator_Error verifies that Error() always returns nil for the
-// file iterator since it does not accumulate errors during normal operation.
+// TestFileIterator_Error verifies that Error() is nil before and after a walk
+// that reads every record.
 func TestFileIterator_Error(t *testing.T) {
 	dir := memdir.TempDir(t)
 	eng, err := New(dir)
@@ -45,8 +45,12 @@ func TestFileIterator_Error(t *testing.T) {
 	}
 
 	// Error() should still be nil after iterating.
-	iter.SeekToFirst()
-	for iter.Next() {
+	var keys []string
+	for ok := iter.SeekToFirst(); ok; ok = iter.Next() {
+		keys = append(keys, string(iter.Key()))
+	}
+	if len(keys) != 1 || keys[0] != "key1" {
+		t.Errorf("walked keys %q, want only key1", keys)
 	}
 	if err := iter.Error(); err != nil {
 		t.Errorf("Error() after iteration = %v, want nil", err)
@@ -54,7 +58,7 @@ func TestFileIterator_Error(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// iterator.Prev() — 75% (missing the not-initialized path)
+// iterator.Prev()
 // ---------------------------------------------------------------------------
 
 // TestFileIterator_Prev_ReachesStart verifies that iterating backward past the
@@ -80,8 +84,14 @@ func TestFileIterator_Prev_ReachesStart(t *testing.T) {
 	if !iter.SeekToLast() {
 		t.Fatal("SeekToLast returned false")
 	}
-	iter.Prev() // b
-	iter.Prev() // a
+	for _, want := range []string{"b", "a"} {
+		if !iter.Prev() {
+			t.Fatalf("Prev() returned false before reaching %q", want)
+		}
+		if got := string(iter.Key()); got != want {
+			t.Fatalf("Key() after Prev() = %q, want %q", got, want)
+		}
+	}
 	if iter.Prev() {
 		t.Error("Prev() past start should return false")
 	}
