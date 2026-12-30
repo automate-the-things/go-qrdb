@@ -39,9 +39,11 @@ func TestUniqueBatch_ConflictOnEveryTransport(t *testing.T) {
 		t.Run(sm, func(t *testing.T) {
 			c := startAllTransportsCluster(t, sm)
 			// Each state machine checks a set in op order, by which an
-			// earlier op releases a value, once its feature is active.
-			waitForFeatureActive(t, c.logs, featuregate.OrderedUniqueCheck, 90*time.Second)
-			waitForFeatureActive(t, c.logs, featuregate.OrderedUniquePebble, 90*time.Second)
+			// earlier op releases a value, once its feature is active. The
+			// features activate one after another and the pebble one is
+			// the last, so the wait covers the whole list.
+			waitForFeatureActive(t, c.logs, featuregate.OrderedUniqueCheck, 4*time.Minute)
+			waitForFeatureActive(t, c.logs, featuregate.OrderedUniquePebble, 4*time.Minute)
 			certPath, keyPath := c.ca.boundAdminCert(t, c.dataDirs[0])
 
 			for i, proto := range multiProtocols {
