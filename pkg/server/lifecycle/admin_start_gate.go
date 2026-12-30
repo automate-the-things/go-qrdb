@@ -52,12 +52,24 @@ func sealGatedAdminHost(host service.AdminHost, pauser service.ShardPauser) serv
 		gate = refuseShardStart
 	}
 	gated := &gatedAdminHost{AdminHost: host, gate: gate}
-	// The admin service reads replica states through the host's optional
-	// StateMachineHasher; keep it visible through the wrapper.
-	if hasher, ok := host.(service.StateMachineHasher); ok {
+	// The admin service reads a host without a StateMachineHasher or a
+	// FeatureGatedHost differently from one that has it, so the wrapper has
+	// each exactly when the host does.
+	hasher, hashes := host.(service.StateMachineHasher)
+	features, gates := host.(service.FeatureGatedHost)
+	switch {
+	case hashes && gates:
+		return &featureGatedHashingAdminHost{
+			gatedHashingAdminHost: &gatedHashingAdminHost{gatedAdminHost: gated, hasher: hasher},
+			FeatureGatedHost:      features,
+		}
+	case hashes:
 		return &gatedHashingAdminHost{gatedAdminHost: gated, hasher: hasher}
+	case gates:
+		return &featureGatedAdminHost{gatedAdminHost: gated, FeatureGatedHost: features}
+	default:
+		return gated
 	}
-	return gated
 }
 
 // refuseShardStart is the start gate of a pauser that has none: it refuses
@@ -93,6 +105,47 @@ func (h *gatedAdminHost) AdmitReplica(shardID uint64, raftAddr string) error {
 	return nil
 }
 
+// configBoundHost is the optional host interface pkg/service binds a member
+// add through: the add is proposed only on the system-shard configuration
+// its admission compared releases against (featuregate.Gate.ProposeBound).
+type configBoundHost interface {
+	AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error)
+	CheckConfigBinding(shardID uint64, b featuregate.ConfigBinding) error
+	ProposeBound(ctx context.Context, shardID uint64, b featuregate.ConfigBinding, propose func(stop <-chan struct{}) (pending <-chan struct{}, err error)) error
+}
+
+// AdmitReplicaAt forwards the wrapped host's configBoundHost; a host without
+// one admits through AdmitReplica and binds nothing, as for the bare host.
+func (h *gatedAdminHost) AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
+	if b, ok := h.AdminHost.(configBoundHost); ok {
+		return b.AdmitReplicaAt(shardID, raftAddr)
+	}
+	return featuregate.ConfigBinding{}, h.AdmitReplica(shardID, raftAddr)
+}
+
+// CheckConfigBinding forwards the wrapped host's configBoundHost; a host
+// without one binds nothing.
+func (h *gatedAdminHost) CheckConfigBinding(shardID uint64, b featuregate.ConfigBinding) error {
+	if c, ok := h.AdminHost.(configBoundHost); ok {
+		return c.CheckConfigBinding(shardID, b)
+	}
+	return nil
+}
+
+// ProposeBound forwards the wrapped host's configBoundHost; a host without
+// one fences nothing and runs propose with the closed featuregate.Unfenced
+// stop, unless ctx has already ended, as for the bare host.
+func (h *gatedAdminHost) ProposeBound(ctx context.Context, shardID uint64, b featuregate.ConfigBinding, propose func(stop <-chan struct{}) (pending <-chan struct{}, err error)) error {
+	if c, ok := h.AdminHost.(configBoundHost); ok {
+		return c.ProposeBound(ctx, shardID, b, propose)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := propose(featuregate.Unfenced)
+	return err
+}
+
 // WithdrawFeature forwards the wrapped host's service.FeatureWithdrawHost,
 // so the admin service withdraws a cluster feature through the raft host's
 // gate (go-qrdb#2124). A host without one runs no feature gate and refuses
@@ -115,4 +168,18 @@ type gatedHashingAdminHost struct {
 // StateMachineHash forwards the wrapped host's service.StateMachineHasher.
 func (h *gatedHashingAdminHost) StateMachineHash(shardID uint64) (hash, appliedIndex uint64, ok bool, err error) {
 	return h.hasher.StateMachineHash(shardID)
+}
+
+// featureGatedAdminHost is a gatedAdminHost over a host that gates features:
+// the capability report lists a feature only once that host enables it.
+type featureGatedAdminHost struct {
+	*gatedAdminHost
+	service.FeatureGatedHost
+}
+
+// featureGatedHashingAdminHost is a gatedHashingAdminHost over a host that
+// also gates features: a clustered node's raft host.
+type featureGatedHashingAdminHost struct {
+	*gatedHashingAdminHost
+	service.FeatureGatedHost
 }

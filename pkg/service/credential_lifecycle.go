@@ -58,7 +58,7 @@ func CredentialLifecycle(svc CredentialServicer) (CredentialLifecycleServicer, e
 
 // CredentialSoftDelete implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialSoftDelete(ctx context.Context, name string) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func (s *CredentialService) CredentialSoftDelete(ctx context.Context, name strin
 
 // CredentialUndelete implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialUndelete(ctx context.Context, name string) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func (s *CredentialService) CredentialUndelete(ctx context.Context, name string)
 
 // CredentialDestroyVersions implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialDestroyVersions(ctx context.Context, name string, versions ...uint64) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,7 @@ func (s *CredentialService) CredentialDestroyVersions(ctx context.Context, name 
 
 // CredentialSetMetadata implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialSetMetadata(ctx context.Context, name string, md map[string]string) error {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func (s *CredentialService) CredentialSetMetadata(ctx context.Context, name stri
 
 // CredentialDescribe implements CredentialLifecycleServicer.
 func (s *CredentialService) CredentialDescribe(ctx context.Context, name string) (*credentials.CredentialInfo, error) {
-	c, err := s.store(ctx)
+	c, err := s.storeFor(ctx, name)
 	if err != nil {
 		return nil, err
 	}
