@@ -230,8 +230,13 @@ func (f *faultKVStore) CompareAndDelete(ctx context.Context, key string, expecte
 	return f.inner.CompareAndDelete(ctx, key, expected)
 }
 
-// CompareAndSwap implements kvstore.AtomicKVStore.
+// CompareAndSwap implements kvstore.AtomicKVStore. It is a write, so it counts
+// against putFailAt exactly as Put does.
 func (f *faultKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	f.putCount++
+	if f.putFailAt > 0 && f.putCount >= f.putFailAt {
+		return false, f.putErr
+	}
 	return f.inner.CompareAndSwap(ctx, key, expected, next)
 }
 
