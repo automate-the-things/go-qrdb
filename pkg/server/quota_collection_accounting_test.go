@@ -47,9 +47,9 @@ func (d *dropHook) DropCollectionMetered(ctx context.Context, req *service.DropC
 }
 
 // TestQuotaCollection_DropDoesNotReleaseAConcurrentDeleteTwice lands a delete
-// between the drop's measurement and the drop. The drop used to release the
-// bytes it measured beforehand -- including the document the delete had
-// already released. It now releases what its teardown removed.
+// between the drop's measurement and the drop. The drop releases what its
+// teardown removed, not the bytes measured beforehand, which still include
+// the document the delete has already released.
 func TestQuotaCollection_DropDoesNotReleaseAConcurrentDeleteTwice(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVService()

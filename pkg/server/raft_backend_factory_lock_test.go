@@ -335,24 +335,18 @@ func requireStillStarting(t *testing.T, f *RaftBackendFactory, tenantID, db, wha
 // blocker's own leader-wait budget.
 func awaitPlannedWhileStarting(t *testing.T, f *RaftBackendFactory, key, blocker raftShardKey) {
 	t.Helper()
-	deadline := time.Now().Add(lockTestDeadline)
-	for {
+	var blocked bool // whether blocker was in flight when key was seen planned
+	require.Eventuallyf(t, func() bool {
 		f.mu.Lock()
+		defer f.mu.Unlock()
 		_, starting := f.starting[key]
 		_, served := f.shards[key]
-		_, blocked := f.starting[blocker]
-		f.mu.Unlock()
-		if starting || served {
-			if !blocked {
-				t.Fatalf("the start of %s/%s got the factory only after the start of %s/%s had ended: it waited on that start",
-					key.tenantID, key.database, blocker.tenantID, blocker.database)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the start of %s/%s never passed its host start", key.tenantID, key.database)
-		}
-		time.Sleep(5 * time.Millisecond)
+		_, blocked = f.starting[blocker]
+		return starting || served
+	}, lockTestDeadline, 5*time.Millisecond, "the start of %s/%s never passed its host start", key.tenantID, key.database)
+	if !blocked {
+		t.Fatalf("the start of %s/%s got the factory only after the start of %s/%s had ended: it waited on that start",
+			key.tenantID, key.database, blocker.tenantID, blocker.database)
 	}
 }
 

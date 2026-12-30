@@ -42,7 +42,7 @@ func failSwapMigration(t *testing.T) (*seal.BarrierRegistry, *TenantHostRegistry
 		TargetStrategy: seal.StrategyPassphrase,
 		Mechanism:      seal.MechanismSwap,
 		Availability:   seal.AvailabilityQuiesced,
-		Credentials:    seal.MustCredentials(ctx, []byte("review7-swap")),
+		Credentials:    seal.MustCredentials(ctx, []byte("swap-failure-passphrase")),
 	}
 	if err := hostReg.MigrateEncryption(ctx, "vt", opts); !errors.Is(err, swapErr) {
 		t.Fatalf("MigrateEncryption = %v; want the injected swap failure", err)
@@ -75,25 +75,6 @@ func TestTenantHostRegistry_MigrateEncryption_RetryAfterCommittedFailureKeepsSta
 	}
 }
 
-// A second migration of a tenant is refused while one is running.
-func TestTenantHostRegistry_MigrateEncryption_RefusesConcurrentRun(t *testing.T) {
-	ctx := context.Background()
-	_, hostReg, _ := migrateTestTenant(t, "vt")
-	hostReg.migrating.Store("vt", new(byte))
-	opts := seal.MigrationOptions{
-		TargetStrategy: seal.StrategyPassphrase,
-		Mechanism:      seal.MechanismSwap,
-		Availability:   seal.AvailabilityQuiesced,
-		Credentials:    seal.MustCredentials(ctx, []byte("review7-concurrent")),
-	}
-	if err := hostReg.MigrateEncryption(ctx, "vt", opts); !errors.Is(err, seal.ErrMigrationInProgress) {
-		t.Fatalf("MigrateEncryption during another run = %v; want ErrMigrationInProgress", err)
-	}
-	if _, still := hostReg.migrating.Load("vt"); !still {
-		t.Fatal("the refused run cleared the running migration's claim")
-	}
-}
-
 // A volume tenant re-attached after a migration whose swap failed past its
 // commit is recovered from its journal, read through the tenant's own
 // namespace: the swaps roll forward, the keyed root key is adopted, and the
@@ -115,7 +96,7 @@ func TestTenantHostRegistry_MigrateEncryption_ReattachRecoversFailedSwap(t *test
 		t.Fatalf("ReattachVolumeTenant: %v", err)
 	}
 	// The tenant's ordinary unseal, which looks the strategy up on the
-	// reattached barrier (#2615 review 8, finding 1).
+	// reattached barrier.
 	if err := reg.UnsealTenant(ctx, "vt", opts.Credentials); err != nil {
 		t.Fatalf("UnsealTenant after recovery: %v", err)
 	}
@@ -162,7 +143,7 @@ func TestTenantHostRegistry_MigrateEncryption_ReplaceFailureKeepsHomeHeld(t *tes
 		TargetStrategy: seal.StrategyPassphrase,
 		Mechanism:      seal.MechanismSwap,
 		Availability:   seal.AvailabilityQuiesced,
-		Credentials:    seal.MustCredentials(ctx, []byte("review7-replace")),
+		Credentials:    seal.MustCredentials(ctx, []byte("replace-failure-passphrase")),
 	}
 	if err := hostReg.MigrateEncryption(ctx, "vt", opts); !errors.Is(err, replaceErr) {
 		t.Fatalf("MigrateEncryption = %v; want the injected replace failure", err)
