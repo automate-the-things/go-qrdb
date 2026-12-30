@@ -1,0 +1,3 @@
+Fixed:
+
+- **A Raft snapshot of a concurrent, high-performance or disk replica holds the state of the index it is labelled with (#3136).** These replicas captured nothing when the snapshot was prepared and wrote whatever the store held at the time of the save, so entries applied in between were in the snapshot. A replica that restored it applied those entries again, and a guarded write could then decide the other way. The state is now captured when the snapshot is prepared. The format of the snapshot is unchanged. While the state is captured, writes wait: for one pass over the keys in the concurrent and high-performance replicas, and for the storage to take its snapshot in the disk replica, which on file and object storage means reading every entry into memory.
