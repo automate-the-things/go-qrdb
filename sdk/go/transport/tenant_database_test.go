@@ -16,6 +16,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -575,6 +576,55 @@ func TestTenantDatabaseClient_ListDatabases_InnerError(t *testing.T) {
 	var reqErr *RequestError
 	if !errors.As(err, &reqErr) {
 		t.Errorf("expected RequestError, got %T", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Ownership rule tests
+// ---------------------------------------------------------------------------
+
+// TestTenantDatabaseClient_EmptyOwnerIsSystemTenant: a database reported with
+// no owner is the system tenant's, for every operation that checks the owner,
+// and no other tenant's.
+func TestTenantDatabaseClient_EmptyOwnerIsSystemTenant(t *testing.T) {
+	for _, tc := range []struct {
+		tenant, owner string
+		owned         bool
+	}{
+		{"system", "", true},
+		{"system", "system", true},
+		{"system", "acme", false},
+		{"acme", "", false},
+		{"acme", "system", false},
+	} {
+		t.Run(tc.tenant+" and owner "+strconv.Quote(tc.owner), func(t *testing.T) {
+			mock := newMockDatabaseClient()
+			mock.databases["mydb"] = &DatabaseInfo{TenantID: tc.owner, Name: "mydb", Status: "open"}
+			client, err := WithTenantDatabase(mock, tc.tenant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dbs, err := client.ListDatabases(t.Context())
+			if err != nil {
+				t.Fatalf("ListDatabases: %v", err)
+			}
+			if listed := len(dbs) == 1; listed != tc.owned {
+				t.Errorf("listed = %v, want %v", listed, tc.owned)
+			}
+			_, getErr := client.GetDatabase(t.Context(), "mydb")
+			dropErr := client.DropDatabase(t.Context(), "mydb")
+			for op, err := range map[string]error{"GetDatabase": getErr, "DropDatabase": dropErr} {
+				var denied *TenantDatabaseAccessDeniedError
+				if tc.owned && err != nil {
+					t.Errorf("%s: %v", op, err)
+				} else if !tc.owned && !errors.As(err, &denied) {
+					t.Errorf("%s = %v, want *TenantDatabaseAccessDeniedError", op, err)
+				}
+			}
+			if _, kept := mock.databases["mydb"]; kept == tc.owned {
+				t.Errorf("the database is kept = %v after the drop, want %v", kept, !tc.owned)
+			}
+		})
 	}
 }
 
