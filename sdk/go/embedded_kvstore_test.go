@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	qerrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
@@ -305,6 +306,76 @@ func TestEmbeddedKVStore_PartialCompoundEqualityReturnsRows(t *testing.T) {
 	}{
 		{"2 of 3 fields", partial, []uint64{1, 2}},
 		{"all fields", full, []uint64{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := tc.query.Execute()
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			got := make([]uint64, 0, len(rows))
+			for _, r := range rows {
+				got = append(got, r.ID)
+			}
+			sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Fatalf("IDs = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// embeddedTimed has one compound index, whose last member is a time.
+type embeddedTimed struct {
+	ID uint64    `json:"id"`
+	A  string    `json:"a"`
+	B  string    `json:"b"`
+	T  time.Time `json:"t"`
+}
+
+func (e *embeddedTimed) EntityID() uint64      { return e.ID }
+func (e *embeddedTimed) SetEntityID(id uint64) { e.ID = id }
+
+func (e *embeddedTimed) CompoundIndexes() []CompoundIndexDef {
+	return []CompoundIndexDef{{Fields: []string{"A", "B", "T"}}}
+}
+
+// TestEmbeddedKVStore_CompoundEqualityBeforeTimeReturnsRows proves a query
+// with a value for every field before the time member of a compound index
+// returns the records that match, with and without a condition on the time.
+func TestEmbeddedKVStore_CompoundEqualityBeforeTimeReturnsRows(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newEmbeddedTestStore(t)
+	dao, err := NewDAO(store, "timed", func() *embeddedTimed { return &embeddedTimed{} })
+	if err != nil {
+		t.Fatalf("NewDAO: %v", err)
+	}
+	base := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	for _, e := range []*embeddedTimed{
+		{ID: 1, A: "a", B: "b", T: base},
+		{ID: 2, A: "a", B: "b", T: base.Add(time.Hour)},
+		{ID: 3, A: "a", B: "bb", T: base},
+		{ID: 4, A: "x", B: "b", T: base},
+	} {
+		if err := dao.Save(ctx, e); err != nil {
+			t.Fatalf("Save %d: %v", e.ID, err)
+		}
+	}
+
+	// The same instant with another offset has another stored text.
+	other := base.In(time.FixedZone("other", -5*3600))
+	for _, tc := range []struct {
+		name  string
+		query interface {
+			Execute() ([]*embeddedTimed, error)
+		}
+		want []uint64
+	}{
+		{"first field", dao.Find(ctx).Where("A = ?", "a"), []uint64{1, 2, 3}},
+		{"every field before the time", dao.Find(ctx).Where("A = ?", "a").Where("B = ?", "b"), []uint64{1, 2}},
+		{"no such value", dao.Find(ctx).Where("A = ?", "x").Where("B = ?", "bb"), []uint64{}},
+		{"range on the field before the time", dao.Find(ctx).Where("A = ?", "a").Where("B <= ?", "b"), []uint64{1, 2}},
+		{"equal time", dao.Find(ctx).Where("A = ?", "a").Where("B = ?", "b").Where("T = ?", other), []uint64{1}},
+		{"range on the time", dao.Find(ctx).Where("A = ?", "a").Where("B = ?", "b").Where("T > ?", other), []uint64{2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows, err := tc.query.Execute()
