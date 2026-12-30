@@ -470,6 +470,8 @@ mode: raft   # "standalone" | "raft"; absent = raft
 | Condition | Behavior | Fails closed? |
 |---|---|---|
 | etcd listener on a standalone node | `*service.CapabilityUnsupportedError`, `requires mode: raft`; refused at start | **yes** |
+| A call to a service `mvcc.enabled`, `watch.enabled` or `lease.enabled` turns off | `*service.CapabilityUnsupportedError` naming the key; the lock service names `lease.enabled`, `watch.enabled` or both | **yes** |
+| `mvcc.enabled: false` with an etcd listener | validation error at load naming both keys; a listener enabled at runtime is refused at start with `*service.CapabilityUnsupportedError` | **yes** |
 | Membership or snapshot call in standalone | `*backend.ClusterOperationError` naming the operation | **yes** |
 | `mode: standalone` with `raft.join` or multi-member `raft.peers` | validation error at boot | **yes** |
 | Wire protocol enabled whose build tag is absent | boot-time error **naming the tag** (`Config.ValidateCapabilities`) | **yes** |
@@ -491,6 +493,11 @@ config validation, so pure-config validation stays build-independent.
   lease expiry deleting its key (proves the sweeper is wired), prefix watch,
   revision resume, cancellation, lock lifecycle. Every backend composes the
   MVCC engine.
+- **Capability gates**: `sdk/go/conformance`'s `TestCapabilityGates*` turns off
+  each key on a standalone and a raft node and checks the report and the refusal
+  on all six transports; `pkg/server`'s `TestCapabilityGate_*` covers the
+  server's own callers and the etcd listener; `test/integration`'s
+  `TestCapabilityGates_*` starts `qrdbd` from a configuration file.
 - **Restart**: `sdk/go/node`'s `TestStandaloneNode_LeaseAndLockSurviveRestart`
   closes a standalone pebble node holding a lease and a lock and reopens it.
 - **Accessor publication is verified under `-race` only.** An unsynchronised

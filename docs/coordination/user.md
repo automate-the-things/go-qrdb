@@ -34,7 +34,8 @@ qrdb admin capabilities --output json
 ```
 
 `lease` and `watch` must both be `true`; a node with `lease.enabled` or
-`watch.enabled` set to `false` reports `false` there.
+`watch.enabled` set to `false` reports `false` there and refuses the calls that
+need it.
 
 ## Getting the surface
 
