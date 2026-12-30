@@ -17,8 +17,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -204,6 +207,61 @@ func TestServicePrincipals_Credentials(t *testing.T) {
 	}
 	if got, err := tr.GetServicePrincipal(ctx, created.ID); err != nil || len(got.Credentials) != 0 {
 		t.Fatalf("after the unbinds = %+v, %v", got, err)
+	}
+}
+
+// TestServicePrincipals_Replies pins the conversion of replies the store does
+// not produce: every field of a record, an empty page as an empty, non-nil
+// slice, and a timestamp that is missing or malformed as a RequestError.
+func TestServicePrincipals_Replies(t *testing.T) {
+	srv, tr := startE2EServer(t)
+	ctx := context.Background()
+	reply := func(method string, m proto.Message) {
+		srv.SetResponder(method, answerPrincipal(
+			func() *pb.ServicePrincipalRequest { return &pb.ServicePrincipalRequest{} },
+			func(*pb.ServicePrincipalRequest) (proto.Message, error) { return m, nil }))
+	}
+
+	created := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
+	want := &serviceprincipal.ServicePrincipal{
+		ID: "id", TenantID: "acme", Kind: "service", Name: "billing", State: serviceprincipal.StateDisabled,
+		CreatedAt: created, UpdatedAt: created.Add(time.Hour),
+		Credentials: []serviceprincipal.Credential{{
+			ID: "c", Kind: serviceprincipal.CredentialKind("k"), Name: "n", Issuer: "i", SecretRef: "s", CreatedAt: created.Add(time.Minute),
+		}},
+	}
+	reply("serviceprincipal.Get", principalwire.ToProto(want))
+	got, err := tr.GetServicePrincipal(ctx, "id")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("get = %+v, %v, want %+v", got, err, want)
+	}
+
+	reply("serviceprincipal.List", &pb.ListServicePrincipalsResponse{})
+	page, err := tr.ListServicePrincipals(ctx, &transport.ListServicePrincipalsRequest{})
+	if err != nil || page.ServicePrincipals == nil || len(page.ServicePrincipals) != 0 {
+		t.Fatalf("empty page = %+v, %v, want an empty, non-nil slice", page, err)
+	}
+
+	for _, at := range []string{"", "yesterday"} {
+		bad := principalwire.ToProto(want)
+		bad.UpdatedAt = at
+		reply("serviceprincipal.Disable", bad)
+		_, err := tr.DisableServicePrincipal(ctx, "id")
+		var re *transport.RequestError
+		if !errors.As(err, &re) || re.Method != "DisableServicePrincipal" {
+			t.Errorf("updated_at %q = %v, want a RequestError of the method", at, err)
+		}
+	}
+}
+
+// TestPageInt32 holds a page number outside int32 to the nearest one inside.
+func TestPageInt32(t *testing.T) {
+	for in, want := range map[int]int32{
+		7: 7, math.MaxInt32 + 1: math.MaxInt32, math.MinInt32 - 1: math.MinInt32,
+	} {
+		if got := pageInt32(in); got != want {
+			t.Errorf("pageInt32(%d) = %d, want %d", in, got, want)
+		}
 	}
 }
 

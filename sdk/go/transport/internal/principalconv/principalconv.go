@@ -34,7 +34,7 @@ type Caller struct {
 func (c Caller) Create(ctx context.Context, req *transport.CreateServicePrincipalRequest) (*transport.ServicePrincipal, error) {
 	const method = "CreateServicePrincipal"
 	if req == nil {
-		return nil, NilRequest(method)
+		return nil, nilRequest(method)
 	}
 	resp, err := c.Client.CreateServicePrincipal(ctx, principalwire.CreateToProto(req))
 	return c.record(method, resp, err)
@@ -50,13 +50,13 @@ func (c Caller) Get(ctx context.Context, id string) (*transport.ServicePrincipal
 func (c Caller) List(ctx context.Context, req *transport.ListServicePrincipalsRequest) (*transport.ListServicePrincipalsResponse, error) {
 	const method = "ListServicePrincipals"
 	if req == nil {
-		return nil, NilRequest(method)
+		return nil, nilRequest(method)
 	}
 	resp, err := c.Client.ListServicePrincipals(ctx, principalwire.ListToProto(req))
 	if err != nil {
 		return nil, c.MapError(method, err)
 	}
-	return DecodePage(method, resp)
+	return decodePage(method, resp)
 }
 
 // Disable disables a service principal.
@@ -77,7 +77,7 @@ func (c Caller) Delete(ctx context.Context, id string) error {
 func (c Caller) Bind(ctx context.Context, req *transport.BindServicePrincipalCertificateRequest) (*transport.ServicePrincipal, error) {
 	const method = "BindServicePrincipalCertificate"
 	if req == nil {
-		return nil, NilRequest(method)
+		return nil, nilRequest(method)
 	}
 	resp, err := c.Client.BindServicePrincipalCertificate(ctx, principalwire.BindToProto(req))
 	return c.record(method, resp, err)
@@ -90,7 +90,7 @@ func (c Caller) CreateClientCredential(ctx context.Context, id string) (*transpo
 	if err != nil {
 		return nil, c.MapError(method, err)
 	}
-	return DecodeClientCredential(method, resp)
+	return decodeClientCredential(method, resp)
 }
 
 // Unbind removes one credential.
@@ -106,12 +106,12 @@ func (c Caller) record(method string, resp *pb.ServicePrincipal, err error) (*tr
 	if err != nil {
 		return nil, c.MapError(method, err)
 	}
-	return Decode(method, resp)
+	return decode(method, resp)
 }
 
-// Decode converts a record reply. A reply that does not decode is a
+// decode converts a record reply. A reply that does not decode is a
 // RequestError for method.
-func Decode(method string, m *pb.ServicePrincipal) (*transport.ServicePrincipal, error) {
+func decode(method string, m *pb.ServicePrincipal) (*transport.ServicePrincipal, error) {
 	p, err := principalwire.FromProto(m)
 	if err != nil {
 		return nil, &transport.RequestError{Method: method, Err: err}
@@ -119,9 +119,9 @@ func Decode(method string, m *pb.ServicePrincipal) (*transport.ServicePrincipal,
 	return p, nil
 }
 
-// DecodePage converts a list reply. A reply that does not decode is a
+// decodePage converts a list reply. A reply that does not decode is a
 // RequestError for method.
-func DecodePage(method string, m *pb.ListServicePrincipalsResponse) (*transport.ListServicePrincipalsResponse, error) {
+func decodePage(method string, m *pb.ListServicePrincipalsResponse) (*transport.ListServicePrincipalsResponse, error) {
 	page, err := principalwire.PageFromProto(m)
 	if err != nil {
 		return nil, &transport.RequestError{Method: method, Err: err}
@@ -129,9 +129,9 @@ func DecodePage(method string, m *pb.ListServicePrincipalsResponse) (*transport.
 	return page, nil
 }
 
-// DecodeClientCredential converts a client credential reply. A reply that does
+// decodeClientCredential converts a client credential reply. A reply that does
 // not decode is a RequestError for method.
-func DecodeClientCredential(method string, m *pb.ServicePrincipalClientCredential) (*transport.ServicePrincipalClientCredential, error) {
+func decodeClientCredential(method string, m *pb.ServicePrincipalClientCredential) (*transport.ServicePrincipalClientCredential, error) {
 	made, err := principalwire.ClientCredentialFromProto(m)
 	if err != nil {
 		return nil, &transport.RequestError{Method: method, Err: err}
@@ -139,7 +139,7 @@ func DecodeClientCredential(method string, m *pb.ServicePrincipalClientCredentia
 	return made, nil
 }
 
-// NilRequest is the error a verb returns for a nil request.
-func NilRequest(method string) error {
+// nilRequest is the error a verb returns for a nil request.
+func nilRequest(method string) error {
 	return &transport.RequestError{Method: method, Err: &transport.NilRequestError{}}
 }
