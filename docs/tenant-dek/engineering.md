@@ -29,8 +29,9 @@ and key reference (`lifecycle.Infra.DEKKeyRef`), and every construction error
 is returned as `lifecycle.DEKServiceError`:
 
 ```go
+audited := service.WithDEKAudit(infra.AuditLogger, infra.AuditFailurePolicy)
 if infra.DEKProvider != nil {
-    return service.NewDEKService(infra.DEKProvider)
+    return service.NewDEKService(infra.DEKProvider, audited)
 }
 opts := []dek.KeyringOption{}
 if infra.KeyWrapRegistry != nil {
@@ -47,7 +48,7 @@ if infra.DEKKeyRef != nil {
 }
 keyring, err := dek.NewKeyring(resolver, opts...)
 // ...
-return service.NewDEKService(dekProviderFor(infra.Host, keyring))
+return service.NewDEKService(dekProviderFor(infra.Host, keyring), audited)
 ```
 
 `dekProviderFor` holds back, on a clustered node, every operation that writes a

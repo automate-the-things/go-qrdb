@@ -98,6 +98,18 @@ func newTestKeyring(t *testing.T) (*Keyring, *tenantStores) {
 	return k, stores
 }
 
+// The keyring's statement about its destroy is what the destroy does.
+func TestDestroyErasesHistoryStatesWhatDestroyKeyDoes(t *testing.T) {
+	k, store := newRevisionKeyring(t, withEraser)
+	mustRotatedKey(t, k, "orders")
+	if _, err := k.DestroyKey(context.Background(), "acme", "orders"); err != nil {
+		t.Fatalf("DestroyKey: %v", err)
+	}
+	if erased := len(store.revisions[recordKey("orders")]) == 1; k.DestroyErasesHistory() != erased {
+		t.Errorf("DestroyErasesHistory = %v, but the destroy erased the history: %v", k.DestroyErasesHistory(), erased)
+	}
+}
+
 func mustEncrypt(t *testing.T, k *Keyring, tenantID string, pt, aad []byte) *Sealed {
 	t.Helper()
 	s, err := k.Encrypt(context.Background(), tenantID, pt, aad)
