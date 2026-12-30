@@ -16,9 +16,12 @@ package service
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 )
 
@@ -276,5 +279,168 @@ func TestSettle_AttemptBoundedByPolicy(t *testing.T) {
 	})
 	if err != nil || calls != 3 {
 		t.Fatalf("Settle = %v after %d calls, want nil after 3", err, calls)
+	}
+}
+
+// storeWrapError stands for a store layer above this package that wraps a read
+// error with Unwrap, as tenant.StoreError does.
+type storeWrapError struct{ err error }
+
+func (e *storeWrapError) Error() string { return "store: " + e.err.Error() }
+func (e *storeWrapError) Unwrap() error { return e.err }
+
+// TestLeadershipTransient_ElectionErrors: every error of a shard electing a
+// leader or moving it is transient, bare or wrapped as a read failure and
+// again by a store above it.
+func TestLeadershipTransient_ElectionErrors(t *testing.T) {
+	cases := map[string]error{
+		"timeout":                 quicraft.ErrTimeout,
+		"aborted":                 quicraft.ErrAborted,
+		"quicraft not leader":     quicraft.ErrNotLeader,
+		"shard not ready":         quicraft.ErrShardNotReady,
+		"read index not ready":    quicraft.ErrReadIndexNotReady,
+		"transfer in progress":    quicraft.ErrTransferInProgress,
+		"not leader, none known":  &NotLeaderError{ShardID: 1},
+		"not leader, leader read": &NotLeaderError{ShardID: 1, LeaderID: 2, LeaderAddress: "db.example.com:7000"},
+	}
+	for name, err := range cases {
+		t.Run(name, func(t *testing.T) {
+			if !LeadershipTransient(err) {
+				t.Errorf("LeadershipTransient(%v) = false, want true", err)
+			}
+			wrapped := &storeWrapError{err: &ReadError{Err: err}}
+			if !LeadershipTransient(wrapped) {
+				t.Errorf("LeadershipTransient(%v) = false, want true through wrappers", wrapped)
+			}
+		})
+	}
+}
+
+// transportNotLeaderError has the shape of the SDK transport's
+// *transport.NotLeaderError: its own type carrying the not-leader refusal,
+// with no *NotLeaderError in its chain, recognised by NotLeaderShard.
+type transportNotLeaderError struct{ shardID uint64 }
+
+func (e *transportNotLeaderError) Error() string {
+	return "transport: not leader for shard 1, leader unknown"
+}
+
+func (e *transportNotLeaderError) NotLeaderShard() uint64 { return e.shardID }
+
+// A not-leader refusal a transport carried as its own type is the same
+// election state: a replica closed while its shard is leaderless gets it
+// from the embedded transport, never the service type.
+func TestLeadershipTransient_TransportNotLeader(t *testing.T) {
+	err := error(&transportNotLeaderError{shardID: 1})
+	if !LeadershipTransient(err) {
+		t.Errorf("LeadershipTransient(%v) = false, want true", err)
+	}
+	wrapped := &storeWrapError{err: &ReadError{Err: err}}
+	if !LeadershipTransient(wrapped) {
+		t.Errorf("LeadershipTransient(%v) = false, want true through wrappers", wrapped)
+	}
+}
+
+// TestLeadershipTransient_OtherErrorsAreFinal: nothing that is not an
+// election is transient, so a caller waiting one out never masks it.
+func TestLeadershipTransient_OtherErrorsAreFinal(t *testing.T) {
+	cases := map[string]error{
+		"nil":              nil,
+		"key not found":    &ReadError{Err: &KeyNotFoundError{Key: "k"}},
+		"canceled":         quicraft.ErrCanceled,
+		"busy":             quicraft.ErrBusy,
+		"dropped":          quicraft.ErrDropped,
+		"rejected":         quicraft.ErrRejected,
+		"context canceled": context.Canceled,
+		"plain":            errors.New("tenant record corrupt"),
+	}
+	for name, err := range cases {
+		t.Run(name, func(t *testing.T) {
+			if LeadershipTransient(err) {
+				t.Errorf("LeadershipTransient(%v) = true, want false", err)
+			}
+			if err != nil && LeadershipTransient(&storeWrapError{err: err}) {
+				t.Errorf("LeadershipTransient(wrapped %v) = true, want false", err)
+			}
+		})
+	}
+}
+
+// newLeaderHost is the go-quicraft surface of a shard whose leader was just
+// elected: it knows its leader, and refuses the first notReady committed-
+// membership reads with quicraft.ErrReadIndexNotReady, as go-quicraft does
+// until the leader's no-op commits in its term. Every other method is the
+// embedded nil interface: the identity resolve must not reach one.
+type newLeaderHost struct {
+	raftbackend.QuicraftHost
+	notReady int64
+	reads    atomic.Int64
+}
+
+func (h *newLeaderHost) LeaderID(uint64) (uint64, bool, error) { return 1, true, nil }
+
+func (h *newLeaderHost) SyncGetShardMembership(context.Context, uint64) (*quicraft.Membership, error) {
+	if h.reads.Add(1) <= h.notReady {
+		return nil, quicraft.ErrReadIndexNotReady
+	}
+	return clusteredMockHost().memberships[shard.ShardKV], nil
+}
+
+// transportAdapter is the Raft host adapter of a node with a transport: the
+// adapter's own NodeIdentity is "" without a concrete *quicraft.Host, and a
+// transport-less host resolves no identities at all. The membership read is
+// the adapter's.
+type transportAdapter struct{ *raftbackend.HostAdapter }
+
+var _ AdminHost = (*transportAdapter)(nil)
+
+func (transportAdapter) NodeIdentity() string { return identityOne }
+
+func newLeaderAdapter(inner *newLeaderHost) transportAdapter {
+	return transportAdapter{raftbackend.NewWithInner(nil, inner)}
+}
+
+// TestResolveMemberIdentity_WaitsForNewLeadersFirstCommit drives the member-
+// identity resolve an admin AddMember/AddObserverMember makes through the Raft
+// host adapter while the shard's new leader has not yet committed in its
+// term. The read waits for that commit and resolves the identity; it used to
+// fail the admin write UNAVAILABLE (go-qrdb#668, run 53645).
+func TestResolveMemberIdentity_WaitsForNewLeadersFirstCommit(t *testing.T) {
+	inner := &newLeaderHost{notReady: 2}
+	host := newLeaderAdapter(inner)
+
+	got, err := ResolveMemberIdentity(context.Background(), host, shard.ShardKV, 2, "two.example:1", "")
+	if err != nil {
+		t.Fatalf("ResolveMemberIdentity = %v, want the read to wait out the new leader's first commit", err)
+	}
+	if got != identityTwo {
+		t.Fatalf("identity = %q, want %q", got, identityTwo)
+	}
+	if n := inner.reads.Load(); n != 3 {
+		t.Fatalf("membership reads = %d, want 3 (two refused, one served)", n)
+	}
+}
+
+// TestResolveMemberIdentity_FirstCommitWaitEndsAtCallerDeadline proves the
+// wait is the request's own: a leader that never commits fails the resolve at
+// the caller's deadline with the membership-unavailable refusal, still
+// matching quicraft.ErrReadIndexNotReady.
+func TestResolveMemberIdentity_FirstCommitWaitEndsAtCallerDeadline(t *testing.T) {
+	inner := &newLeaderHost{notReady: 1 << 40}
+	host := newLeaderAdapter(inner)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := ResolveMemberIdentity(ctx, host, shard.ShardKV, 2, "two.example:1", "")
+	var mie *MemberIdentityError
+	if !errors.As(err, &mie) || mie.Refusal() != IdentityMembershipUnavailable {
+		t.Fatalf("ResolveMemberIdentity = %v, want *MemberIdentityError refusing IdentityMembershipUnavailable", err)
+	}
+	if !errors.Is(err, quicraft.ErrReadIndexNotReady) {
+		t.Fatalf("ResolveMemberIdentity = %v, want it to match quicraft.ErrReadIndexNotReady", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("resolve took %s, want the caller's 50ms deadline to bound it", elapsed)
 	}
 }
