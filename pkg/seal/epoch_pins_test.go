@@ -91,6 +91,7 @@ func restartAndPurge(t *testing.T, running *StorageBarrier, backend StorageBacke
 // "decryption failed". The tenant barrier stayed sealed and its home group
 // never started on that node.
 func TestEpochPins_SystemWrappedTenantRootKeySurvivesPurge(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	systemStore, tenantStore := NewMemoryBackend(), NewMemoryBackend()
 
@@ -127,6 +128,7 @@ func TestEpochPins_SystemWrappedTenantRootKeySurvivesPurge(t *testing.T) {
 // written in, and must stay readable across restarts and purges of the WAL
 // barrier that shares its keyring.
 func TestEpochPins_StoredValueSurvivesPurge(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	store := NewMemoryBackend()
 
@@ -155,6 +157,7 @@ func TestEpochPins_StoredValueSurvivesPurge(t *testing.T) {
 // epoch nothing was written under. If this failed, "purged 0" above would
 // prove nothing.
 func TestEpochPins_UnwrittenEpochIsStillPurged(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	b := openSystemPinTestBarrier(t, NewMemoryBackend())
 	first := b.EpochBarrier().CurrentEpoch()
@@ -177,6 +180,7 @@ func TestEpochPins_UnwrittenEpochIsStillPurged(t *testing.T) {
 // must make the epoch purgeable. If each write had kept its own pin, the
 // purge would still find the epoch held.
 func TestEpochPins_OnePinPerEpoch(t *testing.T) {
+	parallelUnderFIPS(t)
 	ctx := context.Background()
 	b := openSystemPinTestBarrier(t, NewMemoryBackend())
 	first := b.EpochBarrier().CurrentEpoch()

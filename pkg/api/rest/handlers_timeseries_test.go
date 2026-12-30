@@ -905,3 +905,27 @@ func TestHandleTSListMetrics_MethodNotAllowed(t *testing.T) {
 
 	assertStatus(t, rec, http.StatusMethodNotAllowed)
 }
+
+// refusingTSHost refuses a reversed time range with the store's own error, so
+// a test drives the real time-series service behind the transport.
+type refusingTSHost struct{ service.Host }
+
+func (refusingTSHost) SyncRead(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+	if q, ok := query.(service.TSQueryRequest); ok && q.End.Before(q.Start) {
+		return nil, &timeseries.InvalidTimeRangeError{Start: q.Start, End: q.End}
+	}
+	return []service.DataPoint{}, nil
+}
+
+// TestHandleTSQuery_ReversedRangeIsBadRequest pins docs/time-series/api.md
+// "Status and error mapping": end_ns before start_ns is a 400.
+func TestHandleTSQuery_ReversedRangeIsBadRequest(t *testing.T) {
+	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+		WithTimeSeries(service.NewTimeSeriesService(refusingTSHost{}, 1)))
+
+	req := httptest.NewRequest(http.MethodGet, "/ts/query?metric=cpu&start_ns=200&end_ns=100", nil)
+	rec := httptest.NewRecorder()
+	srv.dispatch(rec, req)
+
+	assertStatus(t, rec, http.StatusBadRequest)
+}
