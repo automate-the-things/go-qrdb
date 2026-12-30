@@ -544,6 +544,26 @@ func checkNodeObjstoreConfig(cfg *qrdbconfig.Config, standalone bool) error {
 	return nil
 }
 
+// checkNodeBackupConfig refuses a backup section the node cannot honor, with
+// a *config.ValidationError naming the key, before the node opens or writes
+// anything: a backup.key_dir beside a server.WithKeyDir naming another
+// directory, and backup.schedules, by the daemon's own rule
+// (config.ValidateCapabilities).
+func checkNodeBackupConfig(cfg *qrdbconfig.Config, standalone bool, serverOpts []server.ServerOption) error {
+	if configured := cfg.Backup.KeyDir; configured != "" {
+		given := server.ResolveCryptoOptions(serverOpts...).KeyDir
+		if given != "" && filepath.Clean(given) != filepath.Clean(configured) {
+			return &qrdbconfig.ValidationError{Field: "backup.key_dir", Reason: "names another directory than server.WithKeyDir; set one of them"}
+		}
+	}
+	// Only the backup section is judged, in the mode the constructor runs.
+	backup := qrdbconfig.Config{Mode: capabilities.ModeRaft, Backup: cfg.Backup}
+	if standalone {
+		backup.Mode = capabilities.ModeStandalone
+	}
+	return backup.ValidateCapabilities()
+}
+
 // openNodeBackupDestination opens the configuration's backup.destination,
 // when set, as the node's backup sink: the go-objstore provider is opened
 // through lifecycle.OpenBackupDestination, so an embedder chooses S3, Azure,
@@ -1189,6 +1209,9 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.KeyWrapRegistry = crypto.KeyWrapRegistry
 	infra.KeyWrapProvider = crypto.KeyWrapProvider
 	infra.KeyDir = crypto.KeyDir
+	if infra.KeyDir == "" && cfg != nil {
+		infra.KeyDir = cfg.Backup.KeyDir
+	}
 	infra.DEKKeyDir = crypto.DEKKeyDir
 	// The composition seams. Each is nil unless a composer set it, and nil
 	// keeps the software default inside lifecycle.BuildServices.
@@ -3743,6 +3766,9 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err := checkNodeObjstoreConfig(cfg, true); err != nil {
 		return nil, err
 	}
+	if err := checkNodeBackupConfig(cfg, true, serverOpts); err != nil {
+		return nil, err
+	}
 	// A binary that lacks a feature this data directory has seen activated
 	// refuses it here, read-only and before anything is opened or claimed,
 	// with *featuregate.UnsupportedFeatureError naming the feature (owner
@@ -4025,6 +4051,9 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	// An objstore section the node would fail to open is refused before
 	// anything is opened or written (row object-storage-provider-seam).
 	if err := checkNodeObjstoreConfig(cfg, false); err != nil {
+		return nil, err
+	}
+	if err := checkNodeBackupConfig(cfg, false, serverOpts); err != nil {
 		return nil, err
 	}
 

@@ -624,6 +624,55 @@ Configures the underlying storage backend.
 
 ---
 
+### backup
+
+Configures the node's backup repository, the key directory of its backups, and
+the backup schedules.
+
+| Field         | Type                   | Default | Required | CLI Flag           | Description |
+|---------------|------------------------|---------|----------|--------------------|-------------|
+| `destination` | ObjstoreConfig         | unset   | no       | N/A                | The object-storage repository backups are written to and restored from; see [Backups on object storage](backup-restore/user.md#backups-on-object-storage). Exclusive with `--backup-dir` |
+| `key_dir`     | string                 | `""`    | no       | `--backup-key-dir` | Directory that holds the key files of the built-in key provider; a key reference is a bare file name inside it. Env override: `QRDB_BACKUP_KEY_DIR` |
+| `schedules`   | []BackupScheduleConfig | `[]`    | no       | N/A                | When a backup is due. **Not run yet**, see below |
+
+**No capture runs from a schedule yet.** A schedule is read and checked, and a
+wrong one is refused with an error that names its field. A node then refuses to
+start with a correct one too, because nothing would take the backup. Leave
+`schedules` out and take backups with `qrdb backup create` until a release
+runs them.
+
+**`backup.schedules[]`:**
+
+| Field             | Type     | Default | Required | Description |
+|-------------------|----------|---------|----------|-------------|
+| `name`            | string   | —       | yes      | Name of the schedule |
+| `schedule`        | string   | —       | yes      | When a capture is due, as five crontab fields in UTC |
+| `shards`          | []uint64 | `[]`    | no       | Shards to capture; empty is every platform shard |
+| `key_provider`    | string   | `""`    | no       | Key provider that wraps the backup's key; empty is the built-in one, which reads `key_dir`. The name is not checked at start |
+| `key_ref`         | string   | —       | yes      | Key the provider wraps with; for the built-in provider, a file name inside `key_dir`. On a cluster it must be usable on every member |
+| `timeout`         | duration | `"24h"` | no       | Longest time one run may take |
+| `verify_schedule` | string   | `""`    | no       | When kept backups are verified again, in the form of `schedule`; empty is only after they are written |
+
+A schedule has the fields minute, hour, day of month, month and day of week,
+with `0` for Sunday, and is always in UTC. Steps such as `*/6` are accepted.
+Names (`MON`), descriptors (`@daily`) and time zone prefixes (`TZ=`) are
+refused. With a month and a day of the week both given, the month always
+applies: `0 2 * 6 1` is 02:00 on the Mondays of June. This differs from POSIX,
+where it is every day of June and every Monday.
+
+**Validation rules:**
+
+- `key_dir` and `--backup-key-dir` may both be given only when they name the same directory. In the Go node the same holds for `key_dir` and `server.WithKeyDir`.
+- `schedules` requires `destination`, with a provider other than `memory`.
+- `schedules` requires `mode: raft`.
+- `name` is 1 to 63 lower-case letters, digits and hyphens, starts with a letter or a digit, and is used once.
+- `schedule` and `verify_schedule` must be five valid fields and must come due: `0 0 30 2 *` is refused.
+- `shards` must not name a shard twice, and is refused on a standalone node.
+- `key_ref` must not be empty: a scheduled backup is always encrypted, and no key names an algorithm, a compression or plaintext.
+- `timeout` must be greater than zero.
+
+---
+
 ### tls
 
 Configures TLS for all network listeners (REST, gRPC, Raft).
@@ -1844,6 +1893,7 @@ precedence. The following table maps CLI flags to their YAML equivalents.
 | `--dns-domain`                  | `discovery.dns_domain`             |
 | `--debug-raft`                  | N/A (forces `logging.level: debug`)|
 | `--auth-enabled`                | `auth.enabled`                     |
+| `--backup-key-dir`              | `backup.key_dir` (two different directories are refused) |
 
 There is no `--audit-enabled` flag or `audit.enabled` key -- audit logging is
 always on; see the [audit](#audit) section above.
