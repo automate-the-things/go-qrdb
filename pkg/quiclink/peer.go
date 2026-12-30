@@ -172,7 +172,8 @@ func (p *Peer) authorize(ctx context.Context, hook func(context.Context, *Peer, 
 		return nil
 	case errors.As(cause, &refused), errors.As(cause, &closed):
 		return cause
-	case err != nil:
+	case err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, cause):
+		// The hook had decided. One that only reports that ctx ended had not.
 		return &PeerRefusedError{Addr: p.addr(), Err: err}
 	default:
 		return &PeerUnreachableError{Addr: p.addr(), Err: cause}
