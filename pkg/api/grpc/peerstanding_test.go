@@ -84,6 +84,14 @@ func TestServer_PeerConnectionTrackedAndClosed(t *testing.T) {
 		if _, err := pb.NewQRDBServiceClient(conn).Health(ctx, &emptypb.Empty{}); err != nil {
 			t.Fatalf("Health: %v", err)
 		}
+		// gRPC gives a call the ready connection before it publishes the
+		// READY state, so the call can return while GetState still reports
+		// CONNECTING.
+		for state := conn.GetState(); state != connectivity.Ready; state = conn.GetState() {
+			if !conn.WaitForStateChange(ctx, state) {
+				t.Fatalf("the connection never became ready (%v)", state)
+			}
+		}
 	}
 
 	if err := reg.Close(lostThumbprint, errPeerLost); err != nil {
