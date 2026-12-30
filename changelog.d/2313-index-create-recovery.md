@@ -3,7 +3,9 @@ Fixed:
 - **Index re-creates give every replica the same index (#2313).** While a group
   cannot yet use the key-order create form, a re-create that changes an
   index's value type is refused as unavailable instead of being built from
-  storage that misses earlier writes of the same batch. A unique index is
+  storage that misses earlier writes of the same batch. So is a numeric create
+  of a new name: numeric indexes cannot be created in a group until its
+  `index-catalog` and `index-key-order` features are active. A unique index is
   moved to another key scope only when its duplicate check sees those writes
   too; otherwise, and for every unique numeric index, the existing index is
   kept.
