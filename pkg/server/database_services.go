@@ -71,6 +71,10 @@ type DatabaseServices struct {
 	// means they always are. The registry reads it from the default bundle only: the
 	// layout is the cluster's, not one database's.
 	SQLDateMicroseconds service.TableLayoutGate
+
+	// home, when set, is the database's scope in its tenant's home store,
+	// which holds its distributed locks and named sequences.
+	home *databaseHome
 }
 
 // DatabaseServiceRegistry manages per-database service instances.

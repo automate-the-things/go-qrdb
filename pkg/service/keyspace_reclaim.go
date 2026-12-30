@@ -288,6 +288,10 @@ func (s *KeyspaceReclaimService) SetStoreResolver(r StoreResolver) {
 // It is idempotent. A keyspace that is already empty is the success case, not
 // a not-found error, which is what lets a re-issued drop finish an
 // interrupted one.
+//
+// A failure after the first delete may have run is a
+// *database.ReclaimStartedError, which keeps the drop's fence: the retry
+// finishes the drop, and the partly deleted database is never opened again.
 func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, tenantID, db, incarnation, claim string) error {
 	if db == "" {
 		return &ReclaimScopeError{TenantID: tenantID, Database: db}
@@ -343,19 +347,45 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 			return nil
 		}
 	}
+	// Every store the reclamation touches is resolved before the first
+	// delete, so a store that cannot be found fails the drop while the
+	// database is still whole and can be opened again.
+	logKV, err := s.logFenceKV(unguarded, tenantID, db, incarnation)
+	if err != nil {
+		return err
+	}
+	var inHome homeLocksResolver // nil when the home holds only the log marker
+	if logKV != nil {
+		if inHome, err = s.locksInHome(unguarded, tenantID, db); err != nil {
+			return err
+		}
+	}
+	homeGuard, err := dropFencedGuard(tenantID, db, claim)
+	if err != nil {
+		return err
+	}
+	// started marks a failure from here on: some of the database's data may
+	// be gone, so the drop is finished by a retry and never rolled back.
+	started := func(err error) error {
+		err = supersededDrop(err, tenantID, db)
+		if _, superseded := errors.AsType[*database.DropSupersededError](err); err == nil || superseded {
+			return err
+		}
+		return &database.ReclaimStartedError{Name: db, TenantID: tenantID, Err: err}
+	}
 	ns := tenant.ComposeNamespace(tenantID, db)
 	if err := s.reclaim(ctx, target, NamespacedKeyPrefixes(ns), DatabaseIndexNamePrefixes(ns), ns, stillFenced); err != nil {
-		return supersededDrop(err, tenantID, db)
+		return started(err)
 	}
 	// The database's compaction record goes with it, so a database created
 	// again under the name starts with no policy and no samples. Only the
 	// record this incarnation set: a record bound to another incarnation was
 	// written by a database created again under the name, and a re-issued
 	// drop of the old one must not take it.
-	if err := supersededDrop(clearCompactionRecords(ctx, target.Compaction, func(scope string, st *compaction.State) bool {
+	if err := clearCompactionRecords(ctx, target.Compaction, func(scope string, st *compaction.State) bool {
 		return scope == ns && st.Incarnation == incarnation
-	}), tenantID, db); err != nil {
-		return err
+	}); err != nil {
+		return started(err)
 	}
 	// A barrier tenant's log marker, in its home group, stays this drop's
 	// tombstone, as the data's does: a write admitted under an empty
@@ -365,11 +395,62 @@ func (s *KeyspaceReclaimService) ReclaimDatabaseKeyspace(ctx context.Context, te
 	// (UnfenceDatabaseKeyspace). It is still read: a reclamation of a drop
 	// whose name a successor claimed, or another drop took over, reports
 	// the drop superseded even when no data was left to refuse it.
-	logKV, err := s.logFenceKV(unguarded, tenantID, db, incarnation)
-	if err != nil || logKV == nil {
-		return err
+	if logKV == nil {
+		return nil
 	}
-	return ownLogTombstone(unguarded, logKV, tenantID, db, claim)
+	if inHome == nil {
+		return started(ownLogTombstone(unguarded, logKV, tenantID, db, claim))
+	}
+	// The home holds the database's locks and named sequences beside the
+	// marker. They are deleted under the guard on this drop's tombstone
+	// there, for the reason the data's deletes are. Nothing else under the
+	// namespace is touched: the database's logs share the home. The locks'
+	// leases go first: a lease outlives its lock's key, and its owner record
+	// is outside the namespace.
+	guardedHome := WithWriteGuard(unguarded, homeGuard)
+	if err := inHome.RevokeHomeLeases(guardedHome, tenantID, db); err != nil {
+		return started(err)
+	}
+	if err := reclaimKeys(guardedHome, ReclaimTarget{KV: logKV}, homeKeyPrefixes(ns)); err != nil {
+		return started(err)
+	}
+	return started(ownLogTombstone(unguarded, logKV, tenantID, db, claim))
+}
+
+// homeLocksResolver is implemented by a StoreResolver whose databases may keep
+// their locks and named sequences in the tenant's home. One that does not
+// implement it keeps only the log marker there.
+type homeLocksResolver interface {
+	LocksInHome(ctx context.Context, tenantID, db string) (bool, error)
+
+	// RevokeHomeLeases revokes every lease (tenantID, db)'s locks hold in the
+	// home, deleting the leases' owner records with them. Each revoke carries
+	// ctx's write guard.
+	RevokeHomeLeases(ctx context.Context, tenantID, db string) error
+}
+
+// locksInHome returns the resolver of the home (tenantID, db) keeps its locks
+// and named sequences in, the store LogFenceTarget names, or nil when it keeps
+// them with its data.
+func (s *KeyspaceReclaimService) locksInHome(ctx context.Context, tenantID, db string) (homeLocksResolver, error) {
+	r, ok := s.resolver.(homeLocksResolver)
+	if !ok {
+		return nil, nil
+	}
+	held, err := r.LocksInHome(ctx, tenantID, db)
+	if err != nil {
+		return nil, &ReclaimStoreUnavailableError{TenantID: tenantID, Err: err}
+	}
+	if !held {
+		return nil, nil
+	}
+	return r, nil
+}
+
+// homeKeyPrefixes returns the ranges a database's locks and sequences occupy
+// under its namespace ns in its tenant's home store.
+func homeKeyPrefixes(ns string) []string {
+	return []string{ns + "__sys:lock/", ns + tableSequencePrefix}
 }
 
 // ownLogTombstone reports whether the (tenantID, db) log-only marker in kv
