@@ -94,6 +94,9 @@ func checkResultError(result sm.Result) error {
 	if limit, read, refused := protocol.DecodeTxnReadRefusal(result.Data); refused {
 		return &TxnReadResultTooLargeError{Limit: limit, Read: read}
 	}
+	if which, limit, need, refused := protocol.DecodeTxnLimitRefusal(result.Data); refused {
+		return &TxnApplyLimitError{Which: which, Limit: limit, Need: need}
+	}
 	if protocol.IsTxnKeepRefusal(result.Data) {
 		return &TxnKeepKeyNotFoundError{}
 	}
@@ -1226,6 +1229,44 @@ func (e *TxnReadResultTooLargeError) Error() string {
 		" bytes, past the limit of " + strconv.FormatInt(e.Limit, 10) +
 		" bytes; read fewer or smaller keys per transaction"
 }
+
+// TxnApplyLimitError is returned when the executed branch of a transaction
+// crossed a fixed bound of the apply path: the bytes its puts store, kept
+// values included (MaxTxnStoredBytes), or the keys and value bytes its sorted
+// and bounded reads and keeping puts visit (MaxTxnVisitedKeys,
+// MaxTxnReadBytes). Need is where the bound was crossed, a lower bound on
+// what the branch needs. The transaction is refused whole and nothing is
+// written, so it matches ErrNotStored.
+type TxnApplyLimitError struct {
+	Which protocol.TxnLimit
+	Limit int64
+	Need  int64
+}
+
+// Error returns a human-readable description.
+func (e *TxnApplyLimitError) Error() string {
+	return "service: transaction " + e.Which.String() + ": at least " + strconv.FormatInt(e.Need, 10) +
+		", past the limit of " + strconv.FormatInt(e.Limit, 10) + "; split the transaction"
+}
+
+// Is reports the refusal as proven not stored.
+func (*TxnApplyLimitError) Is(target error) bool { return target == ErrNotStored }
+
+// TransactionTooLargeError is returned, before anything is encoded or
+// proposed, for a transaction whose command is larger than one log entry
+// (MaxTransactionCommandBytes). It matches ErrNotStored.
+type TransactionTooLargeError struct {
+	Max int
+}
+
+// Error returns a human-readable description.
+func (e *TransactionTooLargeError) Error() string {
+	return "service: transaction command exceeds the log entry limit of " + strconv.Itoa(e.Max) +
+		" bytes; split the transaction"
+}
+
+// Is reports the refusal as proven not stored.
+func (*TransactionTooLargeError) Is(target error) bool { return target == ErrNotStored }
 
 // TxnKeepKeyNotFoundError is returned when a put of a transaction's executed
 // branch keeps the value or lease of its key (Op.KeepValue, Op.KeepLease) and

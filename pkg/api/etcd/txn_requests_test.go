@@ -24,6 +24,8 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -218,9 +220,11 @@ func TestTxnRequests_NestedPutIgnoreValueAndLease(t *testing.T) {
 	}
 }
 
-// The values puts keep are not part of the command: a Txn keeping more bytes
-// than one entry carries, in either branch, runs.
-func TestTxnRequests_KeptValuesDoNotCountAgainstTheEntry(t *testing.T) {
+// The values puts keep are bounded where the Txn applies, by the bytes the
+// branch that runs stores: a Txn keeping too many in the other branch runs,
+// one keeping too many in the branch that runs is refused whole, and one
+// within the bound keeps every value.
+func TestTxnRequests_KeptValuesAreBoundedInTheBranchThatRuns(t *testing.T) {
 	s := newTxnStack(t)
 	value := strings.Repeat("v", 1<<20)
 	keys := maxTxnCommandSize>>20 + 1
@@ -233,7 +237,17 @@ func TestTxnRequests_KeptValuesDoNotCountAgainstTheEntry(t *testing.T) {
 	if resp := s.txn(t, &pb.TxnRequest{Success: ops(putOp("small", "s")), Failure: keep}); !resp.Succeeded {
 		t.Fatal("the success branch did not run")
 	}
-	resp := s.txn(t, &pb.TxnRequest{Success: keep})
+	_, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: append(ops(putOp("beside", "b")), keep...)})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("keeping %d MiB: err = %v, want ResourceExhausted", keys, err)
+	}
+	if kvs := s.get(t, "beside").Kvs; len(kvs) != 0 {
+		t.Fatalf("the refused Txn wrote beside = %+v", kvs)
+	}
+	if kvs := s.get(t, "big/000").Kvs; len(kvs) != 1 || kvs[0].Version != 1 {
+		t.Fatal("the refused Txn wrote big/000 again")
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: keep[:keys-2]})
 	kvs := s.get(t, "big/000").Kvs
 	if len(kvs) != 1 || string(kvs[0].Value) != value || kvs[0].Version != 2 || kvs[0].ModRevision != resp.Header.Revision {
 		t.Fatalf("big/000: want its value kept at version 2 and revision %d", resp.Header.Revision)

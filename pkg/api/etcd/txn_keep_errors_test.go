@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -104,9 +105,12 @@ func TestTxnKeep_ServiceRefusals(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err  error
 		want codes.Code
+		etcd error // The etcd error a client matches; nil when etcd has none.
 	}{
-		"absent key": {&service.TxnKeepKeyNotFoundError{}, status.Code(rpctypes.ErrGRPCKeyNotFound)},
-		"gate off":   {&feature.NotActiveError{Feature: featuregate.EtcdTxnKeep}, codes.Unavailable},
+		"absent key":           {&service.TxnKeepKeyNotFoundError{}, status.Code(rpctypes.ErrGRPCKeyNotFound), rpctypes.ErrGRPCKeyNotFound},
+		"gate off":             {&feature.NotActiveError{Feature: featuregate.EtcdTxnKeep}, codes.Unavailable, nil},
+		"past an apply limit":  {&service.TxnApplyLimitError{Which: protocol.TxnLimitStoredBytes, Limit: 10, Need: 11}, codes.ResourceExhausted, nil},
+		"larger than an entry": {&service.TransactionTooLargeError{Max: 10}, status.Code(rpctypes.ErrGRPCRequestTooLarge), rpctypes.ErrGRPCRequestTooLarge},
 	} {
 		proposals := 0
 		srv := newTestKVServer(neverReads(t), &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
@@ -119,8 +123,8 @@ func TestTxnKeep_ServiceRefusals(t *testing.T) {
 			if status.Code(err) != tc.want {
 				t.Errorf("%s: err = %v, want %v", name, err, tc.want)
 			}
-			if tc.want != codes.Unavailable {
-				wantEtcdError(t, name, err, rpctypes.ErrGRPCKeyNotFound)
+			if tc.etcd != nil {
+				wantEtcdError(t, name, err, tc.etcd)
 			}
 		}
 		if proposals != 2 {

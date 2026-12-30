@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"testing"
 
+	quicraftproto "github.com/jeremyhahn/go-quicraft/pkg/proto"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -150,7 +151,11 @@ func TestTxn_OpenEndedReadsThatFitAreAdmitted(t *testing.T) {
 // carries and refuses exactly past one entry; many ops sharing one long end
 // are refused without the count overflowing.
 func TestTxnExceedsEntry(t *testing.T) {
-	fits := make([]byte, maxTxnCommandSize-1)
+	if maxTxnCommandSize != int(quicraftproto.MaxEntrySize) {
+		t.Fatalf("maxTxnCommandSize = %d, want one log entry, %d", maxTxnCommandSize, quicraftproto.MaxEntrySize)
+	}
+	// An op costs 25 bytes besides its key and value.
+	fits := make([]byte, maxTxnCommandSize-25-1)
 	if txnExceedsEntry(nil, []service.Op{{Key: []byte("k"), Value: fits}}) {
 		t.Fatal("a command of exactly one entry's bytes was refused")
 	}
@@ -167,13 +172,29 @@ func TestTxnExceedsEntry(t *testing.T) {
 	if !txnExceedsEntry(nil, many) {
 		t.Fatalf("%d ops sharing the open end were admitted", len(many))
 	}
+	// Ops that carry no bytes of their own still cost what encodes them.
+	for name, op := range map[string]service.Op{
+		"kept puts":     {Type: service.OpPut, Key: []byte("k"), KeepValue: true, KeepLease: true},
+		"empty Txns":    {Type: service.OpTxn, Txn: &service.TxnOp{}},
+		"keyless reads": {Type: service.OpRange},
+	} {
+		for i := range many {
+			many[i] = op
+		}
+		if !txnExceedsEntry(nil, many) {
+			t.Errorf("%d %s were admitted", len(many), name)
+		}
+	}
 }
 
 // TestTxnExceedsEntry_NestedTransactions: the bytes a nested transaction
 // carries, its compares and both branches at any depth, spend the same budget
 // as the ops beside it.
 func TestTxnExceedsEntry_NestedTransactions(t *testing.T) {
-	half := make([]byte, maxTxnCommandSize/2)
+	// Two puts of half and the Txn holding one are an entry exactly: each
+	// of the three ops costs 25 bytes besides its value.
+	half := make([]byte, (maxTxnCommandSize-3*25-1)/2)
+	last := []byte("k")
 	nest := func(txn service.TxnOp) service.Op { return service.Op{Type: service.OpTxn, Txn: &txn} }
 	put := service.Op{Type: service.OpPut, Value: half}
 	cmp := service.Compare{Value: half}
@@ -183,7 +204,8 @@ func TestTxnExceedsEntry_NestedTransactions(t *testing.T) {
 		ops      []service.Op
 		want     bool
 	}{
-		"one entry exactly":      {ops: []service.Op{put, nest(service.TxnOp{Success: []service.Op{put}})}},
+		"one entry exactly":      {ops: []service.Op{put, nest(service.TxnOp{Success: []service.Op{{Type: service.OpPut, Key: last, Value: half}}})}},
+		"one byte over":          {ops: []service.Op{put, nest(service.TxnOp{Success: []service.Op{{Type: service.OpPut, Key: append(last, last...), Value: half}}})}, want: true},
 		"nested compares":        {ops: []service.Op{nest(service.TxnOp{Compares: []service.Compare{cmp, over}})}, want: true},
 		"beside the outer op":    {ops: []service.Op{put, nest(service.TxnOp{Failure: []service.Op{put, {Key: []byte("k")}}})}, want: true},
 		"beside the outer guard": {compares: []service.Compare{over}, ops: []service.Op{nest(service.TxnOp{Success: []service.Op{put}})}, want: true},

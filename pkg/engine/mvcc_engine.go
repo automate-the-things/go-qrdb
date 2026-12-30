@@ -2464,7 +2464,7 @@ func (e *MVCCEngine) handleTransaction(s *mvcc.Store, lr *lease.Lessor, batch st
 	// The read bound is decided before anything in the branch is staged:
 	// the Update batch is shared by every entry and has no savepoint, so a
 	// refusal after a staged write would apply that write.
-	if res, refused, err := txnReadRefusal(s, batch, rev, ops); err != nil || refused {
+	if res, _, refused, err := txnReadRefusal(s, batch, rev, ops, &txnWork{}); err != nil || refused {
 		return res, nil, err
 	}
 	var notifs []Notification
@@ -2541,9 +2541,13 @@ func (e *MVCCEngine) handleTxnExtended(s *mvcc.Store, lr *lease.Lessor, batch st
 	}
 
 	cur := s.CurrentRevision()
-	plan, err := planTxn(s, batch, cur, txn, &txnOverlay{live: map[string]bool{}, puts: map[string]protocol.DecodedOp{}})
+	work := &txnWork{}
+	plan, err := planTxn(s, batch, cur, txn, &txnOverlay{live: map[string]bool{}, puts: map[string]protocol.DecodedOp{}, work: work})
 	if errors.Is(err, errTxnKeepAbsent) {
 		return sm.Result{Data: protocol.EncodeTxnKeepRefusal()}, nil, nil
+	}
+	if res, refused := txnLimitRefusal(err); refused {
+		return res, nil, nil
 	}
 	if err != nil {
 		return sm.Result{}, nil, err
@@ -2568,11 +2572,12 @@ func (e *MVCCEngine) handleTxnExtended(s *mvcc.Store, lr *lease.Lessor, batch st
 	rev := cur + 1
 	// A prev_kv write answers the value it replaces, so the reply budget
 	// charges it as a read of that key just before the write.
-	if res, refused, err := txnReadRefusal(s, batch, rev, withPrevKVReads(flat)); err != nil || refused {
+	res, pages, refused, err := txnReadRefusal(s, batch, rev, withPrevKVReads(flat), work)
+	if err != nil || refused {
 		return res, nil, err
 	}
 	var notifs []Notification
-	result, wrote, err := e.applyTxnPlan(s, lr, batch, rev, txn.Flags, plan, &notifs)
+	result, wrote, err := e.applyTxnPlan(s, lr, batch, rev, txn.Flags, plan, &pages, &notifs)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -2610,10 +2615,29 @@ func txnTreeKeys(txn *protocol.DecodedTransaction) (compares, ops [][]byte) {
 
 // txnOverlay is what the planned steps of an extended transaction change over
 // the state before it: live holds the keys they put (true) or deleted
-// (false), and puts the latest put of each key.
+// (false), and puts the latest put of each key. stored is the key and value
+// bytes the puts store, bounded once one of them keeps its value (keeps),
+// and work what resolving the keeping puts costs.
 type txnOverlay struct {
-	live map[string]bool
-	puts map[string]protocol.DecodedOp
+	live   map[string]bool
+	puts   map[string]protocol.DecodedOp
+	stored int64
+	keeps  bool
+	work   *txnWork
+}
+
+// store counts a resolved put of the branch that runs. Once a put of the
+// entry keeps its value, the bytes the entry's puts store are held to
+// service.MaxTxnStoredBytes: a kept value is not in the entry, so nothing
+// else bounds how much a small one makes every replica hold and write. It is
+// checked put by put, so at most one value past the bound is read.
+func (o *txnOverlay) store(put protocol.DecodedOp) error {
+	o.stored += int64(len(put.Key)) + int64(len(put.Value))
+	o.keeps = o.keeps || put.Flags&protocol.OpFlagKeepValue != 0
+	if o.keeps && o.stored > service.MaxTxnStoredBytes {
+		return &txnLimitError{which: protocol.TxnLimitStoredBytes, limit: service.MaxTxnStoredBytes, need: o.stored}
+	}
+	return nil
 }
 
 // errTxnKeepAbsent is planTxn's answer to a put of the branch that runs that
@@ -2642,6 +2666,9 @@ func resolveKeep(s *mvcc.Store, batch storage.Batch, op protocol.DecodedOp, over
 		}
 		if current == nil {
 			return op, errTxnKeepAbsent
+		}
+		if err := overlay.work.charge(1, int64(len(current.Value))); err != nil {
+			return op, err
 		}
 		value, leaseID = current.Value, current.LeaseID
 	}
@@ -2699,6 +2726,9 @@ func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.Decode
 		case protocol.OpMVCCPut:
 			put, err := resolveKeep(s, batch, op, overlay)
 			if err != nil {
+				return nil, err
+			}
+			if err := overlay.store(put); err != nil {
 				return nil, err
 			}
 			step.op = put
@@ -2826,7 +2856,9 @@ func withPrevKVReads(flat []protocol.DecodedOp) []protocol.DecodedOp {
 }
 
 // applyTxnPlan stages a planned branch at rev and answers each of its ops.
-func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, rev int64, flags byte, plan *txnPlan, notifs *[]Notification) (*protocol.TxnResult, bool, error) {
+// pages holds the page of each sorted or bounded read still to answer, in
+// the order the entry runs them, as txnReadRefusal selected them.
+func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, rev int64, flags byte, plan *txnPlan, pages *[]txnPage, notifs *[]Notification) (*protocol.TxnResult, bool, error) {
 	result := &protocol.TxnResult{Succeeded: plan.succeeded, Ops: make([]protocol.TxnOpResult, len(plan.steps))}
 	wrote := false
 	for i, step := range plan.steps {
@@ -2834,7 +2866,7 @@ func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage
 		prevKV := step.op.Flags&protocol.OpFlagPrevKV != 0
 		switch {
 		case step.nested != nil:
-			nested, nestedWrote, err := e.applyTxnPlan(s, lr, batch, rev, flags, step.nested, notifs)
+			nested, nestedWrote, err := e.applyTxnPlan(s, lr, batch, rev, flags, step.nested, pages, notifs)
 			if err != nil {
 				return nil, false, err
 			}
@@ -2842,11 +2874,13 @@ func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage
 			wrote = wrote || nestedWrote
 		case step.op.Type == protocol.OpMVCCRange:
 			if step.op.Read.Ordered() && !step.op.Read.CountOnly {
-				read, matched, err := txnReadOrdered(s, batch, rev, step.op)
+				page := (*pages)[0]
+				*pages = (*pages)[1:]
+				kvs, err := txnReadKeys(s, batch, rev, page.keys, step.op.Read.KeysOnly)
 				if err != nil {
 					return nil, false, err
 				}
-				answer.Kvs, answer.Count, answer.Deleted = read.Kvs, read.Count, matched
+				answer.Kvs, answer.Count, answer.Matched = kvs, page.count, page.matched
 				break
 			}
 			read, err := txnRead(s, batch, rev, step.op)
@@ -2895,7 +2929,7 @@ func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage
 			}
 			*notifs = append(*notifs, opNotifs...)
 			if step.op.Flags&protocol.OpFlagKeepValue != 0 {
-				answer.Count = int64(len(step.op.Value))
+				answer.KeptBytes = int64(len(step.op.Value))
 			}
 			wrote = true
 		}
@@ -2931,12 +2965,16 @@ func hasDecodedRead(ops []protocol.DecodedOp) bool {
 // O(n log n) in the branch's ops. Each scan stops as soon as the running
 // total passes the bound, so no answer larger than the bound is held. A
 // failed read is returned as an error and fails the transaction.
-func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protocol.DecodedOp) (sm.Result, bool, error) {
+//
+// Selecting the page of a sorted or bounded read visits its whole range, so
+// that is charged to work and refused past its bounds, and the pages are
+// returned for the branch to answer from: each range is visited once.
+func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protocol.DecodedOp, work *txnWork) (sm.Result, []txnPage, bool, error) {
 	total := int64(service.TxnReplyHeaderBytes) + int64(len(ops))*service.TxnReplyOpBytes
 	if total > service.MaxReplyBytes {
-		return txnReadRefusalResult(total), true, nil
+		return txnReadRefusalResult(total), nil, true, nil
 	}
-	var staged txnStagedPuts
+	staged := txnStagedPuts{work: work}
 	for _, op := range ops {
 		if op.Type != protocol.OpMVCCRange {
 			staged.stage(op)
@@ -2945,16 +2983,19 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 		if op.Flags&protocol.OpFlagReadOptions != 0 {
 			var err error
 			if total, err = staged.chargeShaped(s, batch, rev, op, total); err != nil {
-				return sm.Result{}, false, err
+				if res, refused := txnLimitRefusal(err); refused {
+					return res, nil, true, nil
+				}
+				return sm.Result{}, nil, false, err
 			}
 			if total > service.MaxReplyBytes {
-				return txnReadRefusalResult(total), true, nil
+				return txnReadRefusalResult(total), nil, true, nil
 			}
 			continue
 		}
 		total = staged.charge(op, total)
 		if total > service.MaxReplyBytes {
-			return txnReadRefusalResult(total), true, nil
+			return txnReadRefusalResult(total), nil, true, nil
 		}
 		var end []byte
 		if len(op.RangeEnd) > 0 {
@@ -2972,19 +3013,19 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 		kvs, _, _, err := s.RangeInBatchAt(batch, rev, op.Key, end, bounds...)
 		var tooLarge *service.RangeResultTooLargeError
 		if errors.As(err, &tooLarge) {
-			return txnReadRefusalResult(total + tooLarge.Read), true, nil
+			return txnReadRefusalResult(total + tooLarge.Read), nil, true, nil
 		}
 		if err != nil {
-			return sm.Result{}, false, err
+			return sm.Result{}, nil, false, err
 		}
 		for _, kv := range kvs {
 			total += service.TxnReplyKVBytes + int64(len(kv.Key)) + int64(len(kv.Value))
 		}
 		if total > service.MaxReplyBytes {
-			return txnReadRefusalResult(total), true, nil
+			return txnReadRefusalResult(total), nil, true, nil
 		}
 	}
-	return sm.Result{}, false, nil
+	return sm.Result{}, staged.pages, false, nil
 }
 
 // txnStagedPuts is the puts a transaction branch has staged so far, ordered
@@ -2995,6 +3036,10 @@ type txnStagedPuts struct {
 	// key one covers is gone, unless a later put staged it again (puts).
 	deletedKeys   map[string]struct{}
 	deletedRanges []txnDeletedRange
+	// work is charged what the sorted and bounded reads visit, and pages
+	// are the pages they answer, in the order they run.
+	work  *txnWork
+	pages []txnPage
 	// visited counts the staged entries reads were charged, for the tests.
 	visited int
 }

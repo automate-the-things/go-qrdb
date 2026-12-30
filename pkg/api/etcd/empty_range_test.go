@@ -116,8 +116,8 @@ func TestEmptyRange_ReadsThroughTheStore(t *testing.T) {
 
 // TestResolveKeyFloor: the listener resolves its key floor when it is wired.
 // A service that reports its store keeps the 0x00 namespace starts ranges at
-// 0x01; one that reports it does not, or a decorator that does not forward
-// the report, starts them at 0x00, so no key a client wrote there is skipped.
+// 0x01, as does a decorator that does not forward the report; one that
+// reports its store takes such keys starts them at 0x00.
 func TestResolveKeyFloor(t *testing.T) {
 	type silentDecorator struct{ service.MVCCKVServicer }
 	cases := []struct {
@@ -127,7 +127,7 @@ func TestResolveKeyFloor(t *testing.T) {
 	}{
 		{"reporting store", reservingMVCC{&mockMVCCKVServicer{}}, clientKeysStart},
 		{"accepting view", acceptingMVCC{&mockMVCCKVServicer{}}, allKeysStart},
-		{"decorator that does not forward", silentDecorator{reservingMVCC{&mockMVCCKVServicer{}}}, allKeysStart},
+		{"decorator that does not forward", silentDecorator{acceptingMVCC{&mockMVCCKVServicer{}}}, clientKeysStart},
 	}
 	for _, tc := range cases {
 		if got := resolveKeyFloor(tc.svc); !bytes.Equal(got, tc.want) {

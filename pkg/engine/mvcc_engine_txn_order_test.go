@@ -118,9 +118,9 @@ func TestMVCC_TxnOrderedReadMatchesAWholeSort(t *testing.T) {
 	for i, ro := range reads {
 		got := r.Ops[writes+i]
 		want, matched := orderedModel(all, ro)
-		if got.Count != int64(len(all)) || got.Deleted != matched || len(got.Kvs) != len(want) {
+		if got.Count != int64(len(all)) || got.Matched != matched || len(got.Kvs) != len(want) {
 			t.Fatalf("%+v: %d keys, count %d, %d within the bounds; want %d, %d, %d",
-				ro, len(got.Kvs), got.Count, got.Deleted, len(want), len(all), matched)
+				ro, len(got.Kvs), got.Count, got.Matched, len(want), len(all), matched)
 		}
 		for j, have := range got.Kvs {
 			value := want[j].Value
