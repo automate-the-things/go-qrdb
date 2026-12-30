@@ -91,12 +91,23 @@ Similarity search:
   "k": 10, "min_score": 0.75, "ef_search": 200, "shard_id": 0 }
 ```
 
-`ef_search` applies to HNSW indexes only. `min_score` is a lower bound on
-`score`; absent means no bound ([engineering.md](engineering.md), "Search
-modes"). gRPC
-and MCP name the query vector `vector`.
+`min_score` and `ef_search` are options of similarity search, search by ID and
+hybrid search on every transport. `min_score` is a lower bound on `score`: 0 and
+negative values are bounds, absent means no bound. `score` is higher for more
+similar vectors, whatever the metric ([engineering.md](engineering.md), "Search
+modes"). `ef_search` is the search width of an `hnsw` index for this request
+only; absent or 0 keeps the namespace's value, and other index types ignore it.
+gRPC and MCP name the query vector `vector`.
 
-Hybrid search adds `metadata_filter` (a JSON metadata filter object). Metadata search
+Hybrid search adds `metadata_filter` (a JSON metadata filter object). Its
+response carries `total_candidates`, how many vectors the index offered, and
+`total_filtered`, how many results passed. Fewer than `k` results with
+`total_candidates` below the namespace's vector count mean that an `hnsw` index
+may have missed a match. `vector_weight`, `metadata_weight` and
+`reranking_algorithm` are refused with 400 (`INVALID_ARGUMENT`), and so is a
+`filter_operator` other than `AND`.
+
+Metadata search
 takes `filters` plus `limit`/`offset` and no vector.
 
 Asynchronous maintenance: `RebuildIndex` returns a job ID, `CompactNamespace`
@@ -125,7 +136,7 @@ embedded transport returns the typed error itself.
 | Namespace exists | 409 | `ALREADY_EXISTS` | `service.NamespaceExistsError` |
 | Unknown namespace | 404 | `NOT_FOUND` | `service.NamespaceNotFoundError` |
 | Vector length ≠ dimension | 400 | `INVALID_ARGUMENT` | `service.DimensionMismatchError` |
-| Missing field, non-positive `k`, zero ID or dimension, storage-refused input | 400 | `INVALID_ARGUMENT` | `service.InvalidVectorError` |
+| Missing field, non-positive `k`, negative `ef_search`, unsupported search option, zero ID or dimension, storage-refused input | 400 | `INVALID_ARGUMENT` | `service.InvalidVectorError` |
 | Invalid namespace name | 400 | `INVALID_ARGUMENT` | `service.InvalidNamespaceNameError` |
 | Unknown vector ID | 404 | `NOT_FOUND` | `service.VectorNotFoundError` |
 | Malformed request body or query parameter (transport decode) | 400 | `INVALID_ARGUMENT` | — |
