@@ -701,8 +701,10 @@ command is one entry in the same list.
   leader change: the node taking over a group must not refuse the feature's
   writes the cluster activated long before.
 - **Before activation** a group that is not enabled keeps the path every binary
-  understands: for guarded writes, the write is proposed unguarded and the drop
-  fence is the check made when the database is resolved.
+  understands: for guarded writes, a write that carries only a database's drop
+  fence is proposed unguarded, and the fence is the check made when the
+  database is resolved. A write with any other guard is refused with a
+  `*NotActivatedError` and proposes nothing.
 - **One binary, no gate.** A standalone node, and a host with no transport
   (a single-node cluster, a volume tenant's host), holds only this binary: it
   uses every feature from the start. A single-node cluster with a transport
@@ -799,9 +801,16 @@ when the named replica does.
 - **A default multicast secret.** Rejected outright: multicast announcements are
   HMAC-SHA256 authenticated with an **operator-chosen** PSK and there is no
   default. A shipped default secret is not authentication.
-- **Dynamic membership on by default.** Rejected: automatic Raft reconfiguration
-  is exactly the machinery that can destroy a cluster during a transient
-  liveness blip. It is opt-in, leader-only, and quorum-guarded.
+- **Membership that follows liveness.** Rejected: a node that stops answering for
+  a moment is not a reason to remove it. The Raft thesis (4.4, p. 46) allows
+  automatic membership changes under a reasonable policy: the administrator sets
+  a desired cluster size, and within it available servers replace failed ones,
+  each added before another is removed. The RaftOperator (row `raft-operator`,
+  planned, [plans/3260.md](../plans/3260.md)) is on by default under that policy
+  and replaces `--dynamic-membership`, which stays opt-in, leader-only and
+  quorum-guarded until then. It never goes below the desired size, never removes
+  a healthy voter, and removes a silent node only after a wait and only when its
+  replacement has caught up.
 - **Refusing to start a first node in FIPS 140-3 mode.** Rejected. The Noise NK
   suite cannot run there — its X25519 handshake is not an approved
   key-agreement scheme — but nothing about being a first node requires Noise:
@@ -1032,9 +1041,14 @@ the WAL directory (see `storage-latency-observability` in
   enrollment instead. See [Bootstrap handshake suites](#bootstrap-handshake-suites)
   and [../seal/fips140-mode.md](../seal/fips140-mode.md).
 - **No automatic rebalancing.** Plans are generated and executed deliberately.
+  The RaftOperator (row `raft-operator`) adds and replaces replicas to keep a
+  group at its desired size; it does not rebalance by itself and moves no replica
+  for load.
 - **No cross-cluster federation.**
 - **No automatic divergence repair.** `admin state-hash` reports divergence;
-  replacing a diverged replica's data is an operator decision.
+  replacing a diverged replica's data is an operator decision. The RaftOperator
+  replaces a replica that go-quicraft reports as lost; it does not compare
+  hashes and does not repair divergence.
 
 ## Companion documents
 
