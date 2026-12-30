@@ -60,10 +60,10 @@ import (
 // Host that does not implement FeatureGatedHost -- standalone,
 // transportless, or a test double -- has every replica running this binary.
 //
-// The same rule holds wherever a guard cannot be evaluated: a write in
-// writemode.WALDurable returns before the state machine has answered, and a
-// BackendKVService has no command to carry a guard. Both refuse a guard that
-// is not only a drop fence with *CapabilityUnsupportedError.
+// Every write mode carries a guard: a Host answers each of them with the
+// state machine's result (see Host.ProposeWithMode). A BackendKVService has no
+// command to carry one, and refuses a guard that is not only a drop fence with
+// *CapabilityUnsupportedError.
 // ---------------------------------------------------------------------------
 
 // FeatureGatedHost is implemented by a Host whose Raft groups can hold
@@ -335,16 +335,11 @@ func propose(ctx context.Context, host Host, shardID uint64, cmd []byte) (sm.Res
 	return host.SyncPropose(ctx, shardID, guarded)
 }
 
-// proposeWithMode is propose for a write with an explicit durability mode. In
-// writemode.WALDurable the caller is answered before the state machine applies
-// the entry, so it would never learn that its guard refused the write: a guard
-// other than a drop fence is refused there.
+// proposeWithMode is propose for a write with an explicit durability mode. The
+// guard rides on the command in every mode, and the result it returns carries
+// the refusal: Host.ProposeWithMode answers after the state machine has
+// applied the entry, whatever the mode.
 func proposeWithMode(ctx context.Context, host Host, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error) {
-	if mode == writemode.WALDurable {
-		if err := refuseUnenforceableGuard(ctx, "a write guard cannot be enforced in WAL-durable write mode"); err != nil {
-			return sm.Result{}, err
-		}
-	}
 	guarded, err := guardCommand(ctx, host, shardID, cmd)
 	if err != nil {
 		return sm.Result{}, err
