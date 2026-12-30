@@ -13,15 +13,18 @@
 
 // Package certreload re-exports go-qrdb's certificate reloader, so an embedder
 // replaces the certificate of a running listener or QUIC link without losing
-// a connection. All types and functions are aliases; there is no logic in this
-// file.
+// a connection. The types are aliases, and New calls the canonical one.
 //
 // See github.com/jeremyhahn/go-qrdb/pkg/certreload for the canonical
 // documentation. The reloader's GetCertificate and GetClientCertificate go
 // into the options of github.com/jeremyhahn/go-qrdb/sdk/go/tlsconfig.
 package certreload
 
-import certreload "github.com/jeremyhahn/go-qrdb/pkg/certreload"
+import (
+	"log/slog"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/certreload"
+)
 
 // Reloader holds the current certificate of a pair of files.
 type Reloader = certreload.Reloader
@@ -29,5 +32,9 @@ type Reloader = certreload.Reloader
 // Error reports a certificate that could not be loaded or watched.
 type Error = certreload.Error
 
-// New loads a certificate and key and watches their files.
-var New = certreload.New
+// New loads the certificate of certPath and keyPath and watches their files. A
+// nil logger means slog.Default. The caller must call Stop to release the
+// watcher.
+func New(certPath, keyPath string, logger *slog.Logger) (*Reloader, error) {
+	return certreload.New(certPath, keyPath, logger)
+}

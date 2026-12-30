@@ -6270,7 +6270,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Error.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Error.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Error.Path	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Error.Unwrap	method (*T)() error
-github.com/jeremyhahn/go-qrdb/sdk/go/certreload.New	var func(certPath string, keyPath string, logger *log/slog.Logger) (*github.com/jeremyhahn/go-qrdb/pkg/certreload.Reloader, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/certreload.New	func(certPath string, keyPath string, logger *log/slog.Logger) (*github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Reloader, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Reloader	type = github.com/jeremyhahn/go-qrdb/pkg/certreload.Reloader
 github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Reloader.GetCertificate	method (*T)(_ *crypto/tls.ClientHelloInfo) (*crypto/tls.Certificate, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/certreload.Reloader.GetClientCertificate	method (*T)(_ *crypto/tls.CertificateRequestInfo) (*crypto/tls.Certificate, error)
