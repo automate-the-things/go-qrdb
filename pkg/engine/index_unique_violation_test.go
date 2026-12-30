@@ -29,7 +29,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// KVEngine.PutWithIndexes + DeleteWithIndexes coverage
+// KVEngine.PutWithIndexes + DeleteWithIndexes without indexes
 // ---------------------------------------------------------------------------
 
 func TestKVEngine_PutWithIndexes_NoIndexes(t *testing.T) {
@@ -305,7 +305,7 @@ func TestCheckUniqueViolationsBatch_RewrittenClaimReleased(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestAsAppErrResult_NonUCE(t *testing.T) {
-	_, handled, _ := asAppErrResult(boostError("some other error"))
+	_, handled, _ := asAppErrResult(plainError("some other error"))
 	if handled {
 		t.Error("expected handled=false for non-UCE error")
 	}
@@ -425,7 +425,7 @@ type errorOnGetIndex struct{}
 
 func (e *errorOnGetIndex) Put(_, _ []byte) error                         { return nil }
 func (e *errorOnGetIndex) Delete(_, _ []byte) error                      { return nil }
-func (e *errorOnGetIndex) Get(_ []byte) ([][]byte, error)                { return nil, boostError("index read error") }
+func (e *errorOnGetIndex) Get(_ []byte) ([][]byte, error)                { return nil, plainError("index read error") }
 func (e *errorOnGetIndex) Scan(_, _ []byte) (map[string][][]byte, error) { return nil, nil }
 func (e *errorOnGetIndex) GetAll() ([][]byte, error)                     { return nil, nil }
 func (e *errorOnGetIndex) Clear() error                                  { return nil }
@@ -455,7 +455,7 @@ func TestMVCCEngine_ExecuteDecodedOp_DeleteWithIndex(t *testing.T) {
 	r1 := make([]sm.Result, 1)
 	_ = eng.Update(context.Background(), []sm.Entry{put}, r1)
 
-	// Batch delete — exercises executeDecodedOpWithNotify delete branch with RemoveIndexes.
+	// A batched delete also removes the key's index entries.
 	del := mustEncode(protocol.EncodeOp(protocol.OpMVCCDelete, []byte("item:1"), nil, nil, 0))
 	batch := mustEncode(protocol.EncodeBatch([][]byte{del}))
 	r2 := make([]sm.Result, 1)
@@ -587,9 +587,9 @@ var _ storage.Storage
 // Helpers
 // ---------------------------------------------------------------------------
 
-type boostError string
+type plainError string
 
-func (e boostError) Error() string { return string(e) }
+func (e plainError) Error() string { return string(e) }
 
 // mustEncode unwraps an encoder's (command, error) pair for tests whose
 // inputs are small and fixed. An error here is a TEST bug -- the encoders
