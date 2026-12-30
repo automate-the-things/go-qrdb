@@ -26,7 +26,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
-// Issuer is a well-formed certificate issuer: the hex SHA-256 of a root.
+// Issuer is a well-formed certificate issuer: the hex SHA-256 of a CA's
+// SubjectPublicKeyInfo.
 const Issuer = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 
 // Secrets is a serviceprincipal.SecretStore in memory, one per tenant.

@@ -139,7 +139,7 @@ func toolServicePrincipalBindCertificate() mcp.Tool {
 		mcp.WithDescription("Bind a workload certificate to a service principal by the certificate's name and issuer. Refuses a pair the tenant already bound. Returns the record."),
 		mcp.WithString("id", mcp.Required(), mcp.Description("Service principal identifier.")),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Name in the certificate's svc SPIFFE ID.")),
-		mcp.WithString("issuer", mcp.Required(), mcp.Description("Hex SHA-256 of the root certificate the certificate chains to.")),
+		mcp.WithString("issuer", mcp.Required(), mcp.Description("Hex SHA-256 of the SubjectPublicKeyInfo of the CA that issued the certificate.")),
 	)
 }
 
