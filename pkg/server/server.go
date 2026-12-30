@@ -3979,15 +3979,15 @@ var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the s
 // are themselves reached from here: resolving the database (GetOwned)
 // reconciles it with its catalog record, and adopting another node's etcd
 // setting, or releasing a replaced incarnation and opening its successor,
-// notifies the observer again on this goroutine (go-qrdb#2015). So the
-// database is resolved before etcdMu is taken, never under it, and the
-// listener started under etcdMu is handed the resolved database.
+// asks for another notification, which can run on this goroutine
+// (go-qrdb#2015). So the database is resolved before etcdMu is taken, never
+// under it, and the listener started under etcdMu is handed the resolved
+// database.
 //
-// Notifications of one database can arrive out of order: a nested one runs
-// to completion inside the resolution above, and two updates on different
-// goroutines can reach etcdMu in either order. Under etcdMu, then, the
-// setting applied is the one the database holds on this node now, not the
-// one this notification carried; cfg decides only whether the database is
+// The manager never overlaps two notifications of one database, but the
+// resolution above can adopt a setting newer than cfg, which it tells only
+// after this call. Under etcdMu, then, the setting applied is the one the
+// database holds on this node now, not cfg; cfg decides only whether the database is
 // resolved first. A database no longer open on this node (dropped,
 // released, dropping) gets no listener.
 func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {

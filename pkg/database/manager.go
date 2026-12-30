@@ -147,6 +147,11 @@ type Manager struct {
 	// etcdObserver follows every database's applied etcd setting on this
 	// node (see SetEtcdObserver); nil observes nothing.
 	etcdObserver atomic.Pointer[etcdObserverRef]
+	// etcdTurns holds an entry for every database whose etcdObserver call is
+	// running: the turn to run after it, nil when none was asked for (see
+	// takeEtcdTurn). Guarded by etcdTurnsMu, which is never held over a call.
+	etcdTurnsMu sync.Mutex
+	etcdTurns   map[dbKey]*etcdTurn
 	// catalogTenants names the tenants whose catalog records live in a home
 	// of their own, for FollowCatalog (see SetCatalogTenants).
 	catalogTenants atomic.Pointer[func() []string]
@@ -1891,7 +1896,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 			return errors.Join(superseded, &DropError{Name: name, Err: fmt.Errorf("remove the superseded drop's directory %q: %w", dbDir, err)})
 		}
 		if m.databases.CompareAndDelete(key, db) {
-			m.observeEtcd(db.TenantID(), name, nil)
+			m.observeEtcd(db.TenantID(), name)
 		}
 		return superseded
 	}
@@ -1911,7 +1916,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    adjacent to it, so the window in which the two disagree is as narrow
 	//    as it can be made without a persisted marker (go-qrdb#425).
 	if m.databases.CompareAndDelete(key, db) {
-		m.observeEtcd(db.TenantID(), name, nil)
+		m.observeEtcd(db.TenantID(), name)
 	}
 
 	// 6. The provider namespace an object-storage database owned. Only now,
@@ -2076,7 +2081,7 @@ func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
 		return err
 	}
 	if etcdChanged {
-		m.observeEtcd(db.TenantID(), db.Name(), db.ProtocolConfig().Etcd)
+		m.observeEtcd(db.TenantID(), db.Name())
 	}
 
 	m.logger.Info("database protocol config updated",
@@ -2117,7 +2122,9 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 	// enabling starts (or moves) the listener and disabling stops it. A
 	// listener that cannot follow is the caller's error: the setting is
 	// recorded, and applying it again retries the listener.
-	return m.notifyEtcd(db.TenantID(), db.Name(), etcd)
+	ctx, cancel := context.WithTimeout(context.Background(), etcdTurnTimeout)
+	defer cancel()
+	return m.applyEtcd(ctx, db)
 }
 
 // UpdateRaft updates the Raft consensus configuration for a database.
@@ -2410,7 +2417,7 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 		return err
 	}
 	if etcdChanged {
-		m.observeEtcd(db.TenantID(), db.Name(), db.ProtocolConfig().Etcd)
+		m.observeEtcd(db.TenantID(), db.Name())
 	}
 	m.logger.Info("database sql config updated",
 		slog.String("name", db.Name()),
@@ -2451,9 +2458,9 @@ func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) Datab
 // The record may carry an etcd setting another node wrote; db takes that too,
 // and etcdChanged reports it for the caller to tell the observer.
 //
-// An error after the write means the setting is recorded but db could not be
+// *SettingsNotAppliedError means the setting is recorded but db could not be
 // settled with it: applying it again, the next lookup or the catalog watch
-// does so. *NotFoundError is the answer when the record is gone by then.
+// does so. It wraps *NotFoundError when the record is gone by then.
 func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdChanged bool, err error) {
 	cat, err := m.catalog("update database")
 	if err != nil {
@@ -2470,11 +2477,11 @@ func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdCha
 	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
 	defer cancel()
 	_, current, etcdChanged, err := m.settleRecord(ctx, cat, keyFor(db.TenantID(), db.Name()), db, written, readAt)
-	if err != nil {
-		return false, err
+	if err == nil && !current {
+		err = &NotFoundError{Name: db.Name()}
 	}
-	if !current {
-		return false, &NotFoundError{Name: db.Name()}
+	if err != nil {
+		return false, &SettingsNotAppliedError{Name: db.Name(), TenantID: db.TenantID(), Err: err}
 	}
 	return etcdChanged, nil
 }
