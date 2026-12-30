@@ -247,13 +247,18 @@ func jittered(d time.Duration) time.Duration {
 
 // decide is authorize for the end that dialled. It returns a refusal as soon as
 // it is known: authorize goes on to tell the far end, which waits for that end
-// to complete the handshake and may outlast the caller.
+// to complete the handshake and may outlast the caller. When ctx ends first it
+// closes the connection at once, whatever the hook does: its answer comes too
+// late to count.
 func (p *Peer) decide(ctx context.Context, hook func(context.Context, *Peer, []*x509.Certificate) error) error {
 	decided := make(chan error, 1)
 	go func() { decided <- p.authorize(ctx, hook) }()
 	select {
 	case err := <-decided:
 		return err
+	case <-ctx.Done():
+		p.close(closedCode, p.givenUp())
+		return p.endedAs()
 	case <-p.ctx.Done():
 	}
 	var refused *PeerRefusedError
@@ -261,4 +266,17 @@ func (p *Peer) decide(ctx context.Context, hook func(context.Context, *Peer, []*
 		return refused
 	}
 	return <-decided
+}
+
+// endedAs returns the typed error of a connection that ended.
+func (p *Peer) endedAs() error {
+	cause := context.Cause(p.ctx)
+	var (
+		refused *PeerRefusedError
+		closed  *EndpointClosedError
+	)
+	if errors.As(cause, &refused) || errors.As(cause, &closed) {
+		return cause
+	}
+	return &PeerUnreachableError{Addr: p.addr(), Err: cause}
 }

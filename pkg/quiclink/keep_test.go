@@ -190,11 +190,16 @@ func TestDial_GivenUpByEveryCaller(t *testing.T) {
 	if _, addrs := dialler.waiting(addr); addrs != 0 {
 		t.Errorf("the endpoint keeps %d addresses", addrs)
 	}
-	close(gate)
+	// Authorize still runs: the connection does not wait for it, and what it
+	// answers later is no refusal.
 	if err := ended(t, given); !errors.Is(err, context.Canceled) {
 		t.Errorf("the connection ended with %v", err)
 	}
-	_ = ended(t, far)
+	var refused *PeerRefusedError
+	if err := ended(t, far); errors.As(err, &refused) {
+		t.Errorf("the far end was told of a refusal: %v", err)
+	}
+	close(gate)
 
 	if peer := mustDial(t, dialler, acceptor); peer == given || peer.Context().Err() != nil {
 		t.Error("the next dial got the connection that was given up")
