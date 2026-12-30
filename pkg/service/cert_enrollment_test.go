@@ -1369,10 +1369,10 @@ func findEvent(evs []audit.AuditEvent, action string) *audit.AuditEvent {
 	return nil
 }
 
-// TestCertEnrollmentService_SignCertificate_EmitsCertIssue pins the owner
-// ruling: SignCertificate emits cert.issue on the compliance trail, keyed
-// by the AFFECTED tenant (the request's own, never the caller's unless they
-// are the same).
+// TestCertEnrollmentService_SignCertificate_EmitsCertIssue proves
+// SignCertificate emits cert.issue on the compliance trail, keyed by the
+// AFFECTED tenant (the request's own, never the caller's unless they are
+// the same).
 func TestCertEnrollmentService_SignCertificate_EmitsCertIssue(t *testing.T) {
 	ctx := context.Background()
 	users := newCertEnrollmentUserStore(t)
@@ -1554,13 +1554,13 @@ func TestCertEnrollmentService_TrustAnchorsActOnTheCallersOwnTenant(t *testing.T
 	}
 }
 
-// TestCertTargetGuard_RefusesSOAndOwnerTargets is the security review's
-// probe (TestSecReviewProbe_IssueForPrivilegedTargets), turned into a
-// permanent regression: an acme Admin with certs:issue cannot obtain a
-// certificate for an account holding acme's SO role, and a system Admin
-// cannot obtain one for the system tenant's Owner account either. Neither
-// case grants an exception -- that is reserved for an Owner CALLER acting on
-// an Owner target, exercised separately below.
+// TestCertTargetGuard_RefusesSOAndOwnerTargets: a certificate logs in as
+// the account it names, so issuing one for a more privileged account would
+// raise the caller's own privileges. An acme Admin with certs:issue cannot
+// obtain a certificate for an account holding acme's SO role, and a system
+// Admin cannot obtain one for the system tenant's Owner account either.
+// Neither case grants an exception -- that is reserved for an Owner CALLER
+// acting on an Owner target, exercised separately below.
 func TestCertTargetGuard_RefusesSOAndOwnerTargets(t *testing.T) {
 	ctx := context.Background()
 	users := newCertEnrollmentUserStore(t)
@@ -1602,9 +1602,9 @@ func TestCertTargetGuard_RefusesSOAndOwnerTargets(t *testing.T) {
 	}
 }
 
-// TestCertTargetGuard_OwnerCallerMayTargetOwner is the one exception the
-// owner ruling carves out: an Owner caller may obtain a certificate for an
-// Owner account of its own tenant.
+// TestCertTargetGuard_OwnerCallerMayTargetOwner is the guard's one
+// exception: an Owner caller may obtain a certificate for an Owner account
+// of its own tenant, which gives it no privilege it does not hold.
 func TestCertTargetGuard_OwnerCallerMayTargetOwner(t *testing.T) {
 	users := newCertEnrollmentUserStore(t)
 	provider := newCertEnrollmentProvider(t)
@@ -1640,8 +1640,7 @@ func TestCertTargetGuard_OwnerCallerMayTargetOwner(t *testing.T) {
 
 // TestCertTargetGuard_AdminMayStillTargetOrdinaryAccounts confirms the guard
 // is scoped to SO/Owner only: an Admin -- no identity recognized as Owner --
-// still obtains certificates for an ordinary account of its tenant, exactly
-// as before this guard existed.
+// still obtains certificates for an ordinary account of its tenant.
 func TestCertTargetGuard_AdminMayStillTargetOrdinaryAccounts(t *testing.T) {
 	ctx := context.Background()
 	users := newCertEnrollmentUserStore(t)
