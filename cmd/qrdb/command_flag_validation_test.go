@@ -13,10 +13,7 @@
 
 //go:build !integration
 
-// bindings_coverage_boost_test.go covers specific binding helper functions
-// that need targeted tests to reach the 91% threshold. Tests for helpers
-// gated behind the qrdb_embedded build tag live in
-// bindings_embedded_helpers_test.go.
+// Tests of the flags of the rag ingest and barrier rekey commands.
 package main
 
 import (
@@ -24,7 +21,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// newRAGIngestCmd – covers additional branches
+// newRAGIngestCmd – missing flags
 // ---------------------------------------------------------------------------
 
 func TestRAGIngestCmd_MissingRequiredFlags(t *testing.T) {
@@ -37,7 +34,7 @@ func TestRAGIngestCmd_MissingRequiredFlags(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// validateBarrierRekeyFlags - additional branch
+// validateBarrierRekeyFlags - Shamir and passphrase strategies
 // ---------------------------------------------------------------------------
 
 func TestValidateBarrierRekeyFlags_EmptyStrategy(t *testing.T) {

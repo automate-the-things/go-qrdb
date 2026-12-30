@@ -13,9 +13,8 @@
 
 //go:build !integration
 
-// coverage_gap_final3_test.go covers the collection and index bindings
-// success paths, and other remaining low-coverage areas, using mock
-// embedded transport services.
+// Tests of the CollectionBinding against a mock collection service on the embedded
+// transport.
 package main
 
 import (
@@ -159,7 +158,7 @@ func newTestCollectionBindingWithMock(t *testing.T) (*CollectionBinding, func())
 }
 
 // ===========================================================================
-// CollectionBinding success paths (currently 45-50%)
+// CollectionBinding against the mock collection service
 // ===========================================================================
 
 func TestCollectionBinding_UpdateDocument_NotFound_WithMock(t *testing.T) {
@@ -188,9 +187,8 @@ func TestCollectionBinding_DeleteDocument_NotFound_WithMock(t *testing.T) {
 }
 
 // ===========================================================================
-// IndexBinding success paths using mock index service (currently 45-50%)
-// The mock is already defined in cmd_coverage_test.go as mockIndexService.
-// We reuse it here.
+// IndexBinding helper. The mock index service is mockIndexService in
+// index_cmd_test.go.
 // ===========================================================================
 
 func newTestIndexBindingWithMock(t *testing.T, idxSvc service.IndexServicer) (*IndexBinding, func()) {
