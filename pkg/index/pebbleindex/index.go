@@ -777,8 +777,12 @@ func (p *Index) Close() error {
 	return nil
 }
 
-// getEntityKeys scans all entity keys for a specific field value using
-// a prefix iterator.
+// getEntityKeys returns the entity keys of exactly the encoded value
+// fieldValue. The scan covers the value's prefix, which at text encoding 0
+// also starts the entries of any longer value that continues with the
+// separator ("x:a" under "x"). An entry ends with its entity key's length, so
+// it is the value's own only when the prefix, the entity key and the length
+// suffix make up the whole key; any other is skipped.
 func (p *Index) getEntityKeys(c call, fieldValue []byte) ([][]byte, error) {
 	prefix := p.buildValuePrefix(fieldValue)
 	upper := indexkey.Successor(prefix)
@@ -803,6 +807,9 @@ func (p *Index) getEntityKeys(c call, fieldValue []byte) ([][]byte, error) {
 		ek, extractErr := extractEntityKey(iter.Key())
 		if extractErr != nil {
 			return nil, extractErr
+		}
+		if len(iter.Key()) != len(prefix)+len(ek)+entityKeyLenSize {
+			continue
 		}
 		keyCopy := make([]byte, len(ek))
 		copy(keyCopy, ek)
