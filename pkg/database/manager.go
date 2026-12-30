@@ -534,7 +534,12 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// A Shamir barrier needs the node's share-holder custody. Without it no
 	// retry can succeed, so it is refused here, after the M-of-N Validate
 	// checked and before a directory, a shard ID or the catalog is touched.
+	// A key reference it cannot honor is refused first, as EnsureBarrier
+	// refuses it: configuring custody would not make that request valid.
 	if m.barrierMgr != nil && cfg.Barrier != nil && cfg.Barrier.Enabled && isShamir(cfg.Barrier) {
+		if err := checkBarrierKeyRef(cfg.Name, cfg.TenantID, cfg.Barrier); err != nil {
+			return nil, err
+		}
 		if _, err := m.barrierMgr.holderCustody(cfg.Name); err != nil {
 			return nil, err
 		}
