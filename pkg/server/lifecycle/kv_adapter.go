@@ -17,9 +17,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -259,6 +262,41 @@ func NewReplicatedSealBackend(svc service.KVServicer, tx service.TransactionServ
 type kvStoreAdapter struct {
 	svc service.KVServicer
 	idx service.IndexServicer
+
+	// clk times the wait of RegisterEntityIndexes for the cluster features an
+	// index create needs; nil is the real clock.
+	clk clock.Clock
+}
+
+const (
+	// indexFeatureWait bounds how long one RegisterEntityIndexes call waits
+	// for the cluster features an index create needs. They are enabled a few
+	// refreshes of the feature gate after the last member of a new cluster
+	// has started (featuregate.DefaultRefreshInterval).
+	indexFeatureWait = 30 * time.Second
+
+	// indexFeatureRetry is the pause between two attempts within that wait.
+	indexFeatureRetry = 250 * time.Millisecond
+)
+
+// createIndexWhenActive creates one index, and while the create is refused
+// because a cluster feature it needs is not enabled yet
+// (*feature.NotActiveError) tries it again until deadline. The refusal is
+// then returned as it is: it stays retryable. Any other answer is returned at
+// once.
+func (a *kvStoreAdapter) createIndexWhenActive(ctx context.Context, clk clock.Clock, deadline time.Time, name, fieldName string, cfg index.IndexConfig) error {
+	for {
+		err := a.idx.CreateIndex(ctx, name, fieldName, cfg)
+		var inactive *feature.NotActiveError
+		if !errors.As(err, &inactive) {
+			return err
+		}
+		left := clk.Until(deadline)
+		if left <= 0 {
+			return err
+		}
+		<-clk.After(min(left, indexFeatureRetry))
+	}
 }
 
 // Compile-time proof that the adapter offers the atomic capability. The
@@ -384,11 +422,22 @@ func (a *kvStoreAdapter) Exists(ctx context.Context, key string) (bool, error) {
 // at which that can be reported honestly. Every definition is checked
 // (checkEntityIndexes) before any index is created, so a refused call creates
 // none.
+//
+// In a new cluster a create is refused until the features that record an
+// index's definition are enabled. The call waits for them, for at most
+// indexFeatureWait over all its definitions, and then returns the refusal,
+// which is not marked permanent: registering again later succeeds. Nothing
+// that enables the features may wait on this call.
 func (a *kvStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
 	if err := a.checkEntityIndexes(entityType, indexes); err != nil {
 		return err
 	}
 	ctx := context.Background()
+	clk := a.clk
+	if clk == nil {
+		clk = clock.Real()
+	}
+	deadline := clk.Now().Add(indexFeatureWait)
 	for _, ei := range indexes {
 		// A case-INSENSITIVE definition used to be refused here: the
 		// OpIndexCreate wire format carried no case-sensitivity flag, so
@@ -439,7 +488,7 @@ func (a *kvStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvst
 		if ei.Numeric {
 			cfg.ValueType = index.IndexValueTypeNumeric
 		}
-		if err := a.idx.CreateIndex(ctx, name, ei.JSONFieldName, cfg); err != nil {
+		if err := a.createIndexWhenActive(ctx, clk, deadline, name, ei.JSONFieldName, cfg); err != nil {
 			// A refusal that a retry cannot change (the index cap, or data
 			// already violating a unique definition) is marked permanent, so
 			// a tenant home drops the declaration instead of re-applying it
