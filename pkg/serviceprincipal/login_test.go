@@ -188,15 +188,18 @@ func TestLoginReadFailures(t *testing.T) {
 	secrets.strategy = credentials.StrategyBarrier
 
 	key := certificateKey("acme", issuerA, "worker")
-	for what, at := range map[string]string{"claim": key, "record": primaryKey("acme", p.ID)} {
+	failAt := func(at string) {
 		kv.get = func(k string) error {
 			if k == at {
 				return boom
 			}
 			return nil
 		}
-		want(what+" read", certificate(), boom)
 	}
+	failAt(key)
+	want("claim read", certificate(), boom)
+	failAt(primaryKey("acme", p.ID))
+	want("record read", certificate(), boom)
 	want("record read by client", client(), boom)
 	kv.get = nil
 
