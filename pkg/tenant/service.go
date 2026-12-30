@@ -1119,7 +1119,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	case IsolationBarrier:
 		pool, regErr := s.registerDedicatedBarrier(ctx, id, cfg.barrierAutoUnseal)
 		if regErr != nil {
-			return nil, regErr
+			return nil, existsOrFenced(ctx, s.store.Get, id, regErr)
 		}
 		volumePool = pool
 	case IsolationVolume:
@@ -1134,7 +1134,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		}
 		pool, regErr := s.reserveAndRegisterVolumeTenant(ctx, id, cfg)
 		if regErr != nil {
-			return nil, regErr
+			return nil, existsOrFenced(ctx, s.store.Get, id, regErr)
 		}
 		volumePool = pool
 	case IsolationRaft:
@@ -1155,7 +1155,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		// provisioned here.
 		pool, regErr := s.reserveAndRegisterVolumeTenant(ctx, id, cfg)
 		if regErr != nil {
-			return nil, regErr
+			return nil, existsOrFenced(ctx, s.store.Get, id, regErr)
 		}
 		volumePool = pool
 	}
