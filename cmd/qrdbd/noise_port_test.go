@@ -29,8 +29,8 @@ import (
 
 // This file carries no build constraint on purpose: reserveNoisePort is
 // called from files under every tag set this package builds with, and
-// TestMain arms holdDefaultNoisePort under all of them. A helper's
-// constraint must be a superset of every caller's (AGENTS.md).
+// TestMain arms holdDefaultNoisePort under all of them. A helper must compile
+// in every build that compiles one of its callers.
 
 // reserveNoisePort gives the caller's flags a Noise port nothing else on this
 // host holds, probed AT THE HOST THE LISTENER WILL BIND.
@@ -39,21 +39,11 @@ import (
 // DefaultNoisePort" -- 63006, a fixed number -- and NOT as the ":0" the Go
 // convention would read it as. So `bootstrapNoisePort: 0` is not an ephemeral
 // port, it is THE most contended port in the package, and every concurrent
-// copy of these tests wants exactly it. Gitea runs pull_request CI on
-// refs/pull/N/head across five runners sharing one host, so concurrent copies
-// are the normal case rather than the exception: this reddened main's CI on
-// 0676e9af with two of these tests failing 40 ms apart on
-//
-//	listen tcp 127.0.0.1:63006: bind: address already in use
-//
-// and it was the THIRD sighting -- see the comment above
-// TestNewStartCmd_ValidConfigFileApplied in coverage_gaps_test.go for the
-// first, which was misread as a config-loading bug and filed as go-qrdb#84.
+// copy of these tests on the same host wants exactly it.
 //
 // The host is read back off the flags through resolveNoiseHost rather than
 // assumed to be testBindHost, because a port proven free at one address says
-// nothing about the same number at another -- that is go-qrdb#253, and probing
-// where you actually bind is the whole lesson of go-qrdb#313.
+// nothing about the same number at another.
 //
 // Every test that can reach the Noise listener -- resolveTLS on a first node,
 // or runStart on flags that get that far -- calls this. holdDefaultNoisePort
@@ -74,9 +64,9 @@ func reserveNoisePort(t *testing.T, f *startFlags) {
 // It is the guard behind reserveNoisePort. A test that reaches the Noise
 // listener without reserving a port binds the fixed default, and that only
 // fails when some concurrent process happens to hold the port: the defect
-// then surfaces as a flake in somebody else's run (go-qrdb#84 and its two
-// repeats). Holding the port here makes the same omission fail on every run,
-// in the test that has it, with "63006: bind: address already in use".
+// then surfaces as a flake in somebody else's run. Holding the port here makes
+// the same omission fail on every run, in the test that has it, with
+// "63006: bind: address already in use".
 //
 // It never depends on the port being free, and never leans on whoever else
 // holds it: see portHold.

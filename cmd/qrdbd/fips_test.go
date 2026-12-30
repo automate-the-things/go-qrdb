@@ -20,12 +20,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 )
 
-// This file carries NO build constraint and must not acquire one. Its helpers
-// are called from bootstrap_test.go, cmd_test.go and enrollment_resume_test.go
-// (unconstrained) as well as from coverage_backfill_test.go,
-// coverage_final_test.go and coverage_gaps_test.go (`!integration`), so its
-// constraint has to be the union of both, which is none (AGENTS.md, "Build
-// constraints on test files").
+// This file carries no build constraint and must not acquire one: tests that
+// compile in every build call its helpers.
 
 // noiseServed reports whether this runtime serves the Noise NK enrollment
 // method. In FIPS 140-3 mode it does not, and the daemon's enrollment surface
