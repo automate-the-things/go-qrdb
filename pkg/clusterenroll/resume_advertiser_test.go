@@ -11,14 +11,14 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Tests for go-qrdb#241: a first node's enrollment listener comes back on
+// These tests prove that a first node's enrollment listener comes back on
 // every boot, not only the boot that generated the cluster CA.
 //
 // Every assertion here is against a LIVE listener -- dialled, and its Noise
 // static key compared across boots -- rather than against a non-nil pointer.
 // A resumed advertiser that bound nothing, or that came back on a fresh key,
 // would satisfy "not nil" while leaving every peer that pinned the old key
-// unable to enroll, which is the failure this issue is about.
+// unable to enroll.
 package clusterenroll
 
 import (
@@ -67,14 +67,10 @@ func firstNodeOpts(t *testing.T, dir string, port int) *Options {
 }
 
 // TestResolve_FirstNodeResumesListenerOnAnOrdinaryRestart is the case that
-// needs no fault at all, and it is the one the issue did not have.
-//
-// Measured on 92fcc07 before the fix: boot 1 returned a live advertiser, the
-// process ended, and boot 2 -- same config, same data directory, nothing
-// failed anywhere -- returned (material, nil, nil). Every first node in
-// existence lost its enrollment listener on its second boot and never got it
-// back. The five error-triggered doors the issue enumerates are all narrower
-// than this one.
+// needs no fault at all: boot 1 returns a live advertiser, the process ends,
+// and boot 2 runs with the same config and the same data directory. If boot 2
+// returned (material, nil, nil), every first node would lose its enrollment
+// listener on its second boot and never get it back.
 func TestResolve_FirstNodeResumesListenerOnAnOrdinaryRestart(t *testing.T) {
 	dir := t.TempDir()
 	opts := firstNodeOpts(t, dir, freePort(t))
@@ -94,11 +90,11 @@ func TestResolve_FirstNodeResumesListenerOnAnOrdinaryRestart(t *testing.T) {
 	}
 	if adv2 == nil {
 		t.Fatal("boot 2 returned no advertiser: a first node that restarts is " +
-			"silently unjoinable, and nothing reports it (go-qrdb#241)")
+			"silently unjoinable, and nothing reports it")
 	}
 	t.Cleanup(adv2.Stop)
 	if dialable(t, adv2) != servesNoise {
-		t.Fatal("the two boots disagree about whether Noise is served; the ruling is a property of the runtime, not of the boot")
+		t.Fatal("the two boots disagree about whether Noise is served; that depends on the runtime, not on the boot")
 	}
 	// The resumed listener must carry the SAME identities. A joining node pins
 	// these keys; coming back on a fresh one would be a listener that is
@@ -119,9 +115,9 @@ func TestResolve_FirstNodeResumesListenerOnAnOrdinaryRestart(t *testing.T) {
 	}
 }
 
-// TestResolve_FirstNodeResumesAfterAnAdvertiserStartFailure is the issue's own
-// reproduction: the Noise port is held by something else on the first attempt,
-// the operator frees it and retries with identical configuration.
+// TestResolve_FirstNodeResumesAfterAnAdvertiserStartFailure: the Noise port
+// is held by something else on the first attempt, the operator frees it and
+// retries with identical configuration.
 func TestResolve_FirstNodeResumesAfterAnAdvertiserStartFailure(t *testing.T) {
 	dir := t.TempDir()
 	port := freePort(t)
@@ -151,7 +147,7 @@ func TestResolve_FirstNodeResumesAfterAnAdvertiserStartFailure(t *testing.T) {
 	}
 	if adv2 == nil {
 		t.Fatal("attempt 2 returned (material, nil, nil): the operator corrected the " +
-			"fault, the node came up healthy, and no peer can ever enroll (go-qrdb#241)")
+			"fault, the node came up healthy, and no peer can ever enroll")
 	}
 	t.Cleanup(adv2.Stop)
 	dialable(t, adv2)
@@ -193,10 +189,10 @@ func TestResolve_ResumesFromAStateBuiltDirectlyOnDisk(t *testing.T) {
 	dialable(t, adv)
 }
 
-// TestResolve_SingleNodeNeverStartsAListener pins the other half. The fix must
-// not turn every cached boot into an advertiser: a single-node cluster has no
-// peers to enroll and correctly opens no enrollment socket. Without this the
-// fix would trade a silent missing listener for a silent extra one.
+// TestResolve_SingleNodeNeverStartsAListener pins the other half. Resuming
+// must not turn every cached boot into an advertiser: a single-node cluster has
+// no peers to enroll and correctly opens no enrollment socket. An unconditional
+// resume would trade a silent missing listener for a silent extra one.
 func TestResolve_SingleNodeNeverStartsAListener(t *testing.T) {
 	dir := t.TempDir()
 	opts := &Options{
@@ -223,9 +219,8 @@ func TestResolve_SingleNodeNeverStartsAListener(t *testing.T) {
 	}
 }
 
-// materialWithNoRole builds the fixture this issue is about, exactly as an
-// upgrade presents it: cluster CA material in the data directory and no role
-// file beside it.
+// materialWithNoRole builds a data directory that holds cluster CA material
+// and no role file beside it.
 func materialWithNoRole(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -242,15 +237,15 @@ func materialWithNoRole(t *testing.T) string {
 	return dir
 }
 
-// TestResolve_DataDirWithNoRecordedRoleRefusesToBoot is go-qrdb#264.
+// TestResolve_DataDirWithNoRecordedRoleRefusesToBoot: a node whose
+// data directory records no role refuses to start.
 //
 // The role is not recoverable from the material (see RoleFile), so a node in
 // this state cannot know whether it owes the cluster an enrollment listener.
-// It used to come up anyway, serving none, with a warning -- and a first node
-// in that state is silently unjoinable for as long as it runs, reported by
-// nothing except a peer's join failing on a different machine, possibly weeks
-// later. Refusing puts the report on the node that has the defect at the
-// moment it has it (owner ruling 2026-09-03).
+// A first node that came up anyway, serving none, would be silently unjoinable
+// for as long as it runs, reported by nothing except a peer's join failing on a
+// different machine, possibly weeks later. Refusing puts the report on the node
+// that has the defect at the moment it has it.
 func TestResolve_DataDirWithNoRecordedRoleRefusesToBoot(t *testing.T) {
 	dir := materialWithNoRole(t)
 
@@ -291,17 +286,16 @@ func TestResolveCA_DataDirWithNoRecordedRoleRefusesToBoot(t *testing.T) {
 
 // TestMissingRoleError_NamesTheRemedyNotTheState.
 //
-// This is the WARN text #266 wrote, at the severity #264 ruled. It was written
-// for an operator investigating a failed join long after the upgrade, so every
-// property asserted here is about it being actionable rather than present: the
+// The reader is an operator whose node does not start, so every property
+// asserted here is about the text being actionable rather than present: the
 // file to write, the three values it accepts, and that a restart is needed.
 //
 // The caution is not boilerplate. Releases that distributed the CA key left a
 // JOINED node holding ca-key.pem too -- an operator reaching for the
 // obvious evidence would record a joined node as first-node and stand up an
 // enrollment listener serving the CA bundle on a node that should never have
-// one. That is by hand the exact mistake the rejected derivation would have
-// made automatically, so the sentence that forestalls it is load-bearing.
+// one. Deriving the role from the key file would make the same mistake
+// automatically, so the sentence that forestalls it is load-bearing.
 func TestMissingRoleError_NamesTheRemedyNotTheState(t *testing.T) {
 	dir := materialWithNoRole(t)
 
@@ -413,8 +407,8 @@ func TestLoadRole_UnrecognisedContentFailsClosed(t *testing.T) {
 	}
 }
 
-// TestResolveCA_FirstNodeResumesListenerOnAnOrdinaryRestart: ResolveCA carries
-// the same defect through its own cached branch, so it gets the same
+// TestResolveCA_FirstNodeResumesListenerOnAnOrdinaryRestart: ResolveCA has its
+// own cached branch, which can lose the listener too, so it gets the same
 // assertion. A consumer supplying its own node key reaches enrollment only
 // through here.
 func TestResolveCA_FirstNodeResumesListenerOnAnOrdinaryRestart(t *testing.T) {
@@ -435,11 +429,11 @@ func TestResolveCA_FirstNodeResumesListenerOnAnOrdinaryRestart(t *testing.T) {
 		t.Fatalf("boot 2: %v", err)
 	}
 	if adv2 == nil {
-		t.Fatal("ResolveCA boot 2 returned no advertiser (go-qrdb#241)")
+		t.Fatal("ResolveCA boot 2 returned no advertiser")
 	}
 	t.Cleanup(adv2.Stop)
 	if dialable(t, adv2) != servesNoise {
-		t.Fatal("the two boots disagree about whether Noise is served; the ruling is a property of the runtime, not of the boot")
+		t.Fatal("the two boots disagree about whether Noise is served; that depends on the runtime, not on the boot")
 	}
 	if !bytes.Equal(p256Key1, adv2.P256PublicKey()) {
 		t.Error("the resumed listener came back on a different P-256 responder key")
@@ -459,9 +453,8 @@ func TestResolveCA_FirstNodeResumesListenerOnAnOrdinaryRestart(t *testing.T) {
 // first thing to touch the data directory and the first to notice an unusable
 // one. A caller that distinguished "bootstrap material could not be written"
 // from other failures must keep getting the same answer for the same
-// condition; returning a raw *fs.PathError moved that boundary without saying
-// so, and cmd/qrdbd's BootstrapWriteError -- an alias of clustertls.WriteError
-// -- stopped matching.
+// condition: cmd/qrdbd's BootstrapWriteError is an alias of
+// clustertls.WriteError and does not match a raw *fs.PathError.
 func TestPersistRole_ReportsAWriteFailureAsClustertlsWriteError(t *testing.T) {
 	// A regular file as a path component makes MkdirAll fail for root too,
 	// which a mode-0000 directory would not.
@@ -488,7 +481,7 @@ func TestPersistRole_ReportsAWriteFailureAsClustertlsWriteError(t *testing.T) {
 // this node generated the cluster CA, therefore it was the first node." It is
 // false for every cluster formed before this release: those releases enrolled
 // a joining node by handing it the CA certificate AND the CA private key, and
-// it persisted both. Measured 2026-09-03:
+// it persisted both:
 //
 //	Resolve   joined node: [ca-key.pem ca.pem enrollment-role node-cert.pem node-key.pem]
 //	ResolveCA joined node: [ca-key.pem ca.pem enrollment-role]
@@ -537,8 +530,7 @@ func TestLegacyJoinedNodeHoldingTheCAKeyIsNotAFirstNode(t *testing.T) {
 // second, worse window inside the one being designed around. os.WriteFile
 // opens with O_TRUNC and writes in place: a crash between the truncate and the
 // write leaves an empty or partial role, loadRole refuses it with
-// *UnknownRoleError, and the node then fails to boot permanently rather than
-// falling back to the warning.
+// *UnknownRoleError, and the node then fails to boot permanently.
 //
 // Asserted through a hard link rather than by racing a crash. A link pins the
 // original inode, so if the role were rewritten IN PLACE the link would see
@@ -568,7 +560,7 @@ func TestPersistRole_ReplacesByRenameSoAValidRoleCannotBeTruncated(t *testing.T)
 	if string(pinned) != string(RoleFirstNode) {
 		t.Errorf("the original role file was modified in place (pinned inode now %q). "+
 			"An in-place write has a window where the role is empty or partial, and the "+
-			"node then fails to boot with UnknownRoleError instead of warning", pinned)
+			"node then fails to boot with UnknownRoleError", pinned)
 	}
 	got, found, err := loadRole(dir)
 	if err != nil || !found || got != RoleSingleNode {
@@ -576,10 +568,9 @@ func TestPersistRole_ReplacesByRenameSoAValidRoleCannotBeTruncated(t *testing.T)
 	}
 }
 
-// TestFirstNodeNeverLeavesCachedMaterialWithAnUnreadableRole is the pairing
-// the reviewer asked for, and it is the state that would have shipped: CA
-// material durable on disk next to a role file this version wrote that cannot
-// be read back.
+// TestFirstNodeNeverLeavesCachedMaterialWithAnUnreadableRole rules out
+// CA material durable on disk next to a role file this version wrote that
+// cannot be read back.
 //
 // Every path that persists material records the role first, so after any of
 // them the two must agree. A role that loadRole refuses here means a boot
@@ -628,19 +619,17 @@ func TestFirstNodeNeverLeavesCachedMaterialWithAnUnreadableRole(t *testing.T) {
 	}
 }
 
-// TestAdvertiserStopIsIdempotent pins a CONTRACT, and is deliberately not
-// claimed as a regression test.
+// TestAdvertiserStopIsIdempotent pins a CONTRACT: Stop may be called twice.
 //
-// The daemon now defers a Stop the moment resolveTLS returns a live advertiser
+// The daemon defers a Stop the moment resolveTLS returns a live advertiser
 // AND still stops it on the signal-shutdown path, so the ordinary run calls it
 // twice. Stop destroys the Noise static key's protected pages.
 //
-// Measured: this passes with and without the sync.Once, because memguard
-// v0.23.0's LockedBuffer.Destroy is itself idempotent, so today a double Stop
-// is merely wasteful. The sync.Once is therefore defence against a dependency
-// whose destroy stops tolerating it, not a fix for an observed defect -- and
-// this test states the promise Stop's doc comment now makes rather than
-// proving the sync.Once is load-bearing. It is not.
+// This passes with and without the sync.Once, because memguard v0.23.0's
+// LockedBuffer.Destroy is itself idempotent, so a double Stop is merely
+// wasteful. The sync.Once is therefore defence against a dependency whose
+// destroy stops tolerating it, and this test states the promise Stop's doc
+// comment makes rather than proving the sync.Once is load-bearing. It is not.
 func TestAdvertiserStopIsIdempotent(t *testing.T) {
 	mat, err := clustertls.GenerateCABundle("spiffe://test.cluster/node/127.0.0.1:63001")
 	if err != nil {
@@ -693,7 +682,7 @@ func TestResumedAdvertiserReleasesItsPortOnStop(t *testing.T) {
 	}
 }
 
-// TestResume_SurvivesRestartAfterTheCAKeyCacheIsDeleted is the B3 proof: a
+// TestResume_SurvivesRestartAfterTheCAKeyCacheIsDeleted proves that a
 // first node whose local ca-key.pem cache was removed -- which is cmd/qrdbd's
 // OWN confirmClusterCAPersisted step, run once the cluster CA (Key A) is
 // durably in the replicated store (pkg/clusterca, cakey.SoftwareProvider),
@@ -701,8 +690,7 @@ func TestResumedAdvertiserReleasesItsPortOnStop(t *testing.T) {
 // boot -- still resumes its enrollment listener. The advertiser serves only
 // the CA CERTIFICATE (never the key: StartAnchorAdvertiser's own doc
 // comment), so ca.pem is all ResumeAdvertiser needs; requiring ca-key.pem
-// here made a first node's own second restart fail closed forever, which is
-// the defect this test now pins shut.
+// here would make a first node's own second restart fail closed forever.
 func TestResume_SurvivesRestartAfterTheCAKeyCacheIsDeleted(t *testing.T) {
 	dir := t.TempDir()
 	opts := firstNodeOpts(t, dir, freePort(t))
