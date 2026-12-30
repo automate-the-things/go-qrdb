@@ -57,6 +57,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -324,6 +325,35 @@ func testVectorLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 	for _, r := range hybridResp.Results {
 		if r.ID == 2 {
 			t.Fatalf("[%s] vector search-hybrid filtered by category=alpha returned id=2 (category=beta): %+v", proto.name, hybridResp.Results)
+		}
+	}
+
+	// Both options, for a query whose nearest vector (id 2) fails the filter.
+	// The two matches score 0.6 and 0: a bound of 0 keeps both and one of 0.5
+	// the first only.
+	for _, tc := range []struct {
+		minScore string
+		want     []uint64
+	}{
+		{"0", []uint64{1, 3}},
+		{"0.5", []uint64{1}},
+	} {
+		out, err = runCLIProto(t, node, proto, "--output", "json", "vector", "search-hybrid",
+			"--namespace", ns, "--vector", "0.6,0.8,0,0", "--filters", `{"category":"alpha"}`, "--k", "2",
+			"--min-score", tc.minScore, "--ef-search", "64")
+		if err != nil {
+			t.Fatalf("[%s] vector search-hybrid --min-score %s --ef-search 64: %v\noutput: %s", proto.name, tc.minScore, err, out)
+		}
+		var bounded vectorSearchResponseJSON
+		if jerr := json.Unmarshal([]byte(out), &bounded); jerr != nil {
+			t.Fatalf("[%s] decode `vector search-hybrid --min-score --output json`: %v\noutput: %s", proto.name, jerr, out)
+		}
+		var got []uint64
+		for _, r := range bounded.Results {
+			got = append(got, r.ID)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("[%s] vector search-hybrid --min-score %s = ids %v, want %v", proto.name, tc.minScore, got, tc.want)
 		}
 	}
 

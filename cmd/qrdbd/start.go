@@ -43,6 +43,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/homestorage"
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
+	"github.com/jeremyhahn/go-qrdb/internal/shardconfig"
 	"github.com/jeremyhahn/go-qrdb/internal/useridgen"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -1565,6 +1566,15 @@ func runStart(f *startFlags) (err error) {
 		}
 	}
 
+	// A binary that lacks a feature the directory's ledger records refuses
+	// the directory before the run-mode claim, the first write under it: a
+	// ledger that cannot be read refuses too, and is never read as empty
+	// (featuregate.CheckLedger). The raft path checks again, and records,
+	// before its shards start (checkFeatureLedger).
+	if err := featuregate.CheckLedger(f.dataDir); err != nil {
+		return err
+	}
+
 	// The data directory must belong to this run mode before anything opens or writes into it.
 	if err := lifecycle.ClaimRunMode(f.dataDir, f.mode); err != nil {
 		return err
@@ -2754,8 +2764,7 @@ func runStart(f *startFlags) (err error) {
 				Index:                f.indexConfig,
 				TimeSeries:           f.timeSeriesConfig,
 				WatchHub:             watchHubOpts,
-				SnapshotEntries:      f.snapshotEntries,
-				CompactionOverhead:   f.compactionOverhead,
+				Raft:                 raftShardSettings(f),
 				Lease:                f.leaseConfig,
 				VolumeNodeID:         nodeID,
 			})
@@ -3255,6 +3264,9 @@ func runStart(f *startFlags) (err error) {
 			}
 			if svcNode.Registration != nil {
 				serverOpts = append(serverOpts, server.WithRegistration(svcNode.Registration))
+			}
+			if svcNode.TenantEnrollment != nil {
+				serverOpts = append(serverOpts, server.WithTenantEnrollment(svcNode.TenantEnrollment))
 			}
 			if svcNode.Credential != nil {
 				serverOpts = append(serverOpts, server.WithCredentialService(svcNode.Credential))
@@ -4396,19 +4408,24 @@ func buildHostConfig(f *startFlags, mtls *quicraftconfig.MTLSConfig) quicraftcon
 	return hc
 }
 
-// buildShardConfig constructs a shard Config from the parsed start flags.
-func buildShardConfig(f *startFlags) quicraftconfig.Config {
-	cfg := quicraftconfig.Config{
-		ShardID:            f.shardID,
-		ReplicaID:          f.replicaID,
-		MaxInMemLogSize:    f.maxInMemLogSize,
+// raftShardSettings returns the per-shard settings of the "raft" section as
+// the start flags resolved them. Every shard the daemon starts takes them
+// through shardconfig.FromRaft: the system shard and each tenant's.
+func raftShardSettings(f *startFlags) qrdbconfig.RaftConfig {
+	return qrdbconfig.RaftConfig{
 		SnapshotEntries:    f.snapshotEntries,
 		CompactionOverhead: f.compactionOverhead,
-		LeaseRead:          f.leaseRead,
+		MaxInMemLogSize:    f.maxInMemLogSize,
+		LeaseRead:          qrdbconfig.BoolPtr(f.leaseRead),
+		CheckQuorum:        qrdbconfig.BoolPtr(f.checkQuorum),
 	}
-	if !f.checkQuorum {
-		cfg.CheckQuorum = quicraftconfig.BoolPtr(false)
-	}
+}
+
+// buildShardConfig constructs a shard Config from the parsed start flags.
+func buildShardConfig(f *startFlags) quicraftconfig.Config {
+	cfg := shardconfig.FromRaft(raftShardSettings(f))
+	cfg.ShardID = f.shardID
+	cfg.ReplicaID = f.replicaID
 
 	// No peer can reach a transport-less host, so a single-node daemon's
 	// system shard can never grow its voting membership and its quorum is

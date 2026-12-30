@@ -127,12 +127,16 @@ func (m *AuthMiddleware) FilterTenantList(ctx context.Context, tenants []tenant.
 // crossTenantReadPermission maps a tenant-local IAM read permission to the
 // ScopeCross permission that lets the system tenant perform the same read
 // against ANOTHER tenant (#1768). Only reads and lists have an entry: there
-// is no cross-tenant create, update or delete of roles or users.
+// is no cross-tenant create, update or delete of roles or users. TenantsRead
+// is here for the tenant's enrollment settings, which its own IAM store holds
+// as it does its users; its registry entry is read through
+// AuthorizeTenantTarget alone.
 var crossTenantReadPermission = map[permission.Permission]permission.Permission{
-	permission.RolesRead: permission.RolesReadCross,
-	permission.RolesList: permission.RolesListCross,
-	permission.UsersRead: permission.UsersReadCross,
-	permission.UsersList: permission.UsersListCross,
+	permission.RolesRead:   permission.RolesReadCross,
+	permission.RolesList:   permission.RolesListCross,
+	permission.UsersRead:   permission.UsersReadCross,
+	permission.UsersList:   permission.UsersListCross,
+	permission.TenantsRead: permission.TenantsReadCross,
 }
 
 // AuthorizeCrossTenantRead admits a role or user read or list that names
