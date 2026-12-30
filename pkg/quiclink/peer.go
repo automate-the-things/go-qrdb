@@ -157,7 +157,11 @@ func (p *Peer) authorize(ctx context.Context, hook func(context.Context, *Peer, 
 	if err == nil {
 		err = hook(ctx, p, chain)
 	}
-	if err != nil {
+	undecided := p.undecided(ctx, err)
+	switch {
+	case undecided:
+		p.close(closedCode, p.givenUp())
+	case err != nil:
 		p.close(refusedCode, &PeerRefusedError{Addr: p.addr(), Err: err})
 	}
 	// The connection may have ended while the hook ran: refused by the other
@@ -172,11 +176,29 @@ func (p *Peer) authorize(ctx context.Context, hook func(context.Context, *Peer, 
 		return nil
 	case errors.As(cause, &refused), errors.As(cause, &closed):
 		return cause
-	case err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, cause):
-		// The hook had decided. One that only reports that ctx ended had not.
+	case err != nil && !undecided:
 		return &PeerRefusedError{Addr: p.addr(), Err: err}
 	default:
 		return &PeerUnreachableError{Addr: p.addr(), Err: cause}
+	}
+}
+
+// undecided reports whether err, which a hook returned, says no more than that
+// ctx or the connection ended: the hook has not refused the peer.
+func (p *Peer) undecided(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() == nil && p.ctx.Err() == nil {
+		return false
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(p.ctx))
+}
+
+// givenUp returns why this end leaves a peer it has not decided on.
+func (p *Peer) givenUp() error {
+	select {
+	case <-p.hurry:
+		return &EndpointClosedError{}
+	default:
+		return context.Canceled
 	}
 }
 
