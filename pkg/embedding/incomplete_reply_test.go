@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -30,15 +31,15 @@ var badReplies = []struct {
 	name string
 	data []embeddingData
 }{
-	{"missing index", []embeddingData{{Index: 0, Embedding: []float32{1}}, {Index: 2, Embedding: []float32{3}}}},
-	{"missing last", []embeddingData{{Index: 0, Embedding: []float32{1}}, {Index: 1, Embedding: []float32{2}}}},
-	{"repeated index", []embeddingData{{Index: 0, Embedding: []float32{1}}, {Index: 1, Embedding: []float32{2}}, {Index: 1, Embedding: []float32{3}}}},
-	{"repeated extra", []embeddingData{{Index: 0, Embedding: []float32{1}}, {Index: 1, Embedding: []float32{2}}, {Index: 2, Embedding: []float32{3}}, {Index: 2, Embedding: []float32{4}}}},
-	{"negative index", []embeddingData{{Index: 0, Embedding: []float32{1}}, {Index: 1, Embedding: []float32{2}}, {Index: -1, Embedding: []float32{3}}}},
-	{"index too large", []embeddingData{{Index: 0, Embedding: []float32{1}}, {Index: 1, Embedding: []float32{2}}, {Index: 3, Embedding: []float32{3}}}},
-	{"empty vector", []embeddingData{{Index: 0, Embedding: []float32{1}}, {Index: 1, Embedding: []float32{}}, {Index: 2, Embedding: []float32{3}}}},
-	{"null vector", []embeddingData{{Index: 0, Embedding: []float32{1}}, {Index: 1}, {Index: 2, Embedding: []float32{3}}}},
-	{"null vector repeated", []embeddingData{{Index: 0}, {Index: 0, Embedding: []float32{1}}, {Index: 1, Embedding: []float32{2}}, {Index: 2, Embedding: []float32{3}}}},
+	{"missing index", []embeddingData{{Index: new(0), Embedding: []float32{1}}, {Index: new(2), Embedding: []float32{3}}}},
+	{"missing last", []embeddingData{{Index: new(0), Embedding: []float32{1}}, {Index: new(1), Embedding: []float32{2}}}},
+	{"repeated index", []embeddingData{{Index: new(0), Embedding: []float32{1}}, {Index: new(1), Embedding: []float32{2}}, {Index: new(1), Embedding: []float32{3}}}},
+	{"repeated extra", []embeddingData{{Index: new(0), Embedding: []float32{1}}, {Index: new(1), Embedding: []float32{2}}, {Index: new(2), Embedding: []float32{3}}, {Index: new(2), Embedding: []float32{4}}}},
+	{"negative index", []embeddingData{{Index: new(0), Embedding: []float32{1}}, {Index: new(1), Embedding: []float32{2}}, {Index: new(-1), Embedding: []float32{3}}}},
+	{"index too large", []embeddingData{{Index: new(0), Embedding: []float32{1}}, {Index: new(1), Embedding: []float32{2}}, {Index: new(3), Embedding: []float32{3}}}},
+	{"empty vector", []embeddingData{{Index: new(0), Embedding: []float32{1}}, {Index: new(1), Embedding: []float32{}}, {Index: new(2), Embedding: []float32{3}}}},
+	{"null vector", []embeddingData{{Index: new(0), Embedding: []float32{1}}, {Index: new(1)}, {Index: new(2), Embedding: []float32{3}}}},
+	{"null vector repeated", []embeddingData{{Index: new(0)}, {Index: new(0), Embedding: []float32{1}}, {Index: new(1), Embedding: []float32{2}}, {Index: new(2), Embedding: []float32{3}}}},
 	{"no vectors", nil},
 }
 
@@ -77,7 +78,7 @@ func TestClient_Embed_RefusesIncompleteReply(t *testing.T) {
 
 func TestClient_Embed_AcceptsCompleteReplyInAnyOrder(t *testing.T) {
 	_, url := embeddingServer(t, replyWith([]embeddingData{
-		{Index: 2, Embedding: []float32{3}}, {Index: 0, Embedding: []float32{1}}, {Index: 1, Embedding: []float32{2}},
+		{Index: new(2), Embedding: []float32{3}}, {Index: new(0), Embedding: []float32{1}}, {Index: new(1), Embedding: []float32{2}},
 	}))
 	result, err := newTestClient(t, url).Embed(context.Background(), []string{"a", "b", "c"}, "")
 	if err != nil {
@@ -115,6 +116,80 @@ func TestVoyageProvider_Embed_RefusesIncompleteReply(t *testing.T) {
 }
 
 // replyProvider returns result for every request.
+// indexReplies are replies that differ in how an entry gives its index. A
+// reply with refused set holds an entry without one.
+var indexReplies = []struct {
+	name    string
+	data    string
+	texts   []string
+	refused bool
+}{
+	{"one text, missing", `{"embedding":[1]}`, []string{"a"}, true},
+	{"one text, null", `{"index":null,"embedding":[1]}`, []string{"a"}, true},
+	{"one text, explicit 0", `{"index":0,"embedding":[1]}`, []string{"a"}, false},
+	{"several texts, first missing", `{"embedding":[1]},{"index":1,"embedding":[2]}`, []string{"a", "b"}, true},
+	{"several texts, first null", `{"index":null,"embedding":[1]},{"index":1,"embedding":[2]}`, []string{"a", "b"}, true},
+	{"several texts, last missing", `{"index":1,"embedding":[2]},{"embedding":[1]}`, []string{"a", "b"}, true},
+	{"several texts, all missing", `{"embedding":[1]},{"embedding":[2]}`, []string{"a", "b"}, true},
+	{"several texts, explicit 0", `{"index":0,"embedding":[1]},{"index":1,"embedding":[2]}`, []string{"a", "b"}, false},
+}
+
+func TestEmbed_EntryWithoutIndex(t *testing.T) {
+	providers := []struct {
+		name string
+		make func(*testing.T, http.HandlerFunc) Provider
+	}{
+		{"client", func(t *testing.T, h http.HandlerFunc) Provider {
+			_, url := embeddingServer(t, h)
+			return newTestClient(t, url)
+		}},
+		{"voyage", func(t *testing.T, h http.HandlerFunc) Provider {
+			_, cfg := newVoyageTestServer(t, h)
+			p, err := NewVoyageProvider(cfg)
+			if err != nil {
+				t.Fatalf("NewVoyageProvider: %v", err)
+			}
+			return p
+		}},
+	}
+	for _, provider := range providers {
+		for _, tc := range indexReplies {
+			t.Run(provider.name+"/"+tc.name, func(t *testing.T) {
+				p := provider.make(t, func(w http.ResponseWriter, _ *http.Request) {
+					if _, err := w.Write([]byte(`{"object":"list","data":[` + tc.data + `]}`)); err != nil {
+						t.Errorf("write the reply: %v", err)
+					}
+				})
+				result, err := p.Embed(context.Background(), tc.texts, "")
+				if tc.refused {
+					var incomplete *incompleteReplyError
+					if !errors.As(err, &incomplete) {
+						t.Fatalf("Embed error = %v, want an incompleteReplyError", err)
+					}
+					if !strings.Contains(err.Error(), "has no index") {
+						t.Errorf("Embed error = %q, want it to say that an entry has no index", err)
+					}
+					if result != nil {
+						t.Errorf("Embed returned %v with an error", result)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("Embed: %v", err)
+				}
+				if len(result.Embeddings) != len(tc.texts) {
+					t.Fatalf("Embed returned %d vectors for %d texts", len(result.Embeddings), len(tc.texts))
+				}
+				for i, vec := range result.Embeddings {
+					if len(vec) != 1 || vec[0] != float32(i+1) {
+						t.Errorf("Embeddings[%d] = %v, want [%d]", i, vec, i+1)
+					}
+				}
+			})
+		}
+	}
+}
+
 type replyProvider struct {
 	fakeProvider
 	result *EmbeddingResult
