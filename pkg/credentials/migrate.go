@@ -327,7 +327,7 @@ func (s *CredentialService) ensureMigrated(ctx context.Context) (release func(),
 // for an operation that holds admitMu shared.
 func (s *CredentialService) ensureMigratedAdmitted(ctx context.Context) error {
 	if err := s.ensureLayoutMoved(ctx); err != nil {
-		return err
+		return s.withholdLayoutConflict(err)
 	}
 	if s.legacy == nil || s.strategy != StrategyBarrier {
 		return nil
@@ -376,7 +376,7 @@ func (s *CredentialService) migrateLocked(ctx context.Context) error {
 	for _, name := range names {
 		conflict, err := s.migrateOne(ctx, name, copies[name])
 		if err != nil {
-			return err
+			return s.withholdReserved(err, name)
 		}
 		if conflict != nil {
 			conflicts[name] = conflict
@@ -890,7 +890,7 @@ func (s *CredentialService) ListMigrationConflicts(ctx context.Context) ([]Crede
 	}
 	defer s.admitMu.RUnlock()
 	if err := s.ensureLayoutMoved(ctx); err != nil {
-		return nil, err
+		return nil, s.withholdLayoutConflict(err)
 	}
 	if err := s.migrateMu.LockContext(ctx); err != nil {
 		return nil, err

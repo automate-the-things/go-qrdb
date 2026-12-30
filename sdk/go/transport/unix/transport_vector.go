@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/internal/searchopts"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -548,13 +549,16 @@ func (t *Transport) SearchSimilar(ctx context.Context, req *transport.SearchSimi
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckSimilar(req); err != nil {
+		return nil, err
+	}
 
 	resp, err := t.client.VectorSearchSimilar(ctx, &pb.VectorSearchSimilarRequest{
 		Namespace:   req.Namespace,
 		Vector:      req.QueryVector,
 		K:           int32(req.K),
 		EfSearch:    int32(req.EfSearch),
-		MinScore:    float64(req.MinScore),
+		MinScore:    searchopts.MinScore(req.MinScore),
 		Consistency: vectorConsistencyToProto(req.Consistency),
 		ShardId:     req.ShardID,
 	})
@@ -617,6 +621,9 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckHybrid(req); err != nil {
+		return nil, err
+	}
 
 	metadataFiltersJSON, err := marshalInterfaceMetadataJSON(req.MetadataFilter)
 	if err != nil {
@@ -628,6 +635,8 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 		Vector:              req.QueryVector,
 		MetadataFiltersJson: metadataFiltersJSON,
 		K:                   int32(req.K),
+		MinScore:            searchopts.MinScore(req.MinScore),
+		EfSearch:            int32(req.EfSearch),
 		Consistency:         vectorConsistencyToProto(req.Consistency),
 		ShardId:             req.ShardID,
 	})
@@ -641,8 +650,10 @@ func (t *Transport) HybridSearch(ctx context.Context, req *transport.HybridSearc
 	}
 
 	return &transport.HybridSearchResponse{
-		Results:       results,
-		QueryDuration: resp.GetTook(),
+		Results:         results,
+		TotalCandidates: int(resp.GetTotalCandidates()),
+		TotalFiltered:   int(resp.GetTotalFiltered()),
+		QueryDuration:   resp.GetTook(),
 	}, nil
 }
 
@@ -652,11 +663,16 @@ func (t *Transport) SearchByID(ctx context.Context, req *transport.SearchByIDReq
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := searchopts.CheckByID(req); err != nil {
+		return nil, err
+	}
 
 	resp, err := t.client.VectorSearchByID(ctx, &pb.VectorSearchByIDRequest{
 		Namespace:   req.Namespace,
 		Id:          formatVectorID(req.ID),
 		K:           int32(req.K),
+		MinScore:    searchopts.MinScore(req.MinScore),
+		EfSearch:    int32(req.EfSearch),
 		Consistency: vectorConsistencyToProto(req.Consistency),
 		ShardId:     req.ShardID,
 	})
