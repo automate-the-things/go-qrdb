@@ -248,6 +248,45 @@ func TestHandleCreateDatabase_StaleEngineFieldRefused(t *testing.T) {
 	assertStatus(t, rec, http.StatusBadRequest)
 }
 
+// TestHandleCreateDatabase_Members: the create request accepts a tenantId and
+// passes nothing of it on; mode, connection, another spelling of the tenant
+// and any other member the request does not define are refused by name with
+// 400, and no database is created.
+func TestHandleCreateDatabase_Members(t *testing.T) {
+	for _, tc := range []struct {
+		member, value string
+		want          int
+	}{
+		{"tenantId", `"acme"`, http.StatusCreated},
+		{"tenant_id", `"acme"`, http.StatusBadRequest},
+		{"mode", `"remote"`, http.StatusBadRequest},
+		{"connection", `{"transport":"tcp","address":"db.example.com:63003"}`, http.StatusBadRequest},
+		{"surprise", `1`, http.StatusBadRequest},
+	} {
+		t.Run(tc.member, func(t *testing.T) {
+			dbSvc := newCredentialedMockDatabaseService()
+			srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+				WithDatabaseService(dbSvc))
+			body := `{"name":"mydb","backend":"pebble","` + tc.member + `":` + tc.value + `}`
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, httptest.NewRequest(http.MethodPost, "/v1/databases", strings.NewReader(body)))
+			assertStatus(t, rec, tc.want)
+			if tc.want == http.StatusCreated {
+				if dbSvc.gotCfg.Name != "mydb" || dbSvc.gotCfg.TenantID != "" {
+					t.Errorf("the service was asked for %q of tenant %q, want mydb and no tenant from the body", dbSvc.gotCfg.Name, dbSvc.gotCfg.TenantID)
+				}
+				return
+			}
+			if !strings.Contains(rec.Body.String(), tc.member) {
+				t.Errorf("the refusal %s does not name %s", rec.Body.String(), tc.member)
+			}
+			if dbSvc.calledWith != "" {
+				t.Errorf("a refused create reached the service")
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Mock: service.DatabaseCredentialCreator
 // ---------------------------------------------------------------------------

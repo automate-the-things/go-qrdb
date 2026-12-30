@@ -27,7 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCandidateHeap covers the candidateHeap implementation that has 0% coverage
+// TestCandidateHeap checks that candidateHeap orders candidates by the largest
+// distance first.
 func TestCandidateHeap(t *testing.T) {
 	t.Run("basic heap operations", func(t *testing.T) {
 		h := &candidateHeap{}
@@ -87,7 +88,8 @@ func TestCandidateHeap(t *testing.T) {
 	})
 }
 
-// TestUpdateMaxLayer covers the updateMaxLayer function that has 0% coverage
+// TestUpdateMaxLayer checks that deletions keep maxLayer at the highest layer of
+// the remaining nodes.
 func TestUpdateMaxLayer(t *testing.T) {
 	t.Run("update max layer after deletion", func(t *testing.T) {
 		idx, err := NewHNSWIndex(nil)
@@ -245,9 +247,12 @@ func TestSelectNeighborsHeuristicExtended(t *testing.T) {
 		// Select neighbors using heuristic
 		selected := idx.selectNeighborsHeuristic(query, candidates, 3)
 
-		// Should select diverse neighbors
-		assert.LessOrEqual(t, len(selected), 3)
-		assert.Greater(t, len(selected), 0)
+		// Node 3 is nearer to the selected node 2 than to the query: it is passed
+		// over for a node further away.
+		require.Len(t, selected, 3)
+		ids := []uint64{selected[0].id, selected[1].id, selected[2].id}
+		assert.Subset(t, ids, []uint64{1, 2})
+		assert.NotContains(t, ids, uint64(3))
 	})
 
 	t.Run("heuristic fills up to M when needed", func(t *testing.T) {
@@ -298,8 +303,9 @@ func TestSelectNeighborsHeuristicExtended(t *testing.T) {
 
 		selected := idx.selectNeighborsHeuristic(query, candidates, 2)
 
-		// Should handle missing nodes gracefully
-		assert.LessOrEqual(t, len(selected), 2)
+		// The two existing nodes are nearer than the missing one
+		require.Len(t, selected, 2)
+		assert.ElementsMatch(t, []uint64{1, 2}, []uint64{selected[0].id, selected[1].id})
 	})
 }
 
@@ -330,11 +336,8 @@ func TestGetNeighborsEdgeCases(t *testing.T) {
 		neighbors := idx.getNeighbors(1, 0)
 
 		// Should skip the non-existent connection
-		assert.NotNil(t, neighbors)
-		// All returned neighbors should be valid
-		for _, n := range neighbors {
-			assert.NotEqual(t, uint64(999), n.id)
-		}
+		require.Len(t, neighbors, 1)
+		assert.Equal(t, uint64(2), neighbors[0].id)
 	})
 }
 
@@ -376,8 +379,8 @@ func TestSearchLayerEdgeCases(t *testing.T) {
 		query := []float32{1, 0}
 		results := idx.searchLayer(query, entryPoints, 1, 0)
 
-		assert.NotNil(t, results)
-		assert.Greater(t, len(results), 0)
+		require.Len(t, results, 1)
+		assert.Equal(t, uint64(1), results[0].id)
 	})
 }
 
@@ -397,7 +400,7 @@ func TestSearchRadiusEdgeCases(t *testing.T) {
 
 		require.NoError(t, err)
 		// Should return all within radius when maxResults = 0
-		assert.Greater(t, len(results), 0)
+		assert.Len(t, results, 10)
 	})
 
 	t.Run("SearchRadius with maxResults > nodeCount", func(t *testing.T) {
@@ -413,7 +416,7 @@ func TestSearchRadiusEdgeCases(t *testing.T) {
 		results, err := idx.SearchRadius(query, 10.0, 100)
 
 		require.NoError(t, err)
-		assert.LessOrEqual(t, len(results), 5)
+		assert.Len(t, results, 5)
 	})
 }
 
@@ -567,12 +570,16 @@ func TestSearchWithZeroK(t *testing.T) {
 	err = idx.Insert(1, []float32{1, 2})
 	require.NoError(t, err)
 
+	err = idx.Insert(2, []float32{3, 4})
+	require.NoError(t, err)
+
 	query := []float32{1, 2}
 	results, err := idx.Search(query, 0) // k=0
 	require.NoError(t, err)
 
-	// Should return at least 1 result (k is set to 1 internally)
-	assert.GreaterOrEqual(t, len(results), 1)
+	// k=0 is searched as k=1: only the nearest vector is returned
+	require.Len(t, results, 1)
+	assert.Equal(t, uint64(1), results[0].ID)
 }
 
 // TestInsertErrorHandling ensures insert handles edge cases
@@ -592,6 +599,12 @@ func TestInsertErrorHandling(t *testing.T) {
 		err = idx.Insert(2, []float32{2, 3})
 		// The insert function returns early if entry point is not found
 		require.NoError(t, err)
+
+		// The vector is stored without a connection
+		assert.Equal(t, int64(2), idx.Count())
+		node, err := idx.Get(2)
+		require.NoError(t, err)
+		assert.Equal(t, 0, node.ConnectionCount(0))
 	})
 }
 
@@ -642,16 +655,16 @@ func TestPruneConnectionsEdgeCases(t *testing.T) {
 		node, err := idx.Get(1)
 		require.NoError(t, err)
 
-		connCount := node.ConnectionCount(0)
 		maxConn := idx.config.MMax
-
-		// If already at or below max, pruning shouldn't change anything
-		if connCount <= maxConn {
-			originalConns := node.GetConnections(0)
-			idx.pruneConnections(node, 0, maxConn)
-			newConns := node.GetConnections(0)
-			assert.Equal(t, len(originalConns), len(newConns))
+		conns := make([]uint64, maxConn)
+		for i := range conns {
+			conns[i] = uint64(i + 2)
 		}
+		node.SetConnections(0, conns)
+
+		// At the limit nothing is pruned
+		idx.pruneConnections(node, 0, maxConn)
+		assert.Equal(t, conns, node.GetConnections(0))
 	})
 
 	t.Run("prune with missing connection nodes", func(t *testing.T) {
@@ -668,12 +681,13 @@ func TestPruneConnectionsEdgeCases(t *testing.T) {
 		// Add connection to non-existent node
 		node.AddConnection(0, 999)
 
-		// Pruning should handle missing nodes
+		// Below the limit the connections stay as they are
 		idx.pruneConnections(node, 0, 5)
+		assert.ElementsMatch(t, []uint64{2, 999}, node.GetConnections(0))
 
-		// Should complete without error
-		conns := node.GetConnections(0)
-		assert.NotNil(t, conns)
+		// Over the limit the missing node is dropped
+		idx.pruneConnections(node, 0, 1)
+		assert.Equal(t, []uint64{2}, node.GetConnections(0))
 	})
 }
 

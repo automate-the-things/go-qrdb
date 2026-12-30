@@ -21,7 +21,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// FastBackend.Scan (0% coverage)
+// FastBackend.Scan
 // ---------------------------------------------------------------------------
 
 func TestFastBackend_Scan_CacheOnly(t *testing.T) {
@@ -33,6 +33,10 @@ func TestFastBackend_Scan_CacheOnly(t *testing.T) {
 	_ = b.Put([]byte("scan/b"), []byte("vb"))
 	_ = b.Put([]byte("other/x"), []byte("vx"))
 	b.wg.Wait()
+
+	// Take the keys out of the storage, so only the cache can answer.
+	_ = store.Delete([]byte("scan/a"))
+	_ = store.Delete([]byte("scan/b"))
 
 	m, err := b.Scan([]byte("scan/"), 0)
 	if err != nil {
@@ -86,8 +90,8 @@ func TestFastBackend_Scan_WithLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan with limit failed: %v", err)
 	}
-	if len(m) > 4 {
-		t.Fatalf("expected at most 4 entries, got %d", len(m))
+	if len(m) != 4 {
+		t.Fatalf("expected exactly 4 of the 10 entries, got %d", len(m))
 	}
 }
 
@@ -103,6 +107,9 @@ func TestFastBackend_Scan_TombstonedKeysExcluded(t *testing.T) {
 	// Delete ts/a via cache tombstone.
 	_ = b.Delete([]byte("ts/a"))
 	b.wg.Wait()
+
+	// Put the key back in the storage, so only the tombstone can hide it.
+	_ = store.Set([]byte("ts/a"), []byte("va"))
 
 	m, err := b.Scan([]byte("ts/"), 0)
 	if err != nil {
@@ -130,15 +137,14 @@ func TestFastBackend_Scan_EmptyPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan with empty prefix failed: %v", err)
 	}
-	if len(m) < 2 {
-		t.Fatalf("expected at least 2 entries, got %d", len(m))
+	if len(m) != 2 || string(m["a"]) != "va" || string(m["b"]) != "vb" {
+		t.Fatalf("expected exactly a=va and b=vb, got %q", m)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// FastBackend.clearStorage is exercised indirectly via RecoverSnapshot.
-// The following test ensures the recovery path (which calls clearStorage)
-// is covered when the backend has pre-existing storage keys.
+// FastBackend.RecoverSnapshot replaces the content of the storage: a key that
+// was stored before the recovery is gone, and the snapshot's keys are there.
 // ---------------------------------------------------------------------------
 
 func TestFastBackend_RecoverSnapshot_ClearsStorage(t *testing.T) {
