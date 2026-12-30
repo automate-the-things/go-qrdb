@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/seeded"
 )
 
 func TestSearchLayer(t *testing.T) {
@@ -317,15 +319,15 @@ func TestSearchWithEf_HoldsForOneCall(t *testing.T) {
 	require.NoError(t, err)
 
 	const count, k = 800, 5
-	rng := rand.New(rand.NewSource(42))
+	stream := seeded.New(42)
 	vectors := make([][]float32, count)
 	for i := range vectors {
-		vectors[i] = randomVector(16, rng)
+		vectors[i] = stream.Vector(16)
 		require.NoError(t, idx.Insert(uint64(i+1), vectors[i]))
 	}
 	queries := make([][]float32, 20)
 	for i := range queries {
-		queries[i] = randomVector(16, rng)
+		queries[i] = stream.Vector(16)
 	}
 
 	configured, wide, radius := make([][]*SearchResult, len(queries)), make([][]*SearchResult, len(queries)), make([][]*SearchResult, len(queries))
