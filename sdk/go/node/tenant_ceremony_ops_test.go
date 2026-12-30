@@ -168,7 +168,7 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 	}
 
 	// A privileged pending target (a pending tenant Admin): read, activate
-	// and record a login, as ruling 362 allows, and nothing further.
+	// and record a login, as for any other pending user, and nothing further.
 	admin, err := n.Services().User.CreateUser(tenant.WithTenantID(context.Background(), delegatingTenant), &user.CreateUserRequest{
 		Username: "ceremony-admin", Email: "ceremony-admin@" + delegatingTenant + ".test", Name: "Name ceremony-admin",
 		TenantID: delegatingTenant, Lifecycle: user.LifecyclePending, AuthMethods: []string{"webauthn"}, RoleIDs: []string{"admin"},
@@ -443,7 +443,7 @@ func makeTenantStrict(t *testing.T, n *node.Node, tenantID string) {
 	}
 }
 
-// TestTenantServiceContext_StrictTenantRefused pins owner ruling 1807 item 1:
+// TestTenantServiceContext_StrictTenantRefused proves strict isolation wins:
 // the ceremony context is refused in a strict-isolation tenant at mint and
 // on every call made with a context minted before the tenant became strict,
 // while a tenant that is not strict keeps the ceremony set.

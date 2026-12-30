@@ -39,7 +39,8 @@ type authDisabledCeremonyUsers interface {
 
 // authDisabledCeremonyNode boots a node with auth disabled, a service
 // principal holding the ceremony grants and tenant acme: standalone with a
-// prefix tenant, or clustered with a raft tenant (ruling 1350).
+// prefix tenant, or clustered with a raft tenant, because the refusal must
+// hold in both modes.
 func authDisabledCeremonyNode(t *testing.T, prefix string, raft bool) *Node {
 	t.Helper()
 	ctx := context.Background()
