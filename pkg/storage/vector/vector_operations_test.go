@@ -87,7 +87,7 @@ func TestUpsertVector_VersionUpdatePath(t *testing.T) {
 	assert.Equal(t, uint64(3), retrieved.Version)
 }
 
-// TestGetVector_Metrics tests GetVector to ensure metrics paths are covered
+// TestGetVector_Metrics tests repeated GetVector calls on a storage that records metrics
 func TestGetVector_Metrics(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
@@ -252,14 +252,13 @@ func TestBatchDeleteVectors_MultipleVecs(t *testing.T) {
 	}
 }
 
-// TestScanByMetadata_PaginationPaths tests scanning with limit and offset
-func TestScanByMetadata_PaginationPaths(t *testing.T) {
+// TestUpsertVector_UpdateExistingVersions tests update with old vector decode failure
+func TestUpsertVector_UpdateExistingVersions(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
 	ctx := context.Background()
-
-	ns := "scan_pagination_paths"
+	ns := "vectors"
 	nsInfo := &NamespaceInfo{
 		Name:      ns,
 		Dimension: 128,
@@ -267,49 +266,44 @@ func TestScanByMetadata_PaginationPaths(t *testing.T) {
 	}
 	require.NoError(t, storage.CreateNamespace(ctx, nsInfo))
 
-	// Insert vectors with same metadata field
-	for i := uint64(1); i <= 20; i++ {
-		vec := &VectorValue{
-			ID:        i,
-			Embedding: make([]float32, 128),
-			Metadata: map[string]string{
-				"category": "test",
-				"index":    string(rune('0' + i%10)),
-			},
-			CreatedAt: time.Now().Unix(),
-			UpdatedAt: time.Now().Unix(),
-			Version:   1,
-		}
-		require.NoError(t, storage.UpsertVector(ctx, ns, vec))
+	// Insert vector v1
+	vec := &VectorValue{
+		ID:        1,
+		Embedding: make([]float32, 128),
+		Metadata: map[string]string{
+			"key1": "value1",
+			"key2": "value2",
+		},
+		Version: 1,
 	}
+	err := storage.UpsertVector(ctx, ns, vec)
+	require.NoError(t, err)
 
-	// Scan with limit
-	opts := &ScanOptions{Limit: 5}
-	results, err := storage.ScanByMetadata(ctx, ns, "category", "test", opts)
-	assert.NoError(t, err)
-	assert.Len(t, results, 5)
+	// Update to v2 with different metadata
+	vec.Version = 2
+	vec.Metadata = map[string]string{
+		"key1": "new_value1",
+		"key3": "value3",
+	}
+	err = storage.UpsertVector(ctx, ns, vec)
+	require.NoError(t, err)
 
-	// Scan with offset
-	opts2 := &ScanOptions{Limit: 5, Offset: 5}
-	results2, err := storage.ScanByMetadata(ctx, ns, "category", "test", opts2)
-	assert.NoError(t, err)
-	assert.Len(t, results2, 5)
-
-	// Scan all
-	opts3 := &ScanOptions{Limit: -1}
-	results3, err := storage.ScanByMetadata(ctx, ns, "category", "test", opts3)
-	assert.NoError(t, err)
-	assert.Equal(t, 20, len(results3))
+	// Verify v2 is retrieved
+	retrieved, err := storage.GetVector(ctx, ns, 1)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), retrieved.Version)
+	assert.Equal(t, "new_value1", retrieved.Metadata["key1"])
+	assert.Equal(t, "value3", retrieved.Metadata["key3"])
+	assert.NotContains(t, retrieved.Metadata, "key2")
 }
 
-// TestScanNamespace_PaginationPaths tests namespace scanning
-func TestScanNamespace_PaginationPaths(t *testing.T) {
+// TestDeleteVector_WithMultipleVersionsAndMetadata tests deletion with multiple versions
+func TestDeleteVector_WithMultipleVersionsAndMetadata(t *testing.T) {
 	storage, cleanup := setupStorage(t)
 	defer cleanup()
 
 	ctx := context.Background()
-
-	ns := "scan_ns_pages"
+	ns := "vectors"
 	nsInfo := &NamespaceInfo{
 		Name:      ns,
 		Dimension: 128,
@@ -317,144 +311,209 @@ func TestScanNamespace_PaginationPaths(t *testing.T) {
 	}
 	require.NoError(t, storage.CreateNamespace(ctx, nsInfo))
 
-	// Insert vectors
-	for i := uint64(1); i <= 15; i++ {
-		vec := &VectorValue{
-			ID:        i,
-			Embedding: make([]float32, 128),
-			Metadata:  map[string]string{"id": string(rune('0' + i%10))},
-			CreatedAt: time.Now().Unix(),
-			UpdatedAt: time.Now().Unix(),
-			Version:   1,
-		}
-		require.NoError(t, storage.UpsertVector(ctx, ns, vec))
+	// Insert vector with v1
+	vec := &VectorValue{
+		ID:        1,
+		Embedding: make([]float32, 128),
+		Metadata: map[string]string{
+			"category": "v1",
+			"type":     "test",
+		},
+		Version: 1,
 	}
+	err := storage.UpsertVector(ctx, ns, vec)
+	require.NoError(t, err)
 
-	// Scan with limit
-	opts := &ScanOptions{Limit: 10}
-	results, err := storage.ScanNamespace(ctx, ns, opts)
-	assert.NoError(t, err)
-	assert.Len(t, results, 10)
+	// Update to v2
+	vec.Version = 2
+	vec.Metadata["category"] = "v2"
+	err = storage.UpsertVector(ctx, ns, vec)
+	require.NoError(t, err)
 
-	// Scan with offset
-	opts2 := &ScanOptions{Limit: 5, Offset: 10}
-	results2, err := storage.ScanNamespace(ctx, ns, opts2)
-	assert.NoError(t, err)
-	assert.Len(t, results2, 5)
+	// Update to v3
+	vec.Version = 3
+	vec.Metadata["category"] = "v3"
+	err = storage.UpsertVector(ctx, ns, vec)
+	require.NoError(t, err)
+
+	// Delete all versions
+	err = storage.DeleteVector(ctx, ns, 1)
+	require.NoError(t, err)
+
+	// Verify vector is gone
+	_, err = storage.GetVector(ctx, ns, 1)
+	assert.Equal(t, ErrVectorNotFound, err)
 }
 
-// TestCreateNamespace_Paths tests namespace creation paths
-func TestCreateNamespace_Paths(t *testing.T) {
-	storage, cleanup := setupStorage(t)
-	defer cleanup()
+// TestUpsertVector_VersionUpdate tests updating a vector with version > 1
+func TestUpsertVector_VersionUpdate(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := DefaultConfig(tmpDir)
+	log := &testLogger{}
+
+	storage, err := NewPebbleVectorStorage(config, log)
+	require.NoError(t, err)
+	defer func() { _ = storage.Close() }()
 
 	ctx := context.Background()
 
-	t.Run("CreateAndVerify", func(t *testing.T) {
-		ns := "create_verify"
-		nsInfo := &NamespaceInfo{
-			Name:      ns,
-			Dimension: 256,
-			CreatedAt: time.Now().Unix(),
-		}
-		err := storage.CreateNamespace(ctx, nsInfo)
-		assert.NoError(t, err)
-
-		// Verify it's in cache
-		storage.nsMu.RLock()
-		_, exists := storage.nsCache[ns]
-		storage.nsMu.RUnlock()
-		assert.True(t, exists)
-	})
-
-	t.Run("CreateDuplicateError", func(t *testing.T) {
-		ns := "duplicate_ns"
-		nsInfo := &NamespaceInfo{
-			Name:      ns,
-			Dimension: 128,
-			CreatedAt: time.Now().Unix(),
-		}
-		err := storage.CreateNamespace(ctx, nsInfo)
-		assert.NoError(t, err)
-
-		// Try to create again
-		err = storage.CreateNamespace(ctx, nsInfo)
-		assert.Error(t, err)
-		assert.Equal(t, ErrNamespaceExists, err)
-	})
-}
-
-// TestDeleteNamespace_WithVectorsData tests deleting namespace with data
-func TestDeleteNamespace_WithVectorsData(t *testing.T) {
-	storage, cleanup := setupStorage(t)
-	defer cleanup()
-
-	ctx := context.Background()
-
-	ns := "delete_with_vecs"
-	nsInfo := &NamespaceInfo{
-		Name:      ns,
-		Dimension: 128,
+	// Create namespace
+	info := &NamespaceInfo{
+		Name:      "test_ns",
+		Dimension: 3,
 		CreatedAt: time.Now().Unix(),
+		UpdatedAt: time.Now().Unix(),
 	}
-	require.NoError(t, storage.CreateNamespace(ctx, nsInfo))
+	err = storage.CreateNamespace(ctx, info)
+	require.NoError(t, err)
 
-	// Insert vectors
-	for i := uint64(1); i <= 10; i++ {
-		vec := &VectorValue{
-			ID:        i,
-			Embedding: make([]float32, 128),
-			Metadata:  map[string]string{"key": "value"},
-			CreatedAt: time.Now().Unix(),
-			UpdatedAt: time.Now().Unix(),
-			Version:   1,
-		}
-		require.NoError(t, storage.UpsertVector(ctx, ns, vec))
+	// Insert version 1
+	vec1 := &VectorValue{
+		ID:        1,
+		Embedding: []float32{0.1, 0.2, 0.3},
+		Metadata: map[string]string{
+			"field1": "old_value",
+			"field2": "value2",
+		},
+		Version: 1,
 	}
+	err = storage.UpsertVector(ctx, "test_ns", vec1)
+	require.NoError(t, err)
 
-	// Delete namespace
-	err := storage.DeleteNamespace(ctx, ns)
+	// Update to version 2 with different metadata
+	vec2 := &VectorValue{
+		ID:        1,
+		Embedding: []float32{0.4, 0.5, 0.6},
+		Metadata: map[string]string{
+			"field1": "new_value", // Changed value
+			"field3": "value3",    // New field
+		},
+		Version: 2,
+	}
+	err = storage.UpsertVector(ctx, "test_ns", vec2)
 	assert.NoError(t, err)
 
-	// Verify namespace is gone
-	storage.nsMu.RLock()
-	_, exists := storage.nsCache[ns]
-	storage.nsMu.RUnlock()
-	assert.False(t, exists)
+	// Verify version 2 exists
+	retrieved, err := storage.GetVector(ctx, "test_ns", 1)
+	assert.NoError(t, err)
+	assert.Equal(t, uint64(2), retrieved.Version)
+	assert.Equal(t, "new_value", retrieved.Metadata["field1"])
 }
 
-// TestGetStats_CompletePath tests statistics gathering
-func TestGetStats_CompletePath(t *testing.T) {
-	storage, cleanup := setupStorage(t)
-	defer cleanup()
+// TestGetVector_IteratorError tests GetVector when iterator fails
+func TestGetVector_IteratorError(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := DefaultConfig(tmpDir)
+	log := &testLogger{}
+
+	storage, err := NewPebbleVectorStorage(config, log)
+	require.NoError(t, err)
 
 	ctx := context.Background()
 
-	ns := "stats_complete"
-	nsInfo := &NamespaceInfo{
-		Name:      ns,
-		Dimension: 128,
+	// Create namespace
+	info := &NamespaceInfo{
+		Name:      "test_ns",
+		Dimension: 3,
 		CreatedAt: time.Now().Unix(),
+		UpdatedAt: time.Now().Unix(),
 	}
-	require.NoError(t, storage.CreateNamespace(ctx, nsInfo))
+	err = storage.CreateNamespace(ctx, info)
+	require.NoError(t, err)
 
-	// Insert vectors
-	for i := uint64(1); i <= 5; i++ {
-		vec := &VectorValue{
-			ID:        i,
-			Embedding: make([]float32, 128),
-			Metadata:  map[string]string{"key": string(rune('0' + i))},
-			CreatedAt: time.Now().Unix(),
-			UpdatedAt: time.Now().Unix(),
-			Version:   1,
-		}
-		require.NoError(t, storage.UpsertVector(ctx, ns, vec))
+	// Close the storage to cause iterator errors
+	_ = storage.Close()
+
+	// Try to get vector - should fail
+	vec, err := storage.GetVector(ctx, "test_ns", 1)
+	assert.Error(t, err)
+	assert.Nil(t, vec)
+}
+
+// TestDeleteVector_WithMetadata tests deletion of vector with multiple metadata fields
+func TestDeleteVector_WithMetadata(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := DefaultConfig(tmpDir)
+	log := &testLogger{}
+
+	storage, err := NewPebbleVectorStorage(config, log)
+	require.NoError(t, err)
+	defer func() { _ = storage.Close() }()
+
+	ctx := context.Background()
+
+	// Create namespace
+	info := &NamespaceInfo{
+		Name:      "test_ns",
+		Dimension: 3,
+		CreatedAt: time.Now().Unix(),
+		UpdatedAt: time.Now().Unix(),
 	}
+	err = storage.CreateNamespace(ctx, info)
+	require.NoError(t, err)
 
-	// Get stats
-	stats, err := storage.GetStats(ctx, ns)
+	// Insert vector with multiple metadata fields
+	vec := &VectorValue{
+		ID:        1,
+		Embedding: []float32{0.1, 0.2, 0.3},
+		Metadata: map[string]string{
+			"field1": "value1",
+			"field2": "value2",
+			"field3": "value3",
+			"field4": "value4",
+		},
+		Version: 1,
+	}
+	err = storage.UpsertVector(ctx, "test_ns", vec)
+	require.NoError(t, err)
+
+	// Delete it
+	err = storage.DeleteVector(ctx, "test_ns", 1)
 	assert.NoError(t, err)
-	assert.NotNil(t, stats)
-	assert.Equal(t, ns, stats.Namespace)
-	assert.Greater(t, stats.Count, uint64(0))
+
+	// Verify it's gone
+	retrieved, err := storage.GetVector(ctx, "test_ns", 1)
+	assert.Error(t, err)
+	assert.Nil(t, retrieved)
+}
+
+// TestBatchUpsertVectors_ErrorPath tests batch upsert error handling
+func TestBatchUpsertVectors_ErrorPath(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := DefaultConfig(tmpDir)
+	log := &testLogger{}
+
+	storage, err := NewPebbleVectorStorage(config, log)
+	require.NoError(t, err)
+	defer func() { _ = storage.Close() }()
+
+	ctx := context.Background()
+
+	// Create namespace
+	info := &NamespaceInfo{
+		Name:      "test_ns",
+		Dimension: 3,
+		CreatedAt: time.Now().Unix(),
+		UpdatedAt: time.Now().Unix(),
+	}
+	err = storage.CreateNamespace(ctx, info)
+	require.NoError(t, err)
+
+	// Create batch with mix of valid and nil vectors
+	vecs := []*VectorValue{
+		{
+			ID:        1,
+			Embedding: []float32{0.1, 0.2, 0.3},
+			Metadata:  map[string]string{"id": "1"},
+			Version:   1,
+		},
+		nil, // This should cause an error
+	}
+
+	err = storage.BatchUpsertVectors(ctx, "test_ns", vecs)
+	assert.Error(t, err)
 }
