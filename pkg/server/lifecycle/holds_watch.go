@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package lifecycle
+
+import (
+	"context"
+
+	"github.com/jeremyhahn/go-qrdb/internal/holds"
+	"github.com/jeremyhahn/go-qrdb/pkg/store"
+)
+
+// newHolds returns the node's hold service: over the node's system store, with
+// the audit trail and the failure posture of the node, and with the registry
+// the embedder gave or an empty one.
+func newHolds(n *Node, infra Infra) (*holds.Service, error) {
+	registry := infra.HoldRegistry
+	if registry == nil {
+		registry = holds.NewRegistry()
+	}
+	records, err := holds.NewStore(newKVStoreAdapter(n.KV, n.Index))
+	if err != nil {
+		return nil, err
+	}
+	return holds.NewService(registry, records, n.KV, infra.AuditLogger, infra.AuditFailurePolicy)
+}
+
+// startHoldsWatch makes the node's hold service follow the hold records as
+// they are applied here (holds.Follow), until ctx is canceled or n stops. Both
+// followers are n's own work, so Stop ends them and waits for them before it
+// closes the storage they read. A node without a hold service or a watch
+// service starts nothing.
+func startHoldsWatch(ctx context.Context, n *Node) error {
+	if n == nil || n.Holds == nil || n.Watch == nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stopWithNode := context.AfterFunc(n.work.context(), cancel)
+	done, err := holds.Follow(ctx, n.Holds, n.Watch, store.OnSnapshotRecovered)
+	wait := func(context.Context) {
+		defer cancel()
+		defer stopWithNode()
+		<-done
+	}
+	if !n.work.start(wait) {
+		// The node has stopped: its context has ended the followers.
+		cancel()
+		wait(ctx)
+	}
+	return err
+}
