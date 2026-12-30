@@ -305,7 +305,7 @@ func buildTestDocKey(name string, entityKey []byte) []byte {
 }
 
 // ============================================================
-// ftsError.Error() — 0% → 100%
+// ftsError.Error()
 // ============================================================
 
 // TestFTSError_Error exercises the Error() method on ftsError.
@@ -315,17 +315,17 @@ func TestFTSError_Error(t *testing.T) {
 }
 
 // ============================================================
-// extractEntityKeyFromTermKey — 75% → 100%
+// extractEntityKeyFromTermKey
 // ============================================================
 
-// TestExtractEntityKeyFromTermKey_TooShort covers the len(key)<4 guard.
+// TestExtractEntityKeyFromTermKey_TooShort checks the len(key)<4 guard.
 func TestExtractEntityKeyFromTermKey_TooShort(t *testing.T) {
 	_, err := extractEntityKeyFromTermKey([]byte{0x01, 0x02})
 	require.Error(t, err)
 	assert.Equal(t, errKeyTooShort, err)
 }
 
-// TestExtractEntityKeyFromTermKey_LengthOverflow covers keyLen+4 > len(key).
+// TestExtractEntityKeyFromTermKey_LengthOverflow checks keyLen+4 > len(key).
 func TestExtractEntityKeyFromTermKey_LengthOverflow(t *testing.T) {
 	// Last 4 bytes declare length=10, but key is only 4 bytes total.
 	key := make([]byte, 4)
@@ -350,30 +350,30 @@ func TestExtractEntityKeyFromTermKey_Valid(t *testing.T) {
 }
 
 // ============================================================
-// incrementBytes — 75% → 100%
+// incrementBytes
 // ============================================================
 
-// TestIncrementBytes_AllFF covers the all-0xff overflow path.
+// TestIncrementBytes_AllFF checks the all-0xff overflow path.
 func TestIncrementBytes_AllFF(t *testing.T) {
 	result := incrementBytes([]byte{0xff, 0xff, 0xff})
 	assert.Equal(t, []byte{0x00, 0x00, 0x00, 0x00}, result)
 }
 
-// TestIncrementBytes_Normal covers the common (no-overflow) case.
+// TestIncrementBytes_Normal checks the common (no-overflow) case.
 func TestIncrementBytes_Normal(t *testing.T) {
 	assert.Equal(t, []byte{0x01, 0x02, 0x04}, incrementBytes([]byte{0x01, 0x02, 0x03}))
 }
 
-// TestIncrementBytes_PartialOverflow covers mid-byte carry propagation.
+// TestIncrementBytes_PartialOverflow checks mid-byte carry propagation.
 func TestIncrementBytes_PartialOverflow(t *testing.T) {
 	assert.Equal(t, []byte{0x02, 0x00}, incrementBytes([]byte{0x01, 0xff}))
 }
 
 // ============================================================
-// Index: empty-positions early return — 80% → 85%+
+// Index: empty-positions early return
 // ============================================================
 
-// TestInvertedIndex_IndexOnlyStopWords covers the len(positions)==0 early return.
+// TestInvertedIndex_IndexOnlyStopWords checks the len(positions)==0 early return.
 func TestInvertedIndex_IndexOnlyStopWords(t *testing.T) {
 	idx := newTestInvertedIndex(t)
 
@@ -385,7 +385,7 @@ func TestInvertedIndex_IndexOnlyStopWords(t *testing.T) {
 	assert.Empty(t, keys)
 }
 
-// TestIndex_BatchSetError covers the batch.Set error path when writing term keys.
+// TestIndex_BatchSetError checks the batch.Set error path when writing term keys.
 func TestIndex_BatchSetError(t *testing.T) {
 	sentinel := errors.New("batch set failed")
 	entityKey := []byte("doc/1")
@@ -405,7 +405,7 @@ func TestIndex_BatchSetError(t *testing.T) {
 	assert.Equal(t, sentinel, err)
 }
 
-// TestIndex_RemoveError covers the error propagation from Remove inside Index.
+// TestIndex_RemoveError checks the error propagation from Remove inside Index.
 // Remove will fail when batch.Delete fails during the term-key scan phase.
 func TestIndex_RemoveError(t *testing.T) {
 	sentinel := errors.New("remove-induced delete error")
@@ -434,10 +434,10 @@ func TestIndex_RemoveError(t *testing.T) {
 }
 
 // ============================================================
-// SearchOr: empty-terms early return — 85.7% → 100%
+// SearchOr: empty-terms early return
 // ============================================================
 
-// TestInvertedIndex_SearchOrEmptyQuery covers the len(terms)==0 guard.
+// TestInvertedIndex_SearchOrEmptyQuery checks the len(terms)==0 guard.
 func TestInvertedIndex_SearchOrEmptyQuery(t *testing.T) {
 	idx := newTestInvertedIndex(t)
 	_ = idx.Index([]byte("doc/1"), "hello world")
@@ -459,18 +459,18 @@ func TestInvertedIndex_SearchOrOnlyStopWords(t *testing.T) {
 }
 
 // ============================================================
-// Remove: iter.Error and batch.Delete error paths — 80.8% → higher
+// Remove: iter.Error and batch.Delete error paths
 // ============================================================
 
 // TestInvertedIndex_RemoveNotIndexed verifies that removing a never-indexed
-// entity is a no-op (covers the early-return nil branch in Remove).
+// entity is a no-op (checks the early-return nil branch in Remove).
 func TestInvertedIndex_RemoveNotIndexed(t *testing.T) {
 	idx := newTestInvertedIndex(t)
 	err := idx.Remove([]byte("nonexistent"))
 	require.NoError(t, err)
 }
 
-// TestRemove_GetError_Propagates pins the fail-open defect from #298: a real
+// TestRemove_GetError_Propagates guards against failing open: a real
 // storage read error on the doc-metadata lookup must surface from Remove, not
 // be reported as "not indexed, nothing to remove".
 func TestRemove_GetError_Propagates(t *testing.T) {
@@ -484,8 +484,8 @@ func TestRemove_GetError_Propagates(t *testing.T) {
 	assert.Equal(t, sentinel, err)
 }
 
-// TestIndex_GetError_NoDuplicateTermWrite is the consequence of the same
-// defect. Index calls Remove first, so a swallowed read error would let the
+// TestIndex_GetError_NoDuplicateTermWrite checks the same rule
+// through Index. Index calls Remove first, so a swallowed read error would let the
 // old postings survive while new ones are written for the new text. The batch
 // here really applies to the backing map, so the "nothing was written"
 // assertion is not vacuous.
@@ -522,7 +522,7 @@ func TestIndex_GetError_NoDuplicateTermWrite(t *testing.T) {
 	}
 }
 
-// TestRemove_IteratorError covers the iter.Error() propagation in Remove.
+// TestRemove_IteratorError checks the iter.Error() propagation in Remove.
 func TestRemove_IteratorError(t *testing.T) {
 	sentinel := errors.New("iterator error during remove")
 	entityKey := []byte("doc/1")
@@ -548,7 +548,7 @@ func TestRemove_IteratorError(t *testing.T) {
 	assert.Equal(t, sentinel, err)
 }
 
-// TestRemove_DocDeleteError covers the batch.Delete(docKey) error in Remove.
+// TestRemove_DocDeleteError checks the batch.Delete(docKey) error in Remove.
 // The term scan succeeds (empty iterator) but deleting doc metadata fails.
 func TestRemove_DocDeleteError(t *testing.T) {
 	sentinel := errors.New("doc delete failed")
@@ -572,10 +572,10 @@ func TestRemove_DocDeleteError(t *testing.T) {
 }
 
 // ============================================================
-// getTermKeys: corrupt-key continue path — 84.6% → 100%
+// getTermKeys: corrupt-key continue path
 // ============================================================
 
-// TestGetTermKeys_CorruptKey covers the extractEntityKeyFromTermKey error path
+// TestGetTermKeys_CorruptKey checks the extractEntityKeyFromTermKey error path
 // (continue branch) inside getTermKeys. The corrupt entry must be silently
 // skipped while the valid entry is returned.
 func TestGetTermKeys_CorruptKey(t *testing.T) {
@@ -600,7 +600,7 @@ func TestGetTermKeys_CorruptKey(t *testing.T) {
 // Search / SearchOr: iterator error propagation
 // ============================================================
 
-// TestSearch_GetTermKeysError covers the getTermKeys error path in Search.
+// TestSearch_GetTermKeysError checks the getTermKeys error path in Search.
 func TestSearch_GetTermKeysError(t *testing.T) {
 	sentinel := errors.New("iterator fail in search")
 	iter := newStaticIterator(nil)
@@ -618,7 +618,7 @@ func TestSearch_GetTermKeysError(t *testing.T) {
 	assert.Equal(t, sentinel, err)
 }
 
-// TestSearchOr_GetTermKeysError covers the getTermKeys error path in SearchOr.
+// TestSearchOr_GetTermKeysError checks the getTermKeys error path in SearchOr.
 func TestSearchOr_GetTermKeysError(t *testing.T) {
 	sentinel := errors.New("iterator error in searchor")
 	iter := newStaticIterator(nil)
@@ -651,7 +651,7 @@ func TestTokenizer_PositionsOnlyStopWords(t *testing.T) {
 // AND search: intersection corner cases
 // ============================================================
 
-// TestInvertedIndex_SearchANDNoCommonDoc covers AND returning empty when no
+// TestInvertedIndex_SearchANDNoCommonDoc checks AND returning empty when no
 // document contains all query terms.
 func TestInvertedIndex_SearchANDNoCommonDoc(t *testing.T) {
 	idx := newTestInvertedIndex(t)
@@ -664,7 +664,7 @@ func TestInvertedIndex_SearchANDNoCommonDoc(t *testing.T) {
 	assert.Empty(t, keys)
 }
 
-// TestInvertedIndex_SearchMultiTermIntersection covers the AND intersection
+// TestInvertedIndex_SearchMultiTermIntersection checks the AND intersection
 // loop for more than two query terms.
 func TestInvertedIndex_SearchMultiTermIntersection(t *testing.T) {
 	idx := newTestInvertedIndex(t)

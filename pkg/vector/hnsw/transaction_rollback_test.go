@@ -21,7 +21,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Error type coverage — DimensionMismatchError, UnsupportedMetricError, BatchError
+// Error types — DimensionMismatchError, BatchError
 // ---------------------------------------------------------------------------
 
 // TestDimensionMismatchError_ErrorMethod verifies the Error() string format.
@@ -237,7 +237,7 @@ func TestRollbackTransaction_WithConnections(t *testing.T) {
 	}
 
 	// Abort the transaction — this exercises RollbackInsert, including
-	// the connections range loop (lines 158-171).
+	// the loop over the node's connections.
 	if err := txnIdx.Abort(txnID); err != nil {
 		t.Fatalf("Abort: %v", err)
 	}
@@ -253,7 +253,7 @@ func TestRollbackTransaction_WithConnections(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestRollbackUpdate_LayerChange verifies RollbackUpdate when the node layer changed,
-// exercising the oldLayer != entry.PreviousLayer branch (line 340).
+// exercising the oldLayer != entry.PreviousLayer branch.
 func TestRollbackUpdate_LayerChange(t *testing.T) {
 	txnIdx, idx := createTestTransactionalIndex(t)
 	txnID := "layer-change-txn"
@@ -306,7 +306,7 @@ func TestRollbackUpdate_LayerChange(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// RollbackDelete — with connections (exercises lines 244-255)
+// RollbackDelete — with connections
 // ---------------------------------------------------------------------------
 
 // TestRollbackDelete_WithConnections verifies RollbackDelete restores
@@ -487,7 +487,7 @@ func TestRollbackUpdate_NilPreviousVector(t *testing.T) {
 }
 
 // TestRollbackUpdate_NodeNotExist verifies RollbackUpdate returns an error
-// when the target node no longer exists (the node-not-found path at line 299
+// when the target node no longer exists (the node-not-found path
 // calls RollbackDelete which fails because the entry.Operation is OpUpdate).
 func TestRollbackUpdate_NodeNotExist(t *testing.T) {
 	idx := createTestIndex(t)
@@ -645,12 +645,12 @@ func TestNewTransactionalIndex_NilLog(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// TransactionalIndex.Update — insert fails after delete (error recovery)
+// TransactionalIndex.Abort — transaction without operations
 // ---------------------------------------------------------------------------
 
-// TestTransactionalIndex_Update_DimensionMismatch verifies Update propagates
-// errors from the underlying index.
-func TestTransactionalIndex_Update_DimensionMismatch(t *testing.T) {
+// TestTransactionalIndex_Abort_NoOperations verifies Abort succeeds for a
+// transaction that logged no operation.
+func TestTransactionalIndex_Abort_NoOperations(t *testing.T) {
 	txnIdx, idx := createTestTransactionalIndex(t)
 	txnID := "update-fail-txn"
 
@@ -670,7 +670,7 @@ func TestTransactionalIndex_Update_DimensionMismatch(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// RecoverAndRollback — with pending transactions
+// Rollback — entry point, neighbors and pending transactions
 // ---------------------------------------------------------------------------
 
 // TestRollbackInsert_EntryPointNode verifies RollbackInsert updates the entry
@@ -702,7 +702,7 @@ func TestRollbackInsert_EntryPointNode(t *testing.T) {
 }
 
 // TestRollbackDelete_MissingNeighbor verifies RollbackDelete continues when
-// a referenced neighbor doesn't exist in the index (line 244 continue branch).
+// a referenced neighbor doesn't exist in the index.
 func TestRollbackDelete_MissingNeighbor(t *testing.T) {
 	idx := createTestIndex(t)
 	store := newMockStorage()
@@ -769,8 +769,8 @@ func TestRollbackDelete_FirstNodeRestore(t *testing.T) {
 	}
 }
 
-// TestRollbackUpdate_WithConnections verifies the connections-copy path (lines 543-548)
-// is exercised when the node has connections.
+// TestRollbackUpdate_WithConnections verifies that an update of a connected
+// node, whose log entry copies its connections, can be aborted.
 func TestRollbackUpdate_WithConnections(t *testing.T) {
 	txnIdx, idx := createTestTransactionalIndex(t)
 
@@ -825,4 +825,79 @@ func TestTransactionalIndex_RecoverAndRollback_WithPending(t *testing.T) {
 	if _, err := idx.Get(101); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound for rolled-back node 101, got %v", err)
 	}
+}
+
+// TestRecoveryError_Unwrap tests RecoveryError Unwrap method.
+func TestRecoveryError_Unwrap(t *testing.T) {
+	innerErr := errors.New("inner error")
+	recErr := &RecoveryError{
+		Op:  "test_op",
+		Err: innerErr,
+	}
+
+	unwrapped := recErr.Unwrap()
+	if unwrapped != innerErr {
+		t.Errorf("expected inner error, got %v", unwrapped)
+	}
+
+	if !errors.Is(recErr, innerErr) {
+		t.Error("expected errors.Is to return true for inner error")
+	}
+}
+
+// TestRecoveryError_Error_Format tests RecoveryError Error method format.
+func TestRecoveryError_Error_Format(t *testing.T) {
+	innerErr := errors.New("inner error")
+	recErr := &RecoveryError{
+		Op:  "load",
+		Err: innerErr,
+	}
+
+	errMsg := recErr.Error()
+	if errMsg != "recovery.load: inner error" {
+		t.Errorf("unexpected error message: %s", errMsg)
+	}
+}
+
+// TestRollbackError_ErrorFormat tests RollbackError formatting.
+func TestRollbackError_ErrorFormat(t *testing.T) {
+	t.Run("with vector ID", func(t *testing.T) {
+		err := &RollbackError{
+			Op:       "delete",
+			TxnID:    "txn-123",
+			VectorID: 456,
+			Err:      errors.New("not found"),
+		}
+
+		msg := err.Error()
+		if msg != "rollback.delete [txn=txn-123, vector=456]: not found" {
+			t.Errorf("unexpected error message: %s", msg)
+		}
+	})
+
+	t.Run("without vector ID", func(t *testing.T) {
+		err := &RollbackError{
+			Op:    "start",
+			TxnID: "txn-123",
+			Err:   errors.New("failed"),
+		}
+
+		msg := err.Error()
+		if msg != "rollback.start [txn=txn-123]: failed" {
+			t.Errorf("unexpected error message: %s", msg)
+		}
+	})
+
+	t.Run("unwrap", func(t *testing.T) {
+		innerErr := errors.New("inner error")
+		err := &RollbackError{
+			Op:    "test",
+			TxnID: "123",
+			Err:   innerErr,
+		}
+
+		if err.Unwrap() != innerErr {
+			t.Error("Unwrap did not return inner error")
+		}
+	})
 }
