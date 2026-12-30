@@ -213,6 +213,11 @@ func operatorAdmittedWrite(ctx context.Context, target string) bool {
 // passed the permission decision for perm (and its peer-attestation gate) and
 // the target has resolved to an existing tenant.
 func (m *AuthMiddleware) decideOperatorIdentityAccess(ctx context.Context, identity *auth.Identity, target string, perm permission.Permission) (tenantTrail bool, err error) {
+	// As at every other decision, a delegated caller's certificate is
+	// verified again before its permission is judged.
+	if err := m.revalidateDelegation(ctx, identity); err != nil {
+		return false, err
+	}
 	if err := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, perm); err != nil {
 		return false, err
 	}
