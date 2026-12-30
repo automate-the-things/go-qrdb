@@ -175,14 +175,10 @@ func (s *AdminService) SetClusterJoinTokenStore(store kvstore.AtomicKVStore, tru
 	s.joinToken.trustDomain = trustDomain
 }
 
-// MintJoinToken implements ClusterJoinTokenMinter. With a join-attestation
-// gate set (WithJoinAttestation) it is refused with
-// *JoinAttestationRequiredError: a join token enrols a node on the token
-// alone, so it would admit the node around the gate.
+// MintJoinToken implements ClusterJoinTokenMinter. A token enrols a
+// node; it makes the node a member of no Raft group, which the add asks the
+// join gate about (joinattest.Gate).
 func (s *AdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
-	if s.joinAttestation != nil {
-		return "", time.Time{}, &JoinAttestationRequiredError{Op: "mint-join-token"}
-	}
 	store, trustDomain := s.clusterJoinStoreAndDomain()
 	if store == nil || trustDomain == "" {
 		return "", time.Time{}, &ClusterJoinTokenNotConfiguredError{}

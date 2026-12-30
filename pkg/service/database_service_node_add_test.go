@@ -21,7 +21,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -201,11 +200,10 @@ func nodeAddCtx() context.Context {
 	return tenant.WithTenantID(context.Background(), "nodeadd-tenant")
 }
 
-// TestInviteReplicas_RefusedWithJoinAttestationGate: with a join-attestation
-// gate set, the leader adds none of a multi-replica create's followers to
-// the group (an invite carries no attestation) and logs each refusal; the
-// gate's absence still invites them.
-func TestInviteReplicas_RefusedWithJoinAttestationGate(t *testing.T) {
+// TestInviteReplicas_AsksTheJoinGate: the leader adds only the followers of a
+// multi-replica create that have a fresh attestation, and logs the refusal of
+// each other one; with no gate it invites them all.
+func TestInviteReplicas_AsksTheJoinGate(t *testing.T) {
 	plan := &placement.Placement{
 		ShardID:         42,
 		LeaderReplicaID: 1,
@@ -215,21 +213,18 @@ func TestInviteReplicas_RefusedWithJoinAttestationGate(t *testing.T) {
 			{ReplicaID: 3, NodeID: "node-c", RaftAddr: "127.0.0.1:7003"},
 		},
 	}
-	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
-	if err != nil {
-		t.Fatalf("NewJoinAttestationGate: %v", err)
-	}
 	var logs bytes.Buffer
 	host := &fakeRaftHost{}
-	svc := NewDatabaseService(nil, WithRaftHost(host), WithLocalNodeID("node-a"),
-		WithDatabaseLogger(slog.New(slog.NewTextHandler(&logs, nil))),
-		WithDatabaseJoinAttestation(gate)).(*DatabaseService)
+	joins := newJoinAttestor(t)
+	joins.attest("127.0.0.1:7002")
+	svc := NewDatabaseService(nil, WithRaftHost(&attestedRaftHost{fakeRaftHost: host, joins: joins}), WithLocalNodeID("node-a"),
+		WithDatabaseLogger(slog.New(slog.NewTextHandler(&logs, nil)))).(*DatabaseService)
 	svc.inviteReplicas(context.Background(), "t", "db", plan, true)
-	if len(host.calls) != 0 || len(host.observerCalls) != 0 {
-		t.Fatalf("gated invite added followers %v %v; want none", host.calls, host.observerCalls)
+	if len(host.calls) != 1 || host.calls[0].raftAddr != "127.0.0.1:7002" || len(host.observerCalls) != 0 {
+		t.Fatalf("gated invite added followers %v %v; want only the attested one", host.calls, host.observerCalls)
 	}
-	if got := bytes.Count(logs.Bytes(), []byte("follower invite refused")); got != 2 {
-		t.Fatalf("logged %d refusals, want one per follower (2): %s", got, logs.String())
+	if got := bytes.Count(logs.Bytes(), []byte(errNoAttestation.Error())); got != 1 {
+		t.Fatalf("logged %d refusals, want one: %s", got, logs.String())
 	}
 
 	open := &fakeRaftHost{}

@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -94,6 +95,17 @@ func admitReplica(h any, shardID uint64, raftAddr string) (featuregate.ConfigBin
 		return featuregate.ConfigBinding{}, a.AdmitReplica(shardID, raftAddr)
 	}
 	return featuregate.ConfigBinding{}, nil
+}
+
+// refuseUnattested asks h about the node at raftAddr where no replica is added
+// -- a member changes role, or a group is founded -- and returns only the join
+// gate's refusal (joinattest.ErrRefused). The other admission checks are about
+// a replica that is about to be caught up from the group's log.
+func refuseUnattested(h any, shardID uint64, raftAddr string) error {
+	if _, err := admitReplica(h, shardID, raftAddr); errors.Is(err, joinattest.ErrRefused) {
+		return err
+	}
+	return nil
 }
 
 // proposeBound runs propose, the add bound to b, which returns once the add

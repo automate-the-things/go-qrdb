@@ -223,9 +223,6 @@ type RebalanceService struct {
 	moveFence      MoveFence
 	selfNodeID     string
 	raftHost       RaftHost
-	// joinAttestation, when set, refuses a MOVE's destination replica
-	// (see addObserverReplica); nil admits as before.
-	joinAttestation *cluster.JoinAttestationGate
 	// catchUp bounds a shared shard's wait for the replica it added.
 	catchUp catchUpWait
 	logger  *slog.Logger
@@ -772,13 +769,10 @@ func (s *RebalanceService) moveGenericShard(ctx context.Context, info *quicraft.
 	}
 	newID := maxID + 1
 
-	// With a join-attestation gate set, the destination joins only with an
-	// attestation, and a MOVE carries none: refuse before the proposal, as a
-	// tenant-group MOVE's destination is refused.
-	if s.joinAttestation != nil {
-		if err := s.joinAttestation.Admit(ctx, move.ShardID, newID, move.ToNode, "", nil); err != nil {
-			return false, err
-		}
+	// The destination is asked about before anything is proposed, as a
+	// tenant-group MOVE's destination is (addObserverReplica).
+	if _, err := admitReplica(s.host, move.ShardID, move.ToNode); err != nil {
+		return false, err
 	}
 	identity, err := ResolveMemberIdentity(ctx, s.host, move.ShardID, newID, move.ToNode, "")
 	if err != nil {
@@ -812,6 +806,10 @@ func (s *RebalanceService) moveGenericShard(ctx context.Context, info *quicraft.
 
 	fence, err := s.confirmMove(ctx, move, sourceID, newID, quicraft.ReplicaRoleObserver)
 	if err != nil {
+		return true, fail("promote", err)
+	}
+	// The catch-up may have outlasted the evidence that admitted the observer.
+	if _, err := admitReplica(s.host, move.ShardID, move.ToNode); err != nil {
 		return true, fail("promote", err)
 	}
 	if err := requestResult(s.host.RequestAddNodeWithIdentity(ctx, move.ShardID, newID, move.ToNode, identity, fence)); err != nil {
@@ -1111,12 +1109,10 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "volume-move", Err: err}
 	}
 
-	// Step -0.25: with a join-attestation gate set, the destination is
-	// refused (addObserverReplica's refusal), so refuse before Step 0 can
-	// transfer leadership away from a local source for a MOVE that would
-	// never run.
-	if s.joinAttestation != nil {
-		err := s.joinAttestation.Admit(ctx, p.ShardID, placementMaxReplicaID(p)+1, move.ToNode, "", nil)
+	// Step -0.25: addObserverReplica refuses a destination that may not join
+	// the group, so ask now, before Step 0 can transfer leadership away from
+	// a local source for a MOVE that would never run.
+	if _, err := admitReplica(s.raftHost, p.ShardID, move.ToNode); err != nil {
 		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "add-observer", Err: err}
 	}
 
@@ -1182,7 +1178,7 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 
 	// Step 4: admit the destination, observer-first.
 	updated, kerr, placementFailed, err := addObserverReplica(
-		ctx, s.raftHost, s.placementStore, s.keyDeliverer, s.barrierLookup, p, dstReplica, s.selfNodeID, s.joinAttestation)
+		ctx, s.raftHost, s.placementStore, s.keyDeliverer, s.barrierLookup, p, dstReplica, s.selfNodeID)
 	if kerr != nil {
 		s.logger.Warn("clusterkeys: key distribution failed for rebalance MOVE destination, follower will reconcile",
 			slog.String("tenant", p.TenantID),

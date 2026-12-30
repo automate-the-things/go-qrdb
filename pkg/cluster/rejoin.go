@@ -35,7 +35,7 @@ import (
 // leader admitted, so the leader streams it the group's snapshot and log.
 //
 // The leader side of a rejoin is a membership change: remove the old replica
-// ID, then add the new one with a fresh attestation (JoinAttestationGate). A
+// ID, then add the new one with a fresh attestation (joinattest.Gate). A
 // fresh replica ID is what keeps the group safe: a wiped replica that came
 // back under its old ID could vote twice in a term it already voted in. The
 // removal also bans the old replica's node identity from the group for good

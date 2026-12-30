@@ -839,15 +839,14 @@ func TestRebalanceService_ExecuteRebalance_RefusalsAreTypedAndLogged(t *testing.
 	}
 }
 
-// TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate: with
-// a join-attestation gate set, a generic MOVE's destination carries no
-// attestation, so the move is refused as missing one and nothing is proposed.
-func TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate(t *testing.T) {
-	host := genericMoveHost()
-	svc := NewRebalanceService(host, WithRebalanceJoinAttestation(mustJoinGate(t, cluster.JoinAttestationConfig{}))).(*RebalanceService)
+// TestRebalanceService_MoveGenericShard_AsksTheJoinGate: with a join gate on
+// the host, a move to a node without evidence is refused and proposes nothing.
+func TestRebalanceService_MoveGenericShard_AsksTheJoinGate(t *testing.T) {
+	host := &attestedHost{mockHost: genericMoveHost(), joins: newJoinAttestor(t)}
+	svc := NewRebalanceService(host).(*RebalanceService)
 	_, err := svc.moveGenericShard(context.Background(), host.NodeHostInfo(quicraft.NodeHostInfoOption{}),
 		RebalanceMovePlan{ShardID: testGenericShard, FromNode: "node1:9100", ToNode: "node2:9100"})
-	requireJoinReason(t, err, cluster.JoinAttestationMissing)
+	requireJoinRefused(t, err, "node2:9100", errNoAttestation.Error())
 	if len(host.addedIdentities) != 0 || len(host.addedObserverIdentities) != 0 {
 		t.Fatalf("a refused move must propose nothing, proposed %v %v", host.addedIdentities, host.addedObserverIdentities)
 	}
@@ -858,28 +857,20 @@ func TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate(t *tes
 // transfers leadership away: the destination would be refused anyway, so a
 // transfer would only move leadership for a MOVE that never runs.
 func TestMoveTenantGroupShard_JoinGateRefusesBeforeLeaderTransfer(t *testing.T) {
-	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
-	if err != nil {
-		t.Fatalf("NewJoinAttestationGate: %v", err)
-	}
 	p := newTestPlacement("acme", "db1", 10)
 	store := newTestPlacementStore(t, p)
 	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
 	svc := &RebalanceService{
-		host:            hostForMove(t),
-		placementStore:  store,
-		selfNodeID:      "node-a:9100",
-		raftHost:        host,
-		joinAttestation: gate,
-		logger:          testLogger(),
+		host:           hostForMove(t),
+		placementStore: store,
+		selfNodeID:     "node-a:9100",
+		raftHost:       &attestedRaftHost{fakeRaftHost: host, joins: newJoinAttestor(t)},
+		logger:         testLogger(),
 	}
 
 	move := RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}
-	err = svc.moveTenantGroupShard(context.Background(), move, p)
-	var jerr *cluster.JoinAttestationError
-	if !errors.As(err, &jerr) || jerr.Reason != cluster.JoinAttestationMissing {
-		t.Fatalf("gated MOVE = %v, want *cluster.JoinAttestationError (missing)", err)
-	}
+	err := svc.moveTenantGroupShard(context.Background(), move, p)
+	requireJoinRefused(t, err, "node-c:9100", errNoAttestation.Error())
 	var nle *NotLeaderError
 	if errors.As(err, &nle) {
 		t.Fatalf("gated MOVE routed to a leader (%v); want the gate's refusal first", err)

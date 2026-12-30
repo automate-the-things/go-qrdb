@@ -29,9 +29,10 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
@@ -78,7 +79,7 @@ type joinFixture struct {
 	nodes      []*joinNode
 	identities map[uint64]string
 	createFn   sm.CreateFunc
-	gate       *cluster.JoinAttestationGate
+	attestor   *joinAttestor
 	// reissue gives node i a new key and certificate from the CA: the
 	// fresh identity an ephemeral replica rejoins with.
 	reissue func(t *testing.T, n *joinNode)
@@ -142,14 +143,7 @@ func newJoinFixture(t *testing.T) *joinFixture {
 			t.Fatalf("StartShard(founder %d): %v", i+1, err)
 		}
 	}
-	f.gate = mustJoinGate(t, cluster.JoinAttestationConfig{
-		Verifier: cluster.JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att cluster.JoinAttestation) (auth.VerifiedAttestation, error) {
-			if string(att.Evidence) != "quote:"+string(att.Nonce) {
-				return auth.VerifiedAttestation{}, errors.New("evidence does not cover the nonce")
-			}
-			return auth.VerifiedAttestation{Level: auth.AttestationLevelHardware}, nil
-		}),
-	})
+	f.attestor = newJoinAttestor(t)
 	return f
 }
 
@@ -166,7 +160,7 @@ func (f *joinFixture) leader(t *testing.T) (*quicraft.Host, *AdminService, KVSer
 				continue
 			}
 			adapter := raftbackend.New(h)
-			admin, ok := NewAdminService(adapter, WithJoinAttestation(f.gate)).(*AdminService)
+			admin, ok := NewAdminService(&attestedAdapter{HostAdapter: adapter, joins: f.attestor}).(*AdminService)
 			if !ok {
 				t.Fatal("NewAdminService did not return *AdminService")
 			}
@@ -184,17 +178,17 @@ func (f *joinFixture) leader(t *testing.T) (*quicraft.Host, *AdminService, KVSer
 	return nil, nil, nil
 }
 
-// attest has replicaID attest over a fresh nonce from admin.
-func (f *joinFixture) attest(t *testing.T, admin *AdminService, replicaID uint64, n *joinNode) *cluster.JoinAttestation {
-	t.Helper()
-	nonce, err := admin.IssueJoinNonce(shard.ShardKV, replicaID)
-	if err != nil {
-		t.Fatalf("IssueJoinNonce(%d): %v", replicaID, err)
+// attestedAdapter is the host adapter with a join gate in front of its adds.
+type attestedAdapter struct {
+	*raftbackend.HostAdapter
+	joins *joinAttestor
+}
+
+func (a *attestedAdapter) AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
+	if err := a.joins.AdmitReplica(shardID, raftAddr); err != nil {
+		return featuregate.ConfigBinding{}, err
 	}
-	return &cluster.JoinAttestation{
-		ReplicaID: replicaID, Identity: n.identity, RaftAddr: n.addr,
-		Nonce: nonce, IssuedAt: time.Now(), Evidence: []byte("quote:" + string(nonce)),
-	}
+	return a.HostAdapter.AdmitReplicaAt(shardID, raftAddr)
 }
 
 // waitSameState waits until h's state machine for the group hashes as the
@@ -229,56 +223,31 @@ func isMember(t *testing.T, h *quicraft.Host, replicaID uint64) bool {
 	return voter || observer
 }
 
-func requireJoinReason(t *testing.T, err error, want cluster.JoinAttestationReason) {
-	t.Helper()
-	var je *cluster.JoinAttestationError
-	if !errors.As(err, &je) || je.Reason != want {
-		t.Fatalf("join = %v; want *cluster.JoinAttestationError(%s)", err, want)
-	}
-}
-
-func mustJoinGate(t *testing.T, cfg cluster.JoinAttestationConfig) *cluster.JoinAttestationGate {
-	t.Helper()
-	g, err := cluster.NewJoinAttestationGate(cfg)
-	if err != nil {
-		t.Fatalf("NewJoinAttestationGate: %v", err)
-	}
-	return g
-}
-
-// TestJoinAttestation_ClusterRefusesUnattestedAndStaleJoins: with the gate
-// on, the leader refuses a join with no attestation, a stale one, and one
-// whose evidence does not cover the issued nonce, and none of them changes
-// the group's membership; a fresh attestation is admitted.
-func TestJoinAttestation_ClusterRefusesUnattestedAndStaleJoins(t *testing.T) {
+// TestAddMember_ClusterRefusesUnattestedAndStaleJoins: with a join gate on,
+// the leader refuses to add a node with no attestation, a stale one, or one
+// about another node, and none of them changes the group's membership; a
+// fresh attestation is admitted.
+func TestAddMember_ClusterRefusesUnattestedAndStaleJoins(t *testing.T) {
 	t.Parallel()
 
 	f := newJoinFixture(t)
 	leader, admin, _ := f.leader(t)
 	ctx := context.Background()
 	joiner := f.nodes[3]
+	add := func() error { return admin.AddMember(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity) }
 
-	requireJoinReason(t, admin.AddMember(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity), cluster.JoinAttestationMissing)
-	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, nil), cluster.JoinAttestationMissing)
-
-	stale := f.attest(t, admin, 4, joiner)
-	stale.IssuedAt = time.Now().Add(-time.Hour)
-	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, stale), cluster.JoinAttestationStale)
-
-	forged := f.attest(t, admin, 4, joiner)
-	forged.Evidence = []byte("quote:replayed")
-	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, forged), cluster.JoinAttestationUnverified)
-
-	// The joiner's attestation does not admit another node identity.
-	borrowed := f.attest(t, admin, 4, joiner)
-	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, f.nodes[0].identity, borrowed), cluster.JoinAttestationIdentityMismatch)
-
+	requireJoinRefused(t, add(), joiner.addr, errNoAttestation.Error())
+	f.attestor.attestAt(joiner.addr, time.Now().Add(-time.Hour))
+	requireJoinRefused(t, add(), joiner.addr, "old, more than")
+	f.attestor.answer(joiner.addr, joinattest.Evidence{RaftAddr: f.nodes[0].addr, CollectedAt: time.Now(), Passed: true})
+	requireJoinRefused(t, add(), joiner.addr, "not the candidate")
 	if isMember(t, leader, 4) {
 		t.Fatal("a refused join changed the group's membership")
 	}
 
-	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4, joiner)); err != nil {
-		t.Fatalf("AddMemberAttested(fresh) = %v", err)
+	f.attestor.attest(joiner.addr)
+	if err := add(); err != nil {
+		t.Fatalf("AddMember(fresh) = %v", err)
 	}
 	if !isMember(t, leader, 4) {
 		t.Fatal("an admitted join is not in the group's membership")
@@ -298,8 +267,9 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 	defer cancel()
 	joiner := f.nodes[3]
 
-	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4, joiner)); err != nil {
-		t.Fatalf("AddMemberAttested(4) = %v", err)
+	f.attestor.attest(joiner.addr)
+	if err := admin.AddMember(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity); err != nil {
+		t.Fatalf("AddMember(4) = %v", err)
 	}
 	h := joiner.open(t)
 	if err := h.StartShard(nil, true, f.createFn, quicraftconfig.Config{ShardID: shard.ShardKV, ReplicaID: 4, MemberIdentities: f.identities}); err != nil {
@@ -353,8 +323,9 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 		t.Fatalf("RemoveMember(4) = %v", err)
 	}
 	f.reissue(t, joiner)
-	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 5, joiner.addr, joiner.identity, f.attest(t, admin, 5, joiner)); err != nil {
-		t.Fatalf("AddMemberAttested(5) = %v", err)
+	f.attestor.attest(joiner.addr)
+	if err := admin.AddMember(ctx, shard.ShardKV, 5, joiner.addr, joiner.identity); err != nil {
+		t.Fatalf("AddMember(5) = %v", err)
 	}
 
 	h = joiner.open(t)
@@ -457,51 +428,21 @@ func TestRejoin_RefusesEmptyDiscardAndNoMemberIdentities(t *testing.T) {
 	}
 }
 
-// TestJoinAttestation_WithoutGateAttestedJoinIsUnavailable: an AdminService
-// with no gate cannot check an attestation, so it refuses the attested join
-// and the nonce rather than admitting unchecked.
-func TestJoinAttestation_WithoutGateAttestedJoinIsUnavailable(t *testing.T) {
-	s := &AdminService{}
-	_, err := s.IssueJoinNonce(1, 2)
-	requireJoinReason(t, err, cluster.JoinAttestationUnavailable)
-	requireJoinReason(t, s.AddMemberAttested(context.Background(), 1, 2, "a", "", &cluster.JoinAttestation{}), cluster.JoinAttestationUnavailable)
-}
-
-// With a gate set, no path adds a member, or enrols a node, around it.
-func TestJoinAttestation_GateCoversEveryJoinPath(t *testing.T) {
+// Enrolling a node, by token or by approved request, admits it to no group: the
+// join gate is still asked when the node is added, as a voter or an observer.
+func TestEnrolledNode_IsStillAskedAboutOnTheAdd(t *testing.T) {
+	const addr = "192.0.2.2:63001"
+	host := &mockHost{}
+	joins := newJoinAttestor(t)
+	svc, ok := NewAdminService(&attestedHost{mockHost: host, joins: joins}).(*AdminService)
+	if !ok {
+		t.Fatal("NewAdminService did not return *AdminService")
+	}
 	ctx := context.Background()
-	gated := func() *AdminService {
-		svc, ok := NewAdminService(nil, WithJoinAttestation(mustJoinGate(t, cluster.JoinAttestationConfig{}))).(*AdminService)
-		if !ok {
-			t.Fatal("NewAdminService did not return an *AdminService")
-		}
-		return svc
-	}
 
-	t.Run("AddMember", func(t *testing.T) {
-		requireJoinReason(t, gated().AddMember(ctx, 1, 2, "192.0.2.2:63001", "node-2"), cluster.JoinAttestationMissing)
-	})
-	t.Run("AddObserverMember", func(t *testing.T) {
-		requireJoinReason(t, gated().AddObserverMember(ctx, 1, 2, "192.0.2.2:63001", "node-2"), cluster.JoinAttestationMissing)
-	})
-	requireRequired := func(t *testing.T, err error, op string) {
-		t.Helper()
-		var re *JoinAttestationRequiredError
-		if !errors.As(err, &re) || re.Op != op {
-			t.Fatalf("err = %v; want *JoinAttestationRequiredError(%s)", err, op)
-		}
-		if !errors.Is(err, cluster.ErrJoinAttestationRefused) {
-			t.Fatalf("refusal %v does not match cluster.ErrJoinAttestationRefused", err)
-		}
+	requireJoinRefused(t, svc.AddMember(ctx, 1, 2, addr, "node-2"), addr, errNoAttestation.Error())
+	requireJoinRefused(t, svc.AddObserverMember(ctx, 1, 2, addr, "node-2"), addr, errNoAttestation.Error())
+	if len(host.addedReplicaIDs) != 0 || len(host.addedObserverIdentities) != 0 {
+		t.Fatalf("a refused add proposed %v %v", host.addedReplicaIDs, host.addedObserverIdentities)
 	}
-	t.Run("MintJoinToken", func(t *testing.T) {
-		tok, _, err := gated().MintJoinToken(ctx, "node-2", time.Minute)
-		requireRequired(t, err, "mint-join-token")
-		if tok != "" {
-			t.Fatalf("a refused mint returned token %q", tok)
-		}
-	})
-	t.Run("ApproveJoinRequest", func(t *testing.T) {
-		requireRequired(t, gated().ApproveJoinRequest(ctx, "req-1", "node-2"), "approve-join-request")
-	})
 }

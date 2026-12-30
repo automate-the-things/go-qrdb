@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/joinattest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -47,7 +49,7 @@ func startLocalRaftShard(t *testing.T, tenantID, db string, shardID uint64) (*Ra
 	if err := svcs.KV.Put(context.Background(), "k", []byte("v")); err != nil {
 		t.Fatalf("KV.Put: %v", err)
 	}
-	return f, newRaftPromoter(host), filepath.Join(dataRoot, "databases", db)
+	return f, newRaftPromoter(host, nil), filepath.Join(dataRoot, "databases", db)
 }
 
 // TestRaftPromoter_LeaderReplicaID_LocalLeader asserts the adapter reports the
@@ -68,13 +70,40 @@ func TestRaftPromoter_LeaderReplicaID_LocalLeader(t *testing.T) {
 // a shard it does not run, rather than reporting a leader or a promotion.
 func TestRaftPromoter_UnknownShard(t *testing.T) {
 	host, _ := newSharedTestHost(t)
-	p := newRaftPromoter(host)
+	p := newRaftPromoter(host, nil)
 
 	if _, ok, err := p.LeaderReplicaID(context.Background(), 4242); err == nil || ok {
 		t.Fatalf("LeaderReplicaID(unknown) = ok %v, err %v; want an error", ok, err)
 	}
 	if err := p.PromoteObserver(context.Background(), 4242, 2, "127.0.0.1:63912"); err == nil {
 		t.Fatal("PromoteObserver(unknown shard) returned nil; want the host's error")
+	}
+}
+
+// TestRaftPromoter_AdmitReplicaAsksTheFeatureGate asserts the promoter hands on
+// the refusal of the join gate its feature gate holds, about the shard and node
+// it was asked for, and admits every node when the server has no feature gate.
+func TestRaftPromoter_AdmitReplicaAsksTheFeatureGate(t *testing.T) {
+	const addr = "127.0.0.1:63914"
+	joins, err := joinattest.New(evidenceByAddr{}, time.Minute)
+	if err != nil {
+		t.Fatalf("joinattest.New: %v", err)
+	}
+	gate, err := featuregate.New(featuregate.Config{
+		Self: featuregate.Self{ReplicaID: 1}, SystemShardID: 1, Members: staticGroups{}, JoinAttestation: joins,
+	})
+	if err != nil {
+		t.Fatalf("featuregate.New: %v", err)
+	}
+	var refused *joinattest.RefusedError
+	if err := newRaftPromoter(nil, gate).AdmitReplica(1102, addr); !errors.As(err, &refused) {
+		t.Fatalf("AdmitReplica = %v, want a *joinattest.RefusedError", err)
+	}
+	if want := (joinattest.Candidate{ShardID: 1102, RaftAddr: addr}); refused.Candidate != want {
+		t.Fatalf("refused %+v, want %+v", refused.Candidate, want)
+	}
+	if err := newRaftPromoter(nil, nil).AdmitReplica(1102, addr); err != nil {
+		t.Fatalf("AdmitReplica without a gate = %v, want nil", err)
 	}
 }
 
