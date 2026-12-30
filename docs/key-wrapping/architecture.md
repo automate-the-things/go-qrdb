@@ -112,7 +112,8 @@ A member of an older release cannot read this form, so on a clustered node
 `pkg/server/lifecycle` refuses `SoftwareProvider.Wrap` with
 `*feature.NotActiveError` until the cluster feature
 `key-wrap-algorithm-header` is active on every member. `Unwrap` is never held
-back, a standalone node gates nothing, and a provider a composer registers is
+back, and a standalone node gates nothing. The check also covers a
+`SoftwareProvider` in a registry a composer supplies; every other provider is
 not affected.
 
 ```go

@@ -142,8 +142,9 @@ func (p *SoftwareProvider) Wrap(ctx context.Context, keyRef string, dek []byte) 
 
 // Unwrap decrypts wrapped, exactly what Wrap returned, under the 32-byte key
 // named by keyRef and with the AEAD its header names. A header that is
-// missing, malformed or names an algorithm this build does not have or allow
-// is refused with the error of algparams.Parse before the key file is read.
+// missing or malformed, or that names no AEAD or an algorithm this build does
+// not have or allow, is refused with the typed error of pkg/crypto/algparams
+// before the key file is read.
 // Returns *UnwrapFailedError when authentication fails -- the wrong key,
 // wrapped was tampered with, or it is shorter than the nonce+tag overhead --
 // and *KeyAccessError when keyRef itself could not be resolved to a usable
@@ -152,6 +153,10 @@ func (p *SoftwareProvider) Unwrap(ctx context.Context, keyRef string, wrapped []
 	h, sealed, err := algparams.Parse(wrapped)
 	if err != nil {
 		return nil, err
+	}
+	if h.AEAD == "" {
+		// Valid for another construction, not for a wrapped key.
+		return nil, &algparams.UnsupportedAlgorithmError{Use: "AEAD"}
 	}
 	aead, key, err := p.aead(keyRef, h)
 	if err != nil {
