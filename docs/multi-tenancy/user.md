@@ -149,6 +149,20 @@ at most 64 entries; a key is 1 to 63 lowercase letters, digits, `.`, `_` or
 bytes. A value over a limit or a key outside that form is refused and nothing changes. A tenant's own Admin can
 set both on its tenant.
 
+## Enrollment settings
+
+A tenant decides whether its devices must have a TPM endorsement key (EK) to
+enroll. They must, until the tenant says otherwise:
+
+```bash
+qrdb tenant enrollment get acme
+qrdb tenant enrollment set acme --ek-required=false
+```
+
+A tenant's own Admin can do both. Each change is audited with the value it
+replaced. qrdb stores the setting; the service that enrolls the devices
+enforces it.
+
 ## Granting the plan
 
 Nothing above `prefix` is available until you grant it. Entitlements are the
