@@ -18,6 +18,7 @@ package grpc
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -36,59 +37,89 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// RegisterService option tests (0% coverage)
+// Each RegisterService option sets its service on the registered server.
 // ---------------------------------------------------------------------------
 
 func TestWithRegisterVector(t *testing.T) {
+	svc := &mockVectorService{}
+	var got *qrdbServiceServer
 	grpcSrv := newGRPCServer()
+	defer grpcSrv.Stop()
 	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(),
-		WithRegisterVector(&mockVectorService{}),
+		WithRegisterVector(svc),
+		func(s *qrdbServiceServer) { got = s },
 	)
-	grpcSrv.Stop()
+	if got.vectorSvc != svc {
+		t.Fatalf("registered vectorSvc = %v, want the service the option was given", got.vectorSvc)
+	}
 }
 
 func TestWithRegisterUserService(t *testing.T) {
+	svc := &mockUserService{}
+	var got *qrdbServiceServer
 	grpcSrv := newGRPCServer()
+	defer grpcSrv.Stop()
 	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(),
-		WithRegisterUserService(&mockUserService{}),
+		WithRegisterUserService(svc),
+		func(s *qrdbServiceServer) { got = s },
 	)
-	grpcSrv.Stop()
+	if got.userSvc != svc {
+		t.Fatalf("registered userSvc = %v, want the service the option was given", got.userSvc)
+	}
 }
 
 func TestWithRegisterRoleService(t *testing.T) {
+	svc := &mockRoleService{}
+	var got *qrdbServiceServer
 	grpcSrv := newGRPCServer()
+	defer grpcSrv.Stop()
 	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(),
-		WithRegisterRoleService(&mockRoleService{}),
+		WithRegisterRoleService(svc),
+		func(s *qrdbServiceServer) { got = s },
 	)
-	grpcSrv.Stop()
+	if got.roleSvc != svc {
+		t.Fatalf("registered roleSvc = %v, want the service the option was given", got.roleSvc)
+	}
 }
 
 func TestWithRegisterEmbedding(t *testing.T) {
+	svc := &mockEmbeddingService{}
+	var got *qrdbServiceServer
 	grpcSrv := newGRPCServer()
+	defer grpcSrv.Stop()
 	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(),
-		WithRegisterEmbedding(&mockEmbeddingService{}),
+		WithRegisterEmbedding(svc),
+		func(s *qrdbServiceServer) { got = s },
 	)
-	grpcSrv.Stop()
+	if got.embeddingSvc != svc {
+		t.Fatalf("registered embeddingSvc = %v, want the service the option was given", got.embeddingSvc)
+	}
 }
 
 func TestWithRegisterCredentialService(t *testing.T) {
+	svc := &coverageGRPCCredentialService{}
+	var got *qrdbServiceServer
 	grpcSrv := newGRPCServer()
+	defer grpcSrv.Stop()
 	RegisterService(grpcSrv, newMockKVService(), newMockAdminService(),
-		WithRegisterCredentialService(&coverageGRPCCredentialService{}),
+		WithRegisterCredentialService(svc),
+		func(s *qrdbServiceServer) { got = s },
 	)
-	grpcSrv.Stop()
+	if got.credentialSvc != svc {
+		t.Fatalf("registered credentialSvc = %v, want the service the option was given", got.credentialSvc)
+	}
 }
 
 // ---------------------------------------------------------------------------
-// WithEmbedding server option (0% coverage)
+// WithEmbedding sets the embedding service on the server.
 // ---------------------------------------------------------------------------
 
 func TestWithEmbedding_ServerOption(t *testing.T) {
 	embSvc := &mockEmbeddingService{}
 	srv := NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0",
 		WithEmbedding(embSvc))
-	if srv.embeddingSvc == nil {
-		t.Error("embeddingSvc not set")
+	if srv.embeddingSvc != embSvc {
+		t.Error("embeddingSvc is not the service the option was given")
 	}
 }
 
@@ -204,13 +235,11 @@ func TestGRPC_BarrierSeal_Error(t *testing.T) {
 	barrierSvc := newMockBarrierService()
 	barrierSvc.sealErr = &service.KeyNotFoundError{Key: "barrier"}
 	client, cleanup := startTestServerWithAll(t, newMockKVService(), newMockAdminService(),
-		WithBarrierService(barrierSvc))
+		WithBarrierService(barrierSvc), WithPINBackend(newStubPINBackend()))
 	defer cleanup()
 
 	_, err := client.BarrierSeal(context.Background(), &pb.BarrierSealRequest{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.NotFound)
 }
 
 func TestGRPC_BarrierStatus_Error(t *testing.T) {
@@ -221,9 +250,7 @@ func TestGRPC_BarrierStatus_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.BarrierStatus(context.Background(), &emptypb.Empty{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_BarrierShamirInitialize_Error(t *testing.T) {
@@ -234,22 +261,18 @@ func TestGRPC_BarrierShamirInitialize_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.BarrierShamirInitialize(context.Background(), &pb.BarrierShamirInitializeRequest{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_BarrierRecoveryGenerate_Error(t *testing.T) {
 	barrierSvc := newMockBarrierService()
 	barrierSvc.recoveryGenErr = errors.New("recovery gen error")
 	client, cleanup := startTestServerWithAll(t, newMockKVService(), newMockAdminService(),
-		WithBarrierService(barrierSvc))
+		WithBarrierService(barrierSvc), WithPINBackend(newStubPINBackend()))
 	defer cleanup()
 
 	_, err := client.BarrierRecoveryGenerate(context.Background(), &pb.BarrierRecoveryGenerateRequest{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_BarrierRecoveryDelete_Error(t *testing.T) {
@@ -260,9 +283,7 @@ func TestGRPC_BarrierRecoveryDelete_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.BarrierRecoveryDelete(context.Background(), &pb.BarrierRecoveryDeleteRequest{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_BarrierRecoveryStatus_Error(t *testing.T) {
@@ -273,9 +294,7 @@ func TestGRPC_BarrierRecoveryStatus_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.BarrierRecoveryStatus(context.Background(), &emptypb.Empty{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 // ---------------------------------------------------------------------------
@@ -290,9 +309,7 @@ func TestGRPC_CeremonyInitialize_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.CeremonyInitialize(context.Background(), &pb.CeremonyInitializeRequest{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_CeremonyStatus_Error(t *testing.T) {
@@ -303,9 +320,7 @@ func TestGRPC_CeremonyStatus_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.CeremonyStatus(context.Background(), &emptypb.Empty{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_CeremonySignCSR_Error(t *testing.T) {
@@ -318,13 +333,11 @@ func TestGRPC_CeremonySignCSR_Error(t *testing.T) {
 	_, err := client.CeremonySignCSR(context.Background(), &pb.CeremonySignCSRRequest{
 		Username: "alice", SoPin: "pin", CsrPem: "csr", Role: "officer",
 	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 // ---------------------------------------------------------------------------
-// mapServiceError missing branches (errors.go 90.5%)
+// mapServiceError keeps nil and gives each service error its own code.
 // ---------------------------------------------------------------------------
 
 func TestMapServiceError_NilReturnsNil(t *testing.T) {
@@ -448,9 +461,7 @@ func TestGRPC_TSWritePoint_Error(t *testing.T) {
 			TimestampNs: time.Now().UnixNano(),
 		},
 	})
-	if err == nil {
-		t.Fatal("expected error from TSWritePoint")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_TSDeleteSeries_WithTimestamps_Error(t *testing.T) {
@@ -467,9 +478,7 @@ func TestGRPC_TSDeleteSeries_WithTimestamps_Error(t *testing.T) {
 		StartNs: now.Add(-time.Hour).UnixNano(),
 		EndNs:   now.UnixNano(),
 	})
-	if err == nil {
-		t.Fatal("expected error from TSDeleteSeries")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_TSSetRetention_Error(t *testing.T) {
@@ -484,9 +493,7 @@ func TestGRPC_TSSetRetention_Error(t *testing.T) {
 		Metric:     "cpu",
 		DurationNs: int64(24 * time.Hour),
 	})
-	if err == nil {
-		t.Fatal("expected error from TSSetRetention")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_TSListMetrics_Error(t *testing.T) {
@@ -500,13 +507,11 @@ func TestGRPC_TSListMetrics_Error(t *testing.T) {
 	_, err := client.TSListMetrics(context.Background(), &pb.TSListMetricsRequest{
 		Prefix: "cpu",
 	})
-	if err == nil {
-		t.Fatal("expected error from TSListMetrics")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 // ---------------------------------------------------------------------------
-// UpdateRole with permissions (service_auth.go 91.7% – missing permissions branch)
+// UpdateRole passes the permissions of the request to the role service.
 // ---------------------------------------------------------------------------
 
 func TestGRPC_UpdateRole_WithPermissions(t *testing.T) {
@@ -525,6 +530,10 @@ func TestGRPC_UpdateRole_WithPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateRole failed: %v", err)
 	}
+	want := []permission.Permission{"kv.read", "kv.write"}
+	if got := roleSvc.updateReq; got == nil || got.ID != "role-1" || got.Name != "updated" || !slices.Equal(got.Permissions, want) {
+		t.Fatalf("update request = %+v, want role-1 renamed with permissions %v", got, want)
+	}
 }
 
 func TestGRPC_UpdateRole_Error(t *testing.T) {
@@ -536,13 +545,11 @@ func TestGRPC_UpdateRole_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.UpdateRole(context.Background(), &pb.UpdateRoleProtoRequest{Id: "r1"})
-	if err == nil {
-		t.Fatal("expected error from UpdateRole")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 // ---------------------------------------------------------------------------
-// AssignRole - both success and missing-user-service paths
+// UnassignRole reports a failed user update.
 // ---------------------------------------------------------------------------
 
 func TestGRPC_UnassignRole_Error(t *testing.T) {
@@ -558,9 +565,7 @@ func TestGRPC_UnassignRole_Error(t *testing.T) {
 	_, err := client.UnassignRole(context.Background(), &pb.UnassignRoleRequest{
 		RoleId: "r1", UserId: 1,
 	})
-	if err == nil {
-		t.Fatal("expected error from UnassignRole")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 // ---------------------------------------------------------------------------
@@ -568,6 +573,7 @@ func TestGRPC_UnassignRole_Error(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 type mockRoleServiceForGRPC struct {
+	updateReq   *role.UpdateRoleRequest
 	updateErr   error
 	unassignErr error
 }
@@ -585,7 +591,8 @@ func (m *mockRoleServiceForGRPC) GetRole(_ context.Context, _ string) (*role.Rol
 func (m *mockRoleServiceForGRPC) GetRoleByName(_ context.Context, _, _ string) (*role.Role, error) {
 	return &role.Role{ID: "r1", Name: "test"}, nil
 }
-func (m *mockRoleServiceForGRPC) UpdateRole(_ context.Context, _ *role.UpdateRoleRequest) (*role.Role, error) {
+func (m *mockRoleServiceForGRPC) UpdateRole(_ context.Context, req *role.UpdateRoleRequest) (*role.Role, error) {
+	m.updateReq = req
 	if m.updateErr != nil {
 		return nil, m.updateErr
 	}
@@ -661,9 +668,7 @@ func TestGRPC_CreateCollection_Error(t *testing.T) {
 	_, err := client.CreateCollection(context.Background(), &pb.CreateCollectionRequest{
 		Database: "db", Name: "col",
 	})
-	if err == nil {
-		t.Fatal("expected error from CreateCollection")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_GetCollectionInfo_Error(t *testing.T) {
@@ -676,9 +681,7 @@ func TestGRPC_GetCollectionInfo_Error(t *testing.T) {
 	_, err := client.GetCollectionInfo(context.Background(), &pb.GetCollectionInfoRequest{
 		Database: "db", Name: "col",
 	})
-	if err == nil {
-		t.Fatal("expected error from GetCollectionInfo")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_DropCollection_Error(t *testing.T) {
@@ -691,9 +694,7 @@ func TestGRPC_DropCollection_Error(t *testing.T) {
 	_, err := client.DropCollection(context.Background(), &pb.DropCollectionRequest{
 		Database: "db", Name: "col",
 	})
-	if err == nil {
-		t.Fatal("expected error from DropCollection")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_GetDocument_Error(t *testing.T) {
@@ -706,9 +707,7 @@ func TestGRPC_GetDocument_Error(t *testing.T) {
 	_, err := client.GetDocument(context.Background(), &pb.GetDocumentRequest{
 		Database: "db", Collection: "col", Id: 1,
 	})
-	if err == nil {
-		t.Fatal("expected error from GetDocument")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_DeleteDocument_Error(t *testing.T) {
@@ -721,9 +720,7 @@ func TestGRPC_DeleteDocument_Error(t *testing.T) {
 	_, err := client.DeleteDocument(context.Background(), &pb.DeleteDocumentRequest{
 		Database: "db", Collection: "col", Id: 1,
 	})
-	if err == nil {
-		t.Fatal("expected error from DeleteDocument")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_ListDocuments_Error(t *testing.T) {
@@ -736,9 +733,7 @@ func TestGRPC_ListDocuments_Error(t *testing.T) {
 	_, err := client.ListDocuments(context.Background(), &pb.ListDocumentsRequest{
 		Database: "db", Collection: "col",
 	})
-	if err == nil {
-		t.Fatal("expected error from ListDocuments")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 // ---------------------------------------------------------------------------
@@ -755,9 +750,7 @@ func TestGRPC_DatabaseCreate_Error(t *testing.T) {
 	_, err := client.DatabaseCreate(context.Background(), &pb.DatabaseCreateRequest{
 		Name: "mydb", Backend: "pebble",
 	})
-	if err == nil {
-		t.Fatal("expected error from DatabaseCreate")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_DatabaseGet_Error(t *testing.T) {
@@ -768,9 +761,7 @@ func TestGRPC_DatabaseGet_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.DatabaseGet(context.Background(), &pb.DatabaseGetRequest{Name: "mydb"})
-	if err == nil {
-		t.Fatal("expected error from DatabaseGet")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_DatabaseDrop_Error(t *testing.T) {
@@ -781,9 +772,7 @@ func TestGRPC_DatabaseDrop_Error(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.DatabaseDrop(context.Background(), &pb.DatabaseDropRequest{Name: "mydb"})
-	if err == nil {
-		t.Fatal("expected error from DatabaseDrop")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_DatabaseUpdateEtcd_Error(t *testing.T) {
@@ -796,9 +785,7 @@ func TestGRPC_DatabaseUpdateEtcd_Error(t *testing.T) {
 	_, err := client.DatabaseUpdateEtcd(context.Background(), &pb.DatabaseUpdateEtcdRequest{
 		Name: "mydb",
 	})
-	if err == nil {
-		t.Fatal("expected error from DatabaseUpdateEtcd")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_DatabaseUpdateRaft_Error(t *testing.T) {
@@ -811,9 +798,7 @@ func TestGRPC_DatabaseUpdateRaft_Error(t *testing.T) {
 	_, err := client.DatabaseUpdateRaft(context.Background(), &pb.DatabaseUpdateRaftRequest{
 		Name: "mydb",
 	})
-	if err == nil {
-		t.Fatal("expected error from DatabaseUpdateRaft")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_DatabaseUpdateBarrier_Error(t *testing.T) {
@@ -826,9 +811,7 @@ func TestGRPC_DatabaseUpdateBarrier_Error(t *testing.T) {
 	_, err := client.DatabaseUpdateBarrier(context.Background(), &pb.DatabaseUpdateBarrierRequest{
 		Name: "mydb",
 	})
-	if err == nil {
-		t.Fatal("expected error from DatabaseUpdateBarrier")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 func TestGRPC_DatabaseUpdateConnection_Error(t *testing.T) {
@@ -841,9 +824,7 @@ func TestGRPC_DatabaseUpdateConnection_Error(t *testing.T) {
 	_, err := client.DatabaseUpdateConnection(context.Background(), &pb.DatabaseUpdateConnectionRequest{
 		Name: "mydb",
 	})
-	if err == nil {
-		t.Fatal("expected error from DatabaseUpdateConnection")
-	}
+	requireCode(t, err, codes.Internal)
 }
 
 // ReconcileBuiltInRoles satisfies role.RoleServicer; this double never drifts.
