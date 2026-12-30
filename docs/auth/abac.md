@@ -168,6 +168,90 @@ spec:
         - expression: request.tenant == "system"
 ```
 
+### Service subjects
+
+`subjects.services` names service principals. An entry is the service's name,
+the identifier of its record, or its subject identifier
+(`qrdb-service:<name>`). The entry resolves to the service's record in the
+service's own tenant
+([service principals](../identity-rbac/api.md#capability-matrix--service-principals)):
+
+| The service's record | An `allow` that names it | A `deny` that names it |
+|---|---|---|
+| Active, in the policy's tenant | applies | applies |
+| Disabled | does not apply | applies |
+| None, or in another tenant than the policy's | does not apply | applies |
+| Cannot be read | the call is refused | the call is refused |
+
+A service of another tenant is named together with that tenant, as
+`spiffe://<tenant>/svc/<name>`. Every other form of the entry means a service
+of the policy's own tenant. See
+[a service of another tenant](#a-service-of-another-tenant).
+
+So a policy written before service principals had records keeps every `deny`
+that names a service, and **each `allow` that names a service stops applying
+until an active record of that name exists in the policy's tenant**. Create
+the record in that tenant to bring the allow back: no policy changes. For the
+principal of `node.WithServicePrincipal`, that tenant is the system tenant.
+Until then the call falls through to RBAC, as any call that no rule matches.
+
+The record is read on each call, so a create, disable or delete applies from
+the service's next call. A policy that selects its subjects another way
+(`any`, `authenticated`, `match`, `roles`) reads no record.
+
+#### A service of another tenant
+
+A service principal is refused in every tenant but its own. A tenant admits
+one with an `allow` in a policy of its own that names the service with its
+tenant:
+
+```yaml
+apiVersion: abac.qrdb.io/v1
+kind: Policy
+metadata:
+  name: partner-billing
+  tenant: acme                              # the tenant that admits
+spec:
+  subjects:
+    services: ["spiffe://globex/svc/billing"]   # the service, and its tenant
+  rules:
+    - name: read-keys
+      effect: allow
+      actions: ["get"]
+      resources: ["kv"]
+```
+
+- **Only a policy of the tenant the call acts in admits.** A policy of the
+  service's own tenant or of the system tenant does not.
+- **Only that entry admits.** No bare name, record identifier, role, group,
+  `match`, `authenticated` or `any` lets a service of another tenant in, and a
+  service of the same name in a third tenant stays refused.
+- **The service gets what the policy allows, and nothing more.** The
+  permissions it holds in its own tenant do not count, and one allowed action
+  implies no other.
+- **Its record in its own tenant must be active.** A disabled or deleted
+  service is refused from its next call; a record that cannot be read refuses
+  the call.
+- **A `deny` needs no such care.** Any selector that matches the service
+  refuses it, in a policy of the tenant or of the system tenant.
+- **A service of the system tenant is never admitted this way.** It acts in a
+  tenant only with a
+  [delegation the tenant issues](../identity-rbac/architecture.md#tenant-issued-delegations).
+- **Some calls stay refused.** A call that always works on the caller's own
+  tenant (the audit query, certificates, trust anchors, delegations and
+  invitations) is refused to a service of another tenant, whatever the policy
+  says.
+- **A tenant whose name is no SPIFFE trust domain** (lower-case letters,
+  digits, `.`, `-` and `_`) cannot be named, so its services are not admitted
+  anywhere else.
+
+The `auth.authorize` record of such a call names the service as its subject
+and the service's own tenant as its tenant, with the tenant it acted in under
+`target_tenant`.
+
+A service principal reaches a node under its own name in process only: a
+network transport refuses it, unless it presents a delegation.
+
 ### Enabled
 
 `spec.enabled` switches a policy off without deleting it. The field is

@@ -120,6 +120,7 @@ func newFullyWiredGuardServer(t *testing.T) *Server {
 		WithCeremonyCA(&coverageCeremonyCA{}),
 		WithCredentialService(newCoverageCredentialService()), // gates /v1/credentials*
 		WithPolicyService(stubPolicyService{}),                // gates /v1/abac/policies*
+		WithServicePrincipals(stubServicePrincipals{}),        // gates /service-principals*
 		WithAuditLogger(&stubAuditLogger{}),                   // gates /v1/audit/events
 		WithReplicatedAuditLogger(service.NewOptInAuditLogger(&stubAuditLogger{}, &guardEntitlementLookup{}, false)), // gates /v1/audit/replicated/verify
 		WithGatherer(prometheus.NewRegistry()), // gates /metrics
@@ -549,6 +550,11 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"GET", "/v1/abac/policies/{name}", permission.ABACPoliciesRead},
 		{"PUT", "/v1/abac/policies/{name}", permission.ABACPoliciesUpdate},
 		{"DELETE", "/v1/abac/policies/{name}", permission.ABACPoliciesDelete},
+		{"POST", "/service-principals", permission.ServicePrincipalsCreate},
+		{"GET", "/service-principals/list", permission.ServicePrincipalsList},
+		{"GET", "/service-principals/{id}", permission.ServicePrincipalsRead},
+		{"POST", "/service-principals/{id}/disable", permission.ServicePrincipalsDisable},
+		{"DELETE", "/service-principals/{id}", permission.ServicePrincipalsDelete},
 	}
 
 	for _, tc := range cases {

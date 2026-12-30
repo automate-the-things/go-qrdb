@@ -1688,6 +1688,43 @@ service QRDBService {
     }
 
     // -----------------------------------------------------------------------
+    // Service principal operations
+    //
+    // A service principal is the CALLER's tenant's record of a service. A
+    // tenant_id is optional and, when set, must name that tenant; any other
+    // value is PermissionDenied, from the system tenant too. The identifier
+    // of another tenant's principal is NotFound.
+    // -----------------------------------------------------------------------
+
+    // CreateServicePrincipal creates an active service principal. A name the
+    // tenant already holds is AlreadyExists.
+    rpc CreateServicePrincipal(CreateServicePrincipalRequest) returns (ServicePrincipal) {
+        option (qrdb.v1.permission) = "service_principals:create";
+    }
+
+    // GetServicePrincipal returns one service principal by its identifier.
+    rpc GetServicePrincipal(ServicePrincipalRequest) returns (ServicePrincipal) {
+        option (qrdb.v1.permission) = "service_principals:read";
+    }
+
+    // ListServicePrincipals returns one page of the tenant's service
+    // principals, sorted by identifier.
+    rpc ListServicePrincipals(ListServicePrincipalsRequest) returns (ListServicePrincipalsResponse) {
+        option (qrdb.v1.permission) = "service_principals:list";
+    }
+
+    // DisableServicePrincipal disables a service principal: a policy's allow
+    // that names it stops applying. A disabled one is returned unchanged.
+    rpc DisableServicePrincipal(ServicePrincipalRequest) returns (ServicePrincipal) {
+        option (qrdb.v1.permission) = "service_principals:disable";
+    }
+
+    // DeleteServicePrincipal removes a service principal for good.
+    rpc DeleteServicePrincipal(ServicePrincipalRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "service_principals:delete";
+    }
+
+    // -----------------------------------------------------------------------
     // Backup operations
     // -----------------------------------------------------------------------
 
@@ -5853,6 +5890,47 @@ message ABACPolicyListRequest {
 
 message ABACPolicyListResponse {
     repeated ABACPolicy policies = 1;
+}
+
+// ServicePrincipal is a service of one tenant (pkg/serviceprincipal).
+message ServicePrincipal {
+    string id         = 1;
+    string tenant_id  = 2;
+    // kind is always "svc".
+    string kind       = 3;
+    string name       = 4;
+    // state is "active" or "disabled".
+    string state      = 5;
+    // created_at and updated_at are RFC 3339 timestamps in UTC.
+    string created_at = 6;
+    string updated_at = 7;
+}
+
+message CreateServicePrincipalRequest {
+    string tenant_id = 1;
+    // name is one SPIFFE ID path segment, unique among the tenant's service
+    // principals.
+    string name      = 2;
+}
+
+// ServicePrincipalRequest names one service principal of the caller's tenant
+// by its identifier.
+message ServicePrincipalRequest {
+    string id = 1;
+}
+
+message ListServicePrincipalsRequest {
+    string tenant_id = 1;
+    // page starts at 1; zero or less reads the first page.
+    int32  page      = 2;
+    // page_size is at most 1000; zero or less is 50.
+    int32  page_size = 3;
+}
+
+message ListServicePrincipalsResponse {
+    repeated ServicePrincipal service_principals = 1;
+    int32                     total              = 2;
+    bool                      has_more           = 3;
 }
 
 // ===========================================================================

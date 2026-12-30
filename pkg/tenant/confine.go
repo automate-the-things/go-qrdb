@@ -45,8 +45,20 @@ func CallerTenant(ctx context.Context) string {
 // Unlike EffectiveTenant there is no system-tenant lift: the system tenant is
 // confined to its own tenant exactly as every other tenant is. op names the
 // attempted operation for the error message (e.g. "query audit events").
+//
+// A service principal acting in a tenant that is not its own is refused too,
+// whatever it requests: the call was authorized against the tenant bound to
+// ctx, and that says nothing about the principal's own tenant, which is the
+// one the operation would act on.
 func Confine(ctx context.Context, requested, op string) (string, error) {
 	caller := CallerTenant(ctx)
+	if acting := FromContext(ctx); acting != caller && auth.IsServicePrincipal(auth.IdentityFromContext(ctx)) {
+		return "", &CrossTenantDeniedError{
+			IdentityTenantID:  caller,
+			RequestedTenantID: acting,
+			Op:                op,
+		}
+	}
 	if requested != "" && tenantid.Normalize(requested) != caller {
 		return "", &CrossTenantDeniedError{
 			IdentityTenantID:  caller,

@@ -109,7 +109,16 @@ type SubjectSelector struct {
 	// Roles is the list of role IDs.
 	Roles []string `json:"roles,omitempty" yaml:"roles,omitempty"`
 
-	// Services is the list of service account IDs.
+	// Services names service principals, each by its name, its record's
+	// identifier or its subject identifier. An allow applies only to one with
+	// an active record in the policy's own tenant; a deny applies to every
+	// service so named, with a record or without (ServiceResolver).
+	//
+	// An entry may instead be the SPIFFE ID spiffe://<tenant>/svc/<name>,
+	// which names the principal together with its own tenant. It is the one
+	// way to allow a principal of another tenant, and only in a policy of the
+	// tenant the request acts in; no other selector allows it anything there.
+	// A principal of the system tenant is not allowed even so.
 	Services []string `json:"services,omitempty" yaml:"services,omitempty"`
 
 	// Match contains attribute-based matching criteria.

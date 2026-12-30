@@ -32,6 +32,7 @@ type decoratorOptions struct {
 	policyDirs []string
 	policies   []*Policy
 	liveReload bool
+	services   ServiceResolver
 }
 
 // WithPolicyDir loads every YAML policy file directly inside dir at
@@ -91,6 +92,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 	}
 
 	evaluator := NewPolicyEvaluator()
+	evaluator.services = o.services
 	for _, dir := range o.policyDirs {
 		policies, err := LoadDir(dir)
 		if err != nil {
@@ -110,7 +112,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 		return inner, nil
 	}
 
-	d := &Decorator{inner: inner}
+	d := &Decorator{inner: inner, services: o.services}
 	d.evaluator.Store(evaluator)
 	return d, nil
 }
@@ -126,6 +128,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 type Decorator struct {
 	inner     auth.Authorizer
 	evaluator atomic.Pointer[PolicyEvaluator]
+	services  ServiceResolver
 }
 
 // Compile-time interface checks.
@@ -159,6 +162,7 @@ type PolicyReloader interface {
 // half-built policy set.
 func (d *Decorator) Reload(policies []*Policy) error {
 	next := NewPolicyEvaluator()
+	next.services = d.services
 	if err := next.AddPolicies(policies...); err != nil {
 		return err
 	}
@@ -280,13 +284,18 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 // policy matched the requested permission itself, so an explicit denial of it
 // stays final. A delegated identity or one carrying pre-resolved token scope
 // earns nothing through it: its authority is the scope it was issued, which
-// the inner authorizer applies, never widened by an implication. A failed
-// evaluation fails closed.
+// the inner authorizer applies, never widened by an implication. Neither does
+// a service principal of another tenant: the target's policy admits it to what
+// it allows and to nothing that follows from it. A failed evaluation fails
+// closed.
 func (d *Decorator) allowsImplying(ctx context.Context, identity *auth.Identity, req *CheckRequest, tenants []string) (bool, error) {
 	if identity == nil || len(identity.ScopePermissions) > 0 {
 		return false, nil
 	}
 	if _, delegated := auth.DelegationOf(identity); delegated {
+		return false, nil
+	}
+	if isForeignService(&req.Subject, tenants[0]) {
 		return false, nil
 	}
 	for _, by := range impliedgrant.Implying(permission.Permission(req.Resource + ":" + req.Action)) {
