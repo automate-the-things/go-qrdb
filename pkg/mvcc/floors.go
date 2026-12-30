@@ -15,6 +15,7 @@ package mvcc
 
 import (
 	"bytes"
+	"maps"
 	"slices"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -22,7 +23,8 @@ import (
 
 // compactionFloors is an immutable snapshot of the store's compaction floors:
 // for each keyspace prefix that has been compacted, the revision it was
-// compacted to, and the floor of the node keyspace.
+// compacted to, the floor of the node keyspace, and the floor of each single
+// key whose history was erased.
 //
 // The store keeps a floor per prefix rather than one for the whole store
 // because one store serves many databases -- every prefix-isolated tenant's
@@ -50,6 +52,10 @@ type compactionFloors struct {
 
 	// node is the node keyspace's floor; zero when it was never compacted.
 	node int64
+
+	// byKey maps a single key whose history was erased to its floor. It
+	// covers that key alone, never a longer key that begins with it.
+	byKey map[string]int64
 }
 
 // emptyFloors is the snapshot of a store nothing has been compacted in.
@@ -57,7 +63,7 @@ var emptyFloors = &compactionFloors{byPrefix: map[string]int64{}}
 
 // with returns a copy of f with prefix's floor set to revision.
 func (f *compactionFloors) with(prefix []byte, revision int64) *compactionFloors {
-	next := &compactionFloors{byPrefix: make(map[string]int64, len(f.byPrefix)+1), node: f.node}
+	next := &compactionFloors{byPrefix: make(map[string]int64, len(f.byPrefix)+1), node: f.node, byKey: f.byKey}
 	for p, rev := range f.byPrefix {
 		next.byPrefix[p] = rev
 	}
@@ -79,12 +85,22 @@ func (f *compactionFloors) withNode(revision int64) *compactionFloors {
 	return &next
 }
 
-// forKey returns the highest floor covering key: the largest floor among the
-// prefixes of key, including the empty prefix, and the node keyspace's floor
-// when key lies outside every database namespace. Zero means nothing covering
-// key has been compacted.
+// withKey returns a copy of f with the floor of the single key key set to
+// revision.
+func (f *compactionFloors) withKey(key []byte, revision int64) *compactionFloors {
+	next := *f
+	next.byKey = make(map[string]int64, len(f.byKey)+1)
+	maps.Copy(next.byKey, f.byKey)
+	next.byKey[string(key)] = revision
+	return &next
+}
+
+// forKey returns the highest floor covering key: the key's own floor, the
+// largest floor among the prefixes of key, including the empty prefix, and the
+// node keyspace's floor when key lies outside every database namespace. Zero
+// means nothing covering key has been compacted.
 func (f *compactionFloors) forKey(key []byte) int64 {
-	var floor int64
+	floor := f.byKey[string(key)]
 	for _, n := range f.lengths {
 		if n > len(key) {
 			break
@@ -109,6 +125,11 @@ func (f *compactionFloors) forRange(start, end []byte) int64 {
 	var floor int64
 	for p, rev := range f.byPrefix {
 		if rev > floor && prefixOverlaps([]byte(p), start, end) {
+			floor = rev
+		}
+	}
+	for k, rev := range f.byKey {
+		if rev > floor && k >= string(start) && (end == nil || k < string(end)) {
 			floor = rev
 		}
 	}
