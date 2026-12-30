@@ -248,7 +248,9 @@ func New(authorizer auth.Authorizer, opts ...Option) *AuthMiddleware {
 		if a == nil {
 			continue
 		}
-		if name := auth.CanonicalAuthMethod(a.Name()); name != "" {
+		// A service principal has no user account, so its method is none a
+		// user's policy can permit.
+		if name := auth.CanonicalAuthMethod(a.Name()); name != "" && name != auth.MethodServiceCredential {
 			m.methods[name] = struct{}{}
 		}
 	}
@@ -507,6 +509,10 @@ func (m *AuthMiddleware) authenticate(ctx context.Context) (context.Context, *au
 			if lastErr == nil || !isChainDecline(err) || isChainDecline(lastErr) {
 				lastErr = err
 			}
+			if isServiceVerdict(err) {
+				lastErr = err
+				break
+			}
 			continue
 		}
 		identity = id
@@ -535,6 +541,15 @@ func (m *AuthMiddleware) authenticate(ctx context.Context) (context.Context, *au
 // replace an earlier method's error.
 func isChainDecline(err error) bool {
 	return errors.Is(err, auth.ErrUnauthenticated) || errors.Is(err, auth.ErrNoPeerCertificate)
+}
+
+// isServiceVerdict reports whether err is the answer about a service
+// credential the request presented: refused, or not decidable now. It ends the
+// chain, so a caller whose service credential failed is never admitted as
+// someone else, a Unix peer's mapped account say.
+func isServiceVerdict(err error) bool {
+	var unavailable *auth.ServiceLoginUnavailableError
+	return errors.Is(err, auth.ErrServiceLoginRefused) || errors.As(err, &unavailable)
 }
 
 // tenantIAMSealedMetadataKey marks an identity whose tenant's IAM store was
@@ -1295,7 +1310,11 @@ func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID str
 	// tenants:delete:cross are the named, ScopeCross replacements
 	// (pkg/permission/cross_scope.go); they do not look at the target
 	// tenant at all, so probing them against the system tenant is enough.
-	if cross, ok := tenantAdminCrossFallback[perm]; ok && ClassifyAuthError(err) == AuthFailureUnauthorized {
+	//
+	// None of them admits a service principal: only the target tenant's own
+	// policy, which decide just asked, lets one of another tenant in.
+	_, service := auth.ServiceLoginOf(identity)
+	if cross, ok := tenantAdminCrossFallback[perm]; ok && !service && ClassifyAuthError(err) == AuthFailureUnauthorized {
 		if cerr := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, cross); cerr == nil {
 			if !tenantIAMRecordCross[cross] {
 				return nil
