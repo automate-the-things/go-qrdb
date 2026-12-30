@@ -177,6 +177,14 @@ type CallerAssertion struct {
 	// assertion byte-identical to the form before the field existed.
 	Delegation string `json:"delegation,omitempty"`
 
+	// ServicePrincipalID and ServiceCredentialID name the record of the
+	// service principal the caller logged in as (auth.ServiceLoginOf) and the
+	// credential it proved, and are empty for every other caller. The
+	// receiving node reads the record again and refuses the request when the
+	// principal is disabled or no longer holds the credential.
+	ServicePrincipalID  string `json:"service_principal_id,omitempty"`
+	ServiceCredentialID string `json:"service_credential_id,omitempty"`
+
 	// ReleaseVersion is the forwarding node's release (release.Version()).
 	// The receiving node checks it with release.Check on the
 	// replica-forwarding channel once the signature and binding verify, and

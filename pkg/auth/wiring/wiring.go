@@ -92,6 +92,10 @@ type AuthorizerConfig struct {
 	// policies (e.g. sdk/go/node's WithABACPolicies option). They compose
 	// with ABACPolicyDir; either being non-empty activates the decorator.
 	ABACPolicies []*abac.Policy
+
+	// ServiceResolver resolves a policy's service subjects to the service
+	// principal record. Nil: no policy allow applies to a service.
+	ServiceResolver abac.ServiceResolver
 }
 
 // ResolveStrictSeparation is the one resolution of the strict
@@ -138,7 +142,8 @@ func buildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, *rbac.RBACAuthorize
 	}
 	rbacAuthz := rbac.New(cfg.RoleService, rbacOpts...)
 
-	authz, err := DecorateABAC(rbacAuthz, cfg.ABACEnabled, cfg.ABACPolicyDir, cfg.ABACPolicies)
+	authz, err := DecorateABAC(rbacAuthz, cfg.ABACEnabled, cfg.ABACPolicyDir, cfg.ABACPolicies,
+		abac.WithServiceResolver(cfg.ServiceResolver))
 	return authz, rbacAuthz, err
 }
 
@@ -148,12 +153,14 @@ func buildAuthorizer(cfg AuthorizerConfig) (auth.Authorizer, *rbac.RBACAuthorize
 // policies compose: both may be supplied together. Any load or compile
 // failure is returned directly from pkg/auth/abac — already a typed error
 // (e.g. *abac.PolicyDirError, *abac.PolicyParseError) — so callers fail
-// closed rather than running with a partially applied policy set.
-func DecorateABAC(inner auth.Authorizer, enabled bool, policyDir string, policies []*abac.Policy) (auth.Authorizer, error) {
+// closed rather than running with a partially applied policy set. extra is
+// passed to abac.Decorate as it is.
+func DecorateABAC(inner auth.Authorizer, enabled bool, policyDir string, policies []*abac.Policy, extra ...abac.Option) (auth.Authorizer, error) {
 	if !enabled && len(policies) == 0 {
 		return inner, nil
 	}
-	opts := make([]abac.Option, 0, 2)
+	opts := make([]abac.Option, 0, 2+len(extra))
+	opts = append(opts, extra...)
 	if policyDir != "" {
 		opts = append(opts, abac.WithPolicyDir(policyDir))
 	}
@@ -262,6 +269,12 @@ type AuthMiddlewareConfig struct {
 	// other checks must be wired.
 	DelegatedPrincipals auth.DelegatedPrincipals
 
+	// ServiceCredentials, when non-nil, is where the service principal of a
+	// svc workload certificate, of a client credential and of a forwarded
+	// service login is found. Nil refuses the certificates and accepts no
+	// client credential.
+	ServiceCredentials auth.ServiceCredentials
+
 	// PendingTenantAdmins, when non-nil, confines the trust-on-first-init
 	// window of a tenant barrier (middleware.WithPendingTenantAdmins): a
 	// dedicated-isolation tenant onboarded with a first admin may have its
@@ -316,6 +329,10 @@ type AuthMiddlewareConfig struct {
 	ABACEnabled   bool
 	ABACPolicyDir string
 	ABACPolicies  []*abac.Policy
+
+	// ServiceResolver resolves a policy's service subjects. See
+	// AuthorizerConfig.
+	ServiceResolver abac.ServiceResolver
 
 	// AuditLogger, when non-nil, records every authorization decision
 	// (middleware.WithAuditLogger).
@@ -537,6 +554,7 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		ABACEnabled:         cfg.ABACEnabled,
 		ABACPolicyDir:       cfg.ABACPolicyDir,
 		ABACPolicies:        cfg.ABACPolicies,
+		ServiceResolver:     cfg.ServiceResolver,
 	})
 	if err != nil {
 		return nil, err
@@ -569,6 +587,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	if cfg.DelegatedPrincipals != nil {
 		mtlsOpts = append(mtlsOpts, auth.WithDelegatedPrincipals(cfg.DelegatedPrincipals))
 	}
+	if cfg.ServiceCredentials != nil {
+		mtlsOpts = append(mtlsOpts, auth.WithServiceCredentials(cfg.ServiceCredentials))
+	}
 	mtlsAuthenticator := auth.NewMTLSAuthenticator(mtlsOpts...)
 	if cfg.ClusterTrustDomain != "" {
 		mtlsAuthenticator = auth.NewMTLSAuthenticatorWithTrustDomain(cfg.ClusterTrustDomain, mtlsOpts...)
@@ -578,6 +599,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	chain, err := auth.AuthenticatorChain(mtlsAuthenticator, cfg.ExtraAuthenticators)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.ServiceCredentials != nil {
+		chain = append(chain, auth.NewServiceCredentialAuthenticator(cfg.ServiceCredentials, tenantDirectory{tenants: cfg.Tenants}))
 	}
 	// The Unix socket's peer-credential identity goes LAST, after mTLS and
 	// every embedder placement: an explicit credential (a certificate or a
@@ -623,6 +647,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 		// A forwarded delegated request is verified by the same
 		// authenticator a presented delegation is, on this node.
 		opts = append(opts, middleware.WithDelegationVerifier(mtlsAuthenticator))
+	}
+	if cfg.ServiceCredentials != nil {
+		opts = append(opts, middleware.WithServiceCredentials(cfg.ServiceCredentials))
 	}
 	if cfg.CertTargetGuard != nil {
 		opts = append(opts, middleware.WithCertTargetGuard(cfg.CertTargetGuard))

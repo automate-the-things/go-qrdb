@@ -68,7 +68,7 @@ func TestMovePrefix_DispatchReturnsTheRevision(t *testing.T) {
 	tr := newExtTransport(t, WithMVCCService(&moverMVCCService{mockMVCCService: newMockMVCCService(), rev: 9}))
 
 	var rev int64
-	if err := handleMovePrefix(context.Background(), tr, &transport.MovePrefixRequest{Src: []byte("a/"), Dst: []byte("b/"), ExpectedKeys: 1}, &rev); err != nil {
+	if err := handleMovePrefix(context.Background(), tr, &transport.MovePrefixRequest{Src: []byte("db/stage/"), Dst: []byte("db/pages/"), ExpectedKeys: 1}, &rev); err != nil {
 		t.Fatalf("handleMovePrefix: %v", err)
 	}
 	if rev != 9 {

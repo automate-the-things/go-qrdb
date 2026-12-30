@@ -1688,6 +1688,62 @@ service QRDBService {
     }
 
     // -----------------------------------------------------------------------
+    // Service principal operations
+    //
+    // A service principal is the CALLER's tenant's record of a service. A
+    // tenant_id is optional and, when set, must name that tenant; any other
+    // value is PermissionDenied, from the system tenant too. The identifier
+    // of another tenant's principal is NotFound.
+    // -----------------------------------------------------------------------
+
+    // CreateServicePrincipal creates an active service principal. A name the
+    // tenant already holds is AlreadyExists.
+    rpc CreateServicePrincipal(CreateServicePrincipalRequest) returns (ServicePrincipal) {
+        option (qrdb.v1.permission) = "service_principals:create";
+    }
+
+    // GetServicePrincipal returns one service principal by its identifier.
+    rpc GetServicePrincipal(ServicePrincipalRequest) returns (ServicePrincipal) {
+        option (qrdb.v1.permission) = "service_principals:read";
+    }
+
+    // ListServicePrincipals returns one page of the tenant's service
+    // principals, sorted by identifier.
+    rpc ListServicePrincipals(ListServicePrincipalsRequest) returns (ListServicePrincipalsResponse) {
+        option (qrdb.v1.permission) = "service_principals:list";
+    }
+
+    // DisableServicePrincipal disables a service principal: a policy's allow
+    // that names it stops applying. A disabled one is returned unchanged.
+    rpc DisableServicePrincipal(ServicePrincipalRequest) returns (ServicePrincipal) {
+        option (qrdb.v1.permission) = "service_principals:disable";
+    }
+
+    // DeleteServicePrincipal removes a service principal for good.
+    rpc DeleteServicePrincipal(ServicePrincipalRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "service_principals:delete";
+    }
+
+    // BindServicePrincipalCertificate binds a svc workload certificate of the
+    // tenant's own authority to a service principal, by its name and its
+    // issuer. A certificate already bound is AlreadyExists.
+    rpc BindServicePrincipalCertificate(BindServicePrincipalCertificateRequest) returns (ServicePrincipal) {
+        option (qrdb.v1.permission) = "service_principals:bind_credential";
+    }
+
+    // CreateServicePrincipalClientCredential creates a client credential of a
+    // service principal. Its secret is in this answer and in no other.
+    rpc CreateServicePrincipalClientCredential(ServicePrincipalRequest) returns (ServicePrincipalClientCredential) {
+        option (qrdb.v1.permission) = "service_principals:bind_credential";
+    }
+
+    // UnbindServicePrincipalCredential removes one credential of a service
+    // principal, with the stored secret of a client credential.
+    rpc UnbindServicePrincipalCredential(UnbindServicePrincipalCredentialRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "service_principals:unbind_credential";
+    }
+
+    // -----------------------------------------------------------------------
     // Backup operations
     // -----------------------------------------------------------------------
 
@@ -5853,6 +5909,92 @@ message ABACPolicyListRequest {
 
 message ABACPolicyListResponse {
     repeated ABACPolicy policies = 1;
+}
+
+// ServicePrincipal is a service of one tenant (pkg/serviceprincipal).
+message ServicePrincipal {
+    string id         = 1;
+    string tenant_id  = 2;
+    // kind is always "svc".
+    string kind       = 3;
+    string name       = 4;
+    // state is "active" or "disabled".
+    string state      = 5;
+    // created_at and updated_at are RFC 3339 timestamps in UTC.
+    string created_at = 6;
+    string updated_at = 7;
+    repeated ServicePrincipalCredential credentials = 8;
+}
+
+// ServicePrincipalCredential is one credential of a service principal. It
+// holds no secret.
+message ServicePrincipalCredential {
+    string id         = 1;
+    // kind is "certificate" or "client_credential".
+    string kind       = 2;
+    // name and issuer are a certificate's: the name in its SPIFFE ID and the
+    // hex SHA-256 of its issuing CA's SubjectPublicKeyInfo.
+    string name       = 3;
+    string issuer     = 4;
+    // secret_ref is a client credential's: the name of its secret in the
+    // tenant's credential store.
+    string secret_ref = 5;
+    // created_at is an RFC 3339 timestamp in UTC.
+    string created_at = 6;
+}
+
+message BindServicePrincipalCertificateRequest {
+    // id is the service principal's identifier.
+    string id     = 1;
+    // name is the name in the certificate's SPIFFE ID,
+    // spiffe://<tenant>/svc/<name>.
+    string name   = 2;
+    // issuer is the hex SHA-256 of the SubjectPublicKeyInfo of the CA that
+    // issued the certificate.
+    string issuer = 3;
+}
+
+message UnbindServicePrincipalCredentialRequest {
+    // id is the service principal's identifier.
+    string id            = 1;
+    string credential_id = 2;
+}
+
+// ServicePrincipalClientCredential is a client credential just created.
+message ServicePrincipalClientCredential {
+    ServicePrincipal service_principal = 1;
+    string           credential_id     = 2;
+    // client_id and secret are the user name and the password of an HTTP
+    // Basic authorization. The secret cannot be read again.
+    string           client_id         = 3;
+    string           secret            = 4;
+}
+
+message CreateServicePrincipalRequest {
+    string tenant_id = 1;
+    // name is one SPIFFE ID path segment, unique among the tenant's service
+    // principals.
+    string name      = 2;
+}
+
+// ServicePrincipalRequest names one service principal of the caller's tenant
+// by its identifier.
+message ServicePrincipalRequest {
+    string id = 1;
+}
+
+message ListServicePrincipalsRequest {
+    string tenant_id = 1;
+    // page starts at 1; zero or less reads the first page.
+    int32  page      = 2;
+    // page_size is at most 1000; zero or less is 50.
+    int32  page_size = 3;
+}
+
+message ListServicePrincipalsResponse {
+    repeated ServicePrincipal service_principals = 1;
+    int32                     total              = 2;
+    bool                      has_more           = 3;
 }
 
 // ===========================================================================

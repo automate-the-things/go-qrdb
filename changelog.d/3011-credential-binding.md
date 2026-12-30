@@ -1,0 +1,3 @@
+Added:
+
+- **A service logs in with a credential bound to its record (#3011).** A credential is a workload certificate, bound by its name and its issuer, or a client identifier and secret sent as HTTP Basic credentials. Bind, create and unbind are on REST, gRPC, QUIC, MCP and the Unix socket and in `sdk/go` (`Client.ServicePrincipals`), under `service_principals:bind_credential` and `service_principals:unbind_credential`, and each is audited with the caller. A client credential's secret is shown once and held only in the tenant's credential store, so a tenant without a barrier of its own is refused one.

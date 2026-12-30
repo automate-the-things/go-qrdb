@@ -22,8 +22,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // Audit metadata keys a delegated request's authorization record carries.
@@ -145,25 +143,8 @@ func (m *AuthMiddleware) revalidateDelegation(ctx context.Context, identity *aut
 // request: the tenant can narrow the principal's authority, never widen it,
 // and a grant the host withdraws stops applying at once.
 func (m *AuthMiddleware) finalizeDelegated(ctx context.Context, identity *auth.Identity, d auth.Delegation) (context.Context, *auth.Identity, error) {
-	identity.TenantID = tenantid.Normalize(identity.TenantID)
-	if err := m.checkTenantActive(ctx, identity.TenantID); err != nil {
-		return ctx, nil, err
-	}
-	identity.Roles = nil
-	identity.Groups = nil
-	identity.RoleBindings = nil
-	identity.Attributes = nil
-	// TenantOwner has one source on this path too, decideTenantOwner: the
-	// verifier's claim is cleared, and an identity with no roles is decided
-	// not owner (and refused when no role store is configured, as every
-	// other authenticated identity is).
-	identity.TenantOwner = false
-	if err := m.decideTenantOwner(ctx, identity); err != nil {
-		return ctx, nil, err
-	}
 	identity.ScopePermissions = delegatedPermissions(d)
-	ctx = auth.WithIdentity(ctx, identity)
-	return tenant.WithTenantID(ctx, identity.TenantID), identity, nil
+	return m.finalizeWithoutAccount(ctx, identity)
 }
 
 // delegatedPermissions returns the permissions a delegation confers: the

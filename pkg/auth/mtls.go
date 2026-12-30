@@ -78,6 +78,10 @@ type MTLSAuthenticator struct {
 	// every verification. Nil refuses every delegation.
 	delegatedPrincipals DelegatedPrincipals
 
+	// services finds the service principal of a svc workload certificate
+	// (WithServiceCredentials). Nil refuses every such certificate.
+	services ServiceCredentials
+
 	// tenants, when non-nil, is consulted on EVERY authentication naming a
 	// tenant other than the system tenant: the tenant must exist
 	// (WithTenantDirectory). Nil means the check is not enforced.
@@ -107,10 +111,16 @@ func WithTenantDirectory(d TenantDirectory) MTLSOption {
 
 // checkTenantExists applies WithTenantDirectory's rule to tenantID.
 func (a *MTLSAuthenticator) checkTenantExists(ctx context.Context, tenantID string) error {
-	if a.tenants == nil || tenantid.IsSystem(tenantID) {
+	return checkTenant(ctx, a.tenants, tenantID)
+}
+
+// checkTenant refuses a tenant that tenants does not have. A nil tenants and
+// the system tenant pass.
+func checkTenant(ctx context.Context, tenants TenantDirectory, tenantID string) error {
+	if tenants == nil || tenantid.IsSystem(tenantID) {
 		return nil
 	}
-	exists, err := a.tenants.TenantExists(ctx, tenantID)
+	exists, err := tenants.TenantExists(ctx, tenantID)
 	if err != nil {
 		return &TenantLookupError{TenantID: tenantID, Err: err}
 	}
@@ -338,8 +348,9 @@ func TenantPrincipalURIs(clusterTrustDomain, tenantID, kind, name string) ([]*ur
 
 // ResolveVerifiedChains returns every candidate verified chain for the TLS
 // peer (leaf first in each), from state.VerifiedChains when crypto/tls
-// already built one, or a single-chain slice derived by calling
-// verifier.VerifyPeerChain when state.VerifiedChains is empty -- which it
+// already built one, or derived by calling verifier.VerifyPeerChains (every
+// chain, when the verifier has it: peerChainsVerifier) or VerifyPeerChain
+// (one chain) when state.VerifiedChains is empty -- which it
 // always is on a connection pkg/clienttrust.Pool.Wire touched, since Wire
 // remaps a verifying ClientAuth mode to a non-verifying one specifically
 // so crypto/tls never advertises every tenant's Key B CA subject in its
@@ -356,7 +367,7 @@ func TenantPrincipalURIs(clusterTrustDomain, tenantID, kind, name string) ([]*ur
 // crypto/tls can report MORE THAN ONE verified chain for the same leaf
 // when multiple roots in a pool could validate it; verifyIssuer's own
 // contract is to accept as soon as ANY one's direct issuer satisfies the
-// binding, not only the first, so every candidate crypto/tls built is
+// binding, not only the first, so every candidate that was built is
 // preserved here rather than collapsed to one.
 //
 // Every caller of this function MUST be reachable only on a connection
@@ -382,12 +393,31 @@ func ResolveVerifiedChains(ctx context.Context, state *tls.ConnectionState, veri
 	if verifier == nil {
 		return nil, ErrInvalidCertificate
 	}
-	chain, err := verifier.VerifyPeerChain(ctx, state.PeerCertificates[0], state.PeerCertificates[1:])
+	chains, err := verifyPeerChains(ctx, verifier, state.PeerCertificates[0], state.PeerCertificates[1:])
 	if err != nil {
 		if TrustStateUnavailable(err) {
 			return nil, &TrustStateUnavailableError{Err: err}
 		}
 		return nil, ErrInvalidCertificate
+	}
+	return chains, nil
+}
+
+// peerChainsVerifier is an IssuerVerifier that returns every chain that
+// verifies, not only the first. *clienttrust.Pool implements it.
+type peerChainsVerifier interface {
+	VerifyPeerChains(ctx context.Context, leaf *x509.Certificate, intermediates []*x509.Certificate) ([][]*x509.Certificate, error)
+}
+
+// verifyPeerChains returns every chain v verifies leaf by, or the one chain
+// of a verifier that returns no more.
+func verifyPeerChains(ctx context.Context, v IssuerVerifier, leaf *x509.Certificate, intermediates []*x509.Certificate) ([][]*x509.Certificate, error) {
+	if all, ok := v.(peerChainsVerifier); ok {
+		return all.VerifyPeerChains(ctx, leaf, intermediates)
+	}
+	chain, err := v.VerifyPeerChain(ctx, leaf, intermediates)
+	if err != nil {
+		return nil, err
 	}
 	return [][]*x509.Certificate{chain}, nil
 }
@@ -488,6 +518,11 @@ func (a *MTLSAuthenticator) Authenticate(ctx context.Context) (*Identity, error)
 	// The tenant they name must exist.
 	if err := a.checkTenantExists(ctx, tenantID); err != nil {
 		return nil, err
+	}
+	// A svc workload is a service principal, admitted by the record its
+	// certificate is bound to or refused; it is never read as a user login.
+	if workload, err := spiffe.WorkloadFromCert(cert); err == nil && workload.Kind == spiffe.KindService {
+		return a.authenticateService(ctx, workload, chains)
 	}
 	id.TenantID = tenantID
 
