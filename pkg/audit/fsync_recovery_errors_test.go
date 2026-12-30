@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // poisonedHarness returns a harness whose first record after the healthy one
@@ -252,7 +254,7 @@ func TestEmitOnce_RotationDuringTheScanRescans(t *testing.T) {
 		if p == archive {
 			scans++
 			if scans == 1 {
-				if err := os.WriteFile(archive, data, 0o600); err != nil {
+				if err := testfs.WriteFile(archive, data, 0o600); err != nil {
 					t.Errorf("write archive: %v", err)
 				}
 				l.rotations.Add(2)
