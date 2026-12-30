@@ -815,6 +815,35 @@ func TestPebbleStateMachine_Batch_ReleasedValueTakenLater(t *testing.T) {
 // writes nothing: the ops before the violating one leave neither a record nor
 // an index entry nor a removed one, while the entries around the set in the
 // same update, which share its storage batch, land.
+// TestPebbleStateMachine_Batch_NonJSONOverwriteKeepsEntries pins that a set
+// overwriting a record with a value that is not a JSON object, and giving its
+// indexed value to no other key, keeps the record's entries, of a unique index
+// and of another: the binaries before the op-order check applied such a set
+// and kept them, so removing them would leave a group being upgraded with
+// different entries. The value stays held: a later set taking it is refused.
+func TestPebbleStateMachine_Batch_NonJSONOverwriteKeepsEntries(t *testing.T) {
+	for command, cmd := range opSetCommands(putOp("user/1", "not json"), putOp("user/3", `{"email":"c@example.com"}`)) {
+		t.Run(command, func(t *testing.T) {
+			s := openUniqueOpsStore(t, protocol.IndexCreateOptions{})
+			res := applyExtEntries(t, s, []sm.Entry{
+				{Index: 4, Cmd: mustEncode(protocol.EncodeIndexCreateOpts("by_email_any", "email", protocol.IndexCreateOptions{}))},
+				{Index: 5, Cmd: cmd},
+				{Index: 6, Cmd: mustEncode(protocol.EncodeBatch([][]byte{putOp("user/4", `{"email":"a@example.com"}`)}))},
+			})
+			if msg, _, refused := protocol.DecodeAppErrorKind(res[1].Data); refused {
+				t.Fatalf("op set refused: %s", msg)
+			}
+			requireOpSetConflict(t, res[2])
+			requireValue(t, s, "user/1", "not json")
+			requireValue(t, s, "user/4", "")
+			requireHolder(t, s, "a@example.com", "user/1")
+			if got := indexQueryKeys(t, s, "by_email_any", "a@example.com"); len(got) != 1 || got[0] != "user/1" {
+				t.Fatalf("IndexQuery(by_email_any, a@example.com) = %v, want exactly [user/1]", got)
+			}
+		})
+	}
+}
+
 func TestPebbleStateMachine_Batch_ConflictStagesNothing(t *testing.T) {
 	for command, cmd := range opSetCommands(
 		putOp("user/3", `{"email":"c@example.com"}`),

@@ -3444,6 +3444,47 @@ func (s *PebbleStateMachine) opsUniqueRefusal(batch *pebble.Batch, ops []protoco
 	return sm.Result{}, false, verr
 }
 
+// retractReleasedHolders removes, from every unique index, the entries other
+// keys hold under the values newValue gives key. It runs for the puts of an op
+// set opsUniqueRefusal admitted, so such an entry is one an earlier op of the
+// set released and its apply kept: updateIndexesOnWrite leaves the entries of
+// a value overwritten by one that is not a JSON object. They are removed when
+// the value is taken and not at the overwrite: a binary from before this check
+// keeps them there too, and stops where the value is taken, so no set both
+// binaries apply leaves the replicas of a group with different entries.
+func (s *PebbleStateMachine) retractReleasedHolders(batch *pebble.Batch, key, newValue []byte) error {
+	if len(s.indexes) == 0 {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(newValue, &fields) != nil {
+		return nil // not a JSON object; it takes no value
+	}
+	for name, idx := range s.updateIndexes(batch) {
+		if u, ok := idx.(interface{ IsUnique() bool }); !ok || !u.IsUnique() || !engine.KeyInScope(s.indexScopes[name], key) {
+			continue
+		}
+		raw, exists := fields[s.indexFields[name]]
+		if !exists {
+			continue
+		}
+		value := engine.UnquoteJSON(raw)
+		holders, err := idx.Get(value)
+		if err != nil {
+			return err
+		}
+		for _, holder := range holders {
+			if bytes.Equal(holder, key) {
+				continue
+			}
+			if err := idx.Delete(holder, value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // pebbleExecuteOp executes a single decoded operation (Put or Delete)
 // within the PebbleDB batch. Returns watch notifications.
 func pebbleExecuteOp(s *PebbleStateMachine, batch *pebble.Batch, op protocol.DecodedOp) ([]pebbleNotification, error) {
@@ -3454,16 +3495,11 @@ func pebbleExecuteOp(s *PebbleStateMachine, batch *pebble.Batch, op protocol.Dec
 
 		// The unique indexes were checked over the whole op set before its
 		// first op was staged (opsUniqueRefusal), so an error here is a
-		// storage fault. That check counts the entries of the overwritten
-		// value as released whatever the new value is, and
-		// updateIndexesOnWrite leaves them in place when the new value is
-		// not a JSON object, so they are removed here in that case.
-		var fields map[string]json.RawMessage
-		if len(s.indexes) > 0 && json.Unmarshal(op.Value, &fields) != nil {
-			if err := s.removeIndexesOnDelete(batch, op.Key, oldValue); err != nil {
-				return nil, err
-			}
-		} else if err := s.updateIndexesOnWrite(batch, op.Key, oldValue, op.Value); err != nil {
+		// storage fault.
+		if err := s.retractReleasedHolders(batch, op.Key, op.Value); err != nil {
+			return nil, err
+		}
+		if err := s.updateIndexesOnWrite(batch, op.Key, oldValue, op.Value); err != nil {
 			return nil, err
 		}
 
