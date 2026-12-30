@@ -145,10 +145,11 @@ lower projects, in dependency order.
 - **Publishing an RC, outside the 12 items:** no release path accepts an RC
   version today. The first one is to be `1.0.0-rc.1`
   ([compatibility.md](compatibility.md#owner-choices)), but
-  `make release-alpha` refuses a version that does not end in `-alpha`,
-  `release-on-push.yml` tags only `-alpha` versions, and the `validate` job of
-  `release.yml` accepts only `vX.Y.Z` and `vX.Y.Z-alpha`. The RC needs a path
-  that accepts it, with its steps in [user.md](user.md), before the cut.
+  `make changelog-assemble` takes a bare `-rc` suffix and refuses
+  `1.0.0-rc.1` before it writes VERSION or CHANGELOG, `make release-alpha`
+  refuses a version that does not end in `-alpha`, `release-on-push.yml` tags only `-alpha` versions, and the `validate` job of
+  `release.yml` accepts only `vX.Y.Z` and `vX.Y.Z-alpha`. The RC needs
+  changelog preparation and a path that accept it, with the steps in [user.md](user.md), before the cut.
 - **Licences, outside the 12 items:** `make licence-check` fails on `main`.
   Each finding needs another dependency or an owner-approved exception in
   [docs/licence-allowlist](../licence-allowlist).
