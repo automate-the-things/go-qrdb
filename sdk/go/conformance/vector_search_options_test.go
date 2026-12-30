@@ -4,7 +4,7 @@ package conformance
 
 import (
 	"context"
-	"math/rand"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -175,11 +175,11 @@ func (c vectorCell) assertMinScore(t *testing.T) {
 // answers, than the namespace's own does.
 func (c vectorCell) assertEfSearch(t *testing.T) {
 	const count, queries, k = 400, 20, 5
-	rng := rand.New(rand.NewSource(7))
+	stream := rand.NewChaCha8([32]byte{7})
 	random := func() []float32 {
 		vec := make([]float32, 16)
 		for i := range vec {
-			vec[i] = float32(rng.NormFloat64())
+			vec[i] = float32(stream.Uint64()>>40)/(1<<23) - 1 // in [-1, 1)
 		}
 		return vec
 	}
