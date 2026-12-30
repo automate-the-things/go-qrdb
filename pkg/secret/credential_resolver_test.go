@@ -362,6 +362,31 @@ func (f *tenantRetrieveFixture) store(t *testing.T, ctx context.Context, name, v
 	}
 }
 
+// The tenant-scoped retrieve is no way round the hosting program's reserved
+// names: the system store refuses one, a tenant's store does not.
+func TestNewTenantScopedCredentialRetrieve_ReservedNameRefused(t *testing.T) {
+	f := newTenantRetrieveFixture(t)
+	system := context.Background()
+	acme := tenant.WithTenantID(system, "acme")
+	credentials.WithReservedPrefixes("app/")(f.system)
+	if err := f.system.StoreCredential(system, "app/key", []byte("host")); err != nil {
+		t.Fatal(err)
+	}
+	f.store(t, acme, "app/key", "acme-secret")
+
+	retrieve := secret.NewTenantScopedCredentialRetrieve(f.registry, f.homes, f.system, nil)
+	if _, err := retrieve(system, "app/key"); !errors.Is(err, credentials.ErrReservedCredentialName) {
+		t.Errorf("system scope read a reserved name: err = %v", err)
+	}
+	buf, err := retrieve(acme, "app/key")
+	if err != nil {
+		t.Fatalf("acme reads its own credential: %v", err)
+	}
+	if got := bufferString(t, buf); got != "acme-secret" {
+		t.Errorf("acme read %q, want its own value", got)
+	}
+}
+
 // The tenant-scoped retrieve reads the store the credential service's verbs
 // write for the context's tenant: a tenant reads its own value, never another
 // tenant's or the system's value of the same name, and a context with no
