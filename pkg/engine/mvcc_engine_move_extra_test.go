@@ -101,6 +101,12 @@ func TestMVCCEngine_MovePrefix_LeavesVectorRecords(t *testing.T) {
 	defer func() { _ = stg.Close() }()
 	defer func() { _ = eng.Close(context.Background()) }()
 	createVectorNamespace(t, eng, 1)
+	// The namespace record lies in storage directly; a key of the same
+	// namespace placed among the versioned keys is one the move's scan reaches.
+	record := string(vector.NamespaceKey("ns"))
+	if _, err := eng.Store().Put([]byte(record), []byte("v"), 0); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
 	applyMVCCEntries(t, eng, []sm.Entry{mvccPutEntry(2, []byte("_a"), []byte("v"), 0)})
 
 	res := applyMVCCEntries(t, eng, []sm.Entry{movePrefixEntry(t, 3, "_", "p/", 1, nil)})
@@ -110,8 +116,14 @@ func TestMVCCEngine_MovePrefix_LeavesVectorRecords(t *testing.T) {
 	if mvccLive(t, eng, "_a") || !mvccLive(t, eng, "p/a") {
 		t.Fatal("the client key under the source did not move")
 	}
-	if mvccLive(t, eng, "p/_vec:ns") {
+	if mvccLive(t, eng, "p/"+record[1:]) {
 		t.Fatal("a vector record was moved")
+	}
+	if !mvccLive(t, eng, record) {
+		t.Fatal("the move removed the vector record")
+	}
+	if data, err := stg.Get([]byte(record)); err != nil || len(data) == 0 {
+		t.Fatalf("the namespace record after the move = %q, %v; want it unchanged", data, err)
 	}
 }
 

@@ -185,7 +185,7 @@ func (r *TenantHostRegistry) shardRestarter(th *tenantHost) (*tenantShardRestart
 	if tb.IsSealed() {
 		return nil, &TenantHostError{TenantID: th.tenantID, Op: "restore", Err: seal.ErrSealed}
 	}
-	hostCfg, shardCfg := buildTenantRaftConfigs(th.dataRoot)
+	hostCfg, shardCfg := buildTenantRaftConfigs(th.dataRoot, r.raftCfg)
 	return &tenantShardRestarter{
 		th:       th,
 		members:  map[uint64]string{1: hostCfg.RaftAddress},

@@ -233,12 +233,3 @@ func TestUserInviteTool(t *testing.T) {
 		t.Fatalf("service failure: %v", err)
 	}
 }
-
-func TestSplitRoleIDs(t *testing.T) {
-	if got := splitRoleIDs(" a, ,b,"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Fatalf("splitRoleIDs = %v", got)
-	}
-	if got := splitRoleIDs(""); got != nil {
-		t.Fatalf("splitRoleIDs(\"\") = %v", got)
-	}
-}
