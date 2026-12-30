@@ -1321,6 +1321,8 @@ var tenantRules = []rule{
 	// A deleted tenant's id is retired permanently: taken, in exactly the
 	// sense an existing tenant's id is.
 	as(&tenant.TenantDeletedError{}, AlreadyExists),
+	// The id is taken by a tenant another create is still filling.
+	as(&tenant.ProvisionFenceHeldError{}, AlreadyExists),
 	// An undone id is not retired: it is released once every serving node
 	// has acknowledged its cleanup, so the create is retried after the
 	// delay the error names.
@@ -1340,6 +1342,14 @@ var tenantRules = []rule{
 	as(&tenant.TenantTrustDomainError{}, InvalidArgument),
 	// A reserved id is not the caller's to name, on create or on delete.
 	as(&tenant.ReservedTenantIDError{}, InvalidArgument),
+	// The node's metadata store cannot hold a provision fence; the create
+	// changed nothing.
+	as(&tenant.ProvisionFenceUnavailableError{}, FailedPrecondition),
+	// Another holder took the tenant's provision fence; the write was not
+	// applied.
+	as(&tenant.ProvisionSupersededError{}, Aborted),
+	// Satisfiable by dropping the databases the error names.
+	as(&tenant.ImportTargetNotEmptyError{}, FailedPrecondition),
 }
 
 // credentialRules are the named-credential conditions.
@@ -1827,6 +1837,10 @@ var genericRules = []rule{
 	// either at request time is a server fault, not the caller's.
 	is(credentials.ErrInvalidStrategy, Internal),
 	is(credentials.ErrNilStore, Internal),
+	// The tenant carries a provision fence, so its cleanup left it as it is.
+	// Last of all: a create that failed under its fence reports its cause and
+	// this refusal of its own undo together, and the cause is the answer.
+	as(&tenant.ProvisionCleanupRefusedError{}, FailedPrecondition),
 }
 
 // memberIdentityClasses is the class of each member-identity refusal kind.
