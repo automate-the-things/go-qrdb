@@ -85,9 +85,10 @@ func joinConfig(t *testing.T, enabled bool) lifecycle.ClusterJoinConfig {
 }
 
 // Without a cluster CA key (BYO-TLS) nothing starts, enabled or not, and the
-// join-token verb stays unconfigured.
+// join-token verb of a raft node (a standalone one refuses it) stays
+// unconfigured.
 func TestStartClusterJoin_NoClusterCAKeyStartsNothing(t *testing.T) {
-	n := joinNode(t)
+	n, _ := raftAdminNode(t, false)
 	n.ClusterCAProv = nil
 	for _, enabled := range []bool{false, true} {
 		j, err := lifecycle.StartClusterJoin(context.Background(), n, joinConfig(t, enabled))
@@ -113,9 +114,10 @@ func TestStartClusterJoin_NotEnabledStartsNoListener(t *testing.T) {
 }
 
 // Enabled with a cluster CA key, the listener runs, its HTTPS twin route is a
-// server option, and the join-token verb mints into the listener's store.
+// server option, and the join-token verb of a raft node mints into the
+// listener's store.
 func TestStartClusterJoin_EnabledRunsAndBindsTheVerb(t *testing.T) {
-	n := joinNode(t)
+	n, _ := raftAdminNode(t, false)
 	n.ClusterCAProv = staticClusterCA(t)
 	j, err := lifecycle.StartClusterJoin(context.Background(), n, joinConfig(t, true))
 	if err != nil {

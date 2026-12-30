@@ -146,6 +146,9 @@ func (s *AdminService) StateHashes(ctx context.Context, shardIDs []uint64) (*Sta
 	if _, err := tenant.EffectiveTenant(ctx, tenantid.System, "read replica state hashes"); err != nil {
 		return nil, err
 	}
+	if err := refuseStandalone(s.host, "StateHashes"); err != nil {
+		return nil, err
+	}
 	want := shardFilter(shardIDs)
 	replicas := hostStateHashes(ctx, "", s.host, want)
 	if box := s.tenantReplicaHosts.Load(); box != nil {

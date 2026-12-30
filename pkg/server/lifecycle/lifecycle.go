@@ -1111,8 +1111,8 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// Cluster operations. Rebalance inspects shard stats and moves shards via
 	// the host. Backup snapshots/restores shards via the host's snapshot/export
 	// APIs through a host-backed ShardSnapshotProvider. Both are functional only
-	// on a clustered Raft host; on the single-node LocalBackend, Rebalance has
-	// no peers to balance and Backup reports BackupUnsupportedError per shard.
+	// on a clustered Raft host; on the single-node LocalBackend, Rebalance
+	// refuses every verb and Backup reports BackupUnsupportedError per shard.
 	// Every replica-set change of a tenant mid volume pool move is refused:
 	// the scheduler's filter (below), the rebalancer's MOVE and scale-up
 	// read the same move journal through one fence.
