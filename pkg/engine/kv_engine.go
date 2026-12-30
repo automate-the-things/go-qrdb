@@ -266,8 +266,9 @@ func (e *KVEngine) Update(_ context.Context, entries []sm.Entry, results []sm.Re
 }
 
 // apply dispatches one complete command. It is the single dispatch point for
-// both a log entry and the inner command of an OpGuarded entry, so the two
-// can never disagree about which opcodes this engine serves.
+// a log entry, the inner command of an OpGuarded entry and an inner command
+// of an OpIndexedWrite entry this engine has no indexed body for, so they can
+// never disagree about which opcodes this engine serves.
 func (e *KVEngine) apply(data []byte) (sm.Result, error) {
 	// Try base KV protocol (OpPut=1, OpDelete=3).
 	cmd, err := kv.DecodeCommand(data)
@@ -295,6 +296,27 @@ func (e *KVEngine) apply(data []byte) (sm.Result, error) {
 		return sm.Result{}, &UnsupportedOperationError{Op: extCmd.Op}
 	}
 	return extFn(extCmd.Payload)
+}
+
+// handleIndexedWrite applies an OpIndexedWrite entry: the inner put or swap
+// under the form's index rule (see putKV and compareAndSwap). The inner
+// commands this engine does not serve alone, the MVCC ones, go through apply
+// and get the refusal they get there.
+func (e *KVEngine) handleIndexedWrite(payload []byte) (sm.Result, error) {
+	inner, err := protocol.DecodeIndexedWrite(payload)
+	if err != nil {
+		return sm.Result{Value: 1}, err
+	}
+	switch inner[0] {
+	case kv.OpPut:
+		// One that does not decode falls through to apply, which reports it.
+		if cmd, derr := kv.DecodeCommand(inner); derr == nil {
+			return e.putKV(cmd, true)
+		}
+	case protocol.OpCompareAndSwap:
+		return e.compareAndSwap(inner[1:], true)
+	}
+	return e.apply(inner)
 }
 
 // handleGuarded applies an OpGuarded entry. The guard is read through
@@ -443,7 +465,8 @@ func (e *KVEngine) buildHandlers() map[byte]kvHandler {
 
 // buildExtHandlers creates the extended protocol handler dispatch map.
 // Index, batch, the single-key guarded verbs, the multi-key compare-and-
-// execute transaction, and guarded writes (protocol.OpGuarded) are supported; MVCC-, lease-, and time-series-specific
+// execute transaction, guarded writes (protocol.OpGuarded) and the indexed write
+// form (protocol.OpIndexedWrite) are supported; MVCC-, lease-, and time-series-specific
 // opcodes are absent and will trigger UnsupportedOperationError.
 func (e *KVEngine) buildExtHandlers() map[byte]extHandler {
 	return map[byte]extHandler{
@@ -455,6 +478,7 @@ func (e *KVEngine) buildExtHandlers() map[byte]extHandler {
 		protocol.OpCompareAndSwap:   e.handleCompareAndSwap,
 		protocol.OpTransaction:      e.handleTransaction,
 		protocol.OpGuarded:          e.handleGuarded,
+		protocol.OpIndexedWrite:     e.handleIndexedWrite,
 		protocol.OpImportStage:      e.handleImportStage,
 
 		// Vector engine: the file/objstore backends compose KVEngine (no
@@ -520,6 +544,25 @@ func (e *KVEngine) adaptVectorHandler(op byte, fn func(storage.Batch, []byte) (s
 // kvHandlePut stores a key-value pair, updates secondary indexes atomically
 // in the same batch, and emits a watch notification after commit.
 func kvHandlePut(e *KVEngine, cmd kv.Command) (sm.Result, error) {
+	return e.putKV(cmd, false)
+}
+
+// checkIndexedWriteUnique is the unique check of the indexed write form: it
+// returns the conflict when writing value at key breaks a unique index in
+// scope, single-field or compound.
+func (e *KVEngine) checkIndexedWriteUnique(batch storage.Batch, key, value []byte) error {
+	if err := CheckUniqueViolation(batch, e.indexes, e.indexFields, e.indexScopes, key, value); err != nil {
+		return err
+	}
+	return checkCompoundUniqueBatch(batch, e.compoundIndexes, e.compoundIndexFields, e.compoundIndexScopes, []indexedWrite{{Key: key, Value: value}}, batch.Get)
+}
+
+// putKV is the body of a base KV put. indexed is true for a put in the form
+// protocol.OpIndexedWrite: unique compound indexes are then checked before
+// anything is queued, and a value that is not a JSON object still removes the
+// index entries of the value it replaces. A plain put keeps those entries, as
+// the logs that hold one were applied.
+func (e *KVEngine) putKV(cmd kv.Command, indexed bool) (sm.Result, error) {
 	if res, refused := statemachine.ReservedKeyRefusal(cmd.Key); refused {
 		return res, nil
 	}
@@ -531,7 +574,7 @@ func kvHandlePut(e *KVEngine, cmd kv.Command) (sm.Result, error) {
 
 	// Read previous value for index cleanup and watch notification.
 	var prevKv *qkv.KeyValue
-	if len(e.indexes) > 0 || e.hub != nil {
+	if len(e.indexes) > 0 || e.hub != nil || (indexed && len(e.compoundIndexes) > 0) {
 		oldVal, gerr := e.stg.Get(cmd.Key)
 		if gerr != nil {
 			return sm.Result{Value: 1}, gerr
@@ -544,14 +587,18 @@ func kvHandlePut(e *KVEngine, cmd kv.Command) (sm.Result, error) {
 	// Read-only pre-check before anything is queued: a unique conflict is a
 	// non-fatal declined write. A value that is not a JSON object is nothing
 	// to index and is written as on main.
-	if len(e.indexes) > 0 {
-		if verr := CheckUniqueViolation(batch, e.indexes, e.indexFields, e.indexScopes, cmd.Key, cmd.Value); verr != nil {
-			res, handled, herr := asAppErrResult(verr)
-			if handled {
-				return res, nil
-			}
-			return sm.Result{Value: 1}, herr
+	var verr error
+	if indexed {
+		verr = e.checkIndexedWriteUnique(batch, cmd.Key, cmd.Value)
+	} else if len(e.indexes) > 0 {
+		verr = CheckUniqueViolation(batch, e.indexes, e.indexFields, e.indexScopes, cmd.Key, cmd.Value)
+	}
+	if verr != nil {
+		res, handled, herr := asAppErrResult(verr)
+		if handled {
+			return res, nil
 		}
+		return sm.Result{Value: 1}, herr
 	}
 
 	// Queue data write.
@@ -561,14 +608,14 @@ func kvHandlePut(e *KVEngine, cmd kv.Command) (sm.Result, error) {
 
 	// Queue index updates into the SAME batch.
 	if len(e.indexes) > 0 {
-		if err := UpdateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, cmd.Key, cmd.Value, prevKv); err != nil {
+		if err := updateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, cmd.Key, cmd.Value, prevKv, indexed); err != nil {
 			return sm.Result{Value: 1}, err
 		}
 	}
 
 	// Queue compound index updates into the SAME batch.
 	if len(e.compoundIndexes) > 0 {
-		if err := UpdateCompoundIndexesBatch(batch, e.compoundIndexes, e.compoundIndexFields, e.compoundIndexScopes, cmd.Key, cmd.Value, prevKv); err != nil {
+		if err := updateCompoundIndexesBatch(batch, e.compoundIndexes, e.compoundIndexFields, e.compoundIndexScopes, cmd.Key, cmd.Value, prevKv, indexed); err != nil {
 			return sm.Result{Value: 1}, err
 		}
 	}
@@ -750,6 +797,14 @@ func (e *KVEngine) handleCompareAndDelete(payload []byte) (sm.Result, error) {
 // it from prevKv — and a second definition of "what it means to store a value"
 // is exactly the drift the guard is meant to avoid.
 func (e *KVEngine) handleCompareAndSwap(payload []byte) (sm.Result, error) {
+	return e.compareAndSwap(payload, false)
+}
+
+// compareAndSwap is the body of a guarded swap. indexed is true for a swap in
+// the form protocol.OpIndexedWrite, with the meaning it has in putKV; its
+// unique check runs only once the guard has passed, so a lost swap is
+// answered as one.
+func (e *KVEngine) compareAndSwap(payload []byte, indexed bool) (sm.Result, error) {
 	key, expected, next, err := protocol.DecodeCompareAndSwap(payload)
 	if err != nil {
 		return sm.Result{Value: 1}, err
@@ -772,16 +827,26 @@ func (e *KVEngine) handleCompareAndSwap(payload []byte) (sm.Result, error) {
 	prevKv := &qkv.KeyValue{Key: key, Value: current}
 	nextKv := &qkv.KeyValue{Key: key, Value: next}
 
+	if indexed {
+		if verr := e.checkIndexedWriteUnique(batch, key, next); verr != nil {
+			res, handled, herr := asAppErrResult(verr)
+			if handled {
+				return res, nil
+			}
+			return sm.Result{Value: 1}, herr
+		}
+	}
+
 	if err := batch.Set(key, next); err != nil {
 		return sm.Result{Value: 1}, err
 	}
 	if len(e.indexes) > 0 {
-		if err := UpdateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, next, prevKv); err != nil {
+		if err := updateIndexesBatch(batch, e.indexes, e.indexFields, e.indexScopes, key, next, prevKv, indexed); err != nil {
 			return sm.Result{Value: 1}, err
 		}
 	}
 	if len(e.compoundIndexes) > 0 {
-		if err := UpdateCompoundIndexesBatch(batch, e.compoundIndexes, e.compoundIndexFields, e.compoundIndexScopes, key, next, prevKv); err != nil {
+		if err := updateCompoundIndexesBatch(batch, e.compoundIndexes, e.compoundIndexFields, e.compoundIndexScopes, key, next, prevKv, indexed); err != nil {
 			return sm.Result{Value: 1}, err
 		}
 	}
