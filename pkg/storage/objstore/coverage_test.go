@@ -286,6 +286,7 @@ func TestIterator_OnlyKeys(t *testing.T) {
 	var keys []string
 	for ok := it.SeekToFirst(); ok; ok = it.Next() {
 		keys = append(keys, string(it.Key()))
+		assert.Nil(t, it.Value(), "OnlyKeys must not return a value")
 	}
 	require.NoError(t, it.Error())
 	assert.Equal(t, []string{"a", "b"}, keys)
