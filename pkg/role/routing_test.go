@@ -144,7 +144,16 @@ func (s *fakeKVStore) CompareAndDelete(ctx context.Context, key string, expected
 }
 
 func (s *fakeKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	return false, nil
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, ok := s.m[key]; !ok || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	s.m[key] = append([]byte(nil), next...)
+	return true, nil
 }
 
 func (s *fakeKVStore) Get(ctx context.Context, k string) ([]byte, error) {
