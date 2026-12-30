@@ -163,8 +163,8 @@ type ReservedDatabaseNameError struct {
 // ReservedTableNameError is returned when CREATE TABLE or RENAME TABLE names
 // one of the reserved engine table names (qrdb_ts_datapoints,
 // qrdb_ts_metrics, qrdb_vector_namespaces, qrdb_vector_vectors; OD-12 B).
-// The names are refused whether or not the engine is compiled in, so a
-// relational table never takes a name a build with the engine would serve.
+// The names stay reserved for the engines, whether or not they are compiled
+// in, although no engine is served over SQL yet (see withdrawnTableSQLError).
 //
 // It is the refusal's message source: the refusal reaches clients as the
 // *mysql.SQLError reservedTableSQLError builds from it, MySQL 1103
@@ -206,6 +206,16 @@ const ErrCodeReservedDatabaseName = mysql.ERWrongDbName
 // carrying ReservedTableNameError's message, which names the table.
 func reservedTableSQLError(name string) *mysql.SQLError {
 	return mysql.NewSQLError(ErrCodeReservedTableName, mysql.SSClientError, "%s", (&ReservedTableNameError{Name: name}).Error())
+}
+
+// withdrawnTableSQLError is the refusal of a statement on the withdrawn
+// engine table name, which must be a lower-case key of
+// withdrawnTableEngines: MySQL's own ER_NOT_SUPPORTED_YET (1235, SQLSTATE
+// 42000), in the shape and for the reason reservedTableSQLError gives.
+// PostgreSQL clients receive SQLSTATE 0A000 (feature_not_supported).
+func withdrawnTableSQLError(name string) *mysql.SQLError {
+	return mysql.NewSQLError(mysql.ERNotSupportedYet, mysql.SSClientError,
+		"provider: table %s is not served: the %s engine is not readable over SQL", name, withdrawnTableEngines[name])
 }
 
 // reservedDatabaseSQLError renders the reserved database name refusal as
