@@ -109,8 +109,9 @@ func NewKVTenantService(store kvstore.KVStore, logger *slog.Logger) (TenantServi
 // and cannot honor barrier isolation. Failing closed here prevents persisting
 // a barrier-isolated tenant whose barrier never exists.
 func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error) {
-	// Only the first-admin binder applies here: the no-seal service has no
-	// barrier, volume pool or isolation policy to honour.
+	// Only the first-admin binder and the provision fence apply here: the
+	// no-seal service has no barrier, volume pool or isolation policy to
+	// honour.
 	cfg := resolveCreateTenantOptions(opts)
 	if id == "" {
 		return nil, ErrEmptyTenantID
@@ -126,7 +127,14 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 	}
 	// The commit below must be atomic against the tombstone; see
 	// TenantService.CreateTenant.
-	fenced, err := fencedCreatorOf(s.store)
+	var fenced kvstore.FencedCreator
+	var filling *fencedCreate
+	var err error
+	if cfg.provisionFence {
+		filling, err = newFencedCreate(s.store, s.store.Get, id, cfg, s.logger)
+	} else {
+		fenced, err = fencedCreatorOf(s.store)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +160,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		return nil, &StoreError{Op: "check-exists", Err: err}
 	}
 	if existing != nil {
-		return nil, ErrTenantAlreadyExists
+		return nil, existsOrFenced(ctx, s.store.Get, id, ErrTenantAlreadyExists)
 	}
 
 	now := time.Now().UTC()
@@ -170,7 +178,12 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		return nil, &StoreError{Op: "marshal", Err: err}
 	}
 
-	if err := commitCreate(ctx, fenced, s.store.Get, id, data, s.undoRelease(s.store)); err != nil {
+	if filling != nil {
+		err = filling.commit(ctx, data, s.undoRelease(s.store))
+	} else {
+		err = existsOrFenced(ctx, s.store.Get, id, commitCreate(ctx, fenced, s.store.Get, id, data, s.undoRelease(s.store)))
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -179,7 +192,12 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		slog.String("name", name),
 		slog.String("isolation_type", string(isolationType)))
 
-	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate); err != nil {
+	if filling != nil {
+		err = filling.bindFirstAdmin(ctx, s, cfg.firstAdmin, info)
+	} else {
+		err = bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate)
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -334,6 +352,10 @@ func (s *kvTenantService) deleteTenant(ctx context.Context, tenantID string, min
 		// A record that will not decode still names a tenant that must be
 		// retired; the tombstone carries the id and nothing else.
 		info = TenantInfo{ID: tenantID}
+	}
+	// See TenantService.deleteTenant.
+	if err := refuseFencedCleanup(ctx, s.store.Get, tenantID); err != nil {
+		return err
 	}
 
 	// 1. Bottom-up refusal, 2. tombstone, 3. metadata delete, 4. reclaim.
