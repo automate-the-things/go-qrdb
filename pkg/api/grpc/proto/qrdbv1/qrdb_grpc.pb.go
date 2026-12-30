@@ -250,6 +250,8 @@ const (
 	QRDBService_TenantUpdateEntitlements_FullMethodName           = "/qrdb.v1.QRDBService/TenantUpdateEntitlements"
 	QRDBService_TenantSetRegistration_FullMethodName              = "/qrdb.v1.QRDBService/TenantSetRegistration"
 	QRDBService_TenantGetRegistration_FullMethodName              = "/qrdb.v1.QRDBService/TenantGetRegistration"
+	QRDBService_TenantSetEnrollment_FullMethodName                = "/qrdb.v1.QRDBService/TenantSetEnrollment"
+	QRDBService_TenantGetEnrollment_FullMethodName                = "/qrdb.v1.QRDBService/TenantGetEnrollment"
 	QRDBService_TenantListDeleted_FullMethodName                  = "/qrdb.v1.QRDBService/TenantListDeleted"
 	QRDBService_TenantReconcileDeleted_FullMethodName             = "/qrdb.v1.QRDBService/TenantReconcileDeleted"
 	QRDBService_VolumePoolList_FullMethodName                     = "/qrdb.v1.QRDBService/VolumePoolList"
@@ -930,6 +932,13 @@ type QRDBServiceClient interface {
 	// TenantGetRegistration reports a tenant's own registration mode and
 	// the effective mode Register enforces.
 	TenantGetRegistration(ctx context.Context, in *TenantGetRegistrationRequest, opts ...grpc.CallOption) (*TenantRegistrationResponse, error)
+	// TenantSetEnrollment changes the enrollment settings the request names
+	// and answers the record as stored. A tenant Admin may set its own
+	// tenant. A change that keeps losing to other writers is ABORTED and
+	// wrote nothing: send it again.
+	TenantSetEnrollment(ctx context.Context, in *TenantSetEnrollmentRequest, opts ...grpc.CallOption) (*TenantEnrollmentResponse, error)
+	// TenantGetEnrollment reports a tenant's enrollment settings.
+	TenantGetEnrollment(ctx context.Context, in *TenantGetEnrollmentRequest, opts ...grpc.CallOption) (*TenantEnrollmentResponse, error)
 	// TenantListDeleted pages through retired tenant ids with their deletion
 	// records, in ascending id order. A deleted tenant id is retired
 	// permanently; this is how an operator enumerates which ids can never be
@@ -3342,6 +3351,26 @@ func (c *qRDBServiceClient) TenantGetRegistration(ctx context.Context, in *Tenan
 	return out, nil
 }
 
+func (c *qRDBServiceClient) TenantSetEnrollment(ctx context.Context, in *TenantSetEnrollmentRequest, opts ...grpc.CallOption) (*TenantEnrollmentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantEnrollmentResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantSetEnrollment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantGetEnrollment(ctx context.Context, in *TenantGetEnrollmentRequest, opts ...grpc.CallOption) (*TenantEnrollmentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantEnrollmentResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantGetEnrollment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) TenantListDeleted(ctx context.Context, in *TenantListDeletedRequest, opts ...grpc.CallOption) (*TenantListDeletedResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TenantListDeletedResponse)
@@ -4713,6 +4742,13 @@ type QRDBServiceServer interface {
 	// TenantGetRegistration reports a tenant's own registration mode and
 	// the effective mode Register enforces.
 	TenantGetRegistration(context.Context, *TenantGetRegistrationRequest) (*TenantRegistrationResponse, error)
+	// TenantSetEnrollment changes the enrollment settings the request names
+	// and answers the record as stored. A tenant Admin may set its own
+	// tenant. A change that keeps losing to other writers is ABORTED and
+	// wrote nothing: send it again.
+	TenantSetEnrollment(context.Context, *TenantSetEnrollmentRequest) (*TenantEnrollmentResponse, error)
+	// TenantGetEnrollment reports a tenant's enrollment settings.
+	TenantGetEnrollment(context.Context, *TenantGetEnrollmentRequest) (*TenantEnrollmentResponse, error)
 	// TenantListDeleted pages through retired tenant ids with their deletion
 	// records, in ascending id order. A deleted tenant id is retired
 	// permanently; this is how an operator enumerates which ids can never be
@@ -5596,6 +5632,12 @@ func (UnimplementedQRDBServiceServer) TenantSetRegistration(context.Context, *Te
 }
 func (UnimplementedQRDBServiceServer) TenantGetRegistration(context.Context, *TenantGetRegistrationRequest) (*TenantRegistrationResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantGetRegistration not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantSetEnrollment(context.Context, *TenantSetEnrollmentRequest) (*TenantEnrollmentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantSetEnrollment not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantGetEnrollment(context.Context, *TenantGetEnrollmentRequest) (*TenantEnrollmentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantGetEnrollment not implemented")
 }
 func (UnimplementedQRDBServiceServer) TenantListDeleted(context.Context, *TenantListDeletedRequest) (*TenantListDeletedResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantListDeleted not implemented")
@@ -9748,6 +9790,42 @@ func _QRDBService_TenantGetRegistration_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_TenantSetEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantSetEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantSetEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantSetEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantSetEnrollment(ctx, req.(*TenantSetEnrollmentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantGetEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantGetEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantGetEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantGetEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantGetEnrollment(ctx, req.(*TenantGetEnrollmentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_TenantListDeleted_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(TenantListDeletedRequest)
 	if err := dec(in); err != nil {
@@ -12004,6 +12082,14 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TenantGetRegistration",
 			Handler:    _QRDBService_TenantGetRegistration_Handler,
+		},
+		{
+			MethodName: "TenantSetEnrollment",
+			Handler:    _QRDBService_TenantSetEnrollment_Handler,
+		},
+		{
+			MethodName: "TenantGetEnrollment",
+			Handler:    _QRDBService_TenantGetEnrollment_Handler,
 		},
 		{
 			MethodName: "TenantListDeleted",
