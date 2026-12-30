@@ -11,12 +11,22 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package main
+// Package certreload serves a certificate from files that are replaced while
+// it is in use. A handshake presents the certificate that is current when it
+// starts; a connection that is already open is left alone.
+//
+// The daemon's listeners and an embedder's QUIC link use the same Reloader:
+// its GetCertificate and GetClientCertificate go into the options of
+// package tlsconfig.
+//
+// Embedders import it as github.com/jeremyhahn/go-qrdb/sdk/go/certreload.
+package certreload
 
 import (
 	"crypto/tls"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,44 +39,46 @@ import (
 // truncate + write).
 const debounceInterval = 100 * time.Millisecond
 
-// CertReloader provides atomic TLS certificate hot-reload. It watches
-// the parent directory of the certificate file for filesystem changes
-// and automatically reloads the certificate and key pair when the files
-// are modified. The current certificate is stored in an atomic pointer
-// so that concurrent TLS handshakes always see a consistent certificate
-// without locking.
-type CertReloader struct {
+// Reloader holds the current certificate of a pair of files. It watches the
+// directories of both files and loads the pair again when one of them is
+// written or created. The certificate is in an atomic pointer, so concurrent
+// TLS handshakes always see a consistent one without locking. A Reloader is
+// safe for concurrent use.
+type Reloader struct {
 	certPath string
 	keyPath  string
 	cert     atomic.Pointer[tls.Certificate]
 	watcher  *fsnotify.Watcher
 	logger   *slog.Logger
 	done     chan struct{}
+	stop     sync.Once
 }
 
-// NewCertReloader creates a CertReloader that loads the initial
-// certificate from certPath and keyPath, then starts an fsnotify
-// watcher on the parent directory of certPath. The watcher goroutine
-// debounces filesystem events and calls Reload when the certificate
-// or key files change. The caller must call Stop to release resources.
-func NewCertReloader(certPath, keyPath string, logger *slog.Logger) (*CertReloader, error) {
+// New loads the certificate of certPath and keyPath and starts to watch the
+// directories they are in. Changes that follow each other closely make one
+// reload. A nil logger means slog.Default. The caller must call Stop to
+// release the watcher.
+func New(certPath, keyPath string, logger *slog.Logger) (*Reloader, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	absCert, err := filepath.Abs(certPath)
 	if err != nil {
-		return nil, &CertReloadError{Path: certPath, Err: err}
+		return nil, &Error{Path: certPath, Err: err}
 	}
 	absKey, err := filepath.Abs(keyPath)
 	if err != nil {
-		return nil, &CertReloadError{Path: keyPath, Err: err}
+		return nil, &Error{Path: keyPath, Err: err}
 	}
 
 	cert, err := tls.LoadX509KeyPair(absCert, absKey)
 	if err != nil {
-		return nil, &CertReloadError{Path: absCert, Err: err}
+		return nil, &Error{Path: absCert, Err: err}
 	}
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return nil, &CertReloadError{Path: absCert, Err: err}
+		return nil, &Error{Path: absCert, Err: err}
 	}
 
 	// Watch the parent directory so we catch file renames, creates,
@@ -76,16 +88,16 @@ func NewCertReloader(certPath, keyPath string, logger *slog.Logger) (*CertReload
 
 	if err := watcher.Add(certDir); err != nil {
 		_ = watcher.Close()
-		return nil, &CertReloadError{Path: certDir, Err: err}
+		return nil, &Error{Path: certDir, Err: err}
 	}
 	if keyDir != certDir {
 		if err := watcher.Add(keyDir); err != nil {
 			_ = watcher.Close()
-			return nil, &CertReloadError{Path: keyDir, Err: err}
+			return nil, &Error{Path: keyDir, Err: err}
 		}
 	}
 
-	r := &CertReloader{
+	r := &Reloader{
 		certPath: absCert,
 		keyPath:  absKey,
 		watcher:  watcher,
@@ -105,27 +117,24 @@ func NewCertReloader(certPath, keyPath string, logger *slog.Logger) (*CertReload
 	return r, nil
 }
 
-// GetCertificate returns the current TLS certificate from the atomic
-// pointer. It is safe for concurrent use and satisfies the
-// tls.Config.GetCertificate callback signature.
-func (r *CertReloader) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+// GetCertificate returns the current certificate for the server side of a
+// handshake. It satisfies the tls.Config.GetCertificate callback signature.
+func (r *Reloader) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return r.cert.Load(), nil
 }
 
-// GetClientCertificate returns the currently loaded certificate for the
-// client side of a handshake, so a connection the node dials -- a request
-// forwarded to the leader, a replica forward -- presents the same
-// hot-reloaded leaf its listeners serve. It satisfies
-// tls.Config.GetClientCertificate.
-func (r *CertReloader) GetClientCertificate(_ *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+// GetClientCertificate returns the same certificate for the client side of a
+// handshake, so a connection its holder dials presents the leaf its listeners
+// serve. It satisfies the tls.Config.GetClientCertificate callback signature.
+func (r *Reloader) GetClientCertificate(_ *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 	return r.cert.Load(), nil
 }
 
 // Reload loads the certificate and key from disk and atomically swaps
 // the stored pointer. On success the new certificate is immediately
 // visible to all TLS handshakes. On failure the previous certificate
-// remains active and a CertReloadError is returned.
-func (r *CertReloader) Reload() error {
+// remains active and an *Error is returned.
+func (r *Reloader) Reload() error {
 	cert, err := tls.LoadX509KeyPair(r.certPath, r.keyPath)
 	if err != nil {
 		r.logger.Error("certificate reload failed, keeping previous certificate",
@@ -133,7 +142,7 @@ func (r *CertReloader) Reload() error {
 			"key", r.keyPath,
 			"error", err,
 		)
-		return &CertReloadError{Path: r.certPath, Err: err}
+		return &Error{Path: r.certPath, Err: err}
 	}
 
 	r.cert.Store(&cert)
@@ -146,24 +155,22 @@ func (r *CertReloader) Reload() error {
 }
 
 // Stop shuts down the filesystem watcher and signals the watch
-// goroutine to exit. It is safe to call Stop multiple times; subsequent
+// goroutine to exit. The last loaded certificate is still served. Subsequent
 // calls are no-ops.
-func (r *CertReloader) Stop() error {
-	select {
-	case <-r.done:
-		// Already stopped.
-		return nil
-	default:
+func (r *Reloader) Stop() error {
+	var err error
+	r.stop.Do(func() {
 		close(r.done)
-		return r.watcher.Close()
-	}
+		err = r.watcher.Close()
+	})
+	return err
 }
 
 // watch runs in a dedicated goroutine and listens for filesystem events.
 // It uses a debounce timer to coalesce rapid writes into a single
 // Reload call. Only events matching the certificate or key file paths
 // trigger a reload.
-func (r *CertReloader) watch() {
+func (r *Reloader) watch() {
 	certBase := filepath.Base(r.certPath)
 	keyBase := filepath.Base(r.keyPath)
 
