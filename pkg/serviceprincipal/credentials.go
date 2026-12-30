@@ -34,9 +34,11 @@ import (
 )
 
 const (
-	// keyPrefixCertificate holds, under <tenant>/<issuer>/<name>, the id of
-	// the record the certificate is bound to. Without it a binding proves
-	// nothing, so a certificate never proves two principals.
+	// keyPrefixCertificate holds, under <tenant>/<issuer>/<name>, the claim of
+	// the binding the certificate proves: <principal id>/<credential id>.
+	// Without it a binding proves nothing, so a certificate never proves two
+	// principals, and it names one binding, so releasing an earlier one leaves
+	// it in place.
 	keyPrefixCertificate = "__sys:service_principal_idx/certificate/"
 
 	// SecretNamePrefix starts the name of every client credential's secret in
@@ -101,37 +103,39 @@ func (s *kvStore) BindCertificate(ctx context.Context, req *BindCertificateReque
 	if err != nil {
 		return nil, err
 	}
-	key, holder := certificateKey(tenantID, issuer, req.Name), []byte(p.ID)
+	key, credentialID := certificateKey(tenantID, issuer, req.Name), uuid.NewString()
 	taken := &CertificateBoundError{Name: req.Name, Issuer: issuer}
 	// A binding the record holds is not claimed again: an unbind under way has
 	// released its claim, and one taken here would outlive the binding.
 	if p.certificate(issuer, req.Name) != nil {
 		return nil, taken
 	}
-	claimed, err := kv.PutIfAbsent(ctx, key, holder)
+	claimed, err := kv.PutIfAbsent(ctx, key, certificateClaim(p.ID, credentialID))
 	if err != nil {
-		s.releaseUnbound(ctx, kv, p, issuer, req.Name)
+		s.releaseUnbound(ctx, kv, p, key, credentialID)
 		return nil, &StoreError{Op: op, Detail: "claim certificate", Err: err}
 	}
 	if !claimed {
 		// A claim this record already holds without the binding is what an
-		// interrupted bind left: this one completes it.
+		// interrupted bind left: this one completes that binding.
 		held, err := kv.Get(ctx, key)
 		if err != nil {
 			return nil, &StoreError{Op: op, Detail: "claim lookup", Err: err}
 		}
-		if string(held) != p.ID {
+		principalID, left, _ := strings.Cut(string(held), "/")
+		if principalID != p.ID || left == "" {
 			return nil, taken
 		}
+		credentialID = left
 	}
 	bound, err := s.addCredential(ctx, kv, tenantID, p.ID, op, Credential{
-		ID:     uuid.NewString(),
+		ID:     credentialID,
 		Kind:   CredentialCertificate,
 		Name:   req.Name,
 		Issuer: issuer,
 	})
 	if err != nil {
-		s.releaseUnbound(ctx, kv, p, issuer, req.Name)
+		s.releaseUnbound(ctx, kv, p, key, credentialID)
 		return nil, err
 	}
 	return bound, nil
@@ -218,6 +222,17 @@ func (s *kvStore) addCredential(ctx context.Context, kv kvstore.AtomicKVStore, t
 		if c.Kind == CredentialCertificate && p.certificate(c.Issuer, c.Name) != nil {
 			return &CertificateBoundError{Name: c.Name, Issuer: c.Issuer}
 		}
+		// The claim is read after the record: when the binding was made and
+		// removed again since it was taken, it is gone.
+		if c.Kind == CredentialCertificate {
+			held, err := holdsClaim(ctx, kv, p, &c, op)
+			if err != nil {
+				return err
+			}
+			if !held {
+				return &ConflictError{ID: id}
+			}
+		}
 		c.CreatedAt = time.Now().UTC()
 		p.Credentials = append(p.Credentials, c)
 		return nil
@@ -257,7 +272,7 @@ func (s *kvStore) revoke(ctx context.Context, kv kvstore.AtomicKVStore, p *Servi
 	for _, c := range creds {
 		switch c.Kind {
 		case CredentialCertificate:
-			if _, err := kv.CompareAndDelete(ctx, certificateKey(p.TenantID, c.Issuer, c.Name), []byte(p.ID)); err != nil {
+			if _, err := kv.CompareAndDelete(ctx, certificateKey(p.TenantID, c.Issuer, c.Name), certificateClaim(p.ID, c.ID)); err != nil {
 				return &StoreError{Op: op, Detail: "release certificate", Err: err}
 			}
 		case CredentialClient:
@@ -275,16 +290,26 @@ func (s *kvStore) revoke(ctx context.Context, kv kvstore.AtomicKVStore, p *Servi
 	return nil
 }
 
-// releaseUnbound releases the claim of a failed bind, unless the record holds
-// the binding: a bind whose answer was lost, or a concurrent one.
-func (s *kvStore) releaseUnbound(ctx context.Context, kv kvstore.AtomicKVStore, p *ServicePrincipal, issuer, name string) {
+// releaseUnbound releases the claim key of a failed bind, unless the record
+// holds the binding: a bind whose answer was lost, or a concurrent one.
+func (s *kvStore) releaseUnbound(ctx context.Context, kv kvstore.AtomicKVStore, p *ServicePrincipal, key, credentialID string) {
 	ctx = context.WithoutCancel(ctx)
 	now, _, err := read(ctx, kv, p.TenantID, p.ID, "release certificate")
 	var gone *NotFoundError
-	if (err != nil && !errors.As(err, &gone)) || now.certificate(issuer, name) != nil {
+	if (err != nil && !errors.As(err, &gone)) || now.credentialByID(credentialID) != nil {
 		return
 	}
-	_, _ = kv.CompareAndDelete(ctx, certificateKey(p.TenantID, issuer, name), []byte(p.ID))
+	_, _ = kv.CompareAndDelete(ctx, key, certificateClaim(p.ID, credentialID))
+}
+
+// holdsClaim reports whether the certificate of c is claimed for that binding
+// of p.
+func holdsClaim(ctx context.Context, kv kvstore.AtomicKVStore, p *ServicePrincipal, c *Credential, op string) (bool, error) {
+	held, err := kv.Get(ctx, certificateKey(p.TenantID, c.Issuer, c.Name))
+	if err != nil {
+		return false, &StoreError{Op: op, Detail: "claim lookup", Err: err}
+	}
+	return held != nil && string(held) == string(certificateClaim(p.ID, c.ID)), nil
 }
 
 // dropSecret removes the secret of a client credential that was not created.
@@ -322,6 +347,10 @@ func (p *ServicePrincipal) certificate(issuer, name string) *Credential {
 	})
 }
 
+func (p *ServicePrincipal) credentialByID(id string) *Credential {
+	return p.credential(func(c *Credential) bool { return c.ID == id })
+}
+
 func (p *ServicePrincipal) credential(match func(*Credential) bool) *Credential {
 	if p == nil {
 		return nil
@@ -347,6 +376,11 @@ func normalizeIssuer(issuer string) (string, error) {
 
 func certificateKey(tenantID, issuer, name string) string {
 	return keyPrefixCertificate + tenantID + "/" + issuer + "/" + name
+}
+
+// certificateClaim is the value of a claim: the one binding it is held for.
+func certificateClaim(principalID, credentialID string) []byte {
+	return []byte(principalID + "/" + credentialID)
 }
 
 func secretName(principalID, credentialID string) string {

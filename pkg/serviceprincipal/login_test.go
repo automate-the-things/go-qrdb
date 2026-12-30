@@ -74,7 +74,7 @@ func TestLoginByCertificate(t *testing.T) {
 	}
 
 	// A claim whose record does not hold the binding proves nothing.
-	if err := kv.Put(t.Context(), certificateKey("acme", issuerB, "worker"), []byte(p.ID)); err != nil {
+	if err := kv.Put(t.Context(), certificateKey("acme", issuerB, "worker"), certificateClaim(p.ID, bound.ID)); err != nil {
 		t.Fatal(err)
 	}
 	_, err := look.ServiceByCertificate(t.Context(), "acme", issuerB, "worker")
