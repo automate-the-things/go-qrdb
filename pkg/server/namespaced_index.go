@@ -14,13 +14,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // namespacedIndexService wraps an IndexServicer so that index names are
@@ -33,6 +36,13 @@ type namespacedIndexService struct {
 	dbGuard
 	inner  service.IndexServicer
 	prefix string
+
+	// positionScope starts every page position this view hands out, and a
+	// position without it is refused. It is set only for a dedicated
+	// database, whose empty prefix leaves nothing in the inner position to
+	// tell its index from another database's index of the same name
+	// (dedicatedPositionScope).
+	positionScope []byte
 }
 
 // Compile-time interface check.
@@ -43,6 +53,48 @@ var _ service.IndexServicer = (*namespacedIndexService)(nil)
 func newNamespacedIndexService(inner service.IndexServicer, prefix string) *namespacedIndexService {
 	return &namespacedIndexService{inner: inner, prefix: prefix}
 }
+
+// dedicatedPositionScope returns the bytes that identify a database with a
+// shard of its own in its page positions: owner, name and shard. The shard is
+// the database's incarnation, so a database created again under the name
+// refuses the positions of the one before it.
+func dedicatedPositionScope(tenantID, db string, shardID uint64) []byte {
+	if db == "" {
+		db = tenant.DefaultDatabase
+	}
+	scope := binary.AppendUvarint(nil, uint64(len(tenantID)))
+	scope = append(scope, tenantID...)
+	scope = binary.AppendUvarint(scope, uint64(len(db)))
+	scope = append(scope, db...)
+	return binary.BigEndian.AppendUint64(scope, shardID)
+}
+
+// scopePosition returns the position the caller receives for an inner one.
+// The nil position of a last page stays nil.
+func (s *namespacedIndexService) scopePosition(pos []byte) []byte {
+	if pos == nil || len(s.positionScope) == 0 {
+		return pos
+	}
+	return append(bytes.Clone(s.positionScope), pos...)
+}
+
+// unscopePosition reverses scopePosition. A position this view did not hand
+// out becomes foreignPosition, so the inner service still answers a limit out
+// of range or a missing index first, as it does for every other database.
+func (s *namespacedIndexService) unscopePosition(pos []byte) []byte {
+	if pos == nil {
+		return nil
+	}
+	inner, ok := bytes.CutPrefix(pos, s.positionScope)
+	if !ok {
+		return []byte{foreignPosition}
+	}
+	return inner
+}
+
+// foreignPosition is a page position no index issues: a position starts with
+// its layout, which is never zero, and has more than one byte.
+const foreignPosition = 0
 
 // stripByteSlices removes the namespace prefix from every entry key.
 func (s *namespacedIndexService) stripByteSlices(keys [][]byte) [][]byte {
@@ -97,6 +149,18 @@ func (s *namespacedIndexService) unscopeNotFound(err error, name string) error {
 	return &service.IndexNotFoundError{Name: name}
 }
 
+// unscopeReadError reports a failed index read under the name the caller
+// used. A malformed numeric bound keeps its operation, value and cause, and
+// is returned without the error that wrapped it, whose text holds the
+// prefixed name.
+func (s *namespacedIndexService) unscopeReadError(err error, name string) error {
+	var bound *index.InvalidNumericBoundError
+	if errors.As(err, &bound) {
+		return &index.InvalidNumericBoundError{IndexName: name, Op: bound.Op, Value: bound.Value, Err: bound.Err}
+	}
+	return s.unscopeNotFound(err, name)
+}
+
 // Query returns the entry keys matching value in the prefixed index, with the
 // namespace prefix stripped from the returned keys.
 func (s *namespacedIndexService) Query(ctx context.Context, indexName string, value []byte) ([][]byte, error) {
@@ -112,7 +176,7 @@ func (s *namespacedIndexService) Query(ctx context.Context, indexName string, va
 func (s *namespacedIndexService) Scan(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error) {
 	result, err := s.inner.Scan(ctx, s.prefix+indexName, start, end)
 	if err != nil {
-		return nil, s.unscopeNotFound(err, indexName)
+		return nil, s.unscopeReadError(err, indexName)
 	}
 	out := make(map[string][][]byte, len(result))
 	for value, keys := range result {
@@ -122,17 +186,19 @@ func (s *namespacedIndexService) Scan(ctx context.Context, indexName string, sta
 }
 
 // Page returns one page of the prefixed index, with the namespace prefix
-// stripped from the entry keys. The position is passed through both ways as
-// the index issued it: it names the prefixed index, so another database's
-// index of the same name refuses it.
+// stripped from the entry keys. A position belongs to the database that
+// returned it: under a prefix it names the prefixed index, and a dedicated
+// database adds its positionScope, so another database's index of the same
+// name refuses it.
 func (s *namespacedIndexService) Page(ctx context.Context, req index.IndexPageRequest) (*index.Page, error) {
 	name := req.IndexName
 	req.IndexName = s.prefix + name
+	req.After = s.unscopePosition(req.After)
 	page, err := s.inner.Page(ctx, req)
 	if err != nil {
 		return nil, s.unscopePageError(err, name)
 	}
-	out := &index.Page{Position: page.Position, More: page.More}
+	out := &index.Page{Position: s.scopePosition(page.Position), More: page.More}
 	if page.Entries != nil {
 		out.Entries = make([]index.PageEntry, len(page.Entries))
 	}
@@ -157,7 +223,7 @@ func (s *namespacedIndexService) unscopePageError(err error, name string) error 
 		quoted := strings.TrimSuffix(strconv.Quote(s.prefix), `"`)
 		return &index.PageUnsupportedError{IndexName: name, Reason: strings.ReplaceAll(uns.Reason, quoted, `"`)}
 	}
-	return s.unscopeNotFound(err, name)
+	return s.unscopeReadError(err, name)
 }
 
 // ListIndexes returns the names of all indexes within the namespace, with the
