@@ -169,7 +169,13 @@ var hardConfinedMaterialPrefixes = []string{
 // KV would lift another source's hold, and one forged would take a target out
 // of service, so the whole prefix is refused. holds.Store reaches it through
 // the node's own store, never through the embedded decorators.
-var hardConfinedWholePrefixes = []string{
+//
+// hardConfinedTenantRoots hold the service principals: the records, the claim
+// on each name and the claim on each certificate. A login trusts what they
+// say, so one written through the embedded KV would bind a credential with no
+// service_principals:bind_credential and no audit event.
+// serviceprincipal.Store reaches them through the node's own store.
+var hardConfinedWholePrefixes = append([]string{
 	InternalKeyPrefixSystem + "credentials/",
 	credentials.MigrationClaimPrefix,
 	credentials.MigrationImportPrefix,
@@ -189,7 +195,26 @@ var hardConfinedWholePrefixes = []string{
 	database.RootClaimKeyPrefix,
 	database.RootClaimIndexedPrefix,
 	holds.KeyPrefix,
+}, hardConfinedTenantRoots...)
+
+// hardConfinedTenantRoots are the whole-confined prefixes that are confined in
+// a tenant's own namespace too, as "<tenant>/" + root: a node with one shared
+// store keeps each tenant's service principals there under
+// tenant.IdentityNamespace, the system tenant's included, so the embedded
+// services, which carry no namespace, name them by that longer key.
+var hardConfinedTenantRoots = []string{
+	servicePrincipalConfinedPrefix,
+	servicePrincipalIndexConfinedPrefix,
 }
+
+// These duplicate pkg/serviceprincipal's unexported key prefixes: the records,
+// and the indexes that claim a name or a certificate.
+// TestHardConfined_CoversEveryRecordAServicePrincipalWrites fails if they
+// drift.
+const (
+	servicePrincipalConfinedPrefix      = "__sys:service_principals/"
+	servicePrincipalIndexConfinedPrefix = "__sys:service_principal_idx/"
+)
 
 // These duplicate pkg/database's unexported catalogExtensionPrefix,
 // catalogGenerationPrefix and catalogRevisionPrefix;
@@ -276,12 +301,113 @@ func isHardConfinedWholeKey(key string) bool {
 }
 
 // hardConfinedWholePrefix returns the entry of hardConfinedWholePrefixes
-// key lies under, or "" when it lies under none.
+// key lies under, whether at the store's root or in a tenant's namespace, or
+// "" when it lies under none.
 func hardConfinedWholePrefix(key string) string {
 	for _, p := range hardConfinedWholePrefixes {
 		if strings.HasPrefix(key, p) {
 			return p
 		}
+	}
+	_, root := splitTenantConfinedKey(key)
+	return root
+}
+
+// splitTenantConfinedKey returns the "<tenant>/" key begins with and the entry
+// of hardConfinedTenantRoots that follows it, or two empty strings when key is
+// no such key.
+func splitTenantConfinedKey(key string) (namespace, root string) {
+	slash := strings.IndexByte(key, '/')
+	if slash <= 0 {
+		return "", ""
+	}
+	for _, p := range hardConfinedTenantRoots {
+		if strings.HasPrefix(key[slash+1:], p) {
+			return key[:slash+1], p
+		}
+	}
+	return "", ""
+}
+
+// anyTenantUnder reports whether a tenant's namespace can begin with prefix,
+// which holds no '/': any can but one with a control byte or one inside the
+// internal namespace, neither of which a tenant ID may have
+// (tenant.ValidateTenantID).
+func anyTenantUnder(prefix string) bool {
+	if strings.HasPrefix(prefix, InternalKeyPrefixSystem) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		if prefix[i] < ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+// tenantConfinedPrefixOverlaps is hardConfinedPrefixOverlaps for the roots
+// confined in a tenant's namespace. A prefix that does not end the tenant's
+// name can reach any tenant whose name continues it.
+func tenantConfinedPrefixOverlaps(prefix string) bool {
+	slash := strings.IndexByte(prefix, '/')
+	if slash < 0 {
+		return anyTenantUnder(prefix)
+	}
+	rest := prefix[slash+1:]
+	for _, p := range hardConfinedTenantRoots {
+		if slash > 0 && (strings.HasPrefix(p, rest) || strings.HasPrefix(rest, p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// tenantConfinedOverlapRanges is hardConfinedOverlapRanges for the roots
+// confined in a tenant's namespace, over a range with an end. A range within
+// one tenant's namespace is cut to that tenant's confined records. A range
+// that spans namespaces can hold those of any number of tenants, so it is
+// returned whole.
+func tenantConfinedOverlapRanges(start, end string) [][2][]byte {
+	// Every key of the range begins with prefix.
+	prefix := start
+	for prefix != "" && !withinPrefix(end, prefix) {
+		prefix = prefix[:len(prefix)-1]
+	}
+	slash := strings.IndexByte(prefix, '/')
+	if slash < 0 {
+		if !anyTenantUnder(prefix) || (prefix == start && end <= start+" ") {
+			return nil
+		}
+		return [][2][]byte{{[]byte(start), []byte(end)}}
+	}
+	var out [][2][]byte
+	for _, p := range hardConfinedTenantRoots {
+		root := prefix[:slash+1] + p
+		from, to := max(start, root), min(end, confinedPrefixEnd(root))
+		if slash > 0 && from < to {
+			out = append(out, [2][]byte{[]byte(from), []byte(to)})
+		}
+	}
+	return out
+}
+
+// withinPrefix reports whether every key below end, from one that begins with
+// prefix on, begins with prefix too.
+func withinPrefix(end, prefix string) bool {
+	bound := confinedPrefixEnd(prefix)
+	return bound != "" && end <= bound
+}
+
+// confinedPrefixEnd returns the smallest string that sorts after every key
+// under prefix, or "" when there is none.
+func confinedPrefixEnd(prefix string) string {
+	b := []byte(prefix)
+	for len(b) > 0 {
+		if b[len(b)-1] != 0xFF {
+			b[len(b)-1]++
+			return string(b)
+		}
+		b = b[:len(b)-1]
 	}
 	return ""
 }
@@ -321,7 +447,8 @@ func isHardConfinedRoot(prefix string) bool {
 			return true
 		}
 	}
-	return false
+	namespace, root := splitTenantConfinedKey(prefix)
+	return root != "" && prefix == namespace+root
 }
 
 // hardConfinedRangeOverlaps reports whether the half-open byte range
@@ -329,6 +456,10 @@ func isHardConfinedRoot(prefix string) bool {
 // as a single-key probe at start, matching this codebase's own convention
 // for a Range/Op whose end is nil or empty: "only the key at start", not
 // "unbounded above" (see MVCCKVServicer.Range and lock.Op.RangeEnd).
+//
+// A range that begins outside the records confined in a tenant's namespace and
+// may reach them is not reported here: whether one is there is the store's to
+// say (tenantConfinedOverlapRanges).
 func hardConfinedRangeOverlaps(start, end string) bool {
 	if end == "" {
 		return isHardConfinedKey(start)
@@ -338,7 +469,7 @@ func hardConfinedRangeOverlaps(start, end string) bool {
 			return true
 		}
 	}
-	return false
+	return start < end && isHardConfinedWholeKey(start)
 }
 
 // hardConfinedPrefixOverlaps reports whether an enumeration or watch
@@ -347,6 +478,12 @@ func hardConfinedRangeOverlaps(start, end string) bool {
 // confined namespace lies inside prefix (a broader sweep -- "__sys:", "",
 // or any other ancestor prefix -- that would reach it too).
 func hardConfinedPrefixOverlaps(prefix string) bool {
+	return rootConfinedPrefixOverlaps(prefix) || tenantConfinedPrefixOverlaps(prefix)
+}
+
+// rootConfinedPrefixOverlaps is hardConfinedPrefixOverlaps for the namespaces
+// confined at the root of a store.
+func rootConfinedPrefixOverlaps(prefix string) bool {
 	for _, p := range hardConfinedAllPrefixes {
 		if strings.HasPrefix(p, prefix) || strings.HasPrefix(prefix, p) {
 			return true
@@ -359,11 +496,19 @@ func hardConfinedPrefixOverlaps(prefix string) bool {
 // every hard-confined prefix's own [prefix, prefixEnd) that it overlaps --
 // usually zero or one entry, two only when the caller's own range spans
 // more than one confined prefix (an unprefixed "__sys:" sweep spans both).
+// A range that spans tenants' namespaces is its own single entry, since each
+// of them can hold a confined record (tenantConfinedOverlapRanges).
 // Each returned sub-range is a clamp a caller has already established
 // overlaps (hardConfinedRangeOverlaps) and needs scoped to exactly its own
 // confined portion, e.g. for a dedicated count-only sub-query.
 func hardConfinedOverlapRanges(start, end []byte) [][2][]byte {
 	var out [][2][]byte
+	if string(start) < string(end) {
+		out = tenantConfinedOverlapRanges(string(start), string(end))
+		if len(out) == 1 && string(out[0][0]) == string(start) && string(out[0][1]) == string(end) {
+			return out
+		}
+	}
 	for i, p := range hardConfinedAllPrefixes {
 		pEnd := hardConfinedPrefixEnds[i]
 		overlaps := false
@@ -418,7 +563,8 @@ func isHardConfinedKeyForScan(key, scanPrefix string) bool {
 			return true
 		}
 	}
-	return false
+	namespace, root := splitTenantConfinedKey(key)
+	return root != "" && !strings.HasPrefix(scanPrefix, namespace+root)
 }
 
 // filterHardConfinedKeys returns a new slice with every key

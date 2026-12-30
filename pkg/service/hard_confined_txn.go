@@ -74,7 +74,86 @@ func hardConfinedOpenRangeOverlaps(start string) bool {
 			return true
 		}
 	}
-	return false
+	return isHardConfinedWholeKey(start)
+}
+
+// openRangeTenantEnd sorts after every tenant's namespace: a tenant ID is
+// UTF-8 text, and no text begins with this byte or one above it.
+const openRangeTenantEnd = "\xf8"
+
+// tenantRangesToProbe returns the parts of a proposal's ranges that may hold
+// records confined in a tenant's namespace and that cannot be filtered out of
+// its answer: those of its compares, of its ranged deletes, and of its reads
+// that answer a count or a page.
+func tenantRangesToProbe(compares []Compare, opSets ...[]Op) [][2][]byte {
+	var out [][2][]byte
+	add := func(start, end string) {
+		if start < end {
+			out = append(out, tenantConfinedOverlapRanges(start, end)...)
+		}
+	}
+	for _, c := range compares {
+		add(string(c.Key), string(c.RangeEnd))
+	}
+	for _, ops := range opSets {
+		for _, op := range ops {
+			switch {
+			case op.Type == OpTxn && op.Txn != nil:
+				out = append(out, tenantRangesToProbe(op.Txn.Compares, op.Txn.Success, op.Txn.Failure)...)
+			case (op.Type == OpGet || op.Type == OpRange) && !op.CountOnly && op.Limit == 0:
+			case op.OpenEnd:
+				add(string(op.Key), openRangeTenantEnd)
+			default:
+				add(string(op.Key), string(op.RangeEnd))
+			}
+		}
+	}
+	return out
+}
+
+// refuseHeldRecords refuses a proposal when one of the ranges, read through
+// the wrapped service, holds a confined record. An ordinary range over a
+// namespace no service principal lives in is therefore open. A record created
+// after this read is not seen: a range can then remove it or compare against
+// it, but never write one or read one's content.
+func refuseHeldRecords(ctx context.Context, ranges [][2][]byte, read func(context.Context, []Op) ([]OpResponse, error)) error {
+	if len(ranges) == 0 {
+		return nil
+	}
+	ops := make([]Op, len(ranges))
+	for i, r := range ranges {
+		ops[i] = Op{Type: OpRange, Key: r[0], RangeEnd: r[1], KeysOnly: true}
+	}
+	responses, err := read(ctx, ops)
+	if err != nil {
+		return err
+	}
+	for _, resp := range responses {
+		if len(filterHardConfinedKeyValues(resp.Kvs)) != len(resp.Kvs) {
+			return &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
+		}
+	}
+	return nil
+}
+
+// stripHardConfined removes the confined records from the answers of a
+// transaction or batch, nested ones included, and from the counts of its
+// reads.
+func stripHardConfined(responses []OpResponse) {
+	for i := range responses {
+		r := &responses[i]
+		if len(r.Kvs) > 0 {
+			visible := filterHardConfinedKeyValues(r.Kvs)
+			r.Count -= int64(len(r.Kvs) - len(visible))
+			r.Kvs = visible
+		}
+		if len(r.PrevKvs) > 0 {
+			r.PrevKvs = filterHardConfinedKeyValues(r.PrevKvs)
+		}
+		if r.Txn != nil {
+			stripHardConfined(r.Txn.Responses)
+		}
+	}
 }
 
 // hardConfinedTxn wraps a TransactionServicer, refusing any Execute /
@@ -129,6 +208,16 @@ func NewHardConfinedTransaction(svc TransactionServicer) TransactionServicer {
 	return &hardConfinedTxn{TransactionServicer: svc}
 }
 
+func (h *hardConfinedTxn) refuseHeldRecords(ctx context.Context, ranges [][2][]byte) error {
+	return refuseHeldRecords(ctx, ranges, func(ctx context.Context, ops []Op) ([]OpResponse, error) {
+		resp, err := h.TransactionServicer.Execute(ctx, nil, ops, nil)
+		if err != nil {
+			return nil, err
+		}
+		return resp.Responses, nil
+	})
+}
+
 func (h *hardConfinedTxn) Execute(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
@@ -136,7 +225,14 @@ func (h *hardConfinedTxn) Execute(ctx context.Context, compares []Compare, succe
 	if opsOrComparesTouchHardConfined(compares, successOps, failureOps) {
 		return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
 	}
-	return h.TransactionServicer.Execute(ctx, compares, successOps, failureOps)
+	if err := h.refuseHeldRecords(ctx, tenantRangesToProbe(compares, successOps, failureOps)); err != nil {
+		return nil, err
+	}
+	resp, err := h.TransactionServicer.Execute(ctx, compares, successOps, failureOps)
+	if resp != nil {
+		stripHardConfined(resp.Responses)
+	}
+	return resp, err
 }
 
 func (h *hardConfinedTxn) ExecuteWithMode(ctx context.Context, compares []Compare, successOps, failureOps []Op, mode writemode.Mode) (*TransactionResponse, error) {
@@ -146,7 +242,14 @@ func (h *hardConfinedTxn) ExecuteWithMode(ctx context.Context, compares []Compar
 	if opsOrComparesTouchHardConfined(compares, successOps, failureOps) {
 		return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
 	}
-	return h.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
+	if err := h.refuseHeldRecords(ctx, tenantRangesToProbe(compares, successOps, failureOps)); err != nil {
+		return nil, err
+	}
+	resp, err := h.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
+	if resp != nil {
+		stripHardConfined(resp.Responses)
+	}
+	return resp, err
 }
 
 func (h *hardConfinedTxn) ExecuteEntity(ctx context.Context, req *TransactionEntityRequest) (*TransactionEntityResponse, error) {
@@ -249,18 +352,42 @@ func (e *HardConfinedImportGuardUnavailableError) Error() string {
 	return "service: Import has no hard-confinement guard to enforce on this BatchServicer and refuses rather than import unguarded"
 }
 
+func (h *hardConfinedBatch) refuseHeldRecords(ctx context.Context, ranges [][2][]byte) error {
+	return refuseHeldRecords(ctx, ranges, func(ctx context.Context, ops []Op) ([]OpResponse, error) {
+		resp, err := h.BatchServicer.Execute(ctx, ops)
+		if err != nil {
+			return nil, err
+		}
+		return resp.Responses, nil
+	})
+}
+
 func (h *hardConfinedBatch) Execute(ctx context.Context, ops []Op) (*BatchResponse, error) {
 	if opsOrComparesTouchHardConfined(nil, ops) {
 		return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
 	}
-	return h.BatchServicer.Execute(ctx, ops)
+	if err := h.refuseHeldRecords(ctx, tenantRangesToProbe(nil, ops)); err != nil {
+		return nil, err
+	}
+	resp, err := h.BatchServicer.Execute(ctx, ops)
+	if resp != nil {
+		stripHardConfined(resp.Responses)
+	}
+	return resp, err
 }
 
 func (h *hardConfinedBatch) ExecuteWithMode(ctx context.Context, ops []Op, mode writemode.Mode) (*BatchResponse, error) {
 	if opsOrComparesTouchHardConfined(nil, ops) {
 		return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
 	}
-	return h.BatchServicer.ExecuteWithMode(ctx, ops, mode)
+	if err := h.refuseHeldRecords(ctx, tenantRangesToProbe(nil, ops)); err != nil {
+		return nil, err
+	}
+	resp, err := h.BatchServicer.ExecuteWithMode(ctx, ops, mode)
+	if resp != nil {
+		stripHardConfined(resp.Responses)
+	}
+	return resp, err
 }
 
 func (h *hardConfinedBatch) ExecuteEntity(ctx context.Context, req *BatchEntityRequest) (*BatchEntityResponse, error) {

@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
@@ -100,7 +101,7 @@ func (h *hardConfinedMVCC) CompactionPolicy(ctx context.Context) (*compaction.Po
 func (h *hardConfinedMVCC) MovePrefix(ctx context.Context, req *MovePrefixRequest) (int64, error) {
 	if req != nil {
 		for _, p := range []string{req.Src, req.Dst} {
-			if hardConfinedPrefixOverlaps(p) {
+			if rootConfinedPrefixOverlaps(p) || isHardConfinedWholeKey(p) {
 				return 0, &HardConfinedKeyError{Key: p}
 			}
 		}
@@ -120,7 +121,43 @@ func (h *hardConfinedMVCC) MovePrefix(ctx context.Context, req *MovePrefixReques
 	if !ok {
 		return 0, &PrefixMoveUnsupportedError{}
 	}
+	if err := ValidateMovePrefix(req); err != nil {
+		return 0, err
+	}
+	req, err := h.pinTenantMove(ctx, req)
+	if err != nil {
+		return 0, err
+	}
 	return mover.MovePrefix(ctx, req)
+}
+
+// pinTenantMove refuses a move that would carry a record confined in a
+// tenant's namespace away, or put a key where one belongs. Only a prefix that
+// can span a tenant's namespace needs the look: its keys are listed, and the
+// request returned moves exactly those. It compares that each still exists,
+// and the move itself refuses any other number of keys, so none can join the
+// source between the look and the move.
+func (h *hardConfinedMVCC) pinTenantMove(ctx context.Context, req *MovePrefixRequest) (*MovePrefixRequest, error) {
+	if !tenantConfinedPrefixOverlaps(req.Src) && !tenantConfinedPrefixOverlaps(req.Dst) {
+		return req, nil
+	}
+	kvs, _, _, err := h.mvcc.Range(ctx, []byte(req.Src), []byte(confinedPrefixEnd(req.Src)), WithKeysOnly())
+	if err != nil {
+		return nil, err
+	}
+	pinned := *req
+	pinned.Compares = append([]Compare(nil), req.Compares...)
+	for _, kv := range kvs {
+		key := string(kv.Key)
+		if isHardConfinedKey(key) || isHardConfinedKey(req.Dst+key[len(req.Src):]) {
+			return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
+		}
+		pinned.Compares = append(pinned.Compares, Compare{Key: kv.Key, Target: CompareVersion, Result: CompareGreater})
+	}
+	if int64(len(kvs)) != req.ExpectedKeys {
+		return nil, &CommandConflictError{Message: fmt.Sprintf("move of prefix %q: live count %d, expected %d", req.Src, len(kvs), req.ExpectedKeys)}
+	}
+	return &pinned, nil
 }
 
 // SetCompactionPolicy forwards to the wrapped servicer.
@@ -212,13 +249,17 @@ func (h *hardConfinedMVCC) Range(ctx context.Context, start, end []byte, opts ..
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	visible := filterHardConfinedKeyValues(kvs)
+	if rangeAnswersEveryKey(opts) {
+		return visible, count - int64(len(kvs)-len(visible)), revision, nil
+	}
 	confined, err := h.confinedCountInRange(ctx, start, end, opts, func(ctx context.Context, s, e []byte, ro ...RangeOption) ([]*KeyValue, int64, int64, error) {
 		return h.mvcc.Range(ctx, s, e, ro...)
 	})
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return filterHardConfinedKeyValues(kvs), count - confined, revision, nil
+	return visible, count - confined, revision, nil
 }
 
 func (h *hardConfinedMVCC) RangeWithConsistency(ctx context.Context, start, end []byte, opts consistency.ReadOptions, rangeOpts ...RangeOption) ([]*KeyValue, int64, int64, error) {
@@ -229,13 +270,24 @@ func (h *hardConfinedMVCC) RangeWithConsistency(ctx context.Context, start, end 
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	visible := filterHardConfinedKeyValues(kvs)
+	if rangeAnswersEveryKey(rangeOpts) {
+		return visible, count - int64(len(kvs)-len(visible)), revision, nil
+	}
 	confined, err := h.confinedCountInRange(ctx, start, end, rangeOpts, func(ctx context.Context, s, e []byte, ro ...RangeOption) ([]*KeyValue, int64, int64, error) {
 		return h.mvcc.RangeWithConsistency(ctx, s, e, opts, ro...)
 	})
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return filterHardConfinedKeyValues(kvs), count - confined, revision, nil
+	return visible, count - confined, revision, nil
+}
+
+// rangeAnswersEveryKey reports whether a range with these options returns
+// every key it counts, so the confined ones can be counted in its answer.
+func rangeAnswersEveryKey(opts []RangeOption) bool {
+	resolved := ApplyRangeOptions(opts)
+	return !resolved.CountOnly && resolved.Limit == 0 && resolved.Page == nil
 }
 
 // confinedCountInRange returns how many hard-confined keys fall within
@@ -263,7 +315,7 @@ func (h *hardConfinedMVCC) confinedCountInRange(ctx context.Context, start, end 
 	if len(ranges) == 0 {
 		return 0, nil
 	}
-	var subOpts []RangeOption
+	subOpts := []RangeOption{WithKeysOnly()}
 	if resolved := ApplyRangeOptions(callerOpts); resolved.Revision != 0 {
 		subOpts = append(subOpts, WithRevision(resolved.Revision))
 	}
