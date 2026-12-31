@@ -1085,8 +1085,9 @@ func (s *RebalanceService) buildShardPlacementIndex(ctx context.Context) (map[ui
 // Failure semantics:
 //   - Step 0 (leader-routing): no mutation has occurred; safe to forward
 //     and retry in full.
-//   - Step 0 (leader-transfer): leadership did not move off the source. No
-//     mutation has occurred, and the move is counted as failed.
+//   - Step 0 (leader-transfer): the source is on this node, and no leader
+//     other than the source was confirmed. No mutation has occurred, and the
+//     move is counted as failed.
 //   - Steps 1–3 fail: no placement change has been made; the move is
 //     counted as failed and the cluster is left in its pre-move state.
 //   - Step 4 (add-placement/add-observer) fails: see addObserverReplica.
@@ -1270,10 +1271,15 @@ func (s *RebalanceService) checkMoveFence(ctx context.Context, tenantID string) 
 // source is a different (non-executing) replica and this case can never
 // recur for the same request.
 //
-// A transfer that fails or times out is returned as the error, and the MOVE
-// must not run here either. This node may still lead, and is the replica to be
-// removed; and the repeated transfer can outlast the wait, during which the
-// leader refuses the AddObserver whose replica is by then in the placement.
+// A source on this node therefore never runs its own MOVE. While no leader is
+// known this node may still win the election, so resolveMoveLeader first waits
+// for a leader, and reads it again after the transfer. Only a confirmed leader
+// other than the source is reported. No known leader, a transfer that fails or
+// times out, and a source that still leads are returned as the error: this node
+// may lead, and is the replica to be removed; and the repeated transfer can
+// outlast the wait, during which the leader refuses the AddObserver whose
+// replica is by then in the placement. A group whose source is its only voter
+// is refused with *RebalanceSoleReplicaError for the same reason.
 //
 // 2. Self holds no replica of the group at all (the request was submitted
 // to, or forwarded to, a node outside the dedicated group). Naively
@@ -1317,18 +1323,42 @@ func (s *RebalanceService) resolveMoveLeader(ctx context.Context, move Rebalance
 		return true, "", nil
 	}
 
+	if err := waitForShardLeaderKnown(ctx, s.raftHost, p.ShardID, defaultScaleLeaderWaitTimeout, defaultScaleLeaderWaitInterval); err != nil {
+		return false, "", err
+	}
 	if err := transferLeadershipAwayFromRemoved(ctx, s.raftHost, s.host, s.logger, p, p.ShardID, srcReplica.ReplicaID); err != nil {
 		return false, "", err
 	}
 
-	newIsLocalLeader, newLeaderAddr, _ := resolveGroupLeader(ctx, s.raftHost, s.selfNodeID, p)
-	if newIsLocalLeader {
-		// Should not happen (the transfer reported success), but degrade to
-		// local execution rather than forward to an address that is
-		// actually still this node.
-		return true, "", nil
+	leaderID, known, err := s.raftHost.LeaderReplicaID(ctx, p.ShardID)
+	if err != nil {
+		return false, "", err
 	}
-	return false, newLeaderAddr, nil
+	if !known {
+		return false, "", &ShardLeaderTimeoutError{ShardID: p.ShardID, Timeout: defaultScaleLeaderWaitTimeout}
+	}
+	if leaderID == srcReplica.ReplicaID {
+		return false, "", sourceStillLeadsError(p, move.FromNode, leaderID)
+	}
+	for _, r := range p.Replicas {
+		if r.ReplicaID == leaderID {
+			return false, r.RaftAddr, nil
+		}
+	}
+	// The leader joined after p was read, so its address is not known here.
+	return false, "", nil
+}
+
+// sourceStillLeadsError is the refusal of a move whose source, replica
+// sourceID of p on fromNode, leads the group after the leadership transfer: no
+// other voter exists to take the leadership, or the source has it again.
+func sourceStillLeadsError(p *placement.Placement, fromNode string, sourceID uint64) error {
+	for _, r := range p.Replicas {
+		if r.ReplicaID != sourceID && r.State == placement.ReplicaStateActive {
+			return &LeaderTransferTimeoutError{ShardID: p.ShardID, FromReplicaID: sourceID, Timeout: defaultLeaderTransferWaitTimeout}
+		}
+	}
+	return &RebalanceSoleReplicaError{ShardID: p.ShardID, FromNode: fromNode}
 }
 
 // findReplicaByAddr returns the Replica whose NodeID or RaftAddr matches addr

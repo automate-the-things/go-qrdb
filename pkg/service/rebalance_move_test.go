@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -607,10 +608,130 @@ func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferRefused(t *testi
 	}
 }
 
-// refusedSelfSourceMove moves a replica off node-a, which runs the move and
-// leads the group through host, and returns the refusal. It fails unless the
-// move stopped at the transfer with the placement and membership unchanged.
+// lateLeaderHost is a RaftHost whose group has no known leader until electedAt.
+// From then on it answers as the fakeRaftHost it wraps.
+type lateLeaderHost struct {
+	*fakeRaftHost
+	electedAt time.Time
+}
+
+func (h *lateLeaderHost) LeaderReplicaID(ctx context.Context, shardID uint64) (uint64, bool, error) {
+	if time.Now().Before(h.electedAt) {
+		return 0, false, nil
+	}
+	return h.fakeRaftHost.LeaderReplicaID(ctx, shardID)
+}
+
+// TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceLeaderUnknown verifies
+// that a move whose source is this node waits for the group's leader and never
+// runs here. An election the source wins makes it the replica the move would
+// remove while it leads.
+func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceLeaderUnknown(t *testing.T) {
+	const election = time.Second
+
+	t.Run("source elected and does not hand over", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferNoop: true}
+			mve := selfSourceMove(t, &lateLeaderHost{fakeRaftHost: host, electedAt: time.Now().Add(election)}, host)
+			var lte *LeaderTransferTimeoutError
+			if mve.Step != "leader-transfer" || !errors.As(mve, &lte) || lte.FromReplicaID != 1 {
+				t.Errorf("move = %v, want *LeaderTransferTimeoutError for replica 1 at step leader-transfer", mve)
+			}
+		})
+	})
+
+	t.Run("source elected and hands over", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+			mve := selfSourceMove(t, &lateLeaderHost{fakeRaftHost: host, electedAt: time.Now().Add(election)}, host)
+			var nle *NotLeaderError
+			if mve.Step != "leader-routing" || !errors.As(mve, &nle) || nle.LeaderAddress != "node-b:9100" {
+				t.Errorf("move = %v, want *NotLeaderError naming node-b:9100", mve)
+			}
+			if len(host.transferCalls) != 1 {
+				t.Errorf("%d transfer requests, want 1", len(host.transferCalls))
+			}
+		})
+	})
+
+	t.Run("another replica elected", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			host := &fakeRaftHost{leaderID: 2, leaderOK: true}
+			mve := selfSourceMove(t, &lateLeaderHost{fakeRaftHost: host, electedAt: time.Now().Add(election)}, host)
+			var nle *NotLeaderError
+			if mve.Step != "leader-routing" || !errors.As(mve, &nle) || nle.LeaderAddress != "node-b:9100" {
+				t.Errorf("move = %v, want *NotLeaderError naming node-b:9100", mve)
+			}
+			if len(host.transferCalls) != 0 {
+				t.Errorf("%d transfer requests, want none", len(host.transferCalls))
+			}
+		})
+	})
+
+	t.Run("no leader elected", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			mve := refusedSelfSourceMove(t, &fakeRaftHost{})
+			var slt *ShardLeaderTimeoutError
+			if !errors.As(mve, &slt) || slt.ShardID != 10 {
+				t.Errorf("cause = %v, want *ShardLeaderTimeoutError for shard 10", mve.Err)
+			}
+		})
+	})
+}
+
+// TestMoveTenantGroupShard_LeaderRouting_SelfIsSoleVoter verifies that the
+// only voter of a dedicated group is not moved off the node that runs it: no
+// other replica can take the leadership the move has to take away first.
+func TestMoveTenantGroupShard_LeaderRouting_SelfIsSoleVoter(t *testing.T) {
+	p := &placement.Placement{
+		TenantID: "acme", Database: "db1", ShardID: 10, RF: 1,
+		Replicas: []placement.Replica{
+			{ReplicaID: 1, NodeID: "node-a:9100", RaftAddr: "node-a:9100", State: placement.ReplicaStateActive},
+		},
+	}
+	store := newTestPlacementStore(t, p)
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+	svc := &RebalanceService{
+		host:           hostForMove(t),
+		placementStore: store,
+		selfNodeID:     "node-a:9100",
+		raftHost:       host,
+		logger:         testLogger(),
+	}
+
+	err := svc.moveTenantGroupShard(context.Background(), RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}, p)
+	var mve *RebalanceMoveError
+	var sole *RebalanceSoleReplicaError
+	if !errors.As(err, &mve) || mve.Step != "leader-transfer" || !errors.As(err, &sole) {
+		t.Fatalf("moveTenantGroupShard = %v, want *RebalanceSoleReplicaError at step leader-transfer", err)
+	}
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
+		t.Errorf("membership changed: %d AddObserver and %d RemoveFollowerNode calls, want none", len(host.observerCalls), len(host.removeCalls))
+	}
+	current, err := store.Get(context.Background(), p.TenantID, p.Database)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if len(current.Replicas) != 1 {
+		t.Errorf("placement holds %d replicas, want the 1 it had", len(current.Replicas))
+	}
+}
+
+// refusedSelfSourceMove runs selfSourceMove on host and fails unless the move
+// stopped at the leadership transfer.
 func refusedSelfSourceMove(t *testing.T, host *fakeRaftHost) *RebalanceMoveError {
+	t.Helper()
+	mve := selfSourceMove(t, host, host)
+	if mve.Step != "leader-transfer" {
+		t.Fatalf("moveTenantGroupShard = %v, want *RebalanceMoveError at step leader-transfer", mve)
+	}
+	return mve
+}
+
+// selfSourceMove moves a replica off node-a, which runs the move on host, and
+// returns the refusal. calls is the fake that records host's requests. It
+// fails unless the move left the placement and the membership unchanged.
+func selfSourceMove(t *testing.T, host RaftHost, calls *fakeRaftHost) *RebalanceMoveError {
 	t.Helper()
 	p := newTestPlacement("acme", "db1", 10)
 	store := newTestPlacementStore(t, p)
@@ -624,19 +745,19 @@ func refusedSelfSourceMove(t *testing.T, host *fakeRaftHost) *RebalanceMoveError
 
 	move := RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}
 	err := svc.moveTenantGroupShard(context.Background(), move, p)
-	var mve *RebalanceMoveError
-	if !errors.As(err, &mve) || mve.Step != "leader-transfer" {
-		t.Fatalf("moveTenantGroupShard = %v, want *RebalanceMoveError at step leader-transfer", err)
+	if len(calls.observerCalls) != 0 || len(calls.removeCalls) != 0 {
+		t.Errorf("membership changed: %d AddObserver and %d RemoveFollowerNode calls, want none", len(calls.observerCalls), len(calls.removeCalls))
 	}
-	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
-		t.Errorf("membership changed: %d AddObserver and %d RemoveFollowerNode calls, want none", len(host.observerCalls), len(host.removeCalls))
-	}
-	current, err := store.Get(context.Background(), p.TenantID, p.Database)
-	if err != nil {
-		t.Fatalf("store.Get: %v", err)
+	current, gerr := store.Get(context.Background(), p.TenantID, p.Database)
+	if gerr != nil {
+		t.Fatalf("store.Get: %v", gerr)
 	}
 	if len(current.Replicas) != 2 {
 		t.Errorf("placement holds %d replicas, want the 2 it had", len(current.Replicas))
+	}
+	var mve *RebalanceMoveError
+	if !errors.As(err, &mve) {
+		t.Fatalf("moveTenantGroupShard = %v, want *RebalanceMoveError", err)
 	}
 	return mve
 }
