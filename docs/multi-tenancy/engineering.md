@@ -69,6 +69,7 @@ type TenantAdminCredential struct {
 }
 ```
 
+Every path that creates a tenant refuses an ID no certificate could name.
 Before any write, `OnboardTenant` calls
 `tenant.ValidateTenantIDTrustDomain(req.ID, clusterTrustDomain)`, which
 returns a `*tenant.TenantTrustDomainError` for an ID that
@@ -80,6 +81,16 @@ every other transport. The check lives in the service, not a transport, so every
 transport and the CLI refuse the same IDs;
 `TestTenant_CLI_TrustDomainRefusal_PerProtocol` drives the refusal through the
 CLI on each.
+
+Both `CreateTenant` implementations (`TenantService` and the seal-off KV
+service) make the same check themselves, so a caller that does not go through
+onboarding is refused too. It runs after the reserved-id check, whose errors it
+leaves as they are, and before the first store read. The cluster trust domain
+reaches `CreateTenant` through the tenant store the node builds
+(`pkg/server/lifecycle/kv_adapter.go`, `ClusterTrustDomain`); over a store that
+names none, only the name is checked. First boot's internal creation of the
+`system` tenant is not compared with the cluster trust domain. Only a create is
+checked: a stored tenant with such an ID is still read and deleted.
 
 `OnboardTenant` calls `bootstrap.ProvisionTenant` with
 `AdminEnrollment: AdminEnrollCert`, `Exclusive: true` and
