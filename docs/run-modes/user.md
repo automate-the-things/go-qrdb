@@ -97,8 +97,8 @@ from the last revision it saw.
 ## Troubleshooting
 
 **"requires mode: raft" or "cluster operation not supported".** The feature
-needs a cluster: the etcd listener, membership or a snapshot. Rebalance and
-shard backup need one too. Move to raft mode — a single-node raft server is enough — or do without
+needs a cluster: the etcd listener, membership or a snapshot. Rebalance needs
+one too. Move to raft mode — a single-node raft server is enough — or do without
 it.
 
 **A capability reports `false` and you do not know why.** Three possibilities:

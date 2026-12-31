@@ -1633,6 +1633,48 @@ func TestBuildServices_BackupSink_NilKeepsInMemory(t *testing.T) {
 	}
 }
 
+// errUnitsCaptured is what capturedUnits' capture fails with.
+var errUnitsCaptured = errors.New("units captured")
+
+// capturedUnits is a standalone node's units whose capture is recognised by
+// its error.
+type capturedUnits struct{ service.StandaloneUnitProvider }
+
+func (capturedUnits) Capture(context.Context, []service.BackupUnit) (*service.StandaloneCapture, error) {
+	return nil, errUnitsCaptured
+}
+
+// TestBuildServices_StandaloneUnits_Wired verifies that Infra.StandaloneUnits
+// reaches Node.Backup: a backup captures the node's units, and no shard.
+func TestBuildServices_StandaloneUnits_Wired(t *testing.T) {
+	keyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(keyDir, "backup.key"), bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := newLocalHost()
+	defer func() { _ = host.Close() }()
+
+	hub := watch.NewHub()
+	defer hub.Close()
+
+	node, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
+		Host:            host,
+		WatchHub:        hub,
+		DataDir:         t.TempDir(),
+		KeyDir:          keyDir,
+		StandaloneUnits: capturedUnits{},
+	})
+	if err != nil {
+		t.Fatalf("BuildServices: %v", err)
+	}
+	defer func() { _ = node.Stop(context.Background()) }()
+
+	_, err = node.Backup.CreateBackup(context.Background(), service.BackupOptions{Destination: "local", KeyRef: "backup.key"})
+	if !errors.Is(err, errUnitsCaptured) {
+		t.Fatalf("CreateBackup = %v; want the units' capture", err)
+	}
+}
+
 // THE SEAL-DISABLED NODE. BuildServices explicitly supports SealBarrier ==
 // nil, and in that branch it used to leave n.User and n.Role on the raw
 // unconfined store — so two prefix tenants on an embedded node with
