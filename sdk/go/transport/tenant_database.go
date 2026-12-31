@@ -64,6 +64,9 @@ func (t *TenantDatabaseClient) GetDatabase(ctx context.Context, name string) (*D
 	if err != nil {
 		return nil, err
 	}
+	if info.Name != name {
+		return nil, &DatabaseNotFoundError{Name: name}
+	}
 	if !t.owns(info.TenantID) {
 		return nil, &TenantDatabaseAccessDeniedError{TenantID: t.tenantID, Database: name}
 	}
@@ -194,6 +197,9 @@ func (t *TenantDatabaseClient) verifyOwnership(ctx context.Context, name string)
 	info, err := t.inner.GetDatabase(ctx, name)
 	if err != nil {
 		return err
+	}
+	if info.Name != name {
+		return &DatabaseNotFoundError{Name: name}
 	}
 	if !t.owns(info.TenantID) {
 		return &TenantDatabaseAccessDeniedError{TenantID: t.tenantID, Database: name}

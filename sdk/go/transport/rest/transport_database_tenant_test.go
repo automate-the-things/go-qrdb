@@ -132,6 +132,57 @@ func TestTenantDatabaseClient_SystemTenantOverREST(t *testing.T) {
 	}
 }
 
+// TestDatabaseNamedList_OverREST: GET /v1/databases/list is the listing, and
+// the client still finds a database named list, says so when there is none, and
+// reaches another tenant's as little as any other name.
+func TestDatabaseNamedList_OverREST(t *testing.T) {
+	for _, tenantID := range []string{tenantid.System, "acme"} {
+		t.Run(tenantID, func(t *testing.T) {
+			fx := servicetest.NewShamirDatabaseOwnedBy(t, "acme", "vault", 2, 2)
+			if _, err := fx.Service.CreateForTenant(tenant.WithTenantID(t.Context(), "globex"),
+				database.DatabaseConfig{Name: "list", Backend: database.BackendMemory}); err != nil {
+				t.Fatal(err)
+			}
+			rt := newDatabaseClientAs(t, fx.Service, databaseAdmin(tenantID))
+			client, err := transport.WithTenantDatabase(rt, tenantID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertNoneNamedList := func(when string) {
+				t.Helper()
+				_, plainErr := rt.GetDatabase(t.Context(), "list")
+				_, getErr := client.GetDatabase(t.Context(), "list")
+				dropErr := client.DropDatabase(t.Context(), "list")
+				for op, err := range map[string]error{"Transport.GetDatabase": plainErr, "GetDatabase": getErr, "DropDatabase": dropErr} {
+					var notFound *transport.DatabaseNotFoundError
+					if !errors.As(err, &notFound) || notFound.Name != "list" {
+						t.Errorf("%s %s = %v, want *transport.DatabaseNotFoundError naming list", op, when, err)
+					}
+				}
+			}
+			assertNoneNamedList("before the create")
+
+			if _, err := client.CreateDatabase(t.Context(), transport.CreateDatabaseRequest{Name: "list", Backend: "memory"}); err != nil {
+				t.Fatalf("CreateDatabase: %v", err)
+			}
+			info, err := client.GetDatabase(t.Context(), "list")
+			if err != nil {
+				t.Fatalf("GetDatabase: %v", err)
+			}
+			if info.Name != "list" || info.Backend != "memory" || !info.CompactionUnavailable {
+				t.Errorf("GetDatabase = %+v, want the memory database list with its compaction policy unknown", info)
+			}
+			if err := client.DropDatabase(t.Context(), "list"); err != nil {
+				t.Fatalf("DropDatabase: %v", err)
+			}
+			assertNoneNamedList("after the drop")
+			if _, err := fx.Service.GetForTenant(tenant.WithTenantID(t.Context(), "globex"), "list"); err != nil {
+				t.Errorf("globex's database: %v", err)
+			}
+		})
+	}
+}
+
 // TestCreateDatabase_ForeignTenantIDAsEmbedded: a create request that names a
 // tenant other than the caller's gets the same answer over REST as over the
 // embedded transport: the named tenant is discarded and the database is the
