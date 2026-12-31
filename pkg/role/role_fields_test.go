@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -623,14 +624,16 @@ func TestRoleFields_GrantNothing(t *testing.T) {
 	}
 }
 
-// A rename whose record write fails leaves the role under its old name, and
-// the new name free.
+// A rename whose record write is refused leaves the role under its old name,
+// and the new name free.
 func TestUpdateRole_FailedRenameKeepsTheOldName(t *testing.T) {
 	kv, svc := newSwapHookStore(t)
 	ctx := context.Background()
 	r := mustCreate(t, svc, describedRequest("old"))
 	refused := errors.New("write refused")
-	kv.onSwap = func(func() (bool, error)) (bool, error) { return false, refused }
+	kv.onSwap = func(func() (bool, error)) (bool, error) {
+		return false, &kvstore.NotAppliedError{Err: refused}
+	}
 
 	if _, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "new"}); !errors.Is(err, refused) {
 		t.Fatalf("UpdateRole = %v, want the write's error", err)
@@ -742,6 +745,20 @@ func TestUpdateRole_NameTakenAfterTheLookup(t *testing.T) {
 // A record write whose answer is lost is settled by reading the record.
 func TestUpdateRole_LostWriteAnswer(t *testing.T) {
 	lost := errors.New("timeout (it may still commit)")
+	// requireOpen asserts that the rename reports an open outcome and leaves
+	// both of its index entries.
+	requireOpen := func(t *testing.T, kv *swapHookKVStore, r *Role, err error) {
+		t.Helper()
+		var reported *IndexCompensationError
+		if !errors.As(err, &reported) || !errors.Is(err, lost) {
+			t.Errorf("UpdateRole = %v, want an *IndexCompensationError with the lost answer", err)
+		}
+		for _, name := range []string{"old", "new"} {
+			if v := nameIndexValue(t, kv.memKVStore, "acme", name); string(v) != r.ID {
+				t.Errorf("name index %q = %q, want %q", name, v, r.ID)
+			}
+		}
+	}
 
 	t.Run("it landed", func(t *testing.T) {
 		kv, svc := newSwapHookStore(t)
@@ -765,8 +782,8 @@ func TestUpdateRole_LostWriteAnswer(t *testing.T) {
 		}
 	})
 
-	// It landed and another update followed it: the role keeps the new name,
-	// the old entry goes, and the update is applied again.
+	// It landed and another update followed it: the record holds both, and the
+	// rename, which cannot tell, neither repeats itself nor removes an entry.
 	t.Run("it landed and was overtaken", func(t *testing.T) {
 		kv, svc := newSwapHookStore(t)
 		r := mustCreate(t, svc, describedRequest("old"))
@@ -781,20 +798,17 @@ func TestUpdateRole_LostWriteAnswer(t *testing.T) {
 			}
 			return false, lost
 		}
-		updated, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{ID: r.ID, Name: "new"})
-		if err != nil {
-			t.Fatalf("UpdateRole: %v", err)
+		_, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{ID: r.ID, Name: "new"})
+		requireOpen(t, kv, r, err)
+		stored := mustGet(t, svc, r.ID)
+		if stored.Name != "new" || stored.Description != "overtaking" {
+			t.Errorf("role = %q %q, want both updates", stored.Name, stored.Description)
 		}
-		if updated.Name != "new" || updated.Description != "overtaking" {
-			t.Errorf("role = %q %q, want both updates", updated.Name, updated.Description)
-		}
-		assertRoleFullyIndexed(t, svc, updated)
-		if v := nameIndexValue(t, kv.memKVStore, "acme", "old"); v != nil {
-			t.Errorf("old name index = %q, want it removed", v)
-		}
+		assertRoleFullyIndexed(t, svc, stored)
 	})
 
-	// The record went away meanwhile: neither name may keep pointing at it.
+	// The record went away meanwhile, which does not say whether the write
+	// landed first.
 	t.Run("the role is gone", func(t *testing.T) {
 		kv, svc := newSwapHookStore(t)
 		r := mustCreate(t, svc, describedRequest("old"))
@@ -804,14 +818,8 @@ func TestUpdateRole_LostWriteAnswer(t *testing.T) {
 			}
 			return false, lost
 		}
-		if _, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{ID: r.ID, Name: "new"}); !isRoleNotFound(err) {
-			t.Fatalf("UpdateRole = %v, want not found", err)
-		}
-		for _, name := range []string{"old", "new"} {
-			if v := nameIndexValue(t, kv.memKVStore, "acme", name); v != nil {
-				t.Errorf("name index %q = %q, want it removed", name, v)
-			}
-		}
+		_, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{ID: r.ID, Name: "new"})
+		requireOpen(t, kv, r, err)
 	})
 
 	// Nobody can say which name the record carries, so both entries stay.
@@ -822,14 +830,8 @@ func TestUpdateRole_LostWriteAnswer(t *testing.T) {
 			kv.getErr = errors.New("read refused")
 			return false, lost
 		}
-		if _, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{ID: r.ID, Name: "new"}); !errors.Is(err, lost) {
-			t.Fatalf("UpdateRole = %v, want the lost answer", err)
-		}
-		for _, name := range []string{"old", "new"} {
-			if v := nameIndexValue(t, kv.memKVStore, "acme", name); string(v) != r.ID {
-				t.Errorf("name index %q = %q, want %q", name, v, r.ID)
-			}
-		}
+		_, err := svc.UpdateRole(context.Background(), &UpdateRoleRequest{ID: r.ID, Name: "new"})
+		requireOpen(t, kv, r, err)
 	})
 }
 
