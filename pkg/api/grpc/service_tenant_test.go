@@ -672,7 +672,7 @@ func TestGRPC_TenantUpdateQuotas_NilService(t *testing.T) {
 
 	_, err := client.TenantUpdateQuotas(context.Background(), &pb.TenantUpdateQuotasRequest{
 		Id:     "acme",
-		Quotas: &pb.TenantQuotas{MaxDatabases: 10},
+		Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(10))},
 	})
 	if err == nil {
 		t.Fatal("expected error")
@@ -720,9 +720,9 @@ func TestGRPC_TenantUpdateQuotas_Success(t *testing.T) {
 	resp, err := client.TenantUpdateQuotas(context.Background(), &pb.TenantUpdateQuotasRequest{
 		Id: "acme",
 		Quotas: &pb.TenantQuotas{
-			MaxDatabases:       5,
-			MaxKeys:            1000,
-			MaxSqliteDatabases: 3,
+			MaxDatabases:       new(int64(5)),
+			MaxKeys:            new(int64(1000)),
+			MaxSqliteDatabases: new(int64(3)),
 		},
 	})
 	if err != nil {
@@ -811,7 +811,7 @@ func TestGRPC_TenantUpdateQuotas_NotFound(t *testing.T) {
 
 	_, err := client.TenantUpdateQuotas(context.Background(), &pb.TenantUpdateQuotasRequest{
 		Id:     "missing",
-		Quotas: &pb.TenantQuotas{MaxDatabases: 1},
+		Quotas: &pb.TenantQuotas{MaxDatabases: new(int64(1))},
 	})
 	if err == nil {
 		t.Fatal("expected error")
@@ -885,7 +885,7 @@ func TestTenantToProto_WithQuotas(t *testing.T) {
 		ID:            "t1",
 		Name:          "Test",
 		IsolationType: tenant.IsolationBarrier,
-		Quotas:        &quota.Quotas{MaxDatabases: 10, MaxKeys: 500},
+		Quotas:        &quota.Quotas{MaxDatabases: new(int64(10)), MaxKeys: new(int64(500))},
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
@@ -931,19 +931,19 @@ func TestQuotaToProto_Nil(t *testing.T) {
 
 func TestQuotaToProto_AllFields(t *testing.T) {
 	q := &quota.Quotas{
-		MaxDatabases:    1,
-		MaxRaftGroups:   2,
-		MaxCollections:  3,
-		MaxKeys:         4,
-		MaxStorageBytes: 5,
-		MaxUsers:        6,
-		MaxRoles:        7,
-		MaxCertificates: 8,
-		MaxBackups:      9,
-		MaxVectorDims:   10,
-		MaxTSMetrics:    11,
+		MaxDatabases:    new(int64(1)),
+		MaxRaftGroups:   new(int64(2)),
+		MaxCollections:  new(int64(3)),
+		MaxKeys:         new(int64(4)),
+		MaxStorageBytes: new(int64(5)),
+		MaxUsers:        new(int64(6)),
+		MaxRoles:        new(int64(7)),
+		MaxCertificates: new(int64(8)),
+		MaxBackups:      new(int64(9)),
+		MaxVectorDims:   new(int64(10)),
+		MaxTSMetrics:    new(int64(11)),
 
-		MaxSQLiteDatabases: 12,
+		MaxSQLiteDatabases: new(int64(12)),
 	}
 	got := quotaToProto(q)
 	if got.GetMaxSqliteDatabases() != 12 {
