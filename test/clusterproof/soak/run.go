@@ -108,6 +108,9 @@ type Result struct {
 // read, the replica comparison (E3), and the evidence bundle. The verdict is
 // derived from the bundle as written, so a check of the bundle reaches the
 // same one. An error means no bundle supports a verdict.
+//
+// A node whose server exits although no fault stopped it ends the run at
+// once: the faults are healed, and the bundle says how the server ended.
 func Run(ctx context.Context, o Options) (Result, error) {
 	o.defaults()
 	if err := o.validate(); err != nil {
@@ -147,12 +150,19 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		o.Progress = &lockedWriter{w: o.Progress}
 	}
 	events := &eventLog{origin: origin, progress: o.Progress}
-	player := &nemesis.Player{Nemeses: o.Nemeses, Targets: o.Targets, Recorder: events, HealTimeout: o.HealTimeout}
-	loadCtx, stopLoad := context.WithCancel(ctx)
+	// runCtx ends with ctx, or when a node exits by itself.
+	runCtx, endRun := context.WithCancelCause(ctx)
+	defer endRun(nil)
+	watch := o.newNodeWatch(runCtx, origin, endRun)
+	run.Watched = watch.nodes
+	stopWatch := watch.start(runCtx)
+	defer stopWatch()
+	player := &nemesis.Player{Nemeses: watch.guard(), Targets: o.Targets, Recorder: events, HealTimeout: o.HealTimeout}
+	loadCtx, stopLoad := context.WithCancel(runCtx)
 	defer stopLoad()
 	played := make(chan error, 1)
 	go func() {
-		err := player.Play(ctx, o.Schedule)
+		err := player.Play(runCtx, o.Schedule)
 		if err != nil {
 			// A failed fault invalidates the run; the load has nothing left
 			// to prove.
@@ -166,7 +176,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	stopProgress()
 
 	var status RunStatus
-	if playErr != nil && ctx.Err() == nil && events.failures() == 0 {
+	if playErr != nil && runCtx.Err() == nil && events.failures() == 0 {
 		status.Errors = append(status.Errors, "nemesis: "+playErr.Error())
 	}
 	// One deadline bounds the whole post-duration phase, so the verdict
@@ -175,7 +185,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	deadline := time.Now().Add(o.postTimeout())
 	healCtx, cancelHeal := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancelHeal()
-	pctx, cancelPost := context.WithDeadline(ctx, deadline)
+	pctx, cancelPost := context.WithDeadline(runCtx, deadline)
 	defer cancelPost()
 
 	o.phase(origin, "healing")
@@ -184,26 +194,28 @@ func Run(ctx context.Context, o Options) (Result, error) {
 
 	o.phase(origin, "liveness")
 	switch {
-	case ctx.Err() != nil:
-		run.Liveness = Observation{Status: StatusUnavailable, Detail: "not checked: the run was interrupted"}
+	case runCtx.Err() != nil:
+		run.Liveness = Observation{Status: StatusUnavailable, Detail: "not checked: " + endedWhy(runCtx)}
 	case len(status.Unhealed) > 0:
 		run.Liveness = Observation{Status: StatusUnavailable, Detail: "not checked: a fault did not heal"}
 	default:
 		run.Liveness = o.liveness(pctx, wcfg.KeyPrefix, healedAt)
 	}
-	if ctx.Err() == nil && pctx.Err() == nil {
+	if pctx.Err() == nil {
 		o.phase(origin, "final read")
 		fctx, cancel := context.WithTimeout(pctx, o.RecoveryTimeout)
-		if err := w.FinalRead(fctx); err != nil && ctx.Err() == nil {
+		if err := w.FinalRead(fctx); err != nil && runCtx.Err() == nil {
 			status.Errors = append(status.Errors, "final read: "+err.Error())
 		}
 		cancel()
 	}
 	o.phase(origin, "replicas")
 	run.Replicas = o.replicas(pctx)
-	if ctx.Err() == nil && pctx.Err() != nil {
+	if runCtx.Err() == nil && pctx.Err() != nil {
 		status.Errors = append(status.Errors, "post-run phase: not finished within "+o.postTimeout().String())
 	}
+	stopWatch()
+	watch.finish(context.WithoutCancel(ctx), &status)
 	o.phase(origin, "writing bundle")
 	status.Interrupted = ctx.Err() != nil
 	run.Status = status
@@ -476,7 +488,7 @@ func (o *Options) liveness(ctx context.Context, prefix string, healedAt time.Tim
 		select {
 		case <-lctx.Done():
 			if ctx.Err() != nil {
-				return Observation{Status: StatusUnavailable, Detail: "not checked: the run was interrupted"}
+				return Observation{Status: StatusUnavailable, Detail: "not checked: " + endedWhy(ctx)}
 			}
 			return Observation{Status: StatusFail, Detail: "not recovered " + o.RecoveryTimeout.String() + " after the last heal: " + why}
 		case <-time.After(livenessPoll):
@@ -531,6 +543,9 @@ func (o *Options) probe(ctx context.Context, n Node, prefix string) string {
 func (o *Options) replicas(ctx context.Context) Observation {
 	if o.Replicas == nil {
 		return Observation{Status: StatusUnavailable, Detail: replicaStatesUnavailable}
+	}
+	if errors.Is(context.Cause(ctx), errEnded) {
+		return Observation{Status: StatusUnavailable, Detail: "not checked: " + endedWhy(ctx)}
 	}
 	rctx, cancel := context.WithTimeout(ctx, o.RecoveryTimeout)
 	defer cancel()

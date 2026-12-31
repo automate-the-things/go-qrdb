@@ -78,7 +78,7 @@ func NewDiskFull(cfg DiskFullConfig) (Nemesis, error) {
 		}
 		return restartAfterDiskFull(ctx, t)
 	}
-	return &fault{name: "disk-full", plan: staticPlan(diskExecStep(fill, data)), heal: heal}, nil
+	return stopFault{&fault{name: "disk-full", plan: staticPlan(diskExecStep(fill, data)), heal: heal}}, nil
 }
 
 // diskExecStep is [execStep] through [DiskExecer.DiskExec] when the target

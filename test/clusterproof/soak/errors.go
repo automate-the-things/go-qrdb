@@ -79,6 +79,12 @@ func (e *ClusterError) Error() string {
 
 func (e *ClusterError) Unwrap() error { return e.Err }
 
+// NodeExitError reports a fault that was not injected because its target's
+// server had already exited by itself.
+type NodeExitError struct{ Exit NodeExit }
+
+func (e *NodeExitError) Error() string { return "soak: " + e.Exit.String() }
+
 // LeaderError reports that the cluster named no single leader: none, or
 // several, of the nodes that answered reported themselves leader.
 type LeaderError struct {

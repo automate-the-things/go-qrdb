@@ -94,6 +94,8 @@ type RunStatus struct {
 	Errors      []string `json:"errors,omitempty"`
 	// Unhealed names every fault whose final heal failed, with its error.
 	Unhealed []string `json:"unhealed,omitempty"`
+	// Exits are the nodes whose server exited although no fault stopped it.
+	Exits []NodeExit `json:"exits,omitempty"`
 }
 
 // Verdict is the judgment of one run, written to verdict.json.
@@ -105,7 +107,9 @@ type Verdict struct {
 	Outcome Outcome `json:"outcome"`
 	Exit    int     `json:"exit"`
 	// Reasons say why a run is not proven; empty on a proven run.
-	Reasons  []string         `json:"reasons,omitempty"`
+	Reasons []string `json:"reasons,omitempty"`
+	// Exits are the nodes whose server exited by itself, and how.
+	Exits    []NodeExit       `json:"exits,omitempty"`
 	Criteria []Criterion      `json:"criteria"`
 	Results  []history.Result `json:"results"`
 }
@@ -132,7 +136,7 @@ var ledgerViolations = map[string]bool{
 // judge derives the verdict. It is deterministic, so the check can rerun it
 // and compare bytes.
 func judge(ev evidence) Verdict {
-	v := Verdict{Format: bundleFormat, Seal: ev.run.Seal}
+	v := Verdict{Format: bundleFormat, Seal: ev.run.Seal, Exits: ev.run.Status.Exits}
 	var reasons []string
 
 	results, e1, e2, why := judgeHistory(ev.history, ev.checkers)
@@ -253,6 +257,9 @@ func runReasons(ev evidence) []string {
 	var reasons []string
 	if !knownSeal(ev.run.Seal) {
 		reasons = append(reasons, "the run names no seal type the release ships: "+strconv.Quote(ev.run.Seal))
+	}
+	for _, e := range ev.run.Status.Exits {
+		reasons = append(reasons, e.String())
 	}
 	if ev.run.Status.Interrupted {
 		reasons = append(reasons, "the run was interrupted")
