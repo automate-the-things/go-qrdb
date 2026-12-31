@@ -396,19 +396,21 @@ func TestReloadFloors_TakesUpThePersistedFloors(t *testing.T) {
 // TestReloadFloors_TakesUpThePersistedKeyFloors: after an import into an open
 // store of a key whose history was erased, a read below the key's floor is
 // refused as compacted, by the open store and by the same store opened again.
-// A higher floor in memory stays, and a second reload changes nothing.
+// Every floor that rises in one reload is taken up. A higher floor in memory
+// stays, and a second reload changes nothing.
 func TestReloadFloors_TakesUpThePersistedKeyFloors(t *testing.T) {
 	st := newWatermarkStorage(t)
 	s, err := New(st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, held := []byte("t/db1/k"), []byte("t/db1/held")
+	key, second, held := []byte("t/db1/k"), []byte("t/db1/second"), []byte("t/db1/held")
 	s.publishFloors(func(cur *compactionFloors) *compactionFloors { return cur.withKey(held, 6) })
 
 	mustSet(t, st, EncodeDataKey(key, 9), EncodeValue([]byte("v")))
 	mustSet(t, st, EncodeMetaKey(key), EncodeMeta(&KeyMeta{CreateRevision: 2, ModRevision: 9, Version: 3}))
 	mustSet(t, st, keyFloorKey(key), EncodeRevision(8))
+	mustSet(t, st, keyFloorKey(second), EncodeRevision(7))
 	mustSet(t, st, keyFloorKey(held), EncodeRevision(5))
 	mustSet(t, st, RevisionKey(), EncodeRevision(9))
 	if err := errors.Join(s.ReloadRevision(), s.ReloadFloors()); err != nil {
@@ -428,6 +430,9 @@ func TestReloadFloors_TakesUpThePersistedKeyFloors(t *testing.T) {
 		}
 		if kv, err := got.GetAtRevision(key, 9); err != nil || string(kv.Value) != "v" {
 			t.Errorf("%s store: read above the key's floor = %v, %v", name, kv, err)
+		}
+		if a, b := got.CompactedRevisionForKey(key), got.CompactedRevisionForKey(second); a != 8 || b != 7 {
+			t.Errorf("%s store: floors of the two keys = %d, %d, want 8, 7", name, a, b)
 		}
 		if floor := got.CompactedRevisionForKey([]byte("t/db1/k2")); floor != 0 {
 			t.Errorf("%s store: floor of a longer key = %d, want 0", name, floor)
