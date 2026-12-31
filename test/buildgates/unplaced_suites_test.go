@@ -1141,11 +1141,11 @@ func dryRunShell(t *testing.T, dir string) (shell, mk string) {
 		t.Fatal(err)
 	}
 	shell, mk = filepath.Join(dir, "sh"), filepath.Join(dir, "make")
-	for file, body := range map[string]string{
-		shell: fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *'%s'*) PATH='%s'; export PATH ;; esac\nexec /bin/sh \"$@\"\n", mk, tools),
-		mk:    fmt.Sprintf("#!/bin/sh\nPATH='%s'; export PATH\nexec '%s' \"$@\"\n", os.Getenv("PATH"), realMake),
+	for name, body := range map[string]string{
+		"sh":   fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *'%s'*) PATH='%s'; export PATH ;; esac\nexec /bin/sh \"$@\"\n", mk, tools),
+		"make": fmt.Sprintf("#!/bin/sh\nPATH='%s'; export PATH\nexec '%s' \"$@\"\n", os.Getenv("PATH"), realMake),
 	} {
-		if err := testfs.WriteFile(file, []byte(body), 0o700); err != nil {
+		if err := testfs.WriteFile(dir, name, []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

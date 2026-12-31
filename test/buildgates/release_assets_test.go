@@ -205,7 +205,7 @@ func writeSBOM(t *testing.T, dir, name string) {
 		sum = hex.EncodeToString(h[:])
 	}
 	text := "{\n  \"bomFormat\": \"CycloneDX\",\n  \"content\": \"" + sum + "\"\n}\n"
-	if err := testfs.WriteFile(filepath.Join(dir, name+".cdx.json"), []byte(text), 0o600); err != nil {
+	if err := testfs.WriteFile(dir, name+".cdx.json", []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -218,7 +218,7 @@ func writeSHA256(t *testing.T, dir, name string) {
 	}
 	sum := sha256.Sum256(body)
 	line := hex.EncodeToString(sum[:]) + "  " + name + "\n"
-	if err := testfs.WriteFile(filepath.Join(dir, name+".sha256"), []byte(line), 0o600); err != nil {
+	if err := testfs.WriteFile(dir, name+".sha256", []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -325,7 +325,7 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 					t.Fatal(err)
 				}
 				wrong := strings.Replace(string(body), "qrdb-", "qrdbd-", 1)
-				if err := testfs.WriteFile(filepath.Join(dir, "qrdb-"+ver+"-linux-amd64.sha256"), []byte(wrong), 0o600); err != nil {
+				if err := testfs.WriteFile(dir, "qrdb-"+ver+"-linux-amd64.sha256", []byte(wrong), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -418,8 +418,9 @@ func TestTheMakefileChecksTheReleaseAssetNames(t *testing.T) {
 // arguments. An undefined variable in a recipe expands to nothing and shifts
 // the arguments after it, which failed every release run (#3179).
 func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
-	stub := filepath.Join(t.TempDir(), "release-assets-args")
-	if err := testfs.WriteFile(stub, []byte("#!/bin/sh\nprintf 'arg:%s\\n' \"$@\"\n"), 0o700); err != nil {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "release-assets-args")
+	if err := testfs.WriteFile(dir, "release-assets-args", []byte("#!/bin/sh\nprintf 'arg:%s\\n' \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	const version, epoch = "1.2.3-alpha", "1700000000"

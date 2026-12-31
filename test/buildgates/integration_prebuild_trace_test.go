@@ -201,7 +201,7 @@ func TestIntegrationPrebuildTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapper := "#!/bin/sh\nsub=$1; shift\nexec '" + goBin + "' \"$sub\" -x \"$@\" 2>>'" + traceLog + "'\n"
-	if err := testfs.WriteFile(filepath.Join(wrapDir, "go"), []byte(wrapper), 0o700); err != nil {
+	if err := testfs.WriteFile(wrapDir, "go", []byte(wrapper), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", wrapDir+string(os.PathListSeparator)+os.Getenv("PATH"))
