@@ -278,7 +278,9 @@ configuration, for the listeners, the per-database registry and the embedded
 client alike: an admin service an embedder replaces, or one that fails, turns
 nothing back on. The node's own admin service reports from the same
 configuration, so report and refusal agree on the daemon and on an embedded
-node, in standalone and in Raft mode. The etcd listener serves no
+node, in standalone and in Raft mode. The flat `standalone.NewServer` has the
+`watch.enabled` key alone (`ServerConfig.Watch`), and gates its client's
+services and its report by it. The etcd listener serves no
 watch or lease for a database whose gate is off, and a configuration with
 `mvcc.enabled: false` and an etcd listener is refused at load with a
 validation error that names both keys. The three keys are never removed and
