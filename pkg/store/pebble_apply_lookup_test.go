@@ -125,11 +125,8 @@ func TestPebbleStateMachine_ScanPrefixWithLimit(t *testing.T) {
 		t.Fatalf("Lookup PrefixQuery with limit: %v", err)
 	}
 	m := result.(map[string][]byte)
-	if len(m) > 2 {
-		t.Fatalf("expected at most 2 results, got %d", len(m))
-	}
-	if len(m) == 0 {
-		t.Fatal("expected at least 1 result")
+	if len(m) != 2 || !bytes.Equal(m["lim:a"], []byte("1")) || !bytes.Equal(m["lim:b"], []byte("2")) {
+		t.Fatalf("got %q, want the first two keys of the prefix", m)
 	}
 }
 
@@ -214,7 +211,7 @@ func TestPebbleStateMachine_PutWithHub_PrevValueCaptured(t *testing.T) {
 	// Watch the key before the second put.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, wErr := hub.Watch(ctx, "watch-prev")
+	w, wErr := hub.Watch(ctx, "watch-prev", watch.WithPrevKV())
 	if wErr != nil {
 		t.Fatalf("Watch: %v", wErr)
 	}
@@ -234,6 +231,9 @@ func TestPebbleStateMachine_PutWithHub_PrevValueCaptured(t *testing.T) {
 		}
 		if resp.Events[0].Type != watch.EventPut {
 			t.Fatalf("expected EventPut, got %d", resp.Events[0].Type)
+		}
+		if prev := resp.Events[0].PrevKv; prev == nil || !bytes.Equal(prev.Value, []byte("v1")) {
+			t.Fatalf("previous key-value = %+v, want the value v1", prev)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for watch event")
@@ -256,7 +256,7 @@ func TestPebbleStateMachine_DeleteWithHub_PrevValueCaptured(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, wErr := hub.Watch(ctx, "hub-del")
+	w, wErr := hub.Watch(ctx, "hub-del", watch.WithPrevKV())
 	if wErr != nil {
 		t.Fatalf("Watch: %v", wErr)
 	}
@@ -276,6 +276,9 @@ func TestPebbleStateMachine_DeleteWithHub_PrevValueCaptured(t *testing.T) {
 		}
 		if resp.Events[0].Type != watch.EventDelete {
 			t.Fatalf("expected EventDelete, got %d", resp.Events[0].Type)
+		}
+		if prev := resp.Events[0].PrevKv; prev == nil || !bytes.Equal(prev.Value, []byte("to-delete")) {
+			t.Fatalf("previous key-value = %+v, want the value to-delete", prev)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for watch event")
@@ -327,7 +330,7 @@ func TestPebbleStateMachine_MVCCDeleteWithHub_PrevValue(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, wErr := hub.Watch(ctx, "mvcc-del-watch")
+	w, wErr := hub.Watch(ctx, "mvcc-del-watch", watch.WithPrevKV())
 	if wErr != nil {
 		t.Fatalf("Watch: %v", wErr)
 	}
@@ -344,6 +347,9 @@ func TestPebbleStateMachine_MVCCDeleteWithHub_PrevValue(t *testing.T) {
 		}
 		if resp.Events[0].Type != watch.EventDelete {
 			t.Fatalf("expected EventDelete, got %d", resp.Events[0].Type)
+		}
+		if prev := resp.Events[0].PrevKv; prev == nil || !bytes.Equal(prev.Value, []byte("original")) {
+			t.Fatalf("previous key-value = %+v, want the value original", prev)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for watch event")
@@ -376,12 +382,35 @@ func TestPebbleStateMachine_BatchWithLessorAndHub(t *testing.T) {
 	})
 	leaseID := int64(grantResults[0].Value)
 
-	// Batch with an MVCC put (with lease) and delete.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := hub.Watch(ctx, "batch-lease-key")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	wantEvent := func(want watch.EventType) {
+		t.Helper()
+		select {
+		case resp := <-w.Events():
+			if len(resp.Events) != 1 || resp.Events[0].Type != want {
+				t.Fatalf("events = %+v, want one of type %d", resp.Events, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for a watch event")
+		}
+	}
+
+	// A batched put with a lease binds the key and notifies its watcher.
 	ops := [][]byte{
 		mustEncode(protocol.EncodeOp(protocol.OpMVCCPut, []byte("batch-lease-key"), []byte("val"), nil, leaseID)),
 	}
 	batchCmd := mustEncode(protocol.EncodeBatch(ops))
 	applyExtEntries(t, s, []sm.Entry{{Index: 2, Cmd: batchCmd}})
+
+	wantEvent(watch.EventPut)
+	if got := lr.LeaseOf([]byte("batch-lease-key")); got != leaseID {
+		t.Fatalf("lease of the key = %d, want %d", got, leaseID)
+	}
 
 	// Verify key was stored.
 	val, err := s.Lookup(context.Background(), []byte("batch-lease-key"))
@@ -392,7 +421,7 @@ func TestPebbleStateMachine_BatchWithLessorAndHub(t *testing.T) {
 		t.Fatalf("expected val, got %s", val)
 	}
 
-	// Batch delete to exercise OpMVCCDelete path in pebbleExecuteOp with hub.
+	// A batched delete releases the binding and notifies the watcher.
 	ops2 := [][]byte{
 		mustEncode(protocol.EncodeOp(protocol.OpMVCCDelete, []byte("batch-lease-key"), nil, nil, 0)),
 	}
@@ -402,6 +431,10 @@ func TestPebbleStateMachine_BatchWithLessorAndHub(t *testing.T) {
 	_, err = s.Lookup(context.Background(), []byte("batch-lease-key"))
 	if err == nil {
 		t.Fatal("expected error for deleted key")
+	}
+	wantEvent(watch.EventDelete)
+	if got := lr.LeaseOf([]byte("batch-lease-key")); got != lease.NoLease {
+		t.Fatalf("lease of the deleted key = %d, want none", got)
 	}
 }
 
@@ -1187,9 +1220,8 @@ func TestPebbleExecuteOp_PutWithHubAndLessor(t *testing.T) {
 	}
 
 	// Verify lease attachment.
-	l := lr.Lookup(leaseID)
-	if l == nil {
-		t.Fatal("expected lease to exist")
+	if got := lr.LeaseOf([]byte("batch-leased")); got != leaseID {
+		t.Fatalf("lease of the key = %d, want %d", got, leaseID)
 	}
 }
 
@@ -1341,7 +1373,7 @@ func TestPebbleHandleLeaseKeepAlive_NonexistentLease(t *testing.T) {
 	// Keep-alive on a nonexistent lease is an idempotent no-op success: a
 	// non-nil error from Update() would stall the Raft group, and the apply
 	// must not classify it as an application error either -- it carries the
-	// not-found outcome back in its own Data tag instead (go-qrdb#275), so
+	// not-found outcome back in its own Data tag instead, so
 	// the service layer can answer the caller without a second linearized
 	// read, while the apply itself stays an unrefused success.
 	if err := s.Update(context.Background(), entries, results); err != nil {
@@ -1551,8 +1583,9 @@ func TestPebbleStateMachine_Lookup_TSAggregate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Lookup TSAggregateRequest: %v", err)
 	}
-	if result == nil {
-		t.Fatal("expected non-nil aggregate result")
+	aggs := result.([]timeseries.AggResult)
+	if len(aggs) != 1 || aggs[0].Value != 42 {
+		t.Fatalf("aggregates = %+v, want one average of 42", aggs)
 	}
 }
 

@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema"
 )
 
 // seedNamespace creates a namespace and adds a vector, returning the vector ID.
@@ -352,6 +354,7 @@ func TestDeleteNamespace_WithVectorsData(t *testing.T) {
 	_, exists := storage.nsCache[ns]
 	storage.nsMu.RUnlock()
 	assert.False(t, exists)
+	assert.Zero(t, countPrefix(t, storage.db, schema.EncodeNamespacePrefix(ns)))
 }
 
 // TestGetStats_CompletePath tests statistics gathering
@@ -387,7 +390,7 @@ func TestGetStats_CompletePath(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, stats)
 	assert.Equal(t, ns, stats.Namespace)
-	assert.Greater(t, stats.Count, uint64(0))
+	assert.Equal(t, uint64(5), stats.Count)
 }
 
 // TestGetStats_WithVectors tests stats for namespace with vectors

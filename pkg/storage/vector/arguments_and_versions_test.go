@@ -20,6 +20,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema"
 )
 
 // TestUpsertVector_NilVectorRefused tests UpsertVector with nil vector value.
@@ -46,7 +48,7 @@ func TestBatchDeleteVectors_InvalidID(t *testing.T) {
 	defer cleanup()
 
 	err := storage.BatchDeleteVectors(context.Background(), "ns", []uint64{0})
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalidID)
 }
 
 // TestCreateNamespace_NilInfo tests CreateNamespace with nil NamespaceInfo.
@@ -126,11 +128,16 @@ func TestBatchDelete_WithMetadataCleanup(t *testing.T) {
 
 	// Verify only vector 3 remains
 	_, err = storage.GetVector(ctx, "del-ns", 1)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrVectorNotFound)
 
 	result, err := storage.GetVector(ctx, "del-ns", 3)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(3), result.ID)
+
+	// The metadata index names only the vector that is left.
+	tagged, err := storage.ScanByMetadata(ctx, "del-ns", "tag", "delete-me", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{3}, scanOrderIDs(tagged))
 }
 
 // TestCleanupTombstones_KeepsStoredVectors checks that cleanup leaves the vectors
@@ -161,6 +168,7 @@ func TestCleanupTombstones_KeepsStoredVectors(t *testing.T) {
 	// Cleanup with a very large duration (should not remove recent tombstones)
 	err = storage.CleanupTombstones(ctx, 24*time.Hour)
 	require.NoError(t, err)
+	assert.Equal(t, 3, countPrefix(t, storage.db, schema.EncodeTombstonePrefix("tomb-ns")))
 
 	// Verify remaining vectors still exist
 	result, err := storage.GetVector(ctx, "tomb-ns", 4)
@@ -188,8 +196,7 @@ func TestCompact_KeepsStoredVectors(t *testing.T) {
 	}
 
 	// Compact
-	err = storage.Compact(ctx, "compact-ns")
-	require.NoError(t, err)
+	requireCompacts(t, storage, "compact-ns")
 
 	// Verify data is still accessible
 	result, err := storage.GetVector(ctx, "compact-ns", 5)
@@ -249,5 +256,5 @@ func TestGetVector_NonExistentVector(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = storage.GetVector(ctx, "get-ns", 999)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrVectorNotFound)
 }

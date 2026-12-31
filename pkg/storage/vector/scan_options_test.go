@@ -277,13 +277,13 @@ func TestScanByMetadata_PaginationPaths(t *testing.T) {
 	opts := &ScanOptions{Limit: 5}
 	results, err := storage.ScanByMetadata(ctx, ns, "category", "test", opts)
 	assert.NoError(t, err)
-	assert.Len(t, results, 5)
+	assert.Equal(t, []uint64{1, 2, 3, 4, 5}, scanOrderIDs(results))
 
 	// Scan with offset
 	opts2 := &ScanOptions{Limit: 5, Offset: 5}
 	results2, err := storage.ScanByMetadata(ctx, ns, "category", "test", opts2)
 	assert.NoError(t, err)
-	assert.Len(t, results2, 5)
+	assert.Equal(t, []uint64{6, 7, 8, 9, 10}, scanOrderIDs(results2))
 
 	// Scan all
 	opts3 := &ScanOptions{Limit: -1}
@@ -330,5 +330,5 @@ func TestScanNamespace_PaginationPaths(t *testing.T) {
 	opts2 := &ScanOptions{Limit: 5, Offset: 10}
 	results2, err := storage.ScanNamespace(ctx, ns, opts2)
 	assert.NoError(t, err)
-	assert.Len(t, results2, 5)
+	assert.Equal(t, []uint64{11, 12, 13, 14, 15}, scanOrderIDs(results2))
 }
