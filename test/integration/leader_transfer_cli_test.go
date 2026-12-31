@@ -21,10 +21,11 @@
 // Every call is sent to the node that is neither the leader nor the target,
 // so each one is forwarded to the leader: that is the node-parity path. A
 // transfer to a running voter returns once the target leads, and the target's
-// own /status says so the moment the call returns. A transfer to a voter
-// whose process is stopped answers with the typed timeout -- errors.As
-// matches *sdk.LeaderTransferTimeoutError on every transport, and the CLI
-// prints its message -- and leaves the leader where it was.
+// own /status says so the moment the call returns; one CLI call is enough for
+// a voter that has just restarted. A transfer to a voter whose process is
+// stopped answers with the typed timeout -- errors.As matches
+// *sdk.LeaderTransferTimeoutError on every transport, and the CLI prints its
+// message -- and leaves the leader where it was.
 package integration_test
 
 import (
@@ -43,6 +44,9 @@ import (
 // leaderTransferSurfaces are the two client surfaces each transport is
 // driven through.
 var leaderTransferSurfaces = []string{"sdk", "cli"}
+
+// shardStartedLog is what a node logs once its replica of shard 1 runs.
+const shardStartedLog = `msg="shard started" shard_id=1 `
 
 func TestLeaderTransfer_PerProtocol(t *testing.T) {
 	nodes, _ := startMultiProtocolCluster(t, 0)
@@ -75,8 +79,29 @@ func TestLeaderTransfer_PerProtocol(t *testing.T) {
 		}
 	}
 
-	// A stopped voter never takes over: every call times out, typed.
+	// A voter that has just restarted ignores requests to take over for one
+	// election timeout from the start of its shard. The one CLI call is made
+	// inside that time, and succeeds.
 	leader := agreedShard1Leader(t, status, nodes, replicaIDs, live, 30*time.Second)
+	restarted, via := (leader+1)%3, (leader+2)%3
+	starts := strings.Count(nodes[restarted].log.String(), shardStartedLog)
+	nodes[restarted].stop(t)
+	nodes[restarted].startUnsealed(t, fmt.Sprintf("[node%d] ", restarted+1))
+	if !pollUntil(60*time.Second, 10*time.Millisecond, func() bool {
+		return strings.Count(nodes[restarted].log.String(), shardStartedLog) > starts
+	}) {
+		t.Fatalf("restarted node%d did not start shard 1", restarted+1)
+	}
+	proto := multiProtocols[0]
+	t.Run("restarted/"+proto.name+"/cli", func(t *testing.T) {
+		if err := transferShard1Leadership(t, nodes[via], proto, "cli", replicaIDs[restarted]); err != nil {
+			t.Fatalf("the one transfer to restarted replica %d via node%d: %v", replicaIDs[restarted], via+1, err)
+		}
+	})
+	nodes[restarted].awaitServing(t)
+
+	// A stopped voter never takes over: every call times out, typed.
+	leader = agreedShard1Leader(t, status, nodes, replicaIDs, live, 30*time.Second)
 	stopped := (leader + 1) % 3
 	if err := nodes[stopped].proc.Process.Kill(); err != nil {
 		t.Fatalf("stop node%d: %v", stopped+1, err)
