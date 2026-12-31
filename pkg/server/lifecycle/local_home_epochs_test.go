@@ -75,13 +75,14 @@ func TestHomeEpochPlace_Memory(t *testing.T) {
 	}
 }
 
-// TestHomeEpochPlace_Objstore proves a home in an object store is reported as
-// remote once the tenant has one.
+// TestHomeEpochPlace_Objstore proves a node that keeps homes in an object store
+// always reports one there: a missing local directory does not say the bucket
+// holds nothing.
 func TestHomeEpochPlace_Objstore(t *testing.T) {
 	f := encryptedHomeFixture(t)
 	obj := f.newHomesOn(t, database.BackendObjstore)
-	if _, _, remote, err := obj.HomeEpochPlace("acme"); err != nil || remote {
-		t.Fatalf("HomeEpochPlace with no home = remote %v, %v; want false, nil", remote, err)
+	if _, _, remote, err := obj.HomeEpochPlace("acme"); err != nil || !remote {
+		t.Fatalf("HomeEpochPlace with no local directory = remote %v, %v; want true, nil", remote, err)
 	}
 	if err := os.MkdirAll(obj.HomeDir("acme"), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
