@@ -444,11 +444,11 @@ func TestLocalHome_CrashBetweenWritesLeavesWholeEntry(t *testing.T) {
 	if err := os.RemoveAll(homeDir); err != nil {
 		t.Fatalf("RemoveAll: %v", err)
 	}
-	name, err := filepath.Rel(f.dataDir, homeDir)
+	name, err := filepath.Rel(f.poolRoot, homeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	copyTree(t, crashed, f.dataDir, name)
+	copyTree(t, crashed, f.poolRoot, name)
 
 	store = openHome(t, f.newHomes(t), tb).Store()
 	if v, err := store.Get(ctx, "member/1"); err != nil || string(v) != `{"team":"alpha"}` {
