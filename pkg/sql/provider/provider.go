@@ -18,7 +18,6 @@ package provider
 import (
 	"context"
 	"errors"
-	"slices"
 	"sort"
 	"strings"
 
@@ -621,8 +620,9 @@ func (p *Provider) DropDatabase(ctx *sqle.Context, name string) error {
 }
 
 // Database is a sql.Database backed by the QRDB KV service. The time-series
-// and vector engines are not readable over SQL: their reserved qrdb_ names
-// are not listed and a lookup of one is refused (see withdrawnTableEngines).
+// and vector engines are not readable over SQL: a lookup of one of their
+// reserved qrdb_ names is refused unless something stored under that name
+// answers it (see withdrawnTableEngines).
 // When collectionSvc is set, collection names are dynamically resolved as
 // additional SQL tables. When indexSvc is set, KV and collection tables use
 // secondary index acceleration for WHERE clause evaluation.
@@ -656,8 +656,10 @@ func (d *Database) Name() string {
 
 // withdrawnTableEngines maps each reserved engine table name (OD-12) to the
 // engine it is reserved for. No engine is served over SQL yet, so whether or
-// not the engine is compiled in, the names are not listed, a lookup of one is
-// refused, and no CREATE TABLE or RENAME TABLE may take one.
+// not the engine is compiled in, a name that nothing holds is not listed and
+// its lookup is refused, and no CREATE TABLE or RENAME TABLE may take one. An
+// entity type, relational table or collection that already holds a name is
+// listed and served as under any other name.
 var withdrawnTableEngines = map[string]string{
 	datapointsTableName: "time-series",
 	metricsTableName:    "time-series",
@@ -688,13 +690,19 @@ func (d *Database) hasTable(name string) bool {
 // interfaces stripped (see readOnlyTable).
 //
 // Resolution order is the PostgreSQL system catalogue (PostgreSQL listener
-// only), then the reserved engine names, whose lookup is refused with an
-// error naming the engine (see withdrawnTableEngines) whatever else holds
-// the name, then the kv table, then DAO-registered entity types, then the
+// only), then the kv table, then DAO-registered entity types, then the
 // relational catalog (see relationalTable), then dynamic collections.
 // Relational tables take precedence over collections so that a CREATE TABLE
 // deterministically shadows a legacy same-named collection rather than
 // silently continuing to serve the collection's inferred document schema.
+//
+// A reserved engine name (see withdrawnTableEngines) takes the same path: an
+// entity type, relational table or collection of this database that holds the
+// name is served. Only when nothing holds it is the lookup an error naming
+// the engine, never an empty table or a plain not-found. The rule is the same
+// whether or not the engine is compiled in. A build with the engine used to
+// put its own, always empty, table in front of the holder and so hid the
+// holder's rows; a build without it served the holder.
 //
 // pg_catalog comes first because PostgreSQL puts it first on every
 // session's implicit search_path: an unqualified pg_type arrives here as an
@@ -710,12 +718,6 @@ func (d *Database) GetTableInsensitive(ctx *sqle.Context, name string) (sqle.Tab
 		if tbl, ok := pgcatalog.Relation(lower); ok {
 			return tbl, true, nil
 		}
-	}
-
-	// A withdrawn engine table is an error, never an empty table or a plain
-	// not-found.
-	if isReservedTableName(lower) {
-		return nil, false, withdrawnTableSQLError(lower)
 	}
 
 	if d.hasTable(lower) {
@@ -767,6 +769,11 @@ func (d *Database) GetTableInsensitive(ctx *sqle.Context, name string) (sqle.Tab
 		}
 	}
 
+	// Nothing holds the name. A withdrawn engine table is then an error, not
+	// a plain not-found.
+	if isReservedTableName(lower) {
+		return nil, false, withdrawnTableSQLError(lower)
+	}
 	return nil, false, nil
 }
 
@@ -933,8 +940,10 @@ func (d *Database) servedEntity(name string) *entity.Registration {
 
 // GetTableNames returns available table names: the kv table, plus every
 // entity, relational and collection table the database serves. A reserved
-// engine name is never listed, whatever holds it: its lookup is refused, and
-// information_schema fails as a whole on a listed name it cannot look up.
+// engine name is listed when one of them holds it and GetTableInsensitive
+// serves it. information_schema fails as a whole on a listed name whose
+// lookup is refused, so a collection stored under a reserved name in another
+// letter case, which no lookup finds, is left out.
 func (d *Database) GetTableNames(ctx *sqle.Context) ([]string, error) {
 	tables := []string{tableName}
 
@@ -965,12 +974,15 @@ func (d *Database) GetTableNames(ctx *sqle.Context) ([]string, error) {
 		})
 		if lerr == nil {
 			for _, col := range resp.Collections {
+				if isReservedTableName(col.Name) && col.Name != strings.ToLower(col.Name) {
+					continue
+				}
 				tables = append(tables, col.Name)
 			}
 		}
 	}
 
-	return slices.DeleteFunc(tables, isReservedTableName), nil
+	return tables, nil
 }
 
 // providerContext returns the context.Context a *sqle.Context carries, or

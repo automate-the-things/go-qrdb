@@ -1966,7 +1966,8 @@ tables are `datapoints` and `metrics`, the vector engine's `namespaces` and
 - **Chosen: B.** The tables are withdrawn until the engines are served over SQL
   (#2938): they answered every query with no rows. The prefixed names stay
   reserved, `SHOW TABLES` and the catalogs do not list them, and a statement on
-  one is an error that names the engine.
+  one is an error that names the engine. A collection, relational table or
+  entity type already stored under one of the names is listed and served.
 
 **OD-13 — How callers learn `engine` is gone.** The CLI flag fails as an unknown
 flag and the protobuf field number is reserved either way.

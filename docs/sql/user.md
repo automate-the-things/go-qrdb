@@ -63,6 +63,9 @@ SELECT * FROM qrdb_ts_metrics;
 The error is 1235 (SQLSTATE 42000) over the MySQL wire and SQLSTATE 0A000 over
 the PostgreSQL wire.
 
+If your database already has a collection or table under one of these names, it
+is listed and you read it as under any other name.
+
 The names are reserved: `CREATE TABLE` and `RENAME TABLE` (or
 `ALTER TABLE ... RENAME TO`) refuse them in any letter case, whether or not
 the engine is compiled in. `metrics`, `vectors`, `datapoints` and `namespaces`

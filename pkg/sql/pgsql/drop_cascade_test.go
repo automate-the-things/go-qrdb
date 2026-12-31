@@ -26,7 +26,8 @@ import (
 // declaredForeignKeys returns the foreign keys the named table declares.
 func declaredForeignKeys(t *testing.T, ctx *sqle.Context, catalog sqle.Catalog, db, table string) []sqle.ForeignKeyConstraint {
 	t.Helper()
-	tbl, ok := lookupTable(ctx, catalog, db, table)
+	tbl, ok, err := lookupTable(ctx, catalog, db, table)
+	require.NoError(t, err)
 	require.True(t, ok)
 	fkTable, ok := tbl.(sqle.ForeignKeyTable)
 	require.True(t, ok)

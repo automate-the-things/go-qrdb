@@ -38,19 +38,33 @@ import (
 //
 // Every rewrite returns its input unchanged when it cannot resolve what it
 // needs, so an unresolvable statement is reported by the engine against what
-// the caller actually wrote rather than against a guess. The forms are
+// the caller actually wrote rather than against a guess. The one error is a
+// refusal of the table the statement names (see lookupTable). The forms are
 // mutually exclusive, so the order they are tried in carries no meaning.
-func rewriteCatalogAwareDDL(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) string {
-	for _, rewrite := range []func(*sql.Context, sql.Catalog, string, string) string{
+func rewriteCatalogAwareDDL(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) (string, error) {
+	for _, rewrite := range []ddlRewrite{
 		rewriteAlterColumnNullability,
 		rewriteDropConstraint,
 		rewriteCreateIndexKeyLength,
 	} {
-		if out := rewrite(sqlCtx, catalog, dbName, translated); out != translated {
-			return out
+		if out, err := rewrite(sqlCtx, catalog, dbName, translated); err != nil || out != translated {
+			return out, err
 		}
 	}
-	return translated
+	return translated, nil
+}
+
+// ddlRewrite is one DDL rewrite. It returns the statement unchanged when the
+// rewrite does not apply, and an error when the table the statement names is
+// refused.
+type ddlRewrite func(sqlCtx *sql.Context, catalog sql.Catalog, dbName, stmt string) (string, error)
+
+// neverRefused adapts a rewrite that looks up no table by the name the
+// statement gives, and so has no refusal to report.
+func neverRefused(rewrite func(*sql.Context, sql.Catalog, string, string) string) ddlRewrite {
+	return func(sqlCtx *sql.Context, catalog sql.Catalog, dbName, stmt string) (string, error) {
+		return rewrite(sqlCtx, catalog, dbName, stmt), nil
+	}
 }
 
 // alterColumnNullabilityRe matches PostgreSQL's
@@ -82,16 +96,16 @@ var alterColumnNullabilityRe = regexp.MustCompile(
 // A statement whose table or column cannot be resolved is returned unchanged
 // rather than guessed at, so the engine reports what it could not find
 // against the caller's own statement.
-func rewriteAlterColumnNullability(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) string {
+func rewriteAlterColumnNullability(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) (string, error) {
 	groups := alterColumnNullabilityRe.FindStringSubmatch(translated)
 	if groups == nil {
-		return translated
+		return translated, nil
 	}
 	tableName, columnName, action := unquoteIdentifier(groups[1]), unquoteIdentifier(groups[2]), groups[3]
 
-	table, ok := lookupTable(sqlCtx, catalog, dbName, tableName)
-	if !ok {
-		return translated
+	table, ok, err := lookupTable(sqlCtx, catalog, dbName, tableName)
+	if err != nil || !ok {
+		return translated, err
 	}
 
 	for _, col := range table.Schema(sqlCtx) {
@@ -100,9 +114,9 @@ func rewriteAlterColumnNullability(sqlCtx *sql.Context, catalog sql.Catalog, dbN
 		}
 		nullable := !strings.EqualFold(action, "SET")
 		return "ALTER TABLE " + groups[1] + " MODIFY " + groups[2] + " " +
-			modifyColumnClause(col, col.Type.String(), nullable, col.Comment)
+			modifyColumnClause(col, col.Type.String(), nullable, col.Comment), nil
 	}
-	return translated
+	return translated, nil
 }
 
 // modifyColumnClause renders everything after "MODIFY <col> " for a column:
@@ -181,10 +195,10 @@ var usingPlainCastRe = regexp.MustCompile(
 // The engine executes the produced MODIFY through the provider's
 // RewriteInserter path, re-encoding every existing row under the new type --
 // see pkg/sql/provider/relational_rewrite.go.
-func rewriteAlterColumnType(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) string {
+func rewriteAlterColumnType(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) (string, error) {
 	groups := alterColumnTypeRe.FindStringSubmatch(translated)
 	if groups == nil {
-		return translated
+		return translated, nil
 	}
 	tableName, columnName := unquoteIdentifier(groups[1]), unquoteIdentifier(groups[2])
 	typeText, usingExpr := strings.TrimSpace(groups[3]), strings.TrimSpace(groups[4])
@@ -192,20 +206,20 @@ func rewriteAlterColumnType(sqlCtx *sql.Context, catalog sql.Catalog, dbName, tr
 	if usingExpr != "" {
 		castGroups := usingPlainCastRe.FindStringSubmatch(usingExpr)
 		if castGroups == nil {
-			return translated
+			return translated, nil
 		}
 		castCol := castGroups[1]
 		if castCol == "" {
 			castCol = castGroups[2]
 		}
 		if !strings.EqualFold(unquoteIdentifier(castCol), columnName) {
-			return translated
+			return translated, nil
 		}
 	}
 
-	table, ok := lookupTable(sqlCtx, catalog, dbName, tableName)
-	if !ok {
-		return translated
+	table, ok, err := lookupTable(sqlCtx, catalog, dbName, tableName)
+	if err != nil || !ok {
+		return translated, err
 	}
 	for _, col := range table.Schema(sqlCtx) {
 		if !strings.EqualFold(col.Name, columnName) {
@@ -213,9 +227,9 @@ func rewriteAlterColumnType(sqlCtx *sql.Context, catalog sql.Catalog, dbName, tr
 		}
 		newType := engine.TranslateColumnTypeText(typeText)
 		return "ALTER TABLE " + backtick(tableName) + " MODIFY " + backtick(columnName) + " " +
-			modifyColumnClause(col, newType, col.Nullable, col.Comment)
+			modifyColumnClause(col, newType, col.Nullable, col.Comment), nil
 	}
-	return translated
+	return translated, nil
 }
 
 // backtick renders a bare identifier in MySQL quoting.
@@ -236,17 +250,17 @@ var commentOnColumnRe = regexp.MustCompile(
 // requires. The comment text keeps its quoted form verbatim (PostgreSQL and
 // MySQL agree on ” as the escape for a quote inside a single-quoted
 // literal).
-func rewriteCommentOnColumn(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) string {
+func rewriteCommentOnColumn(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) (string, error) {
 	groups := commentOnColumnRe.FindStringSubmatch(translated)
 	if groups == nil {
-		return translated
+		return translated, nil
 	}
 	tableName, columnName := unquoteIdentifier(groups[1]), unquoteIdentifier(groups[2])
 	commentLit := groups[3]
 
-	table, ok := lookupTable(sqlCtx, catalog, dbName, tableName)
-	if !ok {
-		return translated
+	table, ok, err := lookupTable(sqlCtx, catalog, dbName, tableName)
+	if err != nil || !ok {
+		return translated, err
 	}
 	for _, col := range table.Schema(sqlCtx) {
 		if !strings.EqualFold(col.Name, columnName) {
@@ -256,9 +270,9 @@ func rewriteCommentOnColumn(sqlCtx *sql.Context, catalog sql.Catalog, dbName, tr
 		if !strings.EqualFold(commentLit, "NULL") {
 			clause += " COMMENT " + commentLit
 		}
-		return "ALTER TABLE " + backtick(tableName) + " MODIFY " + backtick(columnName) + " " + clause
+		return "ALTER TABLE " + backtick(tableName) + " MODIFY " + backtick(columnName) + " " + clause, nil
 	}
-	return translated
+	return translated, nil
 }
 
 // alterColumnDefaultRe matches PostgreSQL's
@@ -288,22 +302,27 @@ func rewriteAlterColumnDefault(_ *sql.Context, _ sql.Catalog, _ string, raw stri
 // before the translator touches it. The second return reports whether a
 // rewrite fired; when it did, the produced statement is complete MySQL and
 // the caller must NOT run the translator over it -- the translator would
-// backtick its keywords all over again.
-func rewritePGOnlyDDL(sqlCtx *sql.Context, catalog sql.Catalog, dbName, raw string) (string, bool) {
-	for _, rewrite := range []func(*sql.Context, sql.Catalog, string, string) string{
+// backtick its keywords all over again. An error is a refusal of the table
+// the statement names (see lookupTable).
+func rewritePGOnlyDDL(sqlCtx *sql.Context, catalog sql.Catalog, dbName, raw string) (string, bool, error) {
+	for _, rewrite := range []ddlRewrite{
 		rewriteAlterColumnType,
-		rewriteAlterColumnDefault,
+		neverRefused(rewriteAlterColumnDefault),
 		rewriteCommentOnColumn,
-		rewriteDropIndex,
-		rewriteAlterIndexRename,
-		rewriteGormIndexIntrospection,
-		rewriteAddIdentity,
+		neverRefused(rewriteDropIndex),
+		neverRefused(rewriteAlterIndexRename),
+		neverRefused(rewriteGormIndexIntrospection),
+		neverRefused(rewriteAddIdentity),
 	} {
-		if out := rewrite(sqlCtx, catalog, dbName, raw); out != raw {
-			return out, true
+		out, err := rewrite(sqlCtx, catalog, dbName, raw)
+		if err != nil {
+			return raw, false, err
+		}
+		if out != raw {
+			return out, true, nil
 		}
 	}
-	return raw, false
+	return raw, false, nil
 }
 
 // unquoteIdentifier strips the quoting from an identifier -- the backticks
@@ -334,16 +353,16 @@ var dropConstraintRe = regexp.MustCompile(
 // The name is resolved against the table to decide which it is. A name that
 // matches neither an index nor a foreign key is left alone: it may be a real
 // CHECK constraint, which the original statement already spells correctly.
-func rewriteDropConstraint(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) string {
+func rewriteDropConstraint(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) (string, error) {
 	groups := dropConstraintRe.FindStringSubmatch(translated)
 	if groups == nil {
-		return translated
+		return translated, nil
 	}
 	tableName, constraintName := unquoteIdentifier(groups[1]), unquoteIdentifier(groups[2])
 
-	table, ok := lookupTable(sqlCtx, catalog, dbName, tableName)
-	if !ok {
-		return translated
+	table, ok, err := lookupTable(sqlCtx, catalog, dbName, tableName)
+	if err != nil || !ok {
+		return translated, err
 	}
 
 	// Foreign keys are resolved BEFORE indexes: an engine-side foreign key
@@ -355,7 +374,7 @@ func rewriteDropConstraint(sqlCtx *sql.Context, catalog sql.Catalog, dbName, tra
 		if err == nil {
 			for _, fk := range fks {
 				if strings.EqualFold(fk.Name, constraintName) {
-					return "ALTER TABLE " + groups[1] + " DROP FOREIGN KEY " + groups[2]
+					return "ALTER TABLE " + groups[1] + " DROP FOREIGN KEY " + groups[2], nil
 				}
 			}
 		}
@@ -366,13 +385,13 @@ func rewriteDropConstraint(sqlCtx *sql.Context, catalog sql.Catalog, dbName, tra
 		if err == nil {
 			for _, index := range indexes {
 				if strings.EqualFold(index.ID(), constraintName) {
-					return "ALTER TABLE " + groups[1] + " DROP INDEX " + groups[2]
+					return "ALTER TABLE " + groups[1] + " DROP INDEX " + groups[2], nil
 				}
 			}
 		}
 	}
 
-	return translated
+	return translated, nil
 }
 
 // createIndexRe matches CREATE [UNIQUE] INDEX [IF NOT EXISTS] <name> ON
@@ -403,15 +422,15 @@ const indexKeyPrefixLength = 768
 //
 // A column that is not text-shaped is left exactly as written, so an ordinary
 // index is unaffected.
-func rewriteCreateIndexKeyLength(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) string {
+func rewriteCreateIndexKeyLength(sqlCtx *sql.Context, catalog sql.Catalog, dbName, translated string) (string, error) {
 	groups := createIndexRe.FindStringSubmatch(translated)
 	if groups == nil {
-		return translated
+		return translated, nil
 	}
 
-	table, ok := lookupTable(sqlCtx, catalog, dbName, unquoteIdentifier(groups[1]))
-	if !ok {
-		return translated
+	table, ok, err := lookupTable(sqlCtx, catalog, dbName, unquoteIdentifier(groups[1]))
+	if err != nil || !ok {
+		return translated, err
 	}
 	schema := table.Schema(sqlCtx)
 
@@ -429,10 +448,10 @@ func rewriteCreateIndexKeyLength(sqlCtx *sql.Context, catalog sql.Catalog, dbNam
 		changed = true
 	}
 	if !changed {
-		return translated
+		return translated, nil
 	}
 
-	return strings.Replace(translated, "("+groups[2]+")", "("+strings.Join(columns, ",")+")", 1)
+	return strings.Replace(translated, "("+groups[2]+")", "("+strings.Join(columns, ",")+")", 1), nil
 }
 
 // columnNeedsKeyPrefix reports whether the named column is one MySQL refuses
@@ -499,9 +518,9 @@ func dropForeignKeysTo(sqlCtx *sql.Context, catalog sql.Catalog, dbName string, 
 			// constraints die with it.
 			continue
 		}
-		table, ok := lookupTable(sqlCtx, catalog, dbName, tableName)
-		if !ok {
-			continue
+		table, ok, err := lookupTable(sqlCtx, catalog, dbName, tableName)
+		if err != nil || !ok {
+			continue // a listed table; the statement does not name it
 		}
 		fkTable, ok := table.(sql.ForeignKeyTable)
 		if !ok {
@@ -551,9 +570,9 @@ func rewriteDropIndex(sqlCtx *sql.Context, catalog sql.Catalog, dbName, raw stri
 		return raw
 	}
 	for _, tableName := range tableNames {
-		table, ok := lookupTable(sqlCtx, catalog, dbName, tableName)
-		if !ok {
-			continue
+		table, ok, err := lookupTable(sqlCtx, catalog, dbName, tableName)
+		if err != nil || !ok {
+			continue // a listed table; the statement does not name it
 		}
 		indexed, ok := table.(sql.IndexAddressableTable)
 		if !ok {
@@ -603,9 +622,9 @@ func rewriteAlterIndexRename(sqlCtx *sql.Context, catalog sql.Catalog, dbName, r
 		return raw
 	}
 	for _, tableName := range tableNames {
-		table, ok := lookupTable(sqlCtx, catalog, dbName, tableName)
-		if !ok {
-			continue
+		table, ok, err := lookupTable(sqlCtx, catalog, dbName, tableName)
+		if err != nil || !ok {
+			continue // a listed table; the statement does not name it
 		}
 		indexed, ok := table.(sql.IndexAddressableTable)
 		if !ok {
