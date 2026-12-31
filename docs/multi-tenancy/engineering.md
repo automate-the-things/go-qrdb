@@ -369,13 +369,12 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
   included. An exemption would be a second tenancy mechanism beside the
   namespace, and would let a crafted tenant id, a crafted DAO entity type, or
   `pkg/permission`'s tenantless scope keys reach across tenants.
-- **A by-id IAM operation routes to the tenant that HOLDS the id, not the
-  caller's.** `tenant.IdentityIndex` maps `id -> tenant` in the system tenant's
-  identity namespace; `tenant.OwningTenant` is the single rule both routers
-  apply. Unindexed ids route to the caller (reach never widens), a caller who
-  may not reach the owner is routed to its own tenant and gets a plain
-  not-found (a cross-tenant denial would be an existence oracle), and a sealed
-  owning barrier refuses with `ErrTenantSealed` — never a fallback read.
+- **A by-id IAM operation is served from the CALLER's tenant only.** The user,
+  role, group and auth-factor routers resolve the context's tenant and never ask
+  `tenant.IdentityIndex`. An id another tenant holds is a plain not-found, and a
+  sealed barrier refuses with `ErrTenantSealed` — never a fallback read. The
+  index rules below bind the type itself; its one reader left is the auth-factor
+  migration (`service.MigrateFactorsToTenants`).
 - **The index entry carries the id and the tenant ONLY.** It lives outside
   every barrier by necessity, so it may leak existence and placement and
   nothing else.
