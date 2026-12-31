@@ -526,6 +526,7 @@ func awaitUnseal(sigCtx context.Context, f *startFlags, bundle *TLSBundle, sub *
 		return nil, err
 	}
 	sealNode, err := lifecycle.BuildSealServicesOnly(sigCtx, lifecycle.Infra{
+		AuthEnabled:               f.authEnabled,
 		CeremonyCoreSvc:           carried,
 		AuditLogger:               complianceAudit,
 		AuditFailurePolicy:        auditPolicy,

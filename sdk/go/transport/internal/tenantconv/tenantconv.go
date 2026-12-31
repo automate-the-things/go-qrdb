@@ -42,6 +42,10 @@ func UpdateRequest(req *transport.UpdateTenantRequest) *pb.TenantUpdateRequest {
 		s := string(*req.Status)
 		out.Status = &s
 	}
+	if req.IsolationPolicy != nil {
+		p := *req.IsolationPolicy
+		out.IsolationPolicy = &p
+	}
 	return out
 }
 
@@ -55,13 +59,14 @@ func ToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 	}
 
 	info := transport.TenantInfo{
-		ID:            resp.GetId(),
-		Name:          resp.GetName(),
-		IsolationType: transport.TenantIsolationType(resp.GetIsolationType()),
-		VolumePool:    resp.GetVolumePool(),
-		Description:   resp.GetDescription(),
-		Metadata:      resp.GetMetadata(),
-		Status:        transport.TenantStatus(resp.GetStatus()),
+		ID:              resp.GetId(),
+		Name:            resp.GetName(),
+		IsolationType:   transport.TenantIsolationType(resp.GetIsolationType()),
+		VolumePool:      resp.GetVolumePool(),
+		Description:     resp.GetDescription(),
+		Metadata:        resp.GetMetadata(),
+		Status:          transport.TenantStatus(resp.GetStatus()),
+		IsolationPolicy: resp.GetIsolationPolicy(),
 	}
 	if r := resp.GetRefusal(); r != nil {
 		info.Refusal = &transport.TenantRefusal{Code: r.GetCode(), Message: r.GetMessage()}

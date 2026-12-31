@@ -39,7 +39,7 @@ func TestKVCatalog_RootClaimsHoldNoDatabaseName(t *testing.T) {
 	ctx := context.Background()
 	cat, system, _, _ := newFaultCatalog(t)
 	meta := DatabaseMeta{
-		TenantID: "iso", Name: secretName, Incarnation: "i1", Backend: BackendMemory,
+		ID: "test-id", TenantID: "iso", Name: secretName, Incarnation: "i1", Backend: BackendMemory,
 		DataDir: "/data/tenants/iso/databases/" + secretName, DataDirDefault: true,
 	}
 	if err := cat.Create(ctx, meta); err != nil {
@@ -145,7 +145,7 @@ func TestKVCatalog_RecordWithoutIncarnation(t *testing.T) {
 
 	t.Run("create is refused", func(t *testing.T) {
 		cat, system, home, _ := newSealableCatalog(t)
-		err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: secretName, Backend: BackendMemory, DataDir: "/r"})
+		err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: secretName, Backend: BackendMemory, DataDir: "/r"})
 		if !errors.As(err, &refused) || refused.TenantID != "iso" || strings.Contains(refused.Error(), secretName) {
 			t.Fatalf("Create = %v, want *rootClaimIncarnationError of iso", err)
 		}
@@ -162,7 +162,7 @@ func TestKVCatalog_RecordWithoutIncarnation(t *testing.T) {
 	t.Run("older record leaves the tenant unmarked", func(t *testing.T) {
 		cat, system, home, homes := newSealableCatalog(t)
 		putRecord(t, home, DatabaseMeta{TenantID: "iso", Name: secretName, Backend: BackendMemory, DataDir: "/old"})
-		if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/app"}); err != nil {
+		if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/app"}); err != nil {
 			t.Fatalf("Create beside an older record: %v", err)
 		}
 		if err := cat.Update(ctx, "iso", secretName, "", moveTo("/new")); err != nil {

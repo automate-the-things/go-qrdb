@@ -21,6 +21,9 @@ func newMemoryListingManager(t *testing.T, f BackendFactory, local string, metas
 	m.SetCatalog(cat)
 	m.SetLocalNode(local)
 	for _, meta := range metas {
+		if meta.ID == "" {
+			meta.ID = "id-" + meta.Name
+		}
 		if meta.Incarnation == "" {
 			meta.Incarnation = "i-" + meta.Name
 		}
