@@ -689,6 +689,10 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 	if err := json.Unmarshal(blob, &sealed); err != nil {
 		return ErrCorruptRootKey
 	}
+	// Refused before the EpochBarrier counts it as a failed attempt.
+	if sealed.Strategy == StrategyOwnerKey {
+		return &OwnerKeyCeremonyRequiredError{}
+	}
 
 	// A migration that committed a new root key and stopped before it
 	// deleted the recovery keys it replaced left a marker; resolve it before

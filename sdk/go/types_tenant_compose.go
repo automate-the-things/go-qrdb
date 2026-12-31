@@ -183,6 +183,7 @@ const (
 	CredentialNone       = seal.CredentialNone
 	CredentialPassphrase = seal.CredentialPassphrase
 	CredentialShares     = seal.CredentialShares
+	CredentialOwnerKey   = seal.CredentialOwnerKey
 	CustodyNone          = seal.CustodyNone
 	CustodyOwner         = seal.CustodyOwner
 	CustodyPlatform      = seal.CustodyPlatform

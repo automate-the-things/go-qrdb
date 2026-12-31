@@ -31,6 +31,17 @@ func TestEntitlements_AllowsBarrierMode_Default(t *testing.T) {
 	}
 }
 
+// TestAllowsBarrierMode_OwnerKeyIsASoftwareDefault proves a tenant without an
+// explicit list may choose owner-key, and one with a list only when it names it.
+func TestAllowsBarrierMode_OwnerKeyIsASoftwareDefault(t *testing.T) {
+	if e := (&Entitlements{}); !e.AllowsBarrierMode("owner-key") {
+		t.Error("default AllowsBarrierMode(owner-key) = false, want true")
+	}
+	if e := (&Entitlements{AllowedBarrierModes: []string{"passphrase"}}); e.AllowsBarrierMode("owner-key") {
+		t.Error("AllowsBarrierMode(owner-key) = true with a list that does not name it, want false")
+	}
+}
+
 // TestEntitlements_AllowsBarrierMode_Explicit proves a non-empty list is the
 // exact allowed set (software defaults no longer implied).
 func TestEntitlements_AllowsBarrierMode_Explicit(t *testing.T) {

@@ -75,12 +75,16 @@ const (
 	CredentialPassphrase
 	// CredentialShares needs a quorum of the owner's Shamir share holders.
 	CredentialShares
+	// CredentialOwnerKey needs a passkey, a device or the recovery key of the
+	// owner's list: the owner's client opens this node's wrapped key with it.
+	CredentialOwnerKey
 )
 
 var credentialKindNames = map[CredentialKind]string{
 	CredentialNone:       "none",
 	CredentialPassphrase: "passphrase",
 	CredentialShares:     "shares",
+	CredentialOwnerKey:   "owner-key",
 }
 
 // String returns the credential kind's name, or "unknown".
@@ -103,7 +107,8 @@ const (
 	// CustodyNone means the key is not protected: the barrier is plaintext.
 	CustodyNone Custody = iota
 	// CustodyOwner means only the barrier's owner can release the key: its
-	// passphrase, its share holders, or a key the owner controls.
+	// passphrase, its share holders, its passkeys and devices, or a key the
+	// owner controls.
 	CustodyOwner
 	// CustodyPlatform means the platform can release the key unattended:
 	// the owner chose auto-unseal under a key the platform holds.
@@ -134,6 +139,7 @@ type strategyTerms struct {
 var builtinStrategyTerms = map[StrategyID]strategyTerms{
 	StrategyPassphrase:    {CredentialPassphrase, CustodyOwner},
 	StrategyShamir:        {CredentialShares, CustodyOwner},
+	StrategyOwnerKey:      {CredentialOwnerKey, CustodyOwner},
 	StrategySystemBarrier: {CredentialNone, CustodyPlatform},
 	StrategyNone:          {CredentialNone, CustodyNone},
 }
