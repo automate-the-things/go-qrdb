@@ -50,7 +50,7 @@ func (e *UsernameExistsError) Error() string {
 }
 
 // UserIDExistsError is returned when a store-generated user id collides with
-// an existing identity claim or primary record. A fresh Snowflake id
+// an existing primary record. A fresh Snowflake id
 // essentially never collides within one generator, but two independently
 // seeded nodes racing to create the same deterministic bootstrap account can
 // produce it (go-qrdb#555), and the atomic create path guards against it
