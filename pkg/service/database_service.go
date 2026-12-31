@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -927,24 +928,37 @@ func checkpointLeasesBeforeTransfer(ctx context.Context, host Host, logger *slog
 // repeated request, which returns nil once shardID's first transfer is no
 // longer active on this node, its leader. While one is, the leader refuses
 // linearizable reads with quicraft.ErrTransferInProgress, whatever the shard
-// stores, and would drop the repeat. A read without an answer cannot tell, so
-// it holds the repeat back too: a leader that cannot confirm a read has no
-// quorum to elect the target. Any other outcome of the read, a state machine
-// that does not know the query among them, came after that check and lets the
-// repeat go.
+// stores, and would drop the repeat. Only an outcome that came after that check lets the
+// repeat go: an answer, or a state machine that refuses the query (see
+// refusedByStateMachine). Any other failure cannot tell, a read that timed out
+// or was refused as busy ahead of the check among them, so it holds the repeat
+// back until a later read.
 func leaderTransferLapsed(host Host, shardID uint64) func(ctx context.Context, timeout time.Duration) error {
 	return func(ctx context.Context, timeout time.Duration) error {
 		cctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		err := (&LeaseService{host: host, shardID: shardID}).AwaitApplied(cctx)
-		if err != nil && cctx.Err() != nil {
+		if err == nil || refusedByStateMachine(err) {
+			return nil
+		}
+		if cctx.Err() != nil {
 			return cctx.Err()
 		}
-		if errors.Is(err, quicraft.ErrTransferInProgress) {
-			return err
-		}
-		return nil
+		return err
 	}
+}
+
+// refusedByStateMachine reports whether err is a state machine's refusal of a
+// query it cannot answer, which it returns from its lookup and Raft never
+// does. The invalid-query errors of pkg/engine and pkg/store carry
+// UnsupportedQueryType, whatever it reports; the state machines of
+// pkg/statemachine return *statemachine.IncompleteDataError.
+func refusedByStateMachine(err error) bool {
+	if _, ok := errors.AsType[unsupportedQueryTypeErr](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[*statemachine.IncompleteDataError](err)
+	return ok
 }
 
 // leaseCheckpointBeforeRepeat returns leaderTransferLapsed followed by a lease
