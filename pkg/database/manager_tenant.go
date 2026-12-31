@@ -186,15 +186,23 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 // consumer reading the reconciled entry sees them. meta may be older than an
 // update made on this node since it was read, so settings that differ from
 // db's are taken from a record adoptRecord reads again, never from meta.
-// A record that cannot be read again is the error returned, with db as it was.
+// A record that cannot be read again is the error returned, with db's settings
+// as they were; a drop fence in meta is set even then. The etcd listener
+// follows an adopted setting last, once db is in line with the record.
 // It reports whether db was handed to release, so a caller resolving the name
 // goes back through Open. A release that had to keep the obsolete entry is
 // returned as a StaleDatabaseError: the entry is marked obsolete, and Open
 // refuses it rather than serve it, until a later release removes it.
 func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, recorded bool) (bool, error) {
+	etcdChanged := false
 	if recorded && meta.Incarnation == db.Incarnation() && !db.hasSettings(meta.Protocol, meta.SQL) {
+		dropping := meta.Dropping
 		var err error
-		if meta, recorded, err = m.adoptRecord(ctx, cat, key, db, meta); err != nil {
+		if meta, recorded, etcdChanged, err = m.adoptRecord(ctx, cat, key, db, meta); err != nil {
+			// The record read first fences db whatever its settings are.
+			if dropping {
+				db.SetDropping(true)
+			}
 			return false, err
 		}
 	}
@@ -209,49 +217,57 @@ func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Dat
 	case db.Dropping():
 		m.clearDropFence(ctx, cat, key, db)
 	}
+	if etcdChanged && !meta.Dropping {
+		// Another node updated the etcd setting: this node's listener
+		// follows the record db now applies.
+		m.observeEtcd(key.tenant, key.name, meta.Protocol.Etcd)
+	}
 	return false, nil
 }
 
 // adoptRecord makes db's protocol and SQL settings those of its catalog
 // record, and returns the record it read last (recorded false: there is none
-// any more) for reconcile to go on with. meta is the record the caller read.
+// any more) for reconcile to go on with, and whether db's etcd setting
+// changed, for the caller to tell the listener. meta is the record the caller
+// read. A record of another incarnation changes nothing, and one that names
+// another database is refused, as one read first is.
 //
 // The order is what keeps an older record from undoing an update made on this
 // node: db's configuration is loaded first, then the record is read, and it
 // is adopted only over that same configuration. An update that has ended by
 // the load has written the record this reads; one that starts later replaces
-// the configuration, and the record is read again. While an update is in
-// progress its setting may not be recorded yet, so nothing is adopted and
-// meta is returned as it came: the update adopts the record itself when it
-// ends (Manager.updateSettings). No lock is held across the catalog read or
-// the observer call, which resolves the database again.
-func (m *Manager) adoptRecord(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta) (_ DatabaseMeta, recorded bool, _ error) {
+// the configuration, and the record is read again, until ctx ends. While an
+// update is in progress its setting may not be recorded yet, so nothing is
+// adopted and meta is returned as it came: the update adopts the record
+// itself when it ends (Manager.updateSettings). No lock is held across the
+// catalog read.
+func (m *Manager) adoptRecord(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta) (_ DatabaseMeta, recorded, etcdChanged bool, _ error) {
 	for {
 		old := db.config.Load()
 		if db.settingsUpdates.Load() != 0 {
-			return meta, true, nil
+			return meta, true, false, nil
 		}
 		read, err := cat.Get(ctx, key.tenant, key.name)
 		var notFound *NotFoundError
 		if errors.As(err, &notFound) {
-			return DatabaseMeta{}, false, nil
+			return DatabaseMeta{}, false, false, nil
 		}
 		if err != nil {
-			return DatabaseMeta{}, false, err
+			return DatabaseMeta{}, false, false, err
+		}
+		if err := validateRecordMeta(key, read); err != nil {
+			return DatabaseMeta{}, false, false, err
 		}
 		if read.Incarnation != db.Incarnation() {
-			return read, true, nil
+			return read, true, false, nil
 		}
-		adopted, etcdChanged := db.adoptSettings(old, read.Protocol, read.SQL)
-		if !adopted {
-			continue
+		adopted, changed := db.adoptSettings(old, read.Protocol, read.SQL)
+		if adopted {
+			return read, true, changed, nil
 		}
-		if etcdChanged && !read.Dropping {
-			// Another node updated the etcd setting: this node's listener
-			// follows the record it now applies.
-			m.observeEtcd(key.tenant, key.name, read.Protocol.Etcd)
+		if err := ctx.Err(); err != nil {
+			return DatabaseMeta{}, false, false, err
 		}
-		return read, true, nil
 	}
 }
 
