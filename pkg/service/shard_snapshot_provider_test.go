@@ -2112,8 +2112,8 @@ func TestStandaloneBackup_FullBackupHoldsTheUnitsAtTheFence(t *testing.T) {
 			t.Errorf("%s = %v, want %v", name, got, want)
 		}
 	}
-	if got := string(units["audit"]); got != "trail" {
-		t.Errorf("the audit unit = %q, want the trail", got)
+	if parts, err := decodeTrail(units["audit"]); err != nil || len(parts) != 1 || string(parts[0].data) != "trail" {
+		t.Errorf("the audit unit = %q, %v; want only the trail", parts, err)
 	}
 	if bytes.Equal(manifest.Units[1].WrappedDEK, manifest.Units[2].WrappedDEK) {
 		t.Error("two tenants' units share one key")
