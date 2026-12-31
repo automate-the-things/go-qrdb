@@ -516,6 +516,15 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 	return r.resolveShared(tenantID, db, isolation, info, managed)
 }
 
+// sharedServices returns the shared service set that serves db, or nil when
+// none is registered.
+func (r *restServiceRegistry) sharedServices(db string) *DatabaseServices {
+	if svcs := r.dbReg.GetOrDefault(db); svcs != nil {
+		return svcs
+	}
+	return r.dbReg.Default()
+}
+
 // resolveShared returns (tenant, db)'s composite-namespaced, quota-wrapped
 // view of the shared service set: resolve's final branch, without the
 // existence check that precedes it there. The reclaim-store resolver uses it
@@ -524,12 +533,9 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 // one that created the database does not hold -- while the shared store
 // itself is replicated and reachable from every node.
 func (r *restServiceRegistry) resolveShared(tenantID, db string, isolation tenant.IsolationType, info *tenant.TenantInfo, managed managedRecord) (*DatabaseServices, error) {
-	svcs := r.dbReg.GetOrDefault(db)
+	svcs := r.sharedServices(db)
 	if svcs == nil {
-		svcs = r.dbReg.Default()
-		if svcs == nil {
-			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
-		}
+		return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 	}
 
 	// The composite prefix is uniform and non-empty for every (tenant, db)

@@ -15,12 +15,15 @@ package server
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -176,12 +179,26 @@ func (r *restServiceRegistry) homeOf(tenantID string, isolation tenant.Isolation
 // tenantID's home, when the tenant has one. The documents, their metadata,
 // their index catalog and entries, their ID sequences and their work journal
 // all move together: an engine indexes only the records of its own store.
-// The view's other services, the index service included, stay with the keys
-// they address.
+// The view's other services stay with the keys they address, and its index
+// service covers both catalogs (homeIndex).
 func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, db string, isolation tenant.IsolationType, fence databaseFence) *DatabaseServices {
-	if open := r.homeOf(tenantID, isolation); open != nil {
-		view.homeRecords = &homeCollectionRecords{kv: openedHomeKV{open}, ns: tenant.ComposeNamespace(tenantID, db)}
-		view.Collection = &homeCollection{open: open, cache: r.homeCollectionCache, work: r.homeWork, tenant: tenantID, db: db, fence: fence}
+	open := r.homeOf(tenantID, isolation)
+	if open == nil {
+		return view
+	}
+	ns := tenant.ComposeNamespace(tenantID, db)
+	view.homeRecords = &homeCollectionRecords{kv: openedHomeKV{open}, ns: ns}
+	view.Collection = &homeCollection{
+		open: open, cache: r.homeCollectionCache, work: r.homeWork, tenant: tenantID, db: db, fence: fence,
+		shared: func() service.IndexServicer {
+			if svcs := r.sharedServices(db); svcs != nil {
+				return fence.apply(svcs, ns, true).Index
+			}
+			return nil
+		},
+	}
+	if view.Index != nil {
+		view.Index = &homeIndex{shared: view.Index, open: open, ns: ns, fence: fence}
 	}
 	return view
 }
@@ -198,6 +215,9 @@ type homeCollection struct {
 	tenant string
 	db     string
 	fence  databaseFence
+	// shared returns the database's index service over the shared store,
+	// where the explicit index API keeps its indexes, or nil.
+	shared func() service.IndexServicer
 }
 
 // Compile-time interface checks.
@@ -212,6 +232,9 @@ var (
 func inHomeCollection[T any](ctx context.Context, c *homeCollection, fn func(service.CollectionServicer) (T, error)) (T, error) {
 	return inHome(ctx, c.open, func(home *DatabaseServices) (T, error) {
 		view := c.fence.apply(home, tenant.ComposeNamespace(c.tenant, c.db), true)
+		if view.Index != nil {
+			view.Index = &homeCollectionIndex{IndexServicer: view.Index, shared: c.shared}
+		}
 		svc := c.cache.getOrBuild(home, view, c.tenant, c.db, c.fence.guard)
 		if svc == nil {
 			var zero T
@@ -313,6 +336,166 @@ func (c *homeCollection) DropCollectionMetered(ctx context.Context, req *service
 		}
 		return meter.DropCollectionMetered(ctx, req)
 	})
+}
+
+// homeIndex is the index service of a database whose collections are in the
+// tenant's home. The explicit index API's indexes are in the shared store with
+// the records they cover, the indexes the collections declare are in the home,
+// and a name belongs to one of the two catalogs.
+type homeIndex struct {
+	shared service.IndexServicer
+	open   homeOpener
+	ns     string
+	fence  databaseFence
+}
+
+// homeIndexUndoTimeout bounds the removal of an index whose create is refused.
+const homeIndexUndoTimeout = 30 * time.Second
+
+// Compile-time interface checks.
+var (
+	_ service.IndexServicer = (*homeIndex)(nil)
+	_ service.IndexServicer = (*homeCollectionIndex)(nil)
+)
+
+// inHomeIndex runs fn over the index service of x's database in the tenant's
+// home. A home with no index engine answers the zero value and absent.
+func inHomeIndex[T any](ctx context.Context, x *homeIndex, absent error, fn func(service.IndexServicer) (T, error)) (T, error) {
+	return inHome(ctx, x.open, func(home *DatabaseServices) (T, error) {
+		idx := x.fence.apply(home, x.ns, true).Index
+		if idx == nil {
+			var zero T
+			return zero, absent
+		}
+		return fn(idx)
+	})
+}
+
+// readIndex runs read over the shared catalog's index, or over the home's when
+// the shared catalog has none of that name.
+func readIndex[T any](ctx context.Context, x *homeIndex, read func(service.IndexServicer) (T, error)) (T, error) {
+	out, err := read(x.shared)
+	if _, missing := errors.AsType[*service.IndexNotFoundError](err); !missing {
+		return out, err
+	}
+	return inHomeIndex(ctx, x, err, read)
+}
+
+// Query implements service.IndexServicer.
+func (x *homeIndex) Query(ctx context.Context, name string, value []byte) ([][]byte, error) {
+	return readIndex(ctx, x, func(s service.IndexServicer) ([][]byte, error) { return s.Query(ctx, name, value) })
+}
+
+// Scan implements service.IndexServicer.
+func (x *homeIndex) Scan(ctx context.Context, name string, start, end []byte) (map[string][][]byte, error) {
+	return readIndex(ctx, x, func(s service.IndexServicer) (map[string][][]byte, error) { return s.Scan(ctx, name, start, end) })
+}
+
+// Page implements service.IndexServicer.
+func (x *homeIndex) Page(ctx context.Context, req index.IndexPageRequest) (*index.Page, error) {
+	return readIndex(ctx, x, func(s service.IndexServicer) (*index.Page, error) { return s.Page(ctx, req) })
+}
+
+// ListIndexes implements service.IndexServicer: the names of both catalogs, in
+// name order.
+func (x *homeIndex) ListIndexes(ctx context.Context) ([]string, error) {
+	names, err := x.shared.ListIndexes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	home, err := inHomeIndex(ctx, x, nil, func(s service.IndexServicer) ([]string, error) { return s.ListIndexes(ctx) })
+	if err != nil {
+		return nil, err
+	}
+	names = slices.Concat(names, home)
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+// CreateIndex implements service.IndexServicer: the index is built in the
+// shared store, unless a collection in the home holds the name. A collection
+// that takes the name at the same moment looks here once its index exists, as
+// this looks in the home, so one of the two sees the other and gives way.
+func (x *homeIndex) CreateIndex(ctx context.Context, name, fieldName string, cfg index.IndexConfig) error {
+	inHome := func(ctx context.Context) error {
+		_, err := inHomeIndex(ctx, x, nil, func(s service.IndexServicer) (struct{}, error) {
+			return struct{}{}, refuseHeldName(ctx, s, name, cfg.Owner)
+		})
+		return err
+	}
+	if err := inHome(ctx); err != nil {
+		return err
+	}
+	before, err := x.shared.ListIndexes(ctx)
+	if err != nil {
+		return err
+	}
+	if err := x.shared.CreateIndex(ctx, name, fieldName, cfg); err != nil {
+		return err
+	}
+	err = inHome(ctx)
+	if err == nil || slices.Contains(before, name) {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), homeIndexUndoTimeout)
+	defer cancel()
+	return errors.Join(err, x.shared.DropOwnedIndex(ctx, name, cfg.Owner))
+}
+
+// DropIndex implements service.IndexServicer.
+func (x *homeIndex) DropIndex(ctx context.Context, name string) error {
+	return x.drop(ctx, func(s service.IndexServicer) error { return s.DropIndex(ctx, name) })
+}
+
+// DropOwnedIndex implements service.IndexServicer.
+func (x *homeIndex) DropOwnedIndex(ctx context.Context, name, owner string) error {
+	return x.drop(ctx, func(s service.IndexServicer) error { return s.DropOwnedIndex(ctx, name, owner) })
+}
+
+// drop drops an index from the catalog that holds it: the other one has none
+// of that name, and dropping an absent index is a success.
+func (x *homeIndex) drop(ctx context.Context, drop func(service.IndexServicer) error) error {
+	if _, err := inHomeIndex(ctx, x, nil, func(s service.IndexServicer) (struct{}, error) { return struct{}{}, drop(s) }); err != nil {
+		return err
+	}
+	return drop(x.shared)
+}
+
+// homeCollectionIndex is the index service a home's collection service builds
+// its indexes with: the home's own, refusing a name the explicit index API
+// holds in the shared store.
+type homeCollectionIndex struct {
+	service.IndexServicer
+	shared func() service.IndexServicer
+}
+
+// CreateIndex implements service.IndexServicer. The shared catalog is read
+// once the index exists (see homeIndex.CreateIndex); a refused collection
+// create removes the indexes it built.
+func (x *homeCollectionIndex) CreateIndex(ctx context.Context, name, fieldName string, cfg index.IndexConfig) error {
+	if err := x.IndexServicer.CreateIndex(ctx, name, fieldName, cfg); err != nil {
+		return err
+	}
+	if shared := x.shared(); shared != nil {
+		return refuseHeldName(ctx, shared, name, cfg.Owner)
+	}
+	return nil
+}
+
+// unrecordedOwner is an owner no index is recorded under: the explicit index
+// API records the empty owner, and a collection one of index.CollectionOwner.
+const unrecordedOwner = "home-index-name-check"
+
+// refuseHeldName returns an *index.OwnershipError when idx holds an index
+// named name. An owner-checked drop under an owner no index has removes
+// nothing and reports the recorded one, from the apply path, so it also sees
+// an index created just before on another node.
+func refuseHeldName(ctx context.Context, idx service.IndexServicer, name, requested string) error {
+	err := idx.DropOwnedIndex(ctx, name, unrecordedOwner)
+	if own, held := errors.AsType[*index.OwnershipError](err); held {
+		return &index.OwnershipError{Name: name, Owner: own.Owner, Requested: requested}
+	}
+	return err
 }
 
 // homeCollectionRecords lists the records of one database in a tenant's home,

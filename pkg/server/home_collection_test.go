@@ -405,6 +405,161 @@ func TestHomeCollection_CountsAgainstTheCollectionLimit(t *testing.T) {
 	})
 }
 
+// indexes returns the tenant's index service for db, resolved as a transport
+// resolves it.
+func (n *homeNode) indexes(t *testing.T, db string) service.IndexServicer {
+	t.Helper()
+	svc, err := n.srv.buildServiceRegistry().IndexService(homeTenant, db)
+	if err != nil {
+		t.Fatalf("IndexService(%q): %v", db, err)
+	}
+	return svc
+}
+
+// wantOwnershipError fails unless err refuses name.
+func wantOwnershipError(t *testing.T, what string, err error, name, owner string) {
+	t.Helper()
+	if own, ok := errors.AsType[*index.OwnershipError](err); !ok || own.Name != name || !strings.HasPrefix(own.Owner, owner) {
+		t.Errorf("%s = %v (%T), want an *index.OwnershipError on %q held by %q", what, err, err, name, owner)
+	}
+}
+
+// TestHomeIndex_FoundThroughTheIndexService: the index service of a barrier
+// tenant's database lists and reads the indexes its collections declare in the
+// home, beside the explicit indexes of the shared store.
+func TestHomeIndex_FoundThroughTheIndexService(t *testing.T) {
+	onBothHomes(t, func(t *testing.T, n *homeNode) {
+		ctx := context.Background()
+		n.fill(t, tenant.DefaultDatabase)
+		n.fill(t, "orders")
+		idx := n.indexes(t, "orders")
+		if err := idx.CreateIndex(ctx, "by_city", "city", index.IndexConfig{CaseSensitive: true}); err != nil {
+			t.Fatalf("CreateIndex: %v", err)
+		}
+		kv, err := n.srv.buildServiceRegistry().KVService(homeTenant, "orders")
+		if err != nil {
+			t.Fatalf("KVService: %v", err)
+		}
+		if err := kv.Put(ctx, "k1", []byte(`{"city":"Rome"}`)); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+
+		names, err := idx.ListIndexes(ctx)
+		if want := []string{"by_city", "orders.events.kind"}; err != nil || !reflect.DeepEqual(names, want) {
+			t.Errorf("ListIndexes = %q, %v; want %q", names, err, want)
+		}
+		for _, tc := range []struct{ name, value, key string }{
+			{"orders.events.kind", "login", "__col:orders:events"},
+			{"by_city", "Rome", "k1"},
+		} {
+			holds := func(key []byte) bool { return strings.HasPrefix(string(key), tc.key) }
+			if keys, err := idx.Query(ctx, tc.name, []byte(tc.value)); err != nil || len(keys) != 1 || !holds(keys[0]) {
+				t.Errorf("Query(%s) = %q, %v; want one key under %q", tc.name, keys, err, tc.key)
+			}
+			if got, err := idx.Scan(ctx, tc.name, nil, nil); err != nil || len(got[tc.value]) != 1 || !holds(got[tc.value][0]) {
+				t.Errorf("Scan(%s) = %q, %v; want one key under %q", tc.name, got, err, tc.key)
+			}
+			page, err := idx.Page(ctx, index.IndexPageRequest{IndexName: tc.name, Limit: 10})
+			if err != nil || len(page.Entries) != 1 || page.Entries[0].Value != tc.value || !holds(page.Entries[0].Key) {
+				t.Errorf("Page(%s) = %v, %v; want one key under %q", tc.name, page, err, tc.key)
+			}
+		}
+		_, err = idx.Query(ctx, "none", []byte("x"))
+		if missing, ok := errors.AsType[*service.IndexNotFoundError](err); !ok || missing.Name != "none" {
+			t.Errorf("Query(none) = %v (%T), want an *service.IndexNotFoundError on none", err, err)
+		}
+		_, err = idx.Page(ctx, index.IndexPageRequest{IndexName: "none", Limit: 10})
+		if missing, ok := errors.AsType[*service.IndexNotFoundError](err); !ok || missing.Name != "none" {
+			t.Errorf("Page(none) = %v (%T), want an *service.IndexNotFoundError on none", err, err)
+		}
+	})
+}
+
+// TestHomeIndex_NameHasOneOwner: a collection in the home and the explicit
+// index API of the same database never hold one index name between them,
+// whichever comes first, and a refused create leaves nothing behind.
+func TestHomeIndex_NameHasOneOwner(t *testing.T) {
+	onBothHomes(t, func(t *testing.T, n *homeNode) {
+		ctx := context.Background()
+		const held, other = "orders.events.kind", "orders.people.city"
+		n.fill(t, "orders")
+		idx := n.indexes(t, "orders")
+		cfg := index.IndexConfig{CaseSensitive: true}
+		wantOwnershipError(t, "CreateIndex on a collection's index", idx.CreateIndex(ctx, held, "kind", cfg), held, "collection:orders/events#")
+		wantOwnershipError(t, "DropOwnedIndex on a collection's index", idx.DropOwnedIndex(ctx, held, index.ExplicitOwner), held, "collection:orders/events#")
+		if names, err := n.raw.Index.ListIndexes(ctx); err != nil || len(names) != 0 {
+			t.Errorf("the shared catalog holds %q, %v after the refused create; want nothing", names, err)
+		}
+
+		people := &service.CreateCollectionRequest{
+			Database: "orders", Name: "people", Indexes: []service.IndexDefinition{{FieldName: "city"}},
+		}
+		for range 2 { // the same create again is a success
+			if err := idx.CreateIndex(ctx, other, "city", cfg); err != nil {
+				t.Fatalf("CreateIndex(%s): %v", other, err)
+			}
+		}
+		_, err := n.collections(t, "orders").CreateCollection(ctx, people)
+		wantOwnershipError(t, "CreateCollection on an explicit index", err, other, index.ExplicitOwner)
+		if names, err := idx.ListIndexes(ctx); err != nil || !reflect.DeepEqual(names, []string{held, other}) {
+			t.Errorf("ListIndexes = %q, %v; want the collection's and the explicit index", names, err)
+		}
+		if names := n.homeIndexes(t); len(names) != 1 {
+			t.Errorf("the home's catalog holds %q after the refused create, want one index", names)
+		}
+		if err := idx.DropOwnedIndex(ctx, other, index.ExplicitOwner); err != nil {
+			t.Fatalf("DropOwnedIndex(%s): %v", other, err)
+		}
+		if _, err := n.collections(t, "orders").CreateCollection(ctx, people); err != nil {
+			t.Fatalf("CreateCollection once the name is free: %v", err)
+		}
+
+		// A whole-scope teardown drops an index whoever owns it.
+		for _, name := range []string{held, other} {
+			if err := idx.DropIndex(ctx, name); err != nil {
+				t.Errorf("DropIndex(%s): %v", name, err)
+			}
+		}
+		if names, err := idx.ListIndexes(ctx); err != nil || len(names) != 0 {
+			t.Errorf("ListIndexes = %q, %v after the drops; want none", names, err)
+		}
+	})
+}
+
+// racingIndex runs before once, inside the next create of an index.
+type racingIndex struct {
+	service.IndexServicer
+	before func()
+}
+
+// CreateIndex implements service.IndexServicer.
+func (r *racingIndex) CreateIndex(ctx context.Context, name, fieldName string, cfg index.IndexConfig) error {
+	if before := r.before; before != nil {
+		r.before = nil
+		before()
+	}
+	return r.IndexServicer.CreateIndex(ctx, name, fieldName, cfg)
+}
+
+// TestHomeIndex_CreateRacesACollection: an explicit create whose name a
+// collection takes meanwhile is refused and leaves no index.
+func TestHomeIndex_CreateRacesACollection(t *testing.T) {
+	onBothHomes(t, func(t *testing.T, n *homeNode) {
+		ctx := context.Background()
+		const name = "orders.events.kind"
+		shared := n.raw.Index
+		n.raw.Index = &racingIndex{IndexServicer: shared, before: func() { n.fill(t, "orders") }}
+		err := n.indexes(t, "orders").CreateIndex(ctx, name, "kind", index.IndexConfig{CaseSensitive: true})
+		wantOwnershipError(t, "CreateIndex", err, name, "collection:orders/events#")
+		if names, err := shared.ListIndexes(ctx); err != nil || len(names) != 0 {
+			t.Errorf("the shared catalog holds %q, %v after the refused create; want nothing", names, err)
+		}
+		if names := n.homeIndexes(t); len(names) != 1 {
+			t.Errorf("the home's catalog holds %q, want the collection's index", names)
+		}
+	})
+}
+
 // TestIndexCatalog_LivesInTenantHome_StandaloneAndRaft: a barrier tenant's
 // collection, its index catalog entry and its documents are written to the
 // tenant's home; a scan of the system store finds none of them.
