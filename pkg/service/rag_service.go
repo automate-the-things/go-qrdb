@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"sync/atomic"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/rag"
 )
 
 // RAGServicer manages the RAG pipeline: document ingestion, semantic retrieval,
@@ -212,7 +214,7 @@ func (s *ragService) DeleteDocument(ctx context.Context, req *DeleteRAGDocumentR
 	}
 
 	// Look up the document metadata to determine chunk count.
-	metaKey := ragDocMetaKey(req.Namespace, req.DocumentID)
+	metaKey := rag.DocumentKey(ctx, req.Namespace, req.DocumentID)
 	metaBytes, err := s.kvSvc.Get(ctx, metaKey)
 	if err != nil {
 		return nil, &RAGDocumentNotFoundError{ID: req.DocumentID, Namespace: req.Namespace}
@@ -246,17 +248,15 @@ func (s *ragService) ListDocuments(ctx context.Context, req *ListRAGDocumentsReq
 		return nil, &RAGServiceClosedError{}
 	}
 
-	prefix := "rag:" + req.Namespace + ":"
-	raw, err := s.kvSvc.Scan(ctx, prefix)
+	raw, err := s.kvSvc.Scan(ctx, rag.NamespaceKeyPrefix(ctx, req.Namespace))
 	if err != nil {
 		return nil, &RAGQueryError{Cause: err}
 	}
 
-	// Collect document metadata entries (keys ending in ":meta").
-	const metaSuffix = ":meta"
+	// Collect the document records, skipping the chunk texts.
 	docs := make([]*RAGDocumentInfo, 0, len(raw))
 	for key, val := range raw {
-		if len(key) < len(metaSuffix) || key[len(key)-len(metaSuffix):] != metaSuffix {
+		if !rag.IsDocumentKey(ctx, key) {
 			continue
 		}
 		var info ragDocumentMeta
@@ -296,9 +296,4 @@ func (s *ragService) ListDocuments(ctx context.Context, req *ListRAGDocumentsReq
 func (s *ragService) Close() error {
 	s.closed.CompareAndSwap(false, true)
 	return nil
-}
-
-// ragDocMetaKey mirrors the metadata key format used by the Ingestor.
-func ragDocMetaKey(namespace, docID string) string {
-	return "rag:" + namespace + ":" + docID + ":meta"
 }
