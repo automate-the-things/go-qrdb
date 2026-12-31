@@ -114,7 +114,7 @@ wins over its YAML key.
 
 | Port (default) | Protocol | Purpose | Flag / YAML key | Build tag | On by default | Who must reach it |
 |---|---|---|---|---|---|---|
-| 63001 | UDP (QUIC) | Raft transport | `--listen` / `raft.listen_address`, else `raft.raft_address`; advertised as `--raft-address` | — | yes, in raft mode | other voters |
+| 63001 | UDP (QUIC) | Raft transport | `--listen` / `raft.listen_address`, else `raft.raft_address`; advertised as `--raft-address` | — | yes, in raft mode; on a node alone in its peer list only when it signs joins (`--cluster-join-enabled`) or its Raft address can be dialled from another host | other voters |
 | 63002 | TCP (HTTPS) **and** UDP (HTTP/3) | REST API, unseal and ceremony, cluster key delivery, `/metrics`, `/health` | `--admin-port` / `server.admin_port` | — | yes (`--enable-rest` / `protocols.rest`) | clients, other voters, joiners using SPKI/Direct, monitoring |
 | 63003 | TCP (gRPC over TLS) | gRPC API | `--grpc-port` / `server.grpc_port` | — | yes (`--enable-grpc` / `protocols.grpc`) | clients, other voters |
 | 63004 | UDP (native QUIC) | native QUIC API | `--quic-port` / `server.quic_port` | — | no (`--enable-quic` / `protocols.quic`) | clients, other voters when enabled |

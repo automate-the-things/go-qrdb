@@ -163,7 +163,7 @@ func TestInitializeNode_BadMemberIdentityRefusedBeforeHost(t *testing.T) {
 }
 
 // singleNodeIdentityFlags is multiNodeIdentityFlags with this node as the one
-// static peer, the shape that runs no Raft transport.
+// static peer: a founder alone in its list.
 func singleNodeIdentityFlags(t *testing.T, memberIdentities []string) *startFlags {
 	t.Helper()
 	f := multiNodeIdentityFlags(t, memberIdentities)
@@ -185,6 +185,30 @@ func TestResolveMemberIdentities_SingleNodeSeedsItsOwn(t *testing.T) {
 	ids, err := resolveMemberIdentities(singleNodeIdentityFlags(t, []string{"2=" + peerTwoIdentity}), bundle)
 	require.NoError(t, err)
 	require.Equal(t, map[uint64]string{1: self}, ids)
+}
+
+// TestInitializeNode_FounderTransport: a daemon alone in its peer list that
+// signs joins starts its host with a Raft transport under the identity it
+// founds the shard with, and one that signs none and has a loopback Raft
+// address starts without.
+func TestInitializeNode_FounderTransport(t *testing.T) {
+	bundle, err := generateCATLS()
+	require.NoError(t, err)
+	self, err := cluster.MemberIdentityFromPEM(bundle.CertPEM)
+	require.NoError(t, err)
+
+	for _, signsJoins := range []bool{true, false} {
+		f := singleNodeIdentityFlags(t, nil)
+		f.clusterJoinEnabled = signsJoins
+		host, err := initializeNode(context.Background(), f, bundle, nil, audit.FailClosed)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = host.Close() })
+		if signsJoins {
+			require.Equal(t, self, host.NodeIdentity())
+		} else {
+			require.Empty(t, host.NodeIdentity())
+		}
+	}
 }
 
 func TestResolveMemberIdentities_SingleNodeWithoutCertificate(t *testing.T) {
