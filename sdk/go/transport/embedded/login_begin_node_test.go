@@ -86,18 +86,42 @@ func (c *hostedChallenger) lastRequest(t *testing.T) (transport.LoginChallengeRe
 
 // hostedIssuer is the session store of the embedding host.
 type hostedIssuer struct {
-	mu       sync.Mutex
-	issued   int
-	sessions map[string]*auth.Identity
+	mu        sync.Mutex
+	issued    int
+	sessions  map[string]*auth.Identity
+	refreshes map[string]*auth.Identity
 }
 
-func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (string, time.Time, error) {
+func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (*transport.Session, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.issued++
-	bearer := "bearer-" + id.TenantID + "-" + id.Subject
+	name := id.TenantID + "-" + id.Subject
+	i.sessions["bearer-"+name] = id
+	i.refreshes["refresh-"+name] = id
+	expiry := time.Now().Add(time.Hour)
+	return &transport.Session{
+		Bearer: "bearer-" + name, ExpiresAt: expiry,
+		RefreshToken: "refresh-" + name, RefreshExpiresAt: expiry,
+	}, nil
+}
+
+// Refresh renews the session of a refresh token Issue minted, under a bearer
+// of its own.
+func (i *hostedIssuer) Refresh(_ context.Context, refreshToken string) (*transport.Session, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	id, ok := i.refreshes[refreshToken]
+	if !ok {
+		return nil, &transport.InvalidBearerError{Reason: "unknown refresh token"}
+	}
+	bearer := "renewed-" + id.TenantID + "-" + id.Subject
 	i.sessions[bearer] = id
-	return bearer, time.Now().Add(time.Hour), nil
+	expiry := time.Now().Add(time.Hour)
+	return &transport.Session{
+		Bearer: bearer, ExpiresAt: expiry,
+		RefreshToken: refreshToken, RefreshExpiresAt: expiry,
+	}, nil
 }
 
 func (i *hostedIssuer) Resolve(_ context.Context, bearer string) (*auth.Identity, error) {
@@ -148,7 +172,7 @@ func forEachLoginHost(t *testing.T, opts []node.NodeOption, test func(t *testing
 func startLoginHost(t *testing.T, raft bool, opts ...node.NodeOption) *loginHost {
 	t.Helper()
 	h := &loginHost{
-		issuer:     &hostedIssuer{sessions: map[string]*auth.Identity{}},
+		issuer:     &hostedIssuer{sessions: map[string]*auth.Identity{}, refreshes: map[string]*auth.Identity{}},
 		challenger: &hostedChallenger{hostedVerifier: hostedVerifier{typ: transport.FactorTypeFIDO2}},
 	}
 	opts = append([]node.NodeOption{
@@ -378,6 +402,11 @@ func TestLogin_AdmittedUnderRefusingBinder(t *testing.T) {
 		require.NoError(t, err)
 		client := h.node.Client().Login()
 		resolved, err := client.ResolveIdentity(ctx, finished.Bearer)
+		require.NoError(t, err)
+		require.Equal(t, auth.UserSubject(alice), resolved.Subject)
+		renewed, err := client.Refresh(ctx, finished.RefreshToken)
+		require.NoError(t, err)
+		resolved, err = client.ResolveIdentity(ctx, renewed.Bearer)
 		require.NoError(t, err)
 		require.Equal(t, auth.UserSubject(alice), resolved.Subject)
 		require.NoError(t, client.Logout(ctx, finished.Bearer))
