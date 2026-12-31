@@ -79,7 +79,12 @@ is refused (409 / `FAILED_PRECONDITION`) from then on.
   software provider's key directory (`qrdbd start --dek-key-dir`) or a
   go-xkms-registered hardware/cloud-KMS provider; without either, encrypt
   and rotate are refused. See
-  [key-wrapping/user.md](../key-wrapping/user.md).
+  [key-wrapping/user.md](../key-wrapping/user.md). The desktop app's embedded
+  server needs no setup: the first rotate creates the tenant's 32-byte key
+  file (mode 0600) in `dek-keys` under the data directory. It never replaces
+  an existing file, refuses one of the wrong size or one that others may
+  access, and creates none when the file is gone while the tenant holds keys.
+  Back the file up: without it the keyring cannot be opened.
 - **Destroying a named key does not reach copies made before.** The store
   keeps the key at no revision, but a snapshot or backup taken before the
   destroy still holds its wrapped key. Delete those too when the key must be
