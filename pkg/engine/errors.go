@@ -62,6 +62,14 @@ func (e *InvalidQueryError) UnsupportedQueryType() bool {
 	return e.Reason == "unsupported query type"
 }
 
+// LessorNotConfigured reports whether this refusal says that the state machine
+// has no lessor. It refuses every lease grant then, so it holds no lease.
+// pkg/service matches it through an unexported interface, as it does
+// UnsupportedQueryType.
+func (e *InvalidQueryError) LessorNotConfigured() bool {
+	return e.Reason == "lessor not configured"
+}
+
 // UniqueConstraintError is returned when a write would map a second key to a
 // value already held under a unique secondary index. It is an APPLICATION
 // error (a deterministic consequence of valid client input), so update

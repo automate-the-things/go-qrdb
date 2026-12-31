@@ -996,6 +996,9 @@ func TestInvalidQueryError_UnsupportedQueryType(t *testing.T) {
 	if other.UnsupportedQueryType() {
 		t.Error("UnsupportedQueryType() = true, want false for an unrelated Reason")
 	}
+	if !other.LessorNotConfigured() || mvccOnly.LessorNotConfigured() {
+		t.Error("LessorNotConfigured() must be true for a missing lessor only")
+	}
 }
 
 func TestNotOpenError(t *testing.T) {

@@ -116,6 +116,56 @@ func TestKVStoreAdapter_WithoutTransactionPlaneIsNotFenced(t *testing.T) {
 	}
 }
 
+// TestFencedKVStoreAdapter_GuardedBatch: with a transaction service the
+// adapter offers the guarded batch of the store below and every compare is
+// evaluated in the transaction; without one it reports none and refuses.
+func TestFencedKVStoreAdapter_GuardedBatch(t *testing.T) {
+	ctx := context.Background()
+	adapter := func(tx service.TransactionServicer) *fencedKVStoreAdapter {
+		return &fencedKVStoreAdapter{kvStoreAdapter: &kvStoreAdapter{svc: &mockKVServicer{}}, tx: tx}
+	}
+	writes := []kvstore.KV{{Key: "record", Value: []byte("v")}}
+
+	t.Run("passed through", func(t *testing.T) {
+		tx := newEvaluatingTxService()
+		tx.put("stamp", []byte("older"))
+		a := adapter(tx)
+		if !kvstore.HasGuardedBatch(a) {
+			t.Fatal("an adapter with a transaction service reports no guarded batch")
+		}
+		guards := []kvstore.Guard{{Key: "record"}, {Key: "stamp", Value: []byte("newer")}}
+		if applied, err := a.PutAllIfAllUnchanged(ctx, guards, writes); err != nil || applied {
+			t.Fatalf("PutAllIfAllUnchanged under another stamp = %v, %v; want false, nil", applied, err)
+		}
+		if applied, err := a.PutAllIfUnchanged(ctx, "stamp", []byte("newer"), writes); err != nil || applied {
+			t.Fatalf("PutAllIfUnchanged under another stamp = %v, %v; want false, nil", applied, err)
+		}
+		if _, ok := tx.data["record"]; ok {
+			t.Fatal("a refused batch wrote its record")
+		}
+		guards[1].Value = []byte("older")
+		if applied, err := a.PutAllIfAllUnchanged(ctx, guards, writes); err != nil || !applied {
+			t.Fatalf("PutAllIfAllUnchanged under the stamp = %v, %v; want true, nil", applied, err)
+		}
+		if got := tx.data["record"]; got == nil || string(got.Value) != "v" {
+			t.Fatalf("the batch was not applied: %+v", got)
+		}
+		if applied, err := a.PutAllIfAllUnchanged(ctx, guards, writes); err != nil || applied {
+			t.Fatalf("PutAllIfAllUnchanged over a present record = %v, %v; want false, nil", applied, err)
+		}
+	})
+
+	t.Run("refused without a transaction service", func(t *testing.T) {
+		a := adapter(nil)
+		if kvstore.HasGuardedBatch(a) {
+			t.Fatal("an adapter without a transaction service reports a guarded batch")
+		}
+		if applied, err := a.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: "record"}}, writes); err == nil || applied {
+			t.Fatalf("PutAllIfAllUnchanged = %v, %v; want false and an error", applied, err)
+		}
+	})
+}
+
 // recordingTxService is evaluatingTxService that also records the compares
 // of every Execute, so a test can see which guards one proposal carried.
 type recordingTxService struct {
