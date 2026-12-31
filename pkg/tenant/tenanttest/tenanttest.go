@@ -37,10 +37,17 @@ func FirstAdmin() tenant.CreateTenantOption {
 // create that names no first admin is refused with
 // *tenant.FirstAdminRequiredError; the binder runs on ctx re-bound to the
 // tenant; a binder error undoes the create through undo (when not nil) and
-// returns *tenant.FirstAdminBindError.
+// returns *tenant.FirstAdminBindError. A held create
+// (tenant.WithCreateSuspended) sets info's status to tenant.StatusSuspended
+// once the binder succeeds, and is refused with
+// *tenant.CreateSuspendedNeedsFirstAdminError when it names no first admin.
 func Bind(ctx context.Context, info *tenant.TenantInfo, undo func(context.Context, string) error, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
 	binder := tenant.FirstAdminOf(opts...)
+	held := tenant.CreateSuspendedOf(opts...)
 	if binder == nil {
+		if held {
+			return nil, &tenant.CreateSuspendedNeedsFirstAdminError{TenantID: info.ID}
+		}
 		if tenant.FirstAdminExempt(ctx, info.ID) {
 			return info, nil
 		}
@@ -52,6 +59,9 @@ func Bind(ctx context.Context, info *tenant.TenantInfo, undo func(context.Contex
 			undoErr = undo(context.WithoutCancel(ctx), info.ID)
 		}
 		return nil, &tenant.FirstAdminBindError{TenantID: info.ID, Cause: err, UndoErr: undoErr}
+	}
+	if held {
+		info.Status = tenant.StatusSuspended
 	}
 	return info, nil
 }
