@@ -193,10 +193,10 @@ type faultKVStore struct {
 	getErr    error
 	getFailAt int
 	getCount  int
-	// claimLostErr, when set, makes PutIfAbsent COMMIT and then return it:
-	// a claim whose answer was lost after it landed ("it may still commit").
+	// claimLostErr, when set, makes the PutIfAbsent of a NAME COMMIT and then
+	// return it: a claim whose answer was lost after it landed ("it may still commit").
 	claimLostErr error
-	// onClaim, when set, runs at the start of PutIfAbsent: another create
+	// onClaim, when set, runs at the start of a name's PutIfAbsent: another create
 	// acting between a create's name lookup and its claim.
 	onClaim func()
 }
@@ -206,7 +206,8 @@ var _ kvstore.AtomicKVStore = (*faultKVStore)(nil)
 // PutIfAbsent implements kvstore.AtomicKVStore. It is a write, so it counts
 // against putFailAt exactly as Put does.
 func (f *faultKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if f.onClaim != nil {
+	isName := strings.HasPrefix(key, keyPrefixName)
+	if isName && f.onClaim != nil {
 		f.onClaim()
 	}
 	f.putCount++
@@ -214,7 +215,7 @@ func (f *faultKVStore) PutIfAbsent(ctx context.Context, key string, value []byte
 		return false, f.putErr
 	}
 	stored, err := f.inner.PutIfAbsent(ctx, key, value)
-	if err == nil && f.claimLostErr != nil {
+	if isName && err == nil && f.claimLostErr != nil {
 		return false, f.claimLostErr
 	}
 	return stored, err
@@ -1589,7 +1590,7 @@ func TestValidatePermissions_Empty(t *testing.T) {
 func TestCreateRole_PutPrimaryFails(t *testing.T) {
 	fkv := &faultKVStore{
 		inner:     newMemKVStore(),
-		putFailAt: 2, // name claim(1) succeeds, primary(2) fails
+		putFailAt: 1, // the primary, the first write, fails
 		putErr:    errors.New("disk full"),
 	}
 	svc, _ := NewStore(fkv)
@@ -1611,7 +1612,7 @@ func TestCreateRole_PutPrimaryFails(t *testing.T) {
 func TestCreateRole_PutTenantIndexFails(t *testing.T) {
 	fkv := &faultKVStore{
 		inner:     newMemKVStore(),
-		putFailAt: 3, // name claim(1) and primary(2) succeed, tenant index(3) fails
+		putFailAt: 3, // primary(1) and name claim(2) succeed, tenant index(3) fails
 		putErr:    errors.New("disk full"),
 	}
 	svc, _ := NewStore(fkv)
@@ -1633,7 +1634,7 @@ func TestCreateRole_PutTenantIndexFails(t *testing.T) {
 func TestCreateRole_PutNameIndexFails(t *testing.T) {
 	fkv := &faultKVStore{
 		inner:     newMemKVStore(),
-		putFailAt: 1, // the name claim, the first write, fails
+		putFailAt: 2, // primary(1) succeeds, the name claim(2) fails
 		putErr:    errors.New("disk full"),
 	}
 	svc, _ := NewStore(fkv)
