@@ -41,6 +41,7 @@ import (
 func TestDatabaseRoutes_SystemTenantGetsNotFoundForAnotherTenantsDatabase(t *testing.T) {
 	routes := []struct{ method, path, body string }{
 		{http.MethodGet, "/v1/databases/vault", ""},
+		{http.MethodGet, "/v1/databases/vault/info", ""},
 		{http.MethodDelete, "/v1/databases/vault", ""},
 		{http.MethodPatch, "/v1/databases/vault/sql", `{"sql":{}}`},
 		{http.MethodPatch, "/v1/databases/vault/protocol", `{"mysql":false,"postgresql":false}`},

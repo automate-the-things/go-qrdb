@@ -59,25 +59,25 @@ func (t *Transport) CreateDatabase(ctx context.Context, req transport.CreateData
 }
 
 // listedDatabaseName is the one database name GET /v1/databases/{name} does not
-// reach: GET /v1/databases/list is the listing.
+// reach: GET /v1/databases/list is the listing. Its database is read at
+// GET /v1/databases/{name}/info.
 const listedDatabaseName = "list"
 
 // GetDatabase returns information about a specific database by name.
 // Maps to GET /v1/databases/{name}. Returns DatabaseNotFoundError when
 // the server responds with 404.
 //
-// A database named list is read from the listing, whose route has that path.
-// The listing does not report compaction policies, so CompactionUnavailable is
-// set for it.
+// A database named list is read at GET /v1/databases/{name}/info, which answers
+// the same: GET /v1/databases/list is the listing.
 func (t *Transport) GetDatabase(ctx context.Context, name string) (*transport.DatabaseInfo, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
-	if name == listedDatabaseName {
-		return t.databaseFromListing(ctx, name)
-	}
 
 	reqURL := t.baseURL + "/v1/databases/" + url.PathEscape(name)
+	if name == listedDatabaseName {
+		reqURL += "/info"
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, &transport.RequestError{Method: "GetDatabase", Err: err}
@@ -103,24 +103,6 @@ func (t *Transport) GetDatabase(ctx context.Context, name string) (*transport.Da
 	}
 
 	return &info, nil
-}
-
-// databaseFromListing returns the listing's entry for name, or
-// DatabaseNotFoundError when it has none.
-func (t *Transport) databaseFromListing(ctx context.Context, name string) (*transport.DatabaseInfo, error) {
-	infos, err := t.ListDatabases(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range infos {
-		if infos[i].Name != name {
-			continue
-		}
-		info := infos[i]
-		info.CompactionUnavailable = info.Compaction == nil
-		return &info, nil
-	}
-	return nil, &transport.DatabaseNotFoundError{Name: name}
 }
 
 // ListDatabases returns information about all databases.
