@@ -156,6 +156,11 @@ Copyright (c) 2016 the quic-go authors & Google, Inc.
 License: MIT
 https://github.com/quic-go/quic-go
 
+github.com/robfig/cron/v3
+Copyright (C) 2012 Rob Figueiredo
+License: MIT
+https://pkg.go.dev/github.com/robfig/cron/v3
+
 github.com/spf13/cobra
 Copyright: the module's LICENSE file names no holder
 License: Apache-2.0
