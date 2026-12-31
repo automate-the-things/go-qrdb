@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// QUIC SDK transport coverage tests. These exercise:
+// Tests of the QUIC SDK transport that need no server. They check:
 //   1. Closed-state shortcuts for every transport method (the universal
 //      pattern `if t.closed.Load() { return &transport.ClosedError{} }`).
 //   2. Pure proto-to-transport conversion helpers that have no I/O.
@@ -276,7 +276,7 @@ func TestQUICProtoToLockInfo_Valid(t *testing.T) {
 }
 
 // ===========================================================================
-// transport_mvcc.go — closed paths for less-covered methods
+// MVCC methods: a closed transport refuses the call
 // ===========================================================================
 
 func TestQUICMVCCExtras_AfterClose(t *testing.T) {

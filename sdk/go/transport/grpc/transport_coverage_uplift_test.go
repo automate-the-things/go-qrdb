@@ -11,8 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Coverage-uplift tests for the gRPC SDK transport. These tests target
-// previously-uncovered code paths:
+// Tests of the gRPC SDK transport against a fake server. They check what each
+// method sends, what it returns, and the typed error it gives:
 //   - Backup client (all methods: success + closed + rpc-error)
 //   - DatabaseBarrier (SealDatabase, UnsealDatabase, DatabaseBarrierStatus)
 //   - CeremonyCustodian (ClaimShareBegin, ClaimShareComplete, SubmitUnsealShare)
@@ -30,10 +30,12 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
 	googlegrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	grpcpkg "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
@@ -42,7 +44,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Minimal fake gRPC service implementations for uncovered RPCs.
+// Minimal fake gRPC service implementations for the RPCs of this file.
 // We wire them through grpcpkg.RegisterService with functional options so the
 // real proto glue code (and thus the Transport client methods) is exercised.
 // ---------------------------------------------------------------------------
@@ -394,6 +396,20 @@ func newUpliftClosed() *Transport {
 	return tr
 }
 
+// wantRPCError fails t unless err is the RequestError the transport builds for
+// a plain server failure: it names the method and carries code Unknown and
+// the server's message.
+func wantRPCError(t *testing.T, err error, method, message string) {
+	t.Helper()
+	var re *transport.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("expected *transport.RequestError, got %T: %v", err, err)
+	}
+	if re.Method != method || re.StatusCode != int(codes.Unknown) || !strings.Contains(re.Error(), message) {
+		t.Fatalf("error = %+v, want method %s, code Unknown, message %q", re, method, message)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Backup tests
 // ---------------------------------------------------------------------------
@@ -431,13 +447,7 @@ func TestGRPCBackup_CreateBackup_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.CreateBackup(context.Background(), &transport.BackupRequest{Destination: "/x"})
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	var re *transport.RequestError
-	if !errors.As(err, &re) {
-		t.Fatalf("expected RequestError, got %T", err)
-	}
+	wantRPCError(t, err, "CreateBackup", "storage full")
 }
 
 func TestGRPCBackup_ListBackups_Success(t *testing.T) {
@@ -471,9 +481,7 @@ func TestGRPCBackup_ListBackups_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.ListBackups(context.Background())
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "ListBackups", "db error")
 }
 
 func TestGRPCBackup_GetBackup_Success(t *testing.T) {
@@ -507,17 +515,24 @@ func TestGRPCBackup_GetBackup_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.GetBackup(context.Background(), "missing")
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "GetBackup", "not found")
 }
 
 func TestGRPCBackup_DeleteBackup_Success(t *testing.T) {
-	tr, cleanup := startTestServer(t, &testQRDBServer{})
+	var got *pb.BackupDeleteRequest
+	tr, cleanup := startTestServer(t, &testQRDBServer{
+		backupDeleteFn: func(_ context.Context, req *pb.BackupDeleteRequest) (*emptypb.Empty, error) {
+			got = req
+			return &emptypb.Empty{}, nil
+		},
+	})
 	defer cleanup()
 
 	if err := tr.DeleteBackup(context.Background(), "bk-1"); err != nil {
-		t.Fatalf("DeleteBackup: %v", err)
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.GetId() != "bk-1" {
+		t.Fatalf("server saw %+v, not the caller's arguments", got)
 	}
 }
 
@@ -538,9 +553,8 @@ func TestGRPCBackup_DeleteBackup_RPCError(t *testing.T) {
 	tr, cleanup := startTestServer(t, svc)
 	defer cleanup()
 
-	if err := tr.DeleteBackup(context.Background(), "bk-1"); err == nil {
-		t.Fatal("expected error")
-	}
+	err := tr.DeleteBackup(context.Background(), "bk-1")
+	wantRPCError(t, err, "DeleteBackup", "access denied")
 }
 
 func TestGRPCBackup_RestoreBackup_Success(t *testing.T) {
@@ -576,9 +590,7 @@ func TestGRPCBackup_RestoreBackup_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.RestoreBackup(context.Background(), &transport.RestoreRequest{BackupID: "x"})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "RestoreBackup", "restore failed")
 }
 
 func TestGRPCBackup_VerifyBackup_Success(t *testing.T) {
@@ -612,9 +624,7 @@ func TestGRPCBackup_VerifyBackup_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.VerifyBackup(context.Background(), "bk-1")
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "VerifyBackup", "checksum error")
 }
 
 // protoToBackupInfo nil guard
@@ -629,11 +639,20 @@ func TestGRPCBackup_ProtoToBackupInfo_Nil(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestGRPCDatabaseBarrier_SealDatabase_Success(t *testing.T) {
-	tr, cleanup := startTestServer(t, &testQRDBServer{})
+	var got *pb.DatabaseSealRequest
+	tr, cleanup := startTestServer(t, &testQRDBServer{
+		dbSealFn: func(_ context.Context, req *pb.DatabaseSealRequest) (*emptypb.Empty, error) {
+			got = req
+			return &emptypb.Empty{}, nil
+		},
+	})
 	defer cleanup()
 
 	if err := tr.SealDatabase(context.Background(), "mydb"); err != nil {
-		t.Fatalf("SealDatabase: %v", err)
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.GetName() != "mydb" {
+		t.Fatalf("server saw %+v, not the caller's arguments", got)
 	}
 }
 
@@ -654,17 +673,25 @@ func TestGRPCDatabaseBarrier_SealDatabase_RPCError(t *testing.T) {
 	tr, cleanup := startTestServer(t, svc)
 	defer cleanup()
 
-	if err := tr.SealDatabase(context.Background(), "mydb"); err == nil {
-		t.Fatal("expected error")
-	}
+	err := tr.SealDatabase(context.Background(), "mydb")
+	wantRPCError(t, err, "SealDatabase", "not permitted")
 }
 
 func TestGRPCDatabaseBarrier_UnsealDatabase_Success(t *testing.T) {
-	tr, cleanup := startTestServerTLS(t, &testQRDBServer{}, newTestTLS(t))
+	var got *pb.DatabaseUnsealRequest
+	tr, cleanup := startTestServerTLS(t, &testQRDBServer{
+		dbUnsealFn: func(_ context.Context, req *pb.DatabaseUnsealRequest) (*emptypb.Empty, error) {
+			got = req
+			return &emptypb.Empty{}, nil
+		},
+	}, newTestTLS(t))
 	defer cleanup()
 
 	if err := tr.UnsealDatabase(context.Background(), "mydb", "s3cr3t"); err != nil {
-		t.Fatalf("UnsealDatabase: %v", err)
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.GetName() != "mydb" || got.GetSecret() != "s3cr3t" {
+		t.Fatalf("server saw %+v, not the caller's arguments", got)
 	}
 }
 
@@ -682,12 +709,11 @@ func TestGRPCDatabaseBarrier_UnsealDatabase_RPCError(t *testing.T) {
 			return nil, errors.New("bad secret")
 		},
 	}
-	tr, cleanup := startTestServer(t, svc)
+	tr, cleanup := startTestServerTLS(t, svc, newTestTLS(t))
 	defer cleanup()
 
-	if err := tr.UnsealDatabase(context.Background(), "mydb", "wrong"); err == nil {
-		t.Fatal("expected error")
-	}
+	err := tr.UnsealDatabase(context.Background(), "mydb", "wrong")
+	wantRPCError(t, err, "UnsealDatabase", "bad secret")
 }
 
 func TestGRPCDatabaseBarrier_Status_Success(t *testing.T) {
@@ -721,9 +747,7 @@ func TestGRPCDatabaseBarrier_Status_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.DatabaseBarrierStatus(context.Background(), "mydb")
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "DatabaseBarrierStatus", "unavailable")
 }
 
 // ---------------------------------------------------------------------------
@@ -766,9 +790,7 @@ func TestGRPCEmbedding_Embed_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.Embed(context.Background(), &transport.EmbedRequest{Texts: []string{"x"}})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "Embed", "model unavailable")
 }
 
 func TestGRPCEmbedding_BatchEmbed_Success(t *testing.T) {
@@ -804,9 +826,7 @@ func TestGRPCEmbedding_BatchEmbed_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.BatchEmbed(context.Background(), &transport.BatchEmbedRequest{Texts: []string{"x"}})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "BatchEmbed", "batch too large")
 }
 
 func TestGRPCEmbedding_ListModels_Success(t *testing.T) {
@@ -840,9 +860,7 @@ func TestGRPCEmbedding_ListModels_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.ListEmbeddingModels(context.Background(), "openai")
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "ListEmbeddingModels", "provider offline")
 }
 
 // protoEmbeddingsToMatrix with nil usage
@@ -901,9 +919,7 @@ func TestGRPCRebalance_GetShardStats_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.GetShardStats(context.Background(), 999)
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "GetShardStats", "shard not found")
 }
 
 func TestGRPCRebalance_CreateRebalancePlan_Success(t *testing.T) {
@@ -939,9 +955,7 @@ func TestGRPCRebalance_CreateRebalancePlan_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.CreateRebalancePlan(context.Background(), &transport.RebalancePlanRequest{})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "CreateRebalancePlan", "cluster unhealthy")
 }
 
 func TestGRPCRebalance_ExecuteRebalance_Success(t *testing.T) {
@@ -963,13 +977,26 @@ func TestGRPCRebalance_ExecuteRebalance_Success(t *testing.T) {
 }
 
 func TestGRPCRebalance_ExecuteRebalance_NilPlan(t *testing.T) {
-	tr, cleanup := startTestServer(t, &testQRDBServer{})
+	var got *pb.RebalancePlan
+	tr, cleanup := startTestServer(t, &testQRDBServer{
+		executeFn: func(_ context.Context, req *pb.RebalancePlan) (*pb.RebalanceExecutionResponse, error) {
+			got = req
+			return &pb.RebalanceExecutionResponse{}, nil
+		},
+	})
 	defer cleanup()
 
-	// nil plan should be handled gracefully by rebalancePlanToProto
-	_, err := tr.ExecuteRebalance(context.Background(), nil)
-	// May succeed or fail depending on server; just ensure no panic
-	_ = err
+	// A nil plan is sent as a plan without moves.
+	result, err := tr.ExecuteRebalance(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ExecuteRebalance: %v", err)
+	}
+	if got == nil || len(got.GetMoves()) != 0 {
+		t.Fatalf("server saw %+v, want a plan without moves", got)
+	}
+	if result == nil || result.MovesCompleted != 0 {
+		t.Fatalf("result = %+v, want no completed move", result)
+	}
 }
 
 func TestGRPCRebalance_ExecuteRebalance_Closed(t *testing.T) {
@@ -990,9 +1017,7 @@ func TestGRPCRebalance_ExecuteRebalance_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.ExecuteRebalance(context.Background(), &transport.RebalancePlan{})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "ExecuteRebalance", "rebalance failed")
 }
 
 func TestGRPCRebalance_GetImbalanceReport_Success(t *testing.T) {
@@ -1026,9 +1051,7 @@ func TestGRPCRebalance_GetImbalanceReport_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.GetImbalanceReport(context.Background())
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "GetImbalanceReport", "unavailable")
 }
 
 // protoToRebalancePlan nil guard
@@ -1051,11 +1074,20 @@ func TestGRPCRebalance_RebalancePlanToProto_Nil(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestGRPCCredential_Store_Success(t *testing.T) {
-	tr, cleanup := startTestServer(t, &testQRDBServer{})
+	var got *pb.CredentialStoreRequest
+	tr, cleanup := startTestServer(t, &testQRDBServer{
+		credStoreFn: func(_ context.Context, req *pb.CredentialStoreRequest) (*emptypb.Empty, error) {
+			got = req
+			return &emptypb.Empty{}, nil
+		},
+	})
 	defer cleanup()
 
 	if err := tr.CredentialStore(context.Background(), "db-pass", []byte("s3cr3t")); err != nil {
-		t.Fatalf("CredentialStore: %v", err)
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.GetName() != "db-pass" || string(got.GetValue()) != "s3cr3t" {
+		t.Fatalf("server saw %+v, not the caller's arguments", got)
 	}
 }
 
@@ -1076,9 +1108,8 @@ func TestGRPCCredential_Store_RPCError(t *testing.T) {
 	tr, cleanup := startTestServer(t, svc)
 	defer cleanup()
 
-	if err := tr.CredentialStore(context.Background(), "n", []byte("v")); err == nil {
-		t.Fatal("expected error")
-	}
+	err := tr.CredentialStore(context.Background(), "n", []byte("v"))
+	wantRPCError(t, err, "CredentialStore", "store failed")
 }
 
 func TestGRPCCredential_Retrieve_Success(t *testing.T) {
@@ -1112,9 +1143,7 @@ func TestGRPCCredential_Retrieve_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.retrieveBytes(context.Background(), "missing")
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "CredentialRetrieve", "not found")
 }
 
 // ---------------------------------------------------------------------------
@@ -1131,8 +1160,8 @@ func TestGRPCAuth_GetUserByCertThumbprint_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserByCertThumbprint: %v", err)
 	}
-	if user == nil {
-		t.Fatal("expected non-nil user")
+	if user == nil || user.ID != 99 || user.Username != "cert-user" {
+		t.Fatalf("user = %+v, want user 99 cert-user", user)
 	}
 }
 
@@ -1146,9 +1175,7 @@ func TestGRPCAuth_GetUserByCertThumbprint_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.GetUserByCertThumbprint(context.Background(), "tp")
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "GetUserByCertThumbprint", "cert not found")
 }
 
 func TestGRPCAuth_AddCertBinding_Success(t *testing.T) {
@@ -1159,8 +1186,8 @@ func TestGRPCAuth_AddCertBinding_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddCertBinding: %v", err)
 	}
-	if user == nil {
-		t.Fatal("expected non-nil user")
+	if user == nil || user.ID != 42 || user.Username != "cert-user" {
+		t.Fatalf("user = %+v, want user 42 cert-user", user)
 	}
 }
 
@@ -1174,13 +1201,11 @@ func TestGRPCAuth_AddCertBinding_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.AddCertBinding(context.Background(), 999, "fp", 0)
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "AddCertBinding", "user not found")
 }
 
 // ---------------------------------------------------------------------------
-// RemoveCertBinding — the withdrawal verb (go-qrdb#518)
+// RemoveCertBinding — the withdrawal verb
 // ---------------------------------------------------------------------------
 
 func TestGRPCAuth_RemoveCertBinding_Success(t *testing.T) {
@@ -1217,9 +1242,8 @@ func TestGRPCAuth_RemoveCertBinding_RPCError(t *testing.T) {
 	tr, cleanup := startTestServer(t, svc)
 	defer cleanup()
 
-	if _, err := tr.RemoveCertBinding(context.Background(), 999, "fp"); err == nil {
-		t.Fatal("a refused withdrawal was reported as a success")
-	}
+	_, err := tr.RemoveCertBinding(context.Background(), 999, "fp")
+	wantRPCError(t, err, "RemoveCertBinding", "binding not found")
 }
 
 // ---------------------------------------------------------------------------
@@ -1276,11 +1300,14 @@ func TestGRPCProtoWriteMode_AllBranches(t *testing.T) {
 
 func TestGRPCRegisterOptions_NilSafe(t *testing.T) {
 	gs := googlegrpc.NewServer()
-	// This must not panic even with nil services.
+	// Nil services must not panic, and the service itself is registered.
 	grpcpkg.RegisterService(gs, nil, nil,
 		grpcpkg.WithRegisterBackupService(nil),
 		grpcpkg.WithRegisterRebalanceService(nil),
 		grpcpkg.WithRegisterEmbedding(nil),
 		grpcpkg.WithRegisterRAGService(nil),
 	)
+	if _, ok := gs.GetServiceInfo()[pb.QRDBService_ServiceDesc.ServiceName]; !ok {
+		t.Fatalf("service %s is not registered", pb.QRDBService_ServiceDesc.ServiceName)
+	}
 }

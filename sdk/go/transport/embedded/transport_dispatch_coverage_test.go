@@ -18,8 +18,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -28,8 +30,8 @@ import (
 // Vector methods — nil service + closed paths
 //
 // The full VectorServicer interface is very large and the embedded transport
-// merely delegates to it. To raise coverage we exercise the guard clauses
-// (closed + nil service) for every method.
+// merely delegates to it. These tests check that every method refuses with a
+// typed error when the transport is closed or has no vector service.
 // ===========================================================================
 
 func TestEmbeddedVector_AllMethods_NilService(t *testing.T) {
@@ -145,7 +147,7 @@ func TestEmbeddedVector_AllMethods_Closed(t *testing.T) {
 }
 
 // ===========================================================================
-// Dispatch handlers — exercise each handle* via Request to lift them above 0%
+// Dispatch handlers — each method name reaches its handler through Request
 // ===========================================================================
 
 func TestEmbeddedDispatch_HandlersBadRequest(t *testing.T) {
@@ -160,8 +162,7 @@ func TestEmbeddedDispatch_HandlersBadRequest(t *testing.T) {
 	ctx := context.Background()
 
 	// Every dispatch handler with a typed request returns InvalidRequestError
-	// when the request type does not match. We exercise every handler whose
-	// dispatch path isn't covered yet.
+	// when the request type does not match.
 	bad := "not-the-right-type"
 	cases := []string{
 		"PutWithLease", "GetRevision", "GetAtRevision", "Range", "Compact",
@@ -189,23 +190,61 @@ func TestEmbeddedDispatch_HandlersBadRequest(t *testing.T) {
 }
 
 func TestEmbeddedDispatch_TSHandlers_Success(t *testing.T) {
-	tr := newExtTransport(t, WithTimeSeriesService(&mockTSService{}))
+	// calls records what each write handler passed to the service.
+	var calls []string
+	tr := newExtTransport(t, WithTimeSeriesService(&mockTSService{
+		writeFn: func(_ context.Context, metric string, _ float64, _ time.Time, _ map[string]string) error {
+			calls = append(calls, "Write "+metric)
+			return nil
+		},
+		writeBatchFn: func(_ context.Context, points []timeseries.DataPoint) error {
+			for i := range points {
+				calls = append(calls, "WriteBatch "+points[i].Metric)
+			}
+			return nil
+		},
+		writePointFn: func(_ context.Context, point *timeseries.DataPoint) error {
+			calls = append(calls, "WritePoint "+point.Metric)
+			return nil
+		},
+		deleteFn: func(_ context.Context, req *timeseries.DeleteRequest) error {
+			calls = append(calls, "DeleteSeries "+req.Metric)
+			return nil
+		},
+		setRetFn: func(metric string, policy *timeseries.RetentionPolicy) error {
+			calls = append(calls, "SetRetentionPolicy "+metric+" "+policy.Duration.String())
+			return nil
+		},
+	}))
 	ctx := context.Background()
+	wantCall := func(t *testing.T, want string) {
+		t.Helper()
+		if len(calls) != 1 || calls[0] != want {
+			t.Fatalf("service calls = %q, want exactly %q", calls, want)
+		}
+	}
 
 	t.Run("TSWrite", func(t *testing.T) {
+		calls = nil
 		if err := tr.Request(ctx, "TSWrite", &transport.TSDataPoint{Metric: "m", TimestampNs: 1}, nil); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		wantCall(t, "Write m")
 	})
 	t.Run("TSWriteBatch", func(t *testing.T) {
+		calls = nil
 		if err := tr.Request(ctx, "TSWriteBatch", &tsWriteBatchRequest{Points: []transport.TSDataPoint{{Metric: "m", TimestampNs: 1}}}, nil); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		wantCall(t, "WriteBatch m")
 	})
 	t.Run("TSQuery", func(t *testing.T) {
 		var resp *transport.TSQueryResponse
 		if err := tr.Request(ctx, "TSQuery", &transport.TSQueryRequest{Metric: "m"}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
+		}
+		if resp == nil || len(resp.Points) != 1 || resp.Points[0].Metric != "m" || resp.Points[0].Value != 1 {
+			t.Fatalf("response = %+v, want the service's one point of metric m", resp)
 		}
 	})
 	t.Run("TSAggregate", func(t *testing.T) {
@@ -213,39 +252,61 @@ func TestEmbeddedDispatch_TSHandlers_Success(t *testing.T) {
 		if err := tr.Request(ctx, "TSAggregate", &transport.TSAggregateRequest{Metric: "m"}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		if resp == nil || len(resp.Results) != 1 || resp.Results[0].Value != 100 || resp.Results[0].Count != 1 {
+			t.Fatalf("response = %+v, want the service's one bucket", resp)
+		}
 	})
 	t.Run("TSWritePoint", func(t *testing.T) {
+		calls = nil
 		if err := tr.Request(ctx, "TSWritePoint", &transport.TSDataPoint{Metric: "m", TimestampNs: 1}, nil); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		wantCall(t, "WritePoint m")
 	})
 	t.Run("TSRichQuery", func(t *testing.T) {
 		var resp *transport.TSRichQueryResponse
 		if err := tr.Request(ctx, "TSRichQuery", &transport.TSRichQueryRequest{Metric: "m"}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		if resp == nil || resp.Metric != "m" || len(resp.Points) != 1 {
+			t.Fatalf("response = %+v, want the service's one point of metric m", resp)
+		}
 	})
 	t.Run("TSDeleteSeries", func(t *testing.T) {
+		calls = nil
 		var resp *transport.TSDeleteResponse
 		if err := tr.Request(ctx, "TSDeleteSeries", &transport.TSDeleteRequest{Metric: "m"}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		if resp == nil {
+			t.Fatal("the handler left the response unset")
+		}
+		wantCall(t, "DeleteSeries m")
 	})
 	t.Run("TSGetRetention", func(t *testing.T) {
 		var resp *transport.TSGetRetentionResponse
 		if err := tr.Request(ctx, "TSGetRetention", &transport.TSGetRetentionRequest{Metric: "m"}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		if resp == nil || resp.Policy == nil || resp.Policy.DurationNs != int64(24*time.Hour) {
+			t.Fatalf("response = %+v, want the service's 24 h policy", resp)
+		}
 	})
 	t.Run("TSSetRetention", func(t *testing.T) {
-		if err := tr.Request(ctx, "TSSetRetention", &transport.TSSetRetentionRequest{Metric: "m"}, nil); err != nil {
+		calls = nil
+		req := &transport.TSSetRetentionRequest{Metric: "m", Policy: &transport.TSRetentionPolicy{DurationNs: int64(time.Hour)}}
+		if err := tr.Request(ctx, "TSSetRetention", req, nil); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		wantCall(t, "SetRetentionPolicy m 1h0m0s")
 	})
 	t.Run("TSListMetrics", func(t *testing.T) {
 		var resp *transport.TSListMetricsResponse
 		if err := tr.Request(ctx, "TSListMetrics", &transport.TSListMetricsRequest{}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
+		}
+		if resp == nil || len(resp.Metrics) != 2 || resp.Metrics[0] != "cpu.usage" || resp.Metrics[1] != "mem.free" {
+			t.Fatalf("response = %+v, want the service's two metrics", resp)
 		}
 	})
 }
@@ -273,13 +334,11 @@ func TestEmbeddedDispatch_WatchHandlers_Success(t *testing.T) {
 }
 
 // ===========================================================================
-// SignalingError (errors.go) coverage
+// Error messages
 // ===========================================================================
 
 func TestEmbeddedErrors_OperationError(t *testing.T) {
-	// Find another zero-coverage error type. errors.go:64 corresponds to one
-	// of the Error() methods. Exercise InvalidRequestError + NilServiceError
-	// + UnknownMethodError.
+	// The message of a dispatch error names the method that was refused.
 	t.Run("InvalidRequest", func(t *testing.T) {
 		e := &InvalidRequestError{Method: "Foo"}
 		if !strings.Contains(e.Error(), "Foo") {
@@ -396,7 +455,7 @@ func TestEmbeddedTransaction_NilService(t *testing.T) {
 // TestEmbeddedTransaction_HasTransactionService pins that the transport
 // reports the transaction service it was built with, not the method set:
 // ExecuteTransaction exists either way, but only a transport built with
-// WithTransactionService can apply a transaction (#1796).
+// WithTransactionService can apply a transaction.
 func TestEmbeddedTransaction_HasTransactionService(t *testing.T) {
 	if newExtTransport(t).HasTransactionService() {
 		t.Error("HasTransactionService = true without WithTransactionService, want false")
@@ -434,13 +493,13 @@ func TestEmbeddedBatch_Closed(t *testing.T) {
 }
 
 // ===========================================================================
-// WatchResponse conversion (toTransportWatchResponse coverage)
+// WatchResponse conversion
 // ===========================================================================
 
 func TestEmbeddedWatch_WatchResponse_Delivery(t *testing.T) {
 	w := newStubWatcher()
-	// Deliver an event with both put and delete types to exercise the
-	// toTransportWatchResponse conversion path.
+	// One response carries a put and a delete event, the next one a cancel;
+	// both must reach the caller with every field.
 	w.ch <- watch.WatchResponse{
 		WatchID:  1,
 		Revision: 5,
@@ -464,12 +523,24 @@ func TestEmbeddedWatch_WatchResponse_Delivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
-	count := 0
+	var got []transport.WatchResponse
 	for resp := range ch {
-		count++
-		_ = resp
+		got = append(got, resp)
 	}
-	if count != 2 {
-		t.Fatalf("got %d responses, want 2", count)
+	if len(got) != 2 {
+		t.Fatalf("got %d responses, want 2", len(got))
+	}
+	if got[0].WatchID != 1 || got[0].Revision != 5 || got[0].Canceled || len(got[0].Events) != 2 {
+		t.Fatalf("first response = %+v, want watch 1 at revision 5 with 2 events", got[0])
+	}
+	put, del := got[0].Events[0], got[0].Events[1]
+	if put.Type != transport.EventPut || string(put.Kv.Key) != "k" || string(put.Kv.Value) != "v" || put.Kv.ModRevision != 5 {
+		t.Errorf("first event = %+v (kv %+v), want the put of k", put, put.Kv)
+	}
+	if del.Type != transport.EventDelete || string(del.Kv.Key) != "d" {
+		t.Errorf("second event = %+v (kv %+v), want the delete of d", del, del.Kv)
+	}
+	if !got[1].Canceled || got[1].CancelReason != "test cancel" {
+		t.Errorf("second response = %+v, want the cancel with its reason", got[1])
 	}
 }
