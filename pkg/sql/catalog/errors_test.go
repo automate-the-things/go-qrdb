@@ -18,6 +18,7 @@ package catalog
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 // TestTypedErrors_ImplementError exercises every typed error's Error()
@@ -44,6 +45,7 @@ func TestTypedErrors_ImplementError(t *testing.T) {
 		&UnsupportedRowFormatError{Table: "t", Version: 9},
 		&DecimalParseError{Value: "abc"},
 		&DefaultValueConvertError{Column: "c", Reason: "bad"},
+		&TimeOutOfRangeError{Value: time.Date(20000, 1, 1, 0, 0, 0, 0, time.UTC)},
 		&JSONEncodeError{Reason: "bad"},
 		&JSONDecodeError{Reason: "bad"},
 		&UnsupportedKeyColumnTypeError{Table: "t", Column: "c", Type: "DECIMAL"},

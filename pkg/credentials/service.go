@@ -131,6 +131,10 @@ type CredentialService struct {
 	// under (keywrap.go); nil is the default software strategy.
 	keyWrapper KeyWrapper
 
+	// reserved are the name prefixes the hosting program keeps for itself
+	// (WithReservedPrefixes). A derived tenant service has none.
+	reserved []string
+
 	// sealGate says whether the sealed value format may be written
 	// (SetSealedFormatGate). Never nil; shared with derived services.
 	sealGate *sealedFormatGate
