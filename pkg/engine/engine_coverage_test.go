@@ -14,13 +14,15 @@
 package engine
 
 import (
+	"context"
+	"log/slog"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // ---------------------------------------------------------------------------
-// WithKVDatabase — option function (0% coverage)
+// WithKVDatabase — option function
 // ---------------------------------------------------------------------------
 
 // TestWithKVDatabase_SetsDatabase verifies that the WithKVDatabase option
@@ -36,14 +38,18 @@ func TestWithKVDatabase_SetsDatabase(t *testing.T) {
 }
 
 // TestWithKVDatabase_EmptyString verifies that an empty database string
-// leaves the engine in backward-compatible mode.
+// leaves the engine in backward-compatible mode: it clears an earlier name,
+// and index names carry no prefix.
 func TestWithKVDatabase_EmptyString(t *testing.T) {
 	stg := memory.NewStorage()
 	defer func() { _ = stg.Close() }()
 
-	eng := NewKVEngine(stg, WithKVDatabase(""))
+	eng := NewKVEngine(stg, WithKVDatabase("mydb"), WithKVDatabase(""))
 	if eng.database != "" {
 		t.Errorf("expected empty database, got %q", eng.database)
+	}
+	if name := eng.buildIndexName("users", "email"); name != "users.email" {
+		t.Errorf("buildIndexName = %q, want the unprefixed %q", name, "users.email")
 	}
 }
 
@@ -90,6 +96,10 @@ func TestDefaultLogger_CreatesValidLogger(t *testing.T) {
 	if log == nil {
 		t.Fatal("defaultLogger() returned nil")
 	}
+	ctx := context.Background()
+	if h := log.Slog().Handler(); !h.Enabled(ctx, slog.LevelError) || h.Enabled(ctx, slog.LevelWarn) {
+		t.Error("the default logger must log errors and nothing below them")
+	}
 }
 
 // TestRegisterEntityType_UsesDefaultLogger verifies that RegisterEntityType
@@ -101,12 +111,18 @@ func TestRegisterEntityType_UsesDefaultLogger(t *testing.T) {
 	// Create engine with no logger configured.
 	eng := NewKVEngine(stg)
 
-	// Register a simple entity type with one index — exercises the defaultLogger() path.
+	if eng.logger != nil {
+		t.Fatal("the engine has a logger, so the default one is not used")
+	}
+
 	err := eng.RegisterEntityType("products", []EntityIndex{
 		{FieldName: "name", JSONFieldName: "name"},
 	})
 	if err != nil {
 		t.Fatalf("RegisterEntityType: unexpected error: %v", err)
+	}
+	if _, ok := eng.indexes["products.name"]; !ok {
+		t.Errorf("index %q was not registered, got indexes: %v", "products.name", eng.indexes)
 	}
 }
 
