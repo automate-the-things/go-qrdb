@@ -321,13 +321,10 @@ build-cli:
 	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(CLIENT_BINARY) ./cmd/qrdb
 
 # fetch-console brings the console bundle scripts/console-pins.sh pins into bin/console/, by digest and with its
-# signature checked. It is the one step that needs the network; with no release pinned it installs nothing.
+# signature checked. It is the one step that needs the network. The script requires oras and cosign itself, after it
+# has emptied cmd/qrdbd/webui_dist/; with no release pinned it installs nothing.
 .PHONY: fetch-console
 fetch-console:
-	@if [ "$(CONSOLE_VERSION)" != none ]; then \
-		./scripts/require-tool.sh oras "$(ORAS_VERSION)" oras.land/oras/cmd/oras && \
-		./scripts/require-tool.sh cosign "$(COSIGN_VERSION)" github.com/sigstore/cosign/v3/cmd/cosign; \
-	fi
 	@./scripts/stage-console.sh fetch
 
 # stage-console checks the fetched bundle against its pin again and unpacks it into cmd/qrdbd/webui_dist/.
