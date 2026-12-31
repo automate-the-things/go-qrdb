@@ -249,6 +249,70 @@ if err != nil {
 accounts, err := sdk.NewDAOTransactional(store, "account", func() *Account { return &Account{} })
 ```
 
+### Tenant stores from a program that dials the cluster
+
+A program that keeps records in the tenants of a cluster it does not host gets
+a `sdk.TenantStoreResolver` from `sdk.NewRemoteTenantStoreResolver`. It works
+over REST, gRPC, QUIC, MCP and the Unix socket:
+
+```go
+resolver, err := sdk.NewRemoteTenantStoreResolver(sdk.RemoteTenantStoreConfig{
+	Credentials: credentials, // a sdk.TenantCredentialSource
+	Dial: func(_ context.Context, tenantID string, tlsConfig *tls.Config) (transport.Transport, error) {
+		return grpc.New(transport.WithAddress(address), transport.WithTLSConfig(tlsConfig))
+	},
+	Database:    "records",
+	TrustDomain: "qrdb.cluster",
+	RootCAs:     roots,
+})
+if err != nil {
+	return err
+}
+defer resolver.Close()
+
+store, err := resolver.Resolve(ctx, "acme")
+```
+
+Every field is required; a missing one is refused with
+`*transport.ConfigError`.
+
+- **The store is one named database of the tenant.** The tenant creates it. The
+  resolver creates none, and a tenant without it is refused with
+  `*transport.DatabaseNotFoundError`. `Database` cannot be the default database
+  or a name reserved for node state.
+- **The credential is a client certificate the tenant issued**, with its key,
+  which may be any `crypto.Signer`. `Credentials` is asked for it by tenant id
+  and returns nil when it has none. The empty id is the system tenant: it is
+  asked for as `sdk.SystemTenantID` and needs a certificate of that tenant.
+- **The certificate is checked before anything is sent.** `TrustDomain` is the
+  cluster's (`auth.cluster_trust_domain`), by which `sdk.TenantFromCert` reads the
+  tenant of a certificate. A certificate of another tenant or of none, and a
+  delegation certificate, are refused with
+  `*sdk.TenantCredentialMismatchError`; a tenant without a certificate with
+  `*sdk.TenantCredentialNotFoundError`.
+- **Each tenant has a connection of its own.** `Dial` returns a transport that is
+  not connected yet and uses the TLS configuration it was given, which belongs to
+  that one call. It may set the `ServerName` the tenant is reached by. The
+  resolver connects the transport and closes it.
+- **The program's principal needs `databases:read`**, with which `Resolve` looks
+  the database up when it opens the connection, and the permissions of the calls
+  it makes on the store.
+
+The store has the guarded writes and the indexes of `client.KVStore()` over the
+same transport, so a DAO runs over it as over that one. Its errors, and those of
+`Resolve`, say what happened to a write:
+
+| Outcome | Error |
+|---|---|
+| The tenant is sealed | matches `sdk.ErrTenantStoreSealed`; nothing was written |
+| No connection could be made, the request was never sent, or the node is sealed as a whole | `*sdk.TenantStoreUnreachableError`, which matches `sdk.ErrTenantStoreSealed` and keeps the cause; nothing was written |
+| The request was sent and its answer was lost | the transport's error, which does not match `sdk.ErrTenantStoreSealed`: the write may have been applied |
+
+Resolve a tenant for each use and do not keep the store. An open connection is
+returned without a request to the server. After an operation has failed in a way
+an ended connection could explain, the next `Resolve` asks the connection once
+and opens a new one when it has ended.
+
 ### Injecting hardware crypto options
 
 `serverOpts` is forwarded verbatim to `server.New`. Pass
