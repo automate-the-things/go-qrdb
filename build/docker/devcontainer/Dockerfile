@@ -148,6 +148,7 @@ RUN --mount=type=bind,target=/src \
     itdeps upgradeprobe -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./cmd/qrdbd; \
     itdeps awss3 -tags "${IT_HARNESS_TAGS} awss3" ./cmd/qrdbd; \
     itdeps bridgetest -tags "${IT_HARNESS_TAGS} qrdb_bridgetest" ./cmd/qrdbd; \
+    itdeps lean -tags "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" ./cmd/qrdbd; \
     rm -f "$list"; \
     cp go.mod go.sum /itdeps/; \
     mkdir -p /itdeps/sdk/go; \
@@ -190,6 +191,7 @@ RUN set -eu; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./upgradeprobe; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" ./awss3; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_bridgetest" ./bridgetest; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" ./lean; \
     cd /released; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdbd-released" github.com/jeremyhahn/go-qrdb/cmd/qrdbd; \
     cd /; \
@@ -224,7 +226,7 @@ COPY --chown=root:root . ./
 # qrdb exactly as qrdbdharness.BuildBinary builds them (`go build -buildvcs=false
 # -tags <DefaultBuildTags>` from /src), with the other harness builds the
 # suites ask for: keydeliverypeer, and qrdbd under the etcd, sealtest,
-# upgrade-probe, awss3 and bridgetest tags. The build cache they fill in /gocache seeds each run's
+# upgrade-probe, awss3 and bridgetest tags, and without qrdb_ts. The build cache they fill in /gocache seeds each run's
 # gocache volume (compose.yaml), so a feature run finds every compile in the
 # cache instead of rebuilding it. test/buildgates/integration_image_warm_test.go
 # holds this list to the BuildBinary calls of test/integration. The packages
@@ -245,6 +247,7 @@ RUN set -eu; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" -o "$out/qrdbd-next" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" -o "$out/qrdbd-awss3" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_bridgetest" -o "$out/qrdbd-bridgetest" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" -o "$out/qrdbd-lean" ./cmd/qrdbd; \
     rm -rf "$out"; \
     find /gocache ! -perm -0666 -exec chmod a+rwX {} +
 # HOME on /tmp because the root filesystem is read-only.
