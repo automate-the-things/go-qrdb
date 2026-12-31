@@ -534,14 +534,14 @@ func (s *fullBatchExecSvc) ImportAbort(_ context.Context, _ string) error {
 }
 
 // ===========================================================================
-// Type conversion through the batch and the transaction
+// Type conversion helpers, through a successful batch and transaction
 // ===========================================================================
 
 func TestEmbeddedBatch_ExecuteAllOpTypes(t *testing.T) {
 	svc := &fullBatchExecSvc{}
 	tr := newExtTransport(t, WithBatchService(svc))
-	// Every op type reaches the service with its fields, and every answer
-	// comes back in order.
+	// Every op type goes through toServiceOps and toTransportOpResponses: it
+	// reaches the service with its fields, and every answer comes back in order.
 	ops := []transport.Op{
 		{Type: transport.OpPut, Key: []byte("k1"), Value: []byte("v1"), LeaseID: 1},
 		{Type: transport.OpGet, Key: []byte("k2")},
@@ -746,8 +746,9 @@ func TestEmbeddedMVCC_AllMethods_ServiceError(t *testing.T) {
 // The transaction's MVCC revision must survive the hop through this transport,
 // on BOTH the plain and the write-mode path.
 //
-// A caller that reads the revision of its write (GuardedSwapResult.Revision)
-// must see the service's revision, not 0.
+// A caller that reads the revision of its write (GuardedSwapResult.Revision,
+// go-qrdb#44) must see the service's revision, not 0. Asserting only Succeeded
+// does not catch a response construction that leaves Revision out.
 func TestEmbeddedTx_PropagatesTheRevision(t *testing.T) {
 	const wantRevision int64 = 4242
 
@@ -798,7 +799,7 @@ func TestEmbeddedTx_PropagatesTheRevision(t *testing.T) {
 // A canned answer is right HERE and wrong elsewhere. These doubles stand in for
 // the SERVICE beneath the embedded transport, and what the transport is tested
 // for is forwarding: that a call reaches the service and its answer comes back.
-// The swap SEMANTICS are covered where they live, against the real evaluator,
+// The swap SEMANTICS are tested where they live, against the real evaluator,
 // in pkg/service and pkg/server — which is why the kvstore-level double there
 // was implemented for real instead of stubbed.
 func (*mockMVCCService) CompareAndSwap(_ context.Context, _ string, _, _ []byte) (bool, error) {

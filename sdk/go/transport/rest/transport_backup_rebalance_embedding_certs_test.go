@@ -940,8 +940,8 @@ func TestRESTGetJSONDecode_DecodeError(t *testing.T) {
 }
 
 // ===========================================================================
-// deleteNoContent (via DeleteBackup) success + error verified above.
-// Additional coverage: 4xx response triggers decodeErrorResponse.
+// deleteNoContent (via DeleteBackup): a 4xx response is decoded by
+// decodeErrorResponse.
 // ===========================================================================
 
 func TestRESTDeleteNoContent_4xxError(t *testing.T) {

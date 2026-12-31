@@ -11,7 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Tests of the QUIC SDK transport that need no server. They check:
+// Tests of the QUIC SDK transport that need no server: closed-state refusals,
+// conversion helpers and typed errors. They check:
 //   1. Closed-state shortcuts for every transport method (the universal
 //      pattern `if t.closed.Load() { return &transport.ClosedError{} }`).
 //   2. Pure proto-to-transport conversion helpers that have no I/O.
@@ -120,14 +121,6 @@ func TestQUICProtoToCollectionInfo_Valid(t *testing.T) {
 		t.Errorf("DocumentCount = %d, want 42", out.DocumentCount)
 	}
 }
-
-// ===========================================================================
-// transport_barrier.go — closed paths (the subset not in transport_closed_test)
-// ===========================================================================
-
-// ===========================================================================
-// transport_ceremony.go — closed paths
-// ===========================================================================
 
 // ===========================================================================
 // transport_auth.go — GetUserByUsername closed path
@@ -276,10 +269,11 @@ func TestQUICProtoToLockInfo_Valid(t *testing.T) {
 }
 
 // ===========================================================================
-// MVCC methods: a closed transport refuses the call
+// transport_mvcc.go — a closed transport refuses ExecuteTransaction and
+// ExecuteBatch
 // ===========================================================================
 
-func TestQUICMVCCExtras_AfterClose(t *testing.T) {
+func TestQUICTransactionAndBatch_AfterClose(t *testing.T) {
 	tr := newClosedTransport()
 	var ce *transport.ClosedError
 	ctx := context.Background()

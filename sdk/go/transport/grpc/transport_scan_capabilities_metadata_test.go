@@ -78,7 +78,8 @@ func TestGRPCCapabilities_RAG(t *testing.T) {
 }
 
 // ===========================================================================
-// Read and write options travel as request metadata
+// Read and write options travel as request metadata (applyReadMetadata /
+// applyWriteMetadata)
 // ===========================================================================
 
 func TestGRPCMetadata_AllOptions(t *testing.T) {

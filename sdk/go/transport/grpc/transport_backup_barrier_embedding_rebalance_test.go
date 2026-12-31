@@ -11,8 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Tests of the gRPC SDK transport against a fake server. They check what each
-// method sends, what it returns, and the typed error it gives:
+// Calls of the gRPC SDK transport against a loopback fake server. They check
+// what each method sends, what it returns, and the typed error it gives when
+// the transport is closed or the RPC fails:
 //   - Backup client (all methods: success + closed + rpc-error)
 //   - DatabaseBarrier (SealDatabase, UnsealDatabase, DatabaseBarrierStatus)
 //   - CeremonyCustodian (ClaimShareBegin, ClaimShareComplete, SubmitUnsealShare)
@@ -390,11 +391,7 @@ func startTestServerTLS(t *testing.T, svc *testQRDBServer, tt *testTLS) (*Transp
 }
 
 // Helper used by tests that deliberately want a closed Transport.
-func newUpliftClosed() *Transport {
-	tr := &Transport{config: &transport.Config{}}
-	tr.closed.Store(true)
-	return tr
-}
+func newUpliftClosed() *Transport { return newClosedTransport() }
 
 // wantRPCError fails t unless err is the RequestError the transport builds for
 // a plain server failure: it names the method and carries code Unknown and
@@ -430,7 +427,7 @@ func TestGRPCBackup_CreateBackup_Success(t *testing.T) {
 }
 
 func TestGRPCBackup_CreateBackup_Closed(t *testing.T) {
-	_, err := newUpliftClosed().CreateBackup(context.Background(), &transport.BackupRequest{})
+	_, err := newClosedTransport().CreateBackup(context.Background(), &transport.BackupRequest{})
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -464,7 +461,7 @@ func TestGRPCBackup_ListBackups_Success(t *testing.T) {
 }
 
 func TestGRPCBackup_ListBackups_Closed(t *testing.T) {
-	_, err := newUpliftClosed().ListBackups(context.Background())
+	_, err := newClosedTransport().ListBackups(context.Background())
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -498,7 +495,7 @@ func TestGRPCBackup_GetBackup_Success(t *testing.T) {
 }
 
 func TestGRPCBackup_GetBackup_Closed(t *testing.T) {
-	_, err := newUpliftClosed().GetBackup(context.Background(), "id")
+	_, err := newClosedTransport().GetBackup(context.Background(), "id")
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -537,7 +534,7 @@ func TestGRPCBackup_DeleteBackup_Success(t *testing.T) {
 }
 
 func TestGRPCBackup_DeleteBackup_Closed(t *testing.T) {
-	err := newUpliftClosed().DeleteBackup(context.Background(), "id")
+	err := newClosedTransport().DeleteBackup(context.Background(), "id")
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -573,7 +570,7 @@ func TestGRPCBackup_RestoreBackup_Success(t *testing.T) {
 }
 
 func TestGRPCBackup_RestoreBackup_Closed(t *testing.T) {
-	_, err := newUpliftClosed().RestoreBackup(context.Background(), &transport.RestoreRequest{})
+	_, err := newClosedTransport().RestoreBackup(context.Background(), &transport.RestoreRequest{})
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -607,7 +604,7 @@ func TestGRPCBackup_VerifyBackup_Success(t *testing.T) {
 }
 
 func TestGRPCBackup_VerifyBackup_Closed(t *testing.T) {
-	_, err := newUpliftClosed().VerifyBackup(context.Background(), "id")
+	_, err := newClosedTransport().VerifyBackup(context.Background(), "id")
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -657,7 +654,7 @@ func TestGRPCDatabaseBarrier_SealDatabase_Success(t *testing.T) {
 }
 
 func TestGRPCDatabaseBarrier_SealDatabase_Closed(t *testing.T) {
-	err := newUpliftClosed().SealDatabase(context.Background(), "mydb")
+	err := newClosedTransport().SealDatabase(context.Background(), "mydb")
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -696,7 +693,7 @@ func TestGRPCDatabaseBarrier_UnsealDatabase_Success(t *testing.T) {
 }
 
 func TestGRPCDatabaseBarrier_UnsealDatabase_Closed(t *testing.T) {
-	err := newUpliftClosed().UnsealDatabase(context.Background(), "mydb", "x")
+	err := newClosedTransport().UnsealDatabase(context.Background(), "mydb", "x")
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -730,7 +727,7 @@ func TestGRPCDatabaseBarrier_Status_Success(t *testing.T) {
 }
 
 func TestGRPCDatabaseBarrier_Status_Closed(t *testing.T) {
-	_, err := newUpliftClosed().DatabaseBarrierStatus(context.Background(), "mydb")
+	_, err := newClosedTransport().DatabaseBarrierStatus(context.Background(), "mydb")
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -773,7 +770,7 @@ func TestGRPCEmbedding_Embed_Success(t *testing.T) {
 }
 
 func TestGRPCEmbedding_Embed_Closed(t *testing.T) {
-	_, err := newUpliftClosed().Embed(context.Background(), &transport.EmbedRequest{})
+	_, err := newClosedTransport().Embed(context.Background(), &transport.EmbedRequest{})
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -809,7 +806,7 @@ func TestGRPCEmbedding_BatchEmbed_Success(t *testing.T) {
 }
 
 func TestGRPCEmbedding_BatchEmbed_Closed(t *testing.T) {
-	_, err := newUpliftClosed().BatchEmbed(context.Background(), &transport.BatchEmbedRequest{})
+	_, err := newClosedTransport().BatchEmbed(context.Background(), &transport.BatchEmbedRequest{})
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -843,7 +840,7 @@ func TestGRPCEmbedding_ListModels_Success(t *testing.T) {
 }
 
 func TestGRPCEmbedding_ListModels_Closed(t *testing.T) {
-	_, err := newUpliftClosed().ListEmbeddingModels(context.Background(), "p")
+	_, err := newClosedTransport().ListEmbeddingModels(context.Background(), "p")
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -902,7 +899,7 @@ func TestGRPCRebalance_GetShardStats_Success(t *testing.T) {
 }
 
 func TestGRPCRebalance_GetShardStats_Closed(t *testing.T) {
-	_, err := newUpliftClosed().GetShardStats(context.Background(), 1)
+	_, err := newClosedTransport().GetShardStats(context.Background(), 1)
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -938,7 +935,7 @@ func TestGRPCRebalance_CreateRebalancePlan_Success(t *testing.T) {
 }
 
 func TestGRPCRebalance_CreateRebalancePlan_Closed(t *testing.T) {
-	_, err := newUpliftClosed().CreateRebalancePlan(context.Background(), &transport.RebalancePlanRequest{})
+	_, err := newClosedTransport().CreateRebalancePlan(context.Background(), &transport.RebalancePlanRequest{})
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -1000,7 +997,7 @@ func TestGRPCRebalance_ExecuteRebalance_NilPlan(t *testing.T) {
 }
 
 func TestGRPCRebalance_ExecuteRebalance_Closed(t *testing.T) {
-	_, err := newUpliftClosed().ExecuteRebalance(context.Background(), nil)
+	_, err := newClosedTransport().ExecuteRebalance(context.Background(), nil)
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -1034,7 +1031,7 @@ func TestGRPCRebalance_GetImbalanceReport_Success(t *testing.T) {
 }
 
 func TestGRPCRebalance_GetImbalanceReport_Closed(t *testing.T) {
-	_, err := newUpliftClosed().GetImbalanceReport(context.Background())
+	_, err := newClosedTransport().GetImbalanceReport(context.Background())
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -1092,7 +1089,7 @@ func TestGRPCCredential_Store_Success(t *testing.T) {
 }
 
 func TestGRPCCredential_Store_Closed(t *testing.T) {
-	err := newUpliftClosed().CredentialStore(context.Background(), "n", []byte("v"))
+	err := newClosedTransport().CredentialStore(context.Background(), "n", []byte("v"))
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -1126,7 +1123,7 @@ func TestGRPCCredential_Retrieve_Success(t *testing.T) {
 }
 
 func TestGRPCCredential_Retrieve_Closed(t *testing.T) {
-	_, err := newUpliftClosed().retrieveBytes(context.Background(), "n")
+	_, err := newClosedTransport().retrieveBytes(context.Background(), "n")
 	var ce *transport.ClosedError
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected ClosedError, got %T", err)
@@ -1250,7 +1247,7 @@ func TestGRPCAuth_RemoveCertBinding_RPCError(t *testing.T) {
 // protoConsistency / protoWriteMode mapping helpers
 // ---------------------------------------------------------------------------
 
-func TestGRPCProtoConsistency_AllBranches(t *testing.T) {
+func TestGRPCProtoConsistency_AllLevels(t *testing.T) {
 	cases := []struct {
 		opt  transport.ReadOption
 		want pb.ConsistencyLevel
@@ -1272,7 +1269,7 @@ func TestGRPCProtoConsistency_AllBranches(t *testing.T) {
 	}
 }
 
-func TestGRPCProtoWriteMode_AllBranches(t *testing.T) {
+func TestGRPCProtoWriteMode_AllModes(t *testing.T) {
 	cases := []struct {
 		opt  transport.WriteOption
 		want pb.WriteMode
