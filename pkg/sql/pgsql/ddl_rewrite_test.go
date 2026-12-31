@@ -82,7 +82,8 @@ func TestRewriteAlterColumnNullability(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := rewriteAlterColumnNullability(ctx, catalog, "resultcolumnstest", tt.query)
+			got, err := rewriteAlterColumnNullability(ctx, catalog, "resultcolumnstest", tt.query)
+			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -93,8 +94,9 @@ func TestRewriteAlterColumnNullability(t *testing.T) {
 func TestRewrittenAlterColumnNullabilityExecutes(t *testing.T) {
 	h, ctx := newResultColumnsHandler(t)
 
-	rewritten := rewriteAlterColumnNullability(ctx, h.sqlEngine.Analyzer.Catalog,
+	rewritten, err := rewriteAlterColumnNullability(ctx, h.sqlEngine.Analyzer.Catalog,
 		"resultcolumnstest", "ALTER TABLE `people` ALTER COLUMN `name` DROP NOT NULL")
+	require.NoError(t, err)
 	require.NotContains(t, rewritten, "ALTER COLUMN", "the PostgreSQL form must be gone")
 
 	_, iter, _, err := h.sqlEngine.Query(ctx, rewritten)
@@ -155,7 +157,9 @@ func TestRewriteDropConstraint(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, rewriteDropConstraint(ctx, catalog, "resultcolumnstest", tt.query))
+			got, err := rewriteDropConstraint(ctx, catalog, "resultcolumnstest", tt.query)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
@@ -217,7 +221,9 @@ func TestRewriteCreateIndexKeyLength(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, rewriteCreateIndexKeyLength(ctx, catalog, "resultcolumnstest", tt.query))
+			got, err := rewriteCreateIndexKeyLength(ctx, catalog, "resultcolumnstest", tt.query)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
@@ -235,7 +241,8 @@ func TestRewrittenCreateIndexExecutes(t *testing.T) {
 	_, _, _, err = h.sqlEngine.Query(ctx, original)
 	require.Error(t, err, "MySQL refuses to index a text column without a prefix length")
 
-	rewritten := rewriteCreateIndexKeyLength(ctx, h.sqlEngine.Analyzer.Catalog, "resultcolumnstest", original)
+	rewritten, err := rewriteCreateIndexKeyLength(ctx, h.sqlEngine.Analyzer.Catalog, "resultcolumnstest", original)
+	require.NoError(t, err)
 	_, iter, _, err = h.sqlEngine.Query(ctx, rewritten)
 	require.NoError(t, err, "the rewritten statement must execute")
 	require.NoError(t, iter.Close(ctx))

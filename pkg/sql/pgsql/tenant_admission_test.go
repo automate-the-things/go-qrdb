@@ -129,7 +129,8 @@ func TestHandleParse_DropTableCascadeRefusedBeforeSideEffectWhenTenantSuspended(
 
 	adm.suspended.Store(false)
 	sqlCtx := h.buildSQLContext(ctx)
-	_, ok := lookupTable(sqlCtx, catalog, "qrdb", "people")
+	_, ok, err := lookupTable(sqlCtx, catalog, "qrdb", "people")
+	require.NoError(t, err)
 	assert.True(t, ok, "a refused DROP TABLE dropped the table")
 	assert.Len(t, declaredForeignKeys(t, sqlCtx, catalog, "qrdb", "pets"), 1,
 		"a refused DROP TABLE ... CASCADE dropped the foreign key aimed at the table")

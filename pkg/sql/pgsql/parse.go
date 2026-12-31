@@ -320,11 +320,13 @@ func (h *ParseHandler) HandleParse(ctx context.Context, query wire.Query) (wire.
 	// translator runs: it has no rule for them and mangles them instead
 	// (see rewritePGOnlyDDL). When one fires, its output is already
 	// complete MySQL and skips the translator entirely.
-	translated, rewrote := rewritePGOnlyDDL(
+	translated, rewrote, err := rewritePGOnlyDDL(
 		rewriteCtx, h.sqlEngine.Analyzer.Catalog, rewriteDB, toTranslate)
+	if err != nil {
+		return nil, wireQueryError(trimmed, err)
+	}
 	if !rewrote {
 		// Translate PG-specific syntax to GMS-compatible SQL.
-		var err error
 		translated, err = h.translator.Translate(toTranslate)
 		if err != nil {
 			return nil, &TranslationError{Query: trimmed, Err: err}
@@ -336,14 +338,16 @@ func (h *ParseHandler) HandleParse(ctx context.Context, query wire.Query) (wire.
 	// so they are resolved against the catalog here rather than in
 	// pkg/sql/engine's translator. Any other statement passes straight
 	// through.
-	translated = rewriteCatalogAwareDDL(
+	translated, err = rewriteCatalogAwareDDL(
 		rewriteCtx, h.sqlEngine.Analyzer.Catalog, rewriteDB, translated)
+	if err != nil {
+		return nil, wireQueryError(trimmed, err)
+	}
 
 	// Reattach the RETURNING clause to the translated head's AST; the AST
 	// is then carried through execution in place of re-parsing the text.
 	var preparsed sqlparser.Statement
 	if isDMLReturning {
-		var err error
 		preparsed, err = h.buildReturningStatement(translated, returningList)
 		if err != nil {
 			return nil, &TranslationError{Query: trimmed, Err: err}
@@ -949,13 +953,18 @@ func paramOIDForColumn(t sql.Type) uint32 {
 // The ON DUPLICATE KEY UPDATE clause is resolved for exactly that reason:
 // gorm.io/driver/postgres writes `ON CONFLICT ... DO UPDATE SET
 // "updated_at" = $N` on every upsert, and that parameter is a timestamp.
+//
+// A refused lookup leaves the parameters unmapped too. The engine resolves
+// the same table when the statement runs and reports the refusal itself, and
+// only it can tell a table from a common table expression, or a table of
+// another database, of the same name.
 func inferParamOIDs(sqlCtx *sql.Context, catalog sql.Catalog, dbName string, stmt sqlparser.Statement) map[int]uint32 {
 	oids := make(map[int]uint32)
 
 	switch node := stmt.(type) {
 	case *sqlparser.Insert:
-		table, ok := lookupTable(sqlCtx, catalog, dbName, node.Table.Name.String())
-		if !ok {
+		table, ok, err := lookupTable(sqlCtx, catalog, dbName, node.Table.Name.String())
+		if err != nil || !ok {
 			return oids
 		}
 		values, ok := insertValues(node.Rows)
@@ -1049,8 +1058,8 @@ func relationSchemas(sqlCtx *sql.Context, catalog sql.Catalog, dbName string, ta
 		if !ok {
 			continue
 		}
-		table, ok := lookupTable(sqlCtx, catalog, dbName, name.Name.String())
-		if !ok {
+		table, ok, err := lookupTable(sqlCtx, catalog, dbName, name.Name.String())
+		if err != nil || !ok {
 			continue
 		}
 		schema := table.Schema(sqlCtx)
@@ -1151,13 +1160,22 @@ func assignmentOIDs(schema sql.Schema, assignments sqlparser.AssignmentExprs, oi
 
 // lookupTable resolves tableName in dbName through catalog, reporting false
 // if the table does not exist or the lookup errors — either way, the
-// caller's safe response is to leave the affected parameters unmapped.
-func lookupTable(sqlCtx *sql.Context, catalog sql.Catalog, dbName, tableName string) (sql.Table, bool) {
+// caller's safe response is to leave the affected parameters unmapped, or
+// the statement as written.
+//
+// The one lookup error it returns is the refusal of a table the server knows
+// but does not support (SQLSTATE 0A000: a withdrawn engine table). A rewrite
+// that dropped it would send the engine a statement it cannot parse, and the
+// client would get a syntax error in place of the reason.
+func lookupTable(sqlCtx *sql.Context, catalog sql.Catalog, dbName, tableName string) (sql.Table, bool, error) {
 	table, _, err := catalog.Table(sqlCtx, dbName, tableName)
-	if err != nil || table == nil {
-		return nil, false
+	if err != nil {
+		if code, ok := sqlStateFor(err); ok && code == codes.FeatureNotSupported {
+			return nil, false, err
+		}
+		return nil, false, nil
 	}
-	return table, true
+	return table, table != nil, nil
 }
 
 // insertValues extracts the row tuples from an INSERT statement's Rows

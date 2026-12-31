@@ -102,7 +102,8 @@ func TestRewriteAlterColumnType(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := rewriteAlterColumnType(ctx, catalog, "resultcolumnstest", tt.query)
+			got, err := rewriteAlterColumnType(ctx, catalog, "resultcolumnstest", tt.query)
+			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -143,7 +144,8 @@ func TestRewriteCommentOnColumn(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := rewriteCommentOnColumn(ctx, catalog, "resultcolumnstest", tt.query)
+			got, err := rewriteCommentOnColumn(ctx, catalog, "resultcolumnstest", tt.query)
+			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -154,8 +156,9 @@ func TestRewriteCommentOnColumn(t *testing.T) {
 func TestRewrittenAlterColumnTypeExecutes(t *testing.T) {
 	h, ctx := newResultColumnsHandler(t)
 
-	rewritten := rewriteAlterColumnType(ctx, h.sqlEngine.Analyzer.Catalog,
+	rewritten, err := rewriteAlterColumnType(ctx, h.sqlEngine.Analyzer.Catalog,
 		"resultcolumnstest", `ALTER TABLE "people" ALTER COLUMN "name" TYPE varchar(20) USING "name"::varchar(20)`)
+	require.NoError(t, err)
 	require.NotContains(t, rewritten, "USING", "the PostgreSQL form must be gone")
 
 	_, iter, _, err := h.sqlEngine.Query(ctx, rewritten)

@@ -92,30 +92,151 @@ func TestDatabase_EngineTables_WithdrawnWhetherOrNotCompiledIn(t *testing.T) {
 	}
 }
 
-// TestDatabase_EngineTables_CollectionUnderReservedName proves a collection
-// that holds a reserved name neither answers for the withdrawn table nor is
-// listed: a listed name whose lookup is refused would fail every
-// information_schema view of the database.
-func TestDatabase_EngineTables_CollectionUnderReservedName(t *testing.T) {
-	db := &Database{name: "qrdb", kvSvc: &mockKVService{}, collectionSvc: &mockCollectionService{
+// reservedCollections serves the given collections, each with one document.
+func reservedCollections(names ...string) *mockCollectionService {
+	infos := make([]service.CollectionInfo, len(names))
+	for i, name := range names {
+		infos[i] = service.CollectionInfo{Name: name, Schema: map[string]string{"note": "VARCHAR"}}
+	}
+	return &mockCollectionService{
 		listColFn: func(context.Context, *service.ListCollectionsRequest) (*service.ListCollectionsResponse, error) {
-			return &service.ListCollectionsResponse{Collections: []service.CollectionInfo{
-				{Name: "QRDB_ts_metrics"}, {Name: "orders"},
+			return &service.ListCollectionsResponse{Collections: infos}, nil
+		},
+		getInfoFn: func(_ context.Context, db, name string) (*service.CollectionInfo, error) {
+			for i := range infos {
+				if infos[i].Name == name {
+					return &infos[i], nil
+				}
+			}
+			return nil, &service.CollectionNotFoundError{Database: db, Collection: name}
+		},
+		listDocsFn: func(_ context.Context, req *service.ListDocumentsRequest) (*service.ListDocumentsResponse, error) {
+			return &service.ListDocumentsResponse{Documents: []service.GetDocumentResponse{
+				{ID: 7, Document: map[string]interface{}{"note": "kept in " + req.Collection}},
 			}}, nil
 		},
-		getInfoFn: func(_ context.Context, _, name string) (*service.CollectionInfo, error) {
-			return &service.CollectionInfo{Name: name}, nil
-		},
-	}}
+	}
+}
+
+// assertOtherEngineTablesWithdrawn asserts every reserved name but held is
+// refused by db.
+func assertOtherEngineTablesWithdrawn(t *testing.T, db *Database, held string) {
+	t.Helper()
+	for _, tc := range engineTableCases {
+		if tc.name == held {
+			continue
+		}
+		tbl, found, err := db.GetTableInsensitive(newTestContext(), tc.name)
+		assertWithdrawnTableError(t, err, tc.name, tc.engine)
+		assert.False(t, found)
+		assert.Nil(t, tbl)
+	}
+}
+
+// TestDatabase_EngineTables_CollectionUnderReservedName proves a collection
+// that holds a reserved name stays listed and readable, whether or not the
+// engine is compiled in, and that the names it does not hold stay refused.
+func TestDatabase_EngineTables_CollectionUnderReservedName(t *testing.T) {
+	for _, tc := range engineTableCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &Database{name: "qrdb", kvSvc: &mockKVService{}, collectionSvc: reservedCollections(tc.name, "orders")}
+			ctx := newTestContext()
+
+			names, err := db.GetTableNames(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"kv", tc.name, "orders"}, names)
+
+			for _, spelling := range []string{tc.name, mixedCase(tc.name)} {
+				tbl, found, err := db.GetTableInsensitive(ctx, spelling)
+				require.NoError(t, err, spelling)
+				require.True(t, found, spelling)
+				require.IsType(t, &CollectionTable{}, tbl)
+
+				iter, err := tbl.PartitionRows(ctx, &collectionPartition{})
+				require.NoError(t, err)
+				row, err := iter.Next(ctx)
+				require.NoError(t, err)
+				assert.Equal(t, sqle.Row{uint64(7), "kept in " + tc.name}, row)
+			}
+			assertOtherEngineTablesWithdrawn(t, db, tc.name)
+		})
+	}
+}
+
+// TestDatabase_EngineTables_ListedNameIsReadable proves a reserved name is
+// listed only when its lookup finds the holder. A collection lookup folds the
+// name to lower case, so a collection stored under another spelling is not
+// found; information_schema would fail as a whole on such a listed name.
+func TestDatabase_EngineTables_ListedNameIsReadable(t *testing.T) {
+	db := &Database{name: "qrdb", kvSvc: &mockKVService{}, collectionSvc: reservedCollections("QRDB_ts_metrics", "orders")}
 	ctx := newTestContext()
 
 	names, err := db.GetTableNames(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"kv", "orders"}, names)
+	assertOtherEngineTablesWithdrawn(t, db, "")
+}
 
-	_, found, err := db.GetTableInsensitive(ctx, "qrdb_ts_metrics")
+// TestDatabase_EngineTables_RelationalTableUnderReservedName proves a
+// relational table stored under a reserved name stays listed and readable.
+func TestDatabase_EngineTables_RelationalTableUnderReservedName(t *testing.T) {
+	h := newDDLHarness()
+	req := autoIncCreateRequest()
+	req.Name = "qrdb_vector_vectors"
+	_, err := h.tableSvc.CreateTable(context.Background(), req)
+	require.NoError(t, err)
+	db := h.newDDLDatabase("shop")
+	ctx := newTestContext()
+
+	names, err := db.GetTableNames(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, names, "qrdb_vector_vectors")
+
+	tbl, found, err := db.GetTableInsensitive(ctx, "QRDB_vector_vectors")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.IsType(t, &RelationalTable{}, tbl)
+	assertOtherEngineTablesWithdrawn(t, db, "qrdb_vector_vectors")
+}
+
+// TestDatabase_EngineTables_EntityUnderReservedName proves an entity type
+// registered under a reserved name is served in its own database, and that the
+// name stays refused in a database that does not hold it.
+func TestDatabase_EngineTables_EntityUnderReservedName(t *testing.T) {
+	registerScopedEntity(t, "qrdb_ts_metrics", "a")
+	db, other := scopeTestDatabase(t, "a"), scopeTestDatabase(t, "b")
+
+	names, err := db.GetTableNames(sessionContext("acme"))
+	require.NoError(t, err)
+	assert.Contains(t, names, "qrdb_ts_metrics")
+	assert.Equal(t, "qrdb_ts_metrics", openEntity(t, db, "qrdb_ts_metrics"))
+
+	names, err = other.GetTableNames(sessionContext("acme"))
+	require.NoError(t, err)
+	assert.NotContains(t, names, "qrdb_ts_metrics")
+	_, found, err := other.GetTableInsensitive(sessionContext("acme"), "qrdb_ts_metrics")
 	assertWithdrawnTableError(t, err, "qrdb_ts_metrics", "time-series")
 	assert.False(t, found)
+}
+
+// TestDatabase_EngineTables_HeldNameStaysReserved proves a holder does not
+// free its name: CREATE TABLE and RENAME TABLE to it stay refused.
+func TestDatabase_EngineTables_HeldNameStaysReserved(t *testing.T) {
+	h := newDDLHarness()
+	reg, ok := h.registry.(*fakeRelationalRegistry)
+	require.True(t, ok)
+	reg.collectionSvc = reservedCollections("qrdb_ts_metrics")
+	db := h.newDDLDatabase("shop")
+	ctx := newTestContext()
+	require.NoError(t, db.CreateTable(ctx, "widgets", oneColumnSchema("widgets"), sqle.Collation_Default, ""))
+	_, found, err := db.GetTableInsensitive(ctx, "qrdb_ts_metrics")
+	require.NoError(t, err)
+	require.True(t, found)
+
+	const message = "provider: table name is reserved: qrdb_ts_metrics"
+	err = db.CreateTable(ctx, "qrdb_ts_metrics", oneColumnSchema("qrdb_ts_metrics"), sqle.Collation_Default, "")
+	assertReservedNameSQLError(t, err, ErrCodeReservedTableName, message)
+	assertReservedNameSQLError(t, db.RenameTable(ctx, "widgets", "qrdb_ts_metrics"), ErrCodeReservedTableName, message)
 }
 
 func TestDatabase_CreateTable_ReservedEngineTableNameRefused(t *testing.T) {

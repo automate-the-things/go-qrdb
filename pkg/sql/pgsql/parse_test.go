@@ -1368,18 +1368,27 @@ func TestLookupTable(t *testing.T) {
 	sqlCtx.SetCurrentDatabase("qrdb")
 
 	t.Run("existing table", func(t *testing.T) {
-		table, ok := lookupTable(sqlCtx, sqlEngine.Analyzer.Catalog, "qrdb", "kv")
+		table, ok, err := lookupTable(sqlCtx, sqlEngine.Analyzer.Catalog, "qrdb", "kv")
+		require.NoError(t, err)
 		require.True(t, ok)
 		assert.Equal(t, "kv", table.Name())
 	})
 
 	t.Run("nonexistent table", func(t *testing.T) {
-		_, ok := lookupTable(sqlCtx, sqlEngine.Analyzer.Catalog, "qrdb", "nonexistent")
+		_, ok, err := lookupTable(sqlCtx, sqlEngine.Analyzer.Catalog, "qrdb", "nonexistent")
+		require.NoError(t, err)
 		assert.False(t, ok)
 	})
 
 	t.Run("nonexistent database", func(t *testing.T) {
-		_, ok := lookupTable(sqlCtx, sqlEngine.Analyzer.Catalog, "nonexistent-db", "kv")
+		_, ok, err := lookupTable(sqlCtx, sqlEngine.Analyzer.Catalog, "nonexistent-db", "kv")
+		require.NoError(t, err)
+		assert.False(t, ok)
+	})
+
+	t.Run("withdrawn engine table", func(t *testing.T) {
+		_, ok, err := lookupTable(sqlCtx, sqlEngine.Analyzer.Catalog, "qrdb", "qrdb_ts_metrics")
+		require.ErrorContains(t, err, "the time-series engine is not readable over SQL")
 		assert.False(t, ok)
 	})
 }
