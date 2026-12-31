@@ -8,11 +8,12 @@ plan is [plans/2723.md](../plans/2723.md).
 
 ## State
 
-The header and its registry exist (`pkg/crypto/algparams`). No construction
-writes or reads a header yet: every stored format is what it was. The
-constructions take the header one at a time, each in its own change.
+The header and its registry exist (`pkg/crypto/algparams`). The constructions
+take the header one at a time, each in its own change. A construction that is
+not listed here keeps its stored format.
 
-Taken since: the volume key (see [Volume key](#volume-key)).
+The key of an encrypted volume pool is derived with the header:
+[Volume key](#volume-key).
 
 ## Exported surface
 
