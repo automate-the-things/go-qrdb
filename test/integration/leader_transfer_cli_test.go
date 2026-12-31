@@ -22,10 +22,10 @@
 // so each one is forwarded to the leader: that is the node-parity path. A
 // transfer to a running voter returns once the target leads, and the target's
 // own /status says so the moment the call returns; one CLI call is enough for
-// a voter that has just restarted. A transfer to a voter whose process is
-// stopped answers with the typed timeout -- errors.As matches
-// *sdk.LeaderTransferTimeoutError on every transport, and the CLI prints its
-// message -- and leaves the leader where it was.
+// a voter that has just restarted and ignored the leader's first request. A
+// transfer to a voter whose process is stopped answers with the typed timeout
+// -- errors.As matches *sdk.LeaderTransferTimeoutError on every transport, and
+// the CLI prints its message -- and leaves the leader where it was.
 package integration_test
 
 import (
@@ -47,6 +47,57 @@ var leaderTransferSurfaces = []string{"sdk", "cli"}
 
 // shardStartedLog is what a node logs once its replica of shard 1 runs.
 const shardStartedLog = `msg="shard started" shard_id=1 `
+
+// restartedTransferAttempts bounds the restarts made to have one call's first
+// request ignored by a voter that has just restarted.
+const restartedTransferAttempts = 3
+
+// shard1TransferRepeated reports whether log, a leader's output during one
+// call, shows Raft giving up a transfer of shard 1 to replica target and the
+// leader asking target to take over after that.
+func shard1TransferRepeated(log string, target uint64) bool {
+	to := fmt.Sprintf(" target=%d ", target)
+	lapsed := false
+	for line := range strings.Lines(log) {
+		if !strings.Contains(line, " shard=1 ") || !strings.Contains(line, to) {
+			continue
+		}
+		switch {
+		case strings.Contains(line, "leader transfer timed out"):
+			lapsed = true
+		case lapsed && strings.Contains(line, "sending TimeoutNow"):
+			return true
+		}
+	}
+	return false
+}
+
+// TestShard1TransferRepeated checks which leader logs count as a repeated
+// request.
+func TestShard1TransferRepeated(t *testing.T) {
+	const (
+		asked  = "2026/12/31 12:54:37 INFO leader transfer completing, sending TimeoutNow shard=1 replica=1 target=2 term=3\n"
+		lapsed = "2026/12/31 12:54:38 INFO leader transfer timed out shard=1 replica=1 target=2 term=3 elapsed=10\n"
+	)
+	for _, tc := range []struct {
+		name, log string
+		want      bool
+	}{
+		{"asked, lapsed, asked again", asked + lapsed + asked, true},
+		{"taken over at the first request", asked, false},
+		{"lapsed and never asked again", asked + lapsed, false},
+		{"asked twice before the lapse", asked + asked + lapsed, false},
+		{"another replica asked", asked + lapsed + strings.ReplaceAll(asked, "target=2", "target=3"), false},
+		{"another shard's transfer", strings.ReplaceAll(asked+lapsed+asked, "shard=1", "shard=2"), false},
+		{"empty log", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shard1TransferRepeated(tc.log, 2); got != tc.want {
+				t.Errorf("shard1TransferRepeated = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestLeaderTransfer_PerProtocol(t *testing.T) {
 	nodes, _ := startMultiProtocolCluster(t, 0)
@@ -80,28 +131,47 @@ func TestLeaderTransfer_PerProtocol(t *testing.T) {
 	}
 
 	// A voter that has just restarted ignores requests to take over for one
-	// election timeout from the start of its shard. The one CLI call is made
-	// inside that time, and succeeds.
-	leader := agreedShard1Leader(t, status, nodes, replicaIDs, live, 30*time.Second)
-	restarted, via := (leader+1)%3, (leader+2)%3
-	starts := strings.Count(nodes[restarted].log.String(), shardStartedLog)
-	nodes[restarted].stop(t)
-	nodes[restarted].startUnsealed(t, fmt.Sprintf("[node%d] ", restarted+1))
-	if !pollUntil(60*time.Second, 10*time.Millisecond, func() bool {
-		return strings.Count(nodes[restarted].log.String(), shardStartedLog) > starts
-	}) {
-		t.Fatalf("restarted node%d did not start shard 1", restarted+1)
-	}
+	// election timeout from the start of its shard. One CLI call made inside
+	// that time succeeds, because the leader asks again once Raft gave up the
+	// first request; the leader's log must show both. A call that reached the
+	// leader too late to be ignored succeeds at the first request and proves
+	// nothing, so the voter is restarted again for another.
 	proto := multiProtocols[0]
-	t.Run("restarted/"+proto.name+"/cli", func(t *testing.T) {
-		if err := transferShard1Leadership(t, nodes[via], proto, "cli", replicaIDs[restarted]); err != nil {
-			t.Fatalf("the one transfer to restarted replica %d via node%d: %v", replicaIDs[restarted], via+1, err)
+	repeated := false
+	for attempt := 1; attempt <= restartedTransferAttempts && !repeated; attempt++ {
+		leader := agreedShard1Leader(t, status, nodes, replicaIDs, live, 30*time.Second)
+		restarted, via := (leader+1)%3, (leader+2)%3
+		starts := strings.Count(nodes[restarted].log.String(), shardStartedLog)
+		nodes[restarted].stop(t)
+		nodes[restarted].startUnsealed(t, fmt.Sprintf("[node%d] ", restarted+1))
+		if !pollUntil(60*time.Second, 10*time.Millisecond, func() bool {
+			return strings.Count(nodes[restarted].log.String(), shardStartedLog) > starts
+		}) {
+			t.Fatalf("restarted node%d did not start shard 1", restarted+1)
 		}
-	})
-	nodes[restarted].awaitServing(t)
+		called := len(nodes[leader].log.String())
+		if !t.Run("restarted/"+proto.name+"/cli", func(t *testing.T) {
+			if err := transferShard1Leadership(t, nodes[via], proto, "cli", replicaIDs[restarted]); err != nil {
+				t.Fatalf("the one transfer to restarted replica %d via node%d: %v", replicaIDs[restarted], via+1, err)
+			}
+		}) {
+			t.FailNow()
+		}
+		// The node's output reaches its log after the call has returned.
+		repeated = pollUntil(2*time.Second, 50*time.Millisecond, func() bool {
+			return shard1TransferRepeated(nodes[leader].log.String()[called:], replicaIDs[restarted])
+		})
+		if !repeated {
+			t.Logf("call %d: the first request to restarted replica %d was not ignored", attempt, replicaIDs[restarted])
+		}
+		nodes[restarted].awaitServing(t)
+	}
+	if !repeated {
+		t.Fatalf("no leader repeated its request in %d calls to a voter that had just restarted", restartedTransferAttempts)
+	}
 
 	// A stopped voter never takes over: every call times out, typed.
-	leader = agreedShard1Leader(t, status, nodes, replicaIDs, live, 30*time.Second)
+	leader := agreedShard1Leader(t, status, nodes, replicaIDs, live, 30*time.Second)
 	stopped := (leader + 1) % 3
 	if err := nodes[stopped].proc.Process.Kill(); err != nil {
 		t.Fatalf("stop node%d: %v", stopped+1, err)
