@@ -16,11 +16,13 @@ package quic
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tsrange"
 )
 
 // Compile-time interface assertion.
@@ -236,11 +238,35 @@ type tsGroupedResultWire struct {
 	AggregatedValue *float64          `json:"aggregated_value,omitempty"`
 }
 
+// tsDeleteSeriesRequest leaves a missing bound out; a bound of 0 is sent. A
+// bound is an int64, or its digits in a string for a range that only a server
+// with exact bounds may be given: an older server decodes numbers only.
 type tsDeleteSeriesRequest struct {
 	Metric  string            `json:"metric"`
 	Tags    map[string]string `json:"tags,omitempty"`
-	StartNs int64             `json:"start_ns,omitempty"`
-	EndNs   int64             `json:"end_ns,omitempty"`
+	StartNs any               `json:"start_ns,omitempty"`
+	EndNs   any               `json:"end_ns,omitempty"`
+}
+
+// newTSDeleteSeriesRequest is the wire form of req.
+func newTSDeleteSeriesRequest(req *transport.TSDeleteRequest) tsDeleteSeriesRequest {
+	exact := tsrange.NeedsExactBounds(req.StartNs, req.EndNs)
+	bound := func(ns *int64) any {
+		switch {
+		case ns == nil:
+			return nil
+		case exact:
+			return strconv.FormatInt(*ns, 10)
+		default:
+			return *ns
+		}
+	}
+	return tsDeleteSeriesRequest{
+		Metric:  req.Metric,
+		Tags:    tagsToMap(req.Tags),
+		StartNs: bound(req.StartNs),
+		EndNs:   bound(req.EndNs),
+	}
 }
 
 type tsGetRetentionRequest struct {
@@ -385,14 +411,7 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		return nil, &transport.ClosedError{}
 	}
 
-	wireReq := tsDeleteSeriesRequest{
-		Metric:  req.Metric,
-		Tags:    tagsToMap(req.Tags),
-		StartNs: req.StartNs,
-		EndNs:   req.EndNs,
-	}
-
-	payload, err := json.Marshal(wireReq)
+	payload, err := json.Marshal(newTSDeleteSeriesRequest(req))
 	if err != nil {
 		return nil, &marshalError{Err: err}
 	}

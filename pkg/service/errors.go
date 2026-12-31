@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
@@ -98,7 +99,32 @@ func checkResultError(result sm.Result) error {
 	if !ok {
 		return nil
 	}
+	// A key only the state machine can build (a time-series point key) is
+	// refused as a key the encoder refuses is, whichever side of the
+	// proposal caught it.
+	if tooLong, refused := keyTooLongRefusal(kind, msg); refused {
+		return &EncodeRequestError{Err: tooLong}
+	}
 	return refusalErrors[kind](msg)
+}
+
+// keyTooLongRefusal returns the *protocol.KeyTooLongError a state machine
+// refused a command with. The error is its message and one length, so it is
+// read back from the message and accepted only when it prints the same one.
+func keyTooLongRefusal(kind protocol.AppErrorKind, msg string) (*protocol.KeyTooLongError, bool) {
+	if kind != protocol.AppErrorInvalid {
+		return nil, false
+	}
+	var refused protocol.KeyTooLongError
+	for _, field := range strings.Fields(msg) {
+		length, err := strconv.Atoi(field)
+		if err != nil {
+			continue
+		}
+		refused.Length = length
+		break
+	}
+	return &refused, refused.Error() == msg
 }
 
 // limitRefusalErrors maps each capacity a command can be refused for to the

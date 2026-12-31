@@ -508,24 +508,98 @@ func TestHandleTSDeleteSeries_ServiceError(t *testing.T) {
 	assertStatus(t, rec, http.StatusInternalServerError)
 }
 
+// TestParseDeleteBound: a bound may carry the unit ns, and no other.
+func TestParseDeleteBound(t *testing.T) {
+	for v, want := range map[string]int64{"0": 0, "0ns": 0, "-2": -2, "-2ns": -2, "7ns": 7} {
+		if got, err := parseDeleteBound(v); err != nil || got != want {
+			t.Errorf("parseDeleteBound(%q) = %d, %v, want %d", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"", "ns", "1ms", "1s", "1nsns", "1 ns", "1.5ns"} {
+		if got, err := parseDeleteBound(v); err == nil {
+			t.Errorf("parseDeleteBound(%q) = %d, want an error", v, got)
+		}
+	}
+}
+
 func TestHandleTSDeleteSeries_InvalidStartNs(t *testing.T) {
 	srv := newTSServer(&tsMock{})
 
-	req := httptest.NewRequest(http.MethodDelete, "/ts/series/cpu?start_ns=abc", nil)
-	rec := httptest.NewRecorder()
-	srv.dispatch(rec, req)
+	// An empty value is a bound the caller got wrong, not a bound left out.
+	for _, value := range []string{"abc", ""} {
+		req := httptest.NewRequest(http.MethodDelete, "/ts/series/cpu?start_ns="+value, nil)
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, req)
 
-	assertStatus(t, rec, http.StatusBadRequest)
+		assertStatus(t, rec, http.StatusBadRequest)
+	}
 }
 
 func TestHandleTSDeleteSeries_InvalidEndNs(t *testing.T) {
 	srv := newTSServer(&tsMock{})
 
-	req := httptest.NewRequest(http.MethodDelete, "/ts/series/cpu?end_ns=abc", nil)
-	rec := httptest.NewRecorder()
-	srv.dispatch(rec, req)
+	// An empty value is a bound the caller got wrong, not a bound left out.
+	for _, value := range []string{"abc", ""} {
+		req := httptest.NewRequest(http.MethodDelete, "/ts/series/cpu?end_ns="+value, nil)
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, req)
 
-	assertStatus(t, rec, http.StatusBadRequest)
+		assertStatus(t, rec, http.StatusBadRequest)
+	}
+}
+
+// A query string the server cannot read in full is refused: a bound or a filter
+// that is dropped would make the delete reach more points.
+func TestHandleTS_UnreadableQueryString(t *testing.T) {
+	called := false
+	srv := newTSServer(&tsMock{
+		deleteSeriesFn: func(context.Context, *timeseries.DeleteRequest) error {
+			called = true
+			return nil
+		},
+		queryFn: func(context.Context, string, time.Time, time.Time, ...timeseries.TSQueryOption) ([]timeseries.DataPoint, error) {
+			called = true
+			return nil, nil
+		},
+		aggregateFn: func(context.Context, string, time.Time, time.Time, timeseries.AggFunc, time.Duration) ([]timeseries.AggResult, error) {
+			called = true
+			return nil, nil
+		},
+		queryRichFn: func(context.Context, *timeseries.QueryRequest) (*timeseries.QueryResult, error) {
+			called = true
+			return &timeseries.QueryResult{}, nil
+		},
+		listMetricsFn: func(string, int) ([]string, error) {
+			called = true
+			return nil, nil
+		},
+	})
+	const bounds = "metric=cpu&start_ns=0&end_ns=10"
+	for name, tc := range map[string]struct{ method, path, rawQuery, body string }{
+		"delete, bad escape in end_ns":      {http.MethodDelete, "/ts/series/cpu", "start_ns=1&end_ns=%zz", ""},
+		"delete, semicolon in the tags":     {http.MethodDelete, "/ts/series/cpu", "end_ns=10&tags=host=a;b", ""},
+		"delete, tag without a value":       {http.MethodDelete, "/ts/series/cpu", "tags=host%3Da,env", ""},
+		"delete, empty tag filter":          {http.MethodDelete, "/ts/series/cpu", "tags=", ""},
+		"delete, end given twice":           {http.MethodDelete, "/ts/series/cpu", "end_ns=10&end_ns=20", ""},
+		"query, semicolon in the tags":      {http.MethodGet, "/ts/query", bounds + "&tags=host=a;b", ""},
+		"query, tag without a value":        {http.MethodGet, "/ts/query", bounds + "&tags=env", ""},
+		"aggregate, bad escape":             {http.MethodGet, "/ts/aggregate", bounds + "&function=sum&interval_ns=1&consistency=%zz", ""},
+		"metrics, bad escape in the prefix": {http.MethodGet, "/ts/metrics", "prefix=%zz", ""},
+		"rich query, bad escape":            {http.MethodPost, "/ts/query-rich", "consistency=%zz", `{"metric":"cpu","start_ns":1,"end_ns":2}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			called = false
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.URL.RawQuery = tc.rawQuery
+			rec := httptest.NewRecorder()
+			srv.dispatch(rec, req)
+
+			assertStatus(t, rec, http.StatusBadRequest)
+			if called {
+				t.Error("the service was called")
+			}
+		})
+	}
 }
 
 func TestHandleTSSeries_MethodNotAllowed(t *testing.T) {

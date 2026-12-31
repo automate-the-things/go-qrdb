@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tsrange"
 )
 
 // Compile-time interface assertion.
@@ -436,8 +437,14 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		return nil, &transport.ClosedError{}
 	}
 
+	// A server that reads a bound in 1970 or before as no bound does not know
+	// "series", and refuses a delete without "metric".
+	name := "metric"
+	if tsrange.NeedsExactBounds(req.StartNs, req.EndNs) {
+		name = "series"
+	}
 	args := map[string]any{
-		"metric": req.Metric,
+		name: req.Metric,
 	}
 
 	tagsMap := tagsSliceToMap(req.Tags)
@@ -449,11 +456,13 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		args["tags"] = tagsJSON
 	}
 
-	if req.StartNs != 0 {
-		args["start"] = req.StartNs
+	// The tool declares the bounds as numbers. An int64 is written with all its
+	// digits, and the server reads them from the wire, not through a float64.
+	if req.StartNs != nil {
+		args["start"] = *req.StartNs
 	}
-	if req.EndNs != 0 {
-		args["end"] = req.EndNs
+	if req.EndNs != nil {
+		args["end"] = *req.EndNs
 	}
 
 	_, callErr := t.callTool(ctx, "qrdb_ts_delete_series", args)
