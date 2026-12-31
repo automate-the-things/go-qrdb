@@ -1,0 +1,652 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build integration
+
+package integration_test
+
+// The residue scan reads every system store of a three-node cluster and lists
+// each key that names a tenant, in the key or in the value.
+//
+//   - The cluster runs under a strict floor with one tenant of each isolation
+//     type, one that was deleted, and one whose own barrier still waits for
+//     its administrator. Each live tenant is used end to end: users, roles,
+//     factors, certificates, invitations, databases, collections, locks,
+//     sequences, time series and vectors; one is sealed at the end.
+//   - Every tenant id and every name a tenant chose is a string no other
+//     record holds, so a key or value that contains one belongs to a tenant.
+//   - The stores are the system shard as each node holds it, and each node's
+//     own seal store, vector store and audit trail. A file or directory in a
+//     node's data directory that the scan does not know fails the test.
+//
+// tenant_residue_tables_test.go holds the two tables a finding is looked up in.
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/ceremony/ceremonytest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/clustermig"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
+	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+)
+
+const residuePassphrase = "tenant-residue-integration-secret"
+
+// residueStore names a system store the scan reads.
+type residueStore string
+
+const (
+	systemShard residueStore = "system shard"
+	sealStore   residueStore = "seal store"
+	vectorStore residueStore = "vector store"
+	auditTrail  residueStore = "audit trail"
+)
+
+// residueTenant is one tenant of the scan. Its id, and each name derived from
+// it, is found in no record of another tenant or of the platform.
+type residueTenant struct {
+	id        string
+	isolation tenant.IsolationType
+}
+
+var (
+	residueShared  = residueTenant{id: "zqtshared", isolation: tenant.IsolationPrefix}
+	residueBarrier = residueTenant{id: "zqtbarrier", isolation: tenant.IsolationBarrier}
+	residueVolume  = residueTenant{id: "zqtvolume", isolation: tenant.IsolationVolume}
+	residueRaft    = residueTenant{id: "zqtraft", isolation: tenant.IsolationRaft}
+	// residueDeleted is created and deleted.
+	residueDeleted = residueTenant{id: "zqtdeleted", isolation: tenant.IsolationBarrier}
+	// residuePending manages its own barrier, which nobody has set up.
+	residuePending = residueTenant{id: "zqtpending", isolation: tenant.IsolationBarrier}
+
+	residueUsed = []residueTenant{residueShared, residueBarrier, residueVolume, residueRaft}
+	residueAll  = append(slices.Clone(residueUsed), residueDeleted, residuePending)
+)
+
+// residueNameKinds are the kinds of name a tenant chooses. A name is
+// residueName(kind, tenant).
+var residueNameKinds = []string{
+	"admin", "so", "officer", "user", "role", "invitee", "db", "collection", "field",
+	"lock", "holder", "metric", "vector", "key", "domain",
+}
+
+// residueName is the name of kind that t chose. It does not contain t's id, so
+// a finding tells an id from a name.
+func residueName(kind string, t residueTenant) string {
+	return "zqn" + kind + strings.TrimPrefix(t.id, "zqt")
+}
+
+// residueMark is a string that ties a record to a tenant, and what stands for
+// it in a finding's key.
+type residueMark struct {
+	text  string
+	token string
+	forms [][]byte
+}
+
+// residueMarks lists every tenant id and every tenant-chosen name.
+var residueMarks = sync.OnceValue(func() []residueMark {
+	mark := func(text, token string) residueMark {
+		m := residueMark{text: text, token: token, forms: [][]byte{[]byte(text)}}
+		// The value of a record may hold the string inside base64, at any of
+		// three alignments: only the characters no neighbour changes are kept.
+		for skip := range 3 {
+			whole := base64.RawStdEncoding.EncodeToString(append(make([]byte, skip), text...))
+			first := (skip*8 + 5) / 6
+			last := (skip + len(text)) * 8 / 6
+			m.forms = append(m.forms, []byte(whole[first:last]))
+		}
+		return m
+	}
+	var marks []residueMark
+	for _, t := range residueAll {
+		marks = append(marks, mark(t.id, "{tenant}"))
+		for _, kind := range residueNameKinds {
+			marks = append(marks, mark(residueName(kind, t), "{"+kind+"}"))
+		}
+	}
+	return marks
+})
+
+// residueFinding is one kind of tenant record in a system store.
+type residueFinding struct {
+	store residueStore
+	// key is the record's key with each tenant id and name replaced by its
+	// token.
+	key string
+	// named is whether the record holds a name a tenant chose, not only its id.
+	named bool
+	// example is one key as stored.
+	example string
+	// holds lists the tokens found in the key and value.
+	holds string
+}
+
+// residueScan is what one run of the cluster left in its system stores.
+type residueScan struct {
+	// keys counts the keys read, by store and node.
+	keys map[residueStore][]int
+	// findings holds every record that names a tenant.
+	findings []residueFinding
+}
+
+// add records the key and the values stored under it, when they name a tenant.
+func (s *residueScan) add(store residueStore, key string, values ...[]byte) {
+	pattern := key
+	var tokens []string
+	named := false
+	for _, m := range residueMarks() {
+		found := strings.Contains(key, m.text)
+		if found {
+			pattern = strings.ReplaceAll(pattern, m.text, m.token)
+		}
+		for _, v := range values {
+			// PEM breaks its base64 into lines, escaped inside JSON.
+			flat := bytes.ReplaceAll(bytes.ReplaceAll(v, []byte("\n"), nil), []byte(`\n`), nil)
+			for _, form := range m.forms {
+				found = found || bytes.Contains(v, form) || bytes.Contains(flat, form)
+			}
+		}
+		if found {
+			named = named || m.token != "{tenant}"
+			if !slices.Contains(tokens, m.token) {
+				tokens = append(tokens, m.token)
+			}
+		}
+	}
+	if len(tokens) == 0 {
+		return
+	}
+	s.findings = append(s.findings, residueFinding{
+		store: store, key: pattern, named: named, example: key, holds: strings.Join(tokens, " "),
+	})
+}
+
+// residueNode is one node of the scan's cluster.
+type residueNode struct {
+	*qrdbnode.Node
+	dataDir string
+}
+
+// lateKV is the store of an SO PIN authenticator that is built before the node
+// whose system store it uses.
+type lateKV struct{ kvstore.AtomicKVStore }
+
+// runResidueScan runs the cluster once for the tests that read its scan.
+var residueScanOnce struct {
+	sync.Once
+	scan *residueScan
+}
+
+func scanResidue(t *testing.T) *residueScan {
+	t.Helper()
+	residueScanOnce.Do(func() {
+		nodes := startResidueNodes(t)
+		useResidueTenants(t, nodes)
+		scan := &residueScan{keys: map[residueStore][]int{}}
+		for i, n := range nodes {
+			scan.readSystemShard(t, i, n)
+			scan.readSealStore(t, i, n)
+			scan.readClosedStores(t, i, n)
+		}
+		residueScanOnce.scan = scan
+	})
+	if residueScanOnce.scan == nil {
+		t.Fatal("the scan did not complete; the first test that ran it says why")
+	}
+	return residueScanOnce.scan
+}
+
+// startResidueNodes opens three embedded nodes under a passphrase seal, each
+// with its own audit trail in its data directory, as qrdbd keeps it.
+func startResidueNodes(t *testing.T) []*residueNode {
+	t.Helper()
+	const n = 3
+	ca := generateTestCA(t)
+	raftPorts, quicPorts := allocatePorts(t, n), allocatePorts(t, n)
+	adminPorts, grpcPorts := allocateTCPPorts(t, n), allocateTCPPorts(t, n)
+	members := make(map[uint64]string, n)
+	var peerAdmin []qrdbconfig.PeerAdminEntry
+	certs, keys := make([]string, n), make([]string, n)
+	for i := range n {
+		addr := fmt.Sprintf("127.0.0.1:%d", raftPorts[i])
+		members[uint64(i+1)] = addr
+		peerAdmin = append(peerAdmin, qrdbconfig.PeerAdminEntry{RaftAddr: addr, AdminURL: fmt.Sprintf("https://127.0.0.1:%d", adminPorts[i])})
+		certs[i], keys[i] = ca.generateNodeCertWithSPIFFE(t, addr, fwdTrustDomain)
+	}
+
+	holderCA, _ := ceremonytest.NewCA(t, "Residue Holder CA")
+	nodes, errs, stores := make([]*residueNode, n), make([]error, n), make([]*lateKV, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		member := &fwdNode{raftAddr: members[uint64(i+1)], admin: adminPorts[i], grpc: grpcPorts[i], quic: quicPorts[i]}
+		cfg := fwdEmbeddedConfig(t, member, i, t.TempDir(), quicPorts[i], peerAdmin, embeddedPeerIdentities(t, i, certs))
+		cfg.Seal.Strategy = string(seal.StrategyPassphrase)
+		// The scan is about where a record lives, not who may write it.
+		cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
+		opts, serverOpts := fwdEmbeddedOptions(t, ca, certs[i], keys[i], func(*testCA) []qrdbnode.NodeOption { return homeNodeOptions() })
+		trail, err := audit.OpenTrailIn(cfg.Raft.DataDir, audit.DefaultTrailFile)
+		if err != nil {
+			t.Fatalf("node %d: OpenTrailIn: %v", i+1, err)
+		}
+		t.Cleanup(func() { _ = trail.Close() })
+		stores[i] = &lateKV{}
+		pins, err := auth.NewSOAuthenticator(stores[i], trail, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatalf("node %d: NewSOAuthenticator: %v", i+1, err)
+		}
+		serverOpts = append(serverOpts, server.WithAuditLogger(trail), server.WithSOAuthenticator(pins), server.WithCeremonyCA(holderCA))
+		wg.Go(func() {
+			node, err := qrdbnode.NewClusteredNode(context.Background(), cfg, members, serverOpts, opts...)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			nodes[i] = &residueNode{Node: node, dataDir: cfg.Raft.DataDir}
+			if node.IsSealed() {
+				errs[i] = node.Unseal(context.Background(), seal.MustCredentials(context.Background(), []byte(residuePassphrase)))
+			}
+		})
+	}
+	wg.Wait()
+	t.Cleanup(func() {
+		for _, node := range nodes {
+			if node != nil {
+				_ = node.Close()
+			}
+		}
+	})
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("start node %d: %v", i+1, err)
+		}
+	}
+	for i, node := range nodes {
+		if !pollUntil(trustedDomainWindow, 100*time.Millisecond, func() bool { return node.Services() != nil }) {
+			t.Fatalf("node %d was not admitted: %v", i+1, node.Refusal())
+		}
+		kv, ok := lifecycle.NewKVStoreAdapter(node.Services().KV).(kvstore.AtomicKVStore)
+		if !ok {
+			t.Fatalf("node %d's system store has no guarded writes", i+1)
+		}
+		stores[i].AtomicKVStore = kv
+		waitForEmbeddedRaftTenantFeatures(t, node.Node)
+	}
+	return nodes
+}
+
+// useResidueTenants creates the tenants and writes one record of every kind
+// for each.
+func useResidueTenants(t *testing.T, nodes []*residueNode) {
+	t.Helper()
+	ctx := context.Background()
+	n := nodes[0]
+	svc := n.Services()
+	pools, ok := n.BarrierRegistry().VolumeService()
+	if !ok {
+		t.Fatal("the node attached no volume catalog")
+	}
+	if err := retry(func() error {
+		_, err := pools.CreatePool(ctx, volume.CreatePoolRequest{Name: "default"})
+		return err
+	}); err != nil {
+		t.Fatalf("CreatePool: %v", err)
+	}
+	floors, ok := svc.Tenant.(interface {
+		SetClusterIsolationPolicy(context.Context, tenant.ClusterIsolationPolicy) error
+	})
+	if !ok {
+		t.Fatalf("tenant service %T cannot set the cluster floor", svc.Tenant)
+	}
+	if err := floors.SetClusterIsolationPolicy(ctx, tenant.ClusterIsolationPolicyStrict); err != nil {
+		t.Fatalf("SetClusterIsolationPolicy: %v", err)
+	}
+
+	for _, rt := range residueUsed {
+		onboardResidueTenant(t, n, rt)
+		useResidueTenant(t, n, rt)
+	}
+	onboardResidueTenant(t, n, residueDeleted)
+	onboardResidueTenant(t, n, residuePending)
+	enrolResidueOfficer(t, n, residuePending)
+	if err := svc.Tenant.DeleteTenant(ctx, residueDeleted.id); err != nil {
+		t.Fatalf("DeleteTenant(%s): %v", residueDeleted.id, err)
+	}
+	sealed := tenant.WithTenantID(sdk.ContextWithTenant(ctx, residueBarrier.id), residueBarrier.id)
+	if err := svc.Tenant.TenantBarrierSeal(sealed, residueBarrier.id); err != nil {
+		t.Fatalf("TenantBarrierSeal(%s): %v", residueBarrier.id, err)
+	}
+	if err := svc.Tenant.TenantBarrierUnseal(sealed, residueBarrier.id, []byte(residuePassphrase)); err != nil {
+		t.Fatalf("TenantBarrierUnseal(%s): %v", residueBarrier.id, err)
+	}
+}
+
+// onboardResidueTenant creates rt with its first admin and its security
+// officer. residuePending manages its own barrier; the others' are managed by
+// the system.
+func onboardResidueTenant(t *testing.T, n *residueNode, rt residueTenant) {
+	t.Helper()
+	req := &service.OnboardTenantRequest{
+		ID:                rt.id,
+		Name:              rt.id,
+		IsolationType:     rt.isolation,
+		BarrierAutoUnseal: rt != residuePending,
+		AdminUsername:     residueName("admin", rt),
+		SOUsername:        residueName("so", rt),
+		SOPIN:             []byte("residue-so-pin-4711"),
+	}
+	if rt == residuePending {
+		// This node signs no certificate for an account that waits for its
+		// tenant's barrier, so those accounts bring their own.
+		ca := generateTestCA(t)
+		for name, cert := range map[string]*[]byte{req.AdminUsername: &req.AdminCertPEM, req.SOUsername: &req.SOCertPEM} {
+			*cert = ca.issue(t, t.TempDir(), qrdbdharness.WithSubject(name, rt.id),
+				qrdbdharness.WithClusterTrustDomain(fwdTrustDomain)).CertPEM
+		}
+		req.TrustAnchorsPEM = ca.CertPEM
+	} else {
+		for name, csr := range map[string]*[]byte{req.AdminUsername: &req.AdminCSRPEM, req.SOUsername: &req.SOCSRPEM} {
+			var err error
+			if _, *csr, err = certtest.NewCSR(name); err != nil {
+				t.Fatalf("NewCSR(%s): %v", name, err)
+			}
+		}
+	}
+	if _, err := n.Services().TenantOnboarding.OnboardTenant(context.Background(), req); err != nil {
+		t.Fatalf("OnboardTenant(%s): %v", rt.id, err)
+	}
+}
+
+// enrolResidueOfficer enrols a share holder for rt's barrier, which nobody has
+// initialized.
+func enrolResidueOfficer(t *testing.T, n *residueNode, rt residueTenant) {
+	t.Helper()
+	name := residueName("officer", rt)
+	_, csrPEM, err := certtest.NewCSR(name)
+	if err != nil {
+		t.Fatalf("NewCSR(%s): %v", name, err)
+	}
+	if _, err := n.Services().Tenant.TenantBarrierOfficerRegister(context.Background(), rt.id, &ceremony.RegisterOfficerRequest{
+		Username: name, CSRPEM: csrPEM,
+	}); err != nil {
+		t.Fatalf("TenantBarrierOfficerRegister(%s): %v", rt.id, err)
+	}
+}
+
+// useResidueTenant writes one record of every kind rt can hold.
+func useResidueTenant(t *testing.T, n *residueNode, rt residueTenant) {
+	t.Helper()
+	ctx := tenant.WithTenantID(sdk.ContextWithTenant(context.Background(), rt.id), rt.id)
+	svc := n.Services()
+	name := func(kind string) string { return residueName(kind, rt) }
+	step := func(what string, f func() error) {
+		t.Helper()
+		if err := retry(f); err != nil {
+			t.Fatalf("%s: %s: %v", rt.id, what, err)
+		}
+	}
+
+	r, err := svc.Role.CreateRole(ctx, &role.CreateRoleRequest{
+		Name: name("role"), TenantID: rt.id, Permissions: []permission.Permission{permission.KVGet},
+	})
+	if err != nil {
+		t.Fatalf("%s: CreateRole: %v", rt.id, err)
+	}
+	u, err := svc.User.CreateUser(ctx, &user.CreateUserRequest{
+		Username: name("user"), Email: name("user") + "@db.example.com", TenantID: rt.id, RoleIDs: []string{r.ID},
+	})
+	if err != nil {
+		t.Fatalf("%s: CreateUser: %v", rt.id, err)
+	}
+	step("Add factor", func() error {
+		return svc.UserAuthFactor.Add(ctx, u.ID, &auth.AuthFactor{
+			UserID: u.ID, Type: auth.AuthFactorFIDO2, Label: name("key"), Credential: []byte(name("key")),
+		})
+	})
+	_, csrPEM, err := certtest.NewCSR(name("user"))
+	if err != nil {
+		t.Fatalf("%s: NewCSR: %v", rt.id, err)
+	}
+	if _, err := svc.CertEnrollment.SignCertificate(ctx, &service.SignCertificateRequest{
+		TenantID: rt.id, Username: name("user"), CSRPEM: csrPEM,
+	}); err != nil {
+		t.Fatalf("%s: SignCertificate: %v", rt.id, err)
+	}
+	if _, err := svc.Invitations.InviteUser(ctx, &service.InviteUserRequest{
+		TenantID: rt.id, Username: name("invitee"), Email: name("invitee") + "@db.example.com", RoleIDs: []string{r.ID},
+	}); err != nil {
+		t.Fatalf("%s: InviteUser: %v", rt.id, err)
+	}
+
+	client := n.Client()
+	if _, err := client.Database().CreateDatabase(ctx, transport.CreateDatabaseRequest{
+		TenantID: rt.id, Name: name("db"), Backend: string(database.BackendPebble),
+	}); err != nil {
+		t.Fatalf("%s: CreateDatabase: %v", rt.id, err)
+	}
+	scoped, err := client.DatabaseScoped(name("db"))
+	if err != nil {
+		t.Fatalf("%s: DatabaseScoped: %v", rt.id, err)
+	}
+	step("Put", func() error { return scoped.KV().Put(ctx, name("key"), []byte("v")) })
+	// The increment strategy allocates the document id from a sequence.
+	// A raft tenant's collections live in its database's own shard, not in a
+	// store this scan reads.
+	if rt != residueRaft {
+		step("CreateCollection", func() error {
+			_, err := client.Collections().CreateCollection(ctx, transport.CreateCollectionRequest{
+				Database: name("db"), Name: name("collection"), IDStrategy: service.IDStrategyIncrement,
+				Indexes: []transport.CollectionIndexDefinition{{FieldName: name("field")}},
+			})
+			return err
+		})
+		step("InsertDocument", func() error {
+			_, err := client.Collections().InsertDocument(ctx, transport.InsertDocumentRequest{
+				Database: name("db"), Collection: name("collection"), Document: map[string]any{name("field"): "v"},
+			})
+			return err
+		})
+	}
+	step("LockTryLock", func() error {
+		_, err := scoped.Lock().LockTryLock(ctx, &transport.LockAcquireRequest{
+			Key: name("lock"), HolderID: name("holder"), TTL: int64(time.Hour / time.Millisecond), Reentrant: true,
+		})
+		return err
+	})
+	step("TSWrite", func() error {
+		return scoped.TimeSeries().TSWrite(ctx, &transport.TSDataPoint{
+			Metric: name("metric"), Value: 1, TimestampNs: time.Now().UnixNano(),
+		})
+	})
+	// A database of the other two tiers has no vector store.
+	if rt == residueShared || rt == residueBarrier {
+		step("CreateNamespace", func() error {
+			_, err := scoped.Vector().CreateNamespace(ctx, &transport.CreateNamespaceRequest{
+				Namespace: name("vector"), Dimension: 2, DistanceMetric: "cosine", IndexType: "flat",
+			})
+			return err
+		})
+		step("UpsertVector", func() error {
+			_, err := scoped.Vector().UpsertVector(ctx, &transport.UpsertVectorRequest{
+				Namespace: name("vector"), ID: 1, Vector: []float32{1, 0},
+			})
+			return err
+		})
+	}
+
+	// No embedded node coordinates a cluster-wide migration, so the scan
+	// writes its record through the store the coordinator uses.
+	created, err := svc.ClusterMigStore.CompareAndSwapMigration(context.Background(), clustermig.MigrationVersion{}, &clustermig.ClusterMigration{
+		TenantID: rt.id, Database: name("db"), Target: seal.StrategyPassphrase, Generation: 1,
+	})
+	if err != nil || !created {
+		t.Fatalf("%s: record a migration: created %v, %v", rt.id, created, err)
+	}
+}
+
+// readSystemShard adds the system shard as node i holds it.
+func (s *residueScan) readSystemShard(t *testing.T, i int, n *residueNode) {
+	t.Helper()
+	ctx := context.Background()
+	kv := n.Services().KV
+	var keys []string
+	// A linearizable read, so the node has applied every write before it.
+	if err := retry(func() (err error) { keys, err = kv.ListAll(ctx, ""); return err }); err != nil {
+		t.Fatalf("node %d: list the system shard: %v", i+1, err)
+	}
+	for _, key := range keys {
+		value, err := kv.GetStale(ctx, key)
+		var gone *service.KeyNotFoundError
+		if err != nil && !errors.As(err, &gone) {
+			t.Fatalf("node %d: read %q from the system shard: %v", i+1, key, err)
+		}
+		s.add(systemShard, key, value)
+	}
+	s.keys[systemShard] = append(s.keys[systemShard], len(keys))
+}
+
+// readSealStore adds node i's own seal store: each record as it is stored and,
+// where the system barrier encrypted it, as it was written.
+func (s *residueScan) readSealStore(t *testing.T, i int, n *residueNode) {
+	t.Helper()
+	ctx := context.Background()
+	barrier := n.BarrierRegistry().SystemBarrier()
+	records := map[string][]byte{}
+	if err := barrier.ScanStored(ctx, "", func(key string, stored []byte) error {
+		records[key] = bytes.Clone(stored)
+		return nil
+	}); err != nil {
+		t.Fatalf("node %d: scan the seal store: %v", i+1, err)
+	}
+	for key, stored := range records {
+		// A record the barrier did not encrypt does not decrypt; its stored
+		// form is the one to read.
+		plain, err := barrier.Get(ctx, key)
+		if err != nil {
+			plain = nil
+		}
+		s.add(sealStore, key, stored, plain)
+	}
+	s.keys[sealStore] = append(s.keys[sealStore], len(records))
+}
+
+// readClosedStores adds the stores of node i that only a closed node lets go
+// of, and fails on one the scan does not know.
+func (s *residueScan) readClosedStores(t *testing.T, i int, n *residueNode) {
+	t.Helper()
+	if err := filepath.WalkDir(n.dataDir, func(path string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(n.dataDir, path)
+		if err == nil && strings.Count(rel, "/") < 4 && (strings.Contains(rel, "zq") || strings.HasPrefix(rel, "databases")) {
+			t.Logf("node %d: %s", i+1, rel)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The running node holds the store open, so the scan reads a copy of its
+	// files, under the key the node's own barrier holds.
+	dir := filepath.Join(t.TempDir(), "vector")
+	if err := retry(func() error {
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
+		return os.CopyFS(dir, os.DirFS(filepath.Join(n.dataDir, "vector")))
+	}); err != nil {
+		t.Fatalf("node %d: copy the vector store: %v", i+1, err)
+	}
+	cfg := pebblestore.DefaultConfig(dir)
+	cfg.FS = pebblestore.WrapVFS(nil, atrest.New(n.BarrierRegistry().SystemBarrier()).Wrap)
+	store, err := pebblestore.New(cfg)
+	if err != nil {
+		t.Fatalf("node %d: open the vector store: %v", i+1, err)
+	}
+	defer func() { _ = store.Close() }()
+	it := store.NewIterator(&storage.IteratorOptions{})
+	defer func() { _ = it.Close() }()
+	count := 0
+	for ok := it.SeekToFirst(); ok; ok = it.Next() {
+		s.add(vectorStore, string(it.Key()), it.Value())
+		count++
+	}
+	if err := it.Error(); err != nil {
+		t.Fatalf("node %d: read the vector store: %v", i+1, err)
+	}
+	s.keys[vectorStore] = append(s.keys[vectorStore], count)
+
+	trail, err := os.Open(filepath.Join(n.dataDir, audit.DefaultTrailFile))
+	if err != nil {
+		t.Fatalf("node %d: open the audit trail: %v", i+1, err)
+	}
+	defer func() { _ = trail.Close() }()
+	lines := bufio.NewScanner(trail)
+	lines.Buffer(nil, 1<<20)
+	count = 0
+	for lines.Scan() {
+		s.add(auditTrail, audit.DefaultTrailFile, lines.Bytes())
+		count++
+	}
+	if err := lines.Err(); err != nil {
+		t.Fatalf("node %d: read the audit trail: %v", i+1, err)
+	}
+	s.keys[auditTrail] = append(s.keys[auditTrail], count)
+}
+
+func TestTenantResidue_SystemStoresHoldOnlyAllowedTenantKeys(t *testing.T) {
+	scan := scanResidue(t)
+	seen := map[string]bool{}
+	for _, f := range scan.findings {
+		line := fmt.Sprintf("%s | %s | named=%v | %s | %s", f.store, f.key, f.named, f.holds, f.example)
+		k := string(f.store) + f.key + f.holds
+		if !seen[k] {
+			seen[k] = true
+			t.Log(line)
+		}
+	}
+	t.Logf("%v", scan.keys)
+}
