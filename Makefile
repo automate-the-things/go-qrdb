@@ -102,7 +102,7 @@ WITH_QRDB_ETCD   ?= 1
 WITH_QRDB_FTS    ?= 0
 WITH_QRDB_GPU      ?= 0
 WITH_QRDB_EMBEDDED ?= 1
-WITH_QRDBD_WEBUI   ?= 0
+WITH_WEBUI         ?= 0
 
 # Object-storage cloud backends for the objstore backend and backup/restore; off by default, tag names match go-objstore.
 WITH_AWS_S3        ?= 0
@@ -174,10 +174,10 @@ endif
 ifeq ($(WITH_QRDB_EMBEDDED),1)
   BUILD_TAGS += qrdb_embedded
 endif
-# WITH_QRDBD_WEBUI joins the composed set only: an explicit GO_BUILD_TAGS
+# WITH_WEBUI joins the composed set only: an explicit GO_BUILD_TAGS
 # replaces it, so a headless GO_BUILD_TAGS stays headless.
-ifeq ($(WITH_QRDBD_WEBUI),1)
-  BUILD_TAGS += qrdbd_webui
+ifeq ($(WITH_WEBUI),1)
+  BUILD_TAGS += webui
 endif
 # Object-storage (go-objstore) cloud backends.
 ifeq ($(WITH_AWS_S3),1)
@@ -196,9 +196,9 @@ ifeq ($(WITH_AZURE_ARCHIVE),1)
   BUILD_TAGS += azurearchive
 endif
 # Go accepts a comma-separated -tags list as well as a space-separated one, so
-# a GO_BUILD_TAGS or BUILD_TAGS given as codec_json,raft,qrdbd_webui is split
-# into words before any filter-out below: a filter-out of qrdbd_webui must see
-# qrdbd_webui as a word of its own. tag_comma/tag_space are defined here,
+# a GO_BUILD_TAGS or BUILD_TAGS given as codec_json,raft,webui is split
+# into words before any filter-out below: a filter-out of webui must see
+# webui as a word of its own. tag_comma/tag_space are defined here,
 # before their first use, because a := expands at once.
 tag_comma := ,
 tag_empty :=
@@ -214,10 +214,10 @@ ifeq ($(WITH_QRDB_FTS),1)
   BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAG_LIST)) qrdb_fts)
 endif
 # WEBUI_BUILD_TAGS are qrdbd's tags in build-server-webui: the tag set above, GO_BUILD_TAGS included, plus
-# qrdbd_webui and qrdb_console (the tag that embeds a staged bundle, cmd/qrdbd/webui_embed.go).
-WEBUI_BUILD_TAGS := $(strip $(filter-out qrdbd_webui qrdb_console,$(BUILD_TAG_LIST)) qrdbd_webui qrdb_console)
+# webui, the tag that embeds the staged bundle (cmd/qrdbd/webui_embed.go).
+WEBUI_BUILD_TAGS := $(strip $(filter-out webui,$(BUILD_TAG_LIST)) webui)
 # HEADLESS_TAGS are build-headless's tags: the tag set above, GO_BUILD_TAGS included, without any UI tag.
-HEADLESS_TAGS := $(strip $(filter-out qrdbd_webui qrdb_console desktop production webkit2_41,$(BUILD_TAG_LIST)))
+HEADLESS_TAGS := $(strip $(filter-out webui desktop production webkit2_41,$(BUILD_TAG_LIST)))
 
 # Build tag flags for go commands
 TAG_FLAG         := $(if $(strip $(BUILD_TAGS)),-tags "$(strip $(BUILD_TAGS))",)
@@ -2291,10 +2291,10 @@ test-compose-targets: ## Test the compose-target guard
 test-cluster-cpus: ## Test the cluster stage's host-bounded CPU cap
 	@./scripts/cluster-cpus_test.sh
 
-# Tests that the default build embeds the web UI and the headless targets stay headless.
+# Tests that make build and the headless targets embed no web UI and build-server-webui embeds the staged one.
 .PHONY: test-build-webui
 test-build-webui: ## Test make build stays headless and build-server-webui embeds a staged bundle or names the console repo
-	@WEBUI_TEST_TAGS="$(WEBUI_BUILD_TAGS)" WEBUI_NONE_TAGS="$(filter-out qrdb_console,$(WEBUI_BUILD_TAGS))" ./scripts/build-webui_test.sh
+	@WEBUI_TEST_TAGS="$(WEBUI_BUILD_TAGS)" ./scripts/build-webui_test.sh
 
 # Tests for scripts/ci-image.sh against a stub docker.
 .PHONY: test-ci-image
