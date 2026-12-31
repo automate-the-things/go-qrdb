@@ -590,7 +590,9 @@ def part_d(tmp):
         out={"round": "2", "patch_id": Pn}, absent=("skip",))
     run("the real pr_diff on the compare diff of an approved patch carries it (v5.10.6)",
         hist1, pulls="the live head's diff", out={"skip": "same-patch", "review_id": "99"},
-        post=carried("APPROVE"))
+        # v5.24.0: this run has a base, so the carried marker names it.
+        post=lambda sj: (" base=%s base_ref=main carried=" % ("b" * 40)) in sj["body"] and carried("APPROVE")(
+            dict(sj, body=sj["body"].replace(" base=%s base_ref=main" % ("b" * 40), "", 1))))
     run("the head moved between the head check and the carried post: nothing posted, skip=stale (v5.10.6)",
         hist1, live=B, rc=0, out={"skip": "stale"}, absent=("review_id",))
     run("the PR closed before the carried post: nothing posted, skip=stale (v5.10.6)",

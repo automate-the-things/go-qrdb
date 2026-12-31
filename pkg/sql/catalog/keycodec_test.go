@@ -16,6 +16,7 @@
 package catalog
 
 import (
+	"encoding/binary"
 	"errors"
 	"math"
 	"math/rand"
@@ -23,6 +24,7 @@ import (
 	"sort"
 	"testing"
 	"testing/quick"
+	"time"
 
 	sqle "github.com/dolthub/go-mysql-server/sql"
 
@@ -75,6 +77,62 @@ func assertOrderPreserving(t *testing.T, kc *KeyCodec, vals []any, less func(a, 
 		if !reflect.DeepEqual(byValue[i].val, byKey[i].val) {
 			t.Fatalf("order mismatch at position %d: value-sorted=%v key-sorted=%v", i, byValue[i].val, byKey[i].val)
 		}
+	}
+}
+
+// TestKeyCodec_DatetimeFullRangeOrder checks that date keys sort by date, read
+// back unchanged and are a sign-flipped big-endian microsecond count over the
+// whole DATETIME range.
+func TestKeyCodec_DatetimeFullRangeOrder(t *testing.T) {
+	for _, sqlType := range []string{"DATE", "DATETIME(6)", "TIMESTAMP(6)"} {
+		kc := singleColumnKeyCodec(t, sqlType)
+		previous := ""
+		for i, want := range fullRangeTimes() {
+			key, err := kc.EncodeValues([]any{want})
+			if err != nil {
+				t.Fatalf("%s: EncodeValues(%v): %v", sqlType, want, err)
+			}
+			if i > 0 && key <= previous {
+				t.Fatalf("%s: the key of %v does not sort after the key of the earlier date", sqlType, want)
+			}
+			previous = key
+			if got := int64(binary.BigEndian.Uint64([]byte(key)) ^ 1<<63); got != want.UnixMicro() {
+				t.Fatalf("%s: stored count of %v = %d, want %d microseconds", sqlType, want, got, want.UnixMicro())
+			}
+			back, err := kc.Decode(key)
+			if err != nil {
+				t.Fatalf("%s: Decode: %v", sqlType, err)
+			}
+			if got := back[0].(time.Time); !got.Equal(want) || got.Location() != time.UTC {
+				t.Fatalf("%s: read back %v, want %v", sqlType, got, want)
+			}
+		}
+	}
+}
+
+// TestKeyCodec_DatetimeNanosecondLayout checks the keys of the previous
+// release's layout: a nanosecond count, and a refusal of a date outside its
+// range instead of a key that sorts at the wrong end of the table.
+func TestKeyCodec_DatetimeNanosecondLayout(t *testing.T) {
+	kc, err := NewKeyCodec(nanosecondTable("DATETIME(6)"))
+	if err != nil {
+		t.Fatalf("NewKeyCodec: %v", err)
+	}
+	want := time.Date(2024, 5, 1, 12, 0, 0, 123456000, time.UTC)
+	key, err := kc.EncodeValues([]any{want})
+	if err != nil {
+		t.Fatalf("EncodeValues: %v", err)
+	}
+	if got := int64(binary.BigEndian.Uint64([]byte(key)) ^ 1<<63); got != want.UnixNano() {
+		t.Fatalf("stored count = %d, want %d nanoseconds", got, want.UnixNano())
+	}
+	back, err := kc.Decode(key)
+	if err != nil || !back[0].(time.Time).Equal(want) {
+		t.Fatalf("Decode: got %v, %v, want %v", back, err, want)
+	}
+	for _, v := range []time.Time{fullRangeTimes()[0], time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)} {
+		_, err := kc.EncodeValues([]any{v})
+		requireTimeOutOfRange(t, err, v)
 	}
 }
 
