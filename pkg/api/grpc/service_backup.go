@@ -132,6 +132,7 @@ func (s *qrdbServiceServer) BackupRestore(ctx context.Context, req *pb.BackupRes
 		ValidateFirst:    req.GetValidateFirst(),
 		DecryptionKeyRef: req.GetDecryptionKeyRef(),
 		AllowPlaintext:   req.GetAllowPlaintext(),
+		Online:           true,
 	})
 	if err != nil {
 		return nil, mapServiceError(err)
