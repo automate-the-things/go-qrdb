@@ -664,12 +664,10 @@ func TestTenantImport_RefusesInconsistentBundleSealedWithItsOwnKey(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := mutateTenantBundle(t, res.Bundle, func(b *TenantBundle) {
-				gcm, err := svc.resolveDEK(t.Context(), &backupEntry{
-					info:     BackupInfo{ID: b.BundleID},
-					envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
-				}, "")
+				gcm, err := svc.openWrappedDEK(t.Context(), b.BundleID,
+					&BackupEnvelope{ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK}, "", newTenantBundleGCM)
 				if err != nil {
-					t.Fatalf("resolveDEK: %v", err)
+					t.Fatalf("openWrappedDEK: %v", err)
 				}
 				plain, err := decryptShard(gcm, buildTenantManifestAAD(b), b.SealedManifest)
 				if err != nil {
@@ -721,12 +719,10 @@ func TestTenantImport_DataKeyHolderCannotForgeABundle(t *testing.T) {
 	res := exportAcme(t, svc, writeTestKeyFile(t, 0xD8))
 	for name, forge := range map[string]func(b *TenantBundle){
 		"manifest sealed again": func(b *TenantBundle) {
-			gcm, err := svc.resolveDEK(t.Context(), &backupEntry{
-				info:     BackupInfo{ID: b.BundleID},
-				envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
-			}, "")
+			gcm, err := svc.openWrappedDEK(t.Context(), b.BundleID,
+				&BackupEnvelope{ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK}, "", newTenantBundleGCM)
 			if err != nil {
-				t.Fatalf("resolveDEK: %v", err)
+				t.Fatalf("openWrappedDEK: %v", err)
 			}
 			plain, err := decryptShard(gcm, buildTenantManifestAAD(b), b.SealedManifest)
 			if err != nil {

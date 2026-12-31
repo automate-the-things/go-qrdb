@@ -100,11 +100,20 @@ and unwraps with an operator-supplied 32-byte key read from a key FILE (never
 from a flag value or an environment variable — see
 [Key hygiene](#key-hygiene-the-key-never-rides-in-a-flag-value) below), using
 AES-256-GCM from the Go standard library (`crypto/aes` + `crypto/cipher`,
-both FIPS-capable): a fresh random 96-bit nonce per `Wrap` call, prepended to
-the ciphertext, with no additional authenticated data of its own — callers
-that need AAD (backup does) supply it at the DEK-encrypts-the-payload layer,
-one level up, not here. No hand-rolled cryptography anywhere in this
-package.
+both FIPS-capable): a fresh random 96-bit nonce per `Wrap` call. The wrapped
+key starts with the [algorithm header](../at-rest-algorithm-parameters/engineering.md#stored-form)
+that names the cipher: `header || nonce || ciphertext || tag`. The header's
+bytes are the additional authenticated data, and `Unwrap` builds the cipher
+from the header it reads. Callers that need AAD of their own (backup does)
+supply it at the DEK-encrypts-the-payload layer, one level up, not here. No
+hand-rolled cryptography anywhere in this package.
+
+A member of an older release cannot read this form, so on a clustered node
+`pkg/server/lifecycle` refuses `SoftwareProvider.Wrap` with
+`*feature.NotActiveError` until the cluster feature
+`key-wrap-algorithm-header` is active on every member. `Unwrap` is never held
+back, a standalone node gates nothing, and a provider a composer registers is
+not affected.
 
 ```go
 package keywrap
@@ -229,25 +238,28 @@ never derived from anything persisted.
 ```
 create:
   dek          := crypto/rand, 32 bytes
+  header       := algorithm header naming the AEAD, AES-256-GCM
   for each shard/artifact:
       nonce    := crypto/rand, 12 bytes
-      aad      := backup metadata (id, destination, shard id, format version)
+      aad      := backup metadata (id, destination, shard id, format version) || header
       ciphertext := AES-256-GCM-Seal(dek, nonce, plaintext, aad)
       digest   := SHA-256(ciphertext)
       store nonce || ciphertext
-  manifest     := { format_version, algorithm, provider_id, key_ref,
+  manifest     := { format_version, provider_id, key_ref,
                      backup_id, destination, shards: sorted [{shard_id, digest}] }
-  manifest_aad := "qrdb-backup-manifest" || backup_id || destination || format_version
+  manifest_aad := "qrdb-backup-manifest" || backup_id || destination || format_version || header
   sealed_manifest := AES-256-GCM-Seal(dek, nonce2, json(manifest), manifest_aad)
   wrapped_dek  := provider.Wrap(ctx, keyRef, dek)
   secure.Wipe(dek)
-  store { format_version, provider_id, key_ref, wrapped_dek, sealed_manifest } in backup metadata
+  store { format_version, header, provider_id, key_ref, wrapped_dek, sealed_manifest } in backup metadata
 
 restore:
-  read { format_version, provider_id, key_ref, wrapped_dek, sealed_manifest } from backup metadata
+  read { format_version, header, provider_id, key_ref, wrapped_dek, sealed_manifest } from backup metadata
+  assert format_version == 2                          // *BackupEnvelopeVersionError otherwise
+  aead         := the AEAD header names               // refused if missing, malformed or not available
   provider     := registry.Lookup(provider_id)        // refused if unregistered
   dek          := provider.Unwrap(ctx, key_ref, wrapped_dek)   // *UnwrapFailedError on mismatch/tamper
-  manifest     := AES-256-GCM-Open(dek, sealed_manifest, manifest_aad)  // *BackupManifestInvalidError on failure
+  manifest     := aead-Open(dek, sealed_manifest, manifest_aad)  // *BackupManifestInvalidError on failure
   assert manifest.backup_id == backup_id && manifest.destination == destination
          && manifest.provider_id == provider_id                // *BackupMetadataMismatchError otherwise
   // PASS 1 -- verify EVERY target shard before importing ANY:
@@ -256,7 +268,7 @@ restore:
       assert SHA-256(stored ciphertext) == manifest digest       // *BackupShardIntegrityError otherwise
       nonce, ciphertext := split(stored bytes)
       aad      := backup metadata (same fields, recomputed — not re-read from the untrusted artifact)
-      plaintext := AES-256-GCM-Open(dek, nonce, ciphertext, aad)  // *BackupShardIntegrityError on failure
+      plaintext := aead-Open(dek, nonce, ciphertext, aad)  // *BackupShardIntegrityError on failure
   // PASS 2 -- only now import every verified plaintext.
   secure.Wipe(dek)
 ```
@@ -270,9 +282,8 @@ backup, or between two shards of the same backup, fails authentication on
 
 **The manifest is an authenticated header binding the whole envelope
 together, sealed under the DEK (never the KEK).** It records the format
-version, the algorithm, the provider ID and key reference the DEK was
-wrapped under, the backup's own ID and destination, and the EXACT sorted
-set of shard IDs with a SHA-256 digest of each shard's stored ciphertext.
+version, the provider ID and key reference the DEK was wrapped under, the
+backup's own ID and destination, and the EXACT sorted set of shard IDs with a SHA-256 digest of each shard's stored ciphertext.
 Restore authenticates it before touching a single shard and cross-checks
 its own backup ID/destination/provider against the metadata it was read
 alongside. Without it, (1) a dropped shard (removed from storage after
@@ -307,12 +318,23 @@ envelope ever existed) is unaffected: it is logged at WARN and, where an
 audit logger is configured, recorded in the compliance trail, exactly as
 an explicit-plaintext `CreateBackup` already was.
 
-**`format_version` is recorded, not inferred.** A backup's metadata carries
-the envelope format version it was written under, so a future format change
-(a different AEAD, a different AAD shape, a different `algorithm` value)
-can read an old backup correctly rather than guessing from its absence.
-Version `1` is this document's format, above, with `algorithm` always
-recorded as `"aes-256-gcm"`.
+**The algorithm header is outside the manifest and inside what is
+authenticated.** `header` is the stored algorithm header of
+[at-rest-algorithm-parameters](../at-rest-algorithm-parameters/engineering.md).
+Restore reads it with no key, so an algorithm this build does not have or
+allow is refused before the provider is asked to unwrap anything, and it
+builds the AEAD from it. Its bytes are in the associated data of the manifest
+and of every shard, so a changed header opens neither.
+
+**`format_version` is recorded, not inferred.** Version `2` is this document's
+format, above, and the only one restore reads: another version is refused with
+`*BackupEnvelopeVersionError` before a key is asked for. Version `1`, which
+named its algorithm only inside the sealed manifest, is not migrated.
+
+**A clustered node writes this form only once every member reads it.** Until
+the cluster feature `backup-algorithm-header` is active, creating an encrypted
+backup is refused with `*feature.NotActiveError`, whichever provider wraps its
+key. A plaintext backup, and a restore, are never held back.
 
 **`none` backups carry no envelope at all.** The `none` path is reached
 only by explicit request, never by default

@@ -1,0 +1,3 @@
+Changed:
+
+- **An encrypted backup names its cipher outside the sealed manifest (#2723).** The backup envelope is version 2: an algorithm header, readable without the key and bound into every shard and the manifest, names the cipher, and a restore builds the cipher from it. Nothing is migrated: an encrypted backup taken by an earlier build is refused with a typed error, so take a new backup after the upgrade. On a clustered node an encrypted backup is created only once every member has the cluster feature `backup-algorithm-header`; until then it is refused as unavailable. A standalone node has no such wait, and plaintext backups are unaffected.
