@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -163,6 +164,7 @@ type Server struct {
 	certEnrollment    service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
 	tenantOnboarding  service.TenantOnboardingServicer
 	placementPolicies placementpolicy.Servicer
 	authMW            *authmw.AuthMiddleware
@@ -939,6 +941,12 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // POST /users/invite and the PUBLIC POST /invitations/redeem.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
 }
 
 // WithRegistration configures the account registration service: the
@@ -2600,7 +2608,7 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodPost, "/index/create", permission.IndexCreate, s.handleIndexCreate)
 	s.route(http.MethodPost, "/index/drop", permission.IndexDrop, s.handleIndexDrop)
 	s.route(http.MethodGet, "/index/query", permission.IndexQuery, s.handleIndexQuery)
-	s.route(http.MethodGet, "/index/scan", permission.IndexScan, s.handleIndexScan)
+	s.route(http.MethodPost, "/index/scan", permission.IndexScan, s.handleIndexScan)
 	s.route(http.MethodGet, "/index/list", permission.IndexList, s.handleIndexList)
 
 	// TimeSeries routes.
@@ -2869,6 +2877,8 @@ func (s *Server) registerRoutes() {
 	// (tenants:set_registration is self-scoped); reads need tenants:read.
 	s.route(http.MethodGet, "/v1/tenants/{id}/registration", permission.TenantsRead, s.handleTenantByID)
 	s.route(http.MethodPut, "/v1/tenants/{id}/registration", permission.TenantsSetRegistration, s.handleTenantByID)
+	s.route(http.MethodGet, "/v1/tenants/{id}/enrollment", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/enrollment", permission.TenantsSetEnrollment, s.handleTenantByID)
 	// A tenant's signed placement policy: setting it needs tenants:update and
 	// the signature of the tenant's own signer; reads need tenants:read.
 	s.route(http.MethodGet, "/v1/tenants/{id}/placement-policy", permission.TenantsRead, s.handleTenantByID)

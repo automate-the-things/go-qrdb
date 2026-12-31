@@ -66,7 +66,7 @@ func TestBuildServices_StandaloneVectorManhattanFlatIsNotGated(t *testing.T) {
 // the feature on the first namespace.
 func TestBuildServices_StandaloneVectorRecordsDataFeatureOnFirstWrite(t *testing.T) {
 	dataDir := t.TempDir()
-	host := backend.NewLocalBackendWithLedger(engine.NewKVEngine(memory.NewStorage()), dataDir)
+	host := backend.NewLocalBackendWithLedger(engine.NewKVEngine(memory.NewStorage()), featuregate.NewDataLedger(dataDir))
 	t.Cleanup(func() { _ = host.Close() })
 	node, _ := buildRoutedIAMNodeOn(t, host)
 	if got, err := featuregate.ReadLedger(dataDir); err != nil || len(got) != 0 {

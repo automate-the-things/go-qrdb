@@ -23,7 +23,6 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -54,7 +53,16 @@ type LocalBackend struct {
 	// ledger records each data feature in the node's activation ledger
 	// before its first write is applied; nil for a backend over no data
 	// directory, which records nothing (see RecordDataFeature).
-	ledger *featuregate.DataLedger
+	ledger dataFeatureLedger
+}
+
+// dataFeatureLedger commits a data feature to the activation ledger of a data
+// directory: Record returns once the record is durable, or the error that
+// refuses the write. featuregate.DataLedger is the implementation; the caller
+// passes it in, because a lean standalone embedder compiles this package and
+// must not compile the cluster packages through it.
+type dataFeatureLedger interface {
+	Record(f feature.Feature) error
 }
 
 // proposal is one SyncPropose waiting for the group commit that covers it.
@@ -74,14 +82,14 @@ func NewLocalBackend(sm SMAdapter) *LocalBackend {
 }
 
 // NewLocalBackendWithLedger creates a LocalBackend over the data directory
-// ledgerDir: before the first write of each data feature
-// (featuregate.IsDataFeature) is applied, the feature is committed to the
-// directory's activation ledger (featuregate.LedgerFile), so a binary built
-// without the feature's tag refuses the directory once, and only once, it
-// holds that data (SPEC row feature-data-manifest).
-func NewLocalBackendWithLedger(sm SMAdapter, ledgerDir string) *LocalBackend {
+// that ledger (featuregate.NewDataLedger) belongs to: before the first write
+// of each data feature (featuregate.IsDataFeature) is applied, the feature is
+// committed to the directory's activation ledger (featuregate.LedgerFile), so
+// a binary built without the feature's tag refuses the directory once, and
+// only once, it holds that data (SPEC row feature-data-manifest).
+func NewLocalBackendWithLedger(sm SMAdapter, ledger dataFeatureLedger) *LocalBackend {
 	b := NewLocalBackend(sm)
-	b.ledger = featuregate.NewDataLedger(ledgerDir)
+	b.ledger = ledger
 	return b
 }
 

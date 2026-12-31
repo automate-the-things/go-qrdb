@@ -63,7 +63,7 @@ func newSQLLedgerHost(t *testing.T, ledgerDir, readDir string) (*backend.LocalBa
 		t.Fatalf("open state machine: %v", err)
 	}
 	probe := &sqlLedgerSM{MVCCStateMachine: machine, dir: readDir}
-	host := backend.NewLocalBackendWithLedger(probe, ledgerDir)
+	host := backend.NewLocalBackendWithLedger(probe, featuregate.NewDataLedger(ledgerDir))
 	t.Cleanup(func() { _ = host.Close() })
 	return host, probe
 }

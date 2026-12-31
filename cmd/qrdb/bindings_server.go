@@ -912,7 +912,7 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 
 	// The data directory's activation ledger records each data feature before
 	// the feature's first write.
-	return backend.NewLocalBackendWithLedger(sm, dataDir), nil
+	return backend.NewLocalBackendWithLedger(sm, featuregate.NewDataLedger(dataDir)), nil
 }
 
 // localBackendType maps the binding's storage backend name onto the database
