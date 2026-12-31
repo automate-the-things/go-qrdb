@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -243,6 +245,48 @@ func TestBuildServices_StandaloneAuditSwitchKeepsTheChainContinuous(t *testing.T
 	report, err := node.ReplicatedAudit.VerifyTenantChain(vault, "vault")
 	if err != nil || !report.Verified || !report.Genesis || report.Records < 4 {
 		t.Fatalf("VerifyTenantChain = %+v, %v; want one continuous chain from genesis across the switch", report, err)
+	}
+}
+
+// TestBuildServices_ServicePrincipalChangesReachTheReplicatedTrail: the store
+// a node serves records on the node's aggregate logger, so a change of a
+// service principal is in the replicated trail of a tenant that has one, and
+// in the node's own.
+func TestBuildServices_ServicePrincipalChangesReachTheReplicatedTrail(t *testing.T) {
+	mvcc, err := engine.NewMVCCEngine(memory.NewStorage(), engine.WithMVCCLogs(vlog.NewChain()))
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := backend.NewLocalBackend(mvcc)
+	t.Cleanup(func() { _ = host.Close() })
+	local := audit.NewRingBuffer(64)
+	node, _ := buildRoutedIAMNodeOn(t, host, func(infra *lifecycle.Infra) { infra.AuditLogger = local })
+	node.Tenant = auditedTenants{TenantServicer: node.Tenant}
+
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	store := node.ServicePrincipals.Store
+	p, err := store.Create(ctx, &serviceprincipal.CreateRequest{Name: "billing"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	req := &serviceprincipal.BindCertificateRequest{ID: p.ID, Name: "billing", Issuer: strings.Repeat("ab", 32)}
+	if _, err := store.BindCertificate(ctx, req); err != nil {
+		t.Fatalf("BindCertificate: %v", err)
+	}
+	for name, sink := range map[string]audit.AuditLogger{"replicated": node.ReplicatedAudit, "local": local} {
+		page, err := sink.Query(ctx, audit.Filter{TenantID: "acme"})
+		if err != nil {
+			t.Fatalf("%s Query: %v", name, err)
+		}
+		seen := map[string]bool{}
+		for _, ev := range page.Events {
+			seen[ev.Action+" "+ev.Outcome] = true
+		}
+		for _, action := range []string{serviceprincipal.AuditActionCreate, serviceprincipal.AuditActionBindCertificate} {
+			if !seen[action+" "+audit.OutcomePermitted] || !seen[action+" "+audit.OutcomeSuccess] {
+				t.Errorf("%s trail = %+v, want %s permitted and done", name, page.Events, action)
+			}
+		}
 	}
 }
 

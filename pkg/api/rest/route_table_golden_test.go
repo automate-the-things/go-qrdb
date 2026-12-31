@@ -112,6 +112,7 @@ func newRouteTableServer(t *testing.T) *Server {
 		WithCeremonyCA(&coverageCeremonyCA{}),
 		WithCredentialService(newCoverageCredentialService()),
 		WithPolicyService(stubPolicyService{}),
+		WithServicePrincipals(stubServicePrincipals{}),
 		WithAuditLogger(&stubAuditLogger{}),
 		WithReplicatedAuditLogger(service.NewOptInAuditLogger(&stubAuditLogger{}, &guardEntitlementLookup{}, false)),
 		WithGatherer(prometheus.NewRegistry()),

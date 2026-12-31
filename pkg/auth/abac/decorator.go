@@ -15,6 +15,7 @@ package abac
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
@@ -32,6 +33,7 @@ type decoratorOptions struct {
 	policyDirs []string
 	policies   []*Policy
 	liveReload bool
+	services   ServiceResolver
 }
 
 // WithPolicyDir loads every YAML policy file directly inside dir at
@@ -91,6 +93,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 	}
 
 	evaluator := NewPolicyEvaluator()
+	evaluator.services = o.services
 	for _, dir := range o.policyDirs {
 		policies, err := LoadDir(dir)
 		if err != nil {
@@ -110,7 +113,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 		return inner, nil
 	}
 
-	d := &Decorator{inner: inner}
+	d := &Decorator{inner: inner, services: o.services}
 	d.evaluator.Store(evaluator)
 	return d, nil
 }
@@ -126,6 +129,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 type Decorator struct {
 	inner     auth.Authorizer
 	evaluator atomic.Pointer[PolicyEvaluator]
+	services  ServiceResolver
 }
 
 // Compile-time interface checks.
@@ -159,6 +163,7 @@ type PolicyReloader interface {
 // half-built policy set.
 func (d *Decorator) Reload(policies []*Policy) error {
 	next := NewPolicyEvaluator()
+	next.services = d.services
 	if err := next.AddPolicies(policies...); err != nil {
 		return err
 	}
@@ -180,6 +185,11 @@ func (d *Decorator) Reload(policies []*Policy) error {
 // unauthenticated requests always fall through to the inner authorizer's
 // own handling. The target tenant is exposed to condition expressions as
 // request.tenant.
+//
+// A service principal of another tenant than the target is allowed only by a
+// policy of the target tenant that names it, never by a system policy or by
+// one for every caller. One that proved a credential is refused when its name
+// has since passed to another record.
 //
 // The owner of the object the operation acts on, when the embedder's store
 // put one on ctx with auth.WithResourceOwner, is exposed as resource.owner
@@ -216,6 +226,9 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 		subject.Groups = identity.Groups
 		subject.Attributes = stringMapToAttributes(identity.Metadata)
 		subject.UserAttributes = stringMapToAttributes(identity.Attributes)
+		if login, ok := auth.ServiceLoginOf(identity); ok {
+			subject.serviceID = login.PrincipalID
+		}
 	}
 
 	req := &CheckRequest{
@@ -240,6 +253,10 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 	}
 
 	resp, err := d.evaluator.Load().EvaluateTenants(ctx, req, tenants)
+	var replaced *serviceReplacedError
+	if errors.As(err, &replaced) {
+		return replaced
+	}
 	if err != nil {
 		// Fail closed: an evaluation failure must never grant access or
 		// silently bypass the policy layer.

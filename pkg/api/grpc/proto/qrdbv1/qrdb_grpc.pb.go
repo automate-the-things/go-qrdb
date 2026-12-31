@@ -33,301 +33,309 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	QRDBService_Put_FullMethodName                                = "/qrdb.v1.QRDBService/Put"
-	QRDBService_Get_FullMethodName                                = "/qrdb.v1.QRDBService/Get"
-	QRDBService_Delete_FullMethodName                             = "/qrdb.v1.QRDBService/Delete"
-	QRDBService_PutIfAbsent_FullMethodName                        = "/qrdb.v1.QRDBService/PutIfAbsent"
-	QRDBService_CompareAndDelete_FullMethodName                   = "/qrdb.v1.QRDBService/CompareAndDelete"
-	QRDBService_CompareAndSwap_FullMethodName                     = "/qrdb.v1.QRDBService/CompareAndSwap"
-	QRDBService_List_FullMethodName                               = "/qrdb.v1.QRDBService/List"
-	QRDBService_Scan_FullMethodName                               = "/qrdb.v1.QRDBService/Scan"
-	QRDBService_PutWithLease_FullMethodName                       = "/qrdb.v1.QRDBService/PutWithLease"
-	QRDBService_GetRevision_FullMethodName                        = "/qrdb.v1.QRDBService/GetRevision"
-	QRDBService_GetAtRevision_FullMethodName                      = "/qrdb.v1.QRDBService/GetAtRevision"
-	QRDBService_Range_FullMethodName                              = "/qrdb.v1.QRDBService/Range"
-	QRDBService_Compact_FullMethodName                            = "/qrdb.v1.QRDBService/Compact"
-	QRDBService_CurrentRevision_FullMethodName                    = "/qrdb.v1.QRDBService/CurrentRevision"
-	QRDBService_RestoreToRevision_FullMethodName                  = "/qrdb.v1.QRDBService/RestoreToRevision"
-	QRDBService_MovePrefix_FullMethodName                         = "/qrdb.v1.QRDBService/MovePrefix"
-	QRDBService_Transaction_FullMethodName                        = "/qrdb.v1.QRDBService/Transaction"
-	QRDBService_Batch_FullMethodName                              = "/qrdb.v1.QRDBService/Batch"
-	QRDBService_ImportBegin_FullMethodName                        = "/qrdb.v1.QRDBService/ImportBegin"
-	QRDBService_ImportAppend_FullMethodName                       = "/qrdb.v1.QRDBService/ImportAppend"
-	QRDBService_ImportCommit_FullMethodName                       = "/qrdb.v1.QRDBService/ImportCommit"
-	QRDBService_ImportAbort_FullMethodName                        = "/qrdb.v1.QRDBService/ImportAbort"
-	QRDBService_Watch_FullMethodName                              = "/qrdb.v1.QRDBService/Watch"
-	QRDBService_LeaseGrant_FullMethodName                         = "/qrdb.v1.QRDBService/LeaseGrant"
-	QRDBService_LeaseRevoke_FullMethodName                        = "/qrdb.v1.QRDBService/LeaseRevoke"
-	QRDBService_LeaseKeepAlive_FullMethodName                     = "/qrdb.v1.QRDBService/LeaseKeepAlive"
-	QRDBService_LeaseTimeToLive_FullMethodName                    = "/qrdb.v1.QRDBService/LeaseTimeToLive"
-	QRDBService_LeaseList_FullMethodName                          = "/qrdb.v1.QRDBService/LeaseList"
-	QRDBService_LockAcquire_FullMethodName                        = "/qrdb.v1.QRDBService/LockAcquire"
-	QRDBService_LockTryLock_FullMethodName                        = "/qrdb.v1.QRDBService/LockTryLock"
-	QRDBService_LockRelease_FullMethodName                        = "/qrdb.v1.QRDBService/LockRelease"
-	QRDBService_LockExtend_FullMethodName                         = "/qrdb.v1.QRDBService/LockExtend"
-	QRDBService_LockStatus_FullMethodName                         = "/qrdb.v1.QRDBService/LockStatus"
-	QRDBService_LockList_FullMethodName                           = "/qrdb.v1.QRDBService/LockList"
-	QRDBService_IndexCreate_FullMethodName                        = "/qrdb.v1.QRDBService/IndexCreate"
-	QRDBService_IndexDrop_FullMethodName                          = "/qrdb.v1.QRDBService/IndexDrop"
-	QRDBService_IndexQuery_FullMethodName                         = "/qrdb.v1.QRDBService/IndexQuery"
-	QRDBService_IndexScan_FullMethodName                          = "/qrdb.v1.QRDBService/IndexScan"
-	QRDBService_IndexList_FullMethodName                          = "/qrdb.v1.QRDBService/IndexList"
-	QRDBService_TSWrite_FullMethodName                            = "/qrdb.v1.QRDBService/TSWrite"
-	QRDBService_TSWriteBatch_FullMethodName                       = "/qrdb.v1.QRDBService/TSWriteBatch"
-	QRDBService_TSQuery_FullMethodName                            = "/qrdb.v1.QRDBService/TSQuery"
-	QRDBService_TSAggregate_FullMethodName                        = "/qrdb.v1.QRDBService/TSAggregate"
-	QRDBService_TSWritePoint_FullMethodName                       = "/qrdb.v1.QRDBService/TSWritePoint"
-	QRDBService_TSRichQuery_FullMethodName                        = "/qrdb.v1.QRDBService/TSRichQuery"
-	QRDBService_TSDeleteSeries_FullMethodName                     = "/qrdb.v1.QRDBService/TSDeleteSeries"
-	QRDBService_TSGetRetention_FullMethodName                     = "/qrdb.v1.QRDBService/TSGetRetention"
-	QRDBService_TSSetRetention_FullMethodName                     = "/qrdb.v1.QRDBService/TSSetRetention"
-	QRDBService_TSListMetrics_FullMethodName                      = "/qrdb.v1.QRDBService/TSListMetrics"
-	QRDBService_VectorCreateNamespace_FullMethodName              = "/qrdb.v1.QRDBService/VectorCreateNamespace"
-	QRDBService_VectorUpdateNamespace_FullMethodName              = "/qrdb.v1.QRDBService/VectorUpdateNamespace"
-	QRDBService_VectorDeleteNamespace_FullMethodName              = "/qrdb.v1.QRDBService/VectorDeleteNamespace"
-	QRDBService_VectorListNamespaces_FullMethodName               = "/qrdb.v1.QRDBService/VectorListNamespaces"
-	QRDBService_VectorGetNamespaceInfo_FullMethodName             = "/qrdb.v1.QRDBService/VectorGetNamespaceInfo"
-	QRDBService_VectorUpsert_FullMethodName                       = "/qrdb.v1.QRDBService/VectorUpsert"
-	QRDBService_VectorGet_FullMethodName                          = "/qrdb.v1.QRDBService/VectorGet"
-	QRDBService_VectorDelete_FullMethodName                       = "/qrdb.v1.QRDBService/VectorDelete"
-	QRDBService_VectorBatchUpsert_FullMethodName                  = "/qrdb.v1.QRDBService/VectorBatchUpsert"
-	QRDBService_VectorBatchDelete_FullMethodName                  = "/qrdb.v1.QRDBService/VectorBatchDelete"
-	QRDBService_VectorList_FullMethodName                         = "/qrdb.v1.QRDBService/VectorList"
-	QRDBService_VectorUpdateMetadata_FullMethodName               = "/qrdb.v1.QRDBService/VectorUpdateMetadata"
-	QRDBService_VectorSearchSimilar_FullMethodName                = "/qrdb.v1.QRDBService/VectorSearchSimilar"
-	QRDBService_VectorSearchByMetadata_FullMethodName             = "/qrdb.v1.QRDBService/VectorSearchByMetadata"
-	QRDBService_VectorHybridSearch_FullMethodName                 = "/qrdb.v1.QRDBService/VectorHybridSearch"
-	QRDBService_VectorSearchByID_FullMethodName                   = "/qrdb.v1.QRDBService/VectorSearchByID"
-	QRDBService_VectorRebuildIndex_FullMethodName                 = "/qrdb.v1.QRDBService/VectorRebuildIndex"
-	QRDBService_VectorGetRebuildProgress_FullMethodName           = "/qrdb.v1.QRDBService/VectorGetRebuildProgress"
-	QRDBService_VectorGetIndexStats_FullMethodName                = "/qrdb.v1.QRDBService/VectorGetIndexStats"
-	QRDBService_VectorCompactNamespace_FullMethodName             = "/qrdb.v1.QRDBService/VectorCompactNamespace"
-	QRDBService_VectorGetCompactionProgress_FullMethodName        = "/qrdb.v1.QRDBService/VectorGetCompactionProgress"
-	QRDBService_VlogCreate_FullMethodName                         = "/qrdb.v1.QRDBService/VlogCreate"
-	QRDBService_VlogList_FullMethodName                           = "/qrdb.v1.QRDBService/VlogList"
-	QRDBService_VlogAppend_FullMethodName                         = "/qrdb.v1.QRDBService/VlogAppend"
-	QRDBService_VlogGet_FullMethodName                            = "/qrdb.v1.QRDBService/VlogGet"
-	QRDBService_VlogProveInclusion_FullMethodName                 = "/qrdb.v1.QRDBService/VlogProveInclusion"
-	QRDBService_VlogProveConsistency_FullMethodName               = "/qrdb.v1.QRDBService/VlogProveConsistency"
-	QRDBService_VlogHead_FullMethodName                           = "/qrdb.v1.QRDBService/VlogHead"
-	QRDBService_VlogSignHead_FullMethodName                       = "/qrdb.v1.QRDBService/VlogSignHead"
-	QRDBService_VlogExpireBodies_FullMethodName                   = "/qrdb.v1.QRDBService/VlogExpireBodies"
-	QRDBService_VlogRotateKey_FullMethodName                      = "/qrdb.v1.QRDBService/VlogRotateKey"
-	QRDBService_Health_FullMethodName                             = "/qrdb.v1.QRDBService/Health"
-	QRDBService_Status_FullMethodName                             = "/qrdb.v1.QRDBService/Status"
-	QRDBService_Peers_FullMethodName                              = "/qrdb.v1.QRDBService/Peers"
-	QRDBService_AddMember_FullMethodName                          = "/qrdb.v1.QRDBService/AddMember"
-	QRDBService_RemoveMember_FullMethodName                       = "/qrdb.v1.QRDBService/RemoveMember"
-	QRDBService_PromoteMember_FullMethodName                      = "/qrdb.v1.QRDBService/PromoteMember"
-	QRDBService_TransferLeadership_FullMethodName                 = "/qrdb.v1.QRDBService/TransferLeadership"
-	QRDBService_RequestSnapshot_FullMethodName                    = "/qrdb.v1.QRDBService/RequestSnapshot"
-	QRDBService_Drain_FullMethodName                              = "/qrdb.v1.QRDBService/Drain"
-	QRDBService_Capabilities_FullMethodName                       = "/qrdb.v1.QRDBService/Capabilities"
-	QRDBService_StartShard_FullMethodName                         = "/qrdb.v1.QRDBService/StartShard"
-	QRDBService_StopShard_FullMethodName                          = "/qrdb.v1.QRDBService/StopShard"
-	QRDBService_GetShardState_FullMethodName                      = "/qrdb.v1.QRDBService/GetShardState"
-	QRDBService_GetTopology_FullMethodName                        = "/qrdb.v1.QRDBService/GetTopology"
-	QRDBService_GetReplicaStates_FullMethodName                   = "/qrdb.v1.QRDBService/GetReplicaStates"
-	QRDBService_GetNodeCompaction_FullMethodName                  = "/qrdb.v1.QRDBService/GetNodeCompaction"
-	QRDBService_SetNodeCompaction_FullMethodName                  = "/qrdb.v1.QRDBService/SetNodeCompaction"
-	QRDBService_GetStateHashes_FullMethodName                     = "/qrdb.v1.QRDBService/GetStateHashes"
-	QRDBService_WithdrawFeature_FullMethodName                    = "/qrdb.v1.QRDBService/WithdrawFeature"
-	QRDBService_MintJoinToken_FullMethodName                      = "/qrdb.v1.QRDBService/MintJoinToken"
-	QRDBService_AddObserverMember_FullMethodName                  = "/qrdb.v1.QRDBService/AddObserverMember"
-	QRDBService_ListPendingJoinRequests_FullMethodName            = "/qrdb.v1.QRDBService/ListPendingJoinRequests"
-	QRDBService_ApproveJoinRequest_FullMethodName                 = "/qrdb.v1.QRDBService/ApproveJoinRequest"
-	QRDBService_RejectJoinRequest_FullMethodName                  = "/qrdb.v1.QRDBService/RejectJoinRequest"
-	QRDBService_RetireJoinIdentity_FullMethodName                 = "/qrdb.v1.QRDBService/RetireJoinIdentity"
-	QRDBService_CreateUser_FullMethodName                         = "/qrdb.v1.QRDBService/CreateUser"
-	QRDBService_GetUser_FullMethodName                            = "/qrdb.v1.QRDBService/GetUser"
-	QRDBService_GetUserByUsername_FullMethodName                  = "/qrdb.v1.QRDBService/GetUserByUsername"
-	QRDBService_GetUserByEmail_FullMethodName                     = "/qrdb.v1.QRDBService/GetUserByEmail"
-	QRDBService_GetUserByCertThumbprint_FullMethodName            = "/qrdb.v1.QRDBService/GetUserByCertThumbprint"
-	QRDBService_AddCertBinding_FullMethodName                     = "/qrdb.v1.QRDBService/AddCertBinding"
-	QRDBService_ActivateWithCertBinding_FullMethodName            = "/qrdb.v1.QRDBService/ActivateWithCertBinding"
-	QRDBService_RemoveCertBinding_FullMethodName                  = "/qrdb.v1.QRDBService/RemoveCertBinding"
-	QRDBService_UpdateUser_FullMethodName                         = "/qrdb.v1.QRDBService/UpdateUser"
-	QRDBService_DeleteUser_FullMethodName                         = "/qrdb.v1.QRDBService/DeleteUser"
-	QRDBService_ListUsers_FullMethodName                          = "/qrdb.v1.QRDBService/ListUsers"
-	QRDBService_EnableUser_FullMethodName                         = "/qrdb.v1.QRDBService/EnableUser"
-	QRDBService_ActivatePending_FullMethodName                    = "/qrdb.v1.QRDBService/ActivatePending"
-	QRDBService_DisableUser_FullMethodName                        = "/qrdb.v1.QRDBService/DisableUser"
-	QRDBService_SuspendUser_FullMethodName                        = "/qrdb.v1.QRDBService/SuspendUser"
-	QRDBService_UnsuspendUser_FullMethodName                      = "/qrdb.v1.QRDBService/UnsuspendUser"
-	QRDBService_CreateRole_FullMethodName                         = "/qrdb.v1.QRDBService/CreateRole"
-	QRDBService_GetRole_FullMethodName                            = "/qrdb.v1.QRDBService/GetRole"
-	QRDBService_GetRoleByName_FullMethodName                      = "/qrdb.v1.QRDBService/GetRoleByName"
-	QRDBService_UpdateRole_FullMethodName                         = "/qrdb.v1.QRDBService/UpdateRole"
-	QRDBService_DeleteRole_FullMethodName                         = "/qrdb.v1.QRDBService/DeleteRole"
-	QRDBService_ListRoles_FullMethodName                          = "/qrdb.v1.QRDBService/ListRoles"
-	QRDBService_CreateGroup_FullMethodName                        = "/qrdb.v1.QRDBService/CreateGroup"
-	QRDBService_GetGroup_FullMethodName                           = "/qrdb.v1.QRDBService/GetGroup"
-	QRDBService_GetGroupByName_FullMethodName                     = "/qrdb.v1.QRDBService/GetGroupByName"
-	QRDBService_UpdateGroup_FullMethodName                        = "/qrdb.v1.QRDBService/UpdateGroup"
-	QRDBService_DeleteGroup_FullMethodName                        = "/qrdb.v1.QRDBService/DeleteGroup"
-	QRDBService_ListGroups_FullMethodName                         = "/qrdb.v1.QRDBService/ListGroups"
-	QRDBService_AddGroupMember_FullMethodName                     = "/qrdb.v1.QRDBService/AddGroupMember"
-	QRDBService_RemoveGroupMember_FullMethodName                  = "/qrdb.v1.QRDBService/RemoveGroupMember"
-	QRDBService_ListGroupMembers_FullMethodName                   = "/qrdb.v1.QRDBService/ListGroupMembers"
-	QRDBService_AssignRole_FullMethodName                         = "/qrdb.v1.QRDBService/AssignRole"
-	QRDBService_UnassignRole_FullMethodName                       = "/qrdb.v1.QRDBService/UnassignRole"
-	QRDBService_ListPermissions_FullMethodName                    = "/qrdb.v1.QRDBService/ListPermissions"
-	QRDBService_ResolveRolePermissions_FullMethodName             = "/qrdb.v1.QRDBService/ResolveRolePermissions"
-	QRDBService_ListOwnPermissions_FullMethodName                 = "/qrdb.v1.QRDBService/ListOwnPermissions"
-	QRDBService_ListPermissionCatalog_FullMethodName              = "/qrdb.v1.QRDBService/ListPermissionCatalog"
-	QRDBService_Authorize_FullMethodName                          = "/qrdb.v1.QRDBService/Authorize"
-	QRDBService_ReconcileBuiltInRoles_FullMethodName              = "/qrdb.v1.QRDBService/ReconcileBuiltInRoles"
-	QRDBService_ReconcileBuiltInRolesAllTenants_FullMethodName    = "/qrdb.v1.QRDBService/ReconcileBuiltInRolesAllTenants"
-	QRDBService_IssueCert_FullMethodName                          = "/qrdb.v1.QRDBService/IssueCert"
-	QRDBService_EnrollCert_FullMethodName                         = "/qrdb.v1.QRDBService/EnrollCert"
-	QRDBService_IssueDelegation_FullMethodName                    = "/qrdb.v1.QRDBService/IssueDelegation"
-	QRDBService_PutDelegationPolicy_FullMethodName                = "/qrdb.v1.QRDBService/PutDelegationPolicy"
-	QRDBService_ListDelegationPolicies_FullMethodName             = "/qrdb.v1.QRDBService/ListDelegationPolicies"
-	QRDBService_DeleteDelegationPolicy_FullMethodName             = "/qrdb.v1.QRDBService/DeleteDelegationPolicy"
-	QRDBService_TrustAnchorAdd_FullMethodName                     = "/qrdb.v1.QRDBService/TrustAnchorAdd"
-	QRDBService_TrustAnchorList_FullMethodName                    = "/qrdb.v1.QRDBService/TrustAnchorList"
-	QRDBService_TrustAnchorRemove_FullMethodName                  = "/qrdb.v1.QRDBService/TrustAnchorRemove"
-	QRDBService_RevokeCert_FullMethodName                         = "/qrdb.v1.QRDBService/RevokeCert"
-	QRDBService_ListCerts_FullMethodName                          = "/qrdb.v1.QRDBService/ListCerts"
-	QRDBService_InviteUser_FullMethodName                         = "/qrdb.v1.QRDBService/InviteUser"
-	QRDBService_RedeemInvitation_FullMethodName                   = "/qrdb.v1.QRDBService/RedeemInvitation"
-	QRDBService_Register_FullMethodName                           = "/qrdb.v1.QRDBService/Register"
-	QRDBService_CreateCollection_FullMethodName                   = "/qrdb.v1.QRDBService/CreateCollection"
-	QRDBService_GetCollectionInfo_FullMethodName                  = "/qrdb.v1.QRDBService/GetCollectionInfo"
-	QRDBService_ListCollections_FullMethodName                    = "/qrdb.v1.QRDBService/ListCollections"
-	QRDBService_DropCollection_FullMethodName                     = "/qrdb.v1.QRDBService/DropCollection"
-	QRDBService_InsertDocument_FullMethodName                     = "/qrdb.v1.QRDBService/InsertDocument"
-	QRDBService_GetDocument_FullMethodName                        = "/qrdb.v1.QRDBService/GetDocument"
-	QRDBService_UpdateDocument_FullMethodName                     = "/qrdb.v1.QRDBService/UpdateDocument"
-	QRDBService_DeleteDocument_FullMethodName                     = "/qrdb.v1.QRDBService/DeleteDocument"
-	QRDBService_ListDocuments_FullMethodName                      = "/qrdb.v1.QRDBService/ListDocuments"
-	QRDBService_DatabaseCreate_FullMethodName                     = "/qrdb.v1.QRDBService/DatabaseCreate"
-	QRDBService_DatabaseGet_FullMethodName                        = "/qrdb.v1.QRDBService/DatabaseGet"
-	QRDBService_DatabaseList_FullMethodName                       = "/qrdb.v1.QRDBService/DatabaseList"
-	QRDBService_DatabaseDrop_FullMethodName                       = "/qrdb.v1.QRDBService/DatabaseDrop"
-	QRDBService_DatabaseUpdateProtocol_FullMethodName             = "/qrdb.v1.QRDBService/DatabaseUpdateProtocol"
-	QRDBService_DatabaseUpdateEtcd_FullMethodName                 = "/qrdb.v1.QRDBService/DatabaseUpdateEtcd"
-	QRDBService_DatabaseUpdateRaft_FullMethodName                 = "/qrdb.v1.QRDBService/DatabaseUpdateRaft"
-	QRDBService_DatabaseScale_FullMethodName                      = "/qrdb.v1.QRDBService/DatabaseScale"
-	QRDBService_DatabaseUpdateBarrier_FullMethodName              = "/qrdb.v1.QRDBService/DatabaseUpdateBarrier"
-	QRDBService_DatabaseUpdateConnection_FullMethodName           = "/qrdb.v1.QRDBService/DatabaseUpdateConnection"
-	QRDBService_DatabaseUpdateSQL_FullMethodName                  = "/qrdb.v1.QRDBService/DatabaseUpdateSQL"
-	QRDBService_DatabaseUpdateCompaction_FullMethodName           = "/qrdb.v1.QRDBService/DatabaseUpdateCompaction"
-	QRDBService_BarrierInitialize_FullMethodName                  = "/qrdb.v1.QRDBService/BarrierInitialize"
-	QRDBService_BarrierUnseal_FullMethodName                      = "/qrdb.v1.QRDBService/BarrierUnseal"
-	QRDBService_BarrierChangePassphrase_FullMethodName            = "/qrdb.v1.QRDBService/BarrierChangePassphrase"
-	QRDBService_BarrierSeal_FullMethodName                        = "/qrdb.v1.QRDBService/BarrierSeal"
-	QRDBService_BarrierStatus_FullMethodName                      = "/qrdb.v1.QRDBService/BarrierStatus"
-	QRDBService_BarrierClusterUnseal_FullMethodName               = "/qrdb.v1.QRDBService/BarrierClusterUnseal"
-	QRDBService_BarrierShamirInitialize_FullMethodName            = "/qrdb.v1.QRDBService/BarrierShamirInitialize"
-	QRDBService_BarrierEnableEncryption_FullMethodName            = "/qrdb.v1.QRDBService/BarrierEnableEncryption"
-	QRDBService_BarrierOfficerRegister_FullMethodName             = "/qrdb.v1.QRDBService/BarrierOfficerRegister"
-	QRDBService_BarrierOfficerList_FullMethodName                 = "/qrdb.v1.QRDBService/BarrierOfficerList"
-	QRDBService_BarrierShareClaimBegin_FullMethodName             = "/qrdb.v1.QRDBService/BarrierShareClaimBegin"
-	QRDBService_BarrierShareClaimComplete_FullMethodName          = "/qrdb.v1.QRDBService/BarrierShareClaimComplete"
-	QRDBService_BarrierRecoveryOfficerRegister_FullMethodName     = "/qrdb.v1.QRDBService/BarrierRecoveryOfficerRegister"
-	QRDBService_BarrierRecoveryShareClaimBegin_FullMethodName     = "/qrdb.v1.QRDBService/BarrierRecoveryShareClaimBegin"
-	QRDBService_BarrierRecoveryShareClaimComplete_FullMethodName  = "/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete"
-	QRDBService_BarrierRecoveryGenerate_FullMethodName            = "/qrdb.v1.QRDBService/BarrierRecoveryGenerate"
-	QRDBService_BarrierRecoveryDelete_FullMethodName              = "/qrdb.v1.QRDBService/BarrierRecoveryDelete"
-	QRDBService_BarrierRecoveryStatus_FullMethodName              = "/qrdb.v1.QRDBService/BarrierRecoveryStatus"
-	QRDBService_BarrierQuorumBegin_FullMethodName                 = "/qrdb.v1.QRDBService/BarrierQuorumBegin"
-	QRDBService_BarrierQuorumSubmit_FullMethodName                = "/qrdb.v1.QRDBService/BarrierQuorumSubmit"
-	QRDBService_BarrierRekeyStart_FullMethodName                  = "/qrdb.v1.QRDBService/BarrierRekeyStart"
-	QRDBService_BarrierOfficerRevoke_FullMethodName               = "/qrdb.v1.QRDBService/BarrierOfficerRevoke"
-	QRDBService_CeremonyInitialize_FullMethodName                 = "/qrdb.v1.QRDBService/CeremonyInitialize"
-	QRDBService_CeremonyStatus_FullMethodName                     = "/qrdb.v1.QRDBService/CeremonyStatus"
-	QRDBService_CeremonySignCSR_FullMethodName                    = "/qrdb.v1.QRDBService/CeremonySignCSR"
-	QRDBService_TenantCreate_FullMethodName                       = "/qrdb.v1.QRDBService/TenantCreate"
-	QRDBService_TenantGet_FullMethodName                          = "/qrdb.v1.QRDBService/TenantGet"
-	QRDBService_TenantList_FullMethodName                         = "/qrdb.v1.QRDBService/TenantList"
-	QRDBService_TenantUpdate_FullMethodName                       = "/qrdb.v1.QRDBService/TenantUpdate"
-	QRDBService_SetTenantPlacementPolicy_FullMethodName           = "/qrdb.v1.QRDBService/SetTenantPlacementPolicy"
-	QRDBService_GetTenantPlacementPolicy_FullMethodName           = "/qrdb.v1.QRDBService/GetTenantPlacementPolicy"
-	QRDBService_TenantDelete_FullMethodName                       = "/qrdb.v1.QRDBService/TenantDelete"
-	QRDBService_TenantUpdateQuotas_FullMethodName                 = "/qrdb.v1.QRDBService/TenantUpdateQuotas"
-	QRDBService_TenantUpdateEntitlements_FullMethodName           = "/qrdb.v1.QRDBService/TenantUpdateEntitlements"
-	QRDBService_TenantSetRegistration_FullMethodName              = "/qrdb.v1.QRDBService/TenantSetRegistration"
-	QRDBService_TenantGetRegistration_FullMethodName              = "/qrdb.v1.QRDBService/TenantGetRegistration"
-	QRDBService_TenantSetEnrollment_FullMethodName                = "/qrdb.v1.QRDBService/TenantSetEnrollment"
-	QRDBService_TenantGetEnrollment_FullMethodName                = "/qrdb.v1.QRDBService/TenantGetEnrollment"
-	QRDBService_TenantListDeleted_FullMethodName                  = "/qrdb.v1.QRDBService/TenantListDeleted"
-	QRDBService_TenantReconcileDeleted_FullMethodName             = "/qrdb.v1.QRDBService/TenantReconcileDeleted"
-	QRDBService_VolumePoolList_FullMethodName                     = "/qrdb.v1.QRDBService/VolumePoolList"
-	QRDBService_VolumePoolGet_FullMethodName                      = "/qrdb.v1.QRDBService/VolumePoolGet"
-	QRDBService_VolumePoolCreate_FullMethodName                   = "/qrdb.v1.QRDBService/VolumePoolCreate"
-	QRDBService_VolumePoolUpdate_FullMethodName                   = "/qrdb.v1.QRDBService/VolumePoolUpdate"
-	QRDBService_VolumePoolDelete_FullMethodName                   = "/qrdb.v1.QRDBService/VolumePoolDelete"
-	QRDBService_VolumePoolListTenants_FullMethodName              = "/qrdb.v1.QRDBService/VolumePoolListTenants"
-	QRDBService_VolumePoolMoveTenant_FullMethodName               = "/qrdb.v1.QRDBService/VolumePoolMoveTenant"
-	QRDBService_VolumePoolGetMove_FullMethodName                  = "/qrdb.v1.QRDBService/VolumePoolGetMove"
-	QRDBService_VolumePoolCancelMove_FullMethodName               = "/qrdb.v1.QRDBService/VolumePoolCancelMove"
-	QRDBService_CredentialSubmit_FullMethodName                   = "/qrdb.v1.QRDBService/CredentialSubmit"
-	QRDBService_CredentialStrategy_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialStrategy"
-	QRDBService_CredentialDelete_FullMethodName                   = "/qrdb.v1.QRDBService/CredentialDelete"
-	QRDBService_CredentialList_FullMethodName                     = "/qrdb.v1.QRDBService/CredentialList"
-	QRDBService_CredentialRotate_FullMethodName                   = "/qrdb.v1.QRDBService/CredentialRotate"
-	QRDBService_CredentialSetRotationPolicy_FullMethodName        = "/qrdb.v1.QRDBService/CredentialSetRotationPolicy"
-	QRDBService_CredentialRotationPolicy_FullMethodName           = "/qrdb.v1.QRDBService/CredentialRotationPolicy"
-	QRDBService_CredentialMigrationConflicts_FullMethodName       = "/qrdb.v1.QRDBService/CredentialMigrationConflicts"
-	QRDBService_CredentialResolveMigrationConflict_FullMethodName = "/qrdb.v1.QRDBService/CredentialResolveMigrationConflict"
-	QRDBService_CredentialRetrieveVersion_FullMethodName          = "/qrdb.v1.QRDBService/CredentialRetrieveVersion"
-	QRDBService_CredentialListVersions_FullMethodName             = "/qrdb.v1.QRDBService/CredentialListVersions"
-	QRDBService_CredentialGCExpired_FullMethodName                = "/qrdb.v1.QRDBService/CredentialGCExpired"
-	QRDBService_CredentialSoftDelete_FullMethodName               = "/qrdb.v1.QRDBService/CredentialSoftDelete"
-	QRDBService_CredentialUndelete_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialUndelete"
-	QRDBService_CredentialDestroyVersions_FullMethodName          = "/qrdb.v1.QRDBService/CredentialDestroyVersions"
-	QRDBService_CredentialSetMetadata_FullMethodName              = "/qrdb.v1.QRDBService/CredentialSetMetadata"
-	QRDBService_CredentialDescribe_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialDescribe"
-	QRDBService_CredentialStore_FullMethodName                    = "/qrdb.v1.QRDBService/CredentialStore"
-	QRDBService_CredentialRetrieve_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialRetrieve"
-	QRDBService_TenantDEKStatus_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKStatus"
-	QRDBService_TenantDEKRotate_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKRotate"
-	QRDBService_TenantDEKRetire_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKRetire"
-	QRDBService_TenantDEKEncrypt_FullMethodName                   = "/qrdb.v1.QRDBService/TenantDEKEncrypt"
-	QRDBService_TenantDEKDecrypt_FullMethodName                   = "/qrdb.v1.QRDBService/TenantDEKDecrypt"
-	QRDBService_TenantDEKRewrap_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKRewrap"
-	QRDBService_TenantDEKCreateKey_FullMethodName                 = "/qrdb.v1.QRDBService/TenantDEKCreateKey"
-	QRDBService_TenantDEKListKeys_FullMethodName                  = "/qrdb.v1.QRDBService/TenantDEKListKeys"
-	QRDBService_TenantDEKDisableKey_FullMethodName                = "/qrdb.v1.QRDBService/TenantDEKDisableKey"
-	QRDBService_TenantDEKDestroyKey_FullMethodName                = "/qrdb.v1.QRDBService/TenantDEKDestroyKey"
-	QRDBService_TenantDEKRewrapKey_FullMethodName                 = "/qrdb.v1.QRDBService/TenantDEKRewrapKey"
-	QRDBService_CreateABACPolicy_FullMethodName                   = "/qrdb.v1.QRDBService/CreateABACPolicy"
-	QRDBService_GetABACPolicy_FullMethodName                      = "/qrdb.v1.QRDBService/GetABACPolicy"
-	QRDBService_ListABACPolicies_FullMethodName                   = "/qrdb.v1.QRDBService/ListABACPolicies"
-	QRDBService_UpdateABACPolicy_FullMethodName                   = "/qrdb.v1.QRDBService/UpdateABACPolicy"
-	QRDBService_DeleteABACPolicy_FullMethodName                   = "/qrdb.v1.QRDBService/DeleteABACPolicy"
-	QRDBService_BackupCreate_FullMethodName                       = "/qrdb.v1.QRDBService/BackupCreate"
-	QRDBService_BackupList_FullMethodName                         = "/qrdb.v1.QRDBService/BackupList"
-	QRDBService_BackupGet_FullMethodName                          = "/qrdb.v1.QRDBService/BackupGet"
-	QRDBService_BackupDelete_FullMethodName                       = "/qrdb.v1.QRDBService/BackupDelete"
-	QRDBService_BackupRestore_FullMethodName                      = "/qrdb.v1.QRDBService/BackupRestore"
-	QRDBService_BackupVerify_FullMethodName                       = "/qrdb.v1.QRDBService/BackupVerify"
-	QRDBService_RebalanceGetShardStats_FullMethodName             = "/qrdb.v1.QRDBService/RebalanceGetShardStats"
-	QRDBService_RebalanceCreatePlan_FullMethodName                = "/qrdb.v1.QRDBService/RebalanceCreatePlan"
-	QRDBService_RebalanceExecute_FullMethodName                   = "/qrdb.v1.QRDBService/RebalanceExecute"
-	QRDBService_RebalanceGetImbalanceReport_FullMethodName        = "/qrdb.v1.QRDBService/RebalanceGetImbalanceReport"
-	QRDBService_Embed_FullMethodName                              = "/qrdb.v1.QRDBService/Embed"
-	QRDBService_BatchEmbed_FullMethodName                         = "/qrdb.v1.QRDBService/BatchEmbed"
-	QRDBService_ListEmbeddingModels_FullMethodName                = "/qrdb.v1.QRDBService/ListEmbeddingModels"
-	QRDBService_RAGIngestDocument_FullMethodName                  = "/qrdb.v1.QRDBService/RAGIngestDocument"
-	QRDBService_RAGQuery_FullMethodName                           = "/qrdb.v1.QRDBService/RAGQuery"
-	QRDBService_RAGDeleteDocument_FullMethodName                  = "/qrdb.v1.QRDBService/RAGDeleteDocument"
-	QRDBService_RAGListDocuments_FullMethodName                   = "/qrdb.v1.QRDBService/RAGListDocuments"
-	QRDBService_DatabaseSeal_FullMethodName                       = "/qrdb.v1.QRDBService/DatabaseSeal"
-	QRDBService_DatabaseUnseal_FullMethodName                     = "/qrdb.v1.QRDBService/DatabaseUnseal"
-	QRDBService_DatabaseBarrierStatus_FullMethodName              = "/qrdb.v1.QRDBService/DatabaseBarrierStatus"
-	QRDBService_DatabaseBarrierOfficerRegister_FullMethodName     = "/qrdb.v1.QRDBService/DatabaseBarrierOfficerRegister"
-	QRDBService_DatabaseBarrierOfficerList_FullMethodName         = "/qrdb.v1.QRDBService/DatabaseBarrierOfficerList"
-	QRDBService_DatabaseBarrierShamirInitialize_FullMethodName    = "/qrdb.v1.QRDBService/DatabaseBarrierShamirInitialize"
-	QRDBService_DatabaseBarrierShareClaimBegin_FullMethodName     = "/qrdb.v1.QRDBService/DatabaseBarrierShareClaimBegin"
-	QRDBService_DatabaseBarrierShareClaimComplete_FullMethodName  = "/qrdb.v1.QRDBService/DatabaseBarrierShareClaimComplete"
-	QRDBService_DatabaseBarrierQuorumBegin_FullMethodName         = "/qrdb.v1.QRDBService/DatabaseBarrierQuorumBegin"
-	QRDBService_DatabaseBarrierQuorumSubmit_FullMethodName        = "/qrdb.v1.QRDBService/DatabaseBarrierQuorumSubmit"
-	QRDBService_DatabaseBarrierRekeyStart_FullMethodName          = "/qrdb.v1.QRDBService/DatabaseBarrierRekeyStart"
-	QRDBService_DatabaseBarrierOfficerRevoke_FullMethodName       = "/qrdb.v1.QRDBService/DatabaseBarrierOfficerRevoke"
-	QRDBService_DatabaseBarrierOfficerUnenrol_FullMethodName      = "/qrdb.v1.QRDBService/DatabaseBarrierOfficerUnenrol"
-	QRDBService_SQLQuery_FullMethodName                           = "/qrdb.v1.QRDBService/SQLQuery"
+	QRDBService_Put_FullMethodName                                    = "/qrdb.v1.QRDBService/Put"
+	QRDBService_Get_FullMethodName                                    = "/qrdb.v1.QRDBService/Get"
+	QRDBService_Delete_FullMethodName                                 = "/qrdb.v1.QRDBService/Delete"
+	QRDBService_PutIfAbsent_FullMethodName                            = "/qrdb.v1.QRDBService/PutIfAbsent"
+	QRDBService_CompareAndDelete_FullMethodName                       = "/qrdb.v1.QRDBService/CompareAndDelete"
+	QRDBService_CompareAndSwap_FullMethodName                         = "/qrdb.v1.QRDBService/CompareAndSwap"
+	QRDBService_List_FullMethodName                                   = "/qrdb.v1.QRDBService/List"
+	QRDBService_Scan_FullMethodName                                   = "/qrdb.v1.QRDBService/Scan"
+	QRDBService_PutWithLease_FullMethodName                           = "/qrdb.v1.QRDBService/PutWithLease"
+	QRDBService_GetRevision_FullMethodName                            = "/qrdb.v1.QRDBService/GetRevision"
+	QRDBService_GetAtRevision_FullMethodName                          = "/qrdb.v1.QRDBService/GetAtRevision"
+	QRDBService_Range_FullMethodName                                  = "/qrdb.v1.QRDBService/Range"
+	QRDBService_Compact_FullMethodName                                = "/qrdb.v1.QRDBService/Compact"
+	QRDBService_CurrentRevision_FullMethodName                        = "/qrdb.v1.QRDBService/CurrentRevision"
+	QRDBService_RestoreToRevision_FullMethodName                      = "/qrdb.v1.QRDBService/RestoreToRevision"
+	QRDBService_MovePrefix_FullMethodName                             = "/qrdb.v1.QRDBService/MovePrefix"
+	QRDBService_Transaction_FullMethodName                            = "/qrdb.v1.QRDBService/Transaction"
+	QRDBService_Batch_FullMethodName                                  = "/qrdb.v1.QRDBService/Batch"
+	QRDBService_ImportBegin_FullMethodName                            = "/qrdb.v1.QRDBService/ImportBegin"
+	QRDBService_ImportAppend_FullMethodName                           = "/qrdb.v1.QRDBService/ImportAppend"
+	QRDBService_ImportCommit_FullMethodName                           = "/qrdb.v1.QRDBService/ImportCommit"
+	QRDBService_ImportAbort_FullMethodName                            = "/qrdb.v1.QRDBService/ImportAbort"
+	QRDBService_Watch_FullMethodName                                  = "/qrdb.v1.QRDBService/Watch"
+	QRDBService_LeaseGrant_FullMethodName                             = "/qrdb.v1.QRDBService/LeaseGrant"
+	QRDBService_LeaseRevoke_FullMethodName                            = "/qrdb.v1.QRDBService/LeaseRevoke"
+	QRDBService_LeaseKeepAlive_FullMethodName                         = "/qrdb.v1.QRDBService/LeaseKeepAlive"
+	QRDBService_LeaseTimeToLive_FullMethodName                        = "/qrdb.v1.QRDBService/LeaseTimeToLive"
+	QRDBService_LeaseList_FullMethodName                              = "/qrdb.v1.QRDBService/LeaseList"
+	QRDBService_LockAcquire_FullMethodName                            = "/qrdb.v1.QRDBService/LockAcquire"
+	QRDBService_LockTryLock_FullMethodName                            = "/qrdb.v1.QRDBService/LockTryLock"
+	QRDBService_LockRelease_FullMethodName                            = "/qrdb.v1.QRDBService/LockRelease"
+	QRDBService_LockExtend_FullMethodName                             = "/qrdb.v1.QRDBService/LockExtend"
+	QRDBService_LockStatus_FullMethodName                             = "/qrdb.v1.QRDBService/LockStatus"
+	QRDBService_LockList_FullMethodName                               = "/qrdb.v1.QRDBService/LockList"
+	QRDBService_IndexCreate_FullMethodName                            = "/qrdb.v1.QRDBService/IndexCreate"
+	QRDBService_IndexDrop_FullMethodName                              = "/qrdb.v1.QRDBService/IndexDrop"
+	QRDBService_IndexQuery_FullMethodName                             = "/qrdb.v1.QRDBService/IndexQuery"
+	QRDBService_IndexScan_FullMethodName                              = "/qrdb.v1.QRDBService/IndexScan"
+	QRDBService_IndexList_FullMethodName                              = "/qrdb.v1.QRDBService/IndexList"
+	QRDBService_TSWrite_FullMethodName                                = "/qrdb.v1.QRDBService/TSWrite"
+	QRDBService_TSWriteBatch_FullMethodName                           = "/qrdb.v1.QRDBService/TSWriteBatch"
+	QRDBService_TSQuery_FullMethodName                                = "/qrdb.v1.QRDBService/TSQuery"
+	QRDBService_TSAggregate_FullMethodName                            = "/qrdb.v1.QRDBService/TSAggregate"
+	QRDBService_TSWritePoint_FullMethodName                           = "/qrdb.v1.QRDBService/TSWritePoint"
+	QRDBService_TSRichQuery_FullMethodName                            = "/qrdb.v1.QRDBService/TSRichQuery"
+	QRDBService_TSDeleteSeries_FullMethodName                         = "/qrdb.v1.QRDBService/TSDeleteSeries"
+	QRDBService_TSGetRetention_FullMethodName                         = "/qrdb.v1.QRDBService/TSGetRetention"
+	QRDBService_TSSetRetention_FullMethodName                         = "/qrdb.v1.QRDBService/TSSetRetention"
+	QRDBService_TSListMetrics_FullMethodName                          = "/qrdb.v1.QRDBService/TSListMetrics"
+	QRDBService_VectorCreateNamespace_FullMethodName                  = "/qrdb.v1.QRDBService/VectorCreateNamespace"
+	QRDBService_VectorUpdateNamespace_FullMethodName                  = "/qrdb.v1.QRDBService/VectorUpdateNamespace"
+	QRDBService_VectorDeleteNamespace_FullMethodName                  = "/qrdb.v1.QRDBService/VectorDeleteNamespace"
+	QRDBService_VectorListNamespaces_FullMethodName                   = "/qrdb.v1.QRDBService/VectorListNamespaces"
+	QRDBService_VectorGetNamespaceInfo_FullMethodName                 = "/qrdb.v1.QRDBService/VectorGetNamespaceInfo"
+	QRDBService_VectorUpsert_FullMethodName                           = "/qrdb.v1.QRDBService/VectorUpsert"
+	QRDBService_VectorGet_FullMethodName                              = "/qrdb.v1.QRDBService/VectorGet"
+	QRDBService_VectorDelete_FullMethodName                           = "/qrdb.v1.QRDBService/VectorDelete"
+	QRDBService_VectorBatchUpsert_FullMethodName                      = "/qrdb.v1.QRDBService/VectorBatchUpsert"
+	QRDBService_VectorBatchDelete_FullMethodName                      = "/qrdb.v1.QRDBService/VectorBatchDelete"
+	QRDBService_VectorList_FullMethodName                             = "/qrdb.v1.QRDBService/VectorList"
+	QRDBService_VectorUpdateMetadata_FullMethodName                   = "/qrdb.v1.QRDBService/VectorUpdateMetadata"
+	QRDBService_VectorSearchSimilar_FullMethodName                    = "/qrdb.v1.QRDBService/VectorSearchSimilar"
+	QRDBService_VectorSearchByMetadata_FullMethodName                 = "/qrdb.v1.QRDBService/VectorSearchByMetadata"
+	QRDBService_VectorHybridSearch_FullMethodName                     = "/qrdb.v1.QRDBService/VectorHybridSearch"
+	QRDBService_VectorSearchByID_FullMethodName                       = "/qrdb.v1.QRDBService/VectorSearchByID"
+	QRDBService_VectorRebuildIndex_FullMethodName                     = "/qrdb.v1.QRDBService/VectorRebuildIndex"
+	QRDBService_VectorGetRebuildProgress_FullMethodName               = "/qrdb.v1.QRDBService/VectorGetRebuildProgress"
+	QRDBService_VectorGetIndexStats_FullMethodName                    = "/qrdb.v1.QRDBService/VectorGetIndexStats"
+	QRDBService_VectorCompactNamespace_FullMethodName                 = "/qrdb.v1.QRDBService/VectorCompactNamespace"
+	QRDBService_VectorGetCompactionProgress_FullMethodName            = "/qrdb.v1.QRDBService/VectorGetCompactionProgress"
+	QRDBService_VlogCreate_FullMethodName                             = "/qrdb.v1.QRDBService/VlogCreate"
+	QRDBService_VlogList_FullMethodName                               = "/qrdb.v1.QRDBService/VlogList"
+	QRDBService_VlogAppend_FullMethodName                             = "/qrdb.v1.QRDBService/VlogAppend"
+	QRDBService_VlogGet_FullMethodName                                = "/qrdb.v1.QRDBService/VlogGet"
+	QRDBService_VlogProveInclusion_FullMethodName                     = "/qrdb.v1.QRDBService/VlogProveInclusion"
+	QRDBService_VlogProveConsistency_FullMethodName                   = "/qrdb.v1.QRDBService/VlogProveConsistency"
+	QRDBService_VlogHead_FullMethodName                               = "/qrdb.v1.QRDBService/VlogHead"
+	QRDBService_VlogSignHead_FullMethodName                           = "/qrdb.v1.QRDBService/VlogSignHead"
+	QRDBService_VlogExpireBodies_FullMethodName                       = "/qrdb.v1.QRDBService/VlogExpireBodies"
+	QRDBService_VlogRotateKey_FullMethodName                          = "/qrdb.v1.QRDBService/VlogRotateKey"
+	QRDBService_Health_FullMethodName                                 = "/qrdb.v1.QRDBService/Health"
+	QRDBService_Status_FullMethodName                                 = "/qrdb.v1.QRDBService/Status"
+	QRDBService_Peers_FullMethodName                                  = "/qrdb.v1.QRDBService/Peers"
+	QRDBService_AddMember_FullMethodName                              = "/qrdb.v1.QRDBService/AddMember"
+	QRDBService_RemoveMember_FullMethodName                           = "/qrdb.v1.QRDBService/RemoveMember"
+	QRDBService_PromoteMember_FullMethodName                          = "/qrdb.v1.QRDBService/PromoteMember"
+	QRDBService_TransferLeadership_FullMethodName                     = "/qrdb.v1.QRDBService/TransferLeadership"
+	QRDBService_RequestSnapshot_FullMethodName                        = "/qrdb.v1.QRDBService/RequestSnapshot"
+	QRDBService_Drain_FullMethodName                                  = "/qrdb.v1.QRDBService/Drain"
+	QRDBService_Capabilities_FullMethodName                           = "/qrdb.v1.QRDBService/Capabilities"
+	QRDBService_StartShard_FullMethodName                             = "/qrdb.v1.QRDBService/StartShard"
+	QRDBService_StopShard_FullMethodName                              = "/qrdb.v1.QRDBService/StopShard"
+	QRDBService_GetShardState_FullMethodName                          = "/qrdb.v1.QRDBService/GetShardState"
+	QRDBService_GetTopology_FullMethodName                            = "/qrdb.v1.QRDBService/GetTopology"
+	QRDBService_GetReplicaStates_FullMethodName                       = "/qrdb.v1.QRDBService/GetReplicaStates"
+	QRDBService_GetNodeCompaction_FullMethodName                      = "/qrdb.v1.QRDBService/GetNodeCompaction"
+	QRDBService_SetNodeCompaction_FullMethodName                      = "/qrdb.v1.QRDBService/SetNodeCompaction"
+	QRDBService_GetStateHashes_FullMethodName                         = "/qrdb.v1.QRDBService/GetStateHashes"
+	QRDBService_WithdrawFeature_FullMethodName                        = "/qrdb.v1.QRDBService/WithdrawFeature"
+	QRDBService_MintJoinToken_FullMethodName                          = "/qrdb.v1.QRDBService/MintJoinToken"
+	QRDBService_AddObserverMember_FullMethodName                      = "/qrdb.v1.QRDBService/AddObserverMember"
+	QRDBService_ListPendingJoinRequests_FullMethodName                = "/qrdb.v1.QRDBService/ListPendingJoinRequests"
+	QRDBService_ApproveJoinRequest_FullMethodName                     = "/qrdb.v1.QRDBService/ApproveJoinRequest"
+	QRDBService_RejectJoinRequest_FullMethodName                      = "/qrdb.v1.QRDBService/RejectJoinRequest"
+	QRDBService_RetireJoinIdentity_FullMethodName                     = "/qrdb.v1.QRDBService/RetireJoinIdentity"
+	QRDBService_CreateUser_FullMethodName                             = "/qrdb.v1.QRDBService/CreateUser"
+	QRDBService_GetUser_FullMethodName                                = "/qrdb.v1.QRDBService/GetUser"
+	QRDBService_GetUserByUsername_FullMethodName                      = "/qrdb.v1.QRDBService/GetUserByUsername"
+	QRDBService_GetUserByEmail_FullMethodName                         = "/qrdb.v1.QRDBService/GetUserByEmail"
+	QRDBService_GetUserByCertThumbprint_FullMethodName                = "/qrdb.v1.QRDBService/GetUserByCertThumbprint"
+	QRDBService_AddCertBinding_FullMethodName                         = "/qrdb.v1.QRDBService/AddCertBinding"
+	QRDBService_ActivateWithCertBinding_FullMethodName                = "/qrdb.v1.QRDBService/ActivateWithCertBinding"
+	QRDBService_RemoveCertBinding_FullMethodName                      = "/qrdb.v1.QRDBService/RemoveCertBinding"
+	QRDBService_UpdateUser_FullMethodName                             = "/qrdb.v1.QRDBService/UpdateUser"
+	QRDBService_DeleteUser_FullMethodName                             = "/qrdb.v1.QRDBService/DeleteUser"
+	QRDBService_ListUsers_FullMethodName                              = "/qrdb.v1.QRDBService/ListUsers"
+	QRDBService_EnableUser_FullMethodName                             = "/qrdb.v1.QRDBService/EnableUser"
+	QRDBService_ActivatePending_FullMethodName                        = "/qrdb.v1.QRDBService/ActivatePending"
+	QRDBService_DisableUser_FullMethodName                            = "/qrdb.v1.QRDBService/DisableUser"
+	QRDBService_SuspendUser_FullMethodName                            = "/qrdb.v1.QRDBService/SuspendUser"
+	QRDBService_UnsuspendUser_FullMethodName                          = "/qrdb.v1.QRDBService/UnsuspendUser"
+	QRDBService_CreateRole_FullMethodName                             = "/qrdb.v1.QRDBService/CreateRole"
+	QRDBService_GetRole_FullMethodName                                = "/qrdb.v1.QRDBService/GetRole"
+	QRDBService_GetRoleByName_FullMethodName                          = "/qrdb.v1.QRDBService/GetRoleByName"
+	QRDBService_UpdateRole_FullMethodName                             = "/qrdb.v1.QRDBService/UpdateRole"
+	QRDBService_DeleteRole_FullMethodName                             = "/qrdb.v1.QRDBService/DeleteRole"
+	QRDBService_ListRoles_FullMethodName                              = "/qrdb.v1.QRDBService/ListRoles"
+	QRDBService_CreateGroup_FullMethodName                            = "/qrdb.v1.QRDBService/CreateGroup"
+	QRDBService_GetGroup_FullMethodName                               = "/qrdb.v1.QRDBService/GetGroup"
+	QRDBService_GetGroupByName_FullMethodName                         = "/qrdb.v1.QRDBService/GetGroupByName"
+	QRDBService_UpdateGroup_FullMethodName                            = "/qrdb.v1.QRDBService/UpdateGroup"
+	QRDBService_DeleteGroup_FullMethodName                            = "/qrdb.v1.QRDBService/DeleteGroup"
+	QRDBService_ListGroups_FullMethodName                             = "/qrdb.v1.QRDBService/ListGroups"
+	QRDBService_AddGroupMember_FullMethodName                         = "/qrdb.v1.QRDBService/AddGroupMember"
+	QRDBService_RemoveGroupMember_FullMethodName                      = "/qrdb.v1.QRDBService/RemoveGroupMember"
+	QRDBService_ListGroupMembers_FullMethodName                       = "/qrdb.v1.QRDBService/ListGroupMembers"
+	QRDBService_AssignRole_FullMethodName                             = "/qrdb.v1.QRDBService/AssignRole"
+	QRDBService_UnassignRole_FullMethodName                           = "/qrdb.v1.QRDBService/UnassignRole"
+	QRDBService_ListPermissions_FullMethodName                        = "/qrdb.v1.QRDBService/ListPermissions"
+	QRDBService_ResolveRolePermissions_FullMethodName                 = "/qrdb.v1.QRDBService/ResolveRolePermissions"
+	QRDBService_ListOwnPermissions_FullMethodName                     = "/qrdb.v1.QRDBService/ListOwnPermissions"
+	QRDBService_ListPermissionCatalog_FullMethodName                  = "/qrdb.v1.QRDBService/ListPermissionCatalog"
+	QRDBService_Authorize_FullMethodName                              = "/qrdb.v1.QRDBService/Authorize"
+	QRDBService_ReconcileBuiltInRoles_FullMethodName                  = "/qrdb.v1.QRDBService/ReconcileBuiltInRoles"
+	QRDBService_ReconcileBuiltInRolesAllTenants_FullMethodName        = "/qrdb.v1.QRDBService/ReconcileBuiltInRolesAllTenants"
+	QRDBService_IssueCert_FullMethodName                              = "/qrdb.v1.QRDBService/IssueCert"
+	QRDBService_EnrollCert_FullMethodName                             = "/qrdb.v1.QRDBService/EnrollCert"
+	QRDBService_IssueDelegation_FullMethodName                        = "/qrdb.v1.QRDBService/IssueDelegation"
+	QRDBService_PutDelegationPolicy_FullMethodName                    = "/qrdb.v1.QRDBService/PutDelegationPolicy"
+	QRDBService_ListDelegationPolicies_FullMethodName                 = "/qrdb.v1.QRDBService/ListDelegationPolicies"
+	QRDBService_DeleteDelegationPolicy_FullMethodName                 = "/qrdb.v1.QRDBService/DeleteDelegationPolicy"
+	QRDBService_TrustAnchorAdd_FullMethodName                         = "/qrdb.v1.QRDBService/TrustAnchorAdd"
+	QRDBService_TrustAnchorList_FullMethodName                        = "/qrdb.v1.QRDBService/TrustAnchorList"
+	QRDBService_TrustAnchorRemove_FullMethodName                      = "/qrdb.v1.QRDBService/TrustAnchorRemove"
+	QRDBService_RevokeCert_FullMethodName                             = "/qrdb.v1.QRDBService/RevokeCert"
+	QRDBService_ListCerts_FullMethodName                              = "/qrdb.v1.QRDBService/ListCerts"
+	QRDBService_InviteUser_FullMethodName                             = "/qrdb.v1.QRDBService/InviteUser"
+	QRDBService_RedeemInvitation_FullMethodName                       = "/qrdb.v1.QRDBService/RedeemInvitation"
+	QRDBService_Register_FullMethodName                               = "/qrdb.v1.QRDBService/Register"
+	QRDBService_CreateCollection_FullMethodName                       = "/qrdb.v1.QRDBService/CreateCollection"
+	QRDBService_GetCollectionInfo_FullMethodName                      = "/qrdb.v1.QRDBService/GetCollectionInfo"
+	QRDBService_ListCollections_FullMethodName                        = "/qrdb.v1.QRDBService/ListCollections"
+	QRDBService_DropCollection_FullMethodName                         = "/qrdb.v1.QRDBService/DropCollection"
+	QRDBService_InsertDocument_FullMethodName                         = "/qrdb.v1.QRDBService/InsertDocument"
+	QRDBService_GetDocument_FullMethodName                            = "/qrdb.v1.QRDBService/GetDocument"
+	QRDBService_UpdateDocument_FullMethodName                         = "/qrdb.v1.QRDBService/UpdateDocument"
+	QRDBService_DeleteDocument_FullMethodName                         = "/qrdb.v1.QRDBService/DeleteDocument"
+	QRDBService_ListDocuments_FullMethodName                          = "/qrdb.v1.QRDBService/ListDocuments"
+	QRDBService_DatabaseCreate_FullMethodName                         = "/qrdb.v1.QRDBService/DatabaseCreate"
+	QRDBService_DatabaseGet_FullMethodName                            = "/qrdb.v1.QRDBService/DatabaseGet"
+	QRDBService_DatabaseList_FullMethodName                           = "/qrdb.v1.QRDBService/DatabaseList"
+	QRDBService_DatabaseDrop_FullMethodName                           = "/qrdb.v1.QRDBService/DatabaseDrop"
+	QRDBService_DatabaseUpdateProtocol_FullMethodName                 = "/qrdb.v1.QRDBService/DatabaseUpdateProtocol"
+	QRDBService_DatabaseUpdateEtcd_FullMethodName                     = "/qrdb.v1.QRDBService/DatabaseUpdateEtcd"
+	QRDBService_DatabaseUpdateRaft_FullMethodName                     = "/qrdb.v1.QRDBService/DatabaseUpdateRaft"
+	QRDBService_DatabaseScale_FullMethodName                          = "/qrdb.v1.QRDBService/DatabaseScale"
+	QRDBService_DatabaseUpdateBarrier_FullMethodName                  = "/qrdb.v1.QRDBService/DatabaseUpdateBarrier"
+	QRDBService_DatabaseUpdateConnection_FullMethodName               = "/qrdb.v1.QRDBService/DatabaseUpdateConnection"
+	QRDBService_DatabaseUpdateSQL_FullMethodName                      = "/qrdb.v1.QRDBService/DatabaseUpdateSQL"
+	QRDBService_DatabaseUpdateCompaction_FullMethodName               = "/qrdb.v1.QRDBService/DatabaseUpdateCompaction"
+	QRDBService_BarrierInitialize_FullMethodName                      = "/qrdb.v1.QRDBService/BarrierInitialize"
+	QRDBService_BarrierUnseal_FullMethodName                          = "/qrdb.v1.QRDBService/BarrierUnseal"
+	QRDBService_BarrierChangePassphrase_FullMethodName                = "/qrdb.v1.QRDBService/BarrierChangePassphrase"
+	QRDBService_BarrierSeal_FullMethodName                            = "/qrdb.v1.QRDBService/BarrierSeal"
+	QRDBService_BarrierStatus_FullMethodName                          = "/qrdb.v1.QRDBService/BarrierStatus"
+	QRDBService_BarrierClusterUnseal_FullMethodName                   = "/qrdb.v1.QRDBService/BarrierClusterUnseal"
+	QRDBService_BarrierShamirInitialize_FullMethodName                = "/qrdb.v1.QRDBService/BarrierShamirInitialize"
+	QRDBService_BarrierEnableEncryption_FullMethodName                = "/qrdb.v1.QRDBService/BarrierEnableEncryption"
+	QRDBService_BarrierOfficerRegister_FullMethodName                 = "/qrdb.v1.QRDBService/BarrierOfficerRegister"
+	QRDBService_BarrierOfficerList_FullMethodName                     = "/qrdb.v1.QRDBService/BarrierOfficerList"
+	QRDBService_BarrierShareClaimBegin_FullMethodName                 = "/qrdb.v1.QRDBService/BarrierShareClaimBegin"
+	QRDBService_BarrierShareClaimComplete_FullMethodName              = "/qrdb.v1.QRDBService/BarrierShareClaimComplete"
+	QRDBService_BarrierRecoveryOfficerRegister_FullMethodName         = "/qrdb.v1.QRDBService/BarrierRecoveryOfficerRegister"
+	QRDBService_BarrierRecoveryShareClaimBegin_FullMethodName         = "/qrdb.v1.QRDBService/BarrierRecoveryShareClaimBegin"
+	QRDBService_BarrierRecoveryShareClaimComplete_FullMethodName      = "/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete"
+	QRDBService_BarrierRecoveryGenerate_FullMethodName                = "/qrdb.v1.QRDBService/BarrierRecoveryGenerate"
+	QRDBService_BarrierRecoveryDelete_FullMethodName                  = "/qrdb.v1.QRDBService/BarrierRecoveryDelete"
+	QRDBService_BarrierRecoveryStatus_FullMethodName                  = "/qrdb.v1.QRDBService/BarrierRecoveryStatus"
+	QRDBService_BarrierQuorumBegin_FullMethodName                     = "/qrdb.v1.QRDBService/BarrierQuorumBegin"
+	QRDBService_BarrierQuorumSubmit_FullMethodName                    = "/qrdb.v1.QRDBService/BarrierQuorumSubmit"
+	QRDBService_BarrierRekeyStart_FullMethodName                      = "/qrdb.v1.QRDBService/BarrierRekeyStart"
+	QRDBService_BarrierOfficerRevoke_FullMethodName                   = "/qrdb.v1.QRDBService/BarrierOfficerRevoke"
+	QRDBService_CeremonyInitialize_FullMethodName                     = "/qrdb.v1.QRDBService/CeremonyInitialize"
+	QRDBService_CeremonyStatus_FullMethodName                         = "/qrdb.v1.QRDBService/CeremonyStatus"
+	QRDBService_CeremonySignCSR_FullMethodName                        = "/qrdb.v1.QRDBService/CeremonySignCSR"
+	QRDBService_TenantCreate_FullMethodName                           = "/qrdb.v1.QRDBService/TenantCreate"
+	QRDBService_TenantGet_FullMethodName                              = "/qrdb.v1.QRDBService/TenantGet"
+	QRDBService_TenantList_FullMethodName                             = "/qrdb.v1.QRDBService/TenantList"
+	QRDBService_TenantUpdate_FullMethodName                           = "/qrdb.v1.QRDBService/TenantUpdate"
+	QRDBService_SetTenantPlacementPolicy_FullMethodName               = "/qrdb.v1.QRDBService/SetTenantPlacementPolicy"
+	QRDBService_GetTenantPlacementPolicy_FullMethodName               = "/qrdb.v1.QRDBService/GetTenantPlacementPolicy"
+	QRDBService_TenantDelete_FullMethodName                           = "/qrdb.v1.QRDBService/TenantDelete"
+	QRDBService_TenantUpdateQuotas_FullMethodName                     = "/qrdb.v1.QRDBService/TenantUpdateQuotas"
+	QRDBService_TenantUpdateEntitlements_FullMethodName               = "/qrdb.v1.QRDBService/TenantUpdateEntitlements"
+	QRDBService_TenantSetRegistration_FullMethodName                  = "/qrdb.v1.QRDBService/TenantSetRegistration"
+	QRDBService_TenantGetRegistration_FullMethodName                  = "/qrdb.v1.QRDBService/TenantGetRegistration"
+	QRDBService_TenantSetEnrollment_FullMethodName                    = "/qrdb.v1.QRDBService/TenantSetEnrollment"
+	QRDBService_TenantGetEnrollment_FullMethodName                    = "/qrdb.v1.QRDBService/TenantGetEnrollment"
+	QRDBService_TenantListDeleted_FullMethodName                      = "/qrdb.v1.QRDBService/TenantListDeleted"
+	QRDBService_TenantReconcileDeleted_FullMethodName                 = "/qrdb.v1.QRDBService/TenantReconcileDeleted"
+	QRDBService_VolumePoolList_FullMethodName                         = "/qrdb.v1.QRDBService/VolumePoolList"
+	QRDBService_VolumePoolGet_FullMethodName                          = "/qrdb.v1.QRDBService/VolumePoolGet"
+	QRDBService_VolumePoolCreate_FullMethodName                       = "/qrdb.v1.QRDBService/VolumePoolCreate"
+	QRDBService_VolumePoolUpdate_FullMethodName                       = "/qrdb.v1.QRDBService/VolumePoolUpdate"
+	QRDBService_VolumePoolDelete_FullMethodName                       = "/qrdb.v1.QRDBService/VolumePoolDelete"
+	QRDBService_VolumePoolListTenants_FullMethodName                  = "/qrdb.v1.QRDBService/VolumePoolListTenants"
+	QRDBService_VolumePoolMoveTenant_FullMethodName                   = "/qrdb.v1.QRDBService/VolumePoolMoveTenant"
+	QRDBService_VolumePoolGetMove_FullMethodName                      = "/qrdb.v1.QRDBService/VolumePoolGetMove"
+	QRDBService_VolumePoolCancelMove_FullMethodName                   = "/qrdb.v1.QRDBService/VolumePoolCancelMove"
+	QRDBService_CredentialSubmit_FullMethodName                       = "/qrdb.v1.QRDBService/CredentialSubmit"
+	QRDBService_CredentialStrategy_FullMethodName                     = "/qrdb.v1.QRDBService/CredentialStrategy"
+	QRDBService_CredentialDelete_FullMethodName                       = "/qrdb.v1.QRDBService/CredentialDelete"
+	QRDBService_CredentialList_FullMethodName                         = "/qrdb.v1.QRDBService/CredentialList"
+	QRDBService_CredentialRotate_FullMethodName                       = "/qrdb.v1.QRDBService/CredentialRotate"
+	QRDBService_CredentialSetRotationPolicy_FullMethodName            = "/qrdb.v1.QRDBService/CredentialSetRotationPolicy"
+	QRDBService_CredentialRotationPolicy_FullMethodName               = "/qrdb.v1.QRDBService/CredentialRotationPolicy"
+	QRDBService_CredentialMigrationConflicts_FullMethodName           = "/qrdb.v1.QRDBService/CredentialMigrationConflicts"
+	QRDBService_CredentialResolveMigrationConflict_FullMethodName     = "/qrdb.v1.QRDBService/CredentialResolveMigrationConflict"
+	QRDBService_CredentialRetrieveVersion_FullMethodName              = "/qrdb.v1.QRDBService/CredentialRetrieveVersion"
+	QRDBService_CredentialListVersions_FullMethodName                 = "/qrdb.v1.QRDBService/CredentialListVersions"
+	QRDBService_CredentialGCExpired_FullMethodName                    = "/qrdb.v1.QRDBService/CredentialGCExpired"
+	QRDBService_CredentialSoftDelete_FullMethodName                   = "/qrdb.v1.QRDBService/CredentialSoftDelete"
+	QRDBService_CredentialUndelete_FullMethodName                     = "/qrdb.v1.QRDBService/CredentialUndelete"
+	QRDBService_CredentialDestroyVersions_FullMethodName              = "/qrdb.v1.QRDBService/CredentialDestroyVersions"
+	QRDBService_CredentialSetMetadata_FullMethodName                  = "/qrdb.v1.QRDBService/CredentialSetMetadata"
+	QRDBService_CredentialDescribe_FullMethodName                     = "/qrdb.v1.QRDBService/CredentialDescribe"
+	QRDBService_CredentialStore_FullMethodName                        = "/qrdb.v1.QRDBService/CredentialStore"
+	QRDBService_CredentialRetrieve_FullMethodName                     = "/qrdb.v1.QRDBService/CredentialRetrieve"
+	QRDBService_TenantDEKStatus_FullMethodName                        = "/qrdb.v1.QRDBService/TenantDEKStatus"
+	QRDBService_TenantDEKRotate_FullMethodName                        = "/qrdb.v1.QRDBService/TenantDEKRotate"
+	QRDBService_TenantDEKRetire_FullMethodName                        = "/qrdb.v1.QRDBService/TenantDEKRetire"
+	QRDBService_TenantDEKEncrypt_FullMethodName                       = "/qrdb.v1.QRDBService/TenantDEKEncrypt"
+	QRDBService_TenantDEKDecrypt_FullMethodName                       = "/qrdb.v1.QRDBService/TenantDEKDecrypt"
+	QRDBService_TenantDEKRewrap_FullMethodName                        = "/qrdb.v1.QRDBService/TenantDEKRewrap"
+	QRDBService_TenantDEKCreateKey_FullMethodName                     = "/qrdb.v1.QRDBService/TenantDEKCreateKey"
+	QRDBService_TenantDEKListKeys_FullMethodName                      = "/qrdb.v1.QRDBService/TenantDEKListKeys"
+	QRDBService_TenantDEKDisableKey_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKDisableKey"
+	QRDBService_TenantDEKDestroyKey_FullMethodName                    = "/qrdb.v1.QRDBService/TenantDEKDestroyKey"
+	QRDBService_TenantDEKRewrapKey_FullMethodName                     = "/qrdb.v1.QRDBService/TenantDEKRewrapKey"
+	QRDBService_CreateABACPolicy_FullMethodName                       = "/qrdb.v1.QRDBService/CreateABACPolicy"
+	QRDBService_GetABACPolicy_FullMethodName                          = "/qrdb.v1.QRDBService/GetABACPolicy"
+	QRDBService_ListABACPolicies_FullMethodName                       = "/qrdb.v1.QRDBService/ListABACPolicies"
+	QRDBService_UpdateABACPolicy_FullMethodName                       = "/qrdb.v1.QRDBService/UpdateABACPolicy"
+	QRDBService_DeleteABACPolicy_FullMethodName                       = "/qrdb.v1.QRDBService/DeleteABACPolicy"
+	QRDBService_CreateServicePrincipal_FullMethodName                 = "/qrdb.v1.QRDBService/CreateServicePrincipal"
+	QRDBService_GetServicePrincipal_FullMethodName                    = "/qrdb.v1.QRDBService/GetServicePrincipal"
+	QRDBService_ListServicePrincipals_FullMethodName                  = "/qrdb.v1.QRDBService/ListServicePrincipals"
+	QRDBService_DisableServicePrincipal_FullMethodName                = "/qrdb.v1.QRDBService/DisableServicePrincipal"
+	QRDBService_DeleteServicePrincipal_FullMethodName                 = "/qrdb.v1.QRDBService/DeleteServicePrincipal"
+	QRDBService_BindServicePrincipalCertificate_FullMethodName        = "/qrdb.v1.QRDBService/BindServicePrincipalCertificate"
+	QRDBService_CreateServicePrincipalClientCredential_FullMethodName = "/qrdb.v1.QRDBService/CreateServicePrincipalClientCredential"
+	QRDBService_UnbindServicePrincipalCredential_FullMethodName       = "/qrdb.v1.QRDBService/UnbindServicePrincipalCredential"
+	QRDBService_BackupCreate_FullMethodName                           = "/qrdb.v1.QRDBService/BackupCreate"
+	QRDBService_BackupList_FullMethodName                             = "/qrdb.v1.QRDBService/BackupList"
+	QRDBService_BackupGet_FullMethodName                              = "/qrdb.v1.QRDBService/BackupGet"
+	QRDBService_BackupDelete_FullMethodName                           = "/qrdb.v1.QRDBService/BackupDelete"
+	QRDBService_BackupRestore_FullMethodName                          = "/qrdb.v1.QRDBService/BackupRestore"
+	QRDBService_BackupVerify_FullMethodName                           = "/qrdb.v1.QRDBService/BackupVerify"
+	QRDBService_RebalanceGetShardStats_FullMethodName                 = "/qrdb.v1.QRDBService/RebalanceGetShardStats"
+	QRDBService_RebalanceCreatePlan_FullMethodName                    = "/qrdb.v1.QRDBService/RebalanceCreatePlan"
+	QRDBService_RebalanceExecute_FullMethodName                       = "/qrdb.v1.QRDBService/RebalanceExecute"
+	QRDBService_RebalanceGetImbalanceReport_FullMethodName            = "/qrdb.v1.QRDBService/RebalanceGetImbalanceReport"
+	QRDBService_Embed_FullMethodName                                  = "/qrdb.v1.QRDBService/Embed"
+	QRDBService_BatchEmbed_FullMethodName                             = "/qrdb.v1.QRDBService/BatchEmbed"
+	QRDBService_ListEmbeddingModels_FullMethodName                    = "/qrdb.v1.QRDBService/ListEmbeddingModels"
+	QRDBService_RAGIngestDocument_FullMethodName                      = "/qrdb.v1.QRDBService/RAGIngestDocument"
+	QRDBService_RAGQuery_FullMethodName                               = "/qrdb.v1.QRDBService/RAGQuery"
+	QRDBService_RAGDeleteDocument_FullMethodName                      = "/qrdb.v1.QRDBService/RAGDeleteDocument"
+	QRDBService_RAGListDocuments_FullMethodName                       = "/qrdb.v1.QRDBService/RAGListDocuments"
+	QRDBService_DatabaseSeal_FullMethodName                           = "/qrdb.v1.QRDBService/DatabaseSeal"
+	QRDBService_DatabaseUnseal_FullMethodName                         = "/qrdb.v1.QRDBService/DatabaseUnseal"
+	QRDBService_DatabaseBarrierStatus_FullMethodName                  = "/qrdb.v1.QRDBService/DatabaseBarrierStatus"
+	QRDBService_DatabaseBarrierOfficerRegister_FullMethodName         = "/qrdb.v1.QRDBService/DatabaseBarrierOfficerRegister"
+	QRDBService_DatabaseBarrierOfficerList_FullMethodName             = "/qrdb.v1.QRDBService/DatabaseBarrierOfficerList"
+	QRDBService_DatabaseBarrierShamirInitialize_FullMethodName        = "/qrdb.v1.QRDBService/DatabaseBarrierShamirInitialize"
+	QRDBService_DatabaseBarrierShareClaimBegin_FullMethodName         = "/qrdb.v1.QRDBService/DatabaseBarrierShareClaimBegin"
+	QRDBService_DatabaseBarrierShareClaimComplete_FullMethodName      = "/qrdb.v1.QRDBService/DatabaseBarrierShareClaimComplete"
+	QRDBService_DatabaseBarrierQuorumBegin_FullMethodName             = "/qrdb.v1.QRDBService/DatabaseBarrierQuorumBegin"
+	QRDBService_DatabaseBarrierQuorumSubmit_FullMethodName            = "/qrdb.v1.QRDBService/DatabaseBarrierQuorumSubmit"
+	QRDBService_DatabaseBarrierRekeyStart_FullMethodName              = "/qrdb.v1.QRDBService/DatabaseBarrierRekeyStart"
+	QRDBService_DatabaseBarrierOfficerRevoke_FullMethodName           = "/qrdb.v1.QRDBService/DatabaseBarrierOfficerRevoke"
+	QRDBService_DatabaseBarrierOfficerUnenrol_FullMethodName          = "/qrdb.v1.QRDBService/DatabaseBarrierOfficerUnenrol"
+	QRDBService_SQLQuery_FullMethodName                               = "/qrdb.v1.QRDBService/SQLQuery"
 )
 
 // QRDBServiceClient is the client API for QRDBService service.
@@ -1081,6 +1089,29 @@ type QRDBServiceClient interface {
 	UpdateABACPolicy(ctx context.Context, in *ABACPolicy, opts ...grpc.CallOption) (*ABACPolicy, error)
 	// DeleteABACPolicy removes one policy.
 	DeleteABACPolicy(ctx context.Context, in *ABACPolicyRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// CreateServicePrincipal creates an active service principal. A name the
+	// tenant already holds is AlreadyExists.
+	CreateServicePrincipal(ctx context.Context, in *CreateServicePrincipalRequest, opts ...grpc.CallOption) (*ServicePrincipal, error)
+	// GetServicePrincipal returns one service principal by its identifier.
+	GetServicePrincipal(ctx context.Context, in *ServicePrincipalRequest, opts ...grpc.CallOption) (*ServicePrincipal, error)
+	// ListServicePrincipals returns one page of the tenant's service
+	// principals, sorted by identifier.
+	ListServicePrincipals(ctx context.Context, in *ListServicePrincipalsRequest, opts ...grpc.CallOption) (*ListServicePrincipalsResponse, error)
+	// DisableServicePrincipal disables a service principal: a policy's allow
+	// that names it stops applying. A disabled one is returned unchanged.
+	DisableServicePrincipal(ctx context.Context, in *ServicePrincipalRequest, opts ...grpc.CallOption) (*ServicePrincipal, error)
+	// DeleteServicePrincipal removes a service principal for good.
+	DeleteServicePrincipal(ctx context.Context, in *ServicePrincipalRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// BindServicePrincipalCertificate binds a svc workload certificate of the
+	// tenant's own authority to a service principal, by its name and its
+	// issuer. A certificate already bound is AlreadyExists.
+	BindServicePrincipalCertificate(ctx context.Context, in *BindServicePrincipalCertificateRequest, opts ...grpc.CallOption) (*ServicePrincipal, error)
+	// CreateServicePrincipalClientCredential creates a client credential of a
+	// service principal. Its secret is in this answer and in no other.
+	CreateServicePrincipalClientCredential(ctx context.Context, in *ServicePrincipalRequest, opts ...grpc.CallOption) (*ServicePrincipalClientCredential, error)
+	// UnbindServicePrincipalCredential removes one credential of a service
+	// principal, with the stored secret of a client credential.
+	UnbindServicePrincipalCredential(ctx context.Context, in *UnbindServicePrincipalCredentialRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// BackupCreate captures a consistent snapshot of the selected shards (or
 	// all shards) and stores it as a named backup artifact.
 	BackupCreate(ctx context.Context, in *BackupCreateRequest, opts ...grpc.CallOption) (*BackupInfo, error)
@@ -3817,6 +3848,86 @@ func (c *qRDBServiceClient) DeleteABACPolicy(ctx context.Context, in *ABACPolicy
 	return out, nil
 }
 
+func (c *qRDBServiceClient) CreateServicePrincipal(ctx context.Context, in *CreateServicePrincipalRequest, opts ...grpc.CallOption) (*ServicePrincipal, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServicePrincipal)
+	err := c.cc.Invoke(ctx, QRDBService_CreateServicePrincipal_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) GetServicePrincipal(ctx context.Context, in *ServicePrincipalRequest, opts ...grpc.CallOption) (*ServicePrincipal, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServicePrincipal)
+	err := c.cc.Invoke(ctx, QRDBService_GetServicePrincipal_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) ListServicePrincipals(ctx context.Context, in *ListServicePrincipalsRequest, opts ...grpc.CallOption) (*ListServicePrincipalsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListServicePrincipalsResponse)
+	err := c.cc.Invoke(ctx, QRDBService_ListServicePrincipals_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) DisableServicePrincipal(ctx context.Context, in *ServicePrincipalRequest, opts ...grpc.CallOption) (*ServicePrincipal, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServicePrincipal)
+	err := c.cc.Invoke(ctx, QRDBService_DisableServicePrincipal_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) DeleteServicePrincipal(ctx context.Context, in *ServicePrincipalRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_DeleteServicePrincipal_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) BindServicePrincipalCertificate(ctx context.Context, in *BindServicePrincipalCertificateRequest, opts ...grpc.CallOption) (*ServicePrincipal, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServicePrincipal)
+	err := c.cc.Invoke(ctx, QRDBService_BindServicePrincipalCertificate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) CreateServicePrincipalClientCredential(ctx context.Context, in *ServicePrincipalRequest, opts ...grpc.CallOption) (*ServicePrincipalClientCredential, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServicePrincipalClientCredential)
+	err := c.cc.Invoke(ctx, QRDBService_CreateServicePrincipalClientCredential_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) UnbindServicePrincipalCredential(ctx context.Context, in *UnbindServicePrincipalCredentialRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_UnbindServicePrincipalCredential_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) BackupCreate(ctx context.Context, in *BackupCreateRequest, opts ...grpc.CallOption) (*BackupInfo, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(BackupInfo)
@@ -4878,6 +4989,29 @@ type QRDBServiceServer interface {
 	UpdateABACPolicy(context.Context, *ABACPolicy) (*ABACPolicy, error)
 	// DeleteABACPolicy removes one policy.
 	DeleteABACPolicy(context.Context, *ABACPolicyRequest) (*emptypb.Empty, error)
+	// CreateServicePrincipal creates an active service principal. A name the
+	// tenant already holds is AlreadyExists.
+	CreateServicePrincipal(context.Context, *CreateServicePrincipalRequest) (*ServicePrincipal, error)
+	// GetServicePrincipal returns one service principal by its identifier.
+	GetServicePrincipal(context.Context, *ServicePrincipalRequest) (*ServicePrincipal, error)
+	// ListServicePrincipals returns one page of the tenant's service
+	// principals, sorted by identifier.
+	ListServicePrincipals(context.Context, *ListServicePrincipalsRequest) (*ListServicePrincipalsResponse, error)
+	// DisableServicePrincipal disables a service principal: a policy's allow
+	// that names it stops applying. A disabled one is returned unchanged.
+	DisableServicePrincipal(context.Context, *ServicePrincipalRequest) (*ServicePrincipal, error)
+	// DeleteServicePrincipal removes a service principal for good.
+	DeleteServicePrincipal(context.Context, *ServicePrincipalRequest) (*emptypb.Empty, error)
+	// BindServicePrincipalCertificate binds a svc workload certificate of the
+	// tenant's own authority to a service principal, by its name and its
+	// issuer. A certificate already bound is AlreadyExists.
+	BindServicePrincipalCertificate(context.Context, *BindServicePrincipalCertificateRequest) (*ServicePrincipal, error)
+	// CreateServicePrincipalClientCredential creates a client credential of a
+	// service principal. Its secret is in this answer and in no other.
+	CreateServicePrincipalClientCredential(context.Context, *ServicePrincipalRequest) (*ServicePrincipalClientCredential, error)
+	// UnbindServicePrincipalCredential removes one credential of a service
+	// principal, with the stored secret of a client credential.
+	UnbindServicePrincipalCredential(context.Context, *UnbindServicePrincipalCredentialRequest) (*emptypb.Empty, error)
 	// BackupCreate captures a consistent snapshot of the selected shards (or
 	// all shards) and stores it as a named backup artifact.
 	BackupCreate(context.Context, *BackupCreateRequest) (*BackupInfo, error)
@@ -5756,6 +5890,30 @@ func (UnimplementedQRDBServiceServer) UpdateABACPolicy(context.Context, *ABACPol
 }
 func (UnimplementedQRDBServiceServer) DeleteABACPolicy(context.Context, *ABACPolicyRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteABACPolicy not implemented")
+}
+func (UnimplementedQRDBServiceServer) CreateServicePrincipal(context.Context, *CreateServicePrincipalRequest) (*ServicePrincipal, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateServicePrincipal not implemented")
+}
+func (UnimplementedQRDBServiceServer) GetServicePrincipal(context.Context, *ServicePrincipalRequest) (*ServicePrincipal, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetServicePrincipal not implemented")
+}
+func (UnimplementedQRDBServiceServer) ListServicePrincipals(context.Context, *ListServicePrincipalsRequest) (*ListServicePrincipalsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListServicePrincipals not implemented")
+}
+func (UnimplementedQRDBServiceServer) DisableServicePrincipal(context.Context, *ServicePrincipalRequest) (*ServicePrincipal, error) {
+	return nil, status.Error(codes.Unimplemented, "method DisableServicePrincipal not implemented")
+}
+func (UnimplementedQRDBServiceServer) DeleteServicePrincipal(context.Context, *ServicePrincipalRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteServicePrincipal not implemented")
+}
+func (UnimplementedQRDBServiceServer) BindServicePrincipalCertificate(context.Context, *BindServicePrincipalCertificateRequest) (*ServicePrincipal, error) {
+	return nil, status.Error(codes.Unimplemented, "method BindServicePrincipalCertificate not implemented")
+}
+func (UnimplementedQRDBServiceServer) CreateServicePrincipalClientCredential(context.Context, *ServicePrincipalRequest) (*ServicePrincipalClientCredential, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateServicePrincipalClientCredential not implemented")
+}
+func (UnimplementedQRDBServiceServer) UnbindServicePrincipalCredential(context.Context, *UnbindServicePrincipalCredentialRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnbindServicePrincipalCredential not implemented")
 }
 func (UnimplementedQRDBServiceServer) BackupCreate(context.Context, *BackupCreateRequest) (*BackupInfo, error) {
 	return nil, status.Error(codes.Unimplemented, "method BackupCreate not implemented")
@@ -10616,6 +10774,150 @@ func _QRDBService_DeleteABACPolicy_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_CreateServicePrincipal_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateServicePrincipalRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CreateServicePrincipal(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CreateServicePrincipal_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CreateServicePrincipal(ctx, req.(*CreateServicePrincipalRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_GetServicePrincipal_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ServicePrincipalRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).GetServicePrincipal(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_GetServicePrincipal_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).GetServicePrincipal(ctx, req.(*ServicePrincipalRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_ListServicePrincipals_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListServicePrincipalsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).ListServicePrincipals(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_ListServicePrincipals_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).ListServicePrincipals(ctx, req.(*ListServicePrincipalsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_DisableServicePrincipal_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ServicePrincipalRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).DisableServicePrincipal(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_DisableServicePrincipal_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).DisableServicePrincipal(ctx, req.(*ServicePrincipalRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_DeleteServicePrincipal_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ServicePrincipalRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).DeleteServicePrincipal(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_DeleteServicePrincipal_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).DeleteServicePrincipal(ctx, req.(*ServicePrincipalRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_BindServicePrincipalCertificate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BindServicePrincipalCertificateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).BindServicePrincipalCertificate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_BindServicePrincipalCertificate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).BindServicePrincipalCertificate(ctx, req.(*BindServicePrincipalCertificateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_CreateServicePrincipalClientCredential_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ServicePrincipalRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).CreateServicePrincipalClientCredential(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_CreateServicePrincipalClientCredential_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).CreateServicePrincipalClientCredential(ctx, req.(*ServicePrincipalRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_UnbindServicePrincipalCredential_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnbindServicePrincipalCredentialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).UnbindServicePrincipalCredential(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_UnbindServicePrincipalCredential_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).UnbindServicePrincipalCredential(ctx, req.(*UnbindServicePrincipalCredentialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_BackupCreate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BackupCreateRequest)
 	if err := dec(in); err != nil {
@@ -12232,6 +12534,38 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteABACPolicy",
 			Handler:    _QRDBService_DeleteABACPolicy_Handler,
+		},
+		{
+			MethodName: "CreateServicePrincipal",
+			Handler:    _QRDBService_CreateServicePrincipal_Handler,
+		},
+		{
+			MethodName: "GetServicePrincipal",
+			Handler:    _QRDBService_GetServicePrincipal_Handler,
+		},
+		{
+			MethodName: "ListServicePrincipals",
+			Handler:    _QRDBService_ListServicePrincipals_Handler,
+		},
+		{
+			MethodName: "DisableServicePrincipal",
+			Handler:    _QRDBService_DisableServicePrincipal_Handler,
+		},
+		{
+			MethodName: "DeleteServicePrincipal",
+			Handler:    _QRDBService_DeleteServicePrincipal_Handler,
+		},
+		{
+			MethodName: "BindServicePrincipalCertificate",
+			Handler:    _QRDBService_BindServicePrincipalCertificate_Handler,
+		},
+		{
+			MethodName: "CreateServicePrincipalClientCredential",
+			Handler:    _QRDBService_CreateServicePrincipalClientCredential_Handler,
+		},
+		{
+			MethodName: "UnbindServicePrincipalCredential",
+			Handler:    _QRDBService_UnbindServicePrincipalCredential_Handler,
 		},
 		{
 			MethodName: "BackupCreate",

@@ -136,6 +136,11 @@ type Identity struct {
 	// set it: no other authenticator, transport or caller can mark an
 	// identity delegated.
 	delegation *Delegation
+
+	// service is the service principal record this identity logged in as (see
+	// ServiceLoginOf). It is unexported for the same reason: only this
+	// package, after ServiceCredentials answered, sets it.
+	service *ServiceLogin
 }
 
 // RoleBinding grants Role within a tenant scope (tenant-scoped RBAC). It

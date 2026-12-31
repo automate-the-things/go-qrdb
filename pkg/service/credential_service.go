@@ -246,6 +246,54 @@ func (s *CredentialService) store(ctx context.Context) (*credentials.CredentialS
 	}
 }
 
+// ServicePrincipalSecrets reaches the secrets of service principals, which no
+// credential verb names, in the store of the tenant bound to the context. It is
+// for the node's own services and is served by no transport.
+type ServicePrincipalSecrets struct{ s *CredentialService }
+
+// NewServicePrincipalSecrets returns the service principals' secrets in the
+// stores of svc, or nil when svc is not a *CredentialService.
+func NewServicePrincipalSecrets(svc CredentialServicer) *ServicePrincipalSecrets {
+	s, ok := svc.(*CredentialService)
+	if !ok || s == nil {
+		return nil
+	}
+	return &ServicePrincipalSecrets{s: s}
+}
+
+// CredentialStore writes value as the secret ref.
+func (r *ServicePrincipalSecrets) CredentialStore(ctx context.Context, ref string, value []byte) error {
+	c, err := r.s.store(ctx)
+	if err != nil {
+		return err
+	}
+	return credentials.NewServicePrincipalSecrets(c).Store(ctx, ref, value)
+}
+
+// CredentialRetrieveBuffer returns the secret ref in a buffer the caller owns
+// and must Destroy.
+func (r *ServicePrincipalSecrets) CredentialRetrieveBuffer(ctx context.Context, ref string) (*secure.Buffer, error) {
+	c, err := r.s.store(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return credentials.NewServicePrincipalSecrets(c).Retrieve(ctx, ref)
+}
+
+// CredentialDelete removes the secret ref.
+func (r *ServicePrincipalSecrets) CredentialDelete(ctx context.Context, ref string) error {
+	c, err := r.s.store(ctx)
+	if err != nil {
+		return err
+	}
+	return credentials.NewServicePrincipalSecrets(c).Delete(ctx, ref)
+}
+
+// CredentialStrategy returns the strategy of the caller's store.
+func (r *ServicePrincipalSecrets) CredentialStrategy(ctx context.Context) (string, error) {
+	return r.s.CredentialStrategy(ctx)
+}
+
 // homeSourceBox lets an interface value sit behind an atomic.Pointer.
 type homeSourceBox struct{ source tenant.HomeStoreSource }
 
@@ -333,7 +381,8 @@ func (s *CredentialService) CredentialStrategy(ctx context.Context) (string, err
 	return c.Strategy(), nil
 }
 
-// CredentialList returns the names of every credential in the caller's store.
+// CredentialList returns the names of every credential in the caller's store,
+// without the reserved ones.
 func (s *CredentialService) CredentialList(ctx context.Context) ([]string, error) {
 	c, err := s.store(ctx)
 	if err != nil {

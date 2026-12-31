@@ -18,6 +18,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // PolicyEvaluator evaluates authorization requests against compiled
@@ -32,6 +34,7 @@ type PolicyEvaluator struct {
 	mu       sync.RWMutex
 	policies map[string][]*CompiledPolicy
 	count    int
+	services ServiceResolver
 }
 
 // NewPolicyEvaluator creates a new policy evaluator with an empty policy
@@ -110,7 +113,11 @@ func (e *PolicyEvaluator) Evaluate(ctx context.Context, req *CheckRequest) (*Che
 // the given tenants' policies, in the order given. The decorator uses this
 // to evaluate the TARGET tenant's policies plus the reserved system
 // tenant's platform-wide policies.
-func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, tenantIDs []string) (*CheckResponse, error) {
+//
+// The first of tenantIDs is the tenant the request targets. A service
+// principal of another tenant is allowed only by a policy of that one that
+// names it.
+func (e *PolicyEvaluator) EvaluateTenants(ctx context.Context, req *CheckRequest, tenantIDs []string) (*CheckResponse, error) {
 	startTime := time.Now()
 
 	// Validate request
@@ -123,6 +130,17 @@ func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, 
 	}
 
 	policies := e.applicablePolicies(tenantIDs)
+	service, err := e.resolveService(ctx, policies, &req.Subject)
+	if err != nil {
+		return nil, err
+	}
+	if service.replaced {
+		return nil, &serviceReplacedError{tenantID: service.tenantID, principalID: req.Subject.serviceID}
+	}
+	var target string
+	if len(tenantIDs) > 0 {
+		target = tenantid.Normalize(tenantIDs[0])
+	}
 
 	baseCtx := EvalContext{
 		Subject:  &req.Subject,
@@ -135,7 +153,7 @@ func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, 
 	// Pass 1: deny rules across ALL applicable policies. An explicit deny
 	// anywhere overrides any allow (deny-overrides combining).
 	for _, policy := range policies {
-		if !e.matchesSubject(policy.SubjectMatcher, &req.Subject) {
+		if !e.matchesSubject(policy.SubjectMatcher, &req.Subject, service.denied) {
 			continue
 		}
 		evalCtx := baseCtx
@@ -158,7 +176,7 @@ func (e *PolicyEvaluator) EvaluateTenants(_ context.Context, req *CheckRequest, 
 
 	// Pass 2: allow rules; first match wins.
 	for _, policy := range policies {
-		if !e.matchesSubject(policy.SubjectMatcher, &req.Subject) {
+		if !e.allowSelects(policy, &req.Subject, service, target) {
 			continue
 		}
 		evalCtx := baseCtx
@@ -278,7 +296,8 @@ func (e *PolicyEvaluator) validateCapturedVars(capturedVars map[string]string, s
 }
 
 // matchesSubject checks if a subject matches the policy's subject selector.
-func (e *PolicyEvaluator) matchesSubject(matcher *SubjectMatcher, subject *Subject) bool {
+// service decides whether the selector's service entries name the subject.
+func (e *PolicyEvaluator) matchesSubject(matcher *SubjectMatcher, subject *Subject, service func(entries map[string]bool) bool) bool {
 	// If no matcher is defined, match all subjects (policy applies to everyone)
 	if matcher == nil {
 		return true
@@ -341,10 +360,8 @@ func (e *PolicyEvaluator) matchesSubject(matcher *SubjectMatcher, subject *Subje
 	}
 
 	// Match services
-	if len(matcher.Services) > 0 {
-		if _, ok := matcher.Services[subject.ID]; ok {
-			return true
-		}
+	if len(matcher.Services) > 0 && service(matcher.Services) {
+		return true
 	}
 
 	// If we have identity constraints but none matched, return false

@@ -281,6 +281,38 @@ func TestDecorateABAC_ProgrammaticPolicies(t *testing.T) {
 	require.True(t, errors.As(err, &denied))
 }
 
+// activeServices resolves every service to one active record.
+type activeServices struct{}
+
+func (activeServices) ResolveService(context.Context, string, string) (abac.ServiceRecord, error) {
+	return abac.ServiceRecord{ID: "id-1", Active: true}, nil
+}
+
+// TestBuildAuthorizer_ServiceResolver verifies that the configured resolver
+// reaches the policy evaluator: the policy's allow for a service, which RBAC
+// refuses, applies with it and does not without it.
+func TestBuildAuthorizer_ServiceResolver(t *testing.T) {
+	policies := []*abac.Policy{{
+		APIVersion: "abac.qrdb.io/v1",
+		Kind:       abac.PolicyKind,
+		Metadata:   abac.PolicyMetadata{Name: "svc", Tenant: tenantid.System},
+		Spec: abac.PolicySpec{
+			Subjects: abac.SubjectSelector{Services: []string{"billing"}},
+			Rules:    []abac.Rule{{Name: "r", Effect: abac.EffectAllow, Actions: []string{"get"}, Resources: []string{"kv"}}},
+		},
+	}}
+	ctx := tenant.WithTenantID(context.Background(), tenantid.System)
+	service := auth.NewServicePrincipal("billing", tenantid.System, nil)
+
+	without, err := BuildAuthorizer(AuthorizerConfig{RoleService: adminRoleService(), ABACPolicies: policies})
+	require.NoError(t, err)
+	require.Error(t, without.Authorize(ctx, service, "kv", "get"))
+
+	with, err := BuildAuthorizer(AuthorizerConfig{RoleService: adminRoleService(), ABACPolicies: policies, ServiceResolver: activeServices{}})
+	require.NoError(t, err)
+	require.NoError(t, with.Authorize(ctx, service, "kv", "get"))
+}
+
 // TestBuildAuthorizer_ABACDisabledPolicySkipped drives the daemon's policy
 // input, auth.abac.policy_dir: a guardrail written with enabled: false must
 // not deny what RBAC allows.

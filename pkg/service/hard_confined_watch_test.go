@@ -372,7 +372,7 @@ func TestHardConfinedWatch_WatchPrefixOnAnOrdinaryPrefixIsNotWrapped(t *testing.
 	fake := &fakeWatch{}
 	w := NewHardConfinedWatch(fake)
 
-	watcher, err := w.WatchPrefix(ctx, "ordinary/")
+	watcher, err := w.WatchPrefix(ctx, "app/orders/")
 	if err != nil {
 		t.Fatalf("WatchPrefix(ordinary prefix): %v", err)
 	}

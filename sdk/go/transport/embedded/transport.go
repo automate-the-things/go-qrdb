@@ -42,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -126,17 +127,19 @@ type Transport struct {
 	// made with no identity on the context; see WithHolderActLimiter.
 	holderActLimiter HolderActLimitFunc
 
-	dekSvc        service.DEKServicer
-	policySvc     service.PolicyServicer
-	ceremonySvc   service.CeremonyServicer
-	ceremonyCA    ceremony.CeremonyCA
-	credentialSvc service.CredentialServicer
-	backupSvc     service.BackupServicer
-	rebalanceSvc  service.RebalanceServicer
-	embeddingSvc  service.EmbeddingServicer
-	ragSvc        service.RAGServicer
-	collectionSvc service.CollectionServicer
-	logSvc        service.LogService
+	dekSvc    service.DEKServicer
+	policySvc service.PolicyServicer
+	// servicePrincipals holds each tenant's service principal records.
+	servicePrincipals serviceprincipal.Store
+	ceremonySvc       service.CeremonyServicer
+	ceremonyCA        ceremony.CeremonyCA
+	credentialSvc     service.CredentialServicer
+	backupSvc         service.BackupServicer
+	rebalanceSvc      service.RebalanceServicer
+	embeddingSvc      service.EmbeddingServicer
+	ragSvc            service.RAGServicer
+	collectionSvc     service.CollectionServicer
+	logSvc            service.LogService
 	// logDatabase is the database the verifiable-log methods name. The log
 	// service is node-wide and takes the database in each request, so
 	// WithDatabase sets this rather than wrapping the service; empty means

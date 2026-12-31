@@ -223,6 +223,13 @@ than change the interface.
   is built with no prefixes. `node.ReservedCredentials` is the one way in: it
   acts on the core as the system tenant, and records its reads as well as its
   mutations on the audit trail.
+- **Service principals' secrets are not named credentials.** The secret of a
+  client credential is a record under `__sys:credential-service-principal/` in
+  the tenant's credential store (`CredentialService.ServicePrincipalSecrets`),
+  sealed under the same data key and moved with the store. A credential name may
+  be any non-blank string and leads only to `__sys:credentials/`, so no name
+  reaches or lists a secret and no name is taken from a caller. The embedded KV
+  refuses the prefix.
 - **One store per cluster.** `credentials.Store` is the seam; the service is
   built unbound (`NewCredentialService(cfg, nil, ...)`) by every composer
   (qrdbd, the SDK node, the embedded CLI server) and
