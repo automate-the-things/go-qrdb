@@ -75,6 +75,8 @@ func (s *qrdbServiceServer) BackupCreate(ctx context.Context, req *pb.BackupCrea
 		KeyRef:        req.GetKeyRef(),
 		Metadata:      req.GetMetadata(),
 		ShardIDs:      req.GetShardIds(),
+		Tenants:       req.GetTenants(),
+		Databases:     req.GetDatabases(),
 	})
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -132,6 +134,9 @@ func (s *qrdbServiceServer) BackupRestore(ctx context.Context, req *pb.BackupRes
 		ValidateFirst:    req.GetValidateFirst(),
 		DecryptionKeyRef: req.GetDecryptionKeyRef(),
 		AllowPlaintext:   req.GetAllowPlaintext(),
+		Tenants:          req.GetTenants(),
+		Databases:        req.GetDatabases(),
+		Online:           true,
 	})
 	if err != nil {
 		return nil, mapServiceError(err)

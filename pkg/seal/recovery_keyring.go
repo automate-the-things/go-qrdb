@@ -265,3 +265,76 @@ func (b *StorageBarrier) importRecoveryKeyring(ctx context.Context, blob []byte)
 	b.initializedAt.Store(initAt)
 	return sealed, nil
 }
+
+// ErrRecoveryKeyringReplaceUnsealed refuses ReplaceRecoveryKeyring on an
+// unsealed barrier: a barrier its own record opens keeps that record.
+var ErrRecoveryKeyringReplaceUnsealed = errors.New("qrdb/seal: a recovery keyring replaces only a sealed barrier's record")
+
+// ErrRecoveryKeyringReplaceConflict refuses ReplaceRecoveryKeyring when the
+// barrier's root-key record or recovery wrap changed while the replacement
+// was being prepared: nothing is written.
+var ErrRecoveryKeyringReplaceConflict = errors.New("qrdb/seal: the barrier's key records changed during the recovery keyring replacement")
+
+// ReplaceRecoveryKeyring installs a carried recovery keyring over a sealed
+// barrier's stale record: the raft boot restore's path for a volume tenant
+// whose pool kept a record sealed under a system barrier the wiped node no
+// longer has (plan 1777 F18, part 3). It replaces only the root-key record
+// and the recovery-domain wrap, exactly as ImportRecoveryKeyring writes them
+// on an empty barrier, and the barrier stays sealed until a recovery quorum
+// opens it. Nothing is wrapped under the operator or system key.
+//
+// The replacement is validated before anything is written, and both
+// records are written in one guarded batch over the stale ones: there is no
+// point at which the barrier holds neither the old records nor the new, so
+// a process failure or a cancelled context leaves one complete set.
+func (b *StorageBarrier) ReplaceRecoveryKeyring(ctx context.Context, blob []byte) error {
+	if !b.IsSealed() {
+		return ErrRecoveryKeyringReplaceUnsealed
+	}
+	if !IsRecoveryKeyring(blob) {
+		return ErrRecoveryKeyringInvalid
+	}
+	record, recovery, sealed, err := parseRecoveryKeyring(blob)
+	if err != nil {
+		return err
+	}
+	batch, ok := b.base.(guardedBatchBackend)
+	if !ok {
+		return &kvstore.GuardedBatchUnsupportedError{Err: ErrGuardedBatchUnsupported}
+	}
+	writes := []kvstore.KV{
+		{Key: b.config.RootKeyPath, Value: record},
+		{Key: b.wrappedKeyPath(DomainRecovery), Value: recovery},
+	}
+	guards := make([]kvstore.Guard, 0, len(writes))
+	for _, w := range writes {
+		exists, err := b.base.Exists(ctx, w.Key)
+		if err != nil {
+			return err
+		}
+		g := kvstore.Guard{Key: w.Key}
+		if exists {
+			if g.Value, err = b.base.Get(ctx, w.Key); err != nil {
+				return err
+			}
+		}
+		guards = append(guards, g)
+	}
+	swapped, err := batch.PutAllIfAllUnchanged(ctx, guards, writes)
+	if err != nil {
+		return err
+	}
+	if !swapped {
+		return ErrRecoveryKeyringReplaceConflict
+	}
+	initAt := time.Now().UTC()
+	b.initializedAt.Store(initAt)
+	if err := b.persistMetadata(ctx, barrierMetadata{InitializedAt: initAt}); err != nil {
+		emitAudit(b.config.AuditLogger, "replace-recovery-keyring", "barrier", b.config.RootKeyPath,
+			"deny", map[string]string{"error": err.Error()})
+		return err
+	}
+	emitAudit(b.config.AuditLogger, "replace-recovery-keyring", "barrier", b.config.RootKeyPath,
+		"allow", map[string]string{"replaced": "stale-record", "strategy": string(sealed.Strategy)})
+	return nil
+}

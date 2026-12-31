@@ -116,6 +116,11 @@ type TenantHostRegistry struct {
 	// drains them before it touches the barrier. See tenant_home_admission.go.
 	homeOps sync.Map // tenantID -> *homeOpGate
 
+	// writes is the tenant write fence a backup holds (FenceWrites):
+	// AdmitHome and every tenant Host's data-plane proposals admit against
+	// it. See tenant_write_fence.go.
+	writes tenantWriteFence
+
 	// onMigrationPhase, when set, observes each journal checkpoint
 	// MigrateEncryption writes, after it is durable; onHomeDrainWait observes
 	// a drain that found operations in flight, before it waits. Tests set
@@ -378,7 +383,7 @@ func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, hono
 		return nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: err}
 	}
 	defer done()
-	th, err := newTenantHost(ctx, tenantID, dataRoot, tb, r.importSessionCfg, r.indexCfg, r.tsCfg, r.raftCfg, r.watchHubOpts, r.logger, r.dataFeatures)
+	th, err := newTenantHost(ctx, tenantID, dataRoot, tb, r.importSessionCfg, r.indexCfg, r.tsCfg, r.raftCfg, r.watchHubOpts, &r.writes, r.logger, r.dataFeatures)
 	if err != nil {
 		return nil, err
 	}

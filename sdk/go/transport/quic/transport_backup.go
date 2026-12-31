@@ -31,6 +31,9 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RequireBackupScope(ctx, t.Capabilities, "CreateBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
+	}
 
 	payload, err := proto.Marshal(&pb.BackupCreateRequest{
 		Destination:   req.Destination,
@@ -40,6 +43,8 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 		KeyRef:        req.KeyRef,
 		Metadata:      req.Metadata,
 		ShardIds:      req.ShardIDs,
+		Tenants:       req.Tenants,
+		Databases:     req.Databases,
 	})
 	if err != nil {
 		return nil, &transport.RequestError{Method: "CreateBackup", Err: err}
@@ -124,10 +129,15 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RequireBackupScope(ctx, t.Capabilities, "RestoreBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
+	}
 
 	payload, err := proto.Marshal(&pb.BackupRestoreRequest{
 		BackupId:         req.BackupID,
 		TargetShards:     req.TargetShards,
+		Tenants:          req.Tenants,
+		Databases:        req.Databases,
 		ValidateFirst:    req.ValidateFirst,
 		DecryptionKeyRef: req.DecryptionKeyRef,
 		AllowPlaintext:   req.AllowPlaintext,

@@ -89,7 +89,7 @@ func TestTenantShards_StartWithRaftSettings(t *testing.T) {
 		return f.Services(ctx, "rs", "db")
 	}
 	volume := func(cfg qrdbconfig.RaftConfig) (*DatabaseServices, error) {
-		th, err := newTenantHost(ctx, "vs", volRoot, volTenant, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, cfg, nil, volTestLogger())
+		th, err := newTenantHost(ctx, "vs", volRoot, volTenant, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, cfg, nil, nil, volTestLogger())
 		if err != nil {
 			return nil, err
 		}

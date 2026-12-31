@@ -180,7 +180,7 @@ func TestEffectiveCapabilities_StandaloneProfile(t *testing.T) {
 		t.Error("core kv/batch/index must be true in every mode")
 	}
 	for name, v := range map[string]bool{
-		"cluster": caps.Cluster, "backup": caps.Backup,
+		"cluster":   caps.Cluster,
 		"rebalance": caps.Rebalance, "etcd": caps.Etcd,
 	} {
 		if v {
@@ -188,7 +188,8 @@ func TestEffectiveCapabilities_StandaloneProfile(t *testing.T) {
 		}
 	}
 	for name, v := range map[string]bool{
-		"mvcc": caps.MVCC, "watch": caps.Watch, "lease": caps.Lease, "lock": caps.Lock,
+		"backup": caps.Backup,
+		"mvcc":   caps.MVCC, "watch": caps.Watch, "lease": caps.Lease, "lock": caps.Lock,
 	} {
 		if !v {
 			t.Errorf("standalone profile: %s = false, want true (served in both modes)", name)

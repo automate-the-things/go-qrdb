@@ -27,16 +27,18 @@ import (
 )
 
 var (
-	errKeyringGet   = errors.New("get refused")
-	errKeyringBatch = errors.New("guarded batch refused")
+	errKeyringExists = errors.New("exists refused")
+	errKeyringGet    = errors.New("get refused")
+	errKeyringBatch  = errors.New("guarded batch refused")
 )
 
 // keyringFaultBackend fails the one backend step of a recovery keyring
-// export or import its fields name, and otherwise passes through to the
+// export, import or replace its fields name, and otherwise passes through to the
 // barrier's real backend.
 type keyringFaultBackend struct {
 	StorageBackend
 
+	existsErr  error  // every Exists fails
 	getErrKey  string // Get of this key fails
 	batchErr   error  // the guarded batch fails
 	notSwapped bool   // the guarded batch reports a guard that does not hold
@@ -465,5 +467,101 @@ func TestRecoveryKeyring_ExportWaitsForAnAdoption(t *testing.T) {
 	}}
 	if blob, err := b.ExportRecoveryKeyring(ctx); !errors.Is(err, ErrRootKeyAdopted) || blob != nil {
 		t.Fatalf("export after an adoption = %d bytes, %v; want ErrRootKeyAdopted", len(blob), err)
+	}
+}
+
+func (k keyringFaultBackend) Exists(ctx context.Context, key string) (bool, error) {
+	if k.existsErr != nil {
+		return false, k.existsErr
+	}
+	return k.StorageBackend.Exists(ctx, key)
+}
+
+// plainBackend hides every optional capability of the backend it wraps, so
+// the barrier sees a store with no guarded batch.
+type plainBackend struct {
+	StorageBackend
+}
+
+// staleSealedBarrier is a sealed barrier holding its own root-key record and
+// recovery wrap, as a pool kept them.
+func staleSealedBarrier(t *testing.T) *StorageBarrier {
+	t.Helper()
+	stale := newRecoveryKeyringSource(t)
+	if _, err := stale.b.GenerateRecoveryKeys(context.Background(), 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.b.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	return stale.b
+}
+
+// A replacement that cannot be written as one guarded batch writes nothing:
+// a backend without the batch, a failed read of the record it guards, a
+// failed batch and a batch whose guards no longer hold each leave the stale
+// records in place.
+func TestRecoveryKeyring_ReplaceRefusals(t *testing.T) {
+	ctx := context.Background()
+	blob := exportedRecoveryKeyring(t)
+
+	check := func(name string, dst *StorageBarrier, real StorageBackend, match func(error) bool) {
+		t.Helper()
+		paths := []string{dst.config.RootKeyPath, dst.wrappedKeyPath(DomainRecovery)}
+		before := make(map[string]string, len(paths))
+		for _, p := range paths {
+			v, err := real.Get(ctx, p)
+			if err != nil {
+				t.Fatalf("%s: stale record %s: %v", name, p, err)
+			}
+			before[p] = string(v)
+		}
+		err := dst.ReplaceRecoveryKeyring(ctx, blob)
+		if !match(err) {
+			t.Fatalf("%s: replace = %v", name, err)
+		}
+		for _, p := range paths {
+			if v, err := real.Get(ctx, p); err != nil || string(v) != before[p] {
+				t.Fatalf("%s: record %s changed (err %v)", name, p, err)
+			}
+		}
+		if !dst.IsSealed() {
+			t.Fatalf("%s: the barrier unsealed", name)
+		}
+	}
+
+	dst := staleSealedBarrier(t)
+	real := dst.base
+	dst.base = plainBackend{StorageBackend: real}
+	check("no guarded batch", dst, real, func(err error) bool {
+		var ue *kvstore.GuardedBatchUnsupportedError
+		return errors.As(err, &ue) && errors.Is(err, ErrGuardedBatchUnsupported)
+	})
+
+	faults := map[string]struct {
+		edit func(k *keyringFaultBackend, dst *StorageBarrier)
+		want error
+	}{
+		"exists fails":    {func(k *keyringFaultBackend, _ *StorageBarrier) { k.existsErr = errKeyringExists }, errKeyringExists},
+		"guard get fails": {func(k *keyringFaultBackend, dst *StorageBarrier) { k.getErrKey = dst.config.RootKeyPath }, errKeyringGet},
+		"batch fails":     {func(k *keyringFaultBackend, _ *StorageBarrier) { k.batchErr = errKeyringBatch }, errKeyringBatch},
+		"guards changed":  {func(k *keyringFaultBackend, _ *StorageBarrier) { k.notSwapped = true }, ErrRecoveryKeyringReplaceConflict},
+	}
+	for name, f := range faults {
+		dst := staleSealedBarrier(t)
+		real := dst.base
+		k := keyringFaultBackend{StorageBackend: real}
+		f.edit(&k, dst)
+		dst.base = k
+		want := f.want
+		check(name, dst, real, func(err error) bool { return errors.Is(err, want) })
+	}
+
+	// A keyring that passes IsRecoveryKeyring but whose record is of the
+	// Shamir strategy is refused before anything is read.
+	dst = staleSealedBarrier(t)
+	shamir := mutateKeyring(t, blob, func(s *SealedRootKey, _ *wrappedRootKey) { s.Strategy = StrategyShamir })
+	if err := dst.ReplaceRecoveryKeyring(ctx, shamir); !errors.Is(err, ErrImportSealedBlobShamir) {
+		t.Fatalf("shamir keyring: replace = %v, want ErrImportSealedBlobShamir", err)
 	}
 }

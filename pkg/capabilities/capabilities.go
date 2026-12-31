@@ -63,6 +63,12 @@ type Capabilities struct {
 	Index       bool `json:"index"`
 	Cluster     bool `json:"cluster"`
 	Backup      bool `json:"backup"`
+	// BackupScope reports that a backup create or restore honours a tenant
+	// or database selection (go-qrdb#1777). It is Backup on every build that
+	// carries the selection; a server older than it drops the selection and
+	// works on the whole node, so a client refuses a scoped request to a
+	// node that does not report it.
+	BackupScope bool `json:"backupScope"`
 	Rebalance   bool `json:"rebalance"`
 	TimeSeries  bool `json:"timeSeries"`
 	Vector      bool `json:"vector"`
@@ -143,6 +149,7 @@ func Get() Capabilities {
 		c := *sealed
 		c.UnencryptedAtRest = slices.Clone(c.UnencryptedAtRest)
 		c.WireVersion = WireVersion
+		c.BackupScope = c.Backup
 		return c
 	}
 
@@ -167,6 +174,7 @@ func Get() Capabilities {
 		Index:       true,
 		Cluster:     true,
 		Backup:      true,
+		BackupScope: true,
 		Rebalance:   true,
 		TimeSeries:  ts,
 		Vector:      vec,

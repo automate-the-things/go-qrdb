@@ -60,6 +60,14 @@ func toolBackupCreate() mcp.Tool {
 		mcp.WithArray("shard_ids",
 			mcp.Description("Optional list of shard IDs to back up. Empty backs up all shards."),
 		),
+		mcp.WithArray("tenants",
+			mcp.Description("Standalone node only: tenant IDs whose units to back up. Empty backs up every unit."),
+			mcp.WithStringItems(),
+		),
+		mcp.WithArray("databases",
+			mcp.Description("Standalone node only: database names to back up. Empty backs up every database."),
+			mcp.WithStringItems(),
+		),
 	)
 }
 
@@ -75,7 +83,17 @@ func handleBackupCreate(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
 			return nil, &ToolError{Tool: "qrdb_backup_create", Err: err}
 		}
 
+		tenants, err := parseOpaqueStringList(req, "tenants")
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_create", Err: err}
+		}
+		databases, err := parseOpaqueStringList(req, "databases")
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_create", Err: err}
+		}
 		info, err := svc.CreateBackup(ctx, service.BackupOptions{
+			Tenants:       tenants,
+			Databases:     databases,
 			Destination:   destination,
 			Compression:   service.CompressionType(mcp.ParseString(req, "compression", "")),
 			Encryption:    service.EncryptionType(mcp.ParseString(req, "encryption", "")),
@@ -171,6 +189,14 @@ func toolBackupRestore() mcp.Tool {
 		mcp.WithArray("target_shards",
 			mcp.Description("Optional list of shard IDs to restore. Empty restores all captured shards."),
 		),
+		mcp.WithArray("tenants",
+			mcp.Description("Standalone node only: tenant IDs whose units to restore. Empty restores every captured unit."),
+			mcp.WithStringItems(),
+		),
+		mcp.WithArray("databases",
+			mcp.Description("Standalone node only: database names to restore. Empty restores every captured database."),
+			mcp.WithStringItems(),
+		),
 		mcp.WithBoolean("validate_first",
 			mcp.Description("Verify backup integrity before restoring."),
 		),
@@ -195,12 +221,23 @@ func handleBackupRestore(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
 			return nil, &ToolError{Tool: "qrdb_backup_restore", Err: err}
 		}
 
+		tenants, err := parseOpaqueStringList(req, "tenants")
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_restore", Err: err}
+		}
+		databases, err := parseOpaqueStringList(req, "databases")
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_restore", Err: err}
+		}
 		result, err := svc.RestoreBackup(ctx, service.RestoreOptions{
+			Tenants:          tenants,
+			Databases:        databases,
 			BackupID:         backupID,
 			TargetShards:     targetShards,
 			ValidateFirst:    mcp.ParseBoolean(req, "validate_first", false),
 			DecryptionKeyRef: mcp.ParseString(req, "decryption_key_ref", ""),
 			AllowPlaintext:   mcp.ParseBoolean(req, "allow_plaintext", false),
+			Online:           true,
 		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_backup_restore", Err: err}

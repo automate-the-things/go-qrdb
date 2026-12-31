@@ -341,6 +341,34 @@ func (b *LocalBackend) Close() error {
 	return b.sm.Close(context.Background())
 }
 
+// ReloadRevision has the engine re-read the revision counter persisted in
+// its storage, for records an online restore imported beneath it while the
+// caller held Fence. An engine that keeps no such counter has nothing to do.
+func (b *LocalBackend) ReloadRevision() error {
+	if r, ok := b.sm.(interface{ ReloadRevision() error }); ok {
+		return r.ReloadRevision()
+	}
+	return nil
+}
+
+// ReloadIndexes rebuilds the state machine's index set from its store's
+// index catalog (MVCCEngine.ReloadIndexes); a state machine without
+// indexes has nothing to reload.
+func (b *LocalBackend) ReloadIndexes() error {
+	if r, ok := b.sm.(interface{ ReloadIndexes() error }); ok {
+		return r.ReloadIndexes()
+	}
+	return nil
+}
+
+// ReloadLeases has the state machine's lessor rebuild from its lease table.
+func (b *LocalBackend) ReloadLeases() error {
+	if r, ok := b.sm.(interface{ ReloadLeases() error }); ok {
+		return r.ReloadLeases()
+	}
+	return nil
+}
+
 // Fence holds the applier token until the returned release is called: every
 // proposal waits (it is not refused) while the fence is held, so a backup
 // reads one consistent cut of the state machine. It waits for the Update in

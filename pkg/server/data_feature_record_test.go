@@ -45,7 +45,7 @@ func newDataFeatureTenantHost(t *testing.T, rec dataFeatureRecord) (*tenantHost,
 	t.Helper()
 	reg := newVolumePooledRegistry(t)
 	dataRoot, tb := registerVolumeTenant(t, reg, "t1")
-	th, err := newTenantHost(context.Background(), "t1", dataRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, qrdbconfig.RaftConfig{}, nil, volTestLogger(), rec)
+	th, err := newTenantHost(context.Background(), "t1", dataRoot, tb, qrdbconfig.ImportSessionConfig{}, qrdbconfig.IndexConfig{}, qrdbconfig.TimeSeriesConfig{}, qrdbconfig.RaftConfig{}, nil, nil, volTestLogger(), rec)
 	if err != nil {
 		t.Fatalf("newTenantHost: %v", err)
 	}

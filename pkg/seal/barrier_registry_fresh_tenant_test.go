@@ -553,3 +553,45 @@ func TestTenantBarrier_ScanStoredAndDecrypt(t *testing.T) {
 		t.Fatalf("Decrypt on a sealed barrier = %v, want ErrSealed", err)
 	}
 }
+
+func TestCarriedKeyringInstallError_NamesTenantAndWrapsCause(t *testing.T) {
+	cause := errors.New("record refused")
+	err := error(&CarriedKeyringInstallError{TenantID: "t9", Err: cause})
+	if !errors.Is(err, cause) {
+		t.Fatal("CarriedKeyringInstallError does not unwrap to its cause")
+	}
+	if msg := err.Error(); !strings.Contains(msg, "t9") || !strings.Contains(msg, cause.Error()) {
+		t.Fatalf("error text %q does not name the tenant and the cause", msg)
+	}
+}
+
+// A carried keyring for a tenant this node never registered, or a carried
+// value that is not a keyring, is an install error and stays carried; a
+// tenant with nothing carried installs nothing.
+func TestInstallCarriedKeyring_Refusals(t *testing.T) {
+	ctx := context.Background()
+	reg, _, _ := newPooledRegistryUnsealed(t)
+
+	if installed, err := reg.installCarriedKeyring(ctx, "none"); installed || err != nil {
+		t.Fatalf("nothing carried: installed=%v err=%v", installed, err)
+	}
+
+	reg.SetCarriedRecoveryKeyrings(map[string][]byte{"unregistered": []byte("keyring"), "empty": nil})
+	if reg.hasCarriedKeyring("empty") {
+		t.Fatal("an empty keyring was carried")
+	}
+	installed, err := reg.installCarriedKeyring(ctx, "unregistered")
+	var ie *CarriedKeyringInstallError
+	if installed || !errors.As(err, &ie) || ie.TenantID != "unregistered" {
+		t.Fatalf("unregistered tenant: installed=%v err=%v", installed, err)
+	}
+	if !reg.hasCarriedKeyring("unregistered") {
+		t.Fatal("a failed install consumed the keyring")
+	}
+
+	reg.carriedKeyrings.Store("odd", "not bytes")
+	installed, err = reg.installCarriedKeyring(ctx, "odd")
+	if installed || !errors.As(err, &ie) || ie.TenantID != "odd" {
+		t.Fatalf("non-keyring value: installed=%v err=%v", installed, err)
+	}
+}
