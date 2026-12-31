@@ -195,9 +195,9 @@ outside it notices. If your certificates are checked by external relying parties
 deployment needs the go-xkms certificate provider, which adds CRL and OCSP.
 Until then, short TTLs are the mitigation.
 
-**`qrdb ca info` and `qrdb ca bundle` returned a list of certificates.** They
-are aliases for `list`. CA-only metadata and a CA+chain bundle export are not
-exposed through the SDK.
+**`qrdb ca info` and `qrdb ca bundle` only print the group's help.** Neither is
+a command. `qrdb ca list` lists the issued certificates; CA-only metadata and a
+CA+chain bundle export are not exposed through the SDK.
 
 **`qrdb certs` is an unknown command.** The CA command group is `qrdb ca`.
 The REST paths are `/certs/...`.
