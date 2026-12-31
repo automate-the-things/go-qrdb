@@ -55,9 +55,18 @@ type fault struct {
 
 	mu      sync.Mutex
 	pending []Target
+	stops   stopLog
 }
 
-var _ Nemesis = (*fault)(nil)
+// stopFault is a fault that can end a target's server.
+type stopFault struct{ *fault }
+
+var (
+	_ Nemesis = (*fault)(nil)
+	_ Stopper = stopFault{}
+)
+
+func (f stopFault) Stops(node string) (bool, uint64) { return f.stops.get(node) }
 
 func (f *fault) Name() string { return f.name }
 
@@ -82,10 +91,12 @@ func (f *fault) Inject(ctx context.Context, targets []Target) error {
 		return err
 	}
 	for _, t := range targets {
+		f.stops.hold(t.Name())
 		err := inject(ctx, t)
 		// A target that refused the primitive was not touched; every other
 		// outcome, failure included, may have changed the node.
 		if errors.Is(err, ErrUnsupported) {
+			f.stops.release(t.Name())
 			return &FaultError{Nemesis: f.name, Op: "inject", Node: t.Name(), Err: err}
 		}
 		f.pending = append(f.pending, t)
@@ -105,7 +116,9 @@ func (f *fault) Heal(ctx context.Context) error {
 		if err := f.heal(ctx, t); err != nil {
 			failed = append(failed, t)
 			errs = append(errs, &FaultError{Nemesis: f.name, Op: "heal", Node: t.Name(), Err: err})
+			continue
 		}
+		f.stops.release(t.Name())
 	}
 	f.pending = failed
 	return errors.Join(errs...)
@@ -176,7 +189,7 @@ func KillSealed() Nemesis {
 // kill is the SIGKILL fault whose targets must satisfy can and whose heal is
 // heal.
 func kill(can func(Target) bool, heal step) Nemesis {
-	return &fault{
+	return stopFault{&fault{
 		name: "kill",
 		plan: func(_ context.Context, targets []Target) (step, error) {
 			for _, t := range targets {
@@ -187,7 +200,7 @@ func kill(can func(Target) bool, heal step) Nemesis {
 			return signalStep(syscall.SIGKILL), nil
 		},
 		heal: heal,
-	}
+	}}
 }
 
 // Pause is the SIGSTOP/SIGCONT fault: Inject stops each target's server

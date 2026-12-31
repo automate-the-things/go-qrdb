@@ -113,7 +113,10 @@ type RunRecord struct {
 	// Workload is the workload configuration with its credentials removed.
 	Workload workload.Config `json:"workload"`
 	Declared Declared        `json:"declared"`
-	Stats    WorkloadStats   `json:"stats"`
+	// Watched names the nodes whose server state the run read throughout; an
+	// exit of any other node is seen only through what it breaks.
+	Watched []string      `json:"watched,omitempty"`
+	Stats   WorkloadStats `json:"stats"`
 	// Replicas is the E3 observation, Liveness the E4 one.
 	Replicas Observation `json:"replicas"`
 	Liveness Observation `json:"liveness"`
