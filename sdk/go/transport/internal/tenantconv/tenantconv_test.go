@@ -27,8 +27,8 @@ func TestToTenantEnrollment(t *testing.T) {
 		t.Errorf("nil response = %+v, want nil", got)
 	}
 	at := time.Date(2026, 6, 27, 9, 0, 0, 0, time.UTC)
-	want := transport.TenantEnrollment{TenantID: "acme", EKRequired: true, EKRequiredSet: true, UpdatedAt: at, UpdatedBy: "ada"}
-	got := ToTenantEnrollment(&pb.TenantEnrollmentResponse{TenantId: "acme", EkRequired: true, EkRequiredSet: true, UpdatedAt: "2026-06-27T09:00:00Z", UpdatedBy: "ada"})
+	want := transport.TenantEnrollment{TenantID: "acme", EKRequired: true, EKRequiredSet: true, EndorsementEnabled: true, EndorsementEnabledSet: true, UpdatedAt: at, UpdatedBy: "ada"}
+	got := ToTenantEnrollment(&pb.TenantEnrollmentResponse{TenantId: "acme", EkRequired: true, EkRequiredSet: true, EndorsementEnabled: true, EndorsementEnabledSet: true, UpdatedAt: "2026-06-27T09:00:00Z", UpdatedBy: "ada"})
 	if *got != want {
 		t.Errorf("full response = %+v, want %+v", got, want)
 	}

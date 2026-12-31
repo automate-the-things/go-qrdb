@@ -300,7 +300,7 @@ func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetT
 	if req == nil {
 		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
 	}
-	resp, err := t.client.TenantSetEnrollment(ctx, &pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired})
+	resp, err := t.client.TenantSetEnrollment(ctx, &pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired, EndorsementEnabled: req.EndorsementEnabled})
 	if err != nil {
 		return nil, mapGRPCError("SetTenantEnrollment", err)
 	}

@@ -55,6 +55,7 @@ func Run(t *testing.T, start func(t *testing.T, tenants *authtest.Tenants, svc *
 	}{
 		{"refused changes store nothing", served, checkRefusedChanges},
 		{"round trip", served, checkRoundTrip},
+		{"one setting at a time", served, checkOneSettingAtATime},
 		{"not configured", bare, checkNotConfigured},
 		{"closed", served, checkClosed},
 	} {
@@ -106,15 +107,48 @@ func checkRoundTrip(ctx context.Context, c Client) error {
 	if err != nil {
 		return fmt.Errorf("SetTenantEnrollment: %w", err)
 	}
-	if stored.TenantID != "acme" || stored.EKRequired || !stored.EKRequiredSet || stored.UpdatedAt.IsZero() {
+	if stored.TenantID != "acme" || stored.EKRequired || !stored.EKRequiredSet || stored.EndorsementEnabled || stored.EndorsementEnabledSet || stored.UpdatedAt.IsZero() {
 		return fmt.Errorf("set answered %+v, want acme's stored opt-out", stored)
 	}
 	got, err := get(ctx, c, "acme")
 	if err != nil {
 		return fmt.Errorf("GetTenantEnrollment: %w", err)
 	}
-	if !got.UpdatedAt.Equal(stored.UpdatedAt) || got.EKRequired || !got.EKRequiredSet || got.UpdatedBy != stored.UpdatedBy {
+	if !got.UpdatedAt.Equal(stored.UpdatedAt) || got.EKRequired || !got.EKRequiredSet || got.EndorsementEnabled || got.EndorsementEnabledSet || got.UpdatedBy != stored.UpdatedBy {
 		return fmt.Errorf("read back %+v, want %+v", got, stored)
+	}
+	return nil
+}
+
+// checkOneSettingAtATime reports a change of one of acme's settings that
+// moves the other, or a request of both that does not store both.
+func checkOneSettingAtATime(ctx context.Context, c Client) error {
+	yes, no := true, false
+	type settings struct{ ekRequired, endorsementEnabled bool }
+	for _, step := range []struct {
+		name string
+		req  transport.SetTenantEnrollmentRequest
+		want settings
+	}{
+		{"both", transport.SetTenantEnrollmentRequest{EKRequired: &no, EndorsementEnabled: &yes}, settings{false, true}},
+		{"ek_required", transport.SetTenantEnrollmentRequest{EKRequired: &yes}, settings{true, true}},
+		{"endorsement_enabled", transport.SetTenantEnrollmentRequest{EndorsementEnabled: &no}, settings{true, false}},
+	} {
+		step.req.TenantID = "acme"
+		stored, err := set(ctx, c, &step.req)
+		if err != nil {
+			return fmt.Errorf("set of %s: %w", step.name, err)
+		}
+		if (settings{stored.EKRequired, stored.EndorsementEnabled}) != step.want || !stored.EKRequiredSet || !stored.EndorsementEnabledSet {
+			return fmt.Errorf("set of %s answered %+v, want %+v, both stored", step.name, stored, step.want)
+		}
+		got, err := get(ctx, c, "acme")
+		if err != nil {
+			return fmt.Errorf("read after a set of %s: %w", step.name, err)
+		}
+		if (settings{got.EKRequired, got.EndorsementEnabled}) != step.want || !got.EKRequiredSet || !got.EndorsementEnabledSet {
+			return fmt.Errorf("after a set of %s read %+v, want %+v, both stored", step.name, got, step.want)
+		}
 	}
 	return nil
 }

@@ -29,6 +29,7 @@ const (
 	acmeEnrollment   = "/v1/tenants/acme/enrollment"
 	globexEnrollment = "/v1/tenants/globex/enrollment"
 	optOut           = `{"ek_required":false}`
+	endorse          = `{"endorsement_enabled":true}`
 )
 
 // enrollmentOf decodes an answer that must be a 200.
@@ -56,6 +57,13 @@ func TestTenantEnrollment_RoundTrip(t *testing.T) {
 	if got := enrollmentOf(t, f.do(http.MethodGet, acmeEnrollment, "")); got != stored {
 		t.Fatalf("read back %+v, want %+v", got, stored)
 	}
+	both := enrollmentOf(t, f.do(http.MethodPut, acmeEnrollment, endorse))
+	if !both.EndorsementEnabled || !both.EndorsementEnabledSet || both.EKRequired || !both.Set {
+		t.Fatalf("PUT of endorsement_enabled answered %+v, want it stored beside the opt-out", both)
+	}
+	if got := enrollmentOf(t, f.do(http.MethodGet, acmeEnrollment, "")); got != both {
+		t.Fatalf("read back %+v, want %+v", got, both)
+	}
 }
 
 func TestTenantEnrollment_Refusals(t *testing.T) {
@@ -71,6 +79,11 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 	}{
 		{"set with no setting", http.MethodPut, acmeEnrollment, `{}`, admin, http.StatusBadRequest},
 		{"set with a null setting", http.MethodPut, acmeEnrollment, `{"ek_required":null}`, admin, http.StatusBadRequest},
+		{"set with both settings null", http.MethodPut, acmeEnrollment, `{"ek_required":null,"endorsement_enabled":null}`, admin, http.StatusBadRequest},
+		{"opt-in by a string value", http.MethodPut, acmeEnrollment, `{"endorsement_enabled":"true"}`, admin, http.StatusBadRequest},
+		{"opt-in without tenants:set_enrollment", http.MethodPut, acmeEnrollment, endorse, nobody, http.StatusForbidden},
+		{"acme admin opts globex in", http.MethodPut, globexEnrollment, endorse, admin, http.StatusForbidden},
+		{"operator opts a strict tenant in", http.MethodPut, acmeEnrollment, endorse, operator, http.StatusForbidden},
 		{"set with a malformed body", http.MethodPut, acmeEnrollment, `{`, admin, http.StatusBadRequest},
 		{"acme admin sets globex", http.MethodPut, globexEnrollment, optOut, admin, http.StatusForbidden},
 		{"acme admin reads globex", http.MethodGet, globexEnrollment, "", admin, http.StatusForbidden},
@@ -89,11 +102,11 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 		})
 	}
 	f.as(operator)
-	if got := enrollmentOf(t, f.do(http.MethodGet, globexEnrollment, "")); got.Set {
+	if got := enrollmentOf(t, f.do(http.MethodGet, globexEnrollment, "")); got.Set || got.EndorsementEnabledSet {
 		t.Fatalf("a refused PUT stored %+v", got)
 	}
 	f.as(admin)
-	if got := enrollmentOf(t, f.do(http.MethodGet, acmeEnrollment, "")); got.Set {
+	if got := enrollmentOf(t, f.do(http.MethodGet, acmeEnrollment, "")); got.Set || got.EndorsementEnabledSet {
 		t.Fatalf("a refused PUT stored %+v", got)
 	}
 }
