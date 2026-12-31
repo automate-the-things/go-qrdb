@@ -422,6 +422,9 @@ A holder with the mTLS factor signs with its certificate key:
 
   qrdb barrier quorum submit --op unseal --username <holder> --envelope <file> --key <file>
 
+A holder who enrolled a separate envelope key also passes --encryption-key-file:
+that key opens the envelope, and --key still signs.
+
 A holder with any other factor answers a challenge first; see
 qrdb barrier quorum submit --help.
 

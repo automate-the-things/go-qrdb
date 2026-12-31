@@ -267,8 +267,9 @@ func TestCanonicalSurface_BarrierUnsealNamesShareCommand(t *testing.T) {
 		t.Errorf("barrier unseal help does not name the share command:\n%s", cmd.Long)
 	}
 	// The example signs with a certificate key, which only the mtls factor
-	// takes; holders of another factor are sent to the command's own help.
-	for _, want := range []string{"mTLS", "qrdb barrier quorum submit --help"} {
+	// takes; holders of another factor are sent to the command's own help. An
+	// envelope sealed to a separately enrolled key opens with that key only.
+	for _, want := range []string{"mTLS", "--encryption-key-file", "qrdb barrier quorum submit --help"} {
 		if !strings.Contains(cmd.Long, want) {
 			t.Errorf("barrier unseal help does not mention %q:\n%s", want, cmd.Long)
 		}
