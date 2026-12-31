@@ -256,6 +256,11 @@ refusal is deliberate — writing those rows would silently land values in the
 wrong fields. Clients recover on their own: pgx drops the statement from its
 cache and a retry re-parses.
 
+**A `CREATE TABLE` waits, then fails with 1213, on a cluster that just
+started.** The members are still agreeing on the format dates are stored in.
+The statement waits up to 30 seconds for that and usually succeeds. If it
+fails, nothing was created: run it again.
+
 **A `CREATE TABLE` was rejected for its column type.** Spatial types and
 anything else the type mapper cannot represent are refused at DDL time rather
 than surfacing later as a decode failure.

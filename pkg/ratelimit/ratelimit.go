@@ -44,6 +44,14 @@
 // owner takes deliberately, one permission at a time, by calling
 // Registry.Register.
 //
+// A TokenBucketLimiter holds a bounded number of keys, 65536, however many
+// different ones it is asked about, so a flood of forged source addresses
+// costs a fixed amount of memory. At the bound no request is refused for it:
+// a new key takes the place of a bucket that is close to full again, picked
+// from a few of those held. The key that lost its bucket starts over at a full
+// burst when it returns, which can only admit more than its Policy says, never
+// less.
+//
 // Genuinely distinct limiters are out of scope and stay where they are: an
 // ACME per-tenant issuance quota and an SDN per-peer packet shaper enforce
 // domain-specific policy that has nothing to do with "how many times may

@@ -51,12 +51,19 @@ import (
 //
 // A guarded command is only ever sent to a group every replica of which can
 // apply it. A Host whose groups can hold replicas running different binaries
-// implements FeatureGatedHost, and until its feature gate enables
-// featuregate.GuardedWrites for the group the command is proposed unguarded:
-// the database's drop fence is then the check made when the database is
-// resolved, before the write, as it was before guarded writes existed. A
-// Host that does not implement it -- standalone, transportless, or a test
-// double -- has every replica running this binary.
+// implements FeatureGatedHost. Until its feature gate enables
+// featuregate.GuardedWrites for the group, a write whose guard cannot be
+// enforced is refused with *featuregate.NotActivatedError and nothing is
+// proposed. The one exception is a guard that is only a drop fence
+// (DropFenceGuard): its command is proposed unguarded, and the check made
+// when the database is resolved, before the write, is then the only one. A
+// Host that does not implement FeatureGatedHost -- standalone,
+// transportless, or a test double -- has every replica running this binary.
+//
+// The same rule holds wherever a guard cannot be evaluated: a write in
+// writemode.WALDurable returns before the state machine has answered, and a
+// BackendKVService has no command to carry a guard. Both refuse a guard that
+// is not only a drop fence with *CapabilityUnsupportedError.
 // ---------------------------------------------------------------------------
 
 // FeatureGatedHost is implemented by a Host whose Raft groups can hold
@@ -152,6 +159,17 @@ type configBoundAdmitter interface {
 // proposal is one call to protocol.EncodeGuarded.
 type WriteGuard struct {
 	compares [][]byte
+
+	// fenceOnly marks a guard made only of drop fences (DropFenceGuard), the
+	// one guard a write may be proposed without where it cannot be enforced.
+	// Every write to a named database carries one, so refusing it there would
+	// stop all writes to named databases during a rolling upgrade, and those
+	// of the compaction scheduler and the keyspace reclaimer. Dropping it
+	// leaves the check made when the database is resolved, which is what
+	// protected these writes before guarded writes existed. Any other guard is
+	// a condition its caller relies on, so the zero value is "enforce or
+	// refuse".
+	fenceOnly bool
 }
 
 // NewWriteGuard compiles compares into a WriteGuard. Only CompareVersion and
@@ -181,9 +199,9 @@ func (g WriteGuard) IsZero() bool {
 }
 
 // Equal reports whether g and other enforce exactly the same compares, in
-// the same order.
+// the same order, and are treated alike where they cannot be enforced.
 func (g WriteGuard) Equal(other WriteGuard) bool {
-	if len(g.compares) != len(other.compares) {
+	if len(g.compares) != len(other.compares) || g.fenceOnly != other.fenceOnly {
 		return false
 	}
 	for i := range g.compares {
@@ -195,15 +213,29 @@ func (g WriteGuard) Equal(other WriteGuard) bool {
 }
 
 // merge returns a guard enforcing both g and other, without repeating a
-// compare the two share.
+// compare the two share. It is a drop fence only when both are. A drop fence
+// goes before the compares of any other guard, whichever was attached first:
+// the state machine reports the first compare that fails, so a write to a
+// dropped database is refused as dropped even when its other condition fails
+// too.
 func (g WriteGuard) merge(other WriteGuard) WriteGuard {
-	merged := g.compares
-	for _, c := range other.compares {
+	if g.IsZero() {
+		return other
+	}
+	if other.IsZero() {
+		return g
+	}
+	first, second := g, other
+	if other.fenceOnly && !g.fenceOnly {
+		first, second = other, g
+	}
+	merged := first.compares
+	for _, c := range second.compares {
 		if !containsFrame(merged, c) {
 			merged = append(merged[:len(merged):len(merged)], c)
 		}
 	}
-	return WriteGuard{compares: merged}
+	return WriteGuard{compares: merged, fenceOnly: g.fenceOnly && other.fenceOnly}
 }
 
 // wrap returns cmd wrapped with g. cmd must be a complete, non-empty command
@@ -229,7 +261,7 @@ func WithWriteGuard(ctx context.Context, g WriteGuard) context.Context {
 	}
 	existing := WriteGuardFrom(ctx)
 	merged := existing.merge(g)
-	if len(merged.compares) == len(existing.compares) {
+	if len(merged.compares) == len(existing.compares) && merged.fenceOnly == existing.fenceOnly {
 		return ctx
 	}
 	return context.WithValue(ctx, writeGuardKey{}, merged)
@@ -252,19 +284,36 @@ func containsFrame(frames [][]byte, f []byte) bool {
 	return false
 }
 
-// guardCommand wraps cmd with ctx's guard for proposal to shardID on host.
-// It returns cmd unchanged when ctx carries no guard, or when host's feature
-// gate has not enabled guarded writes for the group: a replica that cannot
-// apply OpGuarded would refuse it while its peers apply it.
+// guardCommand wraps cmd with ctx's guard for proposal to shardID on host. It
+// returns cmd unchanged when ctx carries no guard. While host's feature gate
+// has not enabled guarded writes for the group, a replica that cannot apply
+// OpGuarded would refuse it while its peers apply it, so no guard is sent: a
+// drop fence is left off the command (see WriteGuard.fenceOnly), and a write
+// with any other guard is refused.
 func guardCommand(ctx context.Context, host Host, shardID uint64, cmd []byte) ([]byte, error) {
 	g := WriteGuardFrom(ctx)
 	if g.IsZero() {
 		return cmd, nil
 	}
 	if gated, ok := host.(FeatureGatedHost); ok && !gated.FeatureEnabled(shardID, featuregate.GuardedWrites) {
-		return cmd, nil
+		if g.fenceOnly {
+			return cmd, nil
+		}
+		return nil, markNotStored(&featuregate.NotActivatedError{
+			Missing: []feature.Feature{featuregate.GuardedWrites},
+			Cause:   &feature.NotActiveError{Feature: featuregate.GuardedWrites, ShardID: shardID},
+		})
 	}
 	return g.wrap(cmd)
+}
+
+// refuseUnenforceableGuard refuses a write that carries a guard other than a
+// drop fence on a path that cannot evaluate one; reason says which path.
+func refuseUnenforceableGuard(ctx context.Context, reason string) error {
+	if g := WriteGuardFrom(ctx); g.IsZero() || g.fenceOnly {
+		return nil
+	}
+	return &CapabilityUnsupportedError{Message: reason}
 }
 
 // GuardsEnforced reports whether a write this service proposes carries its
@@ -286,8 +335,16 @@ func propose(ctx context.Context, host Host, shardID uint64, cmd []byte) (sm.Res
 	return host.SyncPropose(ctx, shardID, guarded)
 }
 
-// proposeWithMode is propose for a write with an explicit durability mode.
+// proposeWithMode is propose for a write with an explicit durability mode. In
+// writemode.WALDurable the caller is answered before the state machine applies
+// the entry, so it would never learn that its guard refused the write: a guard
+// other than a drop fence is refused there.
 func proposeWithMode(ctx context.Context, host Host, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error) {
+	if mode == writemode.WALDurable {
+		if err := refuseUnenforceableGuard(ctx, "a write guard cannot be enforced in WAL-durable write mode"); err != nil {
+			return sm.Result{}, err
+		}
+	}
 	guarded, err := guardCommand(ctx, host, shardID, cmd)
 	if err != nil {
 		return sm.Result{}, err
