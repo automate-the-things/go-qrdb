@@ -17,7 +17,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -281,7 +283,7 @@ func TestErrChainBroken_Error(t *testing.T) {
 }
 
 func TestErrChainBroken_Error_Zero(t *testing.T) {
-	// Index 0 edge case for the itoa helper.
+	// Index 0 is written as a digit.
 	err := &ChainBrokenError{Index: 0, Expected: "0000", Got: "ffff"}
 	msg := err.Error()
 	if !strings.Contains(msg, "0") {
@@ -290,11 +292,38 @@ func TestErrChainBroken_Error_Zero(t *testing.T) {
 }
 
 func TestErrChainBroken_Error_Negative(t *testing.T) {
-	// Negative index covers the neg branch in itoa.
+	// A negative index keeps its sign.
 	err := &ChainBrokenError{Index: -1, Expected: "x", Got: "y"}
 	msg := err.Error()
 	if !strings.Contains(msg, "-1") {
 		t.Fatalf("unexpected error message: %s", msg)
+	}
+}
+
+// TestErrors_NumberText pins the whole message of the errors that carry a
+// number, at zero, negatives and the largest values.
+func TestErrors_NumberText(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{0, "0"},
+		{42, "42"},
+		{-7, "-7"},
+		{math.MaxInt32, "2147483647"},
+		{math.MinInt32, "-2147483648"},
+		{math.MaxInt, strconv.FormatUint(math.MaxInt, 10)},
+	} {
+		broken := (&ChainBrokenError{Path: "p", Index: tc.n, Expected: "x", Got: "y"}).Error()
+		if want := "audit: chain broken at index " + tc.want + " of p: expected prevHash x, got y"; broken != want {
+			t.Errorf("ChainBrokenError = %q, want %q", broken, want)
+		}
+		rotated := (&ConcurrentRotationError{Path: "p", Attempts: tc.n}).Error()
+		if want := "audit: could not verify p: the trail rotated during each of " + tc.want +
+			" attempts, so no consistent view was obtained. " +
+			"Nothing is known to be wrong with it; re-run the verification."; rotated != want {
+			t.Errorf("ConcurrentRotationError = %q, want %q", rotated, want)
+		}
 	}
 }
 

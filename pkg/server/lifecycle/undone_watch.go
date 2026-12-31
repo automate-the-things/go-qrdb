@@ -49,8 +49,8 @@ type undoneReconciler interface {
 	ReconcileDeletedTenants(ctx context.Context) (*tenant.ReconcileReport, error)
 }
 
-// UndoneTenantWatchError is returned by WatchUndoneTenants when the watch on
-// the tenant tombstones cannot be opened.
+// UndoneTenantWatchError is returned by startUndoneWatch, and so by
+// StartNodeWatchers, when the watch on the tenant tombstones cannot be opened.
 type UndoneTenantWatchError struct {
 	Err error
 }

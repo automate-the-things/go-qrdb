@@ -15,6 +15,7 @@ package seal
 
 import (
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -191,19 +192,5 @@ func (e *StrategyNotRegisteredError) Error() string {
 		avail[i] = string(n)
 	}
 	return "qrdb/seal: strategy not registered: " + string(e.Name) +
-		" (available: " + joinNames(avail) + ")"
-}
-
-// joinNames renders a slice of strategy names as a comma-separated list
-// without depending on strings.Join (avoids a transitive import for one
-// helper call).
-func joinNames(names []string) string {
-	if len(names) == 0 {
-		return ""
-	}
-	out := names[0]
-	for _, n := range names[1:] {
-		out += ", " + n
-	}
-	return out
+		" (available: " + strings.Join(avail, ", ") + ")"
 }
