@@ -213,48 +213,129 @@ func TestInputsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var input *InputError
-	for name, try := range map[string]func() error{
-		"a short secret": func() error {
-			_, err := Open(randomKey(t, 16), v.wrap(t), v.binding(t))
-			return err
-		},
-		"no secret": func() error {
-			_, err := Open(nil, v.wrap(t), v.binding(t))
-			return err
-		},
-		"a short root key": func() error {
-			_, err := Seal(randomKey(t, 32), randomKey(t, 16), NewSalt(), header, v.binding(t))
-			return err
-		},
-		"a short salt": func() error {
-			_, err := Seal(randomKey(t, 32), randomKey(t, 32), NewSalt()[:16], header, v.binding(t))
-			return err
-		},
-		"no barrier": func() error {
-			_, err := Seal(randomKey(t, 32), randomKey(t, 32), NewSalt(), header, Binding{Node: v.Node, Entry: unhex(t, v.Entry)})
-			return err
-		},
-		"a 128-bit wrapping key": func() error {
-			_, err := Seal(randomKey(t, 32), randomKey(t, 32), NewSalt(), short, v.binding(t))
-			return err
-		},
-		"bytes after the header": func() error {
-			_, err := Seal(randomKey(t, 32), randomKey(t, 32), NewSalt(), append(bytes.Clone(header), 0), v.binding(t))
-			return err
-		},
+	const (
+		unbound   = "ownerkey: a wrap is bound to a barrier, a node and an entry, and one is empty"
+		otherSize = "ownerkey: the wrap's header does not name a derivation of a 256-bit key"
+	)
+	entry := unhex(t, v.Entry)
+	sealWith := func(secret, rootKey, salt int, algorithms []byte, b Binding) error {
+		wrap, err := Seal(randomKey(t, secret), randomKey(t, rootKey), make([]byte, salt), algorithms, b)
+		if wrap.Ciphertext != nil {
+			t.Error("a refused Seal returned a ciphertext")
+		}
+		return err
+	}
+	open := func(secret *secure.Buffer, wrap Wrap, b Binding) error {
+		rootKey, err := Open(secret, wrap, b)
+		if rootKey != nil {
+			t.Error("a refused Open returned a root key")
+		}
+		return err
+	}
+	saltless := v.wrap(t)
+	saltless.Salt = nil
+	destroyed := randomKey(t, 32)
+	destroyed.Destroy()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"open: a short secret", open(randomKey(t, 16), v.wrap(t), v.binding(t)), "ownerkey: the secret has 16 bytes, not 32"},
+		{"open: no secret", open(nil, v.wrap(t), v.binding(t)), "ownerkey: the secret has 0 bytes, not 32"},
+		{"open: a destroyed secret", open(destroyed, v.wrap(t), v.binding(t)), "ownerkey: the secret has 0 bytes, not 32"},
+		{"open: no salt", open(randomKey(t, 32), saltless, v.binding(t)), "ownerkey: the salt has 0 bytes, not 32"},
+		{"open: no node", open(randomKey(t, 32), v.wrap(t), Binding{Barrier: v.Barrier, Entry: entry}), unbound},
+		{"seal: a short secret", sealWith(16, 32, 32, header, v.binding(t)), "ownerkey: the secret has 16 bytes, not 32"},
+		{"seal: a short root key", sealWith(32, 16, 32, header, v.binding(t)), "ownerkey: the root key has 16 bytes, not 32"},
+		{"seal: a short salt", sealWith(32, 32, 16, header, v.binding(t)), "ownerkey: the salt has 16 bytes, not 32"},
+		{"seal: no barrier", sealWith(32, 32, 32, header, Binding{Node: v.Node, Entry: entry}), unbound},
+		{"seal: no node", sealWith(32, 32, 32, header, Binding{Barrier: v.Barrier, Entry: entry}), unbound},
+		{"seal: no entry", sealWith(32, 32, 32, header, Binding{Barrier: v.Barrier, Node: v.Node}), unbound},
+		{"seal: a 128-bit wrapping key", sealWith(32, 32, 32, short, v.binding(t)), otherSize},
+		{"seal: bytes after the header", sealWith(32, 32, 32, append(bytes.Clone(header), 0), v.binding(t)), otherSize},
 	} {
-		if err := try(); !errors.As(err, &input) {
-			t.Errorf("%s: error = %v (%T), want %T", name, err, err, input)
+		var input *InputError
+		if !errors.As(tc.err, &input) {
+			t.Errorf("%s: error = %v (%T), want %T", tc.name, tc.err, tc.err, input)
+			continue
+		}
+		if got := tc.err.Error(); got != tc.want {
+			t.Errorf("%s: error = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
 
-	wrap := v.wrap(t)
-	wrap.Algorithms = bytes.Replace(header, []byte("AES-256-GCM"), []byte("AES-256-XYZ"), 1)
-	_, err = Open(protect(t, unhex(t, v.Secret)), wrap, v.binding(t))
+// TestAlgorithmsRefused gives Seal and Open algorithm headers that name no
+// complete, known set of algorithms.
+func TestAlgorithmsRefused(t *testing.T) {
+	v := readVectors(t)[0]
+	noAEAD, err := algparams.Header{KDF: algparams.HKDFSHA256, KDFOutputLength: 32}.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := bytes.Replace(unhex(t, v.Algorithms), []byte("AES-256-GCM"), []byte("AES-256-XYZ"), 1)
+	secret := protect(t, unhex(t, v.Secret))
+	for _, tc := range []struct {
+		name       string
+		algorithms []byte
+		sealErr    string
+		openErr    string
+		as         func(error) bool
+	}{
+		{
+			"no AEAD", noAEAD,
+			"ownerkey: seal the root key: algparams: the header names no AEAD",
+			"ownerkey: open the wrap: algparams: the header names no AEAD",
+			isUnsupported,
+		},
+		{
+			"an unknown AEAD", unknown,
+			`ownerkey: read the wrap's algorithms: algparams: unsupported AEAD "AES-256-XYZ"`,
+			`ownerkey: read the wrap's algorithms: algparams: unsupported AEAD "AES-256-XYZ"`,
+			isUnsupported,
+		},
+		{
+			"no header", nil,
+			"ownerkey: read the wrap's algorithms: algparams: the record does not start with a version 1 algorithm header",
+			"ownerkey: read the wrap's algorithms: algparams: the record does not start with a version 1 algorithm header",
+			func(err error) bool {
+				var missing *algparams.MissingHeaderError
+				return errors.As(err, &missing)
+			},
+		},
+	} {
+		made, err := Seal(secret, randomKey(t, 32), NewSalt(), tc.algorithms, v.binding(t))
+		if !tc.as(err) || err.Error() != tc.sealErr || made.Ciphertext != nil {
+			t.Errorf("Seal, %s: error = %v, wrap made = %t, want %q and none", tc.name, err, made.Ciphertext != nil, tc.sealErr)
+		}
+		wrap := v.wrap(t)
+		wrap.Algorithms = tc.algorithms
+		rootKey, err := Open(secret, wrap, v.binding(t))
+		if !tc.as(err) || err.Error() != tc.openErr || rootKey != nil {
+			t.Errorf("Open, %s: error = %v, root key returned = %t, want %q and none", tc.name, err, rootKey != nil, tc.openErr)
+		}
+	}
+}
+
+func isUnsupported(err error) bool {
 	var unsupported *algparams.UnsupportedAlgorithmError
-	if !errors.As(err, &unsupported) {
-		t.Errorf("an unknown AEAD: error = %v (%T), want %T", err, err, unsupported)
+	return errors.As(err, &unsupported)
+}
+
+// TestOpen_RefusalNamesNoCause reads the text of a refused open: it is the
+// same for a wrong secret and for a wrong node.
+func TestOpen_RefusalNamesNoCause(t *testing.T) {
+	v := readVectors(t)[0]
+	const want = "ownerkey: the wrap does not open with this key for this barrier, node and entry"
+	moved := v.binding(t)
+	moved.Node = "node-2"
+	_, wrongSecret := Open(randomKey(t, 32), v.wrap(t), v.binding(t))
+	_, wrongNode := Open(protect(t, unhex(t, v.Secret)), v.wrap(t), moved)
+	for name, err := range map[string]error{"another secret": wrongSecret, "another node": wrongNode} {
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: error = %v, want %q", name, err, want)
+		}
 	}
 }
 
