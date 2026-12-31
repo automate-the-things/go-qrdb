@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api"
+	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw"
@@ -261,7 +264,7 @@ func TestVectorStateMachine_HandleGetIndexProgress(t *testing.T) {
 }
 
 // =============================================================================
-// handleHealthCheck (Lookup handler)
+// handleHealthCheck
 // =============================================================================
 
 func TestVectorStateMachine_HandleHealthCheckLookup(t *testing.T) {
@@ -1022,6 +1025,15 @@ func TestVectorStateMachine_HandleBatchUpsert(t *testing.T) {
 		err = vsm.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: data}}, results)
 		require.NoError(t, err)
 		assert.Equal(t, uint64(2), results[0].Value)
+
+		for id, want := range map[uint64]map[string]string{
+			1: {"color": "red", "size": "10"},
+			2: {"color": "blue", "size": "20"},
+		} {
+			stored, err := adapter.VectorStorage().GetVector(context.Background(), "test_ns", id)
+			require.NoError(t, err)
+			assert.Equal(t, want, stored.Metadata)
+		}
 	})
 
 	t.Run("batch upsert with dimension mismatch", func(t *testing.T) {
@@ -1610,7 +1622,18 @@ func TestVectorStateMachine_SaveSnapshot(t *testing.T) {
 
 		err = vsm.SaveSnapshot(context.Background(), nil, &buf, stopper)
 		require.NoError(t, err)
-		assert.Greater(t, buf.Len(), 16) // At least size headers
+
+		// The snapshot is the size of the namespace block, that block, then the
+		// number of indexes.
+		saved := buf.Bytes()
+		size := DecodeUint64(saved[:8])
+		var snap VectorSnapshot
+		require.NoError(t, vectorSnapshotDecoder.Unmarshal(saved[8:8+size], &snap))
+		require.Len(t, snap.Namespaces, 2)
+		assert.Equal(t, "tenant-A", snap.Namespaces["ns1"].TenantID)
+		assert.Equal(t, uint64(50), snap.Namespaces["ns1"].VectorCount)
+		assert.Equal(t, uint32(256), snap.Namespaces["ns2"].Dimension)
+		assert.Equal(t, uint64(2), DecodeUint64(saved[8+size:16+size]))
 	})
 
 	t.Run("increments snapshot count metric", func(t *testing.T) {
@@ -1837,11 +1860,11 @@ func TestVectorStateMachine_Open(t *testing.T) {
 	})
 
 	t.Run("open without vector storage logs warning", func(t *testing.T) {
-		// Adapter without VectorStorage method
-		adapter := &MockStorageAdapter{
-			data: make(map[string][]byte),
-		}
-		log := newTestLogger()
+		// Only the StorageAdapter methods are visible, not VectorStorage.
+		adapter := struct{ StorageAdapter }{NewMockStorageAdapter()}
+		logFile := filepath.Join(t.TempDir(), "vector.log")
+		log, err := logger.New(logger.LogConfig{Level: "warn", Format: "json", Output: "file", File: logFile})
+		require.NoError(t, err)
 
 		vsm, err := NewVectorStateMachine(1, 1, "node1", adapter, nil, nil, nil, log)
 		require.NoError(t, err)
@@ -1850,6 +1873,10 @@ func TestVectorStateMachine_Open(t *testing.T) {
 		idx, err := vsm.Open(context.Background(), "/tmp/test", stopper)
 		require.NoError(t, err)
 		assert.Equal(t, uint64(0), idx)
+
+		logged, err := os.ReadFile(logFile)
+		require.NoError(t, err)
+		assert.Contains(t, string(logged), "adapter does not provide vector storage")
 	})
 }
 
@@ -1940,7 +1967,7 @@ func TestNewVectorStateMachine_Validation(t *testing.T) {
 		vsm, err := NewVectorStateMachine(1, 1, "node1", adapter, nil, nil, nil, log)
 		require.NoError(t, err)
 		require.NotNil(t, vsm)
-		assert.NotNil(t, vsm.defaultHNSWConfig)
+		assert.Equal(t, hnsw.DefaultConfig(), vsm.defaultHNSWConfig)
 	})
 
 	t.Run("custom hnsw config is used", func(t *testing.T) {
@@ -2009,7 +2036,11 @@ func TestVectorStateMachine_Lookup_ClosedStateMachine(t *testing.T) {
 		cmd := &VectorCommand{Op: OpHealthCheck}
 		result, err := vsm.Lookup(context.Background(), cmd)
 		require.NoError(t, err)
-		assert.NotNil(t, result)
+		vecResult, ok := result.(*VectorResult)
+		require.True(t, ok, "lookup returned %T", result)
+		assert.True(t, vecResult.Success)
+		require.NotNil(t, vecResult.HealthStatus)
+		assert.True(t, vecResult.HealthStatus.Healthy)
 	})
 }
 

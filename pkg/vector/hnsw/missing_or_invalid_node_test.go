@@ -18,11 +18,39 @@ package hnsw
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// highestLayer returns the highest layer of the index's valid nodes, or -1 when
+// it has none.
+func highestLayer(idx *HNSWIndex) int32 {
+	highest := int32(-1)
+	idx.nodes.Range(func(_, value interface{}) bool {
+		if node, ok := value.(*HNSWNode); ok {
+			highest = max(highest, int32(node.Layer))
+		}
+		return true
+	})
+	return highest
+}
+
+// checkEntryPoint fails the test unless the entry point is a valid node on the
+// highest layer, and that layer is the index's maximum.
+func checkEntryPoint(t *testing.T, idx *HNSWIndex) {
+	t.Helper()
+	entry, err := idx.Get(idx.entryPoint.Load())
+	if err != nil {
+		t.Fatalf("entry point %d is not a valid node: %v", idx.entryPoint.Load(), err)
+	}
+	highest := highestLayer(idx)
+	if int32(entry.Layer) != highest || idx.maxLayer.Load() != highest {
+		t.Errorf("entry point on layer %d, maxLayer %d, want both %d", entry.Layer, idx.maxLayer.Load(), highest)
+	}
+}
 
 // TestHNSWIndex_Get_TypeAssertionFailure tests type assertion failure in Get.
 func TestHNSWIndex_Get_TypeAssertionFailure(t *testing.T) {
@@ -141,6 +169,7 @@ func TestHNSWIndex_UpdateEntryPoint_TypeAssertionSkip(t *testing.T) {
 	if idx.nodeCount.Load() != 2 {
 		t.Errorf("expected nodeCount=2, got %d", idx.nodeCount.Load())
 	}
+	checkEntryPoint(t, idx)
 }
 
 // TestHNSWIndex_UpdateMaxLayer_TypeAssertionSkip tests updateMaxLayer skips invalid nodes.
@@ -160,12 +189,12 @@ func TestHNSWIndex_UpdateMaxLayer_TypeAssertionSkip(t *testing.T) {
 	// Add an invalid node
 	idx.nodes.Store(uint64(999), "not a node")
 
-	// Force updateMaxLayer
+	// updateMaxLayer replaces a wrong value with the highest valid layer
+	idx.maxLayer.Store(99)
 	idx.updateMaxLayer()
 
-	// Should complete without panic
-	if idx.maxLayer.Load() < 0 {
-		t.Errorf("expected maxLayer >= 0, got %d", idx.maxLayer.Load())
+	if want := highestLayer(idx); idx.maxLayer.Load() != want {
+		t.Errorf("expected maxLayer=%d, got %d", want, idx.maxLayer.Load())
 	}
 }
 
@@ -286,10 +315,11 @@ func TestPruneConnections_WithMissingNodes(t *testing.T) {
 	// Prune should still work, ignoring missing nodes
 	idx.pruneConnections(node, 0, 2)
 
-	// Should not panic and node should still be usable
+	// Only the two nearest valid nodes stay connected
 	conns := node.GetConnections(0)
-	if len(conns) > 2 {
-		t.Errorf("expected at most 2 connections, got %d", len(conns))
+	slices.Sort(conns)
+	if !slices.Equal(conns, []uint64{2, 3}) {
+		t.Errorf("expected connections [2 3], got %v", conns)
 	}
 }
 
@@ -321,10 +351,11 @@ func TestPruneConnections_WithInvalidNodeTypes(t *testing.T) {
 	// Prune should still work
 	idx.pruneConnections(node, 0, 2)
 
-	// Should not panic
+	// Only the two nearest valid nodes stay connected
 	conns := node.GetConnections(0)
-	if len(conns) > 2 {
-		t.Errorf("expected at most 2 connections, got %d", len(conns))
+	slices.Sort(conns)
+	if !slices.Equal(conns, []uint64{2, 3}) {
+		t.Errorf("expected connections [2 3], got %v", conns)
 	}
 }
 
@@ -349,7 +380,13 @@ func TestInsert_EntryPointTypeAssertionFail(t *testing.T) {
 	// insert should handle type assertion failure gracefully
 	idx.insert(node)
 
-	// Should not panic - the function returns early on type assertion failure
+	// The node stays unconnected and the entry point is unchanged
+	if n := node.ConnectionCount(0); n != 0 {
+		t.Errorf("expected no connections, got %d", n)
+	}
+	if idx.entryPoint.Load() != 1 {
+		t.Errorf("expected entry point 1, got %d", idx.entryPoint.Load())
+	}
 }
 
 // TestDelete_RangeWithInvalidTypes tests Delete handles invalid types in Range.
@@ -509,6 +546,12 @@ func TestInsertErrorHandling(t *testing.T) {
 		err = idx.Insert(2, []float32{2, 3})
 		// The insert function returns early if entry point is not found
 		require.NoError(t, err)
+
+		// The vector is stored without a connection
+		assert.Equal(t, int64(2), idx.Count())
+		node, err := idx.Get(2)
+		require.NoError(t, err)
+		assert.Equal(t, 0, node.ConnectionCount(0))
 	})
 }
 

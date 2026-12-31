@@ -3386,9 +3386,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.KDFParams.Threads	field uint8
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFParams.Time	field uint32
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFPbkdf2SHA256	const github.com/jeremyhahn/go-quicraft/pkg/seal.KDFVersion = 2
 github.com/jeremyhahn/go-qrdb/sdk/go.KDFVersion	type = github.com/jeremyhahn/go-quicraft/pkg/seal.KDFVersion
-github.com/jeremyhahn/go-qrdb/sdk/go.KEMMLKEM768X25519	const untyped string = "mlkem768-x25519"
-github.com/jeremyhahn/go-qrdb/sdk/go.KEMP256	const untyped string = "dhkem-p256"
-github.com/jeremyhahn/go-qrdb/sdk/go.KEMP384	const untyped string = "dhkem-p384"
+github.com/jeremyhahn/go-qrdb/sdk/go.KEMMLKEM768X25519	const untyped string = "DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"
+github.com/jeremyhahn/go-qrdb/sdk/go.KEMP256	const untyped string = "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"
+github.com/jeremyhahn/go-qrdb/sdk/go.KEMP384	const untyped string = "DHKEM-P-384/HKDF-SHA-384/AES-256-GCM"
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite	type = github.com/jeremyhahn/go-qrdb/pkg/keydelivery.Suite
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.GenerateKey	method (*T)() (crypto/hpke.PrivateKey, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.Name	method (*T)() string
@@ -3397,7 +3397,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.PrivateKey	method (*T)(raw []byte)
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.PublicKey	method (*T)(raw []byte) (crypto/hpke.PublicKey, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuite.Seal	method (*T)(raw []byte, info []byte, plaintext []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.KEMSuiteNames	var func() []string
-github.com/jeremyhahn/go-qrdb/sdk/go.KEMX25519	const untyped string = "dhkem-x25519"
+github.com/jeremyhahn/go-qrdb/sdk/go.KEMX25519	const untyped string = "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM"
 github.com/jeremyhahn/go-qrdb/sdk/go.KVDeleteError	type = github.com/jeremyhahn/go-qrdb/pkg/kvstore.DeleteError
 github.com/jeremyhahn/go-qrdb/sdk/go.KVDeleteError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.KVDeleteError.Error	method (*T)() string
@@ -3871,6 +3871,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.MessageError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.MessageError.Message	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.MetadataAttestAAGUID	const untyped string = "attest_aaguid"
 github.com/jeremyhahn/go-qrdb/sdk/go.MetadataAttestLevel	const untyped string = "attest_level"
+github.com/jeremyhahn/go-qrdb/sdk/go.MetadataPasskeyFlags	const untyped string = "passkey_flags"
+github.com/jeremyhahn/go-qrdb/sdk/go.MetadataPasskeyPublicKey	const untyped string = "passkey_public_key"
+github.com/jeremyhahn/go-qrdb/sdk/go.MetadataPasskeySignCount	const untyped string = "passkey_sign_count"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodMTLS	const untyped string = "mtls"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodPIV	const untyped string = "piv"
 github.com/jeremyhahn/go-qrdb/sdk/go.MethodPeerCred	const untyped string = "peercred"
@@ -4291,6 +4294,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ParsePermission	var func(s string) (github.
 github.com/jeremyhahn/go-qrdb/sdk/go.ParsePlacementPolicy	var func(raw []byte) (github.com/jeremyhahn/go-qrdb/pkg/placementpolicy.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ParseShareEnvelope	var func(raw []byte) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.ShareEnvelope, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.PartitionedKVStoreProvider	type = github.com/jeremyhahn/go-qrdb/pkg/dao.PartitionedKVStoreProvider
+github.com/jeremyhahn/go-qrdb/sdk/go.PasskeyMetadataPrefix	const untyped string = "passkey_"
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation	type = github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestation
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation.CollectedAt	field time.Time
 github.com/jeremyhahn/go-qrdb/sdk/go.PeerAttestation.Failure	field github.com/jeremyhahn/go-qrdb/pkg/auth.PeerAttestationFailure
@@ -4777,6 +4781,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.MaxVectorDims	field int64 `json:"max
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SetCurrentUsage	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/quota.Resource, v int64) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SystemBarrierBytesRemaining	method (*T)() int64
 github.com/jeremyhahn/go-qrdb/sdk/go.Quotas.SystemBarrierQuota	field int64 `json:"system_barrier_quota"`
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkKey	func(ctx context.Context, namespace string, documentID string, chunk int) string
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkKeyPrefix	func(ctx context.Context, namespace string, documentID string) string
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkNumber	func(ctx context.Context, namespace string, documentID string, key string) (int, bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGChunkVectorID	func(namespace string, documentID string, chunk int) uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.RAGDocumentKey	func(ctx context.Context, namespace string, documentID string) string
 github.com/jeremyhahn/go-qrdb/sdk/go.RBACAuthorizer	type = github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.RBACAuthorizer
 github.com/jeremyhahn/go-qrdb/sdk/go.RBACAuthorizer.Authorize	method (*T)(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, resource string, action string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RBACAuthorizer.Invalidate	method (*T)(tenantID string, subject string)
@@ -6244,6 +6253,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.NodeIdentity	method (*
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ProposeWithMode	method (*T)(ctx context.Context, shardID uint64, cmd []byte, _ github.com/jeremyhahn/go-qrdb/pkg/writemode.Mode) (github.com/jeremyhahn/go-quicraft/pkg/sm.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RaftAddress	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReadWithConsistency	method (*T)(ctx context.Context, shardID uint64, query interface{}, _ github.com/jeremyhahn/go-qrdb/pkg/consistency.ReadOptions) (interface{}, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RecordDataFeature	method (*T)(_ uint64, f github.com/jeremyhahn/go-qrdb/pkg/feature.Feature) error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddNodeWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64, _ ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddObserverWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64, _ ...github.com/jeremyhahn/go-quicraft/pkg.ConfigChangeOption) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestLeaderTransfer	method (*T)(_ context.Context, _ uint64, _ uint64) error
@@ -6959,7 +6969,18 @@ github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Dir	method (T)(root string) (string, bool)
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Path	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Source.Version	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.E_Exclude	var *google.golang.org/protobuf/runtime/protoimpl.ExtensionInfo
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.E_Permission	var *google.golang.org/protobuf/runtime/protoimpl.ExtensionInfo
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.Descriptor	method (*T)() ([]byte, []int)
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.GetReason	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.GetTransports	method (*T)() []string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.ProtoMessage	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.ProtoReflect	method (*T)() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.Reason	field string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.Reset	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.String	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.Exclusion.Transports	field []string `protobuf:"bytes,1,rep,name=transports,proto3" json:"transports,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1.File_qrdb_v1_permission_proto	var google.golang.org/protobuf/reflect/protoreflect.FileDescriptor
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Config
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Config.Accept	field bool
@@ -6972,11 +6993,17 @@ github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError	type = github.com/jere
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError.Field	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.ConfigError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramHandler	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.DatagramHandler
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramTooLargeError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.DatagramTooLargeError
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramTooLargeError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramTooLargeError.Max	field int
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.DatagramTooLargeError.Size	field int
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.Endpoint
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Addr	method (*T)() net.Addr
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Dial	method (*T)(ctx context.Context, addr string) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Peer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.Handle	method (*T)(protocol string, handler github.com/jeremyhahn/go-qrdb/pkg/quiclink.StreamHandler) error
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Endpoint.HandleDatagrams	method (*T)(h github.com/jeremyhahn/go-qrdb/pkg/quiclink.DatagramHandler)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.EndpointClosedError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.EndpointClosedError
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.EndpointClosedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.New	var func(cfg github.com/jeremyhahn/go-qrdb/pkg/quiclink.Config) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Endpoint, error)
@@ -6986,6 +7013,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.Context	method (*T)() context
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.OpenPlainStream	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Stream, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.OpenStream	method (*T)(ctx context.Context, protocol string) (*github.com/jeremyhahn/go-qrdb/pkg/quiclink.Stream, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.RemoteAddr	method (*T)() net.Addr
+github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.SendDatagram	method (*T)(data []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.Peer.TLS	method (*T)() crypto/tls.ConnectionState
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/quiclink.PeerRefusedError
 github.com/jeremyhahn/go-qrdb/sdk/go/quiclink.PeerRefusedError.Addr	field string
@@ -10114,6 +10142,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.Bearer	field 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.ExpiresAt	field time.Time `json:"expiresAt"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.FactorID	field string `json:"factorID,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.Identity	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.Identity `json:"identity"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.RefreshExpiresAt	field time.Time `json:"refreshExpiresAt,omitzero"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse.RefreshToken	field string `json:"refreshToken,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FirstLeaseID	func(ops []github.com/jeremyhahn/go-qrdb/sdk/go/transport.Op) (int64, bool)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FractionalPendingTTLError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FractionalPendingTTLError.Error	method (*T)() string
@@ -10563,6 +10593,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.BeginLogin	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BeginLoginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.FinishLogin	method(ctx context.Context, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.Logout	method(ctx context.Context, sessionToken string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.Refresh	method(ctx context.Context, refreshToken string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient.ResolveIdentity	method(ctx context.Context, sessionToken string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Identity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginProvider	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginProvider.LoginClient	method() github.com/jeremyhahn/go-qrdb/sdk/go/transport.LoginClient
@@ -11302,6 +11333,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret	type []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.MarshalJSON	method (T)() ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.UnmarshalJSON	method (*T)(data []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.Wipe	method (T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session.Bearer	field string `json:"bearer"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session.ExpiresAt	field time.Time `json:"expiresAt"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session.RefreshExpiresAt	field time.Time `json:"refreshExpiresAt,omitzero"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session.RefreshToken	field string `json:"refreshToken,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient.ResolveIdentity	method(ctx context.Context, bearer string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Identity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient.Revoke	method(ctx context.Context, bearer string) error
@@ -12363,7 +12399,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ReplicaForwarder.Forward
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SealProbe	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SealProbe.IsSealed	method() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer	type interface
-github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Issue	method(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) (bearer string, expiresAt time.Time, err error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Issue	method(ctx context.Context, identity *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Refresh	method(ctx context.Context, refreshToken string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.Session, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Resolve	method(ctx context.Context, bearer string) (*github.com/jeremyhahn/go-qrdb/pkg/auth.Identity, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.SessionIssuer.Revoke	method(ctx context.Context, bearer string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.TenantFactorVerifier	type interface

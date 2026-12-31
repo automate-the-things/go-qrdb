@@ -236,6 +236,7 @@ type RaftBackendFactory struct {
 	leaderOf       func(shardID uint64) (replicaID uint64, known bool, err error)
 	adapter        *raftbackend.HostAdapter
 	featureGate    *featuregate.Gate
+	ledgerDir      string // see withLedgerDir
 	localReplicaID uint64
 	localRaftAddr  string
 	barrierReg     *seal.BarrierRegistry
@@ -419,6 +420,13 @@ func withRaftConfig(cfg qrdbconfig.RaftConfig) RaftBackendOption {
 	return func(f *RaftBackendFactory) { f.raftCfg = cfg }
 }
 
+// withLedgerDir records the data features written to the factory's shards in
+// the activation ledger of dir, the node's data directory, when the node has
+// no feature gate (raftbackend.WithLedgerDir). Empty records nothing.
+func withLedgerDir(dir string) RaftBackendOption {
+	return func(f *RaftBackendFactory) { f.ledgerDir = dir }
+}
+
 // WithLeaseConfig sets the checkpoint interval and failover grace the lease
 // sweeper of every shard this factory builds runs with. Omitting it leaves
 // both at the lease package defaults.
@@ -517,7 +525,11 @@ func NewRaftBackendFactory(
 		opt(f)
 	}
 	if host != nil {
-		f.adapter = raftbackend.New(host, raftbackend.WithFeatureGate(f.featureGate))
+		adapterOpts := []raftbackend.Option{raftbackend.WithFeatureGate(f.featureGate)}
+		if f.ledgerDir != "" {
+			adapterOpts = append(adapterOpts, raftbackend.WithLedgerDir(f.ledgerDir))
+		}
+		f.adapter = raftbackend.New(host, adapterOpts...)
 	}
 	return f
 }
