@@ -138,7 +138,7 @@ func TestImportSealedBlob_InitializedAtNonZero(t *testing.T) {
 		t.Fatalf("ImportSealedBlob: %v", err)
 	}
 
-	if b.Status().InitializedAt.IsZero() {
+	if mustStatus(t, b).InitializedAt.IsZero() {
 		t.Error("InitializedAt must be non-zero after ImportSealedBlob")
 	}
 }

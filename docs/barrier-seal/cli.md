@@ -29,7 +29,8 @@ Against a sealed node the command prints two facts: `Sealed: true` and
 `Initialized:` (`initialized` in JSON), every other field empty. `Initialized:
 false` is a node waiting for its first boot, which needs `qrdb init`;
 `Initialized: true` is an initialized node whose barrier is sealed. Unseal
-progress is printed by the unseal call itself.
+progress is printed by the unseal call itself. The command fails when the
+node cannot read or parse the barrier's stored metadata or root key.
 
 Against a node that a cluster seal holds, or that the serving lease cuts off,
 the command fails with `transport: barrier sealed`. That refusal is the

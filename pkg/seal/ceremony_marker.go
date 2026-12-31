@@ -98,41 +98,29 @@ func (b *StorageBarrier) ClearSystemSOIntent(ctx context.Context) error {
 }
 
 // Initialized reports whether the barrier has been initialized, reading the
-// persisted metadata when this process has not initialized it itself, so it
-// answers correctly on a sealed barrier after a restart. Unlike Status, which
-// reports a metadata read failure as "never initialized", it returns the
-// error, so a caller gating on the answer can fail closed. A successful read
-// is remembered for InitializedCached.
+// persisted root key and metadata when this process does not hold them, so it
+// answers correctly on a sealed barrier after a restart. Either record says
+// the barrier is initialized. Like Status it returns the error when one cannot
+// be read or parsed, so a caller gating on the answer can fail closed. A
+// successful read is remembered for InitializedCached.
 func (b *StorageBarrier) Initialized(ctx context.Context) (bool, error) {
-	if v := b.initializedAt.Load(); v != nil {
-		if t, ok := v.(time.Time); ok && !t.IsZero() {
-			return true, nil
-		}
-	}
-	t, err := b.loadInitializedAt(ctx)
+	id, initializedAt, err := b.initializationRecord(ctx)
 	if err != nil {
 		return false, err
 	}
-	if t.IsZero() {
-		b.uninitializedRead.Store(true)
-		return false, nil
-	}
-	b.initializedAt.Store(t)
-	return true, nil
+	return id != "" || !initializedAt.IsZero(), nil
 }
 
 // InitializedCached reports whether the barrier is initialized from memory
 // alone, never reading the store, and whether it knows: known once this
-// process has initialized the barrier, or has read its metadata through
-// Initialized or Status. It is the answer a sealed node gives on its sealed
-// surface (service.BarrierService.BarrierStatus), so a composer that serves
-// that surface reads Initialized once at boot
+// process has initialized the barrier, or has read its root key and metadata
+// through Initialized or Status. It is the answer a sealed node gives on its
+// sealed surface (service.BarrierService.BarrierStatus), so a composer that
+// serves that surface reads Initialized once at boot
 // (server.NewSealedWindowListenerProbe does).
 func (b *StorageBarrier) InitializedCached() (initialized, known bool) {
-	if v := b.initializedAt.Load(); v != nil {
-		if t, ok := v.(time.Time); ok && !t.IsZero() {
-			return true, true
-		}
+	if !b.rememberedInitializedAt().IsZero() || b.rememberedStrategy() != "" {
+		return true, true
 	}
 	return false, b.uninitializedRead.Load()
 }

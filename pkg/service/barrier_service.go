@@ -466,11 +466,19 @@ func (s *BarrierService) BarrierInitializePrecondition(ctx context.Context) erro
 // comes from memory once the barrier has read its metadata, which the server
 // does at boot; a barrier that has not reads it here once and remembers it.
 // Nothing else about the barrier is disclosed until it is unsealed.
+//
+// A persisted record that cannot be read or parsed is an error: neither an
+// uninitialized barrier nor one initialized at an unknown time. An initialized
+// barrier that kept no initialization time is reported Initialized with a zero
+// InitializedAt.
 func (s *BarrierService) BarrierStatus(ctx context.Context) (*BarrierStatusInfo, error) {
 	if s.barrier.IsSealed() {
 		return s.sealedStatus(ctx)
 	}
-	status := s.barrier.Status()
+	status, err := s.barrier.Status()
+	if err != nil {
+		return nil, err
+	}
 	if status.Sealed {
 		return s.sealedStatus(ctx)
 	}
