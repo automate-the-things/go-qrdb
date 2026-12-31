@@ -388,6 +388,45 @@ func (t *Transport) callRegistration(ctx context.Context, method, wireMethod str
 	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
 }
 
+// SetTenantEnrollment sets the enrollment settings req names.
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	payload, err := proto.Marshal(&pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: err}
+	}
+	return t.callEnrollment(ctx, "SetTenantEnrollment", "tenant.SetEnrollment", payload)
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings.
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	payload, err := proto.Marshal(&pb.TenantGetEnrollmentRequest{Id: tenantID})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "GetTenantEnrollment", Err: err}
+	}
+	return t.callEnrollment(ctx, "GetTenantEnrollment", "tenant.GetEnrollment", payload)
+}
+
+func (t *Transport) callEnrollment(ctx context.Context, method, wireMethod string, payload []byte) (*transport.TenantEnrollment, error) {
+	respBytes, err := t.call(ctx, wireMethod, payload)
+	if err != nil {
+		return nil, err
+	}
+	var resp pb.TenantEnrollmentResponse
+	if err := proto.Unmarshal(respBytes, &resp); err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	return tenantconv.ToTenantEnrollment(&resp), nil
+}
+
 // ---------------------------------------------------------------------------
 // Per-tenant barrier operations
 //
