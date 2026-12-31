@@ -407,7 +407,7 @@ func WithCollectionSweepLeader(leads func() bool) ServerOption {
 // process-wide collection service with no tenant or database enumeration to
 // drive, and its interrupted operations are finished by re-issuing them.
 func (s *Server) startCollectionSweeper() {
-	registry := s.buildServiceRegistry()
+	registry := s.nodeServiceRegistry()
 	if registry == nil {
 		return
 	}

@@ -32,7 +32,9 @@ not runtime truth; use `Get` or `Admin().Capabilities` for the sealed profile.
 The capability read itself has no feature-specific typed error. Transport
 failures map through each transport's normal admin error path. A feature that is
 not available refuses at that feature's operation boundary, commonly with
-`service.CapabilityUnsupportedError` for run-mode gates.
+`service.CapabilityUnsupportedError` for run-mode gates and for the config gates
+`mvcc.enabled`, `watch.enabled` and `lease.enabled`. A config refusal names the
+key that turned the service off.
 
 ## Configuration
 
@@ -44,6 +46,11 @@ raft-only. `lock` is derived: it is true only when `transaction`, `lease` and
 `embedding.providers`. On a raft node `statemachine.NarrowCapabilities` then
 clears what the configured state machine does not serve, and derives `lock` again
 from what is left.
+
+The profile also records which of those three keys turned a service off
+(`WithTurnedOff`, `TurnedOff`). The server reads that record from the same
+profile the report comes from, so a service reported off by config is refused
+and the refusal names its key.
 
 The daemon computes its profile in `nodeCapabilities` (`cmd/qrdbd/start.go`),
 which gives `EffectiveCapabilities` the seal, database, embedding, mvcc,

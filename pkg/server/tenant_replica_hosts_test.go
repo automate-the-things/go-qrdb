@@ -31,7 +31,7 @@ var _ service.AdminHost = (*identityHost)(nil)
 
 // replicaHostsAdmin records the TenantReplicaHosts the server binds.
 type replicaHostsAdmin struct {
-	service.AdminServicer
+	mockAdminService
 	bound service.TenantReplicaHosts
 }
 
