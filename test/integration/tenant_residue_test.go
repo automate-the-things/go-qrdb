@@ -15,20 +15,26 @@
 
 package integration_test
 
-// The residue scan reads every system store of a three-node cluster and lists
-// each key that names a tenant, in the key or in the value.
+// The residue test: no system store of a three-node cluster holds a record that
+// names a tenant, in the key or in the value, unless a table in
+// tenant_residue_tables_test.go lists its key.
 //
 //   - The cluster runs under a strict floor with one tenant of each isolation
-//     type, one that was deleted, and one whose own barrier still waits for
+//     type, two that were deleted, and one whose own barrier still waits for
 //     its administrator. Each live tenant is used end to end: users, roles,
 //     factors, certificates, invitations, databases, collections, locks,
-//     sequences, time series and vectors; one is sealed at the end.
+//     sequences, time series, vectors and an encryption migration; one is
+//     sealed and unsealed at the end.
 //   - Every tenant id and every name a tenant chose is a string no other
 //     record holds, so a key or value that contains one belongs to a tenant.
-//   - The stores are the system shard as each node's key-value service lists
-//     it, and each node's own seal store and audit trail.
-//
-// The scan logs what it finds and does not judge it yet.
+//   - The stores are the system shard, by a range over every key it holds, the
+//     names in the vector and time series shards, each node's own seal store,
+//     and the paths and top-level files of each node's data directory, the
+//     audit trail among them.
+//   - A scan that reads too little finds nothing, so the test also fails when a
+//     store holds fewer keys than the cluster writes, when a record the closed
+//     list names is not found, and when a data directory holds an entry the
+//     scan does not know.
 
 import (
 	"bytes"
@@ -91,27 +97,30 @@ const (
 type residueTenant struct {
 	id        string
 	isolation tenant.IsolationType
+	// token stands for the id in a finding's key.
+	token string
 }
 
 var (
-	residueShared  = residueTenant{id: "zqtshared", isolation: tenant.IsolationPrefix}
-	residueBarrier = residueTenant{id: "zqtbarrier", isolation: tenant.IsolationBarrier}
-	residueVolume  = residueTenant{id: "zqtvolume", isolation: tenant.IsolationVolume}
-	residueRaft    = residueTenant{id: "zqtraft", isolation: tenant.IsolationRaft}
-	// residueDeleted is created and deleted.
-	residueDeleted = residueTenant{id: "zqtdeleted", isolation: tenant.IsolationBarrier}
+	residueShared  = residueTenant{id: "zqtshared", isolation: tenant.IsolationPrefix, token: "{prefix}"}
+	residueBarrier = residueTenant{id: "zqtbarrier", isolation: tenant.IsolationBarrier, token: "{barrier}"}
+	residueVolume  = residueTenant{id: "zqtvolume", isolation: tenant.IsolationVolume, token: "{volume}"}
+	residueRaft    = residueTenant{id: "zqtraft", isolation: tenant.IsolationRaft, token: "{raft}"}
+	// residueDeleted and residueDeletedShared are created and deleted.
+	residueDeleted       = residueTenant{id: "zqtdeleted", isolation: tenant.IsolationBarrier, token: "{deleted}"}
+	residueDeletedShared = residueTenant{id: "zqtretired", isolation: tenant.IsolationPrefix, token: "{deleted}"}
 	// residuePending manages its own barrier, which nobody has set up.
-	residuePending = residueTenant{id: "zqtpending", isolation: tenant.IsolationBarrier}
+	residuePending = residueTenant{id: "zqtpending", isolation: tenant.IsolationBarrier, token: "{pending}"}
 
 	residueUsed = []residueTenant{residueShared, residueBarrier, residueVolume, residueRaft}
-	residueAll  = append(slices.Clone(residueUsed), residueDeleted, residuePending)
+	residueAll  = append(slices.Clone(residueUsed), residueDeleted, residueDeletedShared, residuePending)
 )
 
 // residueNameKinds are the kinds of name a tenant chooses. A name is
 // residueName(kind, tenant).
 var residueNameKinds = []string{
 	"admin", "so", "officer", "user", "role", "invitee", "db", "collection", "field",
-	"lock", "holder", "metric", "vector", "key",
+	"lock", "holder", "metric", "vector", "key", "delegate",
 }
 
 // residueName is the name of kind that t chose. It does not contain t's id, so
@@ -147,7 +156,7 @@ var residueMarks = sync.OnceValue(func() []residueMark {
 	}
 	var marks []residueMark
 	for _, t := range residueAll {
-		marks = append(marks, mark(t.id, "{"+string(t.isolation)+"}", false))
+		marks = append(marks, mark(t.id, t.token, false))
 		for _, kind := range residueNameKinds {
 			marks = append(marks, mark(residueName(kind, t), "{"+kind+"}", true))
 		}
@@ -293,7 +302,9 @@ func startResidueNodes(t *testing.T) []*residueNode {
 		if err != nil {
 			t.Fatalf("node %d: NewSOAuthenticator: %v", i+1, err)
 		}
-		serverOpts = append(serverOpts, server.WithAuditLogger(trail), server.WithSOAuthenticator(pins), server.WithCeremonyCA(holderCA))
+		serverOpts = append(serverOpts, server.WithAuditLogger(trail), server.WithSOAuthenticator(pins), server.WithCeremonyCA(holderCA),
+			// The work journal lists a collection until a sweep: none runs before the scan.
+			server.WithCollectionSweep(time.Hour, time.Hour))
 		wg.Go(func() {
 			node, err := qrdbnode.NewClusteredNode(context.Background(), cfg, members, serverOpts, opts...)
 			if err != nil {
@@ -365,13 +376,16 @@ func useResidueTenants(t *testing.T, nodes []*residueNode) {
 		useResidueTenant(t, n, rt)
 	}
 	onboardResidueTenant(t, n, residueDeleted)
+	onboardResidueTenant(t, n, residueDeletedShared)
 	onboardResidueTenant(t, n, residuePending)
 	enrolResidueOfficer(t, n, residuePending)
 	enrolResidueOfficer(t, n, residueShared)
 	// The migration of a tenant's own barrier names no database.
 	migrateResidueScope(t, n, residueBarrier, "")
-	if err := svc.Tenant.DeleteTenant(ctx, residueDeleted.id); err != nil {
-		t.Fatalf("DeleteTenant(%s): %v", residueDeleted.id, err)
+	for _, rt := range []residueTenant{residueDeleted, residueDeletedShared} {
+		if err := svc.Tenant.DeleteTenant(ctx, rt.id); err != nil {
+			t.Fatalf("DeleteTenant(%s): %v", rt.id, err)
+		}
 	}
 	sealed := tenant.WithTenantID(sdk.ContextWithTenant(ctx, residueBarrier.id), residueBarrier.id)
 	if err := svc.Tenant.TenantBarrierSeal(sealed, residueBarrier.id); err != nil {
@@ -479,6 +493,15 @@ func useResidueTenant(t *testing.T, n *residueNode, rt residueTenant) {
 		t.Fatalf("%s: InviteUser: %v", rt.id, err)
 	}
 
+	if _, err := svc.CertEnrollment.AddTrustAnchors(ctx, rt.id, generateTestCA(t).CertPEM); err != nil {
+		t.Fatalf("%s: AddTrustAnchors: %v", rt.id, err)
+	}
+	if _, err := svc.CertEnrollment.PutDelegationPolicy(ctx, &service.DelegationPolicyRequest{
+		TenantID: rt.id, Principal: name("delegate"), Scope: []string{string(permission.KVGet)},
+	}); err != nil {
+		t.Fatalf("%s: PutDelegationPolicy: %v", rt.id, err)
+	}
+
 	client := n.Client()
 	if _, err := client.Database().CreateDatabase(ctx, transport.CreateDatabaseRequest{
 		TenantID: rt.id, Name: name("db"), Backend: string(database.BackendPebble),
@@ -535,7 +558,9 @@ func useResidueTenant(t *testing.T, n *residueNode, rt residueTenant) {
 		})
 	}
 
-	if err := n.pins.VerifySOPIN(ctx, rt.id, []byte(residuePIN)); err != nil {
+	// A right PIN from a signed-in officer is remembered beside the commitment.
+	officer := auth.WithIdentity(ctx, &auth.Identity{Subject: name("so"), TenantID: rt.id})
+	if err := n.pins.VerifySOPIN(officer, rt.id, []byte(residuePIN)); err != nil {
 		t.Fatalf("%s: VerifySOPIN: %v", rt.id, err)
 	}
 	migrateResidueScope(t, n, rt, name("db"))
@@ -683,16 +708,73 @@ func (s *residueScan) readDataDir(t *testing.T, i int, n *residueNode) {
 	s.keys[dataDir] = append(s.keys[dataDir], count)
 }
 
+// residueKeyForms returns a finding's key as a table may write it: with the
+// token of its own tenant, with {isolated} for a live tenant that has a barrier
+// of its own, and with {tenant} for any tenant.
+func residueKeyForms(key string) []string {
+	isolated := strings.NewReplacer("{barrier}", "{isolated}", "{volume}", "{isolated}", "{raft}", "{isolated}").Replace(key)
+	anyTenant := strings.NewReplacer("{isolated}", "{tenant}", "{prefix}", "{tenant}", "{deleted}", "{tenant}", "{pending}", "{tenant}").Replace(isolated)
+	return []string{key, isolated, anyTenant}
+}
+
+// matches reports whether e lists key.
+func (e residueEntry) matches(store residueStore, key string) bool {
+	if e.store != store {
+		return false
+	}
+	prefix, open := strings.CutSuffix(e.key, "*")
+	return slices.ContainsFunc(residueKeyForms(key), func(form string) bool {
+		return form == e.key || open && strings.HasPrefix(form, prefix)
+	})
+}
+
+// allowed reports whether f may stay where it is: its key is on a list of
+// records that stay, and it holds no name a tenant chose.
+func (f residueFinding) allowed() bool {
+	return !f.named && slices.ContainsFunc(slices.Concat(residueAllowed, residueOnNode), func(e residueEntry) bool {
+		return e.matches(f.store, f.key)
+	})
+}
+
 func TestTenantResidue_SystemStoresHoldOnlyAllowedTenantKeys(t *testing.T) {
 	scan := scanResidue(t)
-	seen := map[string]bool{}
-	for _, f := range scan.findings {
-		line := fmt.Sprintf("%s | %s | named=%v | %s | %s", f.store, f.key, f.named, f.holds, f.example)
-		k := string(f.store) + f.key + f.holds
-		if !seen[k] {
-			seen[k] = true
-			t.Log(line)
+
+	for store, floor := range residueFloors {
+		counts := scan.keys[store]
+		if len(counts) != 3 || slices.Min(counts) < floor {
+			t.Errorf("read %v keys in the %s of the three nodes, want at least %d in each", counts, store, floor)
 		}
 	}
-	t.Logf("%v", scan.keys)
+	for _, e := range residueAllowed {
+		found := false
+		for key := range scan.patterns {
+			found = found || e.matches(systemShard, key)
+		}
+		if !found {
+			t.Errorf("the system shard holds no %s: the scan does not reach a record that stays there", e.key)
+		}
+	}
+	for name := range scan.dirs {
+		if !slices.Contains(residueDataDir, name) {
+			t.Errorf("the scan does not know the entry %q of a node's data directory", name)
+		}
+	}
+
+	reported := map[string]bool{}
+	for _, f := range scan.findings {
+		listed := f.allowed() || slices.ContainsFunc(residueStillToMove, func(e residueEntry) bool { return e.matches(f.store, f.key) })
+		if id := string(f.store) + f.key; !listed && !reported[id] {
+			reported[id] = true
+			t.Errorf("the %s holds a tenant's record that no table lists: %q names %s, for example at %q", f.store, f.key, f.holds, f.example)
+		}
+	}
+}
+
+func TestTenantResidue_ListedResidueIsStillThere(t *testing.T) {
+	scan := scanResidue(t)
+	for _, e := range residueStillToMove {
+		if !slices.ContainsFunc(scan.findings, func(f residueFinding) bool { return !f.allowed() && e.matches(f.store, f.key) }) {
+			t.Errorf("no record of the %s matches %s: take the entry out of residueStillToMove (%s)", e.store, e.key, e.why)
+		}
+	}
 }
