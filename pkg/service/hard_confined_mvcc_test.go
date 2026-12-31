@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
@@ -105,6 +106,11 @@ func (f *fakeMVCC) Range(_ context.Context, start, end []byte, opts ...RangeOpti
 	total := int64(len(matched))
 	if ro.CountOnly {
 		return nil, total, f.revision, nil
+	}
+	sort.Slice(matched, func(i, j int) bool { return string(matched[i].Key) < string(matched[j].Key) })
+	if ro.Limit > 0 && total > ro.Limit {
+		// As mvcc.Store counts: the keys it returns, not those it matched.
+		matched, total = matched[:ro.Limit], ro.Limit
 	}
 	return matched, total, f.revision, nil
 }
