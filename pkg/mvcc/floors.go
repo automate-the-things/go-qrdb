@@ -100,18 +100,29 @@ func (f *compactionFloors) withKey(key []byte, revision int64) *compactionFloors
 // node keyspace's floor when key lies outside every database namespace. Zero
 // means nothing covering key has been compacted.
 func (f *compactionFloors) forKey(key []byte) int64 {
-	floor := f.byKey[string(key)]
-	for _, n := range f.lengths {
-		if n > len(key) {
-			break
-		}
-		if rev, ok := f.byPrefix[string(key[:n])]; ok && rev > floor {
-			floor = rev
-		}
-	}
+	floor := max(f.byKey[string(key)], f.forPrefix(key))
 	if f.node > floor {
 		if _, namespaced := tenantid.NamespaceOf(key); !namespaced {
 			floor = f.node
+		}
+	}
+	return floor
+}
+
+// forPrefix returns the highest floor among prefix and the prefixes of it,
+// including the empty prefix: the floors that cover every key beginning with
+// prefix. The floor of the single key spelled like prefix is not one of them,
+// since it does not cover longer keys, nor is the node keyspace's, since a
+// longer key may lie inside a database namespace. Zero means no compaction
+// has covered the whole of prefix.
+func (f *compactionFloors) forPrefix(prefix []byte) int64 {
+	var floor int64
+	for _, n := range f.lengths {
+		if n > len(prefix) {
+			break
+		}
+		if rev, ok := f.byPrefix[string(prefix[:n])]; ok && rev > floor {
+			floor = rev
 		}
 	}
 	return floor

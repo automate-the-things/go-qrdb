@@ -14,6 +14,7 @@
 package mvcc
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -449,6 +450,78 @@ func TestReloadFloors_TakesUpThePersistedKeyFloors(t *testing.T) {
 	}
 	if floor := s.CompactedRevisionForKey(key); floor != 8 {
 		t.Errorf("floor after a lower persisted one = %d, want 8", floor)
+	}
+}
+
+// TestCompactPrefix_AfterAReloadedFloorOfTheKeySpelledLikeThePrefix: the floor
+// of one key neither refuses a compaction of the prefix spelled like it nor
+// spares what the compaction removes of a longer key, and it stays.
+func TestCompactPrefix_AfterAReloadedFloorOfTheKeySpelledLikeThePrefix(t *testing.T) {
+	key, longer := []byte("t/db1/k"), []byte("t/db1/k2")
+	for _, revision := range []int64{7, 9} {
+		t.Run(fmt.Sprintf("to %d", revision), func(t *testing.T) {
+			st := newWatermarkStorage(t)
+			s, err := New(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The longer key has the entries 1 to 8, the key its entry 9 alone.
+			putAll(t, s, string(longer), "1", "2", "3", "4", "5", "6", "7", "8")
+			putAll(t, s, string(key), "v")
+			mustSet(t, st, keyFloorKey(key), EncodeRevision(8))
+			if err := s.ReloadFloors(); err != nil {
+				t.Fatal(err)
+			}
+			if floor := s.CompactionFloor(key); floor != 0 {
+				t.Errorf("floor of the prefix before its compaction = %d, want 0", floor)
+			}
+			if err := s.CompactPrefix(key, revision); err != nil {
+				t.Fatalf("CompactPrefix(%q, %d) = %v", key, revision, err)
+			}
+
+			live := min(revision, 8) // the longer key's entry live at revision
+			for rev := int64(1); rev <= 8; rev++ {
+				data, err := st.Get(EncodeDataKey(longer, rev))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kept := data != nil; kept != (rev >= live) {
+					t.Errorf("entry %d of the longer key kept = %v, want %v", rev, kept, rev >= live)
+				}
+				change, err := st.Get(EncodeRevIndexKey(rev, longer))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kept := change != nil; kept != (rev > revision) {
+					t.Errorf("change-log entry %d of the longer key kept = %v, want %v", rev, kept, rev > revision)
+				}
+			}
+			if floor := s.CompactedRevisionForKey(longer); floor != revision {
+				t.Errorf("floor of the longer key = %d, want %d", floor, revision)
+			}
+			if floor := s.floors.Load().byKey[string(key)]; floor != 8 {
+				t.Errorf("the key's own floor = %d, want 8", floor)
+			}
+			if floor := s.CompactedRevisionForKey(key); floor != max(revision, 8) {
+				t.Errorf("floor of a read of the key = %d, want %d", floor, max(revision, 8))
+			}
+			if held, err := st.Get(keyFloorKey(key)); err != nil || !bytes.Equal(held, EncodeRevision(8)) {
+				t.Errorf("the key's persisted floor = %x, %v, want 8", held, err)
+			}
+			if kv, err := s.Get(key); err != nil || string(kv.Value) != "v" {
+				t.Errorf("current value of the key = %v, %v", kv, err)
+			}
+		})
+	}
+}
+
+// TestCompactionFloors_ForPrefix: only the floors of prefixes cover a prefix.
+func TestCompactionFloors_ForPrefix(t *testing.T) {
+	f := emptyFloors.with([]byte("t/"), 3).withKey([]byte("t/k"), 8).withNode(9)
+	for prefix, want := range map[string]int64{"t/": 3, "t/k": 3, "t": 0, "": 0} {
+		if got := f.forPrefix([]byte(prefix)); got != want {
+			t.Errorf("forPrefix(%q) = %d, want %d", prefix, got, want)
+		}
 	}
 }
 
