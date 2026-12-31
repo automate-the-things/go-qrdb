@@ -5495,6 +5495,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.CeremonyDistributor	method (
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.CeremonyOperational	method (*T)(ctx context.Context) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ChangePassword	method (*T)(ctx context.Context, current github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials, next github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.CheckpointMigration	method (*T)(ctx context.Context, j *github.com/jeremyhahn/go-qrdb/pkg/seal.MigrationJournal) error
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.CipherParameters	method (*T)() (algorithm github.com/jeremyhahn/go-qrdb/pkg/seal.SymmetricAlgorithm, messageLimit int64, ok bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ClearSystemSOIntent	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.CommitStagedRecords	method (*T)(ctx context.Context, recs []github.com/jeremyhahn/go-qrdb/pkg/seal.StagedRecords) error
