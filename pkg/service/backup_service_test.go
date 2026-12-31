@@ -1903,29 +1903,6 @@ func TestBackupService_RaftBackupCarriesTenantKeyrings(t *testing.T) {
 	}
 }
 
-// A format-version-1 manifest written before run_mode existed came from a
-// raft node: opening it must read it as a raft backup, or every raft
-// restore of an older backup fails with a run-mode mismatch.
-func TestOpenManifest_LegacyManifestWithoutRunModeIsRaft(t *testing.T) {
-	gcm := goldenBackupGCM(t)
-	aad := buildManifestAAD(goldenBackupID, goldenBackupDest, envelopeFormatVersion)
-	legacy := goldenBackupManifest([]byte("shard"))
-	if legacy.RunMode != "" {
-		t.Fatalf("fixture manifest carries run_mode %q; want none", legacy.RunMode)
-	}
-	sealed, err := sealManifest(gcm, legacy, aad)
-	if err != nil {
-		t.Fatalf("sealManifest: %v", err)
-	}
-	opened, err := openManifest(gcm, sealed, aad, goldenBackupID)
-	if err != nil {
-		t.Fatalf("openManifest: %v", err)
-	}
-	if opened.RunMode != BackupRunModeRaft {
-		t.Fatalf("legacy manifest run mode = %q, want %q", opened.RunMode, BackupRunModeRaft)
-	}
-}
-
 // A restore into a tenant that already exists commits the selection's
 // records to the tenant's own store before its databases open. When a later
 // step fails, those records come back out and the store's earlier records
@@ -2280,5 +2257,31 @@ func TestPlatformBackupGuard_FailsClosed(t *testing.T) {
 				t.Fatalf("a refused backup captured shards %v", provider.captured)
 			}
 		})
+	}
+}
+
+// A manifest that names no run mode came from a raft node: opening it reads
+// it as a raft backup, or restoring it on a raft node would be refused as a
+// run mode mismatch.
+func TestOpenManifest_LegacyManifestWithoutRunModeIsRaft(t *testing.T) {
+	gcm := goldenBackupGCM(t)
+	aad := buildManifestAAD(goldenBackupID, goldenBackupDest, envelopeFormatVersion)
+	legacy := goldenBackupManifest([]byte("shard"))
+	if legacy.RunMode != "" {
+		t.Fatalf("fixture manifest carries run_mode %q; want none", legacy.RunMode)
+	}
+	sealed, err := sealManifest(gcm, legacy, aad)
+	if err != nil {
+		t.Fatalf("sealManifest: %v", err)
+	}
+	opened, err := openManifest(gcm, sealed, aad, goldenBackupID)
+	if err != nil {
+		t.Fatalf("openManifest: %v", err)
+	}
+	if opened.RunMode != BackupRunModeRaft {
+		t.Fatalf("legacy manifest run mode = %q, want %q", opened.RunMode, BackupRunModeRaft)
+	}
+	if err := requireRaftManifest(opened); err != nil {
+		t.Fatalf("a raft node refuses it: %v", err)
 	}
 }

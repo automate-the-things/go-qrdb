@@ -17,6 +17,8 @@ package node
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -142,22 +144,72 @@ func TestBuildEmbeddedOpts_NoUser_SkipsLoginWiring(t *testing.T) {
 
 // fakeSessionIssuer is a minimal in-memory SessionIssuer for the ceremony.
 type fakeSessionIssuer struct {
-	mu       sync.Mutex
-	byBearer map[string]*auth.Identity
-	seq      int
+	mu        sync.Mutex
+	byBearer  map[string]*auth.Identity
+	byRefresh map[string]*auth.Identity
+	// minted holds every session Issue and Refresh returned, in order.
+	minted []transport.Session
+	// refreshCalls holds every token Refresh was asked for, in order.
+	refreshCalls []string
+	seq          int
 }
 
 func newFakeSessionIssuer() *fakeSessionIssuer {
-	return &fakeSessionIssuer{byBearer: make(map[string]*auth.Identity)}
+	return &fakeSessionIssuer{
+		byBearer:  make(map[string]*auth.Identity),
+		byRefresh: make(map[string]*auth.Identity),
+	}
 }
 
-func (f *fakeSessionIssuer) Issue(_ context.Context, id *auth.Identity) (string, time.Time, error) {
+// mint records a session for id under bearer, with a refresh token unique to
+// the call. The caller holds f.mu.
+func (f *fakeSessionIssuer) mint(bearer string, id *auth.Identity) *transport.Session {
+	now := time.Now()
+	s := transport.Session{
+		Bearer:           bearer,
+		ExpiresAt:        now.Add(time.Hour),
+		RefreshToken:     fmt.Sprintf("refresh-%d-%s", f.seq, id.Subject),
+		RefreshExpiresAt: now.Add(24 * time.Hour),
+	}
+	f.byBearer[s.Bearer] = id
+	f.byRefresh[s.RefreshToken] = id
+	f.minted = append(f.minted, s)
+	return &s
+}
+
+func (f *fakeSessionIssuer) Issue(_ context.Context, id *auth.Identity) (*transport.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.seq++
-	bearer := "bearer-" + id.Subject
-	f.byBearer[bearer] = id
-	return bearer, time.Now().Add(time.Hour), nil
+	return f.mint("bearer-"+id.Subject, id), nil
+}
+
+func (f *fakeSessionIssuer) Refresh(_ context.Context, refreshToken string) (*transport.Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refreshCalls = append(f.refreshCalls, refreshToken)
+	id, ok := f.byRefresh[refreshToken]
+	if !ok {
+		return nil, &transport.InvalidBearerError{Reason: "unknown refresh token"}
+	}
+	f.seq++
+	return f.mint(fmt.Sprintf("bearer-%d-%s", f.seq, id.Subject), id), nil
+}
+
+// lastMinted returns the newest session the issuer minted.
+func (f *fakeSessionIssuer) lastMinted(t *testing.T) transport.Session {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	require.NotEmpty(t, f.minted, "the issuer minted no session")
+	return f.minted[len(f.minted)-1]
+}
+
+// refreshed returns the tokens Refresh was asked for so far.
+func (f *fakeSessionIssuer) refreshed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.refreshCalls)
 }
 
 func (f *fakeSessionIssuer) Resolve(_ context.Context, bearer string) (*auth.Identity, error) {

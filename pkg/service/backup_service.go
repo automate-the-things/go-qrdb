@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"sort"
 	"strconv"
 	"sync"
@@ -273,7 +274,6 @@ type backupManifestUnit struct {
 // shard-payload layers, matching envelopeFormatVersion's own doc comment.
 const manifestAlgorithm = "aes-256-gcm"
 
-// RestoreOptions contains parameters for restoring a backup.
 // RestorePart names the part of a standalone backup a restore imports.
 type RestorePart int
 
@@ -289,6 +289,7 @@ const (
 	RestorePartTenants
 )
 
+// RestoreOptions contains parameters for restoring a backup.
 type RestoreOptions struct {
 	BackupID      string
 	TargetShards  []uint64
@@ -466,8 +467,9 @@ type backupEntry struct {
 // for shard data access and an in-memory backup registry.
 type BackupService struct {
 	provider ShardSnapshotProvider
-	// units is set on a standalone node (WithStandaloneUnits); the
-	// service then captures and restores units, never shards.
+	// units is set on a standalone node (WithStandaloneUnits), which backs
+	// up and restores named units and has no shards; provider is then
+	// unused.
 	units StandaloneUnitProvider
 	// raftKeyrings is the raft backup's tenant keyring source
 	// (WithRaftTenantKeyrings); nil carries none.
@@ -539,6 +541,12 @@ type BackupService struct {
 	// platformGuard refuses a strict tenant's groups; mu guards it (see
 	// SetPlatformBackupGuard).
 	platformGuard *platformBackupGuard
+
+	// bundleSigner signs a tenant export and bundleTrust holds the public
+	// keys a tenant import accepts (WithTenantBundleSigning). Neither
+	// changes after construction.
+	bundleSigner *TenantBundleSigner
+	bundleTrust  [][]byte
 }
 
 // Compile-time interface assertion.
@@ -564,7 +572,8 @@ func WithBackupSink(sink BackupSink) BackupServiceOption {
 
 // WithStandaloneUnits makes the service a standalone node's backup service:
 // it captures and restores the provider's units (system store, tenant
-// stores, audit trail) instead of shards.
+// stores, audit trail) in place of a raft node's shards; provider is then
+// unused.
 func WithStandaloneUnits(units StandaloneUnitProvider) BackupServiceOption {
 	return func(s *BackupService) {
 		s.units = units
@@ -944,6 +953,31 @@ func writeLenPrefixed(buf *bytes.Buffer, data []byte) {
 	buf.Write(data)
 }
 
+// maxLenPrefixedField is the longest field writeLenPrefixed's 4-byte prefix
+// can frame. A variable, so a test can lower it.
+var maxLenPrefixedField uint64 = math.MaxUint32
+
+// LenPrefixedFieldTooLargeError refuses to frame a field whose length its
+// 4-byte prefix cannot hold.
+type LenPrefixedFieldTooLargeError struct {
+	Field string
+	Size  uint64
+}
+
+func (e *LenPrefixedFieldTooLargeError) Error() string {
+	return "service: " + e.Field + " is " + strconv.FormatUint(e.Size, 10) + " bytes, over the " +
+		strconv.FormatUint(maxLenPrefixedField, 10) + "-byte field limit"
+}
+
+// lenPrefixedFits refuses a field writeLenPrefixed would frame with a
+// truncated length.
+func lenPrefixedFits(field string, data []byte) error {
+	if size := uint64(len(data)); size > maxLenPrefixedField {
+		return &LenPrefixedFieldTooLargeError{Field: field, Size: size}
+	}
+	return nil
+}
+
 // newShardGCM constructs an AES-256-GCM cipher.AEAD over dek.
 func newShardGCM(dek []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(dek)
@@ -1039,6 +1073,15 @@ func openManifest(gcm cipher.AEAD, sealed, aad []byte, backupID string) (*backup
 		manifest.RunMode = BackupRunModeRaft
 	}
 	return &manifest, nil
+}
+
+// requireRaftManifest refuses a manifest whose backup was not taken in raft
+// mode: its artifacts are units, not shard snapshots.
+func requireRaftManifest(manifest *backupManifest) error {
+	if manifest.RunMode != BackupRunModeRaft {
+		return &BackupRunModeMismatchError{BackupID: manifest.BackupID, BackupMode: manifest.RunMode, NodeMode: BackupRunModeRaft}
+	}
+	return nil
 }
 
 // buildManifestShards returns the sorted shard-digest list a backup's
@@ -1726,8 +1769,8 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 		if err != nil {
 			return nil, err
 		}
-		if manifest.RunMode != BackupRunModeRaft {
-			return nil, &BackupRunModeMismatchError{BackupID: opts.BackupID, BackupMode: manifest.RunMode, NodeMode: BackupRunModeRaft}
+		if err := requireRaftManifest(manifest); err != nil {
+			return nil, err
 		}
 		digests = manifestDigests(manifest)
 	}
@@ -1929,8 +1972,8 @@ func (s *BackupService) DecryptBackupShard(ctx context.Context, id string, shard
 	// The offline restore bootstraps Raft shards: a standalone backup has no
 	// shard to give it, so refuse it as RestoreBackup does, before any
 	// artifact is returned. (Only a raft node stores a plaintext backup.)
-	if manifest.RunMode != BackupRunModeRaft {
-		return nil, &BackupRunModeMismatchError{BackupID: id, BackupMode: manifest.RunMode, NodeMode: BackupRunModeRaft}
+	if err := requireRaftManifest(manifest); err != nil {
+		return nil, err
 	}
 	plaintext, err := s.verifyAndDecryptShard(entry, manifestDigests(manifest), gcm, shardID)
 	if err != nil {

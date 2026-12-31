@@ -2218,9 +2218,6 @@ func sortUnits(units []BackupUnit) {
 	})
 }
 
-// selectUnits applies a request's Tenants and Databases to the unit set:
-// none names every unit; Tenants names those tenant units; Databases alone
-// selects databases of the system unit, and with Tenants, of those tenants.
 // wholeUnits returns units scoped to every key: a unit's Databases is the
 // inventory a database selection is checked against, and with no database
 // selected the whole unit is captured and restored, not only its
@@ -2234,6 +2231,9 @@ func wholeUnits(units []BackupUnit) []BackupUnit {
 	return out
 }
 
+// selectUnits applies a request's Tenants and Databases to the unit set:
+// none names every unit; Tenants names those tenant units; Databases alone
+// selects databases of the system unit, and with Tenants, of those tenants.
 func selectUnits(all []BackupUnit, tenants, databases []string) ([]BackupUnit, error) {
 	if len(tenants) == 0 && len(databases) == 0 {
 		return all, nil
@@ -2298,216 +2298,235 @@ func unitsOfPart(units []BackupUnit, part RestorePart) []BackupUnit {
 }
 
 // createStandaloneBackup is CreateBackup on a standalone node: one fenced,
-// logical capture of the selected units, the system and audit units sealed
-// under the backup DEK and each tenant unit under its own DEK, all wrapped
-// by the same KEK reference.
+// logical capture of the selected units, or of every unit the node holds
+// when the request selects none. Each tenant's unit is sealed under a data
+// key of its own; the system unit, the audit trail and the manifest are
+// sealed under the backup's. Like Capture it checks no permission: the
+// caller must have authorised a backup of every unit it takes.
 func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupOptions, compression CompressionType) (*BackupInfo, error) {
 	if len(opts.ShardIDs) > 0 {
 		return nil, &BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}
 	}
-	switch {
-	case opts.Encryption == "" || opts.Encryption == EncryptionNone:
-		if opts.Encryption == "" && opts.KeyRef != "" {
-			opts.Encryption = EncryptionAES256
-			break
-		}
-		if err := s.refuseStrictPlaintext(ctx, opts); err != nil {
-			return nil, err
-		}
-		return nil, &BackupEncryptionRequiredError{}
-	case opts.Encryption != EncryptionAES256:
-		return nil, &BackupInvalidEncryptionError{Encryption: string(opts.Encryption)}
-	case opts.KeyRef == "":
-		return nil, &BackupEncryptionKeyRequiredError{}
-	}
-
-	all, err := s.units.Units(ctx)
-	if err != nil {
-		return nil, &BackupCreateError{Err: err}
-	}
-	units, err := selectUnits(all, opts.Tenants, opts.Databases)
-	if err != nil {
+	if err := s.checkStandaloneEncryption(ctx, opts); err != nil {
 		return nil, err
-	}
-
-	// Every key is wrapped before any unit is captured: a bad key
-	// reference refuses the backup with no data touched.
-	envSetup, err := s.prepareEnvelope(ctx, opts)
-	if err != nil {
-		return nil, err
-	}
-	// A strict-isolation tenant's unit is held under the tenant's own key
-	// (DS-11434): a strict tenant whose key this node cannot use refuses
-	// the backup before any unit is captured.
-	tenantKeys := make(map[string]*TenantUnitKey)
-	for _, u := range units {
-		if u.Kind != BackupUnitTenant {
-			continue
-		}
-		if _, done := tenantKeys[u.TenantID]; done {
-			continue
-		}
-		if tenantKeys[u.TenantID], err = s.tenantUnitKey(ctx, u.TenantID); err != nil {
-			return nil, err
-		}
 	}
 
 	start := time.Now()
 	id := s.idGen()
 	info := BackupInfo{
-		ID:            id,
-		Timestamp:     start,
-		Status:        BackupStatusRunning,
-		Destination:   opts.Destination,
-		Compression:   compression,
-		Encryption:    EncryptionAES256,
-		KeyProviderID: envSetup.providerID,
-		Metadata:      opts.Metadata,
+		ID:          id,
+		Timestamp:   start,
+		Status:      BackupStatusRunning,
+		Destination: opts.Destination,
+		Compression: compression,
+		Encryption:  EncryptionAES256,
+		Metadata:    opts.Metadata,
 	}
-	fail := func(failErr error) (*BackupInfo, error) {
+	fail := func(err error) (*BackupInfo, error) {
 		info.Status = BackupStatusFailed
-		info.ErrorMessage = failErr.Error()
+		info.ErrorMessage = err.Error()
 		info.Duration = time.Since(start)
 		s.storeBackup(id, &backupEntry{info: info})
-		return &info, &BackupCreateError{Err: failErr}
+		var ce *BackupCreateError
+		if errors.As(err, &ce) {
+			return &info, err
+		}
+		return &info, &BackupCreateError{Err: err}
 	}
 
-	scope := units
+	all, err := s.units.Units(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	selected, err := selectUnits(all, opts.Tenants, opts.Databases)
+	if err != nil {
+		return nil, err
+	}
+	// The backup's key is wrapped before anything is captured, so a bad key
+	// reference is refused without pausing the node's writes.
+	env, err := s.prepareEnvelope(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	info.KeyProviderID = env.providerID
+	// A strict-isolation tenant's unit is held under the tenant's own key
+	// (DS-11434): a strict tenant whose key this node cannot use refuses
+	// the backup before any unit is captured.
+	for _, u := range selected {
+		if u.Kind != BackupUnitTenant {
+			continue
+		}
+		if _, err := s.tenantUnitKey(ctx, u.TenantID); err != nil {
+			return nil, err
+		}
+	}
+
+	wholeNode := len(opts.Tenants) == 0 && len(opts.Databases) == 0
+	scope := selected
 	switch {
-	case len(opts.Tenants) == 0 && len(opts.Databases) == 0:
+	case wholeNode:
 		// A whole-node backup holds the units the node has at the capture's
 		// fence, not those listed before it: a tenant or database created
 		// or dropped in between is in the backup exactly when it is in the
 		// cut.
 		scope = nil
 	case len(opts.Databases) == 0:
-		scope = wholeUnits(units)
+		scope = wholeUnits(selected)
 	}
 	capture, err := s.units.Capture(ctx, scope)
 	if err != nil {
 		return fail(err)
 	}
-	unitEnv := make([]*envelopeSetup, len(capture.Units))
-	unitKeys := make([]*TenantUnitKey, len(capture.Units))
-	for i, uc := range capture.Units {
-		if uc.Unit.Kind != BackupUnitTenant {
-			unitEnv[i] = envSetup
-			continue
-		}
-		// The key resolved at the capture's cut wins: the policy read
-		// before the capture only refused an unusable key early.
-		key, known := uc.Key, uc.KeyAtCut
-		if !known {
-			// A provider that does not resolve keys at its cut: resolve
-			// now, after the capture, never from the read before it.
-			if key, err = s.tenantUnitKey(ctx, uc.Unit.TenantID); err != nil {
-				return fail(err)
-			}
-		}
-		if key != nil {
-			if unitEnv[i], err = tenantEnvelope(key, uc.Unit.TenantID); err != nil {
-				return fail(err)
-			}
-			unitKeys[i] = key
-			continue
-		}
-		if unitEnv[i], err = s.prepareEnvelope(ctx, opts); err != nil {
-			return fail(err)
-		}
+	units, artifacts, err := s.sealUnits(ctx, id, opts, env, capture)
+	if err != nil {
+		return fail(err)
 	}
 
-	artifacts := make(map[uint64][]byte, len(capture.Units)+1)
-	manifestUnits := make([]backupManifestUnit, 0, len(capture.Units)+1)
-	seal := func(env *envelopeSetup, kind BackupUnitKind, tenantID string, dbs []string, data []byte, wrapped []byte) error {
-		idx := uint64(len(manifestUnits))
-		stored, encErr := encryptShard(env.gcm, buildShardAAD(id, opts.Destination, idx, envelopeFormatVersion), data)
-		if encErr != nil {
-			return encErr
-		}
-		artifacts[idx] = stored
-		manifestUnits = append(manifestUnits, backupManifestUnit{
-			Kind: kind, TenantID: tenantID, Databases: dbs, Artifact: idx,
-			Digest: shardDigest(stored), WrappedDEK: wrapped,
-		})
-		return nil
-	}
-	for i, uc := range capture.Units {
-		var wrapped []byte
-		if uc.Unit.Kind == BackupUnitTenant {
-			wrapped = unitEnv[i].wrappedDEK
-		}
-		// The manifest records the unit's databases, so a later restore
-		// can select from a whole-unit capture: those listed at the cut
-		// for a whole unit, the selected ones otherwise.
-		dbs := uc.Listed
-		if len(opts.Databases) > 0 {
-			dbs = uc.Unit.Databases
-		}
-		if err := seal(unitEnv[i], uc.Unit.Kind, uc.Unit.TenantID, dbs, uc.Data, wrapped); err != nil {
-			return fail(err)
-		}
-		manifestUnits[len(manifestUnits)-1].SharedStore = uc.Unit.SharedStore
-		if unitKeys[i] != nil {
-			manifestUnits[len(manifestUnits)-1].KeyHolder = UnitKeyHolderTenant
-			manifestUnits[len(manifestUnits)-1].KeyID = unitKeys[i].KeyID
-			manifestUnits[len(manifestUnits)-1].Keyring = unitKeys[i].Keyring
-		}
-	}
-	if len(opts.Tenants) == 0 && len(opts.Databases) == 0 && capture.AuditOffset > 0 {
-		if err := seal(envSetup, backupUnitAudit, "", nil, capture.Audit, nil); err != nil {
-			return fail(err)
-		}
-	}
-
-	ids := make([]uint64, 0, len(artifacts))
+	// The checksum covers the stored bytes in artifact order, as
+	// verifyEntry computes it.
+	ids := make([]uint64, len(units))
 	hasher := sha256.New()
-	var total int64
-	for i := range manifestUnits {
-		idx := uint64(i)
-		ids = append(ids, idx)
-		_, _ = hasher.Write(artifacts[idx])
-		total += int64(len(artifacts[idx]))
+	for i := range units {
+		ids[i] = units[i].Artifact
+		stored := artifacts[units[i].Artifact]
+		info.Size += int64(len(stored))
+		// hasher.Write never returns an error per the hash.Hash contract.
+		_, _ = hasher.Write(stored)
 	}
-	manifest := &backupManifest{
+	sealedManifest, err := sealManifest(env.gcm, &backupManifest{
 		FormatVersion: envelopeFormatVersion,
 		Algorithm:     manifestAlgorithm,
-		ProviderID:    envSetup.providerID,
-		KeyRef:        envSetup.keyRef,
+		ProviderID:    env.providerID,
+		KeyRef:        env.keyRef,
 		BackupID:      id,
 		Destination:   opts.Destination,
 		Shards:        buildManifestShards(ids, artifacts),
 		RunMode:       BackupRunModeStandalone,
-		Units:         manifestUnits,
+		Units:         units,
 		AuditOffset:   capture.AuditOffset,
-		WholeNode:     len(opts.Tenants) == 0 && len(opts.Databases) == 0,
-	}
-	sealed, err := sealManifest(envSetup.gcm, manifest, buildManifestAAD(id, opts.Destination, envelopeFormatVersion))
+		WholeNode:     wholeNode,
+	}, buildManifestAAD(id, opts.Destination, envelopeFormatVersion))
 	if err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("seal the manifest: %w", err))
 	}
 	envelope := &BackupEnvelope{
 		FormatVersion:  envelopeFormatVersion,
-		ProviderID:     envSetup.providerID,
-		KeyRef:         envSetup.keyRef,
-		WrappedDEK:     envSetup.wrappedDEK,
-		SealedManifest: sealed,
+		ProviderID:     env.providerID,
+		KeyRef:         env.keyRef,
+		WrappedDEK:     env.wrappedDEK,
+		SealedManifest: sealedManifest,
 	}
 
-	info.Size = total
 	info.ShardCount = len(artifacts)
 	info.Checksum = hex.EncodeToString(hasher.Sum(nil))
 	info.Status = BackupStatusComplete
 	info.Duration = time.Since(start)
-
-	if s.sink != nil {
-		if err := s.sink.Write(ctx, info, artifacts, envelope); err != nil {
-			return fail(err)
-		}
-		s.storeBackup(id, &backupEntry{info: info})
+	if s.sink == nil {
+		s.storeBackup(id, &backupEntry{info: info, shards: artifacts, envelope: envelope})
 		return &info, nil
 	}
-	s.storeBackup(id, &backupEntry{info: info, shards: artifacts, envelope: envelope})
+	if err := s.sink.Write(ctx, info, artifacts, envelope); err != nil {
+		return fail(fmt.Errorf("write the backup: %w", err))
+	}
+	s.storeBackup(id, &backupEntry{info: info})
 	return &info, nil
+}
+
+// checkStandaloneEncryption refuses a standalone backup that would not be
+// encrypted under a key the caller names. A plaintext request whose scope
+// holds a strict-isolation tenant is refused as that tenant's.
+func (s *BackupService) checkStandaloneEncryption(ctx context.Context, opts BackupOptions) error {
+	switch opts.Encryption {
+	case EncryptionAES256:
+		if opts.KeyRef == "" {
+			return &BackupEncryptionKeyRequiredError{}
+		}
+		return nil
+	case "":
+		if opts.KeyRef != "" {
+			return nil
+		}
+	case EncryptionNone:
+	default:
+		return &BackupInvalidEncryptionError{Encryption: string(opts.Encryption)}
+	}
+	if err := s.refuseStrictPlaintext(ctx, opts); err != nil {
+		return err
+	}
+	return &BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}
+}
+
+// sealUnits encrypts each captured unit, and the audit trail behind them
+// when a backup of the whole node had one, as the artifacts of backup id.
+// env is the backup's own envelope; a tenant's unit is sealed under its own
+// (unitEnvelope). The units it returns are in artifact order.
+func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOptions, env *envelopeSetup, capture *StandaloneCapture) ([]backupManifestUnit, map[uint64][]byte, error) {
+	captured := slices.Clone(capture.Units)
+	if len(opts.Tenants) == 0 && len(opts.Databases) == 0 && capture.AuditOffset > 0 {
+		captured = append(captured, StandaloneUnitCapture{Unit: BackupUnit{Kind: backupUnitAudit}, Data: capture.Audit})
+	}
+	units := make([]backupManifestUnit, 0, len(captured))
+	artifacts := make(map[uint64][]byte, len(captured))
+	for i, uc := range captured {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		// The manifest records the unit's databases, so a later restore
+		// can select from a whole-unit capture: those listed at the cut
+		// for a whole unit, the selected ones otherwise.
+		unit := backupManifestUnit{
+			Kind: uc.Unit.Kind, TenantID: uc.Unit.TenantID, Databases: uc.Listed,
+			SharedStore: uc.Unit.SharedStore, Artifact: uint64(i),
+		}
+		if len(opts.Databases) > 0 {
+			unit.Databases = uc.Unit.Databases
+		}
+		key := env
+		if uc.Unit.Kind == BackupUnitTenant {
+			tenantKey, unitEnv, err := s.unitEnvelope(ctx, opts, uc)
+			if err != nil {
+				return nil, nil, fmt.Errorf("unit %s: make its key: %w", uc.Unit.Name(), err)
+			}
+			key = unitEnv
+			unit.WrappedDEK = key.wrappedDEK
+			if tenantKey != nil {
+				unit.KeyHolder = UnitKeyHolderTenant
+				unit.KeyID = tenantKey.KeyID
+				unit.Keyring = tenantKey.Keyring
+			}
+		}
+		stored, err := encryptShard(key.gcm, buildShardAAD(id, opts.Destination, unit.Artifact, envelopeFormatVersion), uc.Data)
+		if err != nil {
+			return nil, nil, fmt.Errorf("unit %s: encrypt it: %w", uc.Unit.Name(), err)
+		}
+		unit.Digest = shardDigest(stored)
+		units = append(units, unit)
+		artifacts[unit.Artifact] = stored
+	}
+	return units, artifacts, nil
+}
+
+// unitEnvelope draws a captured tenant unit's own data key: wrapped by the
+// tenant's key, which it returns, for a strict-isolation tenant, and by the
+// key the caller names otherwise.
+func (s *BackupService) unitEnvelope(ctx context.Context, opts BackupOptions, uc StandaloneUnitCapture) (*TenantUnitKey, *envelopeSetup, error) {
+	// The key resolved at the capture's cut wins: the policy read before
+	// the capture only refused an unusable key early.
+	key := uc.Key
+	if !uc.KeyAtCut {
+		// A provider that does not resolve keys at its cut: resolve now,
+		// after the capture, never from the read before it.
+		var err error
+		if key, err = s.tenantUnitKey(ctx, uc.Unit.TenantID); err != nil {
+			return nil, nil, err
+		}
+	}
+	if key == nil {
+		env, err := s.prepareEnvelope(ctx, opts)
+		return nil, env, err
+	}
+	env, err := tenantEnvelope(key, uc.Unit.TenantID)
+	return key, env, err
 }
 
 // restoreStandaloneBackup is RestoreBackup on a standalone node. Every
