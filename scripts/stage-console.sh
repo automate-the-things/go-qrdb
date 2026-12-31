@@ -20,8 +20,9 @@
 #                    pinned artifact by digest, check the digest, the archive's
 #                    checksum and the signature, and keep the archive in
 #                    bin/console/
-#   stage            check the kept archive's checksum again and unpack it into
-#                    cmd/qrdbd/webui_dist/; runs no tool and needs no network
+#   stage            copy the kept archive, check the copy's checksum again and
+#                    unpack it into cmd/qrdbd/webui_dist/; runs neither tool and
+#                    needs no network
 #   bump <version>   check a release as fetch does and pin it
 #
 # A refusal is one line on stderr. After a refused fetch or stage
@@ -246,11 +247,16 @@ stage() {
 	archive="$KEPT/qrdb-console-$CONSOLE_VERSION.tar.gz"
 	[ -f "$archive" ] || refuse "bin/console/$(basename "$archive") is not there: run make fetch-console"
 	make_work
-	GOT_SHA256=$(sum_of "$archive")
+	# The checksum, the listing and the unpacking read one private copy, so a
+	# change in bin/console/ cannot come between them.
+	copy="$WORK/$(basename "$archive")"
+	cp "$archive" "$copy" 2>"$WORK/log" ||
+		refuse "bin/console/$(basename "$archive") cannot be read: $(last_line "$WORK/log")"
+	GOT_SHA256=$(sum_of "$copy")
 	check_archive_sum
-	check_entries "$archive"
+	check_entries "$copy"
 	mkdir "$WORK/tree"
-	tar -xzf "$archive" -C "$WORK/tree" --no-same-owner --no-same-permissions </dev/null >"$WORK/log" 2>&1 ||
+	tar -xzf "$copy" -C "$WORK/tree" --no-same-owner --no-same-permissions </dev/null >"$WORK/log" 2>&1 ||
 		refuse "the archive does not unpack: $(last_line "$WORK/log")"
 	[ -f "$WORK/tree/$top/index.html" ] || refuse "the archive holds no $top/index.html"
 	rmdir "${DIST:?}"

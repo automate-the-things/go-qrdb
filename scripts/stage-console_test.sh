@@ -405,6 +405,31 @@ keep "$D/changed.tar.gz"
 run stage
 refused "stage of an archive changed after the fetch" "SHA-256 .* not the pinned"
 
+# The archive in bin/console/ becomes another one as soon as its checksum was
+# taken: what is unpacked is what was checked.
+mkdir -p "$D/swap"
+bundle "$D/other"
+printf 'console.log("other");\n' >"$D/other/$TOP/assets/index.js"
+tar -czf "$D/other.tar.gz" -C "$D/other" "$TOP"
+cat >"$D/swap/sha256sum" <<EOF
+#!/bin/sh
+'$(command -v sha256sum)' "\$@"
+cp '$D/other.tar.gz' '$KEPT'
+EOF
+chmod +x "$D/swap/sha256sum"
+tree "$GOOD"
+keep "$GOOD"
+rc=0
+PATH="$D/swap:$PATH" "$T/scripts/stage-console.sh" stage >"$D/out" 2>&1 || rc=$?
+accepted "stage takes an archive that is replaced after its checksum was taken"
+if ! cmp -s "$KEPT" "$D/other.tar.gz"; then
+	bad "the archive in bin/console/ was not replaced: the case shows nothing"
+elif diff -r "$D/good/$TOP" "$DIST" >"$D/diff" 2>&1; then
+	ok "stage unpacks the bytes it checked"
+else
+	bad "stage unpacks other bytes than it checked: $(cat "$D/diff")"
+fi
+
 # entry_refused LABEL PATTERN ARCHIVE
 entry_refused() {
 	tree "$3"

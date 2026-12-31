@@ -116,7 +116,7 @@ Build qrdbd with the web console in it. The console is built and signed in
 | Target | Network | What it does |
 |---|---|---|
 | `fetch-console` | yes | pulls the pinned OCI artifact with `oras`, by digest and never by a tag, checks the digest, then the archive's SHA-256, then the signature with `cosign`, and keeps the archive in `bin/console/` |
-| `stage-console` | no | checks the kept archive's SHA-256 against the pin again, refuses an archive with a link, a special file, a path outside its top directory or no `index.html`, and unpacks it into `cmd/qrdbd/webui_dist/` |
+| `stage-console` | no | copies the kept archive, checks the copy's SHA-256 against the pin again, refuses an archive with a link, a special file, a path outside its top directory or no `index.html`, and unpacks it into `cmd/qrdbd/webui_dist/` |
 | `build-server-webui` | no | runs `stage-console`, then compiles `bin/qrdbd` with the `webui` tag; it builds no front end and runs no `npm` |
 
 `build-server`, `release-cross` and `release-artifacts` run `stage-console`
