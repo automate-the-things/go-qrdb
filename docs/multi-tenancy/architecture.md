@@ -593,68 +593,32 @@ reader has to know which surface uses which, and there is no version of that
 which stays true. Routing is also the better move — records relocate under a
 new prefix rather than being rewritten in place.
 
-Enrolment routes on the tenant that owns the USER id, through the identity
-index described next, so a factor lands where the login that follows will look
-for it rather than wherever the enrolling call's context happened to point. A
-caller that may not reach the owning tenant is REFUSED, which is the one place
-this plane's write path is stricter than its read path: a redirected write
-would bind a credential of the caller's choosing to another tenant's user id.
+Enrolment routes on the CALLER's tenant, like every other call on this
+surface. A caller that names another tenant's user id writes a factor in its
+own store, where no sign-in of the other tenant looks: the factor gives nothing
+in the tenant that holds the user.
 
-### A global id needs a global answer to "which store?"
+### An id is looked up in the caller's own tenant
 
-Identity ids are global: a user id is a Snowflake, a role id a UUID, both
-unique across the whole deployment. Identity STORAGE is not — it is confined
-per tenant, by the section above. Every transport exposes operations that name
-a record by id alone (`users delete <id>`, `roles assign --role <id>`), and
-those operations cannot assume the caller's tenant is the record's tenant.
+Every transport exposes operations that name a user, a role or a group by id
+alone (`users delete <id>`, `roles assign --role <id>`). Each is served from
+the store of the CALLER's tenant and from no other. An id that store does not
+hold is an ordinary not-found, whoever asks: a system-tenant caller too, and
+whether or not another tenant holds the id. The answer says nothing about any
+other tenant.
 
-`tenant.IdentityIndex` answers it: a system-plane `id -> tenant` map in the
-system tenant's identity namespace, at
-`system/__sys:identity_idx/tenant/{kind}/{id}`.
+A request that names a tenant (`CreateUser`, `ListUsers`, `ListRoles`) is
+settled by `tenant.EffectiveTenant`, which refuses a tenant the caller may not
+reach with `*tenant.CrossTenantDeniedError`.
 
-Three properties make it safe to put a cross-tenant map in the shared store:
+An id is unique in its tenant, and the primary record's own key enforces it: a
+create writes the record only where that key is absent, so of two creates with
+one id exactly one succeeds. Two tenants may hold the same role id. A store that
+cannot settle the write in one operation is refused, because after a
+read-then-write two creates both observe "absent" and both win.
 
-- **It carries the id and the tenant, nothing else.** The entry lives outside
-  every tenant barrier by necessity, so it may leak existence and placement and
-  must leak nothing more — no username, no role name, no permissions. Those
-  stay inside the tenant's store, behind the tenant's barrier.
-- **The record's own store still decides.** The index answers a routing
-  question only. `tenant.OwningTenant` reconciles the answer with the caller
-  through `EffectiveTenant`, exactly as `CreateUser` and `ListUsers` reconcile
-  a client-supplied tenant, and a sealed owning barrier still refuses with
-  `ErrTenantSealed` rather than falling back to a readable store.
-- **It never widens reach, and never answers a caller who may not reach the
-  record.** An unindexed id routes to the caller's own tenant. A caller in another tenant is also
-  routed to its own tenant and gets an ordinary not-found — returning a
-  cross-tenant denial there would confirm, to a caller who supplied only an id,
-  both that the record exists and which tenant holds it.
-
-The entry is a CLAIM, taken atomically and settled before the record is
-written. Role ids are caller-supplied — `CreateRoleRequest.ID` travels from
-the REST and gRPC surfaces straight into the store — so a last-writer-wins
-entry would let one tenant create a role carrying another tenant's role id and
-take over where that id routes. A contested id is refused
-(`RoleIDExistsError`, naming the caller's own tenant), a claim is released
-only by its holder, and a refused capture leaves nothing behind.
-
-"Atomically" is a requirement, not a preference: a store that cannot settle
-the claim in one operation is refused outright, because a read-then-write
-claim lets two proposers both observe "absent" and both win. Every state
-machine implements the conditional write it needs. A claim also succeeds only
-for the call that created it — even the holder's own re-claim is refused,
-since a create proceeding on a claim it did not win can have that claim
-released by a concurrent delete, leaving a record no by-id operation can
-reach.
-
-The entry is written and removed by the same functions that write and remove
-the record, next to the tenant and username/name indexes. A map maintained by a
-sibling caller drifts from what it describes the first time another path writes
-a record.
-
-`role.ResolvePermissions` is the one by-id method that stays context-routed. It
-resolves the CALLER's own bindings during authorization, so a binding naming
-another tenant's role must not import that role's permissions: the index is a
-routing aid, not a way to widen a grant.
+`role.ResolvePermissions` follows the same rule, so a binding naming another
+tenant's role never imports that role's permissions.
 
 **There is no exempt prefix.** Every key a resolver-served store handles is
 confined, the reserved `__sys:` keyspace included. That is deliberate: an
@@ -879,8 +843,9 @@ weakens that promise:
   these records instead.
 - **Seal metadata.** The tenant's SO PIN commitment (`__sys:so-pin-commit/`)
   is in the system store, outside every tenant barrier.
-- **Routing.** A global identity index in the system tenant maps every user id
-  and role id to its tenant.
+- **Routing.** The keyspace of the global identity index is still in the system
+  tenant. No by-id call reads or writes it; the migration of early auth-factor
+  records still reads it.
 
 Two more facts make it worse:
 

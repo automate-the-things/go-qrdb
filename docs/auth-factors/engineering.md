@@ -348,16 +348,13 @@ func MigrateFactorsToTenants(ctx, shared kvstore.KVStore, resolver, owners, logg
 
 | Call | Routes on | Rationale |
 |---|---|---|
-| `Add`, `AddAttested` | the tenant that **owns the user id**, via `tenant.IdentityIndex`; a caller that may not reach it is refused with `*tenant.CrossTenantDeniedError` | an enrolment must land where the user lives, or the login that follows — begun under the user's tenant — finds nothing and reports a bad credential |
-| `List`, `HasActiveFactor` | the tenant that owns the user id, via `tenant.OwningTenant`; an unreachable or unindexed id routes to the caller's own tenant and finds nothing | the shared by-id read rule; it discloses nothing about where the id lives |
-| `Get`, `Remove`, `Delete`, `Rotate`, `Relabel`, `MarkUsed` | the **context** tenant | a factor id is issued inside a tenant and only travels back to it; there is no index for it and none is wanted |
+| `Add`, `AddConditional`, `AddAttested` | the **context** tenant | a user signs in under its own tenant, and enrols there; a factor written for another tenant's user id stays in the caller's store, where that tenant's sign-in never looks |
+| `List`, `ListStrict`, `HasActiveFactor`, `FactorSetVersion`, `Purge` | the **context** tenant | a user id another tenant holds has no factors here; it discloses nothing about where the id lives |
+| `Get`, `Remove`, `Delete`, `Rotate`, `Relabel`, `MarkUsed` | the **context** tenant | a factor id is issued inside a tenant and only travels back to it |
 | `LookupByCredentialKey` | the **context** tenant — the tenant the login was begun under | this is the isolation boundary; nothing downstream re-checks it |
 
-The write path is stricter than the read path on purpose. A write routed to
-the caller's own tenant on a denial would bind a credential of the caller's
-choosing to another tenant's user id, leaving the boundary resting on the
-downstream user lookup refusing the same cross-tenant read — two components
-having to agree. The refusal holds it where the write is.
+No call asks `tenant.IdentityIndex`. A routed service builds the index only
+when it is given a legacy store, and only for the migration below.
 
 ### The custodian surface is routed too
 
@@ -374,11 +371,8 @@ func NewRoutingAuthFactorService(cfg RoutingAuthFactorServiceConfig) (AuthFactor
   interface `UserAuthFactorServiceConfig.KV` uses (reused, not duplicated) —
   `Put`, `Get`, `List` — satisfied verbatim by both `service.KVServicer` and
   `kvstore.KVStore`.
-- **There is no owner index.** `Add` on the user-side service routes on the
-  tenant that owns a user id because a user id is a globally unique handle
-  that can be enrolled from a context other than the one it lives in.
-  `EnrollFactor`'s `subject` has no such registry — it is a caller-supplied
-  label — and `ChallengeFactor`, `VerifyFactor`, `ListFactors` and
+- **There is no owner index.** `EnrollFactor`'s `subject` is a caller-supplied
+  label, and `ChallengeFactor`, `VerifyFactor`, `ListFactors` and
   `RevokeFactor` all key on an enrollment id issued by `EnrollFactor` itself,
   inside the enrolling tenant. That is exactly the "factor id" shape the
   table above documents for `Get`/`Remove`/`Delete`/`Rotate`/`Relabel`/`MarkUsed`: the

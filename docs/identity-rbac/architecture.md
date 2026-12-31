@@ -593,10 +593,8 @@ store of the tenant that owns them, routed per tenant exactly like roles:
 `group.NewRoutingService` resolves every operation through the tenant
 `StoreResolver`, so a dedicated-isolation tenant's groups live inside its own
 barrier and a sealed tenant's groups fail closed with `tenant.ErrTenantSealed`.
-By-id operations find the owning tenant in the identity index (kind
-`tenant.IdentityGroup`), which each per-tenant store claims at create and
-releases at delete; a delete whose record is already gone reconciles the stale
-claim. A node without a resolver serves `group.NewStore` over the auth store.
+By-id operations look only in the caller's own tenant, and an id it does not
+hold is not found. A node without a resolver serves `group.NewStore` over the auth store.
 The store claims each name within its tenant
 atomically, and refuses a role of another tenant
 (`group.RoleNotInTenantError`, `WithRoleLookup`). Membership is the user
