@@ -1,6 +1,6 @@
 # Key Wrapping — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Envelope encryption for every data-encrypting key (DEK) go-qrdb mints, through
@@ -303,9 +303,14 @@ forging a new one requires the KEK, which this threat model assumes they do
 not have) — that residual gap is why `storage.Storage` write access to a
 backup repository is itself a privileged operation, outside this
 document's scope. Restoring a backup that is genuinely plaintext (no
-envelope ever existed) is unaffected: it is logged at WARN and, where an
-audit logger is configured, recorded in the compliance trail, exactly as
-an explicit-plaintext `CreateBackup` already was.
+envelope ever existed) is not refused by this check, but it requires an
+explicit opt-in, because stored state alone cannot tell it from the
+substitution above: `RestoreOptions.AllowPlaintext` (`qrdb backup restore
+--allow-plaintext`). Without it `RestoreBackup` refuses with
+`*BackupPlaintextRestoreNotAllowedError` before touching any shard. An
+opted-in restore passes the plaintext audit gate and, where an audit logger
+is configured, is recorded in the compliance trail, exactly as an
+explicit-plaintext `CreateBackup` already was.
 
 **`format_version` is recorded, not inferred.** A backup's metadata carries
 the envelope format version it was written under, so a future format change

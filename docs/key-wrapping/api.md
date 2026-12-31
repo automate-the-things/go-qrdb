@@ -1,6 +1,6 @@
 # Key Wrapping — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Key wrapping adds no new RPC surface of its own. It changes the request and
@@ -48,18 +48,20 @@ refused before any shard is captured.
 DEK, the envelope's nonce, or the format version is surfaced here — see
 [architecture.md](architecture.md#backup-integration) for why.
 
-## `POST /v1/backups/restore` — `RestoreRequest`, new field
+## `POST /v1/backups/restore` — `RestoreRequest`, new fields
 
 ```json
 { "backup_id": "bkp-20261004-0300",
   "target_shards": [1, 2],
   "validate_first": true,
-  "decryption_key_ref": "backup.key" }
+  "decryption_key_ref": "backup.key",
+  "allow_plaintext": false }
 ```
 
 | Field | Type | Meaning |
 |---|---|---|
 | `decryption_key_ref` | string | overrides the key reference stored in the backup's own envelope (e.g. the key file moved, or restore runs on a different node). Left empty, the stored reference is used — restore needs no key material supplied at all in the common case. Mirrors `key_ref` on create. |
+| `allow_plaintext` | bool | explicit opt-in to restore a backup whose stored state is plaintext. Default `false`: a plaintext backup is refused with `*BackupPlaintextRestoreNotAllowedError` before any shard is touched. Never inferred from the backup's metadata. |
 
 There is no inline `decryption_key` field either — see
 [architecture.md](architecture.md#no-inline-key).
@@ -89,9 +91,14 @@ The other backup capabilities are in the
 |---|---|---|
 | `key_provider_id` names an unregistered provider (create or restore) | 400 | `INVALID_ARGUMENT` — `*BackupDecryptionFailedError` |
 | Wrong key file on restore (an explicit `decryption_key_ref` override, or the stored reference, that does not match) | 400 | `INVALID_ARGUMENT` — `*BackupDecryptionFailedError` |
+| A `key_ref` the software provider cannot use (not a bare file name, missing file, wrong size) | 400 | `INVALID_ARGUMENT` — `*BackupDecryptionFailedError`, with no detail about the cause |
+| Encrypted create with no `key_ref` | 400 | `INVALID_ARGUMENT` — `*BackupEncryptionKeyRequiredError` |
+| Create with `encryption` unset and no key | 400 | `INVALID_ARGUMENT` — `*BackupEncryptionRequiredError` |
+| Restore of a plaintext-stored backup without `allow_plaintext` | 400 | `INVALID_ARGUMENT` — `*BackupPlaintextRestoreNotAllowedError` |
 | Tampered shard ciphertext on restore — aborts the WHOLE restore, before any shard is imported | 400 | `INVALID_ARGUMENT` — `*BackupVerificationFailedError` (wrapping `*BackupShardIntegrityError`) |
 | Tampered manifest on restore (the sealed header, not a shard) — aborts before any shard is touched | 400 | `INVALID_ARGUMENT` — `*BackupManifestInvalidError`, returned directly (not wrapped in `*BackupVerificationFailedError`: the manifest is authenticated once, up front, before PASS 1's per-shard verification loop even starts) |
 | Stored metadata and the artifact disagree about encryption (a downgrade attempt) | 400 | `INVALID_ARGUMENT` — `*BackupMetadataMismatchError` |
+| The envelope names an unsupported format version or manifest algorithm | 400 | `INVALID_ARGUMENT` — `*BackupEnvelopeVersionError` / `*BackupManifestAlgorithmError` |
 | The built-in `"software"` key-wrap provider is resolved with no key directory configured (`--backup-key-dir` / `server.WithKeyDir` / `lifecycle.Infra.KeyDir`) — a server-side capability gap, never a caller-supplied-value problem | 501 | `UNIMPLEMENTED` — `*BackupKeyDirNotConfiguredError` |
 
 These join, not replace, the existing mapping table in

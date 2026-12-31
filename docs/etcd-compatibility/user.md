@@ -1,18 +1,20 @@
 # etcd Compatibility — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Point `etcdctl` or a `clientv3` program at a qrdb database and it works as an
-etcd v3 endpoint. A `Txn` evaluates its compares and then runs its chosen
-branch as separate operations until the SPEC row etcd-txn makes it one atomic
-entry ([api.md](api.md#rpc-coverage)). `kube-apiserver` is not a supported client until the SPEC row
-etcd-kubernetes-conformance passes ([api.md](api.md#kubernetes)).
+etcd v3 endpoint. A `Txn` is atomic: its compares and its chosen branch are one
+entry at one revision. What is not served is listed in
+[api.md](api.md#rpc-coverage). `kube-apiserver` is not a supported client until
+the SPEC row etcd-kubernetes-conformance passes ([api.md](api.md#kubernetes)).
 
 ## Prerequisites
 
 - A daemon built with `WITH_QRDB_ETCD=1` (the Makefile default). Check with
   `qrdb admin capabilities` — `etcd` must be listed.
+- A node in mode `raft` with `raft.sm_type: mvcc`. The default, `pebble`, keeps
+  no revision history and the etcd listener refuses to start on it.
 - TLS and auth enabled on the daemon; the etcd listener refuses to start
   otherwise.
 - Client certificates from the same CA. There is **no username or password** —
@@ -20,8 +22,8 @@ etcd-kubernetes-conformance passes ([api.md](api.md#kubernetes)).
 
 ## First run
 
-Create a database with etcd enabled, on a node running in mode `raft`; any
-backend serves it.
+Create a database with etcd enabled. Its backend must be `raft`, the default on
+a node in mode `raft`.
 
 ```bash
 qrdb database create k8s --etcd --etcd-listen-addr :2379
@@ -49,6 +51,8 @@ qrdb database update-etcd k8s --enabled --listen-addr :2379
 qrdb database update-etcd k8s --disabled
 ```
 
+The listener starts or stops at once; the daemon is not restarted.
+
 **Grant a client what it calls.** The client certificate's role needs the
 permission of every RPC the client calls ([api.md](api.md#rpc-coverage)), for
 example `kv:range`, `kv:put`, `kv:delete`, `transaction:execute`,
@@ -68,9 +72,13 @@ tenant if it needs a revision counter of its own.
 
 ## Troubleshooting
 
-**The etcd listener never came up.** The listener refuses to start rather than
-fail later. Check that the node runs in mode `raft`, that TLS and auth are both
-enabled, that `raft.sm_type` is `mvcc`, and that the database is not sealed.
+**Enabling etcd is refused with "requires backend "raft"".** The database was
+created on another backend. Create one with `--backend raft`.
+
+**The etcd listener never came up.** The daemon runs on without it and logs
+`etcd listener did not follow the database's etcd setting` with the reason. Run
+`qrdb database update-etcd` again to retry and see the error. Check that the node runs in mode `raft`, that TLS and auth are both
+enabled, that `raft.sm_type` is `mvcc`, that the listen address is free, and that the database is not sealed.
 
 **`etcdctl user` or `etcdctl role` returns "permission denied".** That is
 permanent. Authentication is mTLS and authorization is qrdb RBAC; etcd's own
