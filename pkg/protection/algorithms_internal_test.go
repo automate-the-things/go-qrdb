@@ -14,6 +14,7 @@
 package protection
 
 import (
+	"crypto/fips140"
 	"testing"
 
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
@@ -26,8 +27,12 @@ import (
 // TestAlgorithms_EveryNamedAlgorithmHasClass: every cipher and every key
 // derivation a barrier can use has a class, and the lengths a report states
 // for a cipher are the cipher's own. An algorithm go-qrdb does not know is
-// reported by name, without a class.
+// reported by name, without a class. GODEBUG=fips140=only refuses to build
+// exactly the ciphers that are not approved; they keep their class.
 func TestAlgorithms_EveryNamedAlgorithmHasClass(t *testing.T) {
+	approved := map[seal.SymmetricAlgorithm]bool{
+		quicraftseal.AlgAES128GCM: true, quicraftseal.AlgAES192GCM: true, quicraftseal.AlgAES256GCM: true,
+	}
 	ciphers := 0
 	for value := range 256 {
 		id := seal.SymmetricAlgorithm(value)
@@ -40,7 +45,11 @@ func TestAlgorithms_EveryNamedAlgorithmHasClass(t *testing.T) {
 		require.Equal(t, keydelivery.ClassNone, got.Class, "%s has no class", id)
 
 		aead, err := quicraftseal.NewSoftwareAEADProvider().NewAEAD(id, make([]byte, got.KeyLength))
-		require.NoError(t, err)
+		if fips140.Enforced() && !approved[id] {
+			require.ErrorContains(t, err, "not allowed in FIPS 140-only mode", "%s", id)
+			continue
+		}
+		require.NoError(t, err, "%s", id)
 		overhead := aead.Overhead()
 		if aead.NonceSize() == 0 { // it draws the nonce and counts it as overhead
 			overhead -= got.NonceLength
