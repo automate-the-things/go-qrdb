@@ -8,7 +8,8 @@ Changed:
   other nodes as observers and promotes each once it has caught up, until the
   group has the number of replicas asked for. A group founded by an earlier
   release goes on from its log. The `RaftHost` interface of `pkg/service` no
-  longer has `AddFollowerNode`. A create returns once every replica it asked for
+  longer has `AddFollowerNode`, and `pkg/server` no longer exports
+  `ReplicaRecordReader`. A create returns once every replica it asked for
   is a voter, or after 10 seconds without the ones that are not, as can happen
   on a slow disk. A rebalance move of the founder's replica waits until another
   replica has been promoted, and is refused unchanged if none is.
