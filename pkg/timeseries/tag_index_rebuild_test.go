@@ -18,6 +18,7 @@ package timeseries
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -161,9 +162,9 @@ func tagIndexKeys(t *testing.T, stg storage.Storage) map[string]bool {
 func TestRebuildTagIndex_RebuildsFromPoints(t *testing.T) {
 	stg := seedTaggedPoints(t)
 	want := map[string]bool{
-		KeyPrefixTagIndex + "host:a":  true,
-		KeyPrefixTagIndex + "dc:east": true,
-		KeyPrefixTagIndex + "host:b":  true,
+		string(tagIndexKey("host", "a", false)):  true,
+		string(tagIndexKey("dc", "east", false)): true,
+		string(tagIndexKey("host", "b", false)):  true,
 	}
 	for round := 1; round <= 2; round++ {
 		if err := RebuildTagIndex(stg); err != nil {
@@ -182,6 +183,37 @@ func TestRebuildTagIndex_RebuildsFromPoints(t *testing.T) {
 				t.Fatalf("round %d: %q = %v, err %v; want [1]", round, k, v, err)
 			}
 		}
+	}
+}
+
+// A store can hold points under the previous release's keys next to its own.
+// Each gets the index entries that a write of it made, no others.
+func TestRebuildTagIndex_EntriesFollowThePointsKeys(t *testing.T) {
+	stg := memory.NewStorage()
+	t.Cleanup(func() { _ = stg.Close() })
+	s, err := New(stg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	at := ts(2026, 3, 1, 12, 0, 0)
+	if err := write(t, SelectKeys(s, false), "cpu", 1, at, map[string]string{"host": "old"}); err != nil {
+		t.Fatalf("write under the previous keys: %v", err)
+	}
+	if err := write(t, s, "cpu", 2, at, map[string]string{"host": "new", "a:b": "c", "a": "b:c"}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	want := tagIndexKeys(t, stg)
+	if len(want) != 4 {
+		t.Fatalf("tag index after the writes = %v, want 4 entries", want)
+	}
+	if err := stg.DeleteRange([]byte(KeyPrefixTagIndex), storage.PrefixEnd([]byte(KeyPrefixTagIndex))); err != nil {
+		t.Fatalf("DeleteRange tag index: %v", err)
+	}
+	if err := RebuildTagIndex(stg); err != nil {
+		t.Fatalf("RebuildTagIndex: %v", err)
+	}
+	if got := tagIndexKeys(t, stg); !maps.Equal(got, want) {
+		t.Fatalf("tag index = %v, want %v", got, want)
 	}
 }
 

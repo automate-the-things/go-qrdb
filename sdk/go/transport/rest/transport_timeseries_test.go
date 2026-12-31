@@ -934,8 +934,8 @@ func TestTSDeleteSeries_WithParams(t *testing.T) {
 	resp, err := rt.TSDeleteSeries(context.Background(), &transport.TSDeleteRequest{
 		Metric:  "mem.used",
 		Tags:    []transport.TSTag{{Key: "host", Value: "a"}, {Key: "env", Value: "prod"}},
-		StartNs: 1000,
-		EndNs:   2000,
+		StartNs: new(int64(1000)),
+		EndNs:   new(int64(2000)),
 	})
 	if err != nil {
 		t.Fatalf("TSDeleteSeries failed: %v", err)

@@ -1071,19 +1071,19 @@ func (e *MVCCEngine) LookupAt(_ context.Context, r storage.Reader, rev int64, qu
 		if e.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return e.ts.View(r).Query(q.Metric, q.Start, q.End, q.Opts...)
+		return timeseries.SelectKeys(e.ts.View(r), false).Query(q.Metric, q.Start, q.End, q.Opts...)
 
 	case service.TSAggregateRequest:
 		if e.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return e.ts.View(r).Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
+		return timeseries.SelectKeys(e.ts.View(r), false).Aggregate(q.Metric, q.Start, q.End, q.Func, q.Interval)
 
 	case service.TSRichQueryRequest:
 		if e.ts == nil {
 			return nil, &InvalidQueryError{Reason: "time-series storage not configured"}
 		}
-		return e.ts.View(r).QueryRich(q.Request)
+		return timeseries.SelectKeys(e.ts.View(r), false).QueryRich(q.Request)
 
 	case service.TSGetRetentionRequest:
 		if e.ts == nil {
@@ -4938,13 +4938,17 @@ func (e *MVCCEngine) handleTSWrite(_ *mvcc.Store, _ *lease.Lessor, batch storage
 	// The metric cap is admitted against the apply batch, so a metric an
 	// earlier entry of the same batch introduced already counts.
 	if err := timeseries.AdmitMetrics(batch, []string{params.Metric}, params.MaxMetrics); err != nil {
-		if refusal, ok := MetricLimitResult(err); ok {
+		if refusal, ok := tsRefusal(err); ok {
 			return refusal, nil, nil
 		}
 		return sm.Result{}, nil, err
 	}
 
-	if err := e.ts.Write(batch, params.Metric, params.Value, tsTimestampFromNano(params.Timestamp), params.Tags); err != nil {
+	ts := timeseries.SelectKeys(e.ts, params.CompoundKeys)
+	if err := ts.Write(batch, params.Metric, params.Value, tsTimestampFromNano(params.Timestamp), params.Tags); err != nil {
+		if refusal, ok := tsRefusal(err); ok {
+			return refusal, nil, nil
+		}
 		return sm.Result{}, nil, err
 	}
 
@@ -4964,7 +4968,7 @@ func (e *MVCCEngine) handleTSWriteBatch(_ *mvcc.Store, _ *lease.Lessor, batch st
 		return sm.Result{}, nil, err
 	}
 	if err := timeseries.AdmitMetrics(batch, TSBatchMetrics(params), maxMetrics); err != nil {
-		if refusal, ok := MetricLimitResult(err); ok {
+		if refusal, ok := tsRefusal(err); ok {
 			return refusal, nil, nil
 		}
 		return sm.Result{}, nil, err
@@ -4980,7 +4984,11 @@ func (e *MVCCEngine) handleTSWriteBatch(_ *mvcc.Store, _ *lease.Lessor, batch st
 		}
 	}
 
-	if err := e.ts.WriteBatch(batch, points); err != nil {
+	ts := timeseries.SelectKeys(e.ts, len(params) > 0 && params[0].CompoundKeys)
+	if err := ts.WriteBatch(batch, points); err != nil {
+		if refusal, ok := tsRefusal(err); ok {
+			return refusal, nil, nil
+		}
 		return sm.Result{}, nil, err
 	}
 
@@ -5001,7 +5009,7 @@ func (e *MVCCEngine) handleTSWritePoint(_ *mvcc.Store, _ *lease.Lessor, batch st
 	}
 
 	if err := timeseries.AdmitMetrics(batch, []string{params.Metric}, params.MaxMetrics); err != nil {
-		if refusal, ok := MetricLimitResult(err); ok {
+		if refusal, ok := tsRefusal(err); ok {
 			return refusal, nil, nil
 		}
 		return sm.Result{}, nil, err
@@ -5013,7 +5021,10 @@ func (e *MVCCEngine) handleTSWritePoint(_ *mvcc.Store, _ *lease.Lessor, batch st
 		Timestamp: tsTimestampFromNano(params.Timestamp),
 		Tags:      params.Tags,
 	}
-	if err := e.ts.WritePoint(batch, dp); err != nil {
+	if err := timeseries.SelectKeys(e.ts, params.CompoundKeys).WritePoint(batch, dp); err != nil {
+		if refusal, ok := tsRefusal(err); ok {
+			return refusal, nil, nil
+		}
 		return sm.Result{}, nil, err
 	}
 
@@ -5028,7 +5039,7 @@ func (e *MVCCEngine) handleTSDeleteSeries(_ *mvcc.Store, _ *lease.Lessor, batch 
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
 
-	params, err := protocol.DecodeTSDeleteSeries(payload)
+	params, compoundKeys, err := protocol.DecodeTSDeleteSeries(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
@@ -5037,14 +5048,21 @@ func (e *MVCCEngine) handleTSDeleteSeries(_ *mvcc.Store, _ *lease.Lessor, batch 
 		Metric: params.Metric,
 		Tags:   params.Tags,
 	}
-	if params.StartNs != 0 {
+	// A marked command names both bounds, so 0 is a time in it. In an
+	// unmarked one 0 stands for a missing bound.
+	if compoundKeys || params.StartNs != 0 {
 		req.StartTime = tsTimestampFromNano(params.StartNs)
 	}
-	if params.EndNs != 0 {
+	if compoundKeys || params.EndNs != 0 {
 		req.EndTime = tsTimestampFromNano(params.EndNs)
 	}
 
-	if err := e.ts.DeleteSeries(batch, req); err != nil {
+	// A command without the compound-keys marker is applied as every release
+	// before the marker applied it, so members of both kinds agree.
+	if err := timeseries.SelectKeys(e.ts, compoundKeys).DeleteSeries(batch, req); err != nil {
+		if refusal, ok := tsRefusal(err); ok {
+			return refusal, nil, nil
+		}
 		return sm.Result{}, nil, err
 	}
 
@@ -5071,6 +5089,9 @@ func (e *MVCCEngine) handleTSSetRetention(_ *mvcc.Store, _ *lease.Lessor, batch 
 	}
 
 	if err := e.ts.SetRetentionPolicy(batch, params.Metric, policy); err != nil {
+		if refusal, ok := tsRefusal(err); ok {
+			return refusal, nil, nil
+		}
 		return sm.Result{}, nil, err
 	}
 
@@ -5089,12 +5110,16 @@ func (e *MVCCEngine) handleTSApplyRetention(_ *mvcc.Store, _ *lease.Lessor, batc
 		return statemachine.RefusalResult(&statemachine.ServiceNotConfiguredError{Service: "timeseries"}), nil, nil
 	}
 
-	params, err := protocol.DecodeTSApplyRetention(payload)
+	params, compoundKeys, err := protocol.DecodeTSApplyRetention(payload)
 	if err != nil {
 		return sm.Result{}, nil, err
 	}
 
-	if err := e.ts.ApplyRetention(batch, params.Metric, tsTimestampFromNano(params.CutoffNs)); err != nil {
+	ts := timeseries.SelectKeys(e.ts, compoundKeys)
+	if err := ts.ApplyRetention(batch, params.Metric, tsTimestampFromNano(params.CutoffNs)); err != nil {
+		if refusal, ok := tsRefusal(err); ok {
+			return refusal, nil, nil
+		}
 		return sm.Result{}, nil, err
 	}
 
