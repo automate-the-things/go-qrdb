@@ -212,7 +212,8 @@ only in case, one is chosen in this order, for reads and writes alike:
 To reach one particular collection, write its name exactly as `SHOW TABLES`
 lists it. PostgreSQL's folding of unquoted names to lower case does not apply:
 `Orders` and `"Orders"` mean the same. A relational table is found before any
-collection whose name differs from it only in case.
+collection when its name is the one in the statement, as written or in lower
+case.
 
 ## Known limitations
 

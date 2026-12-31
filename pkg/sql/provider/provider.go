@@ -796,9 +796,15 @@ func (d *Database) GetTableInsensitive(ctx *sqle.Context, name string) (sqle.Tab
 		return d.maybeReadOnly(tbl), true, nil
 	}
 
-	// Check the relational catalog for a user-defined table.
+	// Check the relational catalog for a user-defined table. The catalog
+	// stores a name as CREATE TABLE spelled it, so a name with capitals is
+	// looked up as written too: a collection must not open in place of the
+	// table just created over it.
 	if d.registry != nil {
 		tbl, found, err := d.relationalTable(ctx, lower)
+		if err == nil && !found && name != lower {
+			tbl, found, err = d.relationalTable(ctx, name)
+		}
 		if err != nil {
 			return nil, false, err
 		}
