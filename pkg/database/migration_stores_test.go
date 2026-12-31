@@ -50,7 +50,7 @@ func newMigrationManager(t *testing.T, f BackendFactory, names, raftNames []stri
 	for _, name := range names {
 		// The record carries the tenant its binding names, as a real
 		// catalog record does.
-		meta := DatabaseMeta{Name: name, Incarnation: "i-" + name, Backend: BackendMemory}
+		meta := DatabaseMeta{ID: "test-id", Name: name, Incarnation: "i-" + name, Backend: BackendMemory}
 		if r, ok := f.(RecordBindingResolver); ok {
 			if b, _ := r.RecordBinding(DatabaseConfig{Name: name}); b != nil {
 				meta.TenantID = b.TenantID
@@ -61,7 +61,7 @@ func newMigrationManager(t *testing.T, f BackendFactory, names, raftNames []stri
 		}
 	}
 	for _, name := range raftNames {
-		if err := cat.Create(context.Background(), DatabaseMeta{Name: name, Incarnation: "i-" + name, Backend: BackendRaft}); err != nil {
+		if err := cat.Create(context.Background(), DatabaseMeta{ID: "test-id", Name: name, Incarnation: "i-" + name, Backend: BackendRaft}); err != nil {
 			t.Fatalf("record %s: %v", name, err)
 		}
 	}
@@ -188,7 +188,7 @@ func TestEncryptedStoreDirs_ListsDroppingRecords(t *testing.T) {
 		t.Fatalf("catalog: %v", err)
 	}
 	for _, name := range []string{"node", "tenant"} {
-		if err := cat.Create(context.Background(), DatabaseMeta{TenantID: f.bindings[name].TenantID, Name: name, Incarnation: "i-" + name, Backend: BackendMemory, Dropping: true}); err != nil {
+		if err := cat.Create(context.Background(), DatabaseMeta{ID: "test-id", TenantID: f.bindings[name].TenantID, Name: name, Incarnation: "i-" + name, Backend: BackendMemory, Dropping: true}); err != nil {
 			t.Fatalf("record %s: %v", name, err)
 		}
 	}
@@ -366,10 +366,10 @@ func TestEncryptedStoreDirs_FiltersOwnerAndScopeBeforeResolving(t *testing.T) {
 	}
 	m.SetCatalog(cat)
 	for _, meta := range []DatabaseMeta{
-		{TenantID: "acme", Name: "mine", OwnerNode: "node-a"},
-		{TenantID: "acme", Name: "remote", OwnerNode: "node-b"},
-		{TenantID: "acme", Name: "broken", OwnerNode: "node-b"},
-		{TenantID: "other", Name: "other", OwnerNode: "node-a"},
+		{ID: "id-mine", TenantID: "acme", Name: "mine", OwnerNode: "node-a"},
+		{ID: "id-remote", TenantID: "acme", Name: "remote", OwnerNode: "node-b"},
+		{ID: "id-broken", TenantID: "acme", Name: "broken", OwnerNode: "node-b"},
+		{ID: "id-other", TenantID: "other", Name: "other", OwnerNode: "node-a"},
 	} {
 		meta.Incarnation, meta.Backend = "i-"+meta.Name, BackendMemory
 		if err := cat.Create(context.Background(), meta); err != nil {

@@ -336,6 +336,7 @@ func TestHardConfined_CoversEveryRecordTheCatalogWrites(t *testing.T) {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
 	if err := catalog.Create(ctx, database.DatabaseMeta{
+		ID:          "orders-id",
 		TenantID:    "acme",
 		Name:        "orders",
 		Incarnation: "inc-1",
@@ -343,6 +344,9 @@ func TestHardConfined_CoversEveryRecordTheCatalogWrites(t *testing.T) {
 		DataDir:     "/var/lib/qrdb/orders",
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
+	}
+	if err := catalog.PutDropRecord(ctx, "acme", "orders", "orders-id"); err != nil {
+		t.Fatalf("PutDropRecord: %v", err)
 	}
 	keys, err := store.List(ctx, "")
 	if err != nil {
@@ -358,6 +362,7 @@ func TestHardConfined_CoversEveryRecordTheCatalogWrites(t *testing.T) {
 		catalogExtensionConfinedPrefix,
 		catalogGenerationConfinedPrefix,
 		catalogRevisionConfinedPrefix,
+		database.DropRecordKeyPrefix,
 	} {
 		if !slices.ContainsFunc(keys, func(key string) bool { return strings.HasPrefix(key, prefix) }) {
 			t.Errorf("the catalog wrote no key under %q: %q", prefix, keys)

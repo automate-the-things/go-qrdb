@@ -48,7 +48,7 @@ func moveTo(dir string) func(*DatabaseMeta) error {
 func TestKVCatalog_RelocationMovesTheRootClaim(t *testing.T) {
 	ctx := context.Background()
 	cat, _, _, homes := newSealableCatalog(t)
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	if err := cat.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); err != nil {
@@ -86,7 +86,7 @@ func TestKVCatalog_RelocationOfAnUnindexedTenantClaimsTheNewRoot(t *testing.T) {
 func TestKVCatalog_UpdateWithoutAClaimedChangeLeavesTheClaim(t *testing.T) {
 	ctx := context.Background()
 	cat, system, _, _ := newSealableCatalog(t)
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	before, err := system.Get(ctx, rootClaimKey("iso", "i1"))
@@ -108,7 +108,7 @@ func TestKVCatalog_UpdateWithoutAClaimedChangeLeavesTheClaim(t *testing.T) {
 func TestKVCatalog_RelocationClaimWriteFailureLeavesTheRecord(t *testing.T) {
 	ctx := context.Background()
 	cat, system, home, _ := newFaultCatalog(t)
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	boom := errors.New("system store down")
@@ -131,7 +131,7 @@ func TestKVCatalog_RelocationClaimWriteFailureLeavesTheRecord(t *testing.T) {
 func TestKVCatalog_RelocationLosingTheRaceRestoresTheClaim(t *testing.T) {
 	ctx := context.Background()
 	cat, system, home, _ := newSealableCatalog(t)
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	claimKey := rootClaimKey("iso", "i1")
@@ -184,7 +184,7 @@ func newSealableFaultCatalog(t *testing.T) (*KVCatalog, *kvstore.MemoryKVStore, 
 func TestKVCatalog_RelocationOfUnknownOutcomeClaimsBothRoots(t *testing.T) {
 	ctx := context.Background()
 	cat, _, home, homes := newSealableFaultCatalog(t)
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	boom := errors.New("swap outcome unknown")
@@ -215,7 +215,7 @@ func TestKVCatalog_RelocationOfUnknownOutcomeClaimsBothRoots(t *testing.T) {
 func TestKVCatalog_ReadOfTheTenantSettlesAClaimAMoveLeft(t *testing.T) {
 	ctx := context.Background()
 	cat, _, home, homes := newSealableFaultCatalog(t)
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	boom := errors.New("swap outcome unknown")
@@ -345,7 +345,7 @@ func TestKVCatalog_ReapKeepsAnotherCatalogsRelocationInFlight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVCatalog B: %v", err)
 	}
-	if err := catA.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := catA.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	listed := false
@@ -400,7 +400,7 @@ func TestKVCatalog_ReapFencesAPausedRelocationBeforeNarrowing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVCatalog B: %v", err)
 	}
-	if err := catA.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := catA.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	reaped, committed := false, false
@@ -455,7 +455,7 @@ func newRelocationRace(t *testing.T, n int) (kvstore.KVStore, *recordSwapHookSto
 		}
 		cats[i] = cat
 	}
-	if err := cats[0].Create(context.Background(), DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := cats[0].Create(context.Background(), DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	return system, home, homes, cats
@@ -566,7 +566,7 @@ func TestKVCatalog_RevertingUpdateRefusesAPausedRelocation(t *testing.T) {
 func TestKVCatalog_RelocationSettlesTheClaimToTheNewRoot(t *testing.T) {
 	ctx := context.Background()
 	cat, system, _, _ := newSealableCatalog(t)
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory, DataDir: "/old/app"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	if err := cat.Update(ctx, "iso", "app", "i1", moveTo("/new/app")); err != nil {
