@@ -66,6 +66,41 @@ func FirstAdminOf(opts ...CreateTenantOption) FirstAdminBinder {
 	return resolveCreateTenantOptions(opts).firstAdmin
 }
 
+// WithCreateSuspended holds the new tenant: CreateTenant ends the create
+// StatusSuspended instead of StatusActive once the first-admin binder
+// succeeds, in the one swap that ends every create, so the tenant is never
+// active in between. The tenant takes traffic only when an operator moves it
+// to StatusActive (UpdateTenant). A held create that names no first admin
+// (WithFirstAdmin) is refused with *CreateSuspendedNeedsFirstAdminError
+// before anything is written.
+//
+// A TenantServicer that decorates another forwards the option unchanged, as
+// it does WithFirstAdmin.
+func WithCreateSuspended() CreateTenantOption {
+	return func(c *createTenantConfig) { c.createSuspended = true }
+}
+
+// CreateSuspendedOf reports whether opts hold the new tenant
+// (WithCreateSuspended). Like FirstAdminOf, it is for a TenantServicer
+// implemented outside this package.
+func CreateSuspendedOf(opts ...CreateTenantOption) bool {
+	return resolveCreateTenantOptions(opts).createSuspended
+}
+
+// CreateSuspendedNeedsFirstAdminError refuses a held create
+// (WithCreateSuspended) that names no first admin (WithFirstAdmin): only the
+// end of a bind holds the tenant, so without a binder the option would have
+// no effect. Nothing is written. No create is exempt.
+type CreateSuspendedNeedsFirstAdminError struct {
+	// TenantID is the tenant id of the refused create.
+	TenantID string
+}
+
+// Error implements error.
+func (e *CreateSuspendedNeedsFirstAdminError) Error() string {
+	return "tenant: a create of tenant " + e.TenantID + " that ends suspended must name its first admin"
+}
+
 // FirstAdminExempt reports whether a create of id on ctx may name no first
 // admin: only an internal call (WithInternalCall) for an id the platform
 // reserves. Today that is the system tenant, which first boot creates and
@@ -79,7 +114,14 @@ func FirstAdminExempt(ctx context.Context, id string) bool {
 // requireFirstAdmin refuses a create of id that names no first-admin binder,
 // unless FirstAdminExempt holds. It runs before the reserved-id check, the
 // undo gate and any provisioning, so a refused create writes nothing.
-func requireFirstAdmin(ctx context.Context, id string, binder FirstAdminBinder) error {
+//
+// A held create (WithCreateSuspended) needs a binder even where
+// FirstAdminExempt holds; it is refused with
+// *CreateSuspendedNeedsFirstAdminError.
+func requireFirstAdmin(ctx context.Context, id string, binder FirstAdminBinder, held bool) error {
+	if held && binder == nil {
+		return &CreateSuspendedNeedsFirstAdminError{TenantID: id}
+	}
 	if binder != nil || FirstAdminExempt(ctx, id) {
 		return nil
 	}
@@ -88,10 +130,10 @@ func requireFirstAdmin(ctx context.Context, id string, binder FirstAdminBinder) 
 
 // bindFirstAdmin runs binder for the committed tenant info, which CreateTenant
 // committed StatusProvisioning (initialStatus). On the binder's success it
-// moves the record to StatusActive through activate and updates info to the
-// activated record, before CreateTenant returns. On a binder error, or an
-// activation error (*TenantActivationError), it undoes the create through
-// undo, on a context detached from the caller's deadline and bounded by
+// moves the record to the status the create ends in (createEndStatus)
+// through end and updates info to the committed record, before CreateTenant
+// returns. On a binder error, or an error of end (*TenantActivationError),
+// it undoes the create through undo, on a context detached from the caller's deadline and bounded by
 // firstAdminUndoTimeout, and returns a *FirstAdminBindError carrying both
 // errors. A nil binder binds nothing: requireFirstAdmin already refused the
 // create unless it is exempt, and an exempt create committed StatusActive.
@@ -99,18 +141,18 @@ func requireFirstAdmin(ctx context.Context, id string, binder FirstAdminBinder) 
 // The binder writes into the provisioning tenant from inside the service,
 // not through the auth middleware, so the provisioning status refuses none
 // of its writes.
-func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminBinder, info *TenantInfo, undo func(context.Context, string) error, activate func(context.Context, string) (*TenantInfo, error)) error {
+func bindFirstAdmin(ctx context.Context, logger *slog.Logger, binder FirstAdminBinder, info *TenantInfo, undo func(context.Context, string) error, end func(context.Context, string) (*TenantInfo, error)) error {
 	if binder == nil {
 		return nil
 	}
 	bindErr := binder.BindFirstAdmin(WithTenantID(ctx, info.ID), info)
 	if bindErr == nil {
-		active, actErr := activate(ctx, info.ID)
-		if actErr == nil {
-			*info = *active
+		ended, endErr := end(ctx, info.ID)
+		if endErr == nil {
+			*info = *ended
 			return nil
 		}
-		bindErr = &TenantActivationError{TenantID: info.ID, Err: actErr}
+		bindErr = &TenantActivationError{TenantID: info.ID, Err: endErr}
 	}
 	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstAdminUndoTimeout)
 	defer cancel()

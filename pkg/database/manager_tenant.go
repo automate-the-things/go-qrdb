@@ -96,7 +96,7 @@ func (m *Manager) ListForTenant(ctx context.Context) ([]DatabaseInfo, error) {
 // with the tenant's catalog records, as ListForTenant describes, and returns
 // what it found, unsorted: every record another node holds as the catalog
 // records it, and every other record as the entry it opened here. A record
-// that did not open, an entry that was not released and a record that names
+// that did not open, an entry that was not reconciled and a record that names
 // no valid database of the tenant are logged and skipped; their errors are
 // joined into failed, for the catalog pass to retry. err is the catalog read's
 // own failure, when nothing could be followed.
@@ -182,10 +182,13 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 // dropping fences it; one no longer dropping clears a fence db still holds.
 // A record of db's incarnation also carries the protocol and SQL settings a
 // settings update through any node last wrote, and db takes them, so every
-// consumer reading the reconciled entry sees them.
-// readAt is the settings clock loaded before meta was read: a record that a
-// settings update on this node, or another reader, overtook is read again
-// rather than put back over the newer settings (settleRecord).
+// consumer reading the reconciled entry sees them. meta may be older than an
+// update made on this node since it was read, so settings that differ from
+// db's are taken from a record read again, never from meta. readAt is the
+// settings clock loaded before meta was read: a record that a settings update
+// on this node, or another reader, overtook is read again rather than put back
+// over the newer settings (settleRecord). A record that cannot be read again
+// is the error returned, with db as it was.
 // It reports whether db was handed to release, so a caller resolving the name
 // goes back through Open. A release that had to keep the obsolete entry is
 // returned as a StaleDatabaseError: the entry is marked obsolete, and Open
@@ -193,8 +196,14 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, recorded bool, readAt uint64) (bool, error) {
 	current := recorded && meta.Incarnation == db.Incarnation()
 	var etcdChanged bool
+	var err error
+	if current && !db.hasSettings(meta.Protocol, meta.SQL) {
+		readAt = m.settingsClock.Load()
+		if meta, current, err = readCurrent(ctx, cat, key, db); err != nil {
+			return false, err
+		}
+	}
 	if current {
-		var err error
 		if meta, current, etcdChanged, err = m.settleRecord(ctx, cat, key, db, meta, readAt); err != nil {
 			return false, err
 		}
@@ -250,17 +259,24 @@ func (m *Manager) settleRecord(ctx context.Context, cat Catalog, key dbKey, db *
 				slog.Int("reads", reads))
 		}
 		readAt = m.settingsClock.Load()
-		meta, err = cat.Get(ctx, key.tenant, key.name)
-		var notFound *NotFoundError
-		switch {
-		case errors.As(err, &notFound):
-			return DatabaseMeta{}, false, false, nil
-		case err != nil:
+		if meta, current, err = readCurrent(ctx, cat, key, db); err != nil || !current {
 			return DatabaseMeta{}, false, false, err
-		case meta.Incarnation != db.Incarnation():
-			return DatabaseMeta{}, false, false, nil
 		}
 	}
+}
+
+// readCurrent reads db's catalog record. current is false when there is none
+// any more, or it is of another incarnation.
+func readCurrent(ctx context.Context, cat Catalog, key dbKey, db *Database) (meta DatabaseMeta, current bool, err error) {
+	meta, err = cat.Get(ctx, key.tenant, key.name)
+	var notFound *NotFoundError
+	if errors.As(err, &notFound) {
+		return DatabaseMeta{}, false, nil
+	}
+	if err != nil {
+		return DatabaseMeta{}, false, err
+	}
+	return meta, meta.Incarnation == db.Incarnation(), nil
 }
 
 // release forgets a local entry whose catalog record is gone or was
