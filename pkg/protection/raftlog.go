@@ -41,7 +41,10 @@ func (r *Reporter) raftLog(tenantID string, isolation tenant.IsolationType) *Raf
 		return nil
 	}
 	if !tenant.IAMBehindTenantBarrier(isolation) {
-		// The store is in the system shard, whose route is the shared WAL.
+		// The store is in the system shard, whose route is the shared WAL:
+		// only RaftBackendFactory.openAndRegisterDedicatedWAL (pkg/server)
+		// registers a dedicated one, for a tenant database's shard, and those
+		// shard IDs are issued from shard.UserMin up, above the system shard's.
 		return &RaftLogProtection{Encrypted: keyed(r.sharedStrategy())}
 	}
 	if r.RaftShards == nil {
