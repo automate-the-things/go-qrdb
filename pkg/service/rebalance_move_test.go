@@ -700,7 +700,7 @@ func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout(t *testi
 		t.Fatalf("unexpected error (must degrade to local execution): %v", err)
 	}
 	if len(host.transferCalls) != 2 {
-		t.Fatalf("expected 2 RequestLeaderTransfer attempts, got %d", len(host.transferCalls))
+		t.Fatalf("expected exactly 2 RequestLeaderTransfer attempts, got %d", len(host.transferCalls))
 	}
 }
 
