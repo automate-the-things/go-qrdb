@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -1104,22 +1105,6 @@ func (r *BarrierRegistry) awaitRegistration(ctx context.Context, tenantID string
 	}
 }
 
-// waitRegistration waits until no registration of tenantID is running. It
-// returns ctx's error, wrapped, when ctx ends first.
-func (r *BarrierRegistry) waitRegistration(ctx context.Context, tenantID string) error {
-	v, busy := r.registering.Load(tenantID)
-	if !busy {
-		return nil
-	}
-	running, _ := v.(chan struct{})
-	select {
-	case <-running:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("seal: wait for tenant %s registration: %w", tenantID, ctx.Err())
-	}
-}
-
 // registerTenant is RegisterTenant once the caller holds tenantID's
 // registration (reserveRegistration). inherited, when non-nil, is the
 // incarnation the new barrier serves: the one a volume-pool move's close
@@ -1147,7 +1132,7 @@ func (r *BarrierRegistry) registerTenant(
 
 	if config.AuditLogger == nil {
 		r.poolMu.RLock()
-		config.AuditLogger = NewComplianceAuditLogger(r.auditTrail, tenantID, TenantBarrierAuditName(tenantID))
+		config.AuditLogger = NewComplianceAuditLogger(r.auditTrail, tenantid.System, TenantBarrierAuditName(tenantID))
 		r.poolMu.RUnlock()
 	}
 	tb, err := NewTenantBarrier(tenantID, r.logger, base, config, strategies...)
@@ -1382,8 +1367,8 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 // This is the boot-time complement to reattachRaftTenants: while
 // reattachRaftTenants handles the node that was the cluster leader during
 // the original tenant CREATE (it has TenantInfo in its local seal store),
-// RestoreVolumeTenants handles FOLLOWER nodes that received key delivery
-// but never stored TenantInfo. Their barrier key material is persisted
+// RestoreVolumeTenants handles FOLLOWER nodes that keyed the barrier
+// themselves but never stored TenantInfo. Their barrier key material is persisted
 // on-disk under the pool; this method re-opens it.
 //
 // The method is idempotent: tenants already present in the registry are
@@ -2417,83 +2402,6 @@ func (r *BarrierRegistry) TenantStatus(tenantID string) (*BarrierStatus, error) 
 		return nil, err
 	}
 	return tb.Status(), nil
-}
-
-// ImportTenant registers a volume-backed, owner-sealed tenant barrier and
-// initializes it from the portable sealed root-key blob a peer replica holds,
-// rather than generating a new root key. It bootstraps a follower replica of
-// a self-managed tenant in a multi-node tenant Raft group; a platform-custody
-// tenant's replicas initialize their own keys instead, and import nothing.
-//
-// A barrier the node already registered for the tenant -- the uninitialized,
-// sealed shell placement registers when it assigns the node to the tenant's
-// group -- is the one initialized; one already initialized refuses the blob
-// with ErrAlreadyInitialized. Otherwise the tenant is registered via
-// RegisterVolumeTenant, resolved through the catalog's Assignment exactly as the leader that created the tenant
-// resolved it: there is no "allocate a fresh path" branch here, because
-// every follower sees the SAME Assignment and is opening its own
-// per-tenant Pebble under it for the first time. The blob is then stored
-// verbatim (ImportSealedBlob) and the barrier remains sealed: the tenant
-// unseals it later with their own credential.
-//
-// Returns the registered TenantBarrier on success. An import that fails
-// unregisters a barrier this call registered, so the tenant is left
-// unregistered rather than registered and sealed: the cluster key plane acks a
-// redelivery that finds the tenant registered (ErrTenantAlreadyExists) as a key
-// already installed, and a sealed barrier left behind would keep the tenant
-// sealed on this node with nothing left to unseal it. The rollback leaves the
-// per-tenant store open in the per-tenant registry -- a tenant barrier reaches
-// it through a NamespacedBackend, whose Close does not close it -- so the
-// redelivery's registration opens that same live store. A redelivery that
-// finds the sealed blob already persisted -- an earlier import stored it and
-// then failed -- keeps its registration, sealed for the tenant to unseal.
-// importTarget returns the barrier ImportTenant stores tenantID's key in:
-// the registered one, or one it registers (registered true). A registration
-// of the tenant already running -- a placement's, racing the key's delivery
-// -- is waited for and its barrier imported into, never reported as the
-// tenant already holding its key: ErrTenantAlreadyExists from the busy
-// registration would be acknowledged as a key installed when nothing was
-// stored. A registration that waited for refuses with ctx's error.
-func (r *BarrierRegistry) importTarget(ctx context.Context, tenantID string) (*TenantBarrier, bool, error) {
-	const attempts = 8
-	for attempt := 1; ; attempt++ {
-		if tb, err := r.GetTenant(tenantID); err == nil {
-			return tb, false, nil
-		}
-		_, tb, err := r.RegisterVolumeTenant(ctx, tenantID, false)
-		if err == nil {
-			return tb, true, nil
-		}
-		if !errors.Is(err, ErrTenantAlreadyExists) {
-			return nil, false, err
-		}
-		if attempt == attempts {
-			return nil, false, fmt.Errorf("seal: import tenant %s: registration did not settle after %d attempts: %w", tenantID, attempts, ErrTenantNotFound)
-		}
-		// Registered, or a registration is running: wait for it to end and
-		// look again.
-		if werr := r.waitRegistration(ctx, tenantID); werr != nil {
-			return nil, false, werr
-		}
-	}
-}
-
-func (r *BarrierRegistry) ImportTenant(ctx context.Context, tenantID string, sealedBlob []byte) (*TenantBarrier, error) {
-	tb, registered, err := r.importTarget(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	err = tb.Barrier().ImportSealedBlob(ctx, sealedBlob)
-	if registered && errors.Is(err, ErrAlreadyInitialized) {
-		return tb, nil
-	}
-	if err != nil {
-		if registered {
-			_ = r.RemoveTenant(tenantID)
-		}
-		return nil, err
-	}
-	return tb, nil
 }
 
 // ListTenants returns the IDs of all registered tenant barriers. The order

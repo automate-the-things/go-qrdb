@@ -90,7 +90,7 @@ func requireOneAuditGroup(t *testing.T, tenantID string, want uint64) {
 		"shared": tenant.IsolationPrefix,
 	}}
 	node.Database = placingDatabase{}
-	if !lifecycle.AttachTenantHomes(node, homeShards{"vault": 40, "disk": 41, "quorum": 42}) {
+	if !lifecycle.AttachTenantHomes(node, homeShards{host: host, shards: map[string]uint64{"vault": 40, "disk": 41, "quorum": 42}}) {
 		t.Fatal("AttachTenantHomes = false")
 	}
 	ctx := tenant.WithTenantID(context.Background(), tenantID)
@@ -172,11 +172,18 @@ func (h homedTenants) GetTenant(_ context.Context, id string) (*tenant.TenantInf
 
 func (homedTenants) ReplicatedAuditEnabled(context.Context, string) (bool, error) { return true, nil }
 
-// homeShards is a TenantHomeServices naming each tenant's home shard.
-type homeShards map[string]uint64
+// homeShards is a TenantHomeServices naming each tenant's home shard on host.
+type homeShards struct {
+	host   service.Host
+	shards map[string]uint64
+}
 
 func (h homeShards) Services(_ context.Context, tenantID, _ string) (*server.DatabaseServices, error) {
-	return &server.DatabaseServices{ShardID: h[tenantID]}, nil
+	return &server.DatabaseServices{ShardID: h.shards[tenantID]}, nil
+}
+
+func (h homeShards) HomeGroup(_ context.Context, tenantID string) (service.Host, uint64, error) {
+	return h.host, h.shards[tenantID], nil
 }
 
 func (homeShards) IsShardJoining(uint64) bool { return false }
@@ -186,4 +193,48 @@ type placingDatabase struct{ service.DatabaseServicer }
 
 func (placingDatabase) ProvisionTenantHome(context.Context, string) (*placement.Placement, error) {
 	return &placement.Placement{}, nil
+}
+
+// TestBuildServices_OperatorAccessTrailReachesNodeLocalTrail pins where an
+// operator's access to a tenant's identity records lands for that tenant: a
+// tenant that has not opted in to replicated audit reads only the node-local
+// trail, so OperatorAccessTrail must write it there as well as to the
+// replicated chain.
+func TestBuildServices_OperatorAccessTrailReachesNodeLocalTrail(t *testing.T) {
+	host := newLocalHost()
+	defer func() { _ = host.Close() }()
+
+	hub := watch.NewHub()
+	defer hub.Close()
+
+	local := audit.NewRingBuffer(16)
+	node, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
+		Host:        host,
+		WatchHub:    hub,
+		DataDir:     t.TempDir(),
+		AuditLogger: local,
+	})
+	if err != nil {
+		t.Fatalf("BuildServices: %v", err)
+	}
+	defer func() { _ = node.Stop(context.Background()) }()
+
+	if node.OperatorAccessTrail == nil {
+		t.Fatal("OperatorAccessTrail is nil")
+	}
+	// The replicated leg may refuse on this bare host; the node-local leg
+	// is written regardless, and the refusal is still returned (fail-closed).
+	_ = node.OperatorAccessTrail.Emit(context.Background(), audit.AuditEvent{
+		Actor:    "operator",
+		TenantID: "acme",
+		Action:   "auth.operator_identity_access",
+		Outcome:  audit.ResultSuccess,
+	})
+	page, err := local.Query(context.Background(), audit.Filter{TenantID: "acme", Action: "auth.operator_identity_access"})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(page.Events) != 1 {
+		t.Fatalf("node-local trail holds %d operator access records for acme, want 1", len(page.Events))
+	}
 }

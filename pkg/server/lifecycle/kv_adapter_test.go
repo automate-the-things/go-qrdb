@@ -816,18 +816,18 @@ func (entitledTenantSvc) CheckFeature(context.Context, string, string) error   {
 // failing.
 func TestBuildDatabaseQuotaOpts_OptionalInterfacesAreNotAllOptionalInPractice(t *testing.T) {
 	// A QuotaProvider that is otherwise a bare TenantServicer: the checker,
-	// plus the two its method set earns for free.
-	if got, err := buildDatabaseQuotaOpts(quotaTenantSvc{}, true, slog.Default()); err != nil || len(got) != 3 {
-		t.Errorf("a bare QuotaProvider earned %d options, want 3 "+
-			"(checker + TenantInfoLookup + QuotaUsageRecorder)", len(got))
+	// plus the three its method set earns for free.
+	if got, err := buildDatabaseQuotaOpts(quotaTenantSvc{}, true, slog.Default()); err != nil || len(got) != 4 {
+		t.Errorf("a bare QuotaProvider earned %d options (err %v), want 4 "+
+			"(checker + TenantInfoLookup + ClusterIsolationPolicyReader + QuotaUsageRecorder)", len(got), err)
 	}
 
-	// Adding the one interface that genuinely discriminates earns the fourth.
-	if got, err := buildDatabaseQuotaOpts(entitledTenantSvc{}, true, slog.Default()); err != nil || len(got) != 4 {
-		t.Errorf("an EntitlementChecker earned %d options, want 4", len(got))
+	// Adding the one interface that genuinely discriminates earns the fifth.
+	if got, err := buildDatabaseQuotaOpts(entitledTenantSvc{}, true, slog.Default()); err != nil || len(got) != 5 {
+		t.Errorf("an EntitlementChecker earned %d options (err %v), want 5", len(got), err)
 	}
-	if got, err := buildDatabaseQuotaOpts(entitledTenantSvc{}, false, slog.Default()); err != nil || len(got) != 3 {
-		t.Errorf("without entitlements an EntitlementChecker earned %d options, want 3", len(got))
+	if got, err := buildDatabaseQuotaOpts(entitledTenantSvc{}, false, slog.Default()); err != nil || len(got) != 4 {
+		t.Errorf("without entitlements an EntitlementChecker earned %d options (err %v), want 4", len(got), err)
 	}
 }
 

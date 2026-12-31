@@ -85,7 +85,7 @@ func TestNewKVCatalog_RequiresSystemStore(t *testing.T) {
 func TestKVCatalog_RoundTrip(t *testing.T) {
 	ctx := context.Background()
 	cat, _ := newTestCatalog(t, nil)
-	meta := DatabaseMeta{TenantID: "acme", Name: "orders", Backend: BackendMemory, Incarnation: "i1"}
+	meta := DatabaseMeta{ID: "test-id", TenantID: "acme", Name: "orders", Backend: BackendMemory, Incarnation: "i1"}
 	if err := cat.Create(ctx, meta); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestKVCatalog_RoundTrip(t *testing.T) {
 func TestKVCatalog_CreateRefusesAnExistingRecord(t *testing.T) {
 	ctx := context.Background()
 	cat, _ := newTestCatalog(t, nil)
-	meta := DatabaseMeta{Name: "db", Backend: BackendMemory}
+	meta := DatabaseMeta{ID: "test-id", Name: "db", Backend: BackendMemory}
 	if err := cat.Create(ctx, meta); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestKVCatalog_ConcurrentCreatesHaveOneWinner(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if cat.Create(ctx, DatabaseMeta{Name: "db", Backend: BackendMemory}) == nil {
+			if cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "db", Backend: BackendMemory}) == nil {
 				wins.Add(1)
 			}
 		}()
@@ -168,10 +168,10 @@ func TestKVCatalog_IsolatedTenantLivesInItsHomeStore(t *testing.T) {
 	ctx := context.Background()
 	home := kvstoretest.NewGuardedMemoryStore()
 	cat, system := newTestCatalog(t, &fakeCatalogHomes{homes: map[string]kvstore.KVStore{"iso": home}})
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "a", Incarnation: "i1", Backend: BackendMemory}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "a", Incarnation: "i1", Backend: BackendMemory}); err != nil {
 		t.Fatalf("Create isolated: %v", err)
 	}
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "shared", Name: "b", Backend: BackendMemory}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "shared", Name: "b", Backend: BackendMemory}); err != nil {
 		t.Fatalf("Create shared: %v", err)
 	}
 	if v, _ := system.Get(ctx, CatalogKey("iso", "a")); v != nil {
@@ -194,7 +194,7 @@ func TestKVCatalog_ListTenantDoesNotMatchAPrefixTenant(t *testing.T) {
 	ctx := context.Background()
 	cat, _ := newTestCatalog(t, nil)
 	for _, tid := range []string{"acme", "acme2"} {
-		if err := cat.Create(ctx, DatabaseMeta{TenantID: tid, Name: "db", Backend: BackendMemory}); err != nil {
+		if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: tid, Name: "db", Backend: BackendMemory}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -207,7 +207,7 @@ func TestKVCatalog_ListTenantDoesNotMatchAPrefixTenant(t *testing.T) {
 func TestKVCatalog_HomeResolutionFailsClosed(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("sealed")
-	meta := DatabaseMeta{TenantID: "iso", Name: "a", Backend: BackendMemory}
+	meta := DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "a", Backend: BackendMemory}
 	cases := map[string]*fakeCatalogHomes{
 		"locate":  {homes: map[string]kvstore.KVStore{"iso": nil}, locateErr: boom},
 		"resolve": {homes: map[string]kvstore.KVStore{"iso": nil}, resolveEr: boom},
@@ -243,7 +243,7 @@ func TestKVCatalog_HomeStoreWithoutPutIfAbsentIsRefused(t *testing.T) {
 	homes := &fakeCatalogHomes{homes: map[string]kvstore.KVStore{"iso": plainKVStore{kvstoretest.NewGuardedMemoryStore()}}}
 	cat, _ := newTestCatalog(t, homes)
 	var notAtomic *CatalogStoreNotAtomicError
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "a"}); !errors.As(err, &notAtomic) {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "a"}); !errors.As(err, &notAtomic) {
 		t.Fatalf("Create: err = %v, want *CatalogStoreNotAtomicError", err)
 	}
 }
@@ -319,7 +319,7 @@ func TestKVCatalog_StoreFailuresAreTyped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta := DatabaseMeta{Name: "orders", Backend: BackendMemory}
+	meta := DatabaseMeta{ID: "test-id", Name: "orders", Backend: BackendMemory}
 	var writeErr *CatalogWriteError
 	var readErr *CatalogReadError
 	writes := map[string]error{
@@ -354,7 +354,7 @@ func TestKVCatalog_DeleteRemovesOnlyTheNamedIncarnationUnderItsClaim(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta := DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i2", Dropping: true, DropClaim: "c2"}
+	meta := DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i2", Dropping: true, DropClaim: "c2"}
 	if err := cat.Create(ctx, meta); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -382,7 +382,7 @@ func TestKVCatalog_DeleteRemovesOnlyTheNamedIncarnationUnderItsClaim(t *testing.
 func createGeneration(t *testing.T, cat *KVCatalog, tenant, name, incarnation string) uint64 {
 	t.Helper()
 	ctx := context.Background()
-	meta := DatabaseMeta{Name: name, TenantID: tenant, Backend: BackendMemory, Incarnation: incarnation, Dropping: true, DropClaim: "c-" + incarnation}
+	meta := DatabaseMeta{ID: "test-id", Name: name, TenantID: tenant, Backend: BackendMemory, Incarnation: incarnation, Dropping: true, DropClaim: "c-" + incarnation}
 	if err := cat.Create(ctx, meta); err != nil {
 		t.Fatalf("Create %s/%s: %v", tenant, name, err)
 	}
@@ -446,7 +446,7 @@ func TestKVCatalog_RefusedCreateNeverReusesAGeneration(t *testing.T) {
 		t.Fatalf("Get counter: %v", err)
 	}
 	var exists *AlreadyExistsError
-	if err := cat.Create(ctx, DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i9"}); !errors.As(err, &exists) {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i9"}); !errors.As(err, &exists) {
 		t.Fatalf("second create: err = %v, want *AlreadyExistsError", err)
 	}
 	got, err := cat.Get(ctx, "acme", "orders")
@@ -538,7 +538,7 @@ func writeAsReleased(t *testing.T, store kvstore.KVStore, meta releasedDatabaseM
 func TestKVCatalog_ReleasedBinaryReadsTheRecord(t *testing.T) {
 	ctx := context.Background()
 	cat, system := newTestCatalog(t, nil)
-	meta := DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1", DataDir: "/data/acme/orders", DataDirDefault: true}
+	meta := DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1", DataDir: "/data/acme/orders", DataDirDefault: true}
 	if err := cat.Create(ctx, meta); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -597,7 +597,7 @@ func TestKVCatalog_DeleteRemovesTheExtension(t *testing.T) {
 func TestKVCatalog_ReleasedBinaryWritesTheRecord(t *testing.T) {
 	ctx := context.Background()
 	cat, system := newTestCatalog(t, nil)
-	meta := DatabaseMeta{Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1", DataDir: "/data/orders", DataDirDefault: true}
+	meta := DatabaseMeta{ID: "test-id", Name: "orders", TenantID: "acme", Backend: BackendMemory, Incarnation: "i1", DataDir: "/data/orders", DataDirDefault: true}
 	if err := cat.Create(ctx, meta); err != nil {
 		t.Fatalf("Create: %v", err)
 	}

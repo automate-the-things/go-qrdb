@@ -129,7 +129,7 @@ func (v *vectorService) searchVectors(ctx context.Context, req *SearchSimilarReq
 	if err != nil {
 		return nil, v.namespaceUnsearchable(req.Namespace, err)
 	}
-	info, err := v.storage.GetNamespaceInfo(ctx, scoped)
+	info, err := v.routed.GetNamespaceInfo(ctx, scoped)
 	if err != nil {
 		return nil, v.namespaceUnsearchable(req.Namespace, err)
 	}
@@ -139,7 +139,7 @@ func (v *vectorService) searchVectors(ctx context.Context, req *SearchSimilarReq
 	}
 
 	search := &candidateSearch{
-		storage: v.storage,
+		storage: v.routed,
 		index:   index,
 		metric:  metric,
 		scoped:  scoped,
@@ -177,6 +177,9 @@ func (v *vectorService) searchFailed(reason string, err error) error {
 func (v *vectorService) namespaceUnsearchable(namespace string, err error) error {
 	if unsupported, ok := errors.AsType[*UnsupportedNamespaceGeometryError](err); ok {
 		return v.searchFailed("unsupported_geometry", unsupported)
+	}
+	if homeErr, ok := errors.AsType[*TenantVectorHomeError](err); ok {
+		return v.searchFailed("tenant_home", homeErr)
 	}
 	typed := vectorStorageError("open namespace index", namespace, 0, err)
 	if _, ok := errors.AsType[*NamespaceNotFoundError](typed); ok {

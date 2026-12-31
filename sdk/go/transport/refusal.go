@@ -146,6 +146,15 @@ var refusalErrors = map[string]func(md map[string]string) error{
 	vlog.ReasonExpireNotAllowed: func(md map[string]string) error {
 		return vlog.ExpireNotAllowedFromMetadata(md)
 	},
+	ReasonFeatureNotActive: func(md map[string]string) error {
+		return FeatureNotActiveFromMetadata(md)
+	},
+	ReasonInvalidIsolationPolicy: func(md map[string]string) error {
+		return InvalidIsolationPolicyFromMetadata(md)
+	},
+	ReasonIsolationPolicyChange: func(md map[string]string) error {
+		return IsolationPolicyChangeFromMetadata(md)
+	},
 	ReasonEmbeddedOnly:                  EmbeddedOnlyFromMetadata,
 	ReasonPlacementPolicyRefused:        PlacementPolicyRefusedFromMetadata,
 	ReasonPlacementPolicyEpochConflict:  PlacementPolicyEpochConflictFromMetadata,

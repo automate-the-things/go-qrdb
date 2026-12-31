@@ -75,15 +75,16 @@ func newMockVectorStorage() *mockVectorStorage {
 	}
 }
 
-func (m *mockVectorStorage) UpdateNamespace(_ context.Context, namespace string, update *vectorStorage.NamespaceUpdate) error {
+func (m *mockVectorStorage) UpdateNamespace(_ context.Context, namespace string, update *vectorStorage.NamespaceUpdate) (bool, error) {
 	info, ok := m.namespaces[namespace]
 	if !ok {
-		return vectorStorage.ErrNamespaceNotFound
+		return false, vectorStorage.ErrNamespaceNotFound
 	}
-	info.IndexConfig = update.IndexConfig
-	info.Metadata = update.Metadata
-	info.UpdatedAt = update.UpdatedAt
-	return nil
+	merged, requiresRebuild := vectorStorage.ApplyNamespaceUpdate(info, update)
+	info.IndexConfig = merged.IndexConfig
+	info.Metadata = merged.Metadata
+	info.UpdatedAt = merged.UpdatedAt
+	return requiresRebuild, nil
 }
 
 func (m *mockVectorStorage) CreateNamespace(_ context.Context, info *vectorStorage.NamespaceInfo) error {
@@ -148,7 +149,9 @@ func (m *mockVectorStorage) GetVector(_ context.Context, namespace string, id ui
 			return vec, nil
 		}
 	}
-	return nil, &dberrors.MessageError{Message: "vector not found in namespace " + namespace}
+	// As the real storages do, a missing namespace or id is
+	// vector.ErrVectorNotFound.
+	return nil, vectorStorage.ErrVectorNotFound
 }
 
 func (m *mockVectorStorage) DeleteVector(_ context.Context, namespace string, id uint64) error {
@@ -674,7 +677,8 @@ func TestVectorConsensusFSM_UpsertVector(t *testing.T) {
 		err := fsm.Update(context.Background(), entries, results)
 		result := results[0]
 		require.NoError(t, err)
-		assert.Equal(t, uint64(1), result.Value)
+		// Without storage no vector is stored, so the count is unchanged.
+		assert.Equal(t, uint64(0), result.Value)
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 
@@ -694,6 +698,30 @@ func TestVectorConsensusFSM_UpsertVector(t *testing.T) {
 		results := make([]sm.Result, 1)
 		err := fsm.Update(context.Background(), entries, results)
 		require.Error(t, err)
+		require.NoError(t, fsm.Close(context.Background()))
+	})
+
+	// #1576 Codex P1: a failed existence read refuses the upsert before
+	// storage is written, rather than writing a new id and reporting it as
+	// an update with no count change.
+	t.Run("refuses the upsert when the existence read fails", func(t *testing.T) {
+		log := createTestVectorLogger(t)
+		storage := newMockVectorStorage()
+		storage.getVecErr = errors.New("read failed")
+		fsm := NewVectorConsensusFSMWithStorage(VectorShardID, 1, storage, log)
+
+		upsertCmd := encodeVectorCmd(t, &VectorCommand{
+			Op:        OpUpsertVector,
+			Namespace: "read-err-ns",
+			ID:        7,
+			Vector:    []float32{1.0},
+		})
+		results := make([]sm.Result, 1)
+		err := fsm.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: upsertCmd}}, results)
+		require.Error(t, err)
+		storage.getVecErr = nil
+		_, err = storage.GetVector(context.Background(), "read-err-ns", 7)
+		require.Error(t, err, "nothing is stored when the existence read fails")
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 }
@@ -786,7 +814,8 @@ func TestVectorConsensusFSM_DeleteVector(t *testing.T) {
 		err = fsm.Update(context.Background(), entries, results)
 		result := results[0]
 		require.NoError(t, err)
-		assert.Equal(t, uint64(1), result.Value)
+		// Value is the number of stored vectors the batch removed.
+		assert.Equal(t, uint64(3), result.Value)
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 
@@ -804,7 +833,8 @@ func TestVectorConsensusFSM_DeleteVector(t *testing.T) {
 		err := fsm.Update(context.Background(), entries, results)
 		result := results[0]
 		require.NoError(t, err)
-		assert.Equal(t, uint64(1), result.Value)
+		// No storage holds the id, so the delete removed nothing.
+		assert.Equal(t, uint64(0), result.Value)
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 
@@ -852,7 +882,8 @@ func TestVectorConsensusFSM_DeleteVector(t *testing.T) {
 		err := fsm.Update(context.Background(), entries, results)
 		result := results[0]
 		require.NoError(t, err)
-		assert.Equal(t, uint64(1), result.Value)
+		// The failed delete removed nothing, so the count is unchanged.
+		assert.Equal(t, uint64(0), result.Value)
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 }
@@ -919,7 +950,8 @@ func TestVectorConsensusFSM_BatchUpsert(t *testing.T) {
 		err := fsm.Update(context.Background(), entries, results)
 		result := results[0]
 		require.NoError(t, err)
-		assert.Equal(t, uint64(2), result.Value)
+		// Without storage no vector is stored, so the count is unchanged.
+		assert.Equal(t, uint64(0), result.Value)
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 
