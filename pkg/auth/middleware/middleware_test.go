@@ -1947,26 +1947,22 @@ func TestAuthenticate_AuthMethodPolicyIsEnforced(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			id := &auth.Identity{Subject: "erin", TenantID: "t1"}
-			users := &mockUserServicer{
-				user: &user.User{
-					ID: 3, Username: "erin", TenantID: "t1",
-					Lifecycle:   user.LifecycleActive,
-					AuthMethods: tc.authMethods,
-					RoleIDs:     []string{"viewer"},
-				},
+			erin := &user.User{
+				ID: 3, Username: "erin", TenantID: "t1",
+				Lifecycle:   user.LifecycleActive,
+				AuthMethods: tc.authMethods,
+				RoleIDs:     []string{"viewer"},
 			}
 			// This test is about the permitted-method policy, which sits
-			// BESIDE the cert-binding check and is exercised here with a
-			// synthetic identity that carries no real certificate material
-			// (no thumbprint to enrol against). "enrolled" is the correct,
-			// explicit choice for exactly that reason, not a workaround --
-			// see go-qrdb#548.
+			// BESIDE the cert-binding check, so the account holds the
+			// presented certificate's binding.
+			cert := mintCert(t, "erin", "t1", nil, "")
+			erin.AddCertBinding(user.CertBinding{Thumbprint: user.ComputeSPKIThumbprint(cert.cert)})
 			m := newTestMiddleware(&mockAuthorizer{},
 				WithAuthenticator(&mockAuthenticator{name: tc.authName, identity: id}),
-				WithUserService(users),
-				WithMTLSBindingPolicy(auth.MTLSBindingEnrolled))
+				WithUserService(&mockUserServicer{user: erin}))
 
-			_, _, err := m.authenticate(context.Background())
+			_, _, err := m.authenticate(mtlsContext(cert))
 			var refused *AuthMethodNotPermittedError
 			switch {
 			case tc.wantRefused:

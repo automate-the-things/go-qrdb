@@ -1604,7 +1604,9 @@ type AuthConfig struct {
 	AuditFailurePolicy string `yaml:"audit_failure_policy"`
 
 	// MTLSBindingPolicy selects whether a certificate login must present a
-	// certificate enrolled on the account it names (go-qrdb#517).
+	// certificate enrolled on the account it names (go-qrdb#517). It decides
+	// for the system tenant: every other tenant's certificate logins are held
+	// to "required" whatever it says.
 	//
 	//   "required" (default, and what an empty value means)
 	//       EVERY certificate login must present a certificate enrolled on the

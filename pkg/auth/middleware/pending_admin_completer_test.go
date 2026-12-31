@@ -83,28 +83,37 @@ func writesAdmin(t *testing.T, svc user.UserServicer, username string, ck certKe
 }
 
 func completerMiddleware(svc user.UserServicer, pending PendingTenantAdmins, c PendingAdminCompleter) *AuthMiddleware {
-	return mtlsMiddleware(svc, WithPendingTenantAdmins(pending), WithPendingAdminCompleter(c),
-		WithMTLSBindingPolicy(auth.MTLSBindingRequired))
+	return completerMiddlewareUnder(auth.MTLSBindingRequired, svc, pending, c)
+}
+
+// completerMiddlewareUnder is completerMiddleware on a node set to policy.
+func completerMiddlewareUnder(policy auth.MTLSBindingPolicy, svc user.UserServicer, pending PendingTenantAdmins, c PendingAdminCompleter) *AuthMiddleware {
+	return mtlsMiddleware(svc, WithPendingTenantAdmins(pending), WithPendingAdminCompleter(c), WithMTLSBindingPolicy(policy))
 }
 
 // The onboarded certificate, presented before the account exists, completes
-// that tenant's pending admin and is admitted on the same request.
+// that tenant's pending admin and is admitted on the same request, whatever
+// the node's binding policy is.
 func TestPendingAdminCompleter_OnboardedCertCompletesAndIsAdmitted(t *testing.T) {
-	svc := newRealUserStore(t)
-	store := newPendingStore(t)
-	admin := mintCert(t, "alice", "acme", nil, "")
-	pendingFor(t, store, "acme", "alice", admin)
-	c := &recordingCompleter{write: writesAdmin(t, svc, "alice", admin)}
+	for _, policy := range []auth.MTLSBindingPolicy{auth.MTLSBindingRequired, auth.MTLSBindingEnrolled} {
+		t.Run(policy.String(), func(t *testing.T) {
+			svc := newRealUserStore(t)
+			store := newPendingStore(t)
+			admin := mintCert(t, "alice", "acme", nil, "")
+			pendingFor(t, store, "acme", "alice", admin)
+			c := &recordingCompleter{write: writesAdmin(t, svc, "alice", admin)}
 
-	_, identity, err := completerMiddleware(svc, store, c).authenticate(mtlsContext(admin))
-	if err != nil {
-		t.Fatalf("onboarded admin refused: %v", err)
-	}
-	if identity.TenantID != "acme" || identity.Username != "alice" {
-		t.Fatalf("identity = %s/%s, want acme/alice", identity.TenantID, identity.AccountName())
-	}
-	if got := c.called(); len(got) != 1 || got[0] != "acme" {
-		t.Fatalf("completer calls = %v, want [acme]", got)
+			_, identity, err := completerMiddlewareUnder(policy, svc, store, c).authenticate(mtlsContext(admin))
+			if err != nil {
+				t.Fatalf("onboarded admin refused: %v", err)
+			}
+			if identity.TenantID != "acme" || identity.Username != "alice" {
+				t.Fatalf("identity = %s/%s, want acme/alice", identity.TenantID, identity.AccountName())
+			}
+			if got := c.called(); len(got) != 1 || got[0] != "acme" {
+				t.Fatalf("completer calls = %v, want [acme]", got)
+			}
+		})
 	}
 }
 

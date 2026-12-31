@@ -18,10 +18,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -31,6 +34,8 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -129,6 +134,75 @@ func adminThumbprint(t *testing.T) string {
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
 	return user.ComputeSPKIThumbprint(cert)
+}
+
+// loginCert mints a client certificate naming username of tenantID and returns
+// it with a context carrying the connection that presented it.
+func loginCert(t *testing.T, tenantID, username string) (*x509.Certificate, context.Context) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: username},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	authtest.SetClientTenant(t, tmpl, tenantID, username)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert, auth.WithTLSState(context.Background(), &tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{cert},
+		VerifiedChains:   [][]*x509.Certificate{{cert}},
+	})
+}
+
+// TestStart_BindingPolicy_TenantRequired: on a daemon configured "enrolled" an
+// account of a tenant signs in with an enrolled certificate only, and the
+// setting still decides for the system tenant.
+func TestStart_BindingPolicy_TenantRequired(t *testing.T) {
+	const tenantID = "acme"
+	mgmt := bootstrapForBindingPolicy(t)
+	mgmt.tenantSvc = authtest.NewTenants(t, tenantid.System, tenantID)
+	bob := &user.User{ID: 7, Username: "bob", TenantID: tenantID, Lifecycle: user.LifecycleActive}
+	admins := servingAdmin(t, mgmt)
+	mgmt.servedUserSvc = &mockUserServicer{
+		getUserByUsernameFn: func(ctx context.Context, tenantID, username string) (*user.User, error) {
+			if tenantID != bob.TenantID || username != bob.Username {
+				return admins.GetUserByUsername(ctx, tenantID, username)
+			}
+			clone := *bob
+			return &clone, nil
+		},
+	}
+
+	result, err := runAuthBootstrapWithPolicy(t, mgmt, "enrolled")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = result.auditLogger.Close() })
+	require.Equal(t, auth.MTLSBindingEnrolled, result.authMW.MTLSBindingPolicy())
+	login := func(ctx context.Context) (*auth.Identity, error) {
+		_, id, err := result.authMW.AuthenticateHTTP(ctx, httptest.NewRecorder(),
+			httptest.NewRequest(http.MethodGet, "/v1/kv/k", nil))
+		return id, err
+	}
+
+	cert, bobCtx := loginCert(t, tenantID, "bob")
+	_, err = login(bobCtx)
+	var req *middleware.CertBindingRequiredError
+	require.ErrorAs(t, err, &req, "an account of a tenant with no binding must be refused")
+	assert.Equal(t, tenantID, req.TenantID)
+
+	bob.AddCertBinding(user.CertBinding{Thumbprint: user.ComputeSPKIThumbprint(cert), Kind: user.CertBindingSPKIThumbprint})
+	id, err := login(bobCtx)
+	require.NoError(t, err, "the enrolled certificate must sign its account in")
+	assert.Equal(t, auth.UserSubject(bob.ID), id.Subject)
+
+	_, adminCtx := loginCert(t, tenantid.System, "admin")
+	id, err = login(adminCtx)
+	require.NoError(t, err, "the system tenant follows the setting")
+	assert.Equal(t, tenantid.System, id.TenantID)
 }
 
 func TestBootstrapAuthEnforcement_InvalidMTLSBindingPolicyFailsBoot(t *testing.T) {

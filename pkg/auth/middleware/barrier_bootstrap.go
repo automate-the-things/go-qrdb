@@ -352,9 +352,10 @@ func (m *AuthMiddleware) completePendingAdmin(ctx context.Context, tenantID stri
 		// and its binding before it deleted the record, so the record's
 		// absence, read after the lookup, orders that write before a second
 		// read (go-qrdb#2425). Read once more where the lookup's answer
-		// refuses the certificate -- no account, or an unbound one under
-		// the "required" posture; an unbound account is admitted otherwise.
-		return unf != nil || m.bindingPolicy == auth.MTLSBindingRequired
+		// refuses the certificate -- no account, or an unbound one. Every
+		// tenant but the system tenant, which returned above, is held to
+		// the "required" posture (bindingPolicyFor), so both are refused.
+		return true
 	}
 	if pending.Thumbprint != presented {
 		return false

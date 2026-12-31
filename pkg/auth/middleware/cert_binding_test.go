@@ -32,6 +32,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -165,7 +167,8 @@ func holdExpiredBinding(t *testing.T, svc user.UserServicer, userID uint64, ck c
 // mtlsMiddleware wires the REAL mTLS authenticator over the given user store.
 // The default policy is "required" (go-qrdb#548); pass
 // WithMTLSBindingPolicy(auth.MTLSBindingEnrolled) for a test that
-// specifically covers the "enrolled" opt-out.
+// specifically covers the "enrolled" opt-out, which decides for accounts of
+// the system tenant only.
 func mtlsMiddleware(svc user.UserServicer, opts ...Option) *AuthMiddleware {
 	base := []Option{
 		WithAuthenticator(auth.NewMTLSAuthenticator()),
@@ -291,10 +294,11 @@ func TestAuthenticate_AdmitsRenewedCertForTheSameKey(t *testing.T) {
 // refused.
 func TestAuthenticate_NoBindingsAdmitsAndEnrollingOneCloses(t *testing.T) {
 	svc := newRealUserStore(t)
-	bob := createUser(t, svc, "acme", "bob", []string{"reader"})
-	unbound := mintCert(t, "bob", "acme", nil, "")
+	bob := createUser(t, svc, tenantid.System, "bob", []string{"reader"})
+	unbound := mintCert(t, "bob", tenantid.System, nil, "")
 
-	// This test specifically covers the "enrolled" opt-out (go-qrdb#548):
+	// The account is one of the system tenant, the only one the node-wide
+	// setting decides for. This test specifically covers the "enrolled" opt-out (go-qrdb#548):
 	// under the default "required" posture, direction 1 below would be
 	// refused, not admitted -- that is the whole point of the default
 	// changing. "enrolled" is what this test is about, not a workaround.
@@ -305,15 +309,129 @@ func TestAuthenticate_NoBindingsAdmitsAndEnrollingOneCloses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unenrolled account refused: %v", err)
 	}
-	if identity.Subject != auth.UserSubject(bob.ID) || identity.Username != "bob" || identity.TenantID != "acme" {
-		t.Fatalf("identity = %s/%s, want acme/bob", identity.TenantID, identity.AccountName())
+	if identity.Subject != auth.UserSubject(bob.ID) || identity.Username != "bob" || identity.TenantID != tenantid.System {
+		t.Fatalf("identity = %s/%s, want system/bob", identity.TenantID, identity.AccountName())
 	}
 
 	// Direction 2: enrol a DIFFERENT certificate; the same presentation is now
 	// refused. Nothing changed but the binding set.
-	enroll(t, svc, bob.ID, mintCert(t, "bob", "acme", nil, ""))
+	enroll(t, svc, bob.ID, mintCert(t, "bob", tenantid.System, nil, ""))
 	if _, _, err := m.authenticate(mtlsContext(unbound)); err == nil {
 		t.Fatal("an enrolled account still admitted an unbound certificate")
+	}
+}
+
+// TestCertBinding_EveryTenantIsRequiredUnderEnrolled: on a node set to
+// "enrolled" an account of a tenant that holds no binding is refused, for a
+// tenant of the strict isolation policy and for one that is not, and the
+// presented key is what admits it once enrolled.
+func TestCertBinding_EveryTenantIsRequiredUnderEnrolled(t *testing.T) {
+	tenants := authtest.NewTenants(t, "acme", "globex")
+	tenants.MakeStrict(t, "acme")
+	for tenantID, policy := range map[string]tenant.TenantIsolationPolicy{
+		"acme":   tenant.TenantIsolationPolicyStrict,
+		"globex": "",
+	} {
+		t.Run(tenantID, func(t *testing.T) {
+			info, err := tenants.GetTenant(context.Background(), tenantID)
+			if err != nil {
+				t.Fatalf("GetTenant(%s): %v", tenantID, err)
+			}
+			if info.IsolationPolicy != policy {
+				t.Fatalf("isolation policy of %s = %q, want %q", tenantID, info.IsolationPolicy, policy)
+			}
+			svc := newRealUserStore(t)
+			bob := createUser(t, svc, tenantID, "bob", []string{"reader"})
+			cert := mintCert(t, "bob", tenantID, nil, "")
+			m := mtlsMiddleware(svc, WithTenantStatusReader(tenants), WithMTLSBindingPolicy(auth.MTLSBindingEnrolled))
+
+			_, identity, err := m.authenticate(mtlsContext(cert))
+			var req *CertBindingRequiredError
+			if !errors.As(err, &req) {
+				t.Fatalf("unbound account = (%+v, %v), want *CertBindingRequiredError", identity, err)
+			}
+			if req.TenantID != tenantID || req.Username != "bob" || !req.AccountResolved {
+				t.Fatalf("error = %+v, want bob of %s with AccountResolved", req, tenantID)
+			}
+			// The node's setting is not what refuses the account, so the
+			// refusal does not send the operator to it.
+			if msg := err.Error(); strings.Contains(msg, "mtls_binding_policy") ||
+				!strings.Contains(msg, "users:add_cert_binding") || !strings.Contains(msg, req.PresentedThumbprint) {
+				t.Fatalf("error %q, want the key to enrol and no word of the node's setting", msg)
+			}
+
+			enroll(t, svc, bob.ID, cert)
+			if _, _, err := m.authenticate(mtlsContext(cert)); err != nil {
+				t.Fatalf("account refused after its key was enrolled: %v", err)
+			}
+		})
+	}
+}
+
+// TestCertBinding_SystemTenantFollowsNodePolicy: for an account of the system
+// tenant, and for a certificate of it naming no account, the node-wide setting
+// decides.
+func TestCertBinding_SystemTenantFollowsNodePolicy(t *testing.T) {
+	svc := newRealUserStore(t)
+	createUser(t, svc, tenantid.System, "bob", nil)
+	for _, username := range []string{"bob", "nobody"} {
+		cert := mintCert(t, username, tenantid.System, nil, "")
+		t.Run(username, func(t *testing.T) {
+			_, identity, err := mtlsMiddleware(svc, WithMTLSBindingPolicy(auth.MTLSBindingEnrolled)).authenticate(mtlsContext(cert))
+			if err != nil {
+				t.Fatalf("refused on a node set to enrolled: %v", err)
+			}
+			if identity.TenantID != tenantid.System || identity.AccountName() != username {
+				t.Fatalf("identity = %s/%s, want system/%s", identity.TenantID, identity.AccountName(), username)
+			}
+
+			_, _, err = mtlsMiddleware(svc, WithMTLSBindingPolicy(auth.MTLSBindingRequired)).authenticate(mtlsContext(cert))
+			var req *CertBindingRequiredError
+			if !errors.As(err, &req) || req.TenantID != tenantid.System {
+				t.Fatalf("err = %v on a node set to required, want *CertBindingRequiredError of the system tenant", err)
+			}
+		})
+	}
+}
+
+// TestCertBinding_UnresolvedTenantLoginRefused: on a node set to "enrolled" a
+// certificate login that resolves to no account is refused when it is of a
+// tenant, and so is one whose tenant cannot be told -- with an account the
+// lookup would find under the system tenant, with none, and with no user
+// store.
+func TestCertBinding_UnresolvedTenantLoginRefused(t *testing.T) {
+	svc := newRealUserStore(t)
+	createUser(t, svc, tenantid.System, "bob", nil)
+	enrolled := WithMTLSBindingPolicy(auth.MTLSBindingEnrolled)
+	withStore := mtlsMiddleware(svc, enrolled)
+	noStore := newTestMiddleware(&mockAuthorizer{}, WithAuthenticator(auth.NewMTLSAuthenticator()), enrolled)
+
+	for name, tc := range map[string]struct {
+		m        *AuthMiddleware
+		subject  string
+		tenantID string
+		resolved bool
+	}{
+		"tenant, no account":              {m: withStore, subject: "ghost", tenantID: "acme"},
+		"tenant, no user store":           {m: noStore, subject: "ghost", tenantID: "acme"},
+		"no tenant, no account":           {m: withStore, subject: "ghost"},
+		"no tenant, no user store":        {m: noStore, subject: "ghost"},
+		"no tenant, a system tenant name": {m: withStore, subject: "bob", resolved: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The mTLS authenticator refuses a certificate naming no tenant,
+			// so the identity is given to the step that judges it directly.
+			ctx := mtlsContext(mintCert(t, tc.subject, "acme", nil, ""))
+			_, identity, err := tc.m.finalizeIdentity(ctx,
+				&auth.Identity{Subject: tc.subject, TenantID: tc.tenantID}, knownMethod(auth.MethodMTLS))
+			var req *CertBindingRequiredError
+			if !errors.As(err, &req) {
+				t.Fatalf("login = (%+v, %v), want *CertBindingRequiredError", identity, err)
+			}
+			if req.Username != tc.subject || req.AccountResolved != tc.resolved {
+				t.Fatalf("error = %+v, want %s with AccountResolved=%v", req, tc.subject, tc.resolved)
+			}
+		})
 	}
 }
 
@@ -395,12 +513,12 @@ func TestFinalizeIdentity_UnobservableMethodSkipsTheBindingCheck(t *testing.T) {
 // not-found path UNDER "enrolled": there is no record, so there is no binding
 // set to compare against, and the identity proceeds unenriched into
 // default-deny exactly as it did before go-qrdb#517. This is specifically an
-// "enrolled" behavior -- under the "required" default a certificate naming no
+// "enrolled" behavior, and so one of the system tenant only -- under the "required" default a certificate naming no
 // account is refused outright (docs/identity-rbac/architecture.md), which is
 // covered elsewhere (go-qrdb#548).
 func TestFinalizeIdentity_UnknownUserIsUnaffected(t *testing.T) {
 	svc := newRealUserStore(t)
-	stranger := mintCert(t, "nobody", "acme", nil, "")
+	stranger := mintCert(t, "nobody", tenantid.System, nil, "")
 
 	m := mtlsMiddleware(svc, WithMTLSBindingPolicy(auth.MTLSBindingEnrolled))
 	_, identity, err := m.authenticate(mtlsContext(stranger))

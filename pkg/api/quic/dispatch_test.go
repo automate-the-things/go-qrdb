@@ -46,7 +46,7 @@ func startMethodRuleServer(t *testing.T, rule string, modules ...apimodule.Servi
 		&noopAuthorizer{},
 		authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
 		authmw.WithAuthenticator(auth.NewMTLSAuthenticator()),
-		authmw.WithMTLSBindingPolicy(auth.MTLSBindingEnrolled),
+		authmw.WithUserService(bundle.enrolledClient(t)),
 		authmw.WithRateLimiter(limiter),
 		authmw.WithRateLimitPolicies(policies),
 	)

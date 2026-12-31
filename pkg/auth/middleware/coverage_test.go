@@ -35,7 +35,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -667,20 +666,15 @@ func TestRESTMiddleware_StoreUnavailable(t *testing.T) {
 func TestRESTMiddleware_TLSInjection(t *testing.T) {
 	// When r.TLS is set, the middleware should inject TLS state into the
 	// context so the mTLS authenticator can use it.
-	cert := &x509.Certificate{Subject: pkix.Name{CommonName: "test-client"}}
-	authtest.SetClientTenant(t, cert, "t1", "test-client")
-	tlsState := &tls.ConnectionState{
-		PeerCertificates: []*x509.Certificate{cert},
-		VerifiedChains:   [][]*x509.Certificate{{cert}},
-	}
+	ck := mintCert(t, "test-client", "t1", nil, "")
+	tlsState := auth.TLSStateFromContext(mtlsContext(ck))
 
-	// Use a real mTLS authenticator to verify the full pipeline. This test is
-	// about TLS-state injection into the request context, with no user store
-	// wired at all, so "enrolled" is the correct, explicit choice (go-qrdb#548).
-	authn := auth.NewMTLSAuthenticator()
-	authz := &mockAuthorizer{}
-
-	m := newTestMiddleware(authz, WithAuthenticator(authn), WithMTLSBindingPolicy(auth.MTLSBindingEnrolled))
+	// Use the real mTLS authenticator and an account the certificate is
+	// enrolled on, to verify the full pipeline.
+	svc := newRealUserStore(t)
+	client := createUser(t, svc, "t1", "test-client", nil)
+	enroll(t, svc, client.ID, ck)
+	m := mtlsMiddleware(svc)
 
 	handlerCalled := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -690,8 +684,8 @@ func TestRESTMiddleware_TLSInjection(t *testing.T) {
 			t.Error("expected identity in context")
 			return
 		}
-		if ctxID.Subject != "test-client" {
-			t.Errorf("expected subject 'test-client', got %q", ctxID.Subject)
+		if ctxID.UserID != client.ID || ctxID.AccountName() != "test-client" {
+			t.Errorf("expected the account test-client (%d), got %q (%d)", client.ID, ctxID.AccountName(), ctxID.UserID)
 		}
 		w.WriteHeader(http.StatusOK)
 	})

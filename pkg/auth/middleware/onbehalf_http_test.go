@@ -25,16 +25,15 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
-func httpOBMiddleware(direct *mockAuthenticator) *AuthMiddleware {
+// httpOBMiddleware serves alice of acme, holding a binding for each of certs:
+// a forwarded caller presents no certificate of its own and needs none, a
+// caller of the ordinary chain needs the one it presents.
+func httpOBMiddleware(direct *mockAuthenticator, certs ...certKey) *AuthMiddleware {
 	stored := &user.User{ID: obAliceID, Username: "alice", TenantID: "acme", Lifecycle: user.LifecycleActive, RoleIDs: []string{"kv-writer"}}
-	// This file is about on-behalf forwarding, not auth.mtls_binding_policy
-	// (go-qrdb#517/#548): alice has no enrolled certificate binding, and
-	// under the default MTLSBindingRequired that refuses every cert login
-	// for her, including the ordinary (non-forwarded) chain these tests
-	// also exercise. MTLSBindingEnrolled is the documented explicit
-	// opt-out for an account policy was never meant to gate here.
-	return newTestMiddleware(&capturingAuthorizer{}, WithAuthenticator(direct), WithUserService(&mockUserServicer{user: stored}),
-		WithMTLSBindingPolicy(auth.MTLSBindingEnrolled))
+	for _, ck := range certs {
+		stored.AddCertBinding(user.CertBinding{Thumbprint: user.ComputeSPKIThumbprint(ck.cert)})
+	}
+	return newTestMiddleware(&capturingAuthorizer{}, WithAuthenticator(direct), WithUserService(&mockUserServicer{user: stored}))
 }
 
 // TestAuthenticateHTTP_ForwardedRequestIsTheCaller: a request a cluster node
@@ -59,9 +58,10 @@ func TestAuthenticateHTTP_ForwardedRequestIsTheCaller(t *testing.T) {
 // authenticates; a tampered one is refused, never downgraded to the chain.
 func TestAuthenticateHTTP_AnyOtherRequestRunsTheChain(t *testing.T) {
 	direct := &mockAuthenticator{name: "mtls", identity: &auth.Identity{Subject: "alice", TenantID: "acme"}}
-	m := httpOBMiddleware(direct)
+	aliceCert := mintCert(t, "alice", "acme", nil, "")
+	m := httpOBMiddleware(direct, aliceCert)
 	r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	if _, id, err := m.AuthenticateHTTP(r.Context(), httptest.NewRecorder(), r); err != nil || id == nil || IsOnBehalf(id) {
+	if _, id, err := m.AuthenticateHTTP(mtlsContext(aliceCert), httptest.NewRecorder(), r); err != nil || id == nil || IsOnBehalf(id) {
 		t.Fatalf("AuthenticateHTTP without an assertion = %+v, %v; want the chain's caller", id, err)
 	}
 

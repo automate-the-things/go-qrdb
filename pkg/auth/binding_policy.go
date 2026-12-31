@@ -21,7 +21,8 @@ import (
 // MTLSBindingPolicy is the fleet-wide posture for mTLS certificate enrolment
 // (auth.mtls_binding_policy, go-qrdb#517, go-qrdb#548): whether an account
 // must have enrolled a certificate binding before a certificate can log in
-// as it.
+// as it. The setting decides for the system tenant; the auth middleware holds
+// every other tenant to MTLSBindingRequired whatever it says.
 //
 // Its ZERO VALUE is MTLSBindingRequired (go-qrdb#548): FedRAMP, HIPAA and
 // PCI DSS 4.0 require possession-based authentication of every account, not

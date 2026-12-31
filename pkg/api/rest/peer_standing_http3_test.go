@@ -120,7 +120,7 @@ func TestServer_PeerConnectionTrackedAndClosed_HTTP3(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := wtMTLSFixture(t)
 			peers := peerstanding.NewRegistry()
-			srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t), append(opts, withPeerConns(peers))...)
+			srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t, f.users), append(opts, withPeerConns(peers))...)
 			aliceCert, bobCert := issueWTClientCert(t, f, "t1", "alice"), issueWTClientCert(t, f, "t1", "bob")
 			alice := []h3Peer{dialH3Peer(t, srv, f, aliceCert), dialH3Peer(t, srv, f, aliceCert)}
 			bob := dialH3Peer(t, srv, f, bobCert)
@@ -148,7 +148,7 @@ func TestServer_PeerConnectionTrackedAndClosed_HTTP3(t *testing.T) {
 // open with nothing asked on it does not cost Stop its grace period.
 func TestServer_Stop_IsNotHeldByAnIdleHTTP3Client(t *testing.T) {
 	f := wtMTLSFixture(t)
-	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t))
+	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t, f.users))
 	idle := dialH3Peer(t, srv, f, issueWTClientCert(t, f, "t1", "alice"))
 
 	began := time.Now()
@@ -165,7 +165,7 @@ func TestServer_Stop_IsNotHeldByAnIdleHTTP3Client(t *testing.T) {
 func TestWebTransport_SessionEndsWhenPeerClosed(t *testing.T) {
 	ended := make(chan string, 2)
 	echo := func(sess *WebTransportSession, caller *auth.Identity, _ string) {
-		defer func() { ended <- caller.Subject }()
+		defer func() { ended <- caller.AccountName() }()
 		for {
 			str, err := sess.AcceptStream(sess.Context())
 			if err != nil {
@@ -177,7 +177,7 @@ func TestWebTransport_SessionEndsWhenPeerClosed(t *testing.T) {
 	}
 	f := wtMTLSFixture(t)
 	peers := peerstanding.NewRegistry()
-	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t), WithWebTransportHandler(wtTestPath, echo), withPeerConns(peers))
+	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t, f.users), WithWebTransportHandler(wtTestPath, echo), withPeerConns(peers))
 
 	dial := func(cert tls.Certificate) *WebTransportSession {
 		t.Helper()

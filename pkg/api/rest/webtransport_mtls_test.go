@@ -33,6 +33,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // wtMTLS is a test PKI for client-certificate WebTransport sessions: one CA
@@ -44,6 +47,9 @@ type wtMTLS struct {
 	pool      *x509.CertPool
 	serverCfg *tls.Config
 	serial    int64
+	// users holds the account of every client certificate issued, with the
+	// certificate's key enrolled.
+	users user.UserServicer
 }
 
 // wtMTLSFixture generates the CA and a server tls.Config that asks for a
@@ -73,7 +79,7 @@ func wtMTLSFixture(t *testing.T) *wtMTLS {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(caCert)
-	f := &wtMTLS{caCert: caCert, caKey: caKey, pool: pool, serial: 10}
+	f := &wtMTLS{caCert: caCert, caKey: caKey, pool: pool, serial: 10, users: newWTUsers(t)}
 
 	srvTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
@@ -95,6 +101,20 @@ func wtMTLSFixture(t *testing.T) *wtMTLS {
 	return f
 }
 
+// newWTUsers returns an empty user store.
+func newWTUsers(t *testing.T) user.UserServicer {
+	t.Helper()
+	gen, err := dao.NewSnowflakeGenerator(1)
+	if err != nil {
+		t.Fatalf("snowflake generator: %v", err)
+	}
+	users, err := user.NewStore(kvstore.NewMemoryKVStore(), gen)
+	if err != nil {
+		t.Fatalf("user store: %v", err)
+	}
+	return users
+}
+
 // issue signs tmpl with the fixture's CA under a fresh key.
 func (f *wtMTLS) issue(t *testing.T, tmpl *x509.Certificate) tls.Certificate {
 	t.Helper()
@@ -109,9 +129,9 @@ func (f *wtMTLS) issue(t *testing.T, tmpl *x509.Certificate) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-// issueWTClientCert issues a client certificate for name in tenant, carrying
-// the tenant the way the mTLS authenticator reads it (Subject OU and the
-// workload SPIFFE URI SAN).
+// issueWTClientCert creates the account name of tenant and issues it a client
+// certificate, carrying the tenant the way the mTLS authenticator reads it
+// (Subject OU and the workload SPIFFE URI SAN), whose key it enrols.
 func issueWTClientCert(t *testing.T, f *wtMTLS, tenant, name string) tls.Certificate {
 	t.Helper()
 	f.serial++
@@ -124,20 +144,32 @@ func issueWTClientCert(t *testing.T, f *wtMTLS, tenant, name string) tls.Certifi
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
 	authtest.SetClientTenant(t, tmpl, tenant, name)
-	return f.issue(t, tmpl)
+	cert := f.issue(t, tmpl)
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse client certificate: %v", err)
+	}
+	account, err := f.users.CreateUser(t.Context(), &user.CreateUserRequest{
+		Username: name, TenantID: tenant, WithoutEmailLoginKey: true,
+	})
+	if err != nil {
+		t.Fatalf("create user %s of %s: %v", name, tenant, err)
+	}
+	if _, err := f.users.AddCertBinding(t.Context(), account.ID, user.ComputeSPKIThumbprint(leaf), 0); err != nil {
+		t.Fatalf("enrol the certificate of %s: %v", name, err)
+	}
+	return cert
 }
 
-// wtMTLSMiddleware is the REST auth chain with the mTLS authenticator. There
-// is no user store, so its binding policy is "enrolled" (an unenrolled
-// certificate authenticates as itself) unless opts set another.
-func wtMTLSMiddleware(t *testing.T, opts ...authmw.Option) *authmw.AuthMiddleware {
+// wtMTLSMiddleware is the REST auth chain with the mTLS authenticator, over
+// the accounts of users.
+func wtMTLSMiddleware(t *testing.T, users user.UserServicer) *authmw.AuthMiddleware {
 	t.Helper()
-	opts = append([]authmw.Option{
+	return authmw.New(allowAllAuthorizer{},
 		authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
 		authmw.WithAuthenticator(auth.NewMTLSAuthenticatorWithTrustDomain(authtest.ClientTrustDomain)),
-		authmw.WithMTLSBindingPolicy(auth.MTLSBindingEnrolled),
-	}, opts...)
-	return authmw.New(allowAllAuthorizer{}, opts...)
+		authmw.WithUserService(users),
+	)
 }
 
 // startWTMTLSServer starts a REST server whose TLS config asks for client
@@ -217,11 +249,11 @@ func awaitWTSession(t *testing.T, h *wtRecorder) wtSession {
 
 // TestWebTransport_MTLSSessionReachesTheHandler: a caller presenting a client
 // certificate and no Authorization header opens a session, and the handler
-// receives the subject and tenant the certificate names.
+// receives the subject of the account the certificate names, and its tenant.
 func TestWebTransport_MTLSSessionReachesTheHandler(t *testing.T) {
 	f := wtMTLSFixture(t)
 	h := newWTRecorder()
-	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t), WithWebTransportHandler(wtTestPath, h.handle))
+	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t, f.users), WithWebTransportHandler(wtTestPath, h.handle))
 	cert := issueWTClientCert(t, f, "t1", "alice")
 
 	status, sess, err := dialWTCert(t, srv, f.pool, wtTestPath, &cert, nil)
@@ -232,10 +264,14 @@ func TestWebTransport_MTLSSessionReachesTheHandler(t *testing.T) {
 		t.Fatalf("status = %d, session = %v; want 200 and a session", status, sess)
 	}
 	got := awaitWTSession(t, h)
-	// MTLSAuthenticator takes the Subject from the certificate's CN and the
+	// MTLSAuthenticator takes the account from the certificate's CN and the
 	// tenant from its SPIFFE URI SAN / Subject OU.
-	if got.subject != "alice" || got.tenantID != "t1" {
-		t.Fatalf("handler saw subject %q tenant %q; want alice, t1", got.subject, got.tenantID)
+	alice, err := f.users.GetUserByUsername(t.Context(), "t1", "alice")
+	if err != nil {
+		t.Fatalf("GetUserByUsername: %v", err)
+	}
+	if got.subject != auth.UserSubject(alice.ID) || got.tenantID != "t1" {
+		t.Fatalf("handler saw subject %q tenant %q; want alice's %q, t1", got.subject, got.tenantID, auth.UserSubject(alice.ID))
 	}
 }
 
@@ -245,8 +281,8 @@ func TestWebTransport_MTLSSessionReachesTheHandler(t *testing.T) {
 func TestWebTransport_RefusedCertificateStatusMatchesREST(t *testing.T) {
 	f := wtMTLSFixture(t)
 	h := newWTRecorder()
-	// Binding required and no user store: no certificate is enrolled.
-	mw := wtMTLSMiddleware(t, authmw.WithMTLSBindingPolicy(auth.MTLSBindingRequired))
+	// The chain's store holds no account: no certificate is enrolled in it.
+	mw := wtMTLSMiddleware(t, newWTUsers(t))
 	srv := startWTMTLSServer(t, f, mw, WithWebTransportHandler(wtTestPath, h.handle))
 
 	t.Run("unenrolled certificate", func(t *testing.T) {
@@ -285,7 +321,7 @@ func TestWebTransport_RefusedCertificateStatusMatchesREST(t *testing.T) {
 func TestWebTransport_TenantIsTheIdentitysNotAHeader(t *testing.T) {
 	f := wtMTLSFixture(t)
 	h := newWTRecorder()
-	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t), WithWebTransportHandler(wtTestPath, h.handle))
+	srv := startWTMTLSServer(t, f, wtMTLSMiddleware(t, f.users), WithWebTransportHandler(wtTestPath, h.handle))
 	cert := issueWTClientCert(t, f, "t1", "alice")
 
 	hdr := http.Header{}
