@@ -1098,7 +1098,7 @@ func (g *Gate) CheckConfigBinding(shardID uint64, b ConfigBinding) error {
 		if err != nil {
 			return err
 		}
-		if err := g.checkTold(shardID, b.Candidate, bound); err != nil {
+		if err := g.checkTold(context.Background(), shardID, b.Candidate, bound); err != nil {
 			return err
 		}
 	}
@@ -1440,7 +1440,7 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 	if err != nil {
 		return ConfigBinding{}, err
 	}
-	if err := g.checkTold(shardID, raftAddr, bound); err != nil {
+	if err := g.checkTold(context.Background(), shardID, raftAddr, bound); err != nil {
 		return ConfigBinding{}, err
 	}
 	supports := g.Supports
@@ -1466,9 +1466,10 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 		}
 	}
 	// A feature decided activated since that read binds this admission too:
-	// a dedicated shard's add has no check after this one. With no new
-	// decision this is one list.
-	bound, err = g.decidedSince(bound)
+	// a dedicated shard's add has no check after this one. Each passes the
+	// ledger check there and the feature check below. With no new decision
+	// this is one list.
+	bound, err = g.decidedSince(shardID, raftAddr, bound)
 	if err != nil {
 		return ConfigBinding{}, err
 	}
@@ -2496,8 +2497,9 @@ func hasLedgerRecord(records map[string]struct{}, f feature.Feature, ids []uint6
 // enrolment reply predates the activation, so it could replay an entry
 // that needs the feature before its gate writes its ledger. bound is
 // boundFeatures, read from the store, not the cache, so an activation that
-// has just committed is seen.
-func (g *Gate) checkTold(shardID uint64, raftAddr string, bound []feature.Feature) error {
+// has just committed is seen. Its reads end with ctx, and after
+// admitReadTimeout at the latest.
+func (g *Gate) checkTold(ctx context.Context, shardID uint64, raftAddr string, bound []feature.Feature) error {
 	if self, err := g.AdvertisedSelf(); err == nil && self.Address == raftAddr {
 		return nil
 	}
@@ -2513,7 +2515,7 @@ func (g *Gate) checkTold(shardID uint64, raftAddr string, bound []feature.Featur
 	if len(bound) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, admitReadTimeout)
 	defer cancel()
 	view, err := g.admissionView(ctx)
 	if err != nil {
@@ -2616,19 +2618,38 @@ func (g *Gate) boundFeatures() ([]feature.Feature, error) {
 	return withDecided(ctx, stores.kv, activated)
 }
 
-// decidedSince returns bound, from an earlier boundFeatures, and the features
-// whose decision record has become DecisionActivated since. It lists the
-// decisions once and reads only those of features not in bound, so a feature
+// decidedSince returns bound, from an earlier boundFeatures that passed
+// checkTold, and the features whose decision record has become
+// DecisionActivated since, each checked with checkTold here. A decision can
+// land during that check too, so it lists the decisions again after each one,
+// until a list adds no feature. That list is the last: every feature it binds
+// has passed checkTold, and one decided after it binds the next admission.
+// The lists and checks share one admitReadTimeout, and an admission they
+// outlast is refused.
+//
+// Each list reads only the decisions of features not in bound, so a feature
 // whose decision was withdrawn or open is read again. A gate with no
 // admission store reads nothing and returns bound.
-func (g *Gate) decidedSince(bound []feature.Feature) ([]feature.Feature, error) {
+func (g *Gate) decidedSince(shardID uint64, raftAddr string, bound []feature.Feature) ([]feature.Feature, error) {
 	stores := g.stores.Load()
 	if stores == nil {
 		return bound, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
 	defer cancel()
-	return withDecided(ctx, stores.kv, bound)
+	for {
+		now, err := withDecided(ctx, stores.kv, bound)
+		if err != nil {
+			return nil, err
+		}
+		if len(now) == len(bound) {
+			return bound, nil
+		}
+		if err := g.checkTold(ctx, shardID, raftAddr, now[len(bound):]); err != nil {
+			return nil, err
+		}
+		bound = now
+	}
 }
 
 // withDecided returns bound and every feature not in it whose decision record

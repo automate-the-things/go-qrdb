@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -209,6 +211,7 @@ func TestAdmitReplicaAt_DecisionCommittedDuringAdmissionBinds(t *testing.T) {
 					require.NoError(t, err)
 					markTold(t, kv, 9, settled)
 				}
+				markTold(t, kv, 9, TenantUndo)
 				if tc.before != "" {
 					decideTenantUndo(t, kv.memKV, tc.before)
 				}
@@ -228,6 +231,130 @@ func TestAdmitReplicaAt_DecisionCommittedDuringAdmissionBinds(t *testing.T) {
 			})
 		}
 	}
+}
+
+// midAdmissionCluster is a three-node 0.59 cluster with VectorEngine
+// activated and candidate n5, which advertises every feature, told of
+// VectorEngine alone.
+func midAdmissionCluster(t *testing.T, kv *midAdmissionKV) *Gate {
+	t.Helper()
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
+	store := newLeaseStore()
+	allOnRelease(t, kv, "0.59.0-alpha")
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.StartAdmission(context.Background(), kv, store))
+	store.advertiseRelease(t, 5, "n5:7000", "0.59.0-alpha")
+	writeDecision(t, kv, DecisionRecord{Feature: VectorEngine, State: DecisionActivated, ReplicaID: 1})
+	_, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+string(VectorEngine), []byte(`{}`))
+	require.NoError(t, err)
+	markTold(t, kv, 5, VectorEngine)
+	return g
+}
+
+// TestAdmitReplicaAt_DecisionCommittedDuringAdmissionMustBeTold: a feature
+// decided activated during the ledger check binds the admission like one
+// decided before it, so a candidate that advertises the feature is refused
+// until it was told of it.
+func TestAdmitReplicaAt_DecisionCommittedDuringAdmissionMustBeTold(t *testing.T) {
+	for _, shard := range []uint64{systemShard, dedicatedShard} {
+		for _, told := range []bool{false, true} {
+			t.Run(fmt.Sprintf("shard %d/told=%t", shard, told), func(t *testing.T) {
+				kv := &midAdmissionKV{memKV: newMemKV()}
+				g := midAdmissionCluster(t, kv)
+				if told {
+					markTold(t, kv, 5, TenantUndo)
+				}
+				kv.arm(ToldPrefix, func() { decideTenantUndo(t, kv.memKV, DecisionActivated) })
+				_, err := g.AdmitReplicaAt(shard, "n5:7000")
+				require.False(t, kv.armed(), "the decision committed during the admission")
+				if told {
+					assert.NoError(t, err)
+					return
+				}
+				var untold *UntoldCandidateError
+				require.ErrorAs(t, err, &untold)
+				assert.Equal(t, UntoldCandidateError{ShardID: shard, Address: "n5:7000", Feature: TenantUndo}, *untold)
+			})
+		}
+	}
+}
+
+// TestAdmitReplicaAt_DecisionCommittedDuringTheRepeatedLedgerCheckBinds: a
+// second feature decided while the ledger is checked for the first late one
+// binds the admission too.
+func TestAdmitReplicaAt_DecisionCommittedDuringTheRepeatedLedgerCheckBinds(t *testing.T) {
+	for _, told := range []bool{false, true} {
+		t.Run(fmt.Sprintf("told=%t", told), func(t *testing.T) {
+			kv := &midAdmissionKV{memKV: newMemKV()}
+			g := midAdmissionCluster(t, kv)
+			markTold(t, kv, 5, TenantUndo)
+			if told {
+				markTold(t, kv, 5, RangeDelete)
+			}
+			kv.arm(ToldPrefix, func() {
+				decideTenantUndo(t, kv.memKV, DecisionActivated)
+				kv.arm(ToldPrefix, func() {
+					writeDecision(t, kv, DecisionRecord{Feature: RangeDelete, State: DecisionActivated, ReplicaID: 1})
+				})
+			})
+			_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+			require.False(t, kv.armed(), "both decisions committed during the admission")
+			if told {
+				assert.NoError(t, err)
+				return
+			}
+			var untold *UntoldCandidateError
+			require.ErrorAs(t, err, &untold)
+			assert.Equal(t, UntoldCandidateError{ShardID: dedicatedShard, Address: "n5:7000", Feature: RangeDelete}, *untold)
+		})
+	}
+}
+
+// slowDecisionsKV takes delay for each list of the decisions, and adds the
+// next feature of late to them each time, from the second list on.
+type slowDecisionsKV struct {
+	*memKV
+	t     *testing.T
+	delay time.Duration
+	lists int
+	late  []feature.Feature
+}
+
+func (k *slowDecisionsKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	if prefix == DecisionPrefix {
+		k.lists++
+		if n := k.lists - 2; n >= 0 && n < len(k.late) {
+			writeDecision(k.t, k.memKV, DecisionRecord{Feature: k.late[n], State: DecisionActivated, ReplicaID: 1})
+		}
+		select {
+		case <-time.After(k.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return k.memKV.ListAll(ctx, prefix)
+}
+
+// TestAdmitReplicaAt_RepeatedDecisionListsShareOneDeadline: decisions that
+// keep landing do not hold an admission past admitReadTimeout; it refuses.
+func TestAdmitReplicaAt_RepeatedDecisionListsShareOneDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t.Cleanup(releasetest.Set("0.59.0-alpha"))
+		kv := &slowDecisionsKV{memKV: newMemKV(), t: t, late: []feature.Feature{TenantUndo, RangeDelete}}
+		store := newLeaseStore()
+		allOnRelease(t, kv, "0.59.0-alpha")
+		g := newGate(t, threeNodes())
+		require.NoError(t, g.StartAdmission(context.Background(), kv, store))
+		store.advertiseRelease(t, 5, "n5:7000", "0.59.0-alpha")
+		markTold(t, kv, 5)
+		kv.lists, kv.delay = 0, admitReadTimeout*3/5
+		_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+		var storeErr *StoreError
+		require.ErrorAs(t, err, &storeErr)
+		assert.Equal(t, "list decisions", storeErr.Op)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, 3, kv.lists)
+	})
 }
 
 // secondDecisionListFaultKV fails the second list of the decisions.
