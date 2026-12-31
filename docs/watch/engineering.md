@@ -259,7 +259,10 @@ nothing survives a restart, and a consumer reconnecting must re-establish and
   self-correcting: the SDK's polling client re-requests the same
   `start_revision` on its next poll rather than skipping ahead, so a replay
   backlog that outlives one `timeout_seconds` window costs an extra round
-  trip, not a lost event.
+  trip, not a lost event. The result's `next_revision` is that start revision.
+  The client takes its first one from a short `qrdb_watch` call it makes before
+  `Watch` returns, never from the MVCC service, which `mvcc.enabled: false`
+  refuses while watches are served.
 
 ## Watch responses (internal)
 
@@ -275,8 +278,10 @@ start-revision watch may see, and they answer different questions:
   revision has been delivered": the mark waits for a transaction that is
   being delivered when the replay ends, so it never arrives between two of the
   transaction's events, and marks on one watch never go backwards. The `qrdb_watch` tool handler is the
-  consumer that opts in, and only for a start-revision watch — a plain
-  live-only watch never replays, so the distinction does not apply to it.
+  consumer that opts in, for every watch on a hub that keeps history: a call
+  without a `start_revision` starts at the revision the hub had notified when
+  the watch registered. On a hub without history the watch is live-only and
+  never replays, so the distinction does not apply to it.
 
 ## Observability
 

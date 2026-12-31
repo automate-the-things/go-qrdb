@@ -19,8 +19,59 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
+
+// idleHistory is a history at revision rev that holds no change.
+type idleHistory struct{ rev int64 }
+
+func (h idleHistory) CurrentRevision() int64              { return h.rev }
+func (h idleHistory) CompactedRevision(_, _ []byte) int64 { return 0 }
+func (h idleHistory) Replay(int64, int64, func([]byte) bool, bool, func(*watch.Event) bool) error {
+	return nil
+}
+
+// TestHandleWatch_NextRevision: a result names the start_revision that
+// continues it without a gap, also when the call named none and collected
+// nothing. A hub that keeps no history has none to name.
+func TestHandleWatch_NextRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hist  watch.HistoryReplayer
+		rev   int64
+		start int64
+		want  int64
+	}{
+		{name: "from the current revision", hist: idleHistory{rev: 7}, rev: 7, want: 8},
+		{name: "from an empty store", hist: idleHistory{}, want: 1},
+		{name: "from a named revision ahead of the store", hist: idleHistory{rev: 7}, rev: 7, start: 9, want: 9},
+		{name: "no history", want: 0},
+	} {
+		for _, prefix := range []bool{false, true} {
+			hub := watch.NewHub()
+			if tc.hist != nil {
+				hub.AttachHistory(tc.hist, tc.rev)
+			}
+			args := map[string]any{"key": "k", "prefix": prefix, "timeout_seconds": 0.05}
+			if tc.start > 0 {
+				args["start_revision"] = float64(tc.start)
+			}
+			res, err := handleWatch(service.NewWatchService(hub))(context.Background(), makeReq(args))
+			if err != nil {
+				t.Fatalf("%s, prefix %v: %v", tc.name, prefix, err)
+			}
+			var got watchResult
+			if err := json.Unmarshal([]byte(resultText(t, res)), &got); err != nil {
+				t.Fatalf("%s: decoding the result: %v", tc.name, err)
+			}
+			if got.NextRevision != tc.want {
+				t.Errorf("%s, prefix %v: next_revision = %d, want %d", tc.name, prefix, got.NextRevision, tc.want)
+			}
+			hub.Close()
+		}
+	}
+}
 
 // ---------------------------------------------------------------------------
 // start_revision threading
