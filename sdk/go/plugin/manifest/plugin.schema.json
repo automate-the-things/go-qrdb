@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jeremyhahn/go-qrdb/sdk/go/plugin/manifest/plugin.schema.json",
+  "title": "Plugin manifest (plugin.yaml), apiVersion plugin.v1",
+  "description": "What a plugin says about itself. The document is closed: a field this schema does not name is refused. Rules a JSON Schema cannot state are in the descriptions of id, services and requires. No field names a publisher: who published a plugin is proved by its package signature, never claimed here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "id", "version", "contract", "kinds"],
+  "properties": {
+    "apiVersion": {
+      "description": "The version of this schema and of the protocol the plugin speaks.",
+      "const": "plugin.v1"
+    },
+    "id": {
+      "description": "The plugin's identity, and the name of the principal it runs as. Either <project>.<name>, exactly two labels, where <project> is qrdb, quicbaas, xkms or trusted_platform; or, for everybody else, a reversed domain and a name, at least three labels, such as com.example.invoices. A hyphen in a domain is written as an underscore. An id outside the four projects may not start with one of their labels, or with ext, plugin, google or grpc.",
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+    },
+    "version": {
+      "description": "The plugin's own version, SemVer 2.0.0 without a leading v.",
+      "$ref": "#/$defs/version"
+    },
+    "contract": {
+      "description": "The versions of the plugin contract the plugin works with.",
+      "$ref": "#/$defs/range"
+    },
+    "kinds": {
+      "description": "How the plugin can run: compiled into the host (in-process), as its own confined executable (sandboxed), or both.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["in-process", "sandboxed"] }
+    },
+    "buildTags": {
+      "description": "The Go build tags that compile the plugin in. Required for an in-process plugin and refused for any other.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$" }
+    },
+    "services": {
+      "description": "The protobuf services the plugin serves. No service is named twice.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "descriptorSet"],
+        "properties": {
+          "name": {
+            "description": "The service's full protobuf name. Its package is <id>.v1 or ext.<id>.v1.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+\\.[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "descriptorSet": {
+            "description": "The file holding the service's FileDescriptorSet, imports included: a slash-separated path inside the plugin's package, relative to plugin.yaml, with no . or .. element.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "permissions": {
+      "description": "The permissions the plugin declares, each resource:action with no wildcard.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9._-]*:[a-z][a-z0-9._-]*$"
+      }
+    },
+    "requires": {
+      "description": "What must be present for the plugin to run. No extension point or plugin is named twice, and a plugin does not require itself.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version"],
+        "oneOf": [
+          { "required": ["extensionPoint"] },
+          { "required": ["plugin"] }
+        ],
+        "properties": {
+          "extensionPoint": {
+            "description": "The name of an extension point the host offers.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+          },
+          "plugin": {
+            "description": "The id of another plugin whose contract this one calls.",
+            "$ref": "#/properties/id"
+          },
+          "version": { "$ref": "#/$defs/range" },
+          "optional": {
+            "description": "True when the plugin runs without it. Absent means false.",
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "required": ["kinds"],
+    "properties": { "kinds": { "type": "array", "contains": { "const": "in-process" } } }
+  },
+  "then": { "required": ["buildTags"] },
+  "else": { "properties": { "buildTags": false } },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "range": {
+      "description": "One or more comparisons separated by single spaces, all of which must hold, such as \">=1.2.0 <2.0.0\". Versions compare by SemVer precedence, so 2.0.0-alpha is below 2.0.0 and inside \"<2.0.0\"; write \"<2.0.0-0\" to leave it out.",
+      "type": "string",
+      "pattern": "^(>=|<=|>|<|=)[0-9][0-9A-Za-z.+-]*( (>=|<=|>|<|=)[0-9][0-9A-Za-z.+-]*)*$"
+    }
+  }
+}
