@@ -120,6 +120,10 @@ through `lifecycle.NodeServiceOptions` and `lifecycle.IntroduceWaitingNode`.
   authentication disabled reads them from its certificate store on every request.
   A node with neither, which is one with authentication and the seal both
   disabled, does not register the routes and logs why.
+- The waiting node checks the member the same way: the server certificate must
+  chain to the cluster CA, match the host name and carry a node SPIFFE ID of the
+  trust domain that the node's own certificate names. A member whose REST
+  listener serves another certificate gets no introduction.
 - The identity compared with the join ledger is always the certificate's. The
   request body is what the node says of itself, and proves nothing.
 - The advertisement goes through `joinadvertise.Advertiser.AdvertiseJoiner`, as

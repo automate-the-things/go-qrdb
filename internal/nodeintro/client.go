@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
@@ -70,14 +72,33 @@ type Client struct {
 	http *http.Client
 }
 
-// NewClient returns a client that presents identity and accepts only a server
-// whose certificate chains to roots, the cluster authority.
+// errNoServerCertificate refuses a connection on which no server certificate
+// was verified.
+var errNoServerCertificate = errors.New("nodeintro: the server presented no certificate")
+
+// NewClient returns a client that presents identity and accepts only a node of
+// the same cluster: a server whose certificate chains to roots, the cluster
+// authority, and names a node of the trust domain identity names. With an
+// identity that names no node it accepts no server.
 func NewClient(identity tls.Certificate, roots *x509.CertPool) *Client {
+	trustDomain, identityErr := trustDomainOf(identity)
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{identity},
 			RootCAs:      roots,
+			VerifyConnection: func(cs tls.ConnectionState) error {
+				if identityErr != nil {
+					return fmt.Errorf("nodeintro: this node's certificate: %w", identityErr)
+				}
+				if len(cs.PeerCertificates) == 0 {
+					return errNoServerCertificate
+				}
+				if _, err := spiffe.NodeFromCert(cs.PeerCertificates[0], trustDomain); err != nil {
+					return fmt.Errorf("nodeintro: the server's certificate: %w", err)
+				}
+				return nil
+			},
 		},
 		// One request in minutes: a kept connection would only outlive a
 		// restart of the node behind it.
@@ -89,6 +110,22 @@ func NewClient(identity tls.Certificate, roots *x509.CertPool) *Client {
 		// An answer is the asked node's own or none.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+}
+
+// trustDomainOf returns the trust domain of the node that identity names.
+func trustDomainOf(identity tls.Certificate) (string, error) {
+	leaf := identity.Leaf
+	if leaf == nil {
+		if len(identity.Certificate) == 0 {
+			return "", spiffe.ErrNoNodeSPIFFEID
+		}
+		var err error
+		if leaf, err = x509.ParseCertificate(identity.Certificate[0]); err != nil {
+			return "", err
+		}
+	}
+	node, err := spiffe.NodeFromCert(leaf, "")
+	return node.TrustDomain, err
 }
 
 // Formation asks the node at baseURL whether it is in a cluster. An error is
