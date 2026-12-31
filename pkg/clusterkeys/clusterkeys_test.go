@@ -759,8 +759,8 @@ func TestHandler_TamperedPayload(t *testing.T) {
 }
 
 // TestHandler_SuiteNotOffered verifies that an envelope naming a registered
-// suite the node offers no key for is refused with the same opaque 403 as a
-// failed decryption.
+// suite the node offers no key for is refused with the same opaque 403, status
+// and body, as a failed decryption.
 func TestHandler_SuiteNotOffered(t *testing.T) {
 	ca := newTestCA(t)
 	follower := newTestNodeCert(t, ca, "cluster.local", "follower-node-1")
@@ -779,15 +779,29 @@ func TestHandler_SuiteNotOffered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
-	env.Suite = keydelivery.KEMMLKEM768P256
-	body, err := json.Marshal(env)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
+	post := func(env keydelivery.Envelope) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(env)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		asNode(t, ca, recv.Handler())(rec, httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body)))
+		return rec
 	}
-	rec := httptest.NewRecorder()
-	asNode(t, ca, recv.Handler())(rec, httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body)))
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("expected 403 (suite not offered), got %d", rec.Code)
+	notOffered := *env
+	notOffered.Suite = keydelivery.KEMMLKEM768P256
+	tampered := *env
+	tampered.Payload = bytes.Clone(env.Payload)
+	tampered.Payload[len(tampered.Payload)-1] ^= 0xFF
+
+	got, want := post(notOffered), post(tampered)
+	if got.Code != http.StatusForbidden {
+		t.Errorf("expected 403 (suite not offered), got %d", got.Code)
+	}
+	if got.Code != want.Code || got.Body.String() != want.Body.String() {
+		t.Errorf("suite not offered answers %d %q, a failed decryption %d %q",
+			got.Code, got.Body.String(), want.Code, want.Body.String())
 	}
 }
 
