@@ -61,6 +61,8 @@ var _ sqle.Table = (*DatapointsTable)(nil)
 // DatapointsTable implements sql.Table for time-series data points.
 // It exposes the datapoints table schema for SQL queries against the
 // QRDB time-series storage layer.
+//
+// No database serves it: the table is withdrawn (see withdrawnTableEngines).
 type DatapointsTable struct{}
 
 // NewDatapointsTable creates a new DatapointsTable.
@@ -94,11 +96,10 @@ func (t *DatapointsTable) Partitions(_ *sqle.Context) (sqle.PartitionIter, error
 	return sqle.PartitionsToPartitionIter(&datapointsPartition{}), nil
 }
 
-// PartitionRows returns an iterator over all rows in the given partition.
-// This is a stub that returns an empty result set; actual data access will
-// be wired when the TimeSeries service is integrated.
+// PartitionRows refuses the read: the engine is not readable over SQL, and
+// an empty result would say it holds no data.
 func (t *DatapointsTable) PartitionRows(_ *sqle.Context, _ sqle.Partition) (sqle.RowIter, error) {
-	return sqle.RowsToRowIter(), nil
+	return nil, withdrawnTableSQLError(datapointsTableName)
 }
 
 // datapointsPartition is a single-partition implementation for the

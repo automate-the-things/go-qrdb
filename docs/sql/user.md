@@ -49,20 +49,21 @@ INSERT INTO kv (key, value) VALUES ('config/db', x'0102');
 Your tenant prefix is added and stripped for you — you see and write the key
 you asked for.
 
-**Query the engine tables.** A database also serves the engines compiled into
-the server as read-only tables under reserved names: `qrdb_ts_datapoints` and
-`qrdb_ts_metrics` when the time-series engine is compiled in,
-`qrdb_vector_namespaces` and `qrdb_vector_vectors` when the vector engine is.
-A server built without an engine has no tables for it. `SHOW TABLES` lists
-them beside your own tables over the MySQL wire, the PostgreSQL wire and the
-CLI.
+**The time-series and vector engines are not readable over SQL.** Read them
+through their own APIs. Four names are kept for them: `qrdb_ts_datapoints`,
+`qrdb_ts_metrics`, `qrdb_vector_namespaces` and `qrdb_vector_vectors`.
+`SHOW TABLES` does not list them, and a query on one is an error that names
+the engine, never an empty result:
 
 ```sql
 SELECT * FROM qrdb_ts_metrics;
-SHOW TABLES;
+-- table qrdb_ts_metrics is not served: the time-series engine is not readable over SQL
 ```
 
-The `qrdb_` names are reserved: `CREATE TABLE` and `RENAME TABLE` (or
+The error is 1235 (SQLSTATE 42000) over the MySQL wire and SQLSTATE 0A000 over
+the PostgreSQL wire.
+
+The names are reserved: `CREATE TABLE` and `RENAME TABLE` (or
 `ALTER TABLE ... RENAME TO`) refuse them in any letter case, whether or not
 the engine is compiled in. `metrics`, `vectors`, `datapoints` and `namespaces`
 are ordinary names you can give your own tables.
