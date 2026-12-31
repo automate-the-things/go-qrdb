@@ -679,6 +679,52 @@ func TestCredentialChangesNeedAnAuditSink(t *testing.T) {
 	wantAs[*NotFoundError](t, "Delete of a deleted one", err)
 }
 
+// TestDeleteWithoutAnAuditSinkKeepsACredentialAddedMeanwhile: the delete is
+// decided on the record it removes, so a credential bound while it runs stays,
+// with the record and its name.
+func TestDeleteWithoutAnAuditSinkKeepsACredentialAddedMeanwhile(t *testing.T) {
+	for _, before := range []string{keyPrefixName, keyPrefixPrimary} {
+		t.Run(before, func(t *testing.T) {
+			kv, _, plain := newBinding(t)
+			ctx := in("acme")
+			p := mustCreate(t, plain, ctx, "a")
+			kv.del = func(key string) (bool, error) {
+				if strings.HasPrefix(key, before) {
+					kv.del = nil
+					p = mustBind(t, plain, ctx, p.ID, issuerA, "w")
+				}
+				return false, nil
+			}
+			if _, err := WithAudit(plain, nil, audit.FailOpen).Delete(ctx, p.ID); !errors.Is(err, ErrNoAuditSink) {
+				t.Fatalf("Delete = %v, want ErrNoAuditSink", err)
+			}
+			requireUnchanged(t, plain, ctx, p)
+			if got, err := plain.GetByName(ctx, "a"); err != nil || !reflect.DeepEqual(got, p) {
+				t.Fatalf("GetByName = %+v, %v, want %+v", got, err, p)
+			}
+			held, err := kv.Get(ctx, certificateKey("acme", issuerA, "w"))
+			if want := certificateClaim(p.ID, p.Credentials[0].ID); err != nil || !bytes.Equal(held, want) {
+				t.Fatalf("claim = %q, %v, want %q", held, err, want)
+			}
+		})
+	}
+}
+
+// foreignStore is a Store of another package.
+type foreignStore struct{ Store }
+
+// TestDeleteWithoutAnAuditSinkOnAnotherStore: a store that cannot decide the
+// delete on the record it removes makes none.
+func TestDeleteWithoutAnAuditSinkOnAnotherStore(t *testing.T) {
+	_, plain := newFault(t)
+	ctx := in("acme")
+	p := mustCreate(t, plain, ctx, "a")
+	if _, err := WithAudit(foreignStore{plain}, nil, audit.FailOpen).Delete(ctx, p.ID); !errors.Is(err, ErrNoAuditSink) {
+		t.Fatalf("Delete = %v, want ErrNoAuditSink", err)
+	}
+	requireUnchanged(t, plain, ctx, p)
+}
+
 // TestChangeWithoutItsRecord: under the fail-closed posture a change whose
 // record cannot be written is not made; under fail-open it is.
 func TestChangeWithoutItsRecord(t *testing.T) {
