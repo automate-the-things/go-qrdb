@@ -1,11 +1,11 @@
 # Full-Text Search — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 > **Build-tag gated.** This feature exists only in builds carrying the
-> `qrdb_fts` tag (`WITH_QRDB_FTS=1`). Without it, `pkg/fts` compiles to a stub
-> whose `Available()` reports false.
+> `qrdb_fts` tag (`WITH_QRDB_FTS=1`, default `0`). Without it, `pkg/fts`
+> compiles to a stub whose only symbol is `Available()`, which reports false.
 
 ## Problem
 
@@ -20,8 +20,8 @@ engine as everything else:
 
 ```
 text
-  → Tokenizer      Unicode word splitting, stop-word removal, CJK per-character
-  → Analyzer       tokenize + lowercase + optional stemming
+  → Tokenizer      Unicode word splitting, lowercasing, stop-word removal, CJK per-character
+  → Analyzer       a Tokenizer + optional stemming
   → InvertedIndex  term → entity keys, in storage.Storage
   → FTSIndex       the package's high-level API
 ```
@@ -33,8 +33,8 @@ Two search semantics: `Search` (AND — every term must appear) and `SearchOr`
 
 - **Embedding a search engine (Bleve, Lucene-alike).** Rejected: it brings a
   second storage engine, a second on-disk format, and a second thing to back up
-  and seal. The inverted index reuses `storage.Storage`, so it inherits the
-  barrier, the backend choice and the snapshot path unchanged.
+  and seal. The inverted index writes to the `storage.Storage` it is given, so
+  it inherits that store's barrier, backend, replication and snapshot path.
 - **Stemming on by default.** Rejected: stemming is language-specific and lossy.
   The default is **no stemming**; `SimpleStemmer` is opt-in and the `Stemmer`
   interface is the extension point for a real algorithm.
@@ -72,18 +72,20 @@ included, not its distinct terms.
 
 ## Tokenization rules
 
-- Text splits on whitespace and punctuation into lowercase tokens.
+- A token is a run of Unicode letters and digits, lowercased. Every other
+  character ends a token: whitespace, punctuation, symbols and combining marks.
+  `don't` becomes `don` and `t`.
 - **Han, Katakana and Hiragana characters** each become their own token, which
   is what makes character-level search work for Chinese and Japanese. Hangul is
   a letter like Latin script: Korean splits into whole words.
 - **Stop words** — common English words are excluded by default; a custom list
-  can be supplied.
-- **Emoji** are treated as punctuation (split boundaries) and are not indexed.
+  replaces the default one. They are removed before stemming.
+- **Emoji** are symbols, so they split tokens and are not indexed.
 
 ## Trust boundaries
 
 FTS is an **in-process library capability**. It takes a `storage.Storage` from
-its caller and inherits that store's tenant scoping and barrier state; it does
+its caller and inherits that store's tenant scoping and barrier state. It does
 not perform its own authorization, because there is no transport in front of it
 to carry a principal.
 
@@ -106,4 +108,4 @@ closing it needs.
 - **No relevance ranking.** Results are unordered.
 - **No field-specific boosting.**
 - **No fuzzy matching or typo tolerance.**
-- **Single-language stop words** (English by default).
+- **Single-language stop words**: one list per analyzer, English by default.

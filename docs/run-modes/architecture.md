@@ -1,6 +1,6 @@
 # Run Modes — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -44,7 +44,12 @@ cluster-shaped — membership, rebalance, shard backup/restore, IsolationRaft
 tenancy — and the etcd compatibility listener. The etcd listener is refused
 with a typed error whose text names the remedy, `requires mode: raft`; a
 membership or snapshot call fails in `LocalBackend` with
-`backend.ClusterOperationError`, naming the operation.
+`backend.ClusterOperationError`, naming the operation. The daemon does not
+serve the backup and rebalance services in this mode. Every refusal is listed
+in [engineering.md](engineering.md#standalone-what-is-and-is-not-served).
+
+Tenants with barrier or volume isolation are served in standalone: each has a
+home store of its own, encrypted under the tenant's barrier.
 
 Every backend — memory, file, pebble and objstore — composes the MVCC engine
 (`lifecycle.NewLocalEngine`), so the backend does not narrow the data plane.
@@ -101,11 +106,11 @@ roots share one canonical composition
 
 The QuicRaft consensus layer. A single-node deployment is a one-replica
 group (quorum of one) with the identical write path as a cluster and a
-clean scale-out path. Adds every consensus-dependent feature: MVCC
-revisions and `--at-revision` reads, watch (incl. replay), lease, lock,
+clean scale-out path. Serves MVCC revisions
+and `--at-revision` reads, watch (incl. replay), lease, lock,
 transactions, etcd compatibility (`qrdb_etcd`), cluster
-membership/topology, rebalance, shard backup/restore, IsolationRaft and
-IsolationVolume tenancy. *(MVCC, watch, lease, lock and transactions are
+membership/topology, rebalance, shard backup/restore and IsolationRaft
+tenancy. *(MVCC, watch, lease, lock and transactions are
 served by standalone too; listed here because raft serves them on every
 `sm_type` that carries them, below.)*
 
@@ -133,8 +138,8 @@ A node's capability report names exactly what its `sm_type` serves.
 
 `raft.sm_storage` selects the storage backend the storage-generic state
 machines (`sm_type: disk` or `fast`) compose: `pebble` (default), `file`,
-or `memory`. The file backend is durable: atomic temp-file+rename+fsync writes and an all-or-nothing
-commit journal replayed at open (`pkg/storage/file/journal.go`), plus the
+or `memory`. The file backend is durable: atomic temp-file+rename+fsync writes
+and an all-or-nothing commit journal replayed at open (`pkg/storage/file/journal.go`), plus the
 `storage.Syncer` seam. Its layout maps each key to a record named by a hash
 of the key — see
 [storage-engines/architecture.md](../storage-engines/architecture.md#the-file-engine-a-hashed-flat-content-addressed-layout).
@@ -143,6 +148,87 @@ snapshot/backup tier and is refused
 as a hot apply path by config validation. Every other state
 machine carries its own storage and rejects a non-pebble `sm_storage`.
 
+
+## Trust model of an embedded node
+
+**The embedded client is authorized like a network client.** The node builds one
+`AuthMiddleware` and hands that instance to the server and to the embedded
+transport (`n.Client()`). An in-process call is checked against the identity its
+context carries, under the same `pkg/permission` entry that REST, gRPC, QUIC,
+Unix and MCP apply to the same operation. With authentication disabled
+(`auth.enabled: false`) there is no middleware, and the embedded transport admits
+every call.
+
+**The service handles are fully trusted.** `n.Services()` and
+`n.AdminService()` have no authorization of their own. Every transport enforces
+permissions in its own handler or middleware, in front of the same service
+methods. A process that calls the handles directly is its own admission control,
+as with any library call.
+
+**A handler you add to a node listener verifies client certificates through the
+node.** `n.IssuerVerifier()` returns the trust pool the node's mTLS
+authenticator verifies against. `sdk.ResolveVerifiedChains(ctx, state, verifier)`
+returns the chain it verified, which a connection the pool admitted does not
+carry in `VerifiedChains`. See
+[../identity-rbac/api.md](../identity-rbac/api.md).
+
+## Composition of an embedded node
+
+`cmd/qrdbd` and `sdk/go/node` are sibling composition roots over the shared
+`pkg/server` core. Both wire the per-tenant infrastructure (tenant host registry,
+Raft backend factory, shard reconciler) through `server.BuildTenantInfra`.
+
+- **Standalone.** Writes apply to an MVCC engine under a `LocalBackend`. No
+  quicraft host is created, no shard is started, and no Raft log is written.
+- **Clustered.** The node creates a `quicraft.Host`, starts the system KV shard,
+  and wraps the host in a `HostAdapter`. For `raft.sm_type` empty, `pebble` or
+  `mvcc` the shard carries the lessor, the watch hub and time series. Every other
+  type comes from the state-machine registry without watch or time series.
+- **One member.** A members map with one entry selects
+  `quicraft.WithoutTransport()`, so the node opens no Raft port.
+
+## The data directory
+
+Each mode keeps its own stores under the data directory:
+
+| Mode | Contents |
+|---|---|
+| standalone | one store per backend: `pebble/`, `file/`, `objstore/`, `objstore-lsm/`, `objstore-lsm-cache/` |
+| raft | `wal/` (the Raft log) and `nodehost/` |
+
+### The run-mode marker
+
+The first start records the mode in `.qrdb-run-mode`. The write is atomic and
+synced. The claim is taken under the lock file `.qrdb-run-mode.lock`, which stays
+in the directory.
+
+| Situation | Outcome |
+|---|---|
+| no marker | the directory is fresh and records the starting mode |
+| the marker names the starting mode | the start proceeds |
+| the marker names the other mode | `*RunModeMismatchError`, before any store opens |
+| the marker cannot be read or holds anything else | `*RunModeMarkerError` |
+| the requested mode is not a run mode | `*RunModeInvalidError`, before the directory is created or read |
+
+The error types are in `pkg/server/lifecycle`. An empty mode means `raft`.
+
+### The Raft log of a sealed node
+
+A sealed clustered node writes its Raft log under the system barrier, through
+`database.NewRaftWAL`, the code path `qrdbd` uses:
+
+| Posture | Raft log |
+|---|---|
+| seal disabled | written without encryption |
+| sealed | a shared log under the system barrier, plus a log per tenant for `dedicated_wal` databases; with system protection `none` it encrypts once encryption is enabled |
+
+The directory records its format in `<data-dir>/wal/.qrdb-wal-format`. A log is
+never converted. A log written without encryption is refused under a sealed node,
+and a log written under the barrier is refused with the seal disabled, both with
+`*database.RaftWALFormatError`. Start the node with the seal setting the log was
+written under. In a cluster of several members you can instead start one replica
+from an empty log directory, and it re-syncs from its peers. A single node has
+no peer to re-sync from.
 
 ## The feature model: three gates, one truth
 
@@ -226,19 +312,48 @@ none of:
 `sdk/go/examples/leanstandalone` is that shape. The lean-standalone build gate
 checks the requirement against the example's import graph.
 
-**Status: not met yet.** The gate is a ratchet. It records every import edge
-by which the example still reaches a forbidden package and refuses any new
-edge. An edge that goes away must also leave the table, so the table only
-shrinks. The remaining edges are packaging rather than behaviour:
+**Status: not met yet.** The gate is a ratchet: a pass means that the example
+gained no forbidden import, not that it has none. `leanStandaloneEdges` in
+`test/buildgates/lean_standalone_test.go` lists every import edge by which the
+example still reaches a forbidden package. The gate refuses any edge outside
+the table. An edge that goes away must also leave the table, so the table only
+shrinks.
 
-- The SDK root re-exports every feature.
+The gate reads the example's import graph with `go list -deps` under the one
+build tag `codec_json`. The test file has no build tag, so `make test` runs it
+too. To run the gate alone:
+
+```sh
+make check-lean-standalone
+```
+
+The remaining edges are packaging rather than behaviour:
+
+- The SDK root's client API names the MCP error-envelope types and the cluster
+  and feature-gate types. The SDK transports carry the gRPC and QUIC wire
+  types.
 - `sdk/go/node` builds both modes and every backend in one package.
 - `pkg/service` compiles every feature service, the admin services among
-  them, and classifies the go-quicraft errors a proposal or read returns.
+  them, with vectors, time series and Prometheus metrics, and classifies the
+  go-quicraft errors a proposal or read returns.
+- The engine, state-machine and store packages compile vectors or time series,
+  and `pkg/database` keeps its per-database barrier log on PebbleDB.
+- The PebbleDB and vector storage packages and the Raft backend are compiled
+  by every node.
+- The embedded transport names the object-store pool, time series and
+  `pkg/api` wire types. The auth and ceremony packages name the sealed-window
+  types, and the auth middleware names the chi router.
+- The cluster enrolment, cluster seal and replica-forwarding packages name
+  cluster types.
 - The admin services compose `raftadmin.Host`, which is typed by the
   go-quicraft NodeHost.
 
-Reaching zero is a package split, one feature at a time. The splits so far:
+Reaching zero is a package split, one feature at a time. Already separate:
+
+- **The SDK root links no server.** Server, sealed-window and gRPC-registration
+  names are in `sdk/go/server`; storage, engine and discovery names are in
+  their own subpackages. A second gate, over `sdk/go/examples/leanroot`, keeps
+  them out of the root.
 
 - **The flat composer is its own package.** `standalone.NewServer`
   (`sdk/go/standalone`) builds a single-node server — storage backend,
@@ -279,12 +394,11 @@ Reaching zero is a package split, one feature at a time. The splits so far:
   and a later start in the other mode is refused before any store opens, with
   an error naming both modes
   ([`run_mode.go`](../../pkg/server/lifecycle/run_mode.go), called by qrdbd,
-  the SDK node constructors and the qrdb embedded binding). The two modes keep
+  the SDK node constructors, `standalone.NewServer` and the qrdb embedded
+  binding). The two modes keep
   separate stores and no migration exists, so the remedy is to start with the
   recorded mode or use a fresh data directory. A data directory without the
-  marker is fresh and records the starting mode.
-
-## Companion documents
-
-- [../run-modes.md](../run-modes.md) — the run-modes requirements statement.
-- [../embedding.md](../embedding.md) — embedding qrdb in a Go program.
+  marker is fresh and records the starting mode. A marker naming the starting
+  mode is accepted only after the data directory is synced, so a claim whose
+  directory sync failed cannot be lost to a power cut and let the other mode
+  start.

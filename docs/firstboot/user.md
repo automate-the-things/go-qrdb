@@ -1,20 +1,63 @@
 # Firstboot and System Bootstrap — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Getting a brand-new server from nothing to something you can log into.
 
 ## Prerequisites
 
+- The `qrdbd` daemon and the `qrdb` client binaries.
 - A daemon that has never been initialized. Check without credentials:
 
 ```bash
-curl -k https://db.example.com/v1/config/initialized
+curl -k https://db.example.com:63002/v1/config/initialized
 ```
 
 - The SO and User PINs you intend to set. Both are required.
+- A CSR for the administrator, generated with their own key.
 - For M-of-N: a CSR from each officer, generated with their own key.
+
+## Start the daemon
+
+```bash
+qrdbd start --mode standalone --data-dir ./data
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--mode` | `raft` | `standalone` or `raft` |
+| `--data-dir` | `./data` | Where the CA, certificates, storage and Raft WAL live |
+| `--listen` | `0.0.0.0:63001` | Raft bind address (peer traffic) |
+| `--admin-port` | `63002` | Admin and REST HTTP listener |
+| `--grpc-port` | `63003` | gRPC listener |
+| `--enable-quic` | off | Native QUIC transport (port `63004`) |
+| `--enable-mcp` | off | MCP transport (port `63005`) |
+| `--enable-unix` | off | Unix socket transport (`--unix-socket-path`, default `/var/run/qrdbd/qrdbd.sock`) |
+
+While the barrier is uninitialized or sealed, the daemon serves only the
+ceremony and unseal surface on the same host and ports. `qrdb init` runs
+against that surface. The node's full servers take over the same ports once
+the barrier is unsealed.
+
+## Point the client at the node
+
+`qrdb` takes the node address with `--server`. The scheme of the address picks
+the transport. An address without a scheme uses `--transport`, which defaults to
+`unix`, so a bare `host:port` needs `--transport grpc`:
+
+| `--server` | Transport |
+|---|---|
+| `grpc://db.example.com:63003` | gRPC |
+| `https://db.example.com:63002` | REST |
+| `unix:///var/run/qrdbd/qrdbd.sock` | Unix socket (the daemon needs `--enable-unix`) |
+
+```bash
+qrdb --server grpc://db.example.com:63003 ceremony status
+```
+
+The examples below omit `--server`; add it to each command unless you run the
+client on the daemon's host over the Unix socket.
 
 ## First run
 
@@ -49,13 +92,16 @@ node started with `seal.enabled: false` is refused at config validation ---
 so a deployment that wants no encryption runs `--barrier-strategy none`
 above (no `--passphrase`) rather than disabling the seal.
 
-For a production M-of-N setup, name the officers up front:
+For a production M-of-N setup, name the officers and custodians up front. The
+number of named holders (`--officers` plus `--custodians`) must equal
+`--shares`:
 
 ```bash
 qrdb init --barrier-strategy shamir --shares 5 --threshold 3 \
           --so-pin-file so.pin --user-pin-file user.pin --admin-csr admin.csr \
           --officers alice=alice.csr --officers bob=bob.csr \
-          --officers carol=carol.csr
+          --officers carol=carol.csr \
+          --custodians dave=dave.csr --custodians erin=erin.csr
 ```
 
 The PINs never come from the command line or the environment: `qrdb init`
@@ -63,11 +109,65 @@ prompts for them without echo, or reads them from an owner-only file
 (`--so-pin-file`, `--user-pin-file`, mode 0600 or stricter; on Windows a
 DACL granting only you, SYSTEM and Administrators, set with
 `icacls FILE /inheritance:r /grant:r "%USERNAME%:R"`) or one line on
-stdin (`--so-pin-stdin` or `--user-pin-stdin`, one PIN per command). You can
-supply the strategy, shares and names through the environment instead —
+stdin (`--so-pin-stdin` or `--user-pin-stdin`, one PIN per command). When
+stdin is not a terminal and neither a file nor stdin flag is given, `qrdb`
+refuses with `qrdb: <PIN name> required: stdin is not a terminal; pass
+--<flag>-file PATH or --<flag>-stdin`. You can supply the strategy, shares
+and names through the environment instead —
 `QRDB_BARRIER_STRATEGY`,
 `QRDB_PASSPHRASE`, `QRDB_SHARES`,
-`QRDB_THRESHOLD`, `QRDB_HOSTNAME`, `QRDB_SANS`.
+`QRDB_THRESHOLD`, `QRDB_HOSTNAME`, `QRDB_SANS`, `QRDB_SO_USERNAME`.
+
+`--policy` selects the enrollment policy. Left empty it means `designated`.
+Every flag is listed in [cli.md](cli.md).
+
+## Walkthrough: one node from your own certificates
+
+The commands below start one node on the certificates you supply and bring up its barrier. They run from an empty directory and need `openssl`.
+
+```bash
+# 1. A CA and one node certificate (ECDSA P-256).
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ca-key.pem
+openssl req -x509 -new -key ca-key.pem -subj "/CN=qrdb-example-ca" -days 30 -sha256 \
+  -out ca.pem \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out node1-key.pem
+openssl req -new -key node1-key.pem -subj "/CN=node-1" -out node1.csr
+printf '%s\n' \
+  'subjectAltName=IP:127.0.0.1,URI:spiffe://qrdb.cluster/node/127.0.0.1:63001' \
+  'keyUsage=critical,digitalSignature' \
+  'extendedKeyUsage=serverAuth,clientAuth' > node1.ext
+openssl x509 -req -in node1.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
+  -days 30 -sha256 -extfile node1.ext -out node1.pem
+
+# 2. Start the daemon (Raft mode, a one-replica group).
+qrdbd start --data-dir ./data/node1 \
+  --tls-ca-file ca.pem --tls-cert-file node1.pem --tls-key-file node1-key.pem
+```
+
+Use `--mode standalone` for a node without a consensus layer; see [../run-modes/user.md](../run-modes/user.md).
+
+In a second terminal, check that the node answers and has not been initialized:
+
+```bash
+curl --cacert ca.pem https://127.0.0.1:63002/v1/config/initialized
+```
+
+Then run first boot. It needs an SO PIN and a User PIN, each from a file here; `qrdb` refuses a PIN file that group or other can access. `--barrier-strategy none` stores data unencrypted and takes no passphrase; `--admin-generate` has `qrdb init` generate the bootstrap admin credential. Use `--barrier-strategy passphrase --passphrase '<passphrase>'` (the default strategy) for encryption at rest, and `--admin-csr` or `--admin-cert` to bring your own admin credential.
+
+```bash
+printf '%s' 'change-me-so-pin'   > so.pin
+printf '%s' 'change-me-user-pin' > user.pin
+chmod 600 so.pin user.pin
+
+qrdb --transport rest --server https://127.0.0.1:63002 --ca-file ca.pem \
+  init --so-pin-file so.pin --user-pin-file user.pin \
+  --barrier-strategy none --admin-generate
+```
+
+Exactly one of `--admin-csr`, `--admin-cert` or `--admin-generate` is required. All `qrdb init` flags are in [cli.md](cli.md). For three nodes, see [../clustering/user.md](../clustering/user.md#start-a-three-node-cluster-with-static-peers).
 
 ## Check it worked
 

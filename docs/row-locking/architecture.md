@@ -1,6 +1,6 @@
 # Row Locking — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 > **Build-tag gated** with the rest of the SQL layer: `qrdb_sql` compiles it,
@@ -84,7 +84,11 @@ reads the clause from the statement itself: the statement text on the query
 context is parsed once (and cached), and every query block that carries a lock
 clause contributes the tables in its own `FROM` list. `FOR UPDATE OF t1`
 narrows that to the named tables or aliases. A subquery without its own
-clause locks nothing, exactly as in MySQL.
+clause locks nothing, exactly as in MySQL — unless it reads a table that another
+block of the same statement locks: intent is kept per table name, so every read
+of that table in the statement takes the strongest lock asked for on it.
+`NOWAIT` and `SKIP LOCKED` apply to the whole statement: one clause carrying
+either applies it to every lock clause of the statement.
 
 Within such a table, the rows locked are the rows the table **returns to the
 engine**: the looked-up keys for a primary-key or unique point lookup, the
@@ -170,9 +174,11 @@ locks expire — is a property of the connection, so the connection holds it.
 ### Wait queue and wake-up
 
 A request that is not granted waits on a **watch of its row's queue prefix**,
-started at the revision right after its own record. Only deletions can change
-whether it is granted, so every delete event re-evaluates the grant rule; a
-grant, a timeout, a cancellation or a deadlock ends the wait. On a timeout or
+for deletions only: nothing else can change whether it is granted. The watch is
+opened first and the queue read again after it, so a deletion between the two
+is never missed. Every delete event re-evaluates the grant rule, and a watch
+the server ends is reopened and the queue read again. A grant, a timeout, a
+cancellation or a deadlock ends the wait. On a timeout or
 a cancelled statement the request deletes its own **waiting** records, so it
 stops blocking the requests queued behind it; locks the transaction already
 holds stay held.

@@ -1,11 +1,11 @@
 # Time Series — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb ts`. **Present only in builds carrying the `qrdb_ts` tag**
-(`make build WITH_QRDB_TS=1`); confirm with `qrdb admin capabilities`
-(reported as `timeSeries`).
+(`make build` sets it by default; `WITH_QRDB_TS=0` removes it); confirm with
+`qrdb admin capabilities` (reported as `timeSeries`).
 
 All verbs accept the root persistent flags documented in
 [../key-value/cli.md](../key-value/cli.md#global-flags).
@@ -21,7 +21,7 @@ Write a single data point.
 | `--metric` | string | — | metric name, required |
 | `--value` | float | — | data point value, required |
 | `--timestamp` | int | current time | nanosecond timestamp |
-| `--tag` | strings | — | tags as `k=v`, repeatable |
+| `--tag` | strings | — | tags as `k=v`, repeatable; entries without `=` are ignored |
 
 ```bash
 qrdb ts write --metric cpu.usage --value 0.42 --tag host=web-01 --tag region=us-east
@@ -53,7 +53,7 @@ Query raw data points in a time range.
 | `--metric` | string | — | metric name, required |
 | `--start` | int | — | start timestamp, nanoseconds (inclusive), required |
 | `--end` | int | — | end timestamp, nanoseconds (inclusive), required |
-| `--tag` | strings | — | filter tags as `k=v`, repeatable |
+| `--tag` | strings | — | filter tags as `k=v`, repeatable; entries without `=` are ignored |
 | `--limit` | int32 | unlimited | maximum results |
 | `--desc` | bool | false | descending order |
 
@@ -67,7 +67,8 @@ qrdb ts query --metric cpu.usage --start 0 --end 9223372036854775807 \
      --desc --limit 10
 ```
 
-The range is closed: `[start, end]`.
+The range is closed: `[start, end]`. Table output has the columns
+`TIMESTAMP_NS`, `METRIC`, `VALUE` and `TAGS`.
 
 ## `qrdb ts aggregate`
 
@@ -79,7 +80,9 @@ Aggregate data points, bucketed by interval.
 | `--start` | int | start timestamp, nanoseconds, required |
 | `--end` | int | end timestamp, nanoseconds, required |
 | `--function` | string | `avg \| sum \| min \| max \| count \| percentile`, required |
-| `--interval` | int | bucket interval, nanoseconds |
+| `--interval` | int | bucket interval, nanoseconds; `0` puts every point in one bucket stamped `0` |
+
+`percentile` here is the 99th percentile; the CLI has no flag to choose another.
 
 ```bash
 # Hourly averages (3600e9 ns = 1 hour)
@@ -89,7 +92,8 @@ qrdb ts aggregate --metric cpu.usage \
 ```
 
 Each result carries the bucket timestamp, the value, and the count of points
-that went into it.
+that went into it. Table output has the columns `TIMESTAMP_NS`, `VALUE` and
+`COUNT`.
 
 ## Capabilities with no CLI verb
 
