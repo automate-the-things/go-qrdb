@@ -19,7 +19,9 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -37,8 +39,9 @@ const (
 // sqliteMVCCGuardTransport builds the embedded transport the way a composer
 // does: raw MVCC, transaction and lock services handed to New, which must
 // guard the MVCC surface itself. It returns the raw services too so the
-// test drives a SQLite store beside the transport.
-func sqliteMVCCGuardTransport(t *testing.T) (*Transport, sqlitevfs.ServiceKV, sqlitevfs.ServiceTxn) {
+// test drives a SQLite store beside the transport. The node's capability gate
+// has the keys in turnedOff, such as "watch.enabled", set to false.
+func sqliteMVCCGuardTransport(t *testing.T, turnedOff ...string) (*Transport, sqlitevfs.ServiceKV, sqlitevfs.ServiceTxn) {
 	t.Helper()
 	eng, err := engine.NewMVCCEngine(memory.NewStorage(), engine.WithMVCCLessor(lease.NewLessor()))
 	if err != nil {
@@ -54,13 +57,18 @@ func sqliteMVCCGuardTransport(t *testing.T) (*Transport, sqlitevfs.ServiceKV, sq
 	if err != nil {
 		t.Fatalf("NewLockService: %v", err)
 	}
+	profile := capabilities.Get()
+	for _, key := range turnedOff {
+		profile = capabilities.WithTurnedOff(profile, key)
+	}
+	gate := capabilitygate.FromProfile(profile)
 	tr, err := New(service.NewKVService(host, 1), &mockAdminService{},
 		WithBatchService(service.NewBatchService(host, 1)),
 		WithTransactionService(txSvc),
 		WithMVCCService(mvccSvc),
-		WithLeaseService(leaseSvc),
-		WithWatchService(watchSvc),
-		WithLockService(lockSvc))
+		WithLeaseService(gate.Lease(leaseSvc)),
+		WithWatchService(gate.Watch(watchSvc)),
+		WithLockService(gate.Lock(lockSvc)))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -184,17 +192,51 @@ func TestEmbeddedMVCCRestoreOfASQLiteDatabaseIsAnAtomicImage(t *testing.T) {
 	if _, err := open.Commit(t.Context()); !errors.Is(err, sqlitevfs.ErrSnapshotChanged) {
 		t.Fatalf("Commit across a restore err = %v, want ErrSnapshotChanged", err)
 	}
+	assertMVCCGuardImage(t, kv, txn, 0x11, 0x22)
+}
 
+// TestEmbeddedMVCCRestoreOfASQLiteDatabaseWithLocksTurnedOff: watch.enabled or
+// lease.enabled false refuses the caller's locks, and a restore still takes the
+// database's writer lock, which is the node's own use, and puts the image back.
+func TestEmbeddedMVCCRestoreOfASQLiteDatabaseWithLocksTurnedOff(t *testing.T) {
+	for _, key := range []string{"watch.enabled", "lease.enabled"} {
+		t.Run(key, func(t *testing.T) {
+			tr, kv, txn := sqliteMVCCGuardTransport(t, key)
+			a, _ := mvccGuardStore(t, kv, txn)
+			r := mvccGuardCommit(t, a, 0x11, 0x22)
+			mvccGuardCommit(t, a, 0x33, 0x44, 0x55)
+
+			_, err := tr.LockTryLock(t.Context(), &transport.LockAcquireRequest{Key: "k", HolderID: "a", TTL: 30})
+			var unsupported *transport.CapabilityUnsupportedError
+			if !errors.As(err, &unsupported) {
+				t.Fatalf("LockTryLock = %T (%v), want *transport.CapabilityUnsupportedError", err, err)
+			}
+			result, err := tr.RestoreToRevision(t.Context(), &transport.RestoreRevisionRequest{Revision: r, Prefix: []byte("sqlite/")})
+			if err != nil {
+				t.Fatalf("RestoreToRevision(%d): %v", r, err)
+			}
+			if result.Applied == 0 {
+				t.Fatalf("RestoreToRevision(%d) applied nothing", r)
+			}
+			assertMVCCGuardImage(t, kv, txn, 0x11, 0x22)
+		})
+	}
+}
+
+// assertMVCCGuardImage fails t unless a fresh connection reads one page of each
+// of fills and nothing more.
+func assertMVCCGuardImage(t *testing.T, kv sqlitevfs.ServiceKV, txn sqlitevfs.ServiceTxn, fills ...byte) {
+	t.Helper()
 	fresh, _ := mvccGuardStore(t, kv, txn)
 	read, err := fresh.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
 	defer func() { _ = read.Rollback(t.Context()) }()
-	if got := read.Size(); got != 2*mvccGuardPageSize {
-		t.Fatalf("size after restore = %d, want R's %d", got, 2*mvccGuardPageSize)
+	if got, want := read.Size(), int64(len(fills))*mvccGuardPageSize; got != want {
+		t.Fatalf("size after restore = %d, want R's %d", got, want)
 	}
-	for i, fill := range []byte{0x11, 0x22} {
+	for i, fill := range fills {
 		buf := make([]byte, mvccGuardPageSize)
 		if _, err := read.ReadAt(buf, int64(i)*mvccGuardPageSize); err != nil {
 			t.Fatalf("ReadAt page %d: %v", i+1, err)

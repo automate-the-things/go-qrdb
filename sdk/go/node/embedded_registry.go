@@ -16,6 +16,7 @@ package node
 import (
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -33,6 +34,15 @@ import (
 type nodeServiceRegistry struct {
 	node   *Node
 	cached atomic.Pointer[registryForServer]
+	// ungated leaves out the server registry's capability gate; see
+	// NodeRegistry.
+	ungated bool
+}
+
+// NodeRegistry returns the registry the node's own engines resolve through; see
+// capabilitygate.NodeRegistry. It follows the live server as r does.
+func (r *nodeServiceRegistry) NodeRegistry(capabilitygate.NodeUse) service.Registry {
+	return &nodeServiceRegistry{node: r.node, ungated: true}
 }
 
 // registryForServer pairs a registry with the server it was built from.
@@ -59,6 +69,9 @@ func (r *nodeServiceRegistry) current() (service.Registry, error) {
 	reg := srv.ServiceRegistry()
 	if reg == nil {
 		return nil, &service.CapabilityUnsupportedError{Message: "database registry: the node has no database registry"}
+	}
+	if r.ungated {
+		reg = capabilitygate.NodeRegistry(reg)
 	}
 	r.cached.Store(&registryForServer{srv: srv, reg: reg})
 	return reg, nil

@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -29,15 +30,34 @@ import (
 // Capability gates): what callers resolve is refused when a key turns it off,
 // what the node resolves for itself is not.
 
-// offAdmin is a node whose capability report has keys turned off.
-type offAdmin struct {
-	mockAdminService
-	keys []string
+// configWithout is testConfig with keys set to false.
+func configWithout(t *testing.T, keys ...string) *config.Config {
+	t.Helper()
+	cfg := testConfig(t, false, false)
+	for _, key := range keys {
+		switch key {
+		case "mvcc.enabled":
+			cfg.MVCC.Enabled = config.BoolPtr(false)
+		case "watch.enabled":
+			cfg.Watch.Enabled = config.BoolPtr(false)
+		case "lease.enabled":
+			cfg.Lease.Enabled = config.BoolPtr(false)
+		default:
+			t.Fatalf("no such capability key: %s", key)
+		}
+	}
+	return cfg
 }
 
-func (a *offAdmin) Capabilities(context.Context) (*capabilities.Capabilities, error) {
-	caps := profileWithout(a.keys...)
-	return &caps, nil
+// reportingAdmin answers the capability report with caps or err.
+type reportingAdmin struct {
+	mockAdminService
+	caps *capabilities.Capabilities
+	err  error
+}
+
+func (a *reportingAdmin) Capabilities(context.Context) (*capabilities.Capabilities, error) {
+	return a.caps, a.err
 }
 
 // profileWithout is the full profile with keys turned off.
@@ -71,7 +91,7 @@ func TestCapabilityGate_RegistryRefusesCallersOnly(t *testing.T) {
 			t.Run(tc.key+"/"+mode.name, func(t *testing.T) {
 				dbRegistry := NewDatabaseServiceRegistry("system")
 				dbRegistry.Register("system", coordinationServices(t))
-				srv := New(testConfig(t, false, false), nil, &offAdmin{keys: []string{tc.key}},
+				srv := New(configWithout(t, tc.key), nil, nil,
 					append([]ServerOption{WithDatabaseServiceRegistry(dbRegistry)}, mode.opts...)...)
 
 				for svc, err := range resolveGated(srv.nodeServiceRegistry()) {
@@ -97,6 +117,45 @@ func TestCapabilityGate_RegistryRefusesCallersOnly(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestCapabilityGate_FollowsTheNodesConfig: what a node serves is what its own
+// configuration says. An admin service that is absent, that fails, or that a
+// caller put in place of the node's own, and whose report has no key turned
+// off, turns nothing back on.
+func TestCapabilityGate_FollowsTheNodesConfig(t *testing.T) {
+	full := capabilities.Get()
+	for name, tc := range map[string]struct {
+		admin service.AdminServicer
+		opts  []ServerOption
+	}{
+		"no admin service":       {},
+		"failing admin service":  {admin: &reportingAdmin{err: errors.New("no report")}},
+		"empty report":           {admin: &reportingAdmin{}},
+		"replaced admin service": {admin: &reportingAdmin{}, opts: []ServerOption{WithAdminService(&reportingAdmin{caps: &full})}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dbRegistry := NewDatabaseServiceRegistry("system")
+			dbRegistry.Register("system", coordinationServices(t))
+			srv := New(configWithout(t, "mvcc.enabled", "watch.enabled", "lease.enabled"), nil, tc.admin,
+				append(tc.opts, WithDatabaseServiceRegistry(dbRegistry))...)
+
+			for svc, err := range resolveGated(srv.ServiceRegistry()) {
+				var unsupported *service.CapabilityUnsupportedError
+				if !errors.As(err, &unsupported) {
+					t.Errorf("the registry serves %s (%v), want *service.CapabilityUnsupportedError", svc, err)
+				}
+			}
+			for svc, refusal := range map[string]error{
+				"mvcc": srv.gate.MVCCRefusal(), "watch": srv.gate.WatchRefusal(),
+				"lease": srv.gate.LeaseRefusal(), "lock": srv.gate.LockRefusal(),
+			} {
+				if refusal == nil {
+					t.Errorf("the listeners serve %s, want it refused", svc)
+				}
+			}
+		})
 	}
 }
 

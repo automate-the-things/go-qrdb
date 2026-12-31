@@ -18,6 +18,7 @@ package embedded
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	sqlquery "github.com/jeremyhahn/go-qrdb/pkg/sql/query"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -36,12 +37,14 @@ var (
 // With a service registry (WithServiceRegistry) every query resolves the
 // named database through it, as the network transports' SQL does: the
 // database's own store, unprefixed, with its seal, ownership, quota and
-// isolation applied. Without one the query reads t.kvSvc under the
+// isolation applied. The engine runs on MVCC, leases and watches whether or
+// not the node serves them to callers, so it takes the registry without its
+// capability gate. With no registry the query reads t.kvSvc under the
 // "<tenant>/<db>/" prefix.
 func (t *Transport) sqlSvc() service.SQLServicer {
 	t.sqlOnce.Do(func() {
 		if t.kvSvc != nil && t.dbSvc != nil {
-			t.sqlSvcCache = sqlquery.NewService(t.kvSvc, t.dbSvc, sqlquery.WithRegistry(t.registry))
+			t.sqlSvcCache = sqlquery.NewService(t.kvSvc, t.dbSvc, sqlquery.WithRegistry(capabilitygate.NodeRegistry(t.registry)))
 		}
 	})
 	return t.sqlSvcCache

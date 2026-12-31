@@ -41,7 +41,7 @@ engine, so the families above are served whatever the backend, and the
 capability report says `mvcc`, `watch`, `lease` and `lock` true on every one.
 
 MCP has no stream, so its SDK client watches by polling with a start revision
-to stay gap-free. On a raft `sm_type` that keeps no revision history, the first
+to stay gap-free, also with `mvcc.enabled: false`. On a raft `sm_type` that keeps no revision history, the first
 poll after an event needs replay, and the watch ends with the typed
 `WatchStartRevisionUnsupportedError` rather than silently dropping changes
 between polls.

@@ -158,35 +158,3 @@ func TestNodeLock_ReachesTheServiceBehindTheGate(t *testing.T) {
 		t.Errorf("NodeLock(served) = %T, want it unchanged", got)
 	}
 }
-
-// adminStub reports caps, or fails with err.
-type adminStub struct {
-	service.AdminServicer
-	caps *capabilities.Capabilities
-	err  error
-}
-
-func (a adminStub) Capabilities(context.Context) (*capabilities.Capabilities, error) {
-	return a.caps, a.err
-}
-
-func TestForNode_ReadsTheNodesReport(t *testing.T) {
-	caps := profileWith(nil, off(), nil)
-	if err := capabilitygate.ForNode(context.Background(), adminStub{caps: &caps}).WatchRefusal(); err == nil {
-		t.Error("watch is served, want the refusal the node's report marks")
-	}
-	for name, admin := range map[string]service.AdminServicer{
-		"no admin service": nil,
-		"failing report":   adminStub{err: errors.New("no report")},
-		"empty report":     adminStub{},
-	} {
-		t.Run(name, func(t *testing.T) {
-			restore := capabilities.Get()
-			t.Cleanup(func() { capabilities.Seal(restore) })
-			capabilities.Seal(caps)
-			if err := capabilitygate.ForNode(context.Background(), admin).WatchRefusal(); err == nil {
-				t.Error("watch is served, want the refusal of the sealed profile")
-			}
-		})
-	}
-}
