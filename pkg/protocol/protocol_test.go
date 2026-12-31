@@ -137,6 +137,7 @@ func TestOpCodeConstants(t *testing.T) {
 		{"OpIndexDrop", OpIndexDrop, 51},
 		{"OpTSWrite", OpTSWrite, 60},
 		{"OpTSWriteBatch", OpTSWriteBatch, 61},
+		{"OpSwapErasingHistory", OpSwapErasingHistory, 84},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
