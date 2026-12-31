@@ -699,6 +699,14 @@ The five `LoginClient` calls (`BeginLogin`, `FinishLogin`, `Refresh`,
 yet. The sealed-node gate still applies to them, and each refuses a tenant
 service ceremony context (`Node.TenantServiceContext`) and audits the refusal.
 
+`FinishLogin` refuses an account whose tenant is `suspended`, `disabled` or
+`provisioning` with `*authmw.TenantNotActiveError`, and one whose tenant status
+cannot be read with `*authmw.TenantStatusUnavailableError`. Both come before the
+proof is verified, and no session is issued. The system tenant is never refused.
+A node caches a tenant's status for up to one second
+(`authmw.TenantStatusTTL`), so a status change reaches logins within that time.
+A node without request authentication enforces no tenant status.
+
 ### Login sessions: `node.WithSessionIssuer`
 
 go-qrdb owns no session store. The host supplies one, and the login ceremony
