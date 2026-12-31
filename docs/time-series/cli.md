@@ -73,6 +73,11 @@ qrdb ts query --metric cpu.usage --start 0 --end 9223372036854775807 \
 
 The range is closed: `[start, end]`.
 
+Over REST, `ts query` refuses a tag value that contains a comma, although
+`ts write` stores one: the `tags` query parameter has no escape
+([api.md](api.md#wire-forms-per-transport)). Query such a value over gRPC, QUIC,
+MCP or the Unix socket.
+
 ## `qrdb ts aggregate`
 
 Aggregate data points, bucketed by interval.
