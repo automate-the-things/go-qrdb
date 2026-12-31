@@ -99,13 +99,19 @@ Shipped:
 ```json
 { "name": "billing", "backend": "raft",
   "dataDir": "<install-dir>/data/billing",
-  "mode": "distributed", "replicas": 3,
+  "replicas": 3,
   "protocol": { "mysql": false, "postgresql": true,
                 "etcd": { "enabled": false, "listenAddr": ":2379" } },
   "barrier": { "enabled": true, "mode": "passphrase",
-               "secret": "correct horse battery" },
-  "connection": { "transport": "tcp", "address": "db2.example.com:63003" } }
+               "secret": "correct horse battery" } }
 ```
+
+A request may also carry `tenantId`, as the Go SDK's `TenantDatabaseClient`
+sends it. The server accepts and discards it: the new database belongs to the
+caller's authenticated tenant, whatever tenant the request names. Any other
+member is refused with 400. The REST request has no `mode` and no
+`connection`; the Go SDK's REST client refuses a create that sets either,
+before sending, with a `transport.ConfigError` naming the field.
 
 Response — `DatabaseInfo`, which adds `tenantId`, `status`, `shardId`,
 `storageCodec` (absent for the node's default codec) and `dedicatedWal`. A
@@ -554,7 +560,7 @@ allow it `FailedPrecondition`.
 | A `secret` on a `shamir` create (`ShamirSecretNotAllowedError`) | 400 | `INVALID_ARGUMENT` |
 | A `shamir` create whose M-of-N is outside 2 <= `sharesRequired` <= `sharesTotal` <= 255 (`InvalidShamirSchemeError`), refused before anything is created | 400 | `INVALID_ARGUMENT` |
 | A holder operation on a database with no Shamir barrier (`NotShamirBarrierError`) | 409 | `FAILED_PRECONDITION` |
-| A `shamir` create on a node with no holder CA (`ShamirCustodyNotConfiguredError`) | 409 | `FAILED_PRECONDITION` |
+| A `shamir` create on a node with no share-holder custody configured (`ShamirCustodyNotConfiguredError`), refused before the database's directory or catalog record is written, and never reported as a create timeout | 409 | `FAILED_PRECONDITION` |
 | A holder enrolled past `sharesTotal` before initialization (`ceremony.HolderLimitReachedError`) | 409 | `FAILED_PRECONDITION` |
 | A holder unenrolled once the custody is initialized (`ceremony.ErrUnenrolInitialized`) | 409 | `FAILED_PRECONDITION` — revoke instead |
 | A holder registered or unenrolled, or custody initialized, while an initialization is in flight (`ceremony.ErrInitializationInProgress`) | 409 | `ABORTED` — retry |

@@ -107,7 +107,7 @@ func newTestJoinServer(t *testing.T, provider cakey.Provider) *JoinServer {
 }
 
 // joinClientExchangeFunc is the shape both suites' initiator exchanges share.
-type joinClientExchangeFunc func(net.Conn, []byte, time.Duration, string, []byte, string, uint64, []string, func([]string) error) ([]byte, error)
+type joinClientExchangeFunc func(net.Conn, []byte, time.Duration, string, []byte, string, uint64, []string, func(*JoinResponse) error) ([]byte, error)
 
 // testJoinClient returns the initiator exchange, and the server key it pins,
 // for the suite a dual-key client selects against js in this runtime: Noise
