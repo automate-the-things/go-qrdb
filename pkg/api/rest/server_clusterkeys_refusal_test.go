@@ -69,7 +69,7 @@ func newKeyDeliveryFixture(t *testing.T) *keyDeliveryFixture {
 	if err != nil {
 		t.Fatalf("PrivateKeyFor: %v", err)
 	}
-	kd, err := keydelivery.NewReceiver(dec, "follower-node-1")
+	kd, err := keydelivery.NewReceiver([]keydelivery.Decrypter{dec}, "follower-node-1")
 	if err != nil {
 		t.Fatalf("keydelivery.NewReceiver: %v", err)
 	}
@@ -92,7 +92,7 @@ func newKeyDeliveryFixture(t *testing.T) *keyDeliveryFixture {
 // connection carrying peer as its client certificate (none when nil).
 func (f *keyDeliveryFixture) deliver(peer *x509.Certificate) int {
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", strings.NewReader("{}"))
-	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV2}
 	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	if peer != nil {
 		req.TLS.PeerCertificates = []*x509.Certificate{peer}

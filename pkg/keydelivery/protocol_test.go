@@ -46,7 +46,7 @@ func negotiatedServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// dialNegotiated opens a connection that negotiates ProtocolV1 and completes
+// dialNegotiated opens a connection that negotiates ProtocolV2 and completes
 // one keep-alive request on it, leaving it idle.
 func dialNegotiated(t *testing.T, srv *httptest.Server) (*tls.Conn, *bufio.Reader) {
 	t.Helper()
@@ -55,14 +55,14 @@ func dialNegotiated(t *testing.T, srv *httptest.Server) (*tls.Conn, *bufio.Reade
 	conn, err := tls.Dial("tcp", srv.Listener.Addr().String(), &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		RootCAs:    roots,
-		NextProtos: []string{ProtocolV1},
+		NextProtos: []string{ProtocolV2},
 	})
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if got := conn.ConnectionState().NegotiatedProtocol; got != ProtocolV1 {
-		t.Fatalf("negotiated %q, want %q", got, ProtocolV1)
+	if got := conn.ConnectionState().NegotiatedProtocol; got != ProtocolV2 {
+		t.Fatalf("negotiated %q, want %q", got, ProtocolV2)
 	}
 	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: node\r\n\r\n"); err != nil {
 		t.Fatalf("write request: %v", err)
@@ -104,11 +104,21 @@ func TestServeProtocols_ShutdownClosesANegotiatedIdleConnection(t *testing.T) {
 	}
 }
 
-func TestNegotiated(t *testing.T) {
-	if !Negotiated(ProtocolV1) {
-		t.Fatalf("Negotiated(%q) = false, want true", ProtocolV1)
+// TestProtocols_OnlyTheCurrentVersion pins version 2 as the one identifier the
+// channel offers and accepts. It is spelled out because it is sent.
+func TestProtocols_OnlyTheCurrentVersion(t *testing.T) {
+	if want := []string{"qrdb-keydelivery/2"}; !slices.Equal(Protocols, want) {
+		t.Fatalf("Protocols = %q, want %q", Protocols, want)
 	}
-	for _, p := range []string{"", "h2", "http/1.1"} {
+}
+
+// TestNegotiated: version 2 is negotiated; version 1, whose envelope names no
+// suite, is not, nor is a protocol of another channel.
+func TestNegotiated(t *testing.T) {
+	if !Negotiated(ProtocolV2) {
+		t.Fatalf("Negotiated(%q) = false, want true", ProtocolV2)
+	}
+	for _, p := range []string{"", "h2", "http/1.1", "qrdb-keydelivery/1"} {
 		if Negotiated(p) {
 			t.Fatalf("Negotiated(%q) = true, want false", p)
 		}
@@ -170,7 +180,7 @@ func TestOneConnListener_HandsTheConnectionOnce(t *testing.T) {
 // TestHeaderValue: a sender of this build names exactly Protocols, current
 // first, and its own value passes the receiver's check.
 func TestHeaderValue(t *testing.T) {
-	if got, want := HeaderValue(), ProtocolV1; got != want {
+	if got, want := HeaderValue(), ProtocolV2; got != want {
 		t.Fatalf("HeaderValue() = %q, want %q", got, want)
 	}
 	offered, ok := SpeaksHeader(HeaderValue())
@@ -191,11 +201,12 @@ func TestSpeaksHeader(t *testing.T) {
 	}{
 		{"absent", "", nil, false},
 		{"only separators", " , ,, ", nil, false},
-		{"current", ProtocolV1, []string{ProtocolV1}, true},
-		{"padded", "  " + ProtocolV1 + "\t", []string{ProtocolV1}, true},
+		{"current", ProtocolV2, []string{ProtocolV2}, true},
+		{"padded", "  " + ProtocolV2 + "\t", []string{ProtocolV2}, true},
+		{"previous only", "qrdb-keydelivery/1", []string{"qrdb-keydelivery/1"}, false},
 		{"unknown only", "qrdb-keydelivery/9, h2", []string{"qrdb-keydelivery/9", "h2"}, false},
-		{"newer first then current", "qrdb-keydelivery/9 ," + ProtocolV1 + ",", []string{"qrdb-keydelivery/9", ProtocolV1}, true},
-		{"current then unknown", ProtocolV1 + ",http/1.1", []string{ProtocolV1, "http/1.1"}, true},
+		{"newer first then current", "qrdb-keydelivery/9 ," + ProtocolV2 + ",", []string{"qrdb-keydelivery/9", ProtocolV2}, true},
+		{"current then unknown", ProtocolV2 + ",http/1.1", []string{ProtocolV2, "http/1.1"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			offered, ok := SpeaksHeader(tc.value)
@@ -214,11 +225,11 @@ func TestServeHTTP1Protocols_KeepsAConfiguredServer(t *testing.T) {
 
 	t.Run("unconfigured", func(t *testing.T) {
 		srv := &http.Server{}
-		ServeHTTP1Protocols(srv, ProtocolV1, enrol)
+		ServeHTTP1Protocols(srv, ProtocolV2, enrol)
 		if srv.Protocols == nil || !srv.Protocols.HTTP1() || !srv.Protocols.HTTP2() {
 			t.Fatalf("Protocols = %v, want HTTP1 and HTTP2", srv.Protocols)
 		}
-		for _, p := range []string{ProtocolV1, enrol} {
+		for _, p := range []string{ProtocolV2, enrol} {
 			if srv.TLSNextProto[p] == nil {
 				t.Fatalf("TLSNextProto[%q] not registered", p)
 			}
@@ -229,24 +240,24 @@ func TestServeHTTP1Protocols_KeepsAConfiguredServer(t *testing.T) {
 		var only http.Protocols
 		only.SetHTTP1(true)
 		srv := &http.Server{Protocols: &only}
-		ServeHTTP1Protocols(srv, ProtocolV1)
+		ServeHTTP1Protocols(srv, ProtocolV2)
 		if srv.Protocols != &only || srv.Protocols.HTTP2() {
 			t.Fatalf("Protocols replaced or widened: %v", srv.Protocols)
 		}
-		if srv.TLSNextProto[ProtocolV1] == nil {
-			t.Fatalf("TLSNextProto[%q] not registered", ProtocolV1)
+		if srv.TLSNextProto[ProtocolV2] == nil {
+			t.Fatalf("TLSNextProto[%q] not registered", ProtocolV2)
 		}
 	})
 
 	t.Run("tlsnextproto set", func(t *testing.T) {
 		existing := func(*http.Server, *tls.Conn, http.Handler) {}
 		srv := &http.Server{TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){"other/1": existing}}
-		ServeHTTP1Protocols(srv, ProtocolV1)
+		ServeHTTP1Protocols(srv, ProtocolV2)
 		if srv.Protocols != nil {
 			t.Fatalf("Protocols = %v, want left nil", srv.Protocols)
 		}
-		if srv.TLSNextProto["other/1"] == nil || srv.TLSNextProto[ProtocolV1] == nil {
-			t.Fatalf("TLSNextProto = %v, want the existing entry kept and %q added", srv.TLSNextProto, ProtocolV1)
+		if srv.TLSNextProto["other/1"] == nil || srv.TLSNextProto[ProtocolV2] == nil {
+			t.Fatalf("TLSNextProto = %v, want the existing entry kept and %q added", srv.TLSNextProto, ProtocolV2)
 		}
 	})
 }

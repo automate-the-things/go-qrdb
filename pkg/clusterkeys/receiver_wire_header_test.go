@@ -45,11 +45,11 @@ func TestHandler_WireHeaderUnspokenRefusedBeforeBody(t *testing.T) {
 	leader := newTestNodeCert(t, ca, "cluster.local", "leader-node-1")
 	recv := newMinimalReceiver(t, follower, ca.pool, nil)
 
-	for _, header := range []string{"", "qrdb-keydelivery/0-test", " , qrdb-keydelivery/0-test"} {
+	for _, header := range []string{"", "qrdb-keydelivery/1", "qrdb-keydelivery/0-test", " , qrdb-keydelivery/0-test"} {
 		t.Run("header="+header, func(t *testing.T) {
 			body := &readCountingBody{}
 			req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", body)
-			req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{leader.cert}}
+			req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV2, PeerCertificates: []*x509.Certificate{leader.cert}}
 			if header != "" {
 				req.Header.Set(keydelivery.HeaderWireVersions, header)
 			}
@@ -87,7 +87,7 @@ func TestHandler_WireHeaderSharedVersionProceeds(t *testing.T) {
 
 	body := &readCountingBody{}
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", body)
-	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{leader.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV2, PeerCertificates: []*x509.Certificate{leader.cert}}
 	req.Header.Set(keydelivery.HeaderWireVersions, "qrdb-keydelivery/99-next, "+keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
@@ -108,6 +108,7 @@ func TestSpeaksHeader(t *testing.T) {
 		{"", nil, false},
 		{keydelivery.HeaderValue(), keydelivery.Protocols, true},
 		{"qrdb-keydelivery/2, qrdb-keydelivery/1", []string{"qrdb-keydelivery/2", "qrdb-keydelivery/1"}, true},
+		{"qrdb-keydelivery/1", []string{"qrdb-keydelivery/1"}, false},
 		{"qrdb-keydelivery/0-test", []string{"qrdb-keydelivery/0-test"}, false},
 	} {
 		offered, ok := keydelivery.SpeaksHeader(tc.value)
