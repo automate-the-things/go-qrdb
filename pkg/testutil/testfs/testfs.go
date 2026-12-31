@@ -12,9 +12,12 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package testfs is the file access of tests that work on computed paths. Its
-// functions take the arguments of their os namesakes and go through an
-// os.Root on a directory above the path, so the entry they reach is one below
-// that directory.
+// functions are those of os, except that the caller names the directory they
+// work in: each takes a root and names relative to it, and goes through an
+// os.Root on that directory. A name that leads out of the root, by ".." or by a
+// symlink anywhere in it, is refused. The root must exist, and is the one path
+// that is followed as given: tests pass their t.TempDir() or a directory they
+// made in it.
 package testfs
 
 import (
@@ -25,112 +28,86 @@ import (
 	"testing"
 )
 
-// in calls do with a root on path's directory and path's name in it.
-func in(path string, do func(root *os.Root, name string) error) error {
-	path = filepath.Clean(path)
-	root, err := os.OpenRoot(filepath.Dir(path))
+// in calls do with an os.Root on root.
+func in(root string, do func(dir *os.Root) error) error {
+	dir, err := os.OpenRoot(filepath.Clean(root))
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	return named(do(root, filepath.Base(path)), path)
+	defer func() { _ = dir.Close() }()
+	return named(do(dir), root)
 }
 
-// named puts path in err, which names it relative to the root.
-func named(err error, path string) error {
+// named puts root before the names in err, which are relative to it.
+func named(err error, root string) error {
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
-		pathErr.Path = path
+		pathErr.Path = filepath.Join(root, pathErr.Path)
+	}
+	var linkErr *os.LinkError
+	if errors.As(err, &linkErr) {
+		linkErr.Old, linkErr.New = filepath.Join(root, linkErr.Old), filepath.Join(root, linkErr.New)
 	}
 	return err
 }
 
-// ReadFile is os.ReadFile.
-func ReadFile(path string) (data []byte, err error) {
-	err = in(path, func(root *os.Root, name string) (err error) {
-		data, err = root.ReadFile(name)
+// ReadFile is os.ReadFile of name in root.
+func ReadFile(root, name string) (data []byte, err error) {
+	err = in(root, func(dir *os.Root) (err error) {
+		data, err = dir.ReadFile(name)
 		return err
 	})
 	return data, err
 }
 
-// WriteFile is os.WriteFile.
-func WriteFile(path string, data []byte, perm os.FileMode) error {
-	return in(path, func(root *os.Root, name string) error { return root.WriteFile(name, data, perm) })
+// WriteFile is os.WriteFile of name in root.
+func WriteFile(root, name string, data []byte, perm os.FileMode) error {
+	return in(root, func(dir *os.Root) error { return dir.WriteFile(name, data, perm) })
 }
 
-// Lstat is os.Lstat.
-func Lstat(path string) (info os.FileInfo, err error) {
-	err = in(path, func(root *os.Root, name string) (err error) {
-		info, err = root.Lstat(name)
+// Lstat is os.Lstat of name in root.
+func Lstat(root, name string) (info os.FileInfo, err error) {
+	err = in(root, func(dir *os.Root) (err error) {
+		info, err = dir.Lstat(name)
 		return err
 	})
 	return info, err
 }
 
-// Remove is os.Remove.
-func Remove(path string) error {
-	return in(path, func(root *os.Root, name string) error { return root.Remove(name) })
+// Remove is os.Remove of name in root.
+func Remove(root, name string) error {
+	return in(root, func(dir *os.Root) error { return dir.Remove(name) })
 }
 
-// Mkdir is os.Mkdir.
-func Mkdir(path string, perm os.FileMode) error {
-	return in(path, func(root *os.Root, name string) error { return root.Mkdir(name, perm) })
+// Mkdir is os.Mkdir of name in root.
+func Mkdir(root, name string, perm os.FileMode) error {
+	return in(root, func(dir *os.Root) error { return dir.Mkdir(name, perm) })
 }
 
-// MkdirAll is os.MkdirAll. Its root is the nearest directory above path that
-// exists.
-func MkdirAll(path string, perm os.FileMode) error {
-	path = filepath.Clean(path)
-	dir := filepath.Dir(path)
-	root, err := os.OpenRoot(dir)
-	for errors.Is(err, fs.ErrNotExist) && dir != filepath.Dir(dir) {
-		dir = filepath.Dir(dir)
-		root, err = os.OpenRoot(dir)
-	}
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	name, err := filepath.Rel(dir, path)
-	if err != nil {
-		return err
-	}
-	return named(root.MkdirAll(name, perm), path)
+// MkdirAll is os.MkdirAll of name in root. It does not create root.
+func MkdirAll(root, name string, perm os.FileMode) error {
+	return in(root, func(dir *os.Root) error { return dir.MkdirAll(name, perm) })
 }
 
-// Rename is os.Rename. Its root is the nearest directory above both paths.
-func Rename(oldPath, newPath string) error {
-	oldPath, newPath = filepath.Clean(oldPath), filepath.Clean(newPath)
-	dir := filepath.Dir(oldPath)
-	newName, err := filepath.Rel(dir, newPath)
-	for err == nil && !filepath.IsLocal(newName) && dir != filepath.Dir(dir) {
-		dir = filepath.Dir(dir)
-		newName, err = filepath.Rel(dir, newPath)
-	}
-	if err != nil {
-		return err
-	}
-	oldName, err := filepath.Rel(dir, oldPath)
-	if err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	return root.Rename(oldName, newName)
+// Rename is os.Rename of oldName to newName, both in root.
+func Rename(root, oldName, newName string) error {
+	return in(root, func(dir *os.Root) error { return dir.Rename(oldName, newName) })
 }
 
-// HoldMode sets dir's permission bits to mode until release is called or the
-// test ends, then puts back the bits dir had. It holds the directory itself,
-// so dir may be moved or removed meanwhile.
-func HoldMode(t testing.TB, dir string, mode os.FileMode) (release func()) {
+// HoldMode sets the permission bits of the directory name in root to mode until
+// release is called or the test ends, then puts back the bits it had. The name
+// "." is root itself. It holds the directory, not its name, so the directory
+// may be moved or removed meanwhile.
+func HoldMode(t testing.TB, root, name string, mode os.FileMode) (release func()) {
 	t.Helper()
-	held, err := os.Open(filepath.Clean(dir))
+	path := filepath.Join(root, name)
+	var held *os.File
+	err := in(root, func(dir *os.Root) (err error) {
+		held, err = dir.Open(name)
+		return err
+	})
 	if err != nil {
-		t.Fatalf("hold the mode of %s: %v", dir, err)
+		t.Fatalf("hold the mode of %s: %v", path, err)
 	}
 	before, err := held.Stat()
 	if err == nil {
@@ -138,7 +115,7 @@ func HoldMode(t testing.TB, dir string, mode os.FileMode) (release func()) {
 	}
 	if err != nil {
 		_ = held.Close()
-		t.Fatalf("hold the mode of %s: %v", dir, err)
+		t.Fatalf("hold the mode of %s: %v", path, err)
 	}
 	released := false
 	release = func() {
@@ -148,7 +125,7 @@ func HoldMode(t testing.TB, dir string, mode os.FileMode) (release func()) {
 		}
 		released = true
 		if err := errors.Join(held.Chmod(before.Mode().Perm()), held.Close()); err != nil {
-			t.Errorf("put back the mode of %s: %v", dir, err)
+			t.Errorf("put back the mode of %s: %v", path, err)
 		}
 	}
 	t.Cleanup(release)

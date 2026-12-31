@@ -32,61 +32,73 @@ func perm(t *testing.T, path string) os.FileMode {
 }
 
 func TestFiles(t *testing.T) {
-	base := t.TempDir()
-	dir := filepath.Join(base, "a", "b")
+	root := t.TempDir()
+	dir := filepath.Join("a", "b")
 	file := filepath.Join(dir, "f")
 
-	require.ErrorIs(t, Mkdir(dir, 0o700), fs.ErrNotExist)
-	require.NoError(t, MkdirAll(dir, 0o700))
-	require.NoError(t, MkdirAll(dir, 0o700), "a directory that exists")
-	require.ErrorIs(t, Mkdir(dir, 0o700), fs.ErrExist)
-	require.Equal(t, os.FileMode(0o700), perm(t, dir))
+	require.ErrorIs(t, Mkdir(root, dir, 0o700), fs.ErrNotExist)
+	require.NoError(t, MkdirAll(root, dir, 0o700))
+	require.NoError(t, MkdirAll(root, dir, 0o700), "a directory that exists")
+	require.ErrorIs(t, Mkdir(root, dir, 0o700), fs.ErrExist)
+	require.Equal(t, os.FileMode(0o700), perm(t, filepath.Join(root, dir)))
 
-	require.NoError(t, WriteFile(file, []byte("x"), 0o700))
-	require.Equal(t, os.FileMode(0o700), perm(t, file), "the owner may run it")
-	data, err := ReadFile(file)
+	require.NoError(t, WriteFile(root, file, []byte("x"), 0o700))
+	require.Equal(t, os.FileMode(0o700), perm(t, filepath.Join(root, file)), "the owner may run it")
+	data, err := ReadFile(root, file)
 	require.NoError(t, err)
 	require.Equal(t, "x", string(data))
-	require.Error(t, MkdirAll(filepath.Join(file, "below"), 0o700), "a file is no directory")
+	require.Error(t, MkdirAll(root, filepath.Join(file, "below"), 0o700), "a file is no directory")
 
-	moved := filepath.Join(base, "c")
-	require.NoError(t, Rename(file, moved))
-	_, err = Lstat(file)
+	require.NoError(t, Rename(root, file, "c"))
+	_, err = Lstat(root, file)
 	require.ErrorIs(t, err, fs.ErrNotExist)
-	info, err := Lstat(moved)
+	info, err := Lstat(root, "c")
 	require.NoError(t, err)
 	require.Equal(t, "c", info.Name())
-	require.NoError(t, Rename(moved, file), "into a directory below")
-	require.ErrorIs(t, Rename(moved, file), fs.ErrNotExist)
+	require.NoError(t, Rename(root, "c", file), "into a directory below")
 
-	require.Error(t, Remove(dir), "a directory with an entry")
-	require.NoError(t, Remove(file))
-	require.NoError(t, Remove(dir))
+	require.Error(t, Remove(root, dir), "a directory with an entry")
+	require.NoError(t, Remove(root, file))
+	require.NoError(t, Remove(root, dir))
 }
 
 // An error names the whole path, as the os functions' errors do.
 func TestErrorsNameThePath(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "absent")
-	_, readErr := ReadFile(path)
-	for _, err := range []error{readErr, Remove(path)} {
+	root := t.TempDir()
+	path := filepath.Join(root, "absent")
+	_, readErr := ReadFile(root, "absent")
+	for _, err := range []error{readErr, Remove(root, "absent")} {
 		var pathErr *fs.PathError
 		require.True(t, errors.As(err, &pathErr))
 		require.Equal(t, path, pathErr.Path)
 		require.ErrorIs(t, err, fs.ErrNotExist)
 	}
-	_, err := Lstat(filepath.Join(path, "below"))
+
+	err := Rename(root, "absent", "new")
+	var linkErr *os.LinkError
+	require.True(t, errors.As(err, &linkErr))
+	require.Equal(t, path, linkErr.Old)
+	require.Equal(t, filepath.Join(root, "new"), linkErr.New)
 	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
-// A rename that no single root can hold is refused and moves nothing.
-func TestRenameRefused(t *testing.T) {
-	base := t.TempDir()
-	file, absent := filepath.Join(base, "f"), filepath.Join(base, "absent")
-	require.NoError(t, WriteFile(file, []byte("x"), 0o600))
+// The root is not created, and a name that is not below it is refused.
+func TestNamesStayBelowTheRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	require.ErrorIs(t, MkdirAll(root, "a", 0o700), fs.ErrNotExist)
+	require.NoError(t, os.Mkdir(root, 0o700))
 
-	require.Error(t, Rename(file, "relative"), "an absolute and a relative path share no root")
-	require.ErrorIs(t, Rename(filepath.Join(absent, "f"), filepath.Join(absent, "g")), fs.ErrNotExist)
-	data, err := ReadFile(file)
+	require.NoError(t, WriteFile(root, "f", []byte("x"), 0o600))
+	above := filepath.Join(parent, "above")
+	for _, name := range []string{filepath.Join("..", "above"), above} {
+		require.Error(t, WriteFile(root, name, []byte("x"), 0o600))
+		require.Error(t, MkdirAll(root, name, 0o700))
+		require.Error(t, Rename(root, "f", name))
+		_, err := os.Lstat(above)
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	}
+	data, err := ReadFile(root, "f")
 	require.NoError(t, err)
 	require.Equal(t, "x", string(data))
 }
@@ -104,26 +116,129 @@ func (f *fatalTB) Fatalf(format string, args ...any) {
 }
 
 func TestHoldMode_AbsentDirectoryFailsTheTest(t *testing.T) {
-	absent := filepath.Join(t.TempDir(), "absent")
+	root := t.TempDir()
 	tb := &fatalTB{TB: t}
-	require.Panics(t, func() { HoldMode(tb, absent, 0o500) })
-	require.Contains(t, tb.message, absent)
+	require.Panics(t, func() { HoldMode(tb, root, "absent", 0o500) })
+	require.Contains(t, tb.message, filepath.Join(root, "absent"))
 }
 
 func TestHoldMode(t *testing.T) {
-	base := t.TempDir()
-	dir, moved := filepath.Join(base, "dir"), filepath.Join(base, "moved")
+	root := t.TempDir()
+	dir, moved := filepath.Join(root, "dir"), filepath.Join(root, "moved")
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	release := HoldMode(t, dir, 0o500)
+	release := HoldMode(t, root, "dir", 0o500)
 	require.Equal(t, os.FileMode(0o500), perm(t, dir))
 	require.NoError(t, os.Rename(dir, moved))
 	release()
 	require.Equal(t, os.FileMode(0o700), perm(t, moved))
 
-	t.Run("to the end of the test", func(t *testing.T) { HoldMode(t, moved, 0o500) })
+	t.Run("the root, to the end of the test", func(t *testing.T) { HoldMode(t, moved, ".", 0o500) })
 	require.Equal(t, os.FileMode(0o700), perm(t, moved))
 	t.Run("removed meanwhile", func(t *testing.T) {
-		HoldMode(t, moved, 0o500)
+		HoldMode(t, root, "moved", 0o500)
 		require.NoError(t, os.Remove(moved))
 	})
+}
+
+// A link in the middle of a name that leads out of the root is refused, and
+// what it leads to stays as it was.
+func TestLinkOutOfTheRootIsRefused(t *testing.T) {
+	calls := map[string]func(t *testing.T, root string) error{
+		"write over a file": func(_ *testing.T, root string) error {
+			return WriteFile(root, "link/file", []byte("changed"), 0o600)
+		},
+		"write a new file": func(_ *testing.T, root string) error {
+			return WriteFile(root, "link/new", []byte("x"), 0o600)
+		},
+		"write below a directory": func(_ *testing.T, root string) error {
+			return WriteFile(root, "link/dir/new", []byte("x"), 0o600)
+		},
+		"read": func(_ *testing.T, root string) error {
+			_, err := ReadFile(root, "link/file")
+			return err
+		},
+		"lstat": func(_ *testing.T, root string) error {
+			_, err := Lstat(root, "link/file")
+			return err
+		},
+		"remove a file":      func(_ *testing.T, root string) error { return Remove(root, "link/file") },
+		"remove a directory": func(_ *testing.T, root string) error { return Remove(root, "link/dir") },
+		"mkdir":              func(_ *testing.T, root string) error { return Mkdir(root, "link/new", 0o700) },
+		"mkdir all":          func(_ *testing.T, root string) error { return MkdirAll(root, "link/new/below", 0o700) },
+		"rename from":        func(_ *testing.T, root string) error { return Rename(root, "link/file", "taken") },
+		"rename to":          func(_ *testing.T, root string) error { return Rename(root, "own", "link/new") },
+		"rename over":        func(_ *testing.T, root string) error { return Rename(root, "own", "link/file") },
+		"rename within":      func(_ *testing.T, root string) error { return Rename(root, "link/file", "link/new") },
+		"hold the mode of the link": func(t *testing.T, root string) error {
+			return holdModeError(t, root, "link", 0o500)
+		},
+		"hold the mode of a directory below": func(t *testing.T, root string) error {
+			return holdModeError(t, root, "link/dir", 0o500)
+		},
+	}
+	for name, call := range calls {
+		for _, target := range []string{"absolute", "relative"} {
+			t.Run(name+"/"+target, func(t *testing.T) {
+				parent := t.TempDir()
+				root, outside := filepath.Join(parent, "root"), filepath.Join(parent, "outside")
+				require.NoError(t, os.Mkdir(root, 0o700))
+				require.NoError(t, os.MkdirAll(filepath.Join(outside, "dir"), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(outside, "file"), []byte("kept"), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(root, "own"), []byte("own"), 0o600))
+				link := outside
+				if target == "relative" {
+					link = filepath.Join("..", "outside")
+				}
+				require.NoError(t, os.Symlink(link, filepath.Join(root, "link")))
+				before := tree(t, parent)
+
+				err := call(t, root)
+				require.Equal(t, before, tree(t, parent))
+				require.Error(t, err)
+			})
+		}
+	}
+}
+
+// holdModeError holds the mode of name for the length of the call and returns
+// what HoldMode ends the test with. It fails t if the directory took the mode.
+func holdModeError(t *testing.T, root, name string, mode os.FileMode) error {
+	t.Helper()
+	tb := &fatalTB{TB: t}
+	func() {
+		defer func() { _ = recover() }()
+		release := HoldMode(tb, root, name, mode)
+		defer release()
+		require.NotEqual(t, mode, perm(t, filepath.Join(root, name)+string(filepath.Separator)+"."), "the mode went through the link")
+	}()
+	if tb.message == "" {
+		return nil
+	}
+	return errors.New(tb.message)
+}
+
+// tree is the mode and content of every entry below dir.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries := map[string]string{}
+	require.NoError(t, fs.WalkDir(os.DirFS(dir), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		entries[name] = info.Mode().String()
+		if entry.Type().IsRegular() {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			entries[name] += " " + string(data)
+		}
+		return nil
+	}))
+	return entries
 }
