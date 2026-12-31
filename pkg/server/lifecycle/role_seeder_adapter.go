@@ -58,26 +58,23 @@ type roleSeederAdapter struct {
 //
 // Without this, CreateRole's non-atomic fallback writes the primary record,
 // the tenant index, and the name index as three SEPARATE sequential
-// proposals with no identity claim at all (recordIdentity is a no-op when
-// no identity index is configured). A concurrent caller racing the SAME
-// built-in role under the SAME deterministic id -- a node's own
+// proposals where the store has no guarded batch. A concurrent caller racing
+// the SAME built-in role under the SAME deterministic id -- a node's own
 // registerBuiltInRoles, running concurrently on another replica while THIS
 // CreateTenant call seeds the tenant it just created -- can then observe
 // the primary record by id (CreateRole's own id-uniqueness precheck) before
 // the name index exists, verify it is "already seeded" by NAME, find
 // nothing, and refuse the whole first-boot run even though the role is (or
-// is about to be) seeded correctly. Writing the claim and all three records
+// is about to be) seeded correctly. Writing all three records
 // as ONE guarded batch, as firstboot's own stores do, closes that window
 // here too, so every caller that can seed a tenant's built-in roles agrees
 // on the SAME atomicity guarantee.
 //
-// The role records live in the tenant's namespace, but the identity claims
-// and their per-tenant entries live in the system tenant's, where every
-// other claim lives and where DeleteTenant's RemoveTenantClaims lists them
-// (Codex round 4 on #2075): an entry under the tenant's own namespace would
-// survive the tenant's deletion. identityRoutedStore sends each key to its
-// namespace and keeps the claim and the records in ONE guarded batch over
-// the shared store, which holds both namespaces.
+// The role records live in the tenant's namespace, but the tenant's teardown
+// fence lives in the system tenant's, where DeleteTenant's RemoveTenantClaims
+// moves it. identityRoutedStore sends each key to its namespace and keeps the
+// guard on the fence and the records in ONE guarded batch over the shared
+// store, which holds both namespaces.
 //
 // Every write is fenced as the host role seeder's are (Codex round 2 on
 // #2075): each guarded batch also requires the tenant's tombstone absent and
@@ -85,8 +82,8 @@ type roleSeederAdapter struct {
 // after committing the record and while it still holds the create's claim on
 // the id, so the record read is this create's own. A delete that writes the
 // tombstone, an undone create that removes the record, or any record
-// replacing it refuses every seeding write that follows, so no claim, entry
-// or role record lands after the tenant's teardown listed them.
+// replacing it refuses every seeding write that follows, so no role record
+// lands after the tenant's teardown.
 func (a roleSeederAdapter) ReconcileBuiltInRoles(ctx context.Context, tenantID string) error {
 	if a.shared == nil {
 		return &kvstore.NilInnerStoreError{}
@@ -116,8 +113,8 @@ func (a roleSeederAdapter) ReconcileBuiltInRoles(ctx context.Context, tenantID s
 	if errors.As(err, &gone) {
 		return gone
 	}
-	// The identity index read the tombstone before its claim's batch and
-	// refused: nothing was written, and the tenant is gone.
+	// The identity index read the tombstone with the fence and refused:
+	// nothing was written, and the tenant is gone.
 	var deleted *tenant.TenantDeletedError
 	if errors.As(err, &deleted) {
 		return errTenantGone(tenantID)
@@ -132,7 +129,7 @@ func (a roleSeederAdapter) reconcile(ctx context.Context, fenced kvstore.KVStore
 		return err
 	}
 	// The tombstones live in the shared store, as the fence reads them: the
-	// index refuses the tenant's claim once it is tombstoned.
+	// index refuses the tenant's fence once it is tombstoned.
 	live, err := tenant.NewKVTenantService(livenessReadStore{KVStore: a.shared}, nil)
 	if err != nil {
 		return err
@@ -154,8 +151,8 @@ func (a roleSeederAdapter) reconcile(ctx context.Context, fenced kvstore.KVStore
 // fence) lives in the system tenant's namespace, where the resolved identity
 // index and DeleteTenant's RemoveTenantClaims read it; every other key lives
 // in the tenant's namespace. A guarded batch qualifies each key with its own
-// namespace and runs as ONE batch on the shared store, so the claim and the
-// role records still commit together.
+// namespace and runs as ONE batch on the shared store, so the role records
+// commit under the guard on the fence.
 type identityRoutedStore struct {
 	// KVStore is the tenant's namespace. It serves the index queries, which
 	// name role records only.

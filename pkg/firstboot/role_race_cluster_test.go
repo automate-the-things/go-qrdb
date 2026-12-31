@@ -109,7 +109,7 @@ func TestRegisterBuiltInRoles_ConcurrentSeedersConverge(t *testing.T) {
 	// boot-time role store (bootRoleSvc in bootstrapUserRoleStores): a
 	// guarded, transaction-backed KVStore with an identity index built over
 	// that SAME store, and WithAtomicIdentity so CreateRole commits the
-	// claim and every write as one guarded batch.
+	// record and its indexes as one guarded batch.
 	newAtomicRoleStore := func(hostIdx int) role.RoleServicer {
 		t.Helper()
 		host := raftbackend.New(c.Hosts[hostIdx])
