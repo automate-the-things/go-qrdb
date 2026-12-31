@@ -2101,9 +2101,7 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 			return &EtcdRequiresRaftBackendError{Name: db.Name(), Backend: db.BackendType()}
 		}
 	}
-	db.UpdateEtcd(etcd)
-
-	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd }); err != nil {
+	if err := m.recordEtcd(db, etcd); err != nil {
 		return err
 	}
 	// Every update reaches the observer, whichever transport carried it:
@@ -2111,6 +2109,16 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 	// listener that cannot follow is the caller's error: the setting is
 	// recorded, and applying it again retries the listener.
 	return m.notifyEtcd(db.TenantID(), db.Name(), etcd)
+}
+
+// recordEtcd applies etcd to db in memory and in its catalog record, as one
+// step against adoptRecorded: a lookup or a follow of the record on this node
+// adopts neither the record as it was before nor an in-between state.
+func (m *Manager) recordEtcd(db *Database, etcd *EtcdConfig) error {
+	db.settingsMu.Lock()
+	defer db.settingsMu.Unlock()
+	db.UpdateEtcd(etcd)
+	return m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd })
 }
 
 // UpdateRaft updates the Raft consensus configuration for a database.
