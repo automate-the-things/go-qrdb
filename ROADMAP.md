@@ -152,6 +152,8 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **index-key-order** — text index entries are stored in value order — [#2569](../../issues/2569), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 - **module-mcp-derivation** — MCP tools are generated from the method descriptor: name, schema and permission — [#2356](../../issues/2356) — done
+- **iam-ek-required** — a per-tenant IAM setting `enrollment.ek_required`, true by default, read and set on every transport; consumer go-xkms — [#2165](../../issues/2165), [docs/identity-rbac/](docs/identity-rbac/) — done
+- **sdk-dek-provider-reexport** — sdk/go names for the tenant DEK provider seam, its results and its typed errors; consumer go-xkms — [#3294](../../issues/3294), [docs/tenant-dek/](docs/tenant-dek/) — done
 
 ## Now
 
@@ -179,7 +181,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **index-paging** — an index page reads no more than its limit (the page read in the engine and the index service landed; the RPC and transports, the Go and TypeScript SDKs, the DAO and the CLI remain) — [#2570](../../issues/2570), [docs/secondary-indexes/](docs/secondary-indexes/) — in progress
 - **async-replica** — an asynchronous replica of a tenant's databases in another cluster, with bounded reported lag and a fenced promote — [#2234](../../issues/2234) — in progress
 - **ephemeral-replica-join** — a replica joins a Raft group only with fresh attestation and takes its state from the group, never its own disk — [#2235](../../issues/2235), [#2462](../../issues/2462), [docs/plans/2462.md](docs/plans/2462.md) — in progress
-- **iam-ek-required** — a per-tenant IAM setting `enrollment.ek_required`, true by default, read and set on every transport; consumer go-xkms — [#2165](../../issues/2165), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 - **rolling-upgrades** — mixed-version rolling upgrades between adjacent releases: wire-version negotiation, typed refusal of version gaps, a cross-release compatibility matrix (N to N+1 both ways, mid-upgrade cluster) — [#1628](../../issues/1628), PR [#1638](../../pull/1638), [docs/rolling-upgrades/](docs/rolling-upgrades/) — in progress
 - **public-surface-stability** — every public surface listed with its version; free to change until the version 1 release-candidate freeze, additive only after it; guards that fail the build on an incompatible change — in progress
 - **lean-node-build** — opt-in `qrdb_*` tags for a lean embedded node — [#627](../../issues/627), [#3119](../../issues/3119), [docs/run-modes/](docs/run-modes/) — in progress
@@ -230,7 +231,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **hybrid-log-heads** — a verifiable log's tree head signed in the hybrid class by default: the owner's classical signature and an ML-DSA signature on the one signed note — [#3129](../../issues/3129), [docs/databases/](docs/databases/) — planned
 - **dispersed-storage-backend** — the storage API offers the object store's dispersal engine as a backend option with the caller's key provider — [#2233](../../issues/2233) — open
 - **idp-role-mapping** — tenant identity provider claim mappings set a federated user's roles through one bind call; groups and per-user role bindings are removed — [#2404](../../issues/2404), [docs/identity-rbac/](docs/identity-rbac/) — open
-- **sdk-dek-provider-reexport** — sdk/go names for the tenant DEK provider seam, its results and its typed errors; consumer go-xkms — [#3294](../../issues/3294), [docs/tenant-dek/](docs/tenant-dek/) — open
 - **sdk-key-wrap-reexport** — sdk/go names for the key-wrap provider, its option and errors, and for the errors and head check of the verifiable log; consumer go-xkms — [#3423](../../issues/3423), [docs/key-wrapping/](docs/key-wrapping/) — open
 - **sdk-volume-pool-error-reexport** — sdk/go aliases for the refusal of an isolated tenant on a node with no volume pool; consumer go-xkms — [#3322](../../issues/3322), [docs/volume-pools/](docs/volume-pools/) — open
 - **vector-text-ids** — a vector is named by a text ID the caller chooses, beside the 64-bit number; consumer go-quicbaas — [#3560](../../issues/3560), [docs/vectors/](docs/vectors/) — open
