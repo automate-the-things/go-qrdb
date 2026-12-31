@@ -137,10 +137,9 @@ const (
 	// main, a same-repository head and a merge group (ci-template v1.89.0),
 	// and ubuntu-latest otherwise.
 	ruling862RunsOn = `${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}`
-	// queueRunsOn (ci-template v1.89.0): the template's own literal, for the
-	// jobs that cannot read preflight's choice or make none (queueUnitJobs).
-	// A merge_group run asks for a merge queue unit; every other event, and
-	// a repository without the queue label, stays on ubuntu-latest.
+	// queueRunsOn is ci-template v1.89.0's own literal for preflight,
+	// gitleaks and queue-sweep, withdrawn by v1.89.1: it has no hosted
+	// overflow, so no job may carry it.
 	queueRunsOn = `${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}`
 	// queueDockerRunsOn (ci-template v1.89.0): the Integration jobs take
 	// preflight's docker selection in a merge_group run, the queue units
@@ -199,7 +198,6 @@ var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-ft
 
 // The only ci.yml jobs each ci-template v1.89.0 route may stand on.
 var (
-	queueUnitJobs        = []string{"preflight", "gitleaks", "queue-sweep"}
 	integrationQueueJobs = []string{"integration-features", "integration-cluster", "integration-standalone"}
 	queuePlainJobs       = []string{typescriptJob, "code-review-tests", "signatures"}
 )
@@ -417,8 +415,7 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn:
 			// DS-10476 (ruling 862): the no-image legs on the pool for main
 			// and same-repository heads, hosted otherwise.
-		case file == ciFile && slices.Contains(queueUnitJobs, name) && runsOn == queueRunsOn,
-			file == ciFile && slices.Contains(integrationQueueJobs, name) && runsOn == queueDockerRunsOn,
+		case file == ciFile && slices.Contains(integrationQueueJobs, name) && runsOn == queueDockerRunsOn,
 			file == ciFile && slices.Contains(queuePlainJobs, name) && runsOn == queuePlainRunsOn:
 			// ci-template v1.89.0: the merge queue units first in a
 			// merge_group run, hosted on every other event.
@@ -759,7 +756,7 @@ func TestCIRunners(t *testing.T) {
 		// The literal hosted runner, or preflight's balanced selection
 		// (ruling 1137), hosted whenever it cannot count.
 		switch job.RunsOn.Value {
-		case hostedRunner, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, queueRunsOn, queueDockerRunsOn, queuePlainRunsOn:
+		case hostedRunner, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, queueDockerRunsOn, queuePlainRunsOn:
 			hosted++
 		}
 	}
@@ -1058,7 +1055,7 @@ func jobAtLine(t *testing.T, body string, line int) string {
 		}
 	}
 	switch runsOn {
-	case preflightRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, queueRunsOn, queueDockerRunsOn, queuePlainRunsOn:
+	case preflightRunsOn, runnerDockerRunsOn, runnerRunsOn, ruling862RunsOn, queueDockerRunsOn, queuePlainRunsOn:
 	default:
 		t.Fatalf("line %d of %s is in job %q, which runs on %q, not a runner-selection expression", line, ciFile, name, runsOn)
 	}
@@ -1103,6 +1100,9 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		{ciFile, "build", ruling862RunsOn},
 		// ci-template v1.89.0: each queue route holds only on its own jobs.
 		{ciFile, "build", queueRunsOn},
+		{ciFile, "preflight", queueRunsOn},
+		{ciFile, "gitleaks", queueRunsOn},
+		{ciFile, "queue-sweep", queueRunsOn},
 		{ciFile, "build", queueDockerRunsOn},
 		{ciFile, "build", queuePlainRunsOn},
 		{ciFile, "gitleaks", queueDockerRunsOn},
@@ -1126,7 +1126,7 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	for _, route := range []struct {
 		jobs   []string
 		runsOn string
-	}{{queueUnitJobs, queueRunsOn}, {integrationQueueJobs, queueDockerRunsOn}, {queuePlainJobs, queuePlainRunsOn}} {
+	}{{integrationQueueJobs, queueDockerRunsOn}, {queuePlainJobs, queuePlainRunsOn}} {
 		for _, job := range route.jobs {
 			if p, _ := runnerProblems(ciFile, []byte(label(job, route.runsOn))); len(p) != 0 {
 				t.Errorf("ci.yml's %s keeps its ci-template v1.89.0 queue route, got %v", job, p)

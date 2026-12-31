@@ -829,6 +829,7 @@ func joinCSRWithApprovalRetry(ctx context.Context, opts *Options, csrDER []byte,
 				Features:      featuregate.SupportedNames(),
 
 				RecordActivated: func(activated []string) error { return recordJoinActivations(opts.DataDir, activated) },
+				recordMembers:   func(members map[uint64]string) error { return recordJoinMembers(opts.DataDir, members) },
 				releasePassedAt: &releasePassedAt,
 			}, csrDER, nodeURI)
 		} else {
@@ -842,6 +843,7 @@ func joinCSRWithApprovalRetry(ctx context.Context, opts *Options, csrDER []byte,
 				Features:  featuregate.SupportedNames(),
 
 				RecordActivated: func(activated []string) error { return recordJoinActivations(opts.DataDir, activated) },
+				recordMembers:   func(members map[uint64]string) error { return recordJoinMembers(opts.DataDir, members) },
 			}, csrDER, nodeURI)
 		}
 		if err == nil {
