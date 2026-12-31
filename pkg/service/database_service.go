@@ -2622,13 +2622,15 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 	}
 	tenantID := tenant.FromContext(ctx)
 	if tenantid.IsSystem(tenantID) {
-		// Bookkeeping, not ownership: ownedDatabase holds the system tenant to
-		// the one ownership rule like every tenant, but a system database was
+		// Bookkeeping, not ownership: GetForTenantIgnoringFence holds the
+		// system tenant to the one ownership rule like every tenant, and
+		// returns a database whose drop fence is set, so a repeated drop
+		// finishes an earlier one. A system database was
 		// never metered against a quota nor given a placement entry
 		// (CreateForTenant serves tenants), so there is nothing to release.
 		// The manager drops it by owner and name too: another tenant's
 		// database of the same name is never the one dropped.
-		db, err := s.ownedDatabase(ctx, name)
+		db, err := s.manager.GetForTenantIgnoringFence(ctx, name)
 		if err != nil {
 			return err
 		}

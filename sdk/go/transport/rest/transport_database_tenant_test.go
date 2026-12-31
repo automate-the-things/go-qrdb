@@ -16,6 +16,7 @@ package rest
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -25,7 +26,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -169,8 +173,8 @@ func TestDatabaseNamedList_OverREST(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetDatabase: %v", err)
 			}
-			if info.Name != "list" || info.Backend != "memory" || !info.CompactionUnavailable {
-				t.Errorf("GetDatabase = %+v, want the memory database list with its compaction policy unknown", info)
+			if info.Name != "list" || info.Backend != "memory" || info.CompactionUnavailable {
+				t.Errorf("GetDatabase = %+v, want the memory database list with its compaction policy known", info)
 			}
 			if err := client.DropDatabase(t.Context(), "list"); err != nil {
 				t.Fatalf("DropDatabase: %v", err)
@@ -180,6 +184,95 @@ func TestDatabaseNamedList_OverREST(t *testing.T) {
 				t.Errorf("globex's database: %v", err)
 			}
 		})
+	}
+}
+
+// createDatabaseAs creates a database of tenantID named name over backend.
+func createDatabaseAs(t *testing.T, svc service.DatabaseServicer, tenantID, name string, backend database.BackendType) {
+	t.Helper()
+	if _, err := svc.CreateForTenant(tenant.WithTenantID(t.Context(), tenantID),
+		database.DatabaseConfig{Name: name, Backend: backend}); err != nil {
+		t.Fatalf("create %s: %v", name, err)
+	}
+}
+
+// TestDatabaseNamedList_ReadPermission: a database named list takes the
+// permission of every single-database read, databases:read, and that one alone.
+func TestDatabaseNamedList_ReadPermission(t *testing.T) {
+	for _, tc := range []struct {
+		held    permission.Permission
+		allowed bool
+	}{
+		{permission.DatabasesRead, true},
+		{permission.DatabasesList, false},
+	} {
+		t.Run(string(tc.held), func(t *testing.T) {
+			fx := servicetest.NewShamirDatabaseOwnedBy(t, "acme", "vault", 2, 2)
+			for _, name := range []string{"list", "orders"} {
+				createDatabaseAs(t, fx.Service, "acme", name, database.BackendMemory)
+			}
+			rt := newDatabaseClientAs(t, fx.Service, &auth.Identity{
+				Subject: "caller", TenantID: "acme", ScopePermissions: []string{string(tc.held)},
+			})
+			for _, name := range []string{"list", "orders"} {
+				info, err := rt.GetDatabase(t.Context(), name)
+				if tc.allowed {
+					if err != nil || info.Name != name || info.TenantID != "acme" {
+						t.Errorf("GetDatabase(%s) = %+v, %v; want acme's database", name, info, err)
+					}
+					continue
+				}
+				var reqErr *transport.RequestError
+				if !errors.As(err, &reqErr) || reqErr.StatusCode != http.StatusForbidden {
+					t.Errorf("GetDatabase(%s) = %+v, %v; want a refusal with status 403", name, info, err)
+				}
+			}
+		})
+	}
+}
+
+// TestDatabaseNamedList_CompactionPolicy: the read of a database named list
+// reports the compaction policy the database has.
+func TestDatabaseNamedList_CompactionPolicy(t *testing.T) {
+	mgr := databasetest.NewManager(slog.New(slog.DiscardHandler), t.TempDir())
+	t.Cleanup(func() { _ = mgr.Close() })
+	svc := servicetest.NewDatabaseService(t, mgr)
+	createDatabaseAs(t, svc, "acme", "list", database.BackendMemory)
+	if _, err := svc.UpdateCompactionForTenant(tenant.WithTenantID(t.Context(), "acme"), "list",
+		&compaction.Policy{Mode: compaction.Revision, RetainRevisions: 7}); err != nil {
+		t.Fatalf("UpdateCompactionForTenant: %v", err)
+	}
+	info, err := newDatabaseClientAs(t, svc, databaseAdmin("acme")).GetDatabase(t.Context(), "list")
+	if err != nil {
+		t.Fatalf("GetDatabase: %v", err)
+	}
+	want := transport.DatabaseCompactionConfig{Mode: "revision", RetainRevisions: 7}
+	if info.CompactionUnavailable || info.Compaction == nil || *info.Compaction != want {
+		t.Errorf("Compaction = %+v (unavailable %v), want %+v", info.Compaction, info.CompactionUnavailable, want)
+	}
+}
+
+// TestDatabaseNamedList_DoesNotOpen: a database named list whose store does
+// not open is answered with the server's error, as one of any other name is,
+// and not as a missing database.
+func TestDatabaseNamedList_DoesNotOpen(t *testing.T) {
+	logger, dir := slog.New(slog.DiscardHandler), t.TempDir()
+	holder := databasetest.NewManager(logger, dir)
+	t.Cleanup(func() { _ = holder.Close() })
+	for _, name := range []string{"list", "orders"} {
+		createDatabaseAs(t, service.NewDatabaseService(holder), "acme", name, database.BackendPebble)
+	}
+	// holder keeps both stores locked, so a second manager over the same
+	// records and the same directory opens neither.
+	second := databasetest.NewManager(logger, dir)
+	t.Cleanup(func() { _ = second.Close() })
+	rt := newDatabaseClientAs(t, service.NewDatabaseService(second), databaseAdmin("acme"))
+	for _, name := range []string{"list", "orders"} {
+		info, err := rt.GetDatabase(t.Context(), name)
+		var reqErr *transport.RequestError
+		if !errors.As(err, &reqErr) || reqErr.StatusCode != http.StatusInternalServerError {
+			t.Errorf("GetDatabase(%s) = %+v, %v; want the server's error with status 500", name, info, err)
+		}
 	}
 }
 

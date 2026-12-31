@@ -11,3 +11,9 @@ Fixed:
 - **A create over plain HTTP that carries a barrier passphrase always returns
   `BarrierSecretRequiresTLSError` (#3843).** The SDK's REST client returned
   `ConfigError` when the request also set `Mode` or `Connection`.
+- **`GET /v1/databases/{name}/info` reads one database, a database named `list`
+  included (#3843).** It answers as `GET /v1/databases/{name}` does, with the
+  permission `databases:read`; `GET /v1/databases/list` stays the listing. The
+  Go SDK's REST client reads a database named `list` there.
+- **A repeated drop of a system tenant's database finishes one that stopped
+  part way (#3843).** It runs the same checks as the first drop.

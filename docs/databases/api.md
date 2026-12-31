@@ -16,7 +16,7 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.Database()`) | `scp` permission |
 |---|---|---|---|---|---|---|
 | Create | `POST /v1/databases` | `DatabaseCreate` | `db.Create` | `qrdb_database_create` | `CreateDatabase` | `databases:create` (+ `create_raft` / `create_volume`) |
-| Get | `GET /v1/databases/{name}` | `DatabaseGet` | `db.Get` | `qrdb_database_get` | `GetDatabase` | `databases:read` |
+| Get | `GET /v1/databases/{name}`, `GET /v1/databases/{name}/info` | `DatabaseGet` | `db.Get` | `qrdb_database_get` | `GetDatabase` | `databases:read` |
 | List | `GET /v1/databases/list` | `DatabaseList` | `db.List` | `qrdb_database_list` | `ListDatabases` | `databases:list` |
 | Drop | `DELETE /v1/databases/{name}` | `DatabaseDrop` | `db.Drop` | `qrdb_database_drop` | `DropDatabase` | `databases:delete` |
 | Update protocol | `PATCH /v1/databases/{name}/protocol` | `DatabaseUpdateProtocol` | `db.UpdateProtocol` | `qrdb_database_update_protocol` | `UpdateDatabaseProtocol` | `databases:update` |
@@ -34,6 +34,10 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
+
+**A database named `list` is read at `GET /v1/databases/{name}/info`.** Both
+Get paths answer the same for every other name; `GET /v1/databases/list` is the
+listing. The Go SDK's `GetDatabase` over REST picks the path itself.
 
 **Update protocol and Update etcd change separate settings.** Update protocol
 sets `mysql` and `postgresql`, both on every call, and leaves the etcd setting
