@@ -28,8 +28,8 @@ import (
 // Vector methods — nil service + closed paths
 //
 // The full VectorServicer interface is very large and the embedded transport
-// merely delegates to it. To raise coverage we exercise the guard clauses
-// (closed + nil service) for every method.
+// merely delegates to it. These tests hold the guard clauses
+// (closed + nil service) of every method.
 // ===========================================================================
 
 func TestEmbeddedVector_AllMethods_NilService(t *testing.T) {
@@ -145,7 +145,7 @@ func TestEmbeddedVector_AllMethods_Closed(t *testing.T) {
 }
 
 // ===========================================================================
-// Dispatch handlers — exercise each handle* via Request to lift them above 0%
+// Dispatch handlers — each handle* reached through Request
 // ===========================================================================
 
 func TestEmbeddedDispatch_HandlersBadRequest(t *testing.T) {
@@ -160,8 +160,7 @@ func TestEmbeddedDispatch_HandlersBadRequest(t *testing.T) {
 	ctx := context.Background()
 
 	// Every dispatch handler with a typed request returns InvalidRequestError
-	// when the request type does not match. We exercise every handler whose
-	// dispatch path isn't covered yet.
+	// when the request type does not match.
 	bad := "not-the-right-type"
 	cases := []string{
 		"PutWithLease", "GetRevision", "GetAtRevision", "Range", "Compact",
@@ -273,13 +272,11 @@ func TestEmbeddedDispatch_WatchHandlers_Success(t *testing.T) {
 }
 
 // ===========================================================================
-// SignalingError (errors.go) coverage
+// Typed error messages (errors.go)
 // ===========================================================================
 
 func TestEmbeddedErrors_OperationError(t *testing.T) {
-	// Find another zero-coverage error type. errors.go:64 corresponds to one
-	// of the Error() methods. Exercise InvalidRequestError + NilServiceError
-	// + UnknownMethodError.
+	// InvalidRequestError and UnknownMethodError name the method.
 	t.Run("InvalidRequest", func(t *testing.T) {
 		e := &InvalidRequestError{Method: "Foo"}
 		if !strings.Contains(e.Error(), "Foo") {
@@ -434,7 +431,7 @@ func TestEmbeddedBatch_Closed(t *testing.T) {
 }
 
 // ===========================================================================
-// WatchResponse conversion (toTransportWatchResponse coverage)
+// WatchResponse conversion (toTransportWatchResponse)
 // ===========================================================================
 
 func TestEmbeddedWatch_WatchResponse_Delivery(t *testing.T) {

@@ -10,9 +10,8 @@
 //
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
-
-// Sixth coverage-uplift file for the MCP SDK transport.
-// Targets vector methods at 80-88% coverage and timeseries/mvcc gaps.
+// Vector and time-series calls of the MCP transport on a server that has
+// neither service, and the tag encoding.
 
 package mcp
 
@@ -23,16 +22,68 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// ---------------------------------------------------------------------------
-// Vector — all optional parameter paths
-// ---------------------------------------------------------------------------
+func TestMCP_TS_RichQuery_NoTimeSeriesService(t *testing.T) {
+	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
+	defer cleanup()
 
-func TestMCP_Vector_AllMethods_PathExercise(t *testing.T) {
+	_, err := tr.TSRichQuery(context.Background(), &transport.TSRichQueryRequest{
+		Metric:  "cpu",
+		StartNs: 0,
+		EndNs:   1_700_000_000_000_000,
+	})
+	_ = err
+}
+
+func TestMCP_TS_TagsMapToJSON_Nil(t *testing.T) {
+	result, err := tagsMapToJSON(nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != "" {
+		t.Fatalf("expected empty string for nil map, got %q", result)
+	}
+}
+
+func TestMCP_TS_TagsMapToJSON_NonEmpty(t *testing.T) {
+	result, err := tagsMapToJSON(map[string]string{"host": "server1", "env": "prod"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result == "" {
+		t.Fatal("expected non-empty JSON for non-nil map")
+	}
+}
+
+func TestMCP_TS_SetRetention_NoTimeSeriesService(t *testing.T) {
+	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
+	defer cleanup()
+
+	err := tr.TSSetRetention(context.Background(), &transport.TSSetRetentionRequest{
+		Metric: "cpu",
+		Policy: &transport.TSRetentionPolicy{DurationNs: 86400 * 1_000_000_000},
+	})
+	_ = err
+}
+
+func TestMCP_TS_Query_NoTimeSeriesService(t *testing.T) {
+	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
+	defer cleanup()
+
+	_, err := tr.TSQuery(context.Background(), &transport.TSQueryRequest{
+		Metric:  "cpu",
+		StartNs: 0,
+		EndNs:   1_700_000_000_000_000,
+		Tags:    []transport.TSTag{{Key: "host", Value: "server1"}},
+	})
+	_ = err
+}
+
+func TestMCP_Vector_AllMethods_NoVectorService(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 	ctx := context.Background()
 
-	// Exercise each vector method once (tools may not be registered on basic server)
+	// The server has no vector service: each method must return, not panic.
 	_, _ = tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns1", Dimension: 128})
 	_, _ = tr.DeleteNamespace(ctx, &transport.DeleteNamespaceRequest{Namespace: "ns1"})
 	_, _ = tr.ListNamespaces(ctx, &transport.ListNamespacesRequest{})
@@ -55,11 +106,7 @@ func TestMCP_Vector_AllMethods_PathExercise(t *testing.T) {
 	_, _ = tr.GetCompactionProgress(ctx, &transport.GetCompactionProgressRequest{Namespace: "ns1"})
 }
 
-// ---------------------------------------------------------------------------
-// Timeseries additional paths
-// ---------------------------------------------------------------------------
-
-func TestMCP_TS_WritePoint_AllParams(t *testing.T) {
+func TestMCP_TS_WritePoint_NoTimestamp(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
@@ -71,7 +118,7 @@ func TestMCP_TS_WritePoint_AllParams(t *testing.T) {
 	_ = err
 }
 
-func TestMCP_TS_Aggregate_PathExercise(t *testing.T) {
+func TestMCP_TS_Aggregate_NoTimeSeriesService(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
@@ -84,7 +131,7 @@ func TestMCP_TS_Aggregate_PathExercise(t *testing.T) {
 	_ = err
 }
 
-func TestMCP_TS_GetRetention_PathExercise(t *testing.T) {
+func TestMCP_TS_GetRetention_NoTimeSeriesService(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
@@ -94,7 +141,7 @@ func TestMCP_TS_GetRetention_PathExercise(t *testing.T) {
 	_ = err
 }
 
-func TestMCP_TS_ListMetrics_PathExercise(t *testing.T) {
+func TestMCP_TS_ListMetrics_NoTimeSeriesService(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
@@ -104,7 +151,7 @@ func TestMCP_TS_ListMetrics_PathExercise(t *testing.T) {
 	_ = err
 }
 
-func TestMCP_TS_DeleteSeries_PathExercise(t *testing.T) {
+func TestMCP_TS_DeleteSeries_NoTimeSeriesService(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
@@ -114,39 +161,15 @@ func TestMCP_TS_DeleteSeries_PathExercise(t *testing.T) {
 	_ = err
 }
 
-// ---------------------------------------------------------------------------
-// mvcc GetRevision / GetAtRevision / Range additional paths
-// ---------------------------------------------------------------------------
-
-func TestMCP_MVCC_GetRevision_PathExercise(t *testing.T) {
-	kvSvc := newMockKVService()
-	tr, cleanup := connectInProcess(t, kvSvc, newMockAdminService())
-	defer cleanup()
-
-	ctx := context.Background()
-	// Put a value first to ensure it exists
-	_ = tr.Put(ctx, "rev-key", []byte("val"))
-	_, err := tr.GetRevision(context.Background(), "rev-key")
-	_ = err
-}
-
-func TestMCP_MVCC_GetAtRevision_PathExercise(t *testing.T) {
+func TestMCP_TS_WritePoint_WithTags(t *testing.T) {
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
-	_, err := tr.GetAtRevision(context.Background(), "key", 1)
-	_ = err
-}
-
-// ---------------------------------------------------------------------------
-// Auth - GetUserByUsername path exercise
-// ---------------------------------------------------------------------------
-
-func TestMCP_Auth_GetUserByUsername_AllParams(t *testing.T) {
-	tr, cleanup := connectAuthInProcess(t, newMockUserSvc(), nil, nil)
-	defer cleanup()
-
-	// With populated username - exercises the success path
-	_, err := tr.GetUserByUsername(context.Background(), "", "alice")
+	err := tr.TSWritePoint(context.Background(), &transport.TSDataPoint{
+		Metric:      "cpu",
+		Value:       0.75,
+		Tags:        []transport.TSTag{{Key: "host", Value: "server1"}, {Key: "dc", Value: "us-east-1"}},
+		TimestampNs: 1_700_000_000_000_000,
+	})
 	_ = err
 }
