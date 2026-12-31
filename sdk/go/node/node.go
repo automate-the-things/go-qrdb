@@ -5291,7 +5291,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// The caller's client refuses the services the operator turned off, as the
 	// network listeners do. The feature client above does not: the node's own
 	// membership runs on those engines whether or not they are served.
-	embeddedOpts = append(embeddedOpts, gatedServiceOptions(ctx, svcNode)...)
+	embeddedOpts = append(embeddedOpts, gatedServiceOptions(cfg, svcNode)...)
 
 	tp, err := embedded.New(svcNode.KV, svcNode.Admin, embeddedOpts...)
 	if err != nil {
@@ -5480,10 +5480,10 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 }
 
 // gatedServiceOptions wires svcNode's MVCC, lease, watch and lock services
-// again, refusing the ones the node's capability report says the operator
-// turned off. It overrides buildEmbeddedOpts' services for the caller's client.
-func gatedServiceOptions(ctx context.Context, svcNode *lifecycle.Node) []embedded.Option {
-	gate := capabilitygate.ForNode(ctx, svcNode.Admin)
+// again, refusing the ones cfg turns off. It overrides buildEmbeddedOpts'
+// services for the caller's client.
+func gatedServiceOptions(cfg *qrdbconfig.Config, svcNode *lifecycle.Node) []embedded.Option {
+	gate := capabilitygate.FromProfile(cfg.EffectiveCapabilities())
 	return []embedded.Option{
 		embedded.WithMVCCService(gate.MVCC(svcNode.MVCC)),
 		embedded.WithLeaseService(gate.Lease(svcNode.Lease)),

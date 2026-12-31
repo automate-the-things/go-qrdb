@@ -273,9 +273,12 @@ them keep working (locks for cluster join, the catalog watch, lease expiry,
 membership). A caller of a service that is off is refused with
 `service.CapabilityUnsupportedError`, whose message names the key, on every
 transport, the embedded one included. The lock service is off, and refused the
-same way, when `lease` or `watch` is off. The capability report and the refusal
-are read from the one sealed profile, so they agree on the daemon and on an
-embedded node, in standalone and in Raft mode. The etcd listener serves no
+same way, when `lease` or `watch` is off. The refusal comes from the node's own
+configuration, for the listeners, the per-database registry and the embedded
+client alike: an admin service an embedder replaces, or one that fails, turns
+nothing back on. The node's own admin service reports from the same
+configuration, so report and refusal agree on the daemon and on an embedded
+node, in standalone and in Raft mode. The etcd listener serves no
 watch or lease for a database whose gate is off, and a configuration with
 `mvcc.enabled: false` and an etcd listener is refused at load with a
 validation error that names both keys. The three keys are never removed and

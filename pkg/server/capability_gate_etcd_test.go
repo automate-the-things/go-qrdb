@@ -41,7 +41,7 @@ func gatedEtcdFixture(t *testing.T, keys ...string) *etcdScopeFixture {
 	reg := NewDatabaseServiceRegistry("default")
 	reg.Register("default", svcs)
 	f := newEtcdScopeFixture(t, true, WithDatabaseServiceRegistry(reg))
-	f.srv.gate = capabilitygate.ForNode(t.Context(), &offAdmin{keys: keys})
+	f.srv.gate = capabilitygate.FromProfile(profileWithout(keys...))
 	return f
 }
 

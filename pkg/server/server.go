@@ -187,8 +187,8 @@ type Server struct {
 	// calls into, published by startGRPC once it is built; see serveGRPCWeb.
 	grpcWebBackend atomic.Pointer[grpcapi.Server]
 
-	// gate refuses callers the services the node's capability report says the
-	// operator turned off (mvcc.enabled, watch.enabled, lease.enabled).
+	// gate refuses callers the services the server's own configuration turns
+	// off (mvcc.enabled, watch.enabled, lease.enabled).
 	gate capabilitygate.Gate
 
 	config      *config.Config
@@ -1781,7 +1781,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		s.adminSvc = s.opts.adminSvc
 	}
 
-	s.gate = capabilitygate.ForNode(context.Background(), s.adminSvc)
+	s.gate = capabilitygate.FromProfile(cfg.EffectiveCapabilities())
 
 	s.wireTenantHostShards()
 	s.wireStoreResolver()

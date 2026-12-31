@@ -22,7 +22,6 @@
 package capabilitygate
 
 import (
-	"context"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
@@ -42,22 +41,13 @@ type Gate struct {
 	mvcc, watch, lease, lock error
 }
 
-// ForNode returns the gate of the node admin reports for. It reads the profile
-// from that report, so what the node refuses and what it says it serves cannot
-// differ. A nil admin, or one that cannot answer, leaves the process-wide
-// profile (capabilities.Get).
-func ForNode(ctx context.Context, admin service.AdminServicer) Gate {
-	if admin != nil {
-		if caps, err := admin.Capabilities(ctx); err == nil && caps != nil {
-			return FromProfile(*caps)
-		}
-	}
-	return FromProfile(capabilities.Get())
-}
-
-// FromProfile returns the gate of profile. Only a service a config key turned
-// off is refused: one the state machine does not serve is answered by the
-// engine, as it is without a gate.
+// FromProfile returns the gate of profile, the effective profile of the node's
+// own configuration (config.Config.EffectiveCapabilities). Never pass the
+// profile of an admin service's report or the process-wide one: a caller can
+// replace the first, another node in the process seals the second, and either
+// would turn a service back on. Only a service a config key turned off is
+// refused: one the state machine does not serve is answered by the engine, as
+// it is without a gate.
 func FromProfile(profile capabilities.Capabilities) Gate {
 	return Gate{
 		mvcc:  refusal(profile, "mvcc", mvccKey),
