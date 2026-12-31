@@ -372,9 +372,12 @@ func TestReporter_TenantStore_Refusals(t *testing.T) {
 
 	got, err := f.reporter.TenantStore(ctx, "nobody")
 	require.Nil(t, got)
-	require.Error(t, err)
+	require.ErrorIs(t, err, tenant.ErrTenantNotFound)
 
 	got, err = f.reporter.TenantStore(tenant.WithTenantID(t.Context(), "other"), acme)
 	require.Nil(t, got)
-	require.Error(t, err)
+	var scopeErr *tenant.TenantScopeError
+	require.ErrorAs(t, err, &scopeErr)
+	require.Equal(t, "other", scopeErr.CallerTenantID)
+	require.Equal(t, acme, scopeErr.TargetTenantID)
 }
