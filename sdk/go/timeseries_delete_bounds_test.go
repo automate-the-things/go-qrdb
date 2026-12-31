@@ -19,7 +19,9 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -385,6 +387,85 @@ func TestTimeSeriesDelete_OlderServer(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// jsonType names the type of a JSON value as a schema does.
+func jsonType(raw json.RawMessage) string {
+	switch raw[0] {
+	case '"':
+		return "string"
+	case '{':
+		return "object"
+	case '[':
+		return "array"
+	case 't', 'f':
+		return "boolean"
+	case 'n':
+		return "null"
+	default:
+		return "number"
+	}
+}
+
+// TestTimeSeriesDelete_MCPRequestFitsTheSchema: every argument the client
+// writes to the wire is one the server's tool advertises, with the type it
+// advertises, and a bound keeps each nanosecond although a float64 cannot.
+func TestTimeSeriesDelete_MCPRequestFitsTheSchema(t *testing.T) {
+	const tool = "qrdb_ts_delete_series"
+	advertised := mcpapi.NewServer(boundsKV{}, boundsAdmin{}, "127.0.0.1:0", mcpapi.WithTimeSeries(tsStoreService(t))).
+		MCPServer().GetTool(tool)
+	if advertised == nil {
+		t.Fatalf("the server has no tool %s", tool)
+	}
+
+	var wire json.RawMessage
+	srv := mcpserver.NewMCPServer("recorder", "1")
+	srv.AddTool(advertised.Tool, func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		wire = slices.Clone(req.Params.RawArguments)
+		return mcp.NewToolResultText("ok"), nil
+	})
+	hs := httptest.NewServer(mcpserver.NewStreamableHTTPServer(srv))
+	t.Cleanup(hs.Close)
+	client, err := mcptransport.New(transport.WithAddress(hs.URL + "/mcp"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	if err := client.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	for _, tc := range []struct{ start, end int64 }{
+		{start: 1700000000000000001, end: math.MaxInt64},
+		{start: math.MinInt64, end: -1700000000000000001},
+		{start: 0, end: 0},
+	} {
+		wire = nil
+		if _, err := client.TSDeleteSeries(context.Background(), &transport.TSDeleteRequest{
+			Metric: "m", Tags: []transport.TSTag{{Key: "host", Value: "a"}}, StartNs: &tc.start, EndNs: &tc.end,
+		}); err != nil {
+			t.Fatalf("TSDeleteSeries: %v", err)
+		}
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(wire, &args); err != nil {
+			t.Fatalf("arguments %q: %v", wire, err)
+		}
+		for name, raw := range args {
+			property, ok := advertised.Tool.InputSchema.Properties[name].(map[string]any)
+			if !ok {
+				t.Errorf("the tool does not advertise the argument %q", name)
+				continue
+			}
+			if got := jsonType(raw); got != property["type"] {
+				t.Errorf("argument %s is the %s %s, the tool advertises a %v", name, got, raw, property["type"])
+			}
+		}
+		for name, want := range map[string]int64{"start": tc.start, "end": tc.end} {
+			if got := strings.Trim(string(args[name]), `"`); got != strconv.FormatInt(want, 10) {
+				t.Errorf("%s = %s, want %d", name, got, want)
+			}
+		}
 	}
 }
 

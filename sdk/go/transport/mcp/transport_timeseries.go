@@ -16,7 +16,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -457,13 +456,13 @@ func (t *Transport) TSDeleteSeries(ctx context.Context, req *transport.TSDeleteR
 		args["tags"] = tagsJSON
 	}
 
-	// A JSON number is a float64 to the server and would lose the last digits
-	// of a bound: a string keeps them.
+	// The tool declares the bounds as numbers. An int64 is written with all its
+	// digits, and the server reads them from the wire, not through a float64.
 	if req.StartNs != nil {
-		args["start"] = strconv.FormatInt(*req.StartNs, 10)
+		args["start"] = *req.StartNs
 	}
 	if req.EndNs != nil {
-		args["end"] = strconv.FormatInt(*req.EndNs, 10)
+		args["end"] = *req.EndNs
 	}
 
 	_, callErr := t.callTool(ctx, "qrdb_ts_delete_series", args)
