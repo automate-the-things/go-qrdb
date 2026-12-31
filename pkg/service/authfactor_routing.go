@@ -73,18 +73,13 @@ type RoutingAuthFactorServiceConfig struct {
 // every call to the per-tenant authFactorService backed by the KVStore the
 // StoreResolver returns for the CONTEXT tenant.
 //
-// There is no owner-index lookup here, unlike routingUserAuthFactorService's
-// Add/List/HasActiveFactor. A user id is a globally unique handle that can be
-// enrolled from a different tenant context than the one it lives in, which is
-// why that router resolves the OWNING tenant through tenant.IdentityIndex. A
-// custodian enrolment carries no such handle: EnrollFactor's subject is a
+// No id is looked up across tenants. A custodian enrolment carries no handle
+// that is known outside its tenant: EnrollFactor's subject is a
 // caller-supplied label with no registry of its own, and ChallengeFactor,
 // VerifyFactor, ListFactors and RevokeFactor all key on an enrollment id
-// issued by THIS call, inside the enrolling tenant. That is exactly the
-// "factor id" family routingUserAuthFactorService already documents for
-// Get/Remove/Rotate/Relabel/MarkUsed: the id is only ever presented back to
-// the tenant that issued it, there is nothing to index, and routing on the
-// context is the whole boundary. A caller presenting another tenant's
+// issued by THIS call, inside the enrolling tenant. The id is only ever
+// presented back to the tenant that issued it, and routing on the context is
+// the whole boundary, as it is for routingUserAuthFactorService. A caller presenting another tenant's
 // enrollment id gets authfactors.EnrollmentNotFoundError from its own store —
 // the answer that preserves the boundary — rather than a cross-tenant read.
 //
