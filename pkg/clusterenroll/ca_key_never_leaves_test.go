@@ -271,6 +271,15 @@ func TestJoinIsRefusedWithATypedEnrollmentUnavailableError(t *testing.T) {
 		"--bootstrap-join-p256-key", "--bootstrap-join-url", "--tls-ca-file",
 	}
 	joinNot := []string{"has not shipped", "in this release", "ResolveCA"}
+	// Join checks only the join endpoint, so a direct caller can have set no
+	// bootstrap option at all: the text names both prerequisites and claims
+	// neither is present.
+	empty := &Options{RaftAddress: opts.RaftAddress, TrustDomain: opts.TrustDomain, DataDir: dir}
+	emptyWant := append([]string{
+		"anchor-fetch method", "--bootstrap-noise-addr", "--bootstrap-noise-key", "--bootstrap-p256-key",
+		"--bootstrap-spki-pin", "--bootstrap-dane-dns", "--bootstrap-direct-url", "member join endpoint",
+	}, joinWant...)
+	emptyNot := append([]string{"flags are set"}, joinNot...)
 	joinConfigured := *opts
 	joinConfigured.Bootstrap.JoinHTTPURL = "https://127.0.0.1:1"
 	caWant := []string{"not distributed", "signing key", "ResolveCA", "Join"}
@@ -290,6 +299,10 @@ func TestJoinIsRefusedWithATypedEnrollmentUnavailableError(t *testing.T) {
 			_, err := Join(context.Background(), opts, discardLogger())
 			return err
 		}, joinWant, joinNot},
+		"Join with empty options": {func() error {
+			_, err := Join(context.Background(), empty, discardLogger())
+			return err
+		}, emptyWant, emptyNot},
 		"Resolve": {func() error {
 			_, _, err := Resolve(context.Background(), opts, discardLogger())
 			return err

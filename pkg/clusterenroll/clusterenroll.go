@@ -488,10 +488,12 @@ func (e *MissingAdminPortError) Error() string {
 		": no admin port configured; set server.admin_port (or --admin-port)"
 }
 
-// EnrollmentUnavailableError is returned when this node is told to join an
-// existing cluster (bootstrap flags set) but member-side join is not
-// configured (BootstrapOptions.JoinConfigured reports false), and by
-// ResolveCA for every joining node, which never holds the cluster CA key. The
+// EnrollmentUnavailableError is returned by Join, and by Resolve for a node
+// with bootstrap flags, when member-side join is not configured
+// (BootstrapOptions.JoinConfigured reports false), and by ResolveCA for every
+// joining node, which never holds the cluster CA key. Join does not check
+// whether an anchor-fetch method is configured (BootstrapOptions.HasFlags), so
+// the message names both prerequisites of a join and claims neither is set. The
 // refusal is raised before any network dial and before anything touches the
 // data directory.
 //
@@ -517,11 +519,14 @@ func (e *EnrollmentUnavailableError) Error() string {
 			"join endpoint is configured. Obtain a node certificate instead: Join, or JoinCSR " +
 			"for a node key held in a device, submits a CSR that a running member signs"
 	}
-	return "clusterenroll: joining an existing cluster is unavailable: bootstrap flags are set " +
-		"but no member join endpoint is configured. The cluster CA private key is not " +
-		"distributed to joining nodes; a joining node submits a CSR that a running member " +
-		"signs. Set --bootstrap-join-addr with --bootstrap-join-key or " +
-		"--bootstrap-join-p256-key, or set --bootstrap-join-url. Without a join endpoint, " +
+	return "clusterenroll: joining an existing cluster is unavailable: no member join endpoint " +
+		"is configured. The cluster CA private key is not distributed to joining nodes; a " +
+		"joining node fetches the CA certificate and submits a CSR that a running member " +
+		"signs. A join needs both an anchor-fetch method (--bootstrap-noise-addr with " +
+		"--bootstrap-noise-key or --bootstrap-p256-key, --bootstrap-spki-pin with " +
+		"--bootstrap-addr, --bootstrap-dane-dns, or --bootstrap-direct-url) and a member " +
+		"join endpoint (--bootstrap-join-addr with --bootstrap-join-key or " +
+		"--bootstrap-join-p256-key, or --bootstrap-join-url). Without a join endpoint, " +
 		"issue the node certificate (with its SPIFFE node URI SAN) on the node that holds " +
 		"the cluster CA and start the new node with --tls-ca-file, --tls-cert-file and " +
 		"--tls-key-file instead of bootstrap flags"
