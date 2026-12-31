@@ -122,8 +122,18 @@ directory for `"software"`, never a path), never raw bytes.
   configured directory itself cannot be opened.
 - **AES-256-GCM, both envelope layers, no hand-rolled crypto.** `Wrap`/
   `Unwrap` and the per-shard payload encryption both use `crypto/aes` +
-  `crypto/cipher.NewGCM`, a fresh 12-byte nonce per call (`crypto/rand`),
-  never a static or derived nonce.
+  `crypto/cipher`, a fresh random 12-byte nonce per call, never a static or
+  derived nonce.
+- **A key `SoftwareProvider` wraps names its cipher.** It starts with the
+  algorithm header of `pkg/crypto/algparams`, which is also the additional
+  authenticated data. `Unwrap` refuses a blob without a valid header before it
+  reads the key file, and never tries a cipher the header does not name. A key
+  wrapped before the header existed is refused; there is no migration.
+- **A clustered node wraps under this form only while
+  `key-wrap-algorithm-header` is active.** Until then
+  `SoftwareProvider.Wrap` is refused with `*feature.NotActiveError`, which
+  `pkg/dek` and `pkg/service` return as itself (`Unavailable`), not as a bad
+  key reference. `Unwrap` has no such check. A standalone node gates nothing.
 - **AAD at the payload layer binds a shard to its backup.** The additional
   authenticated data `Open` checks is recomputed from the backup's own
   trusted metadata (ID, destination, shard ID, format version) at restore
@@ -178,6 +188,8 @@ directory for `"software"`, never a path), never raw bytes.
 | `ProviderAlreadyRegisteredError` | `Register` called with a duplicate ID | yes |
 | `ProviderNotRegisteredError` | `LookupFactory`/`Lookup` called with an unregistered ID | yes |
 | `UnwrapFailedError` | GCM authentication failed on `Unwrap` (wrong KEK or tampered `wrapped`) | **yes** |
+| `algparams.MissingHeaderError`, `algparams.MalformedHeaderError`, `algparams.UnsupportedAlgorithmError` | `wrapped` has no algorithm header, a damaged one, or one naming a cipher this build does not have | **yes** |
+| `feature.NotActiveError` | `SoftwareProvider.Wrap` on a clustered node before `key-wrap-algorithm-header` is active; raised by `pkg/server/lifecycle` | yes |
 
 `pkg/service` (backup), additions:
 
@@ -212,6 +224,11 @@ not work, not a server-side failure.
   `Wrap`/`Unwrap` call zeroes its own in-memory key copy, proven the same
   way `pkg/cakey`/`pkg/seal`'s own wipe tests are — a swappable `wipeFn`
   indirection, not an assertion on process memory.
+- **Unit, `pkg/keywrap`**: `TestSoftwareWrap_HeaderAuthenticated` and
+  `TestSoftwareUnwrap_RefusesHeaderlessBlob` hold the header rules above.
+- **Unit, `pkg/server/lifecycle`**: `TestSoftwareWrap_RefusedBeforeFeatureActive`
+  and the `TestAlgorithmHeaderGates_*` tests hold the activation rule, for the
+  node's own registry and for a composer's.
 - **Unit, `pkg/keywrap`**: `DefaultRegistry.Register` refuses a duplicate
   ID; `LookupFactory`/`Lookup` on an unregistered ID returns
   `*ProviderNotRegisteredError` naming the requested id -- its `Error()`

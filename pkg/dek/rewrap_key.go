@@ -139,7 +139,7 @@ func (k *Keyring) replaceWrapping(ctx context.Context, tenantID string, v *versi
 	}
 	wrapped, err := provider.Wrap(ctx, keyRef, key)
 	if err != nil {
-		return &KeyWrapFailedError{TenantID: tenantID, Version: v.Version, Err: err}
+		return wrapKeyWrapLookupError(err, tenantID, v.Version)
 	}
 	// This overwrites the only copy of the key, so a provider that returns
 	// nothing must not be recorded.
