@@ -716,7 +716,16 @@ export class WailsClient implements Client {
                 const policy = (await b.SetNodeCompaction(compaction ?? null)) as DatabaseCompactionConfig | null;
                 return policy ?? undefined;
             },
-            mintJoinToken: async (nodeId: string, ttlSeconds?: number): Promise<MintJoinTokenResponse> => {
+            mintJoinToken: async (
+                nodeId: string,
+                ttlSeconds?: number,
+                systemNode?: boolean,
+            ): Promise<MintJoinTokenResponse> => {
+                if (systemNode) {
+                    // AdminBinding.MintJoinToken takes no such value; a
+                    // token without it would not be what was asked for.
+                    throw new NotImplementedError('admin.mintJoinToken with systemNode');
+                }
                 // AdminBinding.MintJoinToken forwards to the active
                 // connection only when it is an authenticated external
                 // (remote) one; the Go binding refuses the embedded server,
@@ -737,6 +746,9 @@ export class WailsClient implements Client {
             },
             rejectJoinRequest: async (): Promise<void> => {
                 throw new NotImplementedError('admin.rejectJoinRequest');
+            },
+            setSystemNode: async (): Promise<void> => {
+                throw new NotImplementedError('admin.setSystemNode');
             },
             retireJoinIdentity: async (): Promise<void> => {
                 throw new NotImplementedError('admin.retireJoinIdentity');

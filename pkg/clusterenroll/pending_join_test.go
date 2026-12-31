@@ -82,7 +82,7 @@ func TestApproveJoinRequest_ThenPoll_IssuesLeaf(t *testing.T) {
 		t.Fatalf("HandleJoinRequest with no token = %+v, want Pending", resp)
 	}
 
-	rec, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, resp.RequestID, "approved-node", "operator-1")
+	rec, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, resp.RequestID, "approved-node", "operator-1", false)
 	if err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestApproveJoinRequest_ExistingMember(t *testing.T) {
 		t.Fatalf("SubmitPendingJoinRequest: %v", err)
 	}
 
-	_, err = ApproveJoinRequest(context.Background(), store, testTrustDomain, rec.ID, "already-in", "operator-1")
+	_, err = ApproveJoinRequest(context.Background(), store, testTrustDomain, rec.ID, "already-in", "operator-1", false)
 	var existing *ExistingMemberError
 	if !errors.As(err, &existing) {
 		t.Fatalf("ApproveJoinRequest into an admitted identity = %v, want *ExistingMemberError", err)
@@ -176,7 +176,7 @@ func TestApproveJoinRequest_ExistingMember(t *testing.T) {
 // rather than silently creating or re-deciding anything.
 func TestApproveJoinRequest_NotFound(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	_, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, "no-such-id", "some-node", "operator-1")
+	_, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, "no-such-id", "some-node", "operator-1", false)
 	var notFound *PendingJoinRequestNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("ApproveJoinRequest on unknown ID = %v, want *PendingJoinRequestNotFoundError", err)
@@ -202,11 +202,11 @@ func TestApproveJoinRequest_AlreadyDecided(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitPendingJoinRequest: %v", err)
 	}
-	if _, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, rec.ID, "node-a", "operator-1"); err != nil {
+	if _, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, rec.ID, "node-a", "operator-1", false); err != nil {
 		t.Fatalf("first ApproveJoinRequest: %v", err)
 	}
 
-	_, err = ApproveJoinRequest(context.Background(), store, testTrustDomain, rec.ID, "node-b", "operator-2")
+	_, err = ApproveJoinRequest(context.Background(), store, testTrustDomain, rec.ID, "node-b", "operator-2", false)
 	var notFound *PendingJoinRequestNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("second ApproveJoinRequest on an already-decided entry = %v, want *PendingJoinRequestNotFoundError", err)
@@ -535,7 +535,7 @@ func TestApproveJoinRequest_ExpiredWhilePendingTreatedAsNotFound(t *testing.T) {
 	}
 	expirePendingJoin(t, store, rec.ID, time.Hour)
 
-	_, err = ApproveJoinRequest(ctx, store, testTrustDomain, rec.ID, "some-node", "operator-1")
+	_, err = ApproveJoinRequest(ctx, store, testTrustDomain, rec.ID, "some-node", "operator-1", false)
 	var notFound *PendingJoinRequestNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("ApproveJoinRequest on an expired-but-still-pending entry = %v, want *PendingJoinRequestNotFoundError", err)
@@ -550,7 +550,7 @@ func TestApproveJoinRequest_CorruptRecordTreatedAsNotFound(t *testing.T) {
 		t.Fatalf("Put: %v", err)
 	}
 
-	_, err := ApproveJoinRequest(ctx, store, testTrustDomain, id, "some-node", "operator-1")
+	_, err := ApproveJoinRequest(ctx, store, testTrustDomain, id, "some-node", "operator-1", false)
 	var notFound *PendingJoinRequestNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("ApproveJoinRequest on a corrupt record = %v, want *PendingJoinRequestNotFoundError", err)
@@ -559,7 +559,7 @@ func TestApproveJoinRequest_CorruptRecordTreatedAsNotFound(t *testing.T) {
 
 func TestApproveJoinRequest_InvalidIdentityRefused(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	_, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, "some-id", "", "operator-1")
+	_, err := ApproveJoinRequest(context.Background(), store, testTrustDomain, "some-id", "", "operator-1", false)
 	var invalid *InvalidJoinIdentityError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("ApproveJoinRequest with an empty node ID = %v, want *InvalidJoinIdentityError", err)
@@ -576,7 +576,7 @@ func TestApproveJoinRequest_ClassifyIdentityStoreErrorSurfacesTyped(t *testing.T
 	}
 
 	faulty := &faultyJoinStore{AtomicKVStore: real, failGetOnPrefix: joinIdentityPrefix}
-	_, err = ApproveJoinRequest(ctx, faulty, testTrustDomain, rec.ID, "some-node", "operator-1")
+	_, err = ApproveJoinRequest(ctx, faulty, testTrustDomain, rec.ID, "some-node", "operator-1", false)
 	var storeErr *JoinTokenStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("ApproveJoinRequest with classifyIdentity's Get failing = %v, want *JoinTokenStoreError", err)
@@ -593,7 +593,7 @@ func TestApproveJoinRequest_PendingRecordGetErrorSurfacesTyped(t *testing.T) {
 	}
 
 	faulty := &faultyJoinStore{AtomicKVStore: real, failGetOnPrefix: pendingJoinPrefix}
-	_, err = ApproveJoinRequest(ctx, faulty, testTrustDomain, rec.ID, "some-node", "operator-1")
+	_, err = ApproveJoinRequest(ctx, faulty, testTrustDomain, rec.ID, "some-node", "operator-1", false)
 	var storeErr *PendingJoinStoreError
 	if !errors.As(err, &storeErr) || storeErr.Op != "get" {
 		t.Fatalf("ApproveJoinRequest with a failing pending-record Get = %v, want *PendingJoinStoreError{Op: \"get\"}", err)
@@ -610,7 +610,7 @@ func TestApproveJoinRequest_CompareAndSwapErrorSurfacesTyped(t *testing.T) {
 	}
 
 	faulty := &faultyJoinStore{AtomicKVStore: real, failCompareAndSwapOnPrefix: pendingJoinKey(rec.ID)}
-	_, err = ApproveJoinRequest(ctx, faulty, testTrustDomain, rec.ID, "some-node", "operator-1")
+	_, err = ApproveJoinRequest(ctx, faulty, testTrustDomain, rec.ID, "some-node", "operator-1", false)
 	var storeErr *PendingJoinStoreError
 	if !errors.As(err, &storeErr) || storeErr.Op != "compareandswap" {
 		t.Fatalf("ApproveJoinRequest with a failing CompareAndSwap = %v, want *PendingJoinStoreError{Op: \"compareandswap\"}", err)
@@ -627,7 +627,7 @@ func TestApproveJoinRequest_LostRaceTreatedAsNotFound(t *testing.T) {
 	}
 
 	faulty := &faultyJoinStore{AtomicKVStore: real, forceCompareAndSwapFalseOnPrefix: pendingJoinKey(rec.ID)}
-	_, err = ApproveJoinRequest(ctx, faulty, testTrustDomain, rec.ID, "some-node", "operator-1")
+	_, err = ApproveJoinRequest(ctx, faulty, testTrustDomain, rec.ID, "some-node", "operator-1", false)
 	var notFound *PendingJoinRequestNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("ApproveJoinRequest that loses the decision race = %v, want *PendingJoinRequestNotFoundError", err)
@@ -923,7 +923,7 @@ func TestHandleTokenlessJoin_PollWithChangedReleaseRefused(t *testing.T) {
 	if !queued.Pending || queued.RequestID == "" {
 		t.Fatalf("first tokenless poll = %+v, want Pending with a request ID", queued)
 	}
-	if _, err := ApproveJoinRequest(ctx, store, testTrustDomain, queued.RequestID, "release-change", "operator-1"); err != nil {
+	if _, err := ApproveJoinRequest(ctx, store, testTrustDomain, queued.RequestID, "release-change", "operator-1", false); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
 

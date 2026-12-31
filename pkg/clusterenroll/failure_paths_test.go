@@ -275,7 +275,7 @@ func TestJoinCSRHTTP_TruncatedBodyIsFetchError(t *testing.T) {
 
 func TestMintJoinToken_NegativeTTLRefused(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	_, _, err := MintJoinToken(context.Background(), store, testTrustDomain, "node-1", -time.Second)
+	_, _, err := MintJoinToken(context.Background(), store, testTrustDomain, "node-1", -time.Second, false)
 	var ttlErr *JoinTokenTTLError
 	if !errors.As(err, &ttlErr) {
 		t.Fatalf("MintJoinToken with a negative ttl = %v, want *JoinTokenTTLError", err)

@@ -135,7 +135,7 @@ func TestClusterJoinFlags_NoiseListenerSignsAValidCSR(t *testing.T) {
 	require.Equal(t, testBindHost, f.clusterJoinListenHost)
 	require.Equal(t, port, f.clusterJoinListenPort)
 
-	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, f.clusterTrustDomain, "member-1", time.Hour)
+	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, f.clusterTrustDomain, "member-1", time.Hour, false)
 	require.NoError(t, err)
 
 	js, err := clusterenroll.StartJoinServer(provider, clusterenroll.JoinServerOptions{
@@ -181,7 +181,7 @@ func TestClusterJoinFlags_WrongTokenRefused(t *testing.T) {
 		"--cluster-join-listen-host", testBindHost,
 		"--cluster-join-listen-port", strconv.Itoa(port),
 	)
-	_, _, err = clusterenroll.MintJoinToken(context.Background(), store, f.clusterTrustDomain, "member-1", time.Hour)
+	_, _, err = clusterenroll.MintJoinToken(context.Background(), store, f.clusterTrustDomain, "member-1", time.Hour, false)
 	require.NoError(t, err)
 
 	js, err := clusterenroll.StartJoinServer(provider, clusterenroll.JoinServerOptions{
@@ -263,7 +263,7 @@ func TestBootstrapJoinFlags_SPKIDirectEndToEnd(t *testing.T) {
 	pin := hex.EncodeToString(sum[:])
 	serverAddr := strings.TrimPrefix(srv.URL, "https://")
 
-	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, clusterJoinFlagsTestTrustDomain, "joiner-1", time.Hour)
+	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, clusterJoinFlagsTestTrustDomain, "joiner-1", time.Hour, false)
 	require.NoError(t, err)
 	tokenPath := filepath.Join(t.TempDir(), "join-token")
 	require.NoError(t, os.WriteFile(tokenPath, []byte(token), 0o600))

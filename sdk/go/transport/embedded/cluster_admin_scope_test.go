@@ -39,7 +39,7 @@ func TestClusterAdminScope(t *testing.T) {
 	roles := authtest.BuiltInRoles(t, tenantid.System, authtest.ClusterAdminTenant)
 	tr := newRBACTransport(t, roles)
 	for _, perm := range []permission.Permission{
-		permission.AdminAddMember, permission.AdminRemoveMember,
+		permission.AdminAddMember, permission.AdminSystemNode, permission.AdminRemoveMember,
 		permission.AdminSnapshot, permission.AdminDrain,
 		// The node keyspace's compaction policy: the built-in Admin role
 		// carries it in every tenant, and only the system tenant's holder

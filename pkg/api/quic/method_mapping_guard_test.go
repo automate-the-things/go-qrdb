@@ -249,6 +249,7 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"admin.ApproveJoinRequest":            permission.ClusterJoinToken,
 	"admin.RejectJoinRequest":             permission.ClusterJoinToken,
 	"admin.RetireJoinIdentity":            permission.ClusterJoinIdentityRetire,
+	"admin.SetSystemNode":                 permission.AdminSystemNode,
 	"audit.Query":                         permission.AuditQuery,
 	"audit.VerifyChain":                   permission.AuditVerify,
 	"audit.VerifyReplicatedChain":         permission.AuditVerifyReplicated,

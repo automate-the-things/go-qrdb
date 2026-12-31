@@ -222,6 +222,19 @@ type ClusterJoinTokenMinter interface {
 	MintJoinToken(ctx context.Context, req *MintJoinTokenRequest) (*MintJoinTokenResponse, error)
 }
 
+// SystemNodeSetter records whether an admitted node is one of the system
+// tenant's own. It is a distinct interface from AdminClient for the identical
+// reason ClusterJoinTokenMinter is: a caller type-asserts for it
+// (client.Admin().(transport.SystemNodeSetter)).
+//
+// permission.AdminSystemNode (ScopeCross, platform-only) gates it on every
+// transport.
+type SystemNodeSetter interface {
+	// SetSystemNode records it of the node admitted as replicaID of the system
+	// shard. It fails when no standing admission has that number.
+	SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error
+}
+
 // ObserverMemberAdder adds a replica to a shard as a non-voting observer
 // rather than a voter, for an admin to promote to a voter later with
 // AdminClient.PromoteMember. It is a distinct interface from AdminClient,
@@ -330,8 +343,9 @@ type JoinRequestReviewer interface {
 	// ApproveJoinRequest binds id's queued CSR to an operator-chosen node
 	// identity (spiffe://<trust domain>/node/<nodeID>). The leaf is signed
 	// the next time the joiner's own retry reaches the join listener, not
-	// by this call.
-	ApproveJoinRequest(ctx context.Context, id, nodeID string) error
+	// by this call. systemNode records the node as one of the system tenant's
+	// own; it needs permission.AdminSystemNode as well.
+	ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error
 
 	// RejectJoinRequest records a terminal refusal of id's queued CSR.
 	RejectJoinRequest(ctx context.Context, id, reason string) error

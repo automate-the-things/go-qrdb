@@ -730,7 +730,10 @@ func unaryCalls() map[string]func(context.Context, *Transport) error {
 			return tr.TransferLeadership(ctx, 1, 2)
 		},
 		"ApproveJoinRequest": func(ctx context.Context, tr *Transport) error {
-			return tr.ApproveJoinRequest(ctx, "r", "n2")
+			return tr.ApproveJoinRequest(ctx, "r", "n2", true)
+		},
+		"SetSystemNode": func(ctx context.Context, tr *Transport) error {
+			return tr.SetSystemNode(ctx, 2, true)
 		},
 		"RejectJoinRequest": func(ctx context.Context, tr *Transport) error {
 			return tr.RejectJoinRequest(ctx, "r", "no")

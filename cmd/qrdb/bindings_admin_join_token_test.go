@@ -35,7 +35,7 @@ func TestAdminBinding_MintJoinToken_RemoteOnly(t *testing.T) {
 	var gotNode string
 	var gotTTL time.Duration
 	adminSvc := &fnAdminService{
-		mintJoinTokenFn: func(_ context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
+		mintJoinTokenFn: func(_ context.Context, nodeID string, ttl time.Duration, _ bool) (string, time.Time, error) {
 			gotNode, gotTTL = nodeID, ttl
 			return wantToken, expires, nil
 		},

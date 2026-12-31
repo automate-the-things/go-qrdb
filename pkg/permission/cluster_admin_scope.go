@@ -53,6 +53,9 @@ package permission
 //
 // admin:feature_withdraw is here because a withdrawal decides, for every
 // tenant on the cluster, that a feature's activation is rolled back.
+//
+// admin:system_node is here because it says which machines are the system
+// tenant's own, which no other tenant has a say in.
 func clusterAdminPermissions() []Permission {
 	return []Permission{
 		AdminAddMember,
@@ -66,6 +69,7 @@ func clusterAdminPermissions() []Permission {
 		AdminStartShard,
 		AdminStateHash,
 		AdminStopShard,
+		AdminSystemNode,
 		AdminTopology,
 		RebalanceExecute,
 		RebalancePlan,

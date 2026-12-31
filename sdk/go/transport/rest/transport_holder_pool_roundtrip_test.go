@@ -494,6 +494,7 @@ func TestRESTClusterJoin_EveryCallHitsItsRoute(t *testing.T) {
 	for _, path := range []string{
 		"/membership/promote", "/membership/add-observer", "/v1/cluster/join-identities/retire",
 		"/v1/cluster/join-requests/approve", "/v1/cluster/join-requests/reject",
+		"/v1/cluster/members/system-node",
 	} {
 		wr.reply(http.MethodPost, path, map[string]any{})
 	}
@@ -522,10 +523,20 @@ func TestRESTClusterJoin_EveryCallHitsItsRoute(t *testing.T) {
 	if err != nil || len(pending) != 1 || pending[0].ID != "jr-1" || pending[0].ReplicaID != 2 || len(pending[0].Features) != 1 {
 		t.Fatalf("ListPendingJoinRequests = %+v, %v", pending, err)
 	}
-	if err := rt.ApproveJoinRequest(ctx, "jr-1", "node-2"); err != nil {
+	if err := rt.ApproveJoinRequest(ctx, "jr-1", "node-2", true); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
 	assertCall(t, wr.last(t), http.MethodPost, "/v1/cluster/join-requests/approve")
+	if b := wr.last(t).Body; b["system_node"] != true {
+		t.Errorf("ApproveJoinRequest body = %v", b)
+	}
+	if err := rt.SetSystemNode(ctx, 2, false); err != nil {
+		t.Fatalf("SetSystemNode: %v", err)
+	}
+	assertCall(t, wr.last(t), http.MethodPost, "/v1/cluster/members/system-node")
+	if b := wr.last(t).Body; b["replica_id"] != float64(2) || b["system_node"] != false {
+		t.Errorf("SetSystemNode body = %v", b)
+	}
 	if err := rt.RejectJoinRequest(ctx, "jr-1", "unknown"); err != nil {
 		t.Fatalf("RejectJoinRequest: %v", err)
 	}
@@ -540,7 +551,8 @@ func TestRESTClusterJoin_RefusalsAndClosed(t *testing.T) {
 		"AddObserverMember":       func() error { return rt.AddObserverMember(ctx, 1, 2, "a", "i") },
 		"RetireJoinIdentity":      func() error { return rt.RetireJoinIdentity(ctx, "n", "r") },
 		"ListPendingJoinRequests": func() error { _, err := rt.ListPendingJoinRequests(ctx); return err },
-		"ApproveJoinRequest":      func() error { return rt.ApproveJoinRequest(ctx, "id", "n") },
+		"ApproveJoinRequest":      func() error { return rt.ApproveJoinRequest(ctx, "id", "n", true) },
+		"SetSystemNode":           func() error { return rt.SetSystemNode(ctx, 2, true) },
 		"RejectJoinRequest":       func() error { return rt.RejectJoinRequest(ctx, "id", "r") },
 	}
 	for name, call := range calls {

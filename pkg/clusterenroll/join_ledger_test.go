@@ -105,7 +105,7 @@ func TestJoinReply_NamesTheCommittedMembers(t *testing.T) {
 
 	t.Run("token", func(t *testing.T) {
 		store := kvstore.NewMemoryKVStore()
-		token, _, err := MintJoinToken(ctx, store, testTrustDomain, ledgerAddrTwo, 0)
+		token, _, err := MintJoinToken(ctx, store, testTrustDomain, ledgerAddrTwo, 0, false)
 		if err != nil {
 			t.Fatalf("MintJoinToken: %v", err)
 		}
@@ -130,7 +130,7 @@ func TestJoinReply_NamesTheCommittedMembers(t *testing.T) {
 		if !queued.Pending || len(queued.MemberIdentities) != 0 {
 			t.Fatalf("reply to an undecided request = %+v, want pending with no members", queued)
 		}
-		if _, err := ApproveJoinRequest(ctx, store, testTrustDomain, queued.RequestID, ledgerAddrTwo, "operator-1"); err != nil {
+		if _, err := ApproveJoinRequest(ctx, store, testTrustDomain, queued.RequestID, ledgerAddrTwo, "operator-1", false); err != nil {
 			t.Fatalf("ApproveJoinRequest: %v", err)
 		}
 		for _, poll := range []string{"delivery", "cached delivery"} {
@@ -149,7 +149,7 @@ func TestJoinReply_NamesTheCommittedMembers(t *testing.T) {
 		store := kvstore.NewMemoryKVStore()
 		csr, _ := ledgerCSR(t, ledgerAddrTwo)
 		nodeURI := spiffe.NodeURI(testTrustDomain, ledgerAddrTwo)
-		resp := issueAndAdmit(ctx, provider, store, nodeURI, csr, 2, nil, "", &fakeMemberSource{readErr: errors.New("no leader")})
+		resp := issueAndAdmit(ctx, provider, store, nodeURI, csr, 2, nil, "", false, &fakeMemberSource{readErr: errors.New("no leader")})
 		if resp.Error == "" || len(resp.CertPEM) != 0 {
 			t.Fatalf("reply = %+v, want a refusal", resp)
 		}
@@ -164,7 +164,7 @@ func TestJoinLedger_RecordsTheSignedKey(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
 	csr, want := ledgerCSR(t, ledgerAddrTwo)
 
-	resp := issueAndAdmit(context.Background(), provider, store, spiffe.NodeURI(testTrustDomain, ledgerAddrTwo), csr, 2, nil, "", nil)
+	resp := issueAndAdmit(context.Background(), provider, store, spiffe.NodeURI(testTrustDomain, ledgerAddrTwo), csr, 2, nil, "", false, nil)
 	if resp.Error != "" {
 		t.Fatalf("issueAndAdmit: %s", resp.Error)
 	}
@@ -189,7 +189,7 @@ func TestJoinLedger_ContradictingRecordRefused(t *testing.T) {
 	provider := newTestClusterCAProvider(t)
 	join := func(t *testing.T, store kvstore.AtomicKVStore, addr string, csr *x509.CertificateRequest, replicaID uint64, adv FeatureAdvertiser) *JoinResponse {
 		t.Helper()
-		return issueAndAdmit(ctx, provider, store, spiffe.NodeURI(testTrustDomain, addr), csr, replicaID, nil, "", adv)
+		return issueAndAdmit(ctx, provider, store, spiffe.NodeURI(testTrustDomain, addr), csr, replicaID, nil, "", false, adv)
 	}
 	// admitted returns a ledger holding replica 2 at ledgerAddrTwo.
 	admitted := func(t *testing.T) (kvstore.AtomicKVStore, *x509.CertificateRequest, string) {
@@ -292,7 +292,7 @@ func TestJoinLedger_NeverTakesTheJoinersClaim(t *testing.T) {
 	t.Run("address", func(t *testing.T) {
 		// The token is bound to node 2; the joiner says it is node 3.
 		store := kvstore.NewMemoryKVStore()
-		token, _, err := MintJoinToken(ctx, store, testTrustDomain, ledgerAddrTwo, 0)
+		token, _, err := MintJoinToken(ctx, store, testTrustDomain, ledgerAddrTwo, 0, false)
 		if err != nil {
 			t.Fatalf("MintJoinToken: %v", err)
 		}
@@ -497,10 +497,10 @@ func TestJoinLedger_TokenAfterMemberAdd(t *testing.T) {
 	if err := recordAdded(ctx, store, 2, ledgerAddrTwo, identity); err != nil {
 		t.Fatalf("RecordAdded: %v", err)
 	}
-	if _, _, err := MintJoinToken(ctx, store, testTrustDomain, ledgerAddrTwo, 0); err != nil {
+	if _, _, err := MintJoinToken(ctx, store, testTrustDomain, ledgerAddrTwo, 0, false); err != nil {
 		t.Fatalf("MintJoinToken after member add: %v", err)
 	}
-	resp := issueAndAdmit(ctx, newTestClusterCAProvider(t), store, spiffe.NodeURI(testTrustDomain, ledgerAddrTwo), csr, 2, nil, "", nil)
+	resp := issueAndAdmit(ctx, newTestClusterCAProvider(t), store, spiffe.NodeURI(testTrustDomain, ledgerAddrTwo), csr, 2, nil, "", false, nil)
 	if resp.Error != "" {
 		t.Fatalf("join with the added key: %s", resp.Error)
 	}
@@ -622,10 +622,10 @@ func TestJoinLedger_AnyStoreFailureFailsClosed(t *testing.T) {
 		call func(store kvstore.AtomicKVStore) bool
 	}{
 		{"first join", empty, func(store kvstore.AtomicKVStore) bool {
-			return len(issueAndAdmit(ctx, provider, store, uri, csr, 2, nil, "", nil).CertPEM) != 0
+			return len(issueAndAdmit(ctx, provider, store, uri, csr, 2, nil, "", false, nil).CertPEM) != 0
 		}},
 		{"join after a lapse", lapsed, func(store kvstore.AtomicKVStore) bool {
-			return len(issueAndAdmit(ctx, provider, store, uri, csr, 2, nil, "", nil).CertPEM) != 0
+			return len(issueAndAdmit(ctx, provider, store, uri, csr, 2, nil, "", false, nil).CertPEM) != 0
 		}},
 		{"member add", empty, func(store kvstore.AtomicKVStore) bool {
 			return recordAdded(ctx, store, 2, ledgerAddrTwo, identity) == nil
