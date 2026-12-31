@@ -43,18 +43,21 @@ type PebbleVectorStorage struct {
 	logger  interfaces.Logger
 	metrics *vectorMetrics
 
-	// ID allocation per namespace
-	idAllocators map[string]*atomic.Uint64
-	idMu         sync.RWMutex
+	// nsMu guards nsCache and idAllocators, and the stored records behind
+	// them: a namespace is created or deleted with it held exclusively, and
+	// an ID is allocated and its counter stored with it held shared.
+	nsMu sync.RWMutex
 
 	// Namespace info cache
 	nsCache map[string]*NamespaceInfo
-	nsMu    sync.RWMutex
+
+	// ID allocation per namespace
+	idAllocators map[string]*idAllocator
 
 	// gate admits operations against Close: every method that touches db
 	// holds it shared from its closed check to its last DB call (enter,
-	// leave), and Close holds it exclusively. Lock order is gate, then idMu
-	// or nsMu.
+	// leave), and Close holds it exclusively. Lock order is gate, then nsMu,
+	// then an idAllocator's mu.
 	gate   sync.RWMutex
 	closed atomic.Bool
 
@@ -69,6 +72,13 @@ type PebbleVectorStorage struct {
 	// write holds its lease (leased), so a Seal drains the store's writes
 	// in flight and refuses new ones with the typed sealed error.
 	seals *pebblestore.SealWatch
+}
+
+// idAllocator is one namespace's ID counter. mu is held from raising last to
+// storing it, so the stored counter never moves backwards.
+type idAllocator struct {
+	mu   sync.Mutex
+	last uint64 // the last ID issued
 }
 
 // barrierSealed reports whether err is a sealed barrier's refusal: pkg/seal's
@@ -142,7 +152,7 @@ func NewPebbleVectorStorage(config *Config, logger interfaces.Logger, opts ...St
 		config:       config,
 		logger:       logger.WithField("component", "vector_storage"),
 		metrics:      newVectorMetrics(),
-		idAllocators: make(map[string]*atomic.Uint64),
+		idAllocators: make(map[string]*idAllocator),
 		nsCache:      make(map[string]*NamespaceInfo),
 		readSem:      readSem,
 		writeSem:     writeSem,
@@ -261,9 +271,7 @@ func (s *PebbleVectorStorage) loadNamespaces() error {
 			_ = closer.Close() //nolint:gosec // G104: Error deliberately ignored - cleanup during error path
 		}
 
-		allocator := &atomic.Uint64{}
-		allocator.Store(currentID)
-		s.idAllocators[info.Name] = allocator
+		s.idAllocators[info.Name] = &idAllocator{last: currentID}
 
 		count++
 	}
@@ -922,9 +930,7 @@ func (s *PebbleVectorStorage) CreateNamespace(ctx context.Context, info *Namespa
 	}
 
 	// Install the ID allocator and the cache entry only once committed
-	allocator := &atomic.Uint64{}
-	allocator.Store(0)
-	s.idAllocators[info.Name] = allocator
+	s.idAllocators[info.Name] = &idAllocator{}
 	s.nsCache[info.Name] = info
 	s.metrics.namespaceOps.Inc()
 	s.metrics.namespacesCount.Inc()
@@ -1142,27 +1148,39 @@ func (s *PebbleVectorStorage) NextID(namespace string) (uint64, error) {
 	}
 	defer s.leave()
 
-	s.idMu.RLock()
-	allocator, exists := s.idAllocators[namespace]
-	s.idMu.RUnlock()
+	return s.allocateIDs(namespace, 1)
+}
 
+// allocateIDs raises namespace's counter by count, stores it and returns the
+// last ID of the range, for a caller already inside the close gate. nsMu is
+// held shared across the store, so a DeleteNamespace either comes first and
+// the namespace is not found, or removes the counter stored here.
+func (s *PebbleVectorStorage) allocateIDs(namespace string, count uint64) (uint64, error) {
+	s.nsMu.RLock()
+	defer s.nsMu.RUnlock()
+
+	allocator, exists := s.idAllocators[namespace]
 	if !exists {
 		return 0, ErrNamespaceNotFound
 	}
 
-	// Atomically increment and get new ID
-	newID := allocator.Add(1)
+	allocator.mu.Lock()
+	defer allocator.mu.Unlock()
 
-	// Persist ID sequence synchronously (NoSync is still fast)
+	allocator.last += count
+	last := allocator.last
+
+	// Persist the ID sequence before the next caller may raise it (NoSync is
+	// still fast)
 	seqKey := schema.EncodeIDSequenceKey(namespace)
-	if err := s.leased(func() error { return s.db.Set(seqKey, encodeUint64(newID), pebble.NoSync) }); err != nil {
-		// Log but don't fail - ID is already allocated in memory
+	if err := s.leased(func() error { return s.db.Set(seqKey, encodeUint64(last), pebble.NoSync) }); err != nil {
+		// Log but don't fail - the IDs are already allocated in memory
 		s.logger.Warnf("Failed to persist ID sequence for namespace %s: %v", namespace, err)
 	}
 
-	s.metrics.idAllocations.Inc()
+	s.metrics.idAllocations.Add(float64(count))
 
-	return newID, nil
+	return last, nil
 }
 
 // BatchAllocateIDs allocates multiple IDs atomically.
@@ -1176,29 +1194,17 @@ func (s *PebbleVectorStorage) BatchAllocateIDs(namespace string, count int) ([]u
 		return nil, ErrInvalidID
 	}
 
-	s.idMu.RLock()
-	allocator, exists := s.idAllocators[namespace]
-	s.idMu.RUnlock()
-
-	if !exists {
-		return nil, ErrNamespaceNotFound
+	last, err := s.allocateIDs(namespace, uint64(count))
+	if err != nil {
+		return nil, err
 	}
 
-	// Atomically allocate batch of IDs
-	startID := allocator.Add(uint64(count))
 	ids := make([]uint64, count)
-	for i := 0; i < count; i++ {
-		ids[i] = startID - uint64(count) + uint64(i) + 1 //nolint:gosec // G115: Safe conversion - count and i bounded by slice
+	next := last - uint64(count) + 1
+	for i := range ids {
+		ids[i] = next
+		next++
 	}
-
-	// Persist ID sequence synchronously (NoSync is still fast)
-	seqKey := schema.EncodeIDSequenceKey(namespace)
-	if err := s.leased(func() error { return s.db.Set(seqKey, encodeUint64(startID), pebble.NoSync) }); err != nil {
-		// Log but don't fail - IDs are already allocated in memory
-		s.logger.Warnf("Failed to persist ID sequence for namespace %s: %v", namespace, err)
-	}
-
-	s.metrics.idAllocations.Add(float64(count))
 
 	return ids, nil
 }
