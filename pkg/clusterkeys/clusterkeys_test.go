@@ -1268,7 +1268,8 @@ func TestHandler_InvalidPeerCert(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestSender_FetchNodeKey_NonP256 verifies that the sender returns
-// ErrNonP256NodeKey when the nodekey endpoint serves a non-P256 certificate.
+// ErrNonP256NodeKey, joined with keydelivery.ErrUnsupportedKey, and seals
+// nothing when the nodekey endpoint serves a P-384 certificate.
 // The non-P256 cert carries ExtKeyUsageServerAuth and a matching node SPIFFE
 // SAN so it passes the chain and SAN checks before failing the key-type check.
 func TestSender_FetchNodeKey_NonP256(t *testing.T) {
@@ -1308,9 +1309,15 @@ func TestSender_FetchNodeKey_NonP256(t *testing.T) {
 		TargetNodeID: "follower",
 		Mode:         keydelivery.ModeSelfManaged,
 	}
-	err = sender.Deliver(context.Background(), replica, meta, []byte("some-key-material"))
-	if !errors.Is(err, clusterkeys.ErrNonP256NodeKey) {
-		t.Errorf("expected ErrNonP256NodeKey, got %v", err)
+	env, err := sender.SealFor(context.Background(), replica, meta, []byte("some-key-material"))
+	if env != nil {
+		t.Errorf("SealFor sealed an envelope under %q to a P-384 key", env.Suite)
+	}
+	deliverErr := sender.Deliver(context.Background(), replica, meta, []byte("some-key-material"))
+	for call, err := range map[string]error{"SealFor": err, "Deliver": deliverErr} {
+		if !errors.Is(err, clusterkeys.ErrNonP256NodeKey) || !errors.Is(err, keydelivery.ErrUnsupportedKey) {
+			t.Errorf("%s = %v, want ErrNonP256NodeKey with keydelivery.ErrUnsupportedKey", call, err)
+		}
 	}
 }
 

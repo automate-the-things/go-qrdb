@@ -195,7 +195,7 @@ func (s *Sender) fetchNodeKey(ctx context.Context, adminURL, expectedNodeID stri
 
 	ecPub, ok := cert.PublicKey.(*ecdsa.PublicKey)
 	if !ok || ecPub.Curve != elliptic.P256() {
-		return nil, ErrNonP256NodeKey
+		return nil, errors.Join(ErrNonP256NodeKey, keydelivery.ErrUnsupportedKey)
 	}
 	return ecPub, nil
 }
