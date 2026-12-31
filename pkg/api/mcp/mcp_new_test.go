@@ -18,6 +18,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -3355,6 +3357,76 @@ func TestHandleTSDeleteSeries_Bounds(t *testing.T) {
 				}
 				if !got.Equal(tc.want) || !other.IsZero() {
 					t.Fatalf("bounds = %v and %v, want %v and none", got, other, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// TestHandleTSDeleteSeries_BoundLiterals: a bound is the number the caller
+// wrote, to the nanosecond. One that is no timestamp is refused before the
+// service is called: the nearest one would delete other points.
+func TestHandleTSDeleteSeries_BoundLiterals(t *testing.T) {
+	var captured *timeseries.DeleteRequest
+	handler := handleTSDeleteSeries(&mockTimeSeriesService{
+		deleteSeriesFn: func(_ context.Context, req *timeseries.DeleteRequest) error {
+			captured = req
+			return nil
+		},
+	})
+	for literal, want := range map[string]*int64{
+		"1700000000000000001":           new(int64(1700000000000000001)),
+		"9223372036854775807":           new(int64(math.MaxInt64)),
+		"-9223372036854775808":          new(int64(math.MinInt64)),
+		"-0":                            new(int64(0)),
+		"1.7e18":                        new(int64(1700000000000000000)),
+		"5.0":                           new(int64(5)),
+		`"1700000000000000001"`:         new(int64(1700000000000000001)),
+		"1.6":                           nil,
+		"-1.6":                          nil,
+		"1.00000000000000000001":        nil,
+		"1e-400":                        nil,
+		"9223372036854775808":           nil,
+		"-9223372036854775809":          nil,
+		"1e400":                         nil,
+		"3e-999999999":                  nil,
+		"5." + strings.Repeat("0", 100): nil,
+		`"1.6"`:                         nil,
+		`"9223372036854775808"`:         nil,
+		"true":                          nil,
+		"[1]":                           nil,
+	} {
+		for _, bound := range []string{"start", "end"} {
+			t.Run(bound+"/"+literal, func(t *testing.T) {
+				captured = nil
+				var req mcp.CallToolRequest
+				wire := `{"method":"tools/call","params":{"name":"qrdb_ts_delete_series","arguments":{"metric":"cpu","` + bound + `":` + literal + `}}}`
+				if err := json.Unmarshal([]byte(wire), &req); err != nil {
+					// A number float64 cannot hold never reaches the handler.
+					if want != nil {
+						t.Fatalf("decode the request: %v", err)
+					}
+					return
+				}
+				result, err := handler(context.Background(), req)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if want == nil {
+					if !result.IsError || captured != nil {
+						t.Fatalf("refused = %v with delete %+v, want a refusal", result.IsError, captured)
+					}
+					return
+				}
+				if result.IsError || captured == nil {
+					t.Fatalf("the delete was refused: %+v", result)
+				}
+				got := captured.StartTime
+				if bound == "end" {
+					got = captured.EndTime
+				}
+				if got.UnixNano() != *want {
+					t.Fatalf("bound = %d, want %d", got.UnixNano(), *want)
 				}
 			})
 		}

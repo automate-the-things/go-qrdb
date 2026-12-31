@@ -14,10 +14,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"time"
 
@@ -67,18 +69,72 @@ func parseExactInt64(req mcp.CallToolRequest, key string) (int64, error) {
 }
 
 // optionalBound reads the time bound key of a delete. Only a missing or null
-// argument is no bound, the zero time: 0 is 1970, and a value that is no
-// number is refused, because reading it as no bound would delete more than the
-// caller asked for.
+// argument is no bound, the zero time: 0 is 1970, and a value that is no whole
+// number of nanoseconds is refused, because reading it as no bound or as the
+// nearest one would delete more than the caller asked for.
 func optionalBound(req mcp.CallToolRequest, key string) (time.Time, error) {
-	if mcp.ParseArgument(req, key, nil) == nil {
+	v, err := argumentLiteral(req, key)
+	if err != nil {
+		return time.Time{}, &ToolArgumentError{Argument: key, Reason: err.Error()}
+	}
+	if v == nil {
 		return time.Time{}, nil
 	}
-	ns, err := parseExactInt64(req, key)
-	if err != nil {
-		return time.Time{}, &ToolArgumentError{Argument: key, Reason: "must be a whole number of nanoseconds"}
+	ns, ok := wholeNanoseconds(v)
+	if !ok {
+		return time.Time{}, &ToolArgumentError{Argument: key, Reason: "must be a whole number of nanoseconds that fits in 64 bits"}
 	}
 	return time.Unix(0, ns), nil
+}
+
+// argumentLiteral returns the argument key as the caller sent it, a number as
+// its literal, or nil when it is missing or null. The arguments decoded by the
+// MCP library hold a number as a float64, which has already rounded it.
+func argumentLiteral(req mcp.CallToolRequest, key string) (any, error) {
+	raw := []byte(req.Params.RawArguments)
+	if raw == nil {
+		// An in-process caller built the request without its wire form.
+		var err error
+		if raw, err = json.Marshal(req.Params.Arguments); err != nil {
+			return nil, err
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var args map[string]any
+	if err := dec.Decode(&args); err != nil {
+		return nil, err
+	}
+	return args[key], nil
+}
+
+// maxNumberLiteral is the length of the longest number wholeNanoseconds reads
+// that is not written as a plain integer. A timestamp has 19 digits.
+const maxNumberLiteral = 64
+
+// wholeNanoseconds returns the timestamp that v, a JSON number or a string of
+// decimal digits, stands for. A fraction and a number out of range are none.
+// JSON has one number type, so 1.7e18 and 5.0 are whole numbers.
+func wholeNanoseconds(v any) (int64, bool) {
+	switch n := v.(type) {
+	case string:
+		ns, err := strconv.ParseInt(n, 10, 64)
+		return ns, err == nil
+	case json.Number:
+		if ns, err := strconv.ParseInt(n.String(), 10, 64); err == nil {
+			return ns, true
+		}
+		if len(n) > maxNumberLiteral {
+			return 0, false
+		}
+		exact, ok := new(big.Rat).SetString(n.String())
+		if !ok || !exact.IsInt() || !exact.Num().IsInt64() {
+			return 0, false
+		}
+		return exact.Num().Int64(), true
+	default:
+		return 0, false
+	}
 }
 
 // aggFuncMap maps string aggregation function names to AggFunc constants
