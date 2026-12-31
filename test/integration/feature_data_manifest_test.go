@@ -166,9 +166,10 @@ func ledgerDataFeatures(t *testing.T, dataDir string) []feature.Feature {
 	return slices.DeleteFunc(recorded, func(f feature.Feature) bool { return !featuregate.IsDataFeature(f) })
 }
 
-// requireLeanBuildRefused runs the lean daemon with args and requires it to
-// exit non-zero, naming the feature it lacks and the tag that builds it.
-func requireLeanBuildRefused(t *testing.T, lean string, args []string) {
+// requireLeanBuildRefused runs the lean daemon with args, requires it to exit
+// non-zero, naming the feature it lacks and the tag that builds it, and returns
+// what it logged.
+func requireLeanBuildRefused(t *testing.T, lean string, args []string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -190,7 +191,12 @@ func requireLeanBuildRefused(t *testing.T, lean string, args []string) {
 			t.Fatalf("lean build exited %d without %q; output tail:\n%s", exitErr.ExitCode(), want, standaloneBackTail(out))
 		}
 	}
+	return string(out)
 }
+
+// raftHostStartLogs are the lines a member logs as it starts its Raft host:
+// the first once the Raft WAL is open, the second once the host exists.
+var raftHostStartLogs = []string{"raft WAL configured", "raft member identity"}
 
 // TestDataManifest_StandaloneRefusesLeanBuild proves a raft-free node's data
 // directory records timeseries-data with its first time-series write and not
@@ -221,8 +227,10 @@ func TestDataManifest_StandaloneRefusesLeanBuild(t *testing.T) {
 // TestDataManifest_MemberRefusesLeanBuild proves the same on a member of a
 // three-node cluster, whose ledger records timeseries-data when the cluster
 // activates it: the data directory of a member that holds time-series data is
-// refused by a build without qrdb_ts, and the member rejoins on the build that
-// has it and serves the data.
+// refused by a build without qrdb_ts, and the cluster starts again on the build
+// that has it and the member serves the data. The peers are down while the lean
+// build starts and it opens no Raft storage, so the refusal comes from the
+// member's own ledger and not from what the cluster has activated.
 func TestDataManifest_MemberRefusesLeanBuild(t *testing.T) {
 	full := buildManifestBinary(t, "qrdbd-manifest-full", upgradeReleaseN, false)
 	lean := buildManifestBinary(t, "qrdbd-manifest-lean", upgradeReleaseN, true)
@@ -239,9 +247,24 @@ func TestDataManifest_MemberRefusesLeanBuild(t *testing.T) {
 		t.Fatalf("data features the member recorded = %v, want them to hold %s", got, featuregate.TimeSeriesData)
 	}
 
-	requireLeanBuildRefused(t, lean, c.args[member])
+	for i := range c.nodes {
+		if i != member {
+			c.stopNode(t, i)
+		}
+	}
 
-	c.restartNode(t, member, full)
+	out := requireLeanBuildRefused(t, lean, c.args[member])
+	for _, line := range raftHostStartLogs {
+		if !c.logs[member].Contains(line) {
+			t.Fatalf("the member's start on the full build never logged %q, so its absence proves nothing", line)
+		}
+		if strings.Contains(out, line) {
+			t.Fatalf("lean build logged %q before it refused, want the refusal before the Raft host starts; output tail:\n%s",
+				line, standaloneBackTail([]byte(out)))
+		}
+	}
+
+	c.restartStopped(t, full)
 	requireManifestPoint(t, c.nodes[member], metric)
 }
 
