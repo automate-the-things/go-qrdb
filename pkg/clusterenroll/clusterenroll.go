@@ -503,17 +503,28 @@ func (e *MissingAdminPortError) Error() string {
 // key locally and submits a CSR that a running member signs: see Join. A node
 // without that configuration is added by issuing its certificate on the node
 // that holds the cluster CA and starting it with the explicit TLS file flags.
-type EnrollmentUnavailableError struct{}
+type EnrollmentUnavailableError struct {
+	// signingKey is set by ResolveCA, which was asked for the cluster CA
+	// signing key: no join configuration makes that request succeed.
+	signingKey bool
+}
 
 // Error returns a human-readable description that names the remedy.
 func (e *EnrollmentUnavailableError) Error() string {
-	return "clusterenroll: joining an existing cluster is unavailable in this release: " +
-		"the cluster CA private key is not distributed to joining nodes any more, and " +
-		"member-side certificate issuance (the joining node submits a CSR that a running " +
-		"member signs) has not shipped yet. To add a node now, issue its node certificate " +
-		"(with its SPIFFE node URI SAN) on the node that holds the cluster CA and start " +
-		"the new node with --tls-ca-file, --tls-cert-file and --tls-key-file instead of " +
-		"bootstrap flags"
+	if e.signingKey {
+		return "clusterenroll: ResolveCA has no cluster CA signing key to return on a joining " +
+			"node: the cluster CA private key is not distributed to joining nodes, whatever " +
+			"join endpoint is configured. Obtain a node certificate instead: Join, or JoinCSR " +
+			"for a node key held in a device, submits a CSR that a running member signs"
+	}
+	return "clusterenroll: joining an existing cluster is unavailable: bootstrap flags are set " +
+		"but no member join endpoint is configured. The cluster CA private key is not " +
+		"distributed to joining nodes; a joining node submits a CSR that a running member " +
+		"signs. Set --bootstrap-join-addr with --bootstrap-join-key or " +
+		"--bootstrap-join-p256-key, or set --bootstrap-join-url. Without a join endpoint, " +
+		"issue the node certificate (with its SPIFFE node URI SAN) on the node that holds " +
+		"the cluster CA and start the new node with --tls-ca-file, --tls-cert-file and " +
+		"--tls-key-file instead of bootstrap flags"
 }
 
 // Resolve implements the 5-path cluster-TLS enrollment strategy and returns
@@ -665,7 +676,7 @@ func ResolveCA(ctx context.Context, opts *Options, logger *slog.Logger) (caCertP
 	// Join: a joining node never receives the cluster CA key, so there is no
 	// CA signing key to resolve. Refused before any dial or write.
 	if opts.Bootstrap.HasFlags() {
-		return nil, nil, nil, &EnrollmentUnavailableError{}
+		return nil, nil, nil, &EnrollmentUnavailableError{signingKey: true}
 	}
 
 	// Single node or first node: generate a new CA and persist it. The
