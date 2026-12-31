@@ -98,10 +98,10 @@ type RebalanceMoveError struct {
 	TenantID string
 
 	// Step names the move phase that failed. Both kinds of move use
-	// "leader-routing", "wait-leader", "find-source", "add-observer" and
-	// "remove-node". A dedicated group's move adds "dropping", "volume-move",
-	// "add-placement" and "remove-placement"; a shared shard's adds
-	// "leader-transfer", "catch-up" and "promote".
+	// "leader-transfer", "leader-routing", "wait-leader", "find-source",
+	// "add-observer" and "remove-node". A dedicated group's move adds
+	// "dropping", "volume-move", "add-placement" and "remove-placement"; a
+	// shared shard's adds "catch-up" and "promote".
 	Step string
 
 	// Err is the underlying error that caused the step to fail.
