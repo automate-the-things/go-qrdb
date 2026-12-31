@@ -492,7 +492,9 @@ func (e *DEKKeyDirError) Error() string {
 func (e *DEKKeyDirError) Unwrap() error { return e.Err }
 
 // DEKKeyFileError is returned by the embedded server's DEK rotate when the
-// tenant's key file cannot be read, created or synced.
+// tenant's key file cannot be read, created or synced, and by its first
+// encrypt, create key and rewrap key when the file cannot be synced. No key
+// version is stored.
 type DEKKeyFileError struct {
 	Path string
 	Err  error

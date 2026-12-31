@@ -26,8 +26,10 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -407,7 +409,7 @@ func TestEnsureEmbeddedDEKKeyFile_Refusals(t *testing.T) {
 			if err := os.Mkdir(filepath.Join(dataDir, "keys"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			err := ensureEmbeddedDEKKeyFile(dataDir, "keys", name, false)
+			err := ensureEmbeddedDEKKeyFile(dataDir, "keys", name, false, syncEmbeddedDEKKeyDir)
 			var fe *DEKKeyFileError
 			if !errors.As(err, &fe) || !errors.Is(err, fs.ErrInvalid) {
 				t.Fatalf("err = %v, want *DEKKeyFileError over fs.ErrInvalid", err)
@@ -436,7 +438,7 @@ func TestEnsureEmbeddedDEKKeyFile_Refusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dataDir, outside := t.TempDir(), t.TempDir()
 			tc.prepare(t, dataDir, outside)
-			err := ensureEmbeddedDEKKeyFile(dataDir, "keys", "acme", false)
+			err := ensureEmbeddedDEKKeyFile(dataDir, "keys", "acme", false, syncEmbeddedDEKKeyDir)
 			var fe *DEKKeyFileError
 			if !errors.As(err, &fe) {
 				t.Fatalf("err = %v, want *DEKKeyFileError", err)
@@ -545,5 +547,318 @@ func TestEmbeddedServerBinding_DEKKeyDirOutsideDataDir(t *testing.T) {
 				t.Fatalf("err = %v, want *DEKKeyDirOutsideDataDirError", err)
 			}
 		})
+	}
+}
+
+// dekFirstWrites are the operations, besides Rotate, that store a tenant's
+// first wrapped version.
+var dekFirstWrites = []struct {
+	name string
+	run  func(svc service.DEKServicer) error
+}{
+	{"encrypt", func(svc service.DEKServicer) error {
+		_, err := svc.Encrypt(context.Background(), "", "", []byte("s3cret"), nil)
+		return err
+	}},
+	{"create key", func(svc service.DEKServicer) error {
+		_, err := svc.CreateKey(context.Background(), "", "orders")
+		return err
+	}},
+}
+
+// assertNoWrappedVersion fails when the desktop tenant holds a key.
+func assertNoWrappedVersion(t *testing.T, svc service.DEKServicer) {
+	t.Helper()
+	st, err := svc.Status(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := svc.ListKeys(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Versions) != 0 || len(named) != 0 {
+		t.Fatalf("the tenant holds %d default versions and %d named keys, want none", len(st.Versions), len(named))
+	}
+}
+
+// While a rotate has published the key file and its directory sync is still
+// open, no other operation stores a version wrapped under the file.
+func TestEmbeddedDEKService_FirstWriteWaitsForKeyFileSync(t *testing.T) {
+	for _, tc := range dekFirstWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			_, esb := startStoppableEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+			svc := newEmbeddedDEKService(esb.svcNode.DEK, dataDir, defaultEmbeddedDEKKeyDir)
+			opened, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			svc.syncDir = func(root *os.Root, dataDir, keyDir string) error {
+				once.Do(func() {
+					close(opened)
+					<-release
+				})
+				return syncEmbeddedDEKKeyDir(root, dataDir, keyDir)
+			}
+			var wg sync.WaitGroup
+			var rotateErr, writeErr error
+			wg.Go(func() { _, rotateErr = svc.Rotate(context.Background(), "", "") })
+			<-opened
+			if _, err := os.Stat(systemKeyFile(dataDir)); err != nil {
+				t.Errorf("key file while its sync is open: %v", err)
+			}
+			written := make(chan struct{})
+			wg.Go(func() {
+				defer close(written)
+				writeErr = tc.run(svc)
+			})
+			select {
+			case <-written:
+				t.Errorf("%s returned (%v) while the key file's sync was open", tc.name, writeErr)
+			case <-time.After(300 * time.Millisecond):
+			}
+			close(release)
+			wg.Wait()
+			if err := errors.Join(rotateErr, writeErr); err != nil {
+				t.Fatalf("after the sync: %v", err)
+			}
+			assertOnlyKeyFile(t, dataDir)
+		})
+	}
+}
+
+// After a rotate that published the key file and failed to sync it, the next
+// operation syncs it before it stores a version, and stores none when that
+// fails too.
+func TestEmbeddedDEKService_FirstWriteAfterFailedKeyFileSync(t *testing.T) {
+	for _, tc := range dekFirstWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			_, esb := startStoppableEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+			svc := newEmbeddedDEKService(esb.svcNode.DEK, dataDir, defaultEmbeddedDEKKeyDir)
+			errSync := errors.New("sync failed")
+			svc.syncDir = func(*os.Root, string, string) error { return errSync }
+			if _, err := svc.Rotate(context.Background(), "", ""); !errors.Is(err, errSync) {
+				t.Fatalf("Rotate: err = %v, want the sync error", err)
+			}
+			if _, err := os.Stat(systemKeyFile(dataDir)); err != nil {
+				t.Fatalf("key file after the failed sync: %v", err)
+			}
+			err := tc.run(svc)
+			var fe *DEKKeyFileError
+			if !errors.As(err, &fe) || !errors.Is(err, errSync) {
+				t.Errorf("%s: err = %v, want *DEKKeyFileError over the sync error", tc.name, err)
+			} else if fe.Path != systemKeyFile(dataDir) {
+				t.Errorf("refusal names %q, want %q", fe.Path, systemKeyFile(dataDir))
+			}
+			assertNoWrappedVersion(t, svc)
+
+			synced := 0
+			svc.syncDir = func(root *os.Root, dataDir, keyDir string) error {
+				synced++
+				return syncEmbeddedDEKKeyDir(root, dataDir, keyDir)
+			}
+			if err := tc.run(svc); err != nil {
+				t.Fatalf("%s once the sync works: %v", tc.name, err)
+			}
+			if synced == 0 {
+				t.Fatalf("%s stored a version without syncing the key file", tc.name)
+			}
+		})
+	}
+}
+
+// RewrapKey stores a new wrapping, so it needs the synced file as well; what
+// stores no version, or is refused for the key's own state, does not.
+func TestEmbeddedDEKService_SyncOnlyBeforeAWrappedVersion(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	_, esb := startStoppableEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+	svc := newEmbeddedDEKService(esb.svcNode.DEK, dataDir, defaultEmbeddedDEKKeyDir)
+	if _, err := svc.Rotate(ctx, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"orders", "gone"} {
+		if _, err := svc.CreateKey(ctx, "", name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := svc.DestroyKey(ctx, "", "gone"); err != nil {
+		t.Fatal(err)
+	}
+	errSync := errors.New("sync failed")
+	svc.syncDir = func(*os.Root, string, string) error { return errSync }
+
+	for _, name := range []string{"", "orders"} {
+		if _, err := svc.RewrapKey(ctx, "", name, 1); !errors.Is(err, errSync) {
+			t.Errorf("RewrapKey(%q): err = %v, want the sync error", name, err)
+		}
+		if _, err := svc.Encrypt(ctx, "", name, []byte("s3cret"), nil); err != nil {
+			t.Errorf("Encrypt(%q) under an existing version: %v", name, err)
+		}
+	}
+	var destroyed *dek.KeyDestroyedError
+	if _, err := svc.RewrapKey(ctx, "", "gone", 1); !errors.As(err, &destroyed) {
+		t.Errorf("RewrapKey of a destroyed key: err = %v, want *dek.KeyDestroyedError", err)
+	}
+	var exists *dek.KeyExistsError
+	if _, err := svc.CreateKey(ctx, "", "orders"); !errors.As(err, &exists) {
+		t.Errorf("CreateKey of a taken name: err = %v, want *dek.KeyExistsError", err)
+	}
+	var cross *dek.CrossTenantError
+	if _, err := svc.Encrypt(ctx, "someone-else", "", []byte("s3cret"), nil); !errors.As(err, &cross) {
+		t.Errorf("Encrypt for another tenant: err = %v, want *dek.CrossTenantError", err)
+	}
+
+	svc.syncDir = syncEmbeddedDEKKeyDir
+	for _, name := range []string{"", "orders"} {
+		if _, err := svc.RewrapKey(ctx, "", name, 1); err != nil {
+			t.Errorf("RewrapKey(%q) once the sync works: %v", name, err)
+		}
+	}
+}
+
+// Rotating a disabled or a destroyed named key answers with the key's own
+// error whatever the key file is, and leaves the file alone.
+func TestEmbeddedServerBinding_DEKRotateUnusableNamedKey(t *testing.T) {
+	ends := []struct {
+		name string
+		end  func(svc service.DEKServicer) error
+		is   func(err error) bool
+	}{
+		{"disabled", func(svc service.DEKServicer) error {
+			_, err := svc.DisableKey(context.Background(), "", "orders")
+			return err
+		}, func(err error) bool {
+			var disabled *dek.KeyDisabledError
+			return errors.As(err, &disabled)
+		}},
+		{"destroyed", func(svc service.DEKServicer) error {
+			_, err := svc.DestroyKey(context.Background(), "", "orders")
+			return err
+		}, func(err error) bool {
+			var destroyed *dek.KeyDestroyedError
+			return errors.As(err, &destroyed)
+		}},
+	}
+	files := []struct {
+		name    string
+		content []byte // nil removes the file
+	}{
+		{"missing file", nil},
+		{"invalid file", []byte("short")},
+	}
+	for _, e := range ends {
+		for _, f := range files {
+			t.Run(e.name+" "+f.name, func(t *testing.T) {
+				dataDir := t.TempDir()
+				b, esb := startStoppableEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+				provisionTenantKEK(t, filepath.Join(dataDir, defaultEmbeddedDEKKeyDir), tenantid.System)
+				if _, err := esb.svcNode.DEK.CreateKey(context.Background(), "", "orders"); err != nil {
+					t.Fatalf("create key: %v", err)
+				}
+				if err := e.end(esb.svcNode.DEK); err != nil {
+					t.Fatalf("%s: %v", e.name, err)
+				}
+				if err := os.Remove(systemKeyFile(dataDir)); err != nil {
+					t.Fatal(err)
+				}
+				if f.content != nil {
+					if err := os.WriteFile(systemKeyFile(dataDir), f.content, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := rotateNamedDEK(t, b, "orders"); !e.is(err) {
+					t.Fatalf("err = %v, want the %s key's own error", err, e.name)
+				}
+				got, err := os.ReadFile(systemKeyFile(dataDir))
+				if f.content == nil {
+					if !errors.Is(err, fs.ErrNotExist) {
+						t.Fatalf("key file after the refusal: %v, want not exist", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, f.content) {
+					t.Fatal("the refused rotate changed the key file")
+				}
+			})
+		}
+	}
+}
+
+// A destroyed named key holds nothing a key file could unwrap, so a tenant
+// that has no other key gets a new file; a disabled key still needs its own.
+func TestEmbeddedServerBinding_DEKRotateLostKeyFileNamedKeyState(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		end     func(svc service.DEKServicer) error
+		refused bool
+	}{
+		{"destroyed", func(svc service.DEKServicer) error {
+			_, err := svc.DestroyKey(context.Background(), "", "orders")
+			return err
+		}, false},
+		{"disabled", func(svc service.DEKServicer) error {
+			_, err := svc.DisableKey(context.Background(), "", "orders")
+			return err
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			b, esb := startStoppableEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+			provisionTenantKEK(t, filepath.Join(dataDir, defaultEmbeddedDEKKeyDir), tenantid.System)
+			if _, err := esb.svcNode.DEK.CreateKey(context.Background(), "", "orders"); err != nil {
+				t.Fatalf("create key: %v", err)
+			}
+			if err := tc.end(esb.svcNode.DEK); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if err := os.Remove(systemKeyFile(dataDir)); err != nil {
+				t.Fatal(err)
+			}
+			st, err := b.DEKRotate("")
+			if tc.refused {
+				var missing *DEKKeyFileMissingError
+				if !errors.As(err, &missing) {
+					t.Fatalf("err = %v, want *DEKKeyFileMissingError", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("DEKRotate: %v", err)
+			}
+			if st.CurrentVersion != 1 {
+				t.Fatalf("after rotate: current %d, want 1", st.CurrentVersion)
+			}
+			assertOnlyKeyFile(t, dataDir)
+		})
+	}
+}
+
+// A key directory named through a link and back up is one directory for the
+// start, the rotate and the key-wrap provider: the one the cleaned path names.
+func TestEmbeddedServerBinding_DEKKeyDirParentComponent(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dataDir, "elsewhere", "deep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("elsewhere", "deep"), filepath.Join(dataDir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	b := startEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir, DEKKeyDir: "alias/../keys"})
+	if _, err := os.Stat(filepath.Join(dataDir, "elsewhere", "keys")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("key directory beside the link's target: %v, want not exist", err)
+	}
+	st, err := b.DEKRotate("")
+	if err != nil {
+		t.Fatalf("DEKRotate: %v", err)
+	}
+	if st.CurrentVersion != 1 {
+		t.Fatalf("after rotate: current %d, want 1", st.CurrentVersion)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "keys", tenantid.System)); err != nil {
+		t.Fatalf("key file: %v", err)
 	}
 }

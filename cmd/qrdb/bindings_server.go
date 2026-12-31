@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,6 +60,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
@@ -416,11 +418,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		opts = append(opts, embedded.WithCredentialService(svcNode.Credential))
 	}
 	if svcNode.DEK != nil {
-		opts = append(opts, embedded.WithDEKService(&embeddedDEKService{
-			DEKServicer: svcNode.DEK,
-			dataDir:     dataDir,
-			keyDir:      embeddedDEKKeyDirRel(cfg),
-		}))
+		opts = append(opts, embedded.WithDEKService(newEmbeddedDEKService(svcNode.DEK, dataDir, embeddedDEKKeyDirRel(cfg))))
 	}
 	if svcNode.Policy != nil {
 		opts = append(opts, embedded.WithPolicyService(svcNode.Policy))
@@ -639,12 +637,14 @@ func embeddedDEKKeyDir(cfg *EmbeddedConfig, dataDir string) (string, error) {
 }
 
 // embeddedDEKKeyDirRel is the tenant DEK key directory cfg names, relative
-// to the data directory.
+// to the data directory and cleaned. The key-wrap provider opens the joined
+// path, which is cleaned as well; a raw "alias/../keys" would name another
+// directory here when alias is a link.
 func embeddedDEKKeyDirRel(cfg *EmbeddedConfig) string {
 	if cfg.DEKKeyDir == "" {
 		return defaultEmbeddedDEKKeyDir
 	}
-	return cfg.DEKKeyDir
+	return filepath.Clean(cfg.DEKKeyDir)
 }
 
 const (
@@ -657,16 +657,34 @@ const (
 )
 
 // embeddedDEKService is the embedded server's DEK service: the node's own,
-// except that Rotate first makes sure the caller's tenant has its key file.
-// The desktop has no operator to place one, as qrdbd's does.
+// except that Rotate first makes sure the caller's tenant has its key file,
+// and that no operation stores a version wrapped under a key file whose
+// directory entry may not be durable: a crash could lose the file and keep the
+// version. The desktop has no operator to place the file, as qrdbd's does.
 type embeddedDEKService struct {
 	service.DEKServicer
 	dataDir string
 	keyDir  string // relative to dataDir
 
-	// mu serialises rotations, so one of them creates the key file and the
-	// others find it.
+	// syncDir makes the key directory's entries durable:
+	// syncEmbeddedDEKKeyDir, or a test's own.
+	syncDir embeddedDEKSyncFunc
+
+	// mu is held by every operation that can store a wrapped version, from
+	// before it looks at the key file until the version is stored. One
+	// rotation creates the file and the others find it, and nothing is
+	// wrapped under a file that is published but not yet synced.
 	mu sync.Mutex
+}
+
+// embeddedDEKSyncFunc syncs keyDir, relative to dataDir, and the directories
+// between the two. root is open on dataDir.
+type embeddedDEKSyncFunc func(root *os.Root, dataDir, keyDir string) error
+
+// newEmbeddedDEKService returns inner with the tenant's key file, in keyDir
+// under dataDir, looked after.
+func newEmbeddedDEKService(inner service.DEKServicer, dataDir, keyDir string) *embeddedDEKService {
+	return &embeddedDEKService{DEKServicer: inner, dataDir: dataDir, keyDir: keyDir, syncDir: syncEmbeddedDEKKeyDir}
 }
 
 // Rotate adds a version to the named key keyName, or to the default keyring
@@ -684,15 +702,22 @@ func (s *embeddedDEKService) Rotate(ctx context.Context, tenantID, keyName strin
 	if err != nil {
 		return nil, err
 	}
+	if st.DisabledAt != nil || st.DestroyedAt != nil {
+		// Neither state is ever left, so this answers with the key's own error
+		// and stores nothing; the key file plays no part in it.
+		return s.DEKServicer.Rotate(ctx, tenantID, keyName)
+	}
 	hasKeys := len(st.Versions) > 0
 	if !hasKeys {
 		named, err := s.ListKeys(ctx, tenantID)
 		if err != nil {
 			return nil, err
 		}
-		hasKeys = len(named) > 0
+		// A destroyed key is a tombstone without a wrapped key; a disabled one
+		// still holds its own.
+		hasKeys = slices.ContainsFunc(named, func(k dek.KeyInfo) bool { return k.DestroyedAt == nil })
 	}
-	if err := ensureEmbeddedDEKKeyFile(s.dataDir, s.keyDir, st.TenantID, hasKeys); err != nil {
+	if err := ensureEmbeddedDEKKeyFile(s.dataDir, s.keyDir, st.TenantID, hasKeys, s.syncDir); err != nil {
 		return nil, err
 	}
 	return s.DEKServicer.Rotate(ctx, tenantID, keyName)
@@ -700,9 +725,76 @@ func (s *embeddedDEKService) Rotate(ctx context.Context, tenantID, keyName strin
 
 // ensureEmbeddedDEKKeyFile checks the key file name in keyDir (relative to
 // dataDir), creating it when it is missing and the tenant holds no keys yet.
-// Everything goes through an os.Root on dataDir. On return the file's
-// directory entry is durable.
-func ensureEmbeddedDEKKeyFile(dataDir, keyDir, name string, hasKeys bool) error {
+// Everything goes through an os.Root on dataDir. On return without an error
+// syncDir has made the file's directory entry durable.
+// Encrypt is the node's Encrypt. The first one of a tenant's default keyring
+// stores version 1, so it runs after the key file is synced; every other one
+// stores nothing and does not wait.
+func (s *embeddedDEKService) Encrypt(ctx context.Context, tenantID, keyName string, plaintext, aad []byte) (*dek.Sealed, error) {
+	if keyName == "" {
+		st, err := s.Status(ctx, tenantID, "")
+		if err != nil {
+			return nil, err
+		}
+		if len(st.Versions) == 0 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if err := s.syncKeyFile(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return s.DEKServicer.Encrypt(ctx, tenantID, keyName, plaintext, aad)
+}
+
+// CreateKey is the node's CreateKey, run after the key file is synced. A name
+// already taken is refused without looking at the file.
+func (s *embeddedDEKService) CreateKey(ctx context.Context, tenantID, keyName string) (*dek.Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A key that has a status keeps its name for good, so nothing is stored.
+	if _, err := s.Status(ctx, tenantID, keyName); err != nil {
+		if err := s.syncKeyFile(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return s.DEKServicer.CreateKey(ctx, tenantID, keyName)
+}
+
+// RewrapKey is the node's RewrapKey, run after the key file is synced. A
+// destroyed key is refused without looking at the file.
+func (s *embeddedDEKService) RewrapKey(ctx context.Context, tenantID, keyName string, version uint64) (*dek.Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.Status(ctx, tenantID, keyName)
+	if err != nil {
+		return nil, err
+	}
+	if st.DestroyedAt == nil {
+		if err := s.syncKeyFile(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return s.DEKServicer.RewrapKey(ctx, tenantID, keyName, version)
+}
+
+// syncKeyFile makes the entry of the caller's key file durable, whoever
+// created it. It creates none: without a file the operation that follows
+// fails to wrap. The caller holds mu.
+func (s *embeddedDEKService) syncKeyFile(ctx context.Context) error {
+	path := filepath.Join(s.dataDir, s.keyDir, tenant.FromContext(ctx))
+	root, err := os.OpenRoot(s.dataDir)
+	if err != nil {
+		return &DEKKeyFileError{Path: path, Err: err}
+	}
+	defer func() { _ = root.Close() }()
+	if err := s.syncDir(root, s.dataDir, s.keyDir); err != nil {
+		return &DEKKeyFileError{Path: path, Err: err}
+	}
+	return nil
+}
+
+func ensureEmbeddedDEKKeyFile(dataDir, keyDir, name string, hasKeys bool, syncDir embeddedDEKSyncFunc) error {
 	path := filepath.Join(dataDir, keyDir, name)
 	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
 		return &DEKKeyFileError{Path: path, Err: fs.ErrInvalid}
@@ -733,7 +825,7 @@ func ensureEmbeddedDEKKeyFile(dataDir, keyDir, name string, hasKeys bool) error 
 	}
 	// Synced for a file found as well: an earlier attempt may have created
 	// it and failed here.
-	if err := syncEmbeddedDEKKeyDir(root, dataDir, keyDir); err != nil {
+	if err := syncDir(root, dataDir, keyDir); err != nil {
 		return &DEKKeyFileError{Path: path, Err: err}
 	}
 	return nil
