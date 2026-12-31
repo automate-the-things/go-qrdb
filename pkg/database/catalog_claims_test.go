@@ -210,7 +210,7 @@ func TestKVCatalog_FailedCreateReleasesItsRootClaim(t *testing.T) {
 	home := &recordFailingStore{MemoryKVStore: kvstore.NewMemoryKVStore(), fail: boom}
 	cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}})
 
-	err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory})
+	err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory})
 	var writeErr *CatalogWriteError
 	if !errors.As(err, &writeErr) || !errors.Is(err, boom) {
 		t.Fatalf("Create err = %v, want *CatalogWriteError wrapping the home write error", err)
@@ -221,7 +221,7 @@ func TestKVCatalog_FailedCreateReleasesItsRootClaim(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := cat.Create(cancelled, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i2", Backend: BackendMemory}); err == nil {
+	if err := cat.Create(cancelled, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i2", Backend: BackendMemory}); err == nil {
 		t.Fatal("Create on a cancelled context with a failing home succeeded")
 	}
 	if claimExists(t, system, "iso", "i2") {
@@ -232,7 +232,7 @@ func TestKVCatalog_FailedCreateReleasesItsRootClaim(t *testing.T) {
 func TestKVCatalog_ListAllReapsAClaimWithoutARecord(t *testing.T) {
 	ctx := context.Background()
 	cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": kvstoretest.NewGuardedMemoryStore()}})
-	live := DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
+	live := DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
 	if err := cat.Create(ctx, live); err != nil {
 		t.Fatalf("Create app: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestKVCatalog_ListAllReapsAClaimWithoutARecord(t *testing.T) {
 // read, never with a partial success.
 func TestKVCatalog_ClaimStoreFailures(t *testing.T) {
 	boom := errors.New("store down")
-	app := DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
+	app := DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
 	isWrite := func(err error) bool { var e *CatalogWriteError; return errors.As(err, &e) }
 	isRead := func(err error) bool { var e *CatalogReadError; return errors.As(err, &e) }
 	isStore := func(err error) bool { var e *CatalogStoreError; return errors.As(err, &e) }
@@ -414,7 +414,7 @@ func TestKVCatalog_ListAllSkipsAndNamesTenants(t *testing.T) {
 	cat, _, _, homes := newFaultCatalog(t)
 	homes.extra = []string{tenantid.System, "shared", "s1", "s2"}
 	homes.inHomeErr = map[string]error{"s1": tenant.ErrTenantSealed, "s2": tenant.ErrTenantSealed}
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}); err != nil {
 		t.Fatalf("Create app: %v", err)
 	}
 	metas, err := cat.ListAll(ctx)
@@ -438,7 +438,7 @@ func TestKVCatalog_CrashBetweenRecordAndClaimDeleteIsReaped(t *testing.T) {
 	home := kvstoretest.NewGuardedMemoryStore()
 	cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}})
 	for _, name := range []string{"app", "keep", "drop"} {
-		if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: name, Incarnation: name + "-1", Backend: BackendMemory}); err != nil {
+		if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: name, Incarnation: name + "-1", Backend: BackendMemory}); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
 		}
 	}
@@ -483,7 +483,7 @@ func TestKVCatalog_ReapSkipsASealedTenant(t *testing.T) {
 		sealed:        map[string]bool{},
 	}
 	cat, system := newTestCatalog(t, homes)
-	if err := cat.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}); err != nil {
+	if err := cat.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}); err != nil {
 		t.Fatalf("Create app: %v", err)
 	}
 	putClaim(t, system, DatabaseMeta{TenantID: "iso", Name: "ghost", Incarnation: "g1", Backend: BackendMemory})
@@ -507,7 +507,7 @@ func TestKVCatalog_CreateTimeoutAfterCommitKeepsTheClaim(t *testing.T) {
 	ctx := context.Background()
 	home := &indeterminateStore{MemoryKVStore: kvstore.NewMemoryKVStore(), armed: true}
 	cat, system := newTestCatalog(t, &isolatedHomes{homes: map[string]kvstore.KVStore{"iso": home}})
-	meta := DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
+	meta := DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}
 
 	err := cat.Create(ctx, meta)
 	if !createOutcomeUnknown(err) {
@@ -638,7 +638,7 @@ func TestKVCatalog_ReapKeepsOtherCatalogsPendingClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVCatalog B: %v", err)
 	}
-	if err := catA.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "other", Incarnation: "o1", Backend: BackendMemory}); err != nil {
+	if err := catA.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "other", Incarnation: "o1", Backend: BackendMemory}); err != nil {
 		t.Fatalf("Create other: %v", err)
 	}
 	reaped := false
@@ -657,7 +657,7 @@ func TestKVCatalog_ReapKeepsOtherCatalogsPendingClaim(t *testing.T) {
 		}
 		reaped = true
 	}
-	if err := catA.Create(ctx, DatabaseMeta{TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}); err != nil {
+	if err := catA.Create(ctx, DatabaseMeta{ID: "test-id", TenantID: "iso", Name: "app", Incarnation: "i1", Backend: BackendMemory}); err != nil {
 		t.Fatalf("Create app: %v", err)
 	}
 	if !reaped {

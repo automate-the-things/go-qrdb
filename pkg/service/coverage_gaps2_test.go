@@ -103,7 +103,7 @@ func TestTenantRequiredError_Error(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // vector.go – pure helpers (0%): convertToStringMap, convertFromStringMap,
-//             matchesMetadataFilter, unscopedNamespace
+//             matchesMetadataFilter, unscopedNamespace, tenantMetricLabels
 // ---------------------------------------------------------------------------
 
 func TestConvertToStringMap_Nil(t *testing.T) {
@@ -208,6 +208,26 @@ func TestUnscopedNamespace_NoSeparator(t *testing.T) {
 	}
 	if logical != "legacy-ns" {
 		t.Fatalf("expected legacy-ns, got %q", logical)
+	}
+}
+
+func TestTenantMetricLabels_System(t *testing.T) {
+	labels := tenantMetricLabels("\x1fdocs")
+	if _, ok := labels["namespace"]; ok {
+		t.Fatalf("namespace label must be absent, got %q", labels["namespace"])
+	}
+	if labels["tenant"] != "system" {
+		t.Fatalf("expected tenant=system, got %q", labels["tenant"])
+	}
+}
+
+func TestTenantMetricLabels_UserTenant(t *testing.T) {
+	labels := tenantMetricLabels("acme\x1fvectors")
+	if _, ok := labels["namespace"]; ok {
+		t.Fatalf("namespace label must be absent, got %q", labels["namespace"])
+	}
+	if labels["tenant"] != "acme" {
+		t.Fatalf("expected tenant=acme, got %q", labels["tenant"])
 	}
 }
 
@@ -672,6 +692,7 @@ func newVecSvc(t *testing.T) VectorService {
 	if err != nil {
 		t.Fatalf("NewVectorService: %v", err)
 	}
+	attachPrefixHomes(t, svc)
 	return svc
 }
 
@@ -1132,6 +1153,7 @@ func newVecSvcPreloaded(t *testing.T, nsName string, dim uint32) (VectorService,
 	if err != nil {
 		t.Fatalf("NewVectorService: %v", err)
 	}
+	attachPrefixHomes(t, svc)
 	return svc, store
 }
 
@@ -1501,6 +1523,7 @@ func TestFilterNamespacesByTenant_WithMatchingTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewVectorService: %v", err)
 	}
+	attachPrefixHomes(t, svc)
 
 	// ListNamespaces with tenant filter should only return acme's namespaces.
 	ctx := tenant.WithTenantID(context.Background(), "acme")

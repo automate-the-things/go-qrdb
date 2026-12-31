@@ -36,6 +36,10 @@ func TestStandaloneNode_ObjstoreHomeUsesNodeProvider(t *testing.T) {
 	ctx := context.Background()
 	bucket := t.TempDir()
 	cfg := newTenantIsolationConfig(t)
+	// A FIPS build applies a strict cluster floor, and a node with
+	// authentication disabled refuses a tenant that inherits it.
+	authEnabled := true
+	cfg.Auth.Enabled = &authEnabled
 	cfg.Storage.Backend = string(database.BackendObjstore)
 	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendObjstore)}}
 	cfg.Storage.Objstore = qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": bucket}}

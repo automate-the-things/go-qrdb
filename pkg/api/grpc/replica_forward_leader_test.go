@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,6 +56,14 @@ func (f *followerService) RemoveMember(context.Context, *pb.RemoveMemberRequest)
 func newFollowerIngress(t *testing.T, ca *replicaforwardtest.CA, leader *fakeTarget, leaderAddr string) (pb.QRDBServiceClient, *followerService) {
 	t.Helper()
 	c, follower := newFollowerCluster(t, ca, 5*time.Second, leader, leaderAddr)
+	return c.client, follower
+}
+
+// newFollowerIngressWithTimeout is newFollowerIngress with the forward
+// bound (replicaforward.Config.Timeout) set to timeout.
+func newFollowerIngressWithTimeout(t *testing.T, ca *replicaforwardtest.CA, leader *fakeTarget, leaderAddr string, timeout time.Duration) (pb.QRDBServiceClient, *followerService) {
+	t.Helper()
+	c, follower := newFollowerCluster(t, ca, timeout, leader, leaderAddr)
 	return c.client, follower
 }
 
@@ -113,6 +122,31 @@ func TestReplicaForwardGRPC_NotLeaderRelaysTheLeadersOwnError(t *testing.T) {
 	_, err := client.RemoveMember(context.Background(), &pb.RemoveMemberRequest{ShardId: 1, ReplicaId: 7})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("RemoveMember on a follower = %v; want the leader's FailedPrecondition relayed", err)
+	}
+}
+
+// A leader may hold a membership change for up to
+// service.MembershipLeaderWait while its shard elects, then answer the
+// retryable "no raft leader known". The forward allows that wait on top of
+// its own bound, so the follower relays the leader's answer instead of
+// giving up at the forward bound and answering with its own refusal.
+func TestReplicaForwardGRPC_NotLeaderWaitsOutTheLeadersElectionWait(t *testing.T) {
+	const forwardBound = 300 * time.Millisecond
+	ca := replicaforwardtest.NewCA(t)
+	leader := startTarget(t, ca, "node-3", "raft-leader")
+	leader.setAnswer(func(ctx context.Context) error {
+		select {
+		case <-time.After(3 * forwardBound):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return status.Error(codes.Unavailable, "service: shard 9: no raft leader known after 10s")
+	})
+	client, _ := newFollowerIngressWithTimeout(t, ca, leader, "raft-leader", forwardBound)
+
+	_, err := client.RemoveMember(context.Background(), &pb.RemoveMemberRequest{ShardId: 9, ReplicaId: 7})
+	if status.Code(err) != codes.Unavailable || !strings.Contains(status.Convert(err).Message(), "no raft leader known") {
+		t.Fatalf("RemoveMember on a follower = %v; want the leader's retryable Unavailable relayed after its election wait", err)
 	}
 }
 
