@@ -563,9 +563,10 @@ refuse a RESERVED id
 
 The tenant's users and roles are removed by the delete itself; no caller lists
 and deletes them first. Their records and their name and email indexes are
-under `<tenant>/`, which the keyspace reclaim covers. The identity index that
-routes a by-id read (`system/__sys:identity_idx/tenant/{kind}/{id}`) is in the
-system tenant's namespace, so the reclaim never reaches it.
+under `<tenant>/`, which the keyspace reclaim covers. No create claims an id in
+the identity index (`system/__sys:identity_idx/tenant/{kind}/{id}`) and no
+by-id read uses it. Claims a store already holds are in the system tenant's
+namespace, which the reclaim never reaches.
 `IdentityReleaser.RemoveTenantClaims` removes them by the tenant's own entries
 in the per-tenant index (`system/__sys:identity_idx/by-tenant/{tenant}/{kind}/{id}`,
 holding the claim's token): it lists that one prefix and, for each entry,
@@ -617,10 +618,11 @@ entry in one guarded batch, and the create returns the context's error.
 
 A create cannot write a claim after the teardown has listed the entries. Each
 deletable tenant has a claim fence, `system/__sys:identity_idx/fence/{tenant}`,
-holding a random nonce that is never deleted. `Record`, and every caller of
-`PrepareClaim` (`createUserAtomic`, `createRoleAtomic`, through
-`tenant.ClaimFenceGuards`), reads the fence and the tombstone before its batch
-and guards the batch on the fence being unchanged. `RemoveTenantClaims` writes
+holding a random nonce that is never deleted. `Record`, `PrepareClaim`, and a
+user or role create under `WithAtomicIdentity` (`createUserAtomic`,
+`createRoleAtomic`, through `tenant.ClaimFenceGuards`, which claims nothing)
+read the fence and the tombstone before their batch and guard the batch on the
+fence being unchanged. `RemoveTenantClaims` writes
 a fresh nonce before it lists the per-tenant entries, so a batch whose fence
 read came before the release is refused and writes nothing; a refused batch
 reads again, and finds the tombstone (`*TenantDeletedError`, or
@@ -629,10 +631,10 @@ whose fence read came after the release finds the tombstone before it writes.
 A teardown re-issued after a failure moves the fence again.
 
 The built-in roles a prefix tenant is seeded with at create
-(`roleSeederAdapter`, `tenant.RoleSeeder`) are indexed the same way: the
-role records go to the tenant's namespace in the shared store and the claim
-and per-tenant entry to `system/__sys:identity_idx/`, all in one guarded batch
-over the shared store, so `RemoveTenantClaims` releases them like any other.
+(`roleSeederAdapter`, `tenant.RoleSeeder`) are written under the same fence:
+the role records go to the tenant's namespace in the shared store, in one
+guarded batch over the shared store that is guarded on the fence in
+`system/__sys:identity_idx/`. They claim no id.
 
 Writing a
 deletable tenant's claim needs a resolver that is a `HomeLocator`, since
@@ -1520,7 +1522,7 @@ Store key:
 | Permission-scope overrides | `__sys:perm_scope/{perm}` (`pkg/permission/tenant_scope_store.go`) | resolver (`NewTenantScopeStore`; not wired in `qrdbd`) | — | — | **No**: home store |
 | Invitations | DAO entity types `invites`, `invite_redemptions` (`pkg/invite/store.go`) | resolver (wired by the SDK only, `sdk/go/types_invite.go`) | — | — | **No**: home store |
 | DEK keyring | `__sys:dek/keyring` (`pkg/dek/keyring.go`) | home store, or `{t}/` for a shared tenant | `pkg/dek` | `pkg/dek` | **No**: in the home store |
-| Identity index | `system/__sys:identity_idx/tenant/{kind}/{id}` (`pkg/tenant/identity_index.go`) | SYS, plaintext; none for an isolated tenant | `pkg/tenant/identity_index.go` | `tenant.OwningTenant`, user/role/factor routing | **No: removed** |
+| Identity index | `system/__sys:identity_idx/tenant/{kind}/{id}` (`pkg/tenant/identity_index.go`) | SYS, plaintext; none for an isolated tenant | `pkg/tenant/identity_index.go` | `tenant.OwningTenant`, the auth-factor migration | **No: removed** |
 | Identity index, per-tenant entries | `system/__sys:identity_idx/by-tenant/{t}/{kind}/{id}` (`pkg/tenant/identity_index.go`), value = the claim's token | SYS, plaintext; none for an isolated tenant or the system tenant | `pkg/tenant/identity_index.go` (`Record`, `PrepareClaim`) | `RemoveTenantClaims` (tenant teardown) | **No: removed** |
 | Identity index, claim fence | `system/__sys:identity_idx/fence/{t}` (`pkg/tenant/identity_index.go`), value = a random nonce | SYS, plaintext; none for an isolated tenant or the system tenant | `RemoveTenantClaims` (each teardown pass writes a fresh nonce) | `Record`, `PrepareClaim` callers (batch guard) | **No: removed** with the index; until then never deleted, so a create that read the fence before a teardown is refused |
 | Tenant CA key and certificate | `__sys:cert_ca/{t}/…` (`prefixCertCA`, `pkg/cert/default_provider.go`; key through `pkg/cakey`) | home store for an isolated tenant (`pkg/cert/home_routing.go`); SYS otherwise | `DefaultCertProvider.Initialize` | `DefaultCertProvider.getCAMaterial` | **No**: in the home store. The public certificate is published at `__sys:cert_ca_pub/{t}/` (`prefixCertCAPub`), which the trust path (`IsTenantIssuer`, `CACertPEMs`) reads |

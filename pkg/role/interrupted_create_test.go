@@ -304,11 +304,11 @@ func TestCreateRole_Atomic_ConcurrentCreatesConverge(t *testing.T) {
 }
 
 // TestCreateRole_Atomic_DifferentIDsSameNameRefused reproduces the finding
-// go-qrdb#555's round-3 review raised: guarding on the identity claim key
+// go-qrdb#555's round-3 review raised: guarding on the record's id
 // ALONE lets two concurrent creates with DIFFERENT ids but the SAME
-// tenant/name each satisfy their own distinct claim guard and both commit,
+// tenant/name each satisfy their own distinct id guard and both commit,
 // so the last one silently overwrites the name index while both primary
-// records, tenant indexes, and claims remain — orphaned, unreachable by
+// records and tenant indexes remain — orphaned, unreachable by
 // name, but still occupying storage forever. The batch must guard the name
 // key too, so exactly one of these concurrent creates wins and every other
 // one is refused, cleanly, with RoleNameExistsError.

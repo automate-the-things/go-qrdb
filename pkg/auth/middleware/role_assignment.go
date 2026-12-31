@@ -41,14 +41,11 @@ import (
 //
 // The target tenant is resolved by READING THE EXISTING RECORD (userSvc.
 // GetUser(ctx, userID).TenantID), never trusted from the caller's ambient
-// context tenant. UpdateUser itself resolves its target purely by id
-// (tenant.OwningTenant against the identity index), so a caller's ambient
-// tenant frequently disagrees with the tenant the write will actually land
-// in -- most obviously a system-tenant administrator updating a tenant-A
-// user, whose ambient tenant is "system" while the record, and every
-// RoleIDs entry on it, lives in tenant A. Authorizing against the ambient
-// tenant checked the wrong tenant's scope rule and could refuse or admit on
-// the wrong basis entirely.
+// context tenant. The routed user service looks an id up in the caller's own
+// tenant, as UpdateUser does, so a user another tenant holds is not found and
+// nothing is authorized for it. The record names the tenant the write lands
+// in, and every RoleIDs entry on it lives there, so the record decides which
+// tenant's scope rule applies whatever service userSvc is.
 //
 // Every entry in roleIDs, and every RoleBinding, is validated against the
 // resolved target tenant. A RoleBinding may name only the user's own tenant
