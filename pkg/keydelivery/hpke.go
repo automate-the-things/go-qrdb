@@ -142,7 +142,8 @@ func Seal(offer []OfferedKey, meta Meta, plaintext []byte) (*Envelope, error) {
 
 // chooseSuite returns the first offered suite this node admits and the key
 // offered for it. A name this build does not know, or one FIPS mode refuses,
-// is passed over.
+// is passed over. Only the name decides: a key of the chosen suite that cannot
+// be used is an error of Seal, never a reason to take the next offered suite.
 func chooseSuite(offer []OfferedKey) (*Suite, []byte, error) {
 	for _, o := range offer {
 		if suite, err := LookupSuite(o.Suite); err == nil {

@@ -759,8 +759,8 @@ func TestHandler_TamperedPayload(t *testing.T) {
 }
 
 // TestHandler_SuiteNotOffered verifies that an envelope naming a registered
-// suite the node offers no key for is refused with the same opaque 403 as a
-// failed decryption.
+// suite the node offers no key for is refused with the same opaque 403, status
+// and body, as a failed decryption.
 func TestHandler_SuiteNotOffered(t *testing.T) {
 	ca := newTestCA(t)
 	follower := newTestNodeCert(t, ca, "cluster.local", "follower-node-1")
@@ -779,15 +779,29 @@ func TestHandler_SuiteNotOffered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
-	env.Suite = keydelivery.KEMMLKEM768P256
-	body, err := json.Marshal(env)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
+	post := func(env keydelivery.Envelope) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(env)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		asNode(t, ca, recv.Handler())(rec, httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body)))
+		return rec
 	}
-	rec := httptest.NewRecorder()
-	asNode(t, ca, recv.Handler())(rec, httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body)))
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("expected 403 (suite not offered), got %d", rec.Code)
+	notOffered := *env
+	notOffered.Suite = keydelivery.KEMMLKEM768P256
+	tampered := *env
+	tampered.Payload = bytes.Clone(env.Payload)
+	tampered.Payload[len(tampered.Payload)-1] ^= 0xFF
+
+	got, want := post(notOffered), post(tampered)
+	if got.Code != http.StatusForbidden {
+		t.Errorf("expected 403 (suite not offered), got %d", got.Code)
+	}
+	if got.Code != want.Code || got.Body.String() != want.Body.String() {
+		t.Errorf("suite not offered answers %d %q, a failed decryption %d %q",
+			got.Code, got.Body.String(), want.Code, want.Body.String())
 	}
 }
 
@@ -1268,7 +1282,8 @@ func TestHandler_InvalidPeerCert(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestSender_FetchNodeKey_NonP256 verifies that the sender returns
-// ErrNonP256NodeKey when the nodekey endpoint serves a non-P256 certificate.
+// ErrNonP256NodeKey, joined with keydelivery.ErrUnsupportedKey, and seals
+// nothing when the nodekey endpoint serves a P-384 certificate.
 // The non-P256 cert carries ExtKeyUsageServerAuth and a matching node SPIFFE
 // SAN so it passes the chain and SAN checks before failing the key-type check.
 func TestSender_FetchNodeKey_NonP256(t *testing.T) {
@@ -1308,9 +1323,15 @@ func TestSender_FetchNodeKey_NonP256(t *testing.T) {
 		TargetNodeID: "follower",
 		Mode:         keydelivery.ModeSelfManaged,
 	}
-	err = sender.Deliver(context.Background(), replica, meta, []byte("some-key-material"))
-	if !errors.Is(err, clusterkeys.ErrNonP256NodeKey) {
-		t.Errorf("expected ErrNonP256NodeKey, got %v", err)
+	env, err := sender.SealFor(context.Background(), replica, meta, []byte("some-key-material"))
+	if env != nil {
+		t.Errorf("SealFor sealed an envelope under %q to a P-384 key", env.Suite)
+	}
+	deliverErr := sender.Deliver(context.Background(), replica, meta, []byte("some-key-material"))
+	for call, err := range map[string]error{"SealFor": err, "Deliver": deliverErr} {
+		if !errors.Is(err, clusterkeys.ErrNonP256NodeKey) || !errors.Is(err, keydelivery.ErrUnsupportedKey) {
+			t.Errorf("%s = %v, want ErrNonP256NodeKey with keydelivery.ErrUnsupportedKey", call, err)
+		}
 	}
 }
 

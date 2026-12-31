@@ -195,7 +195,7 @@ func (s *Sender) fetchNodeKey(ctx context.Context, adminURL, expectedNodeID stri
 
 	ecPub, ok := cert.PublicKey.(*ecdsa.PublicKey)
 	if !ok || ecPub.Curve != elliptic.P256() {
-		return nil, ErrNonP256NodeKey
+		return nil, errors.Join(ErrNonP256NodeKey, keydelivery.ErrUnsupportedKey)
 	}
 	return ecPub, nil
 }
@@ -225,16 +225,26 @@ func (s *Sender) SealFor(ctx context.Context, target placement.Replica, meta key
 	if err != nil {
 		return nil, err
 	}
-	// The node's certificate key is its one offered key.
-	suite, raw, err := keydelivery.RecipientFromPublicKey(pub)
+	offer, err := certificateOffer(pub)
 	if err != nil {
-		return nil, errors.Join(ErrDelivery, err)
+		return nil, err
 	}
-	env, err := keydelivery.Seal([]keydelivery.OfferedKey{{Suite: suite, PublicKey: raw}}, meta, plaintext)
+	env, err := keydelivery.Seal(offer, meta, plaintext)
 	if err != nil {
 		return nil, errors.Join(ErrDelivery, err)
 	}
 	return env, nil
+}
+
+// certificateOffer returns the offer of a node whose certificate key is its
+// one offered key. A key no suite takes is ErrDelivery with
+// keydelivery.ErrUnsupportedKey and the reason.
+func certificateOffer(pub *ecdsa.PublicKey) ([]keydelivery.OfferedKey, error) {
+	suite, raw, err := keydelivery.RecipientFromPublicKey(pub)
+	if err != nil {
+		return nil, errors.Join(ErrDelivery, keydelivery.ErrUnsupportedKey, err)
+	}
+	return []keydelivery.OfferedKey{{Suite: suite, PublicKey: raw}}, nil
 }
 
 // Deliver seals plaintext to the given replica's delivery key and POSTs the
