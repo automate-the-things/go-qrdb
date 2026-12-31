@@ -26,9 +26,12 @@
 #                   importer ./cmd/qrdb
 #   nested, no      sdk/go/credentials/credentials.go prints ./sdk/go/... and
 #   root importer   no root package
+#   nested package  sdk/go/nosuchpkg/x.go, a .go path with no .go file left
+#   deleted         beside it, prints ALL; a deleted non-Go or testdata file does not
 #   go fails        a go whose every command fails prints ALL
 #   lint none       --lint HEAD HEAD runs no golangci-lint
 #   lint ALL        --lint with a tip that is not HEAD runs the full lint (./...)
+#                   of the root module and of sdk/go
 #   vet none        --vet HEAD HEAD runs no vet
 #   vet ALL         --vet with a tip that is not HEAD runs the full sweep
 #   bad args        no arguments, or --lint without a tip, exit 2
@@ -37,6 +40,7 @@ set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
 script="$here/lint-scope.sh"
+root=$(cd "$here/.." && pwd)
 fails=0
 
 pass() { echo "PASS: $1"; }
@@ -90,6 +94,22 @@ else
 	fail "nested change, no root importer: rc=$rc got [$got]"
 fi
 
+# No .go file is left at the path: the package was deleted, and a root package
+# may still import it.
+got=$(scope sdk/go/nosuchpkg/x.go)
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$got" = ALL ]; then pass "nested package deleted"; else fail "nested package deleted: rc=$rc got [$got]"; fi
+
+# A deleted file that is no Go file, or that is a testdata fixture of a package
+# still there, deletes no package.
+got=$(scope sdk/go/nosuchpkg/x.txt sdk/go/credentials/testdata/gone.go)
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$got" = ./sdk/go/... ]; then
+	pass "nested deletion of no package"
+else
+	fail "nested deletion of no package: rc=$rc got [$got]"
+fi
+
 mkdir -p "$tmp/bin"
 printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/badgo"
 chmod +x "$tmp/bin/badgo"
@@ -112,7 +132,8 @@ if [ "$rc" -eq 0 ] && [ ! -s "$log" ]; then pass "lint none"; else fail "lint no
 : >"$log"
 out=$(GOLINT="$tmp/bin/fake" LINT_TAGS="$lint_tags" "$script" --lint HEAD "$notip" 2>&1)
 rc=$?
-if [ "$rc" -eq 0 ] && has "$(cat "$log")" "run --build-tags $lint_tags ./..."; then
+if [ "$rc" -eq 0 ] && has "$(cat "$log")" "run --build-tags $lint_tags ./..." &&
+	has "$(cat "$log")" "run --config $root/.golangci.yml --build-tags $lint_tags ./..."; then
 	pass "lint ALL"
 else
 	fail "lint ALL: rc=$rc out [$out] log [$(cat "$log")]"
