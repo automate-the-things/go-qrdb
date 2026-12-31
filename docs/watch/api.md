@@ -28,7 +28,7 @@ methods. Every transport checks `watch:watch` for both.
 |---|---|---|---|
 | `start_revision` | int64 | 0 | replay from this revision, then continue live (REST query parameter `start-revision`) |
 | `prev_kv` | bool | false | include the previous value in each event (REST query parameter `prev-kv`) |
-| `progress_notify` | bool | false | emit one progress response after the replay completes, carrying a cursor safe to resume from; not accepted on REST |
+| `progress_notify` | bool | false | emit one progress response after the replay completes, carrying a cursor safe to resume from: every matching event at or below its revision, all of a transaction's included, arrives before it; not accepted on REST |
 
 REST selects the key with the `key` query parameter on `GET /watch`; adding
 `prefix=true` makes `key` a prefix. It answers with Server-Sent Events.

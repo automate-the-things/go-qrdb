@@ -394,6 +394,7 @@ func TestFIPSLegs_ListPackagesListsAPackage(t *testing.T) {
 }
 
 func TestFIPSLegs_ShardsPartitionTheSuites(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	legs := strings.Fields(makeOutput(t, root, "print-fips-legs"))
 	if len(legs) < fipsLegFloor {

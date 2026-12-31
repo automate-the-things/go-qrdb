@@ -170,9 +170,9 @@ type refusingIssuer struct {
 	err error
 }
 
-func (i *refusingIssuer) Issue(ctx context.Context, id *auth.Identity) (string, time.Time, error) {
+func (i *refusingIssuer) Issue(ctx context.Context, id *auth.Identity) (*transport.Session, error) {
 	if i.err != nil {
-		return "", time.Time{}, i.err
+		return nil, i.err
 	}
 	return i.hostedIssuer.Issue(ctx, id)
 }

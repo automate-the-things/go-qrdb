@@ -431,13 +431,19 @@ func TestSetEKRequired_LostRaceAuditsCommittedPrevious(t *testing.T) {
 func TestSetEKRequired_ContentionIsBounded(t *testing.T) {
 	ctx, cancel := context.WithCancel(adminCtx("acme"))
 	defer cancel()
-	assertNeverSets(ctx, t, "contended", func() {})
-	assertNeverSets(ctx, t, "cancelled", cancel)
+	var contended *EnrollmentContendedError
+	if err := assertNeverSets(ctx, t, "contended", func() {}); !errors.As(err, &contended) || contended.TenantID != "acme" {
+		t.Fatalf("contended: err = %v, want an *EnrollmentContendedError for acme", err)
+	}
+	if err := assertNeverSets(ctx, t, "cancelled", cancel); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: err = %v, want context.Canceled", err)
+	}
 }
 
 // assertNeverSets sets over a store where another record lands after every
-// read, and checks the set fails and leaves that record in place.
-func assertNeverSets(ctx context.Context, t *testing.T, name string, onRead func()) {
+// read, checks the set fails and leaves that record in place, and returns the
+// set's error.
+func assertNeverSets(ctx context.Context, t *testing.T, name string, onRead func()) error {
 	t.Helper()
 	mem := kvstore.NewMemoryKVStore()
 	n := 0
@@ -451,9 +457,10 @@ func assertNeverSets(ctx context.Context, t *testing.T, name string, onRead func
 	}}
 	rec := &recorder{}
 	svc := newSvc(t, map[string]kvstore.KVStore{"acme": raced}, rec)
+	_, setErr := svc.SetEKRequired(ctx, "acme", false)
 	var e *Error
-	if _, err := svc.SetEKRequired(ctx, "acme", false); !errors.As(err, &e) || e.Op != "set" {
-		t.Fatalf("%s: Set err = %v, want a set *Error", name, err)
+	if !errors.As(setErr, &e) || e.Op != "set" {
+		t.Fatalf("%s: Set err = %v, want a set *Error", name, setErr)
 	}
 	if slices.Contains(rec.outcomes(), audit.OutcomeSuccess) {
 		t.Fatalf("%s: a set that failed was audited as a success", name)
@@ -462,6 +469,7 @@ func assertNeverSets(ctx context.Context, t *testing.T, name string, onRead func
 	if got, err := quiet.Get(context.Background(), "acme"); err != nil || !got.EKRequired {
 		t.Fatalf("%s: stored setting = %+v, %v, want the other writer's", name, got, err)
 	}
+	return setErr
 }
 
 // Setters running at once audit one unbroken chain: every success names as
