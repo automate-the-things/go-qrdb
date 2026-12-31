@@ -33,6 +33,8 @@
 set -eu
 LC_ALL=C
 export LC_ALL
+# GNU tar reads options from TAR_OPTIONS, and one of them can leave files out.
+unset TAR_OPTIONS
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 PINS="$ROOT/scripts/console-pins.sh"

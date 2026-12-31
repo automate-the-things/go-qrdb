@@ -430,6 +430,19 @@ else
 	bad "stage unpacks other bytes than it checked: $(cat "$D/diff")"
 fi
 
+# GNU tar takes options from TAR_OPTIONS: none of the caller's reaches it.
+tree "$GOOD"
+keep "$GOOD"
+export TAR_OPTIONS="--exclude=assets"
+run stage
+unset TAR_OPTIONS
+accepted "stage takes the archive with TAR_OPTIONS in the environment"
+if diff -r "$D/good/$TOP" "$DIST" >"$D/diff" 2>&1; then
+	ok "stage unpacks every file whatever TAR_OPTIONS says"
+else
+	bad "TAR_OPTIONS changes what stage unpacks: $(cat "$D/diff")"
+fi
+
 # entry_refused LABEL PATTERN ARCHIVE
 entry_refused() {
 	tree "$3"
