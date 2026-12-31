@@ -23,24 +23,75 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
+	"slices"
 	"testing"
 )
 
-// TestSuiteNames_AreTheRequiredSet pins the registry: the three classical
-// DHKEMs and the post-quantum hybrid, and nothing else.
+// TestSuiteNames_AreTheRequiredSet pins the registry: the eight suites under
+// the names of the go-xkms agility contract, and nothing else. The names are
+// spelled out because they are recorded and sent: a changed constant must fail
+// here.
 func TestSuiteNames_AreTheRequiredSet(t *testing.T) {
-	want := []string{KEMP256, KEMP384, KEMX25519, KEMMLKEM768X25519}
-	got := SuiteNames()
-	if len(got) != len(want) {
-		t.Fatalf("SuiteNames = %v, want %d suites", got, len(want))
+	want := []string{
+		"DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM",
+		"DHKEM-P-256/HKDF-SHA-256/AES-256-GCM",
+		"DHKEM-P-384+ML-KEM-1024/HKDF-SHA-384/AES-256-GCM",
+		"DHKEM-P-384/HKDF-SHA-384/AES-256-GCM",
+		"DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM",
+		"DHKEM-X25519/HKDF-SHA-256/AES-256-GCM",
+		"ML-KEM-1024/HKDF-SHA-384/AES-256-GCM",
+		"ML-KEM-768/HKDF-SHA-256/AES-256-GCM",
 	}
-	have := map[string]bool{}
-	for _, n := range got {
-		have[n] = true
+	if got := SuiteNames(); !slices.Equal(got, want) {
+		t.Fatalf("SuiteNames = %q, want %q", got, want)
 	}
-	for _, n := range want {
-		if !have[n] {
-			t.Fatalf("suite %q missing from %v", n, got)
+}
+
+// TestSuites_AreTheAlgorithmsTheirNamesSay ties each registry entry to the
+// KEM, KDF and AEAD its name spells, by their IANA HPKE identifiers, and to
+// its class.
+func TestSuites_AreTheAlgorithmsTheirNamesSay(t *testing.T) {
+	const (
+		hkdfSHA256 = 0x0001
+		hkdfSHA384 = 0x0002
+		aes256GCM  = 0x0002
+	)
+	want := map[string]struct {
+		class    suiteClass
+		kem, kdf uint16
+	}{
+		KEMP256:           {classClassical, 0x0010, hkdfSHA256},
+		KEMP384:           {classClassical, 0x0011, hkdfSHA384},
+		KEMX25519:         {classClassical, 0x0020, hkdfSHA256},
+		KEMMLKEM768:       {classPostQuantum, 0x0041, hkdfSHA256},
+		KEMMLKEM1024:      {classPostQuantum, 0x0042, hkdfSHA384},
+		KEMMLKEM768P256:   {classHybrid, 0x0050, hkdfSHA256},
+		KEMMLKEM1024P384:  {classHybrid, 0x0051, hkdfSHA384},
+		KEMMLKEM768X25519: {classHybrid, 0x647a, hkdfSHA256},
+	}
+	for name, s := range suites {
+		w, ok := want[name]
+		if !ok {
+			t.Errorf("%s: not expected in the registry", name)
+			continue
+		}
+		if s.Name() != name || s.class != w.class {
+			t.Errorf("%s: name %q, class %d, want class %d", name, s.Name(), s.class, w.class)
+		}
+		if s.kem.ID() != w.kem || s.kdf.ID() != w.kdf || s.aead.ID() != aes256GCM {
+			t.Errorf("%s: KEM %#04x, KDF %#04x, AEAD %#04x, want %#04x, %#04x, %#04x",
+				name, s.kem.ID(), s.kdf.ID(), s.aead.ID(), w.kem, w.kdf, aes256GCM)
+		}
+	}
+}
+
+// TestLookupSuite_OldNamesAreUnknown pins that the names used before the
+// agility contract's are gone: no alias answers to them.
+func TestLookupSuite_OldNamesAreUnknown(t *testing.T) {
+	for _, name := range []string{"dhkem-p256", "dhkem-p384", "dhkem-x25519", "mlkem768-x25519"} {
+		var unsupported *UnsupportedKEMError
+		if _, err := LookupSuite(name); !errors.As(err, &unsupported) || unsupported.Name != name {
+			t.Errorf("LookupSuite(%q) = %v, want *UnsupportedKEMError", name, err)
 		}
 	}
 }
