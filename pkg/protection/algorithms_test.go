@@ -126,6 +126,7 @@ func requireNoAlgorithms(t *testing.T, got protection.BarrierProtection) {
 // TestReporter_Cipher_NamedWithParametersAndClass: a report names the cipher
 // of the barrier it describes, the derivation of its key, and what seals the
 // root key, each with its parameters and class, read from the live barrier.
+// The FIPS mode refuses Argon2id, so there the passphrase barriers use PBKDF2.
 func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 	creds := func(t *testing.T) seal.Credentials {
 		return seal.MustCredentials(t.Context(), []byte(passphrase))
@@ -137,16 +138,25 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		return strategy
 	}
 	argon, pbkdf2 := quicraftseal.DefaultKDFParams(), quicraftseal.DefaultFIPSKDFParams()
+	argonDerivation := protection.Algorithm{
+		Name: "Argon2id", Class: "none", KeyLength: int(argon.KeyLen), SaltLength: int(argon.SaltLen),
+		Iterations: int(argon.Time), MemoryKiB: argon.Memory, Threads: argon.Threads,
+	}
+	pbkdf2Derivation := protection.Algorithm{
+		Name: "PBKDF2-SHA-256", Class: "none", KeyLength: int(pbkdf2.KeyLen), SaltLength: int(pbkdf2.SaltLen),
+		Iterations: pbkdf2.Iterations,
+	}
+	version, params, derivation := seal.KDFArgon2id, argon, argonDerivation
+	if seal.FIPSEnabled() {
+		version, params, derivation = seal.KDFPbkdf2SHA256, pbkdf2, pbkdf2Derivation
+	}
 
 	t.Run("passphrase, open, sealed and after a restart", func(t *testing.T) {
 		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()
-		b, r := openTenant(t, node, store, software(t, seal.KDFArgon2id, argon))
+		b, r := openTenant(t, node, store, software(t, version, params))
 		requireNoAlgorithms(t, barrierOf(t, r)) // no key yet
 		require.NoError(t, b.Initialize(t.Context(), creds(t)))
-		want := []protection.Algorithm{{
-			Name: "Argon2id", Class: "none", KeyLength: int(argon.KeyLen), SaltLength: int(argon.SaltLen),
-			Iterations: int(argon.Time), MemoryKiB: argon.Memory, Threads: argon.Threads,
-		}, keyWrap}
+		want := []protection.Algorithm{derivation, keyWrap}
 		for _, sealed := range []bool{false, true} {
 			if sealed {
 				require.NoError(t, b.Seal())
@@ -155,7 +165,7 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 			requireCipher(t, b, got, true)
 			require.Equal(t, want, got.SealAlgorithms)
 		}
-		_, r = openTenant(t, node, store, software(t, seal.KDFArgon2id, argon))
+		_, r = openTenant(t, node, store, software(t, version, params))
 		got := barrierOf(t, r)
 		requireCipher(t, b, got, false)
 		require.Empty(t, got.SealAlgorithms, "nothing is loaded that says what sealed the key")
@@ -164,12 +174,14 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		node, store := sealtest.UnsealedBarrier(t), seal.NewMemoryBackend()
 		b, r := openTenant(t, node, store, software(t, seal.KDFPbkdf2SHA256, pbkdf2))
 		require.NoError(t, b.Initialize(t.Context(), creds(t)))
-		require.Equal(t, []protection.Algorithm{{
-			Name: "PBKDF2-SHA-256", Class: "none", KeyLength: int(pbkdf2.KeyLen), SaltLength: int(pbkdf2.SaltLen),
-			Iterations: pbkdf2.Iterations,
-		}, keyWrap}, barrierOf(t, r).SealAlgorithms)
+		require.Equal(t, []protection.Algorithm{pbkdf2Derivation, keyWrap}, barrierOf(t, r).SealAlgorithms)
 		require.NoError(t, b.Seal())
 
+		if seal.FIPSEnabled() {
+			_, err := quicraftseal.NewDeferredSoftwareStrategyWithParams(seal.KDFArgon2id, argon)
+			require.ErrorIs(t, err, quicraftseal.ErrKDFNotFIPSApproved, "no node is set up for Argon2id in this mode")
+			return
+		}
 		b, r = openTenant(t, node, store, software(t, seal.KDFArgon2id, argon))
 		require.NoError(t, b.Unseal(t.Context(), creds(t)))
 		require.Equal(t, []protection.Algorithm{{Name: "PBKDF2-SHA-256", Class: "none"}, keyWrap},
@@ -233,7 +245,7 @@ func TestReporter_Cipher_NamedWithParametersAndClass(t *testing.T) {
 		require.Equal(t, keyWrap, got.SealAlgorithms[1])
 	})
 	t.Run("no barrier here, another strategy, a failed lookup", func(t *testing.T) {
-		b, r := openTenant(t, sealtest.UnsealedBarrier(t), seal.NewMemoryBackend(), software(t, seal.KDFArgon2id, argon))
+		b, r := openTenant(t, sealtest.UnsealedBarrier(t), seal.NewMemoryBackend(), software(t, version, params))
 		require.NoError(t, b.Initialize(t.Context(), creds(t)))
 		live := r.Tenants.(liveTenants)
 		live.strategy = kmsStrategy
