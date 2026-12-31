@@ -35,6 +35,8 @@
 //   - ci.yml's matrix is not FIPS_LEGS on each of the two modules, its
 //     FIPS_ENV does not select the matrix's module, or it lets one leg's failure cancel the
 //     others, or its test step runs -race or does not run the matrix's leg;
+//   - the CI image's base stage does not leave the pinned module unpacked in
+//     its module cache, which the shards cannot write to;
 //   - a leg has no time limit of its own, one over the hosted runner's
 //     ceiling (jobMinutesCeiling), or a go test per-package budget not 5
 //     minutes inside it.
@@ -506,6 +508,65 @@ func TestFIPSLegs_ReleasePin(t *testing.T) {
 	got := makeOutput(t, repoRoot(t), "--eval="+target+": ; @echo $(RELEASE_FIPS_MODULE)", target)
 	if got != fipsReleasePin {
 		t.Errorf("the Makefile's RELEASE_FIPS_MODULE is %q; want %q, the module the fips job runs on", got, fipsReleasePin)
+	}
+}
+
+// fipsImagePinProblem returns why the CI image's base stage does not leave the
+// pinned FIPS module unpacked and readable in its module cache, or "". The go
+// command unpacks a GOFIPS140 version from GOROOT into GOMODCACHE on first use,
+// and a run's user cannot write to the image's cache, so without that step
+// every shard and release build on the pin ends in "permission denied" (#3118).
+func fipsImagePinProblem(dockerfile, pin string) string {
+	const open = "chmod -R a+rX /gomodcache"
+	stage := ""
+	for _, ins := range dockerInstructions(dockerfile) {
+		f := strings.Fields(ins)
+		switch {
+		case strings.EqualFold(f[0], "FROM"):
+			stage = f[len(f)-1]
+		case stage == ciImageBaseStage && strings.EqualFold(f[0], "RUN"):
+			_, after, ok := strings.Cut(ins, "GOFIPS140="+pin+" go list std ")
+			if !ok {
+				continue
+			}
+			if !strings.Contains(after, open) {
+				return "unpacks the module but does not run `" + open + "` after it"
+			}
+			return ""
+		}
+	}
+	return "does not run `GOFIPS140=" + pin + " go list std`"
+}
+
+// TestFIPSLegs_ImageHoldsTheReleasePin holds the CI image to the pinned
+// module: the shards and release-cross run in it as a user who cannot write to
+// its module cache.
+func TestFIPSLegs_ImageHoldsTheReleasePin(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join(repoRoot(t), ciImageDockerfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := fipsImagePinProblem(string(body), fipsReleasePin); p != "" {
+		t.Errorf("%s's stage %s %s", ciImageDockerfile, ciImageBaseStage, p)
+	}
+
+	const (
+		unpack = "    GOFIPS140=v9 go list std >/dev/null; \\\n"
+		good   = "FROM x AS base\nRUN set -eu; \\\n" + unpack + "    chmod -R a+rX /gomodcache\nFROM base AS toolchain\n"
+	)
+	for _, c := range []struct{ name, body, want string }{
+		{"unpacked and readable", good, ""},
+		{"not unpacked", strings.Replace(good, unpack, "", 1), "does not run `GOFIPS140=v9"},
+		{"another version", strings.Replace(good, "v9", "v8", 1), "does not run `GOFIPS140=v9"},
+		{"another stage", strings.Replace(good, "AS base", "AS tools", 1), "does not run `GOFIPS140=v9"},
+		{"not opened after", "FROM x AS base\nRUN chmod -R a+rX /gomodcache; GOFIPS140=v9 go list std >/dev/null\n", "does not run `chmod"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := fipsImagePinProblem(c.body, "v9")
+			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+				t.Errorf("problem = %q, want one containing %q", got, c.want)
+			}
+		})
 	}
 }
 
