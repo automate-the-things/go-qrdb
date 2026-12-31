@@ -79,15 +79,10 @@ func TestMetricsTable_Partitions(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
-func TestMetricsTable_PartitionRows_Empty(t *testing.T) {
-	tbl := NewMetricsTable()
-	ctx := newTestContext()
-
-	iter, err := tbl.PartitionRows(ctx, &metricsPartition{})
-	require.NoError(t, err)
-
-	_, err = iter.Next(ctx)
-	assert.ErrorIs(t, err, io.EOF)
+func TestMetricsTable_PartitionRows_Refused(t *testing.T) {
+	iter, err := NewMetricsTable().PartitionRows(newTestContext(), &metricsPartition{})
+	assertWithdrawnTableError(t, err, "qrdb_ts_metrics", "time-series")
+	assert.Nil(t, iter)
 }
 
 func TestMetricsPartition_Key(t *testing.T) {
