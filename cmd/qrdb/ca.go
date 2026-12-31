@@ -50,6 +50,15 @@ docs/certificate-authority/cli.md. It replaces the legacy
                  principal of your tenant and the permissions delegated to it
   revoke         Revoke an issued certificate by serial
   export-bundle  Export a cert+key bundle as PKCS#12`,
+		// cobra answers an unknown name under a group that cannot run with
+		// the group's help and exit status 0, which a script reads as
+		// success. NoArgs refuses the name; the bare group still prints its
+		// help, and needs no server for it.
+		Args:        cobra.NoArgs,
+		Annotations: map[string]string{offlineAnnotation: "true"},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
 
 	cmd.AddCommand(newCAListCmd())

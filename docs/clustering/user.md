@@ -803,7 +803,7 @@ shard's move that failed at `catch-up`, `promote` or `remove-node` left a new
 replica on the target: finish it by hand, see [When a move fails](#when-a-move-fails).
 
 **A joining node refuses to start with "joining an existing cluster is
-unavailable in this release".** An anchor-fetch method is configured
+unavailable".** An anchor-fetch method is configured
 (`--bootstrap-noise-key`, `--bootstrap-p256-key`, `--bootstrap-spki-pin`,
 `--bootstrap-dane-dns` or `--bootstrap-direct-url`) but neither join-transport
 is: set `--bootstrap-join-addr` with `--bootstrap-join-key` or

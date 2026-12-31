@@ -417,9 +417,13 @@ func newBarrierUnsealCmd() *cobra.Command {
 This verb is reserved for the passphrase / single-secret strategy and for
 none. A none barrier holds no secret and opens itself when its node starts;
 should one be sealed, unseal it with no --passphrase. A Shamir barrier opens
-when enough share holders each submit their own share, one call per holder:
+when enough share holders each submit their own share, one call per holder.
+A holder with the mTLS factor signs with its certificate key:
 
   qrdb barrier quorum submit --op unseal --username <holder> --envelope <file> --key <file>
+
+A holder with any other factor answers a challenge first; see
+qrdb barrier quorum submit --help.
 
 Examples:
   qrdb barrier unseal --passphrase '<passphrase>'
