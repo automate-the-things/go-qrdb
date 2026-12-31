@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,9 +117,9 @@ type sdkMembershipStore struct {
 
 // PutMember registers (first call) or refreshes (subsequent calls) the member
 // entry. The first call grants a lease and writes the lease-attached entry;
-// later calls keep the lease alive. A renewal that was turned away or not
-// answered leaves the lease in place for the next call; after any other failure
-// the next call grants a new lease and writes the entry again.
+// later calls keep the lease alive. A failed renewal leaves the lease in place
+// for the next call, unless the server answered that it no longer has the
+// lease: then the next call grants a new one and writes the entry again.
 func (s *sdkMembershipStore) PutMember(ctx context.Context, nodeID uint64, data []byte, ttl time.Duration) error {
 	// Read local state, then perform RPCs OUTSIDE the lock so a slow transport
 	// does not serialize the store (and does not delay DeleteMember on
@@ -156,10 +157,12 @@ func (s *sdkMembershipStore) PutMember(ctx context.Context, nodeID uint64, data 
 	}
 
 	if _, err := s.client.Lease().LeaseKeepAlive(ctx, leaseID); err != nil {
-		// A shard electing or moving its leader, or a call out of time, says
-		// nothing about the lease. Renewing it takes one call where a new one
-		// takes two, and the leader may take only one between two transfers.
-		if ctx.Err() != nil || service.LeadershipTransient(err) {
+		// Any answer but a lost lease says nothing about the lease: a shard
+		// electing or moving its leader, a call out of time, a broken
+		// connection. A network transport does not name which it was. Renewing
+		// the lease takes one call where a new one takes two, and the leader
+		// may take only one between two transfers.
+		if !renewalFoundNoLease(leaseID, err) {
 			return err
 		}
 		// The lease is gone (expired during a GC pause / partition, or
@@ -175,6 +178,21 @@ func (s *sdkMembershipStore) PutMember(ctx context.Context, nodeID uint64, data 
 		return err
 	}
 	return nil
+}
+
+// renewalFoundNoLease reports whether err is the server's answer that it does
+// not have the lease a renewal named. The REST transport carries that answer as
+// a 404, which a proxy on the way also gives, so there the server's own message
+// must name the lease.
+func renewalFoundNoLease(leaseID int64, err error) bool {
+	if leaseAbsent(err) {
+		return true
+	}
+	var refused *transport.RequestError
+	if !errors.As(err, &refused) || refused.StatusCode != http.StatusNotFound || refused.Err == nil {
+		return false
+	}
+	return refused.Err.Error() == (&service.LeaseNotFoundError{LeaseID: leaseID}).Error()
 }
 
 // DeleteMember revokes the member's lease, deleting the entry and notifying
