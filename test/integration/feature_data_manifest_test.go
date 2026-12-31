@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +40,35 @@ const manifestLeanTag = "qrdb_ts"
 // It is spelled out because the integration image builds the same set
 // (TestIntegrationImageWarmsEveryHarnessBuild reads it from here).
 const manifestLeanTags = "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql"
+
+// releasedLeanModuleDir is the module that pins the release whose lean qrdbd
+// starts the data directory TestDataManifest_LeanDirectoryUpgrades upgrades.
+// Its go.mod names the release and says why it is that one.
+const releasedLeanModuleDir = "testdata/released-lean"
+
+// buildReleasedLeanBinary builds the qrdbd of the release
+// releasedLeanModuleDir pins, without manifestLeanTag, from that release's own
+// source as the module proxy serves it, so the test needs neither the tag nor
+// the commit in the clone. A build that cannot be made fails the test.
+func buildReleasedLeanBinary(t *testing.T) string {
+	t.Helper()
+	version := pinnedRelease(t, releasedLeanModuleDir)
+	root, err := filepath.Abs(releasedLeanModuleDir)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", releasedLeanModuleDir, err)
+	}
+	bin, err := qrdbdharness.BuildBinary(releasedDaemonPackage,
+		qrdbdharness.WithRepoRoot(root),
+		qrdbdharness.WithBuildTags(manifestLeanTags),
+		qrdbdharness.WithBinaryName("qrdbd-released-lean"),
+		qrdbdharness.WithReleaseVersion(strings.TrimPrefix(version, "v")))
+	if err != nil {
+		t.Fatalf("cannot obtain the lean qrdbd %s, the release test/integration/%s/go.mod pins: %v\n"+
+			"Its modules come from the module cache or GOPROXY; where GOPROXY is off, run `go mod download` in that directory first.",
+			version, releasedLeanModuleDir, err)
+	}
+	return bin
+}
 
 // buildManifestBinary builds qrdbd stamped release, without manifestLeanTag
 // when lean is set.
@@ -268,11 +298,12 @@ func TestDataManifest_MemberRefusesLeanBuild(t *testing.T) {
 	requireManifestPoint(t, c.nodes[member], metric)
 }
 
-// TestDataManifest_LeanDirectoryUpgrades proves a lean build's data directory,
-// which holds no data feature, starts on the next release's lean build with
-// its data. Both releases are this source, stamped with adjacent versions.
+// TestDataManifest_LeanDirectoryUpgrades proves a data directory the lean build
+// of an earlier release started and wrote, which records no data feature,
+// starts on this tree's lean build with its data. The earlier release is the
+// published one releasedLeanModuleDir pins, built from its own source.
 func TestDataManifest_LeanDirectoryUpgrades(t *testing.T) {
-	lean := buildManifestBinary(t, "qrdbd-manifest-lean", upgradeReleaseN, true)
+	lean := buildReleasedLeanBinary(t)
 	next := buildManifestBinary(t, "qrdbd-manifest-lean-next", upgradeReleaseNext, true)
 
 	n := startManifestNode(t, lean)
