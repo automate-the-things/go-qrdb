@@ -229,20 +229,7 @@ func (s *Store) ReloadFloors() error {
 	loaded := persisted.floors.Load()
 	for {
 		cur := s.floors.Load()
-		next := cur
-		for p, rev := range loaded.byPrefix {
-			if rev > cur.byPrefix[p] {
-				next = next.with([]byte(p), rev)
-			}
-		}
-		if loaded.node > cur.node {
-			next = next.withNode(loaded.node)
-		}
-		for k, rev := range loaded.byKey {
-			if rev > cur.byKey[k] {
-				next = next.withKey([]byte(k), rev)
-			}
-		}
+		next := cur.raisedTo(loaded)
 		if next == cur || s.floors.CompareAndSwap(cur, next) {
 			return nil
 		}

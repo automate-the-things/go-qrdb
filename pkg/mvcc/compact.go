@@ -33,9 +33,12 @@ import (
 
 // CompactionFloor returns the highest compaction floor covering prefix's
 // keyspace from prefix itself or any prefix of it: the revision at or below
-// which the history of every key beginning with prefix is gone.
+// which the history of every key beginning with prefix is gone. The floor of a
+// single key spelled like prefix does not count, nor does the node keyspace's:
+// neither covers every such key. CompactedRevisionForKey is the floor of a
+// read of one key.
 func (s *Store) CompactionFloor(prefix []byte) int64 {
-	return s.floors.Load().forKey(prefix)
+	return s.floors.Load().forPrefix(prefix)
 }
 
 // CompactedRevisionForKey returns the compaction floor covering key: a read
