@@ -33,6 +33,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // releaseAssetNames is the asset set of 1.2.3-alpha on both platforms, less
@@ -94,7 +97,7 @@ var releaseSBOMNames = []string{
 func releaseAssets(t *testing.T, args ...string) (string, string, bool) {
 	t.Helper()
 	script := filepath.Join(repoRoot(t), "scripts", "release-assets.sh")
-	cmd := exec.Command("sh", append([]string{script}, args...)...) // #2376: fixed script, test-chosen args
+	cmd := command.Sh(append([]string{script}, args...)...) // #2376: fixed script, test-chosen args
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -202,7 +205,7 @@ func writeSBOM(t *testing.T, dir, name string) {
 		sum = hex.EncodeToString(h[:])
 	}
 	text := "{\n  \"bomFormat\": \"CycloneDX\",\n  \"content\": \"" + sum + "\"\n}\n"
-	if err := os.WriteFile(filepath.Join(dir, name+".cdx.json"), []byte(text), 0o600); err != nil {
+	if err := testfs.WriteFile(filepath.Join(dir, name+".cdx.json"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -215,7 +218,7 @@ func writeSHA256(t *testing.T, dir, name string) {
 	}
 	sum := sha256.Sum256(body)
 	line := hex.EncodeToString(sum[:]) + "  " + name + "\n"
-	if err := os.WriteFile(filepath.Join(dir, name+".sha256"), []byte(line), 0o600); err != nil {
+	if err := testfs.WriteFile(filepath.Join(dir, name+".sha256"), []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -322,7 +325,7 @@ func TestTheReleaseAssetCheckSeesEachWayDistCanDrift(t *testing.T) {
 					t.Fatal(err)
 				}
 				wrong := strings.Replace(string(body), "qrdb-", "qrdbd-", 1)
-				if err := os.WriteFile(filepath.Join(dir, "qrdb-"+ver+"-linux-amd64.sha256"), []byte(wrong), 0o600); err != nil {
+				if err := testfs.WriteFile(filepath.Join(dir, "qrdb-"+ver+"-linux-amd64.sha256"), []byte(wrong), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -416,7 +419,7 @@ func TestTheMakefileChecksTheReleaseAssetNames(t *testing.T) {
 // the arguments after it, which failed every release run (#3179).
 func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
 	stub := filepath.Join(t.TempDir(), "release-assets-args")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf 'arg:%s\\n' \"$@\"\n"), 0o700); err != nil {
+	if err := testfs.WriteFile(stub, []byte("#!/bin/sh\nprintf 'arg:%s\\n' \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	const version, epoch = "1.2.3-alpha", "1700000000"
@@ -426,7 +429,7 @@ func TestTheReleaseRecipesPassEveryArgument(t *testing.T) {
 		"sbom-image":              {"image-sbom", "images", version, epoch, "qrdbd:" + version},
 	} {
 		t.Run(target, func(t *testing.T) {
-			cmd := exec.Command("make", "-s", "--no-print-directory", target,
+			cmd := command.Make("-s", "--no-print-directory", target,
 				"RELEASE_ASSETS_SH="+stub, "BUILD_VERSION="+version, "RELEASE_DIR=out",
 				"IMAGE_SBOM_DIR=images", "RELEASE_PLATFORMS=linux/amd64 linux/arm64")
 			cmd.Dir = repoRoot(t)

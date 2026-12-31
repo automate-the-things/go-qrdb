@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -366,26 +367,34 @@ func TestLocalHome_RestartKeepsRecords(t *testing.T) {
 // copyTree copies every regular file under src to the same path under dst.
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
-	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	if err := testfs.MkdirAll(dst, 0o700); err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	defer func() { _ = from.Close() }()
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	defer func() { _ = to.Close() }()
+	err = fs.WalkDir(from.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o700)
+			return to.MkdirAll(path, 0o700)
 		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := from.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, data, 0o600)
+		return to.WriteFile(path, data, 0o600)
 	})
 	if err != nil {
 		t.Fatalf("copy %s: %v", src, err)
@@ -455,25 +464,29 @@ func TestLocalHome_CrashBetweenWritesLeavesWholeEntry(t *testing.T) {
 func filesContaining(t *testing.T, marker []byte, roots ...string) []string {
 	t.Helper()
 	var hits []string
-	for _, root := range roots {
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	for _, dir := range roots {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
+		}
+		err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if !d.Type().IsRegular() {
 				return nil
 			}
-			data, err := os.ReadFile(path)
+			data, err := root.ReadFile(path)
 			if err != nil {
 				return err
 			}
 			if bytes.Contains(data, marker) {
-				hits = append(hits, path)
+				hits = append(hits, filepath.Join(dir, path))
 			}
 			return nil
 		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", root, err)
+		if err = errors.Join(err, root.Close()); err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
 		}
 	}
 	return hits

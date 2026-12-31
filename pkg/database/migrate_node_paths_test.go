@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -53,14 +54,14 @@ func failSyncOf(t *testing.T, target string, nth int, onFail func() error) {
 
 func mkdir(t *testing.T, path string) {
 	t.Helper()
-	if err := os.MkdirAll(path, 0o700); err != nil {
+	if err := testfs.MkdirAll(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := testfs.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

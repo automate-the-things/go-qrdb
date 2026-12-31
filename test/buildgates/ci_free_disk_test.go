@@ -23,6 +23,9 @@ import (
 	"testing"
 
 	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/command"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // freeDiskKeptJobs are the ci.yml jobs that keep "Free the runner's disk"
@@ -186,25 +189,12 @@ var freeDiskStubs = map[string]string{
 
 // writeFreeDiskStubs writes freeDiskStubs as owner-only executables into a
 // fresh t.TempDir, which os.MkdirTemp creates owner-only (0o700), and
-// returns the directory. Each file is created, written and made executable
-// through its open handle, then closed before any child process runs.
+// returns the directory. Each file is closed before any child process runs.
 func writeFreeDiskStubs(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range freeDiskStubs {
-		f, err := os.Create(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.WriteString(body); err != nil {
-			_ = f.Close()
-			t.Fatal(err)
-		}
-		if err := f.Chmod(0o700); err != nil {
-			_ = f.Close()
-			t.Fatal(err)
-		}
-		if err := f.Close(); err != nil {
+		if err := testfs.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -221,10 +211,6 @@ func writeFreeDiskStubs(t *testing.T) string {
 // host's real sudo, which the test checks from a child process before it
 // runs any step.
 func TestCIFreeDisk_StepRemovesOnlyWhenShort(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatalf("bash: %v", err)
-	}
 	wf := parseFreeDiskWorkflow(t, readCIWorkflowBytes(t))
 	stubDir := writeFreeDiskStubs(t)
 	path := "PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH")
@@ -263,7 +249,7 @@ func TestCIFreeDisk_StepRemovesOnlyWhenShort(t *testing.T) {
 			{need + margin + 30, false},
 		} {
 			log := filepath.Join(t.TempDir(), "sudo.log")
-			cmd := exec.Command(bash, "--noprofile", "--norc", "-eo", "pipefail", script)
+			cmd := command.Bash("--noprofile", "--norc", "-eo", "pipefail", script)
 			cmd.Env = append(os.Environ(),
 				path,
 				"FAKE_AVAIL="+strconv.Itoa(tc.avail),

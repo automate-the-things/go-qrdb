@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -46,7 +47,7 @@ func TestRecoverInterruptedMigration_CommittedRefusesUnprovenSwap(t *testing.T) 
 			writeIdentityFile(t, filepath.Join(root, stagingStoreName, "live"), "foreign")
 		},
 		"emptied": func(t *testing.T, root string) {
-			if err := os.MkdirAll(root, 0o700); err != nil {
+			if err := testfs.MkdirAll(root, 0o700); err != nil {
 				t.Fatalf("mkdir: %v", err)
 			}
 		},
@@ -459,7 +460,7 @@ func TestInspectStaging_OwnerEntryBounded(t *testing.T) {
 			writeIdentityFile(t, owner, identityTestID+strings.Repeat("x", 1<<20))
 		},
 		"directory": func(t *testing.T, owner string) {
-			if err := os.MkdirAll(owner, 0o700); err != nil {
+			if err := testfs.MkdirAll(owner, 0o700); err != nil {
 				t.Fatalf("mkdir: %v", err)
 			}
 		},

@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // Invariant D2 (docs/plans/923.md): the drop fence is durable before the first
@@ -51,7 +52,7 @@ type dropCrashKV struct {
 
 func openDropCrashKV(path string) (*dropCrashKV, error) {
 	s := &dropCrashKV{MemoryKVStore: kvstore.NewMemoryKVStore(), path: path}
-	data, err := os.ReadFile(path) //nolint:gosec // test-owned temp file
+	data, err := testfs.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}

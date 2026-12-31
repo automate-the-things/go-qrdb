@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/pebble/remotelsm"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 const (
@@ -745,15 +746,6 @@ func TestDatabaseObjstore_DestroyUnreadableMarkerRefused(t *testing.T) {
 	}
 }
 
-// chmodHeld sets dir's mode and puts owner rwx back at cleanup.
-func chmodHeld(t *testing.T, dir string, mode os.FileMode) {
-	t.Helper()
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if err := os.Chmod(dir, mode); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A local removal that fails after the prefix is deleted is returned, and the
 // marker stays, so a retry finishes the destroy.
 func TestDatabaseObjstore_DestroyLocalRemovalFailureKeepsTheMarker(t *testing.T) {
@@ -778,16 +770,14 @@ func TestDatabaseObjstore_DestroyLocalRemovalFailureKeepsTheMarker(t *testing.T)
 					}
 				}
 			}
-			chmodHeld(t, s.DataDir, 0o500)
+			unlock := testfs.HoldMode(t, s.DataDir, 0o500)
 			if err := f.opener.Destroy(context.Background(), s); !errors.Is(err, fs.ErrPermission) {
 				t.Fatalf("Destroy = %v, want the removal's ErrPermission", err)
 			}
 			if _, err := os.Stat(filepath.Join(s.DataDir, objstoreInstanceFile)); err != nil {
 				t.Fatalf("marker after a failed removal: %v; want it kept for the retry", err)
 			}
-			if err := os.Chmod(s.DataDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			unlock()
 			if err := f.opener.Destroy(context.Background(), s); err != nil {
 				t.Fatalf("retry Destroy: %v", err)
 			}
