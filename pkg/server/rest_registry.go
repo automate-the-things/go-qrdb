@@ -142,6 +142,14 @@ func withCapabilityGate(g capabilitygate.Gate) RESTRegistryOption {
 	return func(r *restServiceRegistry) { r.gate = g }
 }
 
+// NodeRegistry returns the registry without its capability gate, sharing
+// everything else; see capabilitygate.NodeRegistry.
+func (r *restServiceRegistry) NodeRegistry(capabilitygate.NodeUse) service.Registry {
+	ungated := *r
+	ungated.gate = capabilitygate.Gate{}
+	return &ungated
+}
+
 // withClusterSealRegistry makes the registry enforce cluster seals; see
 // WithClusterSeal.
 func withClusterSealRegistry(cs ClusterSeal) RESTRegistryOption {
@@ -313,6 +321,21 @@ func WithDatabaseCatalog(catalog DatabaseCatalog) RESTRegistryOption {
 // wrapped with a uniform "<tenant>/<db>/" prefix so that each database's keys
 // are logically separated under the shared Raft state machine.
 func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, error) {
+	return r.resolveServed(tenantID, db, nil)
+}
+
+// resolveServed is resolve for a service this node may have turned off:
+// refusal is the capability gate's answer for it, nil when it is served. It is
+// returned once the request is admitted -- the tenant and the database exist
+// here and neither is sealed -- and before the database's store is resolved. A
+// store this node does not hold answers with the nodes that do, and the
+// listeners forward the request there, so a refusal asked for afterwards would
+// be passed over for a node that serves what this one turned off.
+//
+// Which databases a raft-isolated tenant has is known only to its placement,
+// which resolving reads, so for a database this node has no record of the
+// refusal answers without saying whether the database exists.
+func (r *restServiceRegistry) resolveServed(tenantID, db string, refusal error) (*DatabaseServices, error) {
 	isolation, info, err := r.resolveTenant(tenantID)
 	if err != nil {
 		return nil, err
@@ -360,6 +383,13 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		}
 	}
 
+	// The database is in this node's catalog and passed every check above.
+	// Without a record its existence is still open: the branches below decide
+	// it first.
+	if refusal != nil && managed.db != nil {
+		return nil, refusal
+	}
+
 	// A `backend: objstore` database under shared or dedicated isolation is
 	// served from its own store: its data is the provider's. Resolving it
 	// first keeps the branches below from serving it from a shared or
@@ -389,6 +419,9 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		if !exists {
 			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 		}
+		if refusal != nil {
+			return nil, refusal
+		}
 		base, err := r.tenantHosts.Services(context.Background(), tenantID)
 		if err != nil {
 			return nil, err
@@ -414,6 +447,9 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		// silently downgrade isolation and strand the tenant's data.
 		if r.raftBackend == nil {
 			return nil, &rest.IsolationBackendUnavailableError{TenantID: tenantID, Isolation: string(tenant.IsolationRaft)}
+		}
+		if refusal != nil {
+			return nil, refusal
 		}
 		// A dedicated-raft database's existence and ownership are authoritative in
 		// the REPLICATED placement table, not this node's database manager. The
@@ -507,6 +543,9 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		if !exists {
 			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 		}
+	}
+	if refusal != nil {
+		return nil, refusal
 	}
 	return r.resolveShared(tenantID, db, info, managed)
 }
@@ -1222,11 +1261,8 @@ func (r *restServiceRegistry) KVService(tenantID, db string) (service.KVServicer
 
 // MVCCService returns the MVCCKVServicer for the given (tenant, db) scope.
 func (r *restServiceRegistry) MVCCService(tenantID, db string) (service.MVCCKVServicer, error) {
-	svcs, err := r.resolve(tenantID, db)
+	svcs, err := r.resolveServed(tenantID, db, r.gate.MVCCRefusal())
 	if err != nil {
-		return nil, err
-	}
-	if err := r.gate.MVCCRefusal(); err != nil {
 		return nil, err
 	}
 	if svcs.MVCC == nil {
@@ -1237,11 +1273,8 @@ func (r *restServiceRegistry) MVCCService(tenantID, db string) (service.MVCCKVSe
 
 // WatchService returns the WatchServicer for the given (tenant, db) scope.
 func (r *restServiceRegistry) WatchService(tenantID, db string) (service.WatchServicer, error) {
-	svcs, err := r.resolve(tenantID, db)
+	svcs, err := r.resolveServed(tenantID, db, r.gate.WatchRefusal())
 	if err != nil {
-		return nil, err
-	}
-	if err := r.gate.WatchRefusal(); err != nil {
 		return nil, err
 	}
 	if svcs.Watch == nil {
@@ -1279,11 +1312,8 @@ func databaseUnservedError(dbase *database.Database, tenantID, db string) error 
 
 // LeaseService returns the LeaseServicer for the given (tenant, db) scope.
 func (r *restServiceRegistry) LeaseService(tenantID, db string) (service.LeaseServicer, error) {
-	svcs, err := r.resolve(tenantID, db)
+	svcs, err := r.resolveServed(tenantID, db, r.gate.LeaseRefusal())
 	if err != nil {
-		return nil, err
-	}
-	if err := r.gate.LeaseRefusal(); err != nil {
 		return nil, err
 	}
 	if svcs.Lease == nil {
@@ -1459,11 +1489,8 @@ func (r *restServiceRegistry) PrivilegeService(tenantID, db string) (service.Pri
 // engine, so it cannot serve a lock and must refuse rather than serve a
 // lock that nothing can expire.
 func (r *restServiceRegistry) LockService(tenantID, db string) (service.LockServicer, error) {
-	svcs, err := r.resolve(tenantID, db)
+	svcs, err := r.resolveServed(tenantID, db, r.gate.LockRefusal())
 	if err != nil {
-		return nil, err
-	}
-	if err := r.gate.LockRefusal(); err != nil {
 		return nil, err
 	}
 	return lockServiceOf(svcs)

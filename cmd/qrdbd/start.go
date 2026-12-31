@@ -3751,6 +3751,10 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 		},
 		CORS:      f.cors,
 		Transport: f.transport,
+		// The server refuses the services these sections turn off.
+		MVCC:  f.mvccConfig,
+		Watch: f.watchConfig,
+		Lease: f.leaseConfig,
 		Protocols: qrdbconfig.ProtocolsConfig{
 			REST:       f.enableREST,
 			GRPC:       f.enableGRPC,
@@ -3829,13 +3833,8 @@ func nodeCapabilities(f *startFlags) (capabilities.Capabilities, error) {
 	// (databases[0]).
 	cfg.Seal = f.sealConfig
 	cfg.Databases = f.databases
-	// RAG is reported from the providers buildEmbeddingAndRAG builds it from,
-	// mvcc, lease and watch (and lock, which needs the last two) from their
-	// enabled keys.
+	// RAG is reported from the providers buildEmbeddingAndRAG builds it from.
 	cfg.Embedding = f.embeddingConfig
-	cfg.MVCC = f.mvccConfig
-	cfg.Watch = f.watchConfig
-	cfg.Lease = f.leaseConfig
 	profile := cfg.EffectiveCapabilities()
 	if cfg.IsStandalone() {
 		return profile, nil

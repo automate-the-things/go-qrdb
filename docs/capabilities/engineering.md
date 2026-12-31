@@ -48,9 +48,10 @@ clears what the configured state machine does not serve, and derives `lock` agai
 from what is left.
 
 The profile also records which of those three keys turned a service off
-(`WithTurnedOff`, `TurnedOff`). The server reads that record from the same
-profile the report comes from, so a service reported off by config is refused
-and the refusal names its key.
+(`WithTurnedOff`, `TurnedOff`). The server and the embedded client read that
+record from the effective profile of the node's own configuration, never from
+the report of an admin service or the sealed profile, so a service config turns
+off is refused and the refusal names its key.
 
 The daemon computes its profile in `nodeCapabilities` (`cmd/qrdbd/start.go`),
 which gives `EffectiveCapabilities` the seal, database, embedding, mvcc,

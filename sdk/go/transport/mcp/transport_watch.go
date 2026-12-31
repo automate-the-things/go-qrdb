@@ -43,8 +43,7 @@ var _ transport.WatchClient = (*Transport)(nil)
 //
 // This version is cursor-based: it tracks the highest DELIVERED revision
 // (nextRevision, primed to a real anchor before the very first poll — see
-// below) and requests start_revision = nextRevision on every poll,
-// unconditionally. The server-side qrdb_watch tool takes the hub's
+// below) and requests start_revision = nextRevision on every poll. The server-side qrdb_watch tool takes the hub's
 // replay-then-live-handoff path (pkg/watch.Hub.startReplay) and reports back
 // only what it actually delivered within its bounded collection window
 // (tools_watch.go) — including, once a replay fully drains, an empty
@@ -62,14 +61,13 @@ var _ transport.WatchClient = (*Transport)(nil)
 // first poll (and every poll before the first event) would still omit
 // start_revision and reopen the same gap. If the caller supplied an
 // explicit opts.StartRevision, that is used as-is (inclusive, matching
-// pkg/watch.WithStartRevision semantics). Otherwise nextRevision is primed
-// with a CurrentRevision RPC before watchPoll's loop starts, so the window
-// between the caller invoking Watch/WatchPrefix and the first poll actually
-// running is covered by that first poll's replay rather than silently
-// dropped. If CurrentRevision is unsupported (a non-MVCC backend) or fails
-// for any other reason, the loop degrades to the old best-effort live-only
-// behavior for its first poll only; the cursor engages from the first
-// reported revision onward.
+// pkg/watch.WithStartRevision semantics). Otherwise Watch/WatchPrefix makes
+// one short qrdb_watch call before it returns, and the next_revision of its
+// result primes nextRevision: everything committed after Watch returns is
+// covered by the first poll's replay. The anchor comes from the watch itself,
+// not from the MVCC service, which a node can refuse while it serves watches
+// (mvcc.enabled). A backend that keeps no history reports no next_revision;
+// the loop is then live-only until its first event.
 var (
 	// watchPollInterval is the delay between successive watch tool calls.
 	// A package variable (not a const) so tests can shrink it.
@@ -79,6 +77,11 @@ var (
 	// requested on each qrdb_watch tool call. A package variable (not a
 	// const) so tests can shrink it.
 	watchPollTimeoutSeconds = 1.0
+
+	// watchAnchorTimeoutSeconds is the collection window of the call that
+	// anchors the cursor. The call is made for its next_revision, so it
+	// collects for as short a time as the tool accepts.
+	watchAnchorTimeoutSeconds = 0.001
 
 	// watchPollClock supplies every delay the poll loop waits on. Production
 	// uses realWatchClock, a direct time.After. Tests substitute a clock whose
@@ -117,9 +120,10 @@ func (realWatchClock) After(d time.Duration) <-chan time.Time { return time.Afte
 // serverWatchResult mirrors the watchResult envelope returned by the
 // qrdb_watch tool.
 type serverWatchResult struct {
-	Events   []serverWatchEvent `json:"events"`
-	Revision int64              `json:"revision"`
-	WatchID  int64              `json:"watch_id"`
+	Events       []serverWatchEvent `json:"events"`
+	Revision     int64              `json:"revision"`
+	NextRevision int64              `json:"next_revision"`
+	WatchID      int64              `json:"watch_id"`
 }
 
 // serverWatchEvent mirrors the watchEventJSON returned by the
@@ -173,46 +177,17 @@ func (t *Transport) watchPoll(ctx context.Context, key string, prefix bool, opts
 	// never races a test restoring watchPollClock during teardown.
 	clock := watchPollClock
 
+	p := &watchPoller{t: t, ch: ch, key: key, prefix: prefix, prevKV: opts.PrevKV, nextRevision: opts.StartRevision}
+	if p.nextRevision <= 0 {
+		// The loop's first poll meets the same error again and classifies it.
+		_ = p.poll(ctx, watchAnchorTimeoutSeconds)
+	}
+
 	go func() {
 		defer close(ch)
 
-		nextRevision := t.bootstrapWatchCursor(ctx, opts.StartRevision)
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			default:
-			}
-
-			// sentStartRevision records whether THIS poll's request carries
-			// start_revision, captured before nextRevision is potentially
-			// updated below. It gates the cursor-advancement step: only a
-			// poll that requested replay is guaranteed a "Created" response
-			// (with a trustworthy Revision, even 0 for an empty store) when
-			// no events occurred. A plain live-only poll (no start_revision)
-			// never gets a Created response, so its zero-value Revision
-			// field when no events occurred carries no information — it
-			// must not be mistaken for "confirmed revision 0" and used to
-			// spuriously pin the cursor.
-			sentStartRevision := nextRevision > 0
-
-			args := map[string]any{
-				"key":             key,
-				"timeout_seconds": watchPollTimeoutSeconds,
-			}
-			if prefix {
-				args["prefix"] = true
-			}
-			if sentStartRevision {
-				args["start_revision"] = nextRevision
-			}
-			if opts.PrevKV {
-				args["prev_kv"] = true
-			}
-
-			text, err := t.callTool(ctx, "qrdb_watch", args)
-			if err != nil {
+		for ctx.Err() == nil {
+			if err := p.poll(ctx, watchPollTimeoutSeconds); err != nil {
 				// If the context is canceled, exit gracefully.
 				if ctx.Err() != nil {
 					return
@@ -220,85 +195,14 @@ func (t *Transport) watchPoll(ctx context.Context, key string, prefix bool, opts
 				// A terminal, server-reported watch condition (compacted or
 				// unsupported start revision, or an explicit watch-canceled
 				// failure) ends the watch rather than retrying forever
-				// against the same unrecoverable error.
+				// against the same unrecoverable error. Any other error is
+				// transient and retried after the pause.
 				if reason, terminal := classifyWatchPollError(err); terminal {
 					select {
 					case ch <- transport.WatchResponse{Canceled: true, CancelReason: reason}:
 					case <-ctx.Done():
 					}
 					return
-				}
-				// Transient error; wait before retrying.
-				select {
-				case <-ctx.Done():
-					return
-				case <-clock.After(watchPollInterval):
-					continue
-				}
-			}
-
-			var result serverWatchResult
-			if jsonErr := json.Unmarshal([]byte(text), &result); jsonErr != nil {
-				select {
-				case <-ctx.Done():
-					return
-				case <-clock.After(watchPollInterval):
-					continue
-				}
-			}
-
-			// Advance the cursor past every revision the server reported.
-			// result.Revision is only ever credited server-side (tools_watch.go)
-			// from a response that proves delivery — an event batch, or the
-			// post-replay progress watermark a replay poll (sentStartRevision)
-			// gets once it has FULLY drained, even with zero events, which is
-			// what keeps the loop gap-free while idle. It is NEVER credited from
-			// the zero-event "Created" response a replay poll gets immediately
-			// on creation, because Created's Revision is the replay's intended
-			// upper bound, not what it actually delivered — trusting it here
-			// would resume past events a collection window that expired
-			// mid-replay never got to (#210). A live-only poll's Revision is
-			// only trustworthy when it actually carried events (see
-			// sentStartRevision's comment above); the `result.Revision+1 >
-			// nextRevision` guard is what keeps a truncated replay poll (whose
-			// Revision under-reports rather than over-reports now) from ever
-			// regressing the cursor.
-			if (sentStartRevision || len(result.Events) > 0) && result.Revision+1 > nextRevision {
-				nextRevision = result.Revision + 1
-			}
-
-			// Convert server events to transport events.
-			if len(result.Events) > 0 {
-				events := make([]*transport.WatchEvent, 0, len(result.Events))
-				for _, sev := range result.Events {
-					we := &transport.WatchEvent{
-						Type: watchEventTypeFromString[strings.ToUpper(sev.Type)],
-					}
-					if len(sev.Kv) > 0 {
-						var kv serverKeyValue
-						if jsonErr := json.Unmarshal(sev.Kv, &kv); jsonErr == nil {
-							we.Kv = serverKeyValueToTransport(&kv)
-						}
-					}
-					if len(sev.PrevKv) > 0 {
-						var pkv serverKeyValue
-						if jsonErr := json.Unmarshal(sev.PrevKv, &pkv); jsonErr == nil {
-							we.PrevKv = serverKeyValueToTransport(&pkv)
-						}
-					}
-					events = append(events, we)
-				}
-
-				resp := transport.WatchResponse{
-					WatchID:  result.WatchID,
-					Events:   events,
-					Revision: result.Revision,
-				}
-
-				select {
-				case <-ctx.Done():
-					return
-				case ch <- resp:
 				}
 			}
 
@@ -315,24 +219,93 @@ func (t *Transport) watchPoll(ctx context.Context, key string, prefix bool, opts
 	return ch, nil
 }
 
-// bootstrapWatchCursor resolves the start_revision to request on the very
-// first poll. An explicit caller-supplied start revision is used as-is
-// (inclusive, matching pkg/watch.WithStartRevision semantics). Otherwise it
-// anchors the cursor to "now" via a CurrentRevision call so the window
-// between this call and the first poll actually running is covered by that
-// poll's replay rather than dropped. If CurrentRevision is unsupported or
-// fails, it returns 0: the caller's first poll omits start_revision (the
-// pre-cursor, best-effort live-only behavior), and the cursor engages from
-// the first reported revision onward.
-func (t *Transport) bootstrapWatchCursor(ctx context.Context, explicit int64) int64 {
-	if explicit > 0 {
-		return explicit
+// watchPoller is one watch's polling state. Its calls are made one at a time.
+type watchPoller struct {
+	t            *Transport
+	ch           chan<- transport.WatchResponse
+	key          string
+	prefix       bool
+	prevKV       bool
+	nextRevision int64 // start_revision of the next poll; 0 or less while unknown
+}
+
+// poll makes one qrdb_watch call that collects for timeoutSeconds, delivers
+// its events and advances the cursor.
+func (p *watchPoller) poll(ctx context.Context, timeoutSeconds float64) error {
+	args := map[string]any{
+		"key":             p.key,
+		"timeout_seconds": timeoutSeconds,
 	}
-	cur, err := t.CurrentRevision(ctx)
+	if p.prefix {
+		args["prefix"] = true
+	}
+	sentStartRevision := p.nextRevision > 0
+	if sentStartRevision {
+		args["start_revision"] = p.nextRevision
+	}
+	if p.prevKV {
+		args["prev_kv"] = true
+	}
+
+	text, err := p.t.callTool(ctx, "qrdb_watch", args)
 	if err != nil {
-		return 0
+		return err
 	}
-	return cur + 1
+	var result serverWatchResult
+	if jsonErr := json.Unmarshal([]byte(text), &result); jsonErr != nil {
+		return jsonErr
+	}
+
+	// Advance the cursor to the server's next_revision, which never passes an
+	// event the call did not deliver (#210). A server that reports none keeps
+	// no history or is older than the field. Then result.Revision counts, but
+	// only from a poll that requested a replay or carried events: the zero
+	// Revision of an empty live-only poll carries no information and must not
+	// be mistaken for "confirmed revision 0". The cursor never goes back.
+	next := result.NextRevision
+	if next == 0 && (sentStartRevision || len(result.Events) > 0) {
+		next = result.Revision + 1
+	}
+	p.nextRevision = max(p.nextRevision, next)
+
+	if len(result.Events) == 0 {
+		return nil
+	}
+	resp := transport.WatchResponse{
+		WatchID:  result.WatchID,
+		Events:   serverWatchEventsToTransport(result.Events),
+		Revision: result.Revision,
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case p.ch <- resp:
+		return nil
+	}
+}
+
+// serverWatchEventsToTransport converts the events of a qrdb_watch result.
+func serverWatchEventsToTransport(in []serverWatchEvent) []*transport.WatchEvent {
+	events := make([]*transport.WatchEvent, 0, len(in))
+	for _, sev := range in {
+		we := &transport.WatchEvent{
+			Type: watchEventTypeFromString[strings.ToUpper(sev.Type)],
+		}
+		if len(sev.Kv) > 0 {
+			var kv serverKeyValue
+			if jsonErr := json.Unmarshal(sev.Kv, &kv); jsonErr == nil {
+				we.Kv = serverKeyValueToTransport(&kv)
+			}
+		}
+		if len(sev.PrevKv) > 0 {
+			var pkv serverKeyValue
+			if jsonErr := json.Unmarshal(sev.PrevKv, &pkv); jsonErr == nil {
+				we.PrevKv = serverKeyValueToTransport(&pkv)
+			}
+		}
+		events = append(events, we)
+	}
+	return events
 }
 
 // retryablePollCodes are the codes of a refusal that a later poll can outlive:
