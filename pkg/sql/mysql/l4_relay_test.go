@@ -17,6 +17,7 @@ package mysql
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
 	"io"
@@ -77,10 +78,31 @@ type relayClient struct {
 	leaf []byte
 }
 
-// dialRelay connects a client to addr, over TLS unless clientTLS is nil.
+// sha256Answer is a client's answer to the mysql_native_password challenge. It
+// has the size of the method's own answer and is made from the challenge and
+// the password too, with SHA-256 for SHA-1, which fips140=only refuses. The
+// listener identifies a client by its certificate and compares no answer.
+type sha256Answer struct{}
+
+func (sha256Answer) InitAuth(_ context.Context, challenge []byte, client *gomysql.AuthContext) ([]byte, error) {
+	if client.Password() == "" {
+		return nil, nil
+	}
+	const answerSize = 20
+	sum := sha256.Sum256(append([]byte(client.Password()), challenge...))
+	return sum[:answerSize], nil
+}
+
+func (sha256Answer) ContinuationAuth(context.Context, []byte, []byte, *gomysql.AuthContext) ([]byte, error) {
+	return nil, gomysql.ErrMalformPkt
+}
+
+// dialRelay connects a client to addr, over TLS unless clientTLS is nil. A
+// client with a password answers the server's challenge with sha256Answer.
 func dialRelay(t *testing.T, addr string, clientTLS *tls.Config, password string) (*relayClient, error) {
 	t.Helper()
 	c := &relayClient{}
+	gomysql.RegisterAuthPlugin("mysql_native_password", func() gomysql.AuthPlugin { return sha256Answer{} })
 	cfg := gomysql.NewConfig()
 	cfg.Net, cfg.Addr, cfg.User, cfg.Passwd, cfg.DBName = "tcp", addr, "alice", password, "qrdb"
 	cfg.Logger = &gomysql.NopLogger{}
