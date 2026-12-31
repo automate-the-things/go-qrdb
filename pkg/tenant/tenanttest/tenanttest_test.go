@@ -93,6 +93,33 @@ func TestBind_RunsTheBinderOnTheTenant(t *testing.T) {
 	}
 }
 
+func TestBind_HeldCreateEndsSuspended(t *testing.T) {
+	info := &tenant.TenantInfo{ID: "acme"}
+	got, err := Bind(context.Background(), info, nil, FirstAdmin(), tenant.WithCreateSuspended())
+	if err != nil {
+		t.Fatalf("Bind = %v, want nil", err)
+	}
+	if got != info || got.Status != tenant.StatusSuspended {
+		t.Errorf("Bind returned %+v, want the created info, suspended", got)
+	}
+}
+
+func TestBind_HeldCreateNeedsABinder(t *testing.T) {
+	for id, ctx := range map[string]context.Context{
+		"acme":   context.Background(),
+		"system": tenant.WithInternalCall(context.Background()),
+	} {
+		got, err := Bind(ctx, &tenant.TenantInfo{ID: id}, nil, tenant.WithCreateSuspended())
+		var needs *tenant.CreateSuspendedNeedsFirstAdminError
+		if !errors.As(err, &needs) {
+			t.Fatalf("Bind(%s) = %v, want *CreateSuspendedNeedsFirstAdminError", id, err)
+		}
+		if needs.TenantID != id || got != nil {
+			t.Errorf("Bind(%s) = %v, %+v; want nil and the refused id", id, got, needs)
+		}
+	}
+}
+
 func TestBind_BinderFailureUndoes(t *testing.T) {
 	cause := errors.New("bind failed")
 	undoCause := errors.New("undo failed")
