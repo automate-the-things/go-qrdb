@@ -122,6 +122,10 @@ type tenantEpochScan struct {
 	roots    []string // directories the file source reads
 
 	fileStores []string // directories, under roots, of the file backend's stores
+
+	// beforeOpen, when set, runs before each file is opened. A test seam only:
+	// nil in production.
+	beforeOpen func(path string)
 }
 
 // tenantEpochSources returns the sources that together name every epoch of
@@ -618,14 +622,18 @@ func (s *tenantEpochScan) scanTree(ctx context.Context, dir string, read map[str
 		if s.isFileStoreMarker(path) {
 			scan = checkFileStoreMarker
 		}
-		switch err := scan(path, needed); {
+		if s.beforeOpen != nil {
+			s.beforeOpen(path)
+		}
+		switch opened, err := scanOpened(path, scan, needed); {
 		case errors.Is(err, fs.ErrNotExist):
 			return nil
 		case err != nil:
 			return fmt.Errorf("%s: %w", path, err)
+		default:
+			read[path] = opened
+			return nil
 		}
-		read[path] = info
-		return nil
 	})
 	return settled, err
 }
@@ -714,10 +722,28 @@ func (s *tenantEpochScan) isFileStoreMarker(path string) bool {
 	return filepath.Base(path) == fileStoreMarker && slices.Contains(s.fileStores, filepath.Dir(path))
 }
 
-// checkFileStoreMarker fails unless the marker at path says that its store is
+// scanOpened opens the file at path, reads it with scan, and returns the
+// identity of the file it read. That is the open file's, not the path's: a
+// rename may put another file at path at any time.
+func scanOpened(path string, scan func(path string, file io.Reader, needed func(uint64)) error, needed func(uint64)) (info fs.FileInfo, err error) {
+	f, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	if info, err = f.Stat(); err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errEpochScanUnknown
+	}
+	return info, scan(path, f, needed)
+}
+
+// checkFileStoreMarker fails unless the marker file says that its store is
 // encrypted, in the format the scan knows. It names no epoch.
-func checkFileStoreMarker(path string, _ func(uint64)) error {
-	content, err := os.ReadFile(filepath.Clean(path))
+func checkFileStoreMarker(_ string, file io.Reader, _ func(uint64)) error {
+	content, err := io.ReadAll(file)
 	if err != nil {
 		return err
 	}
@@ -734,22 +760,16 @@ const (
 	frameLengthSize = 4
 )
 
-// scanFile names the epochs of the file at path. An empty file holds nothing:
+// scanFile names the epochs of file, opened at path. An empty file holds nothing:
 // a store creates a file before it writes the header. The data of a finished
 // snapshot is the exception: go-quicraft writes none without content, so an
 // empty one has lost what it held.
-func scanFile(path string, needed func(uint64)) (err error) {
+func scanFile(path string, file io.Reader, needed func(uint64)) error {
 	inSnapshot := isSnapshotDir(filepath.Base(filepath.Dir(path)))
 	if inSnapshot && filepath.Base(path) == snapshotMetaFile {
 		return nil // plaintext: an index, a term and a checksum
 	}
-	f, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-
-	r := bufio.NewReader(f)
+	r := bufio.NewReader(file)
 	_, perr := r.Peek(1)
 	empty := errors.Is(perr, io.EOF)
 	if inSnapshot && filepath.Base(path) == database.SnapshotDataFile {

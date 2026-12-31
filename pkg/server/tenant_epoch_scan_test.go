@@ -316,7 +316,8 @@ func TestTenantEpochScan_UnattributableFile(t *testing.T) {
 		}
 		wantRefused(t, (&tenantEpochScan{roots: []string{dir}}).files, want)
 		wantRefused(t, func(_ context.Context, needed func(uint64)) error {
-			return scanFile(filepath.Join(dir, "gone.sst"), needed)
+			_, err := scanOpened(filepath.Join(dir, "gone.sst"), scanFile, needed)
+			return err
 		}, os.ErrNotExist)
 	})
 
@@ -434,6 +435,46 @@ func TestTenantEpochScan_FileMovesBehindWalk(t *testing.T) {
 			wantEpochs(t, "moved file", got, epoch)
 		})
 	}
+}
+
+// TestTenantEpochScan_FileSwappedBeforeOpen proves a file that is away from its
+// path only while the walk opens it is read on the next pass: reading the file
+// that stood in for it does not count as reading it.
+func TestTenantEpochScan_FileSwappedBeforeOpen(t *testing.T) {
+	b := openScanBarrier(t, seal.NewMemoryBackend(), false)
+	dir, away := t.TempDir(), t.TempDir()
+	path, aside, other := filepath.Join(dir, "1.sst"), filepath.Join(away, "a"), filepath.Join(away, "b")
+	first := b.EpochBarrier().CurrentEpoch()
+	writeEncrypted(t, b, path)
+	second, err := b.EpochBarrier().Rotate(context.Background())
+	if err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	writeEncrypted(t, b, other)
+
+	swapped, restored := false, false
+	s := &tenantEpochScan{roots: []string{dir}, beforeOpen: func(string) {
+		if !swapped {
+			swapped = true
+			if err := errors.Join(os.Rename(path, aside), os.Rename(other, path)); err != nil {
+				t.Errorf("swap: %v", err)
+			}
+		}
+	}}
+	got := epochSet{}
+	err = s.files(context.Background(), func(epoch uint64) {
+		got.add(epoch)
+		if !restored {
+			restored = true
+			if err := os.Rename(aside, path); err != nil {
+				t.Errorf("restore: %v", err)
+			}
+		}
+	})
+	if err != nil {
+		t.Fatalf("files: %v", err)
+	}
+	wantEpochs(t, "swapped file", got, first, second)
 }
 
 // fakeEpochHomes is a standalone node's home stores.
