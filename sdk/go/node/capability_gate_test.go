@@ -111,20 +111,20 @@ func TestCapabilityGate_ReplacedAdminTurnsNothingOn(t *testing.T) {
 // admin service answers.
 func TestGatedServiceOptions_FollowTheNodesConfig(t *testing.T) {
 	served := newBareStandaloneNode(t).Services()
+	own := served.Admin
 	full := capabilities.Get()
 	for name, admin := range map[string]service.AdminServicer{
 		"no admin service":       nil,
 		"failing admin service":  reportingAdmin{err: errors.New("no report")},
 		"empty report":           reportingAdmin{},
 		"report without a mark":  reportingAdmin{caps: &full},
-		"the node's own service": served.Admin,
+		"the node's own service": own,
 	} {
 		t.Run(name, func(t *testing.T) {
-			svcs := *served
-			svcs.Admin = admin
-			opts := gatedServiceOptions(coordinationOffConfig(t), &svcs)
-			svcs.Admin = served.Admin // the transport itself needs one
-			client, err := newConnectedEmbeddedClient(t.Context(), &svcs, opts)
+			served.Admin = admin
+			opts := gatedServiceOptions(coordinationOffConfig(t), served)
+			served.Admin = own // the transport itself needs one
+			client, err := newConnectedEmbeddedClient(t.Context(), served, opts)
 			if err != nil {
 				t.Fatalf("client: %v", err)
 			}
