@@ -214,6 +214,8 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 		{"wrap-algorithm", wrapEdit(func(w *wrappedRootKey) { w.Algorithm++ }), ErrRecoveryKeyringInvalid},
 		{"wrap-short-nonce", wrapEdit(func(w *wrappedRootKey) { w.Nonce = w.Nonce[1:] }), ErrRecoveryKeyringInvalid},
 		{"wrap-no-ciphertext", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = nil }), ErrRecoveryKeyringInvalid},
+		{"wrap-short-tag", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:wrapTagSize-1] }), ErrRecoveryKeyringInvalid},
+		{"wrap-tag-only", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:wrapTagSize] }), ErrRecoveryKeyringInvalid},
 		{"other-domain-roster", wrapEdit(func(w *wrappedRootKey) { w.Roster = unsealRoster }), ErrRecoveryKeyringInvalid},
 	}
 	for _, c := range cases {
@@ -393,6 +395,7 @@ func assertKeyRecords(t *testing.T, name string, b *StorageBarrier, want map[str
 func TestRecoveryKeyring_ReplaceRefusals(t *testing.T) {
 	blob := exportedRecoveryKeyring(t)
 	shamir := mutateKeyring(t, blob, func(s *SealedRootKey, _ *wrappedRootKey) { s.Strategy = StrategyShamir })
+	tagOnly := mutateKeyring(t, blob, func(_ *SealedRootKey, w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:wrapTagSize] })
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	fault := func(k keyringFaultBackend) func(*StorageBarrier) {
@@ -416,6 +419,7 @@ func TestRecoveryKeyring_ReplaceRefusals(t *testing.T) {
 		{name: "batch fails", want: errKeyringBatch, edit: fault(keyringFaultBackend{batchErr: errKeyringBatch})},
 		{name: "guards changed", want: ErrRecoveryKeyringReplaceConflict, edit: fault(keyringFaultBackend{notSwapped: true})},
 		{name: "shamir keyring", want: ErrImportSealedBlobShamir, blob: shamir},
+		{name: "recovery wrap without a key", want: ErrRecoveryKeyringInvalid, blob: tagOnly},
 		{name: "adopted root key", want: ErrRootKeyAdopted, edit: func(b *StorageBarrier) { b.rootKeyAdopted.Store(true) }},
 		{name: "recovery domain busy", want: context.Canceled, ctx: canceled, edit: func(b *StorageBarrier) {
 			release, err := b.lockRedistribution(context.Background(), DomainRecovery)
