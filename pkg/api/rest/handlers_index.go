@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
+	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -82,9 +84,18 @@ type indexListResponse struct {
 // an unpaired surrogate escape is an error: json.Decoder puts U+FFFD in its
 // place, and the request would then name another index, key scope or range than
 // the one the caller sent. A U+FFFD the caller sent is text like any other.
+// Input after the one JSON value, other than white space, is an error too.
 func decodeIndexRequest(r *http.Request, v any) error {
-	return jsonv2.UnmarshalDecode(
-		jsontext.NewDecoder(r.Body, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false)), v)
+	dec := jsontext.NewDecoder(r.Body, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false))
+	if err := jsonv2.UnmarshalDecode(dec, v); err != nil {
+		return err
+	}
+	if _, err := dec.ReadToken(); err == nil {
+		return &TrailingDataError{}
+	} else if !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
 }
 
 // handleIndexCreate handles POST /index/create -- creates a new secondary

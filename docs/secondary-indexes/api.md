@@ -78,8 +78,8 @@ indexed value stands in the URL:
 ```
 
 A REST bound is JSON text. The server answers a create, drop or scan body
-that holds invalid UTF-8 or an unpaired surrogate escape with 400 and does not
-touch the index; U+FFFD itself is an ordinary character. The Go REST client
+that holds invalid UTF-8 or an unpaired surrogate escape, or anything but white
+space after its JSON value, with 400 and does not touch the index; U+FFFD itself is an ordinary character. The Go REST client
 refuses a bound that is not valid UTF-8 with
 `transport.CapabilityUnsupportedError` and sends nothing. The
 TypeScript client's `index.scan` takes an empty string as an omitted bound. REST

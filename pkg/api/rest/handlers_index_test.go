@@ -195,6 +195,58 @@ func TestHandleIndexDrop_MalformedText(t *testing.T) {
 	}
 }
 
+// TestHandleIndex_TrailingInput pins that a request is refused before the index
+// is touched when anything but white space follows its JSON value.
+func TestHandleIndex_TrailingInput(t *testing.T) {
+	requests := []struct{ path, body string }{
+		{"/index/create", `{"name":"idx1","field_name":"Email"}`},
+		{"/index/drop", `{"name":"idx1"}`},
+		{"/index/scan", `{"index_name":"idx1","start":"a","end":"z"}`},
+	}
+	tails := []struct {
+		name, text string
+		want       int
+	}{
+		{"white space", " \r\n\t", http.StatusOK},
+		{"invalid byte", "\xff", http.StatusBadRequest},
+		{"invalid byte after white space", "\n\xff", http.StatusBadRequest},
+		{"text", "x", http.StatusBadRequest},
+		{"second value", `{"name":"idx2"}`, http.StatusBadRequest},
+		{"closing brace", "}", http.StatusBadRequest},
+	}
+	for _, request := range requests {
+		for _, tail := range tails {
+			t.Run(request.path+"/"+tail.name, func(t *testing.T) {
+				calls := 0
+				svc := &mockIndexService{
+					createIndexFn: func(context.Context, string, string, index.IndexConfig) error {
+						calls++
+						return nil
+					},
+					dropIndexFn: func(context.Context, string) error {
+						calls++
+						return nil
+					},
+					scanFn: func(context.Context, string, []byte, []byte) (map[string][][]byte, error) {
+						calls++
+						return nil, nil
+					},
+				}
+				if got := postIndexBody(t, svc, request.path, request.body+tail.text); got != tail.want {
+					t.Errorf("status = %d, want %d", got, tail.want)
+				}
+				wantCalls := 0
+				if tail.want == http.StatusOK {
+					wantCalls = 1
+				}
+				if calls != wantCalls {
+					t.Errorf("index calls = %d, want %d", calls, wantCalls)
+				}
+			})
+		}
+	}
+}
+
 // TestHandleIndexQuery_ValueBytes pins that the exact-match value, which the
 // URL carries percent-encoded, reaches the index as the bytes the caller sent,
 // UTF-8 or not.
