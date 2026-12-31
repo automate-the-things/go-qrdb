@@ -952,14 +952,17 @@ copies of the same logic:
   - **Every listener-specific TLS override composes with
     `clienttrust.ReassertListenerTLS`**, not a bare clone-and-mutate:
     `GetConfigForClient`'s returned config REPLACES the connection's
-    effective `tls.Config` wholesale, so REST/gRPC/Unix/MCP's TLS 1.3
-    `MinVersion` floor and QUIC's exclusive ALPN protocol pin would
-    otherwise be silently lost on any connection that takes the dynamic
-    (widened) path, as a TLS 1.2 downgrade or an ALPN mismatch.
-    `ReassertListenerTLS` clones the
-    base config, applies the override, and — when the base already carries
-    a dynamic hook — wraps it so the SAME override is reasserted on
-    whatever config the hook returns.
+    effective `tls.Config` wholesale, so QUIC's exclusive ALPN protocol pin
+    would otherwise be silently lost on any connection that takes the dynamic
+    (widened) path. `ReassertListenerTLS` clones the base config, applies the
+    override, and — when the base already carries a dynamic hook — wraps it so
+    the SAME override is reasserted on whatever config the hook returns. What
+    a hook returns, here and in `Pool.Wire`, is also passed through the
+    constructor of `pkg/tlsconfig`, so a hook cannot serve a TLS version, key
+    exchange group or cipher suite the constructor does not set.
+  - **REST, gRPC, MCP and the Unix socket start only with a configuration the
+    constructor built** (`tlsconfig.Server`). `Start` refuses any other with
+    `*tlsconfig.NotBuiltError`; no server repairs a configuration it is given.
   - **qrdbd**: `TLSBundle.wireClientTrustPool`/`SetKeyBProvider`/
     `SetClusterCA` (`cmd/qrdbd/tls.go`) delegate to `clienttrust.Pool`
     directly; `TLSBundle.TrustPool()` exposes the same instance as the
