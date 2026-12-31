@@ -693,9 +693,51 @@ service refuses every login that carries a hint for such a verifier with
 `*embedded.MissingUserServiceError`. A verifier that is
 not a `FactorChallenger` gets a random 32-byte nonce, and no account is read.
 
-The four `LoginClient` calls (`BeginLogin`, `FinishLogin`, `ResolveIdentity`
-and `Logout`) run without the node's context binder (`node.WithContextBinder`): a caller who is logging in
+The five `LoginClient` calls (`BeginLogin`, `FinishLogin`, `Refresh`,
+`ResolveIdentity` and `Logout`) run without the node's context binder (`node.WithContextBinder`): a caller who is logging in
 has no identity to bind yet. The sealed-node gate still applies to them.
+
+### Login sessions: `node.WithSessionIssuer`
+
+go-qrdb owns no session store. The host supplies one, and the login ceremony
+asks it to mint, renew, resolve and revoke sessions:
+
+```go
+func WithSessionIssuer(issuer embedded.SessionIssuer) NodeOption
+
+type SessionIssuer interface {
+	Issue(ctx context.Context, identity *auth.Identity) (*transport.Session, error)
+	Refresh(ctx context.Context, refreshToken string) (*transport.Session, error)
+	Resolve(ctx context.Context, bearer string) (*auth.Identity, error)
+	Revoke(ctx context.Context, bearer string) error
+}
+```
+
+`transport.Session` is what `Issue` and `Refresh` return:
+
+| Field | Meaning |
+|---|---|
+| `Bearer` | the opaque session bearer; never empty |
+| `ExpiresAt` | when the bearer stops being valid |
+| `RefreshToken` | the credential that renews the session; empty when the issuer mints none |
+| `RefreshExpiresAt` | when the refresh token stops being valid; zero when there is none |
+
+`FinishLogin` copies the four fields into its `FinishLoginResponse`. An issuer
+that returns an error, no session, or a session with an empty bearer refuses the
+login: `FinishLogin` returns no session and leaves no last-use mark on the
+factor.
+
+`LoginClient.Refresh(ctx, refreshToken)` exchanges a refresh token for a new
+session. It needs no identity on the context: the token is the credential. The
+issuer alone decides whether a token is known, expired or already used, and its
+error reaches the caller unchanged. The response carries the session only; its
+`Identity` and `FactorID` are empty, because no login ran. go-qrdb itself
+refuses two calls:
+
+- a node with no session issuer returns `*embedded.MissingSessionIssuerError`;
+- an empty refresh token returns `*transport.InvalidBearerError`, and the issuer
+  is not asked. An issuer that answers with no session, or with an empty bearer,
+  is refused with the same error type.
 
 ### Permitted authentication methods
 
