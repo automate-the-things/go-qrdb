@@ -2452,11 +2452,13 @@ func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) Datab
 }
 
 // updateSettings writes a protocol or SQL settings change to db's catalog
-// record (rewriteMeta), then settles db with the record as written. The record
-// comes first: a write that fails leaves db on the settings it had, and a
-// reader of the older record cannot put them back afterwards (settleRecord).
-// The record may carry an etcd setting another node wrote; db takes that too,
-// and etcdChanged reports it for the caller to tell the observer.
+// record (rewriteMeta), then settles db with the record. The record comes
+// first: a write that fails leaves db on the settings it had, and a reader of
+// the older record cannot put them back afterwards (settleRecord). The record
+// is read back for it, so a setting another node wrote since is taken too, and
+// one that cannot be read back is settled as it was written. The record may
+// carry an etcd setting another node wrote; db takes that as well, and
+// etcdChanged reports it for the caller to tell the observer.
 //
 // *SettingsNotAppliedError means the setting is recorded but db could not be
 // settled with it: applying it again, the next lookup or the catalog watch
@@ -2476,7 +2478,18 @@ func (m *Manager) updateSettings(db *Database, set func(*DatabaseMeta)) (etcdCha
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
 	defer cancel()
-	_, current, etcdChanged, err := m.settleRecord(ctx, cat, keyFor(db.TenantID(), db.Name()), db, written, readAt)
+	key := keyFor(db.TenantID(), db.Name())
+	backAt := m.settingsClock.Load()
+	back, current, err := readCurrent(ctx, cat, key, db)
+	switch {
+	case err != nil:
+		m.logger.Warn("database settings not read back after an update; the record as written is applied",
+			slog.String("tenant", db.TenantID()), slog.String("name", db.Name()),
+			slog.String("error", err.Error()))
+	case current:
+		written, readAt = back, backAt
+	}
+	_, current, etcdChanged, err = m.settleRecord(ctx, cat, key, db, written, readAt)
 	if err == nil && !current {
 		err = &NotFoundError{Name: db.Name()}
 	}

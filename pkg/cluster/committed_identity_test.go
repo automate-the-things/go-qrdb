@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/memberidentity"
 )
 
 // fakeMemberships answers SyncGetShardMembership from a fixed table, and
@@ -113,6 +115,62 @@ func TestIdentityResolver_Resolve(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := NewIdentityResolver(testCluster(), testSystemShard, tc.required)
 			got, err := r.Resolve(context.Background(), tc.shard, tc.replica, tc.addr, tc.override)
+			if tc.wantErr != nil {
+				if !errors.As(err, tc.wantErr) {
+					t.Fatalf("Resolve = (%q, %v), want %T", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("Resolve = (%q, %v), want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// fakeLedger answers every AdmittedIdentity alike and counts the calls.
+type fakeLedger struct {
+	identity string
+	err      error
+	calls    int
+}
+
+func (f *fakeLedger) AdmittedIdentity(context.Context, uint64, uint64, string, string, *memberidentity.Membership) (string, error) {
+	f.calls++
+	return f.identity, f.err
+}
+
+func TestResolve_ReadsTheLedgerAfterCommittedMembership(t *testing.T) {
+	conflict := &MemberIdentityConflictError{Committed: idHostA, Override: idStranger}
+	mismatch := &MemberAddressMismatchError{Committed: "a.example:1", Address: "d.example:1"}
+	tests := []struct {
+		name     string
+		ledger   fakeLedger
+		replica  uint64
+		addr     string
+		override string
+		optional bool
+		want     string
+		wantErr  any
+		calls    int
+	}{
+		{name: "a committed member is not looked up", ledger: fakeLedger{identity: idStranger}, replica: 2, addr: "b.example:1", want: idHostB},
+		{name: "an admitted node needs no override", ledger: fakeLedger{identity: idStranger}, replica: 4, addr: "d.example:1", want: idStranger, calls: 1},
+		{name: "a node the ledger does not know keeps the override", replica: 4, addr: "d.example:1", override: idStranger, want: idStranger, calls: 1},
+		{name: "a node nobody knows", replica: 4, addr: "d.example:1", wantErr: new(*MemberIdentityUnknownError), calls: 1},
+		{name: "a contradicted identity", ledger: fakeLedger{err: conflict}, replica: 4, addr: "d.example:1", override: idStranger, wantErr: new(*MemberIdentityConflictError), calls: 1},
+		{name: "a contradicted address", ledger: fakeLedger{err: mismatch}, replica: 4, addr: "d.example:1", wantErr: new(*MemberAddressMismatchError), calls: 1},
+		{name: "an unreadable ledger", ledger: fakeLedger{err: errors.New("store down")}, replica: 4, addr: "d.example:1", override: idStranger, wantErr: new(*MembershipReadError), calls: 1},
+		{name: "a transport-less host asks nobody", ledger: fakeLedger{identity: idStranger}, replica: 4, addr: "d.example:1", optional: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ledger := tc.ledger
+			r := NewIdentityResolver(testCluster(), testSystemShard, !tc.optional).WithLedger(&ledger)
+			got, err := r.Resolve(context.Background(), testSystemShard, tc.replica, tc.addr, tc.override)
+			if ledger.calls != tc.calls {
+				t.Errorf("the ledger was asked %d times, want %d", ledger.calls, tc.calls)
+			}
 			if tc.wantErr != nil {
 				if !errors.As(err, tc.wantErr) {
 					t.Fatalf("Resolve = (%q, %v), want %T", got, err, tc.wantErr)

@@ -106,16 +106,16 @@ func assertSettings(t *testing.T, m *Manager, want ProtocolConfig, wantSQL *SQLC
 	}
 }
 
-// settingsUpdate is one settings update and what the database holds after it.
-type settingsUpdate struct {
+// settingsOrderUpdate is one settings update and what the database holds after it.
+type settingsOrderUpdate struct {
 	name     string
 	run      func(*Manager) error
 	protocol ProtocolConfig
 	sql      *SQLConfig
 }
 
-func settingsUpdates() []settingsUpdate {
-	return []settingsUpdate{
+func settingsOrderUpdates() []settingsOrderUpdate {
+	return []settingsOrderUpdate{
 		{
 			name: "protocol",
 			run: func(m *Manager) error {
@@ -182,7 +182,7 @@ func (r settingsReader) holdRead(cat *updateHookCatalog, hook func()) {
 // observer is never told of the setting the update replaced (go-qrdb#3111).
 func TestSettingsUpdate_NotUndoneByARecordReadBeforeIt(t *testing.T) {
 	for _, reader := range settingsReaders() {
-		for _, update := range settingsUpdates() {
+		for _, update := range settingsOrderUpdates() {
 			t.Run(reader.name+"/"+update.name, func(t *testing.T) {
 				a, _, cat := newSettingsOrderNodes(t)
 				var seen []*EtcdConfig
@@ -218,7 +218,7 @@ func TestSettingsUpdate_NotUndoneByARecordReadBeforeIt(t *testing.T) {
 // update still stands on the node once it returns.
 func TestSettingsUpdate_NotUndoneByAReadDuringItsWrite(t *testing.T) {
 	for _, reader := range settingsReaders() {
-		for _, update := range settingsUpdates() {
+		for _, update := range settingsOrderUpdates() {
 			t.Run(reader.name+"/"+update.name, func(t *testing.T) {
 				a, _, cat := newSettingsOrderNodes(t)
 				cat.beforeUpdate = func() {
@@ -557,7 +557,7 @@ func TestUpdateProtocol_FollowsTheEtcdSettingItsRecordHolds(t *testing.T) {
 // whose record write fails returns the failure, and the node stays on the
 // setting the record holds, its etcd observer untold.
 func TestSettingsUpdate_FailedRecordWriteLeavesTheRecordedSetting(t *testing.T) {
-	for _, update := range settingsUpdates() {
+	for _, update := range settingsOrderUpdates() {
 		t.Run(update.name, func(t *testing.T) {
 			a, _, cat := newSettingsOrderNodes(t)
 			notified := 0
@@ -637,7 +637,7 @@ func TestFollowCatalogRecord_SecondReadFindsTheRecordGone(t *testing.T) {
 // the record it wrote again. A read that fails, and a record that is gone by
 // then, are the caller's error.
 func TestSettingsUpdate_SecondReadRefusals(t *testing.T) {
-	for _, update := range settingsUpdates() {
+	for _, update := range settingsOrderUpdates() {
 		t.Run(update.name, func(t *testing.T) {
 			overtake := func(t *testing.T, a, b *Manager) {
 				t.Helper()

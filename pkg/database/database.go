@@ -427,29 +427,40 @@ func (d *Database) settleSettings(clock *atomic.Uint64, readAt uint64, protocol 
 			return false, true
 		}
 	}
-	etcdChanged = d.adoptSettings(protocol, sqlCfg)
+	for adopted := false; !adopted; {
+		// Not adopted: a change of another kind replaced the configuration
+		// just now, and the settings are put into that one.
+		adopted, etcdChanged = d.adoptSettings(d.config.Load(), protocol, sqlCfg)
+	}
 	d.settledAt = clock.Add(1)
 	return etcdChanged, false
 }
 
+// hasSettings reports whether the database already applies the given protocol
+// and SQL settings.
+func (d *Database) hasSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) bool {
+	cfg := d.config.Load()
+	return sameProtocol(cfg.Protocol, protocol) && sameSQL(cfg.SQL, sqlCfg)
+}
+
 // adoptSettings makes the database's protocol and SQL settings those of its
 // catalog record, which a settings update through another node rewrites
-// without touching this node's entry. An entry already holding them is left
-// as it is, so a lookup that finds nothing changed allocates nothing. It
-// reports whether the etcd setting changed, for the listener to follow it.
-func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) (etcdChanged bool) {
-	for {
-		old := d.config.Load()
-		if sameProtocol(old.Protocol, protocol) && sameSQL(old.SQL, sqlCfg) {
-			return false
-		}
-		updated := *old
-		updated.Protocol = protocol
-		updated.SQL = sqlCfg
-		if d.config.CompareAndSwap(old, &updated) {
-			return !sameEtcd(old.Protocol.Etcd, protocol.Etcd)
-		}
+// without touching this node's entry. old is the configuration they are put
+// into: if it has been replaced meanwhile, nothing is adopted (adopted false).
+// An entry already holding the settings is left as it is. etcdChanged reports
+// whether the etcd setting changed, for the listener to follow it. Only
+// settleSettings calls it on a published database, which orders the records.
+func (d *Database) adoptSettings(old *DatabaseConfig, protocol ProtocolConfig, sqlCfg *SQLConfig) (adopted, etcdChanged bool) {
+	if sameProtocol(old.Protocol, protocol) && sameSQL(old.SQL, sqlCfg) {
+		return d.config.Load() == old, false
 	}
+	updated := *old
+	updated.Protocol = protocol
+	updated.SQL = sqlCfg
+	if !d.config.CompareAndSwap(old, &updated) {
+		return false, false
+	}
+	return true, !sameEtcd(old.Protocol.Etcd, protocol.Etcd)
 }
 
 // sameProtocol reports whether a and b are the same protocol settings.
