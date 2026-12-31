@@ -101,21 +101,33 @@ Shipped:
   "dataDir": "<install-dir>/data/billing",
   "replicas": 3,
   "protocol": { "mysql": false, "postgresql": true,
-                "etcd": { "enabled": false, "listenAddr": ":2379" } },
+                "etcd": { "enabled": false, "listenAddr": ":2379" } } }
+```
+
+A database with a barrier is not replicated and has its own `dataDir`, which
+only the system tenant can set (see `DatabaseBarrierConfig` below):
+
+```json
+{ "name": "ledger", "backend": "pebble",
+  "dataDir": "<install-dir>/data/ledger",
   "barrier": { "enabled": true, "mode": "passphrase",
                "secret": "correct horse battery" } }
 ```
 
 A request may also carry `tenantId`, as the Go SDK's `TenantDatabaseClient`
 sends it. The server accepts and discards it: the new database belongs to the
-caller's authenticated tenant, whatever tenant the request names. Any other
-member is refused with 400. The REST request has no `mode` and no
+caller's authenticated tenant, whatever tenant the request names. Only that
+spelling is accepted: `tenantID`, like any other member the request does not
+define, is refused with 400. The REST request has no `mode` and no
 `connection`; the Go SDK's REST client refuses a create that sets either,
-before sending, with a `transport.ConfigError` naming the field.
+before sending, with a `transport.ConfigError` naming the field. A create that
+also carries a barrier passphrase over plain HTTP is refused with
+`BarrierSecretRequiresTLSError` instead.
 
-Response — `DatabaseInfo`, which adds `tenantId`, `status`, `shardId`,
-`storageCodec` (absent for the node's default codec) and `dedicatedWal`. A
-Raft block reports no shard ID of its own: the database's is `shardId`.
+Response — `DatabaseInfo`, which adds `tenantId` (absent for a database of the
+system tenant), `status`, `shardId`, `storageCodec` (absent for the node's
+default codec) and `dedicatedWal`. A Raft block reports no shard ID of its
+own: the database's is `shardId`.
 `status` is `remote` on a node that does not hold a non-replicated database
 (OD-2): another node, the catalog record's `owner_node`, holds it, and this
 node forwards its requests there. The Go `database.DatabaseInfo` carries that

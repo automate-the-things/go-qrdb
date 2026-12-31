@@ -33,20 +33,22 @@ var _ transport.DatabaseClient = (*Transport)(nil)
 // CreateDatabase creates a new database with the specified engine and storage
 // backend. Maps to POST /v1/databases with a JSON request body, which has no
 // mode and no connection: a request that sets either is refused with a
-// *transport.ConfigError naming the field, and nothing is sent.
+// *transport.ConfigError naming the field, and nothing is sent. A barrier
+// passphrase over plain HTTP is refused before that, with a
+// *transport.BarrierSecretRequiresTLSError.
 func (t *Transport) CreateDatabase(ctx context.Context, req transport.CreateDatabaseRequest) (*transport.DatabaseInfo, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	ctx, err := t.guardSecret(ctx, req)
+	if err != nil {
+		return nil, err
 	}
 	if req.Mode != "" {
 		return nil, &transport.ConfigError{Field: "mode", Reason: "the REST create request does not carry it"}
 	}
 	if req.Connection != nil {
 		return nil, &transport.ConfigError{Field: "connection", Reason: "the REST create request does not carry it"}
-	}
-	ctx, err := t.guardSecret(ctx, req)
-	if err != nil {
-		return nil, err
 	}
 
 	var info transport.DatabaseInfo
@@ -56,12 +58,23 @@ func (t *Transport) CreateDatabase(ctx context.Context, req transport.CreateData
 	return &info, nil
 }
 
+// listedDatabaseName is the one database name GET /v1/databases/{name} does not
+// reach: GET /v1/databases/list is the listing.
+const listedDatabaseName = "list"
+
 // GetDatabase returns information about a specific database by name.
 // Maps to GET /v1/databases/{name}. Returns DatabaseNotFoundError when
 // the server responds with 404.
+//
+// A database named list is read from the listing, whose route has that path.
+// The listing does not report compaction policies, so CompactionUnavailable is
+// set for it.
 func (t *Transport) GetDatabase(ctx context.Context, name string) (*transport.DatabaseInfo, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if name == listedDatabaseName {
+		return t.databaseFromListing(ctx, name)
 	}
 
 	reqURL := t.baseURL + "/v1/databases/" + url.PathEscape(name)
@@ -90,6 +103,24 @@ func (t *Transport) GetDatabase(ctx context.Context, name string) (*transport.Da
 	}
 
 	return &info, nil
+}
+
+// databaseFromListing returns the listing's entry for name, or
+// DatabaseNotFoundError when it has none.
+func (t *Transport) databaseFromListing(ctx context.Context, name string) (*transport.DatabaseInfo, error) {
+	infos, err := t.ListDatabases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range infos {
+		if infos[i].Name != name {
+			continue
+		}
+		info := infos[i]
+		info.CompactionUnavailable = info.Compaction == nil
+		return &info, nil
+	}
+	return nil, &transport.DatabaseNotFoundError{Name: name}
 }
 
 // ListDatabases returns information about all databases.
