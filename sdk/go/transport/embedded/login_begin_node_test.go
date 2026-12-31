@@ -404,6 +404,9 @@ func TestLogin_AdmittedUnderRefusingBinder(t *testing.T) {
 		resolved, err := client.ResolveIdentity(ctx, finished.Bearer)
 		require.NoError(t, err)
 		require.Equal(t, auth.UserSubject(alice), resolved.Subject)
+		renewed, err := client.Refresh(ctx, finished.RefreshToken)
+		require.NoError(t, err)
+		require.NotEmpty(t, renewed.Bearer)
 		require.NoError(t, client.Logout(ctx, finished.Bearer))
 		_, err = client.ResolveIdentity(ctx, finished.Bearer)
 		var invalid *transport.InvalidBearerError

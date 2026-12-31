@@ -115,13 +115,21 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 }
 
 // admitLogin is the gate the login client's methods pass instead of admit: the
-// sealed-window and awaiting-admin-credential gate alone. The caller of a login
-// is by definition not signed in, so it holds no identity for a ContextBinder
-// to bind, and each login method decides on what the call itself carries: the
-// proof, or the bearer. Nothing a login method does rests on an identity in the
-// context.
-func (t *Transport) admitLogin(method string) error {
-	return t.gate(method)
+// sealed-window and awaiting-admin-credential gate, then the ceremony admission
+// on the context the caller supplied, and not the context binder. The caller of
+// a login is by definition not signed in, so it holds no identity for a
+// ContextBinder to bind, and each login method decides on what the call itself
+// carries: the proof, the bearer or the refresh token. A tenant service ceremony
+// identity is refused, and the refusal audited, as admit does; no login method
+// is a ceremony operation.
+func (t *Transport) admitLogin(ctx context.Context, method string) error {
+	if err := t.gate(method); err != nil {
+		return err
+	}
+	if err := t.ceremonyAdmitAuthorized(ctx, method); err != nil {
+		return t.ceremonyRefused(ctx, method, err)
+	}
+	return nil
 }
 
 // ceremonyAdmitAuthorized is ceremonyAdmit, and then, for a tenant service

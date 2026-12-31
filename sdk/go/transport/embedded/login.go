@@ -295,7 +295,7 @@ func mergeLoginMetadata(stored, req map[string]string) map[string]string {
 // ResolveIdentity returns the identity bound to the given session
 // token. Delegates to the configured SessionIssuer.
 func (c *loginClient) ResolveIdentity(ctx context.Context, sessionToken string) (*transport.Identity, error) {
-	if err := c.transport.admitLogin("LoginClient.ResolveIdentity"); err != nil {
+	if err := c.transport.admitLogin(ctx, "LoginClient.ResolveIdentity"); err != nil {
 		return nil, err
 	}
 	if c.transport.sessionIssuer == nil {
@@ -313,7 +313,7 @@ func (c *loginClient) ResolveIdentity(ctx context.Context, sessionToken string) 
 
 // BeginLogin opens a login attempt and returns a server-issued nonce.
 func (c *loginClient) BeginLogin(ctx context.Context, req transport.BeginLoginRequest) (*transport.BeginLoginResponse, error) {
-	if err := c.transport.admitLogin("LoginClient.BeginLogin"); err != nil {
+	if err := c.transport.admitLogin(ctx, "LoginClient.BeginLogin"); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -492,7 +492,7 @@ func (c *loginClient) checkLoginMethod(ctx context.Context, userID uint64, facto
 // authentication-method policy, mints a bearer, and returns the resolved
 // identity.
 func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLoginRequest) (*transport.FinishLoginResponse, error) {
-	if err := c.transport.admitLogin("LoginClient.FinishLogin"); err != nil {
+	if err := c.transport.admitLogin(ctx, "LoginClient.FinishLogin"); err != nil {
 		return nil, err
 	}
 	if c.transport.loginResolver == nil {
@@ -659,8 +659,7 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 // Refresh exchanges a refresh token for a new session. The token is opaque
 // here: the SessionIssuer that minted it decides whether it still refreshes.
 func (c *loginClient) Refresh(ctx context.Context, refreshToken string) (*transport.FinishLoginResponse, error) {
-	ctx, err := c.transport.admit(ctx, "LoginClient.Refresh")
-	if err != nil {
+	if err := c.transport.admitLogin(ctx, "LoginClient.Refresh"); err != nil {
 		return nil, err
 	}
 	if c.transport.sessionIssuer == nil {
@@ -692,7 +691,7 @@ func sessionResponse(session *transport.Session) *transport.FinishLoginResponse 
 
 // Logout invalidates the given bearer.
 func (c *loginClient) Logout(ctx context.Context, sessionToken string) error {
-	if err := c.transport.admitLogin("LoginClient.Logout"); err != nil {
+	if err := c.transport.admitLogin(ctx, "LoginClient.Logout"); err != nil {
 		return err
 	}
 	if c.transport.sessionIssuer == nil {
