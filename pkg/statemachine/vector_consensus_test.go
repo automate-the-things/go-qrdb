@@ -35,7 +35,6 @@ import (
 // Test sentinel errors for mock error injection.
 var (
 	errStorageUnavailable = errors.New("storage unavailable")
-	errScanFailed         = errors.New("scan failed")
 	errStorageError       = errors.New("storage error")
 	errUpsertFailed       = errors.New("upsert failed")
 	errBatchDeleteFailed  = errors.New("batch delete failed")
@@ -57,7 +56,6 @@ type mockVectorStorage struct {
 	batchUpsertErr error
 	batchDeleteErr error
 	getVecErr      error
-	scanNSErr      error
 	getStatsErr    error
 	nextIDErr      error
 	batchAllocErr  error
@@ -66,6 +64,9 @@ type mockVectorStorage struct {
 	getNSInfoErr   error
 	scanMetaErr    error
 	scanMultiErr   error
+
+	// scans counts the calls that read the vectors of a namespace.
+	scans int
 }
 
 func newMockVectorStorage() *mockVectorStorage {
@@ -187,9 +188,7 @@ func (m *mockVectorStorage) BatchDeleteVectors(_ context.Context, namespace stri
 }
 
 func (m *mockVectorStorage) ScanNamespace(_ context.Context, namespace string, _ *vectorStorage.ScanOptions) ([]*vectorStorage.VectorValue, error) {
-	if m.scanNSErr != nil {
-		return nil, m.scanNSErr
-	}
+	m.scans++
 	var result []*vectorStorage.VectorValue
 	if vecs, ok := m.vectors[namespace]; ok {
 		for _, v := range vecs {
@@ -200,6 +199,7 @@ func (m *mockVectorStorage) ScanNamespace(_ context.Context, namespace string, _
 }
 
 func (m *mockVectorStorage) ScanByMetadata(_ context.Context, _, _, _ string, _ *vectorStorage.ScanOptions) ([]*vectorStorage.VectorValue, error) {
+	m.scans++
 	if m.scanMetaErr != nil {
 		return nil, m.scanMetaErr
 	}
@@ -207,6 +207,7 @@ func (m *mockVectorStorage) ScanByMetadata(_ context.Context, _, _, _ string, _ 
 }
 
 func (m *mockVectorStorage) ScanByMultipleFilters(_ context.Context, _ string, _ []vectorStorage.MetadataFilter, _ *vectorStorage.ScanOptions) ([]*vectorStorage.VectorValue, error) {
+	m.scans++
 	if m.scanMultiErr != nil {
 		return nil, m.scanMultiErr
 	}
@@ -338,17 +339,16 @@ func TestNewVectorConsensusFSMWithStorage(t *testing.T) {
 		log := createTestVectorLogger(t)
 		storage := newMockVectorStorage()
 
-		// Pre-populate namespace but make scan fail
-		storage.namespaces["broken-ns"] = &vectorStorage.NamespaceInfo{
-			Name:           "broken-ns",
+		storage.namespaces["stored-ns"] = &vectorStorage.NamespaceInfo{
+			Name:           "stored-ns",
 			Dimension:      64,
 			DistanceMetric: "L2",
 		}
-		storage.scanNSErr = errScanFailed
 
 		fsm := NewVectorConsensusFSMWithStorage(VectorShardID, 1, storage, log)
 		require.NotNil(t, fsm)
-		assert.Contains(t, fsm.(*VectorConsensusFSM).namespaces, "broken-ns")
+		assert.Contains(t, fsm.(*VectorConsensusFSM).namespaces, "stored-ns")
+		assert.Zero(t, storage.scans, "scans of stored vectors")
 		require.NoError(t, fsm.Close(context.Background()))
 	})
 }

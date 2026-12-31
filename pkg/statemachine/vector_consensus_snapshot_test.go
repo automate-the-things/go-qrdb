@@ -122,14 +122,16 @@ func installingFSM(t *testing.T, vectors map[uint64][]float32) (*VectorConsensus
 
 // TestRecoverFromSnapshot_LeavesTheStoredVectors checks that an install
 // restores the namespaces alone: it neither reads nor changes the vectors
-// storage holds, so a failing scan does not disturb it.
+// storage holds.
 func TestRecoverFromSnapshot_LeavesTheStoredVectors(t *testing.T) {
 	src := newMetricNamespaceFSM(t, "L2")
 	dst, storage := installingFSM(t, map[uint64][]float32{1: {0, 0}, 2: {10, 10}})
-	storage.scanNSErr = errScanFailed
 
 	if err := dst.RecoverFromSnapshot(context.Background(), snapshotOf(t, src), nil); err != nil {
 		t.Fatalf("RecoverFromSnapshot error = %v", err)
+	}
+	if storage.scans != 0 {
+		t.Errorf("the install scanned the stored vectors %d times, want 0", storage.scans)
 	}
 
 	if !reflect.DeepEqual(dst.namespaces, src.namespaces) {

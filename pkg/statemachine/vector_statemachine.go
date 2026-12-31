@@ -15,6 +15,7 @@ package statemachine
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -383,7 +384,11 @@ type hnswIndexAdapter struct {
 }
 
 func (a *hnswIndexAdapter) Add(id uint64, vector []float32) error {
-	return a.idx.Insert(id, vector)
+	err := a.idx.Insert(id, vector)
+	if stderrors.Is(err, hnsw.ErrDuplicateID) {
+		return hnsw.NewIndexAdapter(a.idx).Replace(id, vector)
+	}
+	return err
 }
 
 func (a *hnswIndexAdapter) Delete(id uint64) error {

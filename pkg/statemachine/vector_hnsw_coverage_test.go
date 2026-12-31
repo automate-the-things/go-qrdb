@@ -110,6 +110,20 @@ func TestHnswIndexAdapter(t *testing.T) {
 		assert.Equal(t, uint64(2), results[1].ID)
 	})
 
+	t.Run("Add replaces the value of a stored vector", func(t *testing.T) {
+		idx, err := defaultHNSWFactory(hnsw.DefaultConfig())
+		require.NoError(t, err)
+
+		require.NoError(t, idx.Add(1, []float32{0, 0}))
+		require.NoError(t, idx.Add(2, []float32{5, 5}))
+		require.NoError(t, idx.Add(1, []float32{10, 10}))
+		assert.Equal(t, 2, idx.Size())
+
+		results, err := idx.Search([]float32{10, 10}, 1, 100)
+		require.NoError(t, err)
+		assert.Equal(t, []HNSWSearchResult{{ID: 1}}, results)
+	})
+
 	t.Run("SaveSnapshot and LoadSnapshot", func(t *testing.T) {
 		config := hnsw.DefaultConfig()
 
