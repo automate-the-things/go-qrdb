@@ -28,10 +28,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -760,24 +762,54 @@ var holderFormats = map[string]func(printed []byte) ([]byte, error){
 	},
 }
 
+// errWriteRefused is the write error of a faultyFile.
+var errWriteRefused = errors.New("write refused")
+
+// faultyFile is an --out file whose writes stop after one byte when failWrite
+// is set. Closing it runs onClose on its path and returns closeErr.
+type faultyFile struct {
+	*os.File
+	failWrite bool
+	onClose   func(path string)
+	closeErr  error
+}
+
+func (f *faultyFile) Write(p []byte) (int, error) {
+	if !f.failWrite {
+		return f.File.Write(p)
+	}
+	n, err := f.File.Write(p[:1])
+	return n, errors.Join(errWriteRefused, err)
+}
+
+func (f *faultyFile) Close() error {
+	err := f.File.Close()
+	if f.onClose != nil {
+		f.onClose(f.Name())
+	}
+	return errors.Join(err, f.closeErr)
+}
+
 // failWriteEnvelope runs writeEnvelope in format on a file that refuses the
 // write, after between has run, with stdout as the command's output and stderr
 // as its standard error. It returns the path and the error.
 func failWriteEnvelope(t *testing.T, format string, stdout io.Writer, stderr *os.File, between func(path string)) (string, error) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "env")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	readOnly, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	between(path)
+	file := &faultyFile{File: createTemp(t), failWrite: true}
+	between(file.Name())
+	return runWriteEnvelope(t, file, format, stdout, stderr)
+}
+
+// runWriteEnvelope runs writeEnvelope in format on file, which must fail, with
+// stdout as the command's output and stderr as its standard error. It returns
+// file's path and the error.
+func runWriteEnvelope(t *testing.T, file outFile, format string, stdout io.Writer, stderr *os.File) (string, error) {
+	t.Helper()
+	path := file.Name()
 	savedWriter, savedFormat, savedErr := outputWriter, outputFormat, os.Stderr
 	outputWriter, outputFormat, os.Stderr = stdout, format, stderr
 	defer func() { outputWriter, outputFormat, os.Stderr = savedWriter, savedFormat, savedErr }()
-	err = writeEnvelope(readOnly, lostEnvelope)
+	err := writeEnvelope(file, lostEnvelope)
 	var fileErr *HolderFileError
 	if !errors.As(err, &fileErr) || fileErr.Path != path {
 		t.Errorf("err = %v, want a HolderFileError on %s", err, path)
@@ -803,27 +835,73 @@ func (w refusingWriter) Write([]byte) (int, error) { return 0, w.err }
 
 // TestWriteEnvelope_FailedWritePrintsTheEnvelope: the server gave the envelope
 // out for the only time, so a write that fails prints it in a form that decodes
-// to the same bytes, reports the error and leaves no partial file.
+// to the same bytes, reports the error, and empties the file it leaves.
 func TestWriteEnvelope_FailedWritePrintsTheEnvelope(t *testing.T) {
 	for format, decode := range holderFormats {
 		t.Run(format, func(t *testing.T) {
 			var stdout bytes.Buffer
-			path, _ := failWriteEnvelope(t, format, &stdout, createTemp(t), func(string) {})
+			path, err := failWriteEnvelope(t, format, &stdout, createTemp(t), func(string) {})
+			if !errors.Is(err, errWriteRefused) || !errors.Is(err, errOutEmpty) {
+				t.Errorf("err = %v, want the write error and %v", err, errOutEmpty)
+			}
 			if got, err := decode(stdout.Bytes()); err != nil || !bytes.Equal(got, lostEnvelope.Envelope) {
 				t.Errorf("printed %q, which decodes to %q, %v; want the envelope", stdout.String(), got, err)
 			}
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the failed file is still there: %v", err)
-			}
+			wantEmptyFile(t, path)
 		})
 	}
 }
 
-// TestWriteEnvelope_FailedWriteKeepsAnotherFile: the cleanup of a failed write
-// removes only the file the command created.
+// TestWriteEnvelope_FailedWriteKeepsAnotherFile: a failed write touches only
+// the file the command created, whenever another one takes its path.
 func TestWriteEnvelope_FailedWriteKeepsAnotherFile(t *testing.T) {
-	path, _ := failWriteEnvelope(t, "table", io.Discard, createTemp(t), func(path string) { replaceFile(t, path) })
+	t.Run("before the write", func(t *testing.T) {
+		path, err := failWriteEnvelope(t, "table", io.Discard, createTemp(t), func(path string) { replaceFile(t, path) })
+		if !errors.Is(err, errOutReplaced) {
+			t.Errorf("err = %v, want %v", err, errOutReplaced)
+		}
+		wantOtherFile(t, path)
+	})
+	t.Run("during the cleanup", func(t *testing.T) {
+		file := &faultyFile{File: createTemp(t), failWrite: true, onClose: func(path string) { replaceFile(t, path) }}
+		path, _ := runWriteEnvelope(t, file, "table", io.Discard, createTemp(t))
+		wantOtherFile(t, path)
+	})
+}
+
+// TestWriteEnvelope_ReplacedDuringClose: an envelope whose path names another
+// file once it is closed is printed, not reported as written there.
+func TestWriteEnvelope_ReplacedDuringClose(t *testing.T) {
+	var stdout bytes.Buffer
+	file := &faultyFile{File: createTemp(t), onClose: func(path string) { replaceFile(t, path) }}
+	path, err := runWriteEnvelope(t, file, "table", &stdout, createTemp(t))
+	if !errors.Is(err, errOutReplaced) {
+		t.Errorf("err = %v, want %v", err, errOutReplaced)
+	}
+	if got, err := holderFormats["table"](stdout.Bytes()); err != nil || !bytes.Equal(got, lostEnvelope.Envelope) {
+		t.Errorf("printed %q, which decodes to %q, %v; want the envelope", stdout.String(), got, err)
+	}
 	wantOtherFile(t, path)
+}
+
+// TestWriteEnvelope_FileNotEmptied: a file that can be neither written nor
+// emptied, or that fails to close, is not reported as empty.
+func TestWriteEnvelope_FileNotEmptied(t *testing.T) {
+	readOnly, err := os.Open(createTemp(t).Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, file := range map[string]outFile{
+		"truncate fails": readOnly,
+		"close fails":    &faultyFile{File: createTemp(t), closeErr: errors.New("close refused")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := runWriteEnvelope(t, file, "table", io.Discard, createTemp(t))
+			if !errors.Is(err, errOutPartial) || errors.Is(err, errOutEmpty) {
+				t.Errorf("err = %v, want %v", err, errOutPartial)
+			}
+		})
+	}
 }
 
 // TestWriteEnvelope_FailedPrintFallsBackToStderr: when the envelope can be
@@ -860,6 +938,48 @@ func TestWriteEnvelope_FailedPrintFallsBackToStderr(t *testing.T) {
 	}
 }
 
+// brokenStdoutEnv makes TestWriteEnvelope_BrokenStdoutPipe run as the command
+// whose standard output has no reader.
+const brokenStdoutEnv = "QRDB_TEST_BROKEN_STDOUT"
+
+// TestWriteEnvelope_BrokenStdoutPipe: when the reader of standard output has
+// gone, the envelope of a failed write reaches standard error in full. A later
+// write to standard output ends the process with SIGPIPE, as before.
+func TestWriteEnvelope_BrokenStdoutPipe(t *testing.T) {
+	if os.Getenv(brokenStdoutEnv) != "" {
+		_, err := failWriteEnvelope(t, "table", os.Stdout, os.Stderr, func(string) {})
+		_, _ = fmt.Fprintln(os.Stderr, "Error:", err)
+		_, err = os.Stdout.WriteString("more")
+		t.Fatalf("a write to the broken standard output returned %v", err)
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWriteEnvelope_BrokenStdoutPipe$")
+	cmd.Env = append(os.Environ(), brokenStdoutEnv+"=1")
+	cmd.Stdout, cmd.Stderr = writer, &stderr
+	err = cmd.Run()
+	if got, err := holderFormats["table"](stderr.Bytes()); err != nil || !bytes.Equal(got, lostEnvelope.Envelope) {
+		t.Errorf("standard error has %q, which decodes to %q, %v; want the envelope", stderr.String(), got, err)
+	}
+	if !strings.Contains(stderr.String(), "the envelope is on standard error") {
+		t.Errorf("standard error has %q, want it to say where the envelope is", stderr.String())
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("the command ended with %v, want SIGPIPE", err)
+	}
+	if status, ok := exit.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGPIPE {
+		t.Errorf("the command ended with %v, want SIGPIPE", err)
+	}
+}
+
 // replaceFile puts another file at path.
 func replaceFile(t *testing.T, path string) {
 	t.Helper()
@@ -869,6 +989,14 @@ func replaceFile(t *testing.T, path string) {
 	}
 	if err := os.Rename(other, path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// wantEmptyFile checks that the file at path is there and empty.
+func wantEmptyFile(t *testing.T, path string) {
+	t.Helper()
+	if got, err := os.ReadFile(path); err != nil || len(got) != 0 {
+		t.Errorf("the file left at %s = %q, %v; want it empty", path, got, err)
 	}
 }
 
@@ -958,7 +1086,8 @@ func TestHolderCLI_ClaimOutReplaced(t *testing.T) {
 
 // TestHolderCLI_ClaimOutFile: a claim is sent only once --out is created, so an
 // output that cannot be created, or that names something already there, spends
-// no claim; a refused claim leaves no file behind, so it can be run again.
+// no claim. A refused claim leaves an empty file, which the same command refuses
+// until the user removes it; both errors say so.
 func TestHolderCLI_ClaimOutFile(t *testing.T) {
 	h := newCLIHolder(t, "alice", transport.RoleSecurityOfficer, false, false)
 	sig := h.write(t, "sig.bin", []byte("sig"))
@@ -976,26 +1105,28 @@ func TestHolderCLI_ClaimOutFile(t *testing.T) {
 			_, err := runCLI(root, context.Background(), append(append([]string{}, args...), "--out", out)...)
 			return err
 		}
-		refusedUnsent := func(t *testing.T, out string) {
+		refusedUnsent := func(t *testing.T, out string) error {
 			t.Helper()
 			target := &countingHolders{}
 			var fileErr *HolderFileError
-			if err := run(t, target, out); !errors.As(err, &fileErr) || fileErr.Path != out {
-				t.Errorf("err = %v, want a HolderFileError on %s", err, out)
+			err := run(t, target, out)
+			if !errors.As(err, &fileErr) || fileErr.Path != out {
+				t.Fatalf("err = %v, want a HolderFileError on %s", err, out)
 			}
 			if target.begins != 0 || target.completes != 0 {
 				t.Errorf("%d begin and %d complete requests sent, want none", target.begins, target.completes)
 			}
+			return err
 		}
 		t.Run(verb+" missing directory", func(t *testing.T) {
-			refusedUnsent(t, filepath.Join(t.TempDir(), "missing", "env"))
+			_ = refusedUnsent(t, filepath.Join(t.TempDir(), "missing", "env"))
 		})
 		t.Run(verb+" existing file", func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "env")
 			if err := os.WriteFile(out, []byte("earlier"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			refusedUnsent(t, out)
+			_ = refusedUnsent(t, out)
 			if got, err := os.ReadFile(out); err != nil || string(got) != "earlier" {
 				t.Errorf("existing file = %q, %v; want it untouched", got, err)
 			}
@@ -1006,7 +1137,7 @@ func TestHolderCLI_ClaimOutFile(t *testing.T) {
 			if err := os.Symlink(dest, out); err != nil {
 				t.Fatal(err)
 			}
-			refusedUnsent(t, out)
+			_ = refusedUnsent(t, out)
 			if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the link was followed: %v", err)
 			}
@@ -1015,9 +1146,15 @@ func TestHolderCLI_ClaimOutFile(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "env")
 			if err := run(t, &countingHolders{completeErr: refusal}, out); !errors.Is(err, refusal) {
 				t.Fatalf("err = %v, want the server's refusal", err)
+			} else if !errors.Is(err, errOutEmpty) || !strings.Contains(err.Error(), out) {
+				t.Errorf("err = %v, want it to name the empty file %s", err, out)
 			}
-			if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("a refused claim left %s behind: %v", out, err)
+			wantEmptyFile(t, out)
+			if err := refusedUnsent(t, out); !strings.Contains(err.Error(), "remove the file") {
+				t.Errorf("err = %v, want it to say how to go on", err)
+			}
+			if err := os.Remove(out); err != nil {
+				t.Fatal(err)
 			}
 			if err := run(t, &countingHolders{}, out); err != nil {
 				t.Fatal(err)

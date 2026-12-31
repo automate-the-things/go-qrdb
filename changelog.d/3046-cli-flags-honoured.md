@@ -15,4 +15,5 @@ Fixed:
   barriers create `--out` before the claim is sent and refuse a path that
   cannot be written. If the write fails later, they print the envelope. An
   existing file, which was overwritten, is now refused: after a rekey, claim to
-  a new path.
+  a new path. A failed claim leaves the empty file it created, and the error
+  names it: remove it, or name another path, before the next claim.
