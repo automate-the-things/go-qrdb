@@ -529,15 +529,15 @@ func TestKeyDeliveryTLS_OffersProtocolsOnDynamicTrustPoolHook(t *testing.T) {
 		MinVersion: tls.VersionTLS13,
 		RootCAs:    pool,
 		ServerName: "localhost",
-		NextProtos: []string{keydelivery.ProtocolV1},
+		NextProtos: []string{keydelivery.ProtocolV2},
 	})
 	if err != nil {
-		t.Fatalf("handshake offering %s: %v", keydelivery.ProtocolV1, err)
+		t.Fatalf("handshake offering %s: %v", keydelivery.ProtocolV2, err)
 	}
 	negotiated := conn.ConnectionState().NegotiatedProtocol
 	_ = conn.Close()
-	if negotiated != keydelivery.ProtocolV1 {
-		t.Fatalf("negotiated %q, want %q", negotiated, keydelivery.ProtocolV1)
+	if negotiated != keydelivery.ProtocolV2 {
+		t.Fatalf("negotiated %q, want %q", negotiated, keydelivery.ProtocolV2)
 	}
 
 	conn, err = tls.Dial("tcp", ln.Addr().String(), &tls.Config{

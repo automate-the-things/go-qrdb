@@ -26,12 +26,12 @@ import (
 func TestWithClock_DecidesFreshness(t *testing.T) {
 	recip := mustP256(t)
 	meta := goodMeta()
-	env, err := Seal(&recip.PublicKey, meta, []byte("secret-key-material-bytes-32byte"))
+	env, err := Seal(offerOf(t, &recip.PublicKey), meta, []byte("secret-key-material-bytes-32byte"))
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
 	fake := clocktest.NewAt(env.IssuedAt)
-	r, err := NewReceiver(softwareDecrypter(t, recip), meta.TargetNodeID, WithClock(fake))
+	r, err := NewReceiver([]Decrypter{softwareDecrypter(t, recip)}, meta.TargetNodeID, WithClock(fake))
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -48,12 +48,12 @@ func TestWithClock_DecidesFreshness(t *testing.T) {
 func TestWithClock_DefaultGuardFollowsTheClock(t *testing.T) {
 	recip := mustP256(t)
 	meta := goodMeta()
-	env, err := Seal(&recip.PublicKey, meta, []byte("secret-key-material-bytes-32byte"))
+	env, err := Seal(offerOf(t, &recip.PublicKey), meta, []byte("secret-key-material-bytes-32byte"))
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
 	fake := clocktest.NewAt(env.IssuedAt)
-	r, err := NewReceiver(softwareDecrypter(t, recip), meta.TargetNodeID, WithClock(fake))
+	r, err := NewReceiver([]Decrypter{softwareDecrypter(t, recip)}, meta.TargetNodeID, WithClock(fake))
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
@@ -69,11 +69,11 @@ func TestWithClock_DefaultGuardFollowsTheClock(t *testing.T) {
 func TestWithClock_NilKeepsTheWallClock(t *testing.T) {
 	recip := mustP256(t)
 	meta := goodMeta()
-	env, err := Seal(&recip.PublicKey, meta, []byte("secret-key-material-bytes-32byte"))
+	env, err := Seal(offerOf(t, &recip.PublicKey), meta, []byte("secret-key-material-bytes-32byte"))
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
-	r, err := NewReceiver(softwareDecrypter(t, recip), meta.TargetNodeID, WithClock(nil))
+	r, err := NewReceiver([]Decrypter{softwareDecrypter(t, recip)}, meta.TargetNodeID, WithClock(nil))
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}

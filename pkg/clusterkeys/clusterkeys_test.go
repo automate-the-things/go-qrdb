@@ -239,11 +239,21 @@ func newTestKDReceiver(t *testing.T, priv *ecdsa.PrivateKey, nodeID string) *key
 	if err != nil {
 		t.Fatalf("keydelivery.PrivateKeyFor: %v", err)
 	}
-	kd, err := keydelivery.NewReceiver(dec, nodeID)
+	kd, err := keydelivery.NewReceiver([]keydelivery.Decrypter{dec}, nodeID)
 	if err != nil {
 		t.Fatalf("keydelivery.NewReceiver(%s): %v", nodeID, err)
 	}
 	return kd
+}
+
+// certOffer is the offer of a node whose one delivery key is its certificate key.
+func certOffer(t *testing.T, key *ecdsa.PrivateKey) []keydelivery.OfferedKey {
+	t.Helper()
+	suite, raw, err := keydelivery.RecipientFromPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("keydelivery.RecipientFromPublicKey: %v", err)
+	}
+	return []keydelivery.OfferedKey{{Suite: suite, PublicKey: raw}}
 }
 
 // newTestReceiverFull builds a fully configured clusterkeys.Receiver, starts an
@@ -695,7 +705,7 @@ func TestHandler_WrongTargetNode(t *testing.T) {
 		TargetNodeID: "other-node", // deliberate mismatch
 		Mode:         keydelivery.ModeSelfManaged,
 	}
-	env, err := keydelivery.Seal(&follower.key.PublicKey, meta, []byte("plaintext-key-material"))
+	env, err := keydelivery.Seal(certOffer(t, follower.key), meta, []byte("plaintext-key-material"))
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
@@ -728,7 +738,7 @@ func TestHandler_TamperedPayload(t *testing.T) {
 		TargetNodeID: "follower-node-1",
 		Mode:         keydelivery.ModeSelfManaged,
 	}
-	env, err := keydelivery.Seal(&follower.key.PublicKey, meta, []byte("plaintext-key-material"))
+	env, err := keydelivery.Seal(certOffer(t, follower.key), meta, []byte("plaintext-key-material"))
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
@@ -745,6 +755,39 @@ func TestHandler_TamperedPayload(t *testing.T) {
 	// collapse to a single opaque 403 to avoid a reconstruction oracle.
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("expected 403 (ErrDecrypt), got %d", rec.Code)
+	}
+}
+
+// TestHandler_SuiteNotOffered verifies that an envelope naming a registered
+// suite the node offers no key for is refused with the same opaque 403 as a
+// failed decryption.
+func TestHandler_SuiteNotOffered(t *testing.T) {
+	ca := newTestCA(t)
+	follower := newTestNodeCert(t, ca, "cluster.local", "follower-node-1")
+	p := newTestPlacement("tenant-1", "db-1", 1, 2, "follower-node-1", "")
+	recv := newMinimalReceiver(t, follower, ca.pool, &staticPlacementGetter{p: p})
+
+	meta := keydelivery.Meta{
+		TenantID:     "tenant-1",
+		Database:     "db-1",
+		ShardID:      1,
+		ReplicaID:    2,
+		TargetNodeID: "follower-node-1",
+		Mode:         keydelivery.ModeSelfManaged,
+	}
+	env, err := keydelivery.Seal(certOffer(t, follower.key), meta, []byte("plaintext-key-material"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	env.Suite = keydelivery.KEMMLKEM768P256
+	body, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	asNode(t, ca, recv.Handler())(rec, httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body)))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 (suite not offered), got %d", rec.Code)
 	}
 }
 
@@ -1169,7 +1212,7 @@ func TestHandler_EvilClusterNode_RejectedAtPlacement(t *testing.T) {
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{evil.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV2, PeerCertificates: []*x509.Certificate{evil.cert}}
 	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
@@ -1210,7 +1253,7 @@ func TestHandler_InvalidPeerCert(t *testing.T) {
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{rogue.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV2, PeerCertificates: []*x509.Certificate{rogue.cert}}
 	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
@@ -1961,7 +2004,7 @@ func TestHandler_CertWithoutNodeSAN_401(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery",
 		strings.NewReader("{not valid json"))
-	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{notNode.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV2, PeerCertificates: []*x509.Certificate{notNode.cert}}
 	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
@@ -1999,7 +2042,7 @@ func TestHandler_TrustDomainMismatch(t *testing.T) {
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
-	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{wrongDomain.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV2, PeerCertificates: []*x509.Certificate{wrongDomain.cert}}
 	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
@@ -2028,7 +2071,7 @@ func TestHandler_CorrectNodeSAN_Proceeds(t *testing.T) {
 	// follower.cert has spiffe://cluster.local/node/follower-node-1 — correct.
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery",
 		strings.NewReader("{bad json"))
-	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{follower.cert}}
+	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV2, PeerCertificates: []*x509.Certificate{follower.cert}}
 	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
@@ -2064,7 +2107,7 @@ func TestHandler_SelfManaged_InvalidSealedBlob(t *testing.T) {
 		TargetNodeID: "follower-node-1",
 		Mode:         keydelivery.ModeSelfManaged,
 	}
-	env, err := keydelivery.Seal(&follower.key.PublicKey, meta, []byte("not-valid-json"))
+	env, err := keydelivery.Seal(certOffer(t, follower.key), meta, []byte("not-valid-json"))
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
