@@ -6,6 +6,7 @@
   "signal": ["ssh", "{{.Vars.host}}", "--", "docker", "kill", "--signal={{.Signal}}", "{{.Vars.container}}"],
   "restart": ["ssh", "{{.Vars.host}}", "--", "docker", "start", "{{.Vars.container}}"],
   "unseal": ["ssh", "{{.Vars.host}}", "--", "{{.Vars.unseal_command}}"],
+  "state": ["ssh", "{{.Vars.host}}", "--", "docker", "inspect", "--type", "container", "{{.Vars.container}}"],
   "nodes": {
     "node-1": {
       "vars": {"host": "db1.example.com", "container": "clusterproof-node-1", "data_dir": "<install-dir>/data",

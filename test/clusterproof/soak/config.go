@@ -106,7 +106,10 @@ type targetsFile struct {
 	Restart  []string `json:"restart"`
 	// Unseal is the nemesis.RemoteConfig unseal template; kill, kill-leader
 	// and disk-full under a seal type that restarts sealed require it.
-	Unseal  []string              `json:"unseal"`
+	Unseal []string `json:"unseal"`
+	// State is the optional nemesis.RemoteConfig state template: with it the
+	// run ends when a node's server exits by itself.
+	State   []string              `json:"state"`
 	Nodes   map[string]targetNode `json:"nodes"`
 	Inspect struct {
 		Version []string `json:"version"`
@@ -508,7 +511,7 @@ func buildTargets(tf *targetsFile, nodes []Node) (map[string]nemesis.Target, err
 	targets := make(map[string]nemesis.Target, len(nodes))
 	for _, n := range nodes {
 		t, err := nemesis.NewRemoteTarget(nemesis.RemoteConfig{
-			Node: n.Name, Vars: tf.Nodes[n.Name].Vars, Exec: tf.Exec, DiskExec: tf.DiskExec, Signal: tf.Signal, Restart: tf.Restart, Unseal: tf.Unseal,
+			Node: n.Name, Vars: tf.Nodes[n.Name].Vars, Exec: tf.Exec, DiskExec: tf.DiskExec, Signal: tf.Signal, Restart: tf.Restart, Unseal: tf.Unseal, State: tf.State,
 		})
 		if err != nil {
 			return nil, &ConfigError{Field: EnvTargets, Reason: "cannot build the target of " + n.Name, Err: err}

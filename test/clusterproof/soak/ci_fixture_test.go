@@ -128,12 +128,16 @@ func TestCIFixtureLoads(t *testing.T) {
 	// The faults run in the fault image, not the release image: the
 	// release image has no iptables for the partitions.
 	var targets struct {
+		State []string `json:"state"`
 		Nodes map[string]struct {
 			Vars map[string]string `json:"vars"`
 		} `json:"nodes"`
 	}
 	if err := json.NewDecoder(openFile(t, filepath.Join(dir, "targets.json"))).Decode(&targets); err != nil {
 		t.Fatalf("decode targets.json: %v", err)
+	}
+	if want := []string{"docker", "inspect", "--type", "container", "{{.Vars.container}}"}; !slices.Equal(targets.State, want) {
+		t.Fatalf("state = %q, want %q: without it an exit of a node goes unreported", targets.State, want)
 	}
 	if len(targets.Nodes) != 3 {
 		t.Fatalf("targets.json nodes = %d, want 3", len(targets.Nodes))

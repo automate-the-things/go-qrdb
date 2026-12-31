@@ -83,6 +83,23 @@ func (e *CommandError) Error() string {
 
 func (e *CommandError) Unwrap() error { return e.Err }
 
+// StateError reports a state command whose output does not say whether the
+// server is running.
+type StateError struct {
+	Reason string
+	Err    error
+}
+
+func (e *StateError) Error() string {
+	msg := "nemesis: " + e.Reason
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *StateError) Unwrap() error { return e.Err }
+
 // RefusedError reports a target whose clock-rate subcommand refused to
 // change its clock. Reason is the refusal its exit status reports
 // (clockrate.ErrNoSysTime, ErrHarnessKernel or ErrUsage) and Err the command

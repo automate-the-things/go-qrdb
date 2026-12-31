@@ -895,8 +895,14 @@ CLUSTERPROOF_CI_PROOF = PROOF_NODES=$(CLUSTERPROOF_CI_NODES) \
 cluster-proof-fault-image:
 	docker buildx build --load $(DEVCACHE_APT_SECRET) -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
 
+# A container the test kills and one killed for lack of memory each end a run and are told apart (#3854).
+export PROOF_EXIT_IMAGE ?= clusterproof-fault:$(BUILD_VERSION)
+.PHONY: cluster-proof-exit
+cluster-proof-exit:
+	cd test/clusterproof && $(GOTEST) -tags "$(MIN_TAGS),clusterproof,clusterproof_container" -run '^TestContainerExitEndsTheRun$$' ./soak/
+
 .PHONY: cluster-proof-ci
-cluster-proof-ci:
+cluster-proof-ci: cluster-proof-exit
 	scripts/cluster-proof-ci.sh up $(CLUSTERPROOF_CI_DIR)
 	$(MAKE) cluster-proof $(CLUSTERPROOF_CI_PROOF)
 	$(MAKE) cluster-proof-check $(CLUSTERPROOF_CI_PROOF)

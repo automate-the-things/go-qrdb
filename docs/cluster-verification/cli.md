@@ -22,7 +22,7 @@ go-qrdb is dual-licensed:
 client of the existing surface and adds nothing to it. Its command-line entry
 points are the make targets below. Two of them build and run
 `bin/clusterproof run` and `bin/clusterproof check`, and `cluster-proof-boot`
-runs the BOOT-01 test. The same binary's `clock-rate` subcommand is what the
+runs the BOOT-01 test and `cluster-proof-exit` the node-exit test. The same binary's `clock-rate` subcommand is what the
 `clock-rate` fault runs on a node.
 
 ## `make cluster-proof-boot`
@@ -57,11 +57,33 @@ the last 200 lines of every container's log, leaving out the
 make cluster-proof-boot PROOF_INVENTORY=$XDG_CONFIG_HOME/clusterproof/inventory.json
 ```
 
+## `make cluster-proof-exit`
+
+Proves the node watch against a real container runtime
+([engineering.md](engineering.md#the-node-watch)). It starts containers on the
+local docker, kills one, lets another run out of its 64 MB of memory, and
+checks that each ends a run whose verdict names the node, the exit code, the
+out-of-memory flag and the end time. It needs no cluster and removes its
+containers. It runs `TestContainerExitEndsTheRun` under the tags
+`codec_json,raft,clusterproof,clusterproof_container`.
+
+| Variable | Type | Default | Required | Meaning |
+|---|---|---|---|---|
+| `PROOF_EXIT_IMAGE` | image | `clusterproof-fault:$(BUILD_VERSION)` | no | the image the containers run; it needs `sh`, `sleep` and `tail` |
+
+Exit codes: `0` when both exits were reported. Any other code is a failure,
+and that includes a missing image or no docker. The target never skips.
+
+```sh
+make cluster-proof-fault-image
+make cluster-proof-exit
+```
+
 ## `make cluster-proof-ci`
 
 The whole proof on one machine, as the `clusterproof-soak` CI job runs it
 (nightly, and on a pull request that changes `scripts/cluster-proof-ci.sh`
-or `test/clusterproof/`). It boots the three nodes `scripts/cluster-proof-ci.sh render` wrote
+or `test/clusterproof/`). It runs `cluster-proof-exit`, then boots the three nodes `scripts/cluster-proof-ci.sh render` wrote
 (`scripts/cluster-proof-ci.sh up`, which runs `cluster-proof-boot` with
 `PROOF_KEEP=1`), runs `cluster-proof` against them under `PROOF_SEAL=none`,
 then `cluster-proof-check` on the bundle. It leaves the cluster running;
@@ -76,8 +98,8 @@ with the iptables, coreutils and util-linux tools the default faults run.
 | `PROOF_DURATION` | Go duration | `30m` | no | as for `cluster-proof` |
 | `PROOF_NEMESIS` | fault list | every fault but `clock-rate` and `slow-disk` | no | as for `cluster-proof`; the two left out need a second kernel and a known block device |
 
-Exit codes: those of the step that failed; `0` when BOOT-01 passed and the
-bundle checks proven.
+Exit codes: those of the step that failed; `0` when the node-exit test and
+BOOT-01 passed and the bundle checks proven.
 
 ```sh
 make cluster-proof-fault-image
@@ -110,7 +132,7 @@ Exit codes:
 |---|---|
 | `0` | **proven**: the run injected its faults, every fault healed, and E1–E4 all passed |
 | `1` | **violated**: at least one of E1–E4 failed — a lost or phantom write, a linearizability violation, diverging replicas, or a cluster that did not recover within the recovery bound; `verdict.json` names it |
-| `2` | **invalid**: the configuration was refused (an unset or unknown `PROOF_SEAL` included); or the run cannot support a verdict — it was interrupted, a fault failed to inject or never healed, no fault was injected (`PROOF_NEMESIS=none` included), the history recorded errors, or one of E1–E4 could not be decided |
+| `2` | **invalid**: the configuration was refused (an unset or unknown `PROOF_SEAL` included); or the run cannot support a verdict — a node exited by itself (`verdict.json` holds its exit code, out-of-memory flag and end time), it was interrupted, a fault failed to inject or never healed, no fault was injected (`PROOF_NEMESIS=none` included), the history recorded errors, or one of E1–E4 could not be decided |
 
 A violation outranks invalidity: a run that shows a lost write exits `1`
 even if it was also interrupted. Make itself exits `2` whenever the runner
@@ -235,8 +257,9 @@ make integration-test-cluster-verification
 The harness's own unit tests, under the `clusterproof` tag: fakes for the
 cluster, the faults and the container runtime, and one smoke run against an
 in-process standalone node. It never touches a remote cluster, the host or
-a container runtime. BOOT-01 is not among them: its own tag,
-`clusterproof_container`, keeps it to `make cluster-proof-boot`.
+a container runtime. BOOT-01 and the node-exit test are not among them: their
+own tag, `clusterproof_container`, keeps them to `make cluster-proof-boot` and
+`make cluster-proof-exit`.
 
 ## Transport selection and server-less use
 
