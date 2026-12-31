@@ -59,7 +59,9 @@ type Reporter struct {
 	// InitBook is the book of init statements the tenant service claims in.
 	InitBook initTermsSource
 
-	// NodeBarrier is the node barrier.
+	// NodeBarrier is the node barrier. It is required: the report of a tenant
+	// without a barrier of its own, and that of a log in the shared WAL, read
+	// it without a check.
 	NodeBarrier barrierSource
 
 	// RaftLog is the node's Raft log, whose shared WAL is written through
