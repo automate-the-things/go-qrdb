@@ -1000,7 +1000,7 @@ func (g *Gate) Supports(raftAddr string, feature feature.Feature) bool {
 // membership change could undo it, and admission on the join path is where
 // that undoing is refused, not discovered later at apply time.
 func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error {
-	_, err := g.AdmitReplicaAt(shardID, raftAddr)
+	_, err := g.AdmitReplicaAt(context.Background(), shardID, raftAddr)
 	return err
 }
 
@@ -1008,12 +1008,12 @@ func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error {
 // shardID on raftAddr whose node has no fresh, passing attestation, when the
 // gate was configured with Config.JoinAttestation. It runs before every
 // other admission check, so an unattested node is never compared, bound or
-// told anything.
-func (g *Gate) admitAttested(shardID uint64, raftAddr string) error {
+// told anything. The attestation ends with ctx.
+func (g *Gate) admitAttested(ctx context.Context, shardID uint64, raftAddr string) error {
 	if g.attest == nil {
 		return nil
 	}
-	return g.attest.Admit(context.Background(), joinattest.Candidate{ShardID: shardID, RaftAddr: raftAddr})
+	return g.attest.Admit(ctx, joinattest.Candidate{ShardID: shardID, RaftAddr: raftAddr})
 }
 
 // ConfigBinding is the system-shard configuration an admission verdict holds
@@ -1094,7 +1094,7 @@ func (g *Gate) CheckConfigBinding(shardID uint64, b ConfigBinding) error {
 	// An activation that committed since admission must have been told to
 	// the candidate too: checked again here, just before the add proposes.
 	if b.Candidate != "" {
-		bound, err := g.boundFeatures()
+		bound, err := g.boundFeatures(context.Background())
 		if err != nil {
 			return err
 		}
@@ -1422,11 +1422,16 @@ func parseIntents(keys []string) []releaseIntent {
 // admission is about system-shard membership; another group's configuration
 // change index is a different counter) or when no membership was compared
 // (the node itself).
-func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, error) {
-	if err := g.admitAttested(shardID, raftAddr); err != nil {
+//
+// Every read of the admission ends with ctx, and after admitReadTimeout at
+// the latest. An admission whose ctx has ended is refused with an error that
+// wraps ctx's error, whatever its reads returned: its caller proposes nothing
+// after its own deadline.
+func (g *Gate) AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (ConfigBinding, error) {
+	if err := g.admitAttested(ctx, shardID, raftAddr); err != nil {
 		return ConfigBinding{}, err
 	}
-	binding, err := g.admitRelease(shardID, raftAddr)
+	binding, err := g.admitRelease(ctx, shardID, raftAddr)
 	if err != nil {
 		return ConfigBinding{}, err
 	}
@@ -1436,19 +1441,19 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 	// The records of the features bound by now are read once for both checks
 	// below: the add that waits for this admission has a deadline, and each
 	// read is a round to the system shard's leader.
-	bound, err := g.boundFeatures()
+	bound, err := g.boundFeatures(ctx)
 	if err != nil {
 		return ConfigBinding{}, err
 	}
-	if err := g.checkTold(context.Background(), shardID, raftAddr, bound); err != nil {
+	if err := g.checkTold(ctx, shardID, raftAddr, bound); err != nil {
 		return ConfigBinding{}, err
 	}
 	supports := g.Supports
 	if g.unleased.Load() {
 		// An admission-only gate keeps no cached view, so the candidate's
 		// features are read from the stored records.
-		ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
-		view, err := g.admissionView(ctx)
+		viewCtx, cancel := context.WithTimeout(ctx, admitReadTimeout)
+		view, err := g.admissionView(viewCtx)
 		cancel()
 		if err != nil {
 			return ConfigBinding{}, err
@@ -1469,7 +1474,7 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 	// a dedicated shard's add has no check after this one. Each passes the
 	// ledger check there and the feature check below. With no new decision
 	// this is one list.
-	bound, err = g.decidedSince(shardID, raftAddr, bound)
+	bound, err = g.decidedSince(ctx, shardID, raftAddr, bound)
 	if err != nil {
 		return ConfigBinding{}, err
 	}
@@ -1480,6 +1485,9 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 		if !supports(raftAddr, f) {
 			return ConfigBinding{}, &UnsupportedReplicaError{ShardID: shardID, Address: raftAddr, Feature: f}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return ConfigBinding{}, fmt.Errorf("feature gate: admission of %s to shard %d: %w", raftAddr, shardID, err)
 	}
 	if shardID != g.systemShard {
 		return ConfigBinding{}, nil
@@ -1497,7 +1505,7 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 // to (this node first). A record with an empty ReleaseVersion is refused
 // by a stamped binary, both as the candidate and as a member compared
 // against; this node itself is never refused.
-func (g *Gate) admitRelease(shardID uint64, raftAddr string) (ConfigBinding, error) {
+func (g *Gate) admitRelease(ctx context.Context, shardID uint64, raftAddr string) (ConfigBinding, error) {
 	self, selfErr := g.AdvertisedSelf()
 	if selfErr == nil && self.Address == raftAddr {
 		return ConfigBinding{}, nil
@@ -1507,7 +1515,7 @@ func (g *Gate) admitRelease(shardID uint64, raftAddr string) (ConfigBinding, err
 	// can hold a release the member no longer runs. Admission reads the
 	// advertisements and recorded releases afresh, and refuses when it
 	// cannot.
-	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, admitReadTimeout)
 	defer cancel()
 	view, err := g.admissionView(ctx)
 	if err != nil {
@@ -2601,13 +2609,14 @@ func decidedUnsupportedIn(ctx context.Context, kv ActivationKV, features []featu
 // though their activation record has not landed. Only the second kind needs
 // its decision read, so the reads do not grow with the activated features.
 // An unreadable decision is an error, never a feature left out. A gate with
-// no admission store has read neither, so nil.
-func (g *Gate) boundFeatures() ([]feature.Feature, error) {
+// no admission store has read neither, so nil. The reads end with ctx, and
+// after admitReadTimeout at the latest.
+func (g *Gate) boundFeatures(ctx context.Context) ([]feature.Feature, error) {
 	stores := g.stores.Load()
 	if stores == nil {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, admitReadTimeout)
 	defer cancel()
 	// The activations are listed first: one that lands after this list
 	// still has its decision in the next.
@@ -2624,18 +2633,18 @@ func (g *Gate) boundFeatures() ([]feature.Feature, error) {
 // land during that check too, so it lists the decisions again after each one,
 // until a list adds no feature. That list is the last: every feature it binds
 // has passed checkTold, and one decided after it binds the next admission.
-// The lists and checks share one admitReadTimeout, and an admission they
-// outlast is refused.
+// The lists and checks end with ctx and share one admitReadTimeout, and an
+// admission that outlasts either is refused.
 //
 // Each list reads only the decisions of features not in bound, so a feature
 // whose decision was withdrawn or open is read again. A gate with no
 // admission store reads nothing and returns bound.
-func (g *Gate) decidedSince(shardID uint64, raftAddr string, bound []feature.Feature) ([]feature.Feature, error) {
+func (g *Gate) decidedSince(ctx context.Context, shardID uint64, raftAddr string, bound []feature.Feature) ([]feature.Feature, error) {
 	stores := g.stores.Load()
 	if stores == nil {
 		return bound, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, admitReadTimeout)
 	defer cancel()
 	for {
 		now, err := withDecided(ctx, stores.kv, bound)

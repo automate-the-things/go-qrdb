@@ -92,7 +92,7 @@ func countedCluster(t *testing.T, features []feature.Feature) (*Gate, *readCount
 func admissionReads(t *testing.T, g *Gate, kv *readCountKV, shard uint64) (lists, gets map[string]int) {
 	t.Helper()
 	kv.reset()
-	_, err := g.AdmitReplicaAt(shard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), shard, "n5:7000")
 	require.NoError(t, err)
 	return kv.counts()
 }
@@ -215,11 +215,11 @@ func TestAdmitReplicaAt_DecisionCommittedDuringAdmissionBinds(t *testing.T) {
 				if tc.before != "" {
 					decideTenantUndo(t, kv.memKV, tc.before)
 				}
-				_, err := g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+				_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n9:7000")
 				require.NoError(t, err, "TenantUndo is not decided activated yet")
 
 				kv.arm(tc.after, func() { decideTenantUndo(t, kv.memKV, DecisionActivated) })
-				_, err = g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+				_, err = g.AdmitReplicaAt(context.Background(), dedicatedShard, "n9:7000")
 				require.False(t, kv.armed(), "the decision committed during the admission")
 				if has {
 					assert.NoError(t, err)
@@ -265,7 +265,7 @@ func TestAdmitReplicaAt_DecisionCommittedDuringAdmissionMustBeTold(t *testing.T)
 					markTold(t, kv, 5, TenantUndo)
 				}
 				kv.arm(ToldPrefix, func() { decideTenantUndo(t, kv.memKV, DecisionActivated) })
-				_, err := g.AdmitReplicaAt(shard, "n5:7000")
+				_, err := g.AdmitReplicaAt(context.Background(), shard, "n5:7000")
 				require.False(t, kv.armed(), "the decision committed during the admission")
 				if told {
 					assert.NoError(t, err)
@@ -297,7 +297,7 @@ func TestAdmitReplicaAt_DecisionCommittedDuringTheRepeatedLedgerCheckBinds(t *te
 					writeDecision(t, kv, DecisionRecord{Feature: RangeDelete, State: DecisionActivated, ReplicaID: 1})
 				})
 			})
-			_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+			_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n5:7000")
 			require.False(t, kv.armed(), "both decisions committed during the admission")
 			if told {
 				assert.NoError(t, err)
@@ -348,7 +348,7 @@ func TestAdmitReplicaAt_RepeatedDecisionListsShareOneDeadline(t *testing.T) {
 		store.advertiseRelease(t, 5, "n5:7000", "0.59.0-alpha")
 		markTold(t, kv, 5)
 		kv.lists, kv.delay = 0, admitReadTimeout*3/5
-		_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+		_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n5:7000")
 		var storeErr *StoreError
 		require.ErrorAs(t, err, &storeErr)
 		assert.Equal(t, "list decisions", storeErr.Op)
@@ -378,7 +378,7 @@ func TestAdmitReplicaAt_UnreadableSecondDecisionListRefuses(t *testing.T) {
 	require.NoError(t, g.StartAdmission(context.Background(), kv, store))
 	store.advertiseRelease(t, 5, "n5:7000", "0.59.0-alpha")
 	kv.reset()
-	_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n5:7000")
 	var storeErr *StoreError
 	require.ErrorAs(t, err, &storeErr)
 	assert.Equal(t, "list decisions", storeErr.Op)

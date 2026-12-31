@@ -728,6 +728,10 @@ func membershipChangeStatus(err error) int {
 	if errors.As(err, &uce) {
 		return mapHTTPError(err)
 	}
+	var untold *featuregate.UntoldCandidateError
+	if errors.As(err, &untold) {
+		return mapHTTPError(err)
+	}
 	var gap *release.GapError
 	if errors.As(err, &gap) {
 		return mapHTTPError(err)

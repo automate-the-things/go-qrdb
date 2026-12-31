@@ -383,7 +383,7 @@ func TestReleaseAdmitReplicaAt_UnleasedChecksCandidateFeatures(t *testing.T) {
 	store.advertiseRelease(t, 5, "n5:7000", "0.59.0-alpha")
 	markTold(t, kv, 5, TenantUndo)
 	markTold(t, kv, 6, TenantUndo)
-	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 
 	a, err := cluster.NewAdvertiser(store, cluster.Member{
@@ -391,7 +391,7 @@ func TestReleaseAdmitReplicaAt_UnleasedChecksCandidateFeatures(t *testing.T) {
 	}, cluster.AdvertiseConfig{})
 	require.NoError(t, err)
 	require.NoError(t, a.Register(ctx))
-	_, err = g.AdmitReplicaAt(systemShard, "n6:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n6:7000")
 	var unsupported *UnsupportedReplicaError
 	require.ErrorAs(t, err, &unsupported)
 	assert.Equal(t, "n6:7000", unsupported.Address)

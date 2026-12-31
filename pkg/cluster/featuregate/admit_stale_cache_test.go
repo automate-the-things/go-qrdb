@@ -80,7 +80,7 @@ func TestAdmitReplica_AbsentCandidateAdvertisementRefuses(t *testing.T) {
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, noWatchStore{ls}))
 	require.NoError(t, g.AdmitReplica(systemShard, "n4:7000"), "0.60 is adjacent to every 0.59 member")
-	binding, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	binding, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
 
 	// n4's lease expires from the store; the cache, fed by no watch, keeps it.
