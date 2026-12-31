@@ -1837,6 +1837,52 @@ func TestExecuteRebalance_SharedRoutingAfterDedicatedMove(t *testing.T) {
 	}
 }
 
+// TestExecuteRebalance_RoutingAfterAFailedTransfer verifies that a move whose
+// leadership transfer failed stays in the result when a later move needs
+// another node. The node a forwarded call reaches would not report the
+// failure: only the leader that is the source makes the transfer.
+func TestExecuteRebalance_RoutingAfterAFailedTransfer(t *testing.T) {
+	elsewhere := newTestPlacement("acme", "db2", 11)
+	for i, addr := range []string{"node-x:9100", "node-y:9100"} {
+		elsewhere.Replicas[i].NodeID, elsewhere.Replicas[i].RaftAddr = addr, addr
+	}
+	dedicatedFails := RebalanceMovePlan{ShardID: 10, FromNode: "node-b:9100", ToNode: "node-c:9100"}
+	dedicatedRoutes := RebalanceMovePlan{ShardID: 11, FromNode: "node-x:9100", ToNode: "node-c:9100"}
+
+	for _, tc := range []struct {
+		name   string
+		leader uint64 // of the shared shard
+		moves  []RebalanceMovePlan
+	}{
+		{"dedicated, then shared", 3, []RebalanceMovePlan{dedicatedFails, moveOff(moveNode2)}},
+		{"dedicated, then dedicated", 3, []RebalanceMovePlan{dedicatedFails, dedicatedRoutes}},
+		{"shared, then dedicated", 1, []RebalanceMovePlan{moveOff(moveNode1), dedicatedRoutes}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newMovingHost()
+			host.leader = tc.leader
+			host.failOp["transfer"] = quicraft.ErrSystemBusy
+			svc := NewRebalanceService(host,
+				WithRebalancePlacementStore(newTestPlacementStore(t, newTestPlacement("acme", "db1", 10), elsewhere)),
+				WithRebalanceSelfNodeID("node-b:9100"),
+				WithRebalanceRaftHost(&fakeRaftHost{leaderID: 2, leaderOK: true, transferErr: quicraft.ErrSystemBusy}),
+			)
+			result, err := svc.ExecuteRebalance(context.Background(), &RebalancePlanResult{Moves: tc.moves})
+			if err != nil {
+				t.Fatalf("ExecuteRebalance = %v, want the failed moves reported", err)
+			}
+			if result.MovesFailed != 2 || len(result.Failures) != 2 {
+				t.Fatalf("result = %+v, want 2 failed moves", result)
+			}
+			for i, step := range []string{"leader-transfer", "leader-routing"} {
+				if got := result.Failures[i]; got.Step != step || got.ShardID != tc.moves[i].ShardID {
+					t.Errorf("failure %d = %+v, want shard %d at step %s", i, got, tc.moves[i].ShardID, step)
+				}
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // buildShardPlacementIndex: List failure

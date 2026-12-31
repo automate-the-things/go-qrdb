@@ -586,7 +586,7 @@ func (s *RebalanceService) cannotHost(ctx context.Context, shardID uint64, held 
 // existing deployments without Phase 4c-2 wiring are unaffected.
 //
 // A *NotLeaderError from moveTenantGroupShard (the local node is not the
-// dedicated group's current Raft leader) aborts the ENTIRE call immediately
+// dedicated group's current Raft leader) normally aborts the ENTIRE call immediately
 // and is returned as-is (not wrapped, not counted as a failed move) rather
 // than continuing to the plan's remaining moves: moveTenantGroupShard
 // guarantees no mutation occurred before returning it, so the whole request
@@ -602,9 +602,17 @@ func (s *RebalanceService) cannotHost(ctx context.Context, shardID uint64, held 
 // forwardToLeader bounds).
 //
 // A generic move that must run on another node is returned the same way, but
-// only while this call has changed no generic shard. After that it is counted
-// as a failed move at step "leader-routing", so that what this call did do is
+// only while this call has changed no shard. After that it is counted as a
+// failed move at step "leader-routing", so that what this call did do is
 // reported; executing the plan again continues with it.
+//
+// A failed leadership transfer (step "leader-transfer") ends the forwarding
+// for the rest of the call, for dedicated and generic moves alike: a later
+// move that must run on another node is a failed move at step
+// "leader-routing". The transfer is made only on the leader that is the
+// source, so the node a forwarded call reaches would not report its failure.
+// A move refused before anything changed, such as at "find-source", does not
+// end it: that node refuses the move again.
 func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *RebalancePlanResult) (*RebalanceExecutionResult, error) {
 	if plan == nil {
 		return nil, &RebalanceExecuteError{Err: &nilPlanError{}}
@@ -616,6 +624,9 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 	// shared shard's move that needs another leader is a reported failure:
 	// forwarding the call would lose the result so far.
 	changed := false
+	// transferFailed is set once a move's leadership transfer failed. From then
+	// on any move that needs another leader is a reported failure.
+	transferFailed := false
 	var failures []RebalanceMoveFailure
 
 	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
@@ -634,11 +645,19 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 		if p, ok := placementIndex[move.ShardID]; ok {
 			if err := s.moveTenantGroupShard(ctx, move, p); err != nil {
 				var nle *NotLeaderError
-				if errors.As(err, &nle) {
+				if errors.As(err, &nle) && !transferFailed {
 					return nil, err
 				}
+				var step string
 				var mErr *RebalanceMoveError
-				if !errors.As(err, &mErr) || (mErr.Step != "find-source" && mErr.Step != "dropping" && mErr.Step != stepLeaderTransfer) {
+				if errors.As(err, &mErr) {
+					step = mErr.Step
+				}
+				switch step {
+				case "find-source", "dropping", stepLeaderRouting:
+				case stepLeaderTransfer:
+					transferFailed = true
+				default:
 					changed = true
 				}
 				s.logger.Warn("rebalance: move failed",
@@ -662,8 +681,11 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 		if err != nil {
 			var mErr *RebalanceMoveError
 			started := errors.As(err, &mErr)
-			if started && mErr.Step == stepLeaderRouting && !changed {
+			if started && mErr.Step == stepLeaderRouting && !changed && !transferFailed {
 				return nil, err
+			}
+			if started && mErr.Step == stepLeaderTransfer {
+				transferFailed = true
 			}
 			msg := "rebalance: move refused"
 			if started {

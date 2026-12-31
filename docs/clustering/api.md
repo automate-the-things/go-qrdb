@@ -460,6 +460,11 @@ confirmed, or when the source is the group's only voter.
 A shared shard's move runs on the shard's leader. On another node the request
 fails with `*service.NotLeaderError`, which REST forwards to the leader.
 
+After a move of the request has failed at `leader-transfer` the request is not
+forwarded: a later move that needs another node, of a shared shard or of a
+dedicated group, is a failed move at `leader-routing`, and `failures` holds
+both. Submit the plan again to run it.
+
 Executing a plan first reads every database placement, because a move of a
 shard that belongs to a tenant's dedicated Raft group must update that
 group's placement record and deliver its keys.
