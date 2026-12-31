@@ -171,7 +171,7 @@ func TestAdmitReplicaAt_FinishesWithinFourRounds(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			g, _, _ := roundCluster(t)
 			start := time.Now()
-			_, err := g.AdmitReplicaAt(shard, "n5:7000")
+			_, err := g.AdmitReplicaAt(context.Background(), shard, "n5:7000")
 			require.NoError(t, err)
 			assert.LessOrEqual(t, time.Since(start), 4*readRound, "shard %d", shard)
 		})
@@ -187,7 +187,7 @@ func TestAdmitReplicaAt_OpenDecisionsCostOneMoreRound(t *testing.T) {
 			require.NoError(t, kv.Delete(context.Background(), ActivationPrefix+string(f)))
 		}
 		start := time.Now()
-		_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+		_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n5:7000")
 		require.NoError(t, err)
 		assert.LessOrEqual(t, time.Since(start), 5*readRound)
 	})
@@ -202,7 +202,7 @@ func TestAdmitReplicaAt_LeavesTheAddTimeToReadTheIdentity(t *testing.T) {
 		g, _, _ := roundCluster(t)
 		ctx, cancel := context.WithTimeout(context.Background(), addDeadline)
 		defer cancel()
-		_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+		_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n5:7000")
 		require.NoError(t, err)
 		identity, err := cluster.NewIdentityResolver(roundMembers{}, systemShard, true).
 			Resolve(ctx, dedicatedShard, 105, "n5:7000", "")
@@ -258,7 +258,7 @@ func TestAdmitReplicaAt_AnyUnreadableListRefusesAtOnce(t *testing.T) {
 					g, kv, stores := roundCluster(t)
 					tc.fail(kv, stores)
 					start := time.Now()
-					_, err := g.AdmitReplicaAt(shard, "n5:7000")
+					_, err := g.AdmitReplicaAt(context.Background(), shard, "n5:7000")
 					var storeErr *StoreError
 					require.ErrorAs(t, err, &storeErr)
 					assert.Equal(t, tc.op, storeErr.Op)
@@ -280,7 +280,7 @@ func TestAdmitReplicaAt_UnreadableOpenDecisionRefuses(t *testing.T) {
 		}
 		require.NoError(t, kv.Delete(context.Background(), decisionKey(TenantUndo)))
 		require.NoError(t, memTellKV{kv.memKV}.Put(context.Background(), decisionKey(TenantUndo), []byte("not json")))
-		_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+		_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n5:7000")
 		var unreadable *DecisionUnreadableError
 		require.ErrorAs(t, err, &unreadable)
 	})
@@ -302,7 +302,7 @@ func TestAdmitReplicaAt_ReleaseGapRefusesBeforeAnUnreadableActivation(t *testing
 					kv.failList(ActivationPrefix)
 				}
 				start := time.Now()
-				_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+				_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 				var gap *release.GapError
 				require.ErrorAs(t, err, &gap)
 				assert.LessOrEqual(t, time.Since(start), readRound/2)
@@ -323,7 +323,7 @@ func TestAdmitReplicaAt_ActivationDuringTheReleaseCheckIsChecked(t *testing.T) {
 			}
 			// The view takes longer than the list of the activations.
 			stores[0].set(2*readRound, func() { activate(t, kv.memKV, TenantUndo) }, nil)
-			_, err := g.AdmitReplicaAt(shard, "n5:7000")
+			_, err := g.AdmitReplicaAt(context.Background(), shard, "n5:7000")
 			var untold *UntoldCandidateError
 			require.ErrorAs(t, err, &untold, "shard %d", shard)
 			assert.Equal(t, TenantUndo, untold.Feature)
