@@ -1,0 +1,17 @@
+Added:
+
+- **The join ledger records which nodes are the system tenant's own (#3770).**
+  An administrator says so with `--system-node` on `qrdb admin join-token mint`
+  or `qrdb admin join-request approve`, or later with
+  `qrdb admin member system-node <replica-id>`, which `--withdraw` reverses. It
+  needs the new permission `admin:system_node`, which only a principal of the
+  system tenant can use and which the built-in Admin role holds; on a token and
+  an approval it is needed besides `cluster:join_token`. An admission that does
+  not say so records none, and a node cannot say it of itself. Each change is
+  audited. The verb is on every transport: `POST /v1/cluster/members/system-node`,
+  `SetSystemNode` in gRPC, `admin.SetSystemNode` in QUIC, the
+  `qrdb_set_system_node` tool, and `transport.SystemNodeSetter` in the Go SDK.
+- **Go API:** `transport.JoinRequestReviewer.ApproveJoinRequest` and
+  `clusterenroll.MintJoinToken` take a further `systemNode bool`, and
+  `transport.MintJoinTokenRequest` has a field `SystemNode`. Callers that do not
+  record a system node pass `false`.

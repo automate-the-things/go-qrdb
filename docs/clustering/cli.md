@@ -222,6 +222,28 @@ Permission `admin:remove_member` — moving leadership is the step
 Like every `member` command it works on any node over every transport: a
 follower forwards it to the leader.
 
+## `qrdb admin member system-node <replica-id>`
+
+Record that the node admitted as this replica of the system shard is one of
+the system tenant's own.
+
+| Flag | Type | Meaning |
+|---|---|---|
+| `--withdraw` | bool | record that it is not |
+
+```bash
+qrdb admin member system-node 4
+qrdb admin member system-node 4 --withdraw
+```
+
+Refused for a replica number that no standing admission has. A node can also
+be recorded when it is admitted, with `--system-node` on
+`qrdb admin join-token mint` or `qrdb admin join-request approve`.
+
+Permission `admin:system_node` (`ScopeCross`, platform-only: held by `Owner`
+and by the cluster `Admin` role). Works over every transport (see
+[api.md](api.md#system-nodes-post-v1clustermemberssystem-node)).
+
 ## `qrdb admin snapshot`
 
 Request a shard snapshot.
@@ -470,6 +492,10 @@ voids `Owner`) — see
 six transports (REST, gRPC, QUIC, Unix, MCP and embedded); the CLI above
 reaches it through whichever transport `qrdb` is connected with.
 
+`--system-node` records the node that joins on the token as one of the system
+tenant's own. It needs permission `admin:system_node` besides
+`cluster:join_token`.
+
 ### Reviewing tokenless join requests: `qrdb admin join-request`
 
 A joiner configured with no join token at all (no
@@ -510,6 +536,9 @@ joiner's own retry reaches the join listener. Refused with
 `node identity already admitted to the cluster` (the same
 `*clusterenroll.ExistingMemberError` `join-token mint` refuses with) when
 `--node-id` names an identity already admitted or reserved.
+
+`--system-node` records the approved node as one of the system tenant's own. It
+needs permission `admin:system_node` besides `cluster:join_token`.
 
 ```bash
 qrdb admin join-request reject 3fae8d0b... --reason "unrecognized source"
