@@ -312,7 +312,7 @@ func TestHandleBackupRestore_Success(t *testing.T) {
 		t.Fatalf("handleBackupRestore: %v", err)
 	}
 	if got.BackupID != "backup-001" || len(got.TargetShards) != 2 || got.TargetShards[1] != 3 ||
-		!got.ValidateFirst || got.DecryptionKeyRef != "key-1" || !got.AllowPlaintext {
+		!got.ValidateFirst || got.DecryptionKeyRef != "key-1" || !got.AllowPlaintext || !got.Online {
 		t.Fatalf("service got options %+v", got)
 	}
 	var out pb.BackupRestoreResponse
