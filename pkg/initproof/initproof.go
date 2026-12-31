@@ -17,7 +17,7 @@
 // The protocol is the officer-claim pattern bound to the connection: begin
 // issues a single-use nonce on a TLS 1.3 connection, and complete carries a
 // signature, by the key whose SPKI the pending first admin records, over the
-// tenant id, that nonce and the TLS exporter (RFC 8446 section 7.5) of the
+// tenant id, that nonce and the TLS exporter (RFC 9846 section 7.5) of the
 // connection it arrives on. A signature lifted off one connection and replayed
 // on another covers the wrong exporter and fails, and so does a signature by
 // any other key.
@@ -38,7 +38,7 @@ import (
 )
 
 const (
-	// ExporterLabel is the RFC 5705 / RFC 8446 exporter label both ends of the
+	// ExporterLabel is the RFC 5705 / RFC 9846 exporter label both ends of the
 	// connection derive the binding with. The "EXPORTER-" prefix is the one
 	// RFC 5705 section 4 reserves for application-defined labels.
 	ExporterLabel = "EXPORTER-qrdb-tenant-barrier-init"

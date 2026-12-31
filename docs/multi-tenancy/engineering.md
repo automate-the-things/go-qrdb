@@ -69,6 +69,7 @@ type TenantAdminCredential struct {
 }
 ```
 
+Every path that creates a tenant refuses an ID no certificate could name.
 Before any write, `OnboardTenant` calls
 `tenant.ValidateTenantIDTrustDomain(req.ID, clusterTrustDomain)`, which
 returns a `*tenant.TenantTrustDomainError` for an ID that
@@ -80,6 +81,16 @@ every other transport. The check lives in the service, not a transport, so every
 transport and the CLI refuse the same IDs;
 `TestTenant_CLI_TrustDomainRefusal_PerProtocol` drives the refusal through the
 CLI on each.
+
+Both `CreateTenant` implementations (`TenantService` and the seal-off KV
+service) make the same check themselves, so a caller that does not go through
+onboarding is refused too. It runs after the reserved-id check, whose errors it
+leaves as they are, and before the first store read. The cluster trust domain
+reaches `CreateTenant` through the tenant store the node builds
+(`pkg/server/lifecycle/kv_adapter.go`, `ClusterTrustDomain`); over a store that
+names none, only the name is checked. First boot's internal creation of the
+`system` tenant is not compared with the cluster trust domain. Only a create is
+checked: a stored tenant with such an ID is still read and deleted.
 
 `OnboardTenant` calls `bootstrap.ProvisionTenant` with
 `AdminEnrollment: AdminEnrollCert`, `Exclusive: true` and
@@ -1112,6 +1123,7 @@ it:
 |---|---|
 | get / delete | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:delete)` |
 | update | `AuthorizeTenantUpdate(ctx, id, patch)` — `tenants:update` for a descriptive field, `tenants:set_isolation` when `patch.IsolationType` is set, `tenants:set_status` when `patch.Status` is set |
+| get / set enrollment settings | `AuthorizeTenantTarget(ctx, id, tenants:read / tenants:set_enrollment)`, a get then `AuthorizeCrossTenantRead(ctx, id, tenants:read)`: a strict tenant's record is neither read nor set from outside it; `enrollpolicy.Service` stores the record in the tenant's home store (`__sys:enrollment/<tenant>`), one compare-and-swap per change |
 | quotas / entitlements | route permission `tenants:set_quotas` / `tenants:set_entitlements` (cross-scope), re-checked against `id` |
 | create | route permission `tenants:create` (cross-scope) |
 | list | `FilterTenantList` — every tenant with `tenants:list:cross` against `system`, else the caller's own; any refusal other than an RBAC denial is returned, not narrowed |
@@ -1496,6 +1508,7 @@ Store key:
 |---|---|---|---|---|---|
 | Tenant record: isolation, plan, usage, volume pool, auto-unseal | `__sys:tenants/{id}` (`metadataPrefix`, `pkg/tenant/service.go`) | SYS | `TenantService.CreateTenant`, `UpdateQuotas`, `UpdateEntitlements`, usage counters | `pkg/server/rest_registry.go` (every request), `pkg/tenant/store_resolver.go`, `pkg/server/tenant_infra.go` (boot), `quota.Reconciler` | **Yes**, minus the identity-object counters |
 | Tombstone | `__sys:tenants-deleted/{id}` (`tombstonePrefix`, `pkg/tenant/tombstone.go`) | SYS | `TenantService.fence` | `TenantService.CreateTenant`, `pkg/tenant/store_resolver.go`, `pkg/tenant/deleted_tenants.go` | **Yes** |
+| Trusted domain entry: the one tenant that holds a domain name | `__sys:tenants-trusted-domains/{name}` (`keyPrefix`, `internal/trusteddomain/trusteddomain.go`) | SYS | `trusteddomain.Store` (`Set`, `Remove`); no operation calls it yet | `trusteddomain.Store` (`Get`, `Match`, `List`), on every node and with the tenant's barrier sealed | **Yes** |
 | Placement | `__sys:placement/{t}/{db}` (`PlacementPrefix`, `pkg/placement/store.go`) | SYS | `pkg/service/database_service.go` | `pkg/server/tenant_shard_reconciler.go`, `pkg/clusterkeys/receiver.go`, `pkg/server/raft_backend_factory.go` | **Yes**, with opaque database ids (S5) |
 | Volume-pool assignment | `__sys:volumepool/assign/{id}` (`AssignmentKeyPrefix`, `pkg/volume/catalog.go`) | SYS | `pkg/volume` catalog | `pkg/volume` catalog, `seal.BarrierRegistry` | **Yes** |
 | Tenant barrier posture (auto-unseal) | `__registry:tenant_posture/{id}` (`tenantBarrierPostureStorePrefix`, `pkg/seal/barrier_registry.go`) | SEAL | `BarrierRegistry.persistTenantBarrierPosture` | `loadTenantBarrierPosture`, `RestoreVolumeTenants` | Node-level; stays |
