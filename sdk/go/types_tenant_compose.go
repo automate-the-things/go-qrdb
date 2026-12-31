@@ -103,8 +103,9 @@ var WithBarrierKeyRef = tenant.WithBarrierKeyRef
 // and the factor registry) per-tenant ceremonies are built with. (Aliases pkg/tenant.WithTenantHolderDeps.)
 var WithTenantHolderDeps = tenant.WithTenantHolderDeps
 
-// WithTenantDefaultQuotas injects the operator-configured default quotas applied
-// to tenants whose own Quotas are nil. (Aliases pkg/tenant.WithDefaultQuotas.)
+// WithTenantDefaultQuotas injects the operator-configured default quotas: each
+// limit a tenant does not set is taken from them. (Aliases
+// pkg/tenant.WithDefaultQuotas.)
 var WithTenantDefaultQuotas = tenant.WithDefaultQuotas
 
 // WithTenantDefaultEntitlements injects the operator-configured default
