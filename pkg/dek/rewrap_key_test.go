@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 )
 
@@ -724,6 +725,33 @@ func TestRewrapKey_RefusesADestinationTheRecordCannotHold(t *testing.T) {
 			assertOpens(t, minted, "", sealed, "kept")
 		})
 	}
+}
+
+// TestWrap_NotActiveIsReturnedAsItself: a wrap the cluster does not allow yet
+// is no wrapping failure. It reaches the caller as the refusal it is, and the
+// stored record stays as it was.
+func TestWrap_NotActiveIsReturnedAsItself(t *testing.T) {
+	ctx := context.Background()
+	stores, kek := newTenantStores(), &recordingKEK{id: "kek"}
+	k := kekKeyring(t, stores, kek)
+	sealed := mustEncryptUnder(t, k, "", "kept")
+	before := bytes.Clone(rawRecord(t, stores, "acme", ""))
+	refusal := &feature.NotActiveError{Feature: "a-feature"}
+	kek.wrapErr = refusal
+
+	for name, call := range map[string]func() error{
+		"rotate":    func() error { _, err := k.Rotate(ctx, "acme"); return err },
+		"rewrap":    func() error { _, err := k.RewrapKey(ctx, "acme", "", 1); return err },
+		"first use": func() error { _, err := k.Encrypt(ctx, "globex", []byte("v"), nil); return err },
+	} {
+		if err := call(); err != error(refusal) {
+			t.Errorf("%s: err = %T (%v), want the *feature.NotActiveError itself", name, err, err)
+		}
+	}
+	if !bytes.Equal(before, rawRecord(t, stores, "acme", "")) {
+		t.Fatal("a refused wrap changed the record")
+	}
+	assertOpens(t, k, "", sealed, "kept")
 }
 
 // leakError is a provider error whose text holds the key it was handed.
