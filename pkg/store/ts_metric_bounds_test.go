@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -201,13 +202,16 @@ func TestPebbleStateMachine_TSDeleteSeries_ZeroIsABound(t *testing.T) {
 }
 
 // tsMemberHost is one member's view of a group: members share the applied state
-// and differ in whether they have seen the feature become active.
+// and differ in whether they have seen the compound keys become active. The
+// data feature is active on all of them, so that every write is served.
 type tsMemberHost struct {
 	*tsApplyHost
 	active bool
 }
 
-func (h *tsMemberHost) FeatureEnabled(uint64, feature.Feature) bool { return h.active }
+func (h *tsMemberHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return h.active || f == featuregate.TimeSeriesData
+}
 
 func (h *tsMemberHost) SyncRead(ctx context.Context, _ uint64, query any) (any, error) {
 	return h.state.Lookup(ctx, query)
@@ -262,10 +266,13 @@ func TestPebbleStateMachine_TSRead_KeysFollowTheAppliedState(t *testing.T) {
 	check("after a late command without the marker", 2, 4)
 }
 
-// gatedTSHost is a tsApplyHost in a group in which no feature is active.
+// gatedTSHost is a tsApplyHost in a group in which only the data feature is
+// active.
 type gatedTSHost struct{ tsApplyHost }
 
-func (h *gatedTSHost) FeatureEnabled(uint64, feature.Feature) bool { return false }
+func (h *gatedTSHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return f == featuregate.TimeSeriesData
+}
 
 // TestPebbleStateMachine_TSDelete_BeforeTheGate_KeepsLaterPoints: while the previous keys
 // are in use, a delete that ends before 1970 removes no later point, whether
