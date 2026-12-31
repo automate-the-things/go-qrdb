@@ -28,13 +28,8 @@ import (
 // launchGUI creates all Wails bindings and launches the desktop
 // application window. It blocks until the user closes the window.
 // The logFile parameter is the path from --log-file (empty when
-// logging to stdout). Without a front end built in (the qrdb_console tag,
-// gui_assets.go) it returns errConsoleNotBuilt before opening a window.
+// logging to stdout). The window serves guiAssets (gui_assets.go).
 func launchGUI(log *sdk.ConcreteLogger, logFile string) error {
-	if guiAssets == nil {
-		return errConsoleNotBuilt
-	}
-
 	log.Debug("creating Wails bindings")
 
 	b := createGUIBindings(log, logFile)
