@@ -112,6 +112,27 @@ func TestLoadOptionsEveryFault(t *testing.T) {
 	}
 }
 
+// TestLoadOptionsState: the targets file's state command reaches every
+// target and runs with its node's variables.
+func TestLoadOptionsState(t *testing.T) {
+	state := `"state": ["echo", "[{\"State\":{\"Running\":false,\"ExitCode\":3,\"OOMKilled\":true,\"Error\":\"{{.Vars.host}}\",\"FinishedAt\":\"2026-12-31T01:05:20Z\"}}]"],
+  "nodes": {`
+	o, err := LoadOptions(envOf(map[string]string{
+		EnvSeal: "none", EnvNodes: nodesEnv, EnvDuration: "1m",
+		EnvTargets: writeFile(t, "targets.json", strings.Replace(targetsJSON, `"nodes": {`, state, 1)),
+	}), now)
+	if err != nil {
+		t.Fatalf("LoadOptions: %v", err)
+	}
+	for node, host := range map[string]string{"n1": "db1.example.com", "n2": "db2.example.com", "n3": "db3.example.com"} {
+		got, err := o.Targets[node].(nemesis.StateReader).State(t.Context())
+		want := nemesis.ServerState{ExitCode: 3, OOMKilled: true, Error: host, FinishedAt: time.Date(2026, 12, 31, 1, 5, 20, 0, time.UTC)}
+		if err != nil || got != want {
+			t.Errorf("%s State = %+v, %v, want %+v", node, got, err, want)
+		}
+	}
+}
+
 func TestLoadOptionsNone(t *testing.T) {
 	o, err := LoadOptions(envOf(map[string]string{EnvSeal: "none", EnvNodes: "solo=127.0.0.1:7001", EnvNemesis: "none", EnvBundle: "out/x"}), now)
 	if err != nil {

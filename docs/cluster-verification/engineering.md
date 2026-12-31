@@ -259,6 +259,7 @@ Unknown fields are refused.
 | Field | Meaning |
 |---|---|
 | `exec`, `signal`, `restart`, `unseal` | the `RemoteTarget` templates (`unseal` optional, required for `kill` and `disk-full` under a sealed type), one argv element per word, rendered with `{{.Node}}`, `{{.Vars.<name>}}`, `{{shquote .Argv}}` (the fault's command, for `exec`) and `{{.Signal}}` (`KILL`, `STOP`, `CONT`, for `signal`) |
+| `state` | optional `RemoteTarget` template that prints the server container's state as the JSON array of `docker inspect --type container`, rendered like `restart`; without it a node is not watched ([The node watch](#the-node-watch)) |
 | `disk_exec` | optional `RemoteTarget` template the `disk-full` fill and free steps use instead of `exec`, rendered like `exec`; it reaches the node's data directory without joining the node's network namespace, so the free step still runs when the server has exited on a full disk |
 | `nodes.<name>.vars` | the node's template variables: its host, container name and so on; every `PROOF_NODES` name needs an entry and no other name may have one |
 | `nodes.<name>.addresses` | the IPs or prefixes its peers reach it on; required by the partitions |
@@ -281,6 +282,7 @@ A container deployment over ssh might use:
   "signal":  ["ssh", "{{.Vars.host}}", "--", "docker", "kill", "--signal={{.Signal}}", "{{.Vars.container}}"],
   "restart": ["ssh", "{{.Vars.host}}", "--", "docker", "start", "{{.Vars.container}}"],
   "unseal":  ["ssh", "{{.Vars.host}}", "--", "{{.Vars.unseal_command}}"],
+  "state":   ["ssh", "{{.Vars.host}}", "--", "docker", "inspect", "--type", "container", "{{.Vars.container}}"],
   "nodes": {
     "node-1": {"vars": {"host": "db1.example.com", "container": "qrdbd", "fault_image": "<fault-image>",
                         "unseal_command": "<install-dir>/bin/unseal-node"},
@@ -293,6 +295,42 @@ The `unseal` template is the operator's: it names a command on the node's
 side that reads that node's passphrase or gathers its shares and unseals it.
 The harness renders and runs it and sees only its exit status and output; no
 seal material is in the targets file, the harness or the bundle.
+
+### The node watch
+
+When the targets file has a `state` command, the soak reads the state of
+every node's container before the load, every 2 seconds during the run, before
+each fault is injected into the node, after a fault failed to inject, and once
+more at the end. A node that is not running, and that no fault stopped, exited
+by itself:
+
+- the run ends at once, and the checks that remain are not made;
+- `run.json` and `verdict.json` record under `exits` the node, when the
+  harness saw it, the container's exit code, whether it was killed for lack of
+  memory (`oom_killed`), its end time and the runtime's own error;
+- the verdict is invalid, with a reason such as `node node-1 exited by itself
+  at 2026-12-31T01:05:20Z: exit code 137, killed for lack of memory`.
+
+`kill`, `kill-leader` and `disk-full` can stop a server. Each says which nodes
+it holds, from just before its inject until its heal has succeeded; a node it
+holds is not reported. Every other fault leaves the server running, so an exit
+under one is the server's own. A fault is not injected into a node that has
+already exited: its heal would restart the container, which clears the exit
+code.
+
+A read that fails is repeated. After five failures in a row the run ends with
+`node <name>: cannot tell whether its server is running`, since a node nobody
+can watch must not pass for a running one. `run.json` lists the nodes that
+were watched under `watched`.
+
+The watch cannot see:
+
+- an exit of the `disk-full` target inside its own window, which counts as the
+  fault's fail-stop;
+- an exit between the last read and a kill of the same node: the kill's own
+  inject error is then the only record;
+- a server that a supervisor restarts between two reads. Run the containers
+  without a restart policy, as `cluster-proof-boot` does.
 
 ### Clock faults and the Raft lease
 
@@ -539,7 +577,7 @@ The example shows one node; a real inventory lists every founder.
 
 [examples/](examples/) holds a complete set for the three-node lease_read
 gate run: `inventory.json`, `targets.json` (every fault in
-[The nemesis](#the-nemesis), with `unseal` and `declared.read_mode`) and
+[The nemesis](#the-nemesis), with `unseal`, `state` and `declared.read_mode`) and
 `workload.json` (`protocol: quic`). `test/clusterproof/soak/examples_test.go`
 checks them: `TestExampleInventoryParses` and `TestExampleWorkloadParses` load
 the first and last through `container.ParseInventory` and
@@ -556,7 +594,8 @@ fault's template is refused.
 1. records each node's identity through `inspect`, if configured;
 2. runs the workload and plays the schedule together for `PROOF_DURATION`; a
    fault that fails to inject stops the load, since the run can no longer
-   prove anything;
+   prove anything, and a node that exits by itself ends the run
+   ([The node watch](#the-node-watch));
 3. heals every fault again, whatever happened;
 4. **E4**: waits up to `recovery_timeout` for every node to report every
    shard it hosts led and to accept a probe write;
@@ -576,11 +615,11 @@ The evidence bundle is one directory per run. Every JSON file carries a
 | `manifest.json` | the harness's version, commit and Go version, the creation time, and the SHA-256 of every other file |
 | `history.jsonl` | the full history (recorded) |
 | `nemesis.jsonl` | every nemesis event — the schedule, then each inject and heal with its phase, window, targets and error — with its time on the history's clock (recorded) |
-| `run.json` | the run's inputs and what it observed outside the history: nodes, duration, faults, seed, `seal` (the `PROOF_SEAL` type), schedule, the workload without its credentials, the declared read mode, the workload's counts, the E3 and E4 observations, and the run's own errors, unhealed faults and interruption (recorded) |
+| `run.json` | the run's inputs and what it observed outside the history: nodes, duration, faults, seed, `seal` (the `PROOF_SEAL` type), schedule, the workload without its credentials, the declared read mode, the workload's counts, the E3 and E4 observations, the nodes watched, every node that exited by itself, and the run's own errors, unhealed faults and interruption (recorded) |
 | `nodes/<name>/node.json` | each node's address, version and configuration SHA-256, or `not available` and why (recorded) |
 | `timeline.jsonl` | every call, return and nemesis event on the one clock, in order (derived) |
 | `timings.json` | throughput and ok-latency percentiles overall, outside and inside fault windows, and per window the first acknowledged write after inject and after heal (derived) |
-| `verdict.json` | the outcome, its exit code, the seal type it was reached under, the reasons it is not proven, each criterion E1–E7 with its status and detail, and every checker's full result (derived) |
+| `verdict.json` | the outcome, its exit code, the seal type it was reached under, the reasons it is not proven, every node that exited by itself with its exit code, out-of-memory flag and end time, each criterion E1–E7 with its status and detail, and every checker's full result (derived) |
 
 The bundle contains no credential, and the node configuration only as a
 digest. Node logs and metrics are not collected.
@@ -603,8 +642,8 @@ was changed no longer matches the verdict's.
 
 The outcome is **violated** (exit `1`) if any of E1–E4 is `fail`; otherwise
 **invalid** (exit `2`) if any of E1–E4 is `unavailable` or the run has a
-reason — a seal type the release does not ship, interrupted, a recorded
-error, a fault that failed or never healed, or no fault injected; otherwise **proven** (exit `0`).
+reason — a seal type the release does not ship, a node that exited by
+itself, interrupted, a recorded error, a fault that failed or never healed, or no fault injected; otherwise **proven** (exit `0`).
 
 ### Checker and replica seams
 
@@ -666,18 +705,20 @@ No configuration key is added to `qrdbd` for this feature.
   already be committed. A read that errs is `fail` whatever the code.
 - A refused configuration, a run that cannot start, or a bundle that cannot
   be written exits `2` before any verdict. Everything the run itself
-  observed — an unhealed fault, a failed inject, an interrupt — is recorded
+  observed — a node's exit, an unhealed fault, a failed inject, an interrupt —
+  is recorded
   in `run.json` and makes the verdict invalid, so the bundle still shows it.
 
 ## Test strategy
 
 | Layer | What it covers | Where |
 |---|---|---|
-| Unit | workload generation, ledger rules, the linearizability model and its evidence (a stale read, including one the ledger passes, a lost write, a failed write that shows, a wrong CAS result, every indeterminate case, and the same anomaly on every rerun), history format, every fault through a fake target, the schedule, configuration parsing, and the soak end to end on a fake cluster: a clean run exits `0`, a lost write `1`, an unhealed or failed fault, an interrupted run and a fault-free run `2`, an unset or unknown seal type is refused, `kill` under a sealed type restarts then unseals and retries a failed unseal, and every bundle tampering — a changed seal type included — fails the check; plus one fault-free run against an in-process standalone node, whose history passes E1 and E2 | each `test/clusterproof/...` package, tag `clusterproof`, `make test-clusterproof` |
+| Unit | workload generation, ledger rules, the linearizability model and its evidence (a stale read, including one the ledger passes, a lost write, a failed write that shows, a wrong CAS result, every indeterminate case, and the same anomaly on every rerun), history format, every fault through a fake target, the schedule, configuration parsing, and the soak end to end on a fake cluster: a clean run exits `0`, a lost write `1`, an unhealed or failed fault, an interrupted run and a fault-free run `2`, a node that exits by itself ends the run while one a fault stopped does not, an unset or unknown seal type is refused, `kill` under a sealed type restarts then unseals and retries a failed unseal, and every bundle tampering — a changed seal type included — fails the check; plus one fault-free run against an in-process standalone node, whose history passes E1 and E2 | each `test/clusterproof/...` package, tag `clusterproof`, `make test-clusterproof` |
 | In CI | a SIGKILL of the leader, then of a follower, under a running write load, once per seal type as the subtests `none` and `passphrase` (`TestClusterFault_SIGKILLUnderLoad`; under `passphrase` each restarted node must report sealed and refuse a data operation before it is unsealed), and a partition of the leader (`TestClusterFault_PartitionIsolatesLeader`), each followed by the ledger and replica checks on a self-spawned three-node cluster; and linearizable reads through a leader that is isolated, paused and isolated, or paused while a successor overwrites the key, with `lease_read` on (`TestClusterFault_LeaseReadAfterLeaderChange`) | `test/integration/cluster_crash_test.go`, `cluster_partition_test.go` and `cluster_lease_test.go`, selected by `make integration-test-cluster-verification` |
 | In CI, ports | the pinned port set ([user.md](user.md#pinned-port-set)): a self-spawned three-node cluster on operator-supplied TLS, with every port flag set and every optional protocol on, must listen on exactly the pinned sockets. The test reads each process's sockets from the kernel — the socket inodes in `/proc/<pid>/fd` matched against `/proc/<pid>/net/{tcp,tcp6,udp,udp6}`, TCP in `LISTEN` and unconnected UDP outside the ephemeral range — and fails on an extra socket, a missing one, or one on another address than `--host`. It checks twice: sealed (a subset of the set) and serving (the set exactly). The trust-anchor and CSR-join ports are set and must stay unbound, because operator TLS holds no cluster CA. The nodes run with `QRDB_SECURE_ALLOW_PROCESS_INSPECTION=true`, since a non-dumpable process's `/proc/<pid>/fd` is unreadable. Not exercised: the per-database etcd listener (its `listen_addr` is replicated, so three nodes on one host cannot each bind it), multicast discovery, and the anchor and join listeners of a qrdb-managed CA (`cluster_ca_anchor_spof_test.go` covers those functionally) (`TestClusterPorts_PinnedSetIsExactlyWhatQrdbdBinds`) | `test/integration/cluster_ports_test.go`, selected by `make integration-test-cluster-verification` |
 | Unit, container mode | inventory parsing and every refusal, the exact container commands (host and user-defined network, through a remote wrapper), identity parsing, first boot (every node, a booted node skipped, a ceremony error after the barrier came up, retry to the bound, unreachable barrier, missing secrets) and every BOOT-01 check failing on its own — all through a fake runner and fake transports | `test/clusterproof/container`, tag `clusterproof`, `make test-clusterproof` |
 | Bring-up | BOOT-01 on real containers: static bootstrap from the release image, first boot, and the admin checks on every node over every transport | `test/clusterproof/container`, tags `clusterproof,clusterproof_container`, `make cluster-proof-boot` |
+| Node exit | a container the test kills and one killed for lack of memory each end a run, and the verdict of the run and of its check names the node, the exit code, the out-of-memory flag and the end time (`TestContainerExitEndsTheRun`) | `test/clusterproof/soak`, tags `clusterproof,clusterproof_container`, `make cluster-proof-exit`, which `make cluster-proof-ci` runs first |
 | Soak | the gating run: real nodes, real faults, the full duration | `make cluster-proof`, then `make cluster-proof-check` |
 
 Every checker test includes a history the checker **must reject** — a lost
