@@ -92,26 +92,24 @@ func seededIdentityKeys(t *testing.T, shared kvstore.KVStore, prefix string) []s
 	return out
 }
 
-// assertBuiltInRolesIndexedInSystem checks every built-in role of tenantID
-// has its claim and its per-tenant entry in the system namespace, and that
-// no identity-index key landed in the tenant's own namespace (where the role
-// records and their own __sys: indexes stay).
-func assertBuiltInRolesIndexedInSystem(t *testing.T, shared kvstore.KVStore, tenantID string) {
+// assertBuiltInRolesInTenantOnly checks every built-in role of tenantID is
+// found by its id in the tenant's own namespace, and that seeding claimed no
+// id: no identity-index key exists in the system namespace or the tenant's.
+func assertBuiltInRolesInTenantOnly(t *testing.T, shared kvstore.KVStore, tenantID string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := tenant.WithTenantID(context.Background(), tenantID)
+	roles := tenantRoleStore(t, shared, tenantID)
 	for _, r := range role.BuiltInRoles(tenantID) {
-		claim := "system/" + identityidx.Keyspace + "tenant/role/" + r.ID
-		entry := "system/" + identityidx.Keyspace + "by-tenant/" + tenantID + "/role/" + r.ID
-		for _, k := range []string{claim, entry} {
-			ok, err := shared.Exists(ctx, k)
-			if err != nil {
-				t.Fatalf("Exists(%q): %v", k, err)
-			}
-			if !ok {
-				t.Errorf("built-in role %q: %q is missing", r.Name, k)
-			}
+		got, err := roles.GetRole(ctx, r.ID)
+		if err != nil {
+			t.Errorf("built-in role %q by id in its tenant: %v", r.Name, err)
+			continue
+		}
+		if got.Name != r.Name || got.TenantID != tenantID {
+			t.Errorf("GetRole(%s) = role %q of tenant %q, want %q of %q", r.ID, got.Name, got.TenantID, r.Name, tenantID)
 		}
 	}
+	assertNoIdentityKeysFor(t, shared, tenantID)
 	if keys := seededIdentityKeys(t, shared, tenantID+"/"+identityidx.Keyspace); len(keys) != 0 {
 		t.Errorf("identity keys under the tenant namespace: %v", keys)
 	}
@@ -137,74 +135,46 @@ func assertNoIdentityKeysFor(t *testing.T, shared kvstore.KVStore, tenantID stri
 	}
 }
 
-// TestRoleSeederAdapter_ClaimsLandInTheSystemNamespace proves the seeded
-// built-in roles are indexed where the index lives and DeleteTenant releases:
-// the claim and per-tenant entry under "system/", the role records under the
-// tenant's own namespace. The release here is the one DeleteTenant runs.
-func TestRoleSeederAdapter_ClaimsLandInTheSystemNamespace(t *testing.T) {
-	ctx := context.Background()
+// TestRoleSeederAdapter_SeedsTheTenantNamespaceAndClaimsNoID proves the seeded
+// built-in roles live in the tenant's own namespace, where their ids are
+// looked up, and that no id is claimed in the system namespace.
+func TestRoleSeederAdapter_SeedsTheTenantNamespaceAndClaimsNoID(t *testing.T) {
 	shared := newGuardedMemKVStore()
 	storeRecord(t, shared, "acme")
-	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "acme"); err != nil {
+	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(context.Background(), "acme"); err != nil {
 		t.Fatalf("ReconcileBuiltInRoles: %v", err)
 	}
-	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
-
-	system, err := kvstore.NewNamespacedKVStore(shared, "system/")
-	if err != nil {
-		t.Fatalf("NewNamespacedKVStore: %v", err)
-	}
-	index, err := newLiveIdentityIndex(system)
-	if err != nil {
-		t.Fatalf("NewIdentityIndex: %v", err)
-	}
-	releaser, ok := index.(tenant.IdentityReleaser)
-	if !ok {
-		t.Fatal("the identity index is not an IdentityReleaser")
-	}
-	if err := releaser.RemoveTenantClaims(ctx, "acme"); err != nil {
-		t.Fatalf("RemoveTenantClaims: %v", err)
-	}
-	assertNoIdentityKeysFor(t, shared, "acme")
+	assertBuiltInRolesInTenantOnly(t, shared, "acme")
 }
 
 // TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID
-// proves a tenant created later still gets its built-in roles when another
-// tenant asked first for one of their deterministic ids (Codex round 3
-// finding 5 on #2075): the custom role is refused, so the id stays free.
-// An id already held by another tenant (written before the refusal existed)
-// refuses the seeding as a conflict rather than seeding a role whose claim
-// is not the tenant's.
+// proves a tenant created later gets its built-in roles when another tenant
+// asked first for one of their deterministic ids: that id space is reserved,
+// so the custom role is refused. An index entry naming another tenant for
+// such an id does not refuse the seeding either: the index is not read, and
+// the tenant finds its own role under the id.
 func TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID(t *testing.T) {
 	ctx := context.Background()
 	shared := newGuardedMemKVStore()
 	storeRecord(t, shared, "acme")
-	routed, err := newIdentityRoutedStore(shared, "acme")
-	if err != nil {
-		t.Fatalf("newIdentityRoutedStore: %v", err)
-	}
-	idx, err := newLiveIdentityIndex(routed)
-	if err != nil {
-		t.Fatalf("NewIdentityIndex: %v", err)
-	}
-	acmeRoles, err := role.NewStore(routed, role.WithIdentityIndex(idx), role.WithAtomicIdentity())
-	if err != nil {
-		t.Fatalf("role.NewStore: %v", err)
-	}
+	acmeRoles := tenantRoleStore(t, shared, "acme")
 	taken := role.SystemRoleID("globex", role.RoleNameAdmin)
 	acmeCtx := tenant.WithTenantID(ctx, "acme")
 	if _, err := acmeRoles.CreateRole(acmeCtx, &role.CreateRoleRequest{ID: taken, Name: "squatter", TenantID: "acme"}); err == nil {
-		t.Fatalf("CreateRole(acme, globex's admin id) succeeded, want refused")
+		t.Fatal("CreateRole(acme, globex's admin id) succeeded, want refused")
 	}
 
 	storeRecord(t, shared, "globex")
 	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "globex"); err != nil {
 		t.Fatalf("ReconcileBuiltInRoles(globex): %v", err)
 	}
-	assertBuiltInRolesIndexedInSystem(t, shared, "globex")
+	assertBuiltInRolesInTenantOnly(t, shared, "globex")
+	var notFound *role.RoleNotFoundError
+	if got, err := acmeRoles.GetRole(acmeCtx, taken); !errors.As(err, &notFound) {
+		t.Errorf("GetRole(acme, globex's admin id) = %+v, %v; want *role.RoleNotFoundError", got, err)
+	}
 
-	// A claim on initech's admin id held by acme, as an older node could
-	// have written it.
+	// An entry for initech's admin id that names acme.
 	system, err := kvstore.NewNamespacedKVStore(shared, "system/")
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
@@ -218,19 +188,19 @@ func TestRoleSeederAdapter_ProvisioningAfterACustomRoleAskedForItsBuiltInID(t *t
 		t.Fatalf("Record(initech's admin id for acme): %v", err)
 	}
 	storeRecord(t, shared, "initech")
-	err = (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "initech")
-	var exists *role.RoleIDExistsError
-	if !errors.As(err, &exists) {
-		t.Fatalf("ReconcileBuiltInRoles(initech) with its admin id held by acme = %v, want *role.RoleIDExistsError", err)
+	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "initech"); err != nil {
+		t.Fatalf("ReconcileBuiltInRoles(initech) with an entry naming acme: %v", err)
 	}
-	if claim, ok, lerr := index.Lookup(ctx, tenant.IdentityRole, held); lerr != nil || !ok || claim.Tenant != "acme" {
-		t.Errorf("initech's admin id claim = %+v, %v, %v; want still acme's", claim, ok, lerr)
+	got, err := tenantRoleStore(t, shared, "initech").GetRole(tenant.WithTenantID(ctx, "initech"), held)
+	if err != nil || got.Name != role.RoleNameAdmin || got.TenantID != "initech" {
+		t.Errorf("initech's admin role by id = %+v, %v; want its own", got, err)
 	}
 }
 
 // TestCreateTenant_SeededRolesAreReleasedByDeleteTenant runs the seeder the
-// way the node wires it, through CreateTenant, and the release through
-// DeleteTenant with the node's identity teardown wiring.
+// way the node wires it, through CreateTenant: the roles are in the tenant's
+// own namespace and no id is claimed. DeleteTenant with the node's identity
+// teardown wiring still releases an index entry the tenant holds.
 func TestCreateTenant_SeededRolesAreReleasedByDeleteTenant(t *testing.T) {
 	ctx := context.Background()
 	shared := newGuardedMemKVStore()
@@ -266,8 +236,18 @@ func TestCreateTenant_SeededRolesAreReleasedByDeleteTenant(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
+	assertBuiltInRolesInTenantOnly(t, shared, "acme")
 
+	index, err := tenant.NewResolvedIdentityIndex(resolver)
+	if err != nil {
+		t.Fatalf("NewResolvedIdentityIndex: %v", err)
+	}
+	if _, err := index.Record(ctx, tenant.IdentityRole, role.SystemRoleID("acme", role.RoleNameAdmin), "acme"); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace); len(keys) == 0 {
+		t.Fatal("Record wrote no index entry, so the release below would prove nothing")
+	}
 	if err := svc.DeleteTenant(ctx, "acme"); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
@@ -583,6 +563,9 @@ func TestRoleSeederAdapter_ReconcileBuiltInRoles_StoreFaultPropagates(t *testing
 	if keys, _ := shared.guardedMemKVStore.List(context.Background(), "system/"+identityidx.Keyspace); len(keys) != 0 {
 		t.Errorf("a failed seed left identity claims %v", keys)
 	}
+	if keys, _ := shared.guardedMemKVStore.List(context.Background(), "acme/"); len(keys) != 0 {
+		t.Errorf("a failed seed left role keys %v", keys)
+	}
 }
 
 func TestRoleSeederAdapter_ReconcileBuiltInRoles_AlreadySeededIsIdempotent(t *testing.T) {
@@ -601,7 +584,7 @@ func TestRoleSeederAdapter_ReconcileBuiltInRoles_AlreadySeededIsIdempotent(t *te
 	if strings.Join(before, "\n") != strings.Join(after, "\n") {
 		t.Errorf("re-seeding changed the key set:\nbefore %v\nafter  %v", before, after)
 	}
-	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
+	assertBuiltInRolesInTenantOnly(t, shared, "acme")
 }
 
 func TestIdentityRoutedStore_PointOpsRouteByKey(t *testing.T) {

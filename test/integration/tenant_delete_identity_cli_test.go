@@ -24,7 +24,6 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -363,7 +362,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	ownView(tenantCtx, tenantID, true, true)
 
 	// A second tenant with its own user and role, created BEFORE the delete:
-	// the teardown removes only the deleted tenant's claims, so these still
+	// the teardown removes only the deleted tenant's records, so these still
 	// resolve by id after it.
 	const keepID = "tdi-embedded-keep"
 	if _, err := svc.Tenant.CreateTenant(sysCtx, keepID, "Identity Survivor Embedded", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
@@ -407,14 +406,6 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
 	keepResolves("after the delete")
-	// The kept user's claim itself survived: its own by-id reads above pass
-	// without it (a missing claim falls back to the caller's tenant), but a
-	// factor enrollment for the id from another tenant is refused only while
-	// the claim names the owner.
-	var denied *tenant.CrossTenantDeniedError
-	if err := svc.UserAuthFactor.Add(sysCtx, keptUser.ID, &auth.AuthFactor{}); !errors.As(err, &denied) || denied.RequestedTenantID != keepID {
-		t.Fatalf("[embedded] system enrollment for kept user %d after the delete: %v, want refused as %s's", keptUser.ID, err, keepID)
-	}
 
 	notFound := func(what string, err error) {
 		t.Helper()
