@@ -501,12 +501,10 @@ func assertCollectionWrites(ctx context.Context, t *testing.T, collections *serv
 	assert.EqualValues(t, 1, list.Collections[0].DocumentCount)
 }
 
-// TestMySQLWire_CollectionNameWithCapital drives a collection whose name has
-// a capital letter through a MySQL client: it is listed, it is read and
-// written under any spelling of its name, and information_schema, which opens
-// every listed table, answers.
-func TestMySQLWire_CollectionNameWithCapital(t *testing.T) {
-	h, collections := collectionWithCapital(t)
+// mysqlClient serves h over the MySQL protocol and returns a client connected
+// to its database "qrdb".
+func mysqlClient(t *testing.T, h *sqltest.Harness) *sql.DB {
+	t.Helper()
 	srv := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0",
 		WithDatabaseName("qrdb"),
 		WithServiceRegistry(h.Registry),
@@ -524,6 +522,48 @@ func TestMySQLWire_CollectionNameWithCapital(t *testing.T) {
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// TestMySQLWire_CreateTableOverCollectionWithCapital pins that a table created
+// under the name of a collection is the one later statements open, and that
+// the collection keeps its document and opens again once the table is dropped.
+func TestMySQLWire_CreateTableOverCollectionWithCapital(t *testing.T) {
+	h, collections := collectionWithCapital(t)
+	db := mysqlClient(t, h)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	for _, stmt := range []string{
+		"CREATE TABLE Orders (id INT PRIMARY KEY, total INT)",
+		"INSERT INTO Orders (id, total) VALUES (1, 5)",
+	} {
+		_, err := db.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	var total int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT total FROM Orders").Scan(&total))
+	assert.Equal(t, 5, total)
+
+	list, err := collections.ListCollections(ctx, &service.ListCollectionsRequest{Database: "qrdb"})
+	require.NoError(t, err)
+	require.Len(t, list.Collections, 1)
+	assert.EqualValues(t, 1, list.Collections[0].DocumentCount)
+
+	_, err = db.ExecContext(ctx, "DROP TABLE Orders")
+	require.NoError(t, err)
+	var kind string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT kind FROM Orders").Scan(&kind))
+	assert.Equal(t, "seed", kind)
+}
+
+// TestMySQLWire_CollectionNameWithCapital drives a collection whose name has
+// a capital letter through a MySQL client: it is listed, it is read and
+// written under any spelling of its name, and information_schema, which opens
+// every listed table, answers.
+func TestMySQLWire_CollectionNameWithCapital(t *testing.T) {
+	h, collections := collectionWithCapital(t)
+	db := mysqlClient(t, h)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
