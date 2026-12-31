@@ -254,6 +254,96 @@ func TestStorage_TimesAtBothEnds(t *testing.T) {
 	requireStored(t, s, "m")
 }
 
+// TestStorage_RangeOutsideThePointTimes: no point has a time before the
+// smallest or after the largest timestamp, so a range that lies there whole
+// selects none, not the point at that end.
+func TestStorage_RangeOutsideThePointTimes(t *testing.T) {
+	var none time.Time
+	early, late := time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+	}{
+		{name: "before", start: early, end: early.Add(time.Hour)},
+		{name: "just before", start: early, end: smallestTime.Add(-1)},
+		{name: "after", start: late, end: late.Add(time.Hour)},
+		{name: "just after", start: largestTime.Add(1), end: late},
+		{name: "before, no start", start: none, end: early},
+		{name: "after, no end", start: late, end: none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStorage(t)
+			for i, at := range []time.Time{smallestTime, largestTime} {
+				if err := write(t, s, "m", float64(i), at, nil); err != nil {
+					t.Fatalf("write: %v", err)
+				}
+			}
+			if err := deleteSeries(t, s, &DeleteRequest{Metric: "m", StartTime: tc.start, EndTime: tc.end}); err != nil {
+				t.Fatalf("DeleteSeries: %v", err)
+			}
+			requireStored(t, s, "m", 0, 1)
+			if tc.start.IsZero() || tc.end.IsZero() {
+				return // a read names both bounds
+			}
+			got, err := s.Query("m", tc.start, tc.end)
+			if err != nil || len(got) != 0 {
+				t.Errorf("Query = %+v, %v, want no point", got, err)
+			}
+			rich, err := s.QueryRich(&QueryRequest{Metric: "m", StartTime: tc.start, EndTime: tc.end})
+			if err != nil || len(rich.Points) != 0 {
+				t.Errorf("QueryRich = %+v, %v, want no point", rich, err)
+			}
+			agg, err := s.Aggregate("m", tc.start, tc.end, AggCount, 0)
+			if err != nil || len(agg) != 0 {
+				t.Errorf("Aggregate = %+v, %v, want no bucket", agg, err)
+			}
+		})
+	}
+}
+
+// TestStorage_BucketsAround1970: every bucket is one interval wide and starts
+// at a multiple of it, so times on the two sides of 1970 never share one. A
+// bucket that would start before the smallest timestamp starts there.
+func TestStorage_BucketsAround1970(t *testing.T) {
+	s := newStorage(t)
+	for _, at := range []time.Time{
+		smallestTime, time.Unix(0, -11), time.Unix(0, -10), time.Unix(0, -1), time.Unix(0, 0), time.Unix(0, 1), time.Unix(0, 10),
+	} {
+		if err := write(t, s, "m", 1, at, nil); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	starts := []int64{math.MinInt64, -20, -10, 0, 10}
+	sums := []float64{1, 1, 2, 2, 1}
+
+	agg, err := s.Aggregate("m", smallestTime, largestTime, AggSum, 10)
+	if err != nil {
+		t.Fatalf("Aggregate: %v", err)
+	}
+	var gotStarts []int64
+	var gotSums []float64
+	for _, b := range agg {
+		gotStarts, gotSums = append(gotStarts, b.Timestamp.UnixNano()), append(gotSums, b.Value)
+	}
+	if !slices.Equal(gotStarts, starts) || !slices.Equal(gotSums, sums) {
+		t.Errorf("Aggregate = %v at %v ns, want %v at %v ns", gotSums, gotStarts, sums, starts)
+	}
+
+	rich, err := s.QueryRich(&QueryRequest{
+		Metric: "m", StartTime: smallestTime, EndTime: largestTime, Aggregation: AggSum, Interval: 10,
+	})
+	if err != nil {
+		t.Fatalf("QueryRich: %v", err)
+	}
+	gotStarts, gotSums = nil, nil
+	for _, p := range rich.Points {
+		gotStarts, gotSums = append(gotStarts, p.Timestamp.UnixNano()), append(gotSums, p.Value)
+	}
+	if !slices.Equal(gotStarts, starts) || !slices.Equal(gotSums, sums) {
+		t.Errorf("QueryRich = %v at %v ns, want %v at %v ns", gotSums, gotStarts, sums, starts)
+	}
+}
+
 // tagsForKeyLen returns tags that make the key of a point of metric "m"
 // exactly n bytes long.
 func tagsForKeyLen(t *testing.T, n int) map[string]string {
