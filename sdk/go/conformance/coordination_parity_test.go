@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -133,7 +134,14 @@ func (c cell) bootClient(t *testing.T) (*sdk.Client, context.Context) {
 // exactly perms, for suites that call a surface beyond coordination.
 func (c cell) bootClientGranting(t *testing.T, perms []permission.Permission) (*sdk.Client, context.Context) {
 	t.Helper()
-	cfg := c.config(t)
+	client, ctx, _ := c.bootConfigured(t, c.config(t), perms)
+	return client, ctx
+}
+
+// bootConfigured is bootClientGranting on a node configured by cfg, and
+// returns the node too.
+func (c cell) bootConfigured(t *testing.T, cfg *qrdbconfig.Config, perms []permission.Permission) (*sdk.Client, context.Context, *node.Node) {
+	t.Helper()
 
 	var serverOpts []server.ServerOption
 	var ca *qrdbdharness.CA
@@ -164,7 +172,7 @@ func (c cell) bootClientGranting(t *testing.T, perms []permission.Permission) (*
 			TenantID: tenantid.System,
 			Roles:    []string{roleID},
 		}), tenantid.System)
-		return n.Client(), ctx
+		return n.Client(), ctx, n
 	}
 
 	// auth.mtls_binding_policy defaults to "required": creating the user
@@ -191,7 +199,7 @@ func (c cell) bootClientGranting(t *testing.T, perms []permission.Permission) (*
 	if err := client.Connect(boundedCtx(t)); err != nil {
 		t.Fatalf("%s connect: %v", c.transport, err)
 	}
-	return client, boundedCtx(t)
+	return client, boundedCtx(t), n
 }
 
 // TestCoordinationFamilies_SameOnStandaloneAndRaft is the parity suite.
