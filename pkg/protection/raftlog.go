@@ -33,16 +33,20 @@ type raftShardSource interface {
 // It is nil, not stated, on a node that runs no Raft log, and for a tenant
 // with a store of its own (tenant.IAMBehindTenantBarrier) none of whose shards
 // runs here: which log they write to is then not known.
+//
+// The answer describes the moment of the call: a shard can start, stop or take
+// a dedicated log afterwards.
 func (r *Reporter) raftLog(tenantID string, isolation tenant.IsolationType) *RaftLogProtection {
 	if r.RaftLog == nil {
 		return nil
 	}
-	if r.RaftLog.Format != database.WALFormatBarrier {
-		return &RaftLogProtection{}
-	}
 	if !tenant.IAMBehindTenantBarrier(isolation) {
-		// The store is in the system shard, whose route is the shared WAL.
-		return &RaftLogProtection{Encrypted: keyed(r.NodeBarrier.Status().Strategy)}
+		// The store is in the system shard, whose route is the shared WAL:
+		// only RaftBackendFactory.openAndRegisterDedicatedWAL (pkg/server)
+		// registers a dedicated one, for a shard of a tenant's own store, and
+		// those shard IDs are issued from shard.UserMin up, above the system
+		// shard's.
+		return &RaftLogProtection{Encrypted: keyed(r.sharedStrategy())}
 	}
 	if r.RaftShards == nil {
 		return nil
@@ -69,6 +73,16 @@ func (r *Reporter) routeStrategy(shardID uint64) seal.StrategyID {
 			}
 			return ""
 		}
+	}
+	return r.sharedStrategy()
+}
+
+// sharedStrategy returns the sealing strategy of the barrier the shared WAL is
+// written through; empty when it is written without one, or that barrier has
+// no key.
+func (r *Reporter) sharedStrategy() seal.StrategyID {
+	if r.RaftLog.Format != database.WALFormatBarrier {
+		return ""
 	}
 	return r.NodeBarrier.Status().Strategy
 }

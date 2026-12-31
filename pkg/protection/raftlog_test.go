@@ -131,8 +131,9 @@ func (n *raftNode) readable(t *testing.T, shards ...uint64) bool {
 }
 
 // TestReporter_RaftLog_PlaintextFormat: a log written without a barrier is not
-// encrypted, whatever guards the tenant's store. A node without a Raft log
-// states none.
+// encrypted, whatever guards the tenant's store. A tenant with its own store
+// and no shard here has no log to report, and a node without a Raft log states
+// none.
 func TestReporter_RaftLog_PlaintextFormat(t *testing.T) {
 	t.Run("node barrier's tenant", func(t *testing.T) {
 		n := newRaftNode(t, nil)
@@ -144,6 +145,13 @@ func TestReporter_RaftLog_PlaintextFormat(t *testing.T) {
 		n := newRaftNode(t, nil, homeShard)
 		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
 		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t))
+	})
+	t.Run("no shard of the tenant here", func(t *testing.T) {
+		n := newRaftNode(t, nil)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		require.Nil(t, n.raftLog(ctx, t))
+		n.reporter.RaftShards = nil
+		require.Nil(t, n.raftLog(ctx, t))
 	})
 	t.Run("no Raft log", func(t *testing.T) {
 		f := newFixture(t)
