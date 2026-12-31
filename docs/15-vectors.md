@@ -177,10 +177,12 @@ key-value pairs with configurable AND/OR operators. Returns `VectorData`
 without similarity scores.
 
 **Hybrid search** (`HybridSearch`): Combines vector similarity with
-metadata filtering. Waits for the owner: whether hybrid search ranks by
-weights and a reranking method (`vector_weight`, `metadata_weight`,
-`reranking_algorithm`), or the three options are removed. Until then a request
-that sets one is refused.
+metadata filtering. The filter decides what is in the answer, and similarity
+ranks it. Ranking the results again, by weights or by another method, is
+go-quicbaas's (row `vector-result-ranking`, the project owner's decision,
+company ruling 2417). Planned (#3200): `vector_weight`, `metadata_weight` and
+`reranking_algorithm` leave the request; until then a request that sets one is
+refused.
 
 **Search by ID** (`SearchByID`): Uses an existing vector's embedding as
 the query, finding its nearest neighbors. Optionally excludes the source
