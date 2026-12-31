@@ -49,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/l4relay"
@@ -140,6 +141,7 @@ type Server struct {
 	certEnroll        service.CertEnrollmentServicer
 	invitationSvc     service.InvitationServicer
 	registrationSvc   service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
 	onboarding        service.TenantOnboardingServicer
 	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
@@ -541,6 +543,12 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitationSvc = svc }
 }
 
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
+}
+
 // WithRegistration configures the account registration service: the
 // public Register verb and the node default TenantGetRegistration reports.
 func WithRegistration(svc service.RegistrationServicer) ServerOption {
@@ -892,6 +900,7 @@ func (s *Server) Start() error {
 		certEnroll:        s.certEnroll,
 		invitationSvc:     s.invitationSvc,
 		registrationSvc:   s.registrationSvc,
+		enrollment:        s.enrollment,
 		onboarding:        s.onboarding,
 		placementPolicies: s.placementPolicies,
 		collectionSvc:     s.collectionSvc,

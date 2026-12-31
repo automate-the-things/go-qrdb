@@ -91,6 +91,7 @@ const (
 	callServed          callOutcome = "served"
 	callUnauthenticated callOutcome = "unauthenticated"
 	callDenied          callOutcome = "permission denied"
+	callThrottled       callOutcome = "throttled"
 )
 
 // descriptorNode is a running node that serves the shared module on unix,
@@ -212,6 +213,8 @@ func grpcOutcome(err error) callOutcome {
 		return callUnauthenticated
 	case codes.PermissionDenied:
 		return callDenied
+	case codes.ResourceExhausted:
+		return callThrottled
 	default:
 		return callOutcome(err.Error())
 	}
@@ -254,6 +257,8 @@ func (n *descriptorNode) quicCall(t *testing.T, cfg *tls.Config, fullMethod stri
 		return moduletest.Widget{}, callUnauthenticated
 	case wire.StatusPermissionDenied:
 		return moduletest.Widget{}, callDenied
+	case wire.StatusResourceExhausted:
+		return moduletest.Widget{}, callThrottled
 	default:
 		return moduletest.Widget{}, callOutcome(fmt.Sprintf("QUIC status %d", st))
 	}
