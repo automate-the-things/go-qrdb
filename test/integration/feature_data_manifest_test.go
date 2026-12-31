@@ -35,18 +35,32 @@ import (
 // manifestLeanTag is the build tag the lean daemon is built without.
 const manifestLeanTag = "qrdb_ts"
 
+// manifestLeanTags is qrdbdharness.DefaultBuildTags without manifestLeanTag.
+// It is spelled out because the integration image builds the same set
+// (TestIntegrationImageWarmsEveryHarnessBuild reads it from here).
+const manifestLeanTags = "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql"
+
 // buildManifestBinary builds qrdbd stamped release, without manifestLeanTag
 // when lean is set.
 func buildManifestBinary(t *testing.T, name, release string, lean bool) string {
 	t.Helper()
-	tags := strings.Fields(qrdbdharness.DefaultBuildTags)
+	var bin string
+	var err error
 	if lean {
-		tags = slices.DeleteFunc(tags, func(tag string) bool { return tag == manifestLeanTag })
+		want := slices.DeleteFunc(strings.Fields(qrdbdharness.DefaultBuildTags),
+			func(tag string) bool { return tag == manifestLeanTag })
+		if got := strings.Fields(manifestLeanTags); !slices.Equal(got, want) {
+			t.Fatalf("manifestLeanTags = %q, want the default tags without %s: %q", got, manifestLeanTag, want)
+		}
+		bin, err = qrdbdharness.BuildBinary(qrdbdharness.DaemonPackage,
+			qrdbdharness.WithBuildTags(manifestLeanTags),
+			qrdbdharness.WithBinaryName(name),
+			qrdbdharness.WithReleaseVersion(release))
+	} else {
+		bin, err = qrdbdharness.BuildBinary(qrdbdharness.DaemonPackage,
+			qrdbdharness.WithBinaryName(name),
+			qrdbdharness.WithReleaseVersion(release))
 	}
-	bin, err := qrdbdharness.BuildBinary(qrdbdharness.DaemonPackage,
-		qrdbdharness.WithBuildTags(strings.Join(tags, " ")),
-		qrdbdharness.WithBinaryName(name),
-		qrdbdharness.WithReleaseVersion(release))
 	if err != nil {
 		t.Fatalf("build %s: %v", name, err)
 	}
