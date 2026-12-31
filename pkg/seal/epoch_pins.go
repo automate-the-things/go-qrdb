@@ -146,7 +146,8 @@ type EpochSource func(ctx context.Context, needed func(epoch uint64)) error
 //   - a write of this barrier that its backend has not answered;
 //   - a write the backend answered with an error, which may still have been
 //     applied, and a ciphertext Encrypt returned to its caller. Such an epoch
-//     waits for the next restart;
+//     waits for the next restart. The header of an encrypted file is not among
+//     them: it counts as stored once it is written;
 //   - a record pinned in flight by whoever encrypted it through EpochBarrier.
 //     An encryption there that takes no pin is not seen.
 //
@@ -327,6 +328,19 @@ func (b *StorageBarrier) encrypt(plaintext []byte) ([]byte, uint64, error) {
 	b.unstored.add(epoch)
 	b.keepOnePin(epoch)
 	return ciphertext, epoch, nil
+}
+
+// encryptUntilStored is Encrypt for a caller that can tell when the ciphertext
+// is stored, or never will be. It calls the returned func once, then.
+func (b *StorageBarrier) encryptUntilStored(plaintext []byte) ([]byte, func(), error) {
+	if b.state.Load() != stateUnsealed {
+		return nil, nil, ErrSealed
+	}
+	ciphertext, epoch, err := b.encrypt(plaintext)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ciphertext, func() { b.unstored.done(epoch) }, nil
 }
 
 // stored settles the ciphertexts sealed under epochs once the backend has

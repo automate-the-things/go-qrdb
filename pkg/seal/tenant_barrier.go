@@ -52,7 +52,9 @@ func sameIncarnation(t, other *TenantBarrier) bool {
 }
 
 // init lends onSealingUnlessBegun and sameIncarnation to the module's
-// internal/homecoord through internal/sealhook.
+// internal/homecoord through internal/sealhook, and the two halves of the
+// epoch bookkeeping a caller outside this package needs to the callers that
+// package names.
 func init() {
 	sealhook.OnSealingUnlessBegun = func(b any, fn func(context.Context) error) bool {
 		sb, _ := b.(*StorageBarrier)
@@ -62,6 +64,25 @@ func init() {
 		a, _ := t.(*TenantBarrier)
 		o, _ := other.(*TenantBarrier)
 		return sameIncarnation(a, o)
+	}
+	sealhook.EncryptUntilStored = func(b any, plaintext []byte) ([]byte, func(), bool, error) {
+		sb, _ := b.(*StorageBarrier)
+		if sb == nil {
+			return nil, nil, false, nil
+		}
+		ciphertext, stored, err := sb.encryptUntilStored(plaintext)
+		return ciphertext, stored, true, err
+	}
+	sealhook.BeginRead = func(b any) func() {
+		sb, _ := b.(*StorageBarrier)
+		if tb, _ := b.(*TenantBarrier); tb != nil {
+			sb = tb.barrier
+		}
+		if sb == nil {
+			return func() {}
+		}
+		turn := sb.retirement.reads.begin()
+		return func() { sb.retirement.reads.end(turn) }
 	}
 }
 
