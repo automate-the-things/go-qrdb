@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !integration && qrdbd_webui && qrdb_console
+//go:build !integration && webui
 
 package main
 
@@ -24,11 +24,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestWebUIHandler_ServesEmbeddedIndex checks the qrdbd_webui build (make
-// build, #1790) serves the staged bundle's index.html at the root.
+// TestWebUIHandler_ServesEmbeddedIndex checks the webui build (make
+// build-server-webui, #1790) serves the staged bundle's index.html at the root.
 func TestWebUIHandler_ServesEmbeddedIndex(t *testing.T) {
 	h := webUIHandler()
-	require.NotNil(t, h, "webUIHandler must serve the embedded web UI under qrdbd_webui")
+	require.NotNil(t, h, "webUIHandler must serve the embedded web UI under the webui tag")
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
