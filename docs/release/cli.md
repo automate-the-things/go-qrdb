@@ -79,7 +79,7 @@ platform and variant; the `GOOS`/`GOARCH` that `go version -m` reads out of
 it and the ELF header's machine (62 amd64, 183 arm64) match the name; it was
 built with `CGO_ENABLED=0`, `-trimpath` and every release build tag, and
 records no VCS state (`-buildvcs=false`); the
-`-fips` variant records `GOFIPS140=latest` and the plain one no `GOFIPS140`.
+`-fips` variant records `GOFIPS140=v1.26.0-cd900eea` and the plain one no `GOFIPS140`.
 `release-artifacts` also requires `SHA256SUMS` to list exactly those
 artifacts and every checksum to verify; `release-cross` checks its one
 platform and no `SHA256SUMS`. A goarch with no known ELF machine is refused.

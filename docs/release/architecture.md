@@ -188,8 +188,8 @@ qrdbd and the headless qrdb CLI twice:
  GOOS/GOARCH from the platform, CGO_ENABLED=0, -trimpath, -buildvcs=false,
  the default feature tags + gms_pure_go, the version stamp (-X main.version/gitCommit/buildDate)
         │
-        ├── GOFIPS140=off     ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>
-        └── GOFIPS140=latest  ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>-fips
+        ├── GOFIPS140=off      ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>
+        └── GOFIPS140=v1.26.0  ──▶  dist/<binary>-<VERSION>-<goos>-<goarch>-fips
 ```
 
 - **No cgo, so no cross toolchain.** Under the release tags nothing under
@@ -204,8 +204,10 @@ qrdbd and the headless qrdb CLI twice:
   `REGEXP_*` functions take RE2 patterns, so backreferences and lookaround
   are refused. The Wails desktop client also needs cgo and is not a release
   artifact.
-- **FIPS is a build-time choice.** `GOFIPS140` links Go's native FIPS 140-3
-  module, at the same `latest` the full-tier `fips` job tests. The plain build
+- **FIPS is a build-time choice.** `GOFIPS140` selects the module, and
+  `RELEASE_FIPS_MODULE` pins it for the `-fips` artifact:
+  Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+  The full-tier `fips` job tests that module and `latest`. The plain build
   sets `GOFIPS140=off` explicitly, so the caller's environment cannot turn it
   into a second FIPS binary. The enforcement level stays the operator's
   `GODEBUG` ([seal/fips140-mode.md](../seal/fips140-mode.md)).
@@ -227,7 +229,8 @@ qrdbd and the headless qrdb CLI twice:
   `release-cross`: each binary x platform x variant exists, its recorded
   `GOOS`/`GOARCH` (`go version -m`) and ELF machine match its name, it was
   built with `CGO_ENABLED=0`, `-trimpath` and every release tag and records no VCS state, the `-fips`
-  variant records `GOFIPS140=latest` and the plain one none, and (for
+  variant records `GOFIPS140=v1.26.0-cd900eea`, the pin the script holds as
+  its own literal, and the plain one none, and (for
   `release-artifacts`) `SHA256SUMS` lists exactly the artifacts and verifies.
   It reports every finding and refuses a goarch it has no ELF machine for, so
   CI's full tier and `release.yml` fail on a mislabelled binary.
@@ -375,7 +378,8 @@ each to the load and every registry step to a push to `main`
 (engineering.md, "The CI image").
 
 `fips` needs `docker-build` alone and runs in the toolchain image: it builds
-every package with `GOFIPS140=latest` and runs the tests of every package of
+every package with `GOFIPS140=v1.26.0`, the release's pin, and with
+`latest`, and on each runs the tests of every package of
 both modules under `GODEBUG=fips140=only`, so a primitive outside the FIPS
 140-3 boundary reached by any test fails it, and `ci-gate` fails with it
 ([seal/fips140-mode.md](../seal/fips140-mode.md)). The scope is the whole
@@ -383,7 +387,8 @@ unit suite, without `-race` (ci-template v1.80: the coverage legs already run
 every package under race); it is sharded, never narrowed (Tenant 12:55Z
 review of #1902). It is a full-tier job.
 
-`fips` is a matrix of five parallel shards, each under a 120-minute limit.
+`fips` is a matrix of five parallel shards on each of the two modules, ten
+legs, each under a 120-minute limit.
 Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
 `FIPS_LEGS` (`make -s print-fips-legs`; the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests) is the one list of them, and
 `make -s print-fips-leg-packages` deals every package of `make test` and
@@ -391,7 +396,7 @@ Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
 "Scope").
 `test/buildgates/fips_legs_test.go` fails when the shards' union is not both
 suites or misses a unit leg's package, a package or split leg is in two
-shards, a split package lacks one of its split legs, a shard is empty, the matrix is not `FIPS_LEGS`, the step runs `-race`, or a shard lacks
+shards, a split package lacks one of its split legs, a shard is empty, the matrix is not `FIPS_LEGS` on both modules, the step runs `-race`, or a shard lacks
 its own limit, exceeds 350 minutes, or has a per-package budget other than its
 limit less 5 minutes. `ci-gate` needs
 `fips`, whose result is every leg's: one failed leg fails it.
