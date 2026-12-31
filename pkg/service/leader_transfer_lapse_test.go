@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
 )
 
@@ -59,4 +61,41 @@ func TestLeaderTransferLapsed_FollowsRaft(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, known)
 	require.Equal(t, leaderID, id, "leadership moved without a target")
+}
+
+// TestLeaderTransferLapsed_NeedsAnAnswer pins which outcomes of the read let a
+// repeated transfer go: an answer, and a state machine's refusal of the query.
+// Raft reports every other error without having looked at the transfer, or
+// because of it.
+func TestLeaderTransferLapsed_NeedsAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		read   error
+		lapsed bool
+	}{
+		{"answered", nil, true},
+		{"query unknown to the state machine", &fakeUnsupportedQueryTypeError{unsupported: true}, true},
+		{"no lessor behind the state machine", &fakeUnsupportedQueryTypeError{}, true},
+		{"query unknown to a vector state machine", &statemachine.IncompleteDataError{Reason: "unsupported query type"}, true},
+		{"transfer active", quicraft.ErrTransferInProgress, false},
+		{"timed out in Raft", quicraft.ErrTimeout, false},
+		{"busy", quicraft.ErrSystemBusy, false},
+		{"shard not ready", quicraft.ErrShardNotReady, false},
+		{"aborted", quicraft.ErrAborted, false},
+		{"not the leader", quicraft.ErrNotLeader, false},
+		{"unknown failure", errors.New("read failed"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			host := &mockHost{syncReadFn: func(context.Context, uint64, any) (any, error) { return nil, tc.read }}
+			err := leaderTransferLapsed(host, 7)(context.Background(), time.Second)
+			if tc.lapsed {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err, "the repeat was let go")
+		})
+	}
 }

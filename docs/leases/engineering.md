@@ -278,7 +278,9 @@ are lease-backed.
   drops a request made while the first transfer is active, and the leader
   refuses linearizable reads and proposals until that has lapsed. The repeat
   therefore waits for such a read to be answered (`leaderTransferLapsed`), then
-  for the checkpoint. `qrdb admin member transfer-leadership` asks once more
+  for the checkpoint. A state machine that refuses the query counts as an
+  answer; a read that failed in Raft for any other reason, a timeout or a busy
+  leader among them, does not, and is tried again. `qrdb admin member transfer-leadership` asks once more
   after the same read, and takes no checkpoint for either request.
 - **A new leader promotes only after applying its predecessor's log.** On the
   tick where the leader gate goes false to true, `RunExpiry` first calls

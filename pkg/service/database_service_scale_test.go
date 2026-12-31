@@ -1784,6 +1784,9 @@ type repeatedTransfer struct {
 	// leaseless is a shard with no lease: its checkpoint proposes nothing, so
 	// it succeeds while a transfer is active.
 	leaseless bool
+	// rejected, when set, is what a read gets while the first transfer is
+	// active, from a host that turns it away before it looks at the transfer.
+	rejected error
 	// atRepeat, when set, stands in for the checkpoint ahead of a repeat once
 	// the first transfer has lapsed. A nil answer never arrives.
 	atRepeat func() <-chan error
@@ -1840,10 +1843,14 @@ func (r *repeatedTransfer) host() *mockHost {
 			return r.checkpoint(), nil
 		},
 		syncReadFn: func(context.Context, uint64, any) (any, error) {
-			if r.active() {
+			switch {
+			case !r.active():
+				return nil, nil
+			case r.rejected != nil:
+				return nil, r.rejected
+			default:
 				return nil, quicraft.ErrTransferInProgress
 			}
-			return nil, nil
 		},
 		requestLeaderTransferFn: func(_ context.Context, _, target uint64) error { return r.request(target) },
 	}
@@ -1937,17 +1944,25 @@ func testRepeatedTransfer(t *testing.T, move func(ctx context.Context, r *repeat
 		})
 	}
 
-	t.Run("the first transfer of a shard without leases lapses late", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			r := &repeatedTransfer{leader: 1, lapse: 3250 * time.Millisecond, leaseless: true}
-			if err := move(context.Background(), r, nil); err != nil {
-				t.Fatalf("transfer = %v, want nil", err)
-			}
-			if len(r.accepted) != 2 || r.dropped != 0 {
-				t.Fatalf("%d requests accepted and %d sent into an active transfer, want 2 and 0", len(r.accepted), r.dropped)
-			}
+	// Without a lease the checkpoint proposes nothing, so only the read tells
+	// that the first transfer is active.
+	for name, rejected := range map[string]error{
+		"the first transfer of a shard without leases lapses late": nil,
+		"the read times out in Raft before the first lapses":       quicraft.ErrTimeout,
+		"the read is refused as busy before the first lapses":      quicraft.ErrSystemBusy,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &repeatedTransfer{leader: 1, lapse: 3250 * time.Millisecond, leaseless: true, rejected: rejected}
+				if err := move(context.Background(), r, nil); err != nil {
+					t.Fatalf("transfer = %v, want nil", err)
+				}
+				if len(r.accepted) != 2 || r.dropped != 0 {
+					t.Fatalf("%d requests accepted and %d sent into an active transfer, want 2 and 0", len(r.accepted), r.dropped)
+				}
+			})
 		})
-	})
+	}
 
 	t.Run("leadership moves during the checkpoint", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {

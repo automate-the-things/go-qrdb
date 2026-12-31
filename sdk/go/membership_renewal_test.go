@@ -15,6 +15,12 @@ package sdk_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -22,11 +28,23 @@ import (
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
+	grpcapi "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
+	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	quicapi "github.com/jeremyhahn/go-qrdb/pkg/api/quic"
+	quicwire "github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
+	restapi "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	unixapi "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
+	grpctransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc"
+	mcptransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp"
+	quictransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
+	unixtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix"
 )
 
 // memberLeases is the lease service and the lease-attached write behind one
@@ -238,4 +256,135 @@ func TestMembershipStore_LostLeaseIsGrantedAgain(t *testing.T) {
 			t.Fatalf("Close: %v", err)
 		}
 	})
+}
+
+// remoteLeaseTLS returns the TLS configurations of a server on the loopback
+// address and of a client that trusts it.
+func remoteLeaseTLS(t *testing.T) (server, client *tls.Config) {
+	t.Helper()
+	hs := httptest.NewTLSServer(nil)
+	t.Cleanup(hs.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(hs.Certificate())
+	protocols := []string{quicwire.ProtocolV3}
+	server = &tls.Config{Certificates: hs.TLS.Certificates, MinVersion: tls.VersionTLS13, NextProtos: protocols}
+	client = &tls.Config{RootCAs: roots, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS13, NextProtos: protocols}
+	return server, client
+}
+
+// startServer runs a server until the test ends.
+func startServer(t *testing.T, srv interface {
+	Start() error
+	Stop()
+}) {
+	t.Helper()
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+}
+
+// remoteLeaseTransports is every network transport that serves leases. Each
+// entry starts the transport's own server over the given services and returns
+// the client transport for it.
+var remoteLeaseTransports = []struct {
+	name string
+	dial func(t *testing.T, leases *memberLeases, writes *memberWrites) (transport.Transport, error)
+}{
+	{"rest", func(t *testing.T, leases *memberLeases, writes *memberWrites) (transport.Transport, error) {
+		srv := restapi.NewServer(newMockKVService(), &mockAdminService{}, "127.0.0.1:0",
+			restapi.WithLease(leases), restapi.WithMVCC(writes))
+		hs := httptest.NewServer(srv.Handler())
+		t.Cleanup(hs.Close)
+		return rest.New(transport.WithAddress(hs.URL))
+	}},
+	{"grpc", func(t *testing.T, leases *memberLeases, writes *memberWrites) (transport.Transport, error) {
+		serverTLS, clientTLS := remoteLeaseTLS(t)
+		srv := grpcapi.NewServer(newMockKVService(), &mockAdminService{}, "127.0.0.1:0",
+			grpcapi.WithTLS(serverTLS), grpcapi.WithLease(leases), grpcapi.WithMVCC(writes))
+		startServer(t, srv)
+		return grpctransport.New(transport.WithAddress(srv.Addr()), transport.WithTLSConfig(clientTLS))
+	}},
+	{"quic", func(t *testing.T, leases *memberLeases, writes *memberWrites) (transport.Transport, error) {
+		serverTLS, clientTLS := remoteLeaseTLS(t)
+		srv := quicapi.NewServer(newMockKVService(), &mockAdminService{}, "127.0.0.1:0",
+			quicapi.WithTLS(serverTLS), quicapi.WithLease(leases), quicapi.WithMVCC(writes))
+		startServer(t, srv)
+		return quictransport.New(transport.WithAddress(srv.Addr()), transport.WithTLSConfig(clientTLS))
+	}},
+	{"unix", func(t *testing.T, leases *memberLeases, writes *memberWrites) (transport.Transport, error) {
+		// Not t.TempDir: its path can exceed the socket path limit.
+		dir, err := os.MkdirTemp("", "qrdb")
+		if err != nil {
+			t.Fatalf("MkdirTemp: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		path := filepath.Join(dir, "s")
+		serverTLS, clientTLS := remoteLeaseTLS(t)
+		startServer(t, unixapi.NewServer(newMockKVService(), &mockAdminService{}, path,
+			unixapi.WithTLS(serverTLS), unixapi.WithLease(leases), unixapi.WithMVCC(writes)))
+		return unixtransport.New(transport.WithAddress(path), transport.WithTLSConfig(clientTLS))
+	}},
+	{"mcp", func(_ *testing.T, leases *memberLeases, writes *memberWrites) (transport.Transport, error) {
+		srv := mcpapi.NewServer(newMockKVService(), &mockAdminService{}, ":0",
+			mcpapi.WithLease(leases), mcpapi.WithMVCC(writes))
+		return mcptransport.NewInProcess(srv.MCPServer())
+	}},
+}
+
+// A remote client sees a refusal as its transport's own error, which does not
+// name the leadership change behind it. Its member record keeps its lease all
+// the same, and gets another one only when the server says the lease is gone.
+func TestMembershipStore_RemoteRenewal(t *testing.T) {
+	for _, tc := range remoteLeaseTransports {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			leases := &memberLeases{deadlines: map[int64]time.Time{}}
+			tr, err := tc.dial(t, leases, &memberWrites{leases: leases})
+			if err != nil {
+				t.Fatalf("New transport: %v", err)
+			}
+			client, err := sdk.NewClient(tr)
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			if err := client.Connect(ctx); err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			store := client.NewMembershipStore()
+			put := func() error { return store.PutMember(ctx, 13, []byte("{}"), time.Hour) }
+			if err := put(); err != nil {
+				t.Fatalf("registration: %v", err)
+			}
+
+			leases.set(func() { leases.refuse = func() bool { return true } })
+			err = put()
+			var refused *transport.RequestError
+			if !errors.As(err, &refused) {
+				t.Fatalf("refused renewal = %T %v, want the transport's request error", err, err)
+			}
+			leases.set(func() { leases.refuse = nil })
+			if err := put(); err != nil {
+				t.Fatalf("renewal after the refusal: %v", err)
+			}
+			if grants, attached, _ := leases.state(); grants != 1 || attached != 1 {
+				t.Fatalf("after a refused renewal: leases granted = %d, record attached to lease %d, want the first lease renewed", grants, attached)
+			}
+
+			if err := leases.Revoke(ctx, 1); err != nil {
+				t.Fatalf("Revoke: %v", err)
+			}
+			if err := put(); err == nil {
+				t.Fatal("the renewal of a lost lease succeeded")
+			}
+			if err := put(); err != nil {
+				t.Fatalf("registration after the loss: %v", err)
+			}
+			if grants, attached, _ := leases.state(); grants != 2 || attached != 2 {
+				t.Errorf("after a lost lease: leases granted = %d, record attached to lease %d, want the record under a second lease", grants, attached)
+			}
+		})
+	}
 }
