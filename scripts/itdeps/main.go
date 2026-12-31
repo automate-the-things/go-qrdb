@@ -136,8 +136,12 @@ func render(imports []string) string {
 // testFile is deps_test.go: empty, so a test build compiles what a build does.
 const testFile = "package itdeps\n"
 
-// writePackage writes deps.go and deps_test.go for imports into dir.
+// writePackage writes deps.go and deps_test.go for imports into dir. An empty
+// dir is an error: cleaned, it would name the working directory.
 func writePackage(dir string, imports []string) error {
+	if dir == "" {
+		return errors.New("the output directory is empty")
+	}
 	root, err := openDir(filepath.Clean(dir))
 	if err != nil {
 		return err
