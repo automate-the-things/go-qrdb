@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** for row [`async-replica`](../SPEC.md) · Scope: go-qrdb
 > The order of the work is plan [2234](../plans/2234.md). What a running build offers is in [README.md](README.md).
 
-A tenant's data lives in one cluster, the **writing site**. A second cluster, the **copy**, follows it and can take over. The project owner asked for the whole of it to be thought out (company ruling 2443). One part waits for the owner's answer and is marked **OPEN**: [both sites active](#8-both-sites-active-open).
+A tenant's data lives in one cluster, the **writing site**. A second cluster, the **copy**, follows it and can take over. The project owner asked for the whole of it to be thought out (company ruling 2443). Parts 1 to 7 are row `async-replica`. Part 8 says how both sites can be active, in three rows of their own.
 
 Words used here:
 
@@ -219,7 +219,7 @@ A merged write passes every check of an ordinary one. It is applied only if its 
 |---|---|
 | `new-site` (the default) | The writing site's value stands |
 | `old-site` | The old site's value is applied |
-| `later-write` | The later of the two writes stands, by a clock that orders the writes of two sites. go-qrdb has no such clock yet, and until it has one the value is refused with a typed error |
+| `later-write` | The later of the two writes stands, by a clock that orders the writes of two sites. That clock comes with row `two-site-writes`; until it is there the value is refused with a typed error |
 | `keep-both` | Both are kept. Only for a log database, where the old site's entries are appended after the writing site's as new entries that name their site, epoch and first number. Refused with a typed error for any other data |
 | `off` | Nothing is applied by itself. Every kept revision is listed, those with no conflict too |
 
@@ -244,9 +244,9 @@ A merge never gives a right, a key or a certificate by itself.
 
 **Acceptance:** after a takeover with unshipped writes the old site rejoins and both sites hold the same state. Every kept revision is then merged once or in the list, with its reason; none is in both and none is missing. For each strategy, a conflict ends with the value it names, and the other value is in the list. A transaction is never merged in part. A revision of an account that was disabled at either site is not applied. An account disabled at the old site alone is disabled at the writing site. With `off` the writing site is unchanged until the tenant acts.
 
-## 8. Both sites active: OPEN
+## 8. Both sites active
 
-> **OPEN, with the project owner.** Nothing in this part is decided, and no slice builds it. Parts 1 to 7 hold whatever the answer is.
+Three forms, by the project owner's decision (company ruling 2456). Parts 1 to 7 hold for each of them, but where a form says otherwise.
 
 **Where Raft runs, and where it does not.** In parts 1 to 7, and in the first form below, no Raft group and no gossip runs between the sites. Each site is a cluster of its own, and the link carries changes that are already committed, in order. A slow or broken link makes the copy fall behind. It moves no leader and no member, and it promotes nothing. Raft crosses the long link in the second form only.
 
@@ -259,11 +259,19 @@ A merge never gives a right, a key or a certificate by itself.
 | **Lost in a failure** | What part 5 states | Nothing acknowledged, whatever the link does. The takeover is automatic. A bad link can cost a change of leader and a pause of writes for seconds; it cannot change the membership | Nothing is dropped by a site. A strategy may pass over a value |
 | **What it costs a write** | A round trip, for a write that is passed on | A round trip between sites, for every write | Nothing |
 | **While the link is down** | The other site reads and cannot write | The side with a majority goes on | Both go on |
-| **What go-qrdb needs** | Passing a request on between clusters, with the caller's own identity checked at the writing site, and a typed refusal when it cannot be reached | Placement by site (row `serving-set-placement`), reads from the near member, tests of Raft over long and slow links | The merge of part 7, running all the time and in both directions, a clock that orders writes of two sites, a trace of deletes, and a row of its own |
-| **What go-quicraft needs** | Nothing | It has: PreVote, on by default; CheckQuorum, always on; election and heartbeat times as settings of each group, 2 seconds and 200 milliseconds by default; a witness, a voting member without data, for a small third site; heartbeats on a stream of their own; membership that changes only by an explicit, committed change, one member at a time. It needs: times sized to the link and stated for it, and tests over a long, slow and lossy link. All of it is within the Raft thesis | Nothing |
+| **What go-qrdb needs** | Plan [3902](../plans/3902.md): passing a request on between clusters, with the caller's rights judged at the writing site, and a typed refusal when it cannot be reached | Plan [3903](../plans/3903.md): placement by site (row `serving-set-placement`), reads from the near member, times that follow the link | Plan [3904](../plans/3904.md): the merge of part 7, running all the time and in both directions, a clock that orders writes of two sites, and a trace of deletes |
+| **What go-quicraft needs** | Nothing | It has: PreVote, on by default; CheckQuorum, always on; election and heartbeat times as settings of each group, 2 seconds and 200 milliseconds by default; a witness, a voting member without data, for a small third site; heartbeats on a stream of their own; membership that changes only by an explicit, committed change, one member at a time. It gets: times stated for a long link, and tests over a long, slow and lossy one (row `consensus-fault-evidence`). All of it is within the Raft thesis | Nothing |
 | **What it cannot do** | Write at the other site during a cut | Work with two sites only, or write as fast as one site | Keep a rule over several keys, a unique value, a counter without a rule for counters, or a lock. It is no choice for accounts, roles, keys, certificates, policies, locks and audit records: a lost withdrawal cannot be merged back |
 
-The recommendation before the owner: the first next; the second as a choice for whoever has three sites; the third later, and only for data a tenant marks for it.
+They are built in this order, each a row of its own:
+
+1. **One writing site for each database, next:** row `site-write-forwarding`, plan [3902](../plans/3902.md). A tenant's databases have one writing site together. A write that reaches the other site is passed on while the link is up, when the tenant has switched that on. The caller is authenticated where it arrives, and its account and rights are read and judged at the writing site. When the writing site cannot be reached the write is refused with a typed error, and nothing is stored or queued.
+2. **One cluster over three sites, as a choice** for whoever has three: row `cluster-over-sites`, plan [3903](../plans/3903.md). Placement by site is a spread key of row `serving-set-placement`; no site holds a majority of a group's voters; a read can be served by the near member; the third site can be small and hold no data; the times are sized to the links. Nothing in go-quicraft's protocol changes.
+3. **Writing at both sites, after the merge of part 7,** and only for data a tenant marks for it: row `two-site-writes`, plan [3904](../plans/3904.md). Never for account, role, key, certificate, policy, lock or audit records, and not for data with a unique value or for a transaction over several entries. It brings the clock that orders the writes of two sites.
+
+A tenant can use the first and the third together: marked data is written at both sites, everything else at one.
+
+**Acceptance:** with the first form a write made at either site is at the writing site once or refused, under the rights the account has there, and its caller reads it back at the site where it made it. With the second, each of three sites fails in turn and no acknowledged write is lost, over a link that is slow and loses packets, with no change of membership. With the third, both sites hold the same state once the link is back, whatever each wrote during the cut, and every value that was passed over is listed for the tenant.
 
 ## 9. What an assessor gets
 
@@ -276,7 +284,7 @@ For PCI DSS, HIPAA and FedRAMP. The deployment states numbers, the product measu
 | Is data encrypted on the way | One hop between the sites: mutual TLS 1.3 between attested nodes, the key exchange named in the status. No hop in the clear | A capture in the tests of part 2; the status |
 | Is it encrypted at rest at both sites | Sealed under the tenant's key at each site. No sealing key travels | A search of both sites' disks for a known value |
 | Who can read it | Accounts of the tenant with data rights, at both sites alike. The system side: state and lag only | The refusals tested in part 2 |
-| Can both sites write at once | Not with `stop`. With `continue` they can, and the status says so | The tests of part 6 |
+| Can both sites write at once | Not with `stop`. With `continue` they can, and the status says so. Data that a tenant marked for it is written at both, and the status names it | The tests of parts 6 and 8 |
 | What was withdrawn just before the failure | The takeover names the moment up to which it is known | The promote's audit record |
 | Who did what | Create, change, switch, promote, give up, merge, apply and clear are audited at the site where they are done | The audit trail of either site |
 
