@@ -117,6 +117,14 @@ esac
 # #1275 records (70401) a loaded shared daemon started no container for over a
 # minute, so each of the configurator's two runs (one retry) is allowed two
 # minutes to start: 2 x 120 s.
+# The copy of the checkout into the stage's container, before it starts. A
+# shared daemon can accept the copy and never finish it: without a bound the
+# stage never starts and its job ends with no word from its tool. A copy cut
+# off here is tried once more, in a new container.
+cwait=${IN_IMAGE_COPY_WAIT:-240}
+case $cwait in
+  "" | 0 | *[!0-9]*) echo "IN_IMAGE_COPY_WAIT must be a positive integer: $cwait" >&2; exit 2 ;;
+esac
 tries=2 # the configurator's run and its one retry (below)
 swait=${MULTICAST_START_WAIT:-240}
 case $swait in
@@ -144,7 +152,6 @@ case $daemon_cpus in
   *) if [ "$cpus" -gt "$daemon_cpus" ]; then cpus=$daemon_cpus; fi ;;
 esac
 args=(
-  --name "$name"
   --label "qrdb.ci.job=$job" # CUSTOMIZE (go-qrdb)
   --cpus "$cpus"
   --env GOMAXPROCS="$cpus"
@@ -233,9 +240,11 @@ else
   # CUSTOMIZE (go-qrdb) end.
 fi
 
+stale= # a container whose source copy was cut off
 # shellcheck disable=SC2329 # invoked by the EXIT trap below
 cleanup() {
-  docker rm -f -v "$name" "$netns" >/dev/null 2>&1 || true
+  # Bounded: a daemon that does not answer must not hold the job here.
+  timeout --foreground -k 10 120 docker rm -f -v "$name" "$netns" ${stale:+"$stale"} >/dev/null 2>&1 || true
   if [ "$network" = none ]; then docker volume rm "$mcast" >/dev/null 2>&1 || true; fi
 }
 # A signalled script cleans up too: bash runs no EXIT trap on a signal it does
@@ -249,7 +258,8 @@ trap 'exit 143' TERM
 # or unwritable one fails the stage here by name, not later as ENOSPC or EACCES.
 # shellcheck disable=SC2016 # expands in the container, not here
 guard='[ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] || { echo "in-toolchain-image: scratch directory $TMPDIR is missing or not writable" >&2; exit 2; }'
-docker create "${args[@]}" "$image" sh -c "$guard; $cmd" >/dev/null
+create_stage() { docker create --name "$name" "${args[@]}" "$image" sh -c "$guard; $cmd" >/dev/null; }
+create_stage
 # DS-3998 (ruling 108): the cache goes to the run's uid only after the create,
 # while the stage's container holds the volumes, so a volume removed between a
 # chown and the create cannot come back root-owned (run 68164, job 317602:
@@ -305,8 +315,30 @@ if [ "${#cache_mounts[@]}" -gt 0 ]; then
     owner_prepare
   fi
 fi
-tar -C "$PWD" --owner="$uid" --group="$uid" --numeric-owner -cf - . |
-  docker cp -a - "$name:/src"
+# copy_source returns 124 when the copy ran into its bound (137 when it had to
+# be killed). --foreground keeps both ends in the script's process group, so a
+# signal to the group reaches them.
+copy_source() {
+  timeout --foreground -k 10 "$cwait" tar -C "$PWD" --owner="$uid" --group="$uid" --numeric-owner -cf - . |
+    timeout --foreground -k 10 "$cwait" docker cp -a - "$name:/src"
+}
+copy_rc=0
+copy_source || copy_rc=$?
+if [ "$copy_rc" = 124 ] || [ "$copy_rc" = 137 ]; then
+  echo "in-toolchain-image: the source copy did not finish within $cwait s; trying once more in a new container" >&2
+  # The new container is created before the old one goes, so the cache volumes
+  # stay held and keep the owner the walk above gave them.
+  stale=$name
+  name="${prefix}tc-$$-${RANDOM}"
+  create_stage
+  timeout --foreground -k 10 60 docker rm -f -v "$stale" >/dev/null 2>&1 || true
+  copy_rc=0
+  copy_source || copy_rc=$?
+  if [ "$copy_rc" = 124 ] || [ "$copy_rc" = 137 ]; then
+    echo "in-toolchain-image: the source copy did not finish within $cwait s twice; the stage was not started" >&2
+  fi
+fi
+if [ "$copy_rc" != 0 ]; then exit "$copy_rc"; fi
 docker start "$name" >/dev/null
 # CUSTOMIZE (go-qrdb) begin: the multicast configurator. It joins the stage's
 # namespace, root in it for the two `ip` commands with NET_ADMIN its only

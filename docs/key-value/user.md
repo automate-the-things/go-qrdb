@@ -43,18 +43,20 @@ qrdb kv put app/config/timeout 30s
 qrdb kv get app/config/timeout
 ```
 
-**Pick how fresh the read must be.** The default is good for almost everything.
-Reach for `--consistency strong` only when a stale read would be a correctness
-bug (a balance check before a transfer), and `--consistency eventual` for
-dashboards where staleness is fine and speed matters.
+**Pick how fresh the read must be.** The default, `linearizable`, sees every
+write that completed before the read started, so it is safe for a balance check
+before a transfer. `--consistency strong` gives the same guarantee at the same
+cost. Use `--consistency eventual` for dashboards where staleness is fine and
+speed matters.
 
 ```bash
 qrdb kv get accounts/123/balance --consistency strong
 qrdb kv get metrics/hits --consistency eventual
 ```
 
-**Pick how durable the write must be.** `--write-mode sync` waits for the data
-to be on disk; `batched` is fastest and groups writes together.
+**Write modes.** `--write-mode` accepts `sync` (the default), `wal_durable` and
+`batched`. All three behave the same today: the write is acknowledged once a
+quorum of the cluster has committed it.
 
 ```bash
 qrdb kv put ledger/entry/9 '{"amount":100}' --write-mode sync

@@ -95,6 +95,18 @@ func (s *BackendKVService) refuseIfDropping() error {
 	return s.dropCheck()
 }
 
+// refuseWrite runs the checks every mutating method makes before it touches
+// the backend. The drop check comes first, so a dropped database answers as
+// dropped. Then a write guard other than a drop fence is refused: this backend
+// has no command for a guard to ride on (see dropCheck), and writing without it
+// would ignore a condition the caller relies on.
+func (s *BackendKVService) refuseWrite(ctx context.Context) error {
+	if err := s.refuseIfDropping(); err != nil {
+		return err
+	}
+	return refuseUnenforceableGuard(ctx, "this database's store cannot enforce a write guard")
+}
+
 // translateSealed maps a database.SealedError (returned by a barrier-wrapped
 // Backend -- see database.BarrierBackend -- when its barrier is sealed) into
 // a BarrierSealedError, the typed error every transport already maps to its
@@ -165,7 +177,7 @@ func refuseReservedRange(start, end []byte) error {
 
 // Put stores a key-value pair via the underlying backend.
 func (s *BackendKVService) Put(ctx context.Context, key string, value []byte) error {
-	if err := s.refuseIfDropping(); err != nil {
+	if err := s.refuseWrite(ctx); err != nil {
 		return err
 	}
 	if err := refuseReserved([]byte(key)); err != nil {
@@ -186,7 +198,7 @@ func (s *BackendKVService) Put(ctx context.Context, key string, value []byte) er
 // would need the operation added to its wire protocol first — so the refusal
 // names the limitation instead of failing obscurely.
 func (s *BackendKVService) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if err := s.refuseIfDropping(); err != nil {
+	if err := s.refuseWrite(ctx); err != nil {
 		return false, err
 	}
 	if err := refuseReserved([]byte(key)); err != nil {
@@ -211,7 +223,7 @@ func (s *BackendKVService) PutIfAbsent(ctx context.Context, key string, value []
 // one refuses with kvstore.ErrAtomicWriteUnsupported rather than degrading
 // to a read-then-delete, which is the window the operation exists to close.
 func (s *BackendKVService) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	if err := s.refuseIfDropping(); err != nil {
+	if err := s.refuseWrite(ctx); err != nil {
 		return false, err
 	}
 	if err := refuseReserved([]byte(key)); err != nil {
@@ -236,7 +248,7 @@ func (s *BackendKVService) CompareAndDelete(ctx context.Context, key string, exp
 // than degraded to a read-then-write, which would deliver the exact race the
 // capability exists to eliminate while reporting success.
 func (s *BackendKVService) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	if err := s.refuseIfDropping(); err != nil {
+	if err := s.refuseWrite(ctx); err != nil {
 		return false, err
 	}
 	if err := refuseReserved([]byte(key)); err != nil {
@@ -274,7 +286,7 @@ func (s *BackendKVService) Get(ctx context.Context, key string) ([]byte, error) 
 
 // Delete removes a key via the underlying backend.
 func (s *BackendKVService) Delete(ctx context.Context, key string) error {
-	if err := s.refuseIfDropping(); err != nil {
+	if err := s.refuseWrite(ctx); err != nil {
 		return err
 	}
 	if err := refuseReserved([]byte(key)); err != nil {
@@ -284,7 +296,7 @@ func (s *BackendKVService) Delete(ctx context.Context, key string) error {
 }
 
 func (s *BackendKVService) DeleteRange(ctx context.Context, start, end []byte) error {
-	if err := s.refuseIfDropping(); err != nil {
+	if err := s.refuseWrite(ctx); err != nil {
 		return err
 	}
 	if err := refuseReservedRange(start, end); err != nil {

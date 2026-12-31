@@ -286,7 +286,8 @@ must hold, at the entry's own log position, for it to apply:
   the refused key (`EncodeGuardRefusal`). Returning an apply error instead
   would halt the shard. The service layer turns a refused drop fence into
   `database.DroppingError`, marked `service.ErrNotStored`; any other refused
-  guard is `service.WriteGuardRefusedError`. A malformed guard or a read
+  guard is `service.WriteGuardRefusedError`, which also matches
+  `kvstore.ErrNotApplied`. A malformed guard or a read
   fault during evaluation is an apply fault, like any undecodable committed
   entry — never a refusal, which would let replicas disagree.
 - **`OpGuarded` is only sent to a group that can apply it.** A replica
@@ -294,14 +295,20 @@ must hold, at the entry's own log position, for it to apply:
   write nothing while its peers applied the inner write, diverging the
   group. `service.guardCommand` -- the one place a guard is attached --
   asks the proposing Host, when it implements `service.FeatureGatedHost`,
-  whether `featuregate.GuardedWrites` is enabled for the target shard, and
-  proposes the command unguarded when it is not; the database's fence is
-  then the resolve-time check. `pkg/backend/raft`'s `HostAdapter` answers from the
+  whether `featuregate.GuardedWrites` is enabled for the target shard. When
+  it is not, a guard that is only a drop fence is left off the command, and
+  the fence is then the resolve-time check; a write with any other guard is
+  refused with `featuregate.NotActivatedError`. `pkg/backend/raft`'s `HostAdapter` answers from the
   node's `featuregate.Gate` (see
   [../clustering/engineering.md](../clustering/engineering.md), "Cluster
   feature gate"); a Host with no transport, a `LocalBackend`, and a Host
   that does not implement the interface have every replica in this
   process and always send guarded writes.
+- **A guard that is not a drop fence is enforced or refused, never dropped.**
+  `writemode.WALDurable` answers before the state machine has evaluated the
+  guard, and `BackendKVService` has no command for a guard to ride on, so
+  both refuse such a write with `service.CapabilityUnsupportedError` before
+  they store anything. A drop fence behaves on both as it always did.
 - **`FastStateMachine` remembers an absent guard key.** A database with no
   incarnation of its own is live while its marker is absent, so every write
   to it would otherwise read storage for the marker; the first miss is

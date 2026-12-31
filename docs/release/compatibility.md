@@ -37,9 +37,10 @@ breaking changes, PATCH does not move the API (the rule stated in
 The version is `MAJOR.MINOR.PATCH` under
 [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), shared by
 the root module and `sdk/go`, which are tagged in lockstep (see
-[architecture.md](architecture.md)). Release candidates of a version
-(`X.Y.Z-rc.N`) may still break each other; the promise starts at the release
-`X.Y.Z` they lead to, and holds for every later release of that MAJOR.
+[architecture.md](architecture.md)). The promise starts at the first
+release candidate of a version (`X.Y.Z-rc.1`). It holds for every later
+candidate, for the release `X.Y.Z` they lead to and for every later release
+of that MAJOR: a candidate changes no public surface below.
 
 - **PATCH**: fixes only. No public surface below gains, loses or changes
   anything, except to close a security defect (named in the CHANGELOG).
