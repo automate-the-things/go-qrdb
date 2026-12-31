@@ -368,23 +368,29 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		return nil, &transport.ClosedError{}
 	}
 
-	args := map[string]any{
-		"id":                      req.TenantID,
-		"max_databases":           req.Quotas.MaxDatabases,
-		"max_raft_groups":         req.Quotas.MaxRaftGroups,
-		"max_replicas_per_group":  req.Quotas.MaxReplicasPerGroup,
-		"max_total_replicas":      req.Quotas.MaxTotalReplicas,
-		"max_collections":         req.Quotas.MaxCollections,
-		"max_keys":                req.Quotas.MaxKeys,
-		"max_storage_bytes":       req.Quotas.MaxStorageBytes,
-		"max_database_size_bytes": req.Quotas.MaxDatabaseSizeBytes,
-		"max_users":               req.Quotas.MaxUsers,
-		"max_roles":               req.Quotas.MaxRoles,
-		"max_certificates":        req.Quotas.MaxCertificates,
-		"max_backups":             req.Quotas.MaxBackups,
-		"max_vector_dims":         req.Quotas.MaxVectorDims,
-		"max_ts_metrics":          req.Quotas.MaxTSMetrics,
-		"max_sqlite_databases":    req.Quotas.MaxSQLiteDatabases,
+	args := map[string]any{"id": req.TenantID}
+	for key, limit := range map[string]*int64{
+		"max_databases":            req.Quotas.MaxDatabases,
+		"max_raft_groups":          req.Quotas.MaxRaftGroups,
+		"max_replicas_per_group":   req.Quotas.MaxReplicasPerGroup,
+		"max_total_replicas":       req.Quotas.MaxTotalReplicas,
+		"max_collections":          req.Quotas.MaxCollections,
+		"max_keys":                 req.Quotas.MaxKeys,
+		"max_storage_bytes":        req.Quotas.MaxStorageBytes,
+		"max_database_size_bytes":  req.Quotas.MaxDatabaseSizeBytes,
+		"max_users":                req.Quotas.MaxUsers,
+		"max_roles":                req.Quotas.MaxRoles,
+		"max_certificates":         req.Quotas.MaxCertificates,
+		"max_backups":              req.Quotas.MaxBackups,
+		"max_vector_dims":          req.Quotas.MaxVectorDims,
+		"max_ts_metrics":           req.Quotas.MaxTSMetrics,
+		"system_barrier_quota":     req.Quotas.SystemBarrierQuota,
+		"max_dedicated_wal_groups": req.Quotas.MaxDedicatedWALGroups,
+		"max_sqlite_databases":     req.Quotas.MaxSQLiteDatabases,
+	} {
+		if limit != nil {
+			args[key] = *limit
+		}
 	}
 
 	text, err := t.callTool(ctx, "qrdb_tenant_update_quotas", args)

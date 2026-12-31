@@ -144,7 +144,7 @@ func TestTenantProvisioning_UpdateTenantQuotasIsPlatformOperatorOnly(t *testing.
 		return &tenant.TenantInfo{ID: id, Quotas: q}, nil
 	}}
 	tr := newExtTransport(t, WithTenantService(svc), WithAuthMiddleware(newProvisioningMiddleware(t)))
-	req := &transport.UpdateTenantQuotasRequest{TenantID: "acme", Quotas: transport.TenantQuotas{MaxDatabases: 1000}}
+	req := &transport.UpdateTenantQuotasRequest{TenantID: "acme", Quotas: transport.TenantQuotas{MaxDatabases: new(int64(1000))}}
 
 	_, err := tr.UpdateTenantQuotas(acmeAdminCtx(), req)
 	assertCrossScopeDenied(t, "acme raising its own quotas", err)
