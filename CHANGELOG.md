@@ -13,6 +13,685 @@ are not reconstructed here — their history is in the git log.
 
 ## [Unreleased]
 
+## [0.60.0-alpha] - 2026-12-31
+
+### Added
+
+- **A released older binary is tested against this tree's data directory (#1628).** `TestUpgrade_PendingUserTTLActivatedRefusesV0585_CLI` starts the released v0.58.5-alpha `qrdbd` on a member's data directory after this tree activated `pending-user-ttl`: with the seal subsystem off it refuses with the typed unsupported-feature error. With the seal subsystem on (the default) that release cannot read this tree's encrypted Pebble logs and exits with an untyped error instead; the rolling-upgrades document says so.
+- **A tenant's enrollment settings are read and set on every transport (#2165).** `qrdb tenant enrollment get` and `qrdb tenant enrollment set --ek-required=<true|false>`, REST `GET` and `PUT /v1/tenants/{id}/enrollment`, gRPC and the Unix socket `TenantGetEnrollment` and `TenantSetEnrollment`, QUIC `tenant.GetEnrollment` and `tenant.SetEnrollment`, MCP `qrdb_tenant_get_enrollment` and `qrdb_tenant_set_enrollment`, and the Go SDK `GetTenantEnrollment` and `SetTenantEnrollment` work standalone and in Raft mode. A read needs `tenants:read` and a change `tenants:set_enrollment`; another tenant's settings need the `:cross` form of either, and a strict tenant's are neither read nor set from outside it.
+- **A set that keeps losing to other setters is refused with `EnrollmentContendedError` (#2165).** It changes nothing and answers `ABORTED`, or 409 on REST.
+- **Cluster proof fault `kill-leader` (#2209).** Each window asks the cluster which node leads, kills that node's server process with SIGKILL, and restarts it on heal (and unseals it under a sealed `PROOF_SEAL`). It needs at least three nodes and runs only when `PROOF_NEMESIS` names it: an unset `PROOF_NEMESIS` draws from the same faults as before.
+- feat(placementpolicy): `Evaluator.Admit` answers whether a node may serve a tenant from the tenant's signed placement policy (named set, or selector and spread keys over attested attributes); the composer's `WithNodeAttributeSource` and `WithNodeAdmission` seams (server and `sdk/go/node`) feed it, and a missing or failing seam refuses with `NodeRefusedError`.
+- feat(clusterkeys): key delivery and tenant barrier init follow the tenant's signed placement policy: a node outside the serving set is sent no sealed key, refuses one it is sent, and neither initializes nor arms the tenant's barrier, even while placement still names it. The owner-sealed blob of a tenant whose policy requires attestation is never shipped (`AttestedTenantBlobRefusedError`). `WithNodeAttributeSource` and `WithNodeAdmission` are not consulted yet, so a selector or attestation-requiring policy refuses every node.
+- A tenant's signed placement policy can be submitted with its create, which refuses an invalid policy before anything is created, and the qrdb v1 API gains `SetTenantPlacementPolicy` and `GetTenantPlacementPolicy`. Refused policies come back as typed refusals: wrong signer or malformed, epoch conflict, too few nodes, and tenant mismatch.
+- **Cosigner keys of a verifiable log name their type and party (#2231).** A
+  log descriptor's cosigner key carries its type, `ed25519` or `ml-dsa-44`,
+  and the party that holds it; a key without either is refused. The threshold
+  counts parties, and a party with two keys counts once, when both cosigned.
+  An ML-DSA-44 cosignature signs the `CosignedSubtree` structure of C2SP
+  `tlog-cosignature`.
+- feat(ratelimit): a rate-limit rule can name one module method (`Registry.RegisterMethod`, by its full gRPC method name), throttled in a bucket of its own per caller; a call must pass both the method's rule and its permission's. The node refuses to start on a rule naming a method no module serves (`UnknownMethodError`) or a built-in operation (`BuiltinMethodRuleError`, which names the permission to rule on instead), on a method rule while authentication is disabled (`UnenforcedMethodRuleError`, naming no listener), and an MCP listener, the node's or one an embedder starts with `NewMCPServer`, refuses a method rule on the middleware it admits through (`UnenforcedMethodRuleError`). The REST, gRPC and Unix listeners enforce method rules. Until the QUIC adapter admits its calls through the middleware too, a node with QUIC enabled refuses even a valid module method rule at startup (`UnenforcedMethodRuleError`, naming the listener); declare the rule on the method's permission instead.
+- feat(mcp): an MCP server refused for a method rule dispatches nothing, notifications a module registered included, through its endpoint and its sealed-window path alike; while refused, `MCPServer` returns nil, so no mcp-go server is handed out for an embedder to add a handler to and mount, and once a rule-free registry lifts the refusal it returns the server's own mcp-go server. Once an MCP server is built, `WithAuthMiddleware` applied to it with a different middleware, and `WithRateLimitPolicies` installing a registry with a method rule on its middleware, panic, so a server allowed once stays allowed; reapplying the middleware it already has, nil included, does nothing. Replacing a middleware's registry is synchronized with the MCP check, and each verdict is computed from the registry it is cached against. A `Start` retried after a refusal closed the listener handed over with `WithListener` refuses with a `StartError` wrapping `net.ErrClosed` for every listener a refusal closed, also when it is handed over again bare or inside a wrapper, until a different listener is supplied.
+- feat(quic): the QUIC listener enforces method rate-limit rules. A rule naming a module method (`Registry.RegisterMethod`) throttles its calls and streams over QUIC with `StatusResourceExhausted`, a module's public method by source address, and a node whose enabled listeners all enforce method rules, QUIC so far, starts with one. The audit record of a QUIC call names its method and transport, and a call to a method QUIC does not register is now audited as denied.
+- fix(server): a node refuses to start on a method rate-limit rule when its auth middleware has rate-limit policies and no rate limiter (`UnenforcedMethodRuleError` naming no listener); the rule was accepted and never enforced. The method rules a node accepts are fixed on the middleware: applying `WithRateLimitPolicies` to it again may change permission policies, and panics when it drops, changes or adds a method rule.
+- feat(rest): the REST listener enforces a rate-limit rule that names a module
+  method (#2357). A call over the rule answers 429 with `Retry-After`, a
+  no-login method is held to it by source address, and a node whose only
+  listener is REST now starts with such a rule. The audit record of a REST call
+  names its method and transport. The exported
+  `middleware.AuthMiddleware.LimitPublicHTTP` is removed: call `Admit` with a
+  public `Call` instead.
+- feat(dek): create and list named tenant DEKs on every transport.
+  `DEKServicer.CreateKey` and `ListKeys` are tenant-scoped like the other
+  DEK verbs. They return `*dek.UnsupportedError` (501 / `UNIMPLEMENTED`)
+  when the node's DEK provider has no named keys. New RPCs
+  `TenantDEKCreateKey` (permission `dek:create`, Admin) and
+  `TenantDEKListKeys` (permission `dek:list`, Admin and Operator), REST
+  `POST /v1/dek/keys/create` and `GET /v1/dek/keys`, QUIC `dek.CreateKey` and
+  `dek.ListKeys`, MCP `qrdb_dek_create_key` and `qrdb_dek_list_keys`, and the
+  embedded transport's `TenantDEKCreateKey` and `TenantDEKListKeys`. The
+  responses carry names and metadata, never key material. Named-key errors
+  map to `NOT_FOUND`, `ALREADY_EXISTS` and `FAILED_PRECONDITION` (#2560).
+- feat(dek): the Go SDK's `DEKClient` manages a tenant's named
+  data-encryption keys on every transport: `TenantDEKCreateKey`,
+  `TenantDEKListKeys`, `TenantDEKDisableKey` and `TenantDEKDestroyKey`. The
+  REST, gRPC, Unix socket, QUIC and MCP transports now send `KeyName` on
+  status, rotate, encrypt and decrypt; before, only the embedded transport
+  honoured it. A type that implements `DEKClient` must add the four methods
+  (#2560).
+- feat(dek): a tenant's named data-encryption keys can be disabled and destroyed over REST (`POST /v1/dek/keys/disable`, `POST /v1/dek/keys/destroy`), gRPC and the Unix socket (`TenantDEKDisableKey`, `TenantDEKDestroyKey`), QUIC, MCP and the embedded transport. Both are one-way and need the new Admin-only permissions `dek:disable` and `dek:destroy` (#2560).
+- feat(dek): status, rotate, encrypt and decrypt can act on a named tenant DEK.
+  `DEKServicer.Status`, `Rotate`, `Encrypt` and `Decrypt` take a key name. An
+  empty name acts on the tenant's default keyring, as before. Any other name
+  acts on that named key and returns `*dek.UnsupportedError` (501 /
+  `UNIMPLEMENTED`) when the node's DEK provider has no named keys. The gRPC
+  requests `TenantDEKRequest`, `TenantDEKEncryptRequest` and
+  `TenantDEKDecryptRequest` gain `key_name`. REST takes `key_name` in the body
+  of `POST /v1/dek/rotate`, `/v1/dek/encrypt` and `/v1/dek/decrypt`, and as a
+  query parameter on `GET /v1/dek/status`. QUIC `dek.Status`, `dek.Rotate`,
+  `dek.Encrypt` and `dek.Decrypt` take it in the frame, and MCP
+  `qrdb_dek_status`, `qrdb_dek_rotate`, `qrdb_dek_encrypt` and
+  `qrdb_dek_decrypt` as an optional `key_name` argument. The embedded SDK
+  transport passes it through. The status response gains `key_name`,
+  `disabled_at` and `destroyed_at`, all omitted for the default keyring, so the
+  default keyring's status JSON is unchanged. Permissions are unchanged. A
+  named key's ciphertext does not decrypt under the default keyring, or the
+  reverse (`INVALID_ARGUMENT`). An unknown name is `NOT_FOUND` (#2560).
+- feat(dek): the tenant DEK keyring holds named keys (`dek.NamedProvider`:
+  `CreateKey`, `KeyStatus`, `ListKeys`, `RotateKey`, `DisableKey`,
+  `DestroyKey`, `EncryptKey`, `DecryptKey`), each a separate key per tenant
+  and name, stored at `__sys:dek/keys/<name>` beside the unchanged default
+  keyring. Disable is one-way and refuses encrypt, decrypt and rotate;
+  destroy removes every version's wrapped key and keeps the name taken.
+  Named ciphertexts carry format 2 and bind the key name, so the default
+  keyring refuses them and the reverse. New errors: `UnknownKeyError`,
+  `KeyExistsError`, `KeyDisabledError`, `KeyDestroyedError`,
+  `UnsupportedError`. No service, API or CLI reaches named keys yet (#2560).
+- feat(dek): the node builder passes a DEK key-wrap provider ID and key reference to the software tenant DEK keyring: `node.WithDEKProviderID` and `node.WithDEKKeyRef` (and `server.WithDEKProviderID` and `server.WithDEKKeyRef`, surfaced as `CryptoOptions.DEKProviderID` and `DEKKeyRef` and carried in `lifecycle.Infra.DEKProviderID` and `DEKKeyRef`) wrap each new key version under a composer's registered `keywrap.Provider` and a tenant-scoped reference. Unset, the keyring keeps the built-in `"software"` provider and the tenant ID; a `WithDEKProvider` device ignores both (#2560).
+- feat(dek): replace the wrapped form of a tenant data-encryption key version, for the default keyring or a named key, so a wrapping key can be withdrawn while every existing ciphertext still decrypts. The record is written once and only if it has not changed since it was read; a lost race is `Aborted` / 409 and writes nothing. Available as `dek.KeyRewrapper`, gRPC `TenantDEKRewrapKey`, `POST /v1/dek/rewrap-key`, QUIC `dek.RewrapKey`, MCP `qrdb_dek_rewrap_key` and the embedded transport, under the new Admin-only permission `dek:rewrap-key` (#2560).
+
+Changed:
+
+- fix(dek): the text of a key-wrap failure (`dek.KeyWrapFailedError`) no longer includes the key-wrap provider's own error text, which could quote key material. The cause is still reachable through `errors.Is` and `errors.As` (#2560).
+- **A DAO unit of work carries conditional writes (#2568).** `dao.RegisterSaveIfAbsent`, `dao.RegisterCompareAndSwap` and `dao.RegisterDeleteIfMatch` (`sdk.RegisterDAOSaveIfAbsent`, `sdk.RegisterDAOCompareAndSwap`, `sdk.RegisterDAODeleteIfMatch`) queue on `dao.UnitOfWork` beside `RegisterSave` and `RegisterDelete`, so records of several entity types are created, replaced and deleted in one atomic step that is refused as a whole when any condition fails. A refused commit writes nothing and returns `dao.GuardRefusedError` (`sdk.DAOGuardRefusedError`), which matches `ErrKVNotApplied` and names the entity type, ID and condition when a read after the refusal can tell. A second operation on a key that already carries a condition is refused when it is registered.
+- **The refusals of an index page read have a class and a wire form (#2570).**
+  `*index.PageLimitError` and `*index.InvalidPagePositionError` answer
+  InvalidArgument and `*index.PageUnsupportedError` answers FailedPrecondition,
+  where each was an Internal error. Every transport carries them as a
+  structured refusal, and the Go SDK rebuilds the same typed error with its
+  fields. The page call itself follows in a later change.
+- **The index service reads an index one page at a time (#2570).**
+  `index.IndexServicer` has a new method, `Page`, which takes an
+  `index.IndexPageRequest` and returns an `*index.Page`: at most the requested
+  number of entries, in value then key order, and the position the next page
+  continues from. A limit outside 1 to `index.MaxPageLimit` is refused before
+  anything is read. In a named database, entry keys and page errors carry no
+  namespace prefix, and a position of another database's index is refused. An
+  implementer of `index.IndexServicer` outside this repository must add the
+  method. No transport, SDK client or CLI command serves it yet.
+- feat(ratelimit): the node refuses to start on a method rate-limit rule while authentication is disabled (`UnenforcedMethodRuleError`, naming no listener), and an MCP listener, the node's or one an embedder starts with `NewMCPServer`, refuses a method rule on the middleware it admits through (`UnenforcedMethodRuleError`).
+- A tenant create can be held (#2708). `tenant.WithCreateSuspended` ends the create `suspended` instead of `active` once the first admin is bound, in the same single commit, so the tenant is never active in between; an operator activates it later. A held create that names no first admin is refused with `*tenant.CreateSuspendedNeedsFirstAdminError` before anything is written, and `tenant.CreateSuspendedOf` reads the option for a tenant service implemented outside `pkg/tenant`.
+- **Go package `pkg/protection` reports which barrier guards a tenant's store
+  (#2720).** `Reporter.TenantStore` names the barrier (the tenant's own or the
+  node's), its sealing strategy, the key reference its owner signed and who can
+  release its key, for a sealed barrier too. No API, SDK or CLI serves the
+  report yet.
+- **Four post-quantum share-envelope suites that FIPS 140 mode allows (#2721).** A share holder's envelope key can be ML-KEM alone (`ML-KEM-768/HKDF-SHA-256/AES-256-GCM`, `ML-KEM-1024/HKDF-SHA-384/AES-256-GCM`) or a hybrid with a NIST curve (`DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM`, `DHKEM-P-384+ML-KEM-1024/HKDF-SHA-384/AES-256-GCM`). `keydelivery.NewDecrypter` opens an envelope of each with a key that stays on a device. The two X25519 suites remain refused in FIPS 140 mode.
+- **An integration test checks `/metrics` for names a tenant chose (#2729).**
+  It writes databases, keys, vector namespaces, time series, collections,
+  indexes, locks and users under marked names over REST, gRPC, QUIC, MCP and
+  the Unix socket, and fails if any metric name, label or help text carries
+  one of them. No metric's labels change.
+- **The form of a trusted domain's name (#2733).** One internal check gives a
+  DNS name its normal form (lower case, ASCII, no trailing dot) and refuses,
+  each with its own error, a wildcard, a string that is no DNS name, and a
+  top-level domain such as `com`, `internal` or `co.uk`; `github.io` is
+  accepted. Nothing registers a trusted domain yet.
+- **A program that runs a node calls its modules in process (#2766).** `Node.ModuleConn()` of the Go SDK is a `grpc.ClientConnInterface` over the services the node's modules register, so a module's generated gRPC client works on it with no network connection and no extra module code. A call passes the same admission check as on a listener and is refused with the same gRPC status. A method that needs the Security Officer is refused in process when `auth.so_dual_factor` is on. A node with no listener now also refuses to start on a module declaration a listener refuses. `server.ResolveModules` returns the modules a list of server options registers.
+- feat(plugin): `sdk/go/plugin/lock` reads a distribution's plugin lock file, `plugins.lock`: one entry per in-process plugin with its id, repository, version, digest and build tag, in a closed schema (#2780). See `docs/plugin-lock/README.md`.
+- feat(plugin): `pluginlock check` (`sdk/go/plugin/lock/cmd/pluginlock`, `make check-plugin-lock PLUGIN_DIST=<directory>`) fails a distribution whose `go.mod` and `go.sum` differ from its lock, naming the plugin: a missing module, another version or digest, a `replace` of a plugin, or a plugin the lock does not hold (#2780).
+- **Each build-time data feature has a name in the feature gate (#2781).** A
+  build with `qrdb_ts`, `qrdb_vector`, `qrdb_vlog` or `qrdb_sql` supports
+  `timeseries-data`, `vector-data`, `vlog-data` or `sql-data`; a build without
+  the tag does not. A data directory whose activation ledger records one of
+  them is refused by a build without the tag, with an error that names the
+  feature and the tag to build with. An API client reads the feature name from
+  the refusal's `FEATURE_UNSUPPORTED` reason.
+- **The Go SDK builds the names of a RAG document's stored parts (#2802).** Under the `qrdb_vector` build tag, `RAGDocumentKey`, `RAGChunkKeyPrefix`, `RAGChunkKey` and `RAGChunkNumber` give the keys of a document's record and chunk texts, and `RAGChunkVectorID` the ID of a chunk's vector. They are the functions the pipeline itself stores and reads with. The stored bytes are unchanged.
+- **`make licence-check` holds every resolved dependency to `docs/licence-allowlist` (#2818).** It reads the licence of each Go module that a build or test of the repository's nine modules resolves, under any build tag, from the module's own source, and each npm package's from the TypeScript SDK's lock file. A licence off the list fails, as does one the check cannot identify and an exception no dependency needs. An exception names the dependency, its licence, whether it ships, where it is linked, why, and the owner ruling that approved it.
+- **Every release artifact has an SBOM (#2818).** The release build writes a CycloneDX JSON file for each binary, server tarball, Go module, the TypeScript SDK's npm package and the container image, listing each dependency with its version and licence, and attaches it to the release with a `.sha256` beside it. An artifact without its SBOM fails the release. The SBOMs are not signed yet.
+- **One constructor for TLS configurations (#2856).** `sdk/go/tlsconfig` builds
+  the TLS configuration of a server, a client or a QUIC endpoint. The floor is
+  TLS 1.3 and cannot be passed in, a server that asks for a client certificate
+  issues no session ticket, a client keeps no session cache, early data is
+  refused, and the hybrid post-quantum key exchanges are offered first.
+- **`sdk/go/quiclink`: one QUIC endpoint that listens and dials on one UDP socket (#2857).** Both ends present a certificate and verify the other's, with the configuration `sdk/go/tlsconfig` builds: no session is resumed and no early data is taken. `Config.Authorize` is asked about every peer at every handshake, on both ends, and is required. A peer it refuses, or that `Peer.Close` cuts off, gets a `PeerRefusedError`, and so does the end that refused it. A peer that cannot be reached is a `PeerUnreachableError`. Streams and datagrams follow.
+- **`sdk/go/quiclink`: named streams, opened from either end of a connection (#2857).** `Endpoint.Handle` registers the handler of a protocol name and `Peer.OpenStream` opens a stream to it, whichever end dialled, so a party that can only dial is reached on the connection it made. A name the far end does not serve is an `UnknownProtocolError` at the opener. `Config.MaxIncomingStreams` bounds the streams one peer holds open; one more waits until one ends. `Peer.OpenPlainStream` opens a stream without the name, for a far end that is no link endpoint. No stream is delivered before `Config.Authorize` accepted the peer.
+- **A peer without attested standing is held to the open verbs (#2858).** The
+  authorization step every transport shares can hold such a peer to a named set
+  of permissions and methods, each up to a limit per identity. Every other
+  request is refused with the reason of the peer's last verdict. Nothing
+  installs this yet, so every caller is authorized as before.
+- **The QUIC, HTTP/3 and WebTransport listeners can close one peer's
+  connections (#2858).** Each listener can keep its open connections by the
+  client certificate's key, and close all of one peer's the way its own stop
+  closes a connection. Nothing turns this on yet: until the peer attestation
+  verifier is asked at the handshake, no connection is kept and no listener
+  changes behaviour.
+- **A listener can end the open connections of one peer (#2858).** The REST (HTTP/1.1 and HTTP/2), MCP, gRPC and Unix socket listeners can now keep each connection by the client certificate it was opened with, so one peer's open connections and streams can be closed at once while every other peer's stay open. Nothing turns this on yet, and a server without it behaves as before.
+- **An in-process event for each placing and lifting of a hold (#2859).** Every member raises one event, with the hold's kind, target and source, when it applies the change, whichever member was asked; a request that changes nothing raises none. A slow listener delays neither the write nor another listener, and the changes a snapshot recovery carries are raised too. Nothing listens yet.
+- **Whether a target is held, and by which sources (#2859).** Each member answers from its own copy of the hold records: a target is active only while no hold on it stands, and the answer names every source that holds it. The answer is cached, and the cache follows the store, so a hold placed or lifted on another member takes effect once this member has applied it. Holds are listed per target and per source. A record that cannot be read is reported as an error, not as no hold. Nothing asks the question yet.
+- feat(holds): the registry of the hold mechanism (#2859). An embedder's kinds of target and sources are registered by name, each source with its own rule of who may act as it; an unregistered kind or source, a malformed or already registered name, and a caller the source's rule refuses are each refused with a typed error. Nothing places a hold yet.
+- **Placing and lifting a hold (#2859).** A registered source places a hold on a target and lifts its own; it cannot lift another source's, and no call lifts every hold on a target. Placing a hold that stands and lifting one that does not succeed and change nothing. An unregistered kind or source, and a caller the source's rule refuses, are refused before the store is read or written, and so is a reason that is empty, over 1024 bytes or not UTF-8 text. Each placing and lifting is audited as `hold.place` or `hold.lift`, before it takes effect and with its outcome; under the fail-closed audit policy, one that cannot be recorded is refused. No transport serves it, and nothing in the server places a hold yet.
+- **The replicated record of a hold (#2859).** A hold names a kind of target, a target, the source that holds it, a reason, who asked and when. It is stored in the system tenant's store under `__sys:holds/`, one record per kind, target and source, and the embedded key-value, MVCC, watch, transaction and batch services refuse every client read and write under that prefix. Nothing places a hold yet.
+- **A hold's reason is a code its source registered (#2859).** An embedder registers each source with the reasons it may give, at least one; a hold placed for any other reason is refused with a typed error, before anything is audited or stored. A source may add a reference of its own, up to 1024 bytes of text, which is stored and audited but not interpreted. The record and the audit records of a hold also name the tenant of whoever asked. A stored hold without a well-formed reason is reported as an error, not as no hold. Nothing in the server places a hold yet.
+- **A joined node is added without its identity (#3260).** A member that signs
+  a node's certificate, on a join token or an approval, records the node's
+  replica number, its address and the key it signed for. `member add` takes the
+  identity from that record, so such a node needs no `--identity`. With
+  `--identity` it works as before, and an identity that contradicts the record
+  is refused.
+- **A joining node learns the members' identities with its certificate
+  (#3260).** The reply to its request names the committed members of the system
+  shard, so the node starts without `raft.member_identities`.
+- feat(sdk): the Go SDK names everything the tenant DEK provider that
+  `node.WithDEKProvider` takes is written from, as aliases of `pkg/dek`: the
+  interfaces `DEKProvider`, `DEKNamedProvider` and `DEKKeyRewrapper`, their
+  results, and the typed errors a provider returns. An embedder writes its
+  provider without importing `pkg/dek` (#3294).
+- **The Go SDK names the missing volume pool refusal (#3322).** `sdk.ErrPoolNotConfigured` and `sdk.PoolsUnresolvedError` are aliases of the `pkg/seal` names, so an embedder tells the refusal of a barrier-isolated tenant on a node with no usable volume pool from an internal fault without importing `pkg/seal`. No behaviour changes.
+- **An embedder can refuse a QUIC connection before its TLS handshake
+  (#3335).** `sdk/go/server.WithPreHandshakeAdmission` takes one check of the
+  remote address, and REST over HTTP/3 and the native QUIC API ask it for every
+  new connection. An error refuses the connection with no handshake. The
+  cluster's Raft transport does not ask it yet.
+- **The built-in rate limiter holds at most 65536 keys (#3335).** A flood of
+  forged source addresses no longer grows its memory without limit. Past the
+  bound a new key takes the place of a bucket that is close to full again.
+- **A hosting program can keep credential names for itself (#3338).**
+  `node.WithReservedCredentialPrefixes` names prefixes at build. In the system
+  store every credential verb, on every transport and the embedded one, refuses
+  a name under one of them with a permission denial, whatever permission the
+  caller holds and whether or not the credential exists, and lists leave it
+  out. The program stores, reads, rotates and deletes those credentials through
+  `Node.ReservedCredentials`, which no transport serves. Tenants' stores are
+  not affected.
+
+### Changed
+
+- **Idle tenants no longer cost a standalone node memory and open files (#1729).**
+  The tenants' home stores share one block cache of `storage.cache_size` and
+  one budget of `storage.max_open_files`, where each had its own. At most
+  `storage.max_open_homes` homes are open (new; `0` is 128): one that no
+  request, lease or watch uses is closed after five minutes, or sooner when
+  another tenant needs its place, and opens again on its next use. When every
+  open home is in use, a request to another tenant fails as unavailable until
+  one is free. Memory nodes are not affected.
+- **An isolated tenant on a standalone node has its own engine home, with indexes (#1729).** Each isolated tenant's home is now a store of its own: Pebble under the tenant's data root (`{dataRoot}/home`, or `{dataDir}/tenant-homes/{tenant}` without one), objstore under a bucket prefix of its own, or memory, following the node's backend. Every file is encrypted under the tenant's barrier. The home runs the same engine as a Raft home group, so secondary indexes, unique indexes, guarded batches with their index entries, leases and watch work on a standalone node as they do in Raft mode. Under a keyed sealing strategy no key, value or index term is readable on disk; under the `none` strategy the home is stored in the clear, as the tenant's other stores are. The home opens when the tenant's barrier unseals and closes when it seals. Enabling encryption on a tenant re-encrypts a Pebble home with the tenant's other stores. Enabling encryption refuses, before it changes any key, a tenant whose memory or objstore home it cannot re-encrypt. Home records that earlier builds wrote into the tenant's barrier store are not read or carried over: the home of a tenant still holding them does not open (`ErrLegacyHomeRecords`), and a standalone node holding them must be wiped.
+- **An online restore that changes nothing is refused (#1777).** When a backup's
+  snapshot is not newer than the one a shard already holds, the restore now
+  reports a shard error and does not count the shard as restored. Before, it
+  reported success while the shard kept its current data.
+- `DeleteTenant` removes the tenant's identity claims by a per-tenant index (#1787). `Record` and `PrepareClaim` write an entry at `__sys:identity_idx/by-tenant/{tenant}/{kind}/{id}` beside each claim of a deletable tenant, `Forget` removes it, and the teardown's `IdentityReleaser.RemoveTenantClaims` lists only that tenant's entries instead of scanning every claim in the deployment. The system tenant and isolated tenants write no entry. There is no backfill: claims written before this change have no entry. `Record` writes the claim and its entry in one guarded batch, guarded on the claim being absent, so a refused or lost claim leaves no entry and never overwrites the holder's; a store without the guarded batch, or one that does not report it (`kvstore.HasGuardedBatch`), is refused (`ErrIdentityStoreNotAtomic`). A create refused after its claim landed takes the claim and its entry back in one guarded batch that its caller's cancel cannot stop. A claim write that errors is read back: a claim holding its token is treated as written and checked for liveness. `NewResolvedIdentityIndex` builds an index over any resolver and serves lookups, but `Record` and `PrepareClaim` refuse a deletable tenant's claim with `ErrIdentityIndexNoHomeLocator` when the resolver is not a `tenant.HomeLocator`. `RemoveTenantClaims` lists every entry (not a capped scan) and reads each with an error-propagating `Get`, failing the release on any read fault; it, `Record` and `PrepareClaim` refuse a tenant id that fails `ValidateTenantIDShape` (such as one bearing `/`) before building any key. A Pebble transaction compare whose read faults refuses the transaction instead of reading the key as absent. A per-tenant claim fence (`__sys:identity_idx/fence/{tenant}`, a nonce never deleted) closes the window between a create's tombstone read and its batch: `Record` and the user and role stores' atomic creates guard their batch on the fence being unchanged, and `RemoveTenantClaims` writes a fresh nonce before it lists, so a create that read the fence before the teardown writes nothing. The read-back of an errored claim write runs on an uncancellable context bounded at five seconds; a committed claim whose caller's context is done is taken back with its entry, and the create returns the context error. The built-in roles seeded at tenant create put their claim and per-tenant entry in the system namespace, in one guarded batch with the role records in the tenant's namespace, so `DeleteTenant` releases them.
+- **go-enclave v0.13.0-alpha and go-quicraft v1.0.0-rc.2 in every module (#2299).** Owner ruling 1978: the root module, `sdk/go` and the test/performance modules build on the newest tags. From go-quicraft: a membership add whose configuration changes on the leader before it commits is refused with `ErrStaleConfigChange` instead of entering the log, the Raft layer refuses messages from a peer outside its wire version window, and the host health check reports `not-ready` for a started shard that has had no leader for longer than its election window.
+- **A node with seal strategy `none` has no root key (go-enclave v0.13).** Lockable (encrypted) volume pools on such a node can no longer derive a volume key: each stays locked, and its unlock is refused with an error that names the pool and says to enable encryption (logged at error level on every unseal with the upgrade remedy, and audited as a `volume_unlock` deny with reason `no_root_key`). **Upgrade note:** before upgrading a `none`-seal node that has data on a Lockable pool, copy that data off or enable encryption on the barrier first; the volume key such a pool was locked under came from the old `none` root key, and the root key an encryption migration installs after the upgrade does not open it. Recovery keys made on a `none` barrier wrap a random key, protect no data (the generate result says so, `no_encryption: true`) and last only until encryption is enabled: the encryption migration deletes them once its new root key is committed, logs a warning and audits `recovery_keys_deleted` as it does, and the operator generates new ones afterwards. A migration that fails before its commit leaves them in place, since they still open the key in force; a pending-deletion marker written before the commit makes them unusable from the commit on, and the next unseal or recovery-key read deletes them if the process stops in between. A migration target that carries the barrier's own root key keeps them. A barrier that has adopted a migration target's root key refuses to adopt any other target with `ErrRootKeyAdopted`, so a stale reopen can no longer put a superseded root key back. Once a migration has replaced a barrier's root key, recovery keys are generated on the migrated barrier: the replaced one refuses with `ErrRootKeyAdopted`. A recovery-key generation running alongside a migration no longer holds the recovery slot while it reads the root key, so the two cannot wait on each other.
+- **A volume move's restart rewrites the moved raft shard's bootstrap record (go-quicraft v1.0.0-rc.2).** go-quicraft now refuses to start a replica under a data directory other than the one its bootstrap record names. When a volume move copies a tenant's tree onto another pool root and restarts its shards there, the record of each restarted shard is rewritten to the new directory. This happens only for that move's own restart of that tenant's database, and only for a record under the source root whose path below it equals the new directory's path below the destination root (whole path components, cleaned). A start that fails puts the old record back; if that fails too, the start's error carries a `BootstrapRestoreError`.
+- **Start-up refuses a derived MCP tool name over 64 characters (#2356).** A module method whose derived tool name is longer fails the MCP server's construction with an error naming the module, the method and the tool name; shorten the package, service or method name.
+- feat(ratelimit): the gRPC and Unix listeners enforce method rules (#2357). A node whose enabled listeners are gRPC, Unix or REST starts with a rule that names a module's method (`Registry.RegisterMethod`), and each caller's calls to it are throttled; QUIC and MCP still refuse one at startup. A module's own public method is throttled by the caller's source address there too, under its method rule and any rule on the permission it declares, streaming methods included; before, only the built-in public operations were. The audit record of a gRPC or Unix admission decision names the call's method and transport, and a call to a method that declares no permission is now audited as a denial.
+- feat(auth): the `pkg/auth/middleware` functions `UnaryInterceptorOn` and `StreamInterceptorOn` take the middleware, the listener's transport and the policies of its public methods (`PublicGRPCPolicy`); the `AuthMiddleware` methods `UnaryInterceptor` and `StreamInterceptor` are the gRPC forms. `PublicRateLimitUnaryInterceptor` is removed from `pkg/api/grpc`: the interceptors throttle public calls themselves, with `grpc.PublicMethodPolicy` for the built-in operations.
+- **`qrdb.v1.TimeSeriesService` is declared in its own proto file (#2360).** `timeseries.proto` declares the service's ten methods (`Write`, `WriteBatch`, `Query`, `Aggregate`, `WritePoint`, `RichQuery`, `DeleteSeries`, `GetRetention`, `SetRetention`, `ListMetrics`), each with the messages and permission of its `TS*` rpc in `QRDBService`. No server serves it yet; the `TS*` rpcs are unchanged. The time-series messages and `AggFunc` moved from `qrdb.proto` to `timeseries.proto`, and `ConsistencyLevel` to `consistency.proto`. Their full names, field numbers and Go names are unchanged, so encoded messages are too; a `.proto` that uses them imports the new files. `capabilities.WireVersion` rises from 1 to 2.
+- **The public proto root carries `google/api/annotations.proto` and `google/api/http.proto` (#2360).** A module's `.proto` can declare a `google.api.http` rule with only the `sdk/go` module's `proto/` directory on the include path.
+- **A plain credential store raises the version (#2577).** `StoreCredential`, `SubmitCredential` and `qrdb credential store` over an existing value now make the new value the credential's next version, under `barrier` and `manual`, and still keep no copy of the value they replace: the replaced version number reads as not found. Before, the store overwrote the current version in place, so one version number could name two values. A first store is version 1, a store over a destroyed current version takes the next number, and a scheduled rotation after a store takes the version after the store's.
+- **The pre-catalog refusal says what the upgrade page says (#2665).** `database.UnmigratedDatabasesError` no longer tells the operator to recreate the databases and remove their directories: it says no data is migrated before v1, the node changed nothing in the data directory, and the way on is to export the data with the build that wrote it or to start the new build on an empty data directory. It still gives the record count and the first `meta.json` path.
+- **SPEC rows carry the accepted sentences of the #2649 review list (#2666).** `dao-guarded-unit-of-work` says an ID collision still returns `*dao.IDCollisionError`, also when a guard condition fails too. `index-paging` needs `index-key-order` (#2569) first and refuses with a typed error an index that cannot give value order. `auth-factors` states that `ListStrict` confirms every active factor against the factor-set record, and marks that confirmation as remaining. `credential-expected-version` asks for a changelog fragment saying that a plain credential store raises the version. `credential-store-backends` refuses a release-on-evidence credential in a `provider-envelope` store as well as a `provider-plaintext` one, with its conformance case; both are marked as remaining, in the row and in ROADMAP.md.
+- **Factor metadata keys that begin with `passkey_` belong to the server (#2705).** `Add` and `Rotate` of a user's auth factors refuse them on every transport, in any letter case, with the error an `attest_` key gets. The host that ran the enrolment ceremony records a passkey's public key, flags and sign count on a `fido2` factor through `AttestationRecorder`, under the new names `sdk.MetadataPasskeyPublicKey`, `sdk.MetadataPasskeyFlags` and `sdk.MetadataPasskeySignCount`; the prefix is `sdk.PasskeyMetadataPrefix`.
+- **A login session can carry a refresh token, and `LoginClient.Refresh` renews it (#2706).** `embedded.SessionIssuer` changes in two breaking ways: `Issue` now returns `(*transport.Session, error)` instead of `(string, time.Time, error)`, and the interface gains `Refresh(ctx, refreshToken) (*transport.Session, error)`. A host that passes `node.WithSessionIssuer` must implement both. `transport.Session` holds the bearer, its expiry, the refresh token and the refresh token's expiry; `transport.FinishLoginResponse` gains `RefreshToken` and `RefreshExpiresAt`. An issuer that mints no refresh credential leaves both empty. `transport.LoginClient` gains `Refresh(ctx, refreshToken)`, which hands the token to the host's issuer and returns the new session; it is refused with `*embedded.MissingSessionIssuerError` on a node with no issuer and with `*transport.InvalidBearerError` for an empty token. `FinishLogin` now refuses a login whose issuer returns no session or an empty bearer.
+- **The share-envelope suites have new names (#2721).** A suite is now named by its KEM, KDF and AEAD, as in the go-xkms agility contract: `dhkem-p256` is `DHKEM-P-256/HKDF-SHA-256/AES-256-GCM`, `dhkem-p384` is `DHKEM-P-384/HKDF-SHA-384/AES-256-GCM`, `dhkem-x25519` is `DHKEM-X25519/HKDF-SHA-256/AES-256-GCM` and `mlkem768-x25519` is `DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM`. The old names are not read: a registration, officers file or envelope that carries one is refused as an unknown suite. The Go constants keep their names and take the new values.
+- **A Security Officer PIN record carries its KDF and costs (#2723).** The stored SO PIN hash now names its KDF (Argon2id, or PBKDF2-SHA256 in FIPS mode) and the costs it was derived with, and a check derives with those instead of the costs built into the binary. The defaults are unchanged. `CommitSOPINRecord` refuses a record whose costs are below the defaults. A build from before this change cannot verify a PIN set or rotated by this one, so finish a rolling upgrade before setting or rotating an SO PIN.
+- **`pkg/seal/kdf` refuses cost parameters outside its supported range (#2723).** `Hash` and `Verify` return `ErrParamsOutOfRange` for a zero or excessive cost instead of panicking or allocating without bound, and `ValidateRecord` checks a record derived elsewhere without deriving.
+- **An object-storage namespace claim carries no database name (#2725).** The cluster-wide claim an `objstore` database holds on its provider namespace, kept in the system store, names the database by its tenant and opaque incarnation only, so an isolated tenant's database name is not written there. `database.NamespaceClaim.Name` is removed, and `database.NamespaceClaimedError` names the holder by `HolderIncarnation` in place of `HolderName`, so a refused create no longer tells one tenant another's database name.
+- **The vector metrics carry no namespace name (#2729).**
+  `qrdb_vector_vector_count` and `qrdb_vector_index_size_bytes` have one
+  label, `tenant`: the count is the tenant's total over all its namespaces. A
+  namespace name is the tenant's data and is no longer on `/metrics`.
+- **A platform backup no longer covers a strict tenant's groups (#2730).** `backup:create` and `backup:restore` of a shard owned by a tenant under strict isolation are refused with 403, and a backup that names no shards leaves those shards out. A shard whose owner or isolation policy cannot be read is refused too.
+- refactor(auth): the mTLS authenticator asks a lookup (`auth.DelegatedPrincipals`, set with `auth.WithDelegatedPrincipals`) which service principals it accepts tenant-issued delegations for, at every verification, and refuses the delegation when the lookup fails. `auth.WithDelegatedPrincipal` is a lookup of one name, so a node accepts exactly what it accepted before (#2776).
+- **The permission resource prefix `ext.` is reserved (#2777).** Registering a permission, a scope, a built-in role grant or a duty for a name whose resource starts with `ext.` panics at init. The prefix is kept for permissions registered at run time. An embedder that registers such a name through `sdk.RegisterPermissions` must rename it.
+- **Every start reads the data directory's feature ledger first (#2781).**
+  `qrdbd --mode standalone`, the Go SDK's standalone server and the embedded
+  server binding now refuse a data directory whose ledger names a feature the
+  binary lacks, with `UnsupportedFeatureError` naming it, before anything is
+  written under the directory. A ledger that cannot be read refuses the start
+  too.
+- **A data feature is recorded by its first write, not at start-up (#2781).**
+  A node without Raft records `timeseries-data`, `vector-data` and `vlog-data`
+  in its data directory's activation ledger, each before that feature's first
+  write is applied. The start of the node records none of them, so a data
+  directory that never held time-series, vector or verifiable-log data stays
+  readable by a build without the tag. A write whose feature cannot be
+  recorded is refused. On a cluster, such a write is refused until the cluster
+  activates the feature.
+- **Builds are stamped from the commit, not the clock (#2783).** The build date in `qrdbd version` and `qrdb version` is the commit's time in UTC (`SOURCE_DATE_EPOCH` replaces it when set), and the commit is the full hash. Release binaries are built with `-buildvcs=false`, so two builds of one commit with one toolchain give the same `SHA256SUMS`; `make check-release-artifacts` refuses a binary that records VCS state, and `make release-smoke` one whose build date is not the commit's. `make repro-compare` compares two builds and names every file that differs or holds its builder's checkout path, home directory, user name or host name.
+- **Every green push to main is released as the next alpha (#2815).** Once CI passes on a push to `main`, `release-on-push.yml` tags the commit with the next PATCH `-alpha` version and its lockstep module tags, then dispatches the Release workflow on that tag, which publishes the pre-release: binaries, checksums and the container image `ghcr.io/<repository owner>/go-qrdb:<version>`. A commit that already carries a `v*` tag is not tagged again, and no tag is ever moved.
+- **go-qrdb is dual-licensed (#2818).** The project's licence changes from
+  Apache-2.0 to the GNU Affero General Public License v3.0 (`LICENSE`) or a
+  commercial licence (`LICENSE-COMMERCIAL.md`). `NOTICE` lists the third-party
+  components. The server tarballs and the TypeScript SDK package carry the
+  three files, and the container image names the licence in its
+  `org.opencontainers.image.licenses` label. Contact
+  licensing@automatethethings.com for a commercial licence.
+- **The QUIC API server serves a stream through an internal seam (#2857).** Request handling no longer depends on the QUIC library's connection and stream types, so a later change can serve the node API on a stream of a QUIC link. No behaviour changes.
+- **The etcd listener requires a transaction service (#2915).** On a database
+  whose service registry offers MVCC but no transactions, the listener now
+  refuses to start with `service.CapabilityUnsupportedError`. It used to serve
+  puts and single-key deletes there from a separate read and write, so
+  `prev_kv` and `deleted` could be wrong when two writers raced. No `qrdbd`
+  deployment is composed that way; only a program that registers its own
+  database services can see the refusal.
+- **Vector search options do what the documentation says, on every transport (#2937).** `min_score` and `ef_search` are options of similarity search, search by ID and hybrid search over REST, gRPC, the unix socket, QUIC, MCP, the Go SDK and the CLI.
+  - `score` is higher for more similar vectors under every metric: the cosine similarity, the dot product, and 1 / (1 + distance) for `euclidean` and `manhattan`. Earlier releases returned the distance as the score.
+  - `min_score` is a lower bound on the score. Earlier releases read it as the greatest distance allowed, so check a value you already use. Absent is no bound; 0 and negative values are bounds. In the Go SDK `MinScore` is a `*float32`, nil for no bound.
+  - `ef_search` holds for the one request on an `hnsw` index and no longer changes the width other searches use.
+  - A search with a metadata filter returns `k` results whenever a `flat` or `ivf_flat` namespace holds that many matches. The hybrid response carries `total_candidates` and `total_filtered` on every transport; on `hnsw` they show when a match may have been missed.
+  - `vector_weight`, `metadata_weight`, `reranking_algorithm` and a `filter_operator` other than `AND` are refused instead of ignored.
+  - `min_score`, `vector_weight` and `metadata_weight` have presence in the protobuf messages. The encoded bytes are the same, the generated Go types are not, so `capabilities.WireVersion` rises from 2 to 3.
+- **The etcd listener's documentation says what is tested for Kubernetes (#2950).** An integration test now runs the API server's compaction cycle on three nodes: several etcd clients race a compare-and-swap on the version of one key, and the winner calls `Compact`. No test runs `kube-apiserver`, and it is still not a supported client.
+- **go-enclave v0.13.6-alpha and go-quicraft v1.0.36-alpha in every module (#2991).** The root module, `sdk/go` with its gorm harness, `test/clusterproof` and the test/performance modules build on these tags. go-enclave stays at the version go-quicraft v1.0.36-alpha requires.
+- **A set Raft log memory limit also counts the entries the log store keeps in memory (go-quicraft v1.0.36-alpha).** `raft.max_in_mem_log_size` and `raft.max_total_in_mem_log_size` counted only the entries not yet saved. A shard whose stored log reaches half of `max_in_mem_log_size` now takes a snapshot so the log can be compacted, also when `snapshot_entries` turns automatic snapshots off. The limits hold the same way on a node with an encryption barrier and on one without. Both stay `0`, no limit, by default. **Upgrade note:** a node that sets a limit reaches it sooner, so raise a limit that was sized for unsaved entries only.
+- **New gauge `quicraft_logdb_memory_bytes`** on `/metrics`: the bytes of Raft log entries the log store holds in memory. When one process runs several Raft hosts, it reads the first host only.
+- **SQL dates of the years 1000 to 9999 are read back as they were written (#3133).** `DATE`, `DATETIME` and `TIMESTAMP` values are stored as microseconds since the Unix epoch. Until now they were stored as nanoseconds, so a date before 1677 or after 2262 came back as another date. A table written by an earlier release is not migrated: it is refused, and has to be dropped and created again.
+- **`CREATE TABLE` waits while a new cluster activates the date format (#3133).** It waits for at most 30 seconds. If the activation takes longer, the statement stores nothing and fails with an error to retry (MySQL 1213, SQLSTATE 40001, REST 503, gRPC `UNAVAILABLE`). In a cluster with a member of the previous release there is no wait, and tables keep the previous format until every member is updated.
+- **One build tag, `webui`, puts the web console into `qrdbd` (#3210).** It replaces the two tags that were needed together, and the make variable is now `WITH_WEBUI`. A `webui` build with no bundle staged in `cmd/qrdbd/webui_dist/` does not compile; before, it served a page that said the console was not built. The `desktop` tag alone now embeds the window's front end in `qrdb`, and a `desktop` build with nothing staged in `cmd/qrdb/frontend/dist/` does not compile. `make build` makes the headless build, as before.
+- **The REST index scan takes its bounds in the request body (#3286).** `POST /index/scan` with `index_name` and the optional `start` and `end` in a JSON body replaces `GET /index/scan`, which is removed and answers 405, so an indexed value no longer stands in a URL. An absent bound is open and an empty one is explicit, as before; the permission stays `index:scan` and the response is unchanged. The Go and TypeScript REST clients send the new form; the Go client refuses a bound that is not valid UTF-8, which JSON cannot carry, with `transport.CapabilityUnsupportedError`.
+
+### Removed
+
+- **A Security Officer PIN record without its costs is no longer read (#2723).** The first form of the stored SO PIN hash, which named its KDF and not its costs, is refused: `VerifySOPIN` and `CommitSOPINRecord` answer `ErrSOPINInvalid`. Nothing is migrated, so an SO PIN stored in that form no longer verifies.
+- **`pkg/seal/kdf` no longer assumes a cost (#2723).** `Verify` refuses a hash that records no costs with `ErrInvalidHashFormat`, and one that leaves out a single cost with `ErrParamsOutOfRange`. Before, it derived with the defaults of the running binary.
+- **The setting `tls.min_version` is gone (#2856).** Nothing selects a TLS
+  version any more, and the value `TLS1.2` goes with the key. A configuration
+  file that still has `tls.min_version` is refused at start as an unknown
+  field; delete the line. `DaemonTLSConfig` in `sdk/go` loses the field
+  `MinVersion` and the method `CryptoTLSMinVersion`.
+- **`qrdb ca info` and `qrdb ca bundle` (#3200).** Both printed the list of issued certificates under another name. Use `qrdb ca list`. The CA's own metadata and a CA+chain bundle are not exposed through the SDK, so no command prints them.
+- **`NoopThresholdInitializer` (#3200).** Nothing constructed it. An embedder that needs a placeholder implements `ThresholdInitializer`.
+- **The help text that named `barrier unseal-shares` (#3200).** `qrdb barrier unseal --help` sent the holders of a Shamir barrier to that command, which was never registered. It now names `qrdb barrier quorum submit --op unseal`, which takes one holder's share per call.
+
+### Fixed
+
+- **The purge of a Raft database's shard survives a crash (#923).** When a
+  node drops its replica of a database with its own Raft shard, a crash or a
+  power loss could bring the dropped data back or leave part of it, and the
+  shard's Raft log stayed in the node's shared WAL. The purge now first marks
+  the shard's directory by renaming it, then removes the log and the
+  directory, each step durable before the next. A purge that was cut short is
+  finished when a shard of the same tenant next starts on the node. The other
+  databases on the node keep their data.
+- **A volume tenant keeps its data root after an encryption migration (#1729).** The migration's commit replaced the tenant's barrier without carrying the tenant's data root to the replacement. `BarrierRegistry.VolumeTenantDataRoot` then reported no root for the tenant, so reopening it after a pool move refused with `VolumeTenantRootMismatchError` (an empty registered root), and its standalone home would have opened in an empty fallback directory.
+- **A canceled online restore no longer leaves the shard stopped (#1777).** The
+  shard is started again even when the request is canceled or runs out of time
+  while the snapshot is being imported.
+- **The node store migration (`database.NodeStoreMigration`) no longer deletes a `.keyed` directory it did not create (#2102).** A store whose `<dir>.keyed` sibling already exists is refused with `database.ErrMigrationForeignStaging` and the sibling is left in place. Each staging copy is built in its own per-attempt directory, `<dir>.keyed-<id>`, whose identity the journal records (`staging`) before the directory is created and whose owner file names it: rollback and boot-time recovery swap or remove only a directory carrying that identity (or one a crash cut its creation short in), so a directory later placed at a consumed or removed copy's path is left alone. Removals are durable (`fsync.RemoveAll`) before a record is retired; a removal failure is reported naming the store, with the error that caused the rollback. A failed journal that still records a copy is kept: `BeginMigration` refuses it with `seal.ErrMigrationStagingOutstanding`, and the next `Run` removes the copy before it begins. Recovery of a journal written by this migration (journals carry `staging_owned`) before its commit point restores no `.premigrate` backup, since the migration moves no original aside before then. A directory is removed only after it is renamed aside to `<dir>.keyed-<id>.removing` and its identity is checked again there, so a directory that replaces the copy during cleanup is put back, not deleted; an owner entry is read only when it is a regular file of the identity's size (no symlink is followed, and a FIFO never blocks), and a lone owner temp entry counts as a cut-short claim only when it is a regular file holding the start of the identity. Each swap is recorded in the journal (`swapped`) before the emptied staging directory is removed; past the commit point, a store whose staging directory is absent or not this migration's, with no recorded swap, refuses the roll-forward with `database.ErrMigrationStagingUnverified` and the journal is kept. The journal also records the identity (device and inode, `store_identity`) of each copy directory when it is created; a swap installs the copy only while the staging path, or once moved the live directory, holds that very directory, so a store that replaced the verified copy is never installed and a source still in place is never taken for a finished swap. An ownership-aware record with no staging identity refuses the roll-forward rather than installing the fixed `.keyed` sibling. Cleanup checks the owner file and removes the copy through the same open directory (`fsync.RemoveAll`'s new root-anchored form, `fsync.RemoveAllIn`), so a directory renamed into place after the check keeps its contents. Once the journal shows a finished claim (a completed copy or a recorded swap), an ownerless directory at a staging path is a replacement and is left in place. A record whose directory is already gone is retired only after its parent is synced. A journal written before this change keeps the old cleanup, and restores no backup when it is still at its first (`pending`) write; when it cannot remove a sibling, it becomes an ownership-aware retry that moves each sibling still on disk into a per-attempt directory, so the retry never removes a new directory at the fixed `.keyed` path. The retry records the surviving tree's identity and its original location (`legacy_move`) before the move and clears it only once the rename is durable, so a restart mid-move finishes the move instead of stranding the copy; a sibling whose removal unlinked it but failed to sync its parent is recorded with no tree to move, and a different directory found at the path is never moved or removed. The daemon's system migration and the Raft tenant migration still clear an existing `.keyed` sibling before copying.
+- **A barrier tenant on a node with no volume pool is refused with 422 (#2108).** On a node that runs the seal but configures no `storage.volume_pools`, a barrier-tier create answered 500 and an isolation change to `barrier` failed with an unrelated data-check error. Both now answer 422 (gRPC `FAILED_PRECONDITION`, `seal.ErrPoolNotConfigured`): a refused create creates no tenant, and a refused update leaves the tenant record unchanged.
+- **A tenant's `enrollment.ek_required` is changed and audited as one step (#2165).** The change commits only over the record it was decided on, so two administrators changing it at once each audit the value they replaced. It is refused when the audit trail cannot record it. A stored record without `ek_required` is an error and no longer reads as an opt-out.
+- **The platform operator cannot change a strict tenant's enrollment setting (#2165).** `tenants:set_enrollment:cross` reaches another tenant only when that tenant's effective isolation policy is `operator-access`, as reads of its users and roles do.
+- **An etcd Txn is one atomic transaction (#2197).** Its compares and the ops of
+  the branch that runs apply as one entry at one revision, so a create-if-absent
+  (`ModRevision == 0`) or a compare on a revision lets exactly one of two racing
+  clients win. A compare on an absent key answers revision and version 0. A
+  delete-range credits the quota bytes it removes. A lease the database does not
+  own answers LeaseNotFound. A range in a Txn honours `limit`, `keys_only`,
+  `count_only` and an open range end (`"\x00"`): the limit takes the first keys
+  in byte order, and the reply cap is charged on the answer alone. Read options
+  wait for the `etcd-txn-read-options` cluster feature; until a rolling upgrade
+  activates it, the whole range is read and shaped as before.
+- **Index re-creates give every replica the same index (#2313).** While a group
+  cannot yet use the key-order create form, a re-create that changes an
+  index's value type is refused as unavailable instead of being built from
+  storage that misses earlier writes of the same batch. A unique index is
+  moved to another key scope only when its duplicate check sees those writes
+  too; otherwise, and for every unique numeric index, the existing index is
+  kept.
+- **A failed snapshot recovery no longer serves an empty store (#2313).** Reads,
+  writes, snapshots and state hashes are refused until a recovery succeeds or
+  the store is reopened. Reopening the same store also moves indexes that have
+  no catalog record to the reopened database, and a successful recovery ends
+  the refusal a failed rollback left behind.
+- **Module REST responses carry the proto field names (#2355).** A derived module route answers with `display_name`, not `displayName`, for a whole response and for a `response_body` projection. A request body is still read under either name.
+- **An etcd key and `range_end` address the same keys everywhere (#2452).**
+  Through the etcd listener, `Range`, `DeleteRange` and the compares and
+  operations of a `Txn` read a key and `range_end` the same way: the all-keys
+  range in a `Txn` includes a key beginning with a 0x00 byte the listener
+  accepted, as `Range` does, and a `Txn` compare with a `range_end` holds when
+  every key of the range satisfies it instead of being refused as
+  unimplemented. A `Txn` range and the `prev_kvs` of a `DeleteRange` answer in
+  key order. A `DeleteRange` spanning the SQLite key space deletes the keys of
+  the range outside it and no SQLite key.
+- **`sdk/go`'s REST transport refuses a non-UTF-8 `/tx` key or value
+  (#2568).** `/tx` carries keys, values and range ends as JSON strings, which
+  replace invalid bytes, so one that is not valid UTF-8 (a MessagePack
+  record, a binary key) is refused with `*transport.CapabilityUnsupportedError`
+  before anything is sent, instead of being stored, compared or written
+  under other bytes. The MCP transport refuses a non-UTF-8 key the same way.
+- **A remote node without a transaction service refuses a guarded batch as
+  unsupported.** The KV adapter returns the transport's capability refusal
+  from `PutAllIfAllUnchanged` as `*kvstore.GuardedBatchUnsupportedError`
+  (cause kept), so a DAO unit of work's commit reports
+  `DAOAtomicBatchUnsupportedError`. Over MCP, a server without the
+  `qrdb_tx_execute` tool is that capability refusal too.
+- **A unit of work reports a confirmed ID collision alone.** A commit in
+  which both a hash-derived ID collision and a condition fail returns
+  `IDCollisionError`, not `GuardRefusedError`: no retry clears a collision.
+- **A unit of work refuses a second operation on a derived save's key.** A
+  `RegisterSave` whose ID a deterministic generator derived carries a
+  condition, so a later `RegisterSave` or `RegisterDelete` on that key is
+  refused at registration with `InvalidConditionError`, as a guarded one is.
+- **`sdk/go`'s KV adapter refuses a guarded batch its transport cannot run.**
+  `PutAllIfAllUnchanged` over an embedded transport built without
+  `WithTransactionService` returns `ErrKVAtomicWriteUnsupported` before
+  sending anything, so a DAO unit of work's commit reports
+  `DAOAtomicBatchUnsupportedError`, as `HasGuardedBatch` already said.
+- **A revised unique index create refuses duplicates only under its own
+  command form (#2752).** The refusal of a unique value-ordered create over
+  records that hold a value twice now needs the flag
+  `protocol.IndexCreateFlagKeyOrderUnique` (`IndexCreateOptions.KeyOrderUnique`),
+  which the index service proposes only once every member has the cluster
+  feature `index-key-order-unique`. A revised create without it skips the
+  second record of the value, as v0.59.1-alpha does, so members of both
+  releases keep equal state. The Pebble store state machine now refuses such
+  a create under the flag too, as both engines do.
+- **Rebuilding index `a` no longer deletes the entries of index `a:b`
+  (#2825).** The two names share one key range, so a create that rebuilt
+  either one, at the ordered encoding, another value type or another key
+  scope, or as the first strict create of a unique index, cleared entries of
+  the other. Once every member has the new cluster feature
+  `index-name-ranges-rebuild`, such a create is refused as a conflict naming
+  the other index, before anything is cleared; until then it rebuilds as
+  before on every member. On the KV engine a compound index sharing the range
+  is protected the same way. To rebuild, drop both indexes and create them
+  under names where neither is the other followed by `:`. Dropping only one of
+  them still clears entries of the other on the MVCC engine and the Pebble
+  store; the KV engine keeps the entries of a dropped index in storage until a
+  later create clears their range.
+- **A state machine that cannot read one index page says so by type (#2570).**
+  `PebbleStateMachine` answered an `index.IndexPageRequest` with
+  `InvalidQueryError`, and the kv, regular and fast state machines did not
+  recognise it. Each now returns `*index.PageUnsupportedError` naming the
+  index; a missing index on `PebbleStateMachine` is `*index.NotFoundError`,
+  and a state machine with no index manager returns
+  `ServiceNotConfiguredError`, as its scan does. None answers from a full scan.
+- **Module REST routes and refusal domains (#2597).** A module's direct route that differs from a protected route only by a trailing slash now fails the default-deny startup assertion instead of being served under no permission, whatever the case of the method it was registered under. A module's own route overrides a derived route only when chi would route them the same: a regexp-constrained parameter keeps the unconstrained derived route, and an own `{id}:cancel` overrides the derived one instead of failing construction. A module method's refusal from another ErrorInfo domain is relayed whole by the replica forwarder, not retried, while one naming qrdb's own domain explicitly is retried as qrdb's; and qrdb's own ErrorInfo is the answer wherever it stands among a status's details.
+- **The Go SDK reads a REST error's `domain` (#2597).** `transport.ErrorResponse` carries `Domain`; the REST and MCP transports rebuild a qrdb error (`BarrierSealedError`, the typed refusals) and fill `RequestError.Reason` only for qrdb's domain, so a module's own `SEALED` is not reported as a sealed node. A body that fails to decode rebuilds nothing, and `ErrorResponse.IsRefusal` requires a `Code`.
+- **Derived MCP tools follow the public and argument rules (#2356).** A
+  method declared public that `PublicMCPTools()` does not list serves any
+  authenticated caller under `identity:public`; only a listed one is
+  anonymous. A 64-bit integer argument must be a strict base-10 string,
+  checked through `Any`, extensions and nested messages alike, and an
+  explicit `null` argument is refused as invalid_argument. A
+  `google.protobuf.Value` request takes the arguments object itself as its
+  Value rather than the `{"value": <request>}` wrapping.
+- **A link-local client keeps its interface in the client rate-limit key
+  (#2669).** `transport.client_rate_limit` keyed `fe80::1%eth0` and
+  `fe80::1%eth1` as one client, so one host's traffic could spend another's
+  budget. A scoped address is now keyed by its `/64` on the link it arrived
+  on (`fe80::%2/64`): a zone written by name or by index is one bucket, and
+  two interfaces are two.
+- **The revised value-ordered index create stays atomic and exact on every
+  engine (#2677).** On the Pebble state machine, the index writes of the
+  entries ahead of a revised rebuild in the same apply commit with the
+  rebuild, or not at all. The KV engine records the revised create's
+  definition in the index catalog and writes it with the rebuilt entries in
+  one storage batch, so a failed write leaves neither; a revised unique create
+  over records that hold a value twice is refused there too. On the MVCC
+  engine, a revised unique create over records that hold a value twice is
+  refused as a conflict, and writes neither an index nor a catalog record.
+  The index-key-order gate stays off by default.
+- **A slow host can finish `qrdb init` over REST (#2678).** `POST /v1/ceremony/initialize` was cut off by the listener's 30 s write timeout: the stream was reset and the system barrier's initialization cancelled part-way. The server now gives it 75 s from the request's arrival, on the sealed-window listener too, and answers 503 when that runs out, after which the same request can be sent again. The client's own timeout still applies: raise `qrdb --timeout` on a host that needs longer than its 10 s default.
+- **An isolated tenant's replicated audit trail lives in its own home group (#2729).**
+  In a cluster, a `barrier`, `volume` or `raft` tenant entitled to replicated
+  audit has its trail written to, and read from, the tenant's home group, under
+  the tenant's own barrier. A `barrier` tenant's trail was in the system shard;
+  a `volume` or `raft` tenant's was refused. While the tenant's barrier is
+  sealed, or its home cannot serve, the trail is refused and nothing goes to
+  the system shard. Events already appended for a `barrier` tenant are not
+  moved: they stay in the system shard, and the tenant's queries read the new
+  trail. A standalone node is unchanged.
+- **`sdk/go`'s REST transport refuses a non-UTF-8 `/batch` key or value
+  (#2787).** `ExecuteBatch` sent keys, values and range ends as JSON strings,
+  which replace invalid bytes, so a binary value was stored changed with no
+  error. An op with one that is not valid UTF-8 is now refused with
+  `*transport.CapabilityUnsupportedError` before anything is sent, as `/tx`
+  refuses it; `qrdb batch execute` over REST reports the same refusal.
+- **The unconfirmed seal state refusal reads as retryable in the SDK (#2789).** A node that cannot confirm the cluster seal state refuses with `SEAL_STATE_UNCONFIRMED`, and the documentation calls that refusal retryable, but `sdk.IsRetryable` answered false for it and its code read as unknown on every transport. `sdk.IsRetryable` is now true and `sdk.IsErrorCode(err, sdk.ErrUnavailable)` holds, embedded and over REST, gRPC, Unix, QUIC and MCP; a gRPC or Unix `Connect` such a node refuses says the same. What a node sends is unchanged.
+- **Two updates of one role no longer undo each other, and a failed rename
+  keeps the old name (#2808).** A role update, and the built-in role
+  reconcile, now commit only against the record they read, and are applied
+  again when another writer changed it first. A rename takes the new name
+  before it writes the role and gives the old name up after. Before, a rename
+  whose write failed left the role unreachable by name, and two roles renamed
+  to one name at the same moment could both succeed.
+- **Stop closes the listener of a server that was just started (#2830).** Stopping the MCP, REST or gRPC server before its background serve loop had begun returned with the port still accepting connections. Stop now closes the listener and waits for the serve loop to end; a listener the embedder handed to the server with `WithMCPListener`, `WithRESTListener` or `WithGRPCListener` stays open for the embedder, as before.
+- A tenant create with a placement policy is no longer sent to a server that would drop the policy: every network transport of the Go SDK, and the CLI through it, checks that the server's capability report lists `serving-set-placement` and otherwise refuses with `CapabilityUnsupportedError`. The caller needs `admin:capabilities` for that check.
+- A tenant's placement policy is recorded before anything is placed for the tenant, and the record is taken back when the create is undone. Tenants of every isolation type can have one.
+- Deleting a tenant, or undoing its create, also removes its first admin's pin and its placement policy record, so an undone tenant's id can be created again with another first admin. A record that cannot be removed fails the delete, which is issued again to finish it.
+- A tenant's own CA can sign its placement policy from the second epoch on.
+- A node refuses to record a placement policy while its build does not enforce placement policies, and a policy must admit enough nodes by its selector, spread keys and admission, not only by its named set.
+- Setting a policy again answers with the record that is stored, and a retry of a recorded policy succeeds when the cluster's membership has changed or cannot be read.
+- A corrupt placement policy record is reported as an internal error, not as a refusal of the caller.
+- `qrdb_tenant_create` over MCP refuses a string argument, the placement policy included, that is sent as another JSON type.
+- The MCP and QUIC transports of the Go SDK keep the server's status, reason and retry delay on a refused placement policy call.
+- `qrdb tenant placement prepare` runs without a server.
+- **A placed barrier tenant on a node with no volume pool is refused with 422 (#2841).** A tenant the catalog had already placed answered the pool's 503 on a node that configures no `storage.volume_pools`; it now answers 422 (`seal.ErrPoolNotConfigured`), as an unplaced tenant does. A node whose configured pools were all skipped at boot still answers 503.
+- **A symlink at a tenant's barrier store path is refused (#2841).** An isolation change to `barrier`, and a barrier store's create or re-attach, refuse when the tenant's `barrier` path is a symbolic link, dangling or not, instead of following it.
+- **A pool's node-local cause stays out of the refusal message (#2841).** When the pool a barrier tenant is placed on fails to open, the REST and gRPC message names only the pool and node, not the cause's mount path; the refusal still answers 503 / `UNAVAILABLE`.
+- **An all-pools-failed refusal keeps its 422 (#2841).** When every pool fails and a pool's cause wraps a sealed or unseal-failed error, the refusal is no longer classified as 503 or 500.
+- **A wildcard body cannot override a path-bound field inside a wrapper (#2843).** On a module's derived REST route with `body: "*"`, a path variable that binds a field inside a message whose JSON is not an object of its fields (a wrapper such as `google.protobuf.StringValue`, a `Timestamp`, an `Any`) is refused with 400 when the body also gives that message, as a path-bound field named in the body already was; the path no longer silently replaces the body's value.
+- **A failed store write no longer breaks barrier initialization (#2890).** When the store refused the root key or the barrier metadata, `Initialize` returned an error but left the barrier either unsealed or refusing every retry with "barrier already initialized" until a restart. The barrier is now sealed whenever `Initialize` returns an error, and running a single-admin init again with the same secret completes it, also when the store kept the root key but reported an error.
+- **A dropped connection no longer ends a join that is waiting for approval (#2894).** Once the signing member has queued a tokenless join request, the joining node logs a dropped connection, a timeout or a rate-limit refusal and retries at `join_approval_poll_interval`, on both join transports. A rejection, a certificate or pin failure, and any error before the request is queued still end the join.
+- **A Shamir initialization that fails while storing its key can be completed (#2897).** When the store reports an error after keeping the new root key, or the initialization time cannot be written, the initialization is undone before the error returns, so the barrier can be initialized again and its shares handed out. A root key another initializer stored is never deleted. An initialization that fails later, while the shares are distributed, now says in its error that the node must be restarted before a retry. An unseal that finds no initialization time stored now writes it, so a restarted node no longer reports such a barrier as not initialized.
+- **A blocking lock no longer misses a release that lands before its watch
+  opens (#2900).** `Lock` retries the acquisition once its watch on the lock
+  key is open. Before, a lock released or expired between the first attempt
+  and the watch left the waiter blocked until another caller took and released
+  the lock, or until its context ended.
+- **A DAO `Where` that names a field by its JSON name selects records
+  (#2901).** `Where("email = ?", x)` on a field `Email` tagged `json:"email"`
+  passed validation and matched nothing; it now selects what `Email` does,
+  with or without an index. A Go name wins over another field's equal JSON
+  name.
+- **DAO queries compare numbers by value (#2901).** `=`, `!=` and `IN`
+  compared Go types, so `Where("Age = ?", 30)` never matched an `int64` field
+  and `!=` matched every record. The comparison of every operator is now
+  exact, so integers above 2^53 that differ are never equal.
+- **`IN` works on an indexed field and with a slice of any type (#2901).** On
+  an indexed field its values never reached the index and no record matched;
+  a slice such as `[]int` was compared as one value.
+- **`OrderBy` sorts numbers by value and times in time order (#2901).** Both
+  were sorted as text, so 10 came before 2. `PageQuery.SortField` sorts the
+  same way.
+- **An entity table opens only from the database it is scoped to (#2914).** A DAO entity built with `dao.WithDatabase` could be opened by name over SQL from every database, and it hid a relational table or collection of that name there. It now opens only where `SHOW TABLES` lists it. An entity registered without a database still opens everywhere, and an entity type registered with upper-case letters, which was listed but could not be opened, now opens in any case.
+- **`qrdbd` no longer serves the test table `bridge_users` (#2914).** The daemon registered it in every build, which hid a user's own table of that name. Only a build with the test-only `qrdb_bridgetest` tag registers it now.
+- **Updating a database's MySQL or PostgreSQL setting no longer clears its etcd setting (#2917).** `qrdb database update-protocol`, and the same update over REST, gRPC, the Unix socket, QUIC, MCP and the embedded transport, replaced the whole protocol record, so a database serving etcd clients lost its stored etcd setting and its etcd listener stopped, with a success answer. The update now sets MySQL and PostgreSQL alone. Go callers: `database.Manager.UpdateProtocol`, `UpdateProtocolForTenant` and `Database.UpdateProtocol` ignore `ProtocolConfig.Etcd`; use `UpdateEtcd` or `UpdateEtcdForTenant` to change it.
+- **Rebalance moves shared shards instead of adding replicas (#2918).** A move adds the target as an observer, waits for it to catch up, promotes it, and only then removes the source, so the replica count stays as it was. A failed move names its phase and leaves the source a voter. The move runs on the shard's leader, and a shard with a single voter is refused. The new replica must be started on the target while the move runs, and a node removed from a shard cannot hold that shard again.
+- **Rebalance plans honour `target_balance` (#2918).** The plan stops once every node is within that percentage of the mean load; `0` still means as balanced as possible, and a value outside 0-100 is refused as an invalid argument. A plan no longer names the system shard or a target that already holds a replica of the shard.
+- **The tenant collection limit is enforced (#2919).** `max_collections` was stored but never held: no create counted a collection. The limit covers all of a tenant's databases together, on the shared store, a store of the database's own or a dedicated Raft group. A create past it is refused with the quota error (HTTP 429) and writes nothing; two concurrent creates cannot both take the last slot; a create that fails, a collection drop and a database drop give their slots back. Collections a tenant already has count from the first create after a limit is set. A create under a limit is also refused while one of the tenant's databases cannot be read, since the limit cannot be checked then. The built-in default stays unlimited; set one with `qrdb tenant update-quotas <id> --max-collections N`.
+- **The tenant database and dedicated-WAL limits are enforced (#2919).** `max_databases` was stored but never held: no create counted a database. A create past the limit is now refused with the quota error (HTTP 429) and writes nothing, two concurrent creates cannot both take the last slot, and a drop frees it. Databases a tenant already has count. **The built-in default is 5 databases per tenant**: a tenant at or over it can create no more until an operator raises it with `qrdb tenant update-quotas <id> --max-databases N` (`-1` is unlimited). `max_dedicated_wal_groups` no longer fails every dedicated-WAL create once it is set. A node without a seal, which enforced no database limit, now enforces the ones set on the tenant, and refuses a database for a tenant that does not exist.
+- **The tenant user and role limits are enforced (#2919).** `max_users` and `max_roles` were stored but never held. A create past the limit is now refused with the quota error (HTTP 429) and writes nothing, on every path that creates an account (user create, invitation, registration, onboarding); two concurrent creates cannot both take the last slot, and a delete frees it. Users and custom roles a tenant already has count. Built-in roles take no slot and are never refused, and neither is the bootstrap admin. No limit is set by default.
+- **A leader-only call that was sent and lost its answer is no longer reported as `NOT_LEADER` (#2921).** When a follower forwarded a call to the leader over QUIC, gRPC, the Unix socket, MCP or the embedded client and the connection dropped or the deadline passed before the answer arrived, the caller got the follower's refusal naming the leader, as if nothing had been applied. It now gets unavailable, or deadline exceeded, with no leader named, and must read the state back before sending the call again. A forward that was never sent still answers the refusal.
+- **On gRPC and the Unix socket, a refusal by the leader's own interceptors reaches the caller with its own code (#2921)**, such as `PERMISSION_DENIED`, in place of the follower's `NOT_LEADER`.
+- **Concurrent forwards over QUIC no longer close each other's connection (#2921).** First forwards that dial at once share one connection, and a caller that gives up while its stream is opening leaves the connection to the others.
+- **The DPoP URI is the one the client sent (#2922).** On REST the
+  `DPoPRequest` URI keeps the path's escapes, so `/kv/a%2Fb` is no longer
+  carried as `/kv/a/b`. On gRPC-Web it includes the `/grpc-web/` prefix.
+  A correct proof for either request no longer fails an authenticator's `htu`
+  check. Routing and authorization still use the decoded path, and native gRPC
+  is unchanged.
+- **A release tag whose dispatch failed is picked up again (#2923).** `release-on-push.yml` retries a failed dispatch of the Release workflow, and fails when the tag it pushed has neither a release nor a dispatched run. Re-running it dispatches that same tag; before, the re-run found the tag, did nothing and turned green. A hand tag, and a tag with a release or a Release run under way, are still left alone.
+- **Vectors written during an index rebuild are searchable after it (#2924).** An upsert or a delete that runs beside `RebuildIndex`, or beside the first search of a namespace without an index, is now in the index that goes live, and a namespace deleted meanwhile gets no index. A rebuild that cannot insert a stored vector now ends as failed with the error in its progress answer, and keeps the old index. Before, such a write could stay out of search results until the next rebuild.
+- **A search that cannot reach its namespace is refused (#2924).** Similarity and hybrid search on an unknown namespace, or on one of another tenant, now answer not-found (404, `NOT_FOUND`) on every transport, and a storage failure is an error. Before, both answered success with no results.
+- **Documents without the hash field no longer overwrite each other (#2926).**
+  An insert into a `field_hash` collection that carries neither the hash field
+  nor an `_id` is refused as an invalid argument that names the field, and
+  nothing is stored; such documents were all stored under ID 0. `_id` is refused
+  as the hash field of a new collection. A document already stored under ID 0
+  stays until its collection is dropped.
+- **A failed document read is no longer reported as "not found" (#2926).** Get,
+  update and delete answer not-found only when the document is absent; any other
+  read failure is returned with its cause.
+- **Several DAO aggregates in one call no longer share a total (#2927).**
+  `Aggregate(Sum("A"), Sum("B"))` returned A+B for both, `Sum` with `Avg` of
+  one field returned double of each, and `Min` or `Max` of two fields returned
+  one value for both. Each function now returns what it returns when asked
+  alone, with and without `GroupBy`.
+- **A DAO query on two indexed fields returns exactly the matching records
+  (#2927).** The records each index selected were matched by their printed
+  text, so a record holding a nested pointer was left out, and an entity type
+  with its own `String()` method could return a record that matched only one of
+  the predicates. They are now matched by record key.
+- **The etcd listener answers a cluster fault with etcd's own error (#2928).**
+  A leader change, a missing leader, a timeout or a stopping node answers
+  `UNAVAILABLE` on KV, `Txn` and lease calls, a call the client ended answers
+  `CANCELED` or `DEADLINE_EXCEEDED`, and a lack of space or of proposal slots
+  answers `RESOURCE_EXHAUSTED`, each with etcd's message. All of them answered
+  `INTERNAL`, which an etcd client does not retry. A write that may have been
+  applied never answers `RESOURCE_EXHAUSTED`, and an empty key answers etcd's
+  `key is not provided`.
+- **A database lookup refused while the leader changes no longer answers "not
+  found" (#2928).** On every transport, such a request answered that the
+  database does not exist. It now answers the refusal itself: gRPC
+  `UNAVAILABLE`, HTTP 503, or the transport's timeout code.
+- **The daemon's capability report names RAG and locks as they are (#2929).** `qrdb admin capabilities` reported `rag: false` on every `qrdbd` node, including one that serves RAG; it is now `true` in a vector build with an embedding provider configured. `lock` was `true` even when the features it needs were off; it is now `true` only when `transaction`, `lease` and `watch` all are, in the daemon and in an SDK node, standalone and raft. The daemon's report now also follows `mvcc.enabled: false`, `watch.enabled: false` and `lease.enabled: false`, as the documentation says. What the server serves is unchanged.
+- **Small command-line faults (#2930).** `qrdbd status` and `qrdbd peers` refuse `--tls-cert-file` without `--tls-key-file`, or the reverse, naming the missing flag; the query used to go out with no client certificate. `qrdbd` prints a command's error once, not twice. `qrdb version` falls back to the Go build info when the binary carries no version stamp, as `qrdbd version` does. An admin service that cannot add an observer is refused with a message that says so, not one about join requests only.
+- **DAO queries compare times and defined string types by value (#2933).**
+  On a `time.Time` field `>=`, `<=` and `BETWEEN` matched every record, `>`
+  and `<` matched none, and `=` missed the same instant at another offset.
+  Two times are now equal when they are the same instant, and a type such as
+  `type Status string` compares like a plain string. Two values without an
+  order, such as text against a time field or a `NaN`, match nothing under
+  the range operators.
+- **A query on an indexed time field returns the right records (#2933).** The
+  index holds the time as text, so lookups found nothing and ranges were
+  wrong. Such a predicate, and `QueryByIndex`, `ScanByIndex`, `PageByIndex`
+  and `CountByIndex` given a time value, now read the records and filter them.
+  Nothing changes on disk.
+- **An incomplete or misnumbered embedding provider reply is refused and never cached (#2935).** A reply without exactly one non-empty vector for each text — a missing, repeated, negative or too large index, or an empty vector — now fails `embed`, `batch-embed` and a RAG ingest with an error (500, `INTERNAL`) on every transport, and an ingest stores nothing of the document. Before, the call could succeed with an empty vector, which was also cached and answered later requests, and a negative index crashed the call. The embedding cache may still hold such vectors: clear it once by restarting each node after the upgrade if the upgrade did not restart it. Ingest again any document that was ingested from such a reply.
+- **The embedding model list shows the limits a provider reports (#2935).** `dimensions` and the token limit (`max_tokens`, `max_model_len` or `context_length` in the provider's list) are now filled in where the provider sends them. Before, they were always missing for an OpenAI-compatible provider.
+- **The TypeScript SDK returns user-named keys unchanged over REST (#2944).** `index.scan` returns each indexed value, `kv.scan` each key and `sql.query` each row's column names exactly as the server sent them. They were converted from snake_case to camelCase, so `a_b` came back as `aB`, and an answer holding both kept only one of them.
+- **The per-shard `raft` settings reach every shard (#2951).** `lease_read`, `check_quorum` and `max_in_mem_log_size` now hold for the shards of isolated tenants as for the system shard, and `snapshot_entries` and `compaction_overhead` also for volume tenants. An embedded node's shards take `lease_read` and `check_quorum` too, both on by default. A linearizable read of a database with its own shard no longer pays a heartbeat round while the leader's lease holds. A node with `check_quorum: false` needs `lease_read: false`, or go-quicraft refuses its shards, embedded nodes and tenant shards included.
+- **The read levels and write modes are described as the code serves them (#2951).** `strong`, `linearizable` and `lease_read` share one read path, `follower_read` makes no ReadIndex round trip, and `wal_durable` and `batched` are served exactly like `sync`.
+
+Changed:
+
+- **`server.TenantInfraConfig` takes the `raft` section (#2951).** The field `Raft` replaces `SnapshotEntries` and `CompactionOverhead`, and the option `WithSnapshotSettings` is gone.
+- **A merged last chunk holds the overlap once (#2972).** When the `fixed`
+  chunk strategy merges a last chunk below `chunk_min_size` into the chunk
+  before it, the overlap text is no longer repeated, and the chunk's length is
+  the span of the source text. Documents already ingested keep their chunks
+  until they are ingested again.
+- **The MCP RAG tools refuse JSON they cannot read (#2972).** `qrdb_rag_ingest`
+  with a malformed `metadata` and `qrdb_rag_query` with a malformed `filter`
+  answer a tool error. Before, the document was stored without its metadata,
+  and the query ran without its filter.
+- **`watch.Hub`: a watch from a start revision no longer loses a change notified while it registers (#2974).** This concerns Go programs that attach a history to a hub (`SetHistory`) and notify it with `NotifyPut` or `NotifyDelete`. When the hub had no other watch, a change committed just after the new watch fixed the end of its replay was neither replayed nor delivered live, and the watch reported no error. The server's own store notifies through `Publish`, which was not affected.
+- **A leadership transfer to a replica that has just restarted completes instead of timing out (#2976).** For one election timeout after a restart a replica ignores the leader's request to take over, and the request was sent only once. `qrdb admin member transfer-leadership` answered a timeout with leadership where it was, and moving a replica off the node that leads its group could not hand leadership over first. On both paths the node now sends the request once more, from 2.5 seconds after the first and within the same 5 second bound; a repeat the node cannot send yet is tried again and does not count. Before it repeats the request for a scale-down or a replica move it checkpoints the leases again, so they do not outlive their TTL by the time the first request took to lapse. A node also tries a refused renewal of its membership record again after half a second instead of at the next 3 second tick, so repeated transfers no longer let a running node's record expire.
+- **A watch's progress mark never arrives inside a transaction (#2982).** A native watch (not the etcd endpoints) opened with a start revision and `progress_notify` could receive a progress mark for a transaction of which it had only some of the changes. A client that resumed after that mark lost the rest. The change shipper stores the mark as its position, so a replica whose stream ended at that point missed the change without an error. The mark now follows every matching change at or below its revision.
+- **An embedded clustered node's feature gate logs to the node's logger (#2984).** With `node.WithLogger`, the messages about a held-up upgrade or a refused replica go to that logger. They went to `slog.Default()`.
+- **`qrdb kv` help names every read level (#2984).** The `--consistency` help of `kv get`, `kv list`, `kv exists` and `kv range` now also names `follower_read`, and `stale` as the alias of `eventual`.
+- **A gRPC forward to a slow replica no longer closes its own connection
+  (#3045).** The forwarding node gave each connection attempt only the
+  reconnect delay, 100ms at first, instead of half of
+  `replica_forwarding.timeout`. A handshake slower than that was cut off and
+  started again, and one that finished just as the delay passed was closed and
+  used all the same: the caller got `Unavailable` with "use of closed network
+  connection". A handshake now has the whole connection budget, and an attempt
+  that reaches it fails before a request is sent on it, also when a later
+  forward waits on the attempt an earlier one started.
+- **The MCP backup tools refuse a shard list they cannot read in full (#3046).**
+  `qrdb_backup_create` (`shard_ids`) and `qrdb_backup_restore`
+  (`target_shards`) dropped an element that was not a number, converted a
+  negative or fractional one, and read a value that was not an array as an
+  empty list, which selects every shard: `"target_shards": ["3"]` restored all
+  of them. Each is now refused with an error naming the argument, before
+  anything is backed up or restored. An absent, null or empty list still
+  selects all shards.
+- **The Go SDK's transports refuse or carry what they were given (#3046).** `WatchPrefix("")` over gRPC and unix watches every key. The MCP transport refuses a retention that is not a whole number of seconds and ends a watch the tool refuses instead of polling it for ever. QUIC calls before `Connect` return a `ConnectionError`, and QUIC refusals keep their status, reason and retry delay for `errors.As`; the `Method` of such a `RequestError` is now the wire method, such as `tenant.Get`. The REST barrier and ceremony verbs refuse a nil request, and REST time-series calls refuse a tag the query form cannot carry. `CreateNamespace` over gRPC, unix and QUIC reads the vector index type in any case and refuses an unknown one instead of building HNSW.
+- **The TypeScript SDK enrols an auth factor (#3046).** `AuthFactorClient.enrollFactor` sends `subject` as `user_id`, the field the server reads. It sent it as `subject`, so the server refused every enrolment with 400.
+- **`qrdb watch` exits non-zero when the server ends the watch (#3046).** A watch the server canceled after the stream opened, for example because its start revision was compacted, printed `watch canceled: <reason>` on stdout and exited 0, so a script read the failed watch as a success. The command now prints the error on stderr and exits non-zero, as it already did for a watch refused at open. Reaching `--timeout` or pressing Ctrl-C still exits 0.
+- **An HNSW index finds every vector inserted into it (#3099).** A vector inserted where its neighbours were already at their connection limit could end with no link to it: it was stored and counted, but no similarity search returned it. An index built before this release keeps such gaps while it is in memory; `RebuildIndex` builds it again without them.
+- **A query on the leading fields of a compound index returns its records
+  (#3131).** On an embedded store, `A = ? AND B = ?` over a compound index on
+  `(A, B, C)` returned no rows and no error. The planner now scans the index
+  prefix; a query that names every field keeps the exact lookup.
+- **An indexed SQL query on an entity table returns its rows (#3134).** The
+  table asked for the index by the field's JSON name, which no index has, and
+  the query failed with `IndexLookupError`. It now uses the name the DAO
+  registers. A query for `NULL` no longer leaves rows out, a failed read of an
+  indexed row fails the query, and a node without an index subsystem scans.
+- **`CREATE UNIQUE INDEX` over duplicate values is refused (#3135).** The
+  statement, and `ALTER TABLE ... ADD UNIQUE INDEX`, used to succeed when rows
+  of the table already shared a value, and a lookup through the index then
+  returned only one of them. It now fails with the duplicate-key error (1062)
+  and leaves no index behind. Any other `CREATE INDEX`, and the index a foreign
+  key adds, is also taken out again when its build fails. An index that was
+  already built over duplicates stays wrong until it is dropped and created
+  again; the new `CREATE UNIQUE INDEX` is refused until the duplicates are gone.
+- **A Raft snapshot of a concurrent, high-performance or disk replica holds the state of the index it is labelled with (#3136).** These replicas captured nothing when the snapshot was prepared and wrote whatever the store held at the time of the save, so entries applied in between were in the snapshot. A replica that restored it applied those entries again, and a guarded write could then decide the other way. The state is now captured when the snapshot is prepared. The format of the snapshot is unchanged. While the state is captured, writes wait: for one pass over the keys in the concurrent and high-performance replicas, and for the storage to take its snapshot in the disk replica, which on file and object storage means reading every entry into memory.
+- **`file` and `objstore` engines: a replayed batch commit removes every key of its range delete (#3137).** This concerns Go programs that buffer `DeleteRange` in a storage batch. When the commit failed after its journal was published, the replay at the next write or open removed only the range's first key and reported success. The range is now expanded to single-key deletes before the journal is written. The journal format is unchanged, so an earlier version can still replay it.
+- **The TypeScript SDK returns and stores user-named keys unchanged over the Wails transport (#3140).** `collection.insertDocument` and `collection.updateDocument` store the fields of a document as written, and `collection.getDocument` and `collection.listDocuments` return them as stored. They were converted between camelCase and snake_case, so `{firstName: 1}` was stored as `{first_name: 1}`. `kv.scan` returns each key, and `sql.query` each row's column names, exactly as the server sent them. Documents written earlier over this transport keep their renamed fields: they are now returned as `first_name`, and an application that needs the original names must write those documents again.
+- **A node without volume pools no longer writes to an idle store (#3172).** It
+  wrote its empty volume report every 5 seconds, so the store's revision moved
+  with no client activity. It now writes that report once at start, replacing
+  any it left before a restart, and again only when its pools change. A node
+  that names pools reports every 5 seconds as before.
+- **An embedded node keeps reporting its volume pools after its boot context
+  ends (#3172).** The Go SDK's node tied the report to the context passed at
+  boot, so cancelling that context after a successful boot let the report
+  expire and the node's pools read as `no report`.
+- **A tagged release writes its SBOMs again (#3179).** `make sbom` and `make sbom-image` passed a variable the Makefile no longer defines, so the release runs since v0.59.55-alpha failed and those tags have no release assets.
+- **A finished `qrdb init` always answers (#3249).** The init unseals the node,
+  and the sealed-window listener that carries its answer then stops. Over
+  native QUIC the listener closed the connection 2 s after it had written the
+  answer, read or not, so a client slower than that lost the admin credential
+  with "server shutting down" and no second init could return it; a stopping
+  listener now waits its whole 5 s grace period for the client to acknowledge.
+  Over HTTP/3 the REST listener cut off the requests it was still answering; it
+  now finishes them within the same 5 s it gives HTTP/2. Both hold for every
+  request a stopping node has accepted, not only an init.
+- **A Shamir database create without share-holder custody is always a permanent refusal (#3250).** On a loaded node the refusal could come after the 10 s create deadline and was then answered as `DatabaseCreateTimeoutError` (503 / `UNAVAILABLE`), telling the caller to retry a create that can never succeed. The database manager now checks custody before it writes a directory or a catalog record, and the refusal stays `ShamirCustodyNotConfiguredError` (409 / `FAILED_PRECONDITION`) even when the deadline has passed. A create the deadline cuts short is still the retryable timeout.
+- **Every path that creates a tenant refuses an ID that cannot be a SPIFFE
+  trust domain (#3293).** Only onboarding checked it: `CreateTenant` on the
+  tenant service accepted an upper-case letter, or the cluster's own trust
+  domain, and made a tenant no client certificate could ever name. Both are now
+  refused with `*tenant.TenantTrustDomainError` before anything is stored.
+  Stored tenants are not changed.
+- **A clustered node's capability report lists a gated feature only once the cluster has activated it (#3307).** `activeFeatures` named every feature of the build on a clustered node, active or not. A member add through the admin service is now also proposed only on the system-shard configuration its admission checked, so two adds at the same time cannot both pass the release check.
+- **A time-series read with wrong arguments is answered as an invalid argument
+  (#3504).** A range whose end is before its start, a zero timestamp, an empty
+  metric, a percentile outside 0 to 100 or an unknown aggregation that the
+  store refused came back as an internal error, a 500 on REST. It is now a 400
+  on REST and `INVALID_ARGUMENT` on gRPC, Unix, QUIC and MCP, as a refused
+  write already was.
+- **The Go SDK's tenant database client creates databases over REST (#3555).**
+  `TenantDatabaseClient.CreateDatabase` names its tenant in the request, and
+  the REST server refused the member `tenantId` with 400. The server now
+  accepts and discards it, as the embedded transport and QUIC do: a new
+  database belongs to the caller's authenticated tenant, whatever tenant the
+  request names. Every other unknown member is still refused with 400. The
+  REST request carries no `mode` and no `connection`, so the SDK's REST client
+  now refuses a create that sets either, before sending, with a
+  `transport.ConfigError` naming the field.
+- A system encryption migration that fails after its caller stopped waiting is logged.
+- **An index lookup returns the keys of exactly the given value (#3622).** On a
+  text index without key order, a lookup of `x` also returned the keys whose
+  value is `x:a`, and a unique index refused `x` for one key while another held
+  only `x:a`. Stored entries do not change.
+- **A unique numeric index refuses a number another key holds (#3630).** The
+  index looked the number up in a form it does not store, found nothing and
+  accepted the second key. It now looks up the stored form, in single writes
+  and in batches. A unique numeric index created over records that already
+  hold a number twice indexes the first of them and logs the other, as a
+  unique text index does. The entries on disk keep their form. A transaction
+  or batch proposed before the cluster feature `ordered-unique-check` is
+  enabled keeps the outcome it had.
+- **A user or role slot whose return fails is no longer lost (#3644).** When a delete or a failed create could not give its unit of `max_users` or `max_roles` back, the error was dropped and the unit stayed counted for good, so the tenant was refused below its limit. The failure is now logged with the tenant and the resource, and the node that owes the unit returns it before the tenant's next create of the same kind. The owed unit is kept in memory: one that is still owed when the node stops stays counted.
+- **A database setting just updated is no longer put back by an older catalog read (#3671).** After an update of a database's etcd, MySQL, PostgreSQL or SQL setting, the node that made it could return to the setting from before the update, when a lookup, a list or the catalog watch had read the database's record before the update wrote it: the etcd listener just started then stopped, with a success answer already given. A node now takes a changed setting from its catalog record only if no update was made on that node since the record was read. A setting written through another node is still followed.
+- **A member add sent to a follower reaches the leader (#3796).** A node that
+  does not lead the shard forwards the add at once. It used to check the new
+  member and claim its release first; when that took longer than the request
+  allowed, the add failed with a timeout and the leader never saw it.
+
+### Security
+
+- **Destroying a named data key removes it from the store's history (#2905).**
+  The earlier revisions of the key's record held its wrapped keys until the
+  next compaction. The destroy now removes them in the same step, and a read at
+  such a revision is refused as compacted. Until every node of the cluster runs
+  this release, the destroy is refused as unavailable and nothing is cleared.
+  To remove the history of a key destroyed by an earlier release, destroy it
+  again. Snapshots and backups taken before still hold the wrapped keys. Every
+  destroy is now recorded in the audit log as `dek.key_destroy`; with the
+  fail-closed audit policy it is refused when the record cannot be written.
+
 ## [0.59.1-alpha] - 2026-12-18
 
 ### Fixed
