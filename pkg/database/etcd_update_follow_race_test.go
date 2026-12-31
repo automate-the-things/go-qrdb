@@ -394,7 +394,7 @@ func TestFollowCatalogRecord_KeepsAnEtcdUpdateRecordedDuringItsSecondRead(t *tes
 	updated := make(chan error, 1)
 	f.mgr.SetCatalog(&secondGetCatalog{Catalog: f.cat, second: func(meta DatabaseMeta) (DatabaseMeta, error) {
 		// UpdateEtcd resolves the database without a catalog read, so this
-		// update's only catalog call is its write.
+		// update calls the catalog only to write the record and read it back.
 		go func() { updated <- f.mgr.UpdateEtcd("orders", &EtcdConfig{}) }()
 		select {
 		case err := <-updated:
@@ -417,5 +417,69 @@ func TestFollowCatalogRecord_KeepsAnEtcdUpdateRecordedDuringItsSecondRead(t *tes
 		if etcdEnabled(cfg) {
 			t.Errorf("observer was told the replaced setting %+v", cfg)
 		}
+	}
+}
+
+// The observer is told an adopted setting once the database is in line with
+// its record: the fence a drop rolled back through another node is cleared and
+// the entry is current, so the listener it starts can resolve the database.
+func TestFollowCatalogRecord_TellsTheObserverOnceTheDatabaseIsInLine(t *testing.T) {
+	f := newEtcdFollowFixture(t)
+	f.record(t, func(meta *DatabaseMeta) { meta.Protocol.Etcd = &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:1"} })
+	told := 0
+	f.mgr.SetEtcdObserver(func(_, _ string, _ *EtcdConfig) error {
+		if told++; told == 1 {
+			return nil // the setting held when the observer is set
+		}
+		if f.db.Dropping() || f.db.obsolete.Load() {
+			t.Errorf("observer told while dropping = %v, obsolete = %v, want neither", f.db.Dropping(), f.db.obsolete.Load())
+		}
+		return nil
+	})
+	f.db.SetDropping(true)
+	f.db.obsolete.Store(true)
+	if err := f.follow(); err != nil {
+		t.Fatalf("FollowCatalogRecord: %v", err)
+	}
+	if told != 2 {
+		t.Errorf("observer was told %d settings, want the held one and the adopted one", told)
+	}
+}
+
+// overtakenCatalog answers every Get whatever its context, and runs overtake
+// after each.
+type overtakenCatalog struct {
+	Catalog
+	overtake func()
+}
+
+func (c *overtakenCatalog) Get(ctx context.Context, tenantID, name string) (DatabaseMeta, error) {
+	meta, err := c.Catalog.Get(context.WithoutCancel(ctx), tenantID, name)
+	c.overtake()
+	return meta, err
+}
+
+// A follow whose every read is overtaken by another change here ends with its
+// context instead of reading the record on and on.
+func TestFollowCatalogRecord_EndsWithItsContextWhenEveryReadIsOvertaken(t *testing.T) {
+	const cancelAt, giveUpAt = 3, 20
+	f := newEtcdFollowFixture(t)
+	f.record(t, func(meta *DatabaseMeta) { meta.Protocol.Etcd = nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gets := 0
+	f.mgr.SetCatalog(&overtakenCatalog{Catalog: f.cat, overtake: func() {
+		if gets++; gets < giveUpAt {
+			f.db.UpdateProtocol(ProtocolConfig{MySQL: gets%2 == 0})
+		}
+		if gets == cancelAt {
+			cancel()
+		}
+	}})
+	if err := f.mgr.FollowCatalogRecord(ctx, "tenant-a", "orders"); !errors.Is(err, context.Canceled) {
+		t.Errorf("FollowCatalogRecord = %v after %d reads, want context.Canceled", err, gets)
+	}
+	if !f.etcdOn() {
+		t.Error("an overtaken record was adopted")
 	}
 }
