@@ -28,6 +28,8 @@ type Op string
 const (
 	// OpSchedule records the schedule a run plays, seed included.
 	OpSchedule Op = "schedule"
+	// OpCheck records a window's targets being checked before its fault.
+	OpCheck Op = "check"
 	// OpInject records a window's fault being injected.
 	OpInject Op = "inject"
 	// OpHeal records a window's fault being healed.
@@ -92,6 +94,12 @@ type Player struct {
 	// Recorder receives the events; it is required, because a run with no
 	// record proves nothing.
 	Recorder Recorder
+	// Check, if set, runs before each window's fault and is recorded with
+	// its own time, so the fault's record holds the fault alone. Its error
+	// keeps the fault from being injected, and so does a check that leaves
+	// less than half of the window: a fault held for a fraction of its
+	// length did not exercise the window.
+	Check func(ctx context.Context, w Window, targets []Target) error
 	// Clock is the time source; nil is the system clock.
 	Clock Clock
 	// HealTimeout bounds each heal; zero is DefaultHealTimeout.
@@ -101,8 +109,8 @@ type Player struct {
 // Play runs s. Every name in it is resolved before the first fault, and a
 // fault is healed however its window ends: elapsed, failed to inject, or
 // cancelled. A heal runs on a context detached from ctx, so a cancelled run
-// still heals. Play stops at the first failed inject or heal, because a
-// fault that did not happen makes the run vacuous and one that did not heal
+// still heals. Play stops at the first failed check, inject or heal, because
+// a fault that did not happen makes the run vacuous and one that did not heal
 // invalidates everything after it.
 func (p *Player) Play(ctx context.Context, s Schedule) error {
 	if p.Recorder == nil {
@@ -151,6 +159,19 @@ func (p *Player) Play(ctx context.Context, s Schedule) error {
 		}
 		n := plan[i].nemesis
 		ev := Event{Window: i, Nemesis: w.Nemesis, Targets: w.Targets}
+
+		if p.Check != nil {
+			ev.Op = OpCheck
+			record(withPhase(ev, PhaseInvoke, nil))
+			err := p.Check(ctx, w, plan[i].targets)
+			if left := begin.Add(w.Start + w.Length).Sub(clock.Now()); err == nil && left < w.Length/2 {
+				err = &WindowError{Nemesis: w.Nemesis, Left: max(left, 0), Length: w.Length}
+			}
+			record(withPhase(ev, phaseOf(err), err))
+			if err != nil {
+				return err
+			}
+		}
 
 		ev.Op = OpInject
 		record(withPhase(ev, PhaseInvoke, nil))

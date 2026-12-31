@@ -112,7 +112,7 @@ func TestExampleTargetsWatchEveryNode(t *testing.T) {
 	if err := json.NewDecoder(openExample(t, "targets.json")).Decode(&targets); err != nil {
 		t.Fatalf("decode targets.json: %v", err)
 	}
-	want := []string{"ssh", "{{.Vars.host}}", "--", "docker", "inspect", "--type", "container", "{{.Vars.container}}"}
+	want := []string{"ssh", "{{.Vars.host}}", "--", "docker", "inspect", "--type", "container", "--format", "{{shquote stateFormat}}", "{{.Vars.container}}"}
 	if !slices.Equal(targets.State, want) {
 		t.Fatalf("state = %q, want %q", targets.State, want)
 	}

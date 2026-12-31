@@ -64,18 +64,15 @@ Proves the node watch against a real container runtime
 local docker, kills one, lets another run out of its 64 MB of memory, and
 checks that each ends a run whose verdict names the node, the exit code, the
 out-of-memory flag and the end time. It needs no cluster and removes its
-containers. It runs `TestContainerExitEndsTheRun` under the tags
+containers. It builds the image they run itself, with
+`make cluster-proof-fault-image`, and takes no other, so it has no variables. It
+runs `TestContainerExitEndsTheRun` under the tags
 `codec_json,raft,clusterproof,clusterproof_container`.
 
-| Variable | Type | Default | Required | Meaning |
-|---|---|---|---|---|
-| `PROOF_EXIT_IMAGE` | image | `clusterproof-fault:$(BUILD_VERSION)` | no | the image the containers run; it needs `sh`, `sleep` and `tail` |
-
 Exit codes: `0` when both exits were reported. Any other code is a failure,
-and that includes a missing image or no docker. The target never skips.
+and that includes a failed image build or no docker. The target never skips.
 
 ```sh
-make cluster-proof-fault-image
 make cluster-proof-exit
 ```
 

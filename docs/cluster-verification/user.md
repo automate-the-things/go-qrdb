@@ -88,7 +88,8 @@ had not caught up, the run exits `2` rather than passing.
   passphrase or shares on the node side of that command: they must not be in
   the targets file, and the harness never sees them.
 - A `state` command in the targets file, which prints
-  `docker inspect --type container` of the node's container. With it the soak
+  `docker inspect --type container` of the node's container, limited to the
+  fields the harness reads by `--format {{stateFormat}}`. With it the soak
   ends as soon as a node exits by itself and records how the container ended
   ([engineering.md](engineering.md#the-node-watch)); without it such an exit
   shows only as a fault that failed or a node that did not recover.
@@ -326,7 +327,8 @@ without needing a cluster.
 - `history.jsonl` — every operation each client called and how it returned.
   `indeterminate` means the client could not tell whether the operation was
   applied; it is never counted as a loss.
-- `nemesis.jsonl` and `timeline.jsonl` — every inject and heal, alone and
+- `nemesis.jsonl` and `timeline.jsonl` — every check of a fault's targets,
+  inject and heal, alone and
   merged with the operations on the run's clock.
 - `timings.json` — throughput and latency overall, outside and inside fault
   windows, and per window the first acknowledged write after the fault and
@@ -343,6 +345,9 @@ without needing a cluster.
 | exit `2`, "node ... exited by itself", "killed for lack of memory" | the kernel killed a process in the container at its memory cap | compare the node's cap with its use; keep the bundle and the node's log |
 | exit `2`, "node ... exited by itself", "not killed for lack of memory" | the server exited or was killed from outside: `137` is SIGKILL, `143` SIGTERM, `2` a Go panic | read the end of that node's log up to the end time in the reason; keep the bundle |
 | exit `2`, "cannot tell whether its server is running" | the targets file's `state` command failed five times in a row | run the command by hand; it must print one container's `docker inspect` |
+| exit `2`, "nemesis check of ... failed", "is not known to run" | the `state` command failed just before a fault that can stop the node, so the fault was not injected | the reason ends with the command and its exit status; run it by hand |
+| exit `2`, "window not exercised" | the `state` command, or the heal before, was so slow that less than half of the fault's window was left | make the command faster, or raise `schedule.min_length` and `schedule.min_gap` |
+| exit `2`, "the last read of its state was inconclusive" | the `state` command did not answer at the end of the run | run the command by hand; check the node's host |
 | exit `2`, "a fault did not heal" | the harness lost access to a node mid-fault | heal the fault by hand (the reason names it), restore access, rerun |
 | exit `2` before the run, `PROOF_SEAL` | no seal type given, or one the release does not ship | set `PROOF_SEAL` to `none`, `passphrase` or `shamir` |
 | exit `2` before the run, `PROOF_TARGETS unseal` | `kill` under a sealed type with no `unseal` command | add the `unseal` template to the targets file |

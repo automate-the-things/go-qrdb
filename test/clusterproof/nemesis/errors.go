@@ -15,7 +15,10 @@
 
 package nemesis
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 var (
 	// ErrUnsupported reports that a target cannot perform the primitive a
@@ -83,15 +86,20 @@ func (e *CommandError) Error() string {
 
 func (e *CommandError) Unwrap() error { return e.Err }
 
-// StateError reports a state command whose output does not say whether the
-// server is running.
+// StateError reports a node whose server state could not be read: the state
+// command failed, or its output does not say whether the server is running.
+// It is written into the evidence of a run, so neither it nor an error it
+// wraps holds what the command printed: that is the runtime's own text, which
+// may carry the container's configuration.
 type StateError struct {
+	Node   string
 	Reason string
-	Err    error
+	// Err is the command's failure without its output, if it failed.
+	Err error
 }
 
 func (e *StateError) Error() string {
-	msg := "nemesis: " + e.Reason
+	msg := "nemesis: state of node " + e.Node + ": " + e.Reason
 	if e.Err != nil {
 		msg += ": " + e.Err.Error()
 	}
@@ -99,6 +107,19 @@ func (e *StateError) Error() string {
 }
 
 func (e *StateError) Unwrap() error { return e.Err }
+
+// WindowError reports a window whose fault was not injected because too
+// little of the window was left once its targets had been checked.
+type WindowError struct {
+	Nemesis string
+	Left    time.Duration
+	Length  time.Duration
+}
+
+func (e *WindowError) Error() string {
+	return "nemesis: " + e.Nemesis + " window not exercised: " + e.Left.String() + " of its " +
+		e.Length.String() + " left after the check of its targets"
+}
 
 // RefusedError reports a target whose clock-rate subcommand refused to
 // change its clock. Reason is the refusal its exit status reports

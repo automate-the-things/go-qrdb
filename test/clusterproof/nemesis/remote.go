@@ -17,6 +17,7 @@ package nemesis
 
 import (
 	"context"
+	"errors"
 	"syscall"
 )
 
@@ -34,7 +35,7 @@ import (
 //	Signal:  ssh {{.Vars.host}} -- docker kill --signal={{.Signal}} {{.Vars.container}}
 //	Restart: ssh {{.Vars.host}} -- docker start {{.Vars.container}}
 //	Unseal:  ssh {{.Vars.host}} -- {{.Vars.unsealCommand}}
-//	State:   ssh {{.Vars.host}} -- docker inspect --type container {{.Vars.container}}
+//	State:   ssh {{.Vars.host}} -- docker inspect --type container --format {{shquote stateFormat}} {{.Vars.container}}
 //
 // one argv element per word.
 type RemoteConfig struct {
@@ -59,8 +60,9 @@ type RemoteConfig struct {
 	// in the operator's command; the harness never holds it.
 	Unseal []string
 	// State prints the server container's state as the JSON array `docker
-	// inspect --type container` prints (see [StateReader]). It is optional:
-	// a node without it is not watched for an exit.
+	// inspect --type container` prints (see [StateReader]); {{stateFormat}}
+	// is the --format text that limits it to the fields the harness reads.
+	// It is optional: a node without it is not watched for an exit.
 	State []string
 	// Runner runs the rendered commands; nil is [CommandRunner].
 	Runner Runner
@@ -191,16 +193,20 @@ func (r *RemoteTarget) Unseal(ctx context.Context) error {
 }
 
 // State reads the node's server state through the State template. A target
-// configured without one returns an error wrapping [ErrUnsupported].
+// configured without one returns an error wrapping [ErrUnsupported]. Any
+// other error is a [StateError], which never holds the command's output.
 func (r *RemoteTarget) State(ctx context.Context) (ServerState, error) {
 	if r.state == nil {
 		return ServerState{}, &ConfigError{Field: "remote target " + r.node + " state", Reason: "no state command is configured", Err: ErrUnsupported}
 	}
 	out, err := r.run(ctx, r.state, r.data(nil, ""), nil)
-	if err != nil {
-		return ServerState{}, err
+	if cmdErr, ok := errors.AsType[*CommandError](err); ok {
+		err = &CommandError{Argv: cmdErr.Argv, Err: cmdErr.Err}
 	}
-	return parseState(out)
+	if err != nil {
+		return ServerState{}, &StateError{Node: r.node, Reason: "the state command failed", Err: err}
+	}
+	return parseState(r.node, out)
 }
 
 func (r *RemoteTarget) run(ctx context.Context, t *Template, data remoteData, inner []string) ([]byte, error) {

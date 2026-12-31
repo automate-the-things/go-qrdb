@@ -259,7 +259,7 @@ Unknown fields are refused.
 | Field | Meaning |
 |---|---|
 | `exec`, `signal`, `restart`, `unseal` | the `RemoteTarget` templates (`unseal` optional, required for `kill` and `disk-full` under a sealed type), one argv element per word, rendered with `{{.Node}}`, `{{.Vars.<name>}}`, `{{shquote .Argv}}` (the fault's command, for `exec`) and `{{.Signal}}` (`KILL`, `STOP`, `CONT`, for `signal`) |
-| `state` | optional `RemoteTarget` template that prints the server container's state as the JSON array of `docker inspect --type container`, rendered like `restart`; without it a node is not watched ([The node watch](#the-node-watch)) |
+| `state` | optional `RemoteTarget` template that prints the server container's state as the JSON array of `docker inspect --type container`, rendered like `restart`; `{{stateFormat}}` is the `--format` text that limits the output to the five fields the harness reads, and `{{shquote stateFormat}}` the same for a remote shell; without `state` a node is not watched ([The node watch](#the-node-watch)) |
 | `disk_exec` | optional `RemoteTarget` template the `disk-full` fill and free steps use instead of `exec`, rendered like `exec`; it reaches the node's data directory without joining the node's network namespace, so the free step still runs when the server has exited on a full disk |
 | `nodes.<name>.vars` | the node's template variables: its host, container name and so on; every `PROOF_NODES` name needs an entry and no other name may have one |
 | `nodes.<name>.addresses` | the IPs or prefixes its peers reach it on; required by the partitions |
@@ -282,7 +282,8 @@ A container deployment over ssh might use:
   "signal":  ["ssh", "{{.Vars.host}}", "--", "docker", "kill", "--signal={{.Signal}}", "{{.Vars.container}}"],
   "restart": ["ssh", "{{.Vars.host}}", "--", "docker", "start", "{{.Vars.container}}"],
   "unseal":  ["ssh", "{{.Vars.host}}", "--", "{{.Vars.unseal_command}}"],
-  "state":   ["ssh", "{{.Vars.host}}", "--", "docker", "inspect", "--type", "container", "{{.Vars.container}}"],
+  "state":   ["ssh", "{{.Vars.host}}", "--", "docker", "inspect", "--type", "container",
+              "--format", "{{shquote stateFormat}}", "{{.Vars.container}}"],
   "nodes": {
     "node-1": {"vars": {"host": "db1.example.com", "container": "qrdbd", "fault_image": "<fault-image>",
                         "unseal_command": "<install-dir>/bin/unseal-node"},
@@ -314,11 +315,35 @@ by itself:
 `kill`, `kill-leader` and `disk-full` can stop a server. Each says which nodes
 it holds, from just before its inject until its heal has succeeded; a node it
 holds is not reported. Every other fault leaves the server running, so an exit
-under one is the server's own. A fault is not injected into a node that has
-already exited: its heal would restart the container, which clears the exit
-code.
+under one is the server's own.
 
-A read that fails is repeated. After five failures in a row the run ends with
+The reads before a fault are a `check` event of their own in `nemesis.jsonl`,
+before the fault's `inject`, so the timings give the fault only its own time.
+The targets are read side by side, for at most a third of the window and never
+more than 10 seconds. The fault is not injected, the run ends, and the failed
+`check` says why, when:
+
+- a target has already exited: the fault's heal would restart the container,
+  which clears the exit code;
+- the fault can stop its targets and no read says that each of them runs
+  (`node <name> is not known to run`): it could hide an exit. A failed read is
+  repeated while the check lasts. Before any other fault a failed read is left
+  to the reads every 2 seconds;
+- less than half of the window is left (`window not exercised`): a fault held
+  for a moment proves nothing.
+
+The last read of the nodes has a share of the time the run allows for its
+heals and checks after the load: a quarter of it, at most 30 seconds, kept
+free also when the run ended early or a check stalled. A node it cannot read in that
+time makes the verdict invalid with `node <name>: the last read of its state
+was inconclusive`, and the bundle is written.
+
+A read that fails is recorded with the node, the command and its exit status,
+never with what the command printed: the whole output of `docker inspect`
+holds the container's environment. With `--format {{stateFormat}}` that output
+does not leave the node's host at all.
+
+During the run a read that fails is repeated. After five failures in a row the run ends with
 `node <name>: cannot tell whether its server is running`, since a node nobody
 can watch must not pass for a running one. `run.json` lists the nodes that
 were watched under `watched`.
@@ -327,7 +352,7 @@ The watch cannot see:
 
 - an exit of the `disk-full` target inside its own window, which counts as the
   fault's fail-stop;
-- an exit between the last read and a kill of the same node: the kill's own
+- an exit between the check and a kill of the same node: the kill's own
   inject error is then the only record;
 - a server that a supervisor restarts between two reads. Run the containers
   without a restart policy, as `cluster-proof-boot` does.
@@ -614,7 +639,7 @@ The evidence bundle is one directory per run. Every JSON file carries a
 |---|---|
 | `manifest.json` | the harness's version, commit and Go version, the creation time, and the SHA-256 of every other file |
 | `history.jsonl` | the full history (recorded) |
-| `nemesis.jsonl` | every nemesis event — the schedule, then each inject and heal with its phase, window, targets and error — with its time on the history's clock (recorded) |
+| `nemesis.jsonl` | every nemesis event — the schedule, then each check of a fault's targets, inject and heal with its phase, window, targets and error — with its time on the history's clock (recorded) |
 | `run.json` | the run's inputs and what it observed outside the history: nodes, duration, faults, seed, `seal` (the `PROOF_SEAL` type), schedule, the workload without its credentials, the declared read mode, the workload's counts, the E3 and E4 observations, the nodes watched, every node that exited by itself, and the run's own errors, unhealed faults and interruption (recorded) |
 | `nodes/<name>/node.json` | each node's address, version and configuration SHA-256, or `not available` and why (recorded) |
 | `timeline.jsonl` | every call, return and nemesis event on the one clock, in order (derived) |
