@@ -23,7 +23,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -674,6 +676,11 @@ func printEnvelope(resp *transport.ShareClaimCompleteResponse) error {
 	if err != nil {
 		return fmt.Errorf("the envelope was not delivered: %w", err)
 	}
+	// Unless SIGPIPE is notified, a write to a standard output or standard error
+	// whose reader has gone ends the process instead of returning EPIPE.
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
+	defer signal.Stop(sigpipe)
 	_, outErr := outputWriter.Write(printed)
 	if outErr == nil {
 		return nil

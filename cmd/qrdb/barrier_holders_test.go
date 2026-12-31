@@ -28,10 +28,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -933,6 +935,48 @@ func TestWriteEnvelope_FailedPrintFallsBackToStderr(t *testing.T) {
 				t.Errorf("err = %v, want both print errors and %q", err, undelivered)
 			}
 		})
+	}
+}
+
+// brokenStdoutEnv makes TestWriteEnvelope_BrokenStdoutPipe run as the command
+// whose standard output has no reader.
+const brokenStdoutEnv = "QRDB_TEST_BROKEN_STDOUT"
+
+// TestWriteEnvelope_BrokenStdoutPipe: when the reader of standard output has
+// gone, the envelope of a failed write reaches standard error in full. A later
+// write to standard output ends the process with SIGPIPE, as before.
+func TestWriteEnvelope_BrokenStdoutPipe(t *testing.T) {
+	if os.Getenv(brokenStdoutEnv) != "" {
+		_, err := failWriteEnvelope(t, "table", os.Stdout, os.Stderr, func(string) {})
+		_, _ = fmt.Fprintln(os.Stderr, "Error:", err)
+		_, err = os.Stdout.WriteString("more")
+		t.Fatalf("a write to the broken standard output returned %v", err)
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWriteEnvelope_BrokenStdoutPipe$")
+	cmd.Env = append(os.Environ(), brokenStdoutEnv+"=1")
+	cmd.Stdout, cmd.Stderr = writer, &stderr
+	err = cmd.Run()
+	if got, err := holderFormats["table"](stderr.Bytes()); err != nil || !bytes.Equal(got, lostEnvelope.Envelope) {
+		t.Errorf("standard error has %q, which decodes to %q, %v; want the envelope", stderr.String(), got, err)
+	}
+	if !strings.Contains(stderr.String(), "the envelope is on standard error") {
+		t.Errorf("standard error has %q, want it to say where the envelope is", stderr.String())
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("the command ended with %v, want SIGPIPE", err)
+	}
+	if status, ok := exit.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGPIPE {
+		t.Errorf("the command ended with %v, want SIGPIPE", err)
 	}
 }
 
