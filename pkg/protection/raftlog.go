@@ -33,6 +33,9 @@ type raftShardSource interface {
 // It is nil, not stated, on a node that runs no Raft log, and for a tenant
 // with a store of its own (tenant.IAMBehindTenantBarrier) none of whose shards
 // runs here: which log they write to is then not known.
+//
+// The answer describes the moment of the call: a shard can start, stop or take
+// a dedicated log afterwards.
 func (r *Reporter) raftLog(tenantID string, isolation tenant.IsolationType) *RaftLogProtection {
 	if r.RaftLog == nil {
 		return nil
