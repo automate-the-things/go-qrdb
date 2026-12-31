@@ -2113,10 +2113,10 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 
 // recordEtcd applies etcd to db in memory and in its catalog record, as one
 // step against adoptRecorded: a lookup or a follow of the record on this node
-// adopts neither the record as it was before nor an in-between state.
+// adopts neither the record as it was before nor an in-between state. One that
+// meets the update waits for it no longer than its own context lasts.
 func (m *Manager) recordEtcd(db *Database, etcd *EtcdConfig) error {
-	db.settingsMu.Lock()
-	defer db.settingsMu.Unlock()
+	defer db.beginEtcdUpdate()()
 	db.UpdateEtcd(etcd)
 	return m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd })
 }

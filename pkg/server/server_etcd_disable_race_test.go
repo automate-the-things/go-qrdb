@@ -184,3 +184,64 @@ func TestApplyEtcdConfig_DisableDoesNotAnswerAnotherSettingsFailure(t *testing.T
 		t.Errorf("applyEtcdConfig(enabled) on a stopped server = %v, want %v", err, errEtcdServerStopped)
 	}
 }
+
+// TestApplyEtcdConfig_DelayedDisableKeepsTheListenerOfANewerEnable delivers a
+// disable's notification after a newer enable has started the listener, on a
+// node where no listener can start any more: the running one already serves
+// the database's setting, so it is left alone and goes on serving. A listener
+// whose setting or database has changed is still replaced.
+func TestApplyEtcdConfig_DelayedDisableKeepsTheListenerOfANewerEnable(t *testing.T) {
+	t.Cleanup(saveEtcdFns())
+	mgr := newEtcdPathManager(t)
+	ctx := etcdPathCtx()
+	if _, err := mgr.CreateForTenant(ctx, raftDB(etcdListenCfg)); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	f := newEtcdScopeFixture(t, true, WithDatabaseManager(mgr))
+	t.Cleanup(func() { f.srv.StopEtcd("acme", "app") })
+	apply := func(cfg *database.EtcdConfig) {
+		t.Helper()
+		if err := f.srv.applyEtcdConfig("acme", "app", cfg); err != nil {
+			t.Fatalf("applyEtcdConfig(%+v): %v", cfg, err)
+		}
+	}
+	apply(etcdListenCfg)
+	addr := f.srv.EtcdAddr("acme", "app")
+	assertEtcdAddrServing(t, f.clientTLS, addr)
+
+	startEtcdServerFn = func(*Server, string, string, *database.Database, *database.EtcdConfig) (EtcdProtocolServer, error) {
+		return nil, errors.New("listen address in use")
+	}
+	apply(&database.EtcdConfig{})
+	if got := f.srv.EtcdAddr("acme", "app"); got != addr {
+		t.Fatalf("EtcdAddr after the delayed disable = %q, want the enable's listener %q", got, addr)
+	}
+	assertEtcdAddrServing(t, f.clientTLS, addr)
+
+	// A changed setting moves the listener. The fixture's server is not
+	// started, so the update notifies nothing itself.
+	startEtcdServerFn = startEtcdOn
+	moved := &database.EtcdConfig{Enabled: true, ListenAddr: freeTCPAddr(t)}
+	if err := mgr.UpdateEtcdForTenant(ctx, "app", moved); err != nil {
+		t.Fatalf("UpdateEtcdForTenant(moved): %v", err)
+	}
+	apply(moved)
+	if got := f.srv.EtcdAddr("acme", "app"); got != moved.ListenAddr {
+		t.Fatalf("EtcdAddr after the move = %q, want %q", got, moved.ListenAddr)
+	}
+	assertEtcdAddrRefused(t, f.clientTLS, addr)
+
+	// A database created again under the name gets a listener of its own,
+	// although its setting is the same.
+	old, _ := f.srv.etcdServers.Load(newEtcdServerKey("acme", "app"))
+	if err := mgr.DropForTenant(ctx, "app"); err != nil {
+		t.Fatalf("DropForTenant: %v", err)
+	}
+	if _, err := mgr.CreateForTenant(ctx, raftDB(moved)); err != nil {
+		t.Fatalf("CreateForTenant again: %v", err)
+	}
+	apply(moved)
+	if cur, ok := f.srv.etcdServers.Load(newEtcdServerKey("acme", "app")); !ok || cur == old {
+		t.Errorf("listener of the database created again = %v (running %v), want a new one", cur, ok)
+	}
+}
