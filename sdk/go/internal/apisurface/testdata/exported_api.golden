@@ -1237,6 +1237,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CredentialMigrationConflictError.Policy	fie
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialMigrationConflictError.Value	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialMigrationConflictError.Versions	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialNone	const github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind = 0
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialOwnerKey	const github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind = 3
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialPassphrase	const github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind = 1
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRead	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialRead
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRead.Backend	field github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendDescriptor
@@ -5495,6 +5496,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.AdoptMigratedRootKey	method 
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ArmShamir	method (*T)(ctx context.Context, roster []byte, check []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Audit	method (*T)(action string, outcome string, details map[string]string)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.BeginMigration	method (*T)(ctx context.Context, opts github.com/jeremyhahn/go-qrdb/pkg/seal.MigrationOptions) (*github.com/jeremyhahn/go-qrdb/pkg/seal.MigrationJournal, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.BeginOwnerKeyOpen	method (*T)(ctx context.Context, entry []byte, client github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyAlgorithms) (github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyOpening, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.BeginOwnerKeySeal	method (*T)(ctx context.Context, barrier string, node string, client github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyAlgorithms) (*github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeySeal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.CeremonyDistributor	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/seal.CeremonyDistributor
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.CeremonyOperational	method (*T)(ctx context.Context) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ChangePassword	method (*T)(ctx context.Context, current github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials, next github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
@@ -5511,6 +5514,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Decrypt	method (*T)(cipherte
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Delete	method (*T)(ctx context.Context, key string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.DeleteRecoveryKeys	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.DeleteRootKey	method (*T)(ctx context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.DropOwnerKeyWrap	method (*T)(ctx context.Context, entry []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Encrypt	method (*T)(plaintext []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Encryptor	method (*T)() (github.com/jeremyhahn/go-qrdb/pkg/seal.SymmetricEncrypter, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.EpochBarrier	method (*T)() *github.com/jeremyhahn/go-quicraft/pkg/seal.Barrier
@@ -5518,6 +5522,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Exists	method (*T)(ctx conte
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ExportRecoveryKeyring	method (*T)(ctx context.Context) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ExportSealedBlob	method (*T)(ctx context.Context) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.FinishMigration	method (*T)(ctx context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.FinishOwnerKeyOpen	method (*T)(ctx context.Context, rootKey *github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, next github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyWrap) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.GenerateRecoveryKeys	method (*T)(ctx context.Context, threshold int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/seal.RecoveryKeyResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Get	method (*T)(ctx context.Context, key string) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.GetMasterKey	method (*T)(ctx context.Context) ([]byte, error)
@@ -5553,6 +5558,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAbsent	method (*T)(ctx 
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAllAbsent	method (*T)(ctx context.Context, key string, value []byte, fences ...string) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Quiesce	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce.Gate
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReopenKeyed	method (*T)(ctx context.Context, strategy github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) (*github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReplaceOwnerKeyWrap	method (*T)(ctx context.Context, next github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyWrap) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RollbackStagedRecords	method (*T)(ctx context.Context, recs []github.com/jeremyhahn/go-qrdb/pkg/seal.StagedRecords) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RootKeyPath	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Scan	method (*T)(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
@@ -5587,6 +5593,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StoreUnavailableError.Unwrap	method (*T)() 
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyFactory	type = github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyFactory
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyID	type = github.com/jeremyhahn/go-quicraft/pkg/seal.StrategyID
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyNone	const github.com/jeremyhahn/go-quicraft/pkg/seal.StrategyID = "none"
+github.com/jeremyhahn/go-qrdb/sdk/go.StrategyOwnerKey	const github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID = "owner-key"
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyPassphrase	const github.com/jeremyhahn/go-quicraft/pkg/seal.StrategyID = "passphrase"
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyRegistry	type = github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyRegistry
 github.com/jeremyhahn/go-qrdb/sdk/go.StrategyRegistry.ListAvailable	method() []github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID
@@ -6932,6 +6939,27 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithStorageFactory	func(f github.com/j
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithTenantIsolation	func() github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithVolumeKeyProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/volume.KeyProvider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithVolumeProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/volume.Provider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Algorithms	type = github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyAlgorithms
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Algorithms.AEAD	field []string `json:"aead"`
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Algorithms.KDF	field []string `json:"kdf"`
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Binding	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Binding.Barrier	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Binding.Entry	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Binding.Node	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.InputError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.InputError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.InputError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.NewSalt	func() []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Open	func(secret *github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, wrap github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Wrap, binding github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Binding) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.OpenError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.OpenError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Seal	func(secret *github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, rootKey *github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, salt []byte, algorithms []byte, binding github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Binding) (github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Wrap, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Supported	func() github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Algorithms
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Wrap	type = github.com/jeremyhahn/go-qrdb/pkg/seal.OwnerKeyWrap
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Wrap.Algorithms	field []byte `json:"algorithms"`
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Wrap.Ciphertext	field []byte `json:"ciphertext"`
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Wrap.Entry	field []byte `json:"entry"`
+github.com/jeremyhahn/go-qrdb/sdk/go/ownerkey.Wrap.Salt	field []byte `json:"salt"`
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.APIVersion	const untyped string = "v1"
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/plugin/lock.Entry.Digest	field string

@@ -47,6 +47,7 @@ hardware code**; it calls a registered factory by name.
 |------------|----------|--------|-------------|
 | `passphrase` | `seal.StrategyPassphrase` | go-quicraft (re-exported) | Single passphrase, FIPS-aware KDF (Argon2id or PBKDF2-SHA256). The default. |
 | `shamir`   | `seal.StrategyShamir`   | go-qrdb (`pkg/seal/strategy_shamir.go`) | M-of-N quorum unseal; the Shamir secret is a random unseal key that AEAD-wraps the root key (Vault-style indirection, see [shamir-custody](../shamir-custody/)). |
+| `owner-key` | `seal.StrategyOwnerKey` | go-qrdb (`pkg/seal/owner_key.go`) | Each node's root key is wrapped once for each passkey, device or recovery key of the owner's list, and only the owner's client opens a wrap. See [The owner-key strategy](#the-owner-key-strategy). |
 | `none`     | `seal.StrategyNone`     | go-quicraft (re-exported) | Barrier disabled; data stored plaintext. Dev/test or OS-level FDE deployments. Valid enable-encryption source (plaintext→keyed migration). |
 | `system-barrier` | `seal.StrategySystemBarrier` | go-qrdb (tenant strategy only) | Auto-unseal with per-tenant root key wrapped under the system barrier; no per-tenant credential required. System-managed convenience mode for dedicated tenants. Valid enable-encryption source (credential-free→keyed migration). |
 
@@ -58,6 +59,43 @@ When several strategies are registered the caller must name one at
 initialization (`--barrier-strategy <name>`); qrdb returns
 `ErrNoStrategySpecified` if it cannot choose. With exactly one registered, that
 one is selected unconditionally.
+
+### The owner-key strategy
+
+Each serving node makes a root key of its own and stores it only wrapped, once
+for each entry of the owner's list: 1 to 16 passkeys, devices or recovery keys.
+The secret behind a wrap stays on the owner's device. The node never receives
+it, and cannot open or check a wrap.
+
+A wrap is AES-256-GCM under a key derived with HKDF-SHA-256
+([RFC 5869](../reference/rfc5869.txt)). Its header names both algorithms, and a
+wrap is made only with ones the client has:
+
+```
+KEK  = HKDF(secret, salt, "go-qrdb/seal/owner-key/v1|" + barrier)
+wrap = AEAD(KEK, root key, aad)
+aad  = "go-qrdb/seal/owner-key/v1|" + header + barrier + node + entry
+```
+
+Each of the four fields of `aad` is preceded by its length in bytes, 32 bits
+big-endian. A wrap therefore opens for one barrier, one node and one entry.
+
+| Step | Node (`seal.StorageBarrier`) | Owner's client (`sdk/go/ownerkey`) |
+|------|------------------------------|------------------------------------|
+| Seal | `BeginOwnerKeySeal` makes the root key and stores nothing | wraps it for each entry (`Seal`) |
+|      | `OwnerKeySeal.Finish` stores the sealed root key and all wraps in one step, and opens the barrier | |
+| Open | `BeginOwnerKeyOpen` returns the wrap of one entry | opens it (`Open`) and wraps the same key under a fresh salt (`Seal`) |
+|      | `FinishOwnerKeyOpen` checks the root key, replaces the wrap in one write, then opens the barrier | |
+
+- A wrong root key is refused before anything is written, and delays no later
+  attempt.
+- `ReplaceOwnerKeyWrap` and `DropOwnerKeyWrap` change one wrap. The last one
+  cannot be dropped. Neither changes the root key, so a copy of the disk made
+  before still opens with the old wrap.
+- `Initialize`, `Unseal` and their variants refuse an owner-key barrier with
+  `*OwnerKeyCeremonyRequiredError`: no credential opens it at the node.
+- The caller decides who may begin and finish a seal or an open.
+- The storage backend must support guarded batches.
 
 ## Changing the passphrase
 
@@ -118,6 +156,8 @@ Every strategy a factory returns keeps one error contract (ruling 677): `UnsealR
 - `StrategyNone` — built via `NewNoneStrategy()`.
 
 `StrategyShamir` is intentionally NOT registered in the default registry because the Shamir strategy requires a `Threshold` and `Shares` configuration that only the daemon's configuration can supply; `NewSystemStrategyRegistry` (`pkg/seal/system_strategy.go`) adds it, with the configured threshold and total, to the registry the system barrier uses.
+
+`StrategyOwnerKey` is NOT registered either: it has no factory, because a barrier is sealed and opened under it in two steps with the owner's client between them.
 
 ### Hardware injection — `WithStrategyRegistry`
 
@@ -1191,7 +1231,7 @@ type BarrierKeyRequest struct {
 // BarrierKeyStrategy is a resolved strategy and what it needs.
 type BarrierKeyStrategy struct {
 	Strategy   SealingStrategy
-	Credential CredentialKind // CredentialNone, CredentialPassphrase, CredentialShares
+	Credential CredentialKind // CredentialNone, CredentialPassphrase, CredentialShares, CredentialOwnerKey
 	Custody    Custody        // CustodyOwner, CustodyPlatform, CustodyNone
 }
 ```
@@ -1210,6 +1250,7 @@ role, and maps the built-in strategies like this:
 |---|---|---|
 | `passphrase` | `CredentialPassphrase` | `CustodyOwner` |
 | `shamir` | `CredentialShares` | `CustodyOwner` |
+| `owner-key` | `CredentialOwnerKey` | `CustodyOwner` |
 | `system-barrier` (platform-sealed) | `CredentialNone` | `CustodyPlatform` |
 | `none` | `CredentialNone` | `CustodyNone` |
 
