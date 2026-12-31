@@ -242,6 +242,10 @@ type Server struct {
 	// nil when none is running.
 	sweeperCancel context.CancelFunc
 
+	// homeWork is which standalone tenant homes may hold collection work
+	// (see collection_sweeper.go).
+	homeWork *homeWork
+
 	// compactorCancel stops the compaction scheduler (see
 	// compaction_scheduler.go); nil when none is running.
 	compactorCancel context.CancelFunc
@@ -1748,6 +1752,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		kvSvc:    kvSvc,
 		adminSvc: adminSvc,
 		logger:   slog.Default(),
+		homeWork: newHomeWork(),
 	}
 
 	s.opts.gatherer = MetricsGatherer()
@@ -1832,7 +1837,7 @@ func (s *Server) wireSQLiteDropRelease() {
 		hook = sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService}
 	}
 	if reg.collectionMeter != nil {
-		hook = collectionDropRelease{meter: reg.collectionMeter, kv: reg.KVService, next: hook}
+		hook = collectionDropRelease{meter: reg.collectionMeter, records: reg.collectionRecordsOf, next: hook}
 	}
 	if hook != nil {
 		db.SetDropHook(hook)
@@ -1960,20 +1965,25 @@ func (s *Server) wireTenantHostShards() {
 //   - a raft-isolated tenant's database has a shard of its own, so its drop
 //     fence goes into that shard -- the Raft group its writes are guarded
 //     in;
-//   - a barrier-isolated tenant's logs are proposed to its home group, so
-//     the drop fence of each of its databases goes there.
+//   - a barrier-isolated tenant's collections and logs are in its home, so
+//     the drop fence of each of its databases goes there, and its
+//     collections are reclaimed from there.
 //
 // It is a no-op without the reclaim service, because then there is nothing to
-// attach it to, and without either registry, because then every database's
+// attach it to, and without any of those stores, because then every database's
 // data is in the system store the reclaim service already targets.
 func (s *Server) wireStoreResolver() {
-	if s.opts.keyspaceReclaim == nil || (s.opts.tenantHosts == nil && s.opts.raftBackend == nil) {
+	dataStores := s.opts.tenantHosts != nil || s.opts.raftBackend != nil
+	if s.opts.keyspaceReclaim == nil || (!dataStores && homeSourceOf(s.opts.barrierRegistry) == nil) {
 		return
 	}
 	resolver := &storeResolver{
+		homes:        s.opts.barrierRegistry,
+		homesOnly:    !dataStores,
 		tenantSvc:    s.opts.tenantSvc,
 		systemTenant: tenantid.System,
 		objstore:     catalogObjstoreLookup(s.opts.dbManager),
+		ownStore:     catalogLookup(s.opts.dbManager, recordHasOwnStore),
 	}
 	if s.opts.tenantHosts != nil {
 		resolver.hosts = s.opts.tenantHosts
@@ -1985,12 +1995,22 @@ func (s *Server) wireStoreResolver() {
 	s.opts.keyspaceReclaim.SetStoreResolver(resolver)
 }
 
-// catalogObjstoreLookup answers storeResolver.objstore from mgr's catalog
-// record of the database, not from the databases open on this node: create
-// unfences before the database is opened, and a drop can fence a database
-// this node never opened. A database the catalog does not record is not
-// objstore. Nil without a manager.
+// catalogObjstoreLookup answers storeResolver.objstore (catalogLookup).
 func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tenantID, db string) (bool, error) {
+	return catalogLookup(mgr, func(meta *database.DatabaseMeta) bool { return meta.Backend == database.BackendObjstore })
+}
+
+// recordHasOwnStore is servesFromNodeLocalStore for a catalog record.
+func recordHasOwnStore(meta *database.DatabaseMeta) bool {
+	return servesFromNodeLocalStore(&database.DatabaseConfig{Backend: meta.Backend, DataDir: meta.DataDir, Barrier: meta.Barrier})
+}
+
+// catalogLookup returns a function reporting whether match holds for mgr's
+// catalog record of a database, not for the databases open on this node:
+// create unfences before the database is opened, and a drop can fence a
+// database this node never opened. A database the catalog does not record
+// matches nothing. Nil without a manager.
+func catalogLookup(mgr *database.Manager, match func(*database.DatabaseMeta) bool) func(ctx context.Context, tenantID, db string) (bool, error) {
 	if mgr == nil {
 		return nil
 	}
@@ -1999,9 +2019,9 @@ func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tena
 		if err != nil {
 			return false, err
 		}
-		for _, meta := range records {
-			if meta.Name == db {
-				return meta.Backend == database.BackendObjstore, nil
+		for i := range records {
+			if records[i].Name == db {
+				return match(&records[i]), nil
 			}
 		}
 		return false, nil
@@ -2968,7 +2988,7 @@ func (s *Server) buildServiceRegistry() service.Registry {
 // server builds is configured with -- the transports' per-call registries
 // and the reclaim-store resolver's long-lived one alike.
 func (s *Server) restRegistryOptions() []RESTRegistryOption {
-	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin())}
+	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin()), withHomeWork(s.homeWork)}
 	if s.opts.tenantSvc != nil {
 		regOpts = append(regOpts, WithTenantServicer(s.opts.tenantSvc))
 	}
