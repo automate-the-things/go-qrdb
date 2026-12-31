@@ -597,8 +597,8 @@ func TestTSDeleteSeries_Success(t *testing.T) {
 	resp, err := tr.TSDeleteSeries(context.Background(), &transport.TSDeleteRequest{
 		Metric:  "cpu.usage",
 		Tags:    []transport.TSTag{{Key: "host", Value: "node-1"}},
-		StartNs: time.Now().Add(-time.Hour).UnixNano(),
-		EndNs:   time.Now().UnixNano(),
+		StartNs: new(time.Now().Add(-time.Hour).UnixNano()),
+		EndNs:   new(time.Now().UnixNano()),
 	})
 	if err != nil {
 		t.Fatalf("TSDeleteSeries: %v", err)

@@ -79,7 +79,7 @@ func (s *TimeSeriesService) Write(ctx context.Context, metric string, value floa
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
-	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics))
+	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics), s.compoundKeysEnabled())
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
 		return translateProposeError(err)
@@ -111,7 +111,7 @@ func (s *TimeSeriesService) WriteBatch(ctx context.Context, points []DataPoint) 
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
-	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics))
+	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics), s.compoundKeysEnabled())
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
 		return translateProposeError(err)
@@ -149,6 +149,23 @@ func gatedCommandCap(host Host, shardID uint64, n int) uint32 {
 		return 0
 	}
 	return commandCap(n)
+}
+
+// timeSeriesCompoundKeys is the cluster feature that lets a write, delete or
+// retention command carry the compound-keys marker. pkg/cluster/featuregate
+// declares and advertises it under the same name.
+const timeSeriesCompoundKeys feature.Feature = "timeseries-compound-keys"
+
+// compoundKeysEnabled reports whether a write, delete or retention command
+// proposed to this shard carries the compound-keys marker: once every replica
+// of the group applies the marker, and not before, because a replica from
+// before it would refuse the write or delete other points than its peers. A
+// host that gates nothing (standalone, embedded) runs one binary and marks at
+// once. A read carries no choice of keys: this is the view of one node, and
+// the shard's own state decides (timeseries.SelectKeys).
+func (s *TimeSeriesService) compoundKeysEnabled() bool {
+	gated, ok := s.host.(FeatureGatedHost)
+	return !ok || gated.FeatureEnabled(s.shardID, timeSeriesCompoundKeys)
 }
 
 // Query retrieves data points for a metric within the given time range.
@@ -240,7 +257,7 @@ func (s *TimeSeriesService) WritePoint(ctx context.Context, point *DataPoint) er
 	}
 	// The shard's metric cap travels in the command and the apply path
 	// decides it against the replicated metric set (go-qrdb#1088).
-	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics))
+	cmd = protocol.AppendTSMetricCap(cmd, gatedCommandCap(s.host, s.shardID, s.maxMetrics), s.compoundKeysEnabled())
 	result, err := propose(ctx, s.host, s.shardID, cmd)
 	if err != nil {
 		return translateProposeError(err)
@@ -289,16 +306,15 @@ func (s *TimeSeriesService) QueryRichWithConsistency(ctx context.Context, req *Q
 }
 
 // DeleteSeries deletes data points matching the request criteria through
-// Raft consensus.
+// Raft consensus. Both bounds are included, and a zero time is no bound; the
+// first nanosecond of 1970 is a bound like any other.
 func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest) error {
-	var startNs, endNs int64
-	if !req.StartTime.IsZero() {
-		startNs = req.StartTime.UnixNano()
+	compoundKeys := s.compoundKeysEnabled()
+	startNs, endNs, err := s.deleteBounds(req, compoundKeys)
+	if err != nil {
+		return err
 	}
-	if !req.EndTime.IsZero() {
-		endNs = req.EndTime.UnixNano()
-	}
-	cmd, encErr := protocol.EncodeTSDeleteSeries(req.Metric, startNs, endNs, req.Tags)
+	cmd, encErr := protocol.EncodeTSDeleteSeries(req.Metric, startNs, endNs, req.Tags, compoundKeys)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
@@ -313,6 +329,59 @@ func (s *TimeSeriesService) DeleteSeries(ctx context.Context, req *DeleteRequest
 		return resultErr
 	}
 	return nil
+}
+
+// deleteBounds returns the two bounds of req as its command carries them. A
+// marked command names every bound: a missing one is the smallest or largest
+// timestamp. In an unmarked command, 0 stands for a missing bound. A missing
+// start then means 1970, which is what a start of 0 asks for, but a missing
+// end means no end, so an end of exactly 0 is refused until the feature is
+// active, and so is every other range the previous keys cannot hold
+// (previousKeysHold). A request no replica would accept, such as a reversed
+// range, is refused here too, before it is proposed.
+func (s *TimeSeriesService) deleteBounds(req *DeleteRequest, compoundKeys bool) (startNs, endNs int64, err error) {
+	if err := req.Validate(); err != nil {
+		return 0, 0, &EncodeRequestError{Err: err}
+	}
+	if compoundKeys {
+		startNs, endNs = math.MinInt64, math.MaxInt64
+	}
+	if !req.StartTime.IsZero() {
+		startNs = clampedUnixNano(req.StartTime)
+	}
+	if !req.EndTime.IsZero() {
+		endNs = clampedUnixNano(req.EndTime)
+	}
+	if !compoundKeys && !previousKeysHold(startNs, endNs, !req.EndTime.IsZero()) {
+		return 0, 0, &feature.NotActiveError{Feature: timeSeriesCompoundKeys, ShardID: s.shardID}
+	}
+	return startNs, endNs, nil
+}
+
+// previousKeysHold reports whether an unmarked delete from startNs to endNs,
+// or to no end without bounded, removes the points of that range and no
+// others. The previous keys hold a timestamp as an unsigned number, which puts
+// every time before 1970 after every later one, and the scan ends at the
+// timestamp after endNs. So a range must lie on one side of 1970 together with
+// that timestamp, and one before 1970 must have an end.
+func previousKeysHold(startNs, endNs int64, bounded bool) bool {
+	if startNs < 0 {
+		return bounded && endNs < -1
+	}
+	return !bounded || endNs > 0
+}
+
+// clampedUnixNano returns t in nanoseconds, or the nearest timestamp a point
+// can have when t lies outside their range.
+func clampedUnixNano(t time.Time) int64 {
+	switch {
+	case t.Before(time.Unix(0, math.MinInt64)):
+		return math.MinInt64
+	case t.After(time.Unix(0, math.MaxInt64)):
+		return math.MaxInt64
+	default:
+		return t.UnixNano()
+	}
 }
 
 // GetRetentionPolicy retrieves the retention policy for a metric through
@@ -372,11 +441,22 @@ func (s *TimeSeriesService) checkTimeSeriesRetentionEnabled() error {
 // consensus, so every replica deletes the identical set of points. Refused
 // with *feature.NotActiveError until every replica of the group can
 // apply protocol.OpTSApplyRetention (see checkTimeSeriesRetentionEnabled).
+// A cutoff before 1970 is refused the same way until the compound keys are in
+// use: the previous keys put such a time after every later one, so the sweep
+// would delete every point since 1970.
 func (s *TimeSeriesService) ApplyRetention(ctx context.Context, metric string, cutoff time.Time) error {
 	if err := s.checkTimeSeriesRetentionEnabled(); err != nil {
 		return err
 	}
-	cmd, encErr := protocol.EncodeTSApplyRetention(metric, cutoff.UnixNano())
+	if metric == "" {
+		return &EncodeRequestError{Err: &timeseries.InvalidMetricError{}}
+	}
+	compoundKeys := s.compoundKeysEnabled()
+	cutoffNs := clampedUnixNano(cutoff)
+	if cutoffNs < 0 && !compoundKeys {
+		return &feature.NotActiveError{Feature: timeSeriesCompoundKeys, ShardID: s.shardID}
+	}
+	cmd, encErr := protocol.EncodeTSApplyRetention(metric, cutoffNs, compoundKeys)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}

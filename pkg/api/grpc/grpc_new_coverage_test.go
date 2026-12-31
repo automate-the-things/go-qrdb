@@ -475,8 +475,8 @@ func TestGRPC_TSDeleteSeries_WithTimestamps_Error(t *testing.T) {
 	now := time.Now()
 	_, err := client.TSDeleteSeries(context.Background(), &pb.TSDeleteSeriesRequest{
 		Metric:  "cpu",
-		StartNs: now.Add(-time.Hour).UnixNano(),
-		EndNs:   now.UnixNano(),
+		StartNs: new(now.Add(-time.Hour).UnixNano()),
+		EndNs:   new(now.UnixNano()),
 	})
 	requireCode(t, err, codes.Internal)
 }

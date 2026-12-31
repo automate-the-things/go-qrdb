@@ -85,12 +85,39 @@ func TestGRPC_TSDeleteSeries_Success(t *testing.T) {
 
 	_, err := client.TSDeleteSeries(context.Background(), &pb.TSDeleteSeriesRequest{
 		Metric:  "cpu",
-		StartNs: time.Now().Add(-time.Hour).UnixNano(),
-		EndNs:   time.Now().UnixNano(),
+		StartNs: new(time.Now().Add(-time.Hour).UnixNano()),
+		EndNs:   new(time.Now().UnixNano()),
 	})
 	if err != nil {
 		t.Fatalf("TSDeleteSeries failed: %v", err)
 	}
+}
+
+// TestGRPC_TSDeleteRange: the call hands its bounds to the service as they are.
+func TestGRPC_TSDeleteRange(t *testing.T) {
+	svc := &deleteTSService{}
+	client, cleanup := startTestServerFull(t, WithTimeSeries(svc))
+	defer cleanup()
+
+	_, err := client.TSDeleteRange(context.Background(), &pb.TSDeleteSeriesRequest{Metric: "cpu", StartNs: new(int64(-2)), EndNs: new(int64(0))})
+	if err != nil {
+		t.Fatalf("TSDeleteRange: %v", err)
+	}
+	got := svc.request
+	if got == nil || got.Metric != "cpu" || !got.StartTime.Equal(time.Unix(0, -2)) || !got.EndTime.Equal(time.Unix(0, 0)) {
+		t.Fatalf("delete = %+v, want cpu from -2 to 0", got)
+	}
+}
+
+// deleteTSService keeps the last delete.
+type deleteTSService struct {
+	mockTimeSeriesService
+	request *timeseries.DeleteRequest
+}
+
+func (s *deleteTSService) DeleteSeries(_ context.Context, req *timeseries.DeleteRequest) error {
+	s.request = req
+	return nil
 }
 
 func TestGRPC_TSGetRetention_Success(t *testing.T) {
@@ -159,6 +186,10 @@ func TestGRPC_TS_NilService(t *testing.T) {
 		},
 		"TSDeleteSeries": func(c pb.QRDBServiceClient) error {
 			_, err := c.TSDeleteSeries(context.Background(), &pb.TSDeleteSeriesRequest{Metric: "cpu"})
+			return err
+		},
+		"TSDeleteRange": func(c pb.QRDBServiceClient) error {
+			_, err := c.TSDeleteRange(context.Background(), &pb.TSDeleteSeriesRequest{Metric: "cpu"})
 			return err
 		},
 		"TSGetRetention": func(c pb.QRDBServiceClient) error {

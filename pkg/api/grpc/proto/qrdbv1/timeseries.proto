@@ -179,12 +179,15 @@ message TSGroupedResult {
     bool has_aggregated_value = 4;
 }
 
-// TSDeleteSeriesRequest deletes time-series data matching the criteria.
+// TSDeleteSeriesRequest deletes time-series data matching the criteria. Both
+// bounds are included in the range. A bound that is not set is no bound; 0 is
+// the first nanosecond of 1970. A client sends a range with an end of 0 or less,
+// or with a start below 0, with TSDeleteRange.
 message TSDeleteSeriesRequest {
     string metric = 1;
     repeated TSTag tags = 2;
-    int64 start_ns = 3;
-    int64 end_ns = 4;
+    optional int64 start_ns = 3;
+    optional int64 end_ns = 4;
 }
 
 // TSGetRetentionRequest retrieves the retention policy for a metric.

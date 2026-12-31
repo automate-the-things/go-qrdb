@@ -343,6 +343,27 @@ func TestCheckResultError_EmptyData(t *testing.T) {
 	}
 }
 
+// TestCheckResultError_KeyTooLong: a key the state machine refuses for its
+// length reaches the caller as one the encoder refuses does, and only the
+// exact refusal is read that way.
+func TestCheckResultError_KeyTooLong(t *testing.T) {
+	refusal := &protocol.KeyTooLongError{Length: 70000}
+	assertKeyTooLongClientError(t, "refused at apply",
+		checkResultError(sm.Result{Data: protocol.EncodeAppError(protocol.AppErrorInvalid, refusal.Error())}))
+
+	for name, data := range map[string][]byte{
+		"another kind": protocol.EncodeAppError(protocol.AppErrorFault, refusal.Error()),
+		"wrapped":      protocol.EncodeAppError(protocol.AppErrorInvalid, "wrapped: "+refusal.Error()),
+		"no length":    protocol.EncodeAppError(protocol.AppErrorInvalid, "protocol: key length exceeds the maximum"),
+	} {
+		err := checkResultError(sm.Result{Data: data})
+		var tooLong *protocol.KeyTooLongError
+		if err == nil || errors.As(err, &tooLong) {
+			t.Errorf("%s: error = %T (%v), want the error of its kind", name, err, err)
+		}
+	}
+}
+
 // TestCheckResultError_EveryKind: each refusal kind the state machine encodes
 // decodes to its own typed error, carrying the state machine's message, and
 // every one reports that nothing was stored (go-qrdb#557). A kind added to
