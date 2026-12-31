@@ -14,6 +14,7 @@
 package database
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -34,13 +35,17 @@ type backendHolder struct {
 type Database struct {
 	config atomic.Pointer[DatabaseConfig]
 
-	// settingsMu orders an etcd update on this node (memory first, then the
-	// catalog record) with the adoption of a changed record's settings
-	// (Manager.adoptRecorded): one runs whole before the other, so a record
-	// read before the update is never adopted after it. It is held across
-	// catalog reads and writes, never while the EtcdObserver is told: the
-	// observer resolves the database, which can adopt again.
+	// settingsMu guards etcdUpdating and etcdUpdates, which order an etcd
+	// update on this node (memory first, then the catalog record) with the
+	// adoption of a changed record's settings (Manager.adoptRecorded): a
+	// record read before or during an update is never adopted after it. It is
+	// held for the bookkeeping alone, never across a catalog call.
 	settingsMu sync.Mutex
+	// etcdUpdating is the etcd update in progress, closed when it ends; nil
+	// when there is none.
+	etcdUpdating chan struct{}
+	// etcdUpdates counts the etcd updates begun on this node.
+	etcdUpdates uint64
 
 	// activeBackend is the Backend actually used for data operations. It
 	// starts identical to rawBackend and is later replaced (never mutated
@@ -446,6 +451,64 @@ func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) (et
 func (d *Database) holdsSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) bool {
 	cfg := d.config.Load()
 	return sameProtocol(cfg.Protocol, protocol) && sameSQL(cfg.SQL, sqlCfg)
+}
+
+// beginEtcdUpdate starts an etcd update of the database on this node, after
+// the one in progress, if any, and returns the function that ends it. Updates
+// run one after the other, so the last one's setting is the one both the
+// database and its catalog record are left with; each is bounded by its own
+// catalog write.
+func (d *Database) beginEtcdUpdate() (end func()) {
+	for {
+		d.settingsMu.Lock()
+		running := d.etcdUpdating
+		if running == nil {
+			done := make(chan struct{})
+			d.etcdUpdating = done
+			d.etcdUpdates++
+			d.settingsMu.Unlock()
+			return func() {
+				d.settingsMu.Lock()
+				d.etcdUpdating = nil
+				d.settingsMu.Unlock()
+				close(done)
+			}
+		}
+		d.settingsMu.Unlock()
+		<-running
+	}
+}
+
+// awaitEtcdUpdate waits until no etcd update of the database is in progress
+// on this node, or ctx ends, and returns the number of updates begun so far:
+// what adoptSettingsSince takes for a record read after this returns.
+func (d *Database) awaitEtcdUpdate(ctx context.Context) (seen uint64, err error) {
+	for {
+		d.settingsMu.Lock()
+		running, begun := d.etcdUpdating, d.etcdUpdates
+		d.settingsMu.Unlock()
+		if running == nil {
+			return begun, nil
+		}
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+}
+
+// adoptSettingsSince is adoptSettings for a record read since awaitEtcdUpdate
+// returned seen. An etcd update begun after that may be newer than the
+// record, which is then not adopted: current is false, and the record has to
+// be read again.
+func (d *Database) adoptSettingsSince(seen uint64, protocol ProtocolConfig, sqlCfg *SQLConfig) (etcdChanged, current bool) {
+	d.settingsMu.Lock()
+	defer d.settingsMu.Unlock()
+	if d.etcdUpdates != seen {
+		return false, false
+	}
+	return d.adoptSettings(protocol, sqlCfg), true
 }
 
 // sameProtocol reports whether a and b are the same protocol settings.

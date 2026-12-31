@@ -231,3 +231,191 @@ func TestFollowCatalogRecord_ChangedRecordDroppingWhenReadAgain(t *testing.T) {
 		t.Errorf("observer was told %+v for a dropping database, want nothing", told)
 	}
 }
+
+// secondGetCatalog answers the second Get after it is armed with second,
+// given what the catalog holds; every other Get is the catalog's own.
+type secondGetCatalog struct {
+	Catalog
+	gets   int
+	second func(DatabaseMeta) (DatabaseMeta, error)
+}
+
+func (c *secondGetCatalog) Get(ctx context.Context, tenantID, name string) (DatabaseMeta, error) {
+	meta, err := c.Catalog.Get(ctx, tenantID, name)
+	if c.gets++; c.gets != 2 || err != nil {
+		return meta, err
+	}
+	return c.second(meta)
+}
+
+// A changed record that names another database when it is read again is
+// refused as one read first is: nothing of it reaches this node.
+func TestFollowCatalogRecord_RefusesARecordNamingAnotherDatabaseWhenReadAgain(t *testing.T) {
+	for name, foreign := range map[string]func(*DatabaseMeta){
+		"another name":                     func(meta *DatabaseMeta) { meta.Name = "invoices" },
+		"another tenant":                   func(meta *DatabaseMeta) { meta.TenantID = "tenant-b" },
+		"another name and its incarnation": func(meta *DatabaseMeta) { meta.Name, meta.Incarnation = "invoices", "another" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newEtcdFollowFixture(t)
+			f.record(t, func(meta *DatabaseMeta) { meta.Protocol = ProtocolConfig{MySQL: true} })
+			f.mgr.SetCatalog(&secondGetCatalog{Catalog: f.cat, second: func(meta DatabaseMeta) (DatabaseMeta, error) {
+				foreign(&meta)
+				meta.Dropping = true
+				return meta, nil
+			}})
+			var invalid *InvalidCatalogRecordError
+			if err := f.follow(); !errors.As(err, &invalid) {
+				t.Errorf("FollowCatalogRecord = %v, want *InvalidCatalogRecordError", err)
+			}
+			if db, ok := f.mgr.Local("orders", "tenant-a"); !ok || db != f.db {
+				t.Fatal("the database was released for a record that names another")
+			}
+			if !f.etcdOn() || f.db.ProtocolConfig().MySQL || f.db.Dropping() || f.db.obsolete.Load() || len(f.notifications()) != 0 {
+				t.Errorf("protocol = %+v, dropping = %v, obsolete = %v, notifications = %d, want nothing changed",
+					f.db.ProtocolConfig(), f.db.Dropping(), f.db.obsolete.Load(), len(f.notifications()))
+			}
+		})
+	}
+}
+
+// A record read as dropping fences the database here although it cannot be
+// read again for its changed settings, or names another database then: the
+// fence needs no second read.
+func TestFollowCatalogRecord_FencesADroppingRecordNotReadAgain(t *testing.T) {
+	for name, second := range map[string]func(DatabaseMeta) (DatabaseMeta, error){
+		"read failed": func(DatabaseMeta) (DatabaseMeta, error) { return DatabaseMeta{}, catalogGetFailedError{} },
+		"record refused": func(meta DatabaseMeta) (DatabaseMeta, error) {
+			meta.Name = "invoices"
+			return meta, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newEtcdFollowFixture(t)
+			f.record(t, func(meta *DatabaseMeta) { meta.Protocol.Etcd, meta.Dropping = nil, true })
+			f.mgr.SetCatalog(&secondGetCatalog{Catalog: f.cat, second: second})
+			if err := f.follow(); err == nil {
+				t.Error("FollowCatalogRecord = nil, want the second read's failure")
+			}
+			var dropping *DroppingError
+			if _, err := f.mgr.Get("orders"); !errors.As(err, &dropping) {
+				t.Errorf("Get of a database being dropped = %v, want *DroppingError", err)
+			}
+			if !f.etcdOn() || len(f.notifications()) != 0 {
+				t.Errorf("etcd on = %v, notifications = %d, want the settings left as they were", f.etcdOn(), len(f.notifications()))
+			}
+		})
+	}
+}
+
+// heldUpdateCatalog holds its first Update back until release is closed;
+// writing is closed when that Update arrives.
+type heldUpdateCatalog struct {
+	Catalog
+	once             sync.Once
+	writing, release chan struct{}
+}
+
+func (c *heldUpdateCatalog) Update(ctx context.Context, tenantID, name, incarnation string, mutate func(*DatabaseMeta) error) error {
+	c.once.Do(func() {
+		close(c.writing)
+		<-c.release
+	})
+	return c.Catalog.Update(ctx, tenantID, name, incarnation, mutate)
+}
+
+// While an etcd update's catalog write is held back, a follow returns at its
+// deadline, so the catalog watch goes on to other databases and retries this
+// one. Once the write is through, the last update's setting is the one the
+// record and this node hold, and a follow keeps it.
+func TestFollowCatalogRecord_ReturnsAtItsDeadlineWhileAnEtcdUpdateIsWritten(t *testing.T) {
+	const bound = 10 * time.Second
+	f := newEtcdFollowFixture(t)
+	cat := &heldUpdateCatalog{Catalog: f.cat.Catalog, writing: make(chan struct{}), release: make(chan struct{})}
+	f.mgr.SetCatalog(cat)
+	update := func(etcd *EtcdConfig) chan error {
+		done := make(chan error, 1)
+		go func() { done <- f.mgr.UpdateEtcdForTenant(tenantContext("tenant-a"), "orders", etcd) }()
+		return done
+	}
+	disabled := update(&EtcdConfig{})
+	<-cat.writing
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	followed := make(chan error, 1)
+	go func() { followed <- f.mgr.FollowCatalogRecord(ctx, "tenant-a", "orders") }()
+	select {
+	case err := <-followed:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("FollowCatalogRecord = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(bound):
+		t.Error("the follow outlived its deadline while the catalog write was held back")
+	}
+	if f.etcdOn() {
+		t.Error("the follow brought back the etcd setting being replaced")
+	}
+
+	// An update made while the first is still written comes after it.
+	moved := update(&EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:1"})
+	select {
+	case err := <-moved:
+		t.Errorf("the second update ended (%v) before the first was written", err)
+		moved <- err
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(cat.release)
+	if err := <-disabled; err != nil {
+		t.Errorf("UpdateEtcdForTenant(disabled): %v", err)
+	}
+	if err := <-moved; err != nil {
+		t.Errorf("UpdateEtcdForTenant(moved): %v", err)
+	}
+	if err := f.follow(); err != nil {
+		t.Errorf("FollowCatalogRecord after the updates: %v", err)
+	}
+	meta, err := cat.Get(context.Background(), "tenant-a", "orders")
+	if err != nil {
+		t.Fatalf("catalog Get: %v", err)
+	}
+	for where, cfg := range map[string]*EtcdConfig{"record": meta.Protocol.Etcd, "node": f.db.ProtocolConfig().Etcd} {
+		if !etcdEnabled(cfg) || cfg.ListenAddr != "127.0.0.1:1" {
+			t.Errorf("etcd setting of the %s = %+v, want the last update's", where, cfg)
+		}
+	}
+}
+
+// An etcd update does not wait for a follow's read of the record, and one
+// recorded during that read is kept: the follow reads the record once more.
+func TestFollowCatalogRecord_KeepsAnEtcdUpdateRecordedDuringItsSecondRead(t *testing.T) {
+	f := newEtcdFollowFixture(t)
+	f.record(t, func(meta *DatabaseMeta) { meta.Protocol.Etcd = &EtcdConfig{Enabled: true, ListenAddr: "127.0.0.1:1"} })
+	updated := make(chan error, 1)
+	f.mgr.SetCatalog(&secondGetCatalog{Catalog: f.cat, second: func(meta DatabaseMeta) (DatabaseMeta, error) {
+		// UpdateEtcd resolves the database without a catalog read, so this
+		// update's only catalog call is its write.
+		go func() { updated <- f.mgr.UpdateEtcd("orders", &EtcdConfig{}) }()
+		select {
+		case err := <-updated:
+			updated <- err
+		case <-time.After(5 * time.Second):
+			t.Error("the update waited for the follow's catalog read")
+		}
+		return meta, nil
+	}})
+	if err := f.follow(); err != nil {
+		t.Errorf("FollowCatalogRecord: %v", err)
+	}
+	if err := <-updated; err != nil {
+		t.Errorf("UpdateEtcd(disabled): %v", err)
+	}
+	if f.etcdOn() {
+		t.Error("the follow brought back the etcd setting the update replaced")
+	}
+	for _, cfg := range f.notifications() {
+		if etcdEnabled(cfg) {
+			t.Errorf("observer was told the replaced setting %+v", cfg)
+		}
+	}
+}
