@@ -16,6 +16,7 @@ package database
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"sort"
@@ -137,7 +138,7 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			return true
 		}
 		if _, rerr := m.reconcile(ctx, cat, k, db, meta, ok); rerr != nil {
-			m.logger.Warn("obsolete database entry not released; it is refused until it is",
+			m.logger.Warn("database entry not brought in line with its catalog record",
 				slog.String("tenant", k.tenant), slog.String("name", k.name),
 				slog.String("error", rerr.Error()))
 			failures = append(failures, rerr)
@@ -181,18 +182,28 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 // dropping fences it; one no longer dropping clears a fence db still holds.
 // A record of db's incarnation also carries the protocol and SQL settings a
 // settings update through any node last wrote, and db takes them, so every
-// consumer reading the reconciled entry sees them.
+// consumer reading the reconciled entry sees them. meta can be older than an
+// etcd update this node has recorded since, so settings that differ from db's
+// are taken from the record read again (adoptRecorded), and a record that
+// cannot be read again is the error.
 // It reports whether db was handed to release, so a caller resolving the name
 // goes back through Open. A release that had to keep the obsolete entry is
 // returned as a StaleDatabaseError: the entry is marked obsolete, and Open
 // refuses it rather than serve it, until a later release removes it.
 func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Database, meta DatabaseMeta, recorded bool) (bool, error) {
+	etcdChanged := false
+	if recorded && meta.Incarnation == db.Incarnation() && !db.holdsSettings(meta.Protocol, meta.SQL) {
+		var err error
+		if meta, recorded, etcdChanged, err = m.adoptRecorded(ctx, cat, key, db); err != nil {
+			return false, err
+		}
+	}
 	if !recorded || meta.Incarnation != db.Incarnation() {
 		db.obsolete.Store(true)
 		return true, m.release(ctx, cat, key, db)
 	}
 	db.obsolete.Store(false)
-	if db.adoptSettings(meta.Protocol, meta.SQL) && !meta.Dropping {
+	if etcdChanged && !meta.Dropping {
 		// Another node updated the etcd setting: this node's listener
 		// follows the record it now applies.
 		m.observeEtcd(key.tenant, key.name, meta.Protocol.Etcd)
@@ -204,6 +215,30 @@ func (m *Manager) reconcile(ctx context.Context, cat Catalog, key dbKey, db *Dat
 		m.clearDropFence(ctx, cat, key, db)
 	}
 	return false, nil
+}
+
+// adoptRecorded reads db's catalog record again, with no etcd update of db in
+// progress on this node, and makes its protocol and SQL settings db's. It
+// returns the record it read (recorded false: there is none) and whether
+// db's etcd setting changed. A record of another incarnation changes nothing.
+//
+// The caller found the settings to differ in a record it read earlier. An
+// etcd update recorded here since is newer than that read, and adopting it
+// would bring the replaced setting back (go-qrdb#3830).
+func (m *Manager) adoptRecorded(ctx context.Context, cat Catalog, key dbKey, db *Database) (meta DatabaseMeta, recorded, etcdChanged bool, err error) {
+	db.settingsMu.Lock()
+	defer db.settingsMu.Unlock()
+	meta, err = cat.Get(ctx, key.tenant, key.name)
+	var notFound *NotFoundError
+	switch {
+	case errors.As(err, &notFound):
+		return DatabaseMeta{}, false, false, nil
+	case err != nil:
+		return DatabaseMeta{}, false, false, fmt.Errorf("read the changed catalog record of database %q again: %w", key.name, err)
+	case meta.Incarnation != db.Incarnation():
+		return meta, true, false, nil
+	}
+	return meta, true, db.adoptSettings(meta.Protocol, meta.SQL), nil
 }
 
 // release forgets a local entry whose catalog record is gone or was
