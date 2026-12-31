@@ -495,43 +495,50 @@ func (p *path) copyStream(dst, src net.Conn, discard *atomic.Bool) {
 	}
 }
 
-// servePackets forwards the datagrams of one client.
+// servePackets forwards datagrams. Each client has a socket of its own to the
+// target, so that an answer goes to the client it is for.
 func (p *path) servePackets(t *testing.T, target string) {
 	t.Helper()
 	front, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	up, err := net.Dial("udp4", target)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
 	p.addr = front.LocalAddr().String()
-	p.track(front, up)
-	var client atomic.Pointer[netip.AddrPort]
+	p.track(front)
 	go func() {
+		ups := make(map[netip.AddrPort]net.Conn)
 		buf := make([]byte, 64<<10)
 		for {
 			n, src, err := front.ReadFromUDPAddrPort(buf)
 			if err != nil {
 				return
 			}
-			client.Store(&src)
+			up, ok := ups[src]
+			if !ok {
+				if up, err = net.Dial("udp4", target); err != nil {
+					continue
+				}
+				ups[src] = up
+				p.track(up)
+				go p.answerPackets(front, up, src)
+			}
 			_, _ = up.Write(buf[:n])
 		}
 	}()
-	go func() {
-		buf := make([]byte, 64<<10)
-		for {
-			n, err := up.Read(buf)
-			if errors.Is(err, net.ErrClosed) {
-				return
-			}
-			if dst := client.Load(); err == nil && dst != nil && !p.held.Load() {
-				_, _ = front.WriteToUDPAddrPort(buf[:n], *dst)
-			}
+}
+
+// answerPackets sends dst what the target answers on up, until up is closed.
+func (p *path) answerPackets(front *net.UDPConn, up net.Conn, dst netip.AddrPort) {
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := up.Read(buf)
+		if errors.Is(err, net.ErrClosed) {
+			return
 		}
-	}()
+		if err == nil && !p.held.Load() {
+			_, _ = front.WriteToUDPAddrPort(buf[:n], dst)
+		}
+	}
 }
 
 // track has cut close conns.
