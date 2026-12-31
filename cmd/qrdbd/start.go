@@ -2041,7 +2041,7 @@ func runStart(f *startFlags) (err error) {
 					_ = stg.Close()
 					return lerr
 				}
-				local := backend.NewLocalBackend(eng)
+				local := newLocalHost(eng, f.dataDir)
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
@@ -2059,7 +2059,7 @@ func runStart(f *startFlags) (err error) {
 					return gerr
 				}
 				featureGate = gate
-				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate))
+				svcHost = newHostAdapter(host, raftbackend.WithFeatureGate(featureGate), raftbackend.WithLedgerDir(f.dataDir))
 				rnode = host
 				nodeCloser = host
 			}
