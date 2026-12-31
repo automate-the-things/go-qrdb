@@ -45,7 +45,7 @@ func TestComposeStandaloneSystem_RestoreFailure(t *testing.T) {
 	units := server.NewStandaloneUnits(nil)
 	injected := errors.New("injected system restore fault")
 	ran := false
-	local, err := composeStandaloneSystem(database.BackendPebble, stg, nil, nil, units, func() error {
+	local, err := composeStandaloneSystem(database.BackendPebble, "", stg, nil, nil, units, func() error {
 		ran = true
 		return injected
 	})

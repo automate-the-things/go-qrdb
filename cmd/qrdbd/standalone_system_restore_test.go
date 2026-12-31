@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -27,7 +29,7 @@ func TestComposeStandaloneSystem_BootRestoreRebuildsTheEngine(t *testing.T) {
 	srcStore := memory.NewStorage()
 	t.Cleanup(func() { _ = srcStore.Close() })
 	srcUnits := server.NewStandaloneUnits([]string{"default"})
-	srcLocal, err := composeStandaloneSystem(database.BackendMemory, srcStore, watch.NewHub(), lease.NewLessor(), srcUnits, nil)
+	srcLocal, err := composeStandaloneSystem(database.BackendMemory, "", srcStore, watch.NewHub(), lease.NewLessor(), srcUnits, nil)
 	if err != nil {
 		t.Fatalf("compose source: %v", err)
 	}
@@ -66,11 +68,21 @@ func TestComposeStandaloneSystem_BootRestoreRebuildsTheEngine(t *testing.T) {
 		return restoreStandaloneFromBackup(ctx, f, dstUnits.Provider(complianceAuditPath(f.dataDir)),
 			service.RestorePartSystem, nil, audit.FailClosed)
 	}
-	local, err := composeStandaloneSystem(database.BackendMemory, dstStore, watch.NewHub(), lease.NewLessor(), dstUnits, restore)
+	local, err := composeStandaloneSystem(database.BackendMemory, f.dataDir, dstStore, watch.NewHub(), lease.NewLessor(), dstUnits, restore)
 	if err != nil {
 		t.Fatalf("compose with boot restore: %v", err)
 	}
 	assertRestoredEngine(ctx, t, local, srcRev, l.ID)
+
+	// The restored engine's host records data features in the node's own
+	// directory, as an unrestored one does.
+	if err := local.RecordDataFeature(1, featuregate.TimeSeriesData); err != nil {
+		t.Fatalf("record a data feature: %v", err)
+	}
+	recorded, err := featuregate.ReadLedger(f.dataDir)
+	if err != nil || !slices.Contains(recorded, featuregate.TimeSeriesData) {
+		t.Fatalf("ledger = %v, %v; want %s recorded", recorded, err, featuregate.TimeSeriesData)
+	}
 }
 
 func assertRestoredEngine(ctx context.Context, t *testing.T, local *backend.LocalBackend, srcRev, leaseID int64) {

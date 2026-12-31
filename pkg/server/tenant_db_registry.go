@@ -76,6 +76,10 @@ type TenantHostRegistry struct {
 	// tenant Host's shard runs with. See withTenantHostRaftConfig.
 	raftCfg qrdbconfig.RaftConfig
 
+	// dataFeatures records the data features written to every tenant Host this
+	// registry builds. See withTenantHostDataFeatures.
+	dataFeatures dataFeatureRecord
+
 	mu    sync.Mutex
 	hosts map[string]*tenantHost
 
@@ -204,6 +208,12 @@ func WithTenantHostWatchHubOptions(opts ...watch.HubOption) TenantHostRegistryOp
 // (shardconfig.FromRaft).
 func withTenantHostRaftConfig(cfg qrdbconfig.RaftConfig) TenantHostRegistryOption {
 	return func(r *TenantHostRegistry) { r.raftCfg = cfg }
+}
+
+// withTenantHostDataFeatures records the data features written to every tenant
+// Host this registry builds with rec. Omitting it records none.
+func withTenantHostDataFeatures(rec dataFeatureRecord) TenantHostRegistryOption {
+	return func(r *TenantHostRegistry) { r.dataFeatures = rec }
 }
 
 // NewTenantHostRegistry creates a registry that builds per-tenant volume Hosts
@@ -373,7 +383,7 @@ func (r *TenantHostRegistry) services(ctx context.Context, tenantID string, hono
 		return nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: err}
 	}
 	defer done()
-	th, err := newTenantHost(ctx, tenantID, dataRoot, tb, r.importSessionCfg, r.indexCfg, r.tsCfg, r.raftCfg, r.watchHubOpts, &r.writes, r.logger)
+	th, err := newTenantHost(ctx, tenantID, dataRoot, tb, r.importSessionCfg, r.indexCfg, r.tsCfg, r.raftCfg, r.watchHubOpts, &r.writes, r.logger, r.dataFeatures)
 	if err != nil {
 		return nil, err
 	}
