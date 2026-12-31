@@ -316,6 +316,9 @@ func (s *TransactionService) ExecuteEntity(ctx context.Context, req *Transaction
 	if req.ShardID != 0 {
 		shardID = req.ShardID
 	}
+	if err := sqlEntityOpsWriteAllowed(s.host, shardID, req.Success, req.Failure); err != nil {
+		return nil, err
+	}
 
 	cmd, err := protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, uniqueCheckFlags(s.host, shardID))
 	if err != nil {

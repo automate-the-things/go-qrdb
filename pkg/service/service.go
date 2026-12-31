@@ -506,6 +506,9 @@ func (s *KVService) CompareAndDelete(ctx context.Context, key string, expected [
 // still equals expected, evaluated inside the state machine. See
 // kvstore.AtomicKVStore.CompareAndSwap for why an absent key is not created.
 func (s *KVService) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, key); err != nil {
+		return false, err
+	}
 	cmd, err := protocol.EncodeCompareAndSwap([]byte(key), expected, next)
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}

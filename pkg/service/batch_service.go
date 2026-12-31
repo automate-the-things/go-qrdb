@@ -495,6 +495,10 @@ func (s *BatchService) execute(ctx context.Context, ops []Op, proposeCmd func(cm
 		}
 	}
 
+	if err := sqlOpsWriteAllowed(s.host, s.shardID, ops); err != nil {
+		return nil, err
+	}
+
 	// Collect and execute write operations through Raft consensus.
 	var writeOps [][]byte
 	for _, op := range ops {
@@ -651,6 +655,9 @@ func (s *BatchService) ExecuteEntity(ctx context.Context, req *BatchEntityReques
 	shardID := s.shardID
 	if req.ShardID != 0 {
 		shardID = req.ShardID
+	}
+	if err := sqlEntityOpsWriteAllowed(s.host, shardID, req.Ops); err != nil {
+		return nil, err
 	}
 
 	cmd, encErr := protocol.EncodeBatchFlags(encodedOps, uniqueCheckFlags(s.host, shardID))
@@ -1170,6 +1177,7 @@ func (s *BatchService) importRecords(ctx context.Context, records []map[string]s
 	var encodedOps [][]byte
 	var keys []string
 	var rowNums []int
+	var sqlKey string // the first stored key that holds SQL data, if any
 
 	for i, record := range records {
 		rowNum := i + 1 // 1-based row number.
@@ -1288,6 +1296,9 @@ func (s *BatchService) importRecords(ctx context.Context, records []map[string]s
 			result.Errors = append(result.Errors, ImportError{Row: rowNum, Key: key, Message: encErr.Error()})
 			continue
 		}
+		if sqlKey == "" && isSQLDataKey(storedKey) {
+			sqlKey = storedKey
+		}
 		encodedOps = append(encodedOps, encoded)
 		keys = append(keys, key)
 		rowNums = append(rowNums, rowNum)
@@ -1295,6 +1306,13 @@ func (s *BatchService) importRecords(ctx context.Context, records []map[string]s
 
 	if len(encodedOps) == 0 {
 		return result, nil
+	}
+
+	// A refusal fails the whole import before any row is stored, in either
+	// mode, so an import session stays and its commit can be sent again once
+	// the feature is active.
+	if err := sqlKeyWriteAllowed(s.host, s.shardID, sqlKey); err != nil {
+		return nil, err
 	}
 
 	return s.proposeImportOps(ctx, result, encodedOps, keys, rowNums, opts.Transactional)
