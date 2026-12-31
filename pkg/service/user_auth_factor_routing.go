@@ -77,26 +77,13 @@ type RoutingUserAuthFactorServiceConfig struct {
 // tenant.ErrTenantSealed and the routed call fails closed — there is no
 // fallback to the shared store.
 //
-// ROUTING FOLLOWS THE ID THE CALL NAMES, which is the same rule pkg/user
-// applies and it lands differently on the two kinds of id this interface
-// carries:
-//
-//   - A USER id is a globally unique handle whose record lives in exactly one
-//     tenant, so Add, List and HasActiveFactor resolve it through
-//     tenant.IdentityIndex. Enrolment therefore lands in the tenant that owns
-//     the user rather than wherever the enrolling context happened to point,
-//     which is what keeps an enrolment written by an out-of-repo composer
-//     findable by the login that follows it.
-//   - A FACTOR id is issued inside a tenant at enrolment and only ever travels
-//     back to the tenant that enrolled it. There is no index for it and none is
-//     wanted: Get, Remove, Rotate, Relabel and MarkUsed route on the CONTEXT
-//     tenant, so a caller presenting another tenant's factor id gets
-//     auth.FactorNotFoundError from its own store, which is the answer that
-//     preserves the boundary.
-//
-// LookupByCredentialKey names neither. It routes on the context — the tenant
-// the login was begun under — and that is the whole isolation boundary this
-// type exists for.
+// EVERY CALL IS ROUTED ON THE CONTEXT TENANT, whatever it names. A user id
+// and a factor id are both looked up in the caller's own tenant and nowhere
+// else, which is the rule pkg/user applies to a user id: another tenant's
+// factor id gives auth.FactorNotFoundError, another tenant's user id has no
+// factors, and an enrolment is written beside the caller's own users.
+// LookupByCredentialKey names neither, and routes on the tenant the login was
+// begun under.
 //
 // Per-tenant services are cached in a sync.Map keyed by the resolved KVStore
 // identity, so repeated calls for one tenant reuse one service instance —
@@ -104,14 +91,15 @@ type RoutingUserAuthFactorServiceConfig struct {
 // Remove atomic against each other WITHIN a tenant.
 type routingUserAuthFactorService struct {
 	resolver tenant.StoreResolver
-	identity tenant.IdentityIndex
 	users    UserStateUpdater
 	audit    audit.AuditLogger
 	services sync.Map // map[kvstore.KVStore]*userAuthFactorService
 
-	// legacy, logger, migrated and migrateMu carry the one-shot migration of
-	// pre-routing records; see ensureMigrated.
+	// legacy, owners, logger, migrated and migrateMu carry the one-shot
+	// migration of pre-routing records; see ensureMigrated. owners is nil
+	// without a legacy store: nothing else reads it.
 	legacy    kvstore.KVStore
+	owners    factorOwnerLookup
 	logger    *slog.Logger
 	migrated  atomic.Bool
 	migrateMu sync.Mutex
@@ -139,9 +127,13 @@ func NewRoutingUserAuthFactorService(cfg RoutingUserAuthFactorServiceConfig) (Us
 	if cfg.Resolver == nil {
 		return nil, &auth.InvalidFactorError{Reason: "store resolver is required"}
 	}
-	index, err := tenant.NewResolvedIdentityIndex(cfg.Resolver)
-	if err != nil {
-		return nil, &auth.InvalidFactorError{Reason: "identity index: " + err.Error()}
+	var owners factorOwnerLookup
+	if cfg.LegacyStore != nil {
+		index, err := tenant.NewResolvedIdentityIndex(cfg.Resolver)
+		if err != nil {
+			return nil, &auth.InvalidFactorError{Reason: "identity index: " + err.Error()}
+		}
+		owners = index
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -149,10 +141,10 @@ func NewRoutingUserAuthFactorService(cfg RoutingUserAuthFactorServiceConfig) (Us
 	}
 	return &routingUserAuthFactorService{
 		resolver: cfg.Resolver,
-		identity: index,
 		users:    cfg.UserStateUpdater,
 		audit:    cfg.AuditLogger,
 		legacy:   cfg.LegacyStore,
+		owners:   owners,
 		logger:   logger,
 	}, nil
 }
@@ -208,7 +200,7 @@ func (r *routingUserAuthFactorService) ensureMigrated(ctx context.Context) error
 	if r.migrated.Load() {
 		return nil
 	}
-	report, err := MigrateFactorsToTenants(ctx, r.legacy, r.resolver, r.identity, r.logger)
+	report, err := MigrateFactorsToTenants(ctx, r.legacy, r.resolver, r.owners, r.logger)
 	if err != nil {
 		var refused *FactorMigrationRefusedError
 		if !errors.As(err, &refused) {
@@ -238,80 +230,6 @@ func (r *routingUserAuthFactorService) ensureMigrated(ctx context.Context) error
 func (r *routingUserAuthFactorService) logReport(report *FactorMigrationReport) {
 	r.logger.Info("auth-factor records migrated into their owning tenants",
 		slog.Int("migrated", report.Migrated), slog.Int("pruned", report.Pruned))
-}
-
-// serviceForTenant returns the per-tenant service for an explicitly named
-// tenant, bypassing the context.
-func (r *routingUserAuthFactorService) serviceForTenant(ctx context.Context, tenantID string) (*userAuthFactorService, error) {
-	if err := r.ensureMigrated(ctx); err != nil {
-		return nil, err
-	}
-	kv, err := r.resolver.Resolve(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	return r.serviceForKV(kv)
-}
-
-// serviceForOwnerRead returns the per-tenant service holding the factors of
-// userID, for a READ.
-//
-// tenant.OwningTenant is the shared rule and it is deliberately forgiving: an
-// unindexed id, or one the caller may not reach, routes to the CALLER's own
-// tenant, where the read finds nothing. That is the same answer pkg/user's
-// by-id reads give and it discloses nothing about where the id actually lives.
-func (r *routingUserAuthFactorService) serviceForOwnerRead(ctx context.Context, userID uint64, op string) (*userAuthFactorService, error) {
-	// The index lookup below reads through the resolver too, so the
-	// migration must be settled before it, not only before the store call it
-	// selects.
-	if err := r.ensureMigrated(ctx); err != nil {
-		return nil, err
-	}
-	if userID == 0 {
-		// Zero is not a user id. Route to the caller's own tenant so the
-		// store answers with the InvalidFactorError its callers expect,
-		// rather than an index error describing the lookup.
-		return r.serviceFor(ctx)
-	}
-	target, err := tenant.OwningTenant(ctx, r.identity, tenant.IdentityUser, tenant.IdentityID(userID), op)
-	if err != nil {
-		return nil, err
-	}
-	return r.serviceForTenant(ctx, target)
-}
-
-// serviceForOwnerWrite returns the per-tenant service that must hold a factor
-// being enrolled for userID.
-//
-// It differs from the read path in ONE way, and the difference is the point: a
-// caller that may not reach the owning tenant is REFUSED rather than routed to
-// its own. A write routed to the caller's tenant would bind a credential of
-// the caller's choosing to another tenant's user id, and the only thing
-// standing between that record and an authenticated session is the user lookup
-// downstream refusing the same cross-tenant read. That is a boundary held by
-// two independent components agreeing; this holds it here, where the write is.
-func (r *routingUserAuthFactorService) serviceForOwnerWrite(ctx context.Context, userID uint64, op string) (*userAuthFactorService, error) {
-	if err := r.ensureMigrated(ctx); err != nil {
-		return nil, err
-	}
-	if userID == 0 {
-		return r.serviceFor(ctx)
-	}
-	claim, ok, err := r.identity.Lookup(ctx, tenant.IdentityUser, tenant.IdentityID(userID))
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		// An unindexed user id places nothing: a single-tenant composition
-		// records no claims, and there the caller's tenant IS the record's
-		// tenant.
-		return r.serviceFor(ctx)
-	}
-	target, err := tenant.EffectiveTenant(ctx, claim.Tenant, op)
-	if err != nil {
-		return nil, err
-	}
-	return r.serviceForTenant(ctx, target)
 }
 
 // serviceFor resolves the caller's tenant store and returns the per-tenant
@@ -353,10 +271,9 @@ func (r *routingUserAuthFactorService) serviceForKV(kv kvstore.KVStore) (*userAu
 	return actual.(*userAuthFactorService), nil //nolint:errcheck // type assertion on a value this container only ever holds
 }
 
-// Add routes to the tenant that OWNS the user, refusing a caller that may not
-// reach it. See serviceForOwnerWrite.
+// Add routes to the caller's tenant.
 func (r *routingUserAuthFactorService) Add(ctx context.Context, userID uint64, factor *auth.AuthFactor) error {
-	svc, err := r.serviceForOwnerWrite(ctx, userID, "enroll auth factor")
+	svc, err := r.serviceFor(ctx)
 	if err != nil {
 		return err
 	}
@@ -365,49 +282,47 @@ func (r *routingUserAuthFactorService) Add(ctx context.Context, userID uint64, f
 
 // AddAttested implements AttestationRecorder, routed like Add.
 func (r *routingUserAuthFactorService) AddAttested(ctx context.Context, userID uint64, factor *auth.AuthFactor, attestation auth.VerifiedAttestation) error {
-	svc, err := r.serviceForOwnerWrite(ctx, userID, "enroll attested auth factor")
+	svc, err := r.serviceFor(ctx)
 	if err != nil {
 		return err
 	}
 	return svc.AddAttested(ctx, userID, factor, attestation)
 }
 
-// AddConditional routes on the tenant that owns the user, exactly as Add
-// does: the factor set the condition is decided on lives beside the factors
+// AddConditional routes to the caller's tenant, exactly as Add does: the factor set the condition is decided on lives beside the factors
 // it counts.
 func (r *routingUserAuthFactorService) AddConditional(ctx context.Context, userID uint64, factor *auth.AuthFactor, cond auth.FactorAddCondition) (uint64, error) {
-	svc, err := r.serviceForOwnerWrite(ctx, userID, "conditionally enroll auth factor")
+	svc, err := r.serviceFor(ctx)
 	if err != nil {
 		return 0, err
 	}
 	return svc.AddConditional(ctx, userID, factor, cond)
 }
 
-// FactorSetVersion routes on the tenant that owns the user, exactly as List
-// does.
+// FactorSetVersion routes to the caller's tenant, exactly as List does.
 func (r *routingUserAuthFactorService) FactorSetVersion(ctx context.Context, userID uint64) (uint64, error) {
-	svc, err := r.serviceForOwnerRead(ctx, userID, "read auth factor set version")
+	svc, err := r.serviceFor(ctx)
 	if err != nil {
 		return 0, err
 	}
 	return svc.FactorSetVersion(ctx, userID)
 }
 
-// List routes to the tenant that owns the user.
+// List routes to the caller's tenant. A user id belonging to another tenant
+// has no factors here.
 func (r *routingUserAuthFactorService) List(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error) {
-	svc, err := r.serviceForOwnerRead(ctx, userID, "list auth factors")
+	svc, err := r.serviceFor(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return svc.List(ctx, userID)
 }
 
-// ListStrict resolves the user's owning tenant and lists the user's factors
-// strictly there; see StrictUserAuthFactorLister. A tenant whose store cannot
+// ListStrict lists the user's factors strictly in the caller's tenant; see StrictUserAuthFactorLister. A tenant whose store cannot
 // be resolved, a sealed one included (tenant.ErrTenantSealed), fails the call:
 // it is never answered with an empty list or from another store.
 func (r *routingUserAuthFactorService) ListStrict(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error) {
-	svc, err := r.serviceForOwnerRead(ctx, userID, "list auth factors")
+	svc, err := r.serviceFor(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -506,12 +421,12 @@ func (r *routingUserAuthFactorService) MarkUsed(ctx context.Context, factorID st
 	return svc.MarkUsed(ctx, factorID, ts)
 }
 
-// HasActiveFactor implements ActiveFactorChecker, routed to the tenant that
-// owns the user. It stays fail-closed through the router: a resolver error — a sealed
+// HasActiveFactor implements ActiveFactorChecker, routed to the caller's
+// tenant. It stays fail-closed through the router: a resolver error — a sealed
 // barrier above all — is returned, never folded into "no active factor",
 // which a security gate would read as a reason to proceed.
 func (r *routingUserAuthFactorService) HasActiveFactor(ctx context.Context, userID uint64) (bool, error) {
-	svc, err := r.serviceForOwnerRead(ctx, userID, "check active auth factor")
+	svc, err := r.serviceFor(ctx)
 	if err != nil {
 		return false, err
 	}

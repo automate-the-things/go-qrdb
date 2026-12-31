@@ -26,7 +26,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // ---------------------------------------------------------------------------
@@ -1802,32 +1801,28 @@ func TestRoutingAddConditional_zeroUser(t *testing.T) {
 	}
 }
 
-// TestRoutingAddConditional_refusesAnotherTenantsUser pins that the
-// conditional add and the version read route exactly as Add and List do: a
-// caller not admitted to the owning tenant is refused the write and reads its
-// own tenant, where the user holds nothing.
-func TestRoutingAddConditional_refusesAnotherTenantsUser(t *testing.T) {
+// TestRoutingAddConditional_staysInTheCallersTenant pins that the conditional
+// add and the version read route exactly as Add and List do: on the caller's
+// own tenant, so one user id has a factor set of its own in each tenant and a
+// change in one does not move the other's version.
+func TestRoutingAddConditional_staysInTheCallersTenant(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
-	owners, err := tenant.NewResolvedIdentityIndex(h.res)
-	if err != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", err)
-	}
-	if _, err := owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(55), "acme"); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
 	if _, err := h.svc.AddConditional(ctxFor("acme"), 55, mtlsFactor("f-1", 55, []byte("k1")), noActive); err != nil {
-		t.Fatalf("owning tenant AddConditional: %v", err)
-	}
-
-	_, err = h.svc.AddConditional(ctxFor("globex"), 55, mtlsFactor("f-2", 55, []byte("k2")), noActive)
-	if _, ok := errors.AsType[*tenant.CrossTenantDeniedError](err); !ok {
-		t.Fatalf("foreign AddConditional = %v, want *tenant.CrossTenantDeniedError", err)
+		t.Fatalf("acme AddConditional: %v", err)
 	}
 	if version, err := h.svc.FactorSetVersion(ctxFor("globex"), 55); err != nil || version != 0 {
-		t.Fatalf("foreign FactorSetVersion = %d, %v; want 0 from its own tenant", version, err)
+		t.Fatalf("globex FactorSetVersion = %d, %v; want 0 from its own tenant", version, err)
+	}
+
+	// acme's active factor does not count against the condition in globex.
+	if _, err := h.svc.AddConditional(ctxFor("globex"), 55, mtlsFactor("f-2", 55, []byte("k2")), noActive); err != nil {
+		t.Fatalf("globex AddConditional: %v", err)
 	}
 	if version, err := h.svc.FactorSetVersion(ctxFor("acme"), 55); err != nil || version != 1 {
-		t.Fatalf("owning FactorSetVersion = %d, %v; want 1, the refused add committed nothing", version, err)
+		t.Fatalf("acme FactorSetVersion = %d, %v; want 1, unmoved by globex", version, err)
+	}
+	if got, err := h.svc.List(ctxFor("acme"), 55); err != nil || len(got) != 1 || got[0].ID != "f-1" {
+		t.Fatalf("acme List = %s, %v; want f-1 alone", factorIDs(got), err)
 	}
 }
 

@@ -326,12 +326,6 @@ func (sealedResolver) Resolve(context.Context, string) (kvstore.KVStore, error) 
 	return nil, tenant.ErrTenantSealed
 }
 
-// InHome makes sealedResolver a tenant.HomeLocator, which the identity index
-// requires (go-qrdb#1787), and refuses as Resolve does.
-func (sealedResolver) InHome(context.Context, string) (bool, error) {
-	return false, tenant.ErrTenantSealed
-}
-
 // TestRoutedFactorServiceFailsClosedOnSealedTenant asserts a resolver refusal
 // reaches the caller on every verb rather than being folded into a not-found
 // or, worse, a "no active factor" a security gate would read as permission to
@@ -446,143 +440,175 @@ func factorIDs(factors []*auth.AuthFactor) string {
 }
 
 // ---------------------------------------------------------------------------
-// Routing by the USER id the call names
+// User ids belong to the caller's tenant
 // ---------------------------------------------------------------------------
 
-// TestRoutedFactorEnrolmentFollowsTheUsersTenant asserts an enrolment lands in
-// the tenant that OWNS the user, not in whatever tenant the enrolling context
-// happened to name.
-//
-// This is what keeps the sequencing safe. Enrolment for a user is performed by
-// a composer out of this repository, on a context whose tenant binding is its
-// own business; if the record landed there, the login that follows — begun
-// under the USER's tenant — would find nothing, and the failure would look
-// like a bad credential rather than a misplaced record.
-func TestRoutedFactorEnrolmentFollowsTheUsersTenant(t *testing.T) {
+// TestRoutedFactorEnrolmentStaysInTheCallersTenant asserts an enrolment is
+// written in the caller's own tenant whatever user id it names. A credential
+// one tenant's caller binds to a user id of another tenant gives nothing
+// there: it does not resolve in that tenant and the user has no factor.
+func TestRoutedFactorEnrolmentStaysInTheCallersTenant(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
-	owners, err := tenant.NewResolvedIdentityIndex(h.res)
-	if err != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", err)
+	recorder, ok := h.svc.(AttestationRecorder)
+	if !ok {
+		t.Fatal("routed service is not an AttestationRecorder")
 	}
-	if _, err := owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(55), "acme"); err != nil {
-		t.Fatalf("Record: %v", err)
+	plain, attested := []byte("a-credential-globex-chose"), []byte("another-cred")
+	if err := h.svc.Add(ctxFor("globex"), 66, mtlsFactor("plain", 66, plain)); err != nil {
+		t.Fatalf("Add: %v", err)
 	}
-
-	cred := []byte("enrolled-without-a-tenant-context")
-	// A privileged (system) context naming no tenant of its own is refused
-	// the same as any other foreign-tenant caller: the system-tenant lift
-	// was removed (owner ruling, 2026-10-01). Routing to the owning tenant
-	// happens only for a caller already admitted to reach it.
-	err = h.svc.Add(context.Background(), 55, mtlsFactor("owner-routed", 55, cred))
-	var denied *tenant.CrossTenantDeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("Add = %v, want *tenant.CrossTenantDeniedError", err)
+	if err := recorder.AddAttested(ctxFor("globex"), 66, mtlsFactor("attested", 66, attested), auth.Unattested()); err != nil {
+		t.Fatalf("AddAttested: %v", err)
 	}
 
-	if _, err := h.svc.LookupByCredentialKey(ctxFor("acme"), auth.AuthFactorMTLS, cred); err == nil {
-		t.Fatal("a refused enrolment must not resolve from the owning tenant")
+	var notFound *auth.FactorNotFoundError
+	for _, cred := range [][]byte{plain, attested} {
+		if _, err := h.svc.LookupByCredentialKey(ctxFor("globex"), auth.AuthFactorMTLS, cred); err != nil {
+			t.Fatalf("the enrolment does not resolve in the caller's tenant: %v", err)
+		}
+		for name, ctx := range map[string]context.Context{"acme": ctxFor("acme"), "system": context.Background()} {
+			if _, err := h.svc.LookupByCredentialKey(ctx, auth.AuthFactorMTLS, cred); !errors.As(err, &notFound) {
+				t.Fatalf("lookup in %s = %v, want *auth.FactorNotFoundError", name, err)
+			}
+		}
+	}
+	factors, err := h.svc.List(ctxFor("acme"), 66)
+	if err != nil || len(factors) != 0 {
+		t.Fatalf("acme's user 66 has factors %s (err %v), want none", factorIDs(factors), err)
 	}
 }
 
-// TestRoutedFactorEnrolmentRefusesAnotherTenantsUser asserts a tenant caller
-// cannot bind a credential of its choosing to a user id owned by another
-// tenant. Routing such a write to the caller's own tenant would leave the
-// boundary resting on the downstream user lookup refusing the same read.
-func TestRoutedFactorEnrolmentRefusesAnotherTenantsUser(t *testing.T) {
-	h := newFactorTenantHarness(t, "acme", "globex")
-	owners, err := tenant.NewResolvedIdentityIndex(h.res)
-	if err != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", err)
+// identityIndexTrap fails, and records, every operation on an identity index
+// key, so a factor call that consulted the index could not succeed over it.
+type identityIndexTrap struct {
+	*kvstoretest.GuardedMemoryStore
+	touched []string
+}
+
+var errIndexTouched = errors.New("identity index key used")
+
+func (s *identityIndexTrap) check(key string) error {
+	if strings.Contains(key, "__sys:identity_idx/") {
+		s.touched = append(s.touched, key)
+		return errIndexTouched
 	}
-	if _, err := owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(66), "acme"); err != nil {
-		t.Fatalf("Record: %v", err)
+	return nil
+}
+
+func (s *identityIndexTrap) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := s.check(key); err != nil {
+		return nil, err
+	}
+	return s.GuardedMemoryStore.Get(ctx, key)
+}
+
+func (s *identityIndexTrap) Put(ctx context.Context, key string, value []byte) error {
+	if err := s.check(key); err != nil {
+		return err
+	}
+	return s.GuardedMemoryStore.Put(ctx, key, value)
+}
+
+func (s *identityIndexTrap) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := s.check(key); err != nil {
+		return false, err
+	}
+	return s.GuardedMemoryStore.PutIfAbsent(ctx, key, value)
+}
+
+// TestAuthFactorRouting_NoIndexLookup runs every routed factor call over a
+// store that refuses identity index keys: each answers from the caller's own
+// tenant, a factor of one tenant is not listed in another, and no index key
+// is used.
+func TestAuthFactorRouting_NoIndexLookup(t *testing.T) {
+	trap := &identityIndexTrap{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
+	tenants, err := tenant.NewKVTenantService(trap, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	for _, id := range []string{"acme", "globex"} {
+		if _, cerr := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); cerr != nil {
+			t.Fatalf("CreateTenant(%s): %v", id, cerr)
+		}
+	}
+	resolver, err := tenant.NewStoreResolver(trap, nil, tenants)
+	if err != nil {
+		t.Fatalf("NewStoreResolver: %v", err)
+	}
+	svc, err := NewRoutingUserAuthFactorService(RoutingUserAuthFactorServiceConfig{Resolver: resolver})
+	if err != nil {
+		t.Fatalf("NewRoutingUserAuthFactorService: %v", err)
+	}
+	router, ok := svc.(*routingUserAuthFactorService)
+	if !ok {
+		t.Fatalf("service is %T, want *routingUserAuthFactorService", svc)
 	}
 
-	cred := []byte("a-credential-globex-chose")
-	err = h.svc.Add(ctxFor("globex"), 66, mtlsFactor("forged", 66, cred))
-	var denied *tenant.CrossTenantDeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("want *tenant.CrossTenantDeniedError, got %T: %v", err, err)
+	const userID = 77
+	acme, globex := ctxFor("acme"), ctxFor("globex")
+	cred := []byte("cred-77")
+	version, err := router.FactorSetVersion(acme, userID)
+	if err != nil {
+		t.Fatalf("FactorSetVersion: %v", err)
 	}
-	for _, tenantID := range []string{"acme", "globex"} {
-		if _, err := h.svc.LookupByCredentialKey(ctxFor(tenantID), auth.AuthFactorMTLS, cred); err == nil {
-			t.Fatalf("the refused enrolment is resolvable under %s", tenantID)
+	for _, step := range []struct {
+		name string
+		call func() error
+	}{
+		{"AddConditional", func() error {
+			_, e := router.AddConditional(acme, userID, mtlsFactor("f1", userID, cred), auth.FactorAddCondition{ExpectedVersion: &version})
+			return e
+		}},
+		{"Add", func() error { return router.Add(acme, userID, mtlsFactor("f2", userID, []byte("cred-f2"))) }},
+		{"AddAttested", func() error {
+			return router.AddAttested(acme, userID, mtlsFactor("f3", userID, []byte("cred-f3")), auth.Unattested())
+		}},
+		{"Get", func() error { _, e := router.Get(acme, "f1"); return e }},
+		{"LookupByCredentialKey", func() error {
+			_, e := router.LookupByCredentialKey(acme, auth.AuthFactorMTLS, cred)
+			return e
+		}},
+		{"Relabel", func() error { return router.Relabel(acme, "f1", "renamed") }},
+		{"MarkUsed", func() error { return router.MarkUsed(acme, "f1", time.Now()) }},
+		{"Rotate", func() error { return router.Rotate(acme, "f2", mtlsFactor("f4", userID, []byte("cred-f4"))) }},
+		{"Remove", func() error { return router.Remove(acme, "f3", false) }},
+	} {
+		if cerr := step.call(); cerr != nil {
+			t.Fatalf("%s: %v", step.name, cerr)
 		}
 	}
 
-	// The same refusal on the attested path, which is the other way a factor
-	// is written.
-	err = h.svc.(AttestationRecorder).AddAttested(ctxFor("globex"), 66,
-		mtlsFactor("forged-attested", 66, []byte("another-cred")), auth.Unattested())
-	if !errors.As(err, &denied) {
-		t.Fatalf("AddAttested: want *tenant.CrossTenantDeniedError, got %T: %v", err, err)
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		held bool
+	}{{"acme", acme, true}, {"globex", globex, false}, {"system", context.Background(), false}} {
+		for name, list := range map[string]func(context.Context, uint64) ([]*auth.AuthFactor, error){
+			"List": router.List, "ListStrict": router.ListStrict,
+		} {
+			factors, lerr := list(tc.ctx, userID)
+			if lerr != nil || (len(factors) > 0) != tc.held {
+				t.Errorf("%s in %s = %s (err %v), want factors: %v", name, tc.name, factorIDs(factors), lerr, tc.held)
+			}
+		}
+		active, aerr := router.HasActiveFactor(tc.ctx, userID)
+		if aerr != nil || active != tc.held {
+			t.Errorf("HasActiveFactor in %s = (%v, %v), want %v", tc.name, active, aerr, tc.held)
+		}
 	}
-}
-
-// TestRoutedFactorReadsOfAnotherTenantsUserFindNothing asserts the READ side
-// takes the forgiving branch pkg/user's by-id reads take: a caller that may
-// not reach the owning tenant is routed to its own, where it finds nothing.
-// It must not error, and it must not disclose where the id lives.
-func TestRoutedFactorReadsOfAnotherTenantsUserFindNothing(t *testing.T) {
-	h := newFactorTenantHarness(t, "acme", "globex")
-	owners, err := tenant.NewResolvedIdentityIndex(h.res)
-	if err != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", err)
+	if n, perr := router.Purge(globex, userID); perr != nil || n != 0 {
+		t.Errorf("Purge in globex = (%d, %v), want nothing purged", n, perr)
 	}
-	if _, err := owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(77), "acme"); err != nil {
-		t.Fatalf("Record: %v", err)
+	if n, perr := router.Purge(acme, userID); perr != nil || n == 0 {
+		t.Errorf("Purge in acme = (%d, %v), want its factors purged", n, perr)
 	}
-	if err := h.svc.Add(ctxFor("acme"), 77, mtlsFactor("acme-owned", 77, []byte("cred-77"))); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
-
-	factors, err := h.svc.List(ctxFor("globex"), 77)
-	if err != nil {
-		t.Fatalf("List from a foreign tenant errored: %v", err)
-	}
-	if len(factors) != 0 {
-		t.Fatalf("List from a foreign tenant returned %s", factorIDs(factors))
-	}
-	has, err := h.svc.(ActiveFactorChecker).HasActiveFactor(ctxFor("globex"), 77)
-	if err != nil {
-		t.Fatalf("HasActiveFactor from a foreign tenant errored: %v", err)
-	}
-	if has {
-		t.Fatal("a foreign tenant sees acme's user as having an active factor")
-	}
-
-	// The owning tenant still sees it.
-	factors, err = h.svc.List(ctxFor("acme"), 77)
-	if err != nil || len(factors) != 1 {
-		t.Fatalf("owning tenant List = %v, %v", factorIDs(factors), err)
-	}
-}
-
-// TestRoutedFactorUnindexedUserStaysWithTheCaller asserts a user id with no
-// claim — a single-tenant composition records none — routes to the caller's
-// own tenant on both the read and the write path, which is the behaviour that
-// keeps an unrouted-looking deployment working.
-func TestRoutedFactorUnindexedUserStaysWithTheCaller(t *testing.T) {
-	h := newFactorTenantHarness(t, "acme")
-	cred := []byte("unindexed-user-credential")
-	if err := h.svc.Add(ctxFor("acme"), 4242, mtlsFactor("unindexed", 4242, cred)); err != nil {
-		t.Fatalf("Add for an unindexed user: %v", err)
-	}
-	got, err := h.svc.LookupByCredentialKey(ctxFor("acme"), auth.AuthFactorMTLS, cred)
-	if err != nil {
-		t.Fatalf("LookupByCredentialKey: %v", err)
-	}
-	if got.ID != "unindexed" {
-		t.Fatalf("resolved %q", got.ID)
-	}
-	factors, err := h.svc.List(ctxFor("acme"), 4242)
-	if err != nil || len(factors) != 1 {
-		t.Fatalf("List = %v, %v", factorIDs(factors), err)
+	if len(trap.touched) != 0 {
+		t.Fatalf("identity index keys used: %v, want none", trap.touched)
 	}
 }
 
 // TestRoutedFactorZeroUserIDReachesTheStoresValidation asserts a zero user id
-// is not turned into an index lookup: the store answers with its own
+// reaches the store, which answers with its own
 // validation error, as every other caller of it expects.
 func TestRoutedFactorZeroUserIDReachesTheStoresValidation(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
