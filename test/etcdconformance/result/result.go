@@ -19,6 +19,8 @@
 package result
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -65,6 +67,86 @@ type Leg struct {
 
 func (l Leg) name() string { return l.Minor + "/" + l.Suite }
 
+// Report is what a leg writes when it ends: its outcome and what it tested.
+// Every field is required, each count included.
+type Report struct {
+	Leg
+	// Commit is the go-qrdb commit the leg tested, ImageDigest the image it
+	// ran as and Kubernetes the release tag its minor was pinned to.
+	Commit      string `json:"commit"`
+	ImageDigest string `json:"image_digest"`
+	Kubernetes  string `json:"kubernetes"`
+}
+
+// UnmarshalJSON decodes a leg's counts. A count that is absent or null is an
+// error, since it would read as zero, and so is a field that is no count.
+func (t *Tests) UnmarshalJSON(data []byte) error {
+	var counts struct {
+		Passed  *int `json:"passed"`
+		Failed  *int `json:"failed"`
+		Skipped *int `json:"skipped"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&counts); err != nil {
+		return fmt.Errorf("tests: %w", err)
+	}
+	var errs []error
+	take := func(name string, n *int) int {
+		if n == nil {
+			errs = append(errs, fmt.Errorf("tests.%s is missing", name))
+			return 0
+		}
+		return *n
+	}
+	*t = Tests{Passed: take("passed", counts.Passed), Failed: take("failed", counts.Failed), Skipped: take("skipped", counts.Skipped)}
+	return errors.Join(errs...)
+}
+
+// ParseReport decodes one leg's report. Build judges what it says.
+func ParseReport(data []byte) (Report, error) {
+	var raw struct {
+		Report
+		// Tests shadows the report's counts, to tell absent ones from zeros.
+		Tests json.RawMessage `json:"tests"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return Report{}, err
+	}
+	counts := raw.Tests
+	if len(counts) == 0 {
+		counts = json.RawMessage("null")
+	}
+	if err := raw.Report.Tests.UnmarshalJSON(counts); err != nil {
+		return Report{}, err
+	}
+	return raw.Report, nil
+}
+
+// check refuses a report of another build than commit, imageDigest and the
+// pinned release kubernetes, and one with a negative count.
+func (r Report) check(commit, imageDigest, kubernetes string) error {
+	var errs []error
+	for _, f := range []struct{ name, got, want string }{
+		{"commit", r.Commit, commit},
+		{"image_digest", r.ImageDigest, imageDigest},
+		{"kubernetes", r.Kubernetes, kubernetes},
+	} {
+		if f.got != f.want {
+			errs = append(errs, fmt.Errorf("leg %s tested %s %q, this run tests %q", r.name(), f.name, f.got, f.want))
+		}
+	}
+	for _, c := range []struct {
+		name string
+		n    int
+	}{{"passed", r.Tests.Passed}, {"failed", r.Tests.Failed}, {"skipped", r.Tests.Skipped}} {
+		if c.n < 0 {
+			errs = append(errs, fmt.Errorf("leg %s: tests.%s is %d", r.name(), c.name, c.n))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Result is result.json.
 type Result struct {
 	// Commit is the go-qrdb commit under test, ImageDigest the image it ran as.
@@ -93,9 +175,9 @@ func ParseSuites(list string) ([]string, error) {
 
 // Build assembles the result of a run that expects every suite for every
 // pinned minor. An expected leg absent from reported is Missing. A leg that
-// was not expected, or reported twice, is an error: the reports are not this
-// run's.
-func Build(commit, imageDigest string, f versions.File, suites []string, reported []Leg) (Result, error) {
+// was not expected, reported twice, or that tested another commit, image or
+// Kubernetes release is an error: the reports are not this run's.
+func Build(commit, imageDigest string, f versions.File, suites []string, reported []Report) (Result, error) {
 	var errs []error
 	if !commitRE.MatchString(commit) {
 		errs = append(errs, fmt.Errorf("commit %q is not a full commit hash", commit))
@@ -106,7 +188,7 @@ func Build(commit, imageDigest string, f versions.File, suites []string, reporte
 	if len(f.Minors) == 0 || len(suites) == 0 {
 		errs = append(errs, errors.New("no leg is expected"))
 	}
-	byName := make(map[string]Leg, len(reported))
+	byName := make(map[string]Report, len(reported))
 	for _, l := range reported {
 		if _, dup := byName[l.name()]; dup {
 			errs = append(errs, fmt.Errorf("leg %s is reported twice", l.name()))
@@ -115,13 +197,16 @@ func Build(commit, imageDigest string, f versions.File, suites []string, reporte
 	}
 
 	r := Result{Commit: commit, ImageDigest: imageDigest, Passed: true, Minors: f.Minors}
-	for _, minor := range f.Names() {
+	for _, entry := range f.Minors {
 		for _, suite := range suites {
-			leg := Leg{Minor: minor, Suite: suite, Verdict: Missing}
+			leg := Leg{Minor: entry.Minor, Suite: suite, Verdict: Missing}
 			if got, ok := byName[leg.name()]; ok {
 				delete(byName, leg.name())
-				leg = got
-				leg.Verdict = verdict(got)
+				if err := got.check(commit, imageDigest, entry.Kubernetes); err != nil {
+					errs = append(errs, err)
+				}
+				leg = got.Leg
+				leg.Verdict = verdict(leg)
 			}
 			r.Passed = r.Passed && leg.Verdict == Passed
 			r.Legs = append(r.Legs, leg)

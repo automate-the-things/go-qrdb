@@ -33,12 +33,24 @@ var (
 )
 
 // green reports a pass for every expected leg.
-func green() []Leg {
-	var legs []Leg
-	for _, m := range pinned.Names() {
+func green() []Report {
+	var reports []Report
+	for _, m := range pinned.Minors {
 		for _, s := range suites {
-			legs = append(legs, Leg{Minor: m, Suite: s, Verdict: Passed, Tests: Tests{Passed: 4, Skipped: 1}})
+			reports = append(reports, Report{
+				Leg:    Leg{Minor: m.Minor, Suite: s, Verdict: Passed, Tests: Tests{Passed: 4, Skipped: 1}},
+				Commit: commit, ImageDigest: digest, Kubernetes: m.Kubernetes,
+			})
 		}
+	}
+	return reports
+}
+
+// legsOf returns the reports' legs, which is what the result carries.
+func legsOf(reports []Report) []Leg {
+	legs := make([]Leg, len(reports))
+	for i, r := range reports {
+		legs[i] = r.Leg
 	}
 	return legs
 }
@@ -48,20 +60,20 @@ func TestResult_FailsOnAnyMissingOrFailedLeg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Passed || !slices.Equal(r.Legs, green()) {
+	if !r.Passed || !slices.Equal(r.Legs, legsOf(green())) {
 		t.Fatalf("every leg passed: Passed = %v, legs %v", r.Passed, r.Legs)
 	}
 
 	// Break each leg in turn, each way, and leave the others green.
 	breaks := map[string]struct {
-		edit func(*Leg)
+		edit func(*Report)
 		want Verdict
 	}{
-		"failed":              {func(l *Leg) { l.Verdict = Failed }, Failed},
-		"passed with failure": {func(l *Leg) { l.Tests.Failed = 1 }, Failed},
-		"passed no test":      {func(l *Leg) { l.Tests = Tests{Skipped: 5} }, Failed},
-		"no verdict":          {func(l *Leg) { l.Verdict = "" }, Failed},
-		"unknown verdict":     {func(l *Leg) { l.Verdict = "ok" }, Failed},
+		"failed":              {func(l *Report) { l.Verdict = Failed }, Failed},
+		"passed with failure": {func(l *Report) { l.Tests.Failed = 1 }, Failed},
+		"passed no test":      {func(l *Report) { l.Tests = Tests{Skipped: 5} }, Failed},
+		"no verdict":          {func(l *Report) { l.Verdict = "" }, Failed},
+		"unknown verdict":     {func(l *Report) { l.Verdict = "ok" }, Failed},
 		"missing":             {nil, Missing},
 	}
 	for name, tc := range breaks {
@@ -98,11 +110,11 @@ func TestBuild_RefusesReportsThatAreNotThisRuns(t *testing.T) {
 	for name, tc := range map[string]struct {
 		commit, digest string
 		suites         []string
-		legs           []Leg
+		legs           []Report
 		want           string
 	}{
 		"duplicate leg":  {commit, digest, suites, append(green(), green()[0]), "reported twice"},
-		"unexpected leg": {commit, digest, suites, append(green(), Leg{Minor: "1.35", Suite: "storage"}), "not expected"},
+		"unexpected leg": {commit, digest, suites, append(green(), Report{Leg: Leg{Minor: "1.35", Suite: "storage"}}), "not expected"},
 		"no suites":      {commit, digest, nil, nil, "no leg is expected"},
 		"short commit":   {commit[:9], digest, suites, green(), "full commit hash"},
 		"image tag":      {commit, "qrdbd:latest", suites, green(), "image digest"},

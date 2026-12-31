@@ -567,7 +567,9 @@ TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 # go test command loses them: its own -tags and packages are expanded by this make first, and every
 # other recipe, test-clusterproof included, keeps its environment and overrides.
 TEST_GO_ENV = env -u GO_BUILD_TAGS -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -u MAKELEVEL
-test: test-clusterproof
+# An unscoped run takes the etcd conformance harness's unit tests too; a scoped one leaves them to
+# their own CI job (#2209).
+test: test-clusterproof $(if $(strip $(GO_TEST_PKGS)),,test-etcdconformance)
 	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS)$(GO_SCOPE_SDK),$(if $(TEST_SCOPED_PKGS),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS)),$(call go-scope-none,test)),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
 	$(if $(strip $(GO_TEST_PKGS)),$(if $(GO_SCOPE_SDK),cd $(SDK_DIR) && $(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(GO_SCOPE_SDK)))
 	$(UPGRADE_PROBE_RUN)
