@@ -828,7 +828,9 @@ func (s *kvRoleStore) loadRole(ctx context.Context, id string) (*Role, []byte, e
 }
 
 // GetRoleByName resolves a role name within a tenant via the secondary
-// index, then fetches the primary record.
+// index, then fetches the primary record. The record decides: an index entry
+// whose role carries another name (a rename in progress, or one whose cleanup
+// failed) is reported as not found.
 func (s *kvRoleStore) GetRoleByName(ctx context.Context, tenantID, name string) (*Role, error) {
 	r, _, err := s.loadRoleByName(ctx, tenantID, name)
 	return r, err
@@ -852,7 +854,14 @@ func (s *kvRoleStore) loadRoleByName(ctx context.Context, tenantID, name string)
 		return nil, nil, &RoleNotFoundError{ID: tenantID + "/" + name}
 	}
 
-	return s.loadRole(ctx, string(idBytes))
+	r, data, err := s.loadRole(ctx, string(idBytes))
+	if err != nil {
+		return nil, nil, err
+	}
+	if r.Name != name {
+		return nil, nil, &RoleNotFoundError{ID: tenantID + "/" + name}
+	}
+	return r, data, nil
 }
 
 // RepairIndexes writes the name and tenant index entries of a role whose
@@ -971,16 +980,19 @@ func (s *kvRoleStore) requireNameIndexHeldBy(ctx context.Context, nameKey string
 
 // UpdateRole applies partial updates to an existing role. An empty Name, and
 // a nil value of any other field, means no change; an empty descriptive field
-// clears it (see UpdateRoleRequest).
+// clears it (see UpdateRoleRequest). The whole request is validated before the
+// first write.
 //
 // The update commits against the record it read. When another writer changed
 // that record first, the update reads it again, repeats every check and
 // applies the request again, at most roleWriteAttempts times, so two updates
 // of different fields both land.
 //
-// A rename claims the new name before the record is written and gives the old
-// one up only after, so the role is found under its name whichever write
-// fails.
+// On a store with a guarded batch a rename writes the record and both name
+// index entries as one step (putRenamedRole). On any other store it claims the
+// new name before the record is written and gives the old one up only after,
+// so the role is found under its name whichever write fails. An index entry
+// that could not be removed is reported as *IndexCompensationError.
 //
 // A system role is immutable in both its name and its grants: it cannot be
 // renamed, no role can be renamed into its name, and its permission set cannot
@@ -1022,21 +1034,26 @@ func (s *kvRoleStore) updateRoleOnce(ctx context.Context, req *UpdateRoleRequest
 	}
 
 	idBytes := []byte(existing.ID)
+	// claimed holds the name index keys this attempt wrote on their own. It
+	// stays empty when the entries go with the record (putRenamedRole).
 	var claimed []string
+	stranded := func(cause error, failures ...error) error {
+		return &IndexCompensationError{
+			Op: "update", ID: existing.ID, TenantID: existing.TenantID, Cause: cause, Failures: failures,
+		}
+	}
 	// abandon gives the name claim back and returns the attempt's answer. A
 	// claim that could not be given back refuses the name to everyone, so it
 	// is reported and the attempt is not repeated.
 	abandon := func(again bool, cause error) (*Role, bool, error) {
 		if failures := s.releaseClaims(ctx, claimed, idBytes); len(failures) > 0 {
-			return nil, false, &IndexCompensationError{
-				Op: "update", ID: existing.ID, TenantID: existing.TenantID, Cause: cause, Failures: failures,
-			}
+			return nil, false, stranded(cause, failures...)
 		}
 		return nil, again, cause
 	}
 
+	nameKey := nameIndexKey(existing.TenantID, req.Name)
 	if nameChanged {
-		nameKey := nameIndexKey(existing.TenantID, req.Name)
 		held, err := s.store.Get(ctx, nameKey)
 		if err != nil {
 			return nil, false, &StoreError{Op: "update", Detail: "name index check", Err: err}
@@ -1047,13 +1064,6 @@ func (s *kvRoleStore) updateRoleOnce(ctx context.Context, req *UpdateRoleRequest
 			// adopted, because that rename may still remove it: look again.
 			return nil, bytes.Equal(held, idBytes), &RoleNameExistsError{Name: req.Name, TenantID: existing.TenantID}
 		}
-		taken, err := s.claimName(ctx, nameKey, idBytes, &claimed)
-		if err != nil {
-			return abandon(false, &StoreError{Op: "update", Detail: "claim new name index", Err: err})
-		}
-		if taken {
-			return nil, true, &RoleNameExistsError{Name: req.Name, TenantID: existing.TenantID}
-		}
 		existing.Name = req.Name
 	}
 	if req.Permissions != nil {
@@ -1062,19 +1072,37 @@ func (s *kvRoleStore) updateRoleOnce(ctx context.Context, req *UpdateRoleRequest
 	req.applyFields(existing)
 	existing.UpdatedAt = time.Now().UTC()
 
-	outcome, err := s.putRole(ctx, base, existing, "update")
+	var outcome putOutcome
+	batch, ok := s.store.(kvstore.MultiGuardedBatchKVStore)
+	if nameChanged && ok && (s.atomicIdentity || kvstore.HasGuardedBatch(s.store)) {
+		outcome, err = s.putRenamedRole(ctx, batch, base, existing, prior.Name)
+	} else {
+		if nameChanged {
+			taken, err := s.claimName(ctx, nameKey, idBytes, &claimed)
+			if err != nil {
+				return abandon(false, &StoreError{Op: "update", Detail: "claim new name index", Err: err})
+			}
+			if taken {
+				return nil, true, &RoleNameExistsError{Name: req.Name, TenantID: existing.TenantID}
+			}
+		}
+		outcome, err = s.putRole(ctx, base, existing, "update")
+	}
 	switch outcome {
 	case putCommitted:
 	case putUnknown:
 		// The record may carry either name, so both entries stay: removing
 		// one is a guess that can hide the role.
+		if len(claimed) > 0 {
+			err = stranded(err, err)
+		}
 		return nil, false, err
 	case putOvertaken:
 		// This write may have landed before the record changed again, so what
 		// the record says now decides which entries go.
-		if nameChanged {
+		if len(claimed) > 0 {
 			if claimed, err = s.staleNames(ctx, &prior, req.Name); err != nil {
-				return nil, false, err
+				return nil, false, stranded(err, err)
 			}
 		}
 		return abandon(true, lostRoleWrite(existing.TenantID, "update"))
@@ -1092,19 +1120,80 @@ func (s *kvRoleStore) updateRoleOnce(ctx context.Context, req *UpdateRoleRequest
 		"permissions":         len(existing.Permissions),
 	}
 	auditFieldChanges(attrs, &prior, existing)
-	s.emitAudit(ctx, "update", "role:"+existing.ID, attrs)
+	// Detached from the caller's cancellation, which is often why a committed
+	// write lost its answer: the change is audited either way.
+	s.emitAudit(context.WithoutCancel(ctx), "update", "role:"+existing.ID, attrs)
 
-	if nameChanged {
+	if len(claimed) > 0 {
 		oldKey := nameIndexKey(existing.TenantID, prior.Name)
 		if failures := s.releaseClaims(ctx, []string{oldKey}, idBytes); len(failures) > 0 {
-			return nil, false, &StoreError{
+			return nil, false, stranded(&StoreError{
 				Op:     "update",
 				Detail: "the role was renamed, but its old name index entry was not removed",
 				Err:    errors.Join(failures...),
-			}
+			}, failures...)
 		}
 	}
 	return existing, false, nil
+}
+
+// putRenamedRole is putRole for a rename on a store with a guarded batch. One
+// batch writes the record while it still holds base, claims r's new name
+// while it is free, and removes the entry of oldName. An entry of oldName
+// that does not point to r is not r's to remove and stays. putLost means that
+// a guard refused the batch: the record or one of the entries changed.
+func (s *kvRoleStore) putRenamedRole(ctx context.Context, store kvstore.MultiGuardedBatchKVStore, base []byte, r *Role, oldName string) (putOutcome, error) {
+	data, err := marshalRole(r)
+	if err != nil {
+		return putFailed, &StoreError{Op: "update", Detail: "marshal", Err: err}
+	}
+	idBytes := []byte(r.ID)
+	pk, newKey, oldKey := primaryKey(r.ID), nameIndexKey(r.TenantID, r.Name), nameIndexKey(r.TenantID, oldName)
+	held, err := s.store.Get(ctx, oldKey)
+	if err != nil {
+		return putFailed, &StoreError{Op: "update", Detail: "old name index lookup", Err: err}
+	}
+	guards := []kvstore.Guard{{Key: pk, Value: base}, {Key: newKey}}
+	writes := []kvstore.KV{{Key: pk, Value: data}, {Key: newKey, Value: idBytes}}
+	if bytes.Equal(held, idBytes) {
+		guards = append(guards, kvstore.Guard{Key: oldKey, Value: idBytes})
+		writes = append(writes, kvstore.KV{Key: oldKey, Delete: true})
+	}
+
+	applied, err := store.PutAllIfAllUnchanged(ctx, guards, writes)
+	switch {
+	case err == nil && applied:
+		return putCommitted, nil
+	case err == nil:
+		return putLost, nil
+	case errors.Is(err, kvstore.ErrNotApplied):
+		return putFailed, &StoreError{Op: "update", Detail: "atomic rename", Err: err}
+	}
+
+	// The outcome is open. The batch is one step, so the record alone says
+	// which it was. An unchanged record is read again until the window ends,
+	// for the reasons reconcileAmbiguousCreate gives.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.reconcileWindow)
+	defer cancel()
+	outcome := putUnknown
+	s.pollVisible(rctx, func() bool {
+		stored, rerr := s.store.Get(rctx, pk)
+		switch {
+		case rerr != nil:
+			outcome = putUnknown
+		case bytes.Equal(stored, data):
+			outcome = putCommitted
+		case bytes.Equal(stored, base):
+			outcome = putFailed
+		default:
+			outcome = putOvertaken
+		}
+		return outcome == putCommitted || outcome == putOvertaken
+	})
+	if outcome == putCommitted || outcome == putOvertaken {
+		return outcome, nil
+	}
+	return outcome, &StoreError{Op: "update", Detail: "atomic rename", Err: err}
 }
 
 // staleNames returns the name index keys, of a role's prior name and the name
