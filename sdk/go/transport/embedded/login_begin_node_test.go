@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -91,13 +92,28 @@ type hostedIssuer struct {
 	sessions map[string]*auth.Identity
 }
 
-func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (string, time.Time, error) {
+func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (*transport.Session, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.issued++
 	bearer := "bearer-" + id.TenantID + "-" + id.Subject
 	i.sessions[bearer] = id
-	return bearer, time.Now().Add(time.Hour), nil
+	return &transport.Session{
+		Bearer:       bearer,
+		ExpiresAt:    time.Now().Add(time.Hour),
+		RefreshToken: "refresh-" + bearer,
+	}, nil
+}
+
+// Refresh renews the session whose refresh token Issue minted.
+func (i *hostedIssuer) Refresh(ctx context.Context, refreshToken string) (*transport.Session, error) {
+	i.mu.Lock()
+	id, ok := i.sessions[strings.TrimPrefix(refreshToken, "refresh-")]
+	i.mu.Unlock()
+	if !ok {
+		return nil, &transport.InvalidBearerError{Reason: "unknown refresh token"}
+	}
+	return i.Issue(ctx, id)
 }
 
 func (i *hostedIssuer) Resolve(_ context.Context, bearer string) (*auth.Identity, error) {
@@ -380,6 +396,9 @@ func TestLogin_AdmittedUnderRefusingBinder(t *testing.T) {
 		resolved, err := client.ResolveIdentity(ctx, finished.Bearer)
 		require.NoError(t, err)
 		require.Equal(t, auth.UserSubject(alice), resolved.Subject)
+		refreshed, err := client.Refresh(ctx, finished.RefreshToken)
+		require.NoError(t, err)
+		require.NotEmpty(t, refreshed.Bearer)
 		require.NoError(t, client.Logout(ctx, finished.Bearer))
 		_, err = client.ResolveIdentity(ctx, finished.Bearer)
 		var invalid *transport.InvalidBearerError
