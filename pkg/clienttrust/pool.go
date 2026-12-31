@@ -965,7 +965,21 @@ func (p *Pool) VerifyIssuer(ctx context.Context, tenantID string, chain []*x509.
 	if p.IsStaticallyTrusted(issuer) {
 		return nil
 	}
-	keyBErr := p.verifyKeyBIssuer(ctx, tenantID, issuer)
+	return p.VerifyTenantAuthority(ctx, tenantID, chain)
+}
+
+// VerifyTenantAuthority reports whether a verified chain (leaf first) is of
+// tenantID's own authority: its direct issuer is tenantID's registered Key B
+// CA, or the chain contains one of tenantID's registered trust anchors above
+// the leaf. Unlike VerifyIssuer it admits neither the cluster CA nor a static
+// ClientCAs entry on that ground alone. It is the check a service
+// certificate is held to (auth.TenantAuthorityVerifier). Returns
+// *IssuerNotTrustedError otherwise.
+func (p *Pool) VerifyTenantAuthority(ctx context.Context, tenantID string, chain []*x509.Certificate) error {
+	if len(chain) < 2 {
+		return &IssuerNotTrustedError{TenantID: tenantID}
+	}
+	keyBErr := p.verifyKeyBIssuer(ctx, tenantID, chain[1])
 	if keyBErr == nil {
 		return nil
 	}
@@ -1205,7 +1219,20 @@ func (p *Pool) verifyPeerConnection(cs tls.ConnectionState, pool *x509.CertPool)
 // PeerCertificateNotTrustedError.Unread: the chain may be one the next
 // rebuild admits, so the caller is told to retry rather than that its
 // certificate is bad. It is still a refusal.
-func (p *Pool) VerifyPeerChain(_ context.Context, leaf *x509.Certificate, intermediates []*x509.Certificate) ([]*x509.Certificate, error) {
+func (p *Pool) VerifyPeerChain(ctx context.Context, leaf *x509.Certificate, intermediates []*x509.Certificate) ([]*x509.Certificate, error) {
+	chains, err := p.VerifyPeerChains(ctx, leaf, intermediates)
+	if err != nil {
+		return nil, err
+	}
+	return chains[0], nil
+}
+
+// VerifyPeerChains is VerifyPeerChain returning every chain that verifies, as
+// crypto/tls would report them. A leaf can verify to an anchor the listener
+// trusts for every tenant and to one its own tenant registered; a caller that
+// binds the issuer to a tenant (auth.ResolveVerifiedChains) needs both. On
+// success there is at least one chain.
+func (p *Pool) VerifyPeerChains(_ context.Context, leaf *x509.Certificate, intermediates []*x509.Certificate) ([][]*x509.Certificate, error) {
 	if leaf == nil {
 		return nil, &PeerCertificateNotTrustedError{}
 	}
@@ -1228,7 +1255,7 @@ func (p *Pool) VerifyPeerChain(_ context.Context, leaf *x509.Certificate, interm
 	if verifyErr != nil {
 		return nil, &PeerCertificateNotTrustedError{Err: verifyErr, Unread: p.unread()}
 	}
-	return chains[0], nil
+	return chains, nil
 }
 
 // unread returns the read that failed while the published snapshot was

@@ -171,6 +171,7 @@ func TestPolicyEvaluator_ActionMatching(t *testing.T) {
 
 func TestPolicyEvaluator_SubjectMatchingEdgeCases(t *testing.T) {
 	evaluator := NewPolicyEvaluator()
+	evaluator.services = stubServices{records: map[string]ServiceRecord{"test-tenant/api-service": {ID: "id-1", Active: true}}}
 	ctx := context.Background()
 
 	tests := []struct {
@@ -192,7 +193,7 @@ func TestPolicyEvaluator_SubjectMatchingEdgeCases(t *testing.T) {
 					Rules:    []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"*"}, Resources: []string{"/**"}}},
 				},
 			},
-			subject:     Subject{ID: "api-service", TenantID: "test-tenant", Authenticated: true},
+			subject:     Subject{ID: "qrdb-service:api-service", TenantID: "test-tenant", Authenticated: true},
 			action:      "write",
 			resource:    "/data/file.txt",
 			wantAllowed: true,

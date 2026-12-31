@@ -309,6 +309,12 @@ func TestHardConfinedKeys_TheCredentialKeyringIsConfinedWhole(t *testing.T) {
 	requireConfinedWhole(t, root, root+"software-kek")
 }
 
+// A login compares the secret of a service principal's client credential, so
+// the embedded KV neither reads nor replaces one.
+func TestHardConfinedKeys_TheServicePrincipalSecretsAreConfinedWhole(t *testing.T) {
+	requireConfinedWhole(t, credentials.ServicePrincipalKeyPrefix, credentials.ServicePrincipalKeyPrefix+"id/cred")
+}
+
 // requireConfinedWhole asserts key, a record under root, is refused to the
 // embedded KV, transaction and watch surfaces and filtered from broad reads.
 func requireConfinedWhole(t *testing.T, root, key string) {

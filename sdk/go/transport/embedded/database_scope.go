@@ -205,6 +205,7 @@ func (t *Transport) cloneShared() *Transport {
 		holderActLimiter:             t.holderActLimiter,
 		dekSvc:                       t.dekSvc,
 		policySvc:                    t.policySvc,
+		servicePrincipals:            t.servicePrincipals,
 		ceremonySvc:                  t.ceremonySvc,
 		ceremonyCA:                   t.ceremonyCA,
 		credentialSvc:                t.credentialSvc,

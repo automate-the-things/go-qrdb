@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placementpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -194,6 +195,11 @@ func WithRegisterDEKService(svc service.DEKServicer) RegisterOption {
 // WithRegisterPolicyService attaches the ABAC policy service for the registered gRPC service.
 func WithRegisterPolicyService(svc service.PolicyServicer) RegisterOption {
 	return func(s *qrdbServiceServer) { s.policySvc = svc }
+}
+
+// WithRegisterServicePrincipals attaches the service principal store for the registered gRPC service.
+func WithRegisterServicePrincipals(store serviceprincipal.Store) RegisterOption {
+	return func(s *qrdbServiceServer) { s.servicePrincipals = store }
 }
 
 // WithRegisterCertProvider attaches a certificate provider for the registered gRPC service.

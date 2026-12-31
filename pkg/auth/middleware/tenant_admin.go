@@ -87,7 +87,9 @@ func (m *AuthMiddleware) AuthorizeTenantUpdate(ctx context.Context, tenantID str
 // to what the caller may enumerate. A caller holding tenants:list:cross
 // against the system tenant sees every tenant; any other caller sees only its
 // own tenant, because the full list discloses every tenant's configuration --
-// data_root included -- to a principal with no authority over them.
+// data_root included -- to a principal with no authority over them. A service
+// principal always sees its own alone: no policy of the system tenant opens
+// another tenant to it.
 //
 // The tenants:list:cross check is a CAPABILITY PROBE, not an access decision:
 // the request itself was already authorized (and recorded) by the entry
@@ -108,12 +110,14 @@ func (m *AuthMiddleware) FilterTenantList(ctx context.Context, tenants []tenant.
 	if err := m.revalidateDelegation(ctx, caller); err != nil {
 		return nil, err
 	}
-	err := m.decide(tenant.WithTenantID(ctx, tenantid.System), caller, permission.TenantsListCross)
-	if err == nil {
-		return tenants, nil
-	}
-	if ClassifyAuthError(err) != AuthFailureUnauthorized {
-		return nil, err
+	if _, service := auth.ServiceLoginOf(caller); !service {
+		err := m.decide(tenant.WithTenantID(ctx, tenantid.System), caller, permission.TenantsListCross)
+		if err == nil {
+			return tenants, nil
+		}
+		if ClassifyAuthError(err) != AuthFailureUnauthorized {
+			return nil, err
+		}
 	}
 	own := make([]tenant.TenantInfo, 0, 1)
 	for i := range tenants {
@@ -154,6 +158,9 @@ var crossTenantReadPermission = map[permission.Permission]permission.Permission{
 // refusal is audited and returned; a perm with no cross sibling is refused
 // with the cross-tenant error the routing services already return.
 //
+// A service principal is asked for perm itself in the target tenant instead:
+// only a policy of that tenant that names it opens its records to it.
+//
 // A granted read reaches only a tenant whose effective isolation policy is
 // operator-access (checkCrossReadIsolation): a strict tenant, or one whose
 // policy cannot be resolved, is refused with *CrossTenantIsolationError
@@ -191,7 +198,11 @@ func (m *AuthMiddleware) AuthorizeCrossTenantRead(ctx context.Context, targetTen
 		}
 		return nil, err
 	}
-	if err := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, cross); err != nil {
+	decidedIn, asked := tenantid.System, cross
+	if _, service := auth.ServiceLoginOf(identity); service {
+		decidedIn, asked = target, perm
+	}
+	if err := m.decide(tenant.WithTenantID(ctx, decidedIn), identity, asked); err != nil {
 		if auditErr := m.auditCrossRead(tenant.WithTenantID(ctx, target), identity, cross, target, err); auditErr != nil {
 			return nil, auditErr
 		}

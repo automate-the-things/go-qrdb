@@ -158,6 +158,10 @@ type AuthMiddleware struct {
 	// every such assertion.
 	delegations DelegationVerifier
 
+	// services reads the record of a forwarded service login (see
+	// WithServiceCredentials). Nil refuses every one.
+	services auth.ServiceCredentials
+
 	// limiter and limits together are go-qrdb#201's centralized rate-limit
 	// enforcement: limiter is the engine (see ratelimit.Limiter), limits is
 	// the single-source per-permission Policy declaration (see
@@ -244,7 +248,9 @@ func New(authorizer auth.Authorizer, opts ...Option) *AuthMiddleware {
 		if a == nil {
 			continue
 		}
-		if name := auth.CanonicalAuthMethod(a.Name()); name != "" {
+		// A service principal has no user account, so its method is none a
+		// user's policy can permit.
+		if name := auth.CanonicalAuthMethod(a.Name()); name != "" && name != auth.MethodServiceCredential {
 			m.methods[name] = struct{}{}
 		}
 	}
@@ -503,6 +509,10 @@ func (m *AuthMiddleware) authenticate(ctx context.Context) (context.Context, *au
 			if lastErr == nil || !isChainDecline(err) || isChainDecline(lastErr) {
 				lastErr = err
 			}
+			if isServiceVerdict(err) {
+				lastErr = err
+				break
+			}
 			continue
 		}
 		identity = id
@@ -531,6 +541,15 @@ func (m *AuthMiddleware) authenticate(ctx context.Context) (context.Context, *au
 // replace an earlier method's error.
 func isChainDecline(err error) bool {
 	return errors.Is(err, auth.ErrUnauthenticated) || errors.Is(err, auth.ErrNoPeerCertificate)
+}
+
+// isServiceVerdict reports whether err is the answer about a service
+// credential the request presented: refused, or not decidable now. It ends the
+// chain, so a caller whose service credential failed is never admitted as
+// someone else, a Unix peer's mapped account say.
+func isServiceVerdict(err error) bool {
+	var unavailable *auth.ServiceLoginUnavailableError
+	return errors.Is(err, auth.ErrServiceLoginRefused) || errors.As(err, &unavailable)
 }
 
 // tenantIAMSealedMetadataKey marks an identity whose tenant's IAM store was
@@ -582,12 +601,17 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 	// came from a request, so one that claims the principal is refused here,
 	// before anything else reads it, whatever credential produced the claim.
 	//
-	// The one exception is a tenant-issued delegation the mTLS authenticator
-	// verified in full (auth.DelegationOf): the tenant's own CA naming the
-	// principal and the scope it may act with inside that tenant. No other
-	// authenticator can produce one.
+	// Two exceptions, both marked by unexported fields only pkg/auth sets: a
+	// tenant-issued delegation the mTLS authenticator verified in full
+	// (auth.DelegationOf), the tenant's own CA naming the principal and the
+	// scope it may act with inside that tenant; and a service principal that
+	// proved a credential its record holds (auth.ServiceLoginOf). The second
+	// holds no scope and no role: only a policy naming it authorizes it.
 	if d, ok := auth.DelegationOf(identity); ok {
 		return m.finalizeDelegated(ctx, identity, d)
+	}
+	if _, ok := auth.ServiceLoginOf(identity); ok {
+		return m.finalizeWithoutAccount(ctx, identity)
 	}
 	if auth.IsServicePrincipal(identity) {
 		return ctx, nil, &ServicePrincipalPresentedError{Subject: identity.Subject}
@@ -1205,6 +1229,10 @@ func (m *AuthMiddleware) decide(ctx context.Context, identity *auth.Identity, pe
 		if _, delegated := auth.DelegationOf(identity); delegated {
 			return auth.ErrUnauthorized
 		}
+		// Nor are they a service principal's, which only a policy authorizes.
+		if _, service := auth.ServiceLoginOf(identity); service {
+			return auth.ErrUnauthorized
+		}
 		return nil
 	}
 
@@ -1282,7 +1310,11 @@ func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID str
 	// tenants:delete:cross are the named, ScopeCross replacements
 	// (pkg/permission/cross_scope.go); they do not look at the target
 	// tenant at all, so probing them against the system tenant is enough.
-	if cross, ok := tenantAdminCrossFallback[perm]; ok && ClassifyAuthError(err) == AuthFailureUnauthorized {
+	//
+	// None of them admits a service principal: only the target tenant's own
+	// policy, which decide just asked, lets one of another tenant in.
+	_, service := auth.ServiceLoginOf(identity)
+	if cross, ok := tenantAdminCrossFallback[perm]; ok && !service && ClassifyAuthError(err) == AuthFailureUnauthorized {
 		if cerr := m.decide(tenant.WithTenantID(ctx, tenantid.System), identity, cross); cerr == nil {
 			if !tenantIAMRecordCross[cross] {
 				return nil
@@ -1359,6 +1391,9 @@ func (m *AuthMiddleware) auditDecision(ctx context.Context, identity *auth.Ident
 	// inside a tenant on the tenant's users, so its decisions are never
 	// made unrecorded either.
 	delegationMeta, delegated := delegationAuditMetadata(identity)
+	if !delegated {
+		delegationMeta = serviceLoginAuditMetadata(identity)
+	}
 	ceremony := auth.IsTenantServiceCeremony(identity)
 	if m.audit == nil {
 		if delegated {

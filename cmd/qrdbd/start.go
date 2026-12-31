@@ -2617,6 +2617,9 @@ func runStart(f *startFlags) (err error) {
 				}
 				return err
 			}
+			// The node's own store: its audit sink reaches the replicated trail
+			// as well as this node's.
+			mgmtResult.servicePrincipals = svcNode.ServicePrincipals
 
 			// Record the resolved separation-of-duties posture in the
 			// replicated system record; a first recording or a change from
@@ -3102,6 +3105,7 @@ func runStart(f *startFlags) (err error) {
 				server.WithUserService(mgmtResult.servedUserSvc),
 				server.WithRoleService(mgmtResult.servedRoleSvc),
 				server.WithGroupService(mgmtResult.servedGroupSvc),
+				server.WithServicePrincipals(mgmtResult.servicePrincipals.Store),
 			)
 			// Compliance audit logger is always wired so the /v1/audit/events
 			// endpoint is available regardless of auth-enabled state.
@@ -4590,8 +4594,10 @@ type mgmtBootstrapResult struct {
 	// servedGroupSvc is the IAM group store, over the system tenant's
 	// confined runtime view (groups are keyed by tenant inside it).
 	servedGroupSvc group.GroupServicer
-	bootUserSvc    user.UserServicer // StaleRead-backed fallback for auth middleware
-	bootRoleSvc    role.RoleServicer // StaleRead-backed fallback for RBAC authorizer
+	// servicePrincipals is the node's service principal store.
+	servicePrincipals lifecycle.ServicePrincipals
+	bootUserSvc       user.UserServicer // StaleRead-backed fallback for auth middleware
+	bootRoleSvc       role.RoleServicer // StaleRead-backed fallback for RBAC authorizer
 
 	// storeResolver maps a tenant to the store holding its IAM data. It is
 	// the same resolver servedUserSvc and servedRoleSvc route through, and it
@@ -5273,6 +5279,8 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 		Tenants:             mgmt.tenantSvc,
 		ABACEnabled:         abacCfg.Enabled,
 		ABACPolicyDir:       abacCfg.PolicyDir,
+		ServiceResolver:     mgmt.servicePrincipals.Resolver,
+		ServiceCredentials:  mgmt.servicePrincipals.Logins,
 		AuditLogger:         auditLogger,
 		AuditFailurePolicy:  auditFailure,
 		// Certificate revocation is enforced on the authentication path, so

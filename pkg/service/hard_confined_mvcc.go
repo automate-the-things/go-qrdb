@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
@@ -100,7 +101,7 @@ func (h *hardConfinedMVCC) CompactionPolicy(ctx context.Context) (*compaction.Po
 func (h *hardConfinedMVCC) MovePrefix(ctx context.Context, req *MovePrefixRequest) (int64, error) {
 	if req != nil {
 		for _, p := range []string{req.Src, req.Dst} {
-			if hardConfinedPrefixOverlaps(p) {
+			if rootConfinedPrefixOverlaps(p) || isHardConfinedWholeKey(p) {
 				return 0, &HardConfinedKeyError{Key: p}
 			}
 		}
@@ -120,7 +121,43 @@ func (h *hardConfinedMVCC) MovePrefix(ctx context.Context, req *MovePrefixReques
 	if !ok {
 		return 0, &PrefixMoveUnsupportedError{}
 	}
+	if err := ValidateMovePrefix(req); err != nil {
+		return 0, err
+	}
+	req, err := h.pinTenantMove(ctx, req)
+	if err != nil {
+		return 0, err
+	}
 	return mover.MovePrefix(ctx, req)
+}
+
+// pinTenantMove refuses a move that would carry a record confined in a
+// tenant's namespace away, or put a key where one belongs. Only a prefix that
+// can span a tenant's namespace needs the look: its keys are listed, and the
+// request returned moves exactly those. It compares that each still exists,
+// and the move itself refuses any other number of keys, so none can join the
+// source between the look and the move.
+func (h *hardConfinedMVCC) pinTenantMove(ctx context.Context, req *MovePrefixRequest) (*MovePrefixRequest, error) {
+	if !tenantConfinedPrefixOverlaps(req.Src) && !tenantConfinedPrefixOverlaps(req.Dst) {
+		return req, nil
+	}
+	kvs, _, _, err := h.mvcc.Range(ctx, []byte(req.Src), []byte(confinedPrefixEnd(req.Src)), WithKeysOnly())
+	if err != nil {
+		return nil, err
+	}
+	pinned := *req
+	pinned.Compares = append([]Compare(nil), req.Compares...)
+	for _, kv := range kvs {
+		key := string(kv.Key)
+		if isHardConfinedKey(key) || isHardConfinedKey(req.Dst+key[len(req.Src):]) {
+			return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
+		}
+		pinned.Compares = append(pinned.Compares, Compare{Key: kv.Key, Target: CompareVersion, Result: CompareGreater})
+	}
+	if int64(len(kvs)) != req.ExpectedKeys {
+		return nil, &CommandConflictError{Message: fmt.Sprintf("move of prefix %q: live count %d, expected %d", req.Src, len(kvs), req.ExpectedKeys)}
+	}
+	return &pinned, nil
 }
 
 // SetCompactionPolicy forwards to the wrapped servicer.
@@ -201,41 +238,69 @@ func (h *hardConfinedMVCC) GetAtRevisionWithConsistency(ctx context.Context, key
 // which is every ordinary application range -- carrying the caller's own
 // WithRevision through to it (a historical range must subtract only the
 // confined records that existed AT that revision, not however many exist
-// now), and that sub-query's count, not the filtered-slice length, is
-// what gets subtracted, so it is correct whether or not this call itself
-// was CountOnly.
+// now), and that sub-query's count is what gets subtracted. A limited range
+// is counted from the keys it answers instead (limitedVisibleRange).
 func (h *hardConfinedMVCC) Range(ctx context.Context, start, end []byte, opts ...RangeOption) ([]*KeyValue, int64, int64, error) {
 	if len(end) == 0 && isHardConfinedKey(string(start)) {
 		return nil, 0, 0, &HardConfinedKeyError{Key: string(start)}
 	}
-	kvs, count, revision, err := h.mvcc.Range(ctx, start, end, opts...)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	confined, err := h.confinedCountInRange(ctx, start, end, opts, func(ctx context.Context, s, e []byte, ro ...RangeOption) ([]*KeyValue, int64, int64, error) {
-		return h.mvcc.Range(ctx, s, e, ro...)
-	})
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	return filterHardConfinedKeyValues(kvs), count - confined, revision, nil
+	return h.visibleRange(ctx, start, end, opts, h.mvcc.Range)
 }
 
 func (h *hardConfinedMVCC) RangeWithConsistency(ctx context.Context, start, end []byte, opts consistency.ReadOptions, rangeOpts ...RangeOption) ([]*KeyValue, int64, int64, error) {
 	if len(end) == 0 && isHardConfinedKey(string(start)) {
 		return nil, 0, 0, &HardConfinedKeyError{Key: string(start)}
 	}
-	kvs, count, revision, err := h.mvcc.RangeWithConsistency(ctx, start, end, opts, rangeOpts...)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	confined, err := h.confinedCountInRange(ctx, start, end, rangeOpts, func(ctx context.Context, s, e []byte, ro ...RangeOption) ([]*KeyValue, int64, int64, error) {
+	return h.visibleRange(ctx, start, end, rangeOpts, func(ctx context.Context, s, e []byte, ro ...RangeOption) ([]*KeyValue, int64, int64, error) {
 		return h.mvcc.RangeWithConsistency(ctx, s, e, opts, ro...)
 	})
+}
+
+// rangeFunc is one of the wrapped servicer's range reads.
+type rangeFunc func(ctx context.Context, start, end []byte, opts ...RangeOption) ([]*KeyValue, int64, int64, error)
+
+// visibleRange answers a range from its visible keys. A count-only range or a
+// page counts keys it does not return, so the confined ones among them are
+// counted by a read of their own; a record committed between the two reads
+// never takes the count below the keys answered.
+func (h *hardConfinedMVCC) visibleRange(ctx context.Context, start, end []byte, opts []RangeOption, read rangeFunc) ([]*KeyValue, int64, int64, error) {
+	resolved := ApplyRangeOptions(opts)
+	returnsAll := !resolved.CountOnly && resolved.Page == nil
+	if returnsAll && resolved.Limit > 0 {
+		return limitedVisibleRange(ctx, start, end, resolved.Limit, opts, read)
+	}
+	kvs, count, revision, err := read(ctx, start, end, opts...)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return filterHardConfinedKeyValues(kvs), count - confined, revision, nil
+	visible := filterHardConfinedKeyValues(kvs)
+	if returnsAll {
+		return visible, count - int64(len(kvs)-len(visible)), revision, nil
+	}
+	confined, err := h.confinedCountInRange(ctx, start, end, opts, read)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return visible, max(count-confined, int64(len(visible))), revision, nil
+}
+
+// limitedVisibleRange answers the first limit visible keys of a range and
+// their number, as an unwrapped store does for a limited range. Confined
+// records use up the store's own limit, so while they leave the answer short
+// the range is read again with a larger one. The answer is always one read's.
+func limitedVisibleRange(ctx context.Context, start, end []byte, limit int64, opts []RangeOption, read rangeFunc) ([]*KeyValue, int64, int64, error) {
+	for asked := limit; ; {
+		kvs, _, revision, err := read(ctx, start, end, append(opts[:len(opts):len(opts)], WithLimit(asked))...)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		visible := filterHardConfinedKeyValues(kvs)
+		if got := int64(len(kvs)); int64(len(visible)) >= limit || got < asked {
+			visible = visible[:min(int64(len(visible)), limit)]
+			return visible, int64(len(visible)), revision, nil
+		}
+		asked = 2*asked + 1
+	}
 }
 
 // confinedCountInRange returns how many hard-confined keys fall within
@@ -258,12 +323,12 @@ func (h *hardConfinedMVCC) RangeWithConsistency(ctx context.Context, start, end 
 // sub-query unchanged, so a historical range (GetAtRevision-shaped)
 // subtracts only the confined records that existed at THAT revision, not
 // however many exist at the current one.
-func (h *hardConfinedMVCC) confinedCountInRange(ctx context.Context, start, end []byte, callerOpts []RangeOption, rangeFn func(ctx context.Context, start, end []byte, opts ...RangeOption) ([]*KeyValue, int64, int64, error)) (int64, error) {
+func (h *hardConfinedMVCC) confinedCountInRange(ctx context.Context, start, end []byte, callerOpts []RangeOption, rangeFn rangeFunc) (int64, error) {
 	ranges := hardConfinedOverlapRanges(start, end)
 	if len(ranges) == 0 {
 		return 0, nil
 	}
-	var subOpts []RangeOption
+	subOpts := []RangeOption{WithKeysOnly()}
 	if resolved := ApplyRangeOptions(callerOpts); resolved.Revision != 0 {
 		subOpts = append(subOpts, WithRevision(resolved.Revision))
 	}

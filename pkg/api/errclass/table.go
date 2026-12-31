@@ -62,6 +62,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -1091,6 +1092,15 @@ var identityRules = []rule{
 	as(&role.GrantExceedsHolderError{}, PermissionDenied),
 	as(&role.TenantAgentBuiltInRoleError{}, PermissionDenied),
 	as(&role.ValidationError{}, InvalidArgument),
+	// Service principals map like users.
+	as(&serviceprincipal.NotFoundError{}, NotFound),
+	as(&serviceprincipal.CredentialNotFoundError{}, NotFound),
+	as(&serviceprincipal.NameTakenError{}, AlreadyExists),
+	as(&serviceprincipal.CertificateBoundError{}, AlreadyExists),
+	is(serviceprincipal.ErrNoSecretStore, FailedPrecondition),
+	is(serviceprincipal.ErrNoAuditSink, FailedPrecondition),
+	as(&serviceprincipal.ValidationError{}, InvalidArgument),
+	as(&serviceprincipal.ConflictError{}, Aborted),
 	// IAM groups map like their role equivalents.
 	as(&group.GroupNotFoundError{}, NotFound),
 	as(&group.GroupNameTakenError{}, AlreadyExists),
@@ -2012,6 +2022,8 @@ var authSamples = []error{
 	&auth.RevocationCheckError{},
 	&auth.TenantLookupError{},
 	&auth.TrustStateUnavailableError{},
+	&auth.ServiceLoginUnavailableError{},
+	&auth.ServiceLoginRefusedError{},
 	&authmw.UserDisabledError{},
 	&authmw.TenantNotActiveError{},
 	&authmw.AuthMethodNotPermittedError{},
