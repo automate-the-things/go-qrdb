@@ -37,9 +37,10 @@ breaking changes, PATCH does not move the API (the rule stated in
 The version is `MAJOR.MINOR.PATCH` under
 [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), shared by
 the root module and `sdk/go`, which are tagged in lockstep (see
-[architecture.md](architecture.md)). Release candidates of a version
-(`X.Y.Z-rc.N`) may still break each other; the promise starts at the release
-`X.Y.Z` they lead to, and holds for every later release of that MAJOR.
+[architecture.md](architecture.md)). The promise starts at the first
+release candidate of a version (`X.Y.Z-rc.1`). It holds for every later
+candidate, for the release `X.Y.Z` they lead to and for every later release
+of that MAJOR: a candidate changes no public surface below.
 
 - **PATCH**: fixes only. No public surface below gains, loses or changes
   anything, except to close a security defect (named in the CHANGELOG).
@@ -78,7 +79,7 @@ with `make format-fixtures`; an existing fixture is never edited.
 | `sdk/go` exported API | the module's semantic version | `TestExportedAPI_MatchesGolden` (`sdk/go/internal/apisurface`, golden `exported_api.golden`) |
 | Protobuf services | the package version, `qrdb.v1` | `scripts/check-proto-breaking.sh` |
 | REST routes | the release's semantic version (paths carry no version prefix) | `TestRouteTable_MatchesGolden` (`pkg/api/rest`, golden `route_table.golden`) |
-| Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`) and `keydelivery.ProtocolV1` (`qrdb-keydelivery/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json`, `capabilities.v2.json` |
+| Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`) and `keydelivery.ProtocolV1` (`qrdb-keydelivery/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json`, `capabilities.v2.json`, `capabilities.v3.json` |
 | etcd-compatible surface | the etcd v3 API it serves, reported by `Maintenance.Status` as `etcd.ServerVersion` (`3.5.13`) | `TestMaintenanceServer_Status_ServingGroupFields` (`pkg/api/etcd`) pins the reported version; the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite; the upstream etcd client suites arrive with [etcd-kubernetes-conformance](../etcd-kubernetes-conformance/README.md) |
 | Seed document | `seed.DocumentVersion` (1) | `TestSeedDocument_Current` and `TestSeedDocument_Fixtures` (`pkg/firstboot/seed`, fixture `seed-document.v1.json`) |
 
@@ -102,7 +103,7 @@ its fixtures:
 | Seal format sentinel | `seal.CurrentFormatVersion` | `format-sentinel.v1.bin` |
 | Seal holder roster | `seal.rosterVersion` | `holder-roster.v1.json` |
 | Seal wrapped root key | `seal.wrappedRootKeyVersion` | `wrapped-root-key.v2.json` |
-| SQL row | `catalog.rowFormatVersion` | `sql-row.v1.bin` |
+| SQL row | `catalog.rowFormatVersion` | `sql-row.v1.bin`, `sql-row.v2.bin` |
 | SQLite VFS metadata | `sqlitevfs.FormatVersion` | `sqlitevfs-meta.v1.bin` |
 | Vector checkpoint | `engine.checkpointFormatVersion` | `vector-checkpoint.v1.bin` |
 | Vector and vector namespace records | `vector.recordFormatVersion` | `vector-record.v1.bin`, `vector-namespace-record.v1.bin` |

@@ -18,7 +18,10 @@
 // LMStudio, etc.).
 package embedding
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // ProviderConfig holds configuration for an embedding provider.
 type ProviderConfig struct {
@@ -122,10 +125,31 @@ type modelListResponse struct {
 	Data   []modelData `json:"data"`
 }
 
-// modelData is a single model entry in a modelListResponse.
+// modelData is a single model entry in a modelListResponse. The API defines no
+// field for a model's limits; the ones here are those some servers add, and
+// the token limit goes by three names.
 type modelData struct {
-	ID     string `json:"id"`
-	Object string `json:"object"`
+	ID            string     `json:"id"`
+	Object        string     `json:"object"`
+	Dimensions    modelLimit `json:"dimensions"`
+	MaxTokens     modelLimit `json:"max_tokens"`
+	MaxModelLen   modelLimit `json:"max_model_len"`
+	ContextLength modelLimit `json:"context_length"`
+}
+
+// modelLimit is an optional limit in a modelData. A value that is not a
+// positive 32-bit integer reads as zero, unknown, so that it does not fail the
+// whole model list.
+type modelLimit int32
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (l *modelLimit) UnmarshalJSON(data []byte) error {
+	n, err := strconv.ParseInt(string(data), 10, 32)
+	if err != nil || n < 0 {
+		n = 0
+	}
+	*l = modelLimit(n)
+	return nil
 }
 
 // Config holds the full configuration for the embedding subsystem, including

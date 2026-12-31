@@ -32,7 +32,8 @@ func TestCORSMiddleware_NoOriginHeader(t *testing.T) {
 		AllowedHeaders: []string{"Content-Type"},
 		MaxAge:         3600,
 	}
-	handler := corsMiddleware(cfg, testHandler)
+	p := newCORSPolicy(cfg)
+	handler := p.headers(p.preflight(testHandler))
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -52,7 +53,8 @@ func TestCORSMiddleware_WildcardOrigin(t *testing.T) {
 		AllowedHeaders: []string{"Content-Type"},
 		MaxAge:         3600,
 	}
-	handler := corsMiddleware(cfg, testHandler)
+	p := newCORSPolicy(cfg)
+	handler := p.headers(p.preflight(testHandler))
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	req.Header.Set("Origin", "https://example.com")
@@ -73,7 +75,8 @@ func TestCORSMiddleware_SpecificOrigin_Allowed(t *testing.T) {
 		AllowedHeaders: []string{"Authorization", "Content-Type"},
 		MaxAge:         7200,
 	}
-	handler := corsMiddleware(cfg, testHandler)
+	p := newCORSPolicy(cfg)
+	handler := p.headers(p.preflight(testHandler))
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	req.Header.Set("Origin", "https://app.example.com")
@@ -97,7 +100,8 @@ func TestCORSMiddleware_SpecificOrigin_Denied(t *testing.T) {
 		AllowedHeaders: []string{"Content-Type"},
 		MaxAge:         3600,
 	}
-	handler := corsMiddleware(cfg, testHandler)
+	p := newCORSPolicy(cfg)
+	handler := p.headers(p.preflight(testHandler))
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	req.Header.Set("Origin", "https://evil.example.com")
@@ -118,7 +122,8 @@ func TestCORSMiddleware_PreflightWildcard(t *testing.T) {
 		AllowedHeaders: []string{"Authorization", "Content-Type"},
 		MaxAge:         3600,
 	}
-	handler := corsMiddleware(cfg, testHandler)
+	p := newCORSPolicy(cfg)
+	handler := p.headers(p.preflight(testHandler))
 
 	req := httptest.NewRequest(http.MethodOptions, "/kv/mykey", nil)
 	req.Header.Set("Origin", "https://example.com")
@@ -148,7 +153,8 @@ func TestCORSMiddleware_PreflightSpecificOrigin(t *testing.T) {
 		AllowedHeaders: []string{"Content-Type"},
 		MaxAge:         7200,
 	}
-	handler := corsMiddleware(cfg, testHandler)
+	p := newCORSPolicy(cfg)
+	handler := p.headers(p.preflight(testHandler))
 
 	req := httptest.NewRequest(http.MethodOptions, "/kv/mykey", nil)
 	req.Header.Set("Origin", "https://app.example.com")
@@ -176,7 +182,8 @@ func TestCORSMiddleware_AllowCredentials(t *testing.T) {
 					MaxAge:           60,
 					AllowCredentials: creds,
 				}
-				handler := corsMiddleware(cfg, testHandler)
+				p := newCORSPolicy(cfg)
+				handler := p.headers(p.preflight(testHandler))
 
 				req := httptest.NewRequest(method, "/kv/mykey", nil)
 				req.Header.Set("Origin", "https://app.example.com")
@@ -200,7 +207,8 @@ func TestCORSMiddleware_AllowCredentials(t *testing.T) {
 
 func TestCORSMiddleware_AllowCredentials_DeniedOrigin(t *testing.T) {
 	cfg := CORSConfig{AllowedOrigins: []string{"https://app.example.com"}, AllowCredentials: true}
-	handler := corsMiddleware(cfg, testHandler)
+	p := newCORSPolicy(cfg)
+	handler := p.headers(p.preflight(testHandler))
 	for _, method := range []string{http.MethodOptions, http.MethodGet} {
 		req := httptest.NewRequest(method, "/kv/mykey", nil)
 		req.Header.Set("Origin", "https://evil.example.com")
@@ -218,7 +226,8 @@ func TestCORSMiddleware_PreflightDeniedOrigin(t *testing.T) {
 		AllowedHeaders: []string{"Content-Type"},
 		MaxAge:         3600,
 	}
-	handler := corsMiddleware(cfg, testHandler)
+	p := newCORSPolicy(cfg)
+	handler := p.headers(p.preflight(testHandler))
 
 	req := httptest.NewRequest(http.MethodOptions, "/kv/mykey", nil)
 	req.Header.Set("Origin", "https://evil.example.com")
@@ -240,7 +249,8 @@ func TestCORSMiddleware_MultipleOrigins(t *testing.T) {
 		AllowedHeaders: []string{"Content-Type"},
 		MaxAge:         3600,
 	}
-	handler := corsMiddleware(cfg, testHandler)
+	p := newCORSPolicy(cfg)
+	handler := p.headers(p.preflight(testHandler))
 
 	// First allowed origin.
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)

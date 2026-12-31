@@ -73,12 +73,12 @@ func (r *AllTenantsReconcileReport) Changed() bool
 
 `ReconcileAllTenants` returns `*tenant.PlatformOperatorRequiredError` for a
 caller bound to any tenant but the system tenant, before it lists a single
-tenant. The gRPC and Unix servers and the QUIC handler build their response
-through one conversion, `grpc.AllTenantsReconcileReportToProto`. The gRPC, Unix
-and QUIC clients read it back through one conversion too,
-`sdk/go/transport/internal/roleconv.AllTenantsFromProto`. REST and MCP carry
-JSON: REST uses snake_case fields and MCP the domain type's own tags. Each
-transport's unit tests pin its field names against its decoder.
+tenant. The gRPC and Unix servers build their response through one conversion,
+`grpc.AllTenantsReconcileReportToProto`, and their clients read it back through
+one conversion too, `sdk/go/transport/internal/roleconv.AllTenantsFromProto`.
+QUIC, REST and MCP carry JSON: QUIC has its own wire structs on each side, REST
+uses snake_case fields and MCP the domain type's own tags. Each transport's
+unit tests pin its field names against its decoder.
 
 Tenant-issued delegations (see
 [architecture.md](architecture.md#tenant-issued-delegations)):
@@ -1434,7 +1434,9 @@ every decision. The embedded `LoginClient.FinishLogin`
 `permission.UserAuthFactorsLogin` right after resolving the principal and
 before verifying its proof, so repeated guesses against one real account
 are throttled regardless of whether each individual guess's signature
-would fail.
+would fail. `LoginClient.Refresh` verifies no factor, so it charges nothing
+here: the refresh token goes to the host's `SessionIssuer`, which owns the
+session store and any limit on guesses against it.
 
 `BeginLogin` is rate-limited too, under a SEPARATE sentinel
 permission, `permission.LoginBeginAttempt` — deliberately not

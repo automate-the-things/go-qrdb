@@ -701,8 +701,10 @@ command is one entry in the same list.
   leader change: the node taking over a group must not refuse the feature's
   writes the cluster activated long before.
 - **Before activation** a group that is not enabled keeps the path every binary
-  understands: for guarded writes, the write is proposed unguarded and the drop
-  fence is the check made when the database is resolved.
+  understands: for guarded writes, a write that carries only a database's drop
+  fence is proposed unguarded, and the fence is the check made when the
+  database is resolved. A write with any other guard is refused with a
+  `*NotActivatedError` and proposes nothing.
 - **One binary, no gate.** A standalone node, and a host with no transport
   (a single-node cluster, a volume tenant's host), holds only this binary: it
   uses every feature from the start. A single-node cluster with a transport
