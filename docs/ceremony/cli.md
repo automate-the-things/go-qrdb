@@ -54,7 +54,7 @@ holder:
       "username": "carol",
       "role": "custodian",
       "csr_pem": "carol.csr.pem",
-      "encryption_kem": "dhkem-x25519",
+      "encryption_kem": "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM",
       "encryption_key": "carol.enc.pub",
       "factors": [{ "name": "fido2", "params": { "attestation": "..." } }],
       "designated": "fido2"
@@ -68,7 +68,7 @@ holder:
 | `username` | the holder's unique identifier; required |
 | `role` | `so` (default, empty) or `custodian` |
 | `csr_pem` | path to the holder's PEM certificate signing request; required |
-| `encryption_kem` | HPKE suite of `encryption_key`: `dhkem-p256`, `dhkem-p384`, `dhkem-x25519` or `mlkem768-x25519`; omit both `encryption_kem`/`encryption_key` to have the certificate key receive the envelope instead |
+| `encryption_kem` | HPKE suite of `encryption_key`, by its name in [HPKE suites](../shamir-custody/cli.md#hpke-suites); omit both `encryption_kem`/`encryption_key` to have the certificate key receive the envelope instead |
 | `encryption_key` | path to the holder's separate share-envelope public key, raw bytes in `encryption_kem`'s own encoding (not PEM, not base64) |
 | `factors` | additional authentication factors to enrol, inline: `[{"name":...,"params":{...}}]`. `mtls` is always enrolled, from the issued certificate |
 | `designated` | the factor fixed at enrolment under the designated policy; `mtls` when empty |
