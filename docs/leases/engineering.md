@@ -270,7 +270,12 @@ are lease-backed.
   `LeaseService.CheckpointAll`, which asks the lessor's loop
   (`Lessor.RequestCheckpoint`, through a `LeaseCheckpointNowQuery` read) for a
   round over every live lease and waits until it has applied. It is bounded and
-  best-effort: a failure is logged and the transfer proceeds.
+  best-effort: a failure is logged and the transfer proceeds. A target that
+  has just restarted ignores the request, so both paths ask once more, and
+  checkpoint again right before they do: the leases have run down since. The
+  leader refuses that checkpoint, as every proposal, while the first transfer
+  is active; the repeat then waits until it has lapsed. `qrdb admin member
+  transfer-leadership` takes no checkpoint, for the request or its repeat.
 - **A new leader promotes only after applying its predecessor's log.** On the
   tick where the leader gate goes false to true, `RunExpiry` first calls
   `Checkpointer.AwaitApplied` — a linearizable read, which Raft serves only once

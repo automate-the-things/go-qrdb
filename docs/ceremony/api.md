@@ -42,7 +42,7 @@ share-claim route of its own.
     { "username": "alice", "role": "so",        "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----…" },
     {
       "username": "carol", "role": "custodian", "csr_pem": "…",
-      "encryption_kem": "dhkem-x25519", "encryption_key": "yJRYgAtmk1A…",
+      "encryption_kem": "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM", "encryption_key": "yJRYgAtmk1A…",
       "factors": [{ "name": "fido2", "params": { "attestation": "…" } }],
       "designated": "fido2"
     }
