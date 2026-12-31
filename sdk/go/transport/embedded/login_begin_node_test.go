@@ -89,15 +89,39 @@ type hostedIssuer struct {
 	mu       sync.Mutex
 	issued   int
 	sessions map[string]*auth.Identity
+	refresh  map[string]*auth.Identity
 }
 
-func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (string, time.Time, error) {
+func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (*transport.Session, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.issued++
+	return i.mint(id), nil
+}
+
+// mint records a session for id. The caller holds i.mu.
+func (i *hostedIssuer) mint(id *auth.Identity) *transport.Session {
 	bearer := "bearer-" + id.TenantID + "-" + id.Subject
+	refresh := "refresh-" + id.TenantID + "-" + id.Subject
 	i.sessions[bearer] = id
-	return bearer, time.Now().Add(time.Hour), nil
+	i.refresh[refresh] = id
+	now := time.Now()
+	return &transport.Session{
+		Bearer:           bearer,
+		ExpiresAt:        now.Add(time.Hour),
+		RefreshToken:     refresh,
+		RefreshExpiresAt: now.Add(2 * time.Hour),
+	}
+}
+
+func (i *hostedIssuer) Refresh(_ context.Context, refreshToken string) (*transport.Session, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	id, ok := i.refresh[refreshToken]
+	if !ok {
+		return nil, &transport.InvalidBearerError{Reason: "unknown refresh token"}
+	}
+	return i.mint(id), nil
 }
 
 func (i *hostedIssuer) Resolve(_ context.Context, bearer string) (*auth.Identity, error) {
@@ -148,7 +172,7 @@ func forEachLoginHost(t *testing.T, opts []node.NodeOption, test func(t *testing
 func startLoginHost(t *testing.T, raft bool, opts ...node.NodeOption) *loginHost {
 	t.Helper()
 	h := &loginHost{
-		issuer:     &hostedIssuer{sessions: map[string]*auth.Identity{}},
+		issuer:     &hostedIssuer{sessions: map[string]*auth.Identity{}, refresh: map[string]*auth.Identity{}},
 		challenger: &hostedChallenger{hostedVerifier: hostedVerifier{typ: transport.FactorTypeFIDO2}},
 	}
 	opts = append([]node.NodeOption{

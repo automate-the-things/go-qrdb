@@ -29,7 +29,7 @@ const (
 	// credential lookup key is the WebAuthn credentialID bytes.
 	AuthFactorFIDO2 AuthFactorType = "fido2"
 
-	// AuthFactorPIV designates a PIV smart card (NIST SP 800-73-4). The
+	// AuthFactorPIV designates a PIV smart card (NIST SP 800-73-5). The
 	// credential lookup key is the SHA-256 fingerprint of the slot certificate.
 	AuthFactorPIV AuthFactorType = "piv"
 

@@ -82,7 +82,7 @@
 # pattern rule avoids the question entirely by computing the same
 # substitution on both sides: $(INTTEST_$(subst -,_,$*))).
 
-INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go metrics_tenant_names_test.go grpc_web_test.go rest_cors_test.go
+INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go metrics_tenant_names_test.go grpc_web_test.go rest_cors_test.go dpop_uri_test.go
 INTTEST_attested_caller     :=
 INTTEST_audit               := audit_cli_test.go audit_tenant_confinement_cli_test.go audit_replicated_cluster_test.go audit_home_cluster_test.go
 INTTEST_auth_factors        := auth_cli_test.go auth_factor_condition_cli_test.go login_no_bearer_cli_test.go
@@ -113,7 +113,7 @@ INTTEST_firstboot           := init_cli_test.go init_retry_test.go
 # full-text-search: no CLI surface; its assertions are pkg/fts unit tests (see the note above).
 INTTEST_full_text_search    :=
 INTTEST_guarded_swap        := feature_gate_cluster_test.go write_guard_cluster_test.go
-INTTEST_identity_rbac       := roles_cli_test.go roles_reconcile_all_cli_test.go roles_own_permissions_cli_test.go permission_catalog_cli_test.go role_grant_rule_cli_test.go tenant_agent_role_cli_test.go users_cli_test.go users_pending_cli_test.go invitation_cli_test.go registration_cli_test.go tenant_owner_test.go tenant_owner_cli_test.go identity_hydrator_test.go cert_tenant_agreement_cli_test.go abac_policy_cli_test.go separation_posture_cli_test.go public_health_cli_test.go ca_delegate_policy_cli_test.go unix_peercred_cli_test.go
+INTTEST_identity_rbac       := roles_cli_test.go roles_reconcile_all_cli_test.go roles_own_permissions_cli_test.go permission_catalog_cli_test.go role_grant_rule_cli_test.go tenant_agent_role_cli_test.go users_cli_test.go users_pending_cli_test.go invitation_cli_test.go registration_cli_test.go tenant_enrollment_cli_test.go tenant_owner_test.go tenant_owner_cli_test.go identity_hydrator_test.go cert_tenant_agreement_cli_test.go abac_policy_cli_test.go separation_posture_cli_test.go public_health_cli_test.go ca_delegate_policy_cli_test.go unix_peercred_cli_test.go
 INTTEST_key_value           := kv_cli_test.go kv_test.go kv_version_cli_test.go kv_read_permission_test.go kv_restore_cli_test.go kv_restore_default_sm_cli_test.go batch_cli_test.go batch_import_cli_test.go batch_import_session_test.go dao_client_store_cli_test.go
 INTTEST_key_wrapping        := key_wrapping_cli_test.go
 INTTEST_leases              := lease_binding_test.go lease_cli_test.go lease_keepalive_test.go
@@ -138,4 +138,4 @@ INTTEST_trust_bootstrap     := bootstrap_cli_test.go
 INTTEST_typescript_sdk      :=
 INTTEST_vectors             := vector_cli_test.go vector_namespace_update_cli_test.go
 INTTEST_volume_pools        := volume_pool_cli_test.go volume_boot_cli_test.go volume_boot_degraded_cli_test.go volume_move_cli_test.go volume_move_shutdown_cli_test.go
-INTTEST_watch               := watch_cli_test.go
+INTTEST_watch               := watch_cli_test.go watch_progress_sdk_test.go
