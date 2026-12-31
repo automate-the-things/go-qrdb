@@ -58,6 +58,30 @@ func NewKVStoreAdapter(kv transport.KVClient, index transport.IndexClient) (KVSt
 	return &kvStoreAdapter{kv: kv, index: index}, nil
 }
 
+// tenantStoreSealedError is a refusal in which the server named the caller's
+// tenant as sealed. It matches ErrTenantStoreSealed, which the embedded store
+// answers for the same tenant, and holds the transport's error: its text is
+// that error's, and errors.As reaches the *transport.RequestError.
+type tenantStoreSealedError struct{ err error }
+
+// Error returns the text of the transport's error.
+func (e *tenantStoreSealedError) Error() string { return e.err.Error() }
+
+// Unwrap returns the sentinel and the transport's error.
+func (e *tenantStoreSealedError) Unwrap() []error {
+	return []error{ErrTenantStoreSealed, e.err}
+}
+
+// storeError returns err as the store answers it: a refusal that names the
+// caller's tenant as sealed matches ErrTenantStoreSealed, and any other error,
+// a node that drains among them, is returned unchanged.
+func storeError(err error) error {
+	if !transport.IsTenantSealed(err) {
+		return err
+	}
+	return &tenantStoreSealedError{err: err}
+}
+
 // translateIndexCapabilityError maps a wire-level capability refusal
 // (the server's statemachine has no index subsystem at all -- "memory",
 // "disk" and the other storage-generic raft.sm_types -- reported as HTTP
@@ -68,14 +92,14 @@ func NewKVStoreAdapter(kv transport.KVClient, index transport.IndexClient) (KVSt
 // errors.Is(err, kvstore.ErrIndexUnsupported): construction aborted instead
 // of degrading to full scans, which is the exact failure mode the
 // capability probe exists to avoid. Any other error (a transient failure,
-// a malformed request) passes through unchanged, since only this ONE
+// a malformed request) passes through storeError, since only this ONE
 // condition is a capability statement.
 func translateIndexCapabilityError(err error) error {
 	var capErr *transport.CapabilityUnsupportedError
 	if errors.As(err, &capErr) {
 		return kvstore.ErrIndexUnsupported
 	}
-	return err
+	return storeError(err)
 }
 
 // kvStoreAdapter bridges the SDK transport layer to the kvstore.KVStore
@@ -114,7 +138,7 @@ func (a *kvStoreAdapter) HasGuardedBatch() bool {
 
 // Put stores a key-value pair by delegating to the transport's KVClient.
 func (a *kvStoreAdapter) Put(ctx context.Context, key string, value []byte) error {
-	return a.kv.Put(ctx, key, value)
+	return storeError(a.kv.Put(ctx, key, value))
 }
 
 // Get retrieves a value by key from the transport's KVClient.
@@ -134,14 +158,14 @@ func (a *kvStoreAdapter) Get(ctx context.Context, key string) ([]byte, error) {
 		if errors.As(err, &notFound) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, storeError(err)
 	}
 	return value, nil
 }
 
 // Delete removes a key by delegating to the transport's KVClient.
 func (a *kvStoreAdapter) Delete(ctx context.Context, key string) error {
-	return a.kv.Delete(ctx, key)
+	return storeError(a.kv.Delete(ctx, key))
 }
 
 // PutIfAbsent stores value under key only when key is absent, delegating to
@@ -166,7 +190,8 @@ func (a *kvStoreAdapter) PutIfAbsent(ctx context.Context, key string, value []by
 	if !ok {
 		return false, kvstore.ErrAtomicWriteUnsupported
 	}
-	return guarded.PutIfAbsent(ctx, key, value)
+	applied, err := guarded.PutIfAbsent(ctx, key, value)
+	return applied, storeError(err)
 }
 
 // CompareAndDelete removes key only when its stored value still equals
@@ -178,7 +203,8 @@ func (a *kvStoreAdapter) CompareAndDelete(ctx context.Context, key string, expec
 	if !ok {
 		return false, kvstore.ErrAtomicWriteUnsupported
 	}
-	return guarded.CompareAndDelete(ctx, key, expected)
+	applied, err := guarded.CompareAndDelete(ctx, key, expected)
+	return applied, storeError(err)
 }
 
 // CompareAndSwap replaces key's value with next only when its stored value
@@ -190,7 +216,8 @@ func (a *kvStoreAdapter) CompareAndSwap(ctx context.Context, key string, expecte
 	if !ok {
 		return false, kvstore.ErrAtomicWriteUnsupported
 	}
-	return guarded.CompareAndSwap(ctx, key, expected, next)
+	applied, err := guarded.CompareAndSwap(ctx, key, expected, next)
+	return applied, storeError(err)
 }
 
 // PutAllIfUnchanged applies every write atomically, and only while guardKey
@@ -302,7 +329,7 @@ func (a *kvStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 		if errors.As(err, &unsupported) {
 			return false, &kvstore.GuardedBatchUnsupportedError{Err: err}
 		}
-		return false, err
+		return false, storeError(err)
 	}
 	return resp.Succeeded, nil
 }
@@ -313,7 +340,7 @@ func (a *kvStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 func (a *kvStoreAdapter) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	entries, err := a.kv.Scan(ctx, prefix)
 	if err != nil {
-		return err
+		return storeError(err)
 	}
 
 	// entries is a map: Go randomizes map iteration order per iteration by
@@ -341,12 +368,14 @@ func (a *kvStoreAdapter) Scan(ctx context.Context, prefix string, fn func(key st
 
 // List returns all keys matching the given prefix from the transport's KVClient.
 func (a *kvStoreAdapter) List(ctx context.Context, prefix string) ([]string, error) {
-	return a.kv.List(ctx, prefix)
+	keys, err := a.kv.List(ctx, prefix)
+	return keys, storeError(err)
 }
 
 // Exists checks whether a key exists by delegating to the transport's KVClient.
 func (a *kvStoreAdapter) Exists(ctx context.Context, key string) (bool, error) {
-	return a.kv.Exists(ctx, key)
+	exists, err := a.kv.Exists(ctx, key)
+	return exists, storeError(err)
 }
 
 // RegisterEntityIndexes creates a secondary index for each provided

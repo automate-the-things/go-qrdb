@@ -192,7 +192,7 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 			fb := routes.FallbackFor(r.Method, r.URL.Path)
 			if fb == nil {
 				code := mapHTTPAuthError(authnErr)
-				WriteJSONError(w, code, authnErr.Error())
+				writeRefusal(w, code, authnErr)
 				return
 			}
 			fbIdentity, fbErr := fb.AuthenticateHTTP(r.WithContext(ctx))
@@ -200,10 +200,10 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 				code := mapHTTPAuthError(authnErr)
 				if fbErr != nil {
 					code = mapHTTPAuthError(fbErr)
-					WriteJSONError(w, code, fbErr.Error())
+					writeRefusal(w, code, fbErr)
 					return
 				}
-				WriteJSONError(w, code, authnErr.Error())
+				writeRefusal(w, code, authnErr)
 				return
 			}
 			// No auth method: this identity came from a capability module's own
@@ -213,7 +213,7 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 			ctx, identity, authnErr = m.finalizeIdentity(ctx, fbIdentity, unknownMethod())
 			if authnErr != nil {
 				code := mapHTTPAuthError(authnErr)
-				WriteJSONError(w, code, authnErr.Error())
+				writeRefusal(w, code, authnErr)
 				return
 			}
 		}
@@ -282,7 +282,7 @@ func (m *AuthMiddleware) RESTMiddleware(routes *RESTRouteRegistry, next http.Han
 			// this branch at all has no business here.
 			if auth.IsHolderIdentity(identity) {
 				err := &HolderIdentityNotPermittedError{Method: r.Method, Path: r.URL.Path}
-				WriteJSONError(w, mapHTTPAuthError(err), err.Error())
+				writeRefusal(w, mapHTTPAuthError(err), err)
 				return
 			}
 			if err := m.admitRESTBySource(ctx, r, entry); err != nil {
@@ -375,21 +375,35 @@ func (m *AuthMiddleware) admitRESTBySource(ctx context.Context, r *http.Request,
 // The header goes first: net/http silently drops one set after the status.
 func writeAdmissionRefusal(w http.ResponseWriter, err error) {
 	setRetryAfterHeader(w, err)
-	WriteJSONError(w, mapHTTPAuthError(err), err.Error())
+	writeRefusal(w, mapHTTPAuthError(err), err)
 }
 
 // restErrorResponse is the JSON payload for auth error responses.
 type restErrorResponse struct {
 	Error string `json:"error"`
+	// Code is the refusal's stable reason, in the field every REST refusal
+	// carries it in; absent when the refusal has none.
+	Code string `json:"code,omitempty"`
+}
+
+// writeRefusal is WriteJSONError for a refusal: its message, and its reason
+// when it has one (refusalReason).
+func writeRefusal(w http.ResponseWriter, statusCode int, err error) {
+	writeErrorBody(w, statusCode, restErrorResponse{Error: err.Error(), Code: refusalReason(err)})
 }
 
 // WriteJSONError writes a JSON error response with the given HTTP
 // status code and message: the body every HTTP transport's auth chain
 // refuses with, REST's and MCP's alike, so a client decodes one shape.
 func WriteJSONError(w http.ResponseWriter, statusCode int, message string) {
+	writeErrorBody(w, statusCode, restErrorResponse{Error: message})
+}
+
+// writeErrorBody writes body as the JSON answer with the given status.
+func writeErrorBody(w http.ResponseWriter, statusCode int, body restErrorResponse) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
-	if err := json.NewEncoder(w).Encode(restErrorResponse{Error: message}); err != nil {
+	if err := json.NewEncoder(w).Encode(body); err != nil {
 		slog.Error("auth/middleware: JSON encode error", "error", err)
 	}
 }
