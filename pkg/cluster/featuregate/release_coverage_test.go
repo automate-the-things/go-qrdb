@@ -154,11 +154,11 @@ func TestRecordedFeatures_ListsEachRecordedFeatureOnceSorted(t *testing.T) {
 	assert.ErrorIs(t, err, errPrefixFault)
 }
 
-// TestHasLedgerRecord_RecordedToldAndUnreadable: a candidate counts as told
+// TestLedgerRecords_RecordedToldAndUnreadable: a candidate counts as told
 // of an activation when any of its replica IDs has a ledger record or a told
 // record; an unreadable ledger or told prefix is a *StoreError naming the
 // list that failed, never a silent "not told".
-func TestHasLedgerRecord_RecordedToldAndUnreadable(t *testing.T) {
+func TestLedgerRecords_RecordedToldAndUnreadable(t *testing.T) {
 	ctx := context.Background()
 	kv := newPrefixFaultKV()
 	_, err := kv.PutIfAbsent(ctx, recordedKey(TenantUndo, 4), []byte(`{}`))
@@ -175,18 +175,18 @@ func TestHasLedgerRecord_RecordedToldAndUnreadable(t *testing.T) {
 		{ids: []uint64{6, 7}, want: false},
 		{ids: nil, want: false},
 	} {
-		ok, err := hasLedgerRecord(ctx, kv, TenantUndo, tc.ids)
+		records, err := ledgerRecords(ctx, kv)
 		require.NoError(t, err)
-		assert.Equal(t, tc.want, ok, "ids %v", tc.ids)
+		assert.Equal(t, tc.want, hasLedgerRecord(records, TenantUndo, tc.ids), "ids %v", tc.ids)
 	}
 
 	for prefix, op := range map[string]string{
-		RecordedPrefix + string(TenantUndo) + "/": "list recorded activations",
-		ToldPrefix + string(TenantUndo) + "/":     "list told activations",
+		RecordedPrefix: "list recorded activations",
+		ToldPrefix:     "list told activations",
 	} {
 		kv.set(prefix, "", "")
-		ok, err := hasLedgerRecord(ctx, kv, TenantUndo, []uint64{4, 5})
-		assert.False(t, ok)
+		records, err := ledgerRecords(ctx, kv)
+		assert.Nil(t, records)
 		var storeErr *StoreError
 		require.ErrorAs(t, err, &storeErr)
 		assert.Equal(t, op, storeErr.Op)
