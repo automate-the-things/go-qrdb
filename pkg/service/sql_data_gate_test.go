@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -333,5 +334,35 @@ func TestSQLEntityWrites_FollowTheRequestedShardsGate(t *testing.T) {
 				t.Fatalf("active shard 2 was proposed %d commands, want 1", len(*cmds))
 			}
 		})
+	}
+}
+
+// An entity operation type that stores a value by another command than put
+// asks for sql-data as well; a delete and a read do not.
+func TestSQLDataEntityOps_EveryStoringTypeAsks(t *testing.T) {
+	added := map[string]byte{"put-if-absent": protocol.OpMVCCPutIfAbsent, "get": protocol.OpMVCCRange}
+	for opType, code := range added {
+		if _, taken := entityOpTypeHandlers[opType]; taken {
+			t.Fatalf("entity operation type %q exists", opType)
+		}
+		entityOpTypeHandlers[opType] = code
+	}
+	t.Cleanup(func() {
+		for opType := range added {
+			delete(entityOpTypeHandlers, opType)
+		}
+	})
+
+	for opType, want := range map[string]bool{"put": true, "put-if-absent": true, "delete": false, "get": false} {
+		host := sqlGatedHost{&gatedHost{mockHost: &mockHost{}}}
+		for form, err := range map[string]error{
+			"batch": sqlEntityOpsWriteAllowed(host, 1, []BatchEntityOp{{Type: opType, EntityType: "acme", ID: "shop/__tbl:1:1"}}),
+			"txn":   sqlEntityOpsWriteAllowed(host, 1, nil, []TransactionEntityOp{{Type: opType, EntityType: "acme", ID: "shop/__tbl:1:1"}}),
+		} {
+			var refused *feature.NotActiveError
+			if got := errors.As(err, &refused); got != want {
+				t.Errorf("%s %s: err %v, want refused %v", form, opType, err, want)
+			}
+		}
 	}
 }

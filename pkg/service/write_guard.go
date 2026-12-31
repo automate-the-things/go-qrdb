@@ -218,7 +218,8 @@ func sqlOpsWriteAllowed(host any, shardID uint64, branches ...[]Op) error {
 }
 
 // sqlEntityOpsWriteAllowed is sqlOpsWriteAllowed for entity operations, which
-// store a value under EntityKey of their type and ID.
+// store a value under EntityKey of their type and ID. Every type but a read
+// and a delete counts as one that stores a value.
 func sqlEntityOpsWriteAllowed[O BatchEntityOp | TransactionEntityOp](host any, shardID uint64, branches ...[]O) error {
 	if !sqlDataSupported {
 		return nil
@@ -226,7 +227,8 @@ func sqlEntityOpsWriteAllowed[O BatchEntityOp | TransactionEntityOp](host any, s
 	for _, ops := range branches {
 		for i := range ops {
 			op := TransactionEntityOp(ops[i])
-			if entityOpTypeHandlers[op.Type] != protocol.OpMVCCPut {
+			switch entityOpTypeHandlers[op.Type] {
+			case protocol.OpMVCCRange, protocol.OpMVCCDelete:
 				continue
 			}
 			if isSQLDataKey(EntityKey(op.EntityType, op.ID)) {
