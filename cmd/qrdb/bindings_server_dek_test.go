@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -544,6 +545,55 @@ func TestEmbeddedServerBinding_DEKKeyDirOutsideDataDir(t *testing.T) {
 			if !errors.As(err, &outside) {
 				t.Fatalf("err = %v, want *DEKKeyDirOutsideDataDirError", err)
 			}
+		})
+	}
+}
+
+// A destroyed named key holds nothing a key file could unwrap, so a tenant
+// that has no other key gets a new file; a disabled key still needs its own.
+func TestEmbeddedServerBinding_DEKRotateLostKeyFileNamedKeyState(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		end     func(svc service.DEKServicer) error
+		refused bool
+	}{
+		{"destroyed", func(svc service.DEKServicer) error {
+			_, err := svc.DestroyKey(context.Background(), "", "orders")
+			return err
+		}, false},
+		{"disabled", func(svc service.DEKServicer) error {
+			_, err := svc.DisableKey(context.Background(), "", "orders")
+			return err
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			b, esb := startStoppableEmbeddedForDEK(t, &EmbeddedConfig{StorageBackend: "memory", DataDir: dataDir})
+			provisionTenantKEK(t, filepath.Join(dataDir, defaultEmbeddedDEKKeyDir), tenantid.System)
+			if _, err := esb.svcNode.DEK.CreateKey(context.Background(), "", "orders"); err != nil {
+				t.Fatalf("create key: %v", err)
+			}
+			if err := tc.end(esb.svcNode.DEK); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if err := os.Remove(systemKeyFile(dataDir)); err != nil {
+				t.Fatal(err)
+			}
+			st, err := b.DEKRotate("")
+			if tc.refused {
+				var missing *DEKKeyFileMissingError
+				if !errors.As(err, &missing) {
+					t.Fatalf("err = %v, want *DEKKeyFileMissingError", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("DEKRotate: %v", err)
+			}
+			if st.CurrentVersion != 1 {
+				t.Fatalf("after rotate: current %d, want 1", st.CurrentVersion)
+			}
+			assertOnlyKeyFile(t, dataDir)
 		})
 	}
 }

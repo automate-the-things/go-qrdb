@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -692,7 +693,9 @@ func (s *embeddedDEKService) Rotate(ctx context.Context, tenantID, keyName strin
 		if err != nil {
 			return nil, err
 		}
-		hasKeys = len(named) > 0
+		// A destroyed key is a tombstone without a wrapped key; a disabled one
+		// still holds its own.
+		hasKeys = slices.ContainsFunc(named, func(k dek.KeyInfo) bool { return k.DestroyedAt == nil })
 	}
 	if err := ensureEmbeddedDEKKeyFile(s.dataDir, s.keyDir, st.TenantID, hasKeys); err != nil {
 		return nil, err
