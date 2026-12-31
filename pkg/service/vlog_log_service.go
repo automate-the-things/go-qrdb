@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -436,6 +437,9 @@ func (s *logService) admit(ctx context.Context, id vlog.LogID, features []featur
 		g.incarnation = db.Incarnation()
 	}
 	if !s.route.fenced(id) {
+		if err := s.route.logDataRequired(ctx, target); err != nil {
+			return logGroup{}, err
+		}
 		return g, nil
 	}
 	// The incarnation is the one resolve found the target by, in the same
@@ -456,7 +460,30 @@ func (s *logService) admit(ctx context.Context, id vlog.LogID, features []featur
 	if g.fence, err = s.route.fence(tenantID, id.Database, g.incarnation, held); err != nil {
 		return logGroup{}, err
 	}
+	if err := s.route.logDataRequired(ctx, target); err != nil {
+		return logGroup{}, err
+	}
 	return g, nil
+}
+
+// logDataRequired is the check made before a write to target reaches storage:
+// featuregate.VerifiableLogData is recorded in the data directory's activation
+// ledger, or active on the group, first (dataFeatureRequired). A database's
+// logs are in its parent's store. A barrier tenant's store on a standalone
+// node is under the node's data directory, so the node's own host, the one the
+// system tenant resolves to, records it.
+func (r *logRoute) logDataRequired(ctx context.Context, target logTarget) error {
+	if bt, ok := target.(*barrierDatabaseTarget); ok {
+		target = bt.parent
+	}
+	if rt, ok := target.(raftTarget); ok {
+		return dataFeatureRequired(rt.host, rt.shardID, featuregate.VerifiableLogData)
+	}
+	host, shardID, err := r.resolver.ResolveAuditShard(ctx, tenantid.System)
+	if err != nil {
+		return err
+	}
+	return dataFeatureRequired(host, shardID, featuregate.VerifiableLogData)
 }
 
 // fenced reports whether a write to id is fenced to its database's
