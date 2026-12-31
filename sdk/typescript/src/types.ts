@@ -2536,8 +2536,10 @@ export interface OfficerRegisterRequest {
     /** PEM-encoded certificate signing request from the holder. */
     readonly csrPem: string;
     /**
-     * HPKE suite of a separate envelope key (for example "dhkem-x25519" or
-     * "mlkem768-x25519"). Without it the envelope is sealed to the
+     * HPKE suite of a separate envelope key (for example
+     * "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM" or
+     * "DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"). Without it the
+     * envelope is sealed to the
      * certificate key (P-256 or P-384).
      */
     readonly encryptionKem?: string;
@@ -2800,8 +2802,10 @@ export interface CeremonyOfficerRequest {
     /** PEM-encoded certificate signing request from the holder. */
     readonly csrPem: string;
     /**
-     * HPKE suite of a separate envelope key (for example "dhkem-x25519" or
-     * "mlkem768-x25519"). Without it the envelope is sealed to the
+     * HPKE suite of a separate envelope key (for example
+     * "DHKEM-X25519/HKDF-SHA-256/AES-256-GCM" or
+     * "DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM"). Without it the
+     * envelope is sealed to the
      * certificate key (P-256 or P-384). `qrdb init` (this request) is the
      * ONLY system bootstrap, so it is also the only place a holder can get
      * one -- the same field {@link OfficerRegisterRequest.encryptionKem}
