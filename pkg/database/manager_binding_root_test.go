@@ -30,9 +30,11 @@ func (b *rootedBackend) DataRoot() string { return *b.root }
 // rootedFactory opens an embedded backend and gives it the binding root a
 // materialized database gets: its explicit data_dir, else
 // <node>/tenants/<tenant>/databases/<name>. roots records each database's
-// root so a test can move one.
+// root so a test can move one. The roots are made below base, which a test
+// sets when a data_dir of its databases is outside node, and else below node.
 type rootedFactory struct {
 	EmbeddedBackendFactory
+	base  string
 	node  string
 	roots map[string]*string
 	fail  map[string]error
@@ -51,7 +53,15 @@ func (f *rootedFactory) Create(cfg DatabaseConfig, dataDir string) (Backend, err
 	if cfg.DataDir != "" {
 		root = cfg.DataDir
 	}
-	if err := testfs.MkdirAll(root, 0o700); err != nil {
+	base := f.base
+	if base == "" {
+		base = f.node
+	}
+	name, err := filepath.Rel(base, root)
+	if err != nil {
+		return nil, errors.Join(err, be.Close())
+	}
+	if err := testfs.MkdirAll(base, name, 0o700); err != nil {
 		return nil, errors.Join(err, be.Close())
 	}
 	r := root
@@ -994,8 +1004,10 @@ func TestManager_RootFreedAfterAFailedMaterializedCreate(t *testing.T) {
 // materializingFactory opens each database's store at its record binding's
 // root, outside the Manager's dbDir, and its write-ahead log in walDir, then
 // fails the open with fail, as a store that materialized and failed later.
+// The directories are below base.
 type materializingFactory struct {
 	recordBindingFactory
+	base    string
 	walDirs map[string]string
 	fail    error
 }
@@ -1010,10 +1022,14 @@ func (f *materializingFactory) Create(cfg DatabaseConfig, dataDir string) (Backe
 		if d == "" {
 			continue
 		}
-		if err := testfs.MkdirAll(d, 0o750); err != nil {
+		name, err := filepath.Rel(f.base, d)
+		if err != nil {
 			return nil, err
 		}
-		if err := testfs.WriteFile(filepath.Join(d, "000001.log"), []byte("x"), 0o600); err != nil {
+		if err := testfs.MkdirAll(f.base, name, 0o750); err != nil {
+			return nil, err
+		}
+		if err := testfs.WriteFile(f.base, filepath.Join(name, "000001.log"), []byte("x"), 0o600); err != nil {
 			return nil, err
 		}
 	}
@@ -1038,6 +1054,7 @@ func TestManager_FailedCreateRemovesBindingRoot(t *testing.T) {
 			"app":  {TenantID: "acme", Database: "app", Kind: BindingLocal, Backend: BackendPebble, DataRoot: root},
 			"kept": {TenantID: "acme", Database: "kept", Kind: BindingLocal, Backend: BackendPebble, DataRoot: kept},
 		}},
+		base:    ext,
 		walDirs: map[string]string{"app": wal},
 		fail:    boom,
 	}

@@ -997,8 +997,9 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 	ctx := context.Background()
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dirA := filepath.Join(t.TempDir(), "pebble")
-	dirB := filepath.Join(t.TempDir(), "vector")
+	base := t.TempDir()
+	dirA := filepath.Join(base, "pebble")
+	dirB := filepath.Join(base, "vector")
 	const idA, idB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	for _, d := range []string{dirA, dirB} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -1020,7 +1021,7 @@ func TestRecoverInterruptedMigration_RemoveFailureKeepsRecord(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(locked, "f"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("seed staging copy: %v", err)
 	}
-	unlock := testfs.HoldMode(t, locked, 0o500)
+	unlock := testfs.HoldMode(t, base, nameIn(t, base, locked), 0o500)
 
 	j := &seal.MigrationJournal{
 		Phase:          seal.PhaseCopying,

@@ -152,9 +152,10 @@ func TestNodeStoreMigration_ResumedStoreWithoutCopyFailsVerify(t *testing.T) {
 
 func TestNodeStoreMigration_RecodeFault(t *testing.T) {
 	fm := newFaultMigration(t, &faultJournal{})
-	bad := filepath.Join(t.TempDir(), "corrupt")
-	mkdir(t, bad)
-	writeFile(t, filepath.Join(bad, "CURRENT"), "not-a-manifest\n")
+	base := t.TempDir()
+	bad := filepath.Join(base, "corrupt")
+	mkdir(t, base, bad)
+	writeFile(t, base, filepath.Join(bad, "CURRENT"), "not-a-manifest\n")
 	fm.mig.StoreDirs = append(fm.mig.StoreDirs, bad)
 	err := fm.run(t)
 	var dirErr *MigrateStoreDirError
@@ -171,8 +172,9 @@ func TestNodeStoreMigration_RecodeFault(t *testing.T) {
 
 func TestNodeStoreMigration_UninspectableStagingSibling(t *testing.T) {
 	fm := newFaultMigration(t, &faultJournal{})
-	file := filepath.Join(t.TempDir(), "not-a-dir")
-	writeFile(t, file, "x")
+	base := t.TempDir()
+	file := filepath.Join(base, "not-a-dir")
+	writeFile(t, base, file, "x")
 	bad := filepath.Join(file, "pebble")
 	fm.mig.StoreDirs = append([]string{bad}, fm.mig.StoreDirs...)
 	err := fm.run(t)
@@ -254,9 +256,10 @@ func TestFinishCommittedMigration_JournalWriteFaults(t *testing.T) {
 	// The kept journal now names a store directory whose backup the
 	// completed finish removes.
 	jf.failDelete = false
-	dir := filepath.Join(t.TempDir(), "pebble")
-	mkdir(t, dir)
-	mkdir(t, dir+backupSuffix)
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
+	mkdir(t, base, dir)
+	mkdir(t, base, dir+backupSuffix)
 	j.StoreDirs = []string{dir}
 	if err := writeRecoveryJournal(ctx, raw, "root-key", j); err != nil {
 		t.Fatalf("writeRecoveryJournal: %v", err)
@@ -278,8 +281,9 @@ func TestFinishCommittedMigration_JournalWriteFaults(t *testing.T) {
 func TestRecoverInterruptedMigration_StagedSnapshotCommitFault(t *testing.T) {
 	ctx := context.Background()
 	raw := seal.NewMemoryBackend()
-	file := filepath.Join(t.TempDir(), "not-a-dir")
-	writeFile(t, file, "x")
+	base := t.TempDir()
+	file := filepath.Join(base, "not-a-dir")
+	writeFile(t, base, file, "x")
 	j := &seal.MigrationJournal{
 		Phase:           seal.PhaseCommitting,
 		StagedSnapshots: []StagedSnapshot{{KeyedPath: filepath.Join(file, "snap.keyed"), FinalPath: filepath.Join(file, "snap")}},
@@ -338,8 +342,9 @@ func TestRecoverInterruptedMigration_StagedRecordsRollbackFault(t *testing.T) {
 func TestRecoverInterruptedMigration_RollbackJournalWriteFault(t *testing.T) {
 	ctx := context.Background()
 	raw := seal.NewMemoryBackend()
-	dir := filepath.Join(t.TempDir(), "pebble")
-	j := legacyJournal(t, dir)
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
+	j := legacyJournal(t, base, dir)
 	// No recorded identity: the cut-short legacy move is refused, so the
 	// rollback must keep the journal, and that write fails.
 	delete(j.StoreIdentity, dir)
