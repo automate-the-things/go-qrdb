@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -105,14 +106,18 @@ func TestPendingAdminCompleter_NoRecordStillRefusesUnboundAccount(t *testing.T) 
 	}
 }
 
-// TestPendingAdminCompleter_NoRecordEnrolledAdmitsUnboundOnFirstRead: under
-// "enrolled" an unbound account is admitted by the first read, so a missing
-// record asks for no second one.
-func TestPendingAdminCompleter_NoRecordEnrolledAdmitsUnboundOnFirstRead(t *testing.T) {
+// TestPendingAdminCompleter_NoRecordEnrolledReadsATenantAccountAgain: a node
+// set to "enrolled" refuses an unbound account of a tenant all the same, so a
+// missing record asks for a second read of it; an account of the system tenant
+// is read once.
+func TestPendingAdminCompleter_NoRecordEnrolledReadsATenantAccountAgain(t *testing.T) {
 	m := &AuthMiddleware{pendingCompleter: &recordingCompleter{}, pendingAdmins: newPendingStore(t), bindingPolicy: auth.MTLSBindingEnrolled}
 	cert := mintCert(t, "alice", "acme", nil, "")
-	if m.completePendingAdmin(mtlsContext(cert), "acme", &user.User{Username: "alice"}, nil) {
-		t.Fatal("an unbound account the enrolled posture admits was read again")
+	if !m.completePendingAdmin(mtlsContext(cert), "acme", &user.User{Username: "alice"}, nil) {
+		t.Fatal("an unbound account of a tenant was not read again once the record was gone")
+	}
+	if m.completePendingAdmin(mtlsContext(cert), tenantid.System, &user.User{Username: "alice"}, nil) {
+		t.Fatal("an unbound account of the system tenant was read again")
 	}
 	if !m.completePendingAdmin(mtlsContext(cert), "acme", nil, &user.UserNotFoundError{}) {
 		t.Fatal("a certificate naming no account was not read again once the record was gone")

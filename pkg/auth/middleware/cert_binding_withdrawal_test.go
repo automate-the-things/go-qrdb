@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -135,15 +136,18 @@ func TestAuthenticate_AReissueForTheWithdrawnKeyIsAlsoRefused(t *testing.T) {
 //
 // The remediation for a compromised key on a single-binding account is
 // therefore: enrol the replacement FIRST, then withdraw the compromised one.
+//
+// The account is one of the system tenant on a node set to "enrolled": in any
+// other tenant an account with no binding is refused.
 func TestAuthenticate_WithdrawingTheLastBindingRestoresTheEmptySetAdmission(t *testing.T) {
 	svc := newRealUserStore(t)
-	carol := createUser(t, svc, "acme", "carol", []string{"reader"})
+	carol := createUser(t, svc, tenantid.System, "carol", []string{"reader"})
 
-	enrolled := mintCert(t, "carol", "acme", nil, "")
+	enrolled := mintCert(t, "carol", tenantid.System, nil, "")
 	enroll(t, svc, carol.ID, enrolled)
 
 	// A certificate naming carol that she never enrolled.
-	unbound := mintCert(t, "carol", "acme", nil, "")
+	unbound := mintCert(t, "carol", tenantid.System, nil, "")
 
 	// This test specifically covers the "enrolled" opt-out (go-qrdb#548): the
 	// empty-set-admits widening it asserts does not occur under "required".
@@ -161,8 +165,8 @@ func TestAuthenticate_WithdrawingTheLastBindingRestoresTheEmptySetAdmission(t *t
 	if err != nil {
 		t.Fatalf("after the last withdrawal the account did not return to CN/OU admission: %v", err)
 	}
-	if identity.UserID == 0 || identity.Username != "carol" || identity.TenantID != "acme" {
-		t.Fatalf("identity = %s/%s, want acme/carol", identity.TenantID, identity.Subject)
+	if identity.UserID == 0 || identity.Username != "carol" || identity.TenantID != tenantid.System {
+		t.Fatalf("identity = %s/%s, want system/carol", identity.TenantID, identity.Subject)
 	}
 
 	// And the record really does carry no bindings — the widening is the empty
@@ -183,11 +187,11 @@ func TestAuthenticate_WithdrawingTheLastBindingRestoresTheEmptySetAdmission(t *t
 // observable, so it is asserted rather than assumed.
 func TestAuthenticate_WithdrawalIsNotRevocationOfTheOtherDirection(t *testing.T) {
 	svc := newRealUserStore(t)
-	dave := createUser(t, svc, "acme", "dave", nil)
+	dave := createUser(t, svc, tenantid.System, "dave", nil)
 
-	expired := mintCert(t, "dave", "acme", nil, "")
+	expired := mintCert(t, "dave", tenantid.System, nil, "")
 	holdExpiredBinding(t, svc, dave.ID, expired)
-	unbound := mintCert(t, "dave", "acme", nil, "")
+	unbound := mintCert(t, "dave", tenantid.System, nil, "")
 
 	// This test specifically covers the "enrolled" opt-out (go-qrdb#548): the
 	// reopen-on-empty-set it asserts does not occur under "required".

@@ -70,10 +70,14 @@ func isCertBoundMethod(method authMethod) bool {
 // unguarded issuance path is then a full authentication bypass rather than a
 // misfiled certificate. This is the layer that contains one.
 //
+// policy is the posture for the tenant the login names
+// (AuthMiddleware.bindingPolicyFor): auth.MTLSBindingEnrolled can reach here
+// for the system tenant only.
+//
 // It permits the request in three cases, all statements rather than
 // oversights:
 //
-//   - The account has NO cert bindings AND the fleet's posture is
+//   - The account has NO cert bindings AND policy is
 //     auth.MTLSBindingEnrolled (an explicit opt-out since go-qrdb#548; the
 //     default is auth.MTLSBindingRequired). An empty binding set then states
 //     no restriction — the same statement user.User.AuthMethods makes with an
@@ -132,7 +136,8 @@ func checkCertBinding(ctx context.Context, u *user.User, method authMethod, poli
 
 // checkUnresolvedCertLogin applies the binding posture to a certificate login
 // whose subject resolves to NO account — the user store answered not-found, or
-// no user store is wired at all.
+// no user store is wired at all. policy is the posture for the tenant the
+// login names (AuthMiddleware.bindingPolicyFor).
 //
 // Under auth.MTLSBindingEnrolled it admits, as before: the identity proceeds
 // unenriched with no roles and RBAC default-denies whatever it asks for.

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -39,11 +40,12 @@ func policyMiddleware(svc user.UserServicer, policy auth.MTLSBindingPolicy) *Aut
 
 // TestMTLSBindingPolicy_UnboundAccount_AdmittedUnderEnrolledRefusedUnderRequired
 // is the issue's first verification item, both directions on ONE account and
-// ONE certificate, so the policy is the only difference.
+// ONE certificate, so the policy is the only difference. The account is one of
+// the system tenant, the only one the node-wide policy decides for.
 func TestMTLSBindingPolicy_UnboundAccount_AdmittedUnderEnrolledRefusedUnderRequired(t *testing.T) {
 	svc := newRealUserStore(t)
-	createUser(t, svc, "acme", "bob", []string{"operator"})
-	cert := mintCert(t, "bob", "acme", nil, "")
+	createUser(t, svc, tenantid.System, "bob", []string{"operator"})
+	cert := mintCert(t, "bob", tenantid.System, nil, "")
 
 	_, identity, err := policyMiddleware(svc, auth.MTLSBindingEnrolled).authenticate(mtlsContext(cert))
 	if err != nil {
@@ -58,8 +60,8 @@ func TestMTLSBindingPolicy_UnboundAccount_AdmittedUnderEnrolledRefusedUnderRequi
 	if !errors.As(err, &req) {
 		t.Fatalf("required posture = (%+v, %v), want *CertBindingRequiredError", identity, err)
 	}
-	if req.Username != "bob" || req.TenantID != "acme" || !req.AccountResolved {
-		t.Fatalf("error = %+v, want bob@acme with AccountResolved", req)
+	if req.Username != "bob" || req.TenantID != tenantid.System || !req.AccountResolved {
+		t.Fatalf("error = %+v, want bob@system with AccountResolved", req)
 	}
 	if req.PresentedThumbprint != user.ComputeSPKIThumbprint(cert.cert) {
 		t.Fatalf("PresentedThumbprint = %q, want the refused certificate's SPKI thumbprint", req.PresentedThumbprint)
@@ -100,11 +102,11 @@ func TestMTLSBindingPolicy_Required_EnrollingThePresentedKeyAdmits(t *testing.T)
 }
 
 // TestMTLSBindingPolicy_UnknownSubject covers a certificate that names no
-// account: admitted unenriched under enrolled (as before), refused under
-// required, because no enrolment can exist for it.
+// account of the system tenant: admitted unenriched under enrolled (as
+// before), refused under required, because no enrolment can exist for it.
 func TestMTLSBindingPolicy_UnknownSubject(t *testing.T) {
 	svc := newRealUserStore(t)
-	cert := mintCert(t, "ghost", "acme", nil, "")
+	cert := mintCert(t, "ghost", tenantid.System, nil, "")
 
 	_, identity, err := policyMiddleware(svc, auth.MTLSBindingEnrolled).authenticate(mtlsContext(cert))
 	if err != nil || len(identity.Roles) != 0 {
@@ -114,7 +116,7 @@ func TestMTLSBindingPolicy_UnknownSubject(t *testing.T) {
 	_, _, err = policyMiddleware(svc, auth.MTLSBindingRequired).authenticate(mtlsContext(cert))
 	var req *CertBindingRequiredError
 	if !errors.As(err, &req) || req.AccountResolved || req.Username != "ghost" {
-		t.Fatalf("required posture = %v, want *CertBindingRequiredError for an unresolved ghost@acme", err)
+		t.Fatalf("required posture = %v, want *CertBindingRequiredError for an unresolved ghost@system", err)
 	}
 	if !strings.Contains(err.Error(), "names no account") {
 		t.Fatalf("error %q does not say the account does not exist", err.Error())
@@ -122,9 +124,10 @@ func TestMTLSBindingPolicy_UnknownSubject(t *testing.T) {
 }
 
 // TestMTLSBindingPolicy_NoUserStore: with no user store no account resolves,
-// so required refuses every certificate login and enrolled admits as before.
+// so required refuses every certificate login and enrolled admits one of the
+// system tenant as before.
 func TestMTLSBindingPolicy_NoUserStore(t *testing.T) {
-	cert := mintCert(t, "bob", "acme", nil, "")
+	cert := mintCert(t, "bob", tenantid.System, nil, "")
 	build := func(p auth.MTLSBindingPolicy) *AuthMiddleware {
 		return newTestMiddleware(&mockAuthorizer{}, WithAuthenticator(auth.NewMTLSAuthenticator()), WithMTLSBindingPolicy(p))
 	}

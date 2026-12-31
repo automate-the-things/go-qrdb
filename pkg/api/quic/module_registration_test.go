@@ -333,7 +333,7 @@ func certlessMatrixEnv(t *testing.T, opts ...ServerOption) (withCert, withoutCer
 		&noopAuthorizer{},
 		authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
 		authmw.WithAuthenticator(auth.NewMTLSAuthenticator()),
-		authmw.WithMTLSBindingPolicy(auth.MTLSBindingEnrolled),
+		authmw.WithUserService(bundle.enrolledClient(t)),
 	)
 	withCert = startMutualTLSServer(t, &mockKVService{}, &mockAdminService{}, bundle,
 		append([]ServerOption{WithAuthMiddleware(mw)}, opts...)...)

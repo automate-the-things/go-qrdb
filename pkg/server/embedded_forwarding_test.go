@@ -27,8 +27,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward/replicaforwardtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // callerChain returns the certificate chain of a caller certificate ca
@@ -40,6 +43,32 @@ func callerChain(t *testing.T, ca *replicaforwardtest.CA) []*x509.Certificate {
 		t.Fatal(err)
 	}
 	return []*x509.Certificate{c}
+}
+
+// enrolledCaller returns a user store holding the account leaf names, with
+// leaf's key enrolled, and the account.
+func enrolledCaller(t *testing.T, leaf *x509.Certificate) (user.UserServicer, *user.User) {
+	t.Helper()
+	gen, err := dao.NewSnowflakeGenerator(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, err := user.NewStore(kvstore.NewMemoryKVStore(), gen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := users.CreateUser(t.Context(), &user.CreateUserRequest{
+		Username:             leaf.Subject.CommonName,
+		TenantID:             replicaforwardtest.CallerTenant,
+		WithoutEmailLoginKey: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := users.AddCertBinding(t.Context(), account.ID, user.ComputeSPKIThumbprint(leaf), 0); err != nil {
+		t.Fatal(err)
+	}
+	return users, account
 }
 
 // attestedHost is a composer's authenticator: it admits the peer whose
@@ -74,14 +103,9 @@ func TestAuthenticateCertificate(t *testing.T) {
 	other := replicaforwardtest.NewCA(t)
 	chain := callerChain(t, ca)
 	sum := sha256.Sum256(chain[0].Raw)
-	// This file is about caller authentication for replica forwarding, not
-	// auth.mtls_binding_policy (go-qrdb#517/#548): mtls has no user store
-	// wired at all, and under the default MTLSBindingRequired that refuses
-	// every certificate login as naming no account. MTLSBindingEnrolled is
-	// the documented explicit opt-out for a policy these subtests were
-	// never meant to exercise.
+	users, account := enrolledCaller(t, chain[0])
 	mtls := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(auth.NewMTLSAuthenticator()),
-		authmw.WithMTLSBindingPolicy(auth.MTLSBindingEnrolled))
+		authmw.WithUserService(users))
 	attested := authmw.New(&auth.NoopAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(attestedHost{thumbprint: hex.EncodeToString(sum[:])}))
 
 	for name, tc := range map[string]struct {
@@ -98,7 +122,7 @@ func TestAuthenticateCertificate(t *testing.T) {
 			check: func(err error) bool { var e *CallerCertificateError; return errors.As(err, &e) }},
 		"another CA's certificate": {srv: serverWith(WithCACertPool(other.Pool), WithAuthMiddleware(mtls)), chain: chain,
 			check: func(err error) bool { var e *CallerCertificateError; return errors.As(err, &e) && e.Unwrap() != nil }},
-		"the mTLS authenticator":     {srv: serverWith(WithCACertPool(ca.Pool), WithAuthMiddleware(mtls)), chain: chain, subject: "forwardtest-peer"},
+		"the mTLS authenticator":     {srv: serverWith(WithCACertPool(ca.Pool), WithAuthMiddleware(mtls)), chain: chain, subject: auth.UserSubject(account.ID)},
 		"a composer's authenticator": {srv: serverWith(WithCACertPool(ca.Pool), WithAuthMiddleware(attested)), chain: chain, subject: "host-7"},
 		"a composer's authenticator refusing": {srv: serverWith(WithCACertPool(ca.Pool), WithAuthMiddleware(attested)), chain: callerChain(t, ca),
 			check: func(err error) bool { return errors.Is(err, auth.ErrUnauthenticated) }},

@@ -300,8 +300,12 @@ out of itself; see "The fleet-wide posture" below for how.
 
 ### The fleet-wide posture: `auth.mtls_binding_policy`
 
-A fleet still migrating accounts onto certificate enrolment can say so, and
-have the server relax to match:
+The setting decides for the accounts of the `system` tenant. Every other
+tenant, strict or not, is held to the `required` row whatever the setting says,
+and so is a login whose tenant cannot be told.
+
+A fleet still migrating its `system` accounts onto certificate enrolment can
+say so, and have the server relax to match:
 
 | `auth.mtls_binding_policy` | An account with bindings | An account with none | A certificate naming no account |
 |---|---|---|---|
@@ -1263,8 +1267,8 @@ the policy is that grant written down.
 - **Enrolment bindings are SPKI thumbprints**, so possession of the private key
   is what authenticates. An account holding at least one binding is refused any
   certificate that matches none of them, whatever its CN, OU or SPIFFE SAN say;
-  an account holding none states no restriction under the default posture and
-  is refused under `auth.mtls_binding_policy: required`. See
+  an account holding none is refused, except one of the `system` tenant under
+  `auth.mtls_binding_policy: enrolled`. See
   [What a certificate actually claims](#what-a-certificate-actually-claims).
 - **Key custody stays with the ceremony: the certificate target guard**
   (`pkg/service.certTargetGuard`) refuses `certs:issue`, `certs:enroll` and

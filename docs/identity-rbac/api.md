@@ -744,8 +744,8 @@ rotation must not silently unenrol the key being rotated, which is why revoking
 does not drop a matching binding. **Withdrawing the binding is the remediation
 for a compromised key; revoking the certificate is not.**
 
-**Withdrawing an account's LAST binding WIDENS it** under
-`auth.mtls_binding_policy: enrolled`. An empty binding set states no
+**Withdrawing the LAST binding of an account of the `system` tenant WIDENS it**
+under `auth.mtls_binding_policy: enrolled`. An empty binding set states no
 restriction, so the account returns to admitting any certificate whose CN and
 OU name it — the state every account was in before enrolment. That is a real
 posture change and it is audited as `remove_cert_binding` with

@@ -307,6 +307,10 @@ nobody can remove. A withdrawal that matches nothing returns
 vacuously, and a withdrawal that empties the set emits an audit event carrying
 `last_binding_removed: true`, because that is the moment the account widens.
 
+The policy is the one of the login's tenant (`bindingPolicyFor`): the node's
+`auth.mtls_binding_policy` for the system tenant, and `required` for every other
+tenant and for an identity that names none.
+
 `checkUnresolvedCertLogin` covers the subject that resolves to **no account**
 (user store answered not-found, or no user store is wired): it admits under
 `enrolled` and refuses a cert-bound method under `required` with
