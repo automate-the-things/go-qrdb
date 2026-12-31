@@ -142,6 +142,14 @@ func withCapabilityGate(g capabilitygate.Gate) RESTRegistryOption {
 	return func(r *restServiceRegistry) { r.gate = g }
 }
 
+// NodeRegistry returns the registry without its capability gate, sharing
+// everything else; see capabilitygate.NodeRegistry.
+func (r *restServiceRegistry) NodeRegistry(capabilitygate.NodeUse) service.Registry {
+	ungated := *r
+	ungated.gate = capabilitygate.Gate{}
+	return &ungated
+}
+
 // withClusterSealRegistry makes the registry enforce cluster seals; see
 // WithClusterSeal.
 func withClusterSealRegistry(cs ClusterSeal) RESTRegistryOption {

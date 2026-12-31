@@ -129,3 +129,25 @@ func NodeLock(svc service.LockServicer) service.LockServicer {
 	}
 	return svc
 }
+
+// NodeUse marks a call as the node's own. Only packages of this module can
+// name it, so an embedder that holds a registry cannot ask for the ungated one.
+type NodeUse struct{ _ nodeUse }
+
+type nodeUse struct{}
+
+// nodeUsable is a registry that keeps its gate apart from what it resolves.
+type nodeUsable interface {
+	NodeRegistry(NodeUse) service.Registry
+}
+
+// NodeRegistry returns reg without its gate, for an engine the node runs while
+// it serves a request: the SQL engine reads rows through MVCC and waits on row
+// locks. Every other check of reg stays. Never hand the result to a caller that
+// names one of the gated services. A reg that carries no gate is returned as is.
+func NodeRegistry(reg service.Registry) service.Registry {
+	if r, ok := reg.(nodeUsable); ok {
+		return r.NodeRegistry(NodeUse{})
+	}
+	return reg
+}
