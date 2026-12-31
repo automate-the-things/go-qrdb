@@ -54,8 +54,9 @@ func (e *ShareEnvelope) OpenWithKey(priv crypto.PrivateKey) ([]byte, error)
 `Open` takes a `keydelivery.Decrypter` (an `hpke.PrivateKey`), not a key
 value. A holder whose envelope key is held on a device builds the decrypter
 with `keydelivery.NewDecrypter(kem, kx, pq)`: `kx` is an `ecdh.KeyExchanger`
-and `pq`, for the hybrid suite, a `crypto.Decapsulator`, each of which sends
-its operation to the device. The private key is never in the process.
+and `pq` a `crypto.Decapsulator`, each of which sends its operation to the
+device. A classical suite takes `kx`, an ML-KEM suite `pq`, a hybrid suite
+both. The private key is never in the process.
 `OpenWithKey` is the software path for a key file.
 
 Composition (Tier 2), through the server and node options:
@@ -214,8 +215,9 @@ holders, the unclaimed envelopes and the pending challenges.
 
 ## Envelopes
 
-- HPKE (RFC 9180) with the holder's KEM: `dhkem-p256`, `dhkem-p384`,
-  `dhkem-x25519`, `mlkem768-x25519`; HKDF-SHA256/384 and AES-256-GCM.
+- HPKE (RFC 9180) under the suite of the holder's key, any one of
+  `keydelivery.SuiteNames` ([cli.md](cli.md#hpke-suites)); HKDF-SHA-256 or
+  HKDF-SHA-384 by the strength of the KEM, and AES-256-GCM.
 - Held as `secure.Secret` (go-enclave sealed) per holder, with a timer that
   wipes it at `CeremonyConfig.ShareTTL` (default `ceremony.DefaultShareTTL`,
   24h). The timer destroys the enclave before the share leaves the store's
