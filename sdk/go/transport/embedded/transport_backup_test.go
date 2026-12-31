@@ -152,7 +152,11 @@ func TestTransportBackup_CreateBackup_NilService(t *testing.T) {
 }
 
 // captureCounter is a standalone node's units that count the captures.
-type captureCounter struct{ captures int }
+type captureCounter struct {
+	// The restore methods, which a backup does not call.
+	service.StandaloneUnitProvider
+	captures int
+}
 
 func (*captureCounter) Units(context.Context) ([]service.BackupUnit, error) { return nil, nil }
 
