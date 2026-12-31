@@ -242,6 +242,33 @@ func writesKey(writes []kvstore.KV, key string) bool {
 	return false
 }
 
+// TestProvisionFence_HeldCreateEndsSuspended pins that a fenced create that is
+// also held (WithCreateSuspended) ends suspended, with its fence deleted, and
+// that no write of it was ever active.
+func TestProvisionFence_HeldCreateEndsSuspended(t *testing.T) {
+	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
+		var statuses []Status
+		h.hooks.after = func(writes []kvstore.KV) error {
+			for _, w := range writes {
+				if w.Key != MetadataKey("acme") {
+					continue
+				}
+				var stored TenantInfo
+				require.NoError(t, json.Unmarshal(w.Value, &stored))
+				statuses = append(statuses, stored.Status)
+			}
+			return nil
+		}
+		info, err := h.svc.CreateTenant(context.Background(), "acme", "Acme", h.isolation,
+			WithProvisionFence(), WithCreateSuspended(), WithFirstAdmin(FirstAdminBinderFunc(bindNothing)))
+		require.NoError(t, err)
+		assert.Equal(t, StatusSuspended, info.Status)
+		assert.Equal(t, StatusSuspended, h.status(t))
+		assert.Equal(t, []Status{StatusProvisioning, StatusSuspended}, statuses)
+		assert.Empty(t, h.get(t, provisionFenceKey("acme")))
+	})
+}
+
 func TestProvisionFence_CreateCommitsRecordAndFenceTogether(t *testing.T) {
 	eachFenceHarness(t, func(t *testing.T, h *fenceHarness) {
 		var batches [][]kvstore.KV

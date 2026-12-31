@@ -455,6 +455,9 @@ type fencedCreate struct {
 
 	// fence is the exact bytes this create commits as its fence.
 	fence []byte
+
+	// end is the status the create ends in (createEndStatus).
+	end Status
 }
 
 // newFencedCreate prepares the fenced create of id in store, which read
@@ -476,7 +479,7 @@ func newFencedCreate(store any, read tombstoneReader, id string, cfg createTenan
 	if err != nil {
 		return nil, &StoreError{Op: "marshal", Err: err}
 	}
-	return &fencedCreate{id: id, batch: batch, read: read, logger: logger, fence: fence}, nil
+	return &fencedCreate{id: id, batch: batch, read: read, logger: logger, fence: fence, end: createEndStatus(cfg.createSuspended)}, nil
 }
 
 // commit writes record and the fence in one batch, only while the tenant's
@@ -537,7 +540,7 @@ func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordR
 		return c.cleanupRefused()
 	}
 	activate := func(ctx context.Context, tenantID string) (*TenantInfo, error) {
-		return swapTenantRecord(ctx, records, fencedActivation{c}, tenantID, activateProvisioned)
+		return swapTenantRecord(ctx, records, fencedActivation{c}, tenantID, endProvisioning(c.end))
 	}
 	return bindFirstAdmin(ctx, c.logger, beating, info, refuse, activate)
 }
@@ -548,7 +551,8 @@ func (c *fencedCreate) cleanupRefused() error {
 }
 
 // fencedActivation is the swap a fenced create activates its record through:
-// the active record is written, and the fence and its beat deleted, only
+// the record in the status the create ends in (active, or suspended for a held
+// create) is written, and the fence and its beat deleted, only
 // while the record is the one read and the fence the one the create
 // committed.
 type fencedActivation struct{ *fencedCreate }
