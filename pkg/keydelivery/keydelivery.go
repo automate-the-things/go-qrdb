@@ -19,8 +19,9 @@
 //
 // The payload is HPKE-sealed (RFC 9180) directly to a public key the recipient
 // node offers. A node offers one key for each suite it can open, in its order of
-// preference, and the sender seals under the first one it admits. HPKE recipient-binding means only the node
-// holding the matching private key can open the payload, which provides a
+// preference, and the sender seals under the first one it admits. HPKE
+// recipient-binding means only the node holding the matching private key can
+// open the payload, which provides a
 // cryptographic node-identity guarantee INDEPENDENT of the transport: the key
 // stays confidential even when inter-node mTLS is relaxed (dev/debug). The HPKE
 // `info` is a canonical encoding of the chosen suite, the recipient's offer and
