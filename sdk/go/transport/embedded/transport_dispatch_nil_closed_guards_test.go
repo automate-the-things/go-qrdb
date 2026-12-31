@@ -30,8 +30,8 @@ import (
 // Vector methods — nil service + closed paths
 //
 // The full VectorServicer interface is very large and the embedded transport
-// merely delegates to it. These tests check that every method refuses with a
-// typed error when the transport is closed or has no vector service.
+// merely delegates to it. These tests hold the guard clauses (closed + nil
+// service) of every method: each refuses with a typed error.
 // ===========================================================================
 
 func TestEmbeddedVector_AllMethods_NilService(t *testing.T) {
@@ -147,7 +147,7 @@ func TestEmbeddedVector_AllMethods_Closed(t *testing.T) {
 }
 
 // ===========================================================================
-// Dispatch handlers — each method name reaches its handler through Request
+// Dispatch handlers — each method name reaches its handle* through Request
 // ===========================================================================
 
 func TestEmbeddedDispatch_HandlersBadRequest(t *testing.T) {
@@ -334,11 +334,12 @@ func TestEmbeddedDispatch_WatchHandlers_Success(t *testing.T) {
 }
 
 // ===========================================================================
-// Error messages
+// Typed error messages (errors.go)
 // ===========================================================================
 
 func TestEmbeddedErrors_OperationError(t *testing.T) {
-	// The message of a dispatch error names the method that was refused.
+	// InvalidRequestError and UnknownMethodError name the method that was
+	// refused.
 	t.Run("InvalidRequest", func(t *testing.T) {
 		e := &InvalidRequestError{Method: "Foo"}
 		if !strings.Contains(e.Error(), "Foo") {
@@ -493,7 +494,7 @@ func TestEmbeddedBatch_Closed(t *testing.T) {
 }
 
 // ===========================================================================
-// WatchResponse conversion
+// WatchResponse conversion (toTransportWatchResponse)
 // ===========================================================================
 
 func TestEmbeddedWatch_WatchResponse_Delivery(t *testing.T) {
