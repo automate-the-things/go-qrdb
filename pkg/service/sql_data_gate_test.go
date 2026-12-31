@@ -31,16 +31,23 @@ import (
 func TestIsSQLDataKey(t *testing.T) {
 	collection := collectionSequenceName(&CollectionInfo{Name: "notes"})
 	for key, want := range map[string]bool{
-		tableCatalogPrefix + "shop/orders":           true,
-		viewCatalogPrefix + "shop/recent":            true,
-		tableDataPrefix + "1:a/b/c":                  true,
-		tableIndexPrefix + "1:2:x":                   true,
-		tableGenerationPrefix + "1":                  true,
-		tableSequencePrefix + "shop:orders":          true,
-		tableSequencePrefix + "shop:__usq:s":         true,
-		databaseCollationKey:                         true,
-		"acme/shop/" + tableDataPrefix + "1:x":       true,
-		"acme/shop/" + tableSequencePrefix + "shop:": true,
+		tableCatalogPrefix + "shop/orders":   true,
+		viewCatalogPrefix + "shop/recent":    true,
+		tableDataPrefix + "1:a/b/c":          true,
+		tableIndexPrefix + "1:2:x":           true,
+		tableGenerationPrefix + "1":          true,
+		tableSequencePrefix + "shop:orders":  true,
+		tableSequencePrefix + "shop:__usq:s": true,
+		databaseCollationKey:                 true,
+		// A SQL sequence whose own name or database holds a collection's prefix.
+		tableSequenceKey("shop", UserSequenceName("x:__collection:y")):                true,
+		tableSequenceKey("a:__collection:b", UserSequenceName("s")):                   true,
+		tableSequenceKey("a:__collection", TableRowIDSequenceName(1)):                 true,
+		"acme/shop/" + tableSequenceKey("shop", UserSequenceName("x:__collection:y")): true,
+		"acme/shop/" + tableDataPrefix + "1:x":                                        true,
+		"acme/shop/" + tableSequencePrefix + "shop:":                                  true,
+
+		tableSequenceKey("shop", collectionSequenceName(&CollectionInfo{Name: "a:b", Incarnation: "3f"})): false,
 
 		"":                               false,
 		"plain":                          false,

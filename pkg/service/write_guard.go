@@ -136,11 +136,21 @@ func isUnscopedSQLDataKey(key string) bool {
 		return false
 	}
 	if seq, ok := strings.CutPrefix(key, tableSequencePrefix); ok {
-		return !strings.Contains(seq, ":"+collectionSequencePrefix)
+		return !isCollectionSequence(seq)
 	}
 	return key == databaseCollationKey || slices.ContainsFunc(sqlDataPrefixes, func(p string) bool {
 		return strings.HasPrefix(key, p)
 	})
+}
+
+// isCollectionSequence reports whether seq, a sequence key without
+// tableSequencePrefix, is a collection's: "<database>:__collection:<name>".
+// Collection and SQL sequence names all start with "__", and no part escapes
+// a ':', so a sequence name can start at any ":__". A key with a second one
+// can be a SQL sequence's too, and counts as that.
+func isCollectionSequence(seq string) bool {
+	_, name, ok := strings.Cut(seq, ":__")
+	return ok && strings.HasPrefix("__"+name, collectionSequencePrefix) && !strings.Contains(name, ":__")
 }
 
 // sqlKeyWriteAllowed is dataFeatureRequired for a write of key: it asks for
