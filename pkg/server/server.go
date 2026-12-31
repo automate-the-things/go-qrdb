@@ -1983,6 +1983,7 @@ func (s *Server) wireStoreResolver() {
 		tenantSvc:    s.opts.tenantSvc,
 		systemTenant: tenantid.System,
 		objstore:     catalogObjstoreLookup(s.opts.dbManager),
+		ownStore:     catalogLookup(s.opts.dbManager, recordHasOwnStore),
 	}
 	if s.opts.tenantHosts != nil {
 		resolver.hosts = s.opts.tenantHosts
@@ -1994,12 +1995,22 @@ func (s *Server) wireStoreResolver() {
 	s.opts.keyspaceReclaim.SetStoreResolver(resolver)
 }
 
-// catalogObjstoreLookup answers storeResolver.objstore from mgr's catalog
-// record of the database, not from the databases open on this node: create
-// unfences before the database is opened, and a drop can fence a database
-// this node never opened. A database the catalog does not record is not
-// objstore. Nil without a manager.
+// catalogObjstoreLookup answers storeResolver.objstore (catalogLookup).
 func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tenantID, db string) (bool, error) {
+	return catalogLookup(mgr, func(meta *database.DatabaseMeta) bool { return meta.Backend == database.BackendObjstore })
+}
+
+// recordHasOwnStore is servesFromNodeLocalStore for a catalog record.
+func recordHasOwnStore(meta *database.DatabaseMeta) bool {
+	return servesFromNodeLocalStore(&database.DatabaseConfig{Backend: meta.Backend, DataDir: meta.DataDir, Barrier: meta.Barrier})
+}
+
+// catalogLookup returns a function reporting whether match holds for mgr's
+// catalog record of a database, not for the databases open on this node:
+// create unfences before the database is opened, and a drop can fence a
+// database this node never opened. A database the catalog does not record
+// matches nothing. Nil without a manager.
+func catalogLookup(mgr *database.Manager, match func(*database.DatabaseMeta) bool) func(ctx context.Context, tenantID, db string) (bool, error) {
 	if mgr == nil {
 		return nil
 	}
@@ -2008,9 +2019,9 @@ func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tena
 		if err != nil {
 			return false, err
 		}
-		for _, meta := range records {
-			if meta.Name == db {
-				return meta.Backend == database.BackendObjstore, nil
+		for i := range records {
+			if records[i].Name == db {
+				return match(&records[i]), nil
 			}
 		}
 		return false, nil

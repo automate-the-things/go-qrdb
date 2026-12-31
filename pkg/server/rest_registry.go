@@ -512,7 +512,7 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 		}
 	}
-	return r.resolveShared(tenantID, db, info, managed)
+	return r.resolveShared(tenantID, db, isolation, info, managed)
 }
 
 // resolveShared returns (tenant, db)'s composite-namespaced, quota-wrapped
@@ -522,7 +522,7 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 // the existence check reads this NODE's catalog, which a node other than the
 // one that created the database does not hold -- while the shared store
 // itself is replicated and reachable from every node.
-func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.TenantInfo, managed managedRecord) (*DatabaseServices, error) {
+func (r *restServiceRegistry) resolveShared(tenantID, db string, isolation tenant.IsolationType, info *tenant.TenantInfo, managed managedRecord) (*DatabaseServices, error) {
 	svcs := r.dbReg.GetOrDefault(db)
 	if svcs == nil {
 		svcs = r.dbReg.Default()
@@ -540,7 +540,7 @@ func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.Te
 	if err != nil {
 		return nil, err
 	}
-	view := r.homeCollections(r.applyComposite(svcs, tenantID, db, fence), tenantID, db, info, fence)
+	view := r.homeCollections(r.applyComposite(svcs, tenantID, db, fence), tenantID, db, isolation, fence)
 	out := r.applyQuota(view, tenantID, info)
 	out.Placement = service.StorePlacementShared
 	return out, nil

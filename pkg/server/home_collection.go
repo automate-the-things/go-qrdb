@@ -95,6 +95,54 @@ func raftHomeOpener(src raftHomeSource, tenantID string) homeOpener {
 	}
 }
 
+// boundHomeOpener binds open to the incarnation of tenantID that reg holds
+// now. Each open is refused with homecoord.ErrHomeStoreStale once reg holds
+// another incarnation, or none: an ID a tenant creation gave back and another
+// tenant took names another home. A home with no key-value engine is refused
+// too, and its lease released, so no caller has to look at the engines again.
+func boundHomeOpener(reg *seal.BarrierRegistry, tenantID string, open homeOpener) homeOpener {
+	bound := registeredBarrier(reg, tenantID)
+	admit := func() error {
+		now := registeredBarrier(reg, tenantID)
+		if (bound == nil && now == nil) || homecoord.SameIncarnation(bound, now) {
+			return nil
+		}
+		return homecoord.ErrHomeStoreStale
+	}
+	return func(ctx context.Context) (*DatabaseServices, func(), error) {
+		if err := admit(); err != nil {
+			return nil, nil, err
+		}
+		svcs, release, err := open(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		// The home was opened over the barrier reg held at that moment, which
+		// is bound's incarnation only if reg still holds that one.
+		err = admit()
+		if err == nil && (svcs == nil || svcs.KV == nil) {
+			err = &rest.IsolationBackendUnavailableError{TenantID: tenantID, Isolation: string(tenant.IsolationBarrier)}
+		}
+		if err != nil {
+			release()
+			return nil, nil, err
+		}
+		return svcs, release, nil
+	}
+}
+
+// registeredBarrier returns the barrier reg holds for tenantID, or nil.
+func registeredBarrier(reg *seal.BarrierRegistry, tenantID string) *seal.TenantBarrier {
+	if reg == nil {
+		return nil
+	}
+	tb, err := reg.GetTenant(tenantID)
+	if err != nil {
+		return nil
+	}
+	return tb
+}
+
 // inHome runs fn over the home open opens, for one operation.
 func inHome[T any](ctx context.Context, open homeOpener, fn func(*DatabaseServices) (T, error)) (T, error) {
 	svcs, release, err := open(ctx)
@@ -107,17 +155,18 @@ func inHome[T any](ctx context.Context, open homeOpener, fn func(*DatabaseServic
 }
 
 // homeOf returns the opener of the home that holds tenantID's collections,
-// or nil when they stay in the shared store: a tenant that is not barrier
-// isolated, or a node with no tenant homes.
-func (r *restServiceRegistry) homeOf(tenantID string, info *tenant.TenantInfo) homeOpener {
-	if info == nil || tenantID == r.systemTenant || info.EffectiveIsolationType() != tenant.IsolationBarrier {
+// bound to the tenant's incarnation, or nil when they stay in the shared
+// store: a tenant whose resolved isolation is not barrier, the system tenant,
+// or a node with no tenant homes.
+func (r *restServiceRegistry) homeOf(tenantID string, isolation tenant.IsolationType) homeOpener {
+	if tenantID == r.systemTenant || isolation != tenant.IsolationBarrier {
 		return nil
 	}
 	if src := homeSourceOf(r.barrierReg); src != nil {
-		return localHomeOpener(src, tenantID)
+		return boundHomeOpener(r.barrierReg, tenantID, localHomeOpener(src, tenantID))
 	}
 	if r.raftBackend != nil {
-		return raftHomeOpener(r.raftBackend, tenantID)
+		return boundHomeOpener(r.barrierReg, tenantID, raftHomeOpener(r.raftBackend, tenantID))
 	}
 	return nil
 }
@@ -128,8 +177,8 @@ func (r *restServiceRegistry) homeOf(tenantID string, info *tenant.TenantInfo) h
 // all move together: an engine indexes only the records of its own store.
 // The view's other services, the index service included, stay with the keys
 // they address.
-func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, db string, info *tenant.TenantInfo, fence databaseFence) *DatabaseServices {
-	if open := r.homeOf(tenantID, info); open != nil {
+func (r *restServiceRegistry) homeCollections(view *DatabaseServices, tenantID, db string, isolation tenant.IsolationType, fence databaseFence) *DatabaseServices {
+	if open := r.homeOf(tenantID, isolation); open != nil {
 		view.Collection = &homeCollection{open: open, cache: r.homeCollectionCache, work: r.homeWork, tenant: tenantID, db: db, fence: fence}
 	}
 	return view
