@@ -18,6 +18,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -66,13 +67,15 @@ func (h sqlGatedHost) FeatureEnabled(shardID uint64, f feature.Feature) bool {
 }
 
 // On a group that has not activated sql-data every write of a SQL key is
-// refused before it is proposed, on each path one can take; other writes, and
-// transactions that only read or compare SQL keys, never ask the gate for it.
+// refused before it is proposed, on each path one can take; other writes,
+// deletes, and transactions that only read or compare SQL keys, never ask the
+// gate for it.
 // Once the group activates it, the same SQL writes are proposed.
 func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 	ctx := context.Background()
 	const row = "acme/shop/__tbl:1:1"
 	put := func(key string) Op { return Op{Type: OpPut, Key: []byte(key), Value: []byte("v")} }
+	del := func(key string) Op { return Op{Type: OpDelete, Key: []byte(key)} }
 	nested := func(op Op) []Op {
 		return []Op{{Type: OpTxn, Txn: &TxnOp{Failure: []Op{op}}}}
 	}
@@ -82,8 +85,79 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 			return err
 		}
 	}
+	batch := func(ops ...Op) func(Host) error {
+		return func(h Host) error {
+			_, err := NewBatchService(h, 1).Execute(ctx, ops)
+			return err
+		}
+	}
+	entityBatch := func(opType, key string) func(Host) error {
+		entityType, id, _ := strings.Cut(key, "/")
+		return func(h Host) error {
+			_, err := NewBatchService(h, 1).ExecuteEntity(ctx, &BatchEntityRequest{
+				Ops: []BatchEntityOp{{Type: opType, EntityType: EntityType(entityType), ID: id}},
+			})
+			return err
+		}
+	}
+	entityTxn := func(opType, key string) func(Host) error {
+		entityType, id, _ := strings.Cut(key, "/")
+		return func(h Host) error {
+			_, err := NewTransactionService(h, 1).ExecuteEntity(ctx, &TransactionEntityRequest{
+				Failure: []TransactionEntityOp{{Type: opType, EntityType: EntityType(entityType), ID: id}},
+			})
+			return err
+		}
+	}
+	importRow := func(key string, transactional bool) func(Host) error {
+		return func(h Host) error {
+			_, err := (&BatchService{host: h, shardID: 1}).importRecords(ctx,
+				[]map[string]string{{"k": "plain"}, {"k": strings.TrimPrefix(key, "acme/shop/")}},
+				ImportOptions{KeyField: "k", ValueMode: "row", KeyPrefix: "acme/shop/", Transactional: transactional})
+			return err
+		}
+	}
+	move := func(dst string, ops ...Op) func(Host) error {
+		return func(h Host) error {
+			_, err := (&MVCCKVService{host: h, shardID: 1}).MovePrefix(ctx,
+				&MovePrefixRequest{Src: "staged/", Dst: dst, ExpectedKeys: 1, Ops: ops})
+			return err
+		}
+	}
 	kvPuts := func(key string) map[string]func(Host) error {
 		return map[string]func(Host) error{
+			"kv compare and swap": func(h Host) error {
+				_, err := NewKVService(h, 1).CompareAndSwap(ctx, key, nil, nil)
+				return err
+			},
+			"kv put entity": func(h Host) error {
+				entityType, id, _ := strings.Cut(key, "/")
+				_, err := NewKVService(h, 1).PutEntity(ctx, &PutEntityRequest{EntityType: EntityType(entityType), ID: id, Data: []byte("v")})
+				return err
+			},
+			"mvcc compare and swap": func(h Host) error {
+				_, err := NewMVCCKVService(h, 1).CompareAndSwap(ctx, key, nil, nil)
+				return err
+			},
+			"mvcc put with lease": func(h Host) error {
+				_, err := NewMVCCKVService(h, 1).PutWithLease(ctx, key, nil, 7)
+				return err
+			},
+			"mvcc put with lease and mode": func(h Host) error {
+				_, err := NewMVCCKVService(h, 1).PutWithLeaseAndMode(ctx, key, nil, 7, writemode.Sync)
+				return err
+			},
+			"mvcc move prefix":           move(key),
+			"mvcc move prefix op":        move("moved/", put(key)),
+			"batch":                      batch(put("plain"), put(key)),
+			"batch entity":               entityBatch("put", key),
+			"txn entity":                 entityTxn("put", key),
+			"batch import":               importRow(key, false),
+			"batch import transactional": importRow(key, true),
+			"batch with mode": func(h Host) error {
+				_, err := NewBatchService(h, 1).ExecuteWithMode(ctx, []Op{put(key)}, writemode.Sync)
+				return err
+			},
 			"kv put": func(h Host) error { return NewKVService(h, 1).Put(ctx, key, nil) },
 			"kv put if absent": func(h Host) error {
 				_, err := NewKVService(h, 1).PutIfAbsent(ctx, key, nil)
@@ -111,6 +185,8 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 		_, err := NewTransactionService(h, 1).ExecuteWithMode(ctx, nil, []Op{put(row)}, nil, writemode.Sync)
 		return err
 	}
+	sqlWrites["batch entity without namespace"] = entityBatch("put", tableCatalogPrefix+"shop/orders")
+	sqlWrites["txn entity without namespace"] = entityTxn("put", tableCatalogPrefix+"shop/orders")
 	for name, write := range sqlWrites {
 		t.Run(name, func(t *testing.T) {
 			inner, cmds := recordingHost(sm.Result{})
@@ -118,6 +194,8 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 			var refused *feature.NotActiveError
 			if err := write(sqlGatedHost{&gatedHost{mockHost: inner}}); !errors.As(err, &refused) {
 				t.Fatalf("inactive group: err %v, want *feature.NotActiveError", err)
+			} else if !errors.Is(err, ErrNotStored) {
+				t.Fatalf("inactive group: err %v is not marked ErrNotStored", err)
 			}
 			if len(*cmds) != 0 {
 				t.Fatalf("inactive group was proposed %d commands", len(*cmds))
@@ -134,6 +212,13 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 	others := kvPuts("acme/shop/plain")
 	others["txn plain"] = exec([]Op{put("plain")}, nil)
 	others["txn read"] = exec([]Op{{Type: OpGet, Key: []byte(row)}}, nil)
+	others["kv delete"] = func(h Host) error { return NewKVService(h, 1).Delete(ctx, row) }
+	others["mvcc delete"] = func(h Host) error { return NewMVCCKVService(h, 1).Delete(ctx, row) }
+	others["txn delete"] = exec([]Op{del(row)}, nil)
+	others["batch read"] = batch(Op{Type: OpGet, Key: []byte(row)}, put("plain"))
+	others["batch delete"] = batch(del(row))
+	others["batch entity delete"] = entityBatch("delete", row)
+	others["txn entity delete"] = entityTxn("delete", row)
 	for name, call := range others {
 		t.Run("other "+name, func(t *testing.T) {
 			inner, _ := recordingHost(sm.Result{})
@@ -144,6 +229,47 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 				if f == featuregate.SQLData {
 					t.Fatal("asked the gate for sql-data")
 				}
+			}
+		})
+	}
+}
+
+// An entity request may name another shard than its service's. The gate is
+// asked for the group the command goes to, whatever the service's own group
+// has activated.
+func TestSQLEntityWrites_FollowTheRequestedShardsGate(t *testing.T) {
+	ctx := context.Background()
+	const row = "shop/__tbl:1:1"
+	for name, write := range map[string]func(Host) error{
+		"batch": func(h Host) error {
+			_, err := NewBatchService(h, 1).ExecuteEntity(ctx, &BatchEntityRequest{
+				Ops:     []BatchEntityOp{{Type: "put", EntityType: "acme", ID: row}},
+				ShardID: 2,
+			})
+			return err
+		},
+		"txn": func(h Host) error {
+			_, err := NewTransactionService(h, 1).ExecuteEntity(ctx, &TransactionEntityRequest{
+				Success: []TransactionEntityOp{{Type: "put", EntityType: "acme", ID: row}},
+				ShardID: 2,
+			})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner, cmds := recordingHost(sm.Result{})
+			var refused *feature.NotActiveError
+			if err := write(sqlGatedHost{&gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}}); !errors.As(err, &refused) {
+				t.Fatalf("inactive shard 2: err %v, want *feature.NotActiveError", err)
+			}
+			if refused.ShardID != 2 || len(*cmds) != 0 {
+				t.Fatalf("refused for shard %d after %d commands, want shard 2 and none", refused.ShardID, len(*cmds))
+			}
+			if err := write(sqlGatedHost{&gatedHost{mockHost: inner, enabled: map[uint64]bool{2: true}}}); errors.As(err, &refused) {
+				t.Fatalf("active shard 2 refused the write: %v", err)
+			}
+			if len(*cmds) != 1 {
+				t.Fatalf("active shard 2 was proposed %d commands, want 1", len(*cmds))
 			}
 		})
 	}

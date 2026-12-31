@@ -146,28 +146,52 @@ func isUnscopedSQLDataKey(key string) bool {
 // sqlKeyWriteAllowed is dataFeatureRequired for a write of key: it asks for
 // featuregate.SQLData when key holds SQL data, and admits any other key. SQL
 // has no command of its own -- its schemas and rows are ordinary keys the KV,
-// MVCC and transaction services write -- so those services ask, and no SQL
-// writer above them can miss the check.
+// MVCC, transaction and batch services write -- so every method of theirs that
+// stores a value under a caller's key asks, and no SQL writer above them can
+// miss the check. A delete stores no value and asks nothing, in any form.
+//
+// The check precedes the proposal, so a refusal is marked ErrNotStored.
 func sqlKeyWriteAllowed(host any, shardID uint64, key string) error {
 	if !sqlDataSupported || !isSQLDataKey(key) {
 		return nil
 	}
-	return dataFeatureRequired(host, shardID, featuregate.SQLData)
+	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
 }
 
-// sqlOpsWriteAllowed is sqlKeyWriteAllowed for the writes of a transaction's
-// branches, nested transactions included. Compares and reads ask nothing.
+// sqlOpsWriteAllowed is sqlKeyWriteAllowed for the puts of a batch or of a
+// transaction's branches, nested transactions included. Compares, reads and
+// deletes ask nothing.
 func sqlOpsWriteAllowed(host any, shardID uint64, branches ...[]Op) error {
 	if !sqlDataSupported || !slices.ContainsFunc(branches, writesSQLData) {
 		return nil
 	}
-	return dataFeatureRequired(host, shardID, featuregate.SQLData)
+	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
+}
+
+// sqlEntityOpsWriteAllowed is sqlOpsWriteAllowed for entity operations, which
+// store a value under EntityKey of their type and ID.
+func sqlEntityOpsWriteAllowed[O BatchEntityOp | TransactionEntityOp](host any, shardID uint64, branches ...[]O) error {
+	if !sqlDataSupported {
+		return nil
+	}
+	for _, ops := range branches {
+		for i := range ops {
+			op := TransactionEntityOp(ops[i])
+			if entityOpTypeHandlers[op.Type] != protocol.OpMVCCPut {
+				continue
+			}
+			if isSQLDataKey(EntityKey(op.EntityType, op.ID)) {
+				return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
+			}
+		}
+	}
+	return nil
 }
 
 func writesSQLData(ops []Op) bool {
 	return slices.ContainsFunc(ops, func(op Op) bool {
 		switch op.Type {
-		case OpGet, OpRange:
+		case OpGet, OpRange, OpDelete:
 			return false
 		case OpTxn:
 			return op.Txn != nil && (writesSQLData(op.Txn.Success) || writesSQLData(op.Txn.Failure))
