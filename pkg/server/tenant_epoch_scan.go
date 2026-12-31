@@ -119,7 +119,10 @@ type tenantEpochScan struct {
 	factory  *RaftBackendFactory
 	shards   []*raftShard
 	records  []byte   // a memory home's encrypted records
-	roots    []string // directories the file source reads
+	roots    []string // directories the file source reads, none inside another
+	// required are the directories the tenant is recorded to have. Each is a
+	// root or inside one, and a scan that did not list it is not complete.
+	required []string
 
 	fileStores []string // directories, under roots, of the file backend's stores
 
@@ -194,6 +197,7 @@ func (r *TenantHostRegistry) newTenantEpochScan(ctx context.Context, tenantID st
 	if err := s.addHome(homes); err != nil {
 		return nil, err
 	}
+	s.required = cleanDirs(s.roots)
 	s.roots = outermostDirs(s.roots)
 	return s, nil
 }
@@ -459,7 +463,7 @@ func (s *tenantEpochScan) raftSnapshots(ctx context.Context, needed func(uint64)
 		}
 		dirs = append(dirs, filepath.Dir(snap.Filepath))
 	}
-	return s.scanDirs(ctx, dirs, needed)
+	return s.scanDirs(ctx, dirs, nil, needed)
 }
 
 // homeRecords names the epoch of a memory home's records, one ciphertext.
@@ -476,7 +480,7 @@ func (s *tenantEpochScan) homeRecords(_ context.Context, needed func(uint64)) er
 
 // files names the epoch of every file under the tenant's directories.
 func (s *tenantEpochScan) files(ctx context.Context, needed func(uint64)) error {
-	return s.scanDirs(ctx, s.roots, needed)
+	return s.scanDirs(ctx, s.roots, s.required, needed)
 }
 
 // listedDir is a directory as it was just before a pass listed it.
@@ -539,8 +543,9 @@ func waitDirClock(ctx context.Context, d time.Duration) error {
 // scanDirs reads every file under dirs. The stores there are in use, so files
 // come, go and are renamed meanwhile: it lists the trees again until a pass
 // meets no file it has not read, loses none it listed, and leaves every
-// directory as it was before the pass listed it.
-func (s *tenantEpochScan) scanDirs(ctx context.Context, dirs []string, needed func(uint64)) error {
+// directory as it was before the pass listed it. That pass must have listed
+// every directory in required too: a missing one inside another is no change.
+func (s *tenantEpochScan) scanDirs(ctx context.Context, dirs, required []string, needed func(uint64)) error {
 	read := make(map[string]fs.FileInfo)
 	for range epochScanMaxPasses {
 		settled := true
@@ -564,13 +569,27 @@ func (s *tenantEpochScan) scanDirs(ctx context.Context, dirs []string, needed fu
 			return err
 		}
 		if same {
-			return nil
+			return allListed(required, listed)
 		}
 		if err := waitDirClock(ctx, wait); err != nil {
 			return err
 		}
 	}
 	return errEpochScanUnsettled
+}
+
+// allListed fails unless every directory in required was listed.
+func allListed(required []string, listed map[string]listedDir) error {
+	for _, dir := range required {
+		if _, ok := listed[dir]; ok {
+			continue
+		}
+		if _, err := os.Lstat(dir); err != nil {
+			return err
+		}
+		return fmt.Errorf("%s was not listed: %w", dir, errEpochScanUnknown)
+	}
+	return nil
 }
 
 // scanTree makes one pass over dir, reading the files not yet in read and
@@ -838,15 +857,20 @@ func scanSnapshotFrames(r *bufio.Reader, needed func(uint64)) error {
 	}
 }
 
-// outermostDirs cleans dirs and drops each one that is inside another.
-func outermostDirs(dirs []string) []string {
-	var out []string
+// cleanDirs cleans and sorts dirs and drops duplicates.
+func cleanDirs(dirs []string) []string {
 	cleaned := make([]string, 0, len(dirs))
 	for _, dir := range dirs {
 		cleaned = append(cleaned, filepath.Clean(dir))
 	}
 	slices.Sort(cleaned)
-	for _, dir := range slices.Compact(cleaned) {
+	return slices.Compact(cleaned)
+}
+
+// outermostDirs cleans dirs and drops each one that is inside another.
+func outermostDirs(dirs []string) []string {
+	var out []string
+	for _, dir := range cleanDirs(dirs) {
 		if !slices.ContainsFunc(out, func(outer string) bool {
 			_, under := pathUnder(dir, outer)
 			return under

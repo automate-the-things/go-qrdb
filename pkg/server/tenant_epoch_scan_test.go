@@ -578,6 +578,36 @@ func TestTenantEpochScan_ExternalWALDir(t *testing.T) {
 	}
 }
 
+// TestTenantEpochScan_NestedWALDirMissing proves a log directory inside another
+// directory the scan reads must exist too.
+func TestTenantEpochScan_NestedWALDirMissing(t *testing.T) {
+	f := newEpochScanFixture(t)
+	dir, walDir := filepath.Join(f.dataRoot, "local"), filepath.Join(f.dataRoot, "wal", "local")
+	writeEncrypted(t, f.tb.Barrier(), filepath.Join(dir, "pebble", "000001.sst"))
+	rotateEpoch(t, f.tb)
+	inLog := f.tb.Barrier().EpochBarrier().CurrentEpoch()
+	writeEncrypted(t, f.tb.Barrier(), filepath.Join(walDir, "000002.log"))
+	rotateEpoch(t, f.tb)
+
+	databases := placesOf(tenantDatabasePlace{name: "local", backend: database.BackendPebble, dataDir: dir, walDir: walDir})
+	got, err := f.runAll(databases)
+	if err != nil {
+		t.Fatalf("scan with the log directory present: %v", err)
+	}
+	wantEpochs(t, "log inside the data root", got, inLog)
+
+	if err := os.RemoveAll(walDir); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if _, err := f.runAll(databases); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("scan with the log directory gone = %v; want %v", err, os.ErrNotExist)
+	}
+	writePlain(t, walDir, nil)
+	if _, err := f.runAll(databases); !errors.Is(err, errEpochScanUnknown) {
+		t.Fatalf("scan with a file in place of the log directory = %v; want %v", err, errEpochScanUnknown)
+	}
+}
+
 // TestTenantEpochScan_TenantHostDatabase proves a raft database hosted on the
 // tenant's own Host is covered while that Host runs, and refused otherwise.
 func TestTenantEpochScan_TenantHostDatabase(t *testing.T) {
