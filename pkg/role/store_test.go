@@ -2145,6 +2145,120 @@ func TestUpdateRole_LostAnswerReadBack(t *testing.T) {
 	})
 }
 
+// TestUpdateRole_LostAnswerOvertakenAndUnreadable: the record changed again
+// after the write lost its answer, and cannot be read a second time. Which
+// name entry is stale is then unknown, so both stay and the update says so.
+func TestUpdateRole_LostAnswerOvertakenAndUnreadable(t *testing.T) {
+	ctx := context.Background()
+	kv := &writeFaultStore{memKVStore: newMemKVStore(), noBatch: true}
+	svc := mustRoleStore(t, kv)
+	r := createTestRole(t, svc, "a", "acme")
+	kv.writes, kv.failAt, kv.lands = 0, 2, true
+	readErr := errors.New("injected read fault")
+	reads := 0
+	kv.onGet = func(string) error {
+		if kv.writes < 2 {
+			return nil
+		}
+		if reads++; reads > 1 {
+			return readErr
+		}
+		_, err := mustRoleStore(t, kv.memKVStore).UpdateRole(ctx, &UpdateRoleRequest{
+			ID: r.ID, Permissions: []permission.Permission{permission.KVGet},
+		})
+		return err
+	}
+	_, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
+	var reported *IndexCompensationError
+	if !errors.As(err, &reported) || !errors.Is(err, readErr) {
+		t.Fatalf("UpdateRole = %v, want *IndexCompensationError around the read fault", err)
+	}
+	kv.onGet = nil
+	requireNames(t, svc, r.ID, "b", "a")
+}
+
+// notAppliedStore refuses every guarded batch with proof that nothing was
+// written.
+type notAppliedStore struct{ *writeFaultStore }
+
+func (notAppliedStore) PutAllIfAllUnchanged(context.Context, []kvstore.Guard, []kvstore.KV) (bool, error) {
+	return false, &kvstore.NotAppliedError{Err: errInjectedWrite}
+}
+
+// TestUpdateRole_BatchAnswerLost covers how a one-step rename is settled when
+// the batch reports an error.
+func TestUpdateRole_BatchAnswerLost(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*writeFaultStore, RoleServicer, *Role) {
+		t.Helper()
+		kv := &writeFaultStore{memKVStore: newMemKVStore()}
+		svc, err := NewStore(kv, WithReconcilePolling(time.Millisecond, 10*time.Millisecond))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		r := createTestRole(t, svc, "a", "acme")
+		kv.writes, kv.failAt, kv.lands = 0, 1, true
+		return kv, svc, r
+	}
+
+	t.Run("the read fails", func(t *testing.T) {
+		kv, svc, r := setup(t)
+		kv.onGet = func(string) error {
+			if kv.writes >= 1 {
+				return errors.New("injected read fault")
+			}
+			return nil
+		}
+		if _, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"}); !errors.Is(err, errInjectedWrite) {
+			t.Fatalf("UpdateRole = %v, want the write fault", err)
+		}
+		kv.onGet = nil
+		requireNames(t, svc, r.ID, "b", "a")
+	})
+
+	t.Run("another writer built on the landed rename", func(t *testing.T) {
+		kv, svc, r := setup(t)
+		done := false
+		kv.onGet = func(string) error {
+			if kv.writes < 1 || done {
+				return nil
+			}
+			done = true
+			_, err := mustRoleStore(t, kv.memKVStore).UpdateRole(ctx, &UpdateRoleRequest{
+				ID: r.ID, Permissions: []permission.Permission{permission.KVGet},
+			})
+			return err
+		}
+		got, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
+		if err != nil {
+			t.Fatalf("UpdateRole: %v", err)
+		}
+		if len(got.Permissions) != 1 || got.Permissions[0] != permission.KVGet {
+			t.Errorf("permissions = %v, want the other writer's change kept", got.Permissions)
+		}
+		requireNames(t, svc, r.ID, "b", "a")
+	})
+
+	t.Run("proven not applied", func(t *testing.T) {
+		kv, _, r := setup(t)
+		svc := mustRoleStore(t, notAppliedStore{kv})
+		recordReads := 0
+		kv.onGet = func(key string) error {
+			if key == primaryKey(r.ID) {
+				recordReads++
+			}
+			return nil
+		}
+		if _, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"}); !errors.Is(err, kvstore.ErrNotApplied) {
+			t.Fatalf("UpdateRole = %v, want kvstore.ErrNotApplied", err)
+		}
+		if recordReads != 1 {
+			t.Errorf("the record was read %d times, want 1: there is nothing to settle", recordReads)
+		}
+		requireNames(t, svc, r.ID, "a", "b")
+	})
+}
+
 func TestUpdateRole_StoreNotAtomic(t *testing.T) {
 	mem := newMemKVStore()
 	r := createTestRole(t, mustRoleStore(t, mem), "a", "acme")
