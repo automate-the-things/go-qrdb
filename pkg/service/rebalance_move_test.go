@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -578,20 +579,41 @@ func TestMoveTenantGroupShard_LeaderRouting_TransfersAwayWhenSelfIsSource(t *tes
 }
 
 // TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout
-// verifies that when the leadership transfer itself times out (the new
-// leader never actually takes over), resolveMoveLeader degrades to LOCAL
-// execution rather than forwarding to a stale/incorrect address -- mirroring
-// resolveGroupLeader's own degrade-to-local behavior when the leader cannot
-// be resolved. The subsequent AddObserver/RemoveFollowerNode calls proceed
-// (and, in this fake, succeed) since the underlying RaftHost double does not
-// itself enforce leader-only semantics.
+// verifies that a leadership transfer that times out fails the move at step
+// "leader-transfer" and changes nothing. The transfer can still be active when
+// the wait ends, and the leader refuses membership changes until it lapses, so
+// going on would record a destination that Raft then turns away; and this node
+// is the leader the move would remove.
 func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferNoop: true}
+		mve := refusedSelfSourceMove(t, host)
+		var lte *LeaderTransferTimeoutError
+		if !errors.As(mve, &lte) || lte.ShardID != 10 || lte.FromReplicaID != 1 {
+			t.Errorf("cause = %v, want *LeaderTransferTimeoutError for replica 1 of shard 10", mve.Err)
+		}
+		if len(host.transferCalls) != 2 {
+			t.Errorf("expected exactly 2 RequestLeaderTransfer attempts, got %d", len(host.transferCalls))
+		}
+	})
+}
 
+// TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferRefused verifies
+// that a transfer the host turns away fails the move the same way.
+func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferRefused(t *testing.T) {
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferErr: quicraft.ErrSystemBusy}
+	if mve := refusedSelfSourceMove(t, host); !errors.Is(mve, quicraft.ErrSystemBusy) {
+		t.Errorf("cause = %v, want quicraft.ErrSystemBusy", mve.Err)
+	}
+}
+
+// refusedSelfSourceMove moves a replica off node-a, which runs the move and
+// leads the group through host, and returns the refusal. It fails unless the
+// move stopped at the transfer with the placement and membership unchanged.
+func refusedSelfSourceMove(t *testing.T, host *fakeRaftHost) *RebalanceMoveError {
+	t.Helper()
 	p := newTestPlacement("acme", "db1", 10)
 	store := newTestPlacementStore(t, p)
-
-	host := &fakeRaftHost{leaderID: 1, leaderOK: true, transferNoop: true}
 	svc := &RebalanceService{
 		host:           hostForMove(t),
 		placementStore: store,
@@ -601,12 +623,22 @@ func TestMoveTenantGroupShard_LeaderRouting_SelfIsSourceTransferTimeout(t *testi
 	}
 
 	move := RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}
-	if err := svc.moveTenantGroupShard(context.Background(), move, p); err != nil {
-		t.Fatalf("unexpected error (must degrade to local execution): %v", err)
+	err := svc.moveTenantGroupShard(context.Background(), move, p)
+	var mve *RebalanceMoveError
+	if !errors.As(err, &mve) || mve.Step != "leader-transfer" {
+		t.Fatalf("moveTenantGroupShard = %v, want *RebalanceMoveError at step leader-transfer", err)
 	}
-	if len(host.transferCalls) != 2 {
-		t.Fatalf("expected exactly 2 RequestLeaderTransfer attempts, got %d", len(host.transferCalls))
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
+		t.Errorf("membership changed: %d AddObserver and %d RemoveFollowerNode calls, want none", len(host.observerCalls), len(host.removeCalls))
 	}
+	current, err := store.Get(context.Background(), p.TenantID, p.Database)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if len(current.Replicas) != 2 {
+		t.Errorf("placement holds %d replicas, want the 2 it had", len(current.Replicas))
+	}
+	return mve
 }
 
 // ---------------------------------------------------------------------------

@@ -395,6 +395,50 @@ func TestAdminService_TransferLeadership_AsksAgainAfterARefusedTransfer(t *testi
 	})
 }
 
+// TestAdminService_TransferLeadership_RepeatWaitsForTheFirstToLapse has the
+// first transfer lapse later than the repeat is due. Raft drops a request made
+// before that and reports nothing, so the one repeat must wait for the lapse.
+func TestAdminService_TransferLeadership_RepeatWaitsForTheFirstToLapse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &repeatedTransfer{leader: 1, lapse: 3250 * time.Millisecond}
+		if err := transferLeadership(t, &AdminService{host: r.host()}, 1, 2); err != nil {
+			t.Fatalf("TransferLeadership: %v", err)
+		}
+		if len(r.accepted) != 2 || r.dropped != 0 {
+			t.Fatalf("%d requests accepted and %d sent into an active transfer, want 2 and 0", len(r.accepted), r.dropped)
+		}
+		if len(r.checkpoints) != 0 {
+			t.Errorf("%d lease checkpoints, want none", len(r.checkpoints))
+		}
+	})
+}
+
+// TestAdminService_TransferLeadership_UnansweredReadHoldsTheRepeat has the
+// leader never answer whether its first transfer has lapsed. The repeat is not
+// sent, and the read does not outlast the wait.
+func TestAdminService_TransferLeadership_UnansweredReadHoldsTheRepeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &repeatedTransfer{leader: 1}
+		host := r.host()
+		host.syncReadFn = func(ctx context.Context, _ uint64, _ any) (any, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		start := time.Now()
+		err := transferLeadership(t, &AdminService{host: host}, 1, 2)
+		var lte *LeaderTransferTimeoutError
+		if !errors.As(err, &lte) {
+			t.Fatalf("got %T (%v), want *LeaderTransferTimeoutError", err, err)
+		}
+		if took := time.Since(start); took > defaultLeaderTransferWaitTimeout+defaultLeaderTransferWaitInterval {
+			t.Errorf("the wait took %v, want it within its bound", took)
+		}
+		if len(r.accepted) != 1 {
+			t.Errorf("%d requests accepted, want only the first", len(r.accepted))
+		}
+	})
+}
+
 // TestAdminService_TransferLeadership_AsksAgainOnlyOnce has the host refuse the
 // repeat twice and the target never take over: a refused repeat does not count,
 // an accepted one is the last, and the wait ends in the timeout, not in the
