@@ -1773,7 +1773,7 @@ func eachUpdateStore(t *testing.T, fn func(t *testing.T, kv *writeFaultStore, sv
 		t.Run(name, func(t *testing.T) {
 			kv := &writeFaultStore{memKVStore: newMemKVStore(), noBatch: noBatch}
 			svc, err := NewStore(kv, WithHolderRevoker(noHolders{}),
-				WithReconcilePolling(time.Millisecond, 10*time.Millisecond))
+				WithReconcilePolling(time.Millisecond, 500*time.Millisecond))
 			if err != nil {
 				t.Fatalf("NewStore: %v", err)
 			}
@@ -2138,10 +2138,15 @@ func TestUpdateRole_LostAnswerReadBack(t *testing.T) {
 			})
 			return err
 		}
-		if _, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"}); err != nil {
-			t.Fatalf("UpdateRole: %v", err)
+		_, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
+		var reported *IndexCompensationError
+		if !errors.As(err, &reported) || !errors.Is(err, errInjectedWrite) {
+			t.Fatalf("UpdateRole = %v, want *IndexCompensationError around the write fault", err)
 		}
 		requireNames(t, svc, r.ID, "b", "a")
+		if got := mustGet(t, svc, r.ID).Permissions; len(got) != 1 || got[0] != permission.KVGet {
+			t.Errorf("permissions = %v, want the other writer's change kept", got)
+		}
 	})
 }
 
@@ -2170,11 +2175,16 @@ func TestUpdateRole_LostAnswerOvertakenAndUnreadable(t *testing.T) {
 	}
 	_, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
 	var reported *IndexCompensationError
-	if !errors.As(err, &reported) || !errors.Is(err, readErr) {
-		t.Fatalf("UpdateRole = %v, want *IndexCompensationError around the read fault", err)
+	if !errors.As(err, &reported) || !errors.Is(err, errInjectedWrite) {
+		t.Fatalf("UpdateRole = %v, want *IndexCompensationError around the write fault", err)
 	}
 	kv.onGet = nil
 	requireNames(t, svc, r.ID, "b", "a")
+	for _, name := range []string{"a", "b"} {
+		if v := nameIndexValue(t, kv.memKVStore, "acme", name); string(v) != r.ID {
+			t.Errorf("index entry of %q = %q, want the role's id %q", name, v, r.ID)
+		}
+	}
 }
 
 // notAppliedStore refuses every guarded batch with proof that nothing was
@@ -2229,12 +2239,11 @@ func TestUpdateRole_BatchAnswerLost(t *testing.T) {
 			})
 			return err
 		}
-		got, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"})
-		if err != nil {
-			t.Fatalf("UpdateRole: %v", err)
+		if _, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: r.ID, Name: "b"}); !errors.Is(err, errInjectedWrite) {
+			t.Fatalf("UpdateRole = %v, want the write fault: the record does not confirm the batch", err)
 		}
-		if len(got.Permissions) != 1 || got.Permissions[0] != permission.KVGet {
-			t.Errorf("permissions = %v, want the other writer's change kept", got.Permissions)
+		if got := mustGet(t, svc, r.ID).Permissions; len(got) != 1 || got[0] != permission.KVGet {
+			t.Errorf("permissions = %v, want the other writer's change kept", got)
 		}
 		requireNames(t, svc, r.ID, "b", "a")
 	})
