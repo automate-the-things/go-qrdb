@@ -541,6 +541,42 @@ func TestIntroduction_ReleaseGapRefused(t *testing.T) {
 	}
 }
 
+// TestIntroduction_IdentityBeforeRelease: a caller whose identity the cluster
+// does not hold is refused for that and audited, whatever its release. A node
+// the cluster knows hears of the gap.
+func TestIntroduction_IdentityBeforeRelease(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.60.0"))
+	f := newFixture(t)
+	two := f.enrol(t, 2, addrTwo)
+	impostor := f.ca.issueNode(t, addrTwo)
+	stranger := f.ca.issueNode(t, addrThree)
+	s := f.service(t)
+	for _, tc := range []struct {
+		name          string
+		cert          tls.Certificate
+		in            nodeintro.Introduction
+		want, records int
+	}{
+		{"an address the ledger does not hold", stranger, intro(3, addrThree), http.StatusForbidden, 1},
+		{"another key for a recorded address", impostor, intro(2, addrTwo), http.StatusForbidden, 1},
+		{"the number of a member", two, intro(1, addrOne), http.StatusForbidden, 1},
+		{"an admitted node", two, intro(2, addrTwo), http.StatusConflict, 0},
+		{"a member", f.self, intro(1, addrOne), http.StatusConflict, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := f.audit.count()
+			tc.in.ReleaseVersion = "0.50.0"
+			wantStatus(t, introduce(t, s, &tc.cert, tc.in), tc.want)
+			if n := f.audit.count() - before; n != tc.records {
+				t.Fatalf("%d audit records, want %d", n, tc.records)
+			}
+			if n := f.adverts.len(); n != 0 {
+				t.Fatalf("%d advertisements written", n)
+			}
+		})
+	}
+}
+
 // revocation answers every revocation check alike.
 type revocation struct {
 	revoked bool
