@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -93,7 +94,7 @@ func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 		Revocation:  c.Revocation,
 		Members:     advertiser,
 		Ledger:      clusterenroll.NewMemberLedger(newKVStoreAdapter(n.KV, nil), c.TrustDomain),
-		Advertiser:  advertiser,
+		Advertiser:  unsealedAdvertiser{Advertiser: advertiser, barrier: n.Barrier},
 		Audit:       c.Audit,
 		AuditPolicy: c.AuditPolicy,
 		Logger:      c.Logger,
@@ -103,6 +104,33 @@ func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 		return nil
 	}
 	return []server.ServerOption{server.WithClusterNodeService(svc.FormationHandler(), svc.IntroductionHandler())}
+}
+
+// errIntroductionSealed refuses an advertisement on a node whose barrier is
+// sealed.
+var errIntroductionSealed = errors.New("lifecycle: the barrier is sealed")
+
+// unsealedAdvertiser publishes a waiting node's advertisement only while the
+// node's barrier is open. The service answers in the sealed window too, and
+// sealing does not stop a write to the system store by itself.
+type unsealedAdvertiser struct {
+	nodeintro.Advertiser
+	// barrier is nil on a node without one, which is never sealed.
+	barrier service.BarrierServicer
+}
+
+// AdvertiseJoiner implements nodeintro.Advertiser.
+func (a unsealedAdvertiser) AdvertiseJoiner(ctx context.Context, replicaID uint64, raftAddress string, features []string, releaseVersion string) error {
+	if a.barrier != nil {
+		status, err := a.barrier.BarrierStatus(ctx)
+		if err != nil {
+			return err
+		}
+		if status.Sealed {
+			return errIntroductionSealed
+		}
+	}
+	return a.Advertiser.AdvertiseJoiner(ctx, replicaID, raftAddress, features, releaseVersion)
 }
 
 // WaitingNodeConfig is what a node that starts to be added to a running

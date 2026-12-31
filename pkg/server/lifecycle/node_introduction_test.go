@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -117,8 +118,8 @@ func memberWithCertStore(t *testing.T) *lifecycle.Node {
 }
 
 // serveNodeService serves the REST listener of a member with the options the
-// composition returns for it, and returns its admin URL.
-func serveNodeService(t *testing.T, n *lifecycle.Node, pki introductionPKI) string {
+// composition returns for it and with extra, and returns its admin URL.
+func serveNodeService(t *testing.T, n *lifecycle.Node, pki introductionPKI, extra ...server.ServerOption) string {
 	t.Helper()
 	opts := lifecycle.NodeServiceOptions(lifecycle.NodeServiceConfig{
 		Services: n, ReplicaID: 1, TrustDomain: "qrdb.cluster", CACertPool: pki.pool, Logger: slog.New(slog.DiscardHandler),
@@ -135,7 +136,7 @@ func serveNodeService(t *testing.T, n *lifecycle.Node, pki introductionPKI) stri
 	cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)
 	cfg.Protocols.REST = true
 	cfg.Protocols.GRPC, cfg.Protocols.QUIC, cfg.Protocols.Unix, cfg.Protocols.MCP = false, false, false, false
-	srv := server.New(cfg, n.KV, n.Admin, append(opts,
+	srv := server.New(cfg, n.KV, n.Admin, append(append(opts, extra...),
 		server.WithRESTListener(ln),
 		server.WithCACertPool(pki.pool),
 		server.WithTLS(&tls.Config{
@@ -255,6 +256,50 @@ func TestNodeIntroduction_RevokedWithoutAuthMiddleware(t *testing.T) {
 		if !errors.As(err, &refused) || refused.Status != http.StatusUnauthorized {
 			t.Errorf("%s with a revoked certificate = %v, want status 401", route, err)
 		}
+	}
+}
+
+// barrierProbe is the sealed-window probe over a node's barrier service.
+type barrierProbe struct{ n *lifecycle.Node }
+
+func (p barrierProbe) IsSealed() bool {
+	status, err := p.n.Barrier.BarrierStatus(context.Background())
+	return err != nil || status.Sealed
+}
+
+// A member whose barrier is sealed still says that it is in a cluster, and
+// takes no introduction: nothing is written for a node it would otherwise
+// advertise.
+func TestNodeIntroduction_SealedWindowWritesNothing(t *testing.T) {
+	n := memberWithCertStore(t)
+	pki := newIntroductionPKI(t)
+	leaf, err := x509.ParseCertificate(pki.waiting.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit(t, n, cluster.MemberIdentityFromCertificate(leaf))
+	url := serveNodeService(t, n, pki, server.WithSealedWindowProbe(barrierProbe{n}))
+	ctx, cancel := context.WithTimeout(context.Background(), introTimeout)
+	defer cancel()
+	if err := n.Barrier.BarrierSeal(ctx); err != nil {
+		t.Fatalf("BarrierSeal: %v", err)
+	}
+
+	client := nodeintro.NewClient(pki.waiting, pki.pool)
+	if answer, err := client.Formation(ctx, url); err != nil || !answer.InCluster {
+		t.Errorf("Formation of a sealed member = %+v, %v; want that it is in a cluster", answer, err)
+	}
+	var refused *nodeintro.StatusError
+	_, err = client.Introduce(ctx, url, nodeintro.Introduction{ReplicaID: 2, Address: waitingRaftAddr, ReleaseVersion: release.Version()})
+	if !errors.As(err, &refused) || refused.Status != http.StatusServiceUnavailable {
+		t.Errorf("Introduce at a sealed member = %v, want status 503", err)
+	}
+	keys, err := n.KV.List(ctx, featuregate.AdvertisementPrefix)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Errorf("a sealed member wrote %v", keys)
 	}
 }
 
