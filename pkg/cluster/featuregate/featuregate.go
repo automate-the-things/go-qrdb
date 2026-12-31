@@ -1603,9 +1603,8 @@ func (g *Gate) admitRelease(shardID uint64, raftAddr string) (ConfigBinding, err
 	// releases, so its change ID and release digest are returned to bind
 	// the add to them (see AdmitReplicaAt).
 	// The recorded releases are read after the advertisements, not beside
-	// them: a member records its new release before it advertises it, so a
-	// member whose advertisement was gone from the view is compared with
-	// what it had recorded by then.
+	// them: a member whose advertisement was gone from the view is compared
+	// with what it has recorded by then, not with an older record.
 	system, err := g.members.GroupMembership(g.systemShard)
 	if err != nil {
 		return ConfigBinding{}, err
