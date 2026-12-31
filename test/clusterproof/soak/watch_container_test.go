@@ -25,9 +25,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/test/clusterproof/nemesis"
 )
 
-// envExitImage names the image the exit test's containers run: any image
-// with sh, sleep and tail.
-const envExitImage = "PROOF_EXIT_IMAGE"
+// envExitImage carries the image the exit test's containers run: the fault
+// image `make cluster-proof-exit` has just built, which has sh, sleep and tail.
+const envExitImage = "CLUSTERPROOF_FAULT_IMAGE"
 
 // TestContainerExitEndsTheRun is #3854 against a real container runtime: a
 // container the test kills, and one the kernel kills for lack of memory, end
@@ -36,7 +36,7 @@ const envExitImage = "PROOF_EXIT_IMAGE"
 func TestContainerExitEndsTheRun(t *testing.T) {
 	image := os.Getenv(envExitImage)
 	if image == "" {
-		t.Fatalf("%s must name an image (make cluster-proof-exit)", envExitImage)
+		t.Fatalf("%s names no image: run make cluster-proof-exit", envExitImage)
 	}
 	for name, tc := range map[string]struct {
 		script string
@@ -119,7 +119,7 @@ func containerTarget(t *testing.T, node, container string) nemesis.Target {
 		Exec:    []string{"docker", "exec", "{{.Vars.container}}", nemesis.ArgvElement},
 		Signal:  []string{"docker", "kill", "--signal={{.Signal}}", "{{.Vars.container}}"},
 		Restart: []string{"docker", "start", "{{.Vars.container}}"},
-		State:   []string{"docker", "inspect", "--type", "container", "{{.Vars.container}}"},
+		State:   []string{"docker", "inspect", "--type", "container", "--format", "{{stateFormat}}", "{{.Vars.container}}"},
 	})
 	if err != nil {
 		t.Fatal(err)

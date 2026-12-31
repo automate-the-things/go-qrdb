@@ -242,7 +242,7 @@ func TestExitJustBeforeAKillKeepsItsExitCode(t *testing.T) {
 	if n := nodes["n1"]; len(n.signals) != 0 || n.state.Running {
 		t.Fatalf("n1 was touched after its exit: signals %v, running %v", n.signals, n.state.Running)
 	}
-	if !hasReason(v, "nemesis inject of kill failed: soak: node n1 exited by itself") {
+	if !hasReason(v, "nemesis check of kill failed: soak: node n1 exited by itself") {
 		t.Fatalf("reasons %q do not say why the kill was refused", v.Reasons)
 	}
 }

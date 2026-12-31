@@ -17,10 +17,14 @@ package nemesis
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
 )
 
@@ -139,6 +143,95 @@ func TestRemoteTargetStateFailures(t *testing.T) {
 }
 
 // stopsOf is what a fault says about each of n1 to n3.
+// TestStateErrorsHoldNoOutput: the soak writes a failed read into its bundle,
+// so the error names the node, the command and its exit status, and nothing
+// the command printed.
+func TestStateErrorsHoldNoOutput(t *testing.T) {
+	const secret = "S3CRET"
+	for name, tc := range map[string]struct {
+		script string
+		want   []string
+	}{
+		"a failed command":  {"echo " + secret + "; echo " + secret + " >&2; exit 3", []string{"n1", "sh -c", "exit status 3"}},
+		"malformed JSON":    {`echo '[{"` + secret + `":]'`, []string{"n1", "malformed JSON"}},
+		"a malformed value": {`echo '[{"State":{"Running":false,"FinishedAt":"` + secret + `"}}]'`, []string{"n1", "malformed JSON"}},
+		"no JSON":           {"echo " + secret, []string{"n1", "no JSON array"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := sshConfig(nil)
+			cfg.Node, cfg.Runner = "n1", nil
+			script := filepath.Join(t.TempDir(), "state.sh")
+			if err := os.WriteFile(script, []byte(tc.script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg.State = []string{"sh", "-c", ". " + script}
+			rt, err := NewRemoteTarget(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = rt.State(context.Background())
+			if err == nil {
+				t.Fatal("State succeeded")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+			for e := err; e != nil; e = errors.Unwrap(e) {
+				if strings.Contains(e.Error(), secret) {
+					t.Errorf("error %q holds the command's output", e)
+				}
+			}
+		})
+	}
+}
+
+// TestStateFormatPrintsWhatTheReaderNeeds renders stateFormat as the runtime
+// does: the reader understands it, and no other field is printed.
+func TestStateFormatPrintsWhatTheReaderNeeds(t *testing.T) {
+	tmpl, err := NewTemplate("state", []string{"{{stateFormat}}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, err := tmpl.Render(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	format, err := template.New("docker").Funcs(template.FuncMap{"json": func(v any) (string, error) {
+		b, err := json.Marshal(v)
+		return string(b), err
+	}}).Parse(argv[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	container := map[string]any{
+		"Config": map[string]any{"Env": []string{"TOKEN=S3CRET"}},
+		"State": map[string]any{
+			"Running": false, "ExitCode": 137, "OOMKilled": true, "FinishedAt": "2026-12-31T01:05:20Z", "Error": `a "quoted" reason`,
+			"Health": map[string]any{"Log": "S3CRET"},
+		},
+	}
+	var out strings.Builder
+	if err := format.Execute(&out, container); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "S3CRET") {
+		t.Fatalf("the format prints more than the reader needs: %s", out.String())
+	}
+	cfg := sshConfig(&fakeRunner{out: []byte(out.String())})
+	cfg.State = []string{"state"}
+	rt, err := NewRemoteTarget(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := rt.State(context.Background())
+	want := ServerState{ExitCode: 137, OOMKilled: true, FinishedAt: time.Date(2026, 12, 31, 1, 5, 20, 0, time.UTC), Error: `a "quoted" reason`}
+	if err != nil || got != want {
+		t.Fatalf("State = %+v, %v, want %+v", got, err, want)
+	}
+}
+
 func stopsOf(t *testing.T, n Nemesis) [3]bool {
 	t.Helper()
 	s, ok := n.(Stopper)

@@ -85,6 +85,21 @@ type NodeExitError struct{ Exit NodeExit }
 
 func (e *NodeExitError) Error() string { return "soak: " + e.Exit.String() }
 
+// NodeStateError reports a fault that was not injected because no read said
+// that its target's server was running: the fault could have stopped a server
+// that had already exited, and hidden the exit.
+type NodeStateError struct {
+	Node string
+	// Err is the last read's failure.
+	Err error
+}
+
+func (e *NodeStateError) Error() string {
+	return "soak: node " + e.Node + " is not known to run: " + e.Err.Error()
+}
+
+func (e *NodeStateError) Unwrap() error { return e.Err }
+
 // LeaderError reports that the cluster named no single leader: none, or
 // several, of the nodes that answered reported themselves leader.
 type LeaderError struct {

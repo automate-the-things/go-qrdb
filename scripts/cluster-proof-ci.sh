@@ -172,7 +172,7 @@ write_targets() {
 		printf '  "signal": ["docker", "kill", "--signal={{.Signal}}", "{{.Vars.container}}"],\n'
 		printf '  "restart": ["docker", "start", "{{.Vars.container}}"],\n'
 		# state ends the soak when a node exits by itself, with its exit code (#3854).
-		printf '  "state": ["docker", "inspect", "--type", "container", "{{.Vars.container}}"],\n'
+		printf '  "state": ["docker", "inspect", "--type", "container", "--format", "{{stateFormat}}", "{{.Vars.container}}"],\n'
 		printf '  "nodes": {\n'
 		for n in "${nodes[@]}"; do
 			printf '%s    "node-%s": {\n' "$sep" "$n"

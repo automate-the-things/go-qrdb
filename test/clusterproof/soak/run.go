@@ -158,6 +158,9 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	stopWatch := watch.start(runCtx)
 	defer stopWatch()
 	player := &nemesis.Player{Nemeses: watch.guard(), Targets: o.Targets, Recorder: events, HealTimeout: o.HealTimeout}
+	if len(watch.nodes) > 0 {
+		player.Check = watch.check
+	}
 	loadCtx, stopLoad := context.WithCancel(runCtx)
 	defer stopLoad()
 	played := make(chan error, 1)
@@ -181,12 +184,18 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	}
 	// One deadline bounds the whole post-duration phase, so the verdict
 	// and the bundle are written however the cluster behaves after the
-	// last heal (#1637: a run that stalled here never wrote either).
+	// last heal (#1637: a run that stalled here never wrote either). The
+	// heals and the checks leave a share of it to the last read of the
+	// nodes, which a run that ended early needs as much as a full one.
 	deadline := time.Now().Add(o.postTimeout())
-	healCtx, cancelHeal := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	checks := o.postTimeout() - watch.sweepShare(o.postTimeout())
+	checksEnd := deadline.Add(checks - o.postTimeout())
+	healCtx, cancelHeal := context.WithDeadline(context.WithoutCancel(ctx), checksEnd)
 	defer cancelHeal()
-	pctx, cancelPost := context.WithDeadline(runCtx, deadline)
+	pctx, cancelPost := context.WithDeadline(runCtx, checksEnd)
 	defer cancelPost()
+	sweepCtx, cancelSweep := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancelSweep()
 
 	o.phase(origin, "healing")
 	status.Unhealed = o.healAll(healCtx)
@@ -212,10 +221,10 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	o.phase(origin, "replicas")
 	run.Replicas = o.replicas(pctx)
 	if runCtx.Err() == nil && pctx.Err() != nil {
-		status.Errors = append(status.Errors, "post-run phase: not finished within "+o.postTimeout().String())
+		status.Errors = append(status.Errors, "post-run phase: not finished within "+checks.String())
 	}
 	stopWatch()
-	watch.finish(context.WithoutCancel(ctx), &status)
+	watch.finish(sweepCtx, &status)
 	o.phase(origin, "writing bundle")
 	status.Interrupted = ctx.Err() != nil
 	run.Status = status

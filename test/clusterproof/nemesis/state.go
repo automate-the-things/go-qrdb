@@ -99,36 +99,46 @@ type inspected struct {
 	}
 }
 
+// stateFormat is the `docker inspect --format` text that prints only the
+// fields of [inspected], in the shape the whole answer has. The rest of the
+// answer, the container's environment among it, then never leaves the node's
+// host.
+const stateFormat = `[{"State":{"Running":{{json .State.Running}},"ExitCode":{{json .State.ExitCode}},` +
+	`"OOMKilled":{{json .State.OOMKilled}},"FinishedAt":{{json .State.FinishedAt}},"Error":{{json .State.Error}}}}]`
+
 // parseState reads the JSON array `docker inspect --type container` prints
-// for one container. The runner's output is stdout and stderr together, so a
-// transport's warning line may come before or after the array.
-func parseState(out []byte) (ServerState, error) {
-	bad := func(reason string, err error) (ServerState, error) {
-		return ServerState{}, &StateError{Reason: reason, Err: err}
+// for the one container of node, whole or limited by [stateFormat]. The
+// runner's output is stdout and stderr together, so a transport's warning
+// line may come before or after the array. An error says what is wrong with
+// the output and never quotes it (see [StateError]).
+func parseState(node string, out []byte) (ServerState, error) {
+	bad := func(reason string) (ServerState, error) {
+		return ServerState{}, &StateError{Node: node, Reason: reason}
 	}
 	if !bytes.HasPrefix(out, []byte("[")) {
 		i := bytes.Index(out, []byte("\n["))
 		if i < 0 {
-			return bad("the state command printed no JSON array", nil)
+			return bad("the state command printed no JSON array")
 		}
 		out = out[i+1:]
 	}
 	var list []inspected
 	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&list); err != nil {
-		return bad("the state command printed malformed JSON", err)
+		// The decoder's error quotes the value it could not read.
+		return bad("the state command printed malformed JSON")
 	}
 	if len(list) != 1 {
-		return bad("the state command described "+strconv.Itoa(len(list))+" containers, want 1", nil)
+		return bad("the state command described " + strconv.Itoa(len(list)) + " containers, want 1")
 	}
 	s := list[0].State
 	if s == nil || s.Running == nil {
-		return bad("the state command printed no State.Running", nil)
+		return bad("the state command printed no State.Running")
 	}
 	if *s.Running {
 		return ServerState{Running: true}, nil
 	}
 	if s.ExitCode == nil || s.OOMKilled == nil || s.FinishedAt == nil {
-		return bad("the state command printed no State.ExitCode, State.OOMKilled or State.FinishedAt for a stopped container", nil)
+		return bad("the state command printed no State.ExitCode, State.OOMKilled or State.FinishedAt for a stopped container")
 	}
 	return ServerState{ExitCode: *s.ExitCode, OOMKilled: *s.OOMKilled, FinishedAt: *s.FinishedAt, Error: s.Error}, nil
 }
