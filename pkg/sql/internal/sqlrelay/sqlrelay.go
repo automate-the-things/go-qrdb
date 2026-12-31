@@ -11,6 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build qrdb_sql
+
 // Package sqlrelay puts a relay (pkg/l4relay) in front of a SQL listener.
 package sqlrelay
 
