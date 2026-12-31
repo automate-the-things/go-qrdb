@@ -13,9 +13,10 @@ import (
 // the earlier generation are forgotten, not checked against the new
 // database's roots (round 7 finding 5, D3 of docs/plans/923.md).
 func TestDrop_CrashAfterCatalogDeletedDoesNotRefuseASuccessorCreatedElsewhere(t *testing.T) {
-	node := t.TempDir()
-	catalogPath := filepath.Join(t.TempDir(), "catalog.json")
-	m := newDropCrashManager(t, node, catalogPath, false)
+	base := t.TempDir()
+	node := filepath.Join(base, "node")
+	catalogPath := filepath.Join(base, "catalog.json")
+	m := newDropCrashManager(t, base, node, catalogPath, false)
 	if _, err := m.Create(DatabaseConfig{Name: dropCrashName, Backend: BackendPebble}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -35,7 +36,7 @@ func TestDrop_CrashAfterCatalogDeletedDoesNotRefuseASuccessorCreatedElsewhere(t 
 	}
 	_ = m.Close()
 
-	other := newDropCrashManager(t, t.TempDir(), catalogPath, false)
+	other := newDropCrashManager(t, base, filepath.Join(base, "other-node"), catalogPath, false)
 	if _, err := other.Create(DatabaseConfig{Name: dropCrashName, Backend: BackendPebble}); err != nil {
 		t.Fatalf("Create of the successor on another member: %v", err)
 	}
@@ -43,7 +44,7 @@ func TestDrop_CrashAfterCatalogDeletedDoesNotRefuseASuccessorCreatedElsewhere(t 
 		t.Fatalf("Close of the other member: %v", err)
 	}
 
-	restarted := newDropCrashManager(t, node, catalogPath, false)
+	restarted := newDropCrashManager(t, base, node, catalogPath, false)
 	defer func() { _ = restarted.Close() }()
 	if err := restarted.OpenAll(context.Background()); err != nil {
 		t.Fatalf("OpenAll after the restart: %v", err)

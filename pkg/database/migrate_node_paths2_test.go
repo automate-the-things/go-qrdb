@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -60,7 +59,7 @@ func TestNodeStoreMigration_RetireFailureIsRetirePending(t *testing.T) {
 // A rollback whose failed-journal checkpoint fails reports both errors.
 func TestNodeStoreMigration_RollbackCheckpointFault(t *testing.T) {
 	fm := newFaultMigration(t, &faultJournal{failCheckAt: seal.PhaseFailed, failCheckErr: errInjected})
-	mkdir(t, fm.dirs[0]+keyedSuffix)
+	mkdir(t, fm.base, fm.dirs[0]+keyedSuffix)
 	err := fm.run(t)
 	if !errors.Is(err, ErrMigrationForeignStaging) || !errors.Is(err, errInjected) {
 		t.Fatalf("Run err = %v, want ErrMigrationForeignStaging and %v", err, errInjected)
@@ -90,8 +89,8 @@ func TestAdoptLegacyOutstanding_FailuresAreCollected(t *testing.T) {
 	setup := func(t *testing.T) (good, bad string, outstanding map[string]*seal.DirIdentity) {
 		base := t.TempDir()
 		good, bad = filepath.Join(base, "good"), filepath.Join(base, "bad")
-		mkdir(t, good+keyedSuffix)
-		mkdir(t, bad+keyedSuffix)
+		mkdir(t, base, good+keyedSuffix)
+		mkdir(t, base, bad+keyedSuffix)
 		gid, other := identityOf(t, good+keyedSuffix), identityOf(t, base)
 		return good, bad, map[string]*seal.DirIdentity{good: &gid, bad: &other}
 	}
@@ -125,21 +124,22 @@ func TestAdoptLegacyOutstanding_FailuresAreCollected(t *testing.T) {
 func TestRemoveLegacyStaging_ReplacedOrUninspectableSibling(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		replace func(t *testing.T, keyed string)
+		replace func(t *testing.T, at place)
 		foreign bool
 	}{
-		{"different directory", func(t *testing.T, keyed string) { mkdir(t, keyed) }, true},
-		{"regular file", func(t *testing.T, keyed string) { writeFile(t, keyed, "x") }, false},
+		{"different directory", func(t *testing.T, at place) { mkdir(t, at.base, at.path) }, true},
+		{"regular file", func(t *testing.T, at place) { writeFile(t, at.base, at.path, "x") }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "pebble")
+			base := t.TempDir()
+			dir := filepath.Join(base, "pebble")
 			keyed := dir + keyedSuffix
-			mkdir(t, keyed)
+			mkdir(t, base, keyed)
 			defer fsync.SetRemoveInForTest(func(p string) error {
-				if err := testfs.Rename(p, dir+".aside"); err != nil {
+				if err := renameIn(base, p, dir+".aside"); err != nil {
 					return err
 				}
-				tc.replace(t, p)
+				tc.replace(t, place{base, p})
 				return errInjected
 			})()
 			outstanding := map[string]*seal.DirIdentity{}
@@ -162,20 +162,21 @@ func TestRecoverInterruptedMigration_LegacyForeignSiblingSurvivesSecondRecovery(
 	ctx := context.Background()
 	backend := seal.NewMemoryBackend()
 	_ = initNoneBarrierBackend(t, backend, "root-key")
-	dir := filepath.Join(t.TempDir(), "pebble")
+	base := t.TempDir()
+	dir := filepath.Join(base, "pebble")
 	keyed := dir + keyedSuffix
-	mkdir(t, dir)
-	writeFile(t, filepath.Join(dir, "live"), "source data")
-	mkdir(t, keyed)
+	mkdir(t, base, dir)
+	writeFile(t, base, filepath.Join(dir, "live"), "source data")
+	mkdir(t, base, keyed)
 	restore := fsync.SetRemoveInForTest(func(p string) error {
 		if p != keyed {
-			return testfs.Remove(p)
+			return removeIn(base, p)
 		}
-		if err := testfs.Rename(p, dir+".aside"); err != nil {
+		if err := renameIn(base, p, dir+".aside"); err != nil {
 			return err
 		}
-		mkdir(t, p)
-		writeFile(t, filepath.Join(p, "operator-file"), "keep me")
+		mkdir(t, base, p)
+		writeFile(t, base, filepath.Join(p, "operator-file"), "keep me")
 		return errInjected
 	})
 	t.Cleanup(restore)

@@ -31,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -364,10 +363,17 @@ func TestLocalHome_RestartKeepsRecords(t *testing.T) {
 	}
 }
 
-// copyTree copies every regular file under src to the same path under dst.
-func copyTree(t *testing.T, src, dst string) {
+// copyTree copies every regular file under src to the same path under the
+// directory dst names below root, which it creates. Nothing is written outside
+// root.
+func copyTree(t *testing.T, src, root, dst string) {
 	t.Helper()
-	if err := testfs.MkdirAll(dst, 0o700); err != nil {
+	base, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	defer func() { _ = base.Close() }()
+	if err := base.MkdirAll(dst, 0o700); err != nil {
 		t.Fatalf("copy %s: %v", src, err)
 	}
 	from, err := os.OpenRoot(src)
@@ -375,7 +381,7 @@ func copyTree(t *testing.T, src, dst string) {
 		t.Fatalf("copy %s: %v", src, err)
 	}
 	defer func() { _ = from.Close() }()
-	to, err := os.OpenRoot(dst)
+	to, err := base.OpenRoot(dst)
 	if err != nil {
 		t.Fatalf("copy %s: %v", src, err)
 	}
@@ -427,7 +433,7 @@ func TestLocalHome_CrashBetweenWritesLeavesWholeEntry(t *testing.T) {
 	// The crash: the files as they are now, before the home is closed.
 	homeDir := f.homes.HomeDir("acme")
 	crashed := t.TempDir()
-	copyTree(t, homeDir, crashed)
+	copyTree(t, homeDir, crashed, ".")
 	// A write after the crash point never reaches the crashed copy.
 	if err := store.Put(ctx, "member/2", []byte(`{"team":"alpha"}`)); err != nil {
 		t.Fatalf("Put(after): %v", err)
@@ -438,7 +444,11 @@ func TestLocalHome_CrashBetweenWritesLeavesWholeEntry(t *testing.T) {
 	if err := os.RemoveAll(homeDir); err != nil {
 		t.Fatalf("RemoveAll: %v", err)
 	}
-	copyTree(t, crashed, homeDir)
+	name, err := filepath.Rel(f.poolRoot, homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyTree(t, crashed, f.poolRoot, name)
 
 	store = openHome(t, f.newHomes(t), tb).Store()
 	if v, err := store.Get(ctx, "member/1"); err != nil || string(v) != `{"team":"alpha"}` {

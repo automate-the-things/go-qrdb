@@ -286,11 +286,11 @@ func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
 // temporary directory and returns its path.
 func fipsTouchedScript(t *testing.T, name, body string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := testfs.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+	dir := t.TempDir()
+	if err := testfs.WriteFile(dir, name, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return filepath.Join(dir, name)
 }
 
 // TestFIPSTouched_FailedListingFails holds print-fips-packages, the inventory

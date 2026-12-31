@@ -15,8 +15,9 @@ import (
 // holds an operator's files, drops it, and checks the operator's files
 // survive while every entry the store wrote is gone (go-qrdb#923 r7 P0).
 func TestManager_DropKeepsForeignEntriesOfAdoptedDataDir(t *testing.T) {
-	m, _, _ := newRootedManager(t)
-	dir := filepath.Join(t.TempDir(), "app-data")
+	m, f, _ := newRootedManager(t)
+	f.base = t.TempDir()
+	dir := filepath.Join(f.base, "app-data")
 	if err := os.MkdirAll(filepath.Join(dir, "keep"), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -52,8 +53,9 @@ func TestManager_DropKeepsForeignEntriesOfAdoptedDataDir(t *testing.T) {
 // TestManager_DropRemovesTheDataDirItMade checks that an explicit data
 // directory the create made itself is removed whole by the drop.
 func TestManager_DropRemovesTheDataDirItMade(t *testing.T) {
-	m, _, _ := newRootedManager(t)
-	dir := filepath.Join(t.TempDir(), "app-data")
+	m, f, _ := newRootedManager(t)
+	f.base = t.TempDir()
+	dir := filepath.Join(f.base, "app-data")
 
 	if _, err := m.Create(DatabaseConfig{Name: "app", Backend: BackendPebble, DataDir: dir}); err != nil {
 		t.Fatalf("Create: %v", err)
@@ -74,8 +76,9 @@ func TestManager_DropRemovesTheDataDirItMade(t *testing.T) {
 func TestManager_DropKeepsAdoptedDataDir(t *testing.T) {
 	for _, backend := range []BackendType{BackendPebble, BackendFile} {
 		t.Run(string(backend), func(t *testing.T) {
-			m, _, _ := newRootedManager(t)
-			dir := filepath.Join(t.TempDir(), "app-data")
+			m, f, _ := newRootedManager(t)
+			f.base = t.TempDir()
+			dir := filepath.Join(f.base, "app-data")
 			if err := os.MkdirAll(dir, 0o750); err != nil {
 				t.Fatal(err)
 			}
@@ -99,8 +102,9 @@ func TestManager_DropKeepsAdoptedDataDir(t *testing.T) {
 		})
 	}
 	t.Run("empty", func(t *testing.T) {
-		m, _, _ := newRootedManager(t)
-		dir := filepath.Join(t.TempDir(), "app-data")
+		m, f, _ := newRootedManager(t)
+		f.base = t.TempDir()
+		dir := filepath.Join(f.base, "app-data")
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -128,8 +132,9 @@ func TestRemoveStoreRoot_RefusesReplacedDirectory(t *testing.T) {
 			name = "adopted-root"
 		}
 		t.Run(name, func(t *testing.T) {
-			m, _, _ := newRootedManager(t)
-			dir := filepath.Join(t.TempDir(), "app-data")
+			m, f, _ := newRootedManager(t)
+			f.base = t.TempDir()
+			dir := filepath.Join(f.base, "app-data")
 			if adopted {
 				writeForeign(t, dir, "operator-notes.txt")
 			}

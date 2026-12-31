@@ -1110,7 +1110,7 @@ func TestReleaseOnPushSkipsADocumentationOnlyPush(t *testing.T) {
 			gh := "#!/usr/bin/env bash\ncase \" $* \" in\n" +
 				"  *\" --commit ${BEFORE_SHA:-none} \"*) [ -n \"${RUNS_BEFORE}\" ] || exit 1; echo \"${RUNS_BEFORE}\" ;;\n" +
 				"  *) echo 0 ;;\nesac\n"
-			if err := testfs.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+			if err := testfs.WriteFile(bin, "gh", []byte(gh), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			output := filepath.Join(t.TempDir(), "output")
@@ -1149,7 +1149,7 @@ func lockstepFixture(t *testing.T) (origin, work, first string, git func(args ..
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := testfs.WriteFile(filepath.Join(work, "scripts", script), raw, 0o700); err != nil {
+		if err := testfs.WriteFile(work, filepath.Join("scripts", script), raw, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1257,7 +1257,7 @@ esac
 func ghStub(t *testing.T, state map[string]string) (dir string, env []string) {
 	t.Helper()
 	bin := t.TempDir()
-	if err := testfs.WriteFile(filepath.Join(bin, "gh"), []byte(stubGH), 0o700); err != nil {
+	if err := testfs.WriteFile(bin, "gh", []byte(stubGH), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	dir = t.TempDir()

@@ -144,12 +144,12 @@ func goWrapper(t *testing.T, line string, status int) string {
 	if status != 0 {
 		tail = fmt.Sprintf("%q \"$@\" >/dev/null 2>&1\nexit %d\n", realGo, status)
 	}
-	path := filepath.Join(t.TempDir(), "go")
+	dir := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q >&2\n%s", line, tail)
-	if err := testfs.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := testfs.WriteFile(dir, "go", []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return filepath.Join(dir, "go")
 }
 
 // recipePkgs returns the package arguments of the dry-run recipe line that starts with prefix:
@@ -187,7 +187,7 @@ func goTestRecorder(t *testing.T) (path, log string) {
 		fmt.Fprintf(&b, "\t\tprintf '%s=%%s\\n' \"${%s-<unset>}\"\n", name, name)
 	}
 	fmt.Fprintf(&b, "\t\techo\n\t} >>%q\n\texit 0\nfi\nexec %q \"$@\"\n", log, realGo)
-	if err := testfs.WriteFile(path, []byte(b.String()), 0o700); err != nil {
+	if err := testfs.WriteFile(dir, "go", []byte(b.String()), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path, log

@@ -194,7 +194,7 @@ func writeFreeDiskStubs(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range freeDiskStubs {
-		if err := testfs.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+		if err := testfs.WriteFile(dir, name, []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

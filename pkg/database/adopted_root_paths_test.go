@@ -22,11 +22,11 @@ func corruptRootsDir(t *testing.T) string {
 	return dbDir
 }
 
-// requireNoEntry fails the test when path exists.
-func requireNoEntry(t *testing.T, path string) {
+// requireNoEntry fails the test when name exists below root.
+func requireNoEntry(t *testing.T, root, name string) {
 	t.Helper()
-	if _, err := testfs.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s: Lstat err = %v, want it absent", path, err)
+	if _, err := testfs.Lstat(root, name); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s: Lstat err = %v, want it absent", filepath.Join(root, name), err)
 	}
 }
 
@@ -68,7 +68,7 @@ func TestResolveAdoptedRoot_Links(t *testing.T) {
 		if filepath.Dir(store) != target || !strings.HasPrefix(filepath.Base(store), adoptedStorePrefix+"db-") {
 			t.Fatalf("store = %q, want a %sdb-* directory inside %q", store, adoptedStorePrefix, target)
 		}
-		requireNoEntry(t, store)
+		requireNoEntry(t, target, filepath.Base(store))
 	})
 	t.Run("dangling symlink", func(t *testing.T) {
 		link := filepath.Join(t.TempDir(), "link")
@@ -112,16 +112,17 @@ func TestNoteStoreRoot_Refusals(t *testing.T) {
 		if err := m.noteStoreRoot(dbDir, " "); err != nil {
 			t.Fatal(err)
 		}
-		requireNoEntry(t, filepath.Join(dbDir, adoptedRootsFile))
+		requireNoEntry(t, dbDir, adoptedRootsFile)
 	})
 	t.Run("absent root", func(t *testing.T) {
 		dbDir := t.TempDir()
-		root := filepath.Join(t.TempDir(), "gone")
+		base := t.TempDir()
+		root := filepath.Join(base, "gone")
 		if err := m.noteStoreRoot(dbDir, root); err != nil {
 			t.Fatal(err)
 		}
-		requireNoEntry(t, filepath.Join(dbDir, adoptedRootsFile))
-		requireNoEntry(t, root)
+		requireNoEntry(t, dbDir, adoptedRootsFile)
+		requireNoEntry(t, base, "gone")
 	})
 	t.Run("not a directory", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "file")
@@ -138,7 +139,7 @@ func TestNoteStoreRoot_Refusals(t *testing.T) {
 		dbDir := corruptRootsDir(t)
 		root := t.TempDir()
 		requireRootsReadError(t, m.noteStoreRoot(dbDir, root), dbDir)
-		requireNoEntry(t, filepath.Join(root, storeRootMarker))
+		requireNoEntry(t, root, storeRootMarker)
 	})
 	t.Run("root the create did not make", func(t *testing.T) {
 		dbDir := t.TempDir()
@@ -146,8 +147,8 @@ func TestNoteStoreRoot_Refusals(t *testing.T) {
 		if err := m.noteStoreRoot(dbDir, root); err != nil {
 			t.Fatal(err)
 		}
-		requireNoEntry(t, filepath.Join(root, storeRootMarker))
-		requireNoEntry(t, filepath.Join(dbDir, adoptedRootsFile))
+		requireNoEntry(t, root, storeRootMarker)
+		requireNoEntry(t, dbDir, adoptedRootsFile)
 	})
 }
 
@@ -165,7 +166,7 @@ func TestMakeStoreRoot_RecordsOnlyARootItsMkdirMade(t *testing.T) {
 			if err := m.makeStoreRoot(undo, dbDir, root); err != nil {
 				t.Fatal(err)
 			}
-			requireNoEntry(t, filepath.Join(dbDir, adoptedRootsFile))
+			requireNoEntry(t, dbDir, adoptedRootsFile)
 			if len(undo.dirs) != 0 {
 				t.Fatalf("undo dirs = %v, want none", undo.dirs)
 			}
@@ -202,7 +203,7 @@ func TestMakeStoreRoot_RecordsOnlyARootItsMkdirMade(t *testing.T) {
 		if err := m.makeStoreRoot(&createUndo{m: m}, dbDir, filepath.Join(file, "store")); err == nil {
 			t.Fatal("makeStoreRoot under a file = nil, want the mkdir failure")
 		}
-		requireNoEntry(t, filepath.Join(dbDir, adoptedRootsFile))
+		requireNoEntry(t, dbDir, adoptedRootsFile)
 	})
 }
 
@@ -250,14 +251,15 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 		dbDir := corruptRootsDir(t)
 		root := t.TempDir()
 		requireRootsReadError(t, m.prepareStoreRoot(dbDir, root, 0), dbDir)
-		requireNoEntry(t, filepath.Join(root, storeRootMarker))
+		requireNoEntry(t, root, storeRootMarker)
 	})
 	for name, rec := range map[string]*storeRootRecord{
 		"unrecorded root": nil,
 		"record not made": {Token: "tok"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			root := filepath.Join(t.TempDir(), "gone")
+			base := t.TempDir()
+			root := filepath.Join(base, "gone")
 			dbDir := t.TempDir()
 			if rec != nil {
 				dbDir = recorded(t, root, *rec)
@@ -265,19 +267,20 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 			if err := m.prepareStoreRoot(dbDir, root, 0); err != nil {
 				t.Fatal(err)
 			}
-			requireNoEntry(t, root)
+			requireNoEntry(t, base, "gone")
 		})
 	}
 	// A Made root with no token (a default store) is checked too (round 6
 	// finding 4): once lost it is refused, never made again.
 	t.Run("made, not marked, gone", func(t *testing.T) {
-		root := filepath.Join(t.TempDir(), "gone")
+		rootBase := t.TempDir()
+		root := filepath.Join(rootBase, "gone")
 		dbDir := recorded(t, root, storeRootRecord{Made: true, Dev: 1, Ino: 1})
 		var missing *StoreRootMissingError
 		if err := m.prepareStoreRoot(dbDir, root, 0); !errors.As(err, &missing) {
 			t.Fatalf("err = %v, want *StoreRootMissingError", err)
 		}
-		requireNoEntry(t, root)
+		requireNoEntry(t, rootBase, "gone")
 	})
 	t.Run("made, not marked, another directory", func(t *testing.T) {
 		root := t.TempDir()
@@ -286,7 +289,7 @@ func TestPrepareStoreRoot_ChecksEveryMadeRoot(t *testing.T) {
 		if err := m.prepareStoreRoot(dbDir, root, 0); !errors.As(err, &swapped) || !swapped.Replaced {
 			t.Fatalf("err = %v, want *StoreRootSwappedError (replaced)", err)
 		}
-		requireNoEntry(t, filepath.Join(root, storeRootMarker))
+		requireNoEntry(t, root, storeRootMarker)
 	})
 	t.Run("not a directory", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "file")
@@ -521,14 +524,15 @@ func TestRelocateStoreRoots_RetryProvesTheCopyAgain(t *testing.T) {
 	}
 }
 
-// lockDir sets path to mode for the rest of the test. File permissions do
-// not bind root, so a test that needs them is skipped there.
-func lockDir(t *testing.T, path string, mode os.FileMode) {
+// lockDir sets name below root, or root itself for ".", to mode for the rest
+// of the test. File permissions do not bind the superuser, so a test that
+// needs them is skipped there.
+func lockDir(t *testing.T, root, name string, mode os.FileMode) {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("file permissions do not bind root")
 	}
-	testfs.HoldMode(t, path, mode)
+	testfs.HoldMode(t, root, name, mode)
 }
 
 // recordedRoot returns a manager, its catalog directory and a store root
@@ -591,7 +595,7 @@ func lockedTree(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	writeRootEntry(t, filepath.Join(sub, "child"), "data")
-	lockDir(t, sub, 0o500)
+	lockDir(t, dir, "sub", 0o500)
 	return sub
 }
 
@@ -622,7 +626,7 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 			if err := os.Mkdir(root, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			lockDir(t, parent, 0o500)
+			lockDir(t, parent, ".", 0o500)
 			return (&Manager{}).claimClearedRoot(t.TempDir(), root, 2, mkdirStoreRoot)
 		}, os.ErrPermission, "remove directory"},
 		{"claim a cleared root that cannot be made", func(t *testing.T) error {
@@ -631,7 +635,7 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 		}, os.ErrPermission, "make store root"},
 		{"forget roots in a read-only catalog directory", func(t *testing.T) error {
 			m, dbDir, _, _ := recordedRoot(t, "mine")
-			lockDir(t, dbDir, 0o500)
+			lockDir(t, dbDir, ".", 0o500)
 			return m.forgetEarlierRoots(dbDir, 2, true)
 		}, os.ErrPermission, "forget earlier store roots"},
 		{"legacy root below a file", func(t *testing.T) error {
@@ -648,7 +652,7 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 			if err := m.writeStoreRoot(dbDir, filepath.Join(from, "db"), func(r *storeRootRecord) { r.Generation = 1 }); err != nil {
 				t.Fatal(err)
 			}
-			lockDir(t, dbDir, 0o500)
+			lockDir(t, dbDir, ".", 0o500)
 			return m.relocateStoreRoots(dbDir, from, to, false)
 		}, os.ErrPermission, "relocate store roots"},
 		{"copied root below a file", func(t *testing.T) error {
@@ -657,26 +661,26 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 		}, syscall.ENOTDIR, "check store root"},
 		{"copied root that cannot be opened", func(t *testing.T) error {
 			root := t.TempDir()
-			lockDir(t, root, 0)
+			lockDir(t, root, ".", 0)
 			rec := made
 			return copiedRootIdentity(&rec, root)
 		}, os.ErrPermission, "check copied store root"},
 		{"copied root with an unreadable marker", func(t *testing.T) error {
 			root := t.TempDir()
 			writeRootEntry(t, filepath.Join(root, storeRootMarker), "mine")
-			lockDir(t, filepath.Join(root, storeRootMarker), 0)
+			lockDir(t, root, storeRootMarker, 0)
 			rec := made
 			return copiedRootIdentity(&rec, root)
 		}, os.ErrPermission, "read store root marker"},
 		{"cleared root that cannot be opened", func(t *testing.T) error {
 			root := t.TempDir()
-			lockDir(t, root, 0)
+			lockDir(t, root, ".", 0)
 			return refuseClearedRoot(root)
 		}, os.ErrPermission, "open store root"},
 		{"prepare a root with an unreadable marker", func(t *testing.T) error {
 			m, dbDir, root, _ := recordedRoot(t, "mine")
 			writeRootEntry(t, filepath.Join(root, storeRootMarker), "mine")
-			lockDir(t, filepath.Join(root, storeRootMarker), 0)
+			lockDir(t, root, storeRootMarker, 0)
 			return m.prepareStoreRoot(dbDir, root, 1)
 		}, os.ErrPermission, "read store root marker"},
 		{"own an absent root", func(t *testing.T) error {
@@ -688,14 +692,14 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 		}, syscall.ENOTDIR, "check store root"},
 		{"open a root without access", func(t *testing.T) error {
 			_, dbDir, root, _ := recordedRoot(t, "mine")
-			lockDir(t, root, 0)
+			lockDir(t, root, ".", 0)
 			_, err := openOwnStoreRoot(dbDir, root)
 			return err
 		}, os.ErrPermission, "open store root"},
 		{"open a root with an unreadable marker", func(t *testing.T) error {
 			_, dbDir, root, _ := recordedRoot(t, "mine")
 			writeRootEntry(t, filepath.Join(root, storeRootMarker), "mine")
-			lockDir(t, filepath.Join(root, storeRootMarker), 0)
+			lockDir(t, root, storeRootMarker, 0)
 			_, err := openOwnStoreRoot(dbDir, root)
 			return err
 		}, os.ErrPermission, "read store root marker"},
@@ -726,7 +730,7 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 		{"mark a root whose record fails", func(t *testing.T) error {
 			_, _, root, rec := recordedRoot(t, "")
 			err := markOwnStoreRoot(root, rec, "mine", func() error { return errInjected })
-			requireNoEntry(t, filepath.Join(root, storeRootMarker))
+			requireNoEntry(t, root, storeRootMarker)
 			return err
 		}, errInjected, ""},
 		{"mark a root whose marker is a directory", func(t *testing.T) error {
@@ -738,8 +742,9 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 		}, nil, "mark store root"},
 		{"mark a root removed meanwhile", func(t *testing.T) error {
 			_, _, root, rec := recordedRoot(t, "")
+			base := filepath.Dir(root)
 			storeRootMarkHook = func(root string) {
-				if err := testfs.Rename(root, root+".moved"); err != nil {
+				if err := renameIn(base, root, root+".moved"); err != nil {
 					t.Error(err)
 				}
 			}
@@ -782,12 +787,12 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 		}, syscall.ENOTEMPTY, "remove store root marker"},
 		{"remove an owned root in a read-only parent", func(t *testing.T) error {
 			_, dbDir, root, _ := recordedRoot(t, "")
-			lockDir(t, filepath.Dir(root), 0o500)
+			lockDir(t, filepath.Dir(root), ".", 0o500)
 			return removeStoreRoot(dbDir, root)
 		}, os.ErrPermission, "remove store root"},
 		{"remove an empty directory in a read-only parent", func(t *testing.T) error {
 			_, _, root, _ := recordedRoot(t, "")
-			lockDir(t, filepath.Dir(root), 0o500)
+			lockDir(t, filepath.Dir(root), ".", 0o500)
 			return removeEmptyDir(root)
 		}, os.ErrPermission, "remove store root"},
 		{"open a made directory below a file", func(t *testing.T) error {
@@ -796,7 +801,7 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 		}, syscall.ENOTDIR, "check store root"},
 		{"open a made directory without access", func(t *testing.T) error {
 			root := t.TempDir()
-			lockDir(t, root, 0)
+			lockDir(t, root, ".", 0)
 			_, err := openMadeDir(madeDir{path: root})
 			return err
 		}, os.ErrPermission, "open directory"},
@@ -828,7 +833,7 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			lockDir(t, dbDir, 0o500)
+			lockDir(t, dbDir, ".", 0o500)
 			return retireDBDir(dbDir, cleared)
 		}, os.ErrPermission, adoptedRootsFile},
 	}
@@ -884,7 +889,7 @@ func TestStoreRoots_SwappedRootsAreRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireReplaced(t, markOwnStoreRoot(link, rec, "mine", nil))
-		requireNoEntry(t, filepath.Join(root, storeRootMarker))
+		requireNoEntry(t, root, storeRootMarker)
 	})
 	t.Run("a legacy root replaced by a file", func(t *testing.T) {
 		gone, err := legacyRootGone(filepath.Dir(underFile(t)), storeRootRecord{Made: true})

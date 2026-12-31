@@ -308,7 +308,7 @@ func TestArm64IntegrationJob_SuiteRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	stub := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARM64_MAKE_LOG\"\nexit \"${ARM64_MAKE_RC:-0}\"\n"
-	if err := testfs.WriteFile(filepath.Join(bin, "make"), []byte(stub), 0o700); err != nil {
+	if err := testfs.WriteFile(bin, "make", []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	env := os.Environ()

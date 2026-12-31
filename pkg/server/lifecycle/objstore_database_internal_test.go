@@ -770,7 +770,7 @@ func TestDatabaseObjstore_DestroyLocalRemovalFailureKeepsTheMarker(t *testing.T)
 					}
 				}
 			}
-			unlock := testfs.HoldMode(t, s.DataDir, 0o500)
+			unlock := testfs.HoldMode(t, s.DataDir, ".", 0o500)
 			if err := f.opener.Destroy(context.Background(), s); !errors.Is(err, fs.ErrPermission) {
 				t.Fatalf("Destroy = %v, want the removal's ErrPermission", err)
 			}
