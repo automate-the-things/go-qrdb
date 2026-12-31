@@ -67,7 +67,7 @@ func TestSQLiteVFSAdmission_NoSealTenantServiceGatesCreate(t *testing.T) {
 			if _, err := ts.UpdateEntitlements(ctx, lockTenantA, &quota.Entitlements{AllowSQLiteVFS: true}); err != nil {
 				t.Fatalf("UpdateEntitlements: %v", err)
 			}
-			if _, err := ts.UpdateQuotas(ctx, lockTenantA, &quota.Quotas{MaxSQLiteDatabases: 1}); err != nil {
+			if _, err := ts.UpdateQuotas(ctx, lockTenantA, &quota.Quotas{MaxSQLiteDatabases: new(int64(1))}); err != nil {
 				t.Fatalf("UpdateQuotas: %v", err)
 			}
 			if err := createDatabase(t, registryStore(t, reg, lockTenantA, wiringDB), 0x21); err != nil {

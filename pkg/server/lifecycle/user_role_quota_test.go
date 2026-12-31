@@ -65,7 +65,7 @@ func setLimits(t *testing.T, node *lifecycle.Node, limits *quota.Quotas) {
 func TestUserQuota_CreatePastTheLimitIsRefusedUntilADelete(t *testing.T) {
 	node, ctx := newQuotaTenant(t, &quota.Quotas{})
 	held := heldUsers(t, ctx, node)
-	setLimits(t, node, &quota.Quotas{MaxUsers: held + 1})
+	setLimits(t, node, &quota.Quotas{MaxUsers: new(int64(held + 1))})
 
 	one, err := createAccount(ctx, node, "one")
 	if err != nil {
@@ -103,7 +103,7 @@ func TestUserQuota_InvitationAndRegistrationAreHeldToTheLimit(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	held := heldUsers(t, ctx, node)
-	setLimits(t, node, &quota.Quotas{MaxUsers: held})
+	setLimits(t, node, &quota.Quotas{MaxUsers: new(int64(held))})
 
 	_, err := node.Invitations.InviteUser(ctx, &service.InviteUserRequest{TenantID: "acme", Username: "invited"})
 	wantExceeded(t, err, quota.ResourceUsers)
@@ -127,7 +127,7 @@ func TestUserQuota_InvitationAndRegistrationAreHeldToTheLimit(t *testing.T) {
 }
 
 func TestUserQuota_AFailedCreateGivesItsSlotBack(t *testing.T) {
-	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxUsers: -1})
+	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxUsers: new(int64(-1))})
 	if _, err := createAccount(ctx, node, "one"); err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestUserQuota_AFailedCreateGivesItsSlotBack(t *testing.T) {
 func TestUserQuota_ConcurrentCreatesTakeTheLastSlotOnce(t *testing.T) {
 	node, ctx := newQuotaTenant(t, &quota.Quotas{})
 	held := heldUsers(t, ctx, node)
-	setLimits(t, node, &quota.Quotas{MaxUsers: held + 1})
+	setLimits(t, node, &quota.Quotas{MaxUsers: new(int64(held + 1))})
 	errs := make([]error, 4)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -173,7 +173,7 @@ func TestIdentityQuota_ExistingUsersAndRolesCount(t *testing.T) {
 	if _, err := createCustomRole(ctx, node, "one"); err != nil {
 		t.Fatalf("create role: %v", err)
 	}
-	setLimits(t, node, &quota.Quotas{MaxUsers: heldUsers(t, ctx, node), MaxRoles: 1})
+	setLimits(t, node, &quota.Quotas{MaxUsers: new(int64(heldUsers(t, ctx, node))), MaxRoles: new(int64(1))})
 	setUsage(t, node, quota.ResourceUsers, 0)
 	setUsage(t, node, quota.ResourceRoles, 0)
 	_, err := createAccount(ctx, node, "two")
@@ -183,7 +183,7 @@ func TestIdentityQuota_ExistingUsersAndRolesCount(t *testing.T) {
 }
 
 func TestRoleQuota_CreatePastTheLimitIsRefusedUntilADelete(t *testing.T) {
-	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxRoles: 1})
+	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxRoles: new(int64(1))})
 	one, err := createCustomRole(ctx, node, "one")
 	if err != nil {
 		t.Fatalf("create one: %v", err)
@@ -206,7 +206,7 @@ func TestRoleQuota_CreatePastTheLimitIsRefusedUntilADelete(t *testing.T) {
 
 // The built-in roles are seeded at the limit, and take no slot.
 func TestRoleQuota_BuiltInRolesAreNotMetered(t *testing.T) {
-	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxRoles: 1})
+	node, ctx := newQuotaTenant(t, &quota.Quotas{MaxRoles: new(int64(1))})
 	if _, err := createCustomRole(ctx, node, "one"); err != nil {
 		t.Fatalf("create: %v", err)
 	}

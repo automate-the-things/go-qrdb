@@ -174,7 +174,7 @@ func TestCreateScaleRebalance_EachNewReplicaMakesItsOwnKey(t *testing.T) {
 	ctx := scaleCtx()
 	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
 	svc, store, _ := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
-		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, host)
+		&quota.Quotas{MaxReplicasPerGroup: new(int64(10)), MaxTotalReplicas: new(int64(100))}, host)
 
 	cluster := newOwnKeyCluster(t)
 	if _, err := cluster.node("n1").tenants.CreateTenant(context.Background(), scaleTenantID, scaleTenantID,

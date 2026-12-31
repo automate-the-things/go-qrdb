@@ -217,7 +217,7 @@ func newCollectionMeter(tenantSvc tenant.TenantServicer, held func(ctx context.C
 			return 0, err
 		}
 		limit, err := quotas.Limit(quota.ResourceCollections)
-		if err != nil || limit <= 0 {
+		if err != nil || limit == -1 {
 			return 0, err
 		}
 		return held(ctx, tenantID)
