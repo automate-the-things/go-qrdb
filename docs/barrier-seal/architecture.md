@@ -94,6 +94,8 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
   before still opens with the old wrap.
 - `Initialize`, `Unseal` and their variants refuse an owner-key barrier with
   `*OwnerKeyCeremonyRequiredError`: no credential opens it at the node.
+  `ImportSealedBlob` refuses its sealed blob the same way, because the blob
+  carries none of the wraps.
 - The caller decides who may begin and finish a seal or an open.
 - The storage backend must support guarded batches.
 
