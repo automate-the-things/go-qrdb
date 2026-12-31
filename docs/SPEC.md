@@ -22,6 +22,7 @@ go-qrdb owns:
 - `pkg/ceremony`: the Shamir M-of-N initialization ceremony, share enrollment and CSR signing, all through `PINBackend`;
 - `pkg/authfactors`: the factor interfaces, the factor registry and the mTLS factor;
 - `pkg/firstboot`: the canonical first-boot orchestration that go-xkms and go-quicbaas delegate to through `sdk/go/node`;
+- the session issuer: the code that issues, renews, checks and ends a user's session, with its session routes and the opening for the tenants' signing keys (row `browser-sign-in`);
 - the `ServiceModule` abstraction through which a layer above adds its services;
 - per-shard composition through `WithStrategyRegistry`, `WithSealStrategy`, `WithPINBackend` and `WithFactorRegistry`.
 
