@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -36,8 +35,8 @@ type fakeKVStore struct {
 }
 
 // PutAllIfAllUnchanged applies writes only while every guard holds (a nil
-// Value meaning absent), all under the store's lock: the guarded batch the
-// identity index takes a claim and its per-tenant entry with (go-qrdb#1787).
+// Value meaning absent), all under the store's lock: the guarded batch a
+// create commits its writes in.
 func (s *fakeKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -73,22 +72,6 @@ func (s *fakeKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gu
 
 func newFakeKVStore() *fakeKVStore { return &fakeKVStore{m: make(map[string][]byte)} }
 
-// sharedClaimAndEntry reports whether shared holds the identity claim on id
-// and tenantID's per-tenant entry for it. It asks Exists, so a key a batch
-// deleted is absent rather than an empty value.
-func sharedClaimAndEntry(t *testing.T, ctx context.Context, shared kvstore.KVStore, kind tenant.IdentityKind, id, tenantID string) (claim, entry bool) {
-	t.Helper()
-	claim, err := shared.Exists(ctx, identityidx.Keyspace+"tenant/"+string(kind)+"/"+id)
-	if err != nil {
-		t.Fatalf("Exists(claim): %v", err)
-	}
-	entry, err = shared.Exists(ctx, identityidx.Keyspace+"by-tenant/"+tenantID+"/"+string(kind)+"/"+id)
-	if err != nil {
-		t.Fatalf("Exists(entry): %v", err)
-	}
-	return claim, entry
-}
-
 // HasGuardedBatch reports the guarded batch PutAllIfAllUnchanged applies
 // under the store's lock, as a production store reports its own.
 func (s *fakeKVStore) HasGuardedBatch() bool { return true }
@@ -108,9 +91,8 @@ func (s *fakeKVStore) Put(ctx context.Context, k string, v []byte) error {
 }
 
 // PutIfAbsent stores only when the key is absent, serialising the
-// check-then-write under the same lock a real store resolves it under. The
-// identity index REFUSES a store without it (tenant.ErrIdentityStoreNotAtomic),
-// because a claim that reads and then writes is not a claim — so a fake that
+// check-then-write under the same lock a real store resolves it under. A
+// create refuses a store without it (ErrStoreNotAtomic), so a fake that
 // omitted it would model a store this code deliberately rejects.
 func (s *fakeKVStore) PutIfAbsent(ctx context.Context, k string, v []byte) (bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -234,22 +216,9 @@ type fakeResolver struct {
 	shared  kvstore.KVStore
 	tenants map[string]kvstore.KVStore
 	// prefixed are shared (prefix) tenants: each resolves to a view of its
-	// own, as a namespaced view of the shared store is in production, but is
-	// not in its home, so its ids are claimed in the shared store.
+	// own, as a namespaced view of the shared store is in production.
 	prefixed map[string]kvstore.KVStore
 	sealed   map[string]bool
-}
-
-// InHome makes this resolver a tenant.HomeLocator and answers what Resolve
-// does: a tenant routed to its home store (tenants) takes no identity claim;
-// a prefixed tenant and every other tenant claims in the shared store
-// (go-qrdb#1787). A sealed tenant fails as Resolve fails.
-func (r *fakeResolver) InHome(_ context.Context, tenantID string) (bool, error) {
-	if r.sealed[tenantID] {
-		return false, tenant.ErrTenantSealed
-	}
-	_, own := r.tenants[tenantID]
-	return own, nil
 }
 
 func (r *fakeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
@@ -284,13 +253,8 @@ func TestRoutingRoleService_BarrierTenantUsesOwnStore(t *testing.T) {
 	if len(tenantStore.m) == 0 {
 		t.Fatal("role was not routed to the tenant store")
 	}
-	// The shared store holds nothing of the role, not even an identity
-	// claim: a tenant routed to its own store takes none (tenant.IdentityIndex
-	// Record), so its ids never reach the shared store.
+	// The shared store holds nothing of the role.
 	for k := range shared.m {
-		if strings.HasPrefix(k, "__sys:identity_idx/") {
-			t.Fatalf("shared store holds identity index key %q for an isolated tenant", k)
-		}
 		t.Fatalf("shared store holds key %q (leak)", k)
 	}
 
@@ -696,9 +660,7 @@ func TestRoutingRoleService_ByIDReachesTheTenantThatHoldsIt(t *testing.T) {
 	// The identity is acme's own (the admin CLI's request carries no
 	// explicit --tenant-id on the by-id calls below, but the AUTHENTICATED
 	// caller is still acme's own admin, exactly as mTLS binds it in
-	// production); this is what #41's fix guards -- by-id routing via the
-	// identity index, not a system-tenant reach into another tenant (removed,
-	// owner ruling 2026-10-01).
+	// production): a by-id call works in the caller's own tenant (#41).
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	created, err := svc.CreateRole(ctx, &CreateRoleRequest{
 		Name: "db-admin", TenantID: "acme",
@@ -722,15 +684,6 @@ func TestRoutingRoleService_ByIDReachesTheTenantThatHoldsIt(t *testing.T) {
 	}
 	if err := svc.DeleteRole(ctx, created.ID); err != nil {
 		t.Fatalf("DeleteRole by id: %v — this is the `roles delete` failure", err)
-	}
-
-	index, err := tenant.NewResolvedIdentityIndex(resolver)
-	if err != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", err)
-	}
-	if _, ok, lerr := index.Lookup(ctx, tenant.IdentityRole, created.ID); lerr != nil || ok {
-		t.Fatalf("index entry after delete = (ok=%v, err=%v); a stale entry keeps "+
-			"routing a dead id at a tenant", ok, lerr)
 	}
 }
 
@@ -843,64 +796,6 @@ func TestRoutingRoleService_ResolvePermissionsStaysInTheCallersTenant(t *testing
 	}
 }
 
-// THE HIJACK, end to end. Role IDs are caller-supplied: CreateRoleRequest.ID
-// travels from the REST and gRPC surfaces straight into the store. Without a
-// global claim, tenant globex could create a role carrying acme's role id,
-// take over that id's identity-index entry, and silently redirect every by-id
-// operation an administrator performs on acme's role to globex's.
-func TestRoutingRoleService_ForeignTenantCannotCaptureARoleID(t *testing.T) {
-	acmeStore := newFakeKVStore()
-	globexStore := newFakeKVStore()
-	resolver := &fakeResolver{
-		shared:   newFakeKVStore(),
-		prefixed: map[string]kvstore.KVStore{"acme": acmeStore, "globex": globexStore},
-	}
-	svc, err := NewRoutingService(resolver)
-	if err != nil {
-		t.Fatalf("NewRoutingService: %v", err)
-	}
-
-	ctx := tenant.WithTenantID(context.Background(), "acme")
-	victim, err := svc.CreateRole(ctx, &CreateRoleRequest{
-		Name: "acme-admin", TenantID: "acme",
-		Permissions: []permission.Permission{permission.KVGet},
-	})
-	if err != nil {
-		t.Fatalf("CreateRole(acme): %v", err)
-	}
-
-	// globex names acme's id explicitly, as its own caller.
-	globexCtx := tenant.WithTenantID(context.Background(), "globex")
-	_, err = svc.CreateRole(globexCtx, &CreateRoleRequest{
-		ID: victim.ID, Name: "impostor", TenantID: "globex",
-		Permissions: []permission.Permission{permission.KVPut},
-	})
-	var exists *RoleIDExistsError
-	if !errors.As(err, &exists) {
-		t.Fatalf("capturing another tenant's role id = %v, want RoleIDExistsError", err)
-	}
-	if exists.TenantID != "globex" {
-		t.Fatalf("RoleIDExistsError.TenantID = %q, want the CALLER's tenant %q — "+
-			"naming the holder discloses where the id lives", exists.TenantID, "globex")
-	}
-
-	// Nothing was written into globex's store: the claim is refused BEFORE
-	// the record, so a failed capture leaves no orphan behind.
-	if len(globexStore.m) != 0 {
-		t.Fatalf("globex store holds %d keys after a refused capture: %v",
-			len(globexStore.m), globexStore.m)
-	}
-
-	// And the id still routes to acme's role, unchanged.
-	got, err := svc.GetRole(ctx, victim.ID)
-	if err != nil {
-		t.Fatalf("GetRole after the refused capture: %v", err)
-	}
-	if got.Name != "acme-admin" || got.TenantID != "acme" {
-		t.Fatalf("GetRole = %+v; the id was redirected to the impostor", got)
-	}
-}
-
 // A duplicate caller-supplied id WITHIN one tenant must be refused too —
 // otherwise CreateRole silently overwrites the record it collides with.
 func TestRoutingRoleService_DuplicateIDInTheSameTenantIsRefused(t *testing.T) {
@@ -943,15 +838,13 @@ func TestRoutingRoleService_DuplicateIDInTheSameTenantIsRefused(t *testing.T) {
 var errInjected = errors.New("injected storage fault")
 
 // faultStore fails a chosen operation on a chosen key a chosen number of
-// times, then behaves normally. It embeds *fakeKVStore so PutIfAbsent is
-// promoted — the identity index refuses a store that cannot claim atomically,
-// so a wrapper that hid it would model a store this code rejects.
+// times, then behaves normally. It reports no guarded batch, so a create over
+// it writes one key at a time and each of those writes can fail alone.
 type faultStore struct {
 	*fakeKVStore
 	failPut    map[string]int
 	failDelete map[string]int
-	// failCompareAndDelete injects on the GUARDED delete, which is the one
-	// the identity index's release actually uses.
+	// failCompareAndDelete injects on the GUARDED delete.
 	failCompareAndDelete map[string]int
 	// onPut runs before each Put, so a test can interleave another writer at
 	// the moment this one is mid-create.
@@ -971,6 +864,9 @@ func newFaultStore() *faultStore {
 	}
 }
 
+// HasGuardedBatch reports that the store has none (kvstore.GuardedBatchReporter).
+func (f *faultStore) HasGuardedBatch() bool { return false }
+
 func (f *faultStore) Put(ctx context.Context, k string, v []byte) error {
 	if f.onPut != nil {
 		f.onPut(k)
@@ -989,14 +885,21 @@ func (f *faultStore) Put(ctx context.Context, k string, v []byte) error {
 	return f.fakeKVStore.Put(ctx, k, v)
 }
 
-// PutIfAbsent injects exactly as Put does: a create claims its name with it,
-// so the name-index write is this call, not a Put.
+// PutIfAbsent injects exactly as Put does: a create writes its primary record
+// and claims its name with it, so those writes are this call, not a Put.
 func (f *faultStore) PutIfAbsent(ctx context.Context, k string, v []byte) (bool, error) {
 	if f.onPut != nil {
 		f.onPut(k)
 	}
 	if n := f.failPut[k]; n > 0 {
 		f.failPut[k] = n - 1
+		return false, errInjected
+	}
+	if n := f.commitThenFailPut[k]; n > 0 {
+		f.commitThenFailPut[k] = n - 1
+		if _, err := f.fakeKVStore.PutIfAbsent(ctx, k, v); err != nil {
+			return false, err
+		}
 		return false, errInjected
 	}
 	return f.fakeKVStore.PutIfAbsent(ctx, k, v)
@@ -1010,9 +913,8 @@ func (f *faultStore) Delete(ctx context.Context, k string) error {
 	return f.fakeKVStore.Delete(ctx, k)
 }
 
-// CompareAndDelete injects on the guarded delete. The identity index releases
-// a claim through this, not through Delete, so a test that only injected on
-// Delete would exercise nothing.
+// CompareAndDelete injects on the guarded delete, which releases a name claim
+// and a record whose write lost its answer.
 func (f *faultStore) CompareAndDelete(ctx context.Context, k string, expected []byte) (bool, error) {
 	if n := f.failCompareAndDelete[k]; n > 0 {
 		f.failCompareAndDelete[k] = n - 1
@@ -1022,13 +924,12 @@ func (f *faultStore) CompareAndDelete(ctx context.Context, k string, expected []
 }
 
 // A caller-supplied role id must survive a transient write failure. Role ids
-// are chosen names, not generated ones: a claim left behind by a failed
-// create would burn that id permanently, and the record does not exist for
-// DeleteRole to reach and release it.
+// are chosen names, not generated ones: a record left behind by a failed
+// create would refuse that id to the caller that chose it.
 //
-// Each subtest fails ONE of the writes that follow the claim, proving the
-// compensation covers every path rather than only the first.
-func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
+// Each subtest fails ONE of the create's writes, proving the compensation
+// covers every path rather than only the first.
+func TestRoutingRoleService_AFailedCreateLeavesItsIDFree(t *testing.T) {
 	const chosenID = "chosen-role-id"
 
 	for _, tc := range []struct {
@@ -1040,13 +941,9 @@ func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
 		{"name index", func(string) string { return "__sys:role_idx/name/acme/chosen" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// acme is a shared (prefix) tenant, so its create takes a claim
-			// and a per-tenant entry in the shared store: a home tenant takes
-			// neither, and the rollback would have nothing to release.
 			tenantStore := newFaultStore()
-			shared := newFakeKVStore()
 			resolver := &fakeResolver{
-				shared:   shared,
+				shared:   newFakeKVStore(),
 				prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 			}
 			svc, err := NewRoutingService(resolver)
@@ -1056,12 +953,6 @@ func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
 			ctx := tenant.WithTenantID(context.Background(), "acme")
 			failKey := tc.key(chosenID)
 			tenantStore.failPut[failKey] = 1
-			var claimBefore, entryBefore bool
-			tenantStore.onPut = func(key string) {
-				if key == failKey {
-					claimBefore, entryBefore = sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme")
-				}
-			}
 
 			req := &CreateRoleRequest{
 				ID: chosenID, Name: "chosen", TenantID: "acme",
@@ -1070,28 +961,14 @@ func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
 			if _, err := svc.CreateRole(ctx, req); !errors.Is(err, errInjected) {
 				t.Fatalf("CreateRole = %v, want the injected fault", err)
 			}
-			tenantStore.onPut = nil
-			if !claimBefore || !entryBefore {
-				t.Fatalf("before the failed write: claim=%v entry=%v, want both held", claimBefore, entryBefore)
-			}
-			if claim, entry := sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme"); claim || entry {
-				t.Fatalf("after the failed create: claim=%v entry=%v, want both released", claim, entry)
-			}
-
-			// The claim must be gone, or the caller's chosen id is burned.
-			index, ierr := tenant.NewResolvedIdentityIndex(resolver)
-			if ierr != nil {
-				t.Fatalf("NewResolvedIdentityIndex: %v", ierr)
-			}
-			if _, held, lerr := index.Lookup(ctx, tenant.IdentityRole, chosenID); lerr != nil || held {
-				t.Fatalf("claim after a failed create = (held=%v, err=%v); the "+
-					"caller-supplied id is burned", held, lerr)
+			if len(tenantStore.m) != 0 {
+				t.Fatalf("keys after the failed create = %v, want none", tenantStore.m)
 			}
 
 			// And the retry — the whole point — succeeds with the same id.
 			retried, rerr := svc.CreateRole(ctx, req)
 			if rerr != nil {
-				t.Fatalf("retry after a released claim: %v", rerr)
+				t.Fatalf("retry after a failed create: %v", rerr)
 			}
 			if retried.ID != chosenID {
 				t.Fatalf("retry produced id %q, want %q", retried.ID, chosenID)
@@ -1119,11 +996,9 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 		{"tenant index", "__sys:roles/tenant/acme/" + chosenID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A shared (prefix) tenant: its create claims in the shared store.
 			tenantStore := newFaultStore()
-			shared := newFakeKVStore()
 			resolver := &fakeResolver{
-				shared:   shared,
+				shared:   newFakeKVStore(),
 				prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 			}
 			svc, err := NewRoutingService(resolver)
@@ -1132,12 +1007,6 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 			}
 			ctx := tenant.WithTenantID(context.Background(), "acme")
 			tenantStore.commitThenFailPut[tc.key] = 1
-			var claimBefore, entryBefore bool
-			tenantStore.onPut = func(key string) {
-				if key == tc.key {
-					claimBefore, entryBefore = sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme")
-				}
-			}
 
 			req := &CreateRoleRequest{
 				ID: chosenID, Name: "chosen", TenantID: "acme",
@@ -1145,13 +1014,6 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 			}
 			if _, err := svc.CreateRole(ctx, req); !errors.Is(err, errInjected) {
 				t.Fatalf("CreateRole = %v, want the injected fault", err)
-			}
-			tenantStore.onPut = nil
-			if !claimBefore || !entryBefore {
-				t.Fatalf("before the ambiguous write: claim=%v entry=%v, want both held", claimBefore, entryBefore)
-			}
-			if claim, entry := sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme"); claim || entry {
-				t.Fatalf("after the rolled-back create: claim=%v entry=%v, want both released", claim, entry)
 			}
 
 			if raw, gerr := tenantStore.Get(ctx, tc.key); gerr != nil || raw != nil {
@@ -1173,16 +1035,13 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 	}
 }
 
-// A delete interrupted after the record is gone but before the claim is
-// released must be completable by a plain retry. Without the tolerant path
-// the retry short-circuits on the missing record and the claim survives
-// forever: the id routes at a tenant that does not hold it, and nothing can
-// remove the entry.
+// A delete that fails on the primary record, its last write, leaves the record
+// in place, so a plain retry finds it and finishes the delete.
 func TestRoutingRoleService_AnInterruptedDeleteIsCompletedByRetry(t *testing.T) {
-	shared := newFaultStore()
+	tenantStore := newFaultStore()
 	resolver := &fakeResolver{
-		shared:   shared,
-		prefixed: map[string]kvstore.KVStore{"acme": newFakeKVStore()},
+		shared:   newFakeKVStore(),
+		prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 	}
 	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
 	if err != nil {
@@ -1198,88 +1057,19 @@ func TestRoutingRoleService_AnInterruptedDeleteIsCompletedByRetry(t *testing.T) 
 		t.Fatalf("CreateRole: %v", err)
 	}
 
-	// Fail the claim release once: the record is removed, the entry is not.
-	shared.failCompareAndDelete["__sys:identity_idx/tenant/role/"+created.ID] = 1
-	if derr := svc.DeleteRole(ctx, created.ID); !errors.Is(derr, errInjected) {
-		t.Fatalf("first delete = %v, want the injected fault", derr)
-	}
-
-	index, ierr := tenant.NewResolvedIdentityIndex(resolver)
-	if ierr != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", ierr)
-	}
-	if _, held, lerr := index.Lookup(ctx, tenant.IdentityRole, created.ID); lerr != nil || !held {
-		t.Fatalf("precondition: the interrupted delete should have left the claim "+
-			"(held=%v, err=%v)", held, lerr)
-	}
-
-	// The retry sees no record. It must finish the job, not report not-found.
-	if derr := svc.DeleteRole(ctx, created.ID); derr != nil {
-		t.Fatalf("retry of an interrupted delete = %v, want nil — the claim is "+
-			"unreachable once the record is gone, so a short-circuit strands it", derr)
-	}
-	if _, held, lerr := index.Lookup(ctx, tenant.IdentityRole, created.ID); lerr != nil || held {
-		t.Fatalf("claim after the retry = (held=%v, err=%v), want released", held, lerr)
-	}
-}
-
-// PutAllIfAllUnchanged fails a batch that deletes a key failCompareAndDelete
-// names, as the guarded delete of that key alone would fail.
-func (f *faultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
-	for _, w := range writes {
-		if n := f.failCompareAndDelete[w.Key]; w.Delete && n > 0 {
-			f.failCompareAndDelete[w.Key] = n - 1
-			return false, errInjected
-		}
-	}
-	return f.fakeKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
-}
-
-// A storage failure deleting a role's per-tenant entry leaves the delete
-// finishable by retry: the claim and the entry go in one batch, so the
-// retry finds the claim and releases both (Codex round 4 on #2075).
-func TestRoutingRoleService_AFailedEntryDeleteIsCompletedByRetry(t *testing.T) {
-	shared := newFaultStore()
-	resolver := &fakeResolver{
-		shared:   shared,
-		prefixed: map[string]kvstore.KVStore{"acme": newFakeKVStore()},
-	}
-	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
-	if err != nil {
-		t.Fatalf("NewRoutingService: %v", err)
-	}
-	ctx := tenant.WithTenantID(context.Background(), "acme")
-
-	created, err := svc.CreateRole(ctx, &CreateRoleRequest{
-		Name: "doomed", TenantID: "acme",
-		Permissions: []permission.Permission{permission.KVGet},
-	})
-	if err != nil {
-		t.Fatalf("CreateRole: %v", err)
-	}
-	entry := "__sys:identity_idx/by-tenant/acme/role/" + created.ID
-	if ok, _ := shared.Exists(ctx, entry); !ok {
-		t.Fatalf("precondition: entry %q absent after the create", entry)
-	}
-
-	shared.failCompareAndDelete[entry] = 1
+	tenantStore.failDelete["__sys:roles/id/"+created.ID] = 1
 	if derr := svc.DeleteRole(ctx, created.ID); !errors.Is(derr, errInjected) {
 		t.Fatalf("first delete = %v, want the injected fault", derr)
 	}
 	if derr := svc.DeleteRole(ctx, created.ID); derr != nil {
-		t.Fatalf("retry of a delete whose entry delete failed = %v, want nil", derr)
+		t.Fatalf("retry of an interrupted delete = %v, want nil", derr)
 	}
-	if ok, err := shared.Exists(ctx, entry); err != nil || ok {
-		t.Fatalf("entry after the retry: present=%v err=%v, want removed", ok, err)
-	}
-	if ok, err := shared.Exists(ctx, "__sys:identity_idx/tenant/role/"+created.ID); err != nil || ok {
-		t.Fatalf("claim after the retry: present=%v err=%v, want removed", ok, err)
+	if len(tenantStore.m) != 0 {
+		t.Fatalf("keys after the retry = %v, want none", tenantStore.m)
 	}
 }
 
-// Deleting an id that never existed still reports not-found. The tolerant
-// retry must complete an interrupted delete, not turn every miss into a
-// success.
+// Deleting an id that never existed reports not-found.
 func TestRoutingRoleService_DeletingAnUnknownIDStillReportsNotFound(t *testing.T) {
 	resolver := &fakeResolver{
 		shared:  newFakeKVStore(),
@@ -1295,77 +1085,10 @@ func TestRoutingRoleService_DeletingAnUnknownIDStillReportsNotFound(t *testing.T
 	}
 }
 
-// THE RECLAIM WINDOW, which is why the claim is released LAST rather than
-// first. Another tenant holds the id while the original tenant's record still
-// exists — the state a release-first ordering would produce, and one that no
-// supported sequence of operations can otherwise reach, which is why it has
-// to be seeded by hand here.
-//
-// The original tenant may delete its OWN record; what it must never do is
-// free a claim another tenant holds, putting the id back up for capture. It
-// reports the refusal rather than declaring the delete complete.
-func TestRoutingRoleService_ARetryNeverFreesAnotherTenantsClaim(t *testing.T) {
-	acmeStore := newFakeKVStore()
-	resolver := &fakeResolver{
-		shared:   newFakeKVStore(),
-		prefixed: map[string]kvstore.KVStore{"acme": acmeStore, "globex": newFakeKVStore()},
-	}
-	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
-	if err != nil {
-		t.Fatalf("NewRoutingService: %v", err)
-	}
-	ctx := context.Background()
-
-	const contested = "contested-role-id"
-
-	// Reproduce the state a release-first delete ordering would produce:
-	// acme's RECORD still exists while globex holds the claim for its id.
-	// Seeded directly, because no supported sequence of operations can reach
-	// it — which is the point of refusing to open the window.
-	record := `{"id":"` + contested + `","name":"acme-role","tenantID":"acme"}`
-	if err := acmeStore.Put(ctx, "__sys:roles/id/"+contested, []byte(record)); err != nil {
-		t.Fatalf("seed acme record: %v", err)
-	}
-	if err := acmeStore.Put(ctx, "__sys:roles/tenant/acme/"+contested, []byte(contested)); err != nil {
-		t.Fatalf("seed acme tenant index: %v", err)
-	}
-
-	index, err := tenant.NewResolvedIdentityIndex(resolver)
-	if err != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", err)
-	}
-	if _, err := index.Record(ctx, tenant.IdentityRole, contested, "globex"); err != nil {
-		t.Fatalf("globex claim: %v", err)
-	}
-
-	// acme retries its delete for that id. It must not report success, and
-	// must not free a claim it does not hold.
-	acmeCtx := tenant.WithTenantID(ctx, "acme")
-	if derr := svc.DeleteRole(acmeCtx, contested); derr == nil {
-		t.Fatal("acme's retry reported the delete complete while globex holds the claim")
-	}
-
-	// acme's OWN record is removed — it owns that record and deleting it is
-	// legitimate. What acme must not do is touch globex's claim, and the
-	// error it gets is precisely the refusal to.
-	if raw, rerr := acmeStore.Get(ctx, "__sys:roles/id/"+contested); rerr != nil || raw != nil {
-		t.Fatalf("acme's own record after its delete = (%v, %v), want it removed",
-			raw, rerr)
-	}
-
-	holderClaim, held, lerr := index.Lookup(ctx, tenant.IdentityRole, contested)
-	if lerr != nil || !held || holderClaim.Tenant != "globex" {
-		t.Fatalf("claim after acme's retry = (%q, %v, %v); acme freed a claim it "+
-			"does not hold, putting the id back up for capture", holderClaim.Tenant, held, lerr)
-	}
-}
-
 // THE ORDERING ITSELF. The primary record is deleted LAST of the store's
-// writes so that "record absent" implies every index entry is already gone —
-// which is the precondition that makes the tolerant retry sound. Delete the
-// primary FIRST and a failure on a later index delete leaves the record gone
-// with index entries behind; the retry then takes the tolerant path, releases
-// the claim and reports SUCCESS over the leak.
+// writes so that "record absent" implies every index entry is already gone.
+// Delete the primary FIRST and a failure on a later index delete leaves the
+// record gone with index entries behind, which no retry can reach.
 //
 // The name index is the observable one: a leaked entry makes the name
 // permanently unusable in that tenant.
@@ -1423,9 +1146,6 @@ func TestRoutingRoleService_AnInterruptedDeleteLeaksNoIndexEntry(t *testing.T) {
 // the loser is mid-create, then the loser fails. That is the same order a
 // real interleaving produces, deterministically.
 func TestRoutingRoleService_RollbackDeletesOnlyWhatThisCallWrote(t *testing.T) {
-	// A shared (prefix) tenant: its create claims the id and writes one key
-	// at a time, so it has a rollback. A home tenant's create commits as one
-	// batch (createRoleUnclaimed) and has none.
 	tenantStore := newFaultStore()
 	resolver := &fakeResolver{
 		shared:   newFakeKVStore(),
@@ -1477,43 +1197,42 @@ func TestRoutingRoleService_RollbackDeletesOnlyWhatThisCallWrote(t *testing.T) {
 	}
 }
 
-// When the record cleanup itself fails, the claim must be KEPT. Releasing it
-// over a partial record makes the id claimable by another tenant while this
-// tenant's leftovers sit there — the same window the delete path refuses to
-// open.
-func TestRoutingRoleService_RollbackKeepsTheClaimWhenCleanupFails(t *testing.T) {
+// When the rollback cannot remove the primary record, the record stays
+// readable by its id, so the caller can delete it and use the id again.
+func TestRoutingRoleService_AFailedRollbackLeavesADeletableRole(t *testing.T) {
 	tenantStore := newFaultStore()
 	resolver := &fakeResolver{
 		shared:   newFakeKVStore(),
 		prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 	}
-	svc, err := NewRoutingService(resolver)
+	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
 	if err != nil {
 		t.Fatalf("NewRoutingService: %v", err)
 	}
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 
-	// Fail the TENANT-index write, the last, so the name claim and the
-	// primary are written and must be rolled back — then fail the primary's
-	// cleanup delete.
+	// Fail the tenant-index write, the last, and then the rollback's delete
+	// of the primary record.
 	tenantStore.failPut["__sys:roles/tenant/acme/stuck-id"] = 1
 	tenantStore.failDelete["__sys:roles/id/stuck-id"] = 1
 
-	if _, cerr := svc.CreateRole(ctx, &CreateRoleRequest{
+	req := &CreateRoleRequest{
 		ID: "stuck-id", Name: "doomed", TenantID: "acme",
 		Permissions: []permission.Permission{permission.KVGet},
-	}); !errors.Is(cerr, errInjected) {
+	}
+	if _, cerr := svc.CreateRole(ctx, req); !errors.Is(cerr, errInjected) {
 		t.Fatalf("create = %v, want the injected fault", cerr)
 	}
 
-	index, ierr := tenant.NewResolvedIdentityIndex(resolver)
-	if ierr != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", ierr)
+	var exists *RoleIDExistsError
+	if _, cerr := svc.CreateRole(ctx, req); !errors.As(cerr, &exists) {
+		t.Fatalf("create over the record left behind = %v, want RoleIDExistsError", cerr)
 	}
-	holderClaim, held, lerr := index.Lookup(ctx, tenant.IdentityRole, "stuck-id")
-	if lerr != nil || !held || holderClaim.Tenant != "acme" {
-		t.Fatalf("claim after a FAILED cleanup = (%q, %v, %v); the id was freed "+
-			"while this tenant's leftovers are still in its store", holderClaim.Tenant, held, lerr)
+	if derr := svc.DeleteRole(ctx, "stuck-id"); derr != nil {
+		t.Fatalf("DeleteRole of the record left behind: %v", derr)
+	}
+	if _, cerr := svc.CreateRole(ctx, req); cerr != nil {
+		t.Fatalf("create after the delete: %v", cerr)
 	}
 }
 
@@ -1598,12 +1317,9 @@ func TestRoutingRoleService_SystemTenantGetsAtomicIdentityWhenCapable(t *testing
 // TestRoutingRoleService_NonSystemTenantFoldsNoClaim is
 // TestRoutingRoleService_SystemTenantGetsAtomicIdentityWhenCapable's control:
 // a NON-system tenant's own resolved store is never offered
-// WithAtomicIdentity even when it is technically capable, because
-// tenant.NewResolvedIdentityIndex's claim store and this tenant's own store
-// are different physical objects for every tenant but the system one. A
-// home tenant takes no claim, so its create commits its own writes as one
-// batch on its own store (createRoleUnclaimed) with no claim key in it, and
-// nothing of the id lands in the shared store.
+// WithAtomicIdentity, even when it is technically capable. Its create commits
+// its own writes as one batch on its own store (createRoleBatch), with no
+// identity index key in it, and nothing of the id lands in the shared store.
 func TestRoutingRoleService_NonSystemTenantFoldsNoClaim(t *testing.T) {
 	mem := newMemKVStore()
 	shared := newFakeKVStore()
@@ -1631,7 +1347,7 @@ func TestRoutingRoleService_NonSystemTenantFoldsNoClaim(t *testing.T) {
 	})
 	for _, k := range homeKeys {
 		if strings.Contains(k, "identity_idx") {
-			t.Errorf("a claim key was folded into the home tenant's batch: %s", k)
+			t.Errorf("an identity index key was folded into the home tenant's batch: %s", k)
 		}
 	}
 }
@@ -1761,6 +1477,154 @@ func TestRoutingRoleService_DefinitiveAbsenceIsCached(t *testing.T) {
 	}
 	if store.probes != 1 {
 		t.Errorf("probes = %d, want 1: a definitive answer is cached", store.probes)
+	}
+}
+
+// identityIndexTrap fails, and records, every operation on an identity index
+// key, so a by-id call that consulted the index could not succeed over it.
+type identityIndexTrap struct {
+	*fakeKVStore
+	touched []string
+}
+
+func (s *identityIndexTrap) check(key string) error {
+	if strings.HasPrefix(key, "__sys:identity_idx/") {
+		s.touched = append(s.touched, key)
+		return errInjected
+	}
+	return nil
+}
+
+func (s *identityIndexTrap) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := s.check(key); err != nil {
+		return nil, err
+	}
+	return s.fakeKVStore.Get(ctx, key)
+}
+
+func (s *identityIndexTrap) Put(ctx context.Context, key string, value []byte) error {
+	if err := s.check(key); err != nil {
+		return err
+	}
+	return s.fakeKVStore.Put(ctx, key, value)
+}
+
+func (s *identityIndexTrap) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := s.check(key); err != nil {
+		return false, err
+	}
+	return s.fakeKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (s *identityIndexTrap) CompareAndDelete(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := s.check(key); err != nil {
+		return false, err
+	}
+	return s.fakeKVStore.CompareAndDelete(ctx, key, value)
+}
+
+// A by-id call works in the caller's own tenant only: a caller of the system
+// tenant, naming none, gets not-found for the id of a role in a prefix tenant,
+// the role is unchanged, and no identity index key is read or written.
+func TestRouted_ByID_ResolvesInCallersTenantOnly(t *testing.T) {
+	shared := &identityIndexTrap{fakeKVStore: newFakeKVStore()}
+	resolver := &fakeResolver{
+		shared:   shared,
+		prefixed: map[string]kvstore.KVStore{"acme": newFakeKVStore()},
+	}
+	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
+	if err != nil {
+		t.Fatalf("NewRoutingService: %v", err)
+	}
+	acmeCtx := tenant.WithTenantID(context.Background(), "acme")
+	created, err := svc.CreateRole(acmeCtx, &CreateRoleRequest{
+		Name: "stock-keeper", TenantID: "acme",
+		Permissions: []permission.Permission{permission.KVGet},
+	})
+	if err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+
+	sysCtx := context.Background()
+	changed := "changed"
+	for name, call := range map[string]func() error{
+		"GetRole": func() error { _, e := svc.GetRole(sysCtx, created.ID); return e },
+		"UpdateRole": func() error {
+			_, e := svc.UpdateRole(sysCtx, &UpdateRoleRequest{ID: created.ID, Description: &changed})
+			return e
+		},
+		"DeleteRole": func() error { return svc.DeleteRole(sysCtx, created.ID) },
+	} {
+		var notFound *RoleNotFoundError
+		if cerr := call(); !errors.As(cerr, &notFound) {
+			t.Errorf("%s by a system-tenant caller = %v, want RoleNotFoundError", name, cerr)
+		}
+	}
+
+	got, err := svc.GetRole(acmeCtx, created.ID)
+	if err != nil {
+		t.Fatalf("GetRole in the role's own tenant: %v", err)
+	}
+	if got.Description != created.Description {
+		t.Fatalf("Description = %q, want it unchanged", got.Description)
+	}
+	if derr := svc.DeleteRole(acmeCtx, created.ID); derr != nil {
+		t.Fatalf("DeleteRole in the role's own tenant: %v", derr)
+	}
+	if len(shared.touched) != 0 {
+		t.Fatalf("identity index keys used: %v, want none", shared.touched)
+	}
+}
+
+// An id belongs to its tenant: two tenants hold the same one, each call works
+// on the record of the tenant it runs in, and a caller cannot name another.
+func TestRouted_ByID_NamedTenant(t *testing.T) {
+	resolver := &fakeResolver{
+		shared: &identityIndexTrap{fakeKVStore: newFakeKVStore()},
+		prefixed: map[string]kvstore.KVStore{
+			"acme":   newFakeKVStore(),
+			"globex": newFakeKVStore(),
+		},
+	}
+	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
+	if err != nil {
+		t.Fatalf("NewRoutingService: %v", err)
+	}
+	const id = "shared-id"
+	ctxOf := func(tid string) context.Context { return tenant.WithTenantID(context.Background(), tid) }
+	for _, tid := range []string{"acme", "globex"} {
+		if _, cerr := svc.CreateRole(ctxOf(tid), &CreateRoleRequest{
+			ID: id, Name: "operator-" + tid, TenantID: tid,
+			Permissions: []permission.Permission{permission.KVGet},
+		}); cerr != nil {
+			t.Fatalf("CreateRole in %s: %v", tid, cerr)
+		}
+	}
+	for _, tid := range []string{"acme", "globex"} {
+		got, gerr := svc.GetRole(ctxOf(tid), id)
+		if gerr != nil || got.Name != "operator-"+tid || got.TenantID != tid {
+			t.Fatalf("GetRole in %s = (%+v, %v), want its own role", tid, got, gerr)
+		}
+		list, lerr := svc.ListRoles(ctxOf(tid), &ListRolesRequest{TenantID: tid})
+		if lerr != nil || len(list.Roles) != 1 || list.Roles[0].TenantID != tid {
+			t.Fatalf("ListRoles in %s = (%v, %v), want its own role only", tid, list, lerr)
+		}
+	}
+
+	var denied *tenant.CrossTenantDeniedError
+	if _, lerr := svc.ListRoles(ctxOf("acme"), &ListRolesRequest{TenantID: "globex"}); !errors.As(lerr, &denied) {
+		t.Fatalf("ListRoles naming another tenant = %v, want CrossTenantDeniedError", lerr)
+	}
+
+	if derr := svc.DeleteRole(ctxOf("acme"), id); derr != nil {
+		t.Fatalf("DeleteRole in acme: %v", derr)
+	}
+	var notFound *RoleNotFoundError
+	if _, gerr := svc.GetRole(ctxOf("acme"), id); !errors.As(gerr, &notFound) {
+		t.Fatalf("GetRole in acme after its delete = %v, want RoleNotFoundError", gerr)
+	}
+	if _, gerr := svc.GetRole(ctxOf("globex"), id); gerr != nil {
+		t.Fatalf("GetRole in globex after acme's delete: %v", gerr)
 	}
 }
 

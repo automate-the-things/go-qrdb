@@ -154,12 +154,10 @@ func (e *RoleNameExistsError) Error() string {
 // RoleIDExistsError is returned when a caller-supplied role ID is already in
 // use. CreateRoleRequest.ID travels from the REST and gRPC surfaces straight
 // into the store, so a duplicate must be refused rather than overwriting the
-// record it collides with — or, across tenants, taking over that id's entry
-// in the global identity index and redirecting every by-id operation an
-// administrator performs on it.
+// record it collides with. An id is unique in its tenant: another tenant
+// may hold a role of the same id.
 //
-// TenantID is the CALLER's tenant, never the tenant already holding the id: a
-// caller that supplied only an id must not learn where that id lives.
+// TenantID is the caller's tenant, the one the id was looked up in.
 type RoleIDExistsError struct {
 	ID       string
 	TenantID string

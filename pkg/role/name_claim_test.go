@@ -24,8 +24,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 )
 
-// The non-atomic CreateRole claims a role's name with PutIfAbsent before it
-// writes anything, and its rollback gives the claim back only while the
+// The non-atomic CreateRole claims a role's name with PutIfAbsent after
+// its primary record, and its rollback gives the claim back only while the
 // name still holds this create's id: the shape of pkg/user's claimNewHandle
 // and releaseClaims (go-qrdb#1312).
 

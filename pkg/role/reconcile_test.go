@@ -18,7 +18,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1220,15 +1219,9 @@ func TestRoutingReconcileBuiltInRoles_RoutesToTenantStore(t *testing.T) {
 		t.Fatal("reconciliation did not write to the tenant's own store")
 	}
 
-	// The shared store may hold only identity-index entries, never a role
-	// record: the same containment the create path is held to.
-	const identityIndexPrefix = "__sys:identity_idx/tenant/"
-	for k := range shared.m {
-		// The claim's per-tenant entry (by-tenant/, go-qrdb#1787) is an index
-		// key too, holding the same token.
-		if !strings.HasPrefix(k, "__sys:identity_idx/") {
-			t.Fatalf("shared store holds non-index key %q (leak)", k)
-		}
+	// Nothing of the tenant's reaches the shared store.
+	if len(shared.m) != 0 {
+		t.Fatalf("shared store holds %v, want nothing", shared.m)
 	}
 }
 
