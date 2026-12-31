@@ -54,7 +54,9 @@ func objectAAD(objName string, index uint64, final bool) []byte {
 
 // SealObject seals plaintext as the object objName: a fresh DEK wrapped
 // by barrier, then the chunked, name-bound blocks. Barrier errors (for
-// example a wrapped seal.ErrSealed) are returned unchanged.
+// example a wrapped seal.ErrSealed) are returned unchanged. The caller stores
+// the object, and the barrier never learns when: it keeps the key epoch of the
+// DEK until it restarts.
 func SealObject(barrier barrierKEK, objName string, plaintext []byte) ([]byte, error) {
 	h, err := newHeader(barrier)
 	if err != nil {
@@ -62,6 +64,7 @@ func SealObject(barrier barrierKEK, objName string, plaintext []byte) ([]byte, e
 	}
 	c, err := newBlockCrypto(h.DEK[:])
 	if err != nil {
+		h.settle()
 		return nil, err
 	}
 	blocks := (len(plaintext) + BlockSize - 1) / BlockSize
@@ -77,6 +80,7 @@ func SealObject(barrier barrierKEK, objName string, plaintext []byte) ([]byte, e
 		aad := objectAAD(objName, uint64(i), i == blocks-1)
 		block, err := c.encryptAAD(plaintext[start:end], aad)
 		if err != nil {
+			h.settle()
 			return nil, err
 		}
 		out = append(out, block...)

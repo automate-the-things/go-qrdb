@@ -73,6 +73,7 @@ type frameRef struct {
 // configured for sequential writes. The base file MUST be empty; the
 // header is written immediately.
 func newWriteFile(base filesys.File, h *header) (*encryptedFile, error) {
+	defer h.settle()
 	crypto, err := newBlockCrypto(h.DEK[:])
 	if err != nil {
 		return nil, err

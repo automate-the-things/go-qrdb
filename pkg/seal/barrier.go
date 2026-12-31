@@ -246,9 +246,9 @@ type StorageBarrier struct {
 	// to be stored, by epoch. RetireUnreferencedEpochs keeps those epochs.
 	unstored unstoredEpochs
 
-	// reopened is set once ReopenKeyed has opened another barrier over this
-	// one's backend.
-	reopened atomic.Bool
+	// retirement orders RetireUnreferencedEpochs against reads, reopens and
+	// other retirements.
+	retirement epochRetirement
 
 	// rootKeyRewrap is held by every read-modify-write of the root-key blob
 	// outside the state persister, from its read through its write to the
@@ -1278,6 +1278,7 @@ func (b *StorageBarrier) Get(ctx context.Context, key string) ([]byte, error) {
 	if b.state.Load() != stateUnsealed {
 		return nil, ErrSealed
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	ciphertext, err := b.base.Get(ctx, key)
 	if err != nil {
 		return nil, err
@@ -1416,6 +1417,7 @@ func (b *StorageBarrier) CompareAndDelete(ctx context.Context, key string, expec
 	if b.state.Load() != stateUnsealed {
 		return false, ErrSealed
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	stored, err := b.base.Get(ctx, key)
 	if err != nil {
 		// Absent is an ordinary unchanged outcome, not a failure, and it must
@@ -1458,6 +1460,7 @@ func (b *StorageBarrier) CompareAndSwap(ctx context.Context, key string, expecte
 	if b.state.Load() != stateUnsealed {
 		return false, ErrSealed
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	stored, err := b.base.Get(ctx, key)
 	if err != nil {
 		// A StorageBackend signals a missing key with ErrSecretNotFound, not
@@ -1565,6 +1568,7 @@ func (b *StorageBarrier) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 	if !ok {
 		return false, &kvstore.GuardedBatchUnsupportedError{Err: ErrGuardedBatchUnsupported}
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	baseGuards := make([]kvstore.Guard, len(guards))
 	for i, g := range guards {
 		// Absent reads as ErrSecretNotFound or (nil, nil) depending on the
@@ -1634,6 +1638,7 @@ func (b *StorageBarrier) Scan(ctx context.Context, prefix string, fn func(key st
 	if b.state.Load() != stateUnsealed {
 		return ErrSealed
 	}
+	defer b.retirement.reads.end(b.retirement.reads.begin())
 	return b.base.Scan(ctx, prefix, func(key string, ciphertext []byte) error {
 		plaintext, decErr := b.barrier.Decrypt(nil, ciphertext)
 		if decErr != nil {

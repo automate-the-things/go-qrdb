@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/jeremyhahn/go-qrdb/internal/sealhook"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/internal/epochheader"
 )
 
@@ -85,11 +86,38 @@ type header struct {
 	BlockSize  uint32
 	WrappedDEK []byte
 	DEK        [dekSize]byte
+
+	// stored tells the barrier that a fresh header has reached its file, or
+	// never will. Nil for a header read from a file, and once called.
+	stored func()
+}
+
+// settle ends the barrier's wait for a fresh header. Until then the key epoch
+// the DEK is wrapped under cannot be retired; afterwards the file itself shows
+// that the epoch is in use.
+func (h *header) settle() {
+	if h.stored != nil {
+		h.stored()
+		h.stored = nil
+	}
+}
+
+// wrapDEK encrypts plaintext with the barrier. The returned func may be nil;
+// see header.stored.
+func wrapDEK(barrier barrierKEK, plaintext []byte) ([]byte, func(), error) {
+	if sealhook.EncryptUntilStored != nil {
+		if wrapped, stored, ok, err := sealhook.EncryptUntilStored(barrier, plaintext); ok {
+			return wrapped, stored, err
+		}
+	}
+	wrapped, err := barrier.Encrypt(plaintext)
+	return wrapped, nil, err
 }
 
 // newHeader generates a fresh per-file header by sampling a random DEK
 // and wrapping it with the barrier. The returned header has DEK
-// populated for immediate use by the caller.
+// populated for immediate use by the caller, who settles the header once it
+// is written or dropped.
 func newHeader(barrier barrierKEK) (*header, error) {
 	return newHeaderWithFlags(barrier, 0)
 }
@@ -113,11 +141,13 @@ func newHeaderWithFlags(barrier barrierKEK, flags uint8) (*header, error) {
 	if _, err := rand.Read(h.DEK[:]); err != nil {
 		return nil, err
 	}
-	wrapped, err := barrier.Encrypt(wrappedDEKPlaintext(h.DEK[:], flags))
+	wrapped, stored, err := wrapDEK(barrier, wrappedDEKPlaintext(h.DEK[:], flags))
 	if err != nil {
 		return nil, err
 	}
+	h.stored = stored
 	if len(wrapped) == 0 || len(wrapped) > maxWrappedDEKSize {
+		h.settle()
 		return nil, ErrInvalidHeader
 	}
 	h.WrappedDEK = wrapped
