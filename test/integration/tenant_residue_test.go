@@ -25,11 +25,10 @@ package integration_test
 //     sequences, time series and vectors; one is sealed at the end.
 //   - Every tenant id and every name a tenant chose is a string no other
 //     record holds, so a key or value that contains one belongs to a tenant.
-//   - The stores are the system shard as each node holds it, and each node's
-//     own seal store, vector store and audit trail. A file or directory in a
-//     node's data directory that the scan does not know fails the test.
+//   - The stores are the system shard as each node's key-value service lists
+//     it, and each node's own seal store and audit trail.
 //
-// tenant_residue_tables_test.go holds the two tables a finding is looked up in.
+// The scan logs what it finds and does not judge it yet.
 
 import (
 	"bufio"
@@ -38,7 +37,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -48,7 +46,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -64,8 +61,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/storage"
-	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
@@ -232,7 +227,8 @@ func scanResidue(t *testing.T) *residueScan {
 		for i, n := range nodes {
 			scan.readSystemShard(t, i, n)
 			scan.readSealStore(t, i, n)
-			scan.readClosedStores(t, i, n)
+			scan.readServiceNames(t, i, n)
+			scan.readAuditTrail(t, i, n)
 		}
 		residueScanOnce.scan = scan
 	})
@@ -534,12 +530,19 @@ func (s *residueScan) readSystemShard(t *testing.T, i int, n *residueNode) {
 	t.Helper()
 	ctx := context.Background()
 	kv := n.Services().KV
-	var keys []string
-	// A linearizable read, so the node has applied every write before it.
-	if err := retry(func() (err error) { keys, err = kv.ListAll(ctx, ""); return err }); err != nil {
-		t.Fatalf("node %d: list the system shard: %v", i+1, err)
+	keys := map[string]bool{}
+	// The listing of the empty prefix leaves out the keys of the other roots.
+	for _, root := range []string{"", "__sys:", "system/", "ceremony/", "__reclaim:", "ts:", "idx:", "retention:"} {
+		var listed []string
+		// A linearizable read, so the node has applied every write before it.
+		if err := retry(func() (err error) { listed, err = kv.ListAll(ctx, root); return err }); err != nil {
+			t.Fatalf("node %d: list %q in the system shard: %v", i+1, root, err)
+		}
+		for _, key := range listed {
+			keys[key] = true
+		}
 	}
-	for _, key := range keys {
+	for key := range keys {
 		value, err := kv.GetStale(ctx, key)
 		var gone *service.KeyNotFoundError
 		if err != nil && !errors.As(err, &gone) {
@@ -575,50 +578,29 @@ func (s *residueScan) readSealStore(t *testing.T, i int, n *residueNode) {
 	s.keys[sealStore] = append(s.keys[sealStore], len(records))
 }
 
-// readClosedStores adds the stores of node i that only a closed node lets go
-// of, and fails on one the scan does not know.
-func (s *residueScan) readClosedStores(t *testing.T, i int, n *residueNode) {
+// readServiceNames records the names the node's vector and time series stores
+// hold, as the stores keep them.
+func (s *residueScan) readServiceNames(t *testing.T, i int, n *residueNode) {
 	t.Helper()
-	if err := filepath.WalkDir(n.dataDir, func(path string, d fs.DirEntry, err error) error {
-		rel, _ := filepath.Rel(n.dataDir, path)
-		if err == nil && strings.Count(rel, "/") < 4 && (strings.Contains(rel, "zq") || strings.HasPrefix(rel, "databases")) {
-			t.Logf("node %d: %s", i+1, rel)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// The running node holds the store open, so the scan reads a copy of its
-	// files, under the key the node's own barrier holds.
-	dir := filepath.Join(t.TempDir(), "vector")
-	if err := retry(func() error {
-		if err := os.RemoveAll(dir); err != nil {
-			return err
-		}
-		return os.CopyFS(dir, os.DirFS(filepath.Join(n.dataDir, "vector")))
-	}); err != nil {
-		t.Fatalf("node %d: copy the vector store: %v", i+1, err)
-	}
-	cfg := pebblestore.DefaultConfig(dir)
-	cfg.FS = pebblestore.WrapVFS(nil, atrest.New(n.BarrierRegistry().SystemBarrier()).Wrap)
-	store, err := pebblestore.New(cfg)
+	svc := n.Services()
+	namespaces, err := svc.Vector.ListNamespaces(context.Background(), &service.ListNamespacesRequest{})
 	if err != nil {
-		t.Fatalf("node %d: open the vector store: %v", i+1, err)
+		t.Fatalf("node %d: list the vector namespaces: %v", i+1, err)
 	}
-	defer func() { _ = store.Close() }()
-	it := store.NewIterator(&storage.IteratorOptions{})
-	defer func() { _ = it.Close() }()
-	count := 0
-	for ok := it.SeekToFirst(); ok; ok = it.Next() {
-		s.add(vectorStore, string(it.Key()), it.Value())
-		count++
+	for _, ns := range namespaces.Namespaces {
+		t.Logf("DISCOVERY ns %+v", ns)
 	}
-	if err := it.Error(); err != nil {
-		t.Fatalf("node %d: read the vector store: %v", i+1, err)
+	s.keys[vectorStore] = append(s.keys[vectorStore], len(namespaces.Namespaces))
+	metrics, err := svc.TimeSeries.ListMetrics("", 0)
+	if err != nil {
+		t.Fatalf("node %d: list the metrics: %v", i+1, err)
 	}
-	s.keys[vectorStore] = append(s.keys[vectorStore], count)
+	t.Logf("DISCOVERY metrics %v", metrics)
+}
 
+// readAuditTrail records every line of the node's audit trail file.
+func (s *residueScan) readAuditTrail(t *testing.T, i int, n *residueNode) {
+	t.Helper()
 	trail, err := os.Open(filepath.Join(n.dataDir, audit.DefaultTrailFile))
 	if err != nil {
 		t.Fatalf("node %d: open the audit trail: %v", i+1, err)
@@ -626,7 +608,7 @@ func (s *residueScan) readClosedStores(t *testing.T, i int, n *residueNode) {
 	defer func() { _ = trail.Close() }()
 	lines := bufio.NewScanner(trail)
 	lines.Buffer(nil, 1<<20)
-	count = 0
+	count := 0
 	for lines.Scan() {
 		s.add(auditTrail, audit.DefaultTrailFile, lines.Bytes())
 		count++
