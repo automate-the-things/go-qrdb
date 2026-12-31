@@ -21,12 +21,16 @@ Write a single data point.
 | `--metric` | string | — | metric name, required |
 | `--value` | float | — | data point value, required |
 | `--timestamp` | int | current time | nanosecond timestamp |
-| `--tag` | strings | — | tags as `k=v`, repeatable |
+| `--tag` | string | — | one tag as `k=v`; repeat the flag for more |
 
 ```bash
 qrdb ts write --metric cpu.usage --value 0.42 --tag host=web-01 --tag region=us-east
 qrdb ts write --metric cpu.usage --value 0.51 --timestamp 1755561600000000000
 ```
+
+Each `--tag` is one tag: a comma belongs to the value, so `--tag a=1,b=2` is
+the tag `a` with the value `1,b=2`. A tag without `=` or with an empty key is
+refused, and nothing is sent.
 
 ## `qrdb ts write-batch`
 
@@ -53,7 +57,7 @@ Query raw data points in a time range.
 | `--metric` | string | — | metric name, required |
 | `--start` | int | — | start timestamp, nanoseconds (inclusive), required |
 | `--end` | int | — | end timestamp, nanoseconds (inclusive), required |
-| `--tag` | strings | — | filter tags as `k=v`, repeatable |
+| `--tag` | string | — | one filter tag as `k=v`, read as in `write`; repeat the flag for more |
 | `--limit` | int32 | unlimited | maximum results |
 | `--desc` | bool | false | descending order |
 
