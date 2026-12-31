@@ -42,6 +42,8 @@
 //
 //   - Server() *server.Server  — the started multi-protocol server.
 //   - Client() *sdk.Client     — an in-process SDK client connected to the node.
+//   - ModuleConn() grpc.ClientConnInterface — an in-process connection to the
+//     modules passed with server.WithModule.
 //   - Close() error             — tears everything down in reverse order.
 //
 // # Seal lifecycle — barrier → unseal → BuildServices
@@ -98,6 +100,7 @@ import (
 	"log/slog"
 
 	"github.com/cockroachdb/pebble/v2/vfs"
+	"google.golang.org/grpc"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
@@ -671,6 +674,7 @@ type nodeOptions struct {
 	dekKeyRef               func(tenantID string) string
 	credentialRotation      credentials.RotationValueSource
 	credentialKeyWrapper    credentials.KeyWrapper
+	reservedCredentials     []string
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
@@ -932,7 +936,7 @@ func WithHTTP3(enabled bool) NodeOption {
 }
 
 // WithSessionIssuer injects the SessionIssuer that the unified-login
-// ceremony uses to mint, resolve, and revoke opaque bearer tokens after a
+// ceremony uses to mint, refresh, resolve and revoke sessions after a
 // factor proof succeeds. It is forwarded to the in-process embedded
 // transport via embedded.WithSessionIssuer. qrdb owns no session store, so
 // without an issuer the login ceremony can resolve the principal/factor but
@@ -1050,6 +1054,10 @@ func WithABACLiveReload() NodeOption {
 // daemon's sealSubsystem (cmd/qrdbd/seal_subsystem.go) but lives in the
 // node package for use by the node builders.
 type nodeSealSubsystem struct {
+	// credTrail is the trail credCoreSvc records on, kept for
+	// Node.ReservedCredentials.
+	credTrail audit.AuditLogger
+
 	barrier         *seal.StorageBarrier
 	credCoreSvc     *credentials.CredentialService
 	barrierRegistry *seal.BarrierRegistry
@@ -1107,6 +1115,7 @@ func (n *Node) adoptSealSubsystem(sub *nodeSealSubsystem) {
 	n.sealStore = sub.sealStore
 	n.sealRetirer = sub.sealRetirer
 	n.credCoreSvc = sub.credCoreSvc
+	n.reservedCore.Store(&reservedCredentialCore{creds: sub.credCoreSvc, trail: sub.credTrail})
 	n.volumeLifecycle = sub.volumeLifecycle
 	n.tenantHostsHolder = sub.tenantHostsHolder
 	n.volumeRegistry = sub.volumeRegistry
@@ -1429,6 +1438,9 @@ type Node struct {
 
 	srv    atomic.Pointer[server.Server]
 	client atomic.Pointer[sdk.Client]
+	// moduleConn is the in-process connection to the modules of srv, set
+	// and cleared with it.
+	moduleConn atomic.Pointer[embedded.ModuleConn]
 	// featureClient is the node's own in-process client for its feature
 	// gate. It is not gated on the node's seal probe: the gate's
 	// advertisement is node machinery, kept up while the node refuses
@@ -1513,6 +1525,12 @@ type Node struct {
 	// pierce the service.CredentialServicer interface.
 	credCoreSvc *credentials.CredentialService
 	logger      *slog.Logger
+
+	// reservedPrefixes are the credential name prefixes the hosting program
+	// keeps for itself, fixed at construction; reservedCore serves its
+	// handles (ReservedCredentials) and is nil once the node closes.
+	reservedPrefixes []string
+	reservedCore     atomic.Pointer[reservedCredentialCore]
 
 	// clusterCAKeyProvider, when non-nil (WithClusterCAKeyProvider), replaces
 	// the built-in cluster CA (Key A) entirely -- the HSM/TPM/KMS injection
@@ -1871,6 +1889,28 @@ func (n *Node) Server() *server.Server { return n.srv.Load() }
 // Client returns the in-process SDK client connected to this node. Returns
 // nil when the node is in the sealed state.
 func (n *Node) Client() *sdk.Client { return n.client.Load() }
+
+// ModuleConn returns the in-process connection to the capability modules the
+// node was given with server.WithModule: a generated gRPC client built on it
+// calls a module as over the network, without a listener. The caller is the
+// identity the call's context carries (auth.WithIdentity), and each call is
+// admitted by the node's AuthMiddleware. Returns nil when the node is in the
+// sealed state or closed.
+func (n *Node) ModuleConn() grpc.ClientConnInterface {
+	if conn := n.moduleConn.Load(); conn != nil {
+		return conn
+	}
+	return nil
+}
+
+// closeModuleConn retracts the in-process module connection and ends the
+// calls on it. It runs before the server stops the modules behind it.
+func (n *Node) closeModuleConn() error {
+	if conn := n.moduleConn.Swap(nil); conn != nil {
+		return conn.Close()
+	}
+	return nil
+}
 
 // Services returns the lifecycle.Node that aggregates all service instances.
 // Embedders that need direct service references (e.g. to wire additional
@@ -3486,6 +3526,7 @@ func (n *Node) Close() error {
 	// live-looking handle onto a stopped service graph — the accessors promise
 	// "a value or nil", and after Close the honest answer is nil for all of
 	// them, not just the three with an obvious owner.
+	record(n.closeModuleConn())
 	if client := n.client.Swap(nil); client != nil {
 		record(client.Close())
 	}
@@ -3564,6 +3605,7 @@ func (n *Node) Close() error {
 	barrier := n.barrier.Swap(nil)
 	record(service.SealWholeNode(context.Background(), nil, barrierRegistry, barrier, n.wholeNodeDatabases()))
 	n.credCoreSvc = nil
+	n.reservedCore.Store(nil)
 	// Drain per-tenant Pebble instances before closing the opened volume
 	// pools. Mirrors cmd/qrdbd/start.go shutdown ordering.
 	if n.perTenantReg != nil {
@@ -3690,6 +3732,9 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err != nil {
 		return nil, err
 	}
+	if err := checkReservedCredentialPrefixes(nOpts.reservedCredentials); err != nil {
+		return nil, err
+	}
 	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
 		return nil, err
 	}
@@ -3792,6 +3837,8 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 			return nil, err
 		}
 	}
+
+	n.reservedPrefixes = slices.Clone(nOpts.reservedCredentials)
 
 	// Build the seal subsystem BEFORE data-plane storage so that, once
 	// unsealed, the data-plane PebbleDB can be opened on top of encfs. The
@@ -3985,6 +4032,9 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	for _, o := range nodeOpts {
 		o(nOpts)
 	}
+	if err := checkReservedCredentialPrefixes(nOpts.reservedCredentials); err != nil {
+		return nil, err
+	}
 	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
 		return nil, err
 	}
@@ -4062,6 +4112,8 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 			n.enrollAdvertiser.Stop()
 		}
 	}()
+
+	n.reservedPrefixes = slices.Clone(nOpts.reservedCredentials)
 
 	// Build the seal subsystem BEFORE host construction so encfs wraps the
 	// state machine's Pebble stores once the barrier is unsealed. Clustered
@@ -4410,6 +4462,9 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	if nOpts != nil && nOpts.credentialKeyWrapper != nil {
 		credOpts = append(credOpts, credentials.WithKeyWrapper(nOpts.credentialKeyWrapper))
 	}
+	if nOpts != nil {
+		credOpts = append(credOpts, credentials.WithReservedPrefixes(nOpts.reservedCredentials...))
+	}
 	credCoreSvc, credErr := credentials.NewCredentialService(
 		&credentials.Config{Strategy: credStrategy}, nil, log, credOpts...)
 	if credErr != nil {
@@ -4518,6 +4573,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	return &nodeSealSubsystem{
 		barrier:           barrier,
 		credCoreSvc:       credCoreSvc,
+		credTrail:         trail,
 		barrierRegistry:   barrierRegistry,
 		sealStore:         sealStore,
 		sealRetirer:       sealRetirer,
@@ -5397,13 +5453,23 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	}
 
 	srv := server.New(serverCfg, svcNode.KV, svcNode.Admin, allOpts...)
-	if err := srv.Start(); err != nil {
+	err = srv.Start()
+	var moduleConn *embedded.ModuleConn
+	if err == nil {
+		// After Start, which hands each module what its services need.
+		moduleConn, err = embedded.NewModuleConn(tp, server.ResolveModules(allOpts...), cfg.Auth.SODualFactor)
+		if err != nil {
+			srv.Stop()
+		}
+	}
+	if err != nil {
 		_ = client.Close()
 		n.client.Store(nil)
 		n.closeFeatureClient()
 		return &ServerCreateError{Err: err}
 	}
 	n.srv.Store(srv)
+	n.moduleConn.Store(moduleConn)
 	wired = true
 	return nil
 }
@@ -5585,6 +5651,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	}
 	if svcNode.Registration != nil {
 		opts = append(opts, embedded.WithRegistration(svcNode.Registration))
+	}
+	if svcNode.TenantEnrollment != nil {
+		opts = append(opts, embedded.WithTenantEnrollment(svcNode.TenantEnrollment))
 	}
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
@@ -5871,6 +5940,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 	}
 	if svcNode.Registration != nil {
 		opts = append(opts, server.WithRegistration(svcNode.Registration))
+	}
+	if svcNode.TenantEnrollment != nil {
+		opts = append(opts, server.WithTenantEnrollment(svcNode.TenantEnrollment))
 	}
 	// The SO PIN store the SO gate verifies against is the one tenant create
 	// commits a tenant SO's PIN to, as cmd/qrdbd wires it. Without it a
@@ -6197,7 +6269,7 @@ func buildClusteredHost(
 
 // buildClusteredRaftConfigs derives the quicraft host configuration, KV shard
 // configuration and host options from the qrdb config and the initial member
-// set. It performs no I/O.
+// set. It opens no store and no socket.
 //
 // A single-entry members map means the host is built WithoutTransport and has
 // no network at all, which is the precondition for both transport-less Raft
@@ -6208,7 +6280,9 @@ func buildClusteredHost(
 // go-quicraft then admits a member by its node identity and by nothing else
 // (go-qrdb#556). The shard configuration's MemberIdentities is resolved from
 // cfg.Raft.MemberIdentities plus this replica's own identity, derived from the
-// certificate in mtls; see cluster.ResolveMemberIdentities.
+// certificate in mtls (see cluster.ResolveMemberIdentities), plus the members a
+// node that joined was told of with its certificate, which its data directory
+// keeps (see clusterenroll.AddJoinedMemberIdentities).
 func buildClusteredRaftConfigs(
 	cfg *qrdbconfig.Config,
 	members map[uint64]string,
@@ -6314,6 +6388,9 @@ func buildClusteredRaftConfigs(
 			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil,
 				&ConfigError{Field: "raft.member_identities", Message: err.Error(), Err: err}
 		}
+		if err := clusterenroll.AddJoinedMemberIdentities(dataDir, identities); err != nil {
+			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil, err
+		}
 		shardCfg.MemberIdentities = identities
 	} else if self := identityCertPEM(mtls); len(self) > 0 {
 		// A transport-less host checks no identity, but the membership it
@@ -6368,6 +6445,7 @@ func (n *Node) closeSeal() {
 	barrier := n.barrier.Swap(nil)
 	_ = service.SealWholeNode(context.Background(), nil, barrierRegistry, barrier, n.wholeNodeDatabases())
 	n.credCoreSvc = nil
+	n.reservedCore.Store(nil)
 	n.stopTenantMoveWorker()
 	n.stopVolumeReporter()
 	if n.perTenantReg != nil {

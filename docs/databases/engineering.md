@@ -1578,7 +1578,11 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
   `InvalidShamirSchemeError`, so an unsplittable scheme never reaches the
   catalog. `SetHolderDeps` (the CA and factor registry, wired by the server
   lifecycle from the ceremony service) enables Shamir; without it a `shamir` create is refused
-  (`ShamirCustodyNotConfiguredError`). A create registers the barrier
+  (`ShamirCustodyNotConfiguredError`) at the start of the manager's create,
+  after the M-of-N check and before a directory, a shard ID or the catalog is
+  touched; a tenant's quota reservation, made by the service before it calls
+  the manager, is released. The refusal keeps its type when the create deadline
+  has passed, since a retry cannot succeed. A create registers the barrier
   uninitialized and marks the database `sealed`; `InitializeShamir` splits
   through the holder authority; a reopen re-installs it; drop destroys the
   scope. `Holders(name)` answers `NotShamirBarrierError` for any database
