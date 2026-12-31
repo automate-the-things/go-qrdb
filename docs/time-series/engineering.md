@@ -178,9 +178,22 @@ it as a number. REST and MCP take names and gRPC has its own enum
   nil, or an absent field, on every transport; any number is a bound, 0 (1970)
   and the times before it included. A marked delete command names both bounds.
   A command without the marker cannot carry an end of 0, and the keys it works
-  on cannot hold an end before it, so until the feature is active the service
-  refuses a delete that ends at 0 or before, and a retention run whose cutoff
-  lies there, with `*feature.NotActiveError`.
+  on sort the times before 1970 after the later ones. So until the feature is
+  active the service runs a delete whose range lies whole on one side of 1970:
+  no start or one of at least 0 with no end or one above 0, or a start below 0
+  with an end below -1. It refuses any other range, and a retention run with a
+  cutoff of 0 or below, with `*feature.NotActiveError`.
+- **A range outside the timestamps holds no point.** A range that ends before
+  the smallest timestamp or starts after the largest one reads and deletes
+  nothing; the service proposes no command for such a delete.
+- **A `statemachine.TimeSeriesStore` says that it takes exact bounds** by its
+  method `DeleteSeriesRange`, which has the parameters of `DeleteSeries`. A
+  marked delete goes there. `DeleteSeries` has always been given a 0 for a
+  missing bound, so it gets the unmarked ones only, and a marked delete is
+  refused by a store without the other method.
+- **Buckets are counted from 1970 and have one width.** A time before 1970 lies
+  in the bucket that starts at or before it, never in the one of a later time
+  on the other side.
 - **A client does not know the wire version of its server.** A server of
   version 3 reads an end of 0 or less, and a start below 0, as no bound. The
   SDK transports send such a range in a form that server refuses before its
@@ -254,7 +267,7 @@ it as a number. REST and MCP take names and gRPC has its own enum
 | Barrier sealed | refused | **yes** |
 | Write that would create a metric past `timeseries.max_metrics` | `*service.MetricLimitError` (429 / `RESOURCE_EXHAUSTED`) | **yes** — refused at apply, nothing written |
 | Point key longer than `protocol.MaxClientKeyLength` (65535 bytes: metric, tags and their end marks) | `*protocol.KeyTooLongError` (400 / `INVALID_ARGUMENT`) | **yes** — refused at apply, nothing of the command written |
-| A `TSDeleteSeries` bound that is empty (REST) or no number (REST, QUIC, MCP) | invalid-argument | **yes** — nothing deleted |
+| A `TSDeleteSeries` bound that is empty (REST), no number (REST, QUIC, MCP), or a fraction or outside 64 bits (REST, QUIC, MCP) | invalid-argument | **yes** — nothing deleted |
 | A REST query string that does not decode, or a tag filter that is not `key=value` pairs | 400 | **yes** — the service is not called |
 
 ## Configuration
