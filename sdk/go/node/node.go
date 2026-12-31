@@ -674,6 +674,7 @@ type nodeOptions struct {
 	dekKeyRef               func(tenantID string) string
 	credentialRotation      credentials.RotationValueSource
 	credentialKeyWrapper    credentials.KeyWrapper
+	reservedCredentials     []string
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
@@ -938,7 +939,7 @@ func WithHTTP3(enabled bool) NodeOption {
 }
 
 // WithSessionIssuer injects the SessionIssuer that the unified-login
-// ceremony uses to mint, resolve, and revoke opaque bearer tokens after a
+// ceremony uses to mint, refresh, resolve and revoke sessions after a
 // factor proof succeeds. It is forwarded to the in-process embedded
 // transport via embedded.WithSessionIssuer. qrdb owns no session store, so
 // without an issuer the login ceremony can resolve the principal/factor but
@@ -1056,6 +1057,10 @@ func WithABACLiveReload() NodeOption {
 // daemon's sealSubsystem (cmd/qrdbd/seal_subsystem.go) but lives in the
 // node package for use by the node builders.
 type nodeSealSubsystem struct {
+	// credTrail is the trail credCoreSvc records on, kept for
+	// Node.ReservedCredentials.
+	credTrail audit.AuditLogger
+
 	barrier         *seal.StorageBarrier
 	credCoreSvc     *credentials.CredentialService
 	barrierRegistry *seal.BarrierRegistry
@@ -1113,6 +1118,7 @@ func (n *Node) adoptSealSubsystem(sub *nodeSealSubsystem) {
 	n.sealStore = sub.sealStore
 	n.sealRetirer = sub.sealRetirer
 	n.credCoreSvc = sub.credCoreSvc
+	n.reservedCore.Store(&reservedCredentialCore{creds: sub.credCoreSvc, trail: sub.credTrail})
 	n.volumeLifecycle = sub.volumeLifecycle
 	n.tenantHostsHolder = sub.tenantHostsHolder
 	n.volumeRegistry = sub.volumeRegistry
@@ -1522,6 +1528,12 @@ type Node struct {
 	// pierce the service.CredentialServicer interface.
 	credCoreSvc *credentials.CredentialService
 	logger      *slog.Logger
+
+	// reservedPrefixes are the credential name prefixes the hosting program
+	// keeps for itself, fixed at construction; reservedCore serves its
+	// handles (ReservedCredentials) and is nil once the node closes.
+	reservedPrefixes []string
+	reservedCore     atomic.Pointer[reservedCredentialCore]
 
 	// clusterCAKeyProvider, when non-nil (WithClusterCAKeyProvider), replaces
 	// the built-in cluster CA (Key A) entirely -- the HSM/TPM/KMS injection
@@ -2175,7 +2187,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		return &EngineCreateError{Engine: "mvcc", Err: err}
 	}
 
-	localHost := backend.NewLocalBackend(smAdapter)
+	localHost := newLocalHost(smAdapter, pending.dataDir)
 
 	dbManager := n.newStandaloneDatabaseManager(pending.dataDir, pending.cfg)
 
@@ -2304,7 +2316,8 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 			TimeSeries:           pending.cfg.TimeSeries,
 			Raft:                 pending.cfg.Raft,
 			VolumeNodeID:         strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10),
-			// Phase 1: Host, Manager, ReplicaID, RaftAddr, SystemTenant,
+			Manager:              n.dbManager,
+			// Phase 1: Host, ReplicaID, RaftAddr, SystemTenant,
 			// PlacementStore, MultiplexLogDB are all left zero — IsolationRaft
 			// is not wired in the embedded standalone node yet (Phase 2).
 		})
@@ -2897,7 +2910,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	// Closed to callers until the release check admits this node; set
 	// before any listener or caller client exists.
 	n.releasePending.Store(true)
-	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
+	hostAdapter := newRaftHostAdapter(host, gate, pending.cfg.Raft.DataDir)
 
 	// Attach the volume-pool catalog BEFORE buildServices: the TenantService
 	// it constructs needs the allocator at construction time. See
@@ -3598,6 +3611,7 @@ func (n *Node) Close() error {
 	barrier := n.barrier.Swap(nil)
 	record(service.SealWholeNode(context.Background(), nil, barrierRegistry, barrier, n.wholeNodeDatabases()))
 	n.credCoreSvc = nil
+	n.reservedCore.Store(nil)
 	// Drain per-tenant Pebble instances before closing the opened volume
 	// pools. Mirrors cmd/qrdbd/start.go shutdown ordering.
 	if n.perTenantReg != nil {
@@ -3724,6 +3738,9 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err != nil {
 		return nil, err
 	}
+	if err := checkReservedCredentialPrefixes(nOpts.reservedCredentials); err != nil {
+		return nil, err
+	}
 	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
 		return nil, err
 	}
@@ -3827,6 +3844,8 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		}
 	}
 
+	n.reservedPrefixes = slices.Clone(nOpts.reservedCredentials)
+
 	// Build the seal subsystem BEFORE data-plane storage so that, once
 	// unsealed, the data-plane PebbleDB can be opened on top of encfs. The
 	// volume-pool catalog is attached in completeStandaloneBoot, directly
@@ -3897,7 +3916,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return nil, &EngineCreateError{Engine: "mvcc", Err: err}
 	}
 
-	localHost := backend.NewLocalBackend(smAdapter)
+	localHost := newLocalHost(smAdapter, dataDir)
 
 	dbManager := n.newStandaloneDatabaseManager(dataDir, cfg)
 
@@ -4024,6 +4043,9 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	for _, o := range nodeOpts {
 		o(nOpts)
 	}
+	if err := checkReservedCredentialPrefixes(nOpts.reservedCredentials); err != nil {
+		return nil, err
+	}
 	if err := checkAuthDisabledMethodRules(cfg, nOpts.rateLimitPolicies); err != nil {
 		return nil, err
 	}
@@ -4101,6 +4123,8 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 			n.enrollAdvertiser.Stop()
 		}
 	}()
+
+	n.reservedPrefixes = slices.Clone(nOpts.reservedCredentials)
 
 	// Build the seal subsystem BEFORE host construction so encfs wraps the
 	// state machine's Pebble stores once the barrier is unsealed. Clustered
@@ -4192,7 +4216,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	// Closed to callers until the release check admits this node; set
 	// before any listener or caller client exists.
 	n.releasePending.Store(true)
-	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
+	hostAdapter := newRaftHostAdapter(host, gate, cfg.Raft.DataDir)
 
 	// Pinned per instance, as the sealed path pins it: without it the node
 	// would report the process-global profile, not its own state machine's.
@@ -4450,6 +4474,9 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	if nOpts != nil && nOpts.credentialKeyWrapper != nil {
 		credOpts = append(credOpts, credentials.WithKeyWrapper(nOpts.credentialKeyWrapper))
 	}
+	if nOpts != nil {
+		credOpts = append(credOpts, credentials.WithReservedPrefixes(nOpts.reservedCredentials...))
+	}
 	credCoreSvc, credErr := credentials.NewCredentialService(
 		&credentials.Config{Strategy: credStrategy}, nil, log, credOpts...)
 	if credErr != nil {
@@ -4558,6 +4585,7 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	return &nodeSealSubsystem{
 		barrier:           barrier,
 		credCoreSvc:       credCoreSvc,
+		credTrail:         trail,
 		barrierRegistry:   barrierRegistry,
 		sealStore:         sealStore,
 		sealRetirer:       sealRetirer,
@@ -5636,6 +5664,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.Registration != nil {
 		opts = append(opts, embedded.WithRegistration(svcNode.Registration))
 	}
+	if svcNode.TenantEnrollment != nil {
+		opts = append(opts, embedded.WithTenantEnrollment(svcNode.TenantEnrollment))
+	}
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
@@ -5922,6 +5953,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 	if svcNode.Registration != nil {
 		opts = append(opts, server.WithRegistration(svcNode.Registration))
 	}
+	if svcNode.TenantEnrollment != nil {
+		opts = append(opts, server.WithTenantEnrollment(svcNode.TenantEnrollment))
+	}
 	// The SO PIN store the SO gate verifies against is the one tenant create
 	// commits a tenant SO's PIN to, as cmd/qrdbd wires it. Without it a
 	// strict tenant create is refused, and the refusal names the option the
@@ -6016,6 +6050,33 @@ func resolveBackend(cfg *qrdbconfig.Config) (database.BackendType, string, error
 		}
 	}
 	return bt, dataDir, nil
+}
+
+// newLocalHost is a standalone node's host over smAdapter. Over a data
+// directory it commits each data feature to the directory's activation ledger
+// before the feature's first write (backend.NewLocalBackendWithLedger), so a
+// binary built without the feature's tag refuses the directory only once it
+// holds that data; the start-up recording leaves the data features out
+// (featuregate.StartupFeatures). An ephemeral node, with no directory,
+// records nothing.
+func newLocalHost(smAdapter backend.SMAdapter, dataDir string) *backend.LocalBackend {
+	if dataDir == "" {
+		return backend.NewLocalBackend(smAdapter)
+	}
+	return backend.NewLocalBackendWithLedger(smAdapter, featuregate.NewDataLedger(dataDir))
+}
+
+// newRaftHostAdapter is the service host over a Raft host whose feature gate
+// is gate. A host with no gate -- no transport, so its groups hold only this
+// process -- commits each data feature to the activation ledger under dataDir
+// before the feature's first write (raftbackend.WithLedgerDir); a gated host
+// leaves the ledger to its gate.
+func newRaftHostAdapter(host *quicraft.Host, gate *featuregate.Gate, dataDir string) *raftbackend.HostAdapter {
+	opts := []raftbackend.Option{raftbackend.WithFeatureGate(gate)}
+	if dataDir != "" {
+		opts = append(opts, raftbackend.WithLedgerDir(dataDir))
+	}
+	return raftbackend.New(host, opts...)
 }
 
 // checkStandaloneNodeStore is the read-only backend check a seal-disabled
@@ -6246,7 +6307,7 @@ func buildClusteredHost(
 
 // buildClusteredRaftConfigs derives the quicraft host configuration, KV shard
 // configuration and host options from the qrdb config and the initial member
-// set. It performs no I/O.
+// set. It opens no store and no socket.
 //
 // cluster.HasTransport decides whether the host has a Raft transport: a node
 // that names other members or joins does, and so does a founder alone in
@@ -6258,8 +6319,10 @@ func buildClusteredHost(
 // On a host with a transport go-quicraft admits a member by its node identity
 // and by nothing else (go-qrdb#556). The shard configuration's
 // MemberIdentities is this replica's own identity, derived from the
-// certificate in mtls, plus cfg.Raft.MemberIdentities on a node that has other
-// members to name; see cluster.ResolveMemberIdentities.
+// certificate in mtls, plus, on a node that has other members to name,
+// cfg.Raft.MemberIdentities (see cluster.ResolveMemberIdentities) and the
+// members a node that joined was told of with its certificate, which its data
+// directory keeps (see clusterenroll.AddJoinedMemberIdentities).
 func buildClusteredRaftConfigs(
 	cfg *qrdbconfig.Config,
 	members map[uint64]string,
@@ -6372,8 +6435,9 @@ func buildClusteredRaftConfigs(
 	// to the shard authorizes it by, whether or not its own host checks
 	// identities: it seeds its own, or the first member added refuses it as
 	// missing_identity. A founder alone in members has no other to name.
+	namesOthers := !alone || cfg.Raft.Join
 	var peerIdentities []string
-	if !alone || cfg.Raft.Join {
+	if namesOthers {
 		peerIdentities = splitMemberIdentities(cfg.Raft.MemberIdentities)
 	}
 	if transport || len(selfCert) != 0 {
@@ -6381,6 +6445,11 @@ func buildClusteredRaftConfigs(
 		if err != nil {
 			return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil,
 				&ConfigError{Field: "raft.member_identities", Message: err.Error(), Err: err}
+		}
+		if namesOthers {
+			if err := clusterenroll.AddJoinedMemberIdentities(dataDir, identities); err != nil {
+				return quicraftconfig.HostConfig{}, quicraftconfig.Config{}, nil, err
+			}
 		}
 		shardCfg.MemberIdentities = identities
 	}
@@ -6425,6 +6494,7 @@ func (n *Node) closeSeal() {
 	barrier := n.barrier.Swap(nil)
 	_ = service.SealWholeNode(context.Background(), nil, barrierRegistry, barrier, n.wholeNodeDatabases())
 	n.credCoreSvc = nil
+	n.reservedCore.Store(nil)
 	n.stopTenantMoveWorker()
 	n.stopVolumeReporter()
 	if n.perTenantReg != nil {

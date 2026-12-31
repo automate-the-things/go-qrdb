@@ -41,7 +41,7 @@ func (d *deviceKX) ECDH(p *ecdh.PublicKey) ([]byte, error) {
 
 // devicePQ is a crypto.Decapsulator that counts decapsulations.
 type devicePQ struct {
-	key *mlkem.DecapsulationKey768
+	key crypto.Decapsulator
 	ops int
 }
 
@@ -49,6 +49,28 @@ func (d *devicePQ) Encapsulator() crypto.Encapsulator { return d.key.Encapsulato
 func (d *devicePQ) Decapsulate(ct []byte) ([]byte, error) {
 	d.ops++
 	return d.key.Decapsulate(ct)
+}
+
+// newDevicePQ generates an ML-KEM key of the given parameter set, 768 or 1024,
+// held by a devicePQ.
+func newDevicePQ(t *testing.T, params int) *devicePQ {
+	t.Helper()
+	var (
+		key crypto.Decapsulator
+		err error
+	)
+	switch params {
+	case 768:
+		key, err = mlkem.GenerateKey768()
+	case 1024:
+		key, err = mlkem.GenerateKey1024()
+	default:
+		t.Fatalf("no ML-KEM-%d", params)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &devicePQ{key: key}
 }
 
 // TestNewDecrypter_DHKEMOpensThroughTheDevice seals to a device-held DHKEM
@@ -153,6 +175,135 @@ func TestNewDecrypter_HybridOpensThroughTheDevice(t *testing.T) {
 	}
 	if kx.ops == 0 || dpq.ops == 0 {
 		t.Fatalf("device operations: agreement %d, decapsulation %d", kx.ops, dpq.ops)
+	}
+}
+
+// TestNewDecrypter_MLKEMOpensThroughTheDevice does the same for ML-KEM alone:
+// the device performs the decapsulation and there is no key agreement.
+func TestNewDecrypter_MLKEMOpensThroughTheDevice(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params int
+	}{{KEMMLKEM768, 768}, {KEMMLKEM1024, 1024}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := LookupSuite(tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			device := newDevicePQ(t, tc.params)
+			pub, err := hpke.NewMLKEMPublicKey(device.Encapsulator())
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := s.Seal(pub.Bytes(), []byte("info"), []byte("share"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec, err := NewDecrypter(tc.name, nil, device)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pt, err := s.Open(dec, []byte("info"), payload)
+			if err != nil || !bytes.Equal(pt, []byte("share")) {
+				t.Fatalf("Open = %q, %v", pt, err)
+			}
+			if device.ops == 0 {
+				t.Fatal("the device was never asked to decapsulate: the key was used in process")
+			}
+		})
+	}
+}
+
+// TestNewDecrypter_P256HybridOpensThroughTheDevice does the same for the
+// hybrids over the NIST curves, which a FIPS deployment uses.
+func TestNewDecrypter_P256HybridOpensThroughTheDevice(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		curve  ecdh.Curve
+		params int
+	}{{KEMMLKEM768P256, ecdh.P256(), 768}, {KEMMLKEM1024P384, ecdh.P384(), 1024}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := LookupSuite(tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := tc.curve.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kx, pq := &deviceKX{key: key}, newDevicePQ(t, tc.params)
+			pub, err := hpke.NewHybridPublicKey(pq.Encapsulator(), key.PublicKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := s.Seal(pub.Bytes(), []byte("info"), []byte("share"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec, err := NewDecrypter(tc.name, kx, pq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pt, err := s.Open(dec, []byte("info"), payload)
+			if err != nil || !bytes.Equal(pt, []byte("share")) {
+				t.Fatalf("Open = %q, %v", pt, err)
+			}
+			if kx.ops == 0 || pq.ops == 0 {
+				t.Fatalf("device operations: agreement %d, decapsulation %d", kx.ops, pq.ops)
+			}
+		})
+	}
+}
+
+// TestNewDecrypter_MLKEMAndHybridRefusals pins that a suite with an ML-KEM
+// half takes exactly its own halves: a missing one, a stray one, one of
+// another parameter set and one on another curve are each refused.
+func TestNewDecrypter_MLKEMAndHybridRefusals(t *testing.T) {
+	p256, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdh.P384().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p521, err := ecdh.P521().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pq768, pq1024 := newDevicePQ(t, 768), newDevicePQ(t, 1024)
+	for _, tc := range []struct {
+		desc  string
+		suite string
+		kx    ecdh.KeyExchanger
+		pq    crypto.Decapsulator
+		isNil bool // ErrNilRecipientKey rather than a mismatch
+	}{
+		{"ML-KEM without a key", KEMMLKEM768, nil, nil, true},
+		{"ML-KEM with a key agreement", KEMMLKEM768, p256, pq768, false},
+		{"ML-KEM with only a key agreement", KEMMLKEM768, p256, nil, false},
+		{"ML-KEM-768 with an ML-KEM-1024 key", KEMMLKEM768, nil, pq1024, false},
+		{"ML-KEM-1024 with an ML-KEM-768 key", KEMMLKEM1024, nil, pq768, false},
+		{"hybrid without its key agreement", KEMMLKEM768P256, nil, pq768, true},
+		{"hybrid without its ML-KEM half", KEMMLKEM768P256, p256, nil, false},
+		{"P-256 hybrid with an ML-KEM-1024 half", KEMMLKEM768P256, p256, pq1024, false},
+		{"P-256 hybrid with the halves of the P-384 one", KEMMLKEM768P256, p384, pq1024, false},
+		{"P-384 hybrid with the halves of the P-256 one", KEMMLKEM1024P384, p256, pq768, false},
+		{"hybrid on a curve of no suite", KEMMLKEM768P256, p521, pq768, false},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			dec, err := NewDecrypter(tc.suite, tc.kx, tc.pq)
+			if dec != nil {
+				t.Fatal("a decrypter was returned with the refusal")
+			}
+			var mismatch *KEMKeyMismatchError
+			switch {
+			case tc.isNil && !errors.Is(err, ErrNilRecipientKey):
+				t.Fatalf("err = %v, want ErrNilRecipientKey", err)
+			case !tc.isNil && (!errors.As(err, &mismatch) || mismatch.Suite != tc.suite):
+				t.Fatalf("err = %v, want KEMKeyMismatchError for %s", err, tc.suite)
+			}
+		})
 	}
 }
 

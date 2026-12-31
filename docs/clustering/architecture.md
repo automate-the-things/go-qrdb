@@ -107,16 +107,18 @@ Where each identity comes from:
 |---|---|
 | This replica's own | derived from the certificate it holds (`WithRaftMTLS` for the SDK node; for `qrdbd`, `--tls-cert-file` or the certificate it enrolled or self-issued) |
 | Every other replica's | `raft.member_identities` (`--member-identities`), `replicaID=identity` specs the operator collects out of band |
+| The members of a cluster this node joined by a CSR | the reply that carried its certificate, from the member that signed it; a configured entry for the same replica takes precedence |
 
 A peer's identity is **never learned from the peer's own connection**: that
 would let any holder of a cluster certificate register itself as any replica,
-which is the attack identities close. The operator reads each node's identity
+which is the attack identities close. Discovery never gives one either. The
+operator reads each founder's identity
 from the certificate the CA issued (`qrdbd node-identity --cert FILE`, or
 `node.MemberIdentityFromPEM` in the SDK) before any node starts.
 
 A founding replica must name every member of the initial membership; a joining
-replica must name at least one existing member it will accept its bootstrap
-from. The discovery method is irrelevant: `raft.member_identities` is keyed by
+replica must know at least one existing member it will accept its bootstrap
+from, by its configuration or by its join reply. The discovery method is irrelevant: `raft.member_identities` is keyed by
 replica ID and applies to whatever membership discovery produces. A configured
 entry for the local replica that disagrees with its certificate is refused
 before the host is built.
@@ -139,8 +141,9 @@ certificate it presents, which is the one it was derived from.
 **go-quicraft commits every member's identity in the shard's membership**
 (`Membership.Identities`, read with `SyncGetShardMembership`) — seeded at
 bootstrap from the founders' `MemberIdentities`, and changed only by committed
-`*WithIdentity` config changes. go-qrdb keeps no identity store of its own; it
-reads identities from there. Every add path — `member add` / `AddReplica` on
+`*WithIdentity` config changes. go-qrdb reads identities from there first; the
+one record of its own is the [join ledger](#the-join-ledger), for a node that is
+admitted but no member yet. Every add path — `member add` / `AddReplica` on
 all six transports, rebalance, dynamic membership, the placement reconciler
 admitting and promoting followers, founding a multi-replica dedicated
 (IsolationRaft) database, and the admin shard start (`StartShard`, whose
@@ -151,11 +154,12 @@ are) — resolves the identity it commits the same way:
 |---|---|
 | already a member of the target shard (a promotion, a re-add) | the one that shard committed for it |
 | on a host that is a member of the system shard (every dedicated-shard replica, every rebalance target, a new system-shard replica ID at a member's address) | the one the system shard committed for that host, found by its Raft address |
-| on a brand-new node no committed membership names | **none available — refused** unless the operator supplies it |
+| on a node no committed membership names, admitted by a token or an approval | the one the join ledger records: the key a member signed the node's certificate for |
+| on any other brand-new node | **none available — refused** unless the operator supplies it |
 
 The operator may always supply the identity (the optional identity on
 `member add`); if it contradicts one the cluster already committed for that
-replica or host, the add is refused — for any shard, the system shard
+replica or host, or one the join ledger records for the node, the add is refused — for any shard, the system shard
 included. Every replica the system shard places at the address is consulted:
 if they carry different identities, the address does not name one host the
 cluster agrees on and the add is refused as ambiguous (a conflict: `409` /
@@ -169,17 +173,64 @@ host alone.
 **Rebalance never moves the system shard.** Every host is a member of it — its
 membership is where each host's identity is committed — so any destination the
 cluster can vouch for already hosts a replica, and one that does not is a
-brand-new node, which joins through `member add` with its identity. A planned
+brand-new node, which joins through `member add`. A planned
 system-shard move is refused with `*service.RebalanceSystemShardMoveError`, a
 move to a host that already hosts the shard with
 `*service.RebalanceTargetHostsReplicaError`, and a destination without a
 committed identity with `*service.MemberIdentityError`; each is logged and
-counted as a failed move. `CreateRebalancePlan` does not plan the first two. A brand-new node's identity has to come
-from outside the cluster for the reason above: the new node's own connection is
-exactly what cannot be trusted to say which replica it is. So adding a
-brand-new node to a running cluster is two steps — print its identity with
-`qrdbd node-identity --cert`, and pass it to `member add`; every later add of a
-replica on that host is automatic.
+counted as a failed move. `CreateRebalancePlan` does not plan the first two.
+
+### The join ledger
+
+A new node's identity cannot come from the node: its own connection is exactly
+what cannot be trusted to say which replica it is. It comes from whoever
+admitted the node, and the join ledger (`clusterenroll.MemberLedger`) keeps it
+until the node is a member. The ledger is the node's admission record under
+`__sys:cluster_join_identities/`, completed with the replica number and the
+member identity, beside the address the record is keyed by.
+
+| Source | Who writes the identity |
+|---|---|
+| A CSR a member signed, on a token or an approval | the signing member, from the public key it signed for |
+| `member add --identity` | the member that takes the call, once the add is committed |
+
+Nothing the joiner says about itself becomes an identity or an address: the
+address is the one its token or approval is bound to, whatever its request
+claims. The replica number is the joiner's to ask for, and it is refused if it
+is taken. A node with a certificate issued out of band has no record until
+`member add --identity` names its key (`qrdbd node-identity --cert`).
+
+The record supplies the identity and nothing else. `member add` still decides
+whether the node becomes a member, and the feature gate and the node's
+advertisement apply to it as to any other add.
+
+**The first record stands.** An address has one record by its key. A replica
+number and an identity each have one holder through a claim under
+`__sys:cluster_join_members/`, which counts only while the record of the node it
+names does, so a rolled-back join leaves nothing to clean up. A second record
+that contradicts the first is refused before anything is signed or added:
+
+- another identity for a recorded address, or for a replica number the system
+  shard committed: `*cluster.MemberIdentityConflictError`;
+- a replica number or an identity recorded for another address:
+  `*cluster.MemberAddressMismatchError`.
+
+Three records give way. One whose admission has lapsed still names its key, but
+the administrator may name another. One whose replica number or identity the
+system shard has removed vouches for nobody, since go-quicraft admits neither
+again: the node returns with a new key and a new number. One that only `member
+add` wrote does not stop a token from being minted for the address, but a
+joiner with another key is refused there while that member stands.
+
+Only the system shard's replica numbers are recorded; every other shard numbers
+its own replicas.
+
+**The reply names the members.** The signing member returns the identities the
+system shard has committed for its voters, observers and witnesses, over the
+connection the joiner already trusts for its certificate. The joiner keeps them
+in its data directory (`join-members`), written before the certificate, and
+adds them to its `MemberIdentities` at every start. A signing member that cannot
+read the committed membership admits nobody.
 
 ## Member-side CSR join (Key A, cluster CA)
 
