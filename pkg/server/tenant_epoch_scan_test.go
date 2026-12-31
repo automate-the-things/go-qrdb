@@ -30,10 +30,12 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -102,7 +104,7 @@ func newEpochScanFixture(t *testing.T) *epochScanFixture {
 
 // appDatabase lists the fixture's one raft database.
 func appDatabase(context.Context, string) ([]tenantDatabasePlace, error) {
-	return []tenantDatabasePlace{{name: "app", backend: database.BackendRaft}}, nil
+	return []tenantDatabasePlace{{name: "app", backend: database.BackendRaft, raftHost: database.RaftHostSystem}}, nil
 }
 
 func (f *epochScanFixture) scan(t *testing.T) *tenantEpochScan {
@@ -286,6 +288,8 @@ func TestTenantEpochScan_UnattributableFile(t *testing.T) {
 		{"store being re-encrypted", filepath.Join("db"+database.KeyedDirSuffix, "000001.sst"), nil, errEpochScanUnknown},
 		{"staging copy of a migration", filepath.Join("db"+database.KeyedDirSuffix+"-1f", "000001.sst"), nil, errEpochScanUnknown},
 		{"store kept from a migration", filepath.Join("db"+database.BackupDirSuffix, "000001.sst"), nil, errEpochScanUnknown},
+		{"empty snapshot data", filepath.Join(snap, database.SnapshotDataFile), nil, database.ErrEmptySnapshotData},
+		{"file store marker outside a file store", fileStoreMarker, []byte(fileStoreEncrypted), errEpochScanUnknown},
 		{"shard that is not running", filepath.Join("databases", "app", "shard-9", "000001.sst"), nil, errEpochScanUnstarted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -374,6 +378,64 @@ func TestTenantEpochScan_FilesMoveDuringScan(t *testing.T) {
 	}
 }
 
+// entryHook is a context that runs change when the walk has asked it for its
+// state at times: the walk asks once for each file and directory it meets.
+type entryHook struct {
+	context.Context
+	at     int
+	change func()
+}
+
+func (h *entryHook) Err() error {
+	if h.at--; h.at == 0 {
+		h.change()
+	}
+	return h.Context.Err()
+}
+
+// TestTenantEpochScan_FileMovesBehindWalk proves a file renamed from a
+// directory not listed yet into one already listed is found although the pass
+// met nothing new and missed nothing, also when the file system's clock is too
+// coarse for the directories' times to show the rename.
+func TestTenantEpochScan_FileMovesBehindWalk(t *testing.T) {
+	b := openScanBarrier(t, seal.NewMemoryBackend(), false)
+	for _, coarse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("coarse clock %v", coarse), func(t *testing.T) {
+			dir := t.TempDir()
+			a, z := filepath.Join(dir, "a"), filepath.Join(dir, "z")
+			if err := os.Mkdir(a, 0o700); err != nil {
+				t.Fatalf("Mkdir: %v", err)
+			}
+			writeEncrypted(t, b, filepath.Join(z, "1.sst"))
+			epoch := b.EpochBarrier().CurrentEpoch()
+			move := func() {
+				info, err := os.Lstat(a)
+				if err != nil {
+					t.Errorf("Lstat: %v", err)
+					return
+				}
+				if err := os.Rename(filepath.Join(z, "1.sst"), filepath.Join(a, "1.sst")); err != nil {
+					t.Errorf("Rename: %v", err)
+				}
+				if coarse {
+					for _, d := range []string{a, z} {
+						if err := os.Chtimes(d, info.ModTime(), info.ModTime()); err != nil {
+							t.Errorf("Chtimes: %v", err)
+						}
+					}
+				}
+			}
+			// The walk meets dir, a and z; the file moves before z is listed.
+			ctx := &entryHook{Context: context.Background(), at: 3, change: move}
+			got := epochSet{}
+			if err := (&tenantEpochScan{roots: []string{dir}}).files(ctx, got.add); err != nil {
+				t.Fatalf("files: %v", err)
+			}
+			wantEpochs(t, "moved file", got, epoch)
+		})
+	}
+}
+
 // fakeEpochHomes is a standalone node's home stores.
 type fakeEpochHomes struct {
 	dir     string
@@ -429,8 +491,8 @@ func TestTenantEpochScan_LocalDatabases(t *testing.T) {
 	writeEncrypted(t, f.tb.Barrier(), filepath.Join(dir, "000001.sst"))
 
 	places := []tenantDatabasePlace{
-		{name: "app", backend: database.BackendRaft},
-		{name: "local", backend: database.BackendPebble, dataDir: dir},
+		{name: "app", backend: database.BackendRaft, raftHost: database.RaftHostSystem},
+		{name: "local", backend: database.BackendPebble, dataDir: dir, walDir: dir},
 		{name: "scratch", backend: database.BackendMemory},
 	}
 	s, err := f.hosts.newTenantEpochScan(context.Background(), epochScanTenant,
@@ -442,6 +504,150 @@ func TestTenantEpochScan_LocalDatabases(t *testing.T) {
 		t.Fatalf("the scan does not read the database directory %s: %v", dir, s.roots)
 	}
 	wantEpochs(t, "local database", readEpochs(t, (&tenantEpochScan{roots: []string{dir}}).files), want)
+}
+
+// placesOf lists fixed databases.
+func placesOf(places ...tenantDatabasePlace) tenantDatabaseLister {
+	return func(context.Context, string) ([]tenantDatabasePlace, error) { return places, nil }
+}
+
+// TestTenantEpochScan_ExternalWALDir proves the log a Pebble database keeps
+// outside its data directory is read, and that one that is missing is an error.
+func TestTenantEpochScan_ExternalWALDir(t *testing.T) {
+	f := newEpochScanFixture(t)
+	dir, walDir := filepath.Join(t.TempDir(), "local"), filepath.Join(t.TempDir(), "wal", "local")
+	inStore := f.tb.Barrier().EpochBarrier().CurrentEpoch()
+	writeEncrypted(t, f.tb.Barrier(), filepath.Join(dir, "pebble", "000001.sst"))
+	inLog := rotateEpoch(t, f.tb)
+	writeEncrypted(t, f.tb.Barrier(), filepath.Join(walDir, "000002.log"))
+	rotateEpoch(t, f.tb)
+
+	databases := placesOf(tenantDatabasePlace{name: "local", backend: database.BackendPebble, dataDir: dir, walDir: walDir})
+	s, err := f.hosts.newTenantEpochScan(context.Background(), epochScanTenant, databases)
+	if err != nil {
+		t.Fatalf("newTenantEpochScan: %v", err)
+	}
+	wantEpochs(t, "database with its log elsewhere", readEpochs(t, s.files), inStore, inLog)
+
+	if err := os.RemoveAll(walDir); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if _, err := f.runAll(databases); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("scan with the log directory gone = %v; want %v", err, os.ErrNotExist)
+	}
+}
+
+// TestTenantEpochScan_TenantHostDatabase proves a raft database hosted on the
+// tenant's own Host is covered while that Host runs, and refused otherwise.
+func TestTenantEpochScan_TenantHostDatabase(t *testing.T) {
+	f := newEpochScanFixture(t)
+	hosted := placesOf(
+		tenantDatabasePlace{name: "app", backend: database.BackendRaft, raftHost: database.RaftHostSystem},
+		tenantDatabasePlace{name: "orders", backend: database.BackendRaft, raftHost: database.RaftHostTenant},
+	)
+	got, err := f.runAll(hosted)
+	if err != nil {
+		t.Fatalf("scan of a database on the tenant's running Host: %v", err)
+	}
+	wantEpochs(t, "tenant Host", got, f.tb.Barrier().EpochBarrier().CurrentEpoch())
+
+	if err := f.hosts.CloseAll(); err != nil {
+		t.Fatalf("CloseAll: %v", err)
+	}
+	if _, err := f.runAll(hosted); !errors.Is(err, errEpochScanUnstarted) {
+		t.Fatalf("scan with the tenant's Host stopped = %v; want %v", err, errEpochScanUnstarted)
+	}
+}
+
+// TestTenantEpochScan_FileStore proves every file the file backend writes is
+// recognized in a store it is using, that the store's epochs are named, and
+// that its plaintext marker is accepted only as the backend writes it.
+func TestTenantEpochScan_FileStore(t *testing.T) {
+	f := newEpochScanFixture(t)
+	dir := t.TempDir()
+	root := filepath.Join(dir, "file")
+	store, err := file.New(root, file.WithEncryptor(atrest.New(f.tb.Barrier())))
+	if err != nil {
+		t.Fatalf("file.New: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var want []uint64
+	for i := range 3 {
+		want = append(want, rotateEpoch(t, f.tb))
+		if err := store.Set(fmt.Appendf(nil, "k%d", i), []byte("v")); err != nil {
+			t.Fatalf("Set: %v", err)
+		}
+	}
+	batched := rotateEpoch(t, f.tb)
+	batch := store.Batch()
+	if err := errors.Join(batch.Set([]byte("b1"), []byte("v")), batch.Set([]byte("b2"), []byte("v")), batch.Commit()); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+	rotateEpoch(t, f.tb)
+
+	databases := placesOf(tenantDatabasePlace{name: "docs", backend: database.BackendFile, dataDir: dir})
+	s, err := f.hosts.newTenantEpochScan(context.Background(), epochScanTenant, databases)
+	if err != nil {
+		t.Fatalf("newTenantEpochScan: %v", err)
+	}
+	wantEpochs(t, "file store", readEpochs(t, s.files), append(want, batched)...)
+
+	marker := filepath.Join(root, fileStoreMarker)
+	for _, content := range []string{"", "4/plaintext", "3/encrypted", fileStoreEncrypted + "\n", "4"} {
+		writePlain(t, marker, []byte(content))
+		if _, err := f.runAll(databases); !errors.Is(err, errEpochScanUnknown) {
+			t.Errorf("scan with marker %q = %v; want %v", content, err, errEpochScanUnknown)
+		}
+	}
+	writePlain(t, marker, []byte(fileStoreEncrypted))
+	writePlain(t, filepath.Join(root, "sub", fileStoreMarker), []byte(fileStoreEncrypted))
+	if _, err := f.runAll(databases); !errors.Is(err, errEpochScanUnknown) {
+		t.Errorf("scan with a marker below the store's root = %v; want %v", err, errEpochScanUnknown)
+	}
+}
+
+// TestTenantEpochScan_SharedLogSnapshots proves the snapshots of a raft shard
+// that logs to the node's shared log are not counted for the tenant: the system
+// barrier's key encrypts them, so their epochs are its own.
+func TestTenantEpochScan_SharedLogSnapshots(t *testing.T) {
+	ctx := context.Background()
+	reg := newVolumePooledRegistry(t)
+	dataRoot, tb := registerVolumeTenant(t, reg, epochScanTenant)
+	for range 4 {
+		rotateEpoch(t, tb) // past every epoch the system barrier has
+	}
+	system := newTestSystemBarrier(t)
+	host, mux := newSharedTestHostAt(t, t.TempDir(), system)
+	src := newFakeRaftInfoSource()
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(), WithMultiplexLogDB(mux))
+	t.Cleanup(func() { _ = f.CloseAll() })
+	src.add(epochScanTenant, "app", epochScanShardID, dataRoot)
+	svcs, err := f.Services(ctx, epochScanTenant, "app")
+	if err != nil {
+		t.Fatalf("Services: %v", err)
+	}
+	inState := snapshotAt(t, tb, host, epochScanShardID, svcs.KV.Put)
+
+	shards, err := f.settledShards(epochScanTenant)
+	if err != nil || len(shards) != 1 {
+		t.Fatalf("settledShards = %d shards, %v; want 1", len(shards), err)
+	}
+	snap, err := mux.GetSnapshot(epochScanShardID, shards[0].replicaID)
+	if err != nil {
+		t.Fatalf("GetSnapshot: %v", err)
+	}
+	if _, under := pathUnder(snap.Filepath, shards[0].dataDir); !under {
+		t.Fatalf("snapshot %s is outside the shard's directory %s", snap.Filepath, shards[0].dataDir)
+	}
+	s := &tenantEpochScan{tenantID: epochScanTenant, barrier: tb.Barrier(), factory: f, shards: shards, roots: []string{shards[0].dataDir}}
+	if got := readEpochs(t, s.raftSnapshots); len(got) != 0 {
+		t.Errorf("the snapshots of a shard on the shared log named epochs %v of the tenant", got)
+	}
+	got := readEpochs(t, s.files)
+	wantEpochs(t, "state machine", got, inState)
+	if epoch := system.EpochBarrier().CurrentEpoch(); got[epoch] {
+		t.Errorf("the files named epoch %d, which is the system barrier's: %v", epoch, got)
+	}
 }
 
 // holdAll holds every tenant as mid-move.
@@ -471,7 +677,10 @@ func TestTenantEpochScan_Holds(t *testing.T) {
 		want      error
 	}{
 		{name: "object-store database", databases: one(tenantDatabasePlace{name: "far", backend: database.BackendObjstore}), want: errEpochScanRemote},
-		{name: "raft database not running", databases: one(tenantDatabasePlace{name: "late", backend: database.BackendRaft}), want: errEpochScanUnstarted},
+		{name: "raft database not running", databases: one(tenantDatabasePlace{name: "late", backend: database.BackendRaft, raftHost: database.RaftHostSystem}), want: errEpochScanUnstarted},
+		{name: "raft database with no host named", databases: one(tenantDatabasePlace{name: "app", backend: database.BackendRaft}), want: errEpochScanUnwired},
+		{name: "raft database on an unknown host", databases: one(tenantDatabasePlace{name: "app", backend: database.BackendRaft, raftHost: "other"}), want: errEpochScanUnknown},
+		{name: "Pebble database whose log is not located", databases: one(tenantDatabasePlace{name: "x", backend: database.BackendPebble, dataDir: t.TempDir()}), want: errEpochScanUnwired},
 		{name: "local database with no directory", databases: one(tenantDatabasePlace{name: "x", backend: database.BackendPebble}), want: errEpochScanUnwired},
 		{name: "unknown backend", databases: one(tenantDatabasePlace{name: "x", backend: "other"}), want: errEpochScanUnknown},
 		{name: "database list fails", databases: func(context.Context, string) ([]tenantDatabasePlace, error) { return nil, errList }, want: errList},
