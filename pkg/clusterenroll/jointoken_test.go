@@ -73,7 +73,7 @@ func TestJoinTokenErrors_Unwrap(t *testing.T) {
 
 func TestMintJoinToken_InvalidIdentityRefused(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	_, _, err := MintJoinToken(context.Background(), store, "", "node-1", time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "", "node-1", time.Hour, false)
 	var identErr *InvalidJoinIdentityError
 	if !errors.As(err, &identErr) {
 		t.Fatalf("MintJoinToken with an empty trust domain = %v, want *InvalidJoinIdentityError", err)
@@ -82,7 +82,7 @@ func TestMintJoinToken_InvalidIdentityRefused(t *testing.T) {
 
 func TestMintJoinToken_TTLTooShortRefused(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Second)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Second, false)
 	var ttlErr *JoinTokenTTLError
 	if !errors.As(err, &ttlErr) {
 		t.Fatalf("MintJoinToken with a too-short TTL = %v, want *JoinTokenTTLError", err)
@@ -91,7 +91,7 @@ func TestMintJoinToken_TTLTooShortRefused(t *testing.T) {
 
 func TestMintJoinToken_TTLTooLongRefused(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", 7*24*time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", 7*24*time.Hour, false)
 	var ttlErr *JoinTokenTTLError
 	if !errors.As(err, &ttlErr) {
 		t.Fatalf("MintJoinToken with a too-long TTL = %v, want *JoinTokenTTLError", err)
@@ -101,7 +101,7 @@ func TestMintJoinToken_TTLTooLongRefused(t *testing.T) {
 func TestMintJoinToken_DefaultTTLAppliedWhenZero(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
 	before := time.Now()
-	_, expiresAt, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", 0)
+	_, expiresAt, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", 0, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken with ttl=0: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestMintJoinToken_DefaultTTLAppliedWhenZero(t *testing.T) {
 
 func TestMintJoinToken_StorePutIfAbsentErrorSurfacesTyped(t *testing.T) {
 	store := &faultyJoinStore{AtomicKVStore: kvstore.NewMemoryKVStore(), failPutIfAbsentOnPrefix: joinTokenPrefix}
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	var storeErr *JoinTokenStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("MintJoinToken with a failing store = %v, want *JoinTokenStoreError", err)
@@ -122,7 +122,7 @@ func TestMintJoinToken_StorePutIfAbsentErrorSurfacesTyped(t *testing.T) {
 
 func TestMintJoinToken_DigestCollisionRefused(t *testing.T) {
 	store := &faultyJoinStore{AtomicKVStore: kvstore.NewMemoryKVStore(), forcePutIfAbsentFalseOnPrefix: joinTokenPrefix}
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	var collisionErr *JoinTokenCollisionError
 	if !errors.As(err, &collisionErr) {
 		t.Fatalf("MintJoinToken with a forced PutIfAbsent collision = %v, want *JoinTokenCollisionError", err)
@@ -156,7 +156,7 @@ func TestConsumeJoinToken_GetErrorSurfacesTyped(t *testing.T) {
 
 func TestConsumeJoinToken_CorruptRecordRefusedAndDeleted(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestConsumeJoinToken_CorruptRecordRefusedAndDeleted(t *testing.T) {
 
 func TestConsumeJoinToken_CompareAndDeleteErrorSurfacesTyped(t *testing.T) {
 	store := &faultyJoinStore{AtomicKVStore: kvstore.NewMemoryKVStore(), failCompareAndDeleteOnPrefix: joinTokenPrefix}
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -195,7 +195,7 @@ func TestConsumeJoinToken_CompareAndDeleteErrorSurfacesTyped(t *testing.T) {
 
 func TestConsumeJoinToken_LostRaceRefused(t *testing.T) {
 	store := &faultyJoinStore{AtomicKVStore: kvstore.NewMemoryKVStore(), forceCompareAndDeleteFalseOnPrefix: joinTokenPrefix}
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestConsumeJoinToken_LostRaceRefused(t *testing.T) {
 
 func TestConsumeJoinToken_ExpiredRefused(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", MinJoinTokenTTL)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", MinJoinTokenTTL, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestConsumeJoinToken_ExpiredRefused(t *testing.T) {
 
 func TestConsumeJoinToken_WrongTrustDomainRefused(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestConsumeJoinToken_IdentityAdmissionExistsErrorSurfacesTyped(t *testing.T
 	// fault must be injected only for the Consume call below, not the mint
 	// above.
 	backing := kvstore.NewMemoryKVStore()
-	token, _, err := MintJoinToken(context.Background(), backing, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), backing, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestConsumeJoinToken_IdentityAdmissionExistsErrorSurfacesTyped(t *testing.T
 // *JoinTokenStoreError.
 func TestMintJoinToken_IdentityAdmissionExistsErrorSurfacesTyped(t *testing.T) {
 	store := &faultyJoinStore{AtomicKVStore: kvstore.NewMemoryKVStore(), failGetOnPrefix: joinIdentityPrefix}
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	var storeErr *JoinTokenStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("MintJoinToken with a failing identity Get check = %v, want *JoinTokenStoreError", err)
@@ -291,7 +291,7 @@ func TestMintJoinToken_ExistingMemberRefused(t *testing.T) {
 		t.Fatalf("MarkJoinIdentityAdmitted: %v", err)
 	}
 
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	var existing *ExistingMemberError
 	if !errors.As(err, &existing) {
 		t.Fatalf("MintJoinToken for an already-admitted identity = %v, want *ExistingMemberError", err)
@@ -319,11 +319,11 @@ func TestConsumeJoinToken_AlreadyAdmittedIdentityRefused(t *testing.T) {
 	// otherwise-valid token can exist for an identity that becomes admitted
 	// is for both to have been minted before either was consumed -- the
 	// race ConsumeJoinToken's own check protects against.
-	tokenOne, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	tokenOne, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken (first): %v", err)
 	}
-	tokenTwo, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	tokenTwo, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken (second): %v", err)
 	}
@@ -711,14 +711,14 @@ func TestMintJoinToken_TreatsExpiredPendingReservationAsAbsent(t *testing.T) {
 	if err := store.Put(context.Background(), joinIdentityPrefix+identity, pendingValue(time.Now().Add(-time.Minute))); err != nil {
 		t.Fatalf("Put (stale pending): %v", err)
 	}
-	if _, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour); err != nil {
+	if _, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false); err != nil {
 		t.Fatalf("MintJoinToken with an expired pending reservation: %v", err)
 	}
 }
 
 func TestConsumeJoinToken_TreatsExpiredPendingReservationAsAbsent(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}
@@ -741,7 +741,7 @@ func TestMintJoinToken_RefusedByALivePendingReservation(t *testing.T) {
 	if err := store.Put(context.Background(), joinIdentityPrefix+identity, pendingValue(time.Now().Add(time.Hour))); err != nil {
 		t.Fatalf("Put (live pending): %v", err)
 	}
-	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	_, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	var existing *ExistingMemberError
 	if !errors.As(err, &existing) {
 		t.Fatalf("MintJoinToken with a live pending reservation = %v, want *ExistingMemberError", err)
@@ -750,7 +750,7 @@ func TestMintJoinToken_RefusedByALivePendingReservation(t *testing.T) {
 
 func TestConsumeJoinToken_RefusedByALivePendingReservation(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour)
+	token, _, err := MintJoinToken(context.Background(), store, "test.cluster", "node-1", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken: %v", err)
 	}

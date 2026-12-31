@@ -789,6 +789,23 @@ func (t *Transport) RetireJoinIdentity(ctx context.Context, nodeID, reason strin
 	return nil
 }
 
+// SetSystemNode records whether an admitted node is one of the system
+// tenant's own. Implements transport.SystemNodeSetter.
+func (t *Transport) SetSystemNode(ctx context.Context, replicaID uint64, systemNode bool) error {
+	if t.closed.Load() {
+		return &transport.ClosedError{}
+	}
+
+	payload, err := proto.Marshal(&pb.SetSystemNodeRequest{ReplicaId: replicaID, SystemNode: systemNode})
+	if err != nil {
+		return &transport.RequestError{Method: "SetSystemNode", Err: err}
+	}
+	_, err = t.call(ctx, "admin.SetSystemNode", payload)
+	return err
+}
+
+var _ transport.SystemNodeSetter = (*Transport)(nil)
+
 // RequestSnapshot triggers an asynchronous snapshot for the specified shard.
 func (t *Transport) RequestSnapshot(ctx context.Context, shardID uint64) error {
 	if t.closed.Load() {
@@ -1011,6 +1028,7 @@ func (t *Transport) MintJoinToken(ctx context.Context, req *transport.MintJoinTo
 	payload, err := proto.Marshal(&pb.MintJoinTokenRequest{
 		NodeId:     req.NodeID,
 		TtlSeconds: req.TTLSeconds,
+		SystemNode: req.SystemNode,
 	})
 	if err != nil {
 		return nil, &transport.RequestError{Method: "MintJoinToken", Err: err}
@@ -1122,12 +1140,12 @@ func (t *Transport) ListPendingJoinRequests(ctx context.Context) ([]*transport.P
 
 // ApproveJoinRequest binds id's queued CSR to an operator-chosen node
 // identity. Implements transport.JoinRequestReviewer.
-func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string) error {
+func (t *Transport) ApproveJoinRequest(ctx context.Context, id, nodeID string, systemNode bool) error {
 	if t.closed.Load() {
 		return &transport.ClosedError{}
 	}
 
-	payload, err := proto.Marshal(&pb.ApproveJoinRequestRequest{Id: id, NodeId: nodeID})
+	payload, err := proto.Marshal(&pb.ApproveJoinRequestRequest{Id: id, NodeId: nodeID, SystemNode: systemNode})
 	if err != nil {
 		return &transport.RequestError{Method: "ApproveJoinRequest", Err: err}
 	}

@@ -52,25 +52,27 @@ type fnAdminService struct {
 	requestSnapshotFn func(ctx context.Context, shardID uint64) error
 	drainFn           func(ctx context.Context) error
 	capabilitiesFn    func(ctx context.Context) (*capabilities.Capabilities, error)
-	mintJoinTokenFn   func(ctx context.Context, nodeID string, ttl time.Duration) (string, time.Time, error)
+	mintJoinTokenFn   func(ctx context.Context, nodeID string, ttl time.Duration, systemNode bool) (string, time.Time, error)
 
 	// addObserverMemberFn, when set, backs AddObserverMember (service.ObserverMemberAdder).
 	addObserverMemberFn func(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error
 	// listPendingJoinRequestsFn, approveJoinRequestFn and rejectJoinRequestFn,
 	// when set, back service.JoinRequestReviewer.
 	listPendingJoinRequestsFn func(ctx context.Context) ([]*service.PendingJoinRequest, error)
-	approveJoinRequestFn      func(ctx context.Context, id, nodeID string) error
+	approveJoinRequestFn      func(ctx context.Context, id, nodeID string, systemNode bool) error
 	rejectJoinRequestFn       func(ctx context.Context, id, reason string) error
 	// retireJoinIdentityFn, when set, backs RetireJoinIdentity (service.JoinIdentityRetirer).
 	retireJoinIdentityFn func(ctx context.Context, nodeID, reason string) error
+	// setSystemNodeFn, when set, backs SetSystemNode (service.SystemNodeSetter).
+	setSystemNodeFn func(ctx context.Context, replicaID uint64, systemNode bool) error
 }
 
 // MintJoinToken implements service.ClusterJoinTokenMinter. Absent a
 // mintJoinTokenFn, it reports *service.ClusterJoinTokenNotConfiguredError,
 // matching the real AdminService's behavior with no join-token store bound.
-func (m *fnAdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
+func (m *fnAdminService) MintJoinToken(ctx context.Context, nodeID string, ttl time.Duration, systemNode bool) (string, time.Time, error) {
 	if m.mintJoinTokenFn != nil {
-		return m.mintJoinTokenFn(ctx, nodeID, ttl)
+		return m.mintJoinTokenFn(ctx, nodeID, ttl, systemNode)
 	}
 	return "", time.Time{}, &service.ClusterJoinTokenNotConfiguredError{}
 }
@@ -783,8 +785,11 @@ func TestAdminJoinTokenMint_Success(t *testing.T) {
 	wantExpiry := time.Now().Add(2 * time.Hour).Truncate(time.Second)
 
 	adminSvc := &fnAdminService{
-		mintJoinTokenFn: func(_ context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
+		mintJoinTokenFn: func(_ context.Context, nodeID string, ttl time.Duration, systemNode bool) (string, time.Time, error) {
 			gotNodeID, gotTTL = nodeID, ttl
+			if systemNode {
+				t.Error("a mint without --system-node says the node is the system tenant's")
+			}
 			return "minted-token-value", wantExpiry, nil
 		},
 	}
@@ -847,7 +852,7 @@ func TestJoinTokenMintUnsupportedError(t *testing.T) {
 
 func TestAdminJoinTokenMint_ServiceError(t *testing.T) {
 	adminSvc := &fnAdminService{
-		mintJoinTokenFn: func(context.Context, string, time.Duration) (string, time.Time, error) {
+		mintJoinTokenFn: func(context.Context, string, time.Duration, bool) (string, time.Time, error) {
 			return "", time.Time{}, &service.ClusterJoinTokenNotConfiguredError{}
 		},
 	}

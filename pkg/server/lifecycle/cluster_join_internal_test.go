@@ -72,7 +72,7 @@ func TestRecordOwnJoinIdentity_FounderRefusesSubsequentMint(t *testing.T) {
 		t.Fatalf("recordOwnJoinIdentity: %v", err)
 	}
 
-	_, _, err := clusterenroll.MintJoinToken(context.Background(), store, trustDomain, nodeID, time.Hour)
+	_, _, err := clusterenroll.MintJoinToken(context.Background(), store, trustDomain, nodeID, time.Hour, false)
 	var existing *clusterenroll.ExistingMemberError
 	if !errors.As(err, &existing) {
 		t.Fatalf("MintJoinToken for a founder's ID = %v (%T), want *clusterenroll.ExistingMemberError", err, err)
@@ -109,7 +109,7 @@ func TestRecordOwnJoinIdentity_FreshIDStillMintable(t *testing.T) {
 		t.Fatalf("recordOwnJoinIdentity: %v", err)
 	}
 
-	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, trustDomain, "fresh-node", time.Hour)
+	token, _, err := clusterenroll.MintJoinToken(context.Background(), store, trustDomain, "fresh-node", time.Hour, false)
 	if err != nil {
 		t.Fatalf("MintJoinToken for a fresh node ID = %v, want success", err)
 	}

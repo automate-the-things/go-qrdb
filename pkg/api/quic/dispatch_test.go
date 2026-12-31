@@ -163,6 +163,7 @@ var expectedMethods = []string{
 	"admin.ApproveJoinRequest",
 	"admin.RejectJoinRequest",
 	"admin.RetireJoinIdentity",
+	"admin.SetSystemNode",
 
 	// MVCC (7)
 	"mvcc.PutWithLease",
@@ -511,7 +512,9 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// 228 = 226 + tenant.SetPlacementPolicy and tenant.GetPlacementPolicy
 	// (go-qrdb#2210).
 	// 230 = 228 + tenant.SetEnrollment and tenant.GetEnrollment (go-qrdb#2165).
-	const wantCount = 230
+	// 231 = 230 + admin.SetSystemNode, the record that a member's node is the
+	// system tenant's own (go-qrdb#3770).
+	const wantCount = 231
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}
@@ -602,7 +605,7 @@ func TestBuildHandlers_CategoryCounts(t *testing.T) {
 
 	expectedCounts := map[string]int{
 		"kv":       8,
-		"admin":    25,
+		"admin":    26,
 		"mvcc":     8,
 		"tx":       1,
 		"batch":    5,

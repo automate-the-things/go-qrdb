@@ -183,6 +183,7 @@ func (s *Server) buildHandlers() {
 	s.handleIf(adminOn, "admin.ApproveJoinRequest", permission.ClusterJoinToken, s.handleApproveJoinRequest)
 	s.handleIf(adminOn, "admin.RejectJoinRequest", permission.ClusterJoinToken, s.handleRejectJoinRequest)
 	s.handleIf(adminOn, "admin.RetireJoinIdentity", permission.ClusterJoinIdentityRetire, s.handleRetireJoinIdentity)
+	s.handleIf(adminOn, "admin.SetSystemNode", permission.AdminSystemNode, s.handleSetSystemNode)
 
 	// MVCC
 	s.handle("mvcc.PutWithLease", permission.MVCCPutWithLease, s.handlePutWithLease)

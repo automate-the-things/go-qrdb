@@ -114,7 +114,7 @@ func registerSOGrants() {
 		AuditRead, AuditQuery, AuditDelete, AuditVerify, AuditVerifyReplicated,
 		// Admin
 		AdminHealth, AdminStatus, AdminPeers,
-		AdminAddMember, AdminRemoveMember,
+		AdminAddMember, AdminSystemNode, AdminRemoveMember,
 		AdminSnapshot, AdminDrain, AdminCapabilities,
 		// Auth factor management
 		AuthFactorEnroll, AuthFactorList, AuthFactorRevoke,
@@ -252,7 +252,7 @@ func registerAdminGrants() {
 		VlogList, VlogAppend, VlogGet, VlogProof, VlogHead,
 		// Admin service
 		AdminHealth, AdminStatus, AdminPeers,
-		AdminAddMember, AdminRemoveMember,
+		AdminAddMember, AdminSystemNode, AdminRemoveMember,
 		AdminSnapshot, AdminDrain, AdminCapabilities,
 		// The platform's node-keyspace compaction policy. ScopeCross
 		// (cluster_admin_scope.go): only effective for the system tenant's

@@ -977,6 +977,23 @@ describe('admin join-request review', () => {
             ['POST', '/v1/cluster/join-identities/retire', { node_id: 'node-5', reason: 'decommissioned' }],
         ]);
     });
+
+    it('says of a node that it is the system tenant\'s on a token, an approval and a member', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ status: 'ok' });
+
+        await client.admin.mintJoinToken('node-4', 60, true);
+        await client.admin.approveJoinRequest('jr-1', 'node-4', true);
+        await client.admin.setSystemNode(4, true);
+        await client.admin.setSystemNode(4, false);
+
+        expect(calls.map((c) => [c.method, new URL(c.url).pathname, c.body])).toEqual([
+            ['POST', '/v1/cluster/join-tokens', { node_id: 'node-4', ttl_seconds: 60, system_node: true }],
+            ['POST', '/v1/cluster/join-requests/approve', { id: 'jr-1', node_id: 'node-4', system_node: true }],
+            ['POST', '/v1/cluster/members/system-node', { replica_id: 4, system_node: true }],
+            ['POST', '/v1/cluster/members/system-node', { replica_id: 4, system_node: false }],
+        ]);
+    });
 });
 
 describe('admin membership and shard controls', () => {

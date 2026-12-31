@@ -692,6 +692,7 @@ func TestServer_ToolRegistration(t *testing.T) {
 		"qrdb_approve_join_request",
 		"qrdb_reject_join_request",
 		"qrdb_retire_join_identity",
+		"qrdb_set_system_node",
 		// Registered unconditionally, like the kv/admin tools above, not
 		// gated behind a barrier service or migrator (go-qrdb#558): the
 		// handler itself refuses with a typed error when no

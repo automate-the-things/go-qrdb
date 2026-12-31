@@ -1150,6 +1150,11 @@ type AdminService struct {
 	// (BindMemberLedger); nil until the node has bound one.
 	memberLedger atomic.Pointer[clusterenroll.MemberLedger]
 
+	// systemNode decides and records who says that a node is the system
+	// tenant's (BindSystemNodeControls); nil until the server has bound it,
+	// and then every such act is refused.
+	systemNode atomic.Pointer[systemNodeControls]
+
 	// leaderTransferTimeout bounds TransferLeadership's wait for the named
 	// replica to take over; zero means defaultLeaderTransferWaitTimeout.
 	leaderTransferTimeout time.Duration

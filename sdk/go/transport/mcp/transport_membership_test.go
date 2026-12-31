@@ -43,6 +43,7 @@ var (
 	_ service.JoinRequestReviewer    = (*membershipAdmin)(nil)
 	_ service.ObserverMemberAdder    = (*membershipAdmin)(nil)
 	_ service.JoinIdentityRetirer    = (*membershipAdmin)(nil)
+	_ service.SystemNodeSetter       = (*membershipAdmin)(nil)
 )
 
 func (m *membershipAdmin) record(format string, args ...any) error {
@@ -58,8 +59,8 @@ func (m *membershipAdmin) TransferLeadership(_ context.Context, shardID, target 
 	return m.record("transfer %d %d", shardID, target)
 }
 
-func (m *membershipAdmin) MintJoinToken(_ context.Context, nodeID string, ttl time.Duration) (string, time.Time, error) {
-	if err := m.record("mint %s %s", nodeID, ttl); err != nil {
+func (m *membershipAdmin) MintJoinToken(_ context.Context, nodeID string, ttl time.Duration, systemNode bool) (string, time.Time, error) {
+	if err := m.record("mint %s %s %t", nodeID, ttl, systemNode); err != nil {
 		return "", time.Time{}, err
 	}
 	return "join-token", time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC), nil
@@ -72,8 +73,12 @@ func (m *membershipAdmin) ListPendingJoinRequests(context.Context) ([]*service.P
 	return m.pending, nil
 }
 
-func (m *membershipAdmin) ApproveJoinRequest(_ context.Context, id, nodeID string) error {
-	return m.record("approve %s %s", id, nodeID)
+func (m *membershipAdmin) ApproveJoinRequest(_ context.Context, id, nodeID string, systemNode bool) error {
+	return m.record("approve %s %s %t", id, nodeID, systemNode)
+}
+
+func (m *membershipAdmin) SetSystemNode(_ context.Context, replicaID uint64, systemNode bool) error {
+	return m.record("system-node %d %t", replicaID, systemNode)
 }
 
 func (m *membershipAdmin) RejectJoinRequest(_ context.Context, id, reason string) error {
@@ -150,7 +155,7 @@ func TestMCP_Membership_EveryVerbReachesTheService(t *testing.T) {
 		pending[0].NodeURI != "spiffe://db.example.com/node/n4" || !pending[0].SubmittedAt.Equal(submitted) {
 		t.Fatalf("ListPendingJoinRequests = %+v", pending)
 	}
-	if err := tr.ApproveJoinRequest(ctx, "req-1", "n4"); err != nil {
+	if err := tr.ApproveJoinRequest(ctx, "req-1", "n4", false); err != nil {
 		t.Fatalf("ApproveJoinRequest: %v", err)
 	}
 	if err := tr.RejectJoinRequest(ctx, "req-2", "unknown host"); err != nil {
@@ -166,7 +171,7 @@ func TestMCP_Membership_EveryVerbReachesTheService(t *testing.T) {
 		"observer 1 5 10.0.0.5:63001 n5",
 		"observer 1 6 10.0.0.6:63001 ",
 		`retire n3 "decommissioned"`,
-		"mint n4 10m0s",
+		"mint n4 10m0s false",
 	}
 	if len(admin.calls) < len(want) {
 		t.Fatalf("calls = %q", admin.calls)
@@ -177,9 +182,35 @@ func TestMCP_Membership_EveryVerbReachesTheService(t *testing.T) {
 		}
 	}
 	tail := admin.calls[len(want)+1:]
-	wantTail := []string{"list", "approve req-1 n4", `reject req-2 "unknown host"`, `reject req-3 ""`}
+	wantTail := []string{"list", "approve req-1 n4 false", `reject req-2 "unknown host"`, `reject req-3 ""`}
 	if fmt.Sprint(tail) != fmt.Sprint(wantTail) {
 		t.Fatalf("calls after the default-ttl mint = %q, want %q", tail, wantTail)
+	}
+}
+
+// TestMCP_Membership_SystemNode: a token, an approval and the verb each carry
+// to the service that the node is the system tenant's.
+func TestMCP_Membership_SystemNode(t *testing.T) {
+	admin := &membershipAdmin{mockAdminService: newMockAdminService()}
+	tr := connectMembership(t, admin)
+	ctx := context.Background()
+
+	if _, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4", TTLSeconds: 60, SystemNode: true}); err != nil {
+		t.Fatalf("MintJoinToken: %v", err)
+	}
+	if err := tr.ApproveJoinRequest(ctx, "req-1", "n4", true); err != nil {
+		t.Fatalf("ApproveJoinRequest: %v", err)
+	}
+	if err := tr.SetSystemNode(ctx, 4, true); err != nil {
+		t.Fatalf("SetSystemNode(true): %v", err)
+	}
+	if err := tr.SetSystemNode(ctx, 4, false); err != nil {
+		t.Fatalf("SetSystemNode(false): %v", err)
+	}
+
+	want := []string{"mint n4 1m0s true", "approve req-1 n4 true", "system-node 4 true", "system-node 4 false"}
+	if fmt.Sprint(admin.calls) != fmt.Sprint(want) {
+		t.Fatalf("calls = %q, want %q", admin.calls, want)
 	}
 }
 
@@ -193,7 +224,8 @@ func TestMCP_Membership_RefusalsAndClosed(t *testing.T) {
 		"TransferLeadership": tr.TransferLeadership(ctx, 1, 2),
 		"AddObserverMember":  tr.AddObserverMember(ctx, 1, 5, "a", ""),
 		"RetireJoinIdentity": tr.RetireJoinIdentity(ctx, "n3", ""),
-		"ApproveJoinRequest": tr.ApproveJoinRequest(ctx, "r", "n"),
+		"ApproveJoinRequest": tr.ApproveJoinRequest(ctx, "r", "n", true),
+		"SetSystemNode":      tr.SetSystemNode(ctx, 4, true),
 		"RejectJoinRequest":  tr.RejectJoinRequest(ctx, "r", ""),
 	} {
 		if err == nil {
@@ -214,7 +246,8 @@ func TestMCP_Membership_RefusalsAndClosed(t *testing.T) {
 	requireClosed(t, tr.TransferLeadership(ctx, 1, 2))
 	requireClosed(t, tr.AddObserverMember(ctx, 1, 5, "a", ""))
 	requireClosed(t, tr.RetireJoinIdentity(ctx, "n3", ""))
-	requireClosed(t, tr.ApproveJoinRequest(ctx, "r", "n"))
+	requireClosed(t, tr.ApproveJoinRequest(ctx, "r", "n", true))
+	requireClosed(t, tr.SetSystemNode(ctx, 4, true))
 	requireClosed(t, tr.RejectJoinRequest(ctx, "r", ""))
 	_, err := tr.MintJoinToken(ctx, &transport.MintJoinTokenRequest{NodeID: "n4"})
 	requireClosed(t, err)

@@ -934,11 +934,19 @@ export class RestClient implements Client {
                 });
                 return resp.compaction;
             },
-            mintJoinToken: async (nodeId: string, ttlSeconds?: number): Promise<MintJoinTokenResponse> => {
+            mintJoinToken: async (
+                nodeId: string,
+                ttlSeconds?: number,
+                systemNode?: boolean,
+            ): Promise<MintJoinTokenResponse> => {
                 this.ensureConnected();
                 return this.fetchJSON<MintJoinTokenResponse>('/v1/cluster/join-tokens', {
                     method: 'POST',
-                    ...jsonBody({ node_id: nodeId, ttl_seconds: ttlSeconds ?? 0 }),
+                    ...jsonBody({
+                        node_id: nodeId,
+                        ttl_seconds: ttlSeconds ?? 0,
+                        ...(systemNode ? { system_node: true } : {}),
+                    }),
                 });
             },
             // REST is an authenticated remote transport: the server
@@ -951,11 +959,18 @@ export class RestClient implements Client {
                 );
                 return resp.requests ?? [];
             },
-            approveJoinRequest: async (id: string, nodeId: string): Promise<void> => {
+            approveJoinRequest: async (id: string, nodeId: string, systemNode?: boolean): Promise<void> => {
                 this.ensureConnected();
                 await this.fetchJSON<unknown>('/v1/cluster/join-requests/approve', {
                     method: 'POST',
-                    ...jsonBody({ id, node_id: nodeId }),
+                    ...jsonBody({ id, node_id: nodeId, ...(systemNode ? { system_node: true } : {}) }),
+                });
+            },
+            setSystemNode: async (replicaId: number, systemNode: boolean): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchJSON<unknown>('/v1/cluster/members/system-node', {
+                    method: 'POST',
+                    ...jsonBody({ replica_id: replicaId, system_node: systemNode }),
                 });
             },
             rejectJoinRequest: async (id: string, reason: string): Promise<void> => {

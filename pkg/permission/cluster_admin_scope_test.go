@@ -21,7 +21,7 @@ import "testing"
 // SO -- who could remove replicas from the system shard.
 func TestClusterAdminPermissions_AreCrossScope(t *testing.T) {
 	for _, p := range []Permission{
-		AdminAddMember, AdminRemoveMember, AdminDrain, AdminSnapshot,
+		AdminAddMember, AdminSystemNode, AdminRemoveMember, AdminDrain, AdminSnapshot,
 		AdminStartShard, AdminStopShard, AdminShardState, AdminTopology,
 		AdminReplicaState, AdminNodeCompaction, AdminStateHash, AdminFeatureWithdraw,
 		RebalanceExecute, RebalancePlan, RebalanceReport, RebalanceStats,
@@ -30,6 +30,28 @@ func TestClusterAdminPermissions_AreCrossScope(t *testing.T) {
 		if got, err := LookupScope(p); err != nil || got != ScopeCross {
 			t.Errorf("%s: scope = %v (err %v), want ScopeCross", p, got, err)
 		}
+	}
+}
+
+// TestSystemNode_IsCrossScope pins who says that a node is the system
+// tenant's: the permission reaches the system tenant only, and the built-in
+// roles that hold it are those that hold admin:add_member.
+func TestSystemNode_IsCrossScope(t *testing.T) {
+	if got, err := LookupScope(AdminSystemNode); err != nil || got != ScopeCross {
+		t.Fatalf("%s: scope = %v (err %v), want ScopeCross", AdminSystemNode, got, err)
+	}
+	holders := 0
+	for r := range builtinRoles {
+		adds := HasRoleGrant(r, AdminAddMember)
+		if holds := HasRoleGrant(r, AdminSystemNode); holds != adds {
+			t.Errorf("role %s holds %s = %v, want %v as for %s", r, AdminSystemNode, holds, adds, AdminAddMember)
+		}
+		if adds {
+			holders++
+		}
+	}
+	if holders == 0 {
+		t.Fatalf("no built-in role holds %s", AdminAddMember)
 	}
 }
 
