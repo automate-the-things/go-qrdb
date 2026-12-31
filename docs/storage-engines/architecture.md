@@ -76,8 +76,9 @@ two keys are two byte strings.
 
 Each key's record is named by the
 **hex SHA-256 digest of the key** in a plaintext store, and by the **hex
-HMAC-SHA-256 ([RFC 2104](https://www.rfc-editor.org/rfc/rfc2104)) of the key
-under the store's record-name key** in an encrypted one (stdlib
+HMAC-SHA-256 ([RFC 2104](https://www.rfc-editor.org/rfc/rfc2104)) of an
+algorithm header and the key, under the store's record-name key** in an
+encrypted one (stdlib
 `crypto/sha256` and `crypto/hmac`; no hand-rolled hashing; see "At-rest
 encryption" below). Either name is sharded two levels deep by the first four hex characters (two
 characters per level: 256 subdirectories per level, 65,536 leaf directories
@@ -115,13 +116,13 @@ content:
 
 **Format version marker.** `New` writes a marker (`.qrdb-file-format`,
 naming the current format version and the store's at-rest posture,
-`4/encrypted` or `4/plaintext`) into a directory it finds empty, and
+`5/encrypted` or `5/plaintext`) into a directory it finds empty, and
 refuses to open a NON-empty directory that lacks one or names a different
 version (`FormatMarkerMissingError`, `FormatVersionMismatchError`) — a
 validity check, not migration code. A marker naming the other posture is
 refused too (`AtRestMismatchError`); see "At-rest encryption" below. A
 directory written in any other layout, or in a future format this binary
-predates, is refused rather than silently misread: a version-3 directory
+predates, is refused rather than silently misread: a version-4 directory
 fails at open with `FormatVersionMismatchError`. "Non-empty" ignores
 `lost+found`: a filesystem's own mount-root directory, never written by this
 engine, so a mount root that holds nothing else is a fresh mount, not
@@ -221,19 +222,19 @@ What a `file` store leaves on disk under the seal:
 | Artefact | At rest |
 |---|---|
 | record file, `[keyLen:4 BE][key][value]` | ciphertext: the key and the value alike |
-| record file name | the hex HMAC-SHA-256 of the key under the store's record-name key, sharded two levels deep: without the barrier no name can be computed for a guessed key, and two stores holding the same keys share no name |
-| `.qrdb-file-names` | ciphertext: the record-name key, 32 random bytes minted with the store's first write |
+| record file name | the hex HMAC-SHA-256 of the record-name key's algorithm header and the key, under the store's record-name key, sharded two levels deep: without the barrier no name can be computed for a guessed key, and two stores holding the same keys share no name |
+| `.qrdb-file-names` | ciphertext: an [algorithm header](../at-rest-algorithm-parameters/engineering.md) naming the MAC, then the record-name key, 32 random bytes minted with the store's first write |
 | commit journal | ciphertext |
-| `.qrdb-file-format` | plaintext, `4/encrypted`: it says how every other file is read, so it is readable before that choice is made, and holds nothing about the data |
+| `.qrdb-file-format` | plaintext, `5/encrypted`: it says how every other file is read, so it is readable before that choice is made, and holds nothing about the data |
 | record count and sizes | visible, as Pebble's file count and sizes are |
 
 **Posture is fixed per directory.** The marker records whether the store was
-written through the barrier. Opening a `4/plaintext` store with an encryptor,
-or a `4/encrypted` store without one, fails with `AtRestMismatchError`
+written through the barrier. Opening a `5/plaintext` store with an encryptor,
+or a `5/encrypted` store without one, fails with `AtRestMismatchError`
 naming both. Pebble's encrypting file system passes a pre-existing plaintext
 file through on read; the file engine refuses the whole store instead, so a
 store never serves plaintext records beside encrypted ones. A store created
-under strategy `none` is `4/encrypted`: the format is the encrypted one and
+under strategy `none` is `5/encrypted`: the format is the encrypted one and
 only the key is credential-free. A store written by another format version
 is refused at open; there is no migration code.
 
@@ -244,6 +245,14 @@ a record's name needs the record-name key, which is read through the barrier.
 Once read, the key is held for the engine's life. A store that has never been
 written has no key file and so no records; its reads find nothing and mint no
 key.
+
+**The record-name MAC.** The key file's header names the MAC, and the engine
+builds it from there. The header's bytes go into the MAC before the key of the
+record, so the same key under another header names no record of the store. A
+key file without a header, or whose header names an algorithm this build does
+not have, anything besides a MAC, or a MAC whose tag is not 32 bytes, fails
+every record read and write with the error of `pkg/crypto/algparams` and the
+file's path.
 
 **Re-encryption.** A node encryption migration — `barrier enable-encryption`,
 or any recycle of the node's key — moves a `file` node store to the new key
