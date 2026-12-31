@@ -32,6 +32,12 @@ type Endpoint = quiclink.Endpoint
 // Peer is one connection to another party.
 type Peer = quiclink.Peer
 
+// Stream is one bidirectional stream of a Peer.
+type Stream = quiclink.Stream
+
+// StreamHandler serves one stream the peer opened.
+type StreamHandler = quiclink.StreamHandler
+
 // ConfigError reports a configuration New refuses.
 type ConfigError = quiclink.ConfigError
 
@@ -43,6 +49,10 @@ type PeerRefusedError = quiclink.PeerRefusedError
 
 // PeerUnreachableError reports a dial that made no connection.
 type PeerUnreachableError = quiclink.PeerUnreachableError
+
+// UnknownProtocolError reports a stream whose protocol the far end does not
+// serve.
+type UnknownProtocolError = quiclink.UnknownProtocolError
 
 // New returns an endpoint on the socket of its configuration.
 var New = quiclink.New

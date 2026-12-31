@@ -17,8 +17,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
+	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -358,6 +363,126 @@ func TestHostShardSnapshotProvider_SnapshotShard_ExportPollsUntilAvailable(t *te
 	}
 }
 
+// TestHostShardSnapshotProvider_FencedSnapshotWaitsOutAnOlderSnapshot
+// models quicraft's snapshot slot: an automatic snapshot prepared before the
+// caller's fence is still saving when the fenced capture requests its own.
+// The unfenced provider exports the older snapshot the concurrent request
+// saves; the fenced one retries until its own request saves the fenced
+// state and exports that.
+func TestHostShardSnapshotProvider_FencedSnapshotWaitsOutAnOlderSnapshot(t *testing.T) {
+	newHost := func() *mockSnapshotHost {
+		host := newMockSnapshotHost()
+		var mu sync.Mutex
+		saved := "auto@5" // already saved before the fence
+		inProgress := 2   // the auto snapshot of index 5 holds the slot this long
+		host.requestFn = func(_ context.Context, _ uint64, _ quicraft.SnapshotOption) (uint64, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if inProgress > 0 {
+				inProgress--
+				return 0, quicraft.ErrSnapshotInProgress
+			}
+			saved = "fenced@9"
+			return 9, nil
+		}
+		host.exportFn = func(_ context.Context, _ uint64, w io.Writer) error {
+			mu.Lock()
+			defer mu.Unlock()
+			_, err := w.Write([]byte(saved))
+			return err
+		}
+		return host
+	}
+
+	unfenced, err := NewHostShardSnapshotProvider(newHost(),
+		WithSnapshotPollInterval(time.Millisecond), WithSnapshotPollTimeout(time.Minute),
+	).SnapshotShard(context.Background(), 4)
+	if err != nil {
+		t.Fatalf("unfenced SnapshotShard: %v", err)
+	}
+	if string(unfenced) != "auto@5" {
+		t.Fatalf("unfenced provider exported %q; the model expects the older snapshot", unfenced)
+	}
+
+	host := newHost()
+	data, err := NewHostShardSnapshotProvider(host, WithFencedSnapshot(),
+		WithSnapshotPollInterval(time.Millisecond), WithSnapshotPollTimeout(time.Minute),
+	).SnapshotShard(context.Background(), 4)
+	if err != nil {
+		t.Fatalf("fenced SnapshotShard: %v", err)
+	}
+	if string(data) != "fenced@9" {
+		t.Fatalf("fenced provider exported %q, want the snapshot of the fenced state", data)
+	}
+	if got := host.requestCalls.Load(); got != 3 {
+		t.Fatalf("fenced provider made %d snapshot requests, want 3", got)
+	}
+}
+
+// TestHostShardSnapshotProvider_FencedSnapshotTimesOut: a slot that stays
+// held past the poll timeout fails the fenced capture rather than exporting
+// a snapshot that may predate the fence.
+func TestHostShardSnapshotProvider_FencedSnapshotTimesOut(t *testing.T) {
+	host := newMockSnapshotHost()
+	host.requestFn = func(_ context.Context, _ uint64, _ quicraft.SnapshotOption) (uint64, error) {
+		return 0, quicraft.ErrSnapshotInProgress
+	}
+	_, err := NewHostShardSnapshotProvider(host, WithFencedSnapshot(),
+		WithSnapshotPollInterval(time.Millisecond), WithSnapshotPollTimeout(20*time.Millisecond),
+	).SnapshotShard(context.Background(), 4)
+	var timeout *ShardSnapshotTimeoutError
+	if !errors.As(err, &timeout) {
+		t.Fatalf("fenced SnapshotShard = %v, want ShardSnapshotTimeoutError", err)
+	}
+	if host.exportCalls.Load() != 0 {
+		t.Fatal("fenced SnapshotShard exported a snapshot after its own request never ran")
+	}
+}
+
+// TestHostShardSnapshotProvider_FencedSnapshotRetryRefusals: a fenced retry
+// ends with the caller's context, or with the first refusal that is not a held
+// slot, and exports nothing either way.
+func TestHostShardSnapshotProvider_FencedSnapshotRetryRefusals(t *testing.T) {
+	requestErr := errors.New("shard closed")
+	for name, tc := range map[string]struct {
+		second func(cancel context.CancelFunc) error
+		want   error
+	}{
+		"context canceled": {func(cancel context.CancelFunc) error { cancel(); return quicraft.ErrSnapshotInProgress }, context.Canceled},
+		"request refused":  {func(context.CancelFunc) error { return requestErr }, requestErr},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			host := newMockSnapshotHost()
+			host.requestFn = func(context.Context, uint64, quicraft.SnapshotOption) (uint64, error) {
+				if host.requestCalls.Load() == 1 {
+					return 0, quicraft.ErrSnapshotInProgress
+				}
+				return 0, tc.second(cancel)
+			}
+			// The interval outlasts the few instructions between the cancel
+			// and the wait, so only the canceled context can end that wait.
+			_, err := NewHostShardSnapshotProvider(host, WithFencedSnapshot(),
+				WithSnapshotPollInterval(50*time.Millisecond), WithSnapshotPollTimeout(time.Minute),
+			).SnapshotShard(ctx, 4)
+			var snapErr *ShardSnapshotError
+			if !errors.As(err, &snapErr) || snapErr.Op != "request" || snapErr.ShardID != 4 {
+				t.Fatalf("fenced SnapshotShard = %v, want ShardSnapshotError of the request for shard 4", err)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("fenced SnapshotShard = %v, want it to wrap %v", err, tc.want)
+			}
+			if got := host.requestCalls.Load(); got != 2 {
+				t.Fatalf("snapshot requests = %d, want 2", got)
+			}
+			if host.exportCalls.Load() != 0 {
+				t.Fatal("fenced SnapshotShard exported a snapshot after its own request never ran")
+			}
+		})
+	}
+}
+
 func TestHostShardSnapshotProvider_SnapshotShard_ExportTimesOut(t *testing.T) {
 	host := newMockSnapshotHost()
 	host.requestFn = func(_ context.Context, _ uint64, _ quicraft.SnapshotOption) (uint64, error) {
@@ -648,7 +773,7 @@ func TestHostShardSnapshotProvider_RestoreShardOnline_Success(t *testing.T) {
 	}
 }
 
-func TestHostShardSnapshotProvider_RestoreShardOnline_IdempotentOutOfDateStillRestarts(t *testing.T) {
+func TestHostShardSnapshotProvider_RestoreShardOnline_StaleSnapshotRefusedStillRestarts(t *testing.T) {
 	host := newMockSnapshotHost()
 	host.importFn = func(_ context.Context, _ uint64, _ io.Reader, _ ...quicraft.ImportOption) error {
 		return logdb.ErrSnapshotOutOfDate
@@ -657,14 +782,96 @@ func TestHostShardSnapshotProvider_RestoreShardOnline_IdempotentOutOfDateStillRe
 	provider := NewHostShardSnapshotProvider(host, WithShardRestarter(restarter))
 
 	err := provider.(OnlineShardRestorer).RestoreShardOnline(context.Background(), 1000, []byte("data"))
-	if err != nil {
-		t.Fatalf("expected logdb.ErrSnapshotOutOfDate to be tolerated as already-applied, got error: %v", err)
+	var stale *StaleSnapshotImportError
+	if !errors.As(err, &stale) || stale.ShardID != 1000 {
+		t.Fatalf("expected *StaleSnapshotImportError for shard 1000, got %v", err)
+	}
+	if !errors.Is(err, logdb.ErrSnapshotOutOfDate) {
+		t.Fatalf("expected the refusal to wrap logdb.ErrSnapshotOutOfDate, got %v", err)
 	}
 	if restarter.stopCalls.Load() != 1 {
 		t.Fatalf("expected StopForRestore called once, got %d", restarter.stopCalls.Load())
 	}
 	if restarter.restartCalls.Load() != 1 {
-		t.Fatalf("expected RestartAfterRestore called once even for the idempotent no-op, got %d", restarter.restartCalls.Load())
+		t.Fatalf("expected RestartAfterRestore called once even for a refused stale import, got %d", restarter.restartCalls.Load())
+	}
+}
+
+// The refusal matches logdb.ErrSnapshotOutOfDate also when it carries no cause.
+func TestStaleSnapshotImportError_MatchesOutOfDateWithoutCause(t *testing.T) {
+	if err := (&StaleSnapshotImportError{ShardID: 5}); !errors.Is(err, logdb.ErrSnapshotOutOfDate) {
+		t.Fatalf("%v does not match logdb.ErrSnapshotOutOfDate", err)
+	}
+}
+
+// A stale import whose restart also fails may have left the shard down, so it
+// is the rollback error, not the refusal that promises an unchanged shard.
+func TestHostShardSnapshotProvider_RestoreShardOnline_StaleSnapshotRestartFails(t *testing.T) {
+	host := newMockSnapshotHost()
+	host.importFn = func(context.Context, uint64, io.Reader, ...quicraft.ImportOption) error {
+		return logdb.ErrSnapshotOutOfDate
+	}
+	restartErr := errors.New("restart failed")
+	restarter := &fakeShardRestarter{restartFn: func(context.Context, uint64) error { return restartErr }}
+	provider := NewHostShardSnapshotProvider(host, WithShardRestarter(restarter))
+
+	err := provider.(OnlineShardRestorer).RestoreShardOnline(context.Background(), 1000, []byte("data"))
+	var rollback *OnlineRestoreRollbackError
+	if !errors.As(err, &rollback) || !errors.Is(rollback.RestartErr, restartErr) {
+		t.Fatalf("RestoreShardOnline = %v, want OnlineRestoreRollbackError carrying the restart failure", err)
+	}
+}
+
+// TestHostShardSnapshotProvider_RestoreShardOnline_CanceledRestoreStillRestarts:
+// the caller's context ends while the shard is stopped. A restart under that
+// context would fail and leave the shard down.
+func TestHostShardSnapshotProvider_RestoreShardOnline_CanceledRestoreStillRestarts(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	host := newMockSnapshotHost()
+	host.importFn = func(ctx context.Context, _ uint64, _ io.Reader, _ ...quicraft.ImportOption) error {
+		cancel()
+		return ctx.Err()
+	}
+	restarter := &fakeShardRestarter{restartFn: func(ctx context.Context, _ uint64) error { return ctx.Err() }}
+	provider := NewHostShardSnapshotProvider(host, WithShardRestarter(restarter))
+
+	err := provider.(OnlineShardRestorer).RestoreShardOnline(ctx, 1000, []byte("data"))
+	var snapErr *ShardSnapshotError
+	if !errors.As(err, &snapErr) || snapErr.Op != "import" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("RestoreShardOnline = %v, want the canceled import, with the shard restarted", err)
+	}
+	if got := restarter.restartCalls.Load(); got != 1 {
+		t.Fatalf("RestartAfterRestore calls = %d, want 1", got)
+	}
+}
+
+// TestWithTenantHost_MarksTheProvider: shard ShardKV of an isolated tenant's
+// own host is that tenant's data, so it is restored online; every other guard
+// still holds there. Without the option the shard is refused
+// (TestHostShardSnapshotProvider_RestoreShardOnline_SystemShardRefused).
+func TestWithTenantHost_MarksTheProvider(t *testing.T) {
+	host := newMockSnapshotHost()
+	restarter := &fakeShardRestarter{}
+	provider := NewHostShardSnapshotProvider(host, WithTenantHost(), WithShardRestarter(restarter))
+
+	if err := provider.(OnlineShardRestorer).RestoreShardOnline(context.Background(), shard.ShardKV, []byte("data")); err != nil {
+		t.Fatalf("RestoreShardOnline of a tenant host's ShardKV: %v", err)
+	}
+	if stops, imports, restarts := restarter.stopCalls.Load(), host.importCalls.Load(), restarter.restartCalls.Load(); stops != 1 || imports != 1 || restarts != 1 {
+		t.Fatalf("stop, import, restart calls = %d, %d, %d; want one of each", stops, imports, restarts)
+	}
+
+	host.membershipFn = func(context.Context, uint64) (*quicraft.Membership, error) {
+		return &quicraft.Membership{Nodes: map[uint64]string{1: "a", 2: "b"}}, nil
+	}
+	err := provider.(OnlineShardRestorer).RestoreShardOnline(context.Background(), shard.ShardKV, []byte("data"))
+	var replicated *OnlineRestoreReplicatedShardError
+	if !errors.As(err, &replicated) {
+		t.Fatalf("RestoreShardOnline of a replicated tenant shard = %v, want OnlineRestoreReplicatedShardError", err)
+	}
+	if got := restarter.stopCalls.Load(); got != 1 {
+		t.Fatalf("StopForRestore calls = %d after a refused restore, want still 1", got)
 	}
 }
 
@@ -836,6 +1043,11 @@ func TestShardSnapshotErrors_Messages(t *testing.T) {
 			name:     "ShardSnapshotTimeoutError",
 			err:      &ShardSnapshotTimeoutError{ShardID: 5, Timeout: 10 * time.Second},
 			expected: "service: shard snapshot export for shard 5 timed out after 10s waiting for a concurrently requested snapshot to become available",
+		},
+		{
+			name:     "StaleSnapshotImportError",
+			err:      &StaleSnapshotImportError{ShardID: 5},
+			expected: "service: restore of shard 5 refused: the snapshot is not newer than the one the shard already holds",
 		},
 		{
 			name:     "OnlineRestoreSystemShardError",
@@ -1199,5 +1411,870 @@ func TestLocalUnitProvider_WithSerialSharesTheLock(t *testing.T) {
 	p := n.provider()
 	if got := p.WithSerial(&mu); got != p || p.serial != &mu {
 		t.Fatal("WithSerial did not take the lock")
+	}
+}
+
+// snapStore is a store whose snapshots are counted while open and fail as
+// set: to open, to read or to close.
+type snapStore struct {
+	storage.Storage
+	snapErr, iterErr, closeErr error
+	open                       int
+}
+
+func (s *snapStore) Snapshot() (storage.Snapshot, error) {
+	if s.snapErr != nil {
+		return nil, s.snapErr
+	}
+	sn, err := s.Storage.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	s.open++
+	return &countedSnapshot{Snapshot: sn, s: s}, nil
+}
+
+type countedSnapshot struct {
+	storage.Snapshot
+	s *snapStore
+}
+
+func (c *countedSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return &faultIterator{Iterator: c.Snapshot.NewIterator(opts), r: &faultReader{iterErr: c.s.iterErr}}
+}
+
+func (c *countedSnapshot) Close() error {
+	c.s.open--
+	return errors.Join(c.Snapshot.Close(), c.s.closeErr)
+}
+
+type unitSources = func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error)
+
+func fixedSources(srcs ...StandaloneUnitSource) unitSources {
+	return func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) { return srcs, nil }
+}
+
+// listedInTurn gives each call the next listing, and the last one again
+// once they run out.
+func listedInTurn(calls *int, listings ...[]StandaloneUnitSource) unitSources {
+	return func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		srcs := listings[min(*calls, len(listings)-1)]
+		*calls++
+		return srcs, nil
+	}
+}
+
+func TestLocalUnitProvider_CaptureFaults(t *testing.T) {
+	ctx := context.Background()
+	acme := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	acmeDB := func(dbs ...string) []BackupUnit {
+		return []BackupUnit{{Kind: BackupUnitTenant, TenantID: "acme", Databases: dbs}}
+	}
+	trailFile := func(t *testing.T) string {
+		file := filepath.Join(t.TempDir(), "audit.trail")
+		if err := os.WriteFile(file, []byte("trail"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	for name, tc := range map[string]struct {
+		// first and second are the faults of the stores of tenants acme and
+		// beta.
+		first, second snapStore
+		// sources, when set, replaces the listing of acme and beta.
+		sources  func(acme, beta StandaloneUnitSource) unitSources
+		fenceErr error
+		audit    func(t *testing.T) string
+		units    []BackupUnit
+		want     error
+		text     string
+	}{
+		"sources fail": {
+			sources: func(_, _ StandaloneUnitSource) unitSources {
+				return func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) { return nil, errCaptureFault }
+			},
+			want: errCaptureFault, text: "list the node's backup units: ",
+		},
+		"sources fail at the cut": {
+			sources: func(acme, _ StandaloneUnitSource) unitSources {
+				calls := 0
+				return func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+					if calls++; calls > 1 {
+						return nil, errCaptureFault
+					}
+					return []StandaloneUnitSource{acme}, nil
+				}
+			},
+			want: errCaptureFault, text: "at the cut",
+		},
+		"unit gone at the cut": {
+			sources: func(acme, beta StandaloneUnitSource) unitSources {
+				return listedInTurn(new(int), []StandaloneUnitSource{acme, beta}, []StandaloneUnitSource{beta})
+			},
+			units: []BackupUnit{acme}, text: "holds no unit tenant/acme",
+		},
+		"node lists no unit": {
+			sources: func(_, _ StandaloneUnitSource) unitSources { return fixedSources() },
+			text:    "no unit to capture",
+		},
+		"unit listed twice": {
+			sources: func(acme, _ StandaloneUnitSource) unitSources { return fixedSources(acme, acme) },
+			text:    "lists unit tenant/acme twice",
+		},
+		"unit without a store": {
+			sources: func(acme, _ StandaloneUnitSource) unitSources { return fixedSources(acme, tenantSource("bare", nil)) },
+			text:    "unit tenant/bare has no store",
+		},
+		"empty request":    {units: []BackupUnit{}, text: "no unit to capture"},
+		"unknown unit":     {units: []BackupUnit{acme, {Kind: BackupUnitTenant, TenantID: "nobody"}}, text: "holds no unit tenant/nobody"},
+		"requested twice":  {units: []BackupUnit{acme, acme}, text: "unit tenant/acme is requested twice"},
+		"unknown database": {units: acmeDB("default", "lost"), text: `unit tenant/acme holds no database "lost"`},
+		"unplaced database": {
+			sources: func(acme, _ StandaloneUnitSource) unitSources {
+				acme.DatabasePrefix = nil
+				return fixedSources(acme)
+			},
+			audit: trailFile, units: acmeDB("default"), text: "no key prefixes to select databases by",
+		},
+		"fence":          {fenceErr: errCaptureFault, want: errCaptureFault, text: "write fence"},
+		"store snapshot": {second: snapStore{snapErr: errCaptureFault}, want: errCaptureFault, text: "unit tenant/beta: open its snapshot"},
+		"store dump":     {first: snapStore{iterErr: errCaptureFault}, audit: trailFile, want: errCaptureFault, text: "unit tenant/acme: dump its records"},
+		"snapshot close": {first: snapStore{closeErr: errCaptureFault}, want: errCaptureFault, text: "unit tenant/acme: close its snapshot"},
+		"audit trail under a file": {
+			audit: func(t *testing.T) string { return filepath.Join(trailFile(t), "audit.trail") },
+			text:  "open the audit trail",
+		},
+		"audit trail not a file": {
+			audit: func(t *testing.T) string { return t.TempDir() },
+			text:  "is not a regular file",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.first.Storage, tc.second.Storage = memory.NewStorage(), memory.NewStorage()
+			first, second := tenantSource("acme", &tc.first), tenantSource("beta", &tc.second)
+			sources := fixedSources(first, second)
+			if tc.sources != nil {
+				sources = tc.sources(first, second)
+			}
+			audit := ""
+			if tc.audit != nil {
+				audit = tc.audit(t)
+			}
+			held := 0
+			p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) {
+				if tc.fenceErr != nil {
+					return nil, tc.fenceErr
+				}
+				held++
+				return func() { held-- }, nil
+			}), sources, audit)
+
+			c, err := p.Capture(ctx, tc.units)
+			if c != nil || err == nil || !strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("Capture = %v, %v; want an error with %q", c, err, tc.text)
+			}
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Errorf("Capture error %v does not wrap its cause", err)
+			}
+			if held != 0 {
+				t.Errorf("the failed capture left the fence held %d times", held)
+			}
+			if !p.serial.TryLock() {
+				t.Error("the failed capture left the provider locked")
+			}
+			if tc.first.open != 0 || tc.second.open != 0 {
+				t.Errorf("the failed capture left %d and %d snapshots open", tc.first.open, tc.second.open)
+			}
+		})
+	}
+}
+
+// TestLocalUnitProvider_CaptureIsTheCut checks that a capture holds what the
+// node held at the fence: the release itself writes to every store and to
+// the trail, and replaces the trail file, before the capture reads them.
+func TestLocalUnitProvider_CaptureIsTheCut(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		trail     bool
+		units     []BackupUnit
+		wantUnits []BackupUnit
+		wantKeys  [][]string
+	}{
+		"whole node": {
+			trail:     true,
+			wantUnits: []BackupUnit{{Kind: BackupUnitSystem}, {Kind: BackupUnitTenant, TenantID: "acme"}, {Kind: BackupUnitTenant, TenantID: "zeta"}},
+			wantKeys:  [][]string{{"default/1", "other/1", "second/1"}, {"default/1", "other/1", "second/1"}, {"default/1", "other/1", "second/1"}},
+		},
+		"named units, no trail": {
+			units:     []BackupUnit{{Kind: BackupUnitTenant, TenantID: "zeta"}, {Kind: BackupUnitSystem, Databases: []string{"second"}}},
+			wantUnits: []BackupUnit{{Kind: BackupUnitTenant, TenantID: "zeta"}, {Kind: BackupUnitSystem, Databases: []string{"second"}}},
+			wantKeys:  [][]string{{"default/1", "other/1", "second/1"}, {"second/1"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newStandaloneNode(t, "zeta", "acme")
+			stores := []storage.Storage{n.system, n.tenants["zeta"], n.tenants["acme"]}
+			for _, k := range []string{"default/1", "second/1", "other/1"} {
+				n.put(t, k, "v", stores...)
+			}
+			const trail = "events before the cut"
+			if tc.trail {
+				if err := os.WriteFile(n.audit, []byte(trail), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := n.provider()
+			fence := p.fence
+			p.fence = BackupFenceFunc(func(ctx context.Context) (func(), error) {
+				release, err := fence.Acquire(ctx)
+				return func() {
+					release()
+					n.put(t, "default/1", "changed", stores...)
+					n.put(t, "second/2", "late", stores...)
+					next := n.audit + ".next"
+					if err := os.WriteFile(next, []byte("EVENTS OF ANOTHER TRAIL FILE"), 0o600); err != nil {
+						t.Error(err)
+					}
+					if err := os.Rename(next, n.audit); err != nil {
+						t.Error(err)
+					}
+				}, err
+			})
+
+			c, err := p.Capture(ctx, tc.units)
+			if err != nil {
+				t.Fatalf("Capture: %v", err)
+			}
+			wantTrail := ""
+			if tc.trail {
+				wantTrail = trail
+			}
+			if string(c.Audit) != wantTrail || c.AuditOffset != int64(len(wantTrail)) {
+				t.Errorf("captured trail = %q up to %d, want %q", c.Audit, c.AuditOffset, wantTrail)
+			}
+			if len(c.Units) != len(tc.wantUnits) {
+				t.Fatalf("captured %d units, want %d", len(c.Units), len(tc.wantUnits))
+			}
+			atCut := memory.NewStorage()
+			for _, k := range []string{"default/1", "second/1", "other/1"} {
+				if err := atCut.Set([]byte(k), []byte("v")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, u := range c.Units {
+				want := tc.wantUnits[i]
+				if u.Unit.Name() != want.Name() || !slices.Equal(u.Unit.Databases, want.Databases) {
+					t.Errorf("unit %d = %s %v, want %s %v", i, u.Unit.Name(), u.Unit.Databases, want.Name(), want.Databases)
+				}
+				wantListed := []string{"default"}
+				if want.Kind == BackupUnitSystem {
+					wantListed = []string{"default", "second"}
+				}
+				if !slices.Equal(u.Listed, wantListed) {
+					t.Errorf("%s: listed %v, want %v", want.Name(), u.Listed, wantListed)
+				}
+				store, shard, catalog, vectors, err := decodeUnitParts(u.Data)
+				if err != nil || len(shard)+len(catalog)+len(vectors) != 0 {
+					t.Fatalf("%s: decodeUnitParts = %q, %q, %q, %v; want only a store part", want.Name(), shard, catalog, vectors, err)
+				}
+				if got := dumpedKeys(t, store, atCut); !slices.Equal(got, tc.wantKeys[i]) {
+					t.Errorf("%s: captured %q, want %q", want.Name(), got, tc.wantKeys[i])
+				}
+			}
+		})
+	}
+}
+
+// TestLocalUnitProvider_CaptureReadsTheSourcesAtTheCut checks that a capture
+// reads the sources listed under the fence, not those listed before it: a
+// tenant removed and created again has another store under the same name, and
+// the system unit excludes the records of a tenant created since.
+func TestLocalUnitProvider_CaptureReadsTheSourcesAtTheCut(t *testing.T) {
+	stale, current, system := memory.NewStorage(), memory.NewStorage(), memory.NewStorage()
+	for _, err := range []error{
+		stale.Set([]byte("removed"), []byte("v")), current.Set([]byte("kept"), []byte("v")),
+		system.Set([]byte("own"), []byte("v")), system.Set([]byte("t/new/secret"), []byte("v")),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sys := StandaloneUnitSource{Unit: BackupUnit{Kind: BackupUnitSystem}, Store: system}
+	excluding := sys
+	excluding.Exclude = [][]byte{[]byte("t/new/")}
+	p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
+		listedInTurn(new(int), []StandaloneUnitSource{tenantSource("acme", stale), sys}, []StandaloneUnitSource{tenantSource("acme", current), excluding}), "")
+	c, err := p.Capture(context.Background(), []BackupUnit{{Kind: BackupUnitTenant, TenantID: "acme"}, {Kind: BackupUnitSystem}})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	for i, want := range []struct {
+		store storage.Storage
+		keys  []string
+	}{{current, []string{"kept"}}, {system, []string{"own"}}} {
+		part, _, _, _, err := decodeUnitParts(c.Units[i].Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := dumpedKeys(t, part, want.store); !slices.Equal(got, want.keys) {
+			t.Errorf("%s: captured %q, want %q", c.Units[i].Unit.Name(), got, want.keys)
+		}
+	}
+}
+
+// A capture holds the mutex it shares with a restore from its first listing
+// until its snapshots are open, and holds it no longer once it returns.
+func TestLocalUnitProvider_CaptureHoldsSerialForTheWholeCut(t *testing.T) {
+	var serial sync.Mutex
+	var steps []string
+	held := func(step string) {
+		steps = append(steps, step)
+		if serial.TryLock() {
+			serial.Unlock()
+			t.Errorf("%s: a restore could run during the cut", step)
+		}
+	}
+	src := tenantSource("acme", memory.NewStorage())
+	p := NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) {
+		held("acquire the fence")
+		return func() { held("release the fence") }, nil
+	}), func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		held("list")
+		return []StandaloneUnitSource{src}, nil
+	}, "").WithSerial(&serial)
+	if _, err := p.Capture(context.Background(), nil); err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if want := []string{"list", "acquire the fence", "list", "release the fence"}; !slices.Equal(steps, want) {
+		t.Errorf("steps = %q, want %q", steps, want)
+	}
+	if !serial.TryLock() {
+		t.Error("the capture still holds the mutex after it returned")
+	}
+}
+
+// TestLocalUnitProvider_CaptureTakenAgainWhenTheUnitsChange checks the
+// whole-node capture's membership: a tenant or database that appears before
+// the fence has the capture taken again, a bounded number of times, and an
+// order the node lists differently does not.
+func TestLocalUnitProvider_CaptureTakenAgainWhenTheUnitsChange(t *testing.T) {
+	tenant := func(id string, dbs ...string) StandaloneUnitSource {
+		src := tenantSource(id, memory.NewStorage())
+		src.Unit.Databases = dbs
+		return src
+	}
+	a, b := tenant("a", "x", "y"), tenant("b", "x")
+	one, two := []StandaloneUnitSource{a}, []StandaloneUnitSource{a, b}
+	for name, tc := range map[string]struct {
+		listings  [][]StandaloneUnitSource
+		wantCalls int
+		wantUnits int // 0: refused
+	}{
+		"unchanged":           {[][]StandaloneUnitSource{two}, 2, 2},
+		"another order":       {[][]StandaloneUnitSource{two, {b, tenant("a", "y", "x")}}, 2, 2},
+		"a tenant created":    {[][]StandaloneUnitSource{one, two}, 4, 2},
+		"a database created":  {[][]StandaloneUnitSource{one, {tenant("a", "x", "y", "z")}}, 4, 1},
+		"settles at the last": {[][]StandaloneUnitSource{one, two, one, two, one, one}, 6, 1},
+		"never settles":       {[][]StandaloneUnitSource{one, two, one, two, one, two}, 6, 0},
+	} {
+		calls, held := 0, 0
+		fence := BackupFenceFunc(func(context.Context) (func(), error) {
+			held++
+			return func() { held-- }, nil
+		})
+		c, err := NewLocalUnitProvider(fence, listedInTurn(&calls, tc.listings...), "").Capture(context.Background(), nil)
+		if calls != tc.wantCalls || held != 0 {
+			t.Errorf("%s: listed %d times with the fence held %d times after, want %d and 0", name, calls, held, tc.wantCalls)
+		}
+		if tc.wantUnits == 0 {
+			var ce *BackupCreateError
+			if c != nil || !errors.As(err, &ce) || !errors.Is(err, errUnitsChanged) {
+				t.Errorf("%s: Capture = %v, %v; want the changing units refused", name, c, err)
+			}
+			continue
+		}
+		if err != nil || len(c.Units) != tc.wantUnits {
+			t.Errorf("%s: Capture = %v, %v; want %d units", name, c, err, tc.wantUnits)
+		}
+	}
+}
+
+// TestCaptureCut_ReadRefusesAShortTrail checks that a trail cut short after
+// its offset was recorded fails the capture, and that a trail file already
+// closed is reported.
+func TestCaptureCut_ReadRefusesAShortTrail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.trail")
+	if err := os.WriteFile(path, []byte("trail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, size, err := openTrail(path)
+	if err != nil || size != 5 {
+		t.Fatalf("openTrail = %d, %v; want 5 bytes", size, err)
+	}
+	c := &captureCut{trail: f, offset: size}
+	if err := os.Truncate(path, 2); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := c.read(context.Background()); out != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("read = %v, %v; want the short trail refused", out, err)
+	}
+	if err := c.close(); err != nil {
+		t.Errorf("close: %v", err)
+	}
+	if err := c.close(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("a second close = %v; want the closed trail reported, as the first close closed it", err)
+	}
+}
+
+// mapSink is a BackupSink double shared by two services, so a backup taken
+// on one node can be read on another.
+type mapSink struct {
+	mu     sync.Mutex
+	infos  map[string]BackupInfo
+	shards map[string]map[uint64][]byte
+	envs   map[string]*BackupEnvelope
+}
+
+func newMapSink() *mapSink {
+	return &mapSink{infos: map[string]BackupInfo{}, shards: map[string]map[uint64][]byte{}, envs: map[string]*BackupEnvelope{}}
+}
+
+func (m *mapSink) Write(_ context.Context, info BackupInfo, shards map[uint64][]byte, env *BackupEnvelope) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.infos[info.ID], m.shards[info.ID], m.envs[info.ID] = info, shards, env
+	return nil
+}
+
+func (m *mapSink) ReadInfo(_ context.Context, id string) (*BackupInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	info, ok := m.infos[id]
+	if !ok {
+		return nil, &BackupNotFoundError{ID: id}
+	}
+	return &info, nil
+}
+
+func (m *mapSink) ReadShards(_ context.Context, id string) (map[uint64][]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shards[id], nil
+}
+
+func (m *mapSink) ReadEnvelope(_ context.Context, id string) (*BackupEnvelope, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.envs[id], nil
+}
+
+func (m *mapSink) List(context.Context) ([]BackupInfo, error) { return nil, nil }
+func (m *mapSink) Delete(context.Context, string) error       { return nil }
+
+// failingSink stores nothing: every write fails.
+type failingSink struct{ *mapSink }
+
+func (failingSink) Write(context.Context, BackupInfo, map[uint64][]byte, *BackupEnvelope) error {
+	return errCaptureFault
+}
+
+// oneShardProvider is a raft ShardSnapshotProvider double with one shard.
+type oneShardProvider struct{ data []byte }
+
+func (p *oneShardProvider) AvailableShards(context.Context) ([]uint64, error) {
+	return []uint64{1}, nil
+}
+
+func (p *oneShardProvider) SnapshotShard(context.Context, uint64) ([]byte, error) {
+	return p.data, nil
+}
+
+func (p *oneShardProvider) RestoreShard(_ context.Context, _ uint64, data []byte) error {
+	p.data = data
+	return nil
+}
+
+// captureFunc is a StandaloneUnitProvider that only captures.
+type captureFunc func(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error)
+
+func (captureFunc) Units(context.Context) ([]BackupUnit, error) { return nil, errCaptureFault }
+
+func (f captureFunc) Capture(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+	return f(ctx, units)
+}
+
+// failingWrap is a keywrap provider that hands a key back as it is, and
+// fails from the wrap numbered failFrom on.
+type failingWrap struct{ calls, failFrom int }
+
+func (*failingWrap) ProviderID() string { return "failing" }
+
+func (w *failingWrap) Wrap(_ context.Context, _ string, dek []byte) ([]byte, error) {
+	if w.calls++; w.calls >= w.failFrom {
+		return nil, errCaptureFault
+	}
+	return bytes.Clone(dek), nil
+}
+
+func (*failingWrap) Unwrap(_ context.Context, _ string, wrapped []byte) ([]byte, error) {
+	return bytes.Clone(wrapped), nil
+}
+
+func standaloneOpts(t *testing.T) BackupOptions {
+	t.Helper()
+	return BackupOptions{Destination: "local", KeyRef: writeTestKeyFile(t, 41)}
+}
+
+func newStandaloneService(t *testing.T, units StandaloneUnitProvider, opts ...BackupServiceOption) *BackupService {
+	t.Helper()
+	return mustNewBackupService(t, nil, append([]BackupServiceOption{WithStandaloneUnits(units)}, opts...)...).(*BackupService)
+}
+
+// openStandaloneBackup authenticates backup id's manifest and decrypts every
+// unit it names, by unit name: a tenant's under the unit's own key, which
+// the backup's key must not stand in for, and the others under the backup's.
+func openStandaloneBackup(t *testing.T, svc *BackupService, id string) (*backupManifest, map[string][]byte) {
+	t.Helper()
+	ctx := context.Background()
+	entry, err := svc.loadEntry(ctx, id)
+	if err != nil {
+		t.Fatalf("loadEntry: %v", err)
+	}
+	backupGCM, manifest, err := svc.resolveManifest(ctx, entry, "")
+	if err != nil {
+		t.Fatalf("resolveManifest: %v", err)
+	}
+	if len(manifest.Units) != len(entry.shards) || len(manifest.Shards) != len(entry.shards) {
+		t.Fatalf("the manifest names %d units and %d artifacts, the backup holds %d", len(manifest.Units), len(manifest.Shards), len(entry.shards))
+	}
+	provider, err := keywrap.Lookup(svc.keyWrapRegistry(), manifest.ProviderID)
+	if err != nil {
+		t.Fatalf("keywrap.Lookup: %v", err)
+	}
+	out := map[string][]byte{}
+	for i, u := range manifest.Units {
+		name := BackupUnit{Kind: u.Kind, TenantID: u.TenantID}.Name()
+		stored := entry.shards[u.Artifact]
+		if digest := shardDigest(stored); u.Digest != digest || manifest.Shards[i] != (backupManifestShard{ShardID: u.Artifact, Digest: digest}) {
+			t.Errorf("unit %s: the manifest's digests do not match its artifact", name)
+		}
+		aad := buildShardAAD(id, entry.info.Destination, u.Artifact, entry.envelope.FormatVersion)
+		gcm := backupGCM
+		if isTenant := u.Kind == BackupUnitTenant; isTenant != (len(u.WrappedDEK) > 0) {
+			t.Fatalf("unit %s: wrapped key of %d bytes; want one for a tenant's unit only", name, len(u.WrappedDEK))
+		} else if isTenant {
+			if _, err := decryptShard(backupGCM, aad, stored); err == nil {
+				t.Errorf("unit %s opens under the backup's key", name)
+			}
+			dek, err := provider.Unwrap(ctx, manifest.KeyRef, u.WrappedDEK)
+			if err != nil {
+				t.Fatalf("unit %s: unwrap its key: %v", name, err)
+			}
+			if gcm, err = newShardGCM(dek); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, err := decryptShard(gcm, aad, stored)
+		if err != nil {
+			t.Fatalf("unit %s: decrypt it: %v", name, err)
+		}
+		if _, dup := out[name]; dup {
+			t.Errorf("unit %s is in the backup twice", name)
+		}
+		out[name] = data
+	}
+	return manifest, out
+}
+
+// unitRecords is the records of a unit's store part.
+func unitRecords(t *testing.T, unit []byte) map[string]string {
+	t.Helper()
+	storePart, _, _, _, err := decodeUnitParts(unit)
+	if err != nil {
+		t.Fatalf("decodeUnitParts: %v", err)
+	}
+	out := map[string]string{}
+	for r := bytes.NewReader(storePart); r.Len() > 0; {
+		key, err := readUvarintBytes(r)
+		if err != nil {
+			t.Fatalf("read a record's key: %v", err)
+		}
+		val, err := readUvarintBytes(r)
+		if err != nil {
+			t.Fatalf("read the value of %q: %v", key, err)
+		}
+		out[string(key)] = string(val)
+	}
+	return out
+}
+
+func TestStandaloneBackup_ConsistentPointUnderWriters(t *testing.T) {
+	src := newStandaloneNode(t, "acme", "globex")
+	svc := newStandaloneService(t, src.provider())
+	stores := []storage.Storage{src.system, src.tenants["acme"], src.tenants["globex"]}
+
+	stop := make(chan struct{})
+	started := make(chan struct{})
+	done := make(chan int)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				done <- i
+				return
+			default:
+			}
+			src.put(t, fmt.Sprintf("default/k%06d", i), fmt.Sprintf("v%d", i), stores...)
+			if i == 50 {
+				close(started)
+			}
+		}
+	}()
+	<-started
+	info, err := svc.CreateBackup(context.Background(), standaloneOpts(t))
+	close(stop)
+	written := <-done
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	_, units := openStandaloneBackup(t, svc, info.ID)
+	sys := unitRecords(t, units["system"])
+	if len(sys) < 51 || len(sys) > written {
+		t.Fatalf("the backup holds %d records, want the 51 written before it and at most the %d ever written", len(sys), written)
+	}
+	for i := range len(sys) {
+		if k := fmt.Sprintf("default/k%06d", i); sys[k] != fmt.Sprintf("v%d", i) {
+			t.Fatalf("the system unit is not a prefix of the acknowledged writes at %s", k)
+		}
+	}
+	for _, name := range []string{"tenant/acme", "tenant/globex"} {
+		if got := unitRecords(t, units[name]); !maps.Equal(got, sys) {
+			t.Errorf("%s holds %d records, system %d: not one consistent point", name, len(got), len(sys))
+		}
+	}
+	if len(units) != 3 {
+		t.Errorf("the backup holds %d units, want 3: the node has no audit trail", len(units))
+	}
+}
+
+// TestStandaloneBackup_FullBackupHoldsTheUnitsAtTheFence creates a tenant
+// after the backup lists the node's units but before its fence: the whole
+// node backup holds the units at the cut, the new tenant's and its databases
+// among them, and the audit trail up to the cut.
+func TestStandaloneBackup_FullBackupHoldsTheUnitsAtTheFence(t *testing.T) {
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/s1", "sys", src.system)
+	src.put(t, "default/a1", "acme", src.tenants["acme"])
+	if err := os.WriteFile(src.audit, []byte("trail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	created := false
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		if !created {
+			created = true
+			late := memory.NewStorage()
+			src.put(t, "default/l1", "late", late)
+			src.mu.Lock()
+			src.tenants["late"] = late
+			src.mu.Unlock()
+		}
+		src.fence.Lock()
+		return src.fence.Unlock, nil
+	})
+	sink := newMapSink()
+	svc := newStandaloneService(t, NewLocalUnitProvider(fence, src.sources, src.audit), WithBackupSink(sink))
+	info, err := svc.CreateBackup(context.Background(), standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	// Another service over the same sink reads it: the backup is whole in
+	// the repository, not only in the memory of the node that took it.
+	reader := newStandaloneService(t, newStandaloneNode(t).provider(), WithBackupSink(sink))
+	manifest, units := openStandaloneBackup(t, reader, info.ID)
+	if manifest.RunMode != BackupRunModeStandalone || !manifest.WholeNode || manifest.AuditOffset != 5 {
+		t.Errorf("manifest = mode %q, whole node %t, audit offset %d; want standalone, true, 5", manifest.RunMode, manifest.WholeNode, manifest.AuditOffset)
+	}
+	var names []string
+	for _, u := range manifest.Units {
+		names = append(names, BackupUnit{Kind: u.Kind, TenantID: u.TenantID}.Name()+" "+strings.Join(u.Databases, ","))
+	}
+	if want := []string{"system default,second", "tenant/acme default", "tenant/late default", "audit "}; !slices.Equal(names, want) {
+		t.Errorf("the manifest's units = %q, want %q", names, want)
+	}
+	for name, store := range map[string]storage.Storage{"system": src.system, "tenant/acme": src.tenants["acme"], "tenant/late": src.tenants["late"]} {
+		if got, want := unitRecords(t, units[name]), dumpStore(t, store); !maps.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	if got := string(units["audit"]); got != "trail" {
+		t.Errorf("the audit unit = %q, want the trail", got)
+	}
+	if bytes.Equal(manifest.Units[1].WrappedDEK, manifest.Units[2].WrappedDEK) {
+		t.Error("two tenants' units share one key")
+	}
+	if info.Status != BackupStatusComplete || info.Encryption != EncryptionAES256 || info.ShardCount != 4 {
+		t.Errorf("info = %+v; want a complete aes256 backup of 4 artifacts", info)
+	}
+	if vr, err := reader.VerifyBackup(context.Background(), info.ID); err != nil || !vr.Valid {
+		t.Errorf("VerifyBackup = %+v, %v; want valid", vr, err)
+	}
+}
+
+// TestStandaloneBackup_RunModeMismatchBothWays: neither run mode restores
+// the other's backup.
+func TestStandaloneBackup_RunModeMismatchBothWays(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	node := newStandaloneNode(t)
+	node.put(t, "default/x", "1", node.system)
+	standalone := newStandaloneService(t, node.provider(), WithBackupSink(sink))
+	shards := &oneShardProvider{data: []byte("shard")}
+	raft := mustNewBackupService(t, shards, WithBackupSink(sink)).(*BackupService)
+
+	sInfo, err := standalone.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("standalone CreateBackup: %v", err)
+	}
+	rInfo, err := raft.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("raft CreateBackup: %v", err)
+	}
+
+	var mm *BackupRunModeMismatchError
+	if _, err := raft.RestoreBackup(ctx, RestoreOptions{BackupID: sInfo.ID}); !errors.As(err, &mm) || *mm != (BackupRunModeMismatchError{sInfo.ID, BackupRunModeStandalone, BackupRunModeRaft}) {
+		t.Fatalf("raft restore of a standalone backup = %v, want a run mode mismatch", err)
+	}
+	if want := "service: backup " + sInfo.ID + " was taken in mode standalone and cannot be restored on a node in mode raft"; mm.Error() != want {
+		t.Errorf("Error() = %q, want %q", mm.Error(), want)
+	}
+	if string(shards.data) != "shard" {
+		t.Fatalf("the refused restore imported %q", shards.data)
+	}
+	// The offline raft boot restore reads shards through DecryptBackupShard:
+	// a standalone backup is refused there too, whether or not it has an
+	// artifact of the shard's number.
+	for _, shardID := range []uint64{0, 1} {
+		mm = nil
+		if data, err := raft.DecryptBackupShard(ctx, sInfo.ID, shardID, "", false); data != nil || !errors.As(err, &mm) {
+			t.Fatalf("offline raft decrypt of a standalone backup's artifact %d = %d bytes, %v; want a run mode mismatch", shardID, len(data), err)
+		}
+	}
+	if data, err := raft.DecryptBackupShard(ctx, rInfo.ID, 1, "", false); err != nil || string(data) != "shard" {
+		t.Fatalf("offline raft decrypt of a raft backup = %q, %v; want the shard", data, err)
+	}
+	if _, err := raft.RestoreBackup(ctx, RestoreOptions{BackupID: rInfo.ID}); err != nil {
+		t.Fatalf("raft restore of a raft backup: %v", err)
+	}
+	var unsupported *BackupUnsupportedError
+	if _, err := standalone.RestoreBackup(ctx, RestoreOptions{BackupID: rInfo.ID}); !errors.As(err, &unsupported) {
+		t.Fatalf("standalone restore of a raft backup = %v, want it refused", err)
+	}
+}
+
+// TestStandaloneBackup_Refusals: a request a standalone node does not take
+// is refused before anything is captured or recorded.
+func TestStandaloneBackup_Refusals(t *testing.T) {
+	ctx := context.Background()
+	svc := newStandaloneService(t, captureFunc(func(context.Context, []BackupUnit) (*StandaloneCapture, error) {
+		t.Error("a refused backup captured the node")
+		return nil, errCaptureFault
+	}))
+	key := writeTestKeyFile(t, 41)
+	for name, tc := range map[string]struct {
+		opts BackupOptions
+		want error
+	}{
+		"shard ids":           {BackupOptions{Destination: "local", KeyRef: key, ShardIDs: []uint64{1}}, &BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}},
+		"plaintext":           {BackupOptions{Destination: "local", Encryption: EncryptionNone}, &BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}},
+		"plaintext and a key": {BackupOptions{Destination: "local", Encryption: EncryptionNone, KeyRef: key}, &BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}},
+		"no key":              {BackupOptions{Destination: "local"}, &BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}},
+		"aes256 without key":  {BackupOptions{Destination: "local", Encryption: EncryptionAES256}, &BackupEncryptionKeyRequiredError{}},
+		"unknown encryption":  {BackupOptions{Destination: "local", Encryption: "rot13", KeyRef: key}, &BackupInvalidEncryptionError{Encryption: "rot13"}},
+	} {
+		if info, err := svc.CreateBackup(ctx, tc.opts); info != nil || !reflect.DeepEqual(err, tc.want) {
+			t.Errorf("%s: CreateBackup = %+v, %v; want %v", name, info, err, tc.want)
+		}
+	}
+	var failed *BackupDecryptionFailedError
+	if info, err := svc.CreateBackup(ctx, BackupOptions{Destination: "local", KeyRef: "missing.key"}); info != nil || !errors.As(err, &failed) {
+		t.Errorf("missing key: CreateBackup = %+v, %v; want *BackupDecryptionFailedError", info, err)
+	}
+	if list, err := svc.ListBackups(ctx); err != nil || len(list) != 0 {
+		t.Errorf("ListBackups = %v, %v; want no refused backup recorded", list, err)
+	}
+
+	if got, want := (&BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}).Error(), "service: shard_ids is not accepted in mode standalone"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if got, want := (&BackupEncryptionRequiredError{Mode: BackupRunModeStandalone}).Error(), "service: a standalone node's backups are always encrypted (aes256); supply a key reference"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+// TestStandaloneBackup_CreateFaults: a whole-node backup that fails once it
+// has begun returns the fault, and leaves a failed backup on record.
+func TestStandaloneBackup_CreateFaults(t *testing.T) {
+	acme := newStandaloneNode(t, "acme").provider()
+	var cancel context.CancelFunc // ends the running case's request
+	wrapped := func(failFrom int) BackupServiceOption {
+		return WithKeyWrapProvider(&failingWrap{failFrom: failFrom})
+	}
+	for name, tc := range map[string]struct {
+		units StandaloneUnitProvider
+		opts  []BackupServiceOption
+		want  error
+		says  string
+	}{
+		"the units cannot be listed": {
+			units: NewLocalUnitProvider(BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil }),
+				func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) { return nil, errCaptureFault }, ""),
+			want: errCaptureFault,
+		},
+		"the capture fails": {
+			units: captureFunc(func(context.Context, []BackupUnit) (*StandaloneCapture, error) {
+				return nil, &BackupCreateError{Err: errCaptureFault}
+			}),
+			want: errCaptureFault,
+		},
+		"the request ends after the capture": {
+			units: captureFunc(func(ctx context.Context, units []BackupUnit) (*StandaloneCapture, error) {
+				defer cancel()
+				return acme.Capture(ctx, units)
+			}),
+			want: context.Canceled,
+		},
+		// The first wrap is the backup's key, the second the tenant's.
+		"a tenant's key cannot be wrapped": {units: acme, opts: []BackupServiceOption{wrapped(2)}, want: errCaptureFault, says: "unit tenant/acme"},
+		"the sink fails":                   {units: acme, opts: []BackupServiceOption{WithBackupSink(failingSink{newMapSink()})}, want: errCaptureFault, says: "write the backup"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newStandaloneService(t, tc.units, tc.opts...)
+			opts := standaloneOpts(t)
+			if svc.keyWrapExtra != nil {
+				opts.KeyProviderID = svc.keyWrapExtra.ProviderID()
+			}
+			var ctx context.Context
+			ctx, cancel = context.WithCancel(context.Background())
+			defer cancel()
+			info, err := svc.CreateBackup(ctx, opts)
+			var ce *BackupCreateError
+			if !errors.As(err, &ce) || !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("CreateBackup = %v, want a *BackupCreateError of %v saying %q", err, tc.want, tc.says)
+			}
+			if strings.Count(err.Error(), "backup creation failed") != 1 {
+				t.Errorf("the error repeats itself: %v", err)
+			}
+			if info == nil || info.Status != BackupStatusFailed || info.ErrorMessage == "" {
+				t.Fatalf("info = %+v, want a failed backup", info)
+			}
+			svc.mu.RLock()
+			entry := svc.backups[info.ID]
+			svc.mu.RUnlock()
+			if entry == nil || entry.info.Status != BackupStatusFailed || entry.shards != nil {
+				t.Errorf("the record = %+v, want a failed backup without data", entry)
+			}
+		})
 	}
 }
