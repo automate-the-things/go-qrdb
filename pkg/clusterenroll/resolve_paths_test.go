@@ -30,9 +30,9 @@ import (
 )
 
 // TestResolveJoinPathNeverFallsThroughToALocalCA covers Resolve's path 4:
-// bootstrap flags are set, so it must take the join branch -- refused in this
-// release -- rather than fall through to generating its own CA. Falling
-// through is the dangerous failure: the node would come up with a CA no peer
+// bootstrap flags are set, so it must take the join branch -- refused, as no
+// member join endpoint is configured -- rather than fall through to generating
+// its own CA. Falling through is the dangerous failure: the node would come up with a CA no peer
 // trusts.
 func TestResolveJoinPathNeverFallsThroughToALocalCA(t *testing.T) {
 	dir := t.TempDir()

@@ -263,22 +263,42 @@ func TestJoinIsRefusedWithATypedEnrollmentUnavailableError(t *testing.T) {
 		Bootstrap:   BootstrapOptions{DirectURL: "https://127.0.0.1:1/v1/ca/bootstrap"},
 	}
 
-	for name, run := range map[string]func() error{
-		"Join": func() error {
+	// Join and Resolve name both remedies: the member join endpoint, and the
+	// explicit certificate files. ResolveCA refuses to return a signing key,
+	// which no join endpoint changes, so its text names neither as a remedy.
+	joinWant := []string{
+		"not distributed", "CSR", "--bootstrap-join-addr", "--bootstrap-join-key",
+		"--bootstrap-join-p256-key", "--bootstrap-join-url", "--tls-ca-file",
+	}
+	joinNot := []string{"has not shipped", "in this release", "ResolveCA"}
+	joinConfigured := *opts
+	joinConfigured.Bootstrap.JoinHTTPURL = "https://127.0.0.1:1"
+	caWant := []string{"not distributed", "signing key", "ResolveCA", "Join"}
+	caNot := []string{"has not shipped", "in this release", "--bootstrap-join", "--tls-ca-file"}
+	resolveCA := func(o *Options) func() error {
+		return func() error {
+			_, _, _, err := ResolveCA(context.Background(), o, discardLogger())
+			return err
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		run       func() error
+		want, not []string
+	}{
+		"Join": {func() error {
 			_, err := Join(context.Background(), opts, discardLogger())
 			return err
-		},
-		"ResolveCA": func() error {
-			_, _, _, err := ResolveCA(context.Background(), opts, discardLogger())
-			return err
-		},
-		"Resolve": func() error {
+		}, joinWant, joinNot},
+		"Resolve": {func() error {
 			_, _, err := Resolve(context.Background(), opts, discardLogger())
 			return err
-		},
+		}, joinWant, joinNot},
+		"ResolveCA":                         {resolveCA(opts), caWant, caNot},
+		"ResolveCA with a join URL set too": {resolveCA(&joinConfigured), caWant, caNot},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := run()
+			err := tc.run()
 			var want *EnrollmentUnavailableError
 			if !errors.As(err, &want) {
 				t.Fatalf("error = %v (%T), want *EnrollmentUnavailableError", err, err)
@@ -288,9 +308,14 @@ func TestJoinIsRefusedWithATypedEnrollmentUnavailableError(t *testing.T) {
 				t.Fatal("the refusal must come before any bootstrap fetch")
 			}
 			msg := err.Error()
-			for _, want := range []string{"not distributed", "--tls-ca-file"} {
+			for _, want := range tc.want {
 				if !strings.Contains(msg, want) {
 					t.Errorf("message %q does not mention %q", msg, want)
+				}
+			}
+			for _, not := range tc.not {
+				if strings.Contains(msg, not) {
+					t.Errorf("message %q must not mention %q", msg, not)
 				}
 			}
 			assertNoEnrollmentMaterial(t, dir)
