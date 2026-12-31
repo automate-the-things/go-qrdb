@@ -58,32 +58,100 @@ func tsDeleteMachines(t *testing.T, ts TimeSeriesStore) map[string]func(cmd []by
 	}
 }
 
+// exactTSStore is a mockTimeSeriesStore that takes exact delete bounds and
+// records them.
+type exactTSStore struct {
+	*mockTimeSeriesStore
+	exact []deleteSeriesCall
+}
+
+func (s *exactTSStore) DeleteSeriesRange(metric string, startNs, endNs int64, tags map[string]string) error {
+	s.exact = append(s.exact, deleteSeriesCall{Metric: metric, StartNs: startNs, EndNs: endNs, Tags: tags})
+	return s.deleteSeriesErr
+}
+
 // The delete of exactly the epoch and the delete without bounds reach the
 // store as different ranges.
 func TestTSDelete_EpochAndNoBoundsDiffer(t *testing.T) {
-	store := &mockTimeSeriesStore{}
+	store := &exactTSStore{mockTimeSeriesStore: &mockTimeSeriesStore{}}
 	for name, apply := range tsDeleteMachines(t, store) {
 		for _, tc := range []struct {
 			name       string
 			start, end int64
 			compound   bool
-			wantStart  int64
-			wantEnd    int64
 		}{
-			{"marked, the epoch", 0, 0, true, 0, 0},
-			{"marked, no bounds", math.MinInt64, math.MaxInt64, true, math.MinInt64, math.MaxInt64},
-			{"unmarked, no bounds", 0, 0, false, 0, math.MaxInt64},
-			{"unmarked, no end", 5, 0, false, 5, math.MaxInt64},
-			{"unmarked, both bounds", 5, 9, false, 5, 9},
+			{"marked, the epoch", 0, 0, true},
+			{"marked, no bounds", math.MinInt64, math.MaxInt64, true},
+			{"unmarked, no bounds", 0, 0, false},
+			{"unmarked, no end", 5, 0, false},
+			{"unmarked, both bounds", 5, 9, false},
 		} {
-			store.deleteSeriesCalls = nil
-			cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", tc.start, tc.end, nil, tc.compound))
+			store.exact, store.deleteSeriesCalls = nil, nil
+			cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", tc.start, tc.end, map[string]string{"host": "a"}, tc.compound))
 			if _, err := apply(cmd); err != nil {
 				t.Fatalf("%s: %s: %v", name, tc.name, err)
 			}
-			calls := store.deleteSeriesCalls
-			if len(calls) != 1 || calls[0].StartNs != tc.wantStart || calls[0].EndNs != tc.wantEnd {
-				t.Errorf("%s: %s: store got %+v, want [%d, %d]", name, tc.name, calls, tc.wantStart, tc.wantEnd)
+			got, other := store.deleteSeriesCalls, store.exact
+			if tc.compound {
+				got, other = other, got
+			}
+			if len(got) != 1 || len(other) != 0 || got[0].Metric != "cpu" || got[0].StartNs != tc.start || got[0].EndNs != tc.end || got[0].Tags["host"] != "a" {
+				t.Errorf("%s: %s: DeleteSeries got %+v and DeleteSeriesRange %+v, want the bounds of the command in one of them",
+					name, tc.name, store.deleteSeriesCalls, store.exact)
+			}
+		}
+	}
+}
+
+// heldTSStore holds the times of one metric's points. It reads the bounds of
+// DeleteSeries as every store could before a command named both of them: 0 is
+// no bound.
+type heldTSStore struct {
+	*mockTimeSeriesStore
+	held []int64
+}
+
+func (s *heldTSStore) DeleteSeries(_ string, startNs, endNs int64, _ map[string]string) error {
+	s.held = slices.DeleteFunc(s.held, func(ns int64) bool {
+		return (startNs == 0 || ns >= startNs) && (endNs == 0 || ns <= endNs)
+	})
+	return nil
+}
+
+// exactHeldTSStore is a heldTSStore that takes exact bounds as well.
+type exactHeldTSStore struct{ *heldTSStore }
+
+func (s exactHeldTSStore) DeleteSeriesRange(_ string, startNs, endNs int64, _ map[string]string) error {
+	s.held = slices.DeleteFunc(s.held, func(ns int64) bool { return ns >= startNs && ns <= endNs })
+	return nil
+}
+
+// TestTSDelete_ExactlyTheEpoch: a marked delete of 1970's first nanosecond
+// never removes the point after it. A store that takes exact bounds removes
+// the one point; any other keeps them all and the command is refused.
+func TestTSDelete_ExactlyTheEpoch(t *testing.T) {
+	cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 0, 0, nil, true))
+	held := &heldTSStore{mockTimeSeriesStore: &mockTimeSeriesStore{}}
+	for _, tc := range []struct {
+		name    string
+		store   TimeSeriesStore
+		left    []int64
+		refused bool
+	}{
+		{name: "exact bounds", store: exactHeldTSStore{held}, left: []int64{1}},
+		{name: "bounds of 0 are none", store: held, left: []int64{0, 1}, refused: true},
+	} {
+		for name, apply := range tsDeleteMachines(t, tc.store) {
+			held.held = []int64{0, 1}
+			res, err := apply(cmd)
+			if err != nil {
+				t.Fatalf("%s: %s: Update error %v, want an answer", name, tc.name, err)
+			}
+			if _, kind, ok := protocol.DecodeAppErrorKind(res.Data); ok != tc.refused || (ok && kind != protocol.AppErrorCapability) {
+				t.Errorf("%s: %s: result %q, want a missing capability = %v", name, tc.name, res.Data, tc.refused)
+			}
+			if !slices.Equal(held.held, tc.left) {
+				t.Errorf("%s: %s: points left at %v ns, want %v", name, tc.name, held.held, tc.left)
 			}
 		}
 	}
@@ -91,7 +159,7 @@ func TestTSDelete_EpochAndNoBoundsDiffer(t *testing.T) {
 
 // A delete that cannot be served is answered, and the next command applies.
 func TestTSDelete_RefusalDoesNotStopApplies(t *testing.T) {
-	store := &mockTimeSeriesStore{}
+	store := &exactTSStore{mockTimeSeriesStore: &mockTimeSeriesStore{}}
 	for name, apply := range tsDeleteMachines(t, store) {
 		refused := func(what string, cmd []byte) {
 			t.Helper()
@@ -103,20 +171,24 @@ func TestTSDelete_RefusalDoesNotStopApplies(t *testing.T) {
 				t.Errorf("%s: %s: result %q, want an invalid-input refusal", name, what, res.Data)
 			}
 		}
-		store.deleteSeriesCalls = nil
+		calls := func() int { return len(store.deleteSeriesCalls) + len(store.exact) }
+		store.exact, store.deleteSeriesCalls = nil, nil
 		refused("reversed, marked", mustEncode(protocol.EncodeTSDeleteSeries("cpu", 9, 5, nil, true)))
 		refused("reversed, unmarked", mustEncode(protocol.EncodeTSDeleteSeries("cpu", 9, 5, nil)))
-		if n := len(store.deleteSeriesCalls); n != 0 {
+		if n := calls(); n != 0 {
 			t.Errorf("%s: a reversed range reached the store %d times", name, n)
 		}
-		store.deleteSeriesErr = &timeseries.InvalidMetricError{}
-		refused("refused by the store", mustEncode(protocol.EncodeTSDeleteSeries("cpu", 5, 9, nil, true)))
-		store.deleteSeriesErr = nil
-		if _, err := apply(mustEncode(protocol.EncodeTSDeleteSeries("cpu", 5, 9, nil, true))); err != nil {
-			t.Fatalf("%s: the next command: %v", name, err)
+		for _, marked := range []bool{false, true} {
+			cmd := mustEncode(protocol.EncodeTSDeleteSeries("cpu", 5, 9, nil, marked))
+			store.deleteSeriesErr = &timeseries.InvalidMetricError{}
+			refused("refused by the store", cmd)
+			store.deleteSeriesErr = nil
+			if _, err := apply(cmd); err != nil {
+				t.Fatalf("%s: the next command: %v", name, err)
+			}
 		}
-		if n := len(store.deleteSeriesCalls); n != 2 {
-			t.Errorf("%s: store calls = %d, want 2", name, n)
+		if n := calls(); n != 4 {
+			t.Errorf("%s: store calls = %d, want 4", name, n)
 		}
 	}
 }

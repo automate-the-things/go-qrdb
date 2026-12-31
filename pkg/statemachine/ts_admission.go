@@ -14,7 +14,6 @@
 package statemachine
 
 import (
-	"math"
 	"time"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -25,26 +24,42 @@ import (
 
 // applyTSDelete applies an OpTSDeleteSeries payload to ts.
 //
-// The store gets the bounds the command means, never a 0 that could be either
-// the epoch or a missing bound. A command with the compound-keys marker names
-// both bounds. In one without it a start of 0 is 1970, which is also where a
-// delete without a start begins, and an end of 0 is no end.
+// A command with the compound-keys marker names both bounds, and 0 is 1970
+// there. DeleteSeries has always been called with 0 for a missing bound, so
+// such a command goes to the store's DeleteSeriesRange (exactRangeDeleter) and
+// is refused when ts has none. A command without the marker goes to
+// DeleteSeries with the bounds it carries.
 //
 // A reversed range, and a delete ts refuses as invalid input, is a
 // deterministic consequence of the committed command: it is answered as a
 // refusal, so the next command applies. Any other store error halts.
+// exactRangeDeleter is a TimeSeriesStore that takes the bounds of a delete
+// literally: both are included, 0 is 1970 like any other time, and a missing
+// start or end is math.MinInt64 or math.MaxInt64. It is apart from
+// TimeSeriesStore because a store that reads a 0 as no bound compiles all the
+// same, and would delete points outside the range.
+type exactRangeDeleter interface {
+	DeleteSeriesRange(metric string, startNs, endNs int64, tags map[string]string) error
+}
+
 func applyTSDelete(ts TimeSeriesStore, payload []byte, revision uint64) (sm.Result, error) {
 	p, compound, err := protocol.DecodeTSDeleteSeries(payload)
 	if err != nil {
 		return sm.Result{}, &IncompleteDataError{Reason: "ts delete series: " + err.Error()}
 	}
-	if !compound && p.EndNs == 0 {
-		p.EndNs = math.MaxInt64
-	}
-	if p.StartNs > p.EndNs {
+	noEnd := !compound && p.EndNs == 0
+	if p.StartNs > p.EndNs && !noEnd {
 		return RefusalResult(&timeseries.InvalidTimeRangeError{Start: time.Unix(0, p.StartNs), End: time.Unix(0, p.EndNs)}), nil
 	}
-	if err := ts.DeleteSeries(p.Metric, p.StartNs, p.EndNs, p.Tags); err != nil {
+	remove := ts.DeleteSeries
+	if compound {
+		exact, ok := ts.(exactRangeDeleter)
+		if !ok {
+			return CapabilityResult("the time-series store does not take exact delete bounds (DeleteSeriesRange)"), nil
+		}
+		remove = exact.DeleteSeriesRange
+	}
+	if err := remove(p.Metric, p.StartNs, p.EndNs, p.Tags); err != nil {
 		if RefusalKind(err) == protocol.AppErrorInvalid {
 			return RefusalResult(err), nil
 		}
