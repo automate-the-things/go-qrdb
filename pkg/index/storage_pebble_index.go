@@ -686,15 +686,10 @@ func (idx *StoragePebbleIndex) checkUniqueConstraintInBatch(batch storage.Batch,
 // checkUniqueConstraintFrom is the shared body of checkUniqueConstraint and
 // checkUniqueConstraintInBatch.
 func (idx *StoragePebbleIndex) checkUniqueConstraintFrom(reader storage.Reader, entityKey []byte, fieldValue []byte) error {
-	// fieldValue is the stored term the caller is about to write. A term at
-	// TextEncodingVersion is looked up as it is, since encoding it again
-	// would look up a different value; every other term keeps the lookup it
-	// always had.
-	lookup := idx.getFrom
-	if idx.config.OrdersText() {
-		lookup = idx.getTermFrom
-	}
-	existingKeys, err := lookup(reader, fieldValue, "index.StoragePebbleIndex.checkUniqueConstraint")
+	// fieldValue is the stored term the caller is about to write (entryTerm),
+	// so it is looked up as it is: encoding it again would look up a
+	// different value.
+	existingKeys, err := idx.getTermFrom(reader, fieldValue, "index.StoragePebbleIndex.checkUniqueConstraint")
 	if err != nil {
 		return err
 	}
