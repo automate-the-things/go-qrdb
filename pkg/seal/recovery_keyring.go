@@ -32,8 +32,18 @@ import (
 const recoveryKeyringVersion = 1
 
 // ErrRecoveryKeyringInvalid is returned when a blob passed to
-// ImportRecoveryKeyring is not a well-formed recovery keyring.
+// ImportRecoveryKeyring or ReplaceRecoveryKeyring is not a well-formed
+// recovery keyring.
 var ErrRecoveryKeyringInvalid = errors.New("qrdb/seal: blob is not a valid recovery keyring")
+
+// ErrRecoveryKeyringReplaceUnsealed refuses ReplaceRecoveryKeyring on an
+// unsealed barrier: a barrier its own record opens keeps that record.
+var ErrRecoveryKeyringReplaceUnsealed = errors.New("qrdb/seal: a recovery keyring replaces only a sealed barrier's record")
+
+// ErrRecoveryKeyringReplaceConflict refuses ReplaceRecoveryKeyring when the
+// barrier's root-key record or recovery wrap changed while the replacement
+// was being prepared: nothing is written.
+var ErrRecoveryKeyringReplaceConflict = errors.New("qrdb/seal: the barrier's key records changed during the recovery keyring replacement")
 
 // recoveryKeyring is the portable keyring of a barrier whose root key is
 // sealed by the node (a system-managed tenant). It carries the root key only
@@ -264,4 +274,118 @@ func (b *StorageBarrier) importRecoveryKeyring(ctx context.Context, blob []byte)
 	}
 	b.initializedAt.Store(initAt)
 	return sealed, nil
+}
+
+// ReplaceRecoveryKeyring installs a recovery keyring (ExportRecoveryKeyring)
+// over the key records a sealed barrier already holds, for a node whose own
+// record is stale: the data it serves was written under the keyring's root
+// key. The barrier stays sealed, and only a recovery quorum of the keyring's
+// holders (OpRecover in DomainRecovery) unseals it.
+//
+// The replaced root key's records go in the same guarded batch that writes
+// the new ones: the root-key record, the recovery wrap, the unseal wrap, the
+// metadata, and the marker of an unfinished recovery-key deletion, which
+// would delete the new wrap. A refusal therefore leaves the old set complete.
+// After a storage error the stored set is the old one or the new one, never a
+// mix, and repeating the call is safe.
+//
+// It returns ErrRecoveryKeyringReplaceUnsealed when the barrier is unsealed,
+// ErrRootKeyAdopted when the record belongs to the barrier of a committed
+// encryption migration, ErrRecoveryKeyringReplaceConflict when another writer
+// changed the records, and kvstore.GuardedBatchUnsupportedError when the
+// storage backend cannot apply a guarded batch.
+//
+// A barrier that was unsealed earlier in this process still holds the epoch
+// and load generation of its old record, and go-quicraft refuses a record
+// that is behind the one or ahead of the other. Open a new barrier over the
+// storage in that case.
+func (b *StorageBarrier) ReplaceRecoveryKeyring(ctx context.Context, blob []byte) error {
+	sealed, err := b.replaceRecoveryKeyring(ctx, blob)
+	if err != nil {
+		b.Audit("replace-recovery-keyring", "deny", map[string]string{"error": err.Error()})
+		return err
+	}
+	b.Audit("replace-recovery-keyring", "allow", map[string]string{"strategy": string(sealed.Strategy)})
+	b.logger.Info("barrier recovery keyring replaced (unseals with the recovery shares)",
+		slog.String("strategy", string(sealed.Strategy)),
+		slog.Uint64("epoch", sealed.Epoch))
+	return nil
+}
+
+func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte) (SealedRootKey, error) {
+	record, recovery, sealed, err := parseRecoveryKeyring(blob)
+	if err != nil {
+		return sealed, err
+	}
+	batch, ok := b.base.(guardedBatchBackend)
+	if !ok || !b.HasGuardedBatch() {
+		return sealed, &kvstore.GuardedBatchUnsupportedError{Err: ErrGuardedBatchUnsupported}
+	}
+
+	// The recovery slot, then the rewrite lock: the order an adoption takes
+	// them in. An unseal holds the rewrite lock from its read of the record
+	// until the epoch barrier is open, so none runs across the write below.
+	release, err := b.lockRedistribution(ctx, DomainRecovery)
+	if err != nil {
+		return sealed, fmt.Errorf("replace recovery keyring: wait for the recovery domain: %w", err)
+	}
+	defer release()
+	b.rootKeyRewrap.Lock()
+	defer b.rootKeyRewrap.Unlock()
+	// An unseal opens the epoch barrier, lets go of the lock and only then
+	// marks this barrier unsealed: both are asked.
+	if !b.IsSealed() || !b.barrier.IsSealed() {
+		return sealed, ErrRecoveryKeyringReplaceUnsealed
+	}
+	if b.rootKeyAdopted.Load() {
+		return sealed, ErrRootKeyAdopted
+	}
+
+	guards := make([]kvstore.Guard, 0, 2)
+	for _, key := range []string{b.config.RootKeyPath, b.wrappedKeyPath(DomainRecovery)} {
+		guard, err := b.unchangedGuard(ctx, key)
+		if err != nil {
+			return sealed, fmt.Errorf("replace recovery keyring: read the key record %q: %w", key, err)
+		}
+		guards = append(guards, guard)
+	}
+	initAt := time.Now().UTC()
+	meta, err := json.Marshal(barrierMetadata{InitializedAt: initAt})
+	if err != nil {
+		return sealed, fmt.Errorf("replace recovery keyring: encode the barrier metadata: %w", err)
+	}
+	swapped, err := batch.PutAllIfAllUnchanged(ctx, guards, []kvstore.KV{
+		{Key: b.config.RootKeyPath, Value: record},
+		{Key: b.wrappedKeyPath(DomainRecovery), Value: recovery},
+		{Key: b.metadataPath(), Value: meta},
+		{Key: b.wrappedKeyPath(DomainUnseal), Delete: true},
+		{Key: b.recoveryDeletionPendingPath(), Delete: true},
+	})
+	if err == nil && !swapped {
+		return sealed, ErrRecoveryKeyringReplaceConflict
+	}
+	// After an error the batch may still have been applied, so what this
+	// barrier remembers of the old record goes either way: status reads the
+	// strategy from storage again, and shares of the old key are destroyed.
+	b.activeStrategy.Store(StrategyID(""))
+	b.persistedStrategyCache.Store(StrategyID(""))
+	b.destroyRounds()
+	if err != nil {
+		return sealed, fmt.Errorf("replace recovery keyring: write the key records: %w", err)
+	}
+	b.initializedAt.Store(initAt)
+	return sealed, nil
+}
+
+// unchangedGuard returns the guard that holds while key is stored as it is
+// now, absent included.
+func (b *StorageBarrier) unchangedGuard(ctx context.Context, key string) (kvstore.Guard, error) {
+	value, err := b.base.Get(ctx, key)
+	if isSecretNotFound(err) {
+		return kvstore.Guard{Key: key}, nil
+	}
+	if err != nil {
+		return kvstore.Guard{}, err
+	}
+	return kvstore.Guard{Key: key, Value: value}, nil
 }
