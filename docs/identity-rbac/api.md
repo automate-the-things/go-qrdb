@@ -693,9 +693,10 @@ service refuses every login that carries a hint for such a verifier with
 `*embedded.MissingUserServiceError`. A verifier that is
 not a `FactorChallenger` gets a random 32-byte nonce, and no account is read.
 
-The four `LoginClient` calls (`BeginLogin`, `FinishLogin`, `ResolveIdentity`
+The five `LoginClient` calls (`BeginLogin`, `FinishLogin`, `Refresh`, `ResolveIdentity`
 and `Logout`) run without the node's context binder (`node.WithContextBinder`): a caller who is logging in
-has no identity to bind yet. The sealed-node gate still applies to them.
+has no identity to bind yet. The sealed-node gate still applies to them, and
+a tenant service context (`Node.TenantServiceContext`) is still refused.
 
 ### Login sessions: `node.WithSessionIssuer`
 
