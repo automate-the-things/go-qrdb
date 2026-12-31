@@ -1404,6 +1404,48 @@ func TestDropForTenant_SystemTenantLogCheckRefusesTheDrop(t *testing.T) {
 	assertDatabaseKept(t, svc, other)
 }
 
+// TestDropForTenant_SystemTenantResumesAFencedDrop: a drop of the system
+// tenant's database that stops with its fence set is finished by the next one,
+// which runs the log check again. A fenced database of another tenant stays
+// not found to the system tenant.
+func TestDropForTenant_SystemTenantResumesAFencedDrop(t *testing.T) {
+	svc, other := newSharedNameService(t)
+	caller := systemRoleCtx("admin")
+	logs := &flakyLogReclaimer{fails: 1}
+	svc.SetLogReclaimer(logs)
+	if err := svc.DropForTenant(caller, "shared"); !errors.Is(err, errReclaimLogs) {
+		t.Fatalf("first DropForTenant = %v, want the log reclamation failure", err)
+	}
+	var dropping *database.DroppingError
+	if _, err := svc.GetForTenant(caller, "shared"); !errors.As(err, &dropping) {
+		t.Fatalf("GetForTenant after the stopped drop = %v, want *database.DroppingError", err)
+	}
+
+	refuse := &droppingLogReclaimer{onCheck: func() error { return errReclaimLogs }}
+	svc.SetLogReclaimer(refuse)
+	if err := svc.DropForTenant(caller, "shared"); !errors.Is(err, errReclaimLogs) || len(refuse.checked) != 1 {
+		t.Errorf("DropForTenant = %v after %d log checks, want the one check's refusal", err, len(refuse.checked))
+	}
+
+	svc.SetLogReclaimer(logs)
+	if err := svc.DropForTenant(caller, "shared"); err != nil {
+		t.Fatalf("repeated DropForTenant: %v", err)
+	}
+	var notFound *database.NotFoundError
+	if _, err := svc.GetForTenant(caller, "shared"); !errors.As(err, &notFound) {
+		t.Errorf("GetForTenant after the repeated drop = %v, want *database.NotFoundError", err)
+	}
+	assertDatabaseKept(t, svc, other)
+
+	other.SetDropping(true)
+	if err := svc.DropForTenant(caller, "shared"); !errors.As(err, &notFound) {
+		t.Errorf("DropForTenant of acme's fenced database = %v, want *database.NotFoundError", err)
+	}
+	if _, err := svc.manager.GetOwnedIgnoringFence("shared", "acme"); err != nil {
+		t.Errorf("acme's database after the system tenant's drop: %v", err)
+	}
+}
+
 // TestDatabaseService_SystemCreateIsSystemOwned: a system-tenant create
 // cannot plant a database in another tenant by naming it in the request; the
 // database is the system tenant's, as a tenant's create is that tenant's.
