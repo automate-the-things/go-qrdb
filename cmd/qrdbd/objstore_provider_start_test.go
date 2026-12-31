@@ -45,7 +45,7 @@ func writeObjstoreStartConfig(t *testing.T, mode, storage, destination string) (
 	if destination != "" {
 		text += "backup:\n  destination:\n" + destination
 	}
-	require.NoError(t, testfs.WriteFile(path, []byte(text), 0o600))
+	require.NoError(t, testfs.WriteFile(filepath.Dir(path), filepath.Base(path), []byte(text), 0o600))
 	return path, filepath.Join(filepath.Dir(path), "data")
 }
 
