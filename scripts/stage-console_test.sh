@@ -60,6 +60,7 @@ cat >"$D/stubs/oras" <<EOF
 D='$D'
 EOF
 cat >>"$D/stubs/oras" <<'EOF'
+[ "$*" != version ] || { cat "$D/oras.version"; exit 0; }
 printf 'oras %s\n' "$*" >>"$D/calls"
 [ ! -e "$D/registry/oras-fails" ] || { printf 'first line\nError: registry is down\n' >&2; exit 1; }
 out=
@@ -84,6 +85,7 @@ cat >"$D/stubs/cosign" <<EOF
 D='$D'
 EOF
 cat >>"$D/stubs/cosign" <<'EOF'
+[ "$*" != version ] || { cat "$D/cosign.version"; exit 0; }
 printf 'cosign %s\n' "$*" >>"$D/calls"
 env >"$D/cosign.env"
 [ "$*" = "$(cat "$D/registry/signed")" ] || { printf 'Error: no matching signatures\n\n' >&2; exit 1; }
@@ -334,7 +336,20 @@ for tool in oras cosign; do
 	make_fetch "$D/stubs:$PATH"
 	make_refused "make fetch-console with another version of $tool" "$tool is version 0.0.1, not the pinned v"
 done
-# The real require-tool.sh, with neither tool on PATH.
+# The real require-tool.sh, with tools that report the pinned versions as a
+# `go install` build of each does, and then with neither tool on PATH.
+printf 'Version:    %s+unreleased\nGo version: go1.27.5\n' "${oras_pin#v}" >"$D/oras.version"
+printf 'cosign: A tool\n\nGitVersion:    %s\nGoVersion:     go1.27.5\n' "$cosign_pin" >"$D/cosign.version"
+tree "$GOOD"
+cp "$ROOT/scripts/require-tool.sh" "$T/scripts/"
+make_fetch "$D/stubs:/usr/bin:/bin"
+accepted "make fetch-console takes oras and cosign as go install builds them at their pins"
+printf 'GitVersion:    v0.0.1\n' >"$D/cosign.version"
+tree "$GOOD"
+keep "$GOOD"
+cp "$ROOT/scripts/require-tool.sh" "$T/scripts/"
+make_fetch "$D/stubs:/usr/bin:/bin"
+make_refused "make fetch-console with a cosign that reports another version" "cosign is version v0.0.1, not the pinned v"
 tree "$GOOD"
 keep "$GOOD"
 cp "$ROOT/scripts/require-tool.sh" "$T/scripts/"
