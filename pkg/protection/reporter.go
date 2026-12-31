@@ -67,7 +67,7 @@ type Reporter struct {
 	RaftLog *database.RaftWAL
 
 	// RaftShards lists the shards of a tenant's own store. Without it the
-	// reports of tenants that have one do not state an encrypted-format log.
+	// reports of tenants that have one do not state the log.
 	RaftShards raftShardSource
 }
 

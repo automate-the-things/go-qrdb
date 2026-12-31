@@ -37,12 +37,9 @@ func (r *Reporter) raftLog(tenantID string, isolation tenant.IsolationType) *Raf
 	if r.RaftLog == nil {
 		return nil
 	}
-	if r.RaftLog.Format != database.WALFormatBarrier {
-		return &RaftLogProtection{}
-	}
 	if !tenant.IAMBehindTenantBarrier(isolation) {
 		// The store is in the system shard, whose route is the shared WAL.
-		return &RaftLogProtection{Encrypted: keyed(r.NodeBarrier.Status().Strategy)}
+		return &RaftLogProtection{Encrypted: keyed(r.sharedStrategy())}
 	}
 	if r.RaftShards == nil {
 		return nil
@@ -69,6 +66,16 @@ func (r *Reporter) routeStrategy(shardID uint64) seal.StrategyID {
 			}
 			return ""
 		}
+	}
+	return r.sharedStrategy()
+}
+
+// sharedStrategy returns the sealing strategy of the barrier the shared WAL is
+// written through; empty when it is written without one, or that barrier has
+// no key.
+func (r *Reporter) sharedStrategy() seal.StrategyID {
+	if r.RaftLog.Format != database.WALFormatBarrier {
+		return ""
 	}
 	return r.NodeBarrier.Status().Strategy
 }
