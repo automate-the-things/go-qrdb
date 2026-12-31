@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -52,9 +53,15 @@ type txnStack struct {
 
 func newTxnStack(t *testing.T) *txnStack {
 	t.Helper()
+	return newTxnStackOver(t, memory.NewStorage())
+}
+
+// newTxnStackOver is newTxnStack over the storage stg.
+func newTxnStackOver(t *testing.T, stg storage.Storage) *txnStack {
+	t.Helper()
 	hub := watch.NewHub()
 	lessor := lease.NewLessor()
-	eng, err := engine.NewMVCCEngine(memory.NewStorage(),
+	eng, err := engine.NewMVCCEngine(stg,
 		engine.WithMVCCLessor(lessor), engine.WithMVCCWatchHub(hub))
 	if err != nil {
 		t.Fatalf("NewMVCCEngine: %v", err)
