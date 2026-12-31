@@ -623,7 +623,9 @@ func TestShardPauser_WriteInFlightAtTheSealCommitsOrIsRefused(t *testing.T) {
 	}
 	sealed := make(chan error, 1)
 	go func() { sealed <- service.SealWholeNode(context.Background(), p, reg, nil, nil) }()
-	time.Sleep(200 * time.Millisecond) // writes commit behind the parked apply
+	// Not a wait for an event: the seal must not return in this period, while
+	// the apply is parked and any further writes commit behind it.
+	time.Sleep(200 * time.Millisecond)
 	select {
 	case err := <-sealed:
 		t.Fatalf("SealWholeNode returned (%v) while a submitted write was still being applied", err)

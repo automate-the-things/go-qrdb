@@ -30,7 +30,7 @@ import (
 
 // Soft delete, destroy, metadata and the sealed values in raft mode: each
 // operation runs on one node and is seen by its peers through the
-// replicated store (ruling 1350).
+// replicated store.
 func TestReplicatedCluster_SecretLifecycle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a three-node Raft cluster")

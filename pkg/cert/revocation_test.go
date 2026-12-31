@@ -161,7 +161,7 @@ func TestRevokeCert_KnownSerial_ReportsSuccess(t *testing.T) {
 	}
 }
 
-// TestRevokeCert_EmitsCertRevoke pins the owner ruling: RevokeCert emits
+// TestRevokeCert_EmitsCertRevoke checks that RevokeCert emits
 // cert.revoke on the compliance trail for a KNOWN serial, carrying the
 // record's own tenant and record_found=true.
 func TestRevokeCert_EmitsCertRevoke(t *testing.T) {

@@ -35,10 +35,11 @@ import (
 // Harness
 //
 // The harness is built from the PRODUCTION resolver over the PRODUCTION
-// in-memory store and the production tenant service. The whole claim of
-// go-qrdb#393 is a property of what tenant.NewStoreResolver hands back for a
-// given tenant, so a stub resolver here would be a test of the stub: it would
-// pass whether or not the confinement it models exists.
+// in-memory store and the production tenant service. That one
+// tenant's factors are out of another's reach is a property of what
+// tenant.NewStoreResolver hands back for a given tenant, so a stub resolver
+// here would be a test of the stub: it would pass whether or not the
+// confinement it models exists.
 // ---------------------------------------------------------------------------
 
 // factorTenantHarness is a routed user auth-factor service over a real
@@ -82,16 +83,16 @@ func ctxFor(id string) context.Context {
 }
 
 // ---------------------------------------------------------------------------
-// The go-qrdb#393 gate
+// Factors stay within their tenant
 // ---------------------------------------------------------------------------
 
-// TestRoutedFactorLookupDoesNotCrossTenants is the issue's reproduction, now
-// asserting the fix: two tenants, the same (type, credential), and a login
-// begun under tenant B must not resolve the factor enrolled under tenant A.
+// TestRoutedFactorLookupDoesNotCrossTenants asserts that with two tenants
+// and the same (type, credential), a login begun under tenant B does not
+// resolve the factor enrolled under tenant A.
 //
-// Before the routing change this failed — the lookup key
-// "__sys:auth/lookup/{type}/{credKeyHex}" carried no tenant and the service
-// read none from its context, so both tenants addressed one record.
+// The lookup key "__sys:auth/lookup/{type}/{credKeyHex}" carries no tenant
+// and the per-tenant service reads none from its context, so without the
+// routing both tenants would address one record.
 func TestRoutedFactorLookupDoesNotCrossTenants(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
 	cred := []byte("the-same-credential-blob")
@@ -327,7 +328,7 @@ func (sealedResolver) Resolve(context.Context, string) (kvstore.KVStore, error) 
 }
 
 // InHome makes sealedResolver a tenant.HomeLocator, which the identity index
-// requires (go-qrdb#1787), and refuses as Resolve does.
+// requires, and refuses as Resolve does.
 func (sealedResolver) InHome(context.Context, string) (bool, error) {
 	return false, tenant.ErrTenantSealed
 }
@@ -388,11 +389,11 @@ func TestNewRoutingUserAuthFactorServiceRequiresResolver(t *testing.T) {
 }
 
 // TestUnroutedFactorServiceIsOneTenantsStore records the contract of the
-// per-tenant service, which is what made go-qrdb#393 possible: it reads NO
-// tenant from its context, by design, because the tenant is the store it was
-// built over. This is the reproduction the issue described — the same
-// assertion reversed — and it is kept so a future change that wires the bare
-// service onto a shared store has to delete a test that says why not to.
+// per-tenant service: it reads NO tenant from its context, by design, because
+// the tenant is the store it was built over. Over one shared store it
+// therefore resolves another tenant's factor, and this test is here so a
+// future change that wires the bare service onto a shared store has to delete
+// a test that says why not to.
 func TestUnroutedFactorServiceIsOneTenantsStore(t *testing.T) {
 	svc, err := NewUserAuthFactorService(UserAuthFactorServiceConfig{KV: newAFMockKV()})
 	if err != nil {
@@ -470,8 +471,8 @@ func TestRoutedFactorEnrolmentFollowsTheUsersTenant(t *testing.T) {
 
 	cred := []byte("enrolled-without-a-tenant-context")
 	// A privileged (system) context naming no tenant of its own is refused
-	// the same as any other foreign-tenant caller: the system-tenant lift
-	// was removed (owner ruling, 2026-10-01). Routing to the owning tenant
+	// the same as any other foreign-tenant caller: the system tenant
+	// has no exemption. Routing to the owning tenant
 	// happens only for a caller already admitted to reach it.
 	err = h.svc.Add(context.Background(), 55, mtlsFactor("owner-routed", 55, cred))
 	var denied *tenant.CrossTenantDeniedError
@@ -816,11 +817,10 @@ func TestGet_roundTripsSPKICredential(t *testing.T) {
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // TableService's UserSequencer half -- the service side of PostgreSQL's
-// CREATE SEQUENCE / nextval() / DROP SEQUENCE -- had no unit coverage. Its
-// drop verb is the sibling of the collection leak go-qrdb#411 reports:
-// DROP SEQUENCE is the only caller of ResetUserSequence, so routing it to
-// SequenceServicer.Delete reclaims the counter key with no change to
-// anything a SQL client can observe.
+// CREATE SEQUENCE / nextval() / DROP SEQUENCE. DROP SEQUENCE is the only
+// caller of ResetUserSequence, so routing it to SequenceServicer.Delete
+// reclaims the counter key with no change to anything a SQL client can
+// observe.
 
 func TestTableService_NextUserSequenceValue_StartsAtOneAndAdvances(t *testing.T) {
 	svc, _ := newTestTableService()
@@ -854,9 +854,9 @@ func TestTableService_NextUserSequenceValue_NamespacedAwayFromInternalCounters(t
 	require.ErrorAs(t, err, &notFound, "naming a client sequence after an internal counter must not touch that counter's key")
 }
 
-// TestTableService_ResetUserSequence_ReclaimsTheCounterKey is the point of
-// the change: DROP SEQUENCE used to write a zero counter, leaving a key per
-// dropped sequence behind forever.
+// TestTableService_ResetUserSequence_ReclaimsTheCounterKey asserts
+// DROP SEQUENCE deletes the counter: writing a zero counter instead would
+// leave a key per dropped sequence behind forever.
 func TestTableService_ResetUserSequence_ReclaimsTheCounterKey(t *testing.T) {
 	svc, store := newTestTableService()
 	ctx := context.Background()

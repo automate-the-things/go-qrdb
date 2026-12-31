@@ -108,6 +108,8 @@ func TestLifetimePacketConn_EndedLifetimeCannotMoveTheDeadline(t *testing.T) {
 					t.Fatalf("the second lifetime stopped answering %v after it began: %v", time.Since(start), err)
 				}
 				_ = c.CloseWithError(0, "")
+				// Not a wait for an event: it spaces the dials over the
+				// window in which the stale timer must have no effect.
 				time.Sleep(50 * time.Millisecond)
 			}
 		})
