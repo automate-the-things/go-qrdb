@@ -236,6 +236,7 @@ type RaftBackendFactory struct {
 	leaderOf       func(shardID uint64) (replicaID uint64, known bool, err error)
 	adapter        *raftbackend.HostAdapter
 	featureGate    *featuregate.Gate
+	ledgerDir      string // see withLedgerDir
 	localReplicaID uint64
 	localRaftAddr  string
 	barrierReg     *seal.BarrierRegistry
@@ -364,6 +365,10 @@ type RaftBackendFactory struct {
 	// become ready to lead (OnHomeLeaderReady). Unset, LeaderReady does
 	// nothing.
 	homeLeaderReady atomic.Pointer[func(tenantID string)]
+
+	// collectionMeter holds every shard's collection service to its tenant's
+	// collection limit once the server's first registry binds it.
+	collectionMeter lateCollectionMeter
 }
 
 // RaftBackendOption customizes a RaftBackendFactory.
@@ -413,6 +418,13 @@ func WithWatchHubOptions(opts ...watch.HubOption) RaftBackendOption {
 // the section, the node's own identity and addresses, is not read.
 func withRaftConfig(cfg qrdbconfig.RaftConfig) RaftBackendOption {
 	return func(f *RaftBackendFactory) { f.raftCfg = cfg }
+}
+
+// withLedgerDir records the data features written to the factory's shards in
+// the activation ledger of dir, the node's data directory, when the node has
+// no feature gate (raftbackend.WithLedgerDir). Empty records nothing.
+func withLedgerDir(dir string) RaftBackendOption {
+	return func(f *RaftBackendFactory) { f.ledgerDir = dir }
 }
 
 // WithLeaseConfig sets the checkpoint interval and failover grace the lease
@@ -513,7 +525,11 @@ func NewRaftBackendFactory(
 		opt(f)
 	}
 	if host != nil {
-		f.adapter = raftbackend.New(host, raftbackend.WithFeatureGate(f.featureGate))
+		adapterOpts := []raftbackend.Option{raftbackend.WithFeatureGate(f.featureGate)}
+		if f.ledgerDir != "" {
+			adapterOpts = append(adapterOpts, raftbackend.WithLedgerDir(f.ledgerDir))
+		}
+		f.adapter = raftbackend.New(host, adapterOpts...)
 	}
 	return f
 }
@@ -1482,6 +1498,7 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		hadPlacement:    plan.hadPlacement,
 	}
 	rs.services.Name = db
+	f.collectionMeter.apply(rs.services.Collection)
 
 	// Leader-side lease-expiry sweeper. The gate re-checks each tick so it is
 	// correct across elections: only the current leader proposes revocations.

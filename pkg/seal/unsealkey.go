@@ -222,9 +222,9 @@ func newUnsealKey() (*secure.Buffer, error) {
 
 // wrapRootKeyWith AEAD-encrypts rootKey for domain under the AEAD
 // unsealKeyAEAD built from the domain key, binding the given roster and
-// wrapHeader, and returns the serialized blob and the roster digest. Taking the AEAD rather than the key lets the key stay
-// in protected memory while the root key is borrowed. The caller owns rootKey
-// and is responsible for wiping it.
+// wrapHeader, and returns the serialized blob and the roster digest. Taking the
+// AEAD rather than the key lets the key stay in protected memory while the root
+// key is borrowed. The caller owns rootKey and is responsible for wiping it.
 //
 // The AEAD samples its own nonce and prepends it to the sealed output (see
 // the Nonce framing note above); the prefix is split back off so the envelope

@@ -250,9 +250,6 @@ func TestWrappedRootKey_RejectsTruncatedNonce(t *testing.T) {
 	}
 }
 
-// TestLoadWrapped_PreRosterBlobIsRosterMissing pins the breaking-change
-// behaviour: a blob written before holder rosters cannot be read as a
-// roster-bound key, and says so.
 // TestWrappedRootKey_HeaderInAssociatedData proves the algorithm header is
 // authenticated: a blob does not open under a header other than the one it was
 // sealed with, even when both name the same algorithm.
@@ -376,6 +373,9 @@ func TestWrappedRootKey_Version2Refused(t *testing.T) {
 	refused("relabelled", err)
 }
 
+// TestLoadWrapped_PreRosterBlobIsRosterMissing pins the breaking-change
+// behaviour: a blob written before holder rosters cannot be read as a
+// roster-bound key, and says so.
 func TestLoadWrapped_PreRosterBlobIsRosterMissing(t *testing.T) {
 	ctx := context.Background()
 	backend := NewMemoryBackend()

@@ -1,6 +1,6 @@
 # At-Rest Algorithm Parameters — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-28
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-31
 > Conflicts with this document are defects. Fix them here first.
 
 SPEC row: `at-rest-algorithm-parameters` ([SPEC.md](../SPEC.md), planned). The
@@ -8,11 +8,9 @@ plan is [plans/2723.md](../plans/2723.md).
 
 ## State
 
-The header and its registry exist (`pkg/crypto/algparams`). No construction
-writes or reads a header yet: every stored format is what it was. The
-constructions take the header one at a time, each in its own change.
-
-The wrapped root key carries it ([below](#wrapped-root-key)).
+The header and its registry exist (`pkg/crypto/algparams`). The wrapped root key
+carries a header ([below](#wrapped-root-key)); every other stored format is what
+it was. The constructions take the header one at a time, each in its own change.
 
 ## Exported surface
 
@@ -102,7 +100,10 @@ number of version 2.
   before a share is asked for.
 - Version 2 is refused with `*MissingHeaderError`. Nothing is migrated: a
   Shamir barrier keyed before version 3 is not unsealed by this build.
-- The record is read by the node that wrote it, so no feature gate holds it.
+- The stored record is read by the node that wrote it, so no feature gate holds
+  it. A recovery keyring (`ExportRecoveryKeyring`) carries the recovery-key
+  record to another barrier; `ImportRecoveryKeyring` checks its header the same
+  way and refuses with `seal.ErrRecoveryKeyringInvalid` before it writes.
 
 ## Refusals
 
@@ -123,6 +124,7 @@ registered algorithms are approved.
 |---|---|
 | `TestHeader_RoundTripsEveryIdentifier` | every registered identifier is stored and read back |
 | `TestHeader_GoldenBytes` | the stored layout |
+| `TestHeader_CarriesContractNames` | every registered identifier is a name of the agility contract, stored as text; a numeric code is refused |
 | `TestParse_RefusesMissingTruncatedAndUnknown` | the refusals above, a cut at every byte included |
 | `TestRegistry_RefusesIdentifierTheBuildDisallows` | an algorithm FIPS 140 mode forbids never sees the key |
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
