@@ -148,7 +148,7 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 				return err
 			},
 			"mvcc move prefix":           move(key),
-			"mvcc move prefix op":        move("moved/", put(key)),
+			"mvcc move prefix op":        move("acme/shop/moved/", put(key)),
 			"batch":                      batch(put("plain"), put(key)),
 			"batch entity":               entityBatch("put", key),
 			"txn entity":                 entityTxn("put", key),
@@ -229,6 +229,60 @@ func TestSQLWrites_FollowTheGroupGate(t *testing.T) {
 				if f == featuregate.SQLData {
 					t.Fatal("asked the gate for sql-data")
 				}
+			}
+		})
+	}
+}
+
+// A moved key is the destination prefix and any rest, so a destination that
+// can still become a SQL key asks for sql-data although it is not one itself.
+// One that no rest can turn into a SQL key never asks.
+func TestMovePrefix_AsksWhenAMovedKeyCanBeSQLData(t *testing.T) {
+	for dst, want := range map[string]bool{
+		"acme":                          true,
+		"acme/":                         true,
+		"acme/sh":                       true,
+		"acme/shop/":                    true,
+		"acme/shop/__tb":                true,
+		"acme/shop/__sys:db/coll":       true,
+		"acme/shop/" + tableDataPrefix:  true,
+		"acme/shop/__seq:shop:__usq:":   true,
+		"__tb":                          true,
+		"__sys:ta":                      true,
+		tableCatalogPrefix + "shop/":    true,
+		databaseCollationKey:            true,
+		"acme/shop/moved/":              false,
+		"acme/shop/__tbx":               false,
+		"acme/shop/__sys:privs/":        false,
+		databaseCollationKey + "/x/y/z": false,
+		"sqlite/app/page/":              false,
+		"acme/shop/sqlite/app/page/":    false,
+		"/acme/shop/":                   false,
+		"acme//shop/":                   false,
+	} {
+		t.Run(dst, func(t *testing.T) {
+			inner, cmds := recordingHost(sm.Result{})
+			move := func(host Host) error {
+				_, err := (&MVCCKVService{host: host, shardID: 1}).MovePrefix(context.Background(),
+					&MovePrefixRequest{Src: "staged/", Dst: dst, ExpectedKeys: 1})
+				return err
+			}
+			err := move(sqlGatedHost{&gatedHost{mockHost: inner}})
+			if !want {
+				if err != nil || len(*cmds) != 1 {
+					t.Fatalf("inactive group: err %v after %d commands, want the move proposed", err, len(*cmds))
+				}
+				return
+			}
+			var refused *feature.NotActiveError
+			if !errors.As(err, &refused) || refused.Feature != featuregate.SQLData || !errors.Is(err, ErrNotStored) {
+				t.Fatalf("inactive group: err %v, want a sql-data *feature.NotActiveError marked ErrNotStored", err)
+			}
+			if len(*cmds) != 0 {
+				t.Fatalf("inactive group was proposed %d commands", len(*cmds))
+			}
+			if err := move(sqlGatedHost{&gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}}); err != nil || len(*cmds) != 1 {
+				t.Fatalf("active group: err %v after %d commands, want the move proposed", err, len(*cmds))
 			}
 		})
 	}

@@ -185,6 +185,48 @@ func TestSQLData_RecordedBeforeTheFirstOfEachKind(t *testing.T) {
 	}
 }
 
+// A move that turns a plain key into SQL data records sql-data before it is
+// applied, however little of the SQL key its destination names. A move whose
+// keys can never be SQL data records nothing.
+func TestMovePrefix_RecordsSQLDataBeforeItCanStoreSome(t *testing.T) {
+	for name, tc := range map[string]struct {
+		source, dst, moved string
+		want               bool
+	}{
+		"tenant":           {"other/db/staged/shop/__tbl:1:1", "acme/", "acme/shop/__tbl:1:1", true},
+		"namespace":        {"other/db/staged/__tbl:1:1", "acme/shop/", "acme/shop/__tbl:1:1", true},
+		"scoped partial":   {"other/db/staged/l:1:1", "acme/shop/__tb", "acme/shop/__tbl:1:1", true},
+		"unscoped partial": {"other/db/staged/l:1:1", "__tb", "__tbl:1:1", true},
+		"ordinary":         {"other/db/staged/__tbl:1:1", "acme/shop/moved/", "acme/shop/moved/__tbl:1:1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			host, probe := newSQLLedgerHost(t, dir, dir)
+			mvcc := service.NewMVCCKVService(host, 1).(*service.MVCCKVService)
+			if err := mvcc.Put(ctx, tc.source, []byte("v")); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			if sqlRecorded(t, dir) {
+				t.Fatal("sql-data recorded by the write of a plain key")
+			}
+			probe.unrecorded.Store(0)
+			if _, err := mvcc.MovePrefix(ctx, &service.MovePrefixRequest{Src: "other/db/staged/", Dst: tc.dst, ExpectedKeys: 1}); err != nil {
+				t.Fatalf("MovePrefix: %v", err)
+			}
+			if _, err := mvcc.Get(ctx, tc.moved); err != nil {
+				t.Fatalf("Get moved key: %v", err)
+			}
+			if got := sqlRecorded(t, dir); got != tc.want {
+				t.Fatalf("sql-data recorded %v, want %v", got, tc.want)
+			}
+			if n := probe.unrecorded.Load(); tc.want && n != 0 {
+				t.Fatalf("%d applies ran before sql-data was recorded", n)
+			}
+		})
+	}
+}
+
 // A SQL write whose feature cannot be recorded is refused and applies nothing.
 func TestSQLData_FailedRecordRefusesTheWrite(t *testing.T) {
 	parent := t.TempDir()

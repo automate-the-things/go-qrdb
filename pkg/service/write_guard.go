@@ -158,6 +158,45 @@ func sqlKeyWriteAllowed(host any, shardID uint64, key string) error {
 	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
 }
 
+// sqlMoveWriteAllowed is sqlKeyWriteAllowed for the keys a prefix move stores.
+// Which keys those are is known only when the move applies, so it asks
+// whenever one of them can hold SQL data.
+func sqlMoveWriteAllowed(host any, shardID uint64, dst string) error {
+	if !sqlDataSupported || !canHoldSQLData(dst) {
+		return nil
+	}
+	return markNotStored(dataFeatureRequired(host, shardID, featuregate.SQLData))
+}
+
+// canHoldSQLData reports whether some key that starts with prefix holds SQL
+// data. A moved key is the destination prefix and the rest of its source key,
+// and that rest is any bytes, so it can complete a "<tenant>/<database>/"
+// namespace, the start of a SQL key, or both. A source prefix narrows nothing:
+// it is the part a move takes off.
+func canHoldSQLData(prefix string) bool {
+	if canHoldUnscopedSQLData(prefix) {
+		return true
+	}
+	if ns, ok := tenantid.NamespaceOf([]byte(prefix)); ok {
+		return canHoldUnscopedSQLData(prefix[len(ns):])
+	}
+	// The rest can complete a namespace unless a segment is already empty.
+	tenant, database, split := strings.Cut(prefix, "/")
+	return !split || (tenant != "" && !strings.HasPrefix(database, "/"))
+}
+
+func canHoldUnscopedSQLData(prefix string) bool {
+	if strings.HasPrefix(databaseCollationKey, prefix) || overlaps(tableSequencePrefix, prefix) {
+		return true
+	}
+	return slices.ContainsFunc(sqlDataPrefixes, func(p string) bool { return overlaps(p, prefix) })
+}
+
+// overlaps reports whether some key starts with both a and b.
+func overlaps(a, b string) bool {
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
 // sqlOpsWriteAllowed is sqlKeyWriteAllowed for the puts of a batch or of a
 // transaction's branches, nested transactions included. Compares, reads and
 // deletes ask nothing.
