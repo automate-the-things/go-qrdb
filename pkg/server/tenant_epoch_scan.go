@@ -119,9 +119,16 @@ type tenantEpochScan struct {
 	factory  *RaftBackendFactory
 	shards   []*raftShard
 	records  []byte   // a memory home's encrypted records
-	roots    []string // directories the file source reads
+	roots    []string // directories the file source reads, none inside another
+	// required are the directories the tenant is recorded to have. Each is a
+	// root or inside one, and a scan that did not list it is not complete.
+	required []string
 
 	fileStores []string // directories, under roots, of the file backend's stores
+
+	// beforeOpen, when set, runs before each file is opened. A test seam only:
+	// nil in production.
+	beforeOpen func(path string)
 }
 
 // tenantEpochSources returns the sources that together name every epoch of
@@ -190,6 +197,7 @@ func (r *TenantHostRegistry) newTenantEpochScan(ctx context.Context, tenantID st
 	if err := s.addHome(homes); err != nil {
 		return nil, err
 	}
+	s.required = cleanDirs(s.roots)
 	s.roots = outermostDirs(s.roots)
 	return s, nil
 }
@@ -455,7 +463,7 @@ func (s *tenantEpochScan) raftSnapshots(ctx context.Context, needed func(uint64)
 		}
 		dirs = append(dirs, filepath.Dir(snap.Filepath))
 	}
-	return s.scanDirs(ctx, dirs, needed)
+	return s.scanDirs(ctx, dirs, nil, needed)
 }
 
 // homeRecords names the epoch of a memory home's records, one ciphertext.
@@ -472,7 +480,7 @@ func (s *tenantEpochScan) homeRecords(_ context.Context, needed func(uint64)) er
 
 // files names the epoch of every file under the tenant's directories.
 func (s *tenantEpochScan) files(ctx context.Context, needed func(uint64)) error {
-	return s.scanDirs(ctx, s.roots, needed)
+	return s.scanDirs(ctx, s.roots, s.required, needed)
 }
 
 // listedDir is a directory as it was just before a pass listed it.
@@ -535,8 +543,9 @@ func waitDirClock(ctx context.Context, d time.Duration) error {
 // scanDirs reads every file under dirs. The stores there are in use, so files
 // come, go and are renamed meanwhile: it lists the trees again until a pass
 // meets no file it has not read, loses none it listed, and leaves every
-// directory as it was before the pass listed it.
-func (s *tenantEpochScan) scanDirs(ctx context.Context, dirs []string, needed func(uint64)) error {
+// directory as it was before the pass listed it. That pass must have listed
+// every directory in required too: a missing one inside another is no change.
+func (s *tenantEpochScan) scanDirs(ctx context.Context, dirs, required []string, needed func(uint64)) error {
 	read := make(map[string]fs.FileInfo)
 	for range epochScanMaxPasses {
 		settled := true
@@ -560,13 +569,27 @@ func (s *tenantEpochScan) scanDirs(ctx context.Context, dirs []string, needed fu
 			return err
 		}
 		if same {
-			return nil
+			return allListed(required, listed)
 		}
 		if err := waitDirClock(ctx, wait); err != nil {
 			return err
 		}
 	}
 	return errEpochScanUnsettled
+}
+
+// allListed fails unless every directory in required was listed.
+func allListed(required []string, listed map[string]listedDir) error {
+	for _, dir := range required {
+		if _, ok := listed[dir]; ok {
+			continue
+		}
+		if _, err := os.Lstat(dir); err != nil {
+			return err
+		}
+		return fmt.Errorf("%s was not listed: %w", dir, errEpochScanUnknown)
+	}
+	return nil
 }
 
 // scanTree makes one pass over dir, reading the files not yet in read and
@@ -618,14 +641,18 @@ func (s *tenantEpochScan) scanTree(ctx context.Context, dir string, read map[str
 		if s.isFileStoreMarker(path) {
 			scan = checkFileStoreMarker
 		}
-		switch err := scan(path, needed); {
+		if s.beforeOpen != nil {
+			s.beforeOpen(path)
+		}
+		switch opened, err := scanOpened(path, scan, needed); {
 		case errors.Is(err, fs.ErrNotExist):
 			return nil
 		case err != nil:
 			return fmt.Errorf("%s: %w", path, err)
+		default:
+			read[path] = opened
+			return nil
 		}
-		read[path] = info
-		return nil
 	})
 	return settled, err
 }
@@ -714,10 +741,28 @@ func (s *tenantEpochScan) isFileStoreMarker(path string) bool {
 	return filepath.Base(path) == fileStoreMarker && slices.Contains(s.fileStores, filepath.Dir(path))
 }
 
-// checkFileStoreMarker fails unless the marker at path says that its store is
+// scanOpened opens the file at path, reads it with scan, and returns the
+// identity of the file it read. That is the open file's, not the path's: a
+// rename may put another file at path at any time.
+func scanOpened(path string, scan func(path string, file io.Reader, needed func(uint64)) error, needed func(uint64)) (info fs.FileInfo, err error) {
+	f, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	if info, err = f.Stat(); err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errEpochScanUnknown
+	}
+	return info, scan(path, f, needed)
+}
+
+// checkFileStoreMarker fails unless the marker file says that its store is
 // encrypted, in the format the scan knows. It names no epoch.
-func checkFileStoreMarker(path string, _ func(uint64)) error {
-	content, err := os.ReadFile(filepath.Clean(path))
+func checkFileStoreMarker(_ string, file io.Reader, _ func(uint64)) error {
+	content, err := io.ReadAll(file)
 	if err != nil {
 		return err
 	}
@@ -734,22 +779,16 @@ const (
 	frameLengthSize = 4
 )
 
-// scanFile names the epochs of the file at path. An empty file holds nothing:
+// scanFile names the epochs of file, opened at path. An empty file holds nothing:
 // a store creates a file before it writes the header. The data of a finished
 // snapshot is the exception: go-quicraft writes none without content, so an
 // empty one has lost what it held.
-func scanFile(path string, needed func(uint64)) (err error) {
+func scanFile(path string, file io.Reader, needed func(uint64)) error {
 	inSnapshot := isSnapshotDir(filepath.Base(filepath.Dir(path)))
 	if inSnapshot && filepath.Base(path) == snapshotMetaFile {
 		return nil // plaintext: an index, a term and a checksum
 	}
-	f, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-
-	r := bufio.NewReader(f)
+	r := bufio.NewReader(file)
 	_, perr := r.Peek(1)
 	empty := errors.Is(perr, io.EOF)
 	if inSnapshot && filepath.Base(path) == database.SnapshotDataFile {
@@ -818,15 +857,20 @@ func scanSnapshotFrames(r *bufio.Reader, needed func(uint64)) error {
 	}
 }
 
-// outermostDirs cleans dirs and drops each one that is inside another.
-func outermostDirs(dirs []string) []string {
-	var out []string
+// cleanDirs cleans and sorts dirs and drops duplicates.
+func cleanDirs(dirs []string) []string {
 	cleaned := make([]string, 0, len(dirs))
 	for _, dir := range dirs {
 		cleaned = append(cleaned, filepath.Clean(dir))
 	}
 	slices.Sort(cleaned)
-	for _, dir := range slices.Compact(cleaned) {
+	return slices.Compact(cleaned)
+}
+
+// outermostDirs cleans dirs and drops each one that is inside another.
+func outermostDirs(dirs []string) []string {
+	var out []string
+	for _, dir := range cleanDirs(dirs) {
 		if !slices.ContainsFunc(out, func(outer string) bool {
 			_, under := pathUnder(dir, outer)
 			return under

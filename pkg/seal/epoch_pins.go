@@ -146,7 +146,8 @@ type EpochSource func(ctx context.Context, needed func(epoch uint64)) error
 //   - a write of this barrier that its backend has not answered;
 //   - a write the backend answered with an error, which may still have been
 //     applied, and a ciphertext Encrypt returned to its caller. Such an epoch
-//     waits for the next restart;
+//     waits for the next restart. The header of an encrypted file is not among
+//     them: it counts as stored once it is written;
 //   - a record pinned in flight by whoever encrypted it through EpochBarrier.
 //     An encryption there that takes no pin is not seen.
 //
@@ -154,8 +155,19 @@ type EpochSource func(ctx context.Context, needed func(epoch uint64)) error
 // epoch that is no longer current, so whatever lands afterwards was counted.
 // A barrier reopened beside a live one, and the one it was reopened from,
 // retire nothing: neither sees what the other still writes.
+//
+// One retirement runs at a time, and a second call waits for the first. Reads
+// that run while the places are read are waited for before anything is purged:
+// they may hold a ciphertext that has since left its place. If one outlasts
+// the wait, nothing is retired. Ordinary reads and writes never wait for a
+// retirement. See epochRetirement.
 func (b *StorageBarrier) RetireUnreferencedEpochs(ctx context.Context, sources ...EpochSource) (int, error) {
-	if b.reopenedFrom != 0 || b.reopened.Load() {
+	end, err := b.retirement.begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("retire epochs: %w", err)
+	}
+	defer end()
+	if b.reopenedFrom != 0 || b.retirement.reopened() {
 		return 0, nil
 	}
 	// A purge below epoch 0 drops nothing, and refuses for a barrier that is
@@ -186,11 +198,35 @@ func (b *StorageBarrier) RetireUnreferencedEpochs(ctx context.Context, sources .
 	}
 
 	mu.Lock()
-	defer mu.Unlock()
-	for _, epoch := range candidates {
-		if _, inUse := needed[epoch]; inUse {
-			continue
-		}
+	unused := slices.DeleteFunc(candidates, func(epoch uint64) bool {
+		_, inUse := needed[epoch]
+		return inUse
+	})
+	mu.Unlock()
+	if len(unused) == 0 {
+		return 0, nil
+	}
+	ended, err := b.retirement.waitForReads(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("retire epochs: wait for reads: %w", err)
+	}
+	if !ended {
+		b.logger.Info("key epochs kept: a read that may need them is still running",
+			slog.Any("epochs", unused))
+		return 0, nil
+	}
+	return b.purgeUnused(ctx, unused, below)
+}
+
+// purgeUnused gives back this barrier's pins on the unused epochs and purges
+// them, unless a barrier has been reopened over this one's backend meanwhile.
+func (b *StorageBarrier) purgeUnused(ctx context.Context, unused []uint64, below uint64) (int, error) {
+	b.retirement.commit.Lock()
+	defer b.retirement.commit.Unlock()
+	if b.retirement.reopens > 0 {
+		return 0, nil
+	}
+	for _, epoch := range unused {
 		if _, held := b.epochPins.LoadAndDelete(epoch); held {
 			b.barrier.DeregisterInFlightEpoch(epoch)
 		}
@@ -292,6 +328,19 @@ func (b *StorageBarrier) encrypt(plaintext []byte) ([]byte, uint64, error) {
 	b.unstored.add(epoch)
 	b.keepOnePin(epoch)
 	return ciphertext, epoch, nil
+}
+
+// encryptUntilStored is Encrypt for a caller that can tell when the ciphertext
+// is stored, or never will be. It calls the returned func once, then.
+func (b *StorageBarrier) encryptUntilStored(plaintext []byte) ([]byte, func(), error) {
+	if b.state.Load() != stateUnsealed {
+		return nil, nil, ErrSealed
+	}
+	ciphertext, epoch, err := b.encrypt(plaintext)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ciphertext, func() { b.unstored.done(epoch) }, nil
 }
 
 // stored settles the ciphertexts sealed under epochs once the backend has
