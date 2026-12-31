@@ -60,6 +60,17 @@ The scheme sits inside the payload, so the signature covers it. The payload is d
 
 The seed's identity is the hex SHA-256 of the signed payload (`Seed.Digest`). `seed.Apply` refuses a seed that `Open` did not return with `*seed.UnverifiedSeedError`.
 
+## Planned: users, policies, settings and parts
+
+The row's planned work (#3747, [plans/3747.md](../plans/3747.md)) makes the seed the one signed file a cluster is founded from, to which each product adds its part.
+
+- **Users.** `tenants[].users[]` holds a `username`, optionally an `email`, a `name` and `attributes`, and at most one of `cert_pem` and `csr_pem`. A user with neither is created pending and is invited after the first start. A user's roles are `tenants[].assignments[]`.
+- **Policies.** `tenants[].policies[]` holds go-qrdb's policy documents. Their subjects are named by username and role name and stored as ids. A policy sits under the tenant it belongs to; the system tenant has an entry like every tenant.
+- **Settings.** `settings` holds cluster keys of the row `stored-configuration`, by key name, a registered layer's keys included. They are written first.
+- **Parts.** `parts` holds one member for each product above go-qrdb, under the name the product registered with the node (`SeedOptions.Parts`). The product owns the content of its part; go-qrdb owns the file, the signature, the claim, the order and the undo.
+
+Every part is checked before anything is written, and a failure at one item undoes every item of every part. A part that no product in the program has registered is refused with a typed error and no write. The seed carries no key, neither in the clear nor wrapped. What it made is changed afterwards like any other record, and each record keeps, read-only, the digest and the signer of its seed. A cluster that already runs takes no seed: the same records are made there through the API and the OpenTofu provider.
+
 ## Apply: once, all or nothing
 
 `Apply` takes the cluster-wide claim: the key `firstboot-seed` in the node's system KV, which is replicated on raft and local when standalone. It writes the claim only if the key is absent, and every later write of the claim (journal, commit, release) is a compare-and-swap against the bytes this run last wrote. Calls in one process run one at a time.
