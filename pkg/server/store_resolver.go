@@ -63,6 +63,20 @@ type storeResolver struct {
 	// the system store's: its data lives in the provider and is reclaimed by
 	// the namespace release. Nil means no database is objstore.
 	objstore func(ctx context.Context, tenantID, db string) (bool, error)
+	// ownStore reports whether the catalog records (tenantID, db) as a
+	// database served from a store of its own (recordHasOwnStore), which holds
+	// its collections too. Nil means no database is.
+	ownStore func(ctx context.Context, tenantID, db string) (bool, error)
+}
+
+// hasOwnStore reports whether (tenantID, db) is served from a store of its
+// own, so none of its collections is in the tenant's home. A lookup error is
+// returned, never read as either answer.
+func (r *storeResolver) hasOwnStore(ctx context.Context, tenantID, db string) (bool, error) {
+	if r.ownStore == nil {
+		return false, nil
+	}
+	return r.ownStore(ctx, tenantID, db)
 }
 
 // isObjstore reports whether (tenantID, db) is a `backend: objstore`
@@ -247,8 +261,11 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 // (FenceTarget's system-store marker does not guard those writes). A
 // standalone node's logs are in the tenant barrier's own store, which checks
 // the incarnation is live rather than reading a marker; its collections'
-// marker is in the standalone home. A node with no tenant homes answers
-// false like every other isolation: no second marker.
+// marker is in the standalone home, and a database with a store of its own,
+// which holds its collections, has none there. A node with no tenant homes
+// answers false like every other isolation: no second marker. On a node with
+// homes, a home group that is not there is an error for a database whose
+// collections belong in it: its create would leave them unguarded.
 func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarnation string) (service.FenceStore, bool, error) {
 	open, err := r.homeOf(ctx, tenantID)
 	if err != nil {
@@ -258,63 +275,72 @@ func (r *storeResolver) LogFenceTarget(ctx context.Context, tenantID, db, incarn
 		return service.FenceStore{}, false, nil
 	}
 	if homeSourceOf(r.homes) != nil {
+		if own, err := r.hasOwnStore(ctx, tenantID, db); err != nil || own {
+			return service.FenceStore{}, err != nil, err
+		}
 		return service.FenceStore{KV: &openedHomeKV{open: open}}, true, nil
 	}
-	svcs, _, err := open(ctx)
+	svcs, release, err := open(ctx)
 	if errors.Is(err, ErrRaftDatabaseUnknown) {
-		return service.FenceStore{}, false, nil
+		own, lookupErr := r.hasOwnStore(ctx, tenantID, db)
+		if own && lookupErr == nil {
+			return service.FenceStore{}, false, nil
+		}
+		return service.FenceStore{}, true, errors.Join(err, lookupErr)
 	}
 	if err != nil {
 		return service.FenceStore{}, true, err
 	}
+	defer release()
 	return service.FenceStore{KV: svcs.KV}, true, nil
 }
 
 // HomeReclaimTarget is the reclaim service's optional home capability: the
 // engines of tenantID's home, held open until release is called, for the
-// reclamation of a dropped database's collections. ok is false where
-// LogFenceTarget's is.
+// reclamation of a dropped database's collections. ok is false for a tenant
+// that has no home here; a home that cannot be opened is an error.
 func (r *storeResolver) HomeReclaimTarget(ctx context.Context, tenantID string) (service.ReclaimTarget, func(), bool, error) {
 	open, err := r.homeOf(ctx, tenantID)
 	if err != nil || open == nil {
 		return service.ReclaimTarget{}, nil, false, err
 	}
 	svcs, release, err := open(ctx)
-	if errors.Is(err, ErrRaftDatabaseUnknown) {
-		return service.ReclaimTarget{}, nil, false, nil
-	}
 	if err != nil {
 		return service.ReclaimTarget{}, nil, false, err
 	}
 	return service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index}, release, true, nil
 }
 
-// homeOf returns the opener of tenantID's home, or nil for a tenant that is
-// not barrier isolated and on a node with no tenant homes. A home group is
+// homeOf returns the opener of tenantID's home, bound to the tenant's
+// incarnation, or nil for a tenant that is not barrier isolated and on a node
+// with no tenant homes. With no tenant service every tenant but the system
+// tenant is barrier isolated, as restServiceRegistry.resolveTenant decides. A home group is
 // opened with no check that this replica has caught up: a marker is read and
 // written, and keys are deleted, through the group.
 func (r *storeResolver) homeOf(ctx context.Context, tenantID string) (homeOpener, error) {
 	local := homeSourceOf(r.homes)
-	if r.tenantSvc == nil || (r.barrier == nil && local == nil) || tenantID == "" || tenantID == r.systemTenant {
+	if (r.barrier == nil && local == nil) || tenantID == "" || tenantID == r.systemTenant {
 		return nil, nil
 	}
-	info, err := r.tenantSvc.GetTenant(ctx, tenantID)
-	if errors.Is(err, tenant.ErrTenantNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if info == nil || info.EffectiveIsolationType() != tenant.IsolationBarrier {
-		return nil, nil
+	if r.tenantSvc != nil {
+		info, err := r.tenantSvc.GetTenant(ctx, tenantID)
+		if errors.Is(err, tenant.ErrTenantNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info == nil || info.EffectiveIsolationType() != tenant.IsolationBarrier {
+			return nil, nil
+		}
 	}
 	if local != nil {
-		return localHomeOpener(local, tenantID), nil
+		return boundHomeOpener(r.homes, tenantID, localHomeOpener(local, tenantID)), nil
 	}
-	return func(ctx context.Context) (*DatabaseServices, func(), error) {
+	return boundHomeOpener(r.homes, tenantID, func(ctx context.Context) (*DatabaseServices, func(), error) {
 		svcs, err := r.barrier.Services(ctx, tenantID, database.TenantHomeName)
 		return svcs, func() {}, err
-	}, nil
+	}), nil
 }
 
 // isNilTenantServices reports whether the source is absent, including the

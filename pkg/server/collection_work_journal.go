@@ -181,7 +181,7 @@ func (r *restServiceRegistry) journaledCollectionService(tenantID, db string) (s
 	if err != nil {
 		return nil, err
 	}
-	view := r.homeCollections(r.applyComposite(base, tenantID, db, fence), tenantID, db, info, fence)
+	view := r.homeCollections(r.applyComposite(base, tenantID, db, fence), tenantID, db, isolation, fence)
 	svcs := r.applyQuota(view, tenantID, info)
 	if svcs.Collection == nil {
 		return nil, notImplemented("collection", "")

@@ -17,11 +17,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -52,8 +55,8 @@ const DefaultCollectionSweepTargetTimeout = 30 * time.Second
 // to see.
 const collectionSweepWarnAfter = 3
 
-// maxClosedHomeSweeps is how many closed standalone homes one pass opens to
-// read their journals. The bound keeps a pass from pushing a large part of
+// maxClosedHomeSweeps is how many closed standalone homes one pass tries
+// to open to read their journals. The bound keeps a pass from pushing a large part of
 // the homes in use out of the pool of open homes; the homes left over are
 // read by the passes after it.
 const maxClosedHomeSweeps = 16
@@ -413,29 +416,38 @@ func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepT
 // as a use would keep every home open for good, since passes run more often
 // than an idle home closes. A home that holds work is used by the sweep of that
 // work, so it stays open until the work is settled. A closed home is opened
-// only while it may hold work (homeWork), and at most maxClosedHomeSweeps of
-// them in one pass, so a drop interrupted before a restart is finished with no
-// call from its tenant.
+// only while it may hold work (homeWork), and one pass tries at most
+// maxClosedHomeSweeps of them, readable or not, so a drop interrupted before a
+// restart is finished with no call from its tenant. The home of a tenant whose
+// barrier is sealed cannot be opened and is not tried.
+//
+// On a node with no tenant service every tenant but the system tenant is
+// barrier isolated (restServiceRegistry.resolveTenant), so each open home is
+// swept, and the closed ones are those of the barrier registry's tenants.
 func (s *Server) homeSweepTargets(ctx context.Context, isolation map[string]tenant.IsolationType, known map[string]bool) []collectionSweepTarget {
+	reg := s.opts.barrierRegistry
 	homes := make(map[string]homeOpener)
-	src := homeSourceOf(s.opts.barrierRegistry)
+	src := homeSourceOf(reg)
 	if src != nil {
 		for _, id := range src.OpenHomes() {
-			homes[id] = localHomePeeker(src, id)
+			homes[id] = boundHomeOpener(reg, id, localHomePeeker(src, id))
 		}
 	} else if f := s.opts.raftBackend; f != nil {
 		for _, shard := range f.ListStarted() {
 			if shard.Database == database.TenantHomeName && f.LeadsShard(shard.TenantID, shard.Database) {
-				homes[shard.TenantID] = raftHomeOpener(f, shard.TenantID)
+				homes[shard.TenantID] = boundHomeOpener(reg, shard.TenantID, raftHomeOpener(f, shard.TenantID))
 			}
 		}
+	}
+	if s.opts.tenantSvc == nil {
+		isolation = barrierIsolated(isolation, reg, homes)
 	}
 	var out []collectionSweepTarget
 	for id, open := range homes {
 		if isolation[id] != tenant.IsolationBarrier {
 			continue
 		}
-		targets, _ := s.homeTargets(ctx, id, open, known)
+		targets := s.homeTargets(ctx, id, open, known)
 		out = append(out, targets...)
 	}
 	if src == nil {
@@ -443,32 +455,48 @@ func (s *Server) homeSweepTargets(ctx context.Context, isolation map[string]tena
 	}
 	// A map is ranged over in a different order each time, so the homes a pass
 	// leaves over are not the same ones on every pass.
-	opened := 0
+	tried := 0
 	for id, kind := range isolation {
-		if opened == maxClosedHomeSweeps {
+		if tried == maxClosedHomeSweeps {
 			break
 		}
-		if _, open := homes[id]; open || kind != tenant.IsolationBarrier || !s.homeWork.mayHoldWork(id) {
+		if _, open := homes[id]; open || kind != tenant.IsolationBarrier || !s.homeWork.mayHoldWork(id) || reg.TenantBarrierSealed(id) {
 			continue
 		}
-		targets, read := s.homeTargets(ctx, id, localHomeOpener(src, id), known)
-		if read {
-			opened++
-		}
+		// Counted before the open: a home whose journal cannot be read was
+		// opened too.
+		tried++
+		targets := s.homeTargets(ctx, id, boundHomeOpener(reg, id, localHomeOpener(src, id)), known)
 		out = append(out, targets...)
 	}
 	return out
 }
 
-// homeTargets returns the journaled work in tenantID's home, and whether the
-// home could be read. A home read to hold none is noted in s.homeWork.
-func (s *Server) homeTargets(ctx context.Context, tenantID string, open homeOpener, known map[string]bool) ([]collectionSweepTarget, bool) {
+// barrierIsolated returns isolation with every tenant of homes, and every
+// tenant reg holds, that isolation does not name as barrier isolated.
+func barrierIsolated(isolation map[string]tenant.IsolationType, reg *seal.BarrierRegistry, homes map[string]homeOpener) map[string]tenant.IsolationType {
+	ids := slices.Collect(maps.Keys(homes))
+	if reg != nil {
+		ids = append(ids, reg.ListTenants()...)
+	}
+	out := maps.Clone(isolation)
+	for _, id := range ids {
+		if _, named := out[id]; !named {
+			out[id] = tenant.IsolationBarrier
+		}
+	}
+	return out
+}
+
+// homeTargets returns the journaled work in tenantID's home. A home read to
+// hold none is noted in s.homeWork.
+func (s *Server) homeTargets(ctx context.Context, tenantID string, open homeOpener, known map[string]bool) []collectionSweepTarget {
 	mark := s.homeWork.begin(tenantID)
 	targets, err := s.journaledTargets(ctx, &openedHomeKV{open: open}, known)
 	if err != nil {
 		s.logger.Debug("collection sweeper: skipping unreadable tenant home",
 			slog.String("tenant_id", tenantID), slog.Any("error", err))
-		return nil, false
+		return nil
 	}
 	var out []collectionSweepTarget
 	for _, t := range targets {
@@ -480,7 +508,7 @@ func (s *Server) homeTargets(ctx context.Context, tenantID string, open homeOpen
 	if len(out) == 0 {
 		s.homeWork.seenEmpty(tenantID, mark)
 	}
-	return out, true
+	return out
 }
 
 // sharedStoreKVs returns the raw KV of every bundle the registry's shared

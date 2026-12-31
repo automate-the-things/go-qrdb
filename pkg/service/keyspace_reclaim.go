@@ -385,8 +385,9 @@ type homeReclaimer interface {
 }
 
 // reclaimHomeCollections deletes the collections of the database whose
-// namespace is ns from the tenant's home: documents, metadata, ID sequences
-// and indexes. ctx carries the drop's guard, which the home evaluates against
+// namespace is ns from the tenant's home: documents, metadata, ID sequences,
+// indexes and their ledger, and the entries of the collection work journal,
+// which the home keeps beside the namespaces. ctx carries the drop's guard, which the home evaluates against
 // its own marker. Only the collection ranges are deleted, not all of ns: the
 // home also holds the tenant's identity records, directly under "<tenant>/",
 // where a database's name can equal one of their segments.
@@ -405,6 +406,7 @@ func (s *KeyspaceReclaimService) reclaimHomeCollections(ctx context.Context, ten
 	defer release()
 	return s.reclaim(ctx, target, []string{
 		ns + collectionDataPrefix, ns + collectionMetadataPrefix, ns + tableSequencePrefix,
+		ns + collectionIndexLedgerPrefix, CollectionWorkPrefix + ns,
 	}, DatabaseIndexNamePrefixes(ns), "", nil)
 }
 
