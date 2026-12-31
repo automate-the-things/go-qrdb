@@ -111,12 +111,10 @@ func TestFollowCatalogRecord_KeepsAnEtcdUpdateRecordedAfterItsRead(t *testing.T)
 	}
 }
 
-// updateHookCatalog runs beforeUpdate before the next Update writes, and
-// reports every Get it serves on gets.
+// updateHookCatalog runs beforeUpdate before the next Update writes.
 type updateHookCatalog struct {
 	Catalog
 	beforeUpdate func()
-	gets         chan struct{}
 }
 
 func (c *updateHookCatalog) Update(ctx context.Context, tenantID, name, incarnation string, mutate func(*DatabaseMeta) error) error {
@@ -127,33 +125,25 @@ func (c *updateHookCatalog) Update(ctx context.Context, tenantID, name, incarnat
 	return c.Catalog.Update(ctx, tenantID, name, incarnation, mutate)
 }
 
-func (c *updateHookCatalog) Get(ctx context.Context, tenantID, name string) (DatabaseMeta, error) {
-	meta, err := c.Catalog.Get(ctx, tenantID, name)
-	c.gets <- struct{}{}
-	return meta, err
-}
-
 // A follow that meets an update between its two halves -- the setting applied
-// here, the record not written yet -- waits for the record before it reads it
-// again, so it does not take the older record for a change to adopt.
-func TestFollowCatalogRecord_WaitsForAnEtcdUpdateBeingRecorded(t *testing.T) {
+// here, the record not written yet -- ends without waiting for the record and
+// adopts nothing, so it does not take the older record for a change to adopt.
+func TestFollowCatalogRecord_AdoptsNothingWhileAnEtcdUpdateIsRecorded(t *testing.T) {
+	const bound = 10 * time.Second
 	f := newEtcdFollowFixture(t)
-	cat := &updateHookCatalog{Catalog: f.cat.Catalog, gets: make(chan struct{}, 16)}
+	cat := &updateHookCatalog{Catalog: f.cat.Catalog}
 	f.mgr.SetCatalog(cat)
 	followed := make(chan error, 1)
 	cat.beforeUpdate = func() {
-		for len(cat.gets) > 0 { // the update's own lookup
-			<-cat.gets
-		}
 		go func() { followed <- f.follow() }()
-		<-cat.gets
 		select {
-		case <-cat.gets:
-			t.Error("the follow read the record again before the update wrote it")
 		case err := <-followed:
-			t.Errorf("the follow ended (%v) before the update wrote the record", err)
 			followed <- err
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(bound):
+			t.Error("the follow waited for the update to write the record")
+		}
+		if f.etcdOn() {
+			t.Error("the follow brought back the etcd setting being replaced")
 		}
 	}
 	if err := f.mgr.UpdateEtcdForTenant(tenantContext("tenant-a"), "orders", &EtcdConfig{}); err != nil {
@@ -324,11 +314,11 @@ func (c *heldUpdateCatalog) Update(ctx context.Context, tenantID, name, incarnat
 	return c.Catalog.Update(ctx, tenantID, name, incarnation, mutate)
 }
 
-// While an etcd update's catalog write is held back, a follow returns at its
-// deadline, so the catalog watch goes on to other databases and retries this
-// one. Once the write is through, the last update's setting is the one the
+// While an etcd update's catalog write is held back, a follow returns without
+// waiting for it, so the catalog watch goes on to other databases; the update
+// adopts the record itself when it ends. Once the write is through, the last update's setting is the one the
 // record and this node hold, and a follow keeps it.
-func TestFollowCatalogRecord_ReturnsAtItsDeadlineWhileAnEtcdUpdateIsWritten(t *testing.T) {
+func TestFollowCatalogRecord_ReturnsWhileAnEtcdUpdateIsWritten(t *testing.T) {
 	const bound = 10 * time.Second
 	f := newEtcdFollowFixture(t)
 	cat := &heldUpdateCatalog{Catalog: f.cat.Catalog, writing: make(chan struct{}), release: make(chan struct{})}
@@ -341,17 +331,15 @@ func TestFollowCatalogRecord_ReturnsAtItsDeadlineWhileAnEtcdUpdateIsWritten(t *t
 	disabled := update(&EtcdConfig{})
 	<-cat.writing
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
 	followed := make(chan error, 1)
-	go func() { followed <- f.mgr.FollowCatalogRecord(ctx, "tenant-a", "orders") }()
+	go func() { followed <- f.follow() }()
 	select {
 	case err := <-followed:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("FollowCatalogRecord = %v, want context.DeadlineExceeded", err)
+		if err != nil {
+			t.Errorf("FollowCatalogRecord = %v, want nil", err)
 		}
 	case <-time.After(bound):
-		t.Error("the follow outlived its deadline while the catalog write was held back")
+		t.Error("the follow waited for the catalog write that was held back")
 	}
 	if f.etcdOn() {
 		t.Error("the follow brought back the etcd setting being replaced")
