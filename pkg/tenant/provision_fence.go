@@ -82,13 +82,13 @@ type provisionFence struct {
 // tenant record, in one batch. While the fence exists every undo and delete
 // of the tenant is refused with *ProvisionCleanupRefusedError and removes
 // nothing, including the undo CreateTenant itself runs when the first admin
-// cannot be bound: the tenant then stays StatusProvisioning. Activation
-// deletes the fence, after which the tenant is like any other.
+// cannot be bound: the tenant then stays StatusProvisioning. The swap that
+// ends the create, active or held (WithCreateSuspended), deletes the fence, after which the tenant is like any other.
 //
 // The create is refused with *ProvisionFenceUnavailableError, before it
 // changes anything, when the metadata store cannot apply a guarded batch. It
 // needs a first-admin binder (WithFirstAdmin) for every id: the fence ends
-// with the activation that follows the bind.
+// with the swap that follows the bind.
 func WithProvisionFence() CreateTenantOption {
 	return func(c *createTenantConfig) { c.provisionFence = true }
 }
@@ -292,10 +292,11 @@ func (c *fencedCreate) commit(ctx context.Context, record []byte, release undoRe
 }
 
 // bindFirstAdmin is bindFirstAdmin for a fenced create: the beat runs while
-// the binder does, the activation compares the fence, and a failure undoes
-// nothing. The undo is refused without asking the store: an activation whose
-// outcome is unknown may have landed, and its fence is then gone with it.
-func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordReader, binder FirstAdminBinder, info *TenantInfo) error {
+// the binder does, the swap that moves the record to end compares the fence,
+// and a failure undoes nothing. The undo is refused without asking the store:
+// a swap whose outcome is unknown may have landed, and its fence is then gone
+// with it.
+func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordReader, binder FirstAdminBinder, info *TenantInfo, end Status) error {
 	beating := FirstAdminBinderFunc(func(ctx context.Context, info *TenantInfo) error {
 		stop := c.startBeat(ctx)
 		defer stop()
@@ -304,10 +305,10 @@ func (c *fencedCreate) bindFirstAdmin(ctx context.Context, records tenantRecordR
 	refuse := func(context.Context, string) error {
 		return c.cleanupRefused()
 	}
-	activate := func(ctx context.Context, tenantID string) (*TenantInfo, error) {
-		return swapTenantRecord(ctx, records, fencedActivation{c}, tenantID, activateProvisioned)
+	endCreate := func(ctx context.Context, tenantID string) (*TenantInfo, error) {
+		return swapTenantRecord(ctx, records, fencedActivation{c}, tenantID, endProvisioning(end))
 	}
-	return bindFirstAdmin(ctx, c.logger, beating, info, refuse, activate)
+	return bindFirstAdmin(ctx, c.logger, beating, info, refuse, endCreate)
 }
 
 // cleanupRefused is the refusal of this create's own undo.
@@ -315,8 +316,8 @@ func (c *fencedCreate) cleanupRefused() error {
 	return &ProvisionCleanupRefusedError{TenantID: c.id}
 }
 
-// fencedActivation is the swap a fenced create activates its record through:
-// the active record is written, and the fence and its beat deleted, only
+// fencedActivation is the swap a fenced create ends through: the active
+// record, or the suspended one of a held create, is written, and the fence and its beat deleted, only
 // while the record is the one read and the fence the one the create
 // committed.
 type fencedActivation struct{ *fencedCreate }

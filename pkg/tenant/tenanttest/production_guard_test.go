@@ -37,7 +37,7 @@ const (
 var productionBinaries = []string{qrdbdBinary, qrdbBinary}
 
 // productionTagSets are the Makefile's tag sets: REQUIRED_TAGS alone (every
-// WITH_* flag off) and every feature and cloud tag on. qrdbd_webui is left
+// WITH_* flag off) and every feature and cloud tag on. webui is left
 // out: it embeds webui_dist, which only a web UI build produces.
 var productionTagSets = []string{requiredTags, allFeatureTags}
 
