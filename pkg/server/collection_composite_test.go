@@ -24,6 +24,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
@@ -192,7 +193,7 @@ func TestCompositeCollectionCacheCachesTheAbsentCase(t *testing.T) {
 	if !ok {
 		t.Fatal("the absent case was not cached")
 	}
-	if entry.src != src || entry.svc != nil {
+	if entry.src != weak.Make(src) || entry.svc != nil {
 		t.Fatalf("unexpected cache entry %#v", entry)
 	}
 }

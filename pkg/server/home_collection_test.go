@@ -22,10 +22,12 @@ import (
 	"log/slog"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
@@ -40,6 +42,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
+
+// indexLedgerRoot is the prefix of the collections' index ledger in a
+// database's keyspace.
+const indexLedgerRoot = "__sys:collection-index-ledger/"
 
 // homeTenant is the barrier-isolated tenant of the home fixtures.
 const homeTenant = "hg"
@@ -898,12 +904,31 @@ func TestDropDatabase_ReclaimsHomeCollections(t *testing.T) {
 		if err := n.home.KV.Put(ctx, identity, []byte("r")); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
+		ns := tenant.ComposeNamespace(homeTenant, "orders")
+		// bookkeeping is what the collections of db keep beside their records.
+		bookkeeping := func(db string) []string {
+			ns := tenant.ComposeNamespace(homeTenant, db)
+			return append(n.homeKeys(t, collectionWorkPrefix+ns), n.homeKeys(t, ns+indexLedgerRoot)...)
+		}
+		interrupted := ns + indexLedgerRoot + "orders/interrupted-create"
+		if err := n.home.KV.Put(ctx, interrupted, []byte("{}")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if got := bookkeeping("orders"); len(got) < 2 {
+			t.Fatalf("bookkeeping before the drop = %v, want a journal and a ledger entry", got)
+		}
+		others := len(bookkeeping(tenant.DefaultDatabase))
 		late := n.collections(t, "orders")
 
 		if err := n.mgr.DropForTenant(tenant.WithTenantID(ctx, homeTenant), "orders"); err != nil {
 			t.Fatalf("Drop: %v", err)
 		}
-		ns := tenant.ComposeNamespace(homeTenant, "orders")
+		if got := bookkeeping("orders"); len(got) != 0 {
+			t.Errorf("the drop left the bookkeeping %v in the home", got)
+		}
+		if got := bookkeeping(tenant.DefaultDatabase); others == 0 || len(got) != others {
+			t.Errorf("the default database keeps %v, want its %d entries", got, others)
+		}
 		for _, key := range n.homeKeys(t, "events") {
 			if strings.HasPrefix(key, ns) {
 				t.Errorf("the drop left %q in the home", key)
@@ -976,6 +1001,47 @@ func TestHomeCollection_SealedHomeRefuses(t *testing.T) {
 		t.Fatal("a database was created with no marker in its sealed home")
 	}
 	n.assertSystemStoreClean(t)
+}
+
+// identifiedKV is a key-value engine a weak pointer can name.
+type identifiedKV struct {
+	service.KVServicer
+	name string
+}
+
+// TestHomeCollection_ClosedHomeIsReleased: a registry that served a home keeps
+// its engines only while the home is open.
+func TestHomeCollection_ClosedHomeIsReleased(t *testing.T) {
+	n := newHomeNode(t, false)
+	engine := func() weak.Pointer[identifiedKV] {
+		kv := &identifiedKV{KVServicer: n.home.KV, name: homeTenant}
+		n.home.KV = kv
+		return weak.Make(kv)
+	}()
+	coll := n.collections(t, "orders")
+	n.fill(t, "orders")
+	list := func() int {
+		t.Helper()
+		got, err := coll.ListCollections(context.Background(), &service.ListCollectionsRequest{Database: "orders"})
+		if err != nil {
+			t.Fatalf("ListCollections: %v", err)
+		}
+		return len(got.Collections)
+	}
+	if got := list(); got != 1 {
+		t.Fatalf("the open home lists %d collections, want 1", got)
+	}
+
+	// The home closes, and its tenant's next use opens another bundle.
+	n.home = rawServices(newGatedHost(t))
+	n.local.svcs = n.home
+	waitFor(t, func() bool {
+		runtime.GC()
+		return engine.Value() == nil
+	})
+	if got := list(); got != 0 {
+		t.Fatalf("the home opened again lists %d collections, want none: it is another store", got)
+	}
 }
 
 // refusingHome is a homeOpener whose home cannot be opened.
@@ -1076,7 +1142,7 @@ func TestHomeCollection_OptionalCapabilitiesUnsupported(t *testing.T) {
 	open, held := countedHome(home)
 	cache := newCompositeCollectionCache()
 	cache.entries[tenant.ComposeNamespace(homeTenant, "orders")] = &compositeCollectionEntry{
-		src: home, svc: struct{ service.CollectionServicer }{},
+		src: weak.Make(home), svc: struct{ service.CollectionServicer }{},
 	}
 	calls := collectionCalls(&homeCollection{open: open, cache: cache, tenant: homeTenant, db: "orders"})
 	for _, name := range []string{"SweepStuckCollections", "DropCollectionMetered"} {
