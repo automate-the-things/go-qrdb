@@ -248,8 +248,8 @@ func (m *Manager) adoptRecorded(ctx context.Context, cat Catalog, key dbKey, db 
 		if err != nil {
 			return DatabaseMeta{}, false, false, fmt.Errorf("read the changed catalog record of database %q again: %w", key.name, err)
 		}
-		if err = validateRecordMeta(key, meta); err != nil {
-			return DatabaseMeta{}, false, false, err
+		if invalid := validateRecordMeta(key, meta); invalid != nil {
+			return DatabaseMeta{}, false, false, invalid
 		}
 		if meta.Incarnation != db.Incarnation() {
 			return meta, true, false, nil
