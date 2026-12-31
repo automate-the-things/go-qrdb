@@ -31,6 +31,10 @@ import (
 // recoveryKeyringVersion is the layout of a recovery keyring blob.
 const recoveryKeyringVersion = 1
 
+// wrapTagSize is the size of the authentication tag that ends the ciphertext
+// of an AES-256-GCM key wrap. A wrap no longer than it carries no key.
+const wrapTagSize = 16
+
 // ErrRecoveryKeyringInvalid is returned when a blob passed to
 // ImportRecoveryKeyring or ReplaceRecoveryKeyring is not a well-formed
 // recovery keyring.
@@ -194,7 +198,7 @@ func parseRecoveryKeyring(blob []byte) (record, recovery []byte, sealed SealedRo
 	if err := json.Unmarshal(k.Recovery, &wrapped); err != nil ||
 		wrapped.Version != wrappedRootKeyVersion || len(wrapped.Roster) == 0 ||
 		wrapped.Algorithm != byte(AlgAES256GCM) ||
-		len(wrapped.Nonce) != AlgAES256GCM.NonceSize() || len(wrapped.Ciphertext) == 0 {
+		len(wrapped.Nonce) != AlgAES256GCM.NonceSize() || len(wrapped.Ciphertext) <= wrapTagSize {
 		return nil, nil, sealed, ErrRecoveryKeyringInvalid
 	}
 	roster, _, err := decodeRoster(wrapped.Roster)
@@ -364,11 +368,19 @@ func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte
 	if err == nil && !swapped {
 		return sealed, ErrRecoveryKeyringReplaceConflict
 	}
-	// After an error the batch may still have been applied, so what this
-	// barrier remembers of the old record goes either way: status reads the
-	// strategy from storage again, and shares of the old key are destroyed.
+	// The store kept the old records, so what this barrier remembers of them
+	// and a running recovery round stay good.
+	if errors.Is(err, kvstore.ErrNotApplied) {
+		return sealed, fmt.Errorf("replace recovery keyring: write the key records: %w", err)
+	}
+	// After any other error the batch may still have been applied, so what
+	// this barrier remembers of the old record goes either way: status reads
+	// the strategy and the initialization from storage again, and shares of
+	// the old key are destroyed.
 	b.activeStrategy.Store(StrategyID(""))
 	b.persistedStrategyCache.Store(StrategyID(""))
+	b.initializedAt.Store(time.Time{})
+	b.uninitializedRead.Store(false)
 	b.destroyRounds()
 	if err != nil {
 		return sealed, fmt.Errorf("replace recovery keyring: write the key records: %w", err)
