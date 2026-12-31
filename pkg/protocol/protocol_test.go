@@ -2844,7 +2844,7 @@ func TestEncodeTSDeleteSeries_RoundTrip(t *testing.T) {
 		t.Fatalf("opcode = 0x%02x, want 0x%02x", encoded[0], OpTSDeleteSeries)
 	}
 
-	decoded, err := DecodeTSDeleteSeries(encoded[1:])
+	decoded, _, err := DecodeTSDeleteSeries(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSDeleteSeries: %v", err)
 	}
@@ -2870,7 +2870,7 @@ func TestEncodeTSDeleteSeries_RoundTrip(t *testing.T) {
 
 func TestEncodeTSDeleteSeries_NoTags(t *testing.T) {
 	encoded := mustEncode(EncodeTSDeleteSeries("mem.free", 0, 9999, nil))
-	decoded, err := DecodeTSDeleteSeries(encoded[1:])
+	decoded, _, err := DecodeTSDeleteSeries(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSDeleteSeries: %v", err)
 	}
@@ -2883,7 +2883,7 @@ func TestEncodeTSDeleteSeries_NoTags(t *testing.T) {
 }
 
 func TestDecodeTSDeleteSeries_PayloadTooShort(t *testing.T) {
-	_, err := DecodeTSDeleteSeries([]byte{0x01})
+	_, _, err := DecodeTSDeleteSeries([]byte{0x01})
 	if err == nil {
 		t.Fatal("expected error for short payload")
 	}
@@ -2897,7 +2897,7 @@ func TestDecodeTSDeleteSeries_MetricExceedsPayload(t *testing.T) {
 	// Claim metric length 100 but only provide 5 bytes total
 	payload := make([]byte, 5)
 	payload[0] = 0x64 // metric len = 100 LE
-	_, err := DecodeTSDeleteSeries(payload)
+	_, _, err := DecodeTSDeleteSeries(payload)
 	if err == nil {
 		t.Fatal("expected error for metric exceeding payload")
 	}
@@ -2910,7 +2910,7 @@ func TestDecodeTSDeleteSeries_MissingTimestamps(t *testing.T) {
 	payload[0] = byte(len(metric))
 	payload[1] = 0
 	copy(payload[2:], metric)
-	_, err := DecodeTSDeleteSeries(payload)
+	_, _, err := DecodeTSDeleteSeries(payload)
 	if err == nil {
 		t.Fatal("expected error for missing timestamps")
 	}
@@ -2921,7 +2921,7 @@ func TestDecodeTSDeleteSeries_TruncatedTagKey(t *testing.T) {
 	encoded := mustEncode(EncodeTSDeleteSeries("m", 0, 0, map[string]string{"k": "v"}))
 	// Truncate payload to cut into tag section
 	truncated := encoded[1 : len(encoded)-3]
-	_, err := DecodeTSDeleteSeries(truncated)
+	_, _, err := DecodeTSDeleteSeries(truncated)
 	if err == nil {
 		t.Fatal("expected error for truncated tag")
 	}
@@ -2996,7 +2996,7 @@ func TestEncodeTSApplyRetention_RoundTrip(t *testing.T) {
 		t.Fatalf("opcode = 0x%02x, want 0x%02x", encoded[0], OpTSApplyRetention)
 	}
 
-	decoded, err := DecodeTSApplyRetention(encoded[1:])
+	decoded, _, err := DecodeTSApplyRetention(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSApplyRetention: %v", err)
 	}
@@ -3010,7 +3010,7 @@ func TestEncodeTSApplyRetention_RoundTrip(t *testing.T) {
 
 func TestEncodeTSApplyRetention_EmptyMetric(t *testing.T) {
 	encoded := mustEncode(EncodeTSApplyRetention("", 1000))
-	decoded, err := DecodeTSApplyRetention(encoded[1:])
+	decoded, _, err := DecodeTSApplyRetention(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSApplyRetention: %v", err)
 	}
@@ -3023,7 +3023,7 @@ func TestEncodeTSApplyRetention_NegativeCutoff(t *testing.T) {
 	// A cutoff before the Unix epoch is representable: nothing in this
 	// codec treats CutoffNs as unsigned.
 	encoded := mustEncode(EncodeTSApplyRetention("cpu", -1000))
-	decoded, err := DecodeTSApplyRetention(encoded[1:])
+	decoded, _, err := DecodeTSApplyRetention(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSApplyRetention: %v", err)
 	}
@@ -3033,7 +3033,7 @@ func TestEncodeTSApplyRetention_NegativeCutoff(t *testing.T) {
 }
 
 func TestDecodeTSApplyRetention_PayloadTooShort(t *testing.T) {
-	_, err := DecodeTSApplyRetention([]byte{0x01})
+	_, _, err := DecodeTSApplyRetention([]byte{0x01})
 	if err == nil {
 		t.Fatal("expected error for short payload")
 	}
@@ -3046,7 +3046,7 @@ func TestDecodeTSApplyRetention_PayloadTooShort(t *testing.T) {
 func TestDecodeTSApplyRetention_MetricExceedsPayload(t *testing.T) {
 	payload := make([]byte, 5)
 	payload[0] = 0x64 // metric len = 100 LE
-	_, err := DecodeTSApplyRetention(payload)
+	_, _, err := DecodeTSApplyRetention(payload)
 	if err == nil {
 		t.Fatal("expected error for metric exceeding payload")
 	}
@@ -3059,7 +3059,7 @@ func TestDecodeTSApplyRetention_MissingCutoff(t *testing.T) {
 	payload[0] = byte(len(metric))
 	payload[1] = 0
 	copy(payload[2:], metric)
-	_, err := DecodeTSApplyRetention(payload)
+	_, _, err := DecodeTSApplyRetention(payload)
 	if err == nil {
 		t.Fatal("expected error for missing cutoffNs")
 	}
@@ -3107,7 +3107,7 @@ func TestEncodeTSSetRetention_EmptyMetric(t *testing.T) {
 
 func TestEncodeTSDeleteSeries_LargeTimestamps(t *testing.T) {
 	encoded := mustEncode(EncodeTSDeleteSeries("metric", math.MinInt64, math.MaxInt64, nil))
-	decoded, err := DecodeTSDeleteSeries(encoded[1:])
+	decoded, _, err := DecodeTSDeleteSeries(encoded[1:])
 	if err != nil {
 		t.Fatalf("DecodeTSDeleteSeries: %v", err)
 	}

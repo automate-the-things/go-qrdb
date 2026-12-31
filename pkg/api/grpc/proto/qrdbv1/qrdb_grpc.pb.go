@@ -79,6 +79,7 @@ const (
 	QRDBService_TSWritePoint_FullMethodName                       = "/qrdb.v1.QRDBService/TSWritePoint"
 	QRDBService_TSRichQuery_FullMethodName                        = "/qrdb.v1.QRDBService/TSRichQuery"
 	QRDBService_TSDeleteSeries_FullMethodName                     = "/qrdb.v1.QRDBService/TSDeleteSeries"
+	QRDBService_TSDeleteRange_FullMethodName                      = "/qrdb.v1.QRDBService/TSDeleteRange"
 	QRDBService_TSGetRetention_FullMethodName                     = "/qrdb.v1.QRDBService/TSGetRetention"
 	QRDBService_TSSetRetention_FullMethodName                     = "/qrdb.v1.QRDBService/TSSetRetention"
 	QRDBService_TSListMetrics_FullMethodName                      = "/qrdb.v1.QRDBService/TSListMetrics"
@@ -460,6 +461,11 @@ type QRDBServiceClient interface {
 	TSRichQuery(ctx context.Context, in *TSRichQueryRequest, opts ...grpc.CallOption) (*TSRichQueryResponse, error)
 	// TSDeleteSeries deletes time-series data matching the criteria.
 	TSDeleteSeries(ctx context.Context, in *TSDeleteSeriesRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// TSDeleteRange is TSDeleteSeries for a range with a bound in 1970 or
+	// before: an end of 0 or less, or a start below 0. A server of wire version
+	// 3 reads such a bound as no bound and would delete points outside the
+	// range. It does not have this call, so it refuses it.
+	TSDeleteRange(ctx context.Context, in *TSDeleteSeriesRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// TSGetRetention retrieves the retention policy for a metric.
 	TSGetRetention(ctx context.Context, in *TSGetRetentionRequest, opts ...grpc.CallOption) (*TSRetentionPolicyResponse, error)
 	// TSSetRetention sets the retention policy for a metric.
@@ -1631,6 +1637,16 @@ func (c *qRDBServiceClient) TSDeleteSeries(ctx context.Context, in *TSDeleteSeri
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
 	err := c.cc.Invoke(ctx, QRDBService_TSDeleteSeries_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TSDeleteRange(ctx context.Context, in *TSDeleteSeriesRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, QRDBService_TSDeleteRange_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -4257,6 +4273,11 @@ type QRDBServiceServer interface {
 	TSRichQuery(context.Context, *TSRichQueryRequest) (*TSRichQueryResponse, error)
 	// TSDeleteSeries deletes time-series data matching the criteria.
 	TSDeleteSeries(context.Context, *TSDeleteSeriesRequest) (*emptypb.Empty, error)
+	// TSDeleteRange is TSDeleteSeries for a range with a bound in 1970 or
+	// before: an end of 0 or less, or a start below 0. A server of wire version
+	// 3 reads such a bound as no bound and would delete points outside the
+	// range. It does not have this call, so it refuses it.
+	TSDeleteRange(context.Context, *TSDeleteSeriesRequest) (*emptypb.Empty, error)
 	// TSGetRetention retrieves the retention policy for a metric.
 	TSGetRetention(context.Context, *TSGetRetentionRequest) (*TSRetentionPolicyResponse, error)
 	// TSSetRetention sets the retention policy for a metric.
@@ -5102,6 +5123,9 @@ func (UnimplementedQRDBServiceServer) TSRichQuery(context.Context, *TSRichQueryR
 }
 func (UnimplementedQRDBServiceServer) TSDeleteSeries(context.Context, *TSDeleteSeriesRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method TSDeleteSeries not implemented")
+}
+func (UnimplementedQRDBServiceServer) TSDeleteRange(context.Context, *TSDeleteSeriesRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method TSDeleteRange not implemented")
 }
 func (UnimplementedQRDBServiceServer) TSGetRetention(context.Context, *TSGetRetentionRequest) (*TSRetentionPolicyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TSGetRetention not implemented")
@@ -6688,6 +6712,24 @@ func _QRDBService_TSDeleteSeries_Handler(srv interface{}, ctx context.Context, d
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).TSDeleteSeries(ctx, req.(*TSDeleteSeriesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TSDeleteRange_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TSDeleteSeriesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TSDeleteRange(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TSDeleteRange_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TSDeleteRange(ctx, req.(*TSDeleteSeriesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -11360,6 +11402,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TSDeleteSeries",
 			Handler:    _QRDBService_TSDeleteSeries_Handler,
+		},
+		{
+			MethodName: "TSDeleteRange",
+			Handler:    _QRDBService_TSDeleteRange_Handler,
 		},
 		{
 			MethodName: "TSGetRetention",

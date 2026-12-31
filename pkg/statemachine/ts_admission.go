@@ -14,10 +14,44 @@
 package statemachine
 
 import (
+	"math"
+	"time"
+
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
+
+// applyTSDelete applies an OpTSDeleteSeries payload to ts.
+//
+// The store gets the bounds the command means, never a 0 that could be either
+// the epoch or a missing bound. A command with the compound-keys marker names
+// both bounds. In one without it a start of 0 is 1970, which is also where a
+// delete without a start begins, and an end of 0 is no end.
+//
+// A reversed range, and a delete ts refuses as invalid input, is a
+// deterministic consequence of the committed command: it is answered as a
+// refusal, so the next command applies. Any other store error halts.
+func applyTSDelete(ts TimeSeriesStore, payload []byte, revision uint64) (sm.Result, error) {
+	p, compound, err := protocol.DecodeTSDeleteSeries(payload)
+	if err != nil {
+		return sm.Result{}, &IncompleteDataError{Reason: "ts delete series: " + err.Error()}
+	}
+	if !compound && p.EndNs == 0 {
+		p.EndNs = math.MaxInt64
+	}
+	if p.StartNs > p.EndNs {
+		return RefusalResult(&timeseries.InvalidTimeRangeError{Start: time.Unix(0, p.StartNs), End: time.Unix(0, p.EndNs)}), nil
+	}
+	if err := ts.DeleteSeries(p.Metric, p.StartNs, p.EndNs, p.Tags); err != nil {
+		if RefusalKind(err) == protocol.AppErrorInvalid {
+			return RefusalResult(err), nil
+		}
+		return sm.Result{}, &StorageError{Op: "ts-delete-series", Inner: err}
+	}
+	return sm.Result{Value: revision}, nil
+}
 
 // tsMetricCapRefusal decides a time-series write naming metrics against the
 // shard's metric cap (protocol.AppendTSMetricCap) in the apply path, over the

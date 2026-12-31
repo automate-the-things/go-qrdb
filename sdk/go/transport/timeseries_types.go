@@ -134,11 +134,15 @@ type TSGroupedResult struct {
 }
 
 // TSDeleteRequest deletes time-series data matching the criteria.
+//
+// StartNs and EndNs are both included in the range, in nanoseconds since the
+// Unix epoch. A nil bound is no bound; 0 is the epoch and a negative value a
+// time before 1970.
 type TSDeleteRequest struct {
 	Metric  string  `json:"metric"`
 	Tags    []TSTag `json:"tags,omitempty"`
-	StartNs int64   `json:"start_ns,omitempty"`
-	EndNs   int64   `json:"end_ns,omitempty"`
+	StartNs *int64  `json:"start_ns,omitempty"`
+	EndNs   *int64  `json:"end_ns,omitempty"`
 }
 
 // TSDeleteResponse is the response for a delete operation.
