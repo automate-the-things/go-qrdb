@@ -15,6 +15,7 @@ package backend
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -47,6 +49,20 @@ type LocalBackend struct {
 	queue   []*proposal
 
 	closed atomic.Bool
+
+	// ledger records each data feature in the node's activation ledger
+	// before its first write is applied; nil for a backend over no data
+	// directory, which records nothing (see RecordDataFeature).
+	ledger dataFeatureLedger
+}
+
+// dataFeatureLedger commits a data feature to the activation ledger of a data
+// directory: Record returns once the record is durable, or the error that
+// refuses the write. featuregate.DataLedger is the implementation; the caller
+// passes it in, because a lean standalone embedder compiles this package and
+// must not compile the cluster packages through it.
+type dataFeatureLedger interface {
+	Record(f feature.Feature) error
 }
 
 // proposal is one SyncPropose waiting for the group commit that covers it.
@@ -63,6 +79,32 @@ type proposal struct {
 // state machine adapter.
 func NewLocalBackend(sm SMAdapter) *LocalBackend {
 	return &LocalBackend{sm: sm, applier: make(chan struct{}, 1)}
+}
+
+// NewLocalBackendWithLedger creates a LocalBackend over the data directory
+// that ledger (featuregate.NewDataLedger) belongs to: before the first write
+// of each data feature (featuregate.IsDataFeature) is applied, the feature is
+// committed to the directory's activation ledger (featuregate.LedgerFile), so
+// a binary built without the feature's tag refuses the directory once, and
+// only once, it holds that data (SPEC row feature-data-manifest).
+func NewLocalBackendWithLedger(sm SMAdapter, ledger dataFeatureLedger) *LocalBackend {
+	b := NewLocalBackend(sm)
+	b.ledger = ledger
+	return b
+}
+
+// RecordDataFeature commits the data feature f to the activation ledger of
+// the backend's data directory and returns once the record is durable; a
+// service calls it before the first write of f's data, and refuses the write
+// with the error it returns. After the first success it returns at once. A
+// backend over no data directory records nothing and returns nil. A
+// LocalBackend has no FeatureEnabled: its one group is this process, and a
+// service reads a host that gates nothing by what the build supports.
+func (b *LocalBackend) RecordDataFeature(_ uint64, f feature.Feature) error {
+	if b.ledger == nil {
+		return nil
+	}
+	return b.ledger.Record(f)
 }
 
 // ID returns the host identifier. LocalBackend always identifies as
@@ -297,4 +339,35 @@ func (b *LocalBackend) Close() error {
 		return &BackendClosedError{}
 	}
 	return b.sm.Close(context.Background())
+}
+
+// Fence holds the applier token until the returned release is called: every
+// proposal waits (it is not refused) while the fence is held, so a backup
+// reads one consistent cut of the state machine. It waits for the Update in
+// flight, honours ctx while it waits, and fails on a backend that is closed,
+// or that closes during the wait. release may be called more than once.
+//
+// The holder must not propose to this backend: its proposal would wait for the
+// fence it holds. The fence does not hold off Close.
+func (b *LocalBackend) Fence(ctx context.Context) (release func(), err error) {
+	if b.closed.Load() {
+		return nil, &BackendClosedError{}
+	}
+	select {
+	case b.applier <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for the write fence: %w", ctx.Err())
+	}
+	// The backend may have closed, or ctx ended, while this waited: select
+	// picks either ready case, so taking the token rules out neither.
+	if b.closed.Load() {
+		<-b.applier
+		return nil, &BackendClosedError{}
+	}
+	if err := ctx.Err(); err != nil {
+		<-b.applier
+		return nil, fmt.Errorf("wait for the write fence: %w", err)
+	}
+	var once sync.Once
+	return func() { once.Do(func() { <-b.applier }) }, nil
 }

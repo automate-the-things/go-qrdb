@@ -17,7 +17,11 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
+
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 )
 
 // everyHeader returns one header per registered identifier and one that names
@@ -114,6 +118,56 @@ func TestHeader_GoldenBytes(t *testing.T) {
 				t.Errorf("Parse = %+v, %x, %v; want %+v and nothing after it", got, rest, err, tc.header)
 			}
 		})
+	}
+}
+
+// TestHeader_CarriesContractNames: a stored header names an algorithm as
+// section 1 of the cryptographic agility contract spells it. A name the
+// contract does not have cannot be registered, and a numeric code in place of
+// a name is refused, go-quicraft's code for the same cipher included.
+func TestHeader_CarriesContractNames(t *testing.T) {
+	// The names the contract gives the algorithms of stored data, written out
+	// here so that a changed constant fails.
+	contract := map[string][]string{
+		useAEAD: {"AES-256-GCM", "ChaCha20-Poly1305"},
+		useKDF:  {"HKDF-SHA-256", "HKDF-SHA-384", "HKDF-SHA-512"},
+		useMAC:  {"HMAC-SHA-256", "HMAC-SHA-384", "HMAC-SHA-512"},
+	}
+	registered := map[string][]string{
+		useAEAD: slices.Collect(maps.Keys(aeads)),
+		useKDF:  slices.Collect(maps.Keys(kdfs)),
+		useMAC:  slices.Collect(maps.Keys(macs)),
+	}
+	for use, names := range registered {
+		if first := contract[use][0]; !slices.Contains(names, first) {
+			t.Errorf("the default %s %q is not registered", use, first)
+		}
+		for _, name := range names {
+			if !slices.Contains(contract[use], name) {
+				t.Errorf("%s %q is registered and is no name of the contract", use, name)
+			}
+		}
+	}
+
+	for name, h := range everyHeader() {
+		stored := mustMarshal(t, h)
+		for _, id := range []string{h.AEAD, h.KDF, h.MAC} {
+			if !bytes.Contains(stored, append([]byte{byte(len(id))}, id...)) {
+				t.Errorf("%s: the stored header %x does not hold the name %q", name, stored, id)
+			}
+		}
+	}
+
+	code := string([]byte{byte(quicraftseal.AlgAES256GCM)})
+	for use, record := range map[string][]byte{
+		useAEAD: raw(code, "", ""),
+		useKDF:  raw("", code, "", 0, 0, 0, 32),
+		useMAC:  raw("", "", code),
+	} {
+		var unsupported *UnsupportedAlgorithmError
+		if _, _, err := Parse(record); !errors.As(err, &unsupported) || unsupported.Use != use {
+			t.Errorf("a one-byte code for the %s: %v, want *UnsupportedAlgorithmError", use, err)
+		}
 	}
 }
 

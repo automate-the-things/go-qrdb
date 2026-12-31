@@ -15,12 +15,17 @@ package vlog
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -109,19 +114,42 @@ func signedCheckpoint(t *testing.T, origin string, key ed25519.PrivateKey, size 
 	return note
 }
 
-// newTestCosigner returns a cosigner named name for l, and the descriptor's
-// record of it.
+// newTestCosigner returns an Ed25519 cosigner named name for l, and the
+// descriptor's record of it, held by a party of the same name.
 func newTestCosigner(t *testing.T, l *cosignLog, name string) (*Cosigner, CosignerKey) {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	c, err := NewCosigner(name, priv, l.desc, testLog.String())
+	return cosignerFor(t, l, name, priv), CosignerKey{Name: name, Type: SignatureEd25519, Party: name, PublicKey: priv[32:]}
+}
+
+// newMLDSACosigner is newTestCosigner with an ML-DSA-44 key.
+func newMLDSACosigner(t *testing.T, l *cosignLog, name string) (*Cosigner, CosignerKey) {
+	t.Helper()
+	priv := mldsaKey(t, mldsa.MLDSA44())
+	return cosignerFor(t, l, name, priv), CosignerKey{Name: name, Type: "ml-dsa-44", Party: name, PublicKey: priv.PublicKey().Bytes()}
+}
+
+// mldsaKey returns a new ML-DSA key of params.
+func mldsaKey(t *testing.T, params mldsa.Parameters) *mldsa.PrivateKey {
+	t.Helper()
+	priv, err := mldsa.GenerateKey(params)
+	if err != nil {
+		t.Fatalf("mldsa.GenerateKey: %v", err)
+	}
+	return priv
+}
+
+// cosignerFor returns a cosigner named name for l that signs with key.
+func cosignerFor(t *testing.T, l *cosignLog, name string, key crypto.Signer) *Cosigner {
+	t.Helper()
+	c, err := NewCosigner(name, key, l.desc, testLog.String())
 	if err != nil {
 		t.Fatalf("NewCosigner: %v", err)
 	}
-	return c, CosignerKey{Name: name, PublicKey: c.PublicKey()}
+	return c
 }
 
 // mustCosign has c cosign note with proof.
@@ -170,14 +198,252 @@ func TestCosignatureKeyHash_TypeByte(t *testing.T) {
 	pub := ed25519.PublicKey(bytes.Repeat([]byte{9}, ed25519.PublicKeySize))
 	want := keyHashes[SignatureEd25519]("witness.example.com", pub)
 	logID := binary.BigEndian.Uint32(want)
-	if CosignatureKeyHash("witness.example.com", pub) == logID {
+	got, err := CosignatureKeyHash("witness.example.com", pub)
+	if err != nil {
+		t.Fatalf("CosignatureKeyHash: %v", err)
+	}
+	if got == logID {
 		t.Fatal("cosignature key ID equals the Ed25519 log key ID")
 	}
 	// The 0x01 hash with its type byte replaced is the cosignature ID.
 	msg := append(append([]byte("witness.example.com"), '\n', 0x04), pub...)
 	sum := sha256.Sum256(msg)
-	if got := CosignatureKeyHash("witness.example.com", pub); got != binary.BigEndian.Uint32(sum[:]) {
+	if got != binary.BigEndian.Uint32(sum[:]) {
 		t.Fatalf("key ID = %08x, want %08x", got, binary.BigEndian.Uint32(sum[:]))
+	}
+}
+
+// TestCosignatureKeyHash_MLDSA44 checks an ML-DSA-44 cosigner's key ID is the
+// SHA-256 of the name, a newline, 0x06 and the 1312-byte key, and that a key
+// tlog-cosignature defines no cosignature for has none.
+func TestCosignatureKeyHash_MLDSA44(t *testing.T) {
+	pub := mldsaKey(t, mldsa.MLDSA44()).PublicKey()
+	msg := append([]byte("witness.example.com\n\x06"), pub.Bytes()...)
+	if len(msg) != len("witness.example.com")+2+1312 {
+		t.Fatalf("hashed message is %d bytes", len(msg))
+	}
+	sum := sha256.Sum256(msg)
+	got, err := CosignatureKeyHash("witness.example.com", pub)
+	if err != nil {
+		t.Fatalf("CosignatureKeyHash: %v", err)
+	}
+	if want := binary.BigEndian.Uint32(sum[:]); got != want {
+		t.Fatalf("key ID = %08x, want %08x", got, want)
+	}
+
+	for name, bad := range map[string]crypto.PublicKey{
+		"no key":          nil,
+		"nil ML-DSA key":  (*mldsa.PublicKey)(nil),
+		"ML-DSA-65":       mldsaKey(t, mldsa.MLDSA65()).PublicKey(),
+		"short Ed25519":   ed25519.PublicKey(make([]byte, 31)),
+		"unsupported key": &ecdsa.PublicKey{},
+	} {
+		var ice *InvalidCosignerError
+		if _, err := CosignatureKeyHash("w", bad); !errors.As(err, &ice) {
+			t.Fatalf("%s: CosignatureKeyHash = %v, want *InvalidCosignerError", name, err)
+		}
+	}
+}
+
+// TestCosigner_MLDSA44SignsCosignedSubtree checks an ML-DSA-44 cosignature is
+// the timestamp and a FIPS 204 signature, with an empty context, over the
+// CosignedSubtree structure of tlog-cosignature, spelled out here byte by
+// byte.
+func TestCosigner_MLDSA44SignsCosignedSubtree(t *testing.T) {
+	l := newCosignLog(t)
+	key := mldsaKey(t, mldsa.MLDSA44())
+	const name = "witness.example.com"
+	w := cosignerFor(t, l, name, key)
+	if !bytes.Equal(w.PublicKey(), key.PublicKey().Bytes()) {
+		t.Fatal("PublicKey is not the FIPS 204 encoding")
+	}
+	note, root := l.grow(t, 5)
+	signed := mustCosign(t, w, note, nil)
+
+	cp, err := ParseCheckpoint(signed)
+	if err != nil {
+		t.Fatalf("ParseCheckpoint: %v", err)
+	}
+	line := cp.Signatures[len(cp.Signatures)-1]
+	if line.KeyName != name || line.KeyHash != w.KeyHash() || len(line.Signature) != 8+2420 {
+		t.Fatalf("line = %s %08x, %d bytes", line.KeyName, line.KeyHash, len(line.Signature))
+	}
+	ts := []byte{0, 0, 0, 0, 0x69, 0x3c, 0xac, 0x80} // cosignTime
+	if !bytes.Equal(line.Signature[:8], ts) {
+		t.Fatalf("timestamp = %x, want %x", line.Signature[:8], ts)
+	}
+	want := bytes.Join([][]byte{
+		[]byte("subtree/v1\n\x00"),
+		{byte(len(name))}, []byte(name),
+		ts,
+		{byte(len(l.desc.Origin))}, []byte(l.desc.Origin),
+		{0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 5},
+		root,
+	}, nil)
+	if err := mldsa.Verify(key.PublicKey(), want, line.Signature[8:], nil); err != nil {
+		t.Fatalf("signature over the CosignedSubtree structure: %v", err)
+	}
+
+	desc := l.desc
+	desc.Cosigners = []CosignerKey{{Name: name, Type: "ml-dsa-44", Party: name, PublicKey: w.PublicKey()}}
+	desc.CosignThreshold = 1
+	report, err := desc.Cosigned(signed)
+	if err != nil || !report.Cosigned || len(report.Cosignatures) != 1 || report.Cosignatures[0].Timestamp != uint64(cosignTime.Unix()) {
+		t.Fatalf("Cosigned = %+v, %v", report, err)
+	}
+
+	for name, f := range map[string]func([]byte) []byte{
+		"signature":      func(raw []byte) []byte { raw[len(raw)-1] ^= 1; return raw },
+		"timestamp":      func(raw []byte) []byte { raw[4+7] ^= 1; return raw },
+		"short":          func(raw []byte) []byte { return raw[:4+8+64] },
+		"zero timestamp": func(raw []byte) []byte { return zeroTimestamp(t, key, w, cp, raw) },
+	} {
+		var ce *CosignatureError
+		if _, err := desc.Cosigned(rewriteLastSignature(t, signed, f)); !errors.As(err, &ce) {
+			t.Fatalf("%s: Cosigned = %v, want *CosignatureError", name, err)
+		}
+	}
+
+	// The Epoch marks a subtree cosignature, so no checkpoint is cosigned at it.
+	fresh := cosignerFor(t, l, name, key)
+	var ce *CosignatureError
+	if _, err := fresh.Sign(note, nil, time.Unix(0, 0)); !errors.As(err, &ce) {
+		t.Fatalf("Sign at the Epoch = %v, want *CosignatureError", err)
+	}
+	if _, _, ok := fresh.Last(); ok {
+		t.Fatal("a refused Sign moved the cosigner's state")
+	}
+}
+
+// zeroTimestamp returns raw, a line's key ID and cosignature of cp by w,
+// replaced by a valid signature at timestamp 0: a subtree cosignature.
+func zeroTimestamp(t *testing.T, key *mldsa.PrivateKey, w *Cosigner, cp *Checkpoint, raw []byte) []byte {
+	t.Helper()
+	sig, err := key.Sign(nil, cosignedSubtree(w.Name(), 0, cp.Origin, cp.Size, cp.Root), crypto.Hash(0))
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	return append(append(raw[:4:4], make([]byte, 8)...), sig...)
+}
+
+// fixedSigner is a crypto.Signer that returns sig and err for any message.
+type fixedSigner struct {
+	pub crypto.PublicKey
+	sig []byte
+	err error
+}
+
+func (f fixedSigner) Public() crypto.PublicKey { return f.pub }
+
+func (f fixedSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return f.sig, f.err
+}
+
+// TestCosigner_FailingSigner checks that a key that does not sign, or whose
+// signature does not verify, leaves the cosigner as it was.
+func TestCosigner_FailingSigner(t *testing.T) {
+	l := newCosignLog(t)
+	note, _ := l.grow(t, 3)
+	pub := mldsaKey(t, mldsa.MLDSA44()).PublicKey()
+	for name, key := range map[string]fixedSigner{
+		"error":         {pub: pub, err: errors.New("token removed")},
+		"bad signature": {pub: pub, sig: make([]byte, 2420)},
+	} {
+		w := cosignerFor(t, l, "witness.example.com", key)
+		var ce *CosignatureError
+		_, err := w.Sign(note, nil, cosignTime)
+		if !errors.As(err, &ce) {
+			t.Fatalf("%s: Sign = %v, want *CosignatureError", name, err)
+		}
+		if key.err != nil && !errors.Is(err, key.err) {
+			t.Fatalf("%s: Sign = %v, does not wrap the signer's error", name, err)
+		}
+		if _, _, ok := w.Last(); ok {
+			t.Fatalf("%s: the cosigner's state moved", name)
+		}
+	}
+}
+
+// TestDescriptor_Cosigned_CountsAPartyOnce checks that a party that cosigned
+// with two keys counts once towards the threshold.
+func TestDescriptor_Cosigned_CountsAPartyOnce(t *testing.T) {
+	l := newCosignLog(t)
+	e1, ke1 := newTestCosigner(t, l, "ed.witness1.example.com")
+	m1, km1 := newMLDSACosigner(t, l, "pq.witness1.example.com")
+	w2, k2 := newTestCosigner(t, l, "witness2.example.com")
+	ke1.Party, km1.Party = "witness1.example.com", "witness1.example.com"
+	desc := l.desc
+	desc.Cosigners = []CosignerKey{ke1, km1, k2}
+	desc.CosignThreshold = 2
+
+	note, _ := l.grow(t, 5)
+	both := mustCosign(t, m1, mustCosign(t, e1, note, nil), nil)
+	report, err := desc.Cosigned(both)
+	if err != nil {
+		t.Fatalf("Cosigned: %v", err)
+	}
+	if report.Cosigned || len(report.Cosignatures) != 2 {
+		t.Fatalf("two cosignatures of one party met a threshold of two: %+v", report)
+	}
+	report, err = desc.Cosigned(mustCosign(t, w2, both, nil))
+	if err != nil || !report.Cosigned || len(report.Cosignatures) != 3 {
+		t.Fatalf("two parties cosigned: %+v, %v", report, err)
+	}
+
+	// Three keys are two parties, so a threshold of three is out of reach.
+	desc.CosignThreshold = 3
+	var ide *InvalidDescriptorError
+	if _, err := desc.Cosigned(both); !errors.As(err, &ide) {
+		t.Fatalf("threshold above the parties: %v, want *InvalidDescriptorError", err)
+	}
+}
+
+// TestDescriptor_Cosigned_PartyWithTwoKeysNeedsBoth checks that a party with
+// an Ed25519 and an ML-DSA-44 key counts only when both cosigned.
+func TestDescriptor_Cosigned_PartyWithTwoKeysNeedsBoth(t *testing.T) {
+	l := newCosignLog(t)
+	e, ke := newTestCosigner(t, l, "ed.witness.example.com")
+	m, km := newMLDSACosigner(t, l, "pq.witness.example.com")
+	ke.Party, km.Party = "witness.example.com", "witness.example.com"
+	desc := l.desc
+	desc.Cosigners = []CosignerKey{ke, km}
+	desc.CosignThreshold = 1
+
+	note, _ := l.grow(t, 5)
+	edOnly := mustCosign(t, e, note, nil)
+	pqOnly := mustCosign(t, m, note, nil)
+	for name, tc := range map[string]struct {
+		note  []byte
+		lines int
+		want  bool
+	}{
+		"neither":      {note, 0, false},
+		"Ed25519 only": {edOnly, 1, false},
+		"ML-DSA only":  {pqOnly, 1, false},
+		"both":         {mustCosign(t, m, edOnly, nil), 2, true},
+	} {
+		report, err := desc.Cosigned(tc.note)
+		if err != nil || report.Cosigned != tc.want || len(report.Cosignatures) != tc.lines {
+			t.Fatalf("%s: Cosigned = %+v, %v, want %v with %d cosignatures", name, report, err, tc.want, tc.lines)
+		}
+	}
+	// A second key that does not verify fails the note.
+	bad := rewriteLastSignature(t, mustCosign(t, m, edOnly, nil), func(raw []byte) []byte { raw[len(raw)-1] ^= 1; return raw })
+	var ce *CosignatureError
+	if _, err := desc.Cosigned(bad); !errors.As(err, &ce) || ce.Cosigner != km.Name {
+		t.Fatalf("Cosigned = %v, want *CosignatureError by %s", err, km.Name)
+	}
+}
+
+// TestDescriptor_Cosigned_ShortRoot checks that a checkpoint whose root is no
+// SHA-256 tree hash is refused.
+func TestDescriptor_Cosigned_ShortRoot(t *testing.T) {
+	l := newCosignLog(t)
+	_, root := l.grow(t, 4)
+	var hse *HeadSignatureError
+	if _, err := l.desc.Cosigned(l.sign(t, 4, root[:16])); !errors.As(err, &hse) {
+		t.Fatalf("Cosigned = %v, want *HeadSignatureError", err)
 	}
 }
 
@@ -476,9 +742,13 @@ func TestNewCosigner_Refusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		name    string
-		key     ed25519.PrivateKey
+		key     crypto.Signer
 		log     Descriptor
 		keyName string
 	}{
@@ -487,6 +757,11 @@ func TestNewCosigner_Refusals(t *testing.T) {
 		"name with plus":      {"a+b", key, l.desc, testLog.String()},
 		"name too long":       {strings.Repeat("a", 256), key, l.desc, testLog.String()},
 		"short key":           {"w", key[:32], l.desc, testLog.String()},
+		"no key":              {"w", nil, l.desc, testLog.String()},
+		"nil ML-DSA key":      {"w", (*mldsa.PrivateKey)(nil), l.desc, testLog.String()},
+		"ML-DSA-65 key":       {"w", mldsaKey(t, mldsa.MLDSA65()), l.desc, testLog.String()},
+		"ECDSA key":           {"w", ecKey, l.desc, testLog.String()},
+		"no public key":       {"w", fixedSigner{}, l.desc, testLog.String()},
 		"bad log key name":    {"w", key, l.desc, ""},
 		"log without keys":    {"w", key, testDescriptor(false), testLog.String()},
 		"origin with space":   {"w", key, withOrigin(l.desc, "a b"), testLog.String()},
@@ -528,7 +803,7 @@ func TestDescriptor_CosignedOriginRefusals(t *testing.T) {
 			}
 		}
 		cosigned := plain
-		cosigned.Cosigners = []CosignerKey{{Name: "w", PublicKey: pub}}
+		cosigned.Cosigners = []CosignerKey{{Name: "w", Type: SignatureEd25519, Party: "w", PublicKey: pub}}
 		cosigned.CosignThreshold = 1
 		var ide *InvalidDescriptorError
 		if err := cosigned.validate(); !errors.As(err, &ide) {
@@ -536,7 +811,7 @@ func TestDescriptor_CosignedOriginRefusals(t *testing.T) {
 		}
 	}
 	ok := withOrigin(testDescriptor(false), strings.Repeat("a", 255))
-	ok.Cosigners = []CosignerKey{{Name: "w", PublicKey: pub}}
+	ok.Cosigners = []CosignerKey{{Name: "w", Type: SignatureEd25519, Party: "w", PublicKey: pub}}
 	ok.CosignThreshold = 1
 	if err := ok.validate(); err != nil {
 		t.Fatalf("255-byte origin with cosigners: %v", err)
