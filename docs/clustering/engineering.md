@@ -498,8 +498,9 @@ func HostMembership(h ShardMembershipReader) MembershipSource
   `AdminService.AddMember` (every transport's member add, and dynamic
   membership's reconfigurer) asks it before `RequestAddNode`;
   `addObserverReplica` (scale-up and rebalance) asks it before the placement
-  compare-and-swap; the raft host adapter asks again in `AddFollowerNode` and
-  `AddObserver`; the placement scheduler drops refused candidates
+  compare-and-swap; the raft host adapter asks again in `AddObserver`, and
+  a group's leader before it adds a placed replica
+  (`pkg/server/raft_promoter.go`); the placement scheduler drops refused candidates
   (`placement.WithReplicaFilter`, wired in `lifecycle.BuildServices`). A refusal
   is REST 409 and gRPC/QUIC `FailedPrecondition`.
 - **Release admission.** On the system shard, `AdmitReplicaAt` compares the
