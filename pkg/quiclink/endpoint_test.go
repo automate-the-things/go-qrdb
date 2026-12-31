@@ -508,35 +508,20 @@ func TestEndpoint_SessionTicketAndEarlyDataGetAFullHandshake(t *testing.T) {
 func TestPeer_CloseCutsThePeerOffTyped(t *testing.T) {
 	ca := newTestCA(t)
 	dialler, acceptor := newParty(t, ca, "dialler", nil), newParty(t, ca, "acceptor", nil)
+	held := newHolder(t)
+	mustHandle(t, acceptor, "hold", held.handle)
 	near := mustDial(t, dialler, acceptor)
 	far := acceptor.next(t).peer
-
-	nearStream, err := near.conn.OpenStreamSync(testContext(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := nearStream.Write([]byte{1}); err != nil {
-		t.Fatal(err)
-	}
-	farStream, err := far.conn.AcceptStream(testContext(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.ReadFull(farStream, make([]byte, 1)); err != nil {
-		t.Fatal(err)
-	}
+	nearStream := mustOpen(t, near, "hold")
+	farStream := receive(t, held.entered, "stream")
 
 	if err := far.Close(); err != nil {
 		t.Fatal(err)
 	}
 	wantRefused(t, ended(t, far), dialler.Addr(), false)
 	wantRefused(t, ended(t, near), acceptor.Addr(), true)
-	for end, s := range map[string]*quicgo.Stream{"near": nearStream, "far": farStream} {
-		_, err := s.Read(make([]byte, 1))
-		if refused := refusal("", err); refused == nil || refused.Remote != (end == "near") {
-			t.Errorf("the %s end's open stream ended with %v", end, err)
-		}
-	}
+	wantRefused(t, readError(t, nearStream), acceptor.Addr(), true)
+	wantRefused(t, readError(t, farStream), dialler.Addr(), false)
 	// A second close, from either end, changes nothing.
 	if err := near.Close(); err != nil {
 		t.Error(err)
