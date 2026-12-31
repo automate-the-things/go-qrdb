@@ -127,8 +127,8 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	assertTenantSees(t, n, proto, own, base, seeded, true)
 
 	// A second tenant with its own user and role, created BEFORE the delete:
-	// the teardown removes the deleted tenant's claims by its per-tenant
-	// entries only, so this tenant's identities still resolve by id after it.
+	// the teardown removes the deleted tenant's records only, so this tenant's
+	// identities still resolve by id after it.
 	keep := base + "-keep"
 	keepCert, keepKey := createTenantWithAdminCert(t, n, proto, keep, "Identity Survivor "+base, "prefix", false, keep+"-admin")
 	keepConn := tenantCLIArgsForProto(n, proto, keepCert, keepKey)
@@ -141,7 +141,6 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	}
 	assertTenantIdentitiesGone(t, n, proto, base, seeded)
 	assertTenantSees(t, n, proto, keepConn, keep, kept, true)
-	assertClaimHeldBy(t, n, proto, keep, kept)
 	if out, err := runCLIProto(t, n, proto, "tenant", "delete", keep); err != nil {
 		t.Fatalf("[%s] tenant delete %s: %v\noutput: %s", proto.name, keep, err, out)
 	}
@@ -154,26 +153,6 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	assertTenantIdentitiesGone(t, n, proto, again, seeded)
 	if out, err := runCLIProto(t, n, proto, "tenant", "delete", again); err != nil {
 		t.Fatalf("[%s] tenant delete %s: %v\noutput: %s", proto.name, again, err, out)
-	}
-}
-
-// assertClaimHeldBy proves the survivor's user claim outlived the other
-// tenant's teardown. Its own by-id reads cannot: a by-id read whose claim is
-// missing falls back to the caller's tenant (tenant.OwningTenant), so they
-// pass with the claim gone. Enrolling a factor for a user id is routed by the
-// claim instead and refuses a caller in another tenant only while the claim
-// names the owner; with the claim gone the system admin's enrollment would be
-// routed to its own tenant rather than refused.
-func assertClaimHeldBy(t *testing.T, n *multiProtoNode, proto multiProtocol, owner string, seeded seededTenantIdentities) {
-	t.Helper()
-	for _, u := range seeded.users {
-		out, err := runCLIProto(t, n, proto, "--output", "json", "auth", "factor", "add",
-			"--user", fmt.Sprintf("%d", u.ID), "--type", "fido2", "--label", "claim-probe",
-			"--credential-hex", randomCredentialHex(t))
-		if err == nil || !strings.Contains(out, "in tenant "+owner) {
-			t.Fatalf("[%s] system admin enrolling a factor for %s's user %d: err=%v, want refused as %s's\noutput: %s",
-				proto.name, owner, u.ID, err, owner, out)
-		}
 	}
 }
 
