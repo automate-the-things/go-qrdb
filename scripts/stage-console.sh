@@ -120,13 +120,6 @@ make_work() {
 	WORK=$(mktemp -d "$ROOT/bin/.console.XXXXXX")
 }
 
-require_tools() {
-	for tool in oras cosign; do
-		command -v "$tool" >/dev/null 2>&1 ||
-			refuse "$tool is not installed; scripts/tool-pins.sh names its version"
-	done
-}
-
 # require_pinned_tool BINARY PIN MODULE: scripts/require-tool.sh finds BINARY at
 # exactly PIN; its first FAIL line is the refusal's one line.
 require_pinned_tool() {
@@ -272,8 +265,8 @@ bump() {
 	version=${1#v}
 	is_version "$version" || refuse "'$1' is not a version"
 	load_pins
-	require_tools
 	make_work
+	require_pinned_tools
 	CONSOLE_VERSION=$version
 	CONSOLE_SIGNER="$SIGNER_WORKFLOW@refs/tags/v$version"
 	CONSOLE_DIGEST=$(oras resolve "$CONSOLE_ARTIFACT:v$version" </dev/null 2>"$WORK/log") ||

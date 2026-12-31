@@ -574,6 +574,16 @@ next_tree
 sed -i '/^CONSOLE_SIGNER_ISSUER=/p' "$PINS"
 cp "$PINS" "$D/pins.before"
 bump_refused "of a pin file with a value twice" "one line for CONSOLE_SIGNER_ISSUER"
+for tool in oras cosign; do
+	next_tree
+	: >"$REG/wrong-$tool"
+	bump_refused "with another version of $tool" "$tool is version 0.0.1, not the pinned v"
+	if called oras || called cosign; then
+		bad "bump with another version of $tool runs a tool: $(cat "$CALLS")"
+	else
+		ok "bump with another version of $tool runs neither tool"
+	fi
+done
 for version in none latest 1.2 '' '1.2.3|x' '1.2.3
 CONSOLE_SIGNER=x'; do
 	next_tree
