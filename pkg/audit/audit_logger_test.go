@@ -301,8 +301,14 @@ func TestErrChainBroken_Error_Negative(t *testing.T) {
 }
 
 // TestErrors_NumberText pins the whole message of the errors that carry a
-// number, at zero, negatives and the largest values.
+// number, at zero, negatives, and the largest and smallest values.
 func TestErrors_NumberText(t *testing.T) {
+	// The digits are written out: math.MinInt has no positive counterpart, so
+	// a converter that negates its argument prints no digits for it.
+	minIntText := "-9223372036854775808"
+	if strconv.IntSize == 32 {
+		minIntText = "-2147483648"
+	}
 	for _, tc := range []struct {
 		n    int
 		want string
@@ -313,6 +319,7 @@ func TestErrors_NumberText(t *testing.T) {
 		{math.MaxInt32, "2147483647"},
 		{math.MinInt32, "-2147483648"},
 		{math.MaxInt, strconv.FormatUint(math.MaxInt, 10)},
+		{math.MinInt, minIntText},
 	} {
 		broken := (&ChainBrokenError{Path: "p", Index: tc.n, Expected: "x", Got: "y"}).Error()
 		if want := "audit: chain broken at index " + tc.want + " of p: expected prevHash x, got y"; broken != want {
