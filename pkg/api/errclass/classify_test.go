@@ -528,6 +528,7 @@ func TestClassify_CredentialLifecycleRefusals(t *testing.T) {
 		"wrapped inactive gate": {fmt.Errorf("tenant acme: %w", &credentials.LifecycleInactiveError{Op: "destroy"}), FailedPrecondition},
 		"strategy":              {credentials.ErrStrategyNotSupported, Unimplemented},
 		"metadata":              {credentials.ErrInvalidMetadata, InvalidArgument},
+		"reserved name":         {&credentials.ReservedCredentialNameError{Name: "app/key"}, PermissionDenied},
 	} {
 		if got := Classify(tc.err); got != tc.want {
 			t.Errorf("%s: Classify = %v, want %v", name, got, tc.want)

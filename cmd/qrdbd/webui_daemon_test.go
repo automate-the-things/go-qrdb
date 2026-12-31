@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !integration && qrdbd_webui && qrdb_console
+//go:build !integration && webui
 
 package main
 
@@ -48,7 +48,7 @@ func embeddedAsset(t *testing.T) string {
 	return asset
 }
 
-// TestWebUIHandler_DaemonServesBundle starts the qrdbd_webui daemon through
+// TestWebUIHandler_DaemonServesBundle starts the webui build's daemon through
 // runStart with authentication on and fetches the web UI through its REST
 // listener on the admin port (daemonPorts.admin) with no client credential: / is the bundle's index.html and an
 // embedded asset is served as itself. It is the wiring runStart does
