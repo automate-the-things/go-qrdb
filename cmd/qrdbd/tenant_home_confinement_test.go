@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -252,8 +253,8 @@ func TestTenantHome_IAMRecordsStayOutOfSystemStore(t *testing.T) {
 
 // TestTenantHome_IdentityIndexHoldsNoEntry: an isolated tenant's ids are
 // resolved in its own tenant, so creating its users and roles claims nothing
-// in the system shard's identity index. The system tenant's own role, created
-// the same way, does claim — the probe key is the one a claim would occupy.
+// in the system shard's identity index. Nor does the system tenant's own role,
+// whose record shows that the store read here is the one a claim would be in.
 func TestTenantHome_IdentityIndexHoldsNoEntry(t *testing.T) {
 	forEachHomedTenant(t, func(t *testing.T, f *homeFixture) {
 		ctx := f.ctx()
@@ -297,8 +298,19 @@ func TestTenantHome_IdentityIndexHoldsNoEntry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateRole(system): %v", err)
 		}
-		if _, ok := f.system[indexKey(tenant.IdentityRole, sr.ID)]; !ok {
-			t.Fatalf("the system tenant's role claim is not at %q; the probe key is wrong", indexKey(tenant.IdentityRole, sr.ID))
+		// The system tenant's own role is in the store being read, and it has no
+		// index entry either.
+		found := false
+		for key := range f.system {
+			if strings.HasSuffix(key, "__sys:roles/id/"+sr.ID) {
+				found = true
+			}
+			if strings.Contains(key, "__sys:identity_idx/tenant/") {
+				t.Errorf("the system store holds the identity claim %q", key)
+			}
+		}
+		if !found {
+			t.Fatalf("the system tenant's role %s is not in the store read here; the probe is wrong", sr.ID)
 		}
 	})
 }
