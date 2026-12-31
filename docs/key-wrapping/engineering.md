@@ -1,6 +1,6 @@
 # Key Wrapping — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -79,6 +79,12 @@ type RestoreOptions struct {
 	// own envelope. Left empty, the stored reference is used -- restore
 	// needs no key material supplied at all in the common case.
 	DecryptionKeyRef string
+
+	// AllowPlaintext is the explicit opt-in to restore a backup whose
+	// stored state is plaintext. Left false, such a restore is refused
+	// with *BackupPlaintextRestoreNotAllowedError. It does not affect an
+	// encrypted backup.
+	AllowPlaintext bool
 }
 
 func WithKeyWrapRegistry(r keywrap.Registry) BackupServiceOption
@@ -122,7 +128,7 @@ directory for `"software"`, never a path), never raw bytes.
   configured directory itself cannot be opened.
 - **AES-256-GCM, both envelope layers, no hand-rolled crypto.** `Wrap`/
   `Unwrap` and the per-shard payload encryption both use `crypto/aes` +
-  `crypto/cipher.NewGCM`, a fresh 12-byte nonce per call (`crypto/rand`),
+  `crypto/cipher.NewGCMWithRandomNonce`, a fresh 12-byte nonce per call (`crypto/rand`),
   never a static or derived nonce.
 - **AAD at the payload layer binds a shard to its backup.** The additional
   authenticated data `Open` checks is recomputed from the backup's own

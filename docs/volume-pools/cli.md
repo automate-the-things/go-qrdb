@@ -1,6 +1,6 @@
 # Volume Pools — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > Each verb below runs on every transport through the root `--transport`
@@ -119,7 +119,7 @@ background, node by node; follow it with `get-move`. Needs
 `volume_pools:move`. Refused when the tenant is not entitled to the pool, when
 a move is already journalled for it, and when the move goes from an encrypted
 (`Lockable`) pool to an unencrypted one without
-`--allow-unencrypted-destination` (decision Q9, ruling 1234). Stopping `qrdbd` during a
+`--allow-unencrypted-destination`. Stopping `qrdbd` during a
 move (SIGTERM, or a system encryption migration) waits for the current move
 step to return before any tenant store closes, and the move resumes at the
 next start.
@@ -179,7 +179,8 @@ It applies to `volume` and `raft` tenants.
 | `--pool` | string | the tenant's default pool | no | the pool to place the tenant on; the tenant must be entitled to it |
 
 ```bash
-qrdb tenant create --id big-co --name "Big Co" --isolation-type raft --pool fast
+qrdb tenant create --id big-co --name "Big Co" --isolation-type raft --pool fast \
+     --admin-username alice --admin-csr alice.csr
 ```
 
 ### `qrdb tenant set-entitlement --allowed-volume-pools`
