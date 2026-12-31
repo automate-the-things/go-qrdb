@@ -19,8 +19,6 @@ import (
 	"errors"
 	"testing"
 	"time"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // TestCreateUser_Sequential_TakenIDRefused reproduces go-qrdb#2608: two
@@ -177,12 +175,10 @@ func TestCreateUser_Sequential_TakenIDKeepsAdoptedEmail(t *testing.T) {
 }
 
 // TestCreateUser_Atomic_OccupiedPrimaryRefused: an atomic create handed an id
-// whose primary record exists with NO identity claim naming it (the record of
-// a tenant whose users live in its home store, or any record written before a
-// claim), with fresh handles. Only the primary-key guard of the batch can
-// refuse it: the claim and handle guards all pass. It must be refused with
-// UserIDExistsError, leave the primary bytes as they were, and write no claim
-// and no index (go-qrdb#2628).
+// whose primary record exists, with fresh handles. Only the primary-key guard
+// of the batch can refuse it: the handle guards all pass. It must be refused
+// with UserIDExistsError, leave the primary bytes as they were, and write no
+// index (go-qrdb#2628).
 func TestCreateUser_Atomic_OccupiedPrimaryRefused(t *testing.T) {
 	kv := newMemKVStore()
 	idx, err := newLiveIdentityIndex(kv)
@@ -212,9 +208,6 @@ func TestCreateUser_Atomic_OccupiedPrimaryRefused(t *testing.T) {
 	}
 	if got, _ := kv.Get(ctx, primaryKey(42)); !bytes.Equal(got, seeded) {
 		t.Errorf("primary record changed: %s", got)
-	}
-	if _, held, lerr := idx.Lookup(ctx, tenant.IdentityUser, identityID(42)); lerr != nil || held {
-		t.Errorf("identity claim for 42: held=%v err=%v, want none", held, lerr)
 	}
 	for _, key := range []string{
 		usernameIndexKey(tenantID, "provisioner"),

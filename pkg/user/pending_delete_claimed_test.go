@@ -23,21 +23,16 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // A sweep claims an expired account and its factor purge fails, leaving the
 // account deleting. An ordinary DeleteUser then removes the record. It purges
 // nothing, so it must leave the reap marker: the next sweep purges the
-// factors, finishes the identity and audits pending_reaped exactly once.
+// factors, finishes the reap and audits pending_reaped exactly once.
 func TestDeleteUser_ClaimedAccountKeepsMarkerForTheReaper(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("NewIdentityIndex: %v", err)
-	}
 	al := &fakeAuditLogger{}
-	svc, err := NewStore(kv, newTestIDGen(t), WithIdentityIndex(idx), WithAuditLogger(al))
+	svc, err := NewStore(kv, newTestIDGen(t), WithAuditLogger(al))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -92,9 +87,6 @@ func TestDeleteUser_ClaimedAccountKeepsMarkerForTheReaper(t *testing.T) {
 	factors.mu.Unlock()
 	if left != 0 {
 		t.Fatalf("factors left after the finishing sweep: %d", left)
-	}
-	if _, held, err := idx.Lookup(ctx, tenant.IdentityUser, identityID(u.ID)); err != nil || held {
-		t.Fatalf("identity claim after the finish = held %v, %v; want released", held, err)
 	}
 	if ids, err := svc.(PendingExpirer).ListExpiryClaims(ctx, "acme"); err != nil || len(ids) != 0 {
 		t.Fatalf("reap marker after the finishing sweep = %v, %v; want none", ids, err)
