@@ -85,27 +85,49 @@ func TestVerifySOPIN_NonDefaultKDFReadsBackAfterRestart(t *testing.T) {
 	}
 }
 
-// A record of the first form, which names its KDF and not its costs, still
-// commits and verifies.
-func TestVerifySOPIN_FirstFormRecord(t *testing.T) {
-	ctx := context.Background()
-	const pin = "so-pin-1357" // VerifySOPIN wipes the slice it is given
+// firstFormRecords returns, for each KDF of the first record form, a record of
+// pin that names the KDF and not its costs, derived at the costs that form
+// always used.
+func firstFormRecords(pin string) map[string]string {
 	salt := []byte("0123456789abcdef0123456789abcdef")
+	records := make(map[string]string)
 	for tag, hash := range map[string][]byte{
 		"A": argon2.IDKey([]byte(pin), salt, 3, 64*1024, 4, 32),
 		"P": pbkdf2.Key([]byte(pin), salt, 600_000, 32, sha256.New),
 	} {
+		records[tag] = tag + ":" + hex.EncodeToString(salt) + ":" + hex.EncodeToString(hash)
+	}
+	return records
+}
+
+// A stored record of the first form is refused, even for the right PIN.
+func TestVerifySOPIN_RefusesFirstFormRecord(t *testing.T) {
+	ctx := context.Background()
+	const pin = "so-pin-1357" // VerifySOPIN wipes the slice it is given
+	for tag, record := range firstFormRecords(pin) {
+		t.Run(tag, func(t *testing.T) {
+			store := kvstore.NewMemoryKVStore()
+			if err := store.Put(ctx, "__sys:so-pin-commit/t1", []byte(record)); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			if err := recordSOAuthOver(t, store).VerifySOPIN(ctx, "t1", []byte(pin)); !errors.Is(err, auth.ErrSOPINInvalid) {
+				t.Fatalf("VerifySOPIN = %v, want ErrSOPINInvalid", err)
+			}
+		})
+	}
+}
+
+// A record of the first form is not committed.
+func TestCommitSOPINRecord_RefusesFirstFormRecord(t *testing.T) {
+	ctx := context.Background()
+	for tag, record := range firstFormRecords("so-pin-1357") {
 		t.Run(tag, func(t *testing.T) {
 			a := newRecordSOAuth(t)
-			record := tag + ":" + hex.EncodeToString(salt) + ":" + hex.EncodeToString(hash)
-			if err := a.CommitSOPINRecord(ctx, "t1", record); err != nil {
-				t.Fatalf("CommitSOPINRecord: %v", err)
+			if err := a.CommitSOPINRecord(ctx, "t1", record); !errors.Is(err, auth.ErrSOPINInvalid) {
+				t.Fatalf("CommitSOPINRecord = %v, want ErrSOPINInvalid", err)
 			}
-			if err := a.VerifySOPIN(ctx, "t1", []byte(pin)); err != nil {
-				t.Fatalf("VerifySOPIN: %v", err)
-			}
-			if err := a.VerifySOPIN(ctx, "t1", []byte("wrong")); !errors.Is(err, auth.ErrSOPINInvalid) {
-				t.Fatalf("VerifySOPIN(wrong PIN) = %v, want ErrSOPINInvalid", err)
+			if committed, err := a.SOPINCommitted(ctx, "t1"); err != nil || committed {
+				t.Fatalf("SOPINCommitted = %v, %v; want false", committed, err)
 			}
 		})
 	}
@@ -146,17 +168,16 @@ func TestCommitSOPINRecord_RefusesMalformedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, record := range map[string]string{
-		"empty":             "",
-		"plain PIN":         "so-pin-1357",
-		"unknown KDF":       strings.Replace(good, "v", "w", 1),
-		"bad base64":        good[:len(good)-4] + "!!!!",
-		"truncated":         good[:len(good)-1],
-		"no colon":          strings.Replace(good, "k=32:", "k=32", 1),
-		"zero cost":         recordWithParams(good, "t=0,m=65536,p=4,k=32", "i=0,k=32"),
-		"weak cost":         recordWithParams(good, "t=1,m=8,p=1,k=32", "i=1,k=32"),
-		"no cost":           recordWithParams(good, "", ""),
-		"huge cost":         recordWithParams(good, "t=3,m=4294967295,p=4,k=32", "i=2000000000,k=32"),
-		"first form, short": "A:00",
+		"empty":       "",
+		"plain PIN":   "so-pin-1357",
+		"unknown KDF": strings.Replace(good, "v", "w", 1),
+		"bad base64":  good[:len(good)-4] + "!!!!",
+		"truncated":   good[:len(good)-1],
+		"no colon":    strings.Replace(good, "k=32:", "k=32", 1),
+		"zero cost":   recordWithParams(good, "t=0,m=65536,p=4,k=32", "i=0,k=32"),
+		"weak cost":   recordWithParams(good, "t=1,m=8,p=1,k=32", "i=1,k=32"),
+		"no cost":     recordWithParams(good, "", ""),
+		"huge cost":   recordWithParams(good, "t=3,m=4294967295,p=4,k=32", "i=2000000000,k=32"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := newRecordSOAuth(t).CommitSOPINRecord(context.Background(), "system", record); !errors.Is(err, auth.ErrSOPINInvalid) {

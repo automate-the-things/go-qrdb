@@ -1398,6 +1398,16 @@ type TenantClient interface {
 	// effective mode Register enforces (tenants:read on the target).
 	GetTenantRegistration(ctx context.Context, tenantID string) (*TenantRegistration, error)
 
+	// SetTenantEnrollment sets the enrollment settings the request names and
+	// returns the settings as stored. It needs tenants:set_enrollment on the
+	// target. A change that keeps losing to other writers is refused as
+	// aborted, and nothing of it is stored.
+	SetTenantEnrollment(ctx context.Context, req *SetTenantEnrollmentRequest) (*TenantEnrollment, error)
+
+	// GetTenantEnrollment reads a tenant's enrollment settings (tenants:read
+	// on the target). A tenant that never set one reads its default.
+	GetTenantEnrollment(ctx context.Context, tenantID string) (*TenantEnrollment, error)
+
 	// SetTenantPlacementPolicy records req.Policy, a placement policy signed
 	// by the tenant's own signer, as req.TenantID's: epoch 1 when it has
 	// none, else the next epoch. It needs tenants:update on the tenant. A

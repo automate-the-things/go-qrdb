@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
@@ -47,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -906,6 +908,9 @@ var backupRules = []rule{
 	// A strict tenant's groups are not the platform's to back up or restore.
 	as(&service.BackupStrictTenantError{}, PermissionDenied),
 	as(&service.BackupShardOwnerUnresolvedError{}, PermissionDenied),
+	// A raft backup and a standalone one do not convert into each other.
+	as(&service.BackupRunModeMismatchError{}, FailedPrecondition),
+	as(&service.BackupAddressingModeError{}, InvalidArgument),
 	as(&service.BackupEmptyDestinationError{}, InvalidArgument),
 	as(&service.BackupEmptyIDError{}, InvalidArgument),
 	as(&service.BackupEncryptionKeyRequiredError{}, InvalidArgument),
@@ -1290,6 +1295,10 @@ var tenantRules = []rule{
 	is(tenant.ErrNilEntitlements, InvalidArgument),
 	is(tenant.ErrInvalidRegistrationMode, InvalidArgument),
 	is(tenant.ErrSystemTenantRegistrationOpen, InvalidArgument),
+	is(enrollpolicy.ErrInvalidTenantID, InvalidArgument),
+	is(enrollpolicy.ErrNoSetting, InvalidArgument),
+	// The change lost to another writer on every attempt and wrote nothing.
+	as(&enrollpolicy.EnrollmentContendedError{}, Aborted),
 	as(&tenant.InvalidStrategyError{}, InvalidArgument),
 	as(&tenant.InitStatementRequiredError{}, InvalidArgument),
 	// A signed init's statement reference that was never begun, was spent or
@@ -1339,6 +1348,8 @@ var tenantRules = []rule{
 
 // credentialRules are the named-credential conditions.
 var credentialRules = []rule{
+	// The hosting program keeps the name for itself; no permission opens it.
+	is(credentials.ErrReservedCredentialName, PermissionDenied),
 	is(credentials.ErrCredentialNotFound, NotFound),
 	// A soft-deleted credential exists and keeps its versions; reads are
 	// refused until it is undeleted or stored again.
@@ -1380,6 +1391,9 @@ var credentialRules = []rule{
 // by the dominant sealed-tenant row; the Unavailable row here covers the
 // keyring's other unreachable causes.
 var dekRules = []rule{
+	// A store that cannot remove a destroyed key's earlier revisions is a
+	// server-side capability gap: a retry is no answer.
+	is(kvstore.ErrHistoryEraseUnsupported, Unimplemented),
 	is(dek.ErrInvalidInput, InvalidArgument),
 	// Another tenant's keyring is refused even for a system-tenant caller.
 	is(dek.ErrCrossTenant, PermissionDenied),

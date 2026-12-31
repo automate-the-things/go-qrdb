@@ -451,7 +451,7 @@ An empty pattern, a failed diff, an empty list, a run off a pull request and
 `docker-build` builds the toolchain image alone and outputs an empty
 `it_image`, `lint` skips its gosec step, and the code and full jobs skip. No
 CI Go job embeds a front end build (`GO_BUILD_TAGS` holds neither `desktop`
-nor `qrdbd_webui`; the console front end lives in the qrdb-console
+nor `webui`; the console front end lives in the qrdb-console
 repository).
 
 The `ci:full` label selects no tier (ci-template v1.41): every non-draft pull
