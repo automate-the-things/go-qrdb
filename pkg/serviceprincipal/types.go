@@ -54,6 +54,9 @@ type ServicePrincipal struct {
 	// CreatedAt and UpdatedAt are in UTC.
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+
+	// pending are the audit outcomes stored with the record.
+	pending []pendingOutcome
 }
 
 // Active reports whether the principal may be used. Any state other than
