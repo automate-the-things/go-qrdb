@@ -20,6 +20,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -389,6 +390,66 @@ func TestReloadFloors_TakesUpThePersistedFloors(t *testing.T) {
 	s.storage = watermarkFaultStorage{st}
 	wantReadFault(t, "store read", s.ReloadFloors())
 	check("after refused reloads")
+}
+
+// TestReloadFloors_TakesUpThePersistedKeyFloors: after an import into an open
+// store of a key whose history was erased, a read below the key's floor is
+// refused as compacted, by the open store and by the same store opened again.
+// A higher floor in memory stays, and a second reload changes nothing.
+func TestReloadFloors_TakesUpThePersistedKeyFloors(t *testing.T) {
+	st := newWatermarkStorage(t)
+	s, err := New(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, held := []byte("t/db1/k"), []byte("t/db1/held")
+	s.publishFloors(func(cur *compactionFloors) *compactionFloors { return cur.withKey(held, 6) })
+
+	mustSet(t, st, EncodeDataKey(key, 9), EncodeValue([]byte("v")))
+	mustSet(t, st, EncodeMetaKey(key), EncodeMeta(&KeyMeta{CreateRevision: 2, ModRevision: 9, Version: 3}))
+	mustSet(t, st, keyFloorKey(key), EncodeRevision(8))
+	mustSet(t, st, keyFloorKey(held), EncodeRevision(5))
+	mustSet(t, st, RevisionKey(), EncodeRevision(9))
+	if err := errors.Join(s.ReloadRevision(), s.ReloadFloors()); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	reopened, err := New(st)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	for name, got := range map[string]*Store{"open": s, "reopened": reopened} {
+		var compacted *RevisionCompactedError
+		if _, err := got.GetAtRevision(key, 4); !errors.As(err, &compacted) {
+			t.Errorf("%s store: read below the key's floor = %v, want *RevisionCompactedError", name, err)
+		}
+		if _, _, _, err := got.Range(key, []byte("t/db1/l"), service.WithRevision(4)); !errors.As(err, &compacted) {
+			t.Errorf("%s store: range over the key below its floor = %v, want *RevisionCompactedError", name, err)
+		}
+		if kv, err := got.GetAtRevision(key, 9); err != nil || string(kv.Value) != "v" {
+			t.Errorf("%s store: read above the key's floor = %v, %v", name, kv, err)
+		}
+		if floor := got.CompactedRevisionForKey([]byte("t/db1/k2")); floor != 0 {
+			t.Errorf("%s store: floor of a longer key = %d, want 0", name, floor)
+		}
+	}
+	if floor := s.CompactedRevisionForKey(held); floor != 6 {
+		t.Errorf("floor held in memory = %d, want 6", floor)
+	}
+
+	before := s.floors.Load()
+	if err := s.ReloadFloors(); err != nil {
+		t.Fatal(err)
+	}
+	if s.floors.Load() != before {
+		t.Error("a second reload of the same floors published a new snapshot")
+	}
+	mustSet(t, st, keyFloorKey(key), EncodeRevision(3))
+	if err := s.ReloadFloors(); err != nil {
+		t.Fatal(err)
+	}
+	if floor := s.CompactedRevisionForKey(key); floor != 8 {
+		t.Errorf("floor after a lower persisted one = %d, want 8", floor)
+	}
 }
 
 // TestReload_ConcurrentWithPublishedCounters: reloads that race revisions
