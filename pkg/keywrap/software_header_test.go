@@ -16,6 +16,7 @@ package keywrap
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"errors"
 	"testing"
 
@@ -63,6 +64,43 @@ func TestSoftwareWrap_HeaderAuthenticated(t *testing.T) {
 	}
 	if !bytes.Equal(got, dek) {
 		t.Fatal("Unwrap returned a different key")
+	}
+}
+
+// sealArgsAEAD records whether Seal was handed one array as both dst and
+// associated data.
+type sealArgsAEAD struct {
+	cipher.AEAD
+	overlap bool
+}
+
+func (a *sealArgsAEAD) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
+	a.overlap = len(dst) > 0 && len(additionalData) > 0 && &dst[0] == &additionalData[0]
+	return a.AEAD.Seal(dst, nonce, plaintext, additionalData)
+}
+
+// TestSoftwareWrap_SealArgumentsDoNotOverlap: cipher.AEAD does not allow dst
+// and the associated data to overlap, and the header is both.
+func TestSoftwareWrap_SealArgumentsDoNotOverlap(t *testing.T) {
+	p, dir := newTestProvider(t)
+	keyName := writeKeyFile(t, dir, "backup.key", 32, 0x21)
+	spy := &sealArgsAEAD{}
+	orig := newAEAD
+	t.Cleanup(func() { newAEAD = orig })
+	newAEAD = func(h algparams.Header, key []byte) (cipher.AEAD, error) {
+		aead, err := orig(h, key)
+		spy.AEAD = aead
+		return spy, err
+	}
+
+	if _, err := p.Wrap(context.Background(), keyName, bytes.Repeat([]byte{0x5a}, 32)); err != nil {
+		t.Fatalf("Wrap: %v", err)
+	}
+	if spy.AEAD == nil {
+		t.Fatal("Wrap did not build its AEAD through newAEAD")
+	}
+	if spy.overlap {
+		t.Fatal("Wrap passed Seal the same array as dst and as associated data")
 	}
 }
 
