@@ -807,26 +807,14 @@ func TestRecovery(t *testing.T) {
 // transaction keeps the stored entries of every other pending transaction,
 // also of one whose ID starts with the finished ID.
 func TestClearPersistedEntries_OnlyOwnTransaction(t *testing.T) {
-	finishers := map[string]func(*IndexTransactionLog, string) error{
-		"commit":   (*IndexTransactionLog).Commit,
-		"rollback": (*IndexTransactionLog).Rollback,
-	}
-	for name, finish := range finishers {
+	for name, finish := range finishTxn {
 		t.Run(name, func(t *testing.T) {
 			store := newMockStorage()
 			log := NewIndexTransactionLog(store, "test")
 
 			others := []string{"tx10", "tx1-a", "tx1:a", "tx1:00000000000000000000", "tx"}
 			for _, id := range append([]string{"tx1"}, others...) {
-				if err := log.BeginTransaction(id); err != nil {
-					t.Fatalf("BeginTransaction(%q): %v", id, err)
-				}
-				for i := uint64(1); i <= 2; i++ {
-					entry := &IndexLogEntry{TxnID: id, Operation: OpInsert, VectorID: i, NewVector: []float32{float32(i)}}
-					if err := log.LogOperation(entry); err != nil {
-						t.Fatalf("LogOperation(%q): %v", id, err)
-					}
-				}
+				beginLogged(t, log, id, 2)
 			}
 
 			if err := finish(log, "tx1"); err != nil {
@@ -852,6 +840,207 @@ func TestClearPersistedEntries_OnlyOwnTransaction(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// finishTxn names the two ways a transaction ends.
+var finishTxn = map[string]func(*IndexTransactionLog, string) error{
+	"commit":   (*IndexTransactionLog).Commit,
+	"rollback": (*IndexTransactionLog).Rollback,
+}
+
+// beginLogged starts transaction id on log and logs ops inserts to it.
+func beginLogged(t *testing.T, log *IndexTransactionLog, id string, ops uint64) {
+	t.Helper()
+	if err := log.BeginTransaction(id); err != nil {
+		t.Fatalf("BeginTransaction(%q): %v", id, err)
+	}
+	for i := uint64(1); i <= ops; i++ {
+		entry := &IndexLogEntry{TxnID: id, Operation: OpInsert, VectorID: i, NewVector: []float32{float32(i)}}
+		if err := log.LogOperation(entry); err != nil {
+			t.Fatalf("LogOperation(%q): %v", id, err)
+		}
+	}
+}
+
+// recoveredOps returns the number of operations a new log on store recovers
+// for transaction id, and 0 when it recovers no such transaction.
+func recoveredOps(t *testing.T, store storage.Storage, namespace, id string) int {
+	t.Helper()
+	restarted := NewIndexTransactionLog(store, namespace)
+	if err := restarted.Recover(); err != nil {
+		t.Fatalf("Recover(%q): %v", namespace, err)
+	}
+	ops, err := restarted.GetPendingOps(id)
+	if err != nil && !errors.Is(err, ErrTxnNotFound) {
+		t.Fatalf("GetPendingOps(%q): %v", id, err)
+	}
+	return len(ops)
+}
+
+// TestStateMarker_KeepsEntryOfOtherNamespace checks that the state marker of
+// a transaction shares no key with a log entry. The namespaces "state" and
+// "pending" and the second ID are the ones whose keys were equal.
+func TestStateMarker_KeepsEntryOfOtherNamespace(t *testing.T) {
+	const markedID = "tx1:00000000000000000000"
+	for name, finish := range finishTxn {
+		t.Run(name, func(t *testing.T) {
+			store := newMockStorage()
+			beginLogged(t, NewIndexTransactionLog(store, "state"), "tx1", 1)
+			pending := NewIndexTransactionLog(store, "pending")
+			beginLogged(t, pending, markedID, 1)
+
+			// The key of an entry is a stored form: a log written by an
+			// earlier release is recovered from it.
+			entryKey := []byte("hnsw:txn:pending:state:tx1:00000000000000000000")
+			if ok, err := store.Exists(entryKey); err != nil || !ok {
+				t.Fatalf("Exists(%q) = %v, %v, want true", entryKey, ok, err)
+			}
+
+			if err := pending.Prepare(markedID); err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			if got := recoveredOps(t, store, "state", "tx1"); got != 1 {
+				t.Errorf("after Prepare in the other namespace: recovered %d operations of tx1, want 1", got)
+			}
+			if got := recoveredOps(t, store, "pending", markedID); got != 1 {
+				t.Errorf("after Prepare: recovered %d operations of %s, want 1", got, markedID)
+			}
+
+			if err := finish(pending, markedID); err != nil {
+				t.Fatalf("finish: %v", err)
+			}
+			if got := recoveredOps(t, store, "state", "tx1"); got != 1 {
+				t.Errorf("after the end of the other transaction: recovered %d operations of tx1, want 1", got)
+			}
+			if got := recoveredOps(t, store, "pending", markedID); got != 0 {
+				t.Errorf("recovered %d operations of the finished transaction, want 0", got)
+			}
+			if keys, err := store.List(nil); err != nil || len(keys) != 1 {
+				t.Errorf("stored keys = %q, %v, want only the entry of tx1", keys, err)
+			}
+		})
+	}
+}
+
+// closingStorage is a mockStorage whose iterators meet the close of the store
+// during the scan: at the first Key call, or at the first Next call.
+type closingStorage struct {
+	*mockStorage
+	atNext bool
+}
+
+func (s *closingStorage) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return &closingIterator{Iterator: s.mockStorage.NewIterator(opts), atNext: s.atNext}
+}
+
+// closingIterator reports nothing but the close once the store has closed, as
+// the Pebble iterator does.
+type closingIterator struct {
+	storage.Iterator
+	atNext bool
+	closed bool
+}
+
+func (it *closingIterator) Valid() bool { return !it.closed && it.Iterator.Valid() }
+
+func (it *closingIterator) Key() []byte {
+	if !it.atNext {
+		it.closed = true
+	}
+	if it.closed {
+		return nil
+	}
+	return it.Iterator.Key()
+}
+
+func (it *closingIterator) Next() bool {
+	it.closed = true
+	return false
+}
+
+func (it *closingIterator) Error() error {
+	if it.closed {
+		return &storage.ClosedError{}
+	}
+	return nil
+}
+
+// TestClearPersistedEntries_InterruptedScan checks that a transaction whose
+// stored entries could not all be read does not end as a success, and that
+// none of them is deleted.
+func TestClearPersistedEntries_InterruptedScan(t *testing.T) {
+	for point, atNext := range map[string]bool{"at the first key": false, "after the first key": true} {
+		for name, finish := range finishTxn {
+			t.Run(name+" "+point, func(t *testing.T) {
+				store := newMockStorage()
+				log := NewIndexTransactionLog(&closingStorage{mockStorage: store, atNext: atNext}, "test")
+				beginLogged(t, log, "tx1", 2)
+
+				err := finish(log, "tx1")
+				var logErr *TransactionLogError
+				if !errors.Is(err, storage.ErrStorageClosed) || !errors.As(err, &logErr) {
+					t.Errorf("error = %v, want a TransactionLogError that wraps ErrStorageClosed", err)
+				}
+				if got := recoveredOps(t, store, "test", "tx1"); got != 2 {
+					t.Errorf("recovered %d operations, want 2", got)
+				}
+			})
+		}
+	}
+}
+
+// deleteFaultStorage is a mockStorage whose Delete answers with fault(key).
+type deleteFaultStorage struct {
+	*mockStorage
+	fault func(key []byte) error
+}
+
+func (s *deleteFaultStorage) Delete(key []byte) error {
+	if err := s.fault(key); err != nil {
+		return err
+	}
+	return s.mockStorage.Delete(key)
+}
+
+// TestClearPersistedEntries_DeleteErrors checks that the end of a transaction
+// reports a failed deletion, of an entry and of the state marker, and accepts
+// a key that is already gone.
+func TestClearPersistedEntries_DeleteErrors(t *testing.T) {
+	errDisk := errors.New("disk failure")
+	isEntry := func(key []byte) bool { return bytes.HasPrefix(key, []byte(prefixTxnPending)) }
+	for _, tc := range []struct {
+		name  string
+		fault func(key []byte) error
+		want  error
+	}{
+		{"entry fails", func(key []byte) error {
+			if isEntry(key) {
+				return errDisk
+			}
+			return nil
+		}, errDisk},
+		{"state marker fails", func(key []byte) error {
+			if isEntry(key) {
+				return nil
+			}
+			return errDisk
+		}, errDisk},
+		{"all gone, sentinel", func([]byte) error { return &storage.OpError{Op: "delete", Err: storage.ErrKeyNotFound} }, nil},
+		{"all gone, typed", func(key []byte) error { return &storage.KeyNotFoundError{Key: key} }, nil},
+	} {
+		for name, finish := range finishTxn {
+			t.Run(name+" "+tc.name, func(t *testing.T) {
+				log := NewIndexTransactionLog(&deleteFaultStorage{mockStorage: newMockStorage(), fault: tc.fault}, "test")
+				beginLogged(t, log, "tx1", 1)
+				if err := log.Prepare("tx1"); err != nil {
+					t.Fatalf("Prepare: %v", err)
+				}
+				if err := finish(log, "tx1"); !errors.Is(err, tc.want) {
+					t.Errorf("error = %v, want %v", err, tc.want)
+				}
+			})
+		}
 	}
 }
 
