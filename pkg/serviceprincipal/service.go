@@ -53,6 +53,12 @@ type audited struct {
 	policy audit.FailurePolicy
 }
 
+// unboundDeleter deletes a record that holds no credential and refuses any
+// other with ErrNoAuditSink, decided on the record the delete removes.
+type unboundDeleter interface {
+	deleteUnbound(ctx context.Context, id string) (*ServicePrincipal, error)
+}
+
 // WithAudit returns store with its verbs recorded on logger. Under
 // audit.FailClosed a change whose record cannot be written is refused with
 // *audit.GateError and is not made. A nil logger refuses every change of a
@@ -94,14 +100,13 @@ func (a *audited) Disable(ctx context.Context, id string) (*ServicePrincipal, er
 
 func (a *audited) Delete(ctx context.Context, id string) (*ServicePrincipal, error) {
 	if a.logger == nil {
-		// A delete removes the bindings the record holds.
-		p, err := a.Store.Get(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if len(p.Credentials) > 0 {
+		// A delete removes the bindings the record holds, so the store
+		// decides on the record it removes.
+		s, ok := a.Store.(unboundDeleter)
+		if !ok {
 			return nil, ErrNoAuditSink
 		}
+		return s.deleteUnbound(ctx, id)
 	}
 	return a.change(ctx, AuditActionDelete, id, nil, func() (*ServicePrincipal, map[string]any, error) {
 		p, err := a.Store.Delete(ctx, id)

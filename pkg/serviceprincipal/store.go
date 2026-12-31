@@ -304,6 +304,16 @@ func (s *kvStore) Disable(ctx context.Context, id string) (*ServicePrincipal, er
 }
 
 func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, error) {
+	return s.remove(ctx, id, false)
+}
+
+func (s *kvStore) deleteUnbound(ctx context.Context, id string) (*ServicePrincipal, error) {
+	return s.remove(ctx, id, true)
+}
+
+// remove deletes the record of id. With unbound it refuses a record that holds
+// a credential with ErrNoAuditSink.
+func (s *kvStore) remove(ctx context.Context, id string, unbound bool) (*ServicePrincipal, error) {
 	const op = "delete"
 	tenantID, kv, err := s.open(ctx, "", op)
 	if err != nil {
@@ -313,6 +323,9 @@ func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 		p, base, err := read(ctx, kv, tenantID, id, op)
 		if err != nil {
 			return nil, err
+		}
+		if unbound && len(p.Credentials) > 0 {
+			return nil, ErrNoAuditSink
 		}
 		if err := s.revoke(ctx, kv, p, p.Credentials, op); err != nil {
 			return nil, err
@@ -328,6 +341,12 @@ func (s *kvStore) Delete(ctx context.Context, id string) (*ServicePrincipal, err
 		}
 		if deleted {
 			return p, nil
+		}
+		if unbound {
+			// The record changed and may stay: it takes its name back.
+			if _, err := kv.PutIfAbsent(ctx, nameKey(tenantID, p.Name), []byte(p.ID)); err != nil {
+				return nil, &StoreError{Op: op, Detail: "restore name", Err: err}
+			}
 		}
 	}
 	return nil, &ConflictError{ID: id}
