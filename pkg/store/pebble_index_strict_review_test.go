@@ -83,12 +83,15 @@ func (r *strictReviewStore) reopen() {
 func (r *strictReviewStore) apply(entries ...sm.Entry) []sm.Result {
 	r.t.Helper()
 	results := applyExtEntries(r.t, r.s, entries)
+	if len(results) != len(entries) {
+		r.t.Fatalf("%d results for %d entries", len(results), len(entries))
+	}
 	for i, res := range results {
 		if msg, refused := protocol.DecodeAppError(res.Data); refused {
-			r.t.Fatalf("entry %d refused: %s", entries[i].Index, msg)
+			r.t.Fatalf("entry %d of %d refused: %s", i+1, len(entries), msg)
 		}
 		if bytes.Equal(res.Data, indexdef.UniqueConflict("by_n")) {
-			r.t.Fatalf("entry %d refused with the unique conflict", entries[i].Index)
+			r.t.Fatalf("entry %d of %d refused with the unique conflict", i+1, len(entries))
 		}
 	}
 	return results

@@ -179,7 +179,8 @@ func download(ctx context.Context, dir string, goMod, goSum []byte) (dirs map[lo
 		return nil, fmt.Errorf("copy go.sum: %w", err)
 	}
 
-	cmd := exec.CommandContext(ctx, "go", "mod", "download", "-json", "-modfile="+modFile)
+	cmd := exec.CommandContext(ctx, "go", "mod", "download", "-json")
+	cmd.Args = append(cmd.Args, "-modfile="+modFile)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	var stdout, stderr bytes.Buffer
