@@ -23,10 +23,12 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
+	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -606,5 +608,21 @@ func GRPCError(err error, fallback codes.Code) error {
 			st = detailed
 		}
 	}
+	if reason := refusalReason(err); reason != "" {
+		info := &errdetails.ErrorInfo{Domain: replicaforward.ErrorDomain, Reason: reason}
+		if detailed, derr := st.WithDetails(info); derr == nil {
+			st = detailed
+		}
+	}
 	return st.Err()
+}
+
+// refusalReason returns the reason a transport sends beside an authentication
+// or authorization refusal: ReasonTenantSealed for a sealed tenant whose caller
+// presented a certificate of that tenant, and "" for every other refusal.
+func refusalReason(err error) string {
+	if tenantseal.Told(err) && ClassifyAuthError(err) == AuthFailureUnavailable {
+		return replicaforward.ReasonTenantSealed
+	}
+	return ""
 }
