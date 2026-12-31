@@ -333,6 +333,15 @@ var WithQUICPacketConn = qrdbserver.WithQUICPacketConn
 // bound, which it serves MCP on instead of binding mcp.port.
 var WithMCPListener = qrdbserver.WithMCPListener
 
+// WithPreHandshakeAdmission makes the embedded server ask one check, a
+// func(remote net.Addr) error, for every new QUIC connection before the TLS
+// handshake starts, on REST over HTTP/3 and on the native QUIC API. An error
+// refuses the connection with no handshake. The address is not yet proved to
+// be the sender's, and the check must return quickly, never block, and be
+// safe for concurrent use. The TCP listeners and the cluster's own Raft
+// transport do not ask it.
+var WithPreHandshakeAdmission = qrdbserver.WithPreHandshakeAdmission
+
 // ModuleAuthFallback is the optional ServiceModule extension for capability
 // session-token planes: when the unified server's REST middleware finds no
 // qrdb identity on a request targeting the module's routes, it invokes the

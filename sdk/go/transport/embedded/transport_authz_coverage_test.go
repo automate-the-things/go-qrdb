@@ -41,6 +41,8 @@ var targetResolvedOperations = map[string]struct{}{
 	"UpdateTenantEntitlements":        {},
 	"SetTenantRegistration":           {},
 	"GetTenantRegistration":           {},
+	"SetTenantEnrollment":             {},
+	"GetTenantEnrollment":             {},
 	"SetTenantPlacementPolicy":        {},
 	"GetTenantPlacementPolicy":        {},
 	"TenantBarrierInit":               {},

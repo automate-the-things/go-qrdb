@@ -190,6 +190,12 @@ var (
 	// ErrMigrationInProgress is returned when an enable-encryption migration is
 	// already running for the scope.
 	ErrMigrationInProgress = seal.ErrMigrationInProgress
+
+	// ErrPoolNotConfigured refuses a barrier-isolated tenant on a node that
+	// has no volume pool to hold it: none is configured, or none opened at
+	// boot. errors.Is with it is true for a *PoolsUnresolvedError too. The
+	// node's configuration refuses the tenant; it is not an internal fault.
+	ErrPoolNotConfigured = seal.ErrPoolNotConfigured
 )
 
 // ---------------------------------------------------------------------------
@@ -219,3 +225,8 @@ type SealInvalidConfigError = seal.InvalidConfigError
 
 // SealTenantDEKNotFoundError is returned when a tenant DEK is not found.
 type SealTenantDEKNotFoundError = seal.TenantDEKNotFoundError
+
+// PoolsUnresolvedError refuses the change of a tenant to barrier isolation on
+// a node none of whose open volume pools resolves (every volume locked, say).
+// Pools names them. errors.Is with ErrPoolNotConfigured is true for it.
+type PoolsUnresolvedError = seal.PoolsUnresolvedError
