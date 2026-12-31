@@ -13,7 +13,7 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Create index | `POST /index/create` | `IndexCreate` | `index.Create` | `qrdb_index_create` | `Client.Index().IndexCreate` | `index:create` |
 | Drop index | `POST /index/drop` | `IndexDrop` | `index.Drop` | `qrdb_index_drop` | `Client.Index().IndexDrop` | `index:drop` |
 | Query (exact match) | `GET /index/query` | `IndexQuery` | `index.Query` | `qrdb_index_query` | `Client.Index().IndexQuery` | `index:query` |
-| Scan (value range) | `GET /index/scan` | `IndexScan` | `index.Scan` | `qrdb_index_scan` | `Client.Index().IndexScan` | `index:scan` |
+| Scan (value range) | `POST /index/scan` | `IndexScan` | `index.Scan` | `qrdb_index_scan` | `Client.Index().IndexScan` | `index:scan` |
 | List indexes | `GET /index/list` | `IndexList` | `index.List` | `qrdb_index_list` | `Client.Index().IndexList` | `index:list` |
 
 Compound index **definition** has no wire capability: compound indexes are
@@ -69,8 +69,18 @@ field, the gRPC / Unix `IndexCreateRequest.numeric`, the QUIC and embedded
 ```
 
 `IndexScan` request: `index_name`, `start`, `end` (half-open `[start, end)`).
-Either bound may be omitted for an unbounded side. REST response, a map from
-index value to keys:
+Either bound may be omitted for an unbounded side; a bound that is present and
+empty is an explicit bound. REST carries the request in the JSON body, so no
+indexed value stands in the URL:
+
+```json
+{ "index_name": "qrdb.Order.Status", "start": "a", "end": "t" }
+```
+
+A REST bound is JSON text: the Go REST client refuses one that is not valid
+UTF-8 with `transport.CapabilityUnsupportedError` and sends nothing. The
+TypeScript client's `index.scan` takes an empty string as an omitted bound. REST
+response, a map from index value to keys:
 
 ```json
 { "entries": { "shipped": ["orders/3", "orders/9"] } }

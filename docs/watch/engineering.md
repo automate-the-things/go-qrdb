@@ -272,7 +272,9 @@ start-revision watch may see, and they answer different questions:
 - **`Progress`** — opt-in via `WithProgressNotify`, emitted only once a
   start-revision replay has fully drained, including any live event staged
   during it. Its `Revision` is safe to treat as "everything through this
-  revision has been delivered." The `qrdb_watch` tool handler is the
+  revision has been delivered": the mark waits for a transaction that is
+  being delivered when the replay ends, so it never arrives between two of the
+  transaction's events, and marks on one watch never go backwards. The `qrdb_watch` tool handler is the
   consumer that opts in, and only for a start-revision watch — a plain
   live-only watch never replays, so the distinction does not apply to it.
 

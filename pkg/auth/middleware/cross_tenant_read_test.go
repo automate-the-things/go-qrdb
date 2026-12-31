@@ -25,8 +25,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
-// iamReadPerms are the four tenant-local IAM reads with a :cross sibling.
+// iamReadPerms are the tenant-local IAM reads with a :cross sibling.
 var iamReadPerms = []permission.Permission{
+	permission.TenantsRead,
 	permission.RolesRead, permission.RolesList,
 	permission.UsersRead, permission.UsersList,
 }

@@ -48,7 +48,9 @@ var NewRateLimitRegistry = ratelimit.NewRegistry
 
 // TokenBucketLimiter is the built-in RateLimiter: a token bucket per key,
 // swept for idle entries so a caller that stops making requests does not
-// hold memory forever.
+// hold memory forever. It holds at most 65536 keys: past that a new key takes
+// the place of a bucket close to full again, whose key then starts over at a
+// full burst, so a flood of forged keys costs a fixed amount of memory.
 type TokenBucketLimiter = ratelimit.TokenBucketLimiter
 
 // NewTokenBucketLimiter constructs a TokenBucketLimiter.
