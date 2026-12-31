@@ -223,8 +223,8 @@ func TestDefaultConfig_TenantDefaults(t *testing.T) {
 	if dq.MaxDatabases != 5 {
 		t.Errorf("DefaultQuotas.MaxDatabases: got %d, want 5", dq.MaxDatabases)
 	}
-	if dq.MaxRaftGroups != 0 {
-		t.Errorf("DefaultQuotas.MaxRaftGroups: got %d, want 0", dq.MaxRaftGroups)
+	if dq.MaxRaftGroups != -1 {
+		t.Errorf("DefaultQuotas.MaxRaftGroups: got %d, want -1", dq.MaxRaftGroups)
 	}
 	if dq.MaxStorageBytes != 1<<30 {
 		t.Errorf("DefaultQuotas.MaxStorageBytes: got %d, want %d", dq.MaxStorageBytes, 1<<30)
@@ -237,9 +237,9 @@ func TestDefaultConfig_TenantDefaults(t *testing.T) {
 	}
 	// ToQuotas must carry the replica caps through to quota.Quotas.
 	qq := dq.ToQuotas()
-	if qq.MaxReplicasPerGroup != 3 || qq.MaxTotalReplicas != 3 {
+	if *qq.MaxReplicasPerGroup != 3 || *qq.MaxTotalReplicas != 3 {
 		t.Errorf("ToQuotas replica caps: got per-group=%d total=%d, want 3,3",
-			qq.MaxReplicasPerGroup, qq.MaxTotalReplicas)
+			*qq.MaxReplicasPerGroup, *qq.MaxTotalReplicas)
 	}
 
 	de := cfg.Tenant.DefaultEntitlements
@@ -258,7 +258,7 @@ func TestDefaultConfig_TenantDefaults(t *testing.T) {
 
 	// Conversion helpers produce the corresponding quota types.
 	q := dq.ToQuotas()
-	if q.MaxDatabases != 5 || q.MaxStorageBytes != 1<<30 {
+	if *q.MaxDatabases != 5 || *q.MaxStorageBytes != 1<<30 {
 		t.Errorf("ToQuotas() = %+v", q)
 	}
 	ents := de.ToEntitlements()
