@@ -218,6 +218,9 @@ endif
 # WEBUI_BUILD_TAGS are qrdbd's tags in build-server-webui: the tag set above, GO_BUILD_TAGS included, plus
 # webui, the tag that embeds the staged bundle (cmd/qrdbd/webui_embed.go).
 WEBUI_BUILD_TAGS := $(strip $(filter-out webui,$(BUILD_TAG_LIST)) webui)
+# webui-stage is the prerequisite of a target that builds qrdbd with the tags $(1), separated by spaces or commas:
+# stage-console when webui is one of them, so the build embeds the pinned bundle, and nothing for a headless build.
+webui-stage = $(if $(filter webui,$(subst $(tag_comma),$(tag_space),$(1))),stage-console)
 # HEADLESS_TAGS are build-headless's tags: the tag set above, GO_BUILD_TAGS included, without any UI tag.
 HEADLESS_TAGS := $(strip $(filter-out webui desktop production webkit2_41,$(BUILD_TAG_LIST)))
 
@@ -306,8 +309,9 @@ build: build-headless
 .PHONY: build-headless
 build-headless: build-server-headless build-cli
 
+# build-server builds qrdbd with BUILD_TAGS; with webui among them it stages the pinned console bundle first.
 .PHONY: build-server
-build-server:
+build-server: $(call webui-stage,$(BUILD_TAGS))
 	$(GOBUILD) $(TAG_FLAG) -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
 # build-server-headless builds qrdbd with HEADLESS_TAGS: never the embedded web UI, whatever the tags ask.
@@ -321,13 +325,10 @@ build-cli:
 	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(CLIENT_BINARY) ./cmd/qrdb
 
 # fetch-console brings the console bundle scripts/console-pins.sh pins into bin/console/, by digest and with its
-# signature checked. It is the one step that needs the network; with no release pinned it installs nothing.
+# signature checked. It is the one step that needs the network. The script requires oras and cosign itself, after it
+# has emptied cmd/qrdbd/webui_dist/; with no release pinned it installs nothing.
 .PHONY: fetch-console
 fetch-console:
-	@if [ "$(CONSOLE_VERSION)" != none ]; then \
-		./scripts/require-tool.sh oras "$(ORAS_VERSION)" oras.land/oras/cmd/oras && \
-		./scripts/require-tool.sh cosign "$(COSIGN_VERSION)" github.com/sigstore/cosign/v3/cmd/cosign; \
-	fi
 	@./scripts/stage-console.sh fetch
 
 # stage-console checks the fetched bundle against its pin again and unpacks it into cmd/qrdbd/webui_dist/.
@@ -362,7 +363,7 @@ release-platform = $(call release-build,$(word 1,$(subst /, ,$(1))),$(word 2,$(s
 # release-cross builds one platform, plain and FIPS: make release-cross PLATFORM=linux/arm64
 # It ends with check-release-artifacts for $(PLATFORM) without SHA256SUMS.
 .PHONY: release-cross
-release-cross:
+release-cross: $(call webui-stage,$(RELEASE_TAGS))
 	@case "$(PLATFORM)" in */*) ;; *) echo "release-cross: set PLATFORM=<goos>/<goarch>, e.g. make release-cross PLATFORM=linux/arm64" >&2; exit 2 ;; esac
 	@mkdir -p $(RELEASE_DIR)
 	$(call release-platform,$(PLATFORM))
@@ -397,7 +398,7 @@ test-test-cross:
 
 # release-artifacts builds every RELEASE_PLATFORMS entry into a clean $(RELEASE_DIR), writes SHA256SUMS and checks the set with check-release-artifacts.
 .PHONY: release-artifacts
-release-artifacts:
+release-artifacts: $(call webui-stage,$(RELEASE_TAGS))
 	rm -rf $(RELEASE_DIR)
 	mkdir -p $(RELEASE_DIR)
 	$(foreach p,$(RELEASE_PLATFORMS),$(call release-platform,$(p)) && ) true
@@ -3428,7 +3429,7 @@ help:
 	@echo "  all                    Build, test, and lint (default)"
 	@echo "  build                  Compile headless server and client binaries (as build-headless)"
 	@echo "  build-headless         Compile headless server and client binaries (no frontend)"
-	@echo "  build-server           Compile headless daemon binary to bin/qrdbd"
+	@echo "  build-server           Compile daemon binary to bin/qrdbd, headless unless WITH_WEBUI=1"
 	@echo "  build-server-webui     Compile bin/qrdbd around the pinned console bundle (after fetch-console)"
 	@echo "  fetch-console          Fetch the pinned console bundle and check its digest and signature"
 	@echo "  stage-console          Unpack the fetched bundle into cmd/qrdbd/webui_dist"

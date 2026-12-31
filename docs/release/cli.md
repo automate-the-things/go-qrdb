@@ -116,8 +116,12 @@ Build qrdbd with the web console in it. The console is built and signed in
 | Target | Network | What it does |
 |---|---|---|
 | `fetch-console` | yes | pulls the pinned OCI artifact with `oras`, by digest and never by a tag, checks the digest, then the archive's SHA-256, then the signature with `cosign`, and keeps the archive in `bin/console/` |
-| `stage-console` | no | checks the kept archive's SHA-256 against the pin again, refuses an archive with a link, a special file, a path outside its top directory or no `index.html`, and unpacks it into `cmd/qrdbd/webui_dist/` |
+| `stage-console` | no | copies the kept archive, checks the copy's SHA-256 against the pin again, refuses an archive with a link, a special file, a path outside its top directory or no `index.html`, and unpacks it into `cmd/qrdbd/webui_dist/` |
 | `build-server-webui` | no | runs `stage-console`, then compiles `bin/qrdbd` with the `webui` tag; it builds no front end and runs no `npm` |
+
+`build-server`, `release-cross` and `release-artifacts` run `stage-console`
+first too when `webui` is among their tags (`WITH_WEBUI=1`, or `webui` in
+`GO_BUILD_TAGS`); without it they need no console.
 
 The first two empty `cmd/qrdbd/webui_dist/` before they start. A refusal
 prints one line that begins `stage-console:`, exits non-zero and leaves the
@@ -129,7 +133,7 @@ digest behind the tag `v<version>`, makes the checks of `fetch-console` and
 rewrites the values in `scripts/console-pins.sh` together. A failure changes
 none of them. `make test-stage-console` (a lint gate) pins the script with stub
 `oras` and `cosign` and archives it builds itself, and `make test-build-webui`
-that the build stages before it compiles.
+that every build of the server with `webui` stages before it compiles.
 
 | Pin | Meaning |
 |---|---|

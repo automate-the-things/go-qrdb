@@ -25,7 +25,7 @@
 # (scripts/stage-console.sh, tested in stage-console_test.sh) before it builds
 # qrdbd with webui. What needs a real run happens in an isolated copy of the
 # committed tree, so the checkout's cmd/qrdbd/webui_dist is never created,
-# read or removed: build-server-webui with nothing to stage must stop at once
+# read or removed: a webui build of the server with nothing to stage must stop at once
 # and compile nothing, whatever lies in webui_dist, and the webui handler tests
 # run with a stub bundle. That a webui build with nothing staged does not
 # compile is TestWebUITag_BuildNeedsABundle (test/buildgates).
@@ -111,7 +111,7 @@ if dry build; then
 fi
 
 # ---------------------------------------------------------------------------
-# 1b. build-server-webui with nothing to stage stops at once with the staging
+# 1b. A webui build of the server with nothing to stage stops at once with the staging
 #     script's one line and compiles nothing, although a bundle of unknown
 #     origin lies in webui_dist/. It runs in a copy of the committed tree,
 #     which section 4 uses too.
@@ -121,28 +121,68 @@ mkdir -p "$SRC"
 if ! git -C "$ROOT" archive --format=tar HEAD | tar -x -C "$SRC"; then
     bad "could not copy the committed tree into $SRC"
 fi
-# not_staged NAME ARGS... — build-server-webui ARGS... in the copy is refused.
+# The compiler is a stub that succeeds, so a build that is wrongly let through
+# is seen at once and compiles nothing.
+printf '#!/bin/sh\nexit 0\n' > "$D/stub-go"
+chmod +x "$D/stub-go"
+# not_staged NAME TARGET ARGS... — make TARGET ARGS... in the copy is refused.
 not_staged() {
     name=$1
-    shift
+    target=$2
+    shift 2
     mkdir -p "$SRC/cmd/qrdbd/webui_dist"
     printf 'unknown origin\n' > "$SRC/cmd/qrdbd/webui_dist/index.html"
     rc=0
-    (cd "$SRC" && "$MAKE" --no-print-directory build-server-webui "$@") > "$D/not-staged" 2>&1 || rc=$?
+    (cd "$SRC" && "$MAKE" --no-print-directory "$target" GO="$D/stub-go" "$@") > "$D/not-staged" 2>&1 || rc=$?
     if [ "$rc" -eq 0 ]; then
-        bad "make build-server-webui with $name succeeded"
+        bad "make $target with $name succeeded"
     elif [ "$(grep -c '^stage-console: ' "$D/not-staged")" -ne 1 ]; then
-        bad "make build-server-webui with $name does not print one stage-console line: $(cat "$D/not-staged")"
+        bad "make $target with $name does not print one stage-console line: $(cat "$D/not-staged")"
     elif grep -qE 'go[^ ]* build ' "$D/not-staged"; then
-        bad "make build-server-webui with $name ran go build"
+        bad "make $target with $name ran go build"
     elif [ -e "$SRC/cmd/qrdbd/webui_dist/index.html" ]; then
-        bad "make build-server-webui with $name leaves the bundle of unknown origin"
+        bad "make $target with $name leaves the bundle of unknown origin"
     else
-        ok "make build-server-webui with $name stops with one line and compiles nothing"
+        ok "make $target with $name stops with one line and compiles nothing"
     fi
 }
-not_staged "no bundle fetched"
-not_staged "a CONSOLE_VERSION of the caller's" CONSOLE_VERSION=1.2.3
+not_staged "no bundle fetched" build-server-webui
+not_staged "a CONSOLE_VERSION of the caller's" build-server-webui CONSOLE_VERSION=1.2.3
+not_staged "WITH_WEBUI=1" build-server WITH_WEBUI=1 GO_BUILD_TAGS=
+not_staged "GO_BUILD_TAGS=codec_json,raft,webui" build-server GO_BUILD_TAGS=codec_json,raft,webui
+not_staged "WITH_WEBUI=1" release-cross PLATFORM=linux/amd64 WITH_WEBUI=1 GO_BUILD_TAGS=
+
+# ---------------------------------------------------------------------------
+# 1b2. Every target that builds qrdbd with the caller's tags stages the pinned
+#      bundle before its first compile when webui is one of them, whichever
+#      way it was asked for, and stages nothing for a headless build.
+# ---------------------------------------------------------------------------
+# stage_lines FILE — the lines of FILE that stage the bundle or compile a server.
+stage_lines() {
+    grep -oE 'stage-console\.sh stage$|go[^ ]* build .*' "$1" || true
+}
+for target in build-server release-cross release-artifacts; do
+    for args in "WITH_WEBUI=1 GO_BUILD_TAGS=" "GO_BUILD_TAGS=codec_json webui" "GO_BUILD_TAGS=codec_json,raft,webui" "BUILD_TAGS=codec_json,webui"; do
+        case $args in
+        WITH_WEBUI=1*) dry_as staged "$target" PLATFORM=linux/amd64 WITH_WEBUI=1 GO_BUILD_TAGS= || continue ;;
+        *) dry_as staged "$target" PLATFORM=linux/amd64 "$args" || continue ;;
+        esac
+        steps=$(stage_lines "$D/staged")
+        if [ "$(printf '%s\n' "$steps" | grep -c '^stage-console')" -eq 1 ] &&
+            printf '%s\n' "$steps" | head -n 1 | grep -q '^stage-console' &&
+            printf '%s\n' "$steps" | grep -q '^go.*webui'; then
+            ok "make $target $args stages the pinned bundle before it compiles"
+        else
+            bad "make $target $args does not stage once, then compile with webui: $steps"
+        fi
+    done
+    dry_as headless "$target" PLATFORM=linux/amd64 WITH_WEBUI=0 GO_BUILD_TAGS= || continue
+    if grep -q 'stage-console' "$D/headless" || ! grep -qE 'go[^ ]* build ' "$D/headless"; then
+        bad "make $target without webui stages a bundle or compiles nothing"
+    else
+        ok "make $target without webui stages nothing"
+    fi
+done
 
 # ---------------------------------------------------------------------------
 # 1c. build-server-webui stages the pinned bundle, then builds qrdbd with
@@ -280,7 +320,7 @@ fi
 # ---------------------------------------------------------------------------
 # 2d. A caller's WITH_WEBUI=1 is a supported profile: build-server
 #     builds qrdbd with webui and still builds no frontend (it embeds
-#     the bundle already staged).
+#     the pinned bundle, which 1b2 checks it stages).
 # ---------------------------------------------------------------------------
 if dry_as server-with-webui build-server WITH_WEBUI=1 GO_BUILD_TAGS=; then
     if qrdbd_build "$D/server-with-webui" | grep -q -- '-tags "[^"]* webui"'; then

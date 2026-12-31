@@ -19,7 +19,8 @@
 # file, stub oras and cosign and an archive built here, so the checkout's
 # cmd/qrdbd/webui_dist and pin file are never touched and nothing is fetched.
 # Before each case a stale file lies in webui_dist/, so "empty afterwards" is
-# something the script did.
+# something the script did. scripts/require-tool.sh is a stub too, but where a
+# case says otherwise: require-tool_test.sh tests how it reads a version.
 
 set -eu
 
@@ -34,6 +35,7 @@ ISSUER=https://token.actions.githubusercontent.com
 WORKFLOW=https://github.com/automate-the-things/qrdb-console/.github/workflows/release.yml
 ZERO=0000000000000000000000000000000000000000000000000000000000000000
 
+MAKE=$(command -v "${MAKE:-make}")
 T="$D/tree"          # the tree under test
 DIST="$T/cmd/qrdbd/webui_dist"
 PINS="$T/scripts/console-pins.sh"
@@ -58,6 +60,7 @@ cat >"$D/stubs/oras" <<EOF
 D='$D'
 EOF
 cat >>"$D/stubs/oras" <<'EOF'
+[ "$*" != version ] || { cat "$D/oras.version"; exit 0; }
 printf 'oras %s\n' "$*" >>"$D/calls"
 [ ! -e "$D/registry/oras-fails" ] || { printf 'first line\nError: registry is down\n' >&2; exit 1; }
 out=
@@ -82,12 +85,24 @@ cat >"$D/stubs/cosign" <<EOF
 D='$D'
 EOF
 cat >>"$D/stubs/cosign" <<'EOF'
+[ "$*" != version ] || { cat "$D/cosign.version"; exit 0; }
 printf 'cosign %s\n' "$*" >>"$D/calls"
 env >"$D/cosign.env"
 [ "$*" = "$(cat "$D/registry/signed")" ] || { printf 'Error: no matching signatures\n\n' >&2; exit 1; }
 echo '[{"critical":{}}]'
 EOF
-chmod +x "$D/stubs/oras" "$D/stubs/cosign"
+cat >"$D/require-tool" <<EOF
+#!/bin/sh
+D='$D'
+EOF
+cat >>"$D/require-tool" <<'EOF'
+printf 'require-tool %s\n' "$*" >>"$D/calls"
+if [ -e "$D/registry/wrong-$1" ]; then
+	printf 'FAIL: %s is version 0.0.1, not the pinned %s.\nIt said:\n  0.0.1\n' "$1" "$2" >&2
+	exit 1
+fi
+EOF
+chmod +x "$D/stubs/oras" "$D/stubs/cosign" "$D/require-tool"
 
 # ---------------------------------------------------------------------------
 # Building a release and its pin.
@@ -125,8 +140,11 @@ pin() {
 # a stale console in webui_dist/.
 tree() {
 	rm -rf "${T:?}"
-	mkdir -p "$T/scripts" "$DIST/assets"
-	cp "$ROOT/scripts/stage-console.sh" "$T/scripts/"
+	mkdir -p "$T/scripts" "$T/test/integration" "$DIST/assets"
+	cp "$ROOT/scripts/stage-console.sh" "$ROOT/scripts/tool-pins.sh" "$T/scripts/"
+	cp "$D/require-tool" "$T/scripts/require-tool.sh"
+	cp "$ROOT/Makefile" "$T/"
+	cp "$ROOT/test/integration/features.mk" "$T/test/integration/"
 	echo stale >"$DIST/index.html"
 	echo stale >"$DIST/assets/old.js"
 	publish "$1"
@@ -143,6 +161,13 @@ keep() {
 run() {
 	rc=0
 	PATH="$D/stubs:$PATH" "$T/scripts/stage-console.sh" "$@" >"$D/out" 2>&1 || rc=$?
+}
+
+# make_fetch PATH: make fetch-console in the tree, with PATH. No case may
+# install a tool, which require-tool.sh does on github.com alone.
+make_fetch() {
+	rc=0
+	(cd "$T" && PATH="$1" GITHUB_SERVER_URL=https://forge.example "$MAKE" --no-print-directory fetch-console) >"$D/out" 2>&1 || rc=$?
 }
 
 dist_files() { find "$DIST" -mindepth 1 2>/dev/null; }
@@ -266,6 +291,72 @@ run fetch
 refused "fetch from a registry that is down" "Error: registry is down"
 
 # ---------------------------------------------------------------------------
+# 3b. make fetch-console with a release pinned: the tools are asked for at
+#     their pinned versions before either runs, and one that is missing or has
+#     another version leaves nothing staged and nothing kept.
+# ---------------------------------------------------------------------------
+tree "$GOOD"
+export ORAS_VERSION=v9.9.9 COSIGN_VERSION=v9.9.9
+make_fetch "$D/stubs:$PATH"
+unset ORAS_VERSION COSIGN_VERSION
+accepted "make fetch-console takes the pinned, signed archive"
+oras_pin=$(sed -n 's/^ORAS_VERSION=//p' "$ROOT/scripts/tool-pins.sh")
+cosign_pin=$(sed -n 's/^COSIGN_VERSION=//p' "$ROOT/scripts/tool-pins.sh")
+cat >"$D/tools.want" <<EOF
+require-tool oras $oras_pin oras.land/oras/cmd/oras
+require-tool cosign $cosign_pin github.com/sigstore/cosign/v3/cmd/cosign
+EOF
+if head -n 2 "$CALLS" | cmp -s - "$D/tools.want"; then
+	ok "make fetch-console requires oras and cosign at their pinned versions before it runs them"
+else
+	bad "make fetch-console asks for the tools otherwise: $(cat "$CALLS")"
+fi
+
+# make_refused LABEL PATTERN: the last make_fetch failed with one line of the
+# script that matches PATTERN and left nothing staged, kept or behind.
+make_refused() {
+	if [ "$rc" -eq 0 ]; then
+		bad "$1: accepted"
+	elif [ -n "$(dist_files)" ]; then
+		bad "$1: webui_dist/ holds $(dist_files)"
+	elif [ "$(grep -c '^stage-console: ' "$D/out")" -ne 1 ] || ! grep -qE "^stage-console: .*$2" "$D/out"; then
+		bad "$1: want one stage-console line matching '$2', got: $(cat "$D/out")"
+	elif [ -e "$KEPT" ] || [ -n "$(find "$T" -name '.console.*')" ]; then
+		bad "$1: an archive or a working directory is left in bin/"
+	elif called oras || called cosign; then
+		bad "$1: a tool runs: $(cat "$CALLS")"
+	else
+		ok "$1 is refused with one line and leaves nothing staged or kept"
+	fi
+}
+for tool in oras cosign; do
+	tree "$GOOD"
+	keep "$GOOD"
+	: >"$REG/wrong-$tool"
+	make_fetch "$D/stubs:$PATH"
+	make_refused "make fetch-console with another version of $tool" "$tool is version 0.0.1, not the pinned v"
+done
+# The real require-tool.sh, with tools that report the pinned versions as a
+# `go install` build of each does, and then with neither tool on PATH.
+printf 'Version:    %s+unreleased\nGo version: go1.27.5\n' "${oras_pin#v}" >"$D/oras.version"
+printf 'cosign: A tool\n\nGitVersion:    %s\nGoVersion:     go1.27.5\n' "$cosign_pin" >"$D/cosign.version"
+tree "$GOOD"
+cp "$ROOT/scripts/require-tool.sh" "$T/scripts/"
+make_fetch "$D/stubs:/usr/bin:/bin"
+accepted "make fetch-console takes oras and cosign as go install builds them at their pins"
+printf 'GitVersion:    v0.0.1\n' >"$D/cosign.version"
+tree "$GOOD"
+keep "$GOOD"
+cp "$ROOT/scripts/require-tool.sh" "$T/scripts/"
+make_fetch "$D/stubs:/usr/bin:/bin"
+make_refused "make fetch-console with a cosign that reports another version" "cosign is version v0.0.1, not the pinned v"
+tree "$GOOD"
+keep "$GOOD"
+cp "$ROOT/scripts/require-tool.sh" "$T/scripts/"
+make_fetch /usr/bin:/bin
+make_refused "make fetch-console without oras" "oras is not installed"
+
+# ---------------------------------------------------------------------------
 # 4. A pin file that pins nothing, or half a release.
 # ---------------------------------------------------------------------------
 for command in fetch stage; do
@@ -313,6 +404,44 @@ printf 'x' | cat "$GOOD" - >"$D/changed.tar.gz"
 keep "$D/changed.tar.gz"
 run stage
 refused "stage of an archive changed after the fetch" "SHA-256 .* not the pinned"
+
+# The archive in bin/console/ becomes another one as soon as its checksum was
+# taken: what is unpacked is what was checked.
+mkdir -p "$D/swap"
+bundle "$D/other"
+printf 'console.log("other");\n' >"$D/other/$TOP/assets/index.js"
+tar -czf "$D/other.tar.gz" -C "$D/other" "$TOP"
+cat >"$D/swap/sha256sum" <<EOF
+#!/bin/sh
+'$(command -v sha256sum)' "\$@"
+cp '$D/other.tar.gz' '$KEPT'
+EOF
+chmod +x "$D/swap/sha256sum"
+tree "$GOOD"
+keep "$GOOD"
+rc=0
+PATH="$D/swap:$PATH" "$T/scripts/stage-console.sh" stage >"$D/out" 2>&1 || rc=$?
+accepted "stage takes an archive that is replaced after its checksum was taken"
+if ! cmp -s "$KEPT" "$D/other.tar.gz"; then
+	bad "the archive in bin/console/ was not replaced: the case shows nothing"
+elif diff -r "$D/good/$TOP" "$DIST" >"$D/diff" 2>&1; then
+	ok "stage unpacks the bytes it checked"
+else
+	bad "stage unpacks other bytes than it checked: $(cat "$D/diff")"
+fi
+
+# GNU tar takes options from TAR_OPTIONS: none of the caller's reaches it.
+tree "$GOOD"
+keep "$GOOD"
+export TAR_OPTIONS="--exclude=assets"
+run stage
+unset TAR_OPTIONS
+accepted "stage takes the archive with TAR_OPTIONS in the environment"
+if diff -r "$D/good/$TOP" "$DIST" >"$D/diff" 2>&1; then
+	ok "stage unpacks every file whatever TAR_OPTIONS says"
+else
+	bad "TAR_OPTIONS changes what stage unpacks: $(cat "$D/diff")"
+fi
 
 # entry_refused LABEL PATTERN ARCHIVE
 entry_refused() {

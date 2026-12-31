@@ -248,8 +248,10 @@ qrdbd and the headless qrdb CLI twice:
   `make fetch-console` is the one step that uses the network. It checks the
   digest, then the checksum, then the signature, all before anything is
   unpacked. `make stage-console` checks the checksum again and unpacks, and
-  `make build-server-webui` stages before it compiles, so a bundle of unknown
-  origin in `cmd/qrdbd/webui_dist/` is removed and not embedded. A failed check
+  every make target that builds the server with the `webui` tag
+  (`build-server-webui`, and `build-server`, `release-cross` and
+  `release-artifacts` when the tag is asked for) stages before it compiles, so
+  a bundle of unknown origin in `cmd/qrdbd/webui_dist/` is removed and not embedded. A failed check
   leaves that directory empty, and a `webui` build with nothing staged does
   not compile. No console release is pinned yet (`CONSOLE_VERSION=none`), so
   the release binaries have no console.

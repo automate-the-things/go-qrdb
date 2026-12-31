@@ -16,21 +16,25 @@
 # stage-console.sh: bring the console bundle that scripts/console-pins.sh pins
 # into cmd/qrdbd/webui_dist/, where a webui build embeds it.
 #
-#   fetch            pull the pinned artifact by digest, check the digest, the
-#                    archive's checksum and the signature, and keep the
-#                    archive in bin/console/
-#   stage            check the kept archive's checksum again and unpack it into
-#                    cmd/qrdbd/webui_dist/; runs no tool and needs no network
+#   fetch            require oras and cosign at their pinned versions, pull the
+#                    pinned artifact by digest, check the digest, the archive's
+#                    checksum and the signature, and keep the archive in
+#                    bin/console/
+#   stage            copy the kept archive, check the copy's checksum again and
+#                    unpack it into cmd/qrdbd/webui_dist/; runs neither tool and
+#                    needs no network
 #   bump <version>   check a release as fetch does and pin it
 #
 # A refusal is one line on stderr. After a refused fetch or stage
 # cmd/qrdbd/webui_dist/ is empty, so the compile that would follow fails too.
 # No variable or flag skips a check or names another bundle: the pin file is
-# the only input.
+# the only input, beside scripts/tool-pins.sh for the two tools.
 
 set -eu
 LC_ALL=C
 export LC_ALL
+# GNU tar reads options from TAR_OPTIONS, and one of them can leave files out.
+unset TAR_OPTIONS
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 PINS="$ROOT/scripts/console-pins.sh"
@@ -123,6 +127,25 @@ require_tools() {
 	done
 }
 
+# require_pinned_tool BINARY PIN MODULE: scripts/require-tool.sh finds BINARY at
+# exactly PIN; its first FAIL line is the refusal's one line.
+require_pinned_tool() {
+	"$ROOT/scripts/require-tool.sh" "$1" "$2" "$3" </dev/null >"$WORK/log" 2>&1 || {
+		grep '^FAIL: ' "$WORK/log" >"$WORK/refusal" || last_line "$WORK/log" >"$WORK/refusal"
+		refuse "$1 is not there at the pinned version '$2': $(head -n 1 "$WORK/refusal")"
+	}
+}
+
+# require_pinned_tools requires oras and cosign at the versions of
+# scripts/tool-pins.sh, whatever the environment names.
+require_pinned_tools() {
+	unset ORAS_VERSION COSIGN_VERSION
+	# shellcheck source=scripts/tool-pins.sh
+	. "$ROOT/scripts/tool-pins.sh"
+	require_pinned_tool oras "${ORAS_VERSION:-}" oras.land/oras/cmd/oras
+	require_pinned_tool cosign "${COSIGN_VERSION:-}" github.com/sigstore/cosign/v3/cmd/cosign
+}
+
 # last_line prints the last line of a tool's output, for a refusal's one line.
 last_line() { grep -v '^[[:space:]]*$' "$1" | tail -n 1; }
 
@@ -207,8 +230,8 @@ fetch() {
 	rm -rf "${KEPT:?}"
 	load_pins
 	require_release
-	require_tools
 	make_work
+	require_pinned_tools
 	pull
 	check_archive_sum
 	check_manifest_lists_archive
@@ -226,11 +249,16 @@ stage() {
 	archive="$KEPT/qrdb-console-$CONSOLE_VERSION.tar.gz"
 	[ -f "$archive" ] || refuse "bin/console/$(basename "$archive") is not there: run make fetch-console"
 	make_work
-	GOT_SHA256=$(sum_of "$archive")
+	# The checksum, the listing and the unpacking read one private copy, so a
+	# change in bin/console/ cannot come between them.
+	copy="$WORK/$(basename "$archive")"
+	cp "$archive" "$copy" 2>"$WORK/log" ||
+		refuse "bin/console/$(basename "$archive") cannot be read: $(last_line "$WORK/log")"
+	GOT_SHA256=$(sum_of "$copy")
 	check_archive_sum
-	check_entries "$archive"
+	check_entries "$copy"
 	mkdir "$WORK/tree"
-	tar -xzf "$archive" -C "$WORK/tree" --no-same-owner --no-same-permissions </dev/null >"$WORK/log" 2>&1 ||
+	tar -xzf "$copy" -C "$WORK/tree" --no-same-owner --no-same-permissions </dev/null >"$WORK/log" 2>&1 ||
 		refuse "the archive does not unpack: $(last_line "$WORK/log")"
 	[ -f "$WORK/tree/$top/index.html" ] || refuse "the archive holds no $top/index.html"
 	rmdir "${DIST:?}"
