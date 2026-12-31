@@ -18,21 +18,26 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
@@ -91,6 +96,26 @@ func newIntroductionPKI(t *testing.T) introductionPKI {
 	return pki
 }
 
+// memberWithCertStore builds a member's services over a seal barrier, and so
+// with the certificate store that holds the revocations.
+func memberWithCertStore(t *testing.T) *lifecycle.Node {
+	t.Helper()
+	host := &clusteredHost{LocalBackend: newLocalHost()}
+	t.Cleanup(func() { _ = host.Close() })
+	hub := watch.NewHub()
+	t.Cleanup(hub.Close)
+	barrier, registry, credSvc := newTestBarrier(t)
+	n, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
+		Host: host, WatchHub: hub, DataDir: t.TempDir(), ClusterTrustDomain: "qrdb.cluster",
+		SealBarrier: barrier, BarrierRegistry: registry, CredentialCoreSvc: credSvc,
+	})
+	if err != nil {
+		t.Fatalf("BuildServices: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Stop(context.Background()) })
+	return n
+}
+
 // serveNodeService serves the REST listener of a member with the options the
 // composition returns for it, and returns its admin URL.
 func serveNodeService(t *testing.T, n *lifecycle.Node, pki introductionPKI) string {
@@ -140,7 +165,7 @@ func admit(t *testing.T, n *lifecycle.Node, identity string) {
 // listener, the member publishes its advertisement, and the node stops asking
 // once it is added.
 func TestIntroduceWaitingNode_ReachesTheMembersService(t *testing.T) {
-	n := joinNodeOver(t, &clusteredHost{LocalBackend: newLocalHost()})
+	n := memberWithCertStore(t)
 	pki := newIntroductionPKI(t)
 	leaf, err := x509.ParseCertificate(pki.waiting.Certificate[0])
 	if err != nil {
@@ -204,17 +229,50 @@ func TestIntroduceWaitingNode_WithoutAnIdentityDoesNothing(t *testing.T) {
 	}
 }
 
-// Only a member of a cluster with an authority serves the service.
+// A member without an authentication middleware reads the revocations from its
+// certificate store: a certificate revoked there is refused on both routes.
+func TestNodeIntroduction_RevokedWithoutAuthMiddleware(t *testing.T) {
+	n := memberWithCertStore(t)
+	pki := newIntroductionPKI(t)
+	url := serveNodeService(t, n, pki)
+	leaf, err := x509.ParseCertificate(pki.waiting.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), introTimeout)
+	defer cancel()
+	client := nodeintro.NewClient(pki.waiting, pki.pool)
+	if _, err := client.Formation(ctx, url); err != nil {
+		t.Fatalf("Formation before the revocation: %v", err)
+	}
+	if _, err := n.CertProv.RevokeCert(ctx, cert.FormatSerial(leaf.SerialNumber)); err != nil {
+		t.Fatalf("RevokeCert: %v", err)
+	}
+	_, formation := client.Formation(ctx, url)
+	_, introduction := client.Introduce(ctx, url, nodeintro.Introduction{ReplicaID: 2, Address: waitingRaftAddr})
+	for route, err := range map[string]error{"formation": formation, "introduction": introduction} {
+		var refused *nodeintro.StatusError
+		if !errors.As(err, &refused) || refused.Status != http.StatusUnauthorized {
+			t.Errorf("%s with a revoked certificate = %v, want status 401", route, err)
+		}
+	}
+}
+
+// Only a member of a cluster with an authority and a source of revocations
+// serves the service.
 func TestNodeServiceOptions_WithoutAPieceTheServiceIsOff(t *testing.T) {
-	n := joinNodeOver(t, &clusteredHost{LocalBackend: newLocalHost()})
+	n := memberWithCertStore(t)
 	pool := x509.NewCertPool()
-	noKV, noAdmin := &lifecycle.Node{Admin: n.Admin}, &lifecycle.Node{KV: n.KV}
+	noKV := &lifecycle.Node{Admin: n.Admin, CertProv: n.CertProv}
+	noAdmin := &lifecycle.Node{KV: n.KV, CertProv: n.CertProv}
+	noRevocations := joinNodeOver(t, &clusteredHost{LocalBackend: newLocalHost()})
 	for name, c := range map[string]lifecycle.NodeServiceConfig{
 		"no services":       {ReplicaID: 1, CACertPool: pool},
 		"no store":          {ReplicaID: 1, CACertPool: pool, Services: noKV},
 		"no membership":     {ReplicaID: 1, CACertPool: pool, Services: noAdmin},
 		"no authority":      {ReplicaID: 1, Services: n},
 		"no replica number": {CACertPool: pool, Services: n},
+		"no revocations":    {ReplicaID: 1, CACertPool: pool, Services: noRevocations},
 	} {
 		if opts := lifecycle.NodeServiceOptions(c); opts != nil {
 			t.Errorf("%s: %d options, want none", name, len(opts))

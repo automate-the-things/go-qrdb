@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/nodeintro"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
@@ -49,8 +50,9 @@ type NodeServiceConfig struct {
 	// Without one the node has no cluster identity to check and serves
 	// nothing.
 	CACertPool *x509.CertPool
-	// Revocation is the authentication middleware's revocation checker; nil
-	// without one.
+	// Revocation is the authentication middleware's revocation checker. Nil,
+	// on a node without that middleware, reads the services' certificate
+	// store on every request; a node with neither serves nothing.
 	Revocation auth.RevocationChecker
 	// Audit records every refused introduction under AuditPolicy.
 	Audit       audit.AuditLogger
@@ -62,7 +64,8 @@ type NodeServiceConfig struct {
 // NodeServiceOptions composes the service on a cluster node, as qrdbd and a
 // clustered sdk/go/node node both do, with or without a cluster CA key and
 // whether or not the node signs joiners' requests. It returns no option on a
-// node without a cluster CA pool, a Raft membership or a system store.
+// node without a cluster CA pool, a Raft membership, a system store or a
+// source of certificate revocations.
 func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 	n := c.Services
 	if n == nil || n.KV == nil || c.CACertPool == nil {
@@ -74,6 +77,13 @@ func NodeServiceOptions(c NodeServiceConfig) []server.ServerOption {
 	}
 	if c.Logger == nil {
 		c.Logger = slog.Default()
+	}
+	if c.Revocation == nil {
+		if n.CertProv == nil {
+			c.Logger.Warn("the node-to-node service is off: this node has no source of certificate revocations")
+			return nil
+		}
+		c.Revocation = cert.NewRevocationCache(n.CertProv, 0)
 	}
 	advertiser := joinadvertise.New(n.Lease, n.MVCC, n.KV).WithMembers(members)
 	svc, err := nodeintro.NewService(nodeintro.Config{
