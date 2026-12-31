@@ -242,10 +242,13 @@ type StorageBarrier struct {
 	// long-lived ciphertext still needs (see epoch_pins.go).
 	epochPins sync.Map
 
-	// retireBelow is one past the epoch the persisted root key named at this
-	// barrier's first unseal, or 0 before it. RetireUnreferencedEpochs considers only
-	// epochs below it.
-	retireBelow atomic.Uint64
+	// unstored counts the ciphertexts this barrier produced that are not known
+	// to be stored, by epoch. RetireUnreferencedEpochs keeps those epochs.
+	unstored unstoredEpochs
+
+	// reopened is set once ReopenKeyed has opened another barrier over this
+	// one's backend.
+	reopened atomic.Bool
 
 	// rootKeyRewrap is held by every read-modify-write of the root-key blob
 	// outside the state persister, from its read through its write to the
@@ -1294,11 +1297,13 @@ func (b *StorageBarrier) Put(ctx context.Context, key string, value []byte) erro
 	if b.state.Load() != stateUnsealed {
 		return ErrSealed
 	}
-	encrypted, err := b.encrypt(value)
+	encrypted, epoch, err := b.encrypt(value)
 	if err != nil {
 		return &PutError{Key: key, Err: err}
 	}
-	return b.base.Put(ctx, key, encrypted)
+	err = b.base.Put(ctx, key, encrypted)
+	b.stored(err, epoch)
+	return err
 }
 
 // PutIfAbsent encrypts the value and atomically stores it under the given key
@@ -1310,11 +1315,13 @@ func (b *StorageBarrier) PutIfAbsent(ctx context.Context, key string, value []by
 	if b.state.Load() != stateUnsealed {
 		return false, ErrSealed
 	}
-	encrypted, err := b.encrypt(value)
+	encrypted, epoch, err := b.encrypt(value)
 	if err != nil {
 		return false, &PutError{Key: key, Err: err}
 	}
-	return b.base.PutIfAbsent(ctx, key, encrypted)
+	created, err := b.base.PutIfAbsent(ctx, key, encrypted)
+	b.stored(err, epoch)
+	return created, err
 }
 
 // ErrFencedCreateUnsupported is returned when a storage backend cannot create
@@ -1336,11 +1343,13 @@ func (b *StorageBarrier) PutIfAllAbsent(ctx context.Context, key string, value [
 	if !ok {
 		return false, ErrFencedCreateUnsupported
 	}
-	encrypted, err := b.encrypt(value)
+	encrypted, epoch, err := b.encrypt(value)
 	if err != nil {
 		return false, &PutError{Key: key, Err: err}
 	}
-	return fenced.PutIfAllAbsent(ctx, key, encrypted, fences...)
+	created, err := fenced.PutIfAllAbsent(ctx, key, encrypted, fences...)
+	b.stored(err, epoch)
+	return created, err
 }
 
 // guardedDeleteBackend is the release half of the storage-backend contract:
@@ -1471,11 +1480,13 @@ func (b *StorageBarrier) CompareAndSwap(ctx context.Context, key string, expecte
 	if !ok {
 		return false, ErrGuardedSwapUnsupported
 	}
-	ciphertext, eerr := b.encrypt(next)
+	ciphertext, epoch, eerr := b.encrypt(next)
 	if eerr != nil {
 		return false, eerr
 	}
-	return guarded.CompareAndSwap(ctx, key, stored, ciphertext)
+	swapped, err := guarded.CompareAndSwap(ctx, key, stored, ciphertext)
+	b.stored(err, epoch)
+	return swapped, err
 }
 
 // guardedBatchBackend is the batch half of the storage-backend contract:
@@ -1581,18 +1592,24 @@ func (b *StorageBarrier) PutAllIfAllUnchanged(ctx context.Context, guards []kvst
 		baseGuards[i] = kvstore.Guard{Key: g.Key, Value: stored}
 	}
 	baseWrites := make([]kvstore.KV, len(writes))
+	epochs := make([]uint64, 0, len(writes))
 	for i, w := range writes {
 		if w.Delete {
 			baseWrites[i] = kvstore.KV{Key: w.Key, Delete: true}
 			continue
 		}
-		ciphertext, err := b.encrypt(w.Value)
+		ciphertext, epoch, err := b.encrypt(w.Value)
 		if err != nil {
+			// Nothing sealed so far leaves this function.
+			b.stored(nil, epochs...)
 			return false, &PutError{Key: w.Key, Err: err}
 		}
+		epochs = append(epochs, epoch)
 		baseWrites[i] = kvstore.KV{Key: w.Key, Value: ciphertext}
 	}
-	return batcher.PutAllIfAllUnchanged(ctx, baseGuards, baseWrites)
+	written, err := batcher.PutAllIfAllUnchanged(ctx, baseGuards, baseWrites)
+	b.stored(err, epochs...)
+	return written, err
 }
 
 // Delete removes the key from storage.
@@ -1650,7 +1667,8 @@ func (b *StorageBarrier) Encrypt(plaintext []byte) ([]byte, error) {
 	if b.state.Load() != stateUnsealed {
 		return nil, ErrSealed
 	}
-	return b.encrypt(plaintext)
+	ciphertext, _, err := b.encrypt(plaintext)
+	return ciphertext, err
 }
 
 // Decrypt decrypts ciphertext using the epoch barrier's master key.
