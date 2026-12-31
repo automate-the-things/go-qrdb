@@ -743,6 +743,7 @@ func (d *Database) hasTable(name string) bool {
 // Relational tables take precedence over collections so that a CREATE TABLE
 // deterministically shadows a legacy same-named collection rather than
 // silently continuing to serve the collection's inferred document schema.
+// Among collections the exact spelling wins; see collectionInfo.
 //
 // pg_catalog comes first because PostgreSQL puts it first on every
 // session's implicit search_path: an unqualified pg_type arrives here as an
@@ -806,22 +807,64 @@ func (d *Database) GetTableInsensitive(ctx *sqle.Context, name string) (sqle.Tab
 		}
 	}
 
-	// Fall back to dynamic collection lookup. A refused RESOLUTION fails the
-	// lookup; a failed LOOKUP means the collection is not there, which is the
-	// not-found this function reports by returning found=false.
+	// Fall back to dynamic collection lookup. A refused resolution and a
+	// failed read both fail the lookup; only a collection that is not there
+	// is reported by returning found=false.
 	collectionSvc, err := d.collectionService(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	if collectionSvc != nil {
-		info, infoErr := collectionSvc.GetCollectionInfo(ctx, d.name, lower)
-		if infoErr == nil && info != nil {
+		info, err := d.collectionInfo(ctx, collectionSvc, name)
+		if err != nil {
+			return nil, false, err
+		}
+		if info != nil {
 			tbl := NewCollectionTable(collectionSvc, d.name, info.Name, info.Schema, d.indexSvc)
 			return d.maybeReadOnly(tbl), true, nil
 		}
 	}
 
 	return nil, false, nil
+}
+
+// collectionInfo returns the collection that name opens, or nil when svc
+// holds none. The exact spelling wins, then the all-lower-case one, then the
+// first in byte order of those that differ from name only in case, so the
+// answer does not depend on the order collections are listed in. The listing
+// is read only when neither spelling is held, and it is svc's own: the one
+// GetTableNames reports to the same session.
+//
+// A read that fails is returned as an error. Going on to another spelling
+// would open a different collection than the one that could not be read.
+func (d *Database) collectionInfo(ctx *sqle.Context, svc service.CollectionServicer, name string) (*service.CollectionInfo, error) {
+	spellings := []string{name}
+	if lower := strings.ToLower(name); lower != name {
+		spellings = append(spellings, lower)
+	}
+	for _, spelling := range spellings {
+		info, err := svc.GetCollectionInfo(ctx, d.name, spelling)
+		if err == nil && info != nil {
+			return info, nil
+		}
+		var notFound *service.CollectionNotFoundError
+		if err != nil && !errors.As(err, &notFound) {
+			return nil, err
+		}
+	}
+
+	resp, err := svc.ListCollections(ctx, &service.ListCollectionsRequest{Database: d.name})
+	if err != nil {
+		return nil, err
+	}
+	var folded *service.CollectionInfo
+	for i := range resp.Collections {
+		held := &resp.Collections[i]
+		if strings.EqualFold(held.Name, name) && (folded == nil || held.Name < folded.Name) {
+			folded = held
+		}
+	}
+	return folded, nil
 }
 
 // sessionTenantID returns the tenant carried by the QRDBSession installed on
