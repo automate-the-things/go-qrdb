@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -647,5 +648,20 @@ func TestHomeCatalog_ListsDatabasesAndTheDedicatedOnes(t *testing.T) {
 	}
 	if _, err := homeCatalogDedicated(home, "acme"); err == nil {
 		t.Fatal("homeCatalogDedicated read a corrupt catalog record")
+	}
+}
+
+func TestTenantPostureUnknownError_NamesTheTenantAndTheCause(t *testing.T) {
+	for _, tc := range []struct {
+		err  *TenantPostureUnknownError
+		want string
+	}{
+		{&TenantPostureUnknownError{TenantID: "acme"}, "no catalog record names its barrier posture"},
+		{&TenantPostureUnknownError{TenantID: "acme", SelfManaged: true}, "self-managed"},
+	} {
+		msg := tc.err.Error()
+		if !strings.Contains(msg, "tenant acme") || !strings.Contains(msg, tc.want) {
+			t.Fatalf("Error() = %q; want the tenant and %q", msg, tc.want)
+		}
 	}
 }
