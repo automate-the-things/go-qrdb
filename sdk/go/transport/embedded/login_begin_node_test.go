@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -86,18 +87,51 @@ func (c *hostedChallenger) lastRequest(t *testing.T) (transport.LoginChallengeRe
 
 // hostedIssuer is the session store of the embedding host.
 type hostedIssuer struct {
-	mu       sync.Mutex
-	issued   int
-	sessions map[string]*auth.Identity
+	mu        sync.Mutex
+	issued    int
+	refreshed int
+	sessions  map[string]*auth.Identity
+	refreshes map[string]*auth.Identity
 }
 
-func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (string, time.Time, error) {
+func newHostedIssuer() *hostedIssuer {
+	return &hostedIssuer{sessions: map[string]*auth.Identity{}, refreshes: map[string]*auth.Identity{}}
+}
+
+// mint stores a session of id with a refresh token, both named after suffix.
+// The caller holds mu.
+func (i *hostedIssuer) mint(id *auth.Identity, suffix string) *transport.Session {
+	name := id.TenantID + "-" + id.Subject + suffix
+	now := time.Now()
+	session := &transport.Session{
+		Bearer:           "bearer-" + name,
+		ExpiresAt:        now.Add(time.Hour),
+		RefreshToken:     "refresh-" + name,
+		RefreshExpiresAt: now.Add(24 * time.Hour),
+	}
+	i.sessions[session.Bearer] = id
+	i.refreshes[session.RefreshToken] = id
+	return session
+}
+
+func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (*transport.Session, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.issued++
-	bearer := "bearer-" + id.TenantID + "-" + id.Subject
-	i.sessions[bearer] = id
-	return bearer, time.Now().Add(time.Hour), nil
+	return i.mint(id, ""), nil
+}
+
+// Refresh spends refreshToken on a new session of the same identity.
+func (i *hostedIssuer) Refresh(_ context.Context, refreshToken string) (*transport.Session, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	id, ok := i.refreshes[refreshToken]
+	if !ok {
+		return nil, &transport.InvalidBearerError{Reason: "unknown refresh token"}
+	}
+	delete(i.refreshes, refreshToken)
+	i.refreshed++
+	return i.mint(id, "-r"+strconv.Itoa(i.refreshed)), nil
 }
 
 func (i *hostedIssuer) Resolve(_ context.Context, bearer string) (*auth.Identity, error) {
@@ -148,7 +182,7 @@ func forEachLoginHost(t *testing.T, opts []node.NodeOption, test func(t *testing
 func startLoginHost(t *testing.T, raft bool, opts ...node.NodeOption) *loginHost {
 	t.Helper()
 	h := &loginHost{
-		issuer:     &hostedIssuer{sessions: map[string]*auth.Identity{}},
+		issuer:     newHostedIssuer(),
 		challenger: &hostedChallenger{hostedVerifier: hostedVerifier{typ: transport.FactorTypeFIDO2}},
 	}
 	opts = append([]node.NodeOption{
@@ -380,6 +414,10 @@ func TestLogin_AdmittedUnderRefusingBinder(t *testing.T) {
 		resolved, err := client.ResolveIdentity(ctx, finished.Bearer)
 		require.NoError(t, err)
 		require.Equal(t, auth.UserSubject(alice), resolved.Subject)
+		renewed, err := client.Refresh(ctx, finished.RefreshToken)
+		require.NoError(t, err)
+		require.NotEmpty(t, renewed.Bearer)
+		require.NotEqual(t, finished.Bearer, renewed.Bearer)
 		require.NoError(t, client.Logout(ctx, finished.Bearer))
 		_, err = client.ResolveIdentity(ctx, finished.Bearer)
 		var invalid *transport.InvalidBearerError

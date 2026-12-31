@@ -123,6 +123,9 @@ func TestUpsertVector_UpdateWithOldMetadata(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), got.Version)
 	assert.Equal(t, "blue", got.Metadata["color"])
+	stale, err := storage.ScanByMetadata(ctx, "ns-update", "size", "large", nil)
+	require.NoError(t, err)
+	assert.Empty(t, stale)
 }
 
 func TestUpsertVector_SyncWrites(t *testing.T) {
@@ -152,7 +155,7 @@ func TestCompact_SuccessPath(t *testing.T) {
 	for i := uint64(1); i <= 5; i++ {
 		require.NoError(t, storage.UpsertVector(ctx, "ns-compact", &VectorValue{ID: i, Embedding: []float32{float32(i), float32(i + 1), float32(i + 2)}, Version: 1, CreatedAt: time.Now().UnixNano()}))
 	}
-	require.NoError(t, storage.Compact(ctx, "ns-compact"))
+	requireCompacts(t, storage, "ns-compact")
 }
 
 func TestDeleteVector_WithMetadataIndexes(t *testing.T) {
@@ -165,6 +168,7 @@ func TestDeleteVector_WithMetadataIndexes(t *testing.T) {
 	require.NoError(t, storage.DeleteVector(ctx, "ns-del-meta", 42))
 	_, err := storage.GetVector(ctx, "ns-del-meta", 42)
 	assert.ErrorIs(t, err, ErrVectorNotFound)
+	requireVectorGone(t, storage.db, "ns-del-meta", 42)
 }
 
 func TestDeleteVector_SyncWritesPath(t *testing.T) {

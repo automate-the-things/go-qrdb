@@ -32,7 +32,7 @@ func allowAnyone(context.Context, *auth.Identity) error { return nil }
 func TestRegistry_RefusesUnregisteredKindAndSource(t *testing.T) {
 	r := NewRegistry()
 	require.NoError(t, r.RegisterKind("kind-a"))
-	require.NoError(t, r.RegisterSource("source-a", allowAnyone))
+	require.NoError(t, r.RegisterSource("source-a", allowAnyone, "reason-a"))
 
 	require.NoError(t, r.Check("kind-a", "source-a"))
 
@@ -71,8 +71,8 @@ func TestRegistry_MayActAsksTheSourcesOwnRule(t *testing.T) {
 		}
 	}
 	r := NewRegistry()
-	require.NoError(t, r.RegisterSource("source-a", only("alice")))
-	require.NoError(t, r.RegisterSource("source-b", only("bob")))
+	require.NoError(t, r.RegisterSource("source-a", only("alice"), "reason-a"))
+	require.NoError(t, r.RegisterSource("source-b", only("bob"), "reason-a"))
 	alice, bob := &auth.Identity{Subject: "alice"}, &auth.Identity{Subject: "bob"}
 
 	require.NoError(t, r.MayAct(t.Context(), "source-a", alice))
@@ -92,7 +92,7 @@ func TestRegistry_MayActAsksTheSourcesOwnRule(t *testing.T) {
 		require.NoError(t, r.RegisterSource("source-c", func(context.Context, *auth.Identity) error {
 			asked = true
 			return nil
-		}))
+		}, "reason-a"))
 		var refused *NotSourceError
 		require.ErrorAs(t, r.MayAct(t.Context(), "source-c", nil), &refused)
 		assert.Equal(t, "source-c", refused.Source)
@@ -101,7 +101,7 @@ func TestRegistry_MayActAsksTheSourcesOwnRule(t *testing.T) {
 
 	t.Run("a second registration does not replace the rule", func(t *testing.T) {
 		var taken *AlreadyRegisteredError
-		require.ErrorAs(t, r.RegisterSource("source-a", allowAnyone), &taken)
+		require.ErrorAs(t, r.RegisterSource("source-a", allowAnyone, "reason-a"), &taken)
 		assert.Equal(t, AlreadyRegisteredError{RoleSource, "source-a"}, *taken)
 		assert.Contains(t, taken.Error(), "source-a")
 		require.ErrorIs(t, r.MayAct(t.Context(), "source-a", bob), errNotYours)
@@ -109,7 +109,7 @@ func TestRegistry_MayActAsksTheSourcesOwnRule(t *testing.T) {
 
 	t.Run("a source without a rule is refused", func(t *testing.T) {
 		var missing *MissingRuleError
-		require.ErrorAs(t, r.RegisterSource("source-d", nil), &missing)
+		require.ErrorAs(t, r.RegisterSource("source-d", nil, "reason-a"), &missing)
 		assert.Equal(t, "source-d", missing.Source)
 		assert.Contains(t, missing.Error(), "source-d")
 		var unregistered *UnregisteredError
@@ -117,11 +117,68 @@ func TestRegistry_MayActAsksTheSourcesOwnRule(t *testing.T) {
 	})
 }
 
+func TestRegistry_SourceNamesItsReasons(t *testing.T) {
+	r := NewRegistry()
+	require.NoError(t, r.RegisterSource("source-a", allowAnyone, "reason-a", "reason-b"))
+	require.NoError(t, r.RegisterSource("source-b", allowAnyone, "reason-c"))
+	for source, reasons := range map[string][]Reason{"source-a": {"reason-a", "reason-b"}, "source-b": {"reason-c"}} {
+		for _, reason := range reasons {
+			assert.NoError(t, r.checkReason(source, reason))
+		}
+	}
+
+	requireUnregistered := func(t *testing.T, source string, reason Reason) {
+		t.Helper()
+		var got *UnregisteredError
+		require.ErrorAs(t, r.checkReason(source, reason), &got)
+		assert.Equal(t, UnregisteredError{RoleReason, string(reason)}, *got)
+		assert.Contains(t, got.Error(), fmt.Sprintf("reason %q", reason))
+	}
+	requireUnregistered(t, "source-a", "reason-c")
+	requireUnregistered(t, "source-b", "reason-a")
+	requireUnregistered(t, "source-a", "")
+	requireUnregistered(t, "source-c", "reason-a")
+
+	t.Run("no reason is refused", func(t *testing.T) {
+		var missing *MissingReasonError
+		require.ErrorAs(t, r.RegisterSource("source-d", allowAnyone), &missing)
+		assert.Equal(t, "source-d", missing.Source)
+		assert.Contains(t, missing.Error(), "source-d")
+	})
+
+	t.Run("a malformed reason is refused", func(t *testing.T) {
+		for _, reason := range []Reason{"", "did not pay", "Unpaid", "a/b", "1a", "a-", Reason(strings.Repeat("a", maxRegisteredNameLen+1))} {
+			var malformed *MalformedNameError
+			require.ErrorAs(t, r.RegisterSource("source-d", allowAnyone, "reason-a", reason), &malformed)
+			assert.Equal(t, MalformedNameError{RoleReason, string(reason)}, *malformed)
+		}
+		var unregistered *UnregisteredError
+		require.ErrorAs(t, r.MayAct(t.Context(), "source-d", &auth.Identity{Subject: "alice"}), &unregistered,
+			"a refused source is not registered")
+		requireUnregistered(t, "source-d", "reason-a")
+	})
+
+	t.Run("a second registration adds no reason", func(t *testing.T) {
+		var taken *AlreadyRegisteredError
+		require.ErrorAs(t, r.RegisterSource("source-a", allowAnyone, "reason-c"), &taken)
+		requireUnregistered(t, "source-a", "reason-c")
+		assert.NoError(t, r.checkReason("source-a", "reason-a"))
+	})
+
+	t.Run("the caller's list is copied", func(t *testing.T) {
+		reasons := []Reason{"reason-a"}
+		require.NoError(t, r.RegisterSource("source-e", allowAnyone, reasons...))
+		reasons[0] = "reason-b"
+		assert.NoError(t, r.checkReason("source-e", "reason-a"))
+		requireUnregistered(t, "source-e", "reason-b")
+	})
+}
+
 func TestRegistry_RegistersWhileRunning(t *testing.T) {
 	const names = 32
 	r := NewRegistry()
 	require.NoError(t, r.RegisterKind("kind-first"))
-	require.NoError(t, r.RegisterSource("source-first", allowAnyone))
+	require.NoError(t, r.RegisterSource("source-first", allowAnyone, "reason-a"))
 	id := &auth.Identity{Subject: "alice"}
 
 	var wg sync.WaitGroup
@@ -129,7 +186,7 @@ func TestRegistry_RegistersWhileRunning(t *testing.T) {
 		kind, source := fmt.Sprintf("kind-%d", i), fmt.Sprintf("source-%d", i)
 		wg.Go(func() {
 			assert.NoError(t, r.RegisterKind(kind))
-			assert.NoError(t, r.RegisterSource(source, allowAnyone))
+			assert.NoError(t, r.RegisterSource(source, allowAnyone, "reason-a"))
 			assert.NoError(t, r.Check(kind, source), "a name answers once registered")
 		})
 		wg.Go(func() {
@@ -146,7 +203,7 @@ func TestRegistry_RegistersWhileRunning(t *testing.T) {
 	// A rule may use the registry it is asked through.
 	require.NoError(t, r.RegisterSource("source-nested", func(context.Context, *auth.Identity) error {
 		return r.RegisterKind("kind-nested")
-	}))
+	}, "reason-a"))
 	require.NoError(t, r.MayAct(t.Context(), "source-nested", id))
 	require.NoError(t, r.Check("kind-nested", "source-nested"))
 }
@@ -161,7 +218,7 @@ func TestRegistry_RefusesMalformedNames(t *testing.T) {
 			var malformed *MalformedNameError
 			require.ErrorAs(t, r.RegisterKind(name), &malformed)
 			assert.Equal(t, MalformedNameError{RoleKind, name}, *malformed)
-			require.ErrorAs(t, r.RegisterSource(name, allowAnyone), &malformed)
+			require.ErrorAs(t, r.RegisterSource(name, allowAnyone, "reason-a"), &malformed)
 			assert.Equal(t, MalformedNameError{RoleSource, name}, *malformed)
 			assert.Contains(t, malformed.Error(), fmt.Sprintf("%q", name))
 
@@ -174,7 +231,7 @@ func TestRegistry_RefusesMalformedNames(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := NewRegistry()
 			require.NoError(t, r.RegisterKind(name))
-			require.NoError(t, r.RegisterSource(name, allowAnyone))
+			require.NoError(t, r.RegisterSource(name, allowAnyone, "reason-a"))
 			require.NoError(t, r.Check(name, name))
 			var taken *AlreadyRegisteredError
 			require.ErrorAs(t, r.RegisterKind(name), &taken)

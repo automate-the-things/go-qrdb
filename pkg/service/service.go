@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/raftadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -499,6 +500,34 @@ func (s *KVService) CompareAndDelete(ctx context.Context, key string, expected [
 // kvstore.AtomicKVStore.CompareAndSwap for why an absent key is not created.
 func (s *KVService) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	cmd, err := protocol.EncodeCompareAndSwap([]byte(key), expected, next)
+	if err != nil {
+		return false, &EncodeRequestError{Err: err}
+	}
+	result, err := propose(ctx, s.host, s.shardID, cmd)
+	if err != nil {
+		return false, translateProposeError(err)
+	}
+	if resultErr := checkResultError(result); resultErr != nil {
+		return false, resultErr
+	}
+	return result.Value == protocol.ResultSwapped, nil
+}
+
+// SwapErasingHistory replaces the record of a named data key and removes its
+// earlier revisions in one command; the state machine refuses any other key.
+// It is neither part of KVServicer nor a method of KVService, so no transport
+// or SDK client reaches it. Until every member of the shard can apply the
+// command it refuses with *feature.NotActiveError and proposes nothing. A svc
+// other than a *KVService is refused with kvstore.ErrHistoryEraseUnsupported.
+func SwapErasingHistory(ctx context.Context, svc KVServicer, key string, expected, next []byte) (bool, error) {
+	s, ok := svc.(*KVService)
+	if !ok {
+		return false, kvstore.ErrHistoryEraseUnsupported
+	}
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.KeyHistoryErase) {
+		return false, &feature.NotActiveError{Feature: featuregate.KeyHistoryErase, ShardID: s.shardID}
+	}
+	cmd, err := protocol.EncodeSwapErasingHistory([]byte(key), expected, next)
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}
 	}

@@ -25,8 +25,6 @@ package integration_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -804,29 +802,45 @@ func testSubjectIsUserIDEmbedded(t *testing.T) {
 }
 
 // memorySessionIssuer is the session store a composer injects through
-// node.WithSessionIssuer (qrdb owns none): it mints a random bearer per
-// login and resolves it to the identity the ceremony produced.
+// node.WithSessionIssuer (qrdb owns none): it mints a random bearer and a
+// single-use refresh token per login and resolves the bearer to the identity
+// the ceremony produced.
 type memorySessionIssuer struct {
-	mu       sync.Mutex
-	sessions map[string]*auth.Identity
+	mu        sync.Mutex
+	sessions  map[string]*auth.Identity
+	refreshes map[string]*auth.Identity
 }
 
 var _ embedded.SessionIssuer = (*memorySessionIssuer)(nil)
 
 func newMemorySessionIssuer() *memorySessionIssuer {
-	return &memorySessionIssuer{sessions: make(map[string]*auth.Identity)}
+	return &memorySessionIssuer{
+		sessions:  make(map[string]*auth.Identity),
+		refreshes: make(map[string]*auth.Identity),
+	}
 }
 
-func (s *memorySessionIssuer) Issue(_ context.Context, identity *auth.Identity) (string, time.Time, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return "", time.Time{}, err
+func (s *memorySessionIssuer) Issue(_ context.Context, identity *auth.Identity) (*transport.Session, error) {
+	session, err := randomSession()
+	if err != nil {
+		return nil, err
 	}
-	bearer := hex.EncodeToString(raw)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[bearer] = identity
-	return bearer, time.Now().Add(time.Hour), nil
+	s.sessions[session.Bearer] = identity
+	s.refreshes[session.RefreshToken] = identity
+	return session, nil
+}
+
+func (s *memorySessionIssuer) Refresh(ctx context.Context, refreshToken string) (*transport.Session, error) {
+	s.mu.Lock()
+	identity, ok := s.refreshes[refreshToken]
+	delete(s.refreshes, refreshToken)
+	s.mu.Unlock()
+	if !ok {
+		return nil, &transport.InvalidBearerError{Reason: "unknown refresh token"}
+	}
+	return s.Issue(ctx, identity)
 }
 
 func (s *memorySessionIssuer) Resolve(_ context.Context, bearer string) (*auth.Identity, error) {
