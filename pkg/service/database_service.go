@@ -776,9 +776,10 @@ const (
 	// record of the first transfer, which refuses another until it lapses. The
 	// leader counts the second in ticks, which can run late, hence the margin.
 	// RequestLeaderTransfer does not report that refusal, because Raft reaches
-	// it only after the call has returned; the lease checkpoint ahead of the
-	// repeat does (see leaseCheckpointBeforeRepeat). It leaves half of
-	// defaultLeaderTransferWaitTimeout for the repeat to complete.
+	// it only after the call has returned, so the repeat also waits until a
+	// read shows that the first transfer has lapsed (see leaderTransferLapsed).
+	// It leaves half of defaultLeaderTransferWaitTimeout for the repeat to
+	// complete.
 	defaultLeaderTransferRetryInterval = time.Duration(quicraftconfig.DefaultElectionRTT*quicraftconfig.DefaultRTTMillisecond) * time.Millisecond * 5 / 4
 )
 
@@ -821,7 +822,8 @@ const (
 // A target that has just restarted ignores the request, so the wait sends it
 // to the same target once more, after a fresh lease checkpoint: leases go on
 // running down while the first transfer lapses (see awaitLeaderTransfer). A
-// target that ignores both ends in *LeaderTransferTimeoutError.
+// target that ignores both ends in *LeaderTransferTimeoutError, and the repeat
+// can then still be active, so the caller must not change the membership.
 func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, host Host, logger *slog.Logger, before *placement.Placement, shardID, replicaID uint64) error {
 	leaderID, ok, err := raftHost.LeaderReplicaID(ctx, shardID)
 	if err != nil || !ok || leaderID != replicaID {
@@ -869,13 +871,15 @@ func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, h
 // one is accepted or the wait ends. The refusals themselves are not returned,
 // since the poll decides the outcome. A nil request never asks again.
 //
-// checkpoint, when not nil, runs ahead of each repeat, for at most half of the
+// An accepted request is only queued: Raft drops it, and tells nobody, while
+// the first transfer is still active. ready, when not nil, runs ahead of each
+// repeat to rule that out (see leaderTransferLapsed), for at most half of the
 // time left, so that it cannot use up the wait. Its error means the repeat
 // must not be sent yet, and both are tried again at the next poll. Neither
 // runs unless the poll names timeoutErr.FromReplicaID as the leader, which is
-// read again after checkpoint: once leadership has moved, or is being decided,
+// read again after ready: once leadership has moved, or is being decided,
 // there is nothing left to ask for.
-func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, error), settled func(leaderID uint64) bool, checkpoint func(ctx context.Context, timeout time.Duration) error, request func() error, timeoutErr *LeaderTransferTimeoutError) error {
+func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, error), settled func(leaderID uint64) bool, ready func(ctx context.Context, timeout time.Duration) error, request func() error, timeoutErr *LeaderTransferTimeoutError) error {
 	start := time.Now()
 	deadline := start.Add(timeoutErr.Timeout)
 	retryAt := start.Add(defaultLeaderTransferRetryInterval)
@@ -894,11 +898,8 @@ func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, err
 		// With less than a poll left, nobody would see what a repeat achieves.
 		left := deadline.Sub(now)
 		if request != nil && !now.Before(retryAt) && left >= defaultLeaderTransferWaitInterval && unmoved(id, ok, err) {
-			ready := true
-			if checkpoint != nil {
-				ready = checkpoint(ctx, left/2) == nil && unmoved(leaderOf())
-			}
-			if ready && ctx.Err() == nil && request() == nil {
+			ask := ready == nil || (ready(ctx, left/2) == nil && unmoved(leaderOf()))
+			if ask && ctx.Err() == nil && request() == nil {
 				request = nil
 			}
 		}
@@ -922,24 +923,50 @@ func checkpointLeasesBeforeTransfer(ctx context.Context, host Host, logger *slog
 	}
 }
 
-// leaseCheckpointBeforeRepeat returns the checkpoint awaitLeaderTransfer runs
-// ahead of a repeated request, or nil when host is nil. Leases have run down
-// since the checkpoint ahead of the first request, and a new leader would
-// count them from that older one.
+// leaderTransferLapsed returns the function awaitLeaderTransfer runs ahead of a
+// repeated request, which returns nil once shardID's first transfer is no
+// longer active on this node, its leader. While one is, the leader refuses
+// linearizable reads with quicraft.ErrTransferInProgress, whatever the shard
+// stores, and would drop the repeat. A read without an answer cannot tell, so
+// it holds the repeat back too: a leader that cannot confirm a read has no
+// quorum to elect the target. Any other outcome of the read, a state machine
+// that does not know the query among them, came after that check and lets the
+// repeat go.
+func leaderTransferLapsed(host Host, shardID uint64) func(ctx context.Context, timeout time.Duration) error {
+	return func(ctx context.Context, timeout time.Duration) error {
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		err := (&LeaseService{host: host, shardID: shardID}).AwaitApplied(cctx)
+		if err != nil && cctx.Err() != nil {
+			return cctx.Err()
+		}
+		if errors.Is(err, quicraft.ErrTransferInProgress) {
+			return err
+		}
+		return nil
+	}
+}
+
+// leaseCheckpointBeforeRepeat returns leaderTransferLapsed followed by a lease
+// checkpoint, or nil when host is nil. Leases have run down since the
+// checkpoint ahead of the first request, and a new leader would count them
+// from that older one. Each of the two gets half of the time.
 //
-// The leader refuses proposals, a checkpoint among them, for as long as the
-// first transfer is active, and would refuse the repeat for the same reason.
-// The returned function reports that refusal, so the repeat waits until the
-// first transfer has lapsed. Any other failure keeps the rule of the first
-// request, that the transfer goes ahead, and is logged once however often the
-// repeat is tried. A group without leases proposes nothing and so cannot tell.
+// The leader refuses the checkpoint's proposal for as long as a transfer is
+// active, and the returned function reports that refusal too. Any other
+// failure of the checkpoint keeps the rule of the first request, that the
+// transfer goes ahead, and is logged once however often the repeat is tried.
 func leaseCheckpointBeforeRepeat(host Host, logger *slog.Logger, shardID uint64) func(ctx context.Context, timeout time.Duration) error {
 	if host == nil {
 		return nil
 	}
+	lapsed := leaderTransferLapsed(host, shardID)
 	warned := false
 	return func(ctx context.Context, timeout time.Duration) error {
-		err := checkpointLeases(ctx, host, shardID, timeout)
+		if err := lapsed(ctx, timeout/2); err != nil {
+			return err
+		}
+		err := checkpointLeases(ctx, host, shardID, timeout/2)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

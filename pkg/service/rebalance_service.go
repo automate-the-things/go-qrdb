@@ -638,7 +638,7 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 					return nil, err
 				}
 				var mErr *RebalanceMoveError
-				if !errors.As(err, &mErr) || (mErr.Step != "find-source" && mErr.Step != "dropping") {
+				if !errors.As(err, &mErr) || (mErr.Step != "find-source" && mErr.Step != "dropping" && mErr.Step != stepLeaderTransfer) {
 					changed = true
 				}
 				s.logger.Warn("rebalance: move failed",
@@ -705,6 +705,10 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 // another node, the shard's leader. It is reported before the move has changed
 // the shard's membership.
 const stepLeaderRouting = "leader-routing"
+
+// stepLeaderTransfer is the RebalanceMoveError.Step of a move whose source
+// leads the shard and could not hand leadership to another voter.
+const stepLeaderTransfer = "leader-transfer"
 
 // moveGenericShard moves the replica of a non-dedicated shard on
 // move.FromNode to move.ToNode. changed reports whether it changed, or may
@@ -882,7 +886,7 @@ func (s *RebalanceService) routeGenericMove(ctx context.Context, m *quicraft.Mem
 		target := s.leaderTransferTarget(m, shardID, sourceID)
 		checkpointLeasesBeforeTransfer(ctx, s.host, s.logger, shardID)
 		if err := s.host.RequestLeaderTransfer(ctx, shardID, target); err != nil {
-			return "leader-transfer", err
+			return stepLeaderTransfer, err
 		}
 		err := awaitLeaderTransfer(ctx,
 			func() (uint64, bool, error) {
@@ -895,7 +899,7 @@ func (s *RebalanceService) routeGenericMove(ctx context.Context, m *quicraft.Mem
 			func() error { return s.host.RequestLeaderTransfer(ctx, shardID, target) },
 			&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: sourceID, ToReplicaID: target, Timeout: defaultLeaderTransferWaitTimeout})
 		if err != nil {
-			return "leader-transfer", err
+			return stepLeaderTransfer, err
 		}
 	}
 	return stepLeaderRouting, &NotLeaderError{ShardID: shardID, LeaderID: leaderID, LeaderAddress: m.Nodes[leaderID]}
@@ -1081,6 +1085,8 @@ func (s *RebalanceService) buildShardPlacementIndex(ctx context.Context) (map[ui
 // Failure semantics:
 //   - Step 0 (leader-routing): no mutation has occurred; safe to forward
 //     and retry in full.
+//   - Step 0 (leader-transfer): leadership did not move off the source. No
+//     mutation has occurred, and the move is counted as failed.
 //   - Steps 1–3 fail: no placement change has been made; the move is
 //     counted as failed and the cluster is left in its pre-move state.
 //   - Step 4 (add-placement/add-observer) fails: see addObserverReplica.
@@ -1127,7 +1133,11 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 	// source is ALSO the local node, resolveMoveLeader additionally
 	// transfers leadership away before reporting itself as not-the-leader
 	// -- see its doc comment.
-	if isLeader, leaderAddr := s.resolveMoveLeader(ctx, move, p); !isLeader {
+	isLeader, leaderAddr, err := s.resolveMoveLeader(ctx, move, p)
+	if err != nil {
+		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: stepLeaderTransfer, Err: err}
+	}
+	if !isLeader {
 		return &RebalanceMoveError{
 			ShardID:  move.ShardID,
 			TenantID: p.TenantID,
@@ -1260,6 +1270,11 @@ func (s *RebalanceService) checkMoveFence(ctx context.Context, tenantID string) 
 // source is a different (non-executing) replica and this case can never
 // recur for the same request.
 //
+// A transfer that fails or times out is returned as the error, and the MOVE
+// must not run here either. This node may still lead, and is the replica to be
+// removed; and the repeated transfer can outlast the wait, during which the
+// leader refuses the AddObserver whose replica is by then in the placement.
+//
 // 2. Self holds no replica of the group at all (the request was submitted
 // to, or forwarded to, a node outside the dedicated group). Naively
 // guessing any member here -- as resolveGroupLeader's own fallback does,
@@ -1284,30 +1299,26 @@ func (s *RebalanceService) checkMoveFence(ctx context.Context, tenantID string) 
 // replica IS the source by definition: there is no OTHER replica to guess
 // regardless, so resolveMoveLeader falls back to resolveGroupLeader's
 // ordinary guess (that replica itself), unchanged from before.
-func (s *RebalanceService) resolveMoveLeader(ctx context.Context, move RebalanceMovePlan, p *placement.Placement) (isLocalLeader bool, leaderAddr string) {
+func (s *RebalanceService) resolveMoveLeader(ctx context.Context, move RebalanceMovePlan, p *placement.Placement) (isLocalLeader bool, leaderAddr string, err error) {
 	if s.raftHost != nil && s.selfNodeID != "" && !isPlacementMember(p, s.selfNodeID) {
 		if alt, ok := anyMemberAddrExcept(p, move.FromNode); ok {
-			return false, alt
+			return false, alt, nil
 		}
 	}
 
 	isLocalLeader, leaderAddr, _ = resolveGroupLeader(ctx, s.raftHost, s.selfNodeID, p)
 	if !isLocalLeader || s.raftHost == nil {
-		return isLocalLeader, leaderAddr
+		return isLocalLeader, leaderAddr, nil
 	}
 
 	srcReplica, ok := findReplicaByAddr(p, move.FromNode)
 	if !ok || (srcReplica.NodeID != s.selfNodeID && srcReplica.RaftAddr != s.selfNodeID) {
 		// The source is not this node -- the ordinary case.
-		return true, ""
+		return true, "", nil
 	}
 
-	if terr := transferLeadershipAwayFromRemoved(ctx, s.raftHost, s.host, s.logger, p, p.ShardID, srcReplica.ReplicaID); terr != nil {
-		// Transfer failed or timed out -- degrade to executing locally so
-		// the ordinary AddObserver/RemoveFollowerNode error paths surface
-		// the definitive failure, mirroring resolveGroupLeader's own
-		// degrade-to-local behavior when the leader cannot be resolved.
-		return true, ""
+	if err := transferLeadershipAwayFromRemoved(ctx, s.raftHost, s.host, s.logger, p, p.ShardID, srcReplica.ReplicaID); err != nil {
+		return false, "", err
 	}
 
 	newIsLocalLeader, newLeaderAddr, _ := resolveGroupLeader(ctx, s.raftHost, s.selfNodeID, p)
@@ -1315,9 +1326,9 @@ func (s *RebalanceService) resolveMoveLeader(ctx context.Context, move Rebalance
 		// Should not happen (the transfer reported success), but degrade to
 		// local execution rather than forward to an address that is
 		// actually still this node.
-		return true, ""
+		return true, "", nil
 	}
-	return false, newLeaderAddr
+	return false, newLeaderAddr, nil
 }
 
 // findReplicaByAddr returns the Replica whose NodeID or RaftAddr matches addr

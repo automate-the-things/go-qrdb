@@ -116,7 +116,9 @@ type sdkMembershipStore struct {
 
 // PutMember registers (first call) or refreshes (subsequent calls) the member
 // entry. The first call grants a lease and writes the lease-attached entry;
-// later calls keep the lease alive.
+// later calls keep the lease alive. A renewal that was turned away or not
+// answered leaves the lease in place for the next call; after any other failure
+// the next call grants a new lease and writes the entry again.
 func (s *sdkMembershipStore) PutMember(ctx context.Context, nodeID uint64, data []byte, ttl time.Duration) error {
 	// Read local state, then perform RPCs OUTSIDE the lock so a slow transport
 	// does not serialize the store (and does not delay DeleteMember on
@@ -154,6 +156,12 @@ func (s *sdkMembershipStore) PutMember(ctx context.Context, nodeID uint64, data 
 	}
 
 	if _, err := s.client.Lease().LeaseKeepAlive(ctx, leaseID); err != nil {
+		// A shard electing or moving its leader, or a call out of time, says
+		// nothing about the lease. Renewing it takes one call where a new one
+		// takes two, and the leader may take only one between two transfers.
+		if ctx.Err() != nil || service.LeadershipTransient(err) {
+			return err
+		}
 		// The lease is gone (expired during a GC pause / partition, or
 		// revoked). Drop local state so the next refresh re-grants and
 		// rewrites the member entry, restoring self-healing instead of
