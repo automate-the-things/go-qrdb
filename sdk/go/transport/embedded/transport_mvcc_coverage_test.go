@@ -14,9 +14,11 @@
 package embedded
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
@@ -181,10 +183,36 @@ func TestEmbeddedMVCC_Range_WithConsistency(t *testing.T) {
 }
 
 func TestEmbeddedMVCC_Compact_Success(t *testing.T) {
-	tr := newExtTransport(t, WithMVCCService(newMockMVCCService()))
+	svc := &recordingMVCCService{mockMVCCService: newMockMVCCService()}
+	tr := newExtTransport(t, WithMVCCService(svc))
 	if err := tr.Compact(context.Background(), 100); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
+	if len(svc.compacted) != 1 || svc.compacted[0] != 100 {
+		t.Fatalf("service compacted %v, want exactly revision 100", svc.compacted)
+	}
+}
+
+// recordingMVCCService wraps mockMVCCService and records the revisions it was
+// told to compact and the options of each range it was asked for.
+type recordingMVCCService struct {
+	*mockMVCCService
+	compacted []int64
+	ranges    []service.RangeOptions
+}
+
+func (r *recordingMVCCService) Compact(_ context.Context, revision int64) error {
+	r.compacted = append(r.compacted, revision)
+	return nil
+}
+
+func (r *recordingMVCCService) Range(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+	var got service.RangeOptions
+	for _, opt := range opts {
+		opt(&got)
+	}
+	r.ranges = append(r.ranges, got)
+	return r.mockMVCCService.Range(ctx, start, end, opts...)
 }
 
 func TestEmbeddedMVCC_CurrentRevision_Success(t *testing.T) {
@@ -217,8 +245,10 @@ func TestEmbeddedMVCC_RestoreToRevision_Success(t *testing.T) {
 
 func TestEmbeddedMVCC_RestoreToRevision_NilRequest(t *testing.T) {
 	tr := newExtTransport(t, WithMVCCService(newMockMVCCService()))
-	if _, err := tr.RestoreToRevision(context.Background(), nil); err == nil {
-		t.Fatal("expected error for nil request")
+	_, err := tr.RestoreToRevision(context.Background(), nil)
+	var nre *transport.NilRequestError
+	if !errors.As(err, &nre) {
+		t.Fatalf("expected *transport.NilRequestError, got %T: %v", err, err)
 	}
 }
 
@@ -292,7 +322,8 @@ func (c *captureRestoreMVCCService) RestoreToRevision(ctx context.Context, req *
 // ===========================================================================
 
 func TestEmbeddedMVCC_Dispatch(t *testing.T) {
-	tr := newExtTransport(t, WithMVCCService(newMockMVCCService()))
+	svc := &recordingMVCCService{mockMVCCService: newMockMVCCService()}
+	tr := newExtTransport(t, WithMVCCService(svc))
 	ctx := context.Background()
 
 	t.Run("PutWithLease", func(t *testing.T) {
@@ -300,17 +331,26 @@ func TestEmbeddedMVCC_Dispatch(t *testing.T) {
 		if err := tr.Request(ctx, "PutWithLease", &putWithLeaseRequest{Key: "k", Value: []byte("v"), LeaseID: 1}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		if resp == nil || string(resp.Key) != "k" || string(resp.Value) != "v" || resp.LeaseID != 1 {
+			t.Fatalf("response = %+v, want k=v under lease 1", resp)
+		}
 	})
 	t.Run("GetRevision", func(t *testing.T) {
 		var resp *transport.MVCCKeyValue
 		if err := tr.Request(ctx, "GetRevision", &getRevisionRequest{Key: "k"}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		if resp == nil || string(resp.Key) != "k" || string(resp.Value) != "v" {
+			t.Fatalf("response = %+v, want k=v", resp)
+		}
 	})
 	t.Run("GetAtRevision", func(t *testing.T) {
 		var resp *transport.MVCCKeyValue
-		if err := tr.Request(ctx, "GetAtRevision", &getAtRevisionRequest{Key: "k", Revision: 1}, &resp); err != nil {
+		if err := tr.Request(ctx, "GetAtRevision", &getAtRevisionRequest{Key: "k", Revision: 7}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
+		}
+		if resp == nil || string(resp.Key) != "k" || resp.ModRevision != 7 {
+			t.Fatalf("response = %+v, want k at revision 7", resp)
 		}
 	})
 	t.Run("Range", func(t *testing.T) {
@@ -318,16 +358,25 @@ func TestEmbeddedMVCC_Dispatch(t *testing.T) {
 		if err := tr.Request(ctx, "Range", &rangeRequest{Start: []byte("a"), End: []byte("z")}, &resp); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
+		if resp == nil || len(resp.Kvs) != 1 || string(resp.Kvs[0].Key) != "a" || resp.Revision != 77 {
+			t.Fatalf("response = %+v, want the one key a at revision 77", resp)
+		}
 	})
 	t.Run("Compact", func(t *testing.T) {
-		if err := tr.Request(ctx, "Compact", &compactRequest{Revision: 1}, nil); err != nil {
+		if err := tr.Request(ctx, "Compact", &compactRequest{Revision: 9}, nil); err != nil {
 			t.Fatalf("dispatch: %v", err)
+		}
+		if len(svc.compacted) != 1 || svc.compacted[0] != 9 {
+			t.Fatalf("service compacted %v, want exactly revision 9", svc.compacted)
 		}
 	})
 	t.Run("CurrentRevision", func(t *testing.T) {
 		var rev int64
 		if err := tr.Request(ctx, "CurrentRevision", nil, &rev); err != nil {
 			t.Fatalf("dispatch: %v", err)
+		}
+		if rev != 1 {
+			t.Fatalf("revision = %d, want 1", rev)
 		}
 	})
 	t.Run("RestoreToRevision", func(t *testing.T) {
@@ -396,39 +445,56 @@ func TestEmbeddedTx_Dispatch(t *testing.T) {
 	if err := tr.Request(context.Background(), "ExecuteTransaction", &transport.TransactionRequest{}, &resp); err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
+	if resp == nil || !resp.Succeeded || resp.Revision != 1 || len(resp.Responses) != 1 {
+		t.Fatalf("response = %+v, want the service's success at revision 1", resp)
+	}
 }
 
 // ===========================================================================
-// Mock: BatchServicer for ExecuteBatch success path
+// Batch tests
 // ===========================================================================
 
 func TestEmbeddedBatch_Execute_Success(t *testing.T) {
-	svc := &fullBatchService{}
-	tr := newExtTransport(t, WithBatchService(svc))
-	_, err := tr.ExecuteBatch(context.Background(), []transport.Op{
+	tr := newExtTransport(t, WithBatchService(&fullBatchExecSvc{}))
+	resp, err := tr.ExecuteBatch(context.Background(), []transport.Op{
 		{Key: []byte("k"), Value: []byte("v")},
 	})
-	if err == nil {
-		// fullBatchService.Execute returns "not implemented" - which is OK for branch coverage
-		t.Fatal("expected error from stub mock")
+	if err != nil {
+		t.Fatalf("ExecuteBatch: %v", err)
+	}
+	if resp.Revision != 1 || len(resp.Responses) != 1 || !resp.Responses[0].Succeeded {
+		t.Fatalf("response = %+v, want one success at revision 1", resp)
+	}
+	if kvs := resp.Responses[0].Kvs; len(kvs) != 1 || string(kvs[0].Key) != "k" || string(kvs[0].Value) != "v" {
+		t.Fatalf("kvs = %+v, want k=v", kvs)
 	}
 }
 
 func TestEmbeddedBatch_ExecuteWithMode(t *testing.T) {
-	svc := &fullBatchService{}
+	svc := &fullBatchExecSvc{}
 	tr := newExtTransport(t, WithBatchService(svc))
-	_, err := tr.ExecuteBatch(context.Background(), nil, transport.WithWriteMode(transport.WriteModeSync))
-	if err == nil {
-		// fullBatchService.ExecuteWithMode returns "not implemented" - which is OK for branch coverage
-		t.Fatal("expected error from stub mock")
+	ops := []transport.Op{{Key: []byte("k"), Value: []byte("v")}}
+	resp, err := tr.ExecuteBatch(context.Background(), ops, transport.WithWriteMode(transport.WriteModeSync))
+	if err != nil {
+		t.Fatalf("ExecuteBatch: %v", err)
+	}
+	if resp.Revision != 1 || len(resp.Responses) != 1 {
+		t.Fatalf("response = %+v, want one response at revision 1", resp)
+	}
+	if len(svc.modes) != 1 || svc.modes[0] != writemode.Sync {
+		t.Fatalf("service received write modes %v, want exactly the sync mode", svc.modes)
 	}
 }
 
-// fullBatchExecSvc satisfies BatchServicer with working Execute methods so we
-// can hit the success branches and the type conversion helpers.
-type fullBatchExecSvc struct{}
+// fullBatchExecSvc satisfies BatchServicer with Execute methods that echo
+// each operation, and records the operations and write modes it received.
+type fullBatchExecSvc struct {
+	ops   []service.Op
+	modes []writemode.Mode
+}
 
 func (s *fullBatchExecSvc) Execute(_ context.Context, ops []service.Op) (*service.BatchResponse, error) {
+	s.ops = append(s.ops, ops...)
 	resps := make([]service.OpResponse, len(ops))
 	for i := range ops {
 		resps[i] = service.OpResponse{Succeeded: true, Count: 1, Kvs: []*kv.KeyValue{
@@ -438,7 +504,8 @@ func (s *fullBatchExecSvc) Execute(_ context.Context, ops []service.Op) (*servic
 	return &service.BatchResponse{Revision: 1, Responses: resps}, nil
 }
 
-func (s *fullBatchExecSvc) ExecuteWithMode(ctx context.Context, ops []service.Op, _ writemode.Mode) (*service.BatchResponse, error) {
+func (s *fullBatchExecSvc) ExecuteWithMode(ctx context.Context, ops []service.Op, mode writemode.Mode) (*service.BatchResponse, error) {
+	s.modes = append(s.modes, mode)
 	return s.Execute(ctx, ops)
 }
 
@@ -466,15 +533,15 @@ func (s *fullBatchExecSvc) ImportAbort(_ context.Context, _ string) error {
 	return nil
 }
 
-// stubReader is a stand-in to keep imports minimal; will be substituted below.
-
 // ===========================================================================
-// Type conversion helpers — coverage via Batch Execute success
+// Type conversion through the batch and the transaction
 // ===========================================================================
 
 func TestEmbeddedBatch_ExecuteAllOpTypes(t *testing.T) {
-	tr := newExtTransport(t, WithBatchService(&fullBatchExecSvc{}))
-	// Use all op type variants to cover toServiceOps and toTransportOpResponses
+	svc := &fullBatchExecSvc{}
+	tr := newExtTransport(t, WithBatchService(svc))
+	// Every op type reaches the service with its fields, and every answer
+	// comes back in order.
 	ops := []transport.Op{
 		{Type: transport.OpPut, Key: []byte("k1"), Value: []byte("v1"), LeaseID: 1},
 		{Type: transport.OpGet, Key: []byte("k2")},
@@ -489,11 +556,28 @@ func TestEmbeddedBatch_ExecuteAllOpTypes(t *testing.T) {
 	if len(resp.Responses) != 4 {
 		t.Fatalf("got %d responses", len(resp.Responses))
 	}
+	want := []service.Op{
+		{Type: service.OpPut, Key: []byte("k1"), Value: []byte("v1"), LeaseID: 1},
+		{Type: service.OpGet, Key: []byte("k2")},
+		{Type: service.OpDelete, Key: []byte("k3")},
+		{Type: service.OpRange, Key: []byte("a"), RangeEnd: []byte("m")},
+	}
+	if !reflect.DeepEqual(svc.ops, want) {
+		t.Fatalf("service received %+v, want %+v", svc.ops, want)
+	}
+	for i, r := range resp.Responses {
+		if !r.Succeeded || r.Count != 1 || len(r.Kvs) != 1 || !bytes.Equal(r.Kvs[0].Key, ops[i].Key) {
+			t.Errorf("response %d = %+v, want the answer for key %q", i, r, ops[i].Key)
+		}
+	}
 }
 
 func TestEmbeddedTx_ExecuteAllOpTypesAndCompares(t *testing.T) {
+	var gotCompares []service.Compare
+	var gotSuccess, gotFailure []service.Op
 	tr := newExtTransport(t, WithTransactionService(&mockTxService{
-		executeFn: func(_ context.Context, _ []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+		executeFn: func(_ context.Context, compares []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+			gotCompares, gotSuccess, gotFailure = compares, success, failure
 			return &service.TransactionResponse{
 				Succeeded: true,
 				Revision:  1,
@@ -512,6 +596,12 @@ func TestEmbeddedTx_ExecuteAllOpTypesAndCompares(t *testing.T) {
 		},
 		SuccessOps: []transport.Op{
 			{Type: transport.OpPut, Key: []byte("k"), Value: []byte("v")},
+			{Type: transport.OpGet, Key: []byte("k")},
+		},
+		FailureOps: []transport.Op{
+			{Type: transport.OpDelete, Key: []byte("k")},
+			// The span stays clear of the hard-confined system/ keys.
+			{Type: transport.OpRange, Key: []byte("a"), RangeEnd: []byte("m")},
 		},
 	})
 	if err != nil {
@@ -520,21 +610,53 @@ func TestEmbeddedTx_ExecuteAllOpTypesAndCompares(t *testing.T) {
 	if !resp.Succeeded {
 		t.Fatal("expected success")
 	}
+	if len(resp.Responses) != 1 || len(resp.Responses[0].Kvs) != 1 || string(resp.Responses[0].Kvs[0].Value) != "v" {
+		t.Errorf("responses = %+v, want the service's k=v", resp.Responses)
+	}
+	wantCompares := []service.Compare{
+		{Key: []byte("k1"), Target: service.CompareValue, Result: service.CompareEqual, Value: []byte("v")},
+		{Key: []byte("k2"), Target: service.CompareVersion, Result: service.CompareGreater, Version: 1},
+		{Key: []byte("k3"), Target: service.CompareCreateRevision, Result: service.CompareLess, CreateRevision: 5},
+		{Key: []byte("k4"), Target: service.CompareModRevision, Result: service.CompareNotEqual, ModRevision: 7},
+	}
+	if !reflect.DeepEqual(gotCompares, wantCompares) {
+		t.Errorf("service received compares %+v, want %+v", gotCompares, wantCompares)
+	}
+	wantSuccess := []service.Op{
+		{Type: service.OpPut, Key: []byte("k"), Value: []byte("v")},
+		{Type: service.OpGet, Key: []byte("k")},
+	}
+	if !reflect.DeepEqual(gotSuccess, wantSuccess) {
+		t.Errorf("service received success ops %+v, want %+v", gotSuccess, wantSuccess)
+	}
+	wantFailure := []service.Op{
+		{Type: service.OpDelete, Key: []byte("k")},
+		{Type: service.OpRange, Key: []byte("a"), RangeEnd: []byte("m")},
+	}
+	if !reflect.DeepEqual(gotFailure, wantFailure) {
+		t.Errorf("service received failure ops %+v, want %+v", gotFailure, wantFailure)
+	}
 }
 
 // ===========================================================================
-// Range with RangeOptions field coverage
+// Range passes every RangeOptions field to the service
 // ===========================================================================
 
 func TestEmbeddedMVCC_Range_WithRangeOptions(t *testing.T) {
-	tr := newExtTransport(t, WithMVCCService(newMockMVCCService()))
-	resp, err := tr.Range(context.Background(), []byte("a"), []byte("z"),
-		transport.RangeOptions{Limit: 5, Revision: 1, SortOrder: transport.SortAscend, SortTarget: transport.SortByKey, KeysOnly: true})
+	svc := &recordingMVCCService{mockMVCCService: newMockMVCCService()}
+	tr := newExtTransport(t, WithMVCCService(svc))
+	// The span stays clear of the hard-confined system/ keys.
+	resp, err := tr.Range(context.Background(), []byte("a"), []byte("m"),
+		transport.RangeOptions{Limit: 5, Revision: 1, SortOrder: transport.SortDescend, SortTarget: transport.SortByVersion, KeysOnly: true})
 	if err != nil {
 		t.Fatalf("Range: %v", err)
 	}
-	if resp.Count == 0 {
-		t.Fatal("expected count > 0")
+	if resp.Count != 1 {
+		t.Fatalf("Count = %d, want 1", resp.Count)
+	}
+	want := service.RangeOptions{Limit: 5, Revision: 1, SortOrder: service.SortDescend, SortTarget: service.SortByVersion, KeysOnly: true}
+	if len(svc.ranges) != 1 || svc.ranges[0] != want {
+		t.Fatalf("service received range options %+v, want exactly %+v", svc.ranges, want)
 	}
 }
 
@@ -585,54 +707,47 @@ func TestEmbeddedMVCC_AllMethods_ServiceError(t *testing.T) {
 	tr := newExtTransport(t, WithMVCCService(svc))
 	ctx := context.Background()
 
-	if _, err := tr.PutWithLease(ctx, "k", []byte("v"), 1); err == nil {
-		t.Fatal("PutWithLease: expected error")
+	if _, err := tr.PutWithLease(ctx, "k", []byte("v"), 1); !errors.Is(err, errSentinel) {
+		t.Errorf("PutWithLease: error = %v, want the service error", err)
 	}
-	if _, err := tr.GetRevision(ctx, "k"); err == nil {
-		t.Fatal("GetRevision: expected error")
+	if _, err := tr.GetRevision(ctx, "k"); !errors.Is(err, errSentinel) {
+		t.Errorf("GetRevision: error = %v, want the service error", err)
 	}
-	if _, err := tr.GetAtRevision(ctx, "k", 1); err == nil {
-		t.Fatal("GetAtRevision: expected error")
+	if _, err := tr.GetAtRevision(ctx, "k", 1); !errors.Is(err, errSentinel) {
+		t.Errorf("GetAtRevision: error = %v, want the service error", err)
 	}
-	if _, err := tr.Range(ctx, []byte("a"), []byte("z"), transport.RangeOptions{}); err == nil {
-		t.Fatal("Range: expected error")
+	if _, err := tr.Range(ctx, []byte("a"), []byte("z"), transport.RangeOptions{}); !errors.Is(err, errSentinel) {
+		t.Errorf("Range: error = %v, want the service error", err)
 	}
-	if err := tr.Compact(ctx, 1); err == nil {
-		t.Fatal("Compact: expected error")
+	if err := tr.Compact(ctx, 1); !errors.Is(err, errSentinel) {
+		t.Errorf("Compact: error = %v, want the service error", err)
 	}
-	if _, err := tr.CurrentRevision(ctx); err == nil {
-		t.Fatal("CurrentRevision: expected error")
+	if _, err := tr.CurrentRevision(ctx); !errors.Is(err, errSentinel) {
+		t.Errorf("CurrentRevision: error = %v, want the service error", err)
 	}
-	if _, err := tr.RestoreToRevision(ctx, &transport.RestoreRevisionRequest{Revision: 1, Prefix: []byte("k")}); err == nil {
-		t.Fatal("RestoreToRevision: expected error")
+	if _, err := tr.RestoreToRevision(ctx, &transport.RestoreRevisionRequest{Revision: 1, Prefix: []byte("k")}); !errors.Is(err, errSentinel) {
+		t.Errorf("RestoreToRevision: error = %v, want the service error", err)
 	}
 	// With consistency
-	if _, err := tr.GetRevision(ctx, "k", transport.WithConsistency(transport.ConsistencyLinearizable)); err == nil {
-		t.Fatal("GetRevision/consistency: expected error")
+	if _, err := tr.GetRevision(ctx, "k", transport.WithConsistency(transport.ConsistencyLinearizable)); !errors.Is(err, errSentinel) {
+		t.Errorf("GetRevision/consistency: error = %v, want the service error", err)
 	}
-	if _, err := tr.GetAtRevision(ctx, "k", 1, transport.WithConsistency(transport.ConsistencyLinearizable)); err == nil {
-		t.Fatal("GetAtRevision/consistency: expected error")
+	if _, err := tr.GetAtRevision(ctx, "k", 1, transport.WithConsistency(transport.ConsistencyLinearizable)); !errors.Is(err, errSentinel) {
+		t.Errorf("GetAtRevision/consistency: error = %v, want the service error", err)
 	}
-	if _, err := tr.Range(ctx, []byte("a"), []byte("z"), transport.RangeOptions{}, transport.WithConsistency(transport.ConsistencyLinearizable)); err == nil {
-		t.Fatal("Range/consistency: expected error")
+	if _, err := tr.Range(ctx, []byte("a"), []byte("z"), transport.RangeOptions{}, transport.WithConsistency(transport.ConsistencyLinearizable)); !errors.Is(err, errSentinel) {
+		t.Errorf("Range/consistency: error = %v, want the service error", err)
 	}
-	if _, err := tr.PutWithLease(ctx, "k", []byte("v"), 1, transport.WithWriteMode(transport.WriteModeSync)); err == nil {
-		t.Fatal("PutWithLease/writemode: expected error")
+	if _, err := tr.PutWithLease(ctx, "k", []byte("v"), 1, transport.WithWriteMode(transport.WriteModeSync)); !errors.Is(err, errSentinel) {
+		t.Errorf("PutWithLease/writemode: error = %v, want the service error", err)
 	}
 }
 
 // The transaction's MVCC revision must survive the hop through this transport,
 // on BOTH the plain and the write-mode path.
 //
-// It did not: neither response construction copied Revision, so every
-// transaction through the embedded transport reported 0 while the service
-// underneath had returned the real revision. The existing tests above did not
-// catch it because they assert only Succeeded — and the mock has been returning
-// Revision: 1 the whole time, which is what makes this a one-line assertion
-// nobody had written rather than a missing fixture.
-//
-// Found by review of go-qrdb#44, whose GuardedSwapResult.Revision is the first
-// caller to depend on it.
+// A caller that reads the revision of its write (GuardedSwapResult.Revision)
+// must see the service's revision, not 0.
 func TestEmbeddedTx_PropagatesTheRevision(t *testing.T) {
 	const wantRevision int64 = 4242
 
@@ -678,7 +793,7 @@ func TestEmbeddedTx_PropagatesTheRevision(t *testing.T) {
 	})
 }
 
-// CompareAndSwap satisfies the guarded-swap half of the interface (go-qrdb#56).
+// CompareAndSwap satisfies the guarded-swap half of the interface.
 //
 // A canned answer is right HERE and wrong elsewhere. These doubles stand in for
 // the SERVICE beneath the embedded transport, and what the transport is tested
@@ -690,7 +805,7 @@ func (*mockMVCCService) CompareAndSwap(_ context.Context, _ string, _, _ []byte)
 	return false, nil
 }
 
-// CompareAndSwap satisfies the guarded-swap half of the interface (go-qrdb#56).
+// CompareAndSwap satisfies the guarded-swap half of the interface.
 // See mockMVCCService.CompareAndSwap for why a canned answer is correct here.
 func (*mockMVCCFailing) CompareAndSwap(_ context.Context, _ string, _, _ []byte) (bool, error) {
 	return false, nil

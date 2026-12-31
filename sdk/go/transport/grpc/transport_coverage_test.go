@@ -17,6 +17,8 @@ import (
 	"context"
 	"testing"
 
+	"google.golang.org/grpc/metadata"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -36,8 +38,8 @@ func TestGRPCScan_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if len(result) != 2 {
-		t.Fatalf("got %d entries", len(result))
+	if len(result) != 2 || string(result["a"]) != "1" || string(result["b"]) != "2" {
+		t.Fatalf("Scan = %q, want a=1 and b=2", result)
 	}
 }
 
@@ -76,7 +78,7 @@ func TestGRPCCapabilities_RAG(t *testing.T) {
 }
 
 // ===========================================================================
-// applyReadMetadata / applyWriteMetadata coverage
+// Read and write options travel as request metadata
 // ===========================================================================
 
 func TestGRPCMetadata_AllOptions(t *testing.T) {
@@ -85,18 +87,44 @@ func TestGRPCMetadata_AllOptions(t *testing.T) {
 	tr, cleanup := connectTransport(t, kvSvc, newMockAdminService())
 	defer cleanup()
 
-	// Exercise all branches of applyReadMetadata.
-	if _, err := tr.Get(context.Background(), "k",
+	wantMetadata := func(ctx context.Context, want map[string]string) {
+		t.Helper()
+		md, _ := metadata.FromOutgoingContext(ctx)
+		for key, value := range want {
+			if got := md.Get(key); len(got) != 1 || got[0] != value {
+				t.Errorf("metadata %s = %q, want exactly %q", key, got, value)
+			}
+		}
+	}
+
+	// Every read option sets its own header, and the server accepts them.
+	readOpts := []transport.ReadOption{
 		transport.WithConsistency(transport.ConsistencyLinearizable),
 		transport.WithReadTimeout(100),
 		transport.WithAllowStale(),
-	); err != nil {
+	}
+	wantMetadata(applyReadMetadata(context.Background(), readOpts...), map[string]string{
+		"x-qrdb-consistency":  transport.ConsistencyLinearizable.String(),
+		"x-qrdb-read-timeout": "100",
+		"x-qrdb-allow-stale":  "true",
+	})
+	got, err := tr.Get(context.Background(), "k", readOpts...)
+	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
+	if string(got) != "v" {
+		t.Fatalf("Get = %q, want v", got)
+	}
 
-	// Exercise write metadata.
-	if err := tr.Put(context.Background(), "k", []byte("v"),
-		transport.WithWriteMode(transport.WriteModeBatched)); err != nil {
+	// The write mode sets its header, and the write reaches the store.
+	mode := transport.WithWriteMode(transport.WriteModeBatched)
+	wantMetadata(applyWriteMetadata(context.Background(), mode), map[string]string{
+		"x-qrdb-write-mode": transport.WriteModeBatched.String(),
+	})
+	if err := tr.Put(context.Background(), "k", []byte("v2"), mode); err != nil {
 		t.Fatalf("Put: %v", err)
+	}
+	if string(kvSvc.store["k"]) != "v2" {
+		t.Fatalf("stored value = %q, want v2", kvSvc.store["k"])
 	}
 }
