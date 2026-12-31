@@ -94,6 +94,10 @@ func (m *memKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gua
 // requires of a store before it claims an id in one.
 func (m *memKVStore) HasGuardedBatch() bool { return true }
 
+// HasGuardedBatch reports false: swapHookKVStore acts on the single-key
+// writes, which are how a store without a guarded batch renames a role.
+func (h *swapHookKVStore) HasGuardedBatch() bool { return false }
+
 func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
