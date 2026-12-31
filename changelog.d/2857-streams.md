@@ -1,0 +1,3 @@
+Added:
+
+- **`sdk/go/quiclink`: named streams, opened from either end of a connection (#2857).** `Endpoint.Handle` registers the handler of a protocol name and `Peer.OpenStream` opens a stream to it, whichever end dialled, so a party that can only dial is reached on the connection it made. A name the far end does not serve is an `UnknownProtocolError` at the opener. `Config.MaxIncomingStreams` bounds the streams one peer holds open; one more waits until one ends. `Peer.OpenPlainStream` opens a stream without the name, for a far end that is no link endpoint. No stream is delivered before `Config.Authorize` accepted the peer.

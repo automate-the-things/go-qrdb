@@ -32,7 +32,8 @@ func withFIPSMode(t *testing.T, on bool) {
 // TestLookupSuite_FIPSModeRefusesX25519Suites proves a deployment in FIPS
 // 140-3 mode is never handed an envelope built on X25519, which is not an
 // approved key agreement: both the classic DHKEM(X25519) suite and the
-// ML-KEM-768 + X25519 hybrid are refused, while the NIST-curve suites remain.
+// ML-KEM-768 + X25519 hybrid are refused, while the NIST-curve DHKEM suites
+// remain.
 func TestLookupSuite_FIPSModeRefusesX25519Suites(t *testing.T) {
 	withFIPSMode(t, true)
 	for _, name := range []string{KEMX25519, KEMMLKEM768X25519} {
@@ -45,6 +46,25 @@ func TestLookupSuite_FIPSModeRefusesX25519Suites(t *testing.T) {
 	for _, name := range []string{KEMP256, KEMP384} {
 		if _, err := LookupSuite(name); err != nil {
 			t.Errorf("LookupSuite(%s) = %v in FIPS mode, want the suite", name, err)
+		}
+	}
+}
+
+// TestLookupSuite_FIPSModeAdmitsMLKEMAndP256Hybrid proves a deployment in FIPS
+// 140-3 mode still has post-quantum suites: ML-KEM alone and its hybrids with
+// the NIST curves are served, and only the two X25519 suites are refused.
+func TestLookupSuite_FIPSModeAdmitsMLKEMAndP256Hybrid(t *testing.T) {
+	withFIPSMode(t, true)
+	for _, name := range []string{KEMMLKEM768, KEMMLKEM1024, KEMMLKEM768P256, KEMMLKEM1024P384} {
+		s, err := LookupSuite(name)
+		if err != nil || s.Name() != name {
+			t.Errorf("LookupSuite(%s) = %v, want the suite in FIPS mode", name, err)
+		}
+	}
+	for _, name := range []string{KEMX25519, KEMMLKEM768X25519} {
+		var notApproved *SuiteNotApprovedError
+		if _, err := LookupSuite(name); !errors.As(err, &notApproved) {
+			t.Errorf("LookupSuite(%s) = %v, want SuiteNotApprovedError", name, err)
 		}
 	}
 }

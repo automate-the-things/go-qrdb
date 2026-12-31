@@ -121,18 +121,19 @@ type Descriptor struct {
 	// name alone. Empty where the database recorded none.
 	Incarnation string `json:"incarnation,omitempty"`
 
-	// Cosigners are the C2SP Ed25519 checkpoint cosigners
+	// Cosigners are the C2SP checkpoint cosigner keys
 	// (docs/reference/c2sp-tlog-cosignature.md) whose cosignatures count
-	// towards CosignThreshold, each a distinct cosigner name with its key.
-	// Absent on a log with no cosigners, so every descriptor stored before
-	// the field existed reads unchanged.
+	// towards CosignThreshold, each a distinct cosigner name with its type,
+	// its key and the party that holds it. Absent on a log with no
+	// cosigners.
 	Cosigners []CosignerKey `json:"cosigners,omitempty"`
 
-	// CosignThreshold is how many of Cosigners must cosign a checkpoint for
-	// Cosigned to report it co-signed: at least one and at most
-	// len(Cosigners) when there are cosigners, zero when there are none. It
-	// is at most 15: a checkpoint carries at most 16 signature lines and the
-	// log's own signature takes one.
+	// CosignThreshold is how many parties of Cosigners must cosign a
+	// checkpoint, each with every key it has, for Cosigned to report it
+	// co-signed: at least one and at most the number of parties when there
+	// are cosigners, zero when there are none. That many parties must fit in
+	// 15 cosignatures: a checkpoint carries at most 16 signature lines and
+	// the log's own signature takes one.
 	CosignThreshold int `json:"cosign_threshold,omitempty"`
 }
 
