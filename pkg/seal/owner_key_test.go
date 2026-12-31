@@ -925,6 +925,34 @@ func TestOwnerKey_CredentialEntryPointsRefuse(t *testing.T) {
 	wantErrorType[*OwnerKeyCeremonyRequiredError](t, "UnsealRootKey", err)
 }
 
+// TestOwnerKey_ImportRefused gives another node the sealed blob of an
+// owner-key barrier. The blob holds no wrap, so a node that stored it could
+// never be opened: nothing is stored and the node can still be sealed.
+func TestOwnerKey_ImportRefused(t *testing.T) {
+	parallelUnderFIPS(t)
+	ctx := context.Background()
+	first, _ := sealedForKeys(t, NewMemoryBackend(), newOwnerKeyTestKey("first"))
+	blob, err := first.ExportSealedBlob(ctx)
+	if err != nil {
+		t.Fatalf("ExportSealedBlob: %v", err)
+	}
+
+	base := NewMemoryBackend()
+	replica, _ := newOwnerKeyTestBarrier(t, base)
+	wantErrorType[*OwnerKeyCeremonyRequiredError](t, "ImportSealedBlob", replica.ImportSealedBlob(ctx, blob))
+	if exists, err := base.Exists(ctx, ownerKeyTestRoot); err != nil || exists {
+		t.Fatalf("a refused import stored a root key (exists = %t, error: %v)", exists, err)
+	}
+
+	s := beginOwnerKeyTestSeal(t, replica)
+	if err := s.Finish(ctx, wrapsOf(t, s, newOwnerKeyTestKey("replica"))); err != nil {
+		t.Fatalf("Finish after a refused import: %v", err)
+	}
+	if replica.IsSealed() {
+		t.Fatal("the replica is sealed after its own seal finished")
+	}
+}
+
 // TestOwnerKey_RegistryKnowsAPersistedBarrier attaches a sealed owner-key
 // barrier with the strategies of a node that does not name owner-key.
 func TestOwnerKey_RegistryKnowsAPersistedBarrier(t *testing.T) {

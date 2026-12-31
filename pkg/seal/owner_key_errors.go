@@ -18,14 +18,14 @@ import (
 )
 
 // OwnerKeyCeremonyRequiredError is returned when an owner-key barrier is
-// initialized or unsealed through an entry point that takes credentials. The
-// node holds nothing that opens such a barrier: it is sealed with
+// initialized or unsealed through an entry point that takes credentials, or
+// when its sealed blob is imported from another node. The node holds nothing that opens such a barrier: it is sealed with
 // BeginOwnerKeySeal and OwnerKeySeal.Finish, and opened with
 // BeginOwnerKeyOpen and FinishOwnerKeyOpen.
 type OwnerKeyCeremonyRequiredError struct{}
 
 func (e *OwnerKeyCeremonyRequiredError) Error() string {
-	return "qrdb/seal: an owner-key barrier is sealed and opened by its owner's client, not with credentials"
+	return "qrdb/seal: an owner-key barrier is sealed and opened by its owner's client, not with credentials or an imported blob"
 }
 
 // OwnerKeySealUsedError is returned by OwnerKeySeal.Finish when the seal was
