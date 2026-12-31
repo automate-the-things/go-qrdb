@@ -21,6 +21,8 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector/schema"
 )
 
 // TestAdapter_UpsertVector_FullCodePath tests the complete upsert path including sync writes
@@ -170,7 +172,7 @@ func TestAdapter_BatchDeleteVectors_FullPath(t *testing.T) {
 	// Verify deletions
 	for i := 0; i < 15; i++ {
 		vec, err := storage.GetVector(ctx, "test_ns", uint64(i+1))
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrVectorNotFound)
 		assert.Nil(t, vec)
 	}
 }
@@ -273,7 +275,8 @@ func TestAdapter_CleanupTombstones_IteratorError(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Create multiple namespaces
+	// Create multiple namespaces, each with a tombstone two hours old
+	old := uint64(time.Now().Add(-2 * time.Hour).Unix())
 	for i := 1; i <= 3; i++ {
 		info := &NamespaceInfo{
 			Name:      string(rune('a'+i-1)) + "_ns",
@@ -283,11 +286,16 @@ func TestAdapter_CleanupTombstones_IteratorError(t *testing.T) {
 		}
 		err = storage.CreateNamespace(ctx, info)
 		require.NoError(t, err)
+		key := schema.EncodeTombstoneKey(info.Name, 1, old)
+		require.NoError(t, storage.db.Set(key, nil, pebble.NoSync))
 	}
 
 	// Run cleanup on multiple namespaces
 	err = storage.CleanupTombstones(ctx, time.Hour)
 	assert.NoError(t, err)
+	for _, ns := range []string{"a_ns", "b_ns", "c_ns"} {
+		assert.Zero(t, countPrefix(t, storage.db, schema.EncodeTombstonePrefix(ns)), ns)
+	}
 }
 
 // TestAdapter_NewPebbleVectorStorage_LoadNamespaces tests loading existing namespaces
@@ -372,5 +380,13 @@ func TestBatch_UpsertAndDeleteCombined(t *testing.T) {
 	}
 	err = batch2.Commit()
 	require.NoError(t, err)
+	for i := uint64(1); i <= 10; i++ {
+		want := 1
+		if i <= 5 {
+			want = 0
+		}
+		assert.Equal(t, want, countPrefix(t, db, schema.EncodeVectorKeyPrefix("test_ns", i)), "records of vector %d", i)
+	}
+	assert.Equal(t, 5, countPrefix(t, db, metadataIndexPrefix("test_ns")))
 	_ = batch2.Close()
 }

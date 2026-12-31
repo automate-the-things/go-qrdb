@@ -28,6 +28,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
@@ -316,6 +317,7 @@ type qrdbServiceServer struct {
 	// registrationSvc is the public Register verb and the node default
 	// registration mode; nil reports invite_only.
 	registrationSvc   service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
 	onboarding        service.TenantOnboardingServicer
 	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer

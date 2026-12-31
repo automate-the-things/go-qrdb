@@ -16,9 +16,14 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
 // TestParseExactInt64 checks the decoding of each argument type an MCP
@@ -62,5 +67,29 @@ func TestParseExactInt64_DefaultCaseNonInteger(t *testing.T) {
 	req := buildCallToolRequest(t, "test", map[string]any{"start": true})
 	if _, err := parseExactInt64(req, "start"); err == nil {
 		t.Fatal("parseExactInt64(true): want error, got nil")
+	}
+}
+
+// refusingTSHost refuses a reversed time range with the store's own error, so
+// a test drives the real time-series service behind the transport.
+type refusingTSHost struct{ service.Host }
+
+func (refusingTSHost) SyncRead(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+	if q, ok := query.(service.TSQueryRequest); ok && q.End.Before(q.Start) {
+		return nil, &timeseries.InvalidTimeRangeError{Start: q.Start, End: q.End}
+	}
+	return []service.DataPoint{}, nil
+}
+
+// TestHandleTSQuery_ReversedRangeIsInvalidArgument pins
+// docs/time-series/api.md "Status and error mapping" for a reversed range.
+func TestHandleTSQuery_ReversedRangeIsInvalidArgument(t *testing.T) {
+	handler := handleTSQuery(service.NewTimeSeriesService(refusingTSHost{}, 1))
+
+	_, err := handler(context.Background(), makeReq(map[string]any{
+		"metric": "cpu", "start": float64(200), "end": float64(100),
+	}))
+	if got := ServiceErrorCode(err); got != wire.CodeInvalidArgument {
+		t.Fatalf("code = %v (%v), want CodeInvalidArgument", got, err)
 	}
 }
