@@ -265,17 +265,21 @@ are lease-backed.
   it meanwhile. A failed proposal leaves the lease pending, so the next round
   retries it.
 - **A leader checkpoints every lease before it hands over.** Before a
-  scale-down or a replica move transfers leadership away from it
-  (`transferLeadershipAwayFromRemoved`), the leader calls
+  rebalance moves a replica off the node that leads its group, it transfers
+  leadership away (`transferLeadershipAwayFromRemoved`, for a dedicated group
+  and for a shared shard). A database scale-down removes its replicas without a
+  transfer. Ahead of the transfer the leader calls
   `LeaseService.CheckpointAll`, which asks the lessor's loop
   (`Lessor.RequestCheckpoint`, through a `LeaseCheckpointNowQuery` read) for a
   round over every live lease and waits until it has applied. It is bounded and
   best-effort: a failure is logged and the transfer proceeds. A target that
-  has just restarted ignores the request, so both paths ask once more, and
-  checkpoint again right before they do: the leases have run down since. The
-  leader refuses that checkpoint, as every proposal, while the first transfer
-  is active; the repeat then waits until it has lapsed. `qrdb admin member
-  transfer-leadership` takes no checkpoint, for the request or its repeat.
+  has just restarted ignores the request, so a replica move asks once more, and
+  checkpoints again right before it does: the leases have run down since. Raft
+  drops a request made while the first transfer is active, and the leader
+  refuses linearizable reads and proposals until that has lapsed. The repeat
+  therefore waits for such a read to be answered (`leaderTransferLapsed`), then
+  for the checkpoint. `qrdb admin member transfer-leadership` asks once more
+  after the same read, and takes no checkpoint for either request.
 - **A new leader promotes only after applying its predecessor's log.** On the
   tick where the leader gate goes false to true, `RunExpiry` first calls
   `Checkpointer.AwaitApplied` — a linearizable read, which Raft serves only once

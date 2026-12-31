@@ -445,10 +445,10 @@ as possible. A value outside 0-100 is refused with
 `failures` carries one entry per failed move, in plan order, so its length
 equals `moves_failed`; it is omitted when every move completed. `step` names
 the phase that failed. A dedicated-group move has `dropping`, `volume-move`,
-`leader-routing`, `wait-leader`, `find-source`, `add-placement`, `add-observer`,
-`remove-placement` and `remove-node`; a shared shard's move has `find-source`,
-`wait-leader`, `leader-transfer`, `leader-routing`, `add-observer`, `catch-up`,
-`promote` and `remove-node`. It is empty for a move refused before it started.
+`leader-transfer`, `leader-routing`, `wait-leader`, `find-source`,
+`add-placement`, `add-observer`, `remove-placement` and `remove-node`; a shared
+shard's move has `find-source`, `wait-leader`, `leader-transfer`,
+`leader-routing`, `add-observer`, `catch-up`, `promote` and `remove-node`. It is empty for a move refused before it started.
 gRPC, QUIC and Unix carry the same entries as repeated `RebalanceMoveFailure`
 messages.
 
