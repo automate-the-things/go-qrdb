@@ -356,18 +356,14 @@ func TestTenantBarrierUnseal_ANoneStatementAfterEnableEncryption(t *testing.T) {
 }
 
 // TestMigratedOffNone covers the cases that keep a statement authoritative:
-// a statement naming a keyed strategy, an unregistered barrier, and a
-// barrier still sealed with none.
+// an unregistered barrier, and a barrier still sealed with none.
 func TestMigratedOffNone(t *testing.T) {
 	f := newProviderUnsealFixture(t, seal.NewNoneStrategy())
-	if f.svc.migratedOffNone("acme", seal.StrategyPassphrase) {
-		t.Fatal("a statement naming a keyed strategy reported as migrated off none")
+	if migrated, err := f.svc.migratedOffNone(context.Background(), "acme"); err != nil || migrated {
+		t.Fatalf("a barrier still sealed with none = (%v, %v), want (false, nil)", migrated, err)
 	}
-	if f.svc.migratedOffNone("acme", seal.StrategyNone) {
-		t.Fatal("a barrier still sealed with none reported as migrated")
-	}
-	if f.svc.migratedOffNone("missing", seal.StrategyNone) {
-		t.Fatal("an unregistered barrier reported as migrated")
+	if migrated, err := f.svc.migratedOffNone(context.Background(), "missing"); err != nil || migrated {
+		t.Fatalf("an unregistered barrier = (%v, %v), want (false, nil)", migrated, err)
 	}
 }
 

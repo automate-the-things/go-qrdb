@@ -106,19 +106,27 @@ var _ clustermig.LocalRecycler = (*daemonLocalRecycler)(nil)
 // and the request's held credential — before the ack can be written) and across a
 // re-issue: after the reboot+unseal the new reconciler sees the keyed barrier and
 // acks without a credential and without re-recycling. Fails open (false → attempt
-// the recycle) when the barrier is unavailable.
+// the recycle) when the barrier is unavailable, and when its status cannot be
+// read, which is logged.
 func (r *daemonLocalRecycler) AtTarget(m *clustermig.ClusterMigration) bool {
 	if r.barrierReg == nil {
 		return false
 	}
 	// Resolve the scope's current strategy once, then compare once.
 	var st *seal.BarrierStatus
+	var err error
 	if m.TenantID == "" && m.Database == "" {
 		if sb := r.barrierReg.SystemBarrier(); sb != nil {
-			st = sb.Status()
+			st, err = sb.Status()
 		}
-	} else if tb, err := r.barrierReg.GetTenant(m.TenantID); err == nil && tb != nil {
-		st = tb.Status()
+	} else if tb, lookupErr := r.barrierReg.GetTenant(m.TenantID); lookupErr == nil && tb != nil {
+		st, err = tb.Status()
+	}
+	if err != nil {
+		slog.Warn("cluster-migration: local barrier status not read; recycling",
+			slog.String("tenant", m.TenantID), slog.String("database", m.Database),
+			slog.Any("error", err))
+		return false
 	}
 	return st != nil && st.Strategy == m.Target
 }

@@ -125,7 +125,8 @@ func TestNode_TenantIsolation_EnableEncryption(t *testing.T) {
 	// Verify the tenant barrier strategy flipped to passphrase.
 	tb, err := n.barrierRegistry.Load().GetTenant("beta")
 	require.NoError(t, err)
-	st := tb.Barrier().Status()
+	st, err := tb.Barrier().Status()
+	require.NoError(t, err)
 	require.Equalf(t, seal.StrategyPassphrase, st.Strategy,
 		"tenant barrier strategy must be passphrase after migration")
 }
@@ -356,7 +357,8 @@ func TestNode_ClusteredIsolationRaft_EnableEncryption(t *testing.T) {
 	// The tenant barrier strategy must have flipped to passphrase.
 	tb, err := n.barrierRegistry.Load().GetTenant("beta")
 	require.NoError(t, err)
-	st := tb.Barrier().Status()
+	st, err := tb.Barrier().Status()
+	require.NoError(t, err)
 	require.Equalf(t, seal.StrategyPassphrase, st.Strategy,
 		"tenant barrier strategy must be passphrase after raft encryption migration")
 }

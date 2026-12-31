@@ -268,7 +268,10 @@ type SealStoreStatus struct {
 // Status returns the current state of the seal store including
 // barrier availability, active strategy, and secret count.
 func (s *SealStore) Status(ctx context.Context) (*SealStoreStatus, error) {
-	barrierStatus := s.barrier.Status()
+	barrierStatus, err := s.barrier.Status()
+	if err != nil {
+		return nil, &SealStoreError{Op: "status", Err: err}
+	}
 	status := &SealStoreStatus{
 		Available: !barrierStatus.Sealed,
 		Strategy:  barrierStatus.Strategy,

@@ -104,7 +104,7 @@ func TestXKMS_HardwareStrategyThroughBarrier(t *testing.T) {
 	if err := b.Initialize(ctx, Credentials{}); err != nil {
 		t.Fatalf("Initialize (hardware): %v", err)
 	}
-	if st := b.Status(); !st.HardwareBacked {
+	if st := mustStatus(t, b); !st.HardwareBacked {
 		t.Fatalf("Status().HardwareBacked = false, want true for an HSM strategy")
 	}
 
