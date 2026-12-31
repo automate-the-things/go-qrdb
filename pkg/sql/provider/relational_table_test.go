@@ -18,6 +18,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -1333,6 +1334,111 @@ func TestIndexRange_LockingReadSkipsNullRows(t *testing.T) {
 			reader.must("ROLLBACK")
 		})
 	}
+}
+
+// lockedIDs returns which of the rows 1..n of table u other cannot lock.
+func lockedIDs(t *testing.T, other *lockConn, n int) []any {
+	t.Helper()
+	var locked []any
+	for id := 1; id <= n; id++ {
+		if _, err := other.exec(fmt.Sprintf("SELECT id FROM u WHERE id = %d FOR UPDATE NOWAIT", id)); err != nil {
+			requireSQLError(t, err, rowlock.SQLCodeLockNowait)
+			locked = append(locked, int64(id))
+		}
+	}
+	return locked
+}
+
+// TestIndexRange_LockingReadFindsCurrentRows shows that a locking read over
+// an index range selects its rows from the latest committed data and the
+// transaction's own writes, not from the transaction's snapshot, and that a
+// plain read of the same range keeps the snapshot.
+func TestIndexRange_LockingReadFindsCurrentRows(t *testing.T) {
+	const rowCount = 9
+	indexes := []struct{ name, index string }{
+		{"unique", ", UNIQUE KEY k (v)"},
+		{"non-unique", ", KEY k (v)"},
+		{"compound", ", KEY k (v, a)"},
+	}
+	conditions := []string{"v IS NOT NULL", "v > ''", "v <> 'zz'", "v BETWEEN 'a' AND 'z'", "v < 'z'"}
+
+	for _, idx := range indexes {
+		for _, where := range conditions {
+			for _, clause := range []string{"FOR UPDATE", "FOR SHARE"} {
+				t.Run(idx.name+"/"+where+"/"+clause, func(t *testing.T) {
+					h := newLockHarness(t)
+					reader, other := h.conn(t), h.conn(t)
+					reader.must("CREATE TABLE u (id BIGINT PRIMARY KEY, a BIGINT NULL, v VARCHAR(16) NULL" + idx.index + ")")
+					reader.must("INSERT INTO u (id, v) VALUES (1,'a'), (2,NULL), (3,'c'), (4,NULL), (5,'e'), (6,'f'), (7,NULL)")
+
+					reader.must("BEGIN")
+					plain := "SELECT id FROM u WHERE " + where + " ORDER BY id"
+					snapshot := []any{int64(1), int64(3), int64(5), int64(6)}
+					require.Equal(t, snapshot, rowValues(reader.must(plain)))
+
+					// Another session commits: 2 enters the range, 3 leaves
+					// it, 6 is deleted and 8 is inserted.
+					other.must("UPDATE u SET v = 'b' WHERE id = 2")
+					other.must("UPDATE u SET v = NULL WHERE id = 3")
+					other.must("DELETE FROM u WHERE id = 6")
+					other.must("INSERT INTO u (id, v) VALUES (8, 'h')")
+					require.Equal(t, snapshot, rowValues(reader.must(plain)), "a plain read keeps its snapshot")
+
+					// The transaction's own writes: 4 enters the range, 5
+					// leaves it and 9 is inserted.
+					reader.must("UPDATE u SET v = 'd' WHERE id = 4")
+					reader.must("UPDATE u SET v = NULL WHERE id = 5")
+					reader.must("INSERT INTO u (id, v) VALUES (9, 'i')")
+
+					want := []any{int64(1), int64(2), int64(4), int64(8), int64(9)}
+					assert.Equal(t, want, rowValues(reader.must(plain+" "+clause)))
+
+					other.must("BEGIN")
+					assert.Equal(t, want, lockedIDs(t, other, rowCount), "exactly the returned rows are locked")
+					other.must("ROLLBACK")
+
+					// The rows found are writable: the commit is not
+					// refused for a change made after the snapshot.
+					reader.must("UPDATE u SET a = 1 WHERE id = 2")
+					reader.must("COMMIT")
+					assert.Equal(t, want, rowValues(other.must(plain)))
+				})
+			}
+		}
+	}
+}
+
+// TestIndexRange_PessimisticUpdateFindsCurrentRows shows that a pessimistic
+// UPDATE over an index range writes the rows in the range now, not those in
+// it at the transaction's snapshot.
+func TestIndexRange_PessimisticUpdateFindsCurrentRows(t *testing.T) {
+	h := newLockHarness(t)
+	writer, other := h.conn(t), h.conn(t)
+	writer.must("CREATE TABLE u (id BIGINT PRIMARY KEY, a BIGINT NULL, v VARCHAR(16) NULL, KEY k (v))")
+	writer.must("INSERT INTO u VALUES (1,0,'a'), (2,0,NULL), (3,0,'c')")
+
+	writer.must("SET qrdb_concurrency = 'pessimistic'")
+	writer.must("BEGIN")
+	writer.must("SELECT id FROM u")
+	other.must("UPDATE u SET v = 'b' WHERE id = 2")
+	other.must("UPDATE u SET v = NULL WHERE id = 3")
+	writer.must("UPDATE u SET a = 1 WHERE v IS NOT NULL")
+	writer.must("COMMIT")
+
+	assert.Equal(t, []any{int64(1), int64(2)}, rowValues(other.must("SELECT id FROM u WHERE a = 1 ORDER BY id")))
+}
+
+// TestIndexRange_LockingReadRefusedAtWrittenReads shows that a locking read
+// over an index range is refused, like a plain one, at the isolation level
+// that compares every key a transaction read.
+func TestIndexRange_LockingReadRefusedAtWrittenReads(t *testing.T) {
+	c := newLockHarness(t).conn(t)
+	c.must("CREATE TABLE u (id BIGINT PRIMARY KEY, v VARCHAR(16) NULL, KEY k (v))")
+	c.must("SET qrdb_isolation = 'written+reads'")
+	c.must("BEGIN")
+	_, err := c.exec("SELECT id FROM u WHERE v IS NOT NULL FOR UPDATE")
+	var refused *IsolationRangeReadError
+	require.True(t, service.AsCause(err, &refused), "error: %v", err)
 }
 
 func TestRowMatchesRanges_UnionAcrossRanges(t *testing.T) {
