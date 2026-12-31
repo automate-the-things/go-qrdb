@@ -13,7 +13,10 @@
 
 package transport
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // ---------------------------------------------------------------------------
 // SessionClient
@@ -31,6 +34,26 @@ import "context"
 // the auth-handshake API independent of the steady-state validation API
 // so transports that delegate one but not the other don't pay the tax
 // of an unused method.
+
+// Session is one session as the host's session issuer mints it. The issuer
+// mints every field; go-qrdb hands them to the caller and stores none.
+type Session struct {
+	// Bearer is the opaque token the caller presents on subsequent
+	// requests.
+	Bearer string `json:"bearer"`
+
+	// ExpiresAt is the bearer's expiry time.
+	ExpiresAt time.Time `json:"expiresAt"`
+
+	// RefreshToken is the opaque credential LoginClient.Refresh exchanges
+	// for a new session. Empty means the host issued no refresh credential
+	// for this session.
+	RefreshToken string `json:"refreshToken,omitempty"`
+
+	// RefreshExpiresAt is the refresh token's expiry time, and the zero
+	// time when RefreshToken is empty.
+	RefreshExpiresAt time.Time `json:"refreshExpiresAt,omitzero"`
+}
 
 // SessionClient is the SDK surface for resolving and revoking bearer
 // tokens issued by LoginClient.FinishLogin.
