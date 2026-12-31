@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -219,6 +220,242 @@ func TestTransaction_DeleteRange(t *testing.T) {
 	if resp.Revision != seed.Revision+1 {
 		t.Fatalf("revision = %d, want one revision %d", resp.Revision, seed.Revision+1)
 	}
+}
+
+// claimKey is a certificate claim of tenant zeta in a shared store.
+const claimKey = "zeta/__sys:service_principal_idx/cert/a1/billing"
+
+// putNow stores key through svc.
+func putNow(t *testing.T, svc service.TransactionServicer, key, value string) {
+	t.Helper()
+	mustTxn(t, svc, nil, []service.Op{put(key, value)}, nil)
+}
+
+// meanwhileTxn commits each of keys right before one transaction that is more
+// than a read, so after the read a ranged delete is checked by.
+type meanwhileTxn struct {
+	service.TransactionServicer
+	t    *testing.T
+	keys []string
+}
+
+func (m *meanwhileTxn) commitNext(compares []service.Compare, success []service.Op) {
+	m.t.Helper()
+	if len(m.keys) == 0 || (len(compares) == 0 && len(success) > 0 && success[0].Type == service.OpRange) {
+		return
+	}
+	putNow(m.t, m.TransactionServicer, m.keys[0], "held")
+	m.keys = m.keys[1:]
+}
+
+func (m *meanwhileTxn) Execute(ctx context.Context, compares []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+	m.commitNext(compares, success)
+	return m.TransactionServicer.Execute(ctx, compares, success, failure)
+}
+
+func (m *meanwhileTxn) ExecuteWithMode(ctx context.Context, compares []service.Compare, success, failure []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
+	m.commitNext(compares, success)
+	return m.TransactionServicer.ExecuteWithMode(ctx, compares, success, failure, mode)
+}
+
+func requireConfinedRefusal(t *testing.T, err error) {
+	t.Helper()
+	var confined *service.HardConfinedKeyError
+	if !errors.As(err, &confined) {
+		t.Errorf("error = %v, want *service.HardConfinedKeyError", err)
+	}
+}
+
+// A ranged delete keeps a certificate claim that was committed after the
+// delete's range was read, in either branch and under any write mode.
+func TestHardConfinedTransaction_RangedDeleteKeepsAClaimCommittedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	order := []byte("zeta/order")
+	absent := []service.Compare{{Key: []byte("none"), Target: service.CompareVersion, Result: service.CompareEqual}}
+	present := []service.Compare{{Key: []byte("none"), Target: service.CompareVersion, Result: service.CompareGreater}}
+	for _, r := range []struct {
+		name string
+		del  service.Op
+	}{
+		{"one tenant", service.Op{Type: service.OpDelete, Key: []byte("zeta/"), RangeEnd: []byte("zeta0")}},
+		{"many tenants", service.Op{Type: service.OpDelete, Key: []byte("z"), RangeEnd: []byte("{")}},
+		{"open end", service.Op{Type: service.OpDelete, Key: []byte("z"), RangeEnd: []byte{0}, OpenEnd: true}},
+	} {
+		del := []service.Op{r.del}
+		nested := []service.Op{{Type: service.OpTxn, Txn: &service.TxnOp{Success: del}}}
+		for _, tt := range []struct {
+			name             string
+			compares         []service.Compare
+			success, failure []service.Op
+		}{
+			{"unconditional", nil, del, nil},
+			{"compared", absent, del, nil},
+			{"nested", nil, nested, nil},
+			{"failure branch", present, nil, del},
+		} {
+			for _, mode := range []string{"Execute", "ExecuteWithMode"} {
+				t.Run(r.name+"/"+tt.name+"/"+mode, func(t *testing.T) {
+					raw, _ := newEngineTxn(t)
+					putNow(t, raw, string(order), "1")
+					txn := service.NewHardConfinedTransaction(&meanwhileTxn{TransactionServicer: raw, t: t, keys: []string{claimKey}})
+					var err error
+					if mode == "Execute" {
+						_, err = txn.Execute(ctx, tt.compares, tt.success, tt.failure)
+					} else {
+						_, err = txn.ExecuteWithMode(ctx, tt.compares, tt.success, tt.failure, writemode.Batched)
+					}
+					requireConfinedRefusal(t, err)
+					held := mustTxn(t, raw, nil, []service.Op{{Type: service.OpRange, Key: []byte("z"), RangeEnd: []byte("{")}}, nil)
+					got, want := keysOf(held.Responses[0].Kvs), []string{claimKey, string(order)}
+					slices.Sort(got)
+					if !slices.Equal(got, want) {
+						t.Errorf("the store holds %q, want %q", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A ranged delete over a namespace no service principal lives in answers what
+// the wrapped service answers, whichever branch runs, and removes an ordinary
+// key committed after its range was read.
+func TestHardConfinedTransaction_RangedDeleteOfOrdinaryKeys(t *testing.T) {
+	ctx := context.Background()
+	compare := func(key string, result service.CompareResult) []service.Compare {
+		return []service.Compare{{Key: []byte(key), Target: service.CompareVersion, Result: result}}
+	}
+	read := []service.Op{{Type: service.OpGet, Key: []byte("orders/1")}}
+	for _, r := range []struct{ name, start, end string }{
+		{"a key prefix", "orders/", "orders0"},
+		{"keys of one database", "orders/1", "orders/3"},
+		{"every key of a letter", "o", "p"},
+	} {
+		del := []service.Op{
+			{Type: service.OpPut, Key: []byte("note"), Value: []byte("n")},
+			{Type: service.OpDelete, Key: []byte(r.start), RangeEnd: []byte(r.end), PrevKV: true},
+		}
+		for _, tt := range []struct {
+			name             string
+			compares         []service.Compare
+			success, failure []service.Op
+		}{
+			{"unconditional", nil, del, read},
+			{"compare holds", compare("orders/1", service.CompareGreater), del, read},
+			{"compare fails", compare("orders/1", service.CompareEqual), del, read},
+			{"compare fails with no failure ops", compare("orders/1", service.CompareEqual), del, nil},
+			{"compare fails and deletes", compare("orders/1", service.CompareEqual), read, del[1:]},
+		} {
+			t.Run(r.name+"/"+tt.name, func(t *testing.T) {
+				plain, _ := newEngineTxn(t)
+				raw, _ := newEngineTxn(t)
+				for _, key := range []string{"orders/1", "orders/2"} {
+					putNow(t, plain, key, "1")
+					putNow(t, raw, key, "1")
+				}
+				// The wrapped delete meets the key as the plain one does.
+				putNow(t, plain, "orders/2a", "held")
+				want := mustTxn(t, plain, tt.compares, tt.success, tt.failure)
+				txn := service.NewHardConfinedTransaction(&meanwhileTxn{TransactionServicer: raw, t: t, keys: []string{"orders/2a"}})
+				got, err := txn.Execute(ctx, tt.compares, tt.success, tt.failure)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the transaction answers %+v, want %+v", got, want)
+				}
+				all := []service.Op{{Type: service.OpRange, Key: []byte("a"), RangeEnd: []byte("z")}}
+				gotKeys := keysOf(mustTxn(t, raw, nil, all, nil).Responses[0].Kvs)
+				wantKeys := keysOf(mustTxn(t, plain, nil, all, nil).Responses[0].Kvs)
+				if !slices.Equal(gotKeys, wantKeys) {
+					t.Errorf("the store holds %q, want %q", gotKeys, wantKeys)
+				}
+			})
+		}
+	}
+}
+
+// A batch delete removes the key it names alone, so it keeps a certificate
+// claim committed after its range was read, and it is refused when it names
+// the claim, whatever its range end.
+func TestHardConfinedBatch_RangedDeleteKeepsAClaim(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		start, end string
+		refused    bool
+	}{
+		{claimKey, claimKey + "0", true},
+		{claimKey, "{", true},
+		{claimKey, "\x00", true},
+		{"zeta/", "zeta0", false},
+		{"z", "{", false},
+	} {
+		for _, mode := range []string{"Execute", "ExecuteWithMode"} {
+			t.Run(fmt.Sprintf("[%q, %q)/%s", tt.start, tt.end, mode), func(t *testing.T) {
+				raw, host := newEngineTxn(t)
+				claim := func() { putNow(t, raw, claimKey, "held") }
+				batch := service.NewHardConfinedBatch(&meanwhileBatch{BatchServicer: service.NewBatchService(host, 1), commit: claim})
+				ops := []service.Op{{Type: service.OpDelete, Key: []byte(tt.start), RangeEnd: []byte(tt.end)}}
+				var err error
+				if mode == "Execute" {
+					_, err = batch.Execute(ctx, ops)
+				} else {
+					_, err = batch.ExecuteWithMode(ctx, ops, writemode.Batched)
+				}
+				if tt.refused {
+					requireConfinedRefusal(t, err)
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				held := mustTxn(t, raw, nil, []service.Op{{Type: service.OpGet, Key: []byte(claimKey)}}, nil)
+				if len(held.Responses[0].Kvs) != 1 {
+					t.Error("the batch removed the claim")
+				}
+			})
+		}
+	}
+}
+
+// Failure ops that put do not run beside a ranged delete that can reach a
+// tenant's records, and nothing of the transaction is applied.
+func TestHardConfinedTransaction_RangedDeleteWithFailurePuts(t *testing.T) {
+	raw, _ := newEngineTxn(t)
+	putNow(t, raw, "zeta/order", "1")
+	del := []service.Op{{Type: service.OpDelete, Key: []byte("zeta/"), RangeEnd: []byte("zeta0")}}
+	compares := []service.Compare{{Key: []byte("zeta/order"), Target: service.CompareVersion, Result: service.CompareGreater}}
+	txn := service.NewHardConfinedTransaction(raw)
+	_, err := txn.Execute(context.Background(), compares, del, []service.Op{put("note", "n")})
+	requireConfinedRefusal(t, err)
+	if held := mustTxn(t, raw, nil, []service.Op{{Type: service.OpGet, Key: []byte("zeta/order")}}, nil); len(held.Responses[0].Kvs) != 1 {
+		t.Error("the refused transaction removed the order")
+	}
+	// The keys of one database hold no such record.
+	del[0].Key, del[0].RangeEnd = []byte("zeta/db/"), []byte("zeta/db0")
+	if _, err := txn.Execute(context.Background(), compares, del, []service.Op{put("note", "n")}); err != nil {
+		t.Error(err)
+	}
+}
+
+// meanwhileBatch commits once, before the first batch that deletes.
+type meanwhileBatch struct {
+	service.BatchServicer
+	commit func()
+}
+
+func (m *meanwhileBatch) Execute(ctx context.Context, ops []service.Op) (*service.BatchResponse, error) {
+	if ops[0].Type == service.OpDelete {
+		m.commit()
+	}
+	return m.BatchServicer.Execute(ctx, ops)
+}
+
+func (m *meanwhileBatch) ExecuteWithMode(ctx context.Context, ops []service.Op, mode writemode.Mode) (*service.BatchResponse, error) {
+	if ops[0].Type == service.OpDelete {
+		m.commit()
+	}
+	return m.BatchServicer.ExecuteWithMode(ctx, ops, mode)
 }
 
 func TestTransaction_PutWithLease(t *testing.T) {

@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -42,6 +43,11 @@ func opsOrComparesTouchHardConfined(compares []Compare, opSets ...[]Op) bool {
 					return true
 				}
 				continue
+			}
+			if op.Type == OpDelete && isHardConfinedKey(string(op.Key)) {
+				// A batch removes the key a delete names, whatever its range
+				// end says.
+				return true
 			}
 			if op.OpenEnd {
 				// Every key from Key on (etcd's open end), whatever its
@@ -111,29 +117,51 @@ func tenantRangesToProbe(compares []Compare, opSets ...[]Op) [][2][]byte {
 	return out
 }
 
-// refuseHeldRecords refuses a proposal when one of the ranges, read through
-// the wrapped service, holds a confined record. An ordinary range over a
-// namespace no service principal lives in is therefore open. A record created
-// after this read is not seen: a range can then remove it or compare against
-// it, but never write one or read one's content.
-func refuseHeldRecords(ctx context.Context, ranges [][2][]byte, read func(context.Context, []Op) ([]OpResponse, error)) error {
-	if len(ranges) == 0 {
-		return nil
+// tenantRangesDeleted returns the parts of the ranged deletes of a proposal,
+// nested ones included, that may hold records confined in a tenant's
+// namespace.
+func tenantRangesDeleted(opSets ...[]Op) [][2][]byte {
+	var out [][2][]byte
+	for _, ops := range opSets {
+		for _, op := range ops {
+			switch {
+			case op.Type == OpTxn && op.Txn != nil:
+				out = append(out, tenantRangesDeleted(op.Txn.Success, op.Txn.Failure)...)
+			case op.Type == OpDelete:
+				out = append(out, tenantRangesToProbe(nil, []Op{op})...)
+			}
+		}
 	}
+	return out
+}
+
+// probeOps returns the reads that answer which keys ranges hold.
+func probeOps(ranges [][2][]byte) []Op {
 	ops := make([]Op, len(ranges))
 	for i, r := range ranges {
 		ops[i] = Op{Type: OpRange, Key: r[0], RangeEnd: r[1], KeysOnly: true}
 	}
-	responses, err := read(ctx, ops)
-	if err != nil {
-		return err
-	}
+	return ops
+}
+
+// refuseHeldRecords refuses a proposal when the answers to its probeOps, read
+// through the wrapped service, hold a confined record. An ordinary range over
+// a namespace no service principal lives in is therefore open. A record
+// created after this read is not in it: hardConfinedTxn.executeDeletes keeps
+// one from a ranged delete, and a range can otherwise compare against one or
+// count it, but never write one or read one's content.
+func refuseHeldRecords(responses []OpResponse) error {
 	for _, resp := range responses {
 		if len(filterHardConfinedKeyValues(resp.Kvs)) != len(resp.Kvs) {
 			return &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
 		}
 	}
 	return nil
+}
+
+// puts reports whether ops, nested ones aside, store a key.
+func puts(ops []Op) bool {
+	return slices.ContainsFunc(ops, func(op Op) bool { return op.Type == OpPut })
 }
 
 // stripHardConfined removes the confined records from the answers of a
@@ -208,48 +236,97 @@ func NewHardConfinedTransaction(svc TransactionServicer) TransactionServicer {
 	return &hardConfinedTxn{TransactionServicer: svc}
 }
 
-func (h *hardConfinedTxn) refuseHeldRecords(ctx context.Context, ranges [][2][]byte) error {
-	return refuseHeldRecords(ctx, ranges, func(ctx context.Context, ops []Op) ([]OpResponse, error) {
-		resp, err := h.TransactionServicer.Execute(ctx, nil, ops, nil)
-		if err != nil {
-			return nil, err
-		}
-		return resp.Responses, nil
-	})
-}
-
 func (h *hardConfinedTxn) Execute(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
-	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
-		return nil, err
-	}
-	if opsOrComparesTouchHardConfined(compares, successOps, failureOps) {
-		return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
-	}
-	if err := h.refuseHeldRecords(ctx, tenantRangesToProbe(compares, successOps, failureOps)); err != nil {
-		return nil, err
-	}
-	resp, err := h.TransactionServicer.Execute(ctx, compares, successOps, failureOps)
-	if resp != nil {
-		stripHardConfined(resp.Responses)
-	}
-	return resp, err
+	return h.execute(ctx, compares, successOps, failureOps, h.TransactionServicer.Execute)
 }
 
 func (h *hardConfinedTxn) ExecuteWithMode(ctx context.Context, compares []Compare, successOps, failureOps []Op, mode writemode.Mode) (*TransactionResponse, error) {
+	return h.execute(ctx, compares, successOps, failureOps, func(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
+		return h.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
+	})
+}
+
+// executeFunc proposes a transaction to the wrapped service.
+type executeFunc func(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error)
+
+func (h *hardConfinedTxn) execute(ctx context.Context, compares []Compare, successOps, failureOps []Op, run executeFunc) (*TransactionResponse, error) {
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	if opsOrComparesTouchHardConfined(compares, successOps, failureOps) {
 		return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
 	}
-	if err := h.refuseHeldRecords(ctx, tenantRangesToProbe(compares, successOps, failureOps)); err != nil {
-		return nil, err
+	var revision int64
+	if ranges := tenantRangesToProbe(compares, successOps, failureOps); len(ranges) > 0 {
+		probe, err := h.TransactionServicer.Execute(ctx, nil, probeOps(ranges), nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := refuseHeldRecords(probe.Responses); err != nil {
+			return nil, err
+		}
+		revision = probe.Revision
 	}
-	resp, err := h.TransactionServicer.ExecuteWithMode(ctx, compares, successOps, failureOps, mode)
+	var resp *TransactionResponse
+	var err error
+	if deleted := tenantRangesDeleted(successOps, failureOps); len(deleted) > 0 {
+		resp, err = executeDeletes(ctx, revision, deleted, compares, successOps, failureOps, run)
+	} else {
+		resp, err = run(ctx, compares, successOps, failureOps)
+	}
 	if resp != nil {
 		stripHardConfined(resp.Responses)
 	}
 	return resp, err
+}
+
+// executeDeletes runs a transaction whose ranged deletes cover the ranges
+// deleted, which held no confined record at revision. The transaction itself
+// compares that no key was created in them since, so a record committed after
+// that read is never removed: when a key was created, the ranges are read
+// again in the same entry and the transaction is refused, if they hold a
+// confined record, or tried at the new revision.
+//
+// The caller's success ops stay at the top level, where the wrapped service's
+// decorators count the bytes they store. Its failure ops run nested, under the
+// compare that tells which condition failed, so failure ops that put are
+// refused here: their bytes would not be counted.
+func executeDeletes(ctx context.Context, revision int64, deleted [][2][]byte, compares []Compare, successOps, failureOps []Op, run executeFunc) (*TransactionResponse, error) {
+	if len(compares) == 0 {
+		// Nothing selects the failure ops.
+		failureOps = nil
+	}
+	if puts(failureOps) {
+		return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		unchanged := make([]Compare, len(deleted), len(deleted)+len(compares))
+		for i, r := range deleted {
+			unchanged[i] = Compare{Key: r[0], RangeEnd: r[1], Target: CompareCreateRevision, Result: CompareLess, CreateRevision: revision + 1}
+		}
+		resp, err := run(ctx, append(unchanged, compares...), successOps, []Op{{Type: OpTxn, Txn: &TxnOp{
+			Compares: unchanged, Success: failureOps, Failure: probeOps(deleted),
+		}}})
+		if err != nil || resp == nil || resp.Succeeded {
+			return resp, err
+		}
+		if len(resp.Responses) != 1 || resp.Responses[0].Txn == nil {
+			return nil, &TransactionResultError{Err: &TransactionResultShapeError{Ops: 1, Answers: len(resp.Responses)}}
+		}
+		answer := resp.Responses[0].Txn
+		if answer.Succeeded {
+			// The caller's own compares failed.
+			resp.Responses = answer.Responses
+			return resp, nil
+		}
+		if err := refuseHeldRecords(answer.Responses); err != nil {
+			return nil, err
+		}
+		revision = resp.Revision
+	}
 }
 
 func (h *hardConfinedTxn) ExecuteEntity(ctx context.Context, req *TransactionEntityRequest) (*TransactionEntityResponse, error) {
@@ -352,21 +429,26 @@ func (e *HardConfinedImportGuardUnavailableError) Error() string {
 	return "service: Import has no hard-confinement guard to enforce on this BatchServicer and refuses rather than import unguarded"
 }
 
-func (h *hardConfinedBatch) refuseHeldRecords(ctx context.Context, ranges [][2][]byte) error {
-	return refuseHeldRecords(ctx, ranges, func(ctx context.Context, ops []Op) ([]OpResponse, error) {
-		resp, err := h.BatchServicer.Execute(ctx, ops)
-		if err != nil {
-			return nil, err
-		}
-		return resp.Responses, nil
-	})
+// refuseHeldRecords refuses ops when a range they cover holds a confined
+// record. A batch removes only the key a delete names, never the rest of its
+// range, so a record created after this read stays.
+func (h *hardConfinedBatch) refuseHeldRecords(ctx context.Context, ops []Op) error {
+	ranges := tenantRangesToProbe(nil, ops)
+	if len(ranges) == 0 {
+		return nil
+	}
+	resp, err := h.BatchServicer.Execute(ctx, probeOps(ranges))
+	if err != nil {
+		return err
+	}
+	return refuseHeldRecords(resp.Responses)
 }
 
 func (h *hardConfinedBatch) Execute(ctx context.Context, ops []Op) (*BatchResponse, error) {
 	if opsOrComparesTouchHardConfined(nil, ops) {
 		return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
 	}
-	if err := h.refuseHeldRecords(ctx, tenantRangesToProbe(nil, ops)); err != nil {
+	if err := h.refuseHeldRecords(ctx, ops); err != nil {
 		return nil, err
 	}
 	resp, err := h.BatchServicer.Execute(ctx, ops)
@@ -380,7 +462,7 @@ func (h *hardConfinedBatch) ExecuteWithMode(ctx context.Context, ops []Op, mode 
 	if opsOrComparesTouchHardConfined(nil, ops) {
 		return nil, &HardConfinedKeyError{Key: hardConfinedPrefixesLabel}
 	}
-	if err := h.refuseHeldRecords(ctx, tenantRangesToProbe(nil, ops)); err != nil {
+	if err := h.refuseHeldRecords(ctx, ops); err != nil {
 		return nil, err
 	}
 	resp, err := h.BatchServicer.ExecuteWithMode(ctx, ops, mode)
