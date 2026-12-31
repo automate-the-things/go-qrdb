@@ -3767,6 +3767,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Manager.CreateForTenantWithCredentials	meth
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.CreateWithCredentials	method (*T)(ctx context.Context, cfg github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConfig, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.DataDir	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Drop	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.DropClaimed	method (*T)(ctx context.Context, tenantID string, name string, incarnation string, claim string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.DropForTenant	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.FenceCreates	method (*T)() (release func())
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.FollowCatalog	method (*T)(ctx context.Context) error
