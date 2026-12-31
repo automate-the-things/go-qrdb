@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // withClaimStoreHook sets claimStoreHook for the test.
@@ -39,7 +41,7 @@ func TestNodeStoreMigration_ClaimRefusesReplacedCopyDirectory(t *testing.T) {
 			return
 		}
 		replaced = store
-		if err := os.Rename(store, store+".aside"); err != nil {
+		if err := testfs.Rename(store, store+".aside"); err != nil {
 			t.Fatal(err)
 		}
 		mkdir(t, store)

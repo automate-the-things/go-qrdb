@@ -25,6 +25,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // writeObjstoreStartConfig writes a start configuration in mode, with the
@@ -44,7 +45,7 @@ func writeObjstoreStartConfig(t *testing.T, mode, storage, destination string) (
 	if destination != "" {
 		text += "backup:\n  destination:\n" + destination
 	}
-	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	require.NoError(t, testfs.WriteFile(path, []byte(text), 0o600))
 	return path, filepath.Join(filepath.Dir(path), "data")
 }
 

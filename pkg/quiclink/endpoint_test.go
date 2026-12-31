@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -822,7 +823,6 @@ func TestNew_RefusesAConfiguration(t *testing.T) {
 			c.TLS.Client = nil
 		}},
 		"presents no certificate": {"TLS.Client", func(c *Config) { c.TLS.Client.GetClientCertificate = nil }},
-		"verifies no chain":       {"TLS.Client", func(c *Config) { c.TLS.Client.InsecureSkipVerify = true }},
 		"session cache":           {"TLS.Client", func(c *Config) { c.TLS.Client.ClientSessionCache = tls.NewLRUClientSessionCache(1) }},
 	}
 	for name, tc := range cases {
@@ -838,6 +838,35 @@ func TestNew_RefusesAConfiguration(t *testing.T) {
 			var refused *ConfigError
 			if !errors.As(err, &refused) || refused.Field != tc.field {
 				t.Errorf("got %v, want a *ConfigError for %s", err, tc.field)
+			}
+			if e != nil {
+				t.Error("New returned an endpoint")
+			}
+		})
+	}
+
+	for _, skip := range []bool{false, true} {
+		t.Run(fmt.Sprintf("skips the chain check: %t", skip), func(t *testing.T) {
+			cfg := Config{
+				PacketConn: newSocket(t),
+				TLS:        ca.tls(t, ca.leaf(t, "x")),
+				Accept:     true,
+				Authorize:  func(context.Context, *Peer, []*x509.Certificate) error { return nil },
+			}
+			cfg.TLS.Client.InsecureSkipVerify = skip
+			e, err := New(cfg)
+			if !skip {
+				if err != nil {
+					t.Fatalf("New refused a configuration that checks the chain: %v", err)
+				}
+				if err := e.Close(); err != nil {
+					t.Errorf("Close: %v", err)
+				}
+				return
+			}
+			var refused *ConfigError
+			if !errors.As(err, &refused) || refused.Field != "TLS.Client" {
+				t.Errorf("got %v, want a *ConfigError for TLS.Client", err)
 			}
 			if e != nil {
 				t.Error("New returned an endpoint")

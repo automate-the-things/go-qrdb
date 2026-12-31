@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // committingSwapJournal records a verified copy of dir, with want as the
@@ -182,7 +183,7 @@ func TestRecoverInterruptedMigration_VanishedCandidateLeavesSource(t *testing.T)
 	t.Cleanup(func() { candidateCheckedHook = prev })
 	candidateCheckedHook = func(candidate string) {
 		reached = true
-		if err := os.Rename(candidate, aside); err != nil {
+		if err := testfs.Rename(candidate, aside); err != nil {
 			t.Errorf("remove the candidate: %v", err)
 		}
 	}

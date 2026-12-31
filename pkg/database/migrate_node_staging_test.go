@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 func stagingTestOpts() seal.MigrationOptions {
@@ -185,10 +186,13 @@ func TestRecoverInterruptedMigration_RemovesOnlyRecordedStaging(t *testing.T) {
 // that follows cannot remove it.
 type stagingLockJournal struct {
 	*seal.StorageBarrier
+	t       *testing.T
 	lockDir string
 	locked  bool
 	// lockedPath is the staging copy made unremovable.
 	lockedPath string
+	// unlock makes it removable again, wherever the rollback moved it.
+	unlock func()
 }
 
 var errStagingCheckpoint = errors.New("injected checkpoint failure")
@@ -197,9 +201,7 @@ func (f *stagingLockJournal) CheckpointMigration(ctx context.Context, j *seal.Mi
 	if !f.locked && j.Stores[f.lockDir] {
 		f.locked = true
 		f.lockedPath = stagingDir(j, f.lockDir)
-		if err := os.Chmod(f.lockedPath, 0o500); err != nil {
-			return err
-		}
+		f.unlock = testfs.HoldMode(f.t, f.lockedPath, 0o500)
 		return errStagingCheckpoint
 	}
 	return f.StorageBarrier.CheckpointMigration(ctx, j)
@@ -219,18 +221,12 @@ func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
 
 	dir := filepath.Join(t.TempDir(), "pebble")
 	writeStore(t, dir, atrest.New(source), map[string]string{"a": "1"})
-	lock := &stagingLockJournal{StorageBarrier: source, lockDir: dir}
+	lock := &stagingLockJournal{StorageBarrier: source, t: t, lockDir: dir}
 	// The rollback isolates the staging directory before it removes the
 	// copy, so the unremovable copy is held at the isolated path.
 	held := func() string {
 		return filepath.Join(filepath.Dir(lock.lockedPath)+".removing", stagingStoreName)
 	}
-	t.Cleanup(func() {
-		if lock.lockedPath != "" {
-			_ = os.Chmod(lock.lockedPath, 0o700)
-			_ = os.Chmod(held(), 0o700)
-		}
-	})
 
 	mig := &NodeStoreMigration{
 		Source: source, Target: target, StoreDirs: []string{dir}, Logger: reencTestLogger(),
@@ -274,9 +270,7 @@ func TestNodeStoreMigration_RollbackRemoveFailureSurfaces(t *testing.T) {
 	}
 
 	// Once the copy can be removed, the next Run removes it, then migrates.
-	if cerr := os.Chmod(held(), 0o700); cerr != nil {
-		t.Fatalf("unlock: %v", cerr)
-	}
+	lock.unlock()
 	if err := mig.Run(ctx, stagingTestOpts()); err != nil {
 		t.Fatalf("third Run: %v", err)
 	}

@@ -119,7 +119,14 @@ type http3InitClient struct {
 	rt   *http3.Transport
 }
 
-func (c *http3InitClient) do(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+func (c *http3InitClient) do(ctx context.Context, method, path string, in any) (int, []byte, error) {
+	var body []byte
+	if in != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
+			return 0, nil, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
@@ -140,11 +147,7 @@ func (c *http3InitClient) Connect(ctx context.Context) error {
 }
 
 func (c *http3InitClient) CeremonyInitialize(ctx context.Context, r *transport.CeremonyInitializeRequest) (*transport.CeremonyInitializeResponse, error) {
-	body, err := json.Marshal(r)
-	if err != nil {
-		return nil, err
-	}
-	status, out, err := c.do(ctx, http.MethodPost, "/v1/ceremony/initialize", body)
+	status, out, err := c.do(ctx, http.MethodPost, "/v1/ceremony/initialize", r)
 	if err != nil {
 		return nil, err
 	}

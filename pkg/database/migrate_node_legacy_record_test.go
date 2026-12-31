@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -36,7 +37,7 @@ func TestRemoveLegacyStaging_UninspectableRemainderIsRecorded(t *testing.T) {
 	before := identityOf(t, keyed)
 	defer fsync.SetRemoveInForTest(func(p string) error {
 		if p != keyed {
-			return os.Remove(p)
+			return testfs.Remove(p)
 		}
 		// The tree survives under a parent the path no longer reaches: the
 		// inspection of <dir>.keyed then fails without finding it absent.
@@ -81,9 +82,9 @@ func TestRecoverInterruptedMigration_LegacyUnlinkUndoneByCrashIsRemoved(t *testi
 	// every sync of the parent that would make it durable fails.
 	restoreRemove := fsync.SetRemoveInForTest(func(p string) error {
 		if p == keyed {
-			return os.Rename(p, ghost)
+			return testfs.Rename(p, ghost)
 		}
-		return os.Remove(p)
+		return testfs.Remove(p)
 	})
 	t.Cleanup(restoreRemove)
 	restoreSync := fsync.SetForTest(func(d string) error {

@@ -39,6 +39,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -137,13 +138,33 @@ const testFile = "package itdeps\n"
 
 // writePackage writes deps.go and deps_test.go for imports into dir.
 func writePackage(dir string, imports []string) error {
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	root, err := openDir(filepath.Clean(dir))
+	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "deps.go"), []byte(render(imports)), 0o600); err != nil {
+	defer func() { _ = root.Close() }()
+	if err := root.WriteFile("deps.go", []byte(render(imports)), 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "deps_test.go"), []byte(testFile), 0o600)
+	return root.WriteFile("deps_test.go", []byte(testFile), 0o600)
+}
+
+// openDir opens dir as a root, creating it and its missing parents.
+func openDir(dir string) (*os.Root, error) {
+	root, err := os.OpenRoot(dir)
+	if !errors.Is(err, fs.ErrNotExist) || dir == filepath.Dir(dir) {
+		return root, err
+	}
+	parent, err := openDir(filepath.Dir(dir))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	name := filepath.Base(dir)
+	if err := parent.Mkdir(name, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	return parent.OpenRoot(name)
 }
 
 // run is the command: args are the arguments after the program name. It

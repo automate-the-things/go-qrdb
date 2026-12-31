@@ -7,6 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 )
 
 // corruptRootsDir returns a catalog directory whose adoptedRootsFile is not
@@ -23,7 +25,7 @@ func corruptRootsDir(t *testing.T) string {
 // requireNoEntry fails the test when path exists.
 func requireNoEntry(t *testing.T, path string) {
 	t.Helper()
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+	if _, err := testfs.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("%s: Lstat err = %v, want it absent", path, err)
 	}
 }
@@ -526,10 +528,7 @@ func lockDir(t *testing.T, path string, mode os.FileMode) {
 	if os.Geteuid() == 0 {
 		t.Skip("file permissions do not bind root")
 	}
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+	testfs.HoldMode(t, path, mode)
 }
 
 // recordedRoot returns a manager, its catalog directory and a store root
@@ -740,7 +739,7 @@ func TestStoreRoots_FailedChecksAreReported(t *testing.T) {
 		{"mark a root removed meanwhile", func(t *testing.T) error {
 			_, _, root, rec := recordedRoot(t, "")
 			storeRootMarkHook = func(root string) {
-				if err := os.Rename(root, root+".moved"); err != nil {
+				if err := testfs.Rename(root, root+".moved"); err != nil {
 					t.Error(err)
 				}
 			}

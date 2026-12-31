@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/testutil/testfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -135,7 +136,7 @@ func TestRemoveLegacyStaging_ReplacedOrUninspectableSibling(t *testing.T) {
 			keyed := dir + keyedSuffix
 			mkdir(t, keyed)
 			defer fsync.SetRemoveInForTest(func(p string) error {
-				if err := os.Rename(p, dir+".aside"); err != nil {
+				if err := testfs.Rename(p, dir+".aside"); err != nil {
 					return err
 				}
 				tc.replace(t, p)
@@ -168,9 +169,9 @@ func TestRecoverInterruptedMigration_LegacyForeignSiblingSurvivesSecondRecovery(
 	mkdir(t, keyed)
 	restore := fsync.SetRemoveInForTest(func(p string) error {
 		if p != keyed {
-			return os.Remove(p)
+			return testfs.Remove(p)
 		}
-		if err := os.Rename(p, dir+".aside"); err != nil {
+		if err := testfs.Rename(p, dir+".aside"); err != nil {
 			return err
 		}
 		mkdir(t, p)
