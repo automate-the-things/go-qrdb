@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -527,6 +528,39 @@ func TestCompactionFloors_ForPrefix(t *testing.T) {
 		if got := f.forPrefix([]byte(prefix)); got != want {
 			t.Errorf("forPrefix(%q) = %d, want %d", prefix, got, want)
 		}
+	}
+}
+
+// TestCompactionFloors_RaisedTo: every floor that is higher in the loaded
+// snapshot is raised, the others stay, and neither snapshot changes. With
+// nothing to raise the same snapshot is returned.
+func TestCompactionFloors_RaisedTo(t *testing.T) {
+	held := func() *compactionFloors {
+		return emptyFloors.with([]byte("t/a/"), 5).withKey([]byte("t/k"), 6).withNode(4)
+	}
+	loaded := func() *compactionFloors {
+		return emptyFloors.with([]byte("t/a/"), 3).with([]byte("t/bb/"), 8).with([]byte("u/"), 9).
+			withKey([]byte("t/k"), 2).withKey([]byte("t/l"), 7).withKey([]byte("t/m"), 10).withNode(1)
+	}
+	want := emptyFloors.with([]byte("t/a/"), 5).with([]byte("t/bb/"), 8).with([]byte("u/"), 9).
+		withKey([]byte("t/k"), 6).withKey([]byte("t/l"), 7).withKey([]byte("t/m"), 10).withNode(4)
+
+	f, l := held(), loaded()
+	got := f.raisedTo(l)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("raised floors = %+v, want %+v", got, want)
+	}
+	if !reflect.DeepEqual(f, held()) || !reflect.DeepEqual(l, loaded()) {
+		t.Errorf("a snapshot changed: held %+v, loaded %+v", f, l)
+	}
+	if again := got.raisedTo(l); again != got {
+		t.Error("a new snapshot although nothing rises")
+	}
+	if node := f.raisedTo(emptyFloors.withNode(5)); node.node != 5 || node.forKey([]byte("t/a/x")) != 5 {
+		t.Errorf("raised node floor = %+v", node)
+	}
+	if len(emptyFloors.byPrefix) != 0 || emptyFloors.byKey != nil {
+		t.Error("emptyFloors was changed")
 	}
 }
 
