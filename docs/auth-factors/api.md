@@ -323,8 +323,11 @@ Enrolment data is stored as an **opaque blob**. qrdb never parses it.
 
 ### The `attest_*` metadata namespace is server-owned
 
-`metadata` is free-form with one exception: **any key beginning `attest_` is
-refused on `Add` and on `Rotate`, over every transport.**
+`metadata` is free-form with two exceptions: **any key beginning `attest_` or
+`passkey_` is refused on `Add` and on `Rotate`, over every transport.** This
+section is about `attest_*`; the refusal of `passkey_*` follows the same rules
+and is described under
+[the `passkey_*` namespace](#the-passkey_-metadata-namespace-is-server-owned).
 
 Those keys record what an enrolment ceremony actually *proved* about an
 authenticator — `hardware` only when an attestation chain verified against
@@ -371,6 +374,33 @@ The namespace is refused as *input* and always written as *output*:
   (`none`, `software`, `hardware`) with `ErrInvalidAttestation` before
   anything is written. The typed attestation is the only input.
 
+### The `passkey_*` metadata namespace is server-owned
+
+A passkey sign-in is verified against three values on the `fido2` factor:
+
+| Key | Value |
+|---|---|
+| `passkey_public_key` | the credential's COSE public key, base64 raw-URL without padding |
+| `passkey_flags` | the flags byte of the authenticator data at enrolment, decimal, 0 to 255 |
+| `passkey_sign_count` | the authenticator's signature counter, decimal, 32-bit unsigned |
+
+A caller who could set one would be choosing the key their own sign-in is
+checked with, so `Add` (with or without a condition) and `Rotate` refuse every
+key beginning `passkey_`, in any letter case, over every transport. The error is
+the one of an `attest_*` key and names the prefix `passkey_`.
+
+The host that ran the enrolment ceremony records them, in process, through
+`AddAttested` / `RotateAttested`:
+
+- The three keys are accepted in `metadata` on a `fido2` factor only. On another
+  factor type they are refused with `ErrReservedMetadata`, as is any other key
+  beginning `passkey_` and any other spelling of the three.
+- A value that is not in the form of the table is refused with
+  `ErrInvalidFactor` before anything is written.
+
+Each factor holds its own three values: a second passkey on the account does not
+change the first. They are returned with the rest of `metadata` on a read.
+
 ## Every call is scoped to the caller's tenant
 
 The user-side factor surface is per-tenant IAM, and the tenant is the store the
@@ -410,7 +440,7 @@ call is routed to rather than anything in the request:
 | Conditional add on a server composed over a store without compare-and-swap (never a production store) | 500 | `INTERNAL` — `ErrUserAuthFactorAtomicStoreRequired` |
 | Delete on a server composed over a store without a multi-key guarded batch (never a production store) | 500 | `INTERNAL` — `ErrUserAuthFactorBatchStoreRequired` |
 | Unknown factor type or method | 400 | `INVALID_ARGUMENT` |
-| Metadata key inside the server-owned `attest_*` namespace | 400 | `INVALID_ARGUMENT` — `ErrReservedMetadata` |
+| Metadata key inside the server-owned `attest_*` or `passkey_*` namespace | 400 | `INVALID_ARGUMENT` — `ErrReservedMetadata` |
 | Login tuple resolves to no factor | 404 | `NOT_FOUND` — `*auth.FactorNotFoundError` |
 | PIN shorter than 6 characters | 400 | `INVALID_ARGUMENT` — `pin.ErrPINTooShort` |
 | PIN does not verify | 401 | `UNAUTHENTICATED` — `pin.ErrPINInvalid` |
