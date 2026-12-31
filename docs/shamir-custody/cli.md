@@ -51,7 +51,7 @@ the holder being enrolled. No share is produced.
 | `--username` | string | holder username; becomes the certificate CN |
 | `--role` | string | `so` (default) or `custodian` |
 | `--csr-file` | path | PEM CSR supplying the holder's public key; its subject and SANs are ignored |
-| `--encryption-kem` | string | HPKE suite of a separate envelope key: `dhkem-p256`, `dhkem-p384`, `dhkem-x25519`, `mlkem768-x25519` |
+| `--encryption-kem` | string | HPKE suite of a separate envelope key, by its name in [HPKE suites](#hpke-suites) |
 | `--encryption-key-file` | path | the separate envelope public key, raw, in the suite's encoding |
 | `--factor` | stringArray | an additional factor: `name` or `name=<json params>`; repeatable |
 | `--designated` | string | the factor fixed at enrolment for the `designated` policy (default `mtls`) |
@@ -59,11 +59,30 @@ the holder being enrolled. No share is produced.
 ```bash
 qrdb barrier officer register --username alice --role so --csr-file alice.csr
 qrdb barrier officer register --username carol --role custodian --csr-file carol.csr \
-     --encryption-kem mlkem768-x25519 --encryption-key-file carol-kem.pub \
+     --encryption-kem DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM \
+     --encryption-key-file carol-kem.pub \
      --factor "fido2=$(cat carol-fido2-enrol.json)" --designated fido2
 ```
 
 The command prints the CA-issued certificate; deliver it to the holder.
+
+#### HPKE suites
+
+A suite is named `<KEM>/<KDF>/<AEAD>`, and the name is matched exactly:
+
+| Suite | Class | In FIPS mode |
+|---|---|---|
+| `DHKEM-P-256/HKDF-SHA-256/AES-256-GCM` | classical | yes |
+| `DHKEM-P-384/HKDF-SHA-384/AES-256-GCM` | classical | yes |
+| `DHKEM-X25519/HKDF-SHA-256/AES-256-GCM` | classical | refused |
+| `DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM` | hybrid | refused |
+| `DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM` | hybrid | yes |
+| `DHKEM-P-384+ML-KEM-1024/HKDF-SHA-384/AES-256-GCM` | hybrid | yes |
+| `ML-KEM-768/HKDF-SHA-256/AES-256-GCM` | post-quantum | yes |
+| `ML-KEM-1024/HKDF-SHA-384/AES-256-GCM` | post-quantum | yes |
+
+An envelope sealed under a hybrid suite stays confidential unless both of its
+halves are broken.
 
 ### `qrdb barrier officer list`
 
