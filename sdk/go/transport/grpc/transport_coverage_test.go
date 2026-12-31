@@ -124,7 +124,7 @@ func TestGRPCMetadata_AllOptions(t *testing.T) {
 	if err := tr.Put(context.Background(), "k", []byte("v2"), mode); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if string(kvSvc.store["k"]) != "v2" {
-		t.Fatalf("stored value = %q, want v2", kvSvc.store["k"])
+	if string(kvSvc.Store["k"]) != "v2" {
+		t.Fatalf("stored value = %q, want v2", kvSvc.Store["k"])
 	}
 }
