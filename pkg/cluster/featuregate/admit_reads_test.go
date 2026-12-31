@@ -14,6 +14,7 @@ package featuregate
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -30,17 +31,17 @@ import (
 type readCountKV struct {
 	*memKV
 	mu    sync.Mutex
-	lists int
+	lists map[string]int
 	gets  map[string]int
 }
 
 func newReadCountKV() *readCountKV {
-	return &readCountKV{memKV: newMemKV(), gets: map[string]int{}}
+	return &readCountKV{memKV: newMemKV(), lists: map[string]int{}, gets: map[string]int{}}
 }
 
 func (k *readCountKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
 	k.mu.Lock()
-	k.lists++
+	k.lists[prefix]++
 	k.mu.Unlock()
 	return k.memKV.ListAll(ctx, prefix)
 }
@@ -56,11 +57,12 @@ func (k *readCountKV) Get(ctx context.Context, key string) ([]byte, error) {
 func (k *readCountKV) reset() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.lists, k.gets = 0, map[string]int{}
+	k.lists, k.gets = map[string]int{}, map[string]int{}
 }
 
-// counts returns the lists and the reads of each key since the last reset.
-func (k *readCountKV) counts() (lists int, gets map[string]int) {
+// counts returns the lists of each prefix and the reads of each key since the
+// last reset.
+func (k *readCountKV) counts() (lists, gets map[string]int) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.lists, k.gets
@@ -85,7 +87,7 @@ func countedCluster(t *testing.T, features []feature.Feature) (*Gate, *readCount
 }
 
 // admissionReads admits n5 to the shard and returns the reads it took.
-func admissionReads(t *testing.T, g *Gate, kv *readCountKV, shard uint64) (lists int, gets map[string]int) {
+func admissionReads(t *testing.T, g *Gate, kv *readCountKV, shard uint64) (lists, gets map[string]int) {
 	t.Helper()
 	kv.reset()
 	_, err := g.AdmitReplicaAt(shard, "n5:7000")
@@ -106,15 +108,18 @@ func TestAdmitReplicaAt_ReadsDoNotGrowWithTheActivatedFeatures(t *testing.T) {
 			require.NoError(t, err)
 		}
 		lists, gets := admissionReads(t, g, kv, shard)
-		for _, n := range gets {
-			lists += n
+		assert.Empty(t, gets, "shard %d: a settled feature's decision is not read", shard)
+		assert.Equal(t, 2, lists[DecisionPrefix], "shard %d: once before the ledger check, once after it", shard)
+		total := 0
+		for _, n := range lists {
+			total += n
 		}
-		return lists
+		return total
 	}
 	for _, shard := range []uint64{systemShard, dedicatedShard} {
 		one := reads(shard, supported[:1])
 		assert.Equal(t, one, reads(shard, supported), "shard %d: the reads grow with the features", shard)
-		assert.LessOrEqual(t, one, 6, "shard %d", shard)
+		assert.Equal(t, 5, one, "shard %d", shard)
 	}
 }
 
@@ -129,4 +134,126 @@ func TestAdmitReplicaAt_ReadsAnOpenDecisionOnce(t *testing.T) {
 		once[decisionKey(f)] = 1
 	}
 	assert.Equal(t, once, gets)
+}
+
+// midAdmissionKV runs commit once, just after the first list of the prefix
+// after that follows arm: a decision another node commits while an admission
+// is between two of its reads.
+type midAdmissionKV struct {
+	*memKV
+	mu     sync.Mutex
+	after  string
+	commit func()
+}
+
+func (k *midAdmissionKV) arm(after string, commit func()) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.after, k.commit = after, commit
+}
+
+// armed reports whether the commit has yet to run.
+func (k *midAdmissionKV) armed() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.commit != nil
+}
+
+func (k *midAdmissionKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := k.memKV.ListAll(ctx, prefix)
+	k.mu.Lock()
+	var commit func()
+	if prefix == k.after {
+		commit, k.commit = k.commit, nil
+	}
+	k.mu.Unlock()
+	if commit != nil {
+		commit()
+	}
+	return keys, err
+}
+
+// TestAdmitReplicaAt_DecisionCommittedDuringAdmissionBinds: a feature decided
+// activated after admission first read the decisions, and before it compares
+// the candidate's features, binds that admission. A dedicated-shard add has no
+// later check, so the candidate without the feature is refused here and the
+// one with it is admitted.
+func TestAdmitReplicaAt_DecisionCommittedDuringAdmissionBinds(t *testing.T) {
+	const settled = ClusterShardIDs
+	for name, tc := range map[string]struct {
+		settled bool          // another feature is already activated
+		before  DecisionState // TenantUndo's decision before the admission
+		after   string        // the list the decision commits after
+	}{
+		"first decision, nothing activated":      {after: DecisionPrefix},
+		"first decision, during the first read":  {settled: true, after: DecisionPrefix},
+		"first decision, during the ledger read": {settled: true, after: ToldPrefix},
+		"withdrawn before":                       {settled: true, before: DecisionWithdrawn, after: ToldPrefix},
+		"open before":                            {settled: true, before: DecisionOpen, after: ToldPrefix},
+	} {
+		for _, has := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/candidate has it=%t", name, has), func(t *testing.T) {
+				t.Cleanup(releasetest.Set("0.59.0-alpha"))
+				kv, store := &midAdmissionKV{memKV: newMemKV()}, newLeaseStore()
+				allOnRelease(t, kv, "0.59.0-alpha")
+				g := newGate(t, threeNodes())
+				require.NoError(t, g.StartAdmission(context.Background(), kv, store))
+				features := []string{string(settled)}
+				if has {
+					features = append(features, string(TenantUndo))
+				}
+				store.advertise(t, 9, "n9:7000", features...)
+				if tc.settled {
+					writeDecision(t, kv, DecisionRecord{Feature: settled, State: DecisionActivated, ReplicaID: 1})
+					_, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+string(settled), []byte(`{}`))
+					require.NoError(t, err)
+					markTold(t, kv, 9, settled)
+				}
+				if tc.before != "" {
+					decideTenantUndo(t, kv.memKV, tc.before)
+				}
+				_, err := g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+				require.NoError(t, err, "TenantUndo is not decided activated yet")
+
+				kv.arm(tc.after, func() { decideTenantUndo(t, kv.memKV, DecisionActivated) })
+				_, err = g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+				require.False(t, kv.armed(), "the decision committed during the admission")
+				if has {
+					assert.NoError(t, err)
+					return
+				}
+				var refused *UnsupportedReplicaError
+				require.ErrorAs(t, err, &refused)
+				assert.Equal(t, UnsupportedReplicaError{ShardID: dedicatedShard, Address: "n9:7000", Feature: TenantUndo}, *refused)
+			})
+		}
+	}
+}
+
+// secondDecisionListFaultKV fails the second list of the decisions.
+type secondDecisionListFaultKV struct{ *readCountKV }
+
+func (k secondDecisionListFaultKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := k.readCountKV.ListAll(ctx, prefix)
+	if lists, _ := k.counts(); prefix == DecisionPrefix && lists[DecisionPrefix] == 2 {
+		return nil, errPrefixFault
+	}
+	return keys, err
+}
+
+// TestAdmitReplicaAt_UnreadableSecondDecisionListRefuses: admission refuses
+// when it cannot read the decisions again after the ledger check.
+func TestAdmitReplicaAt_UnreadableSecondDecisionListRefuses(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
+	kv, store := secondDecisionListFaultKV{newReadCountKV()}, newLeaseStore()
+	allOnRelease(t, kv, "0.59.0-alpha")
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.StartAdmission(context.Background(), kv, store))
+	store.advertiseRelease(t, 5, "n5:7000", "0.59.0-alpha")
+	kv.reset()
+	_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+	var storeErr *StoreError
+	require.ErrorAs(t, err, &storeErr)
+	assert.Equal(t, "list decisions", storeErr.Op)
+	assert.ErrorIs(t, err, errPrefixFault)
 }

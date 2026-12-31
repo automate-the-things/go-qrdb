@@ -1433,9 +1433,9 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 	// A feature decided activated binds admission from the decision on,
 	// through the whole committed round, not only once its activation
 	// record lands: the round can outlast a member down at the decision.
-	// The features are read once for both checks below: the add that waits
-	// for this admission has a deadline, and each read is a round to the
-	// system shard's leader.
+	// The records of the features bound by now are read once for both checks
+	// below: the add that waits for this admission has a deadline, and each
+	// read is a round to the system shard's leader.
 	bound, err := g.boundFeatures()
 	if err != nil {
 		return ConfigBinding{}, err
@@ -1464,6 +1464,13 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 			}
 			return false
 		}
+	}
+	// A feature decided activated since that read binds this admission too:
+	// a dedicated shard's add has no check after this one. With no new
+	// decision this is one list.
+	bound, err = g.decidedSince(bound)
+	if err != nil {
+		return ConfigBinding{}, err
 	}
 	for _, f := range g.features {
 		if !g.Activated(f) && !slices.Contains(bound, f) && !g.decide(shardID, f, false) {
@@ -2602,11 +2609,32 @@ func (g *Gate) boundFeatures() ([]feature.Feature, error) {
 	defer cancel()
 	// The activations are listed first: one that lands after this list
 	// still has its decision in the next.
-	bound, err := ActivatedFeatures(ctx, stores.kv)
+	activated, err := ActivatedFeatures(ctx, stores.kv)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := stores.kv.ListAll(ctx, DecisionPrefix)
+	return withDecided(ctx, stores.kv, activated)
+}
+
+// decidedSince returns bound, from an earlier boundFeatures, and the features
+// whose decision record has become DecisionActivated since. It lists the
+// decisions once and reads only those of features not in bound, so a feature
+// whose decision was withdrawn or open is read again. A gate with no
+// admission store reads nothing and returns bound.
+func (g *Gate) decidedSince(bound []feature.Feature) ([]feature.Feature, error) {
+	stores := g.stores.Load()
+	if stores == nil {
+		return bound, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
+	defer cancel()
+	return withDecided(ctx, stores.kv, bound)
+}
+
+// withDecided returns bound and every feature not in it whose decision record
+// is DecisionActivated.
+func withDecided(ctx context.Context, kv ActivationKV, bound []feature.Feature) ([]feature.Feature, error) {
+	keys, err := kv.ListAll(ctx, DecisionPrefix)
 	if err != nil {
 		return nil, &StoreError{Op: "list decisions", Err: err}
 	}
@@ -2616,7 +2644,7 @@ func (g *Gate) boundFeatures() ([]feature.Feature, error) {
 		if !ok || name == "" || slices.Contains(bound, f) {
 			continue
 		}
-		rec, _, err := readDecisionValue(ctx, stores.kv, f)
+		rec, _, err := readDecisionValue(ctx, kv, f)
 		if err != nil {
 			return nil, err
 		}
