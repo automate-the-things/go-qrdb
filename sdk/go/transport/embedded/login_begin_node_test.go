@@ -89,15 +89,40 @@ type hostedIssuer struct {
 	mu       sync.Mutex
 	issued   int
 	sessions map[string]*auth.Identity
+	// refreshes holds the identity each unused refresh token renews.
+	refreshes map[string]*auth.Identity
 }
 
-func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (string, time.Time, error) {
+// mint records a session for id under bearer. The caller holds i.mu.
+func (i *hostedIssuer) mint(bearer string, id *auth.Identity) *transport.Session {
+	refresh := "refresh-" + bearer
+	i.sessions[bearer] = id
+	i.refreshes[refresh] = id
+	now := time.Now()
+	return &transport.Session{
+		Bearer:           bearer,
+		ExpiresAt:        now.Add(time.Hour),
+		RefreshToken:     refresh,
+		RefreshExpiresAt: now.Add(24 * time.Hour),
+	}
+}
+
+func (i *hostedIssuer) Issue(_ context.Context, id *auth.Identity) (*transport.Session, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.issued++
-	bearer := "bearer-" + id.TenantID + "-" + id.Subject
-	i.sessions[bearer] = id
-	return bearer, time.Now().Add(time.Hour), nil
+	return i.mint("bearer-"+id.TenantID+"-"+id.Subject, id), nil
+}
+
+func (i *hostedIssuer) Refresh(_ context.Context, refreshToken string) (*transport.Session, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	id, ok := i.refreshes[refreshToken]
+	if !ok {
+		return nil, &transport.InvalidBearerError{Reason: "unknown refresh token"}
+	}
+	delete(i.refreshes, refreshToken)
+	return i.mint("renewed-"+refreshToken, id), nil
 }
 
 func (i *hostedIssuer) Resolve(_ context.Context, bearer string) (*auth.Identity, error) {
@@ -148,7 +173,7 @@ func forEachLoginHost(t *testing.T, opts []node.NodeOption, test func(t *testing
 func startLoginHost(t *testing.T, raft bool, opts ...node.NodeOption) *loginHost {
 	t.Helper()
 	h := &loginHost{
-		issuer:     &hostedIssuer{sessions: map[string]*auth.Identity{}},
+		issuer:     &hostedIssuer{sessions: map[string]*auth.Identity{}, refreshes: map[string]*auth.Identity{}},
 		challenger: &hostedChallenger{hostedVerifier: hostedVerifier{typ: transport.FactorTypeFIDO2}},
 	}
 	opts = append([]node.NodeOption{
@@ -378,6 +403,11 @@ func TestLogin_AdmittedUnderRefusingBinder(t *testing.T) {
 		require.NoError(t, err)
 		client := h.node.Client().Login()
 		resolved, err := client.ResolveIdentity(ctx, finished.Bearer)
+		require.NoError(t, err)
+		require.Equal(t, auth.UserSubject(alice), resolved.Subject)
+		renewed, err := client.Refresh(ctx, finished.RefreshToken)
+		require.NoError(t, err)
+		resolved, err = client.ResolveIdentity(ctx, renewed.Bearer)
 		require.NoError(t, err)
 		require.Equal(t, auth.UserSubject(alice), resolved.Subject)
 		require.NoError(t, client.Logout(ctx, finished.Bearer))

@@ -54,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -84,6 +85,7 @@ type Server struct {
 	certEnroll        service.CertEnrollmentServicer
 	invitationSvc     service.InvitationServicer
 	registrationSvc   service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
 	onboarding        service.TenantOnboardingServicer
 	placementPolicies placementpolicy.Servicer
 	barrierSvc        service.BarrierServicer
@@ -332,6 +334,12 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // self-enrolment service behind InviteUser and the PUBLIC RedeemInvitation.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitationSvc = svc }
+}
+
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
 }
 
 // WithRegistration configures the account registration service: the
@@ -785,6 +793,9 @@ func (s *Server) Start() error {
 	}
 	if s.registrationSvc != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterRegistrationService(s.registrationSvc))
+	}
+	if s.enrollment != nil {
+		regOpts = append(regOpts, grpcpkg.WithRegisterTenantEnrollment(s.enrollment))
 	}
 	if s.onboarding != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterTenantOnboarding(s.onboarding))
